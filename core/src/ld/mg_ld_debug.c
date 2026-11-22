@@ -336,3 +336,38 @@ const void *mg_ld_r_debug(void)
     ensure();
     return &g_debug;
 }
+
+/*
+ * dladdr of a system function, as Android's names the library whose symbol it is: the system's image (above), its symbol of
+ * that address, under libc.so's path. dladdr said nothing of them (it knows the libraries loaded from APKs and the Android
+ * root alone), where Android's says /system/lib/libc.so and the function's name: code that checks where a function it was
+ * handed lies finds it in no library.
+ */
+bool mg_ld_system_symbol_at(const void *addr, const char **lib_path, const char **name, const void **sym_addr, const void **lib_base)
+{
+    static char *path;
+    const ElfW(Dyn) *d;
+    const ElfW(Sym) *syms = NULL;
+    const char *strs = NULL;
+    const u32 *hash = NULL;
+    u32 i, n;
+    ensure();
+    if (!g_system.base || !addr) return false;
+    for (d = g_system.dyn; d->d_tag; d++) {
+        if (d->d_tag == DT_SYMTAB) syms = (const ElfW(Sym) *)(void *)(g_system.base + d->d_val);
+        else if (d->d_tag == DT_STRTAB) strs = (const char *)(g_system.base + d->d_val);
+        else if (d->d_tag == DT_HASH) hash = (const u32 *)(void *)(g_system.base + d->d_val);
+    }
+    if (!syms || !strs || !hash) return false;
+    n = hash[1];
+    for (i = 1; i < n; i++) {
+        if ((mg_addr)g_system.base + syms[i].st_value != (mg_addr)addr) continue;
+        if (!path) path = mg_fs_lib_path("libc.so", true);
+        if (lib_path) *lib_path = path;
+        if (name) *name = strs + syms[i].st_name;
+        if (sym_addr) *sym_addr = addr;
+        if (lib_base) *lib_base = g_system.base;
+        return true;
+    }
+    return false;
+}

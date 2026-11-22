@@ -130,6 +130,8 @@ const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void 
 const void *mg_ld_exe_phdr(unsigned *phnum, mg_addr *entry, mg_addr *start, mg_addr *end);
 /* The linker's r_debug: its version, its list of libraries (link_map), the debugger's breakpoint. */
 const void *mg_ld_r_debug(void);
+/* A system function (a shim) of that very address: libc.so's path, its name, its address and the system image's base, for dladdr. */
+bool mg_ld_system_symbol_at(const void *addr, const char **lib_path, const char **name, const void **sym_addr, const void **lib_base);
 /* dl_iterate_phdr: load bias, name, program headers and their count; a non-zero return stops the walk. */
 typedef int (*mg_ld_phdr_cb)(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user);
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user);
