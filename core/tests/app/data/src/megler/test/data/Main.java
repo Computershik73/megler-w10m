@@ -592,9 +592,13 @@ public class Main extends Activity {
             if (watched != null) watched.registerContentObserver(watcher);
             final java.io.File file = new java.io.File(getCacheDir(), "downloaded.txt");
             file.delete();
+            final long[] mine = { -1 };
             registerReceiver(new android.content.BroadcastReceiver() {
                 @Override public void onReceive(android.content.Context c, android.content.Intent i) {
                     long id = i.getLongExtra("extra_download_id", -1);
+                    // (the step download-manager's download is told to every receiver of the action too)
+                    if (id != mine[0]) return;
+                    unregisterReceiver(this);
                     String status = "?", bytes = "?", body = "?";
                     try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(id)), new String[] { "status", "current_bytes" }, null, null, null)) {
                         if (row != null && row.moveToFirst()) { status = row.getString(0); bytes = row.getString(1); }
@@ -616,8 +620,89 @@ public class Main extends Activity {
             v.put("cookiedata", "a=b");
             v.put("notificationpackage", getPackageName());
             android.net.Uri row = getContentResolver().insert(all, v);
+            if (row != null) mine[0] = Long.parseLong(row.getLastPathSegment());
             detail = "row=" + row;
             return row != null && row.toString().startsWith("content://downloads/my_downloads/");
+        });
+        // DownloadManager over that provider, as DevilutionX fetches its game data (issue #40): a request with a header of its
+        // own into the app's external files, enqueued; DOWNLOAD_COMPLETE with its id; the query of it by id says it succeeded,
+        // with its bytes, its local URI and file, its title and type, and a query of the failed ones has none; its content URI
+        // reads the file; removed, no query has it. A URI that is not HTTP's is refused, as Android refuses it.
+        step("download-manager", () -> {
+            final java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+            final boolean[] header = { false };
+            new Thread(() -> {
+                try (java.net.Socket s = server.accept()) {
+                    java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                    for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) if (line.equalsIgnoreCase("X-Megler: yes")) header[0] = true;
+                    s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nContent-Type: application/x-mpq\r\nConnection: close\r\n\r\nmegler-dm".getBytes("ISO-8859-1"));
+                    s.getOutputStream().flush();
+                } catch (java.io.IOException e) {
+                    Log.w("DataTest", "download-manager server: " + e);
+                } finally {
+                    try { server.close(); } catch (java.io.IOException e) {}
+                }
+            }, "download-manager-server").start();
+            final android.app.DownloadManager dm = (android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            final java.io.File file = new java.io.File(getExternalFilesDir(null), "dm/spawn.mpq");
+            file.delete();
+            final long[] id = { -1 };
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    long got = i.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                    if (got != id[0]) return;
+                    unregisterReceiver(this);
+                    String row = "none", body = "?";
+                    int failed = -1, left = -1, removed = -1;
+                    android.net.Uri content = null;
+                    String mime = null;
+                    try {
+                        try (android.database.Cursor q = dm.query(new android.app.DownloadManager.Query().setFilterById(got))) {
+                            if (q != null && q.moveToFirst())
+                                row = "status=" + q.getInt(q.getColumnIndex(android.app.DownloadManager.COLUMN_STATUS))
+                                    + " reason=" + q.getInt(q.getColumnIndex(android.app.DownloadManager.COLUMN_REASON))
+                                    + " bytes=" + q.getLong(q.getColumnIndex(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                    + "/" + q.getLong(q.getColumnIndex(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                    + " title=" + q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE))
+                                    + " type=" + q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_MEDIA_TYPE))
+                                    + " local=" + android.net.Uri.fromFile(file).toString().equals(q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_LOCAL_URI)))
+                                    + " name=" + file.getPath().equals(q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_LOCAL_FILENAME)));
+                        }
+                        try (android.database.Cursor f = dm.query(new android.app.DownloadManager.Query().setFilterById(got)
+                                .setFilterByStatus(android.app.DownloadManager.STATUS_FAILED | android.app.DownloadManager.STATUS_RUNNING))) {
+                            failed = f.getCount();
+                        }
+                        content = dm.getUriForDownloadedFile(got);
+                        try (java.io.InputStream in = getContentResolver().openInputStream(content)) {
+                            byte[] b = new byte[16];
+                            int n = in.read(b);
+                            body = n > 0 ? new String(b, 0, n) : "";
+                        }
+                        mime = dm.getMimeTypeForDownloadedFile(got);
+                        removed = dm.remove(got);
+                        try (android.database.Cursor q = dm.query(new android.app.DownloadManager.Query().setFilterById(got))) {
+                            left = q.getCount();
+                        }
+                    } catch (Exception e) {
+                        body = String.valueOf(e);
+                    }
+                    Log.i("DataTest", "download-manager ok " + row + " header=" + header[0] + " failed=" + failed + " content="
+                            + ("content://downloads/all_downloads/" + got).equals(String.valueOf(content)) + " body=" + body + " mime=" + mime
+                            + " removed=" + removed + " left=" + left + " file=" + file.length());
+                }
+            }, new android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+            android.app.DownloadManager.Request r = new android.app.DownloadManager.Request(android.net.Uri.parse("http://127.0.0.1:" + server.getLocalPort() + "/spawn.mpq"))
+                .setTitle("spawn.mpq").setDescription("Shareware data").setDestinationInExternalFilesDir(this, null, "dm/spawn.mpq")
+                .addRequestHeader("X-Megler", "yes").setAllowedOverRoaming(true);
+            id[0] = dm.enqueue(r);
+            boolean refused = false;
+            try {
+                new android.app.DownloadManager.Request(android.net.Uri.parse("ftp://example.test/x"));
+            } catch (IllegalArgumentException e) {
+                refused = true;
+            }
+            detail = "id=" + id[0] + " refused=" + refused + " dm=" + dm;
+            return id[0] > 0 && refused;
         });
         // Android 10's rollback service (a system API, so by reflection): there, with no rollbacks (Play Store ends without it).
         step("rollback-service", () -> {
