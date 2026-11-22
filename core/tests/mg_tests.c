@@ -2614,7 +2614,7 @@ static void test_libc_gaps(const char *scratch)
         }
     }
 
-    say("j0 and j1, erfcl and its like, eventfd_read and eventfd_write, fchmodat");
+    say("j0 and j1, erfcl and its like, eventfd_read and eventfd_write, eventfd and memfd_create refusing unknown flags, fchmodat");
     {
         typedef gdouble (*d_fn)(gdouble);                /* (as guest code calls them: softfp's bits on 32-bit ARM) */
         typedef int (*eventfd_fn)(unsigned, int);
@@ -2655,9 +2655,30 @@ static void test_libc_gaps(const char *scratch)
             }
         }
         if (eventfd_ && efd_read && efd_write && close_) {
+            typedef int (*memfd_fn)(const char *, unsigned);
+            typedef long (*syscall_fn)(long, ...);
+            memfd_fn memfd_ = (memfd_fn)mg_bionic_find("memfd_create");
+            syscall_fn syscall_ = (syscall_fn)mg_bionic_find("syscall");
             fd = eventfd_(0, 0);
             CHECK(fd >= 0 && efd_write(fd, 5) == 0 && efd_write(fd, 2) == 0 && efd_read(fd, &v) == 0 && v == 7);
             if (fd >= 0) close_(fd);
+            /*
+             * Flags the kernel does not know are refused with EINVAL, as Linux refuses them: Chrome's Mojo asks
+             * eventfd2(0, ~0) and memfd_create("", ~0) whether the kernel has them and CHECKs that the answer is EINVAL.
+             */
+            CHECK(eventfd_(0, ~0) == -1 && *mg_errno_ptr() == 22);
+            fd = eventfd_(0, 1 | 04000 | 02000000);         /* EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC */
+            CHECK(fd >= 0);
+            if (fd >= 0) close_(fd);
+            CHECK(memfd_ && syscall_);
+            if (memfd_ && syscall_) {
+                CHECK(memfd_("", ~0u) == -1 && *mg_errno_ptr() == 22);
+                /* (By its number too, as Mojo calls it: 385 on 32-bit ARM.) */
+                if (MG_ARCH_ARM32) CHECK(syscall_(385, "", ~0u) == -1 && *mg_errno_ptr() == 22 && syscall_(356, 0, ~0) == -1 && *mg_errno_ptr() == 22);
+                fd = memfd_("mojo_channel_linux", 1 | 2);     /* MFD_CLOEXEC | MFD_ALLOW_SEALING */
+                CHECK(fd >= 0);
+                if (fd >= 0) close_(fd);
+            }
         }
         if (fchmodat_) CHECK(fchmodat_(-100, "/syscall-files/log.gz", 0644, 0) == 0 && fchmodat_(-100, "/syscall-files/none", 0644, 0) == -1);
     }

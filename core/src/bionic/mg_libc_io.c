@@ -3891,10 +3891,25 @@ i64 mg_fd_shm_size(int fd)
     return r;
 }
 
-/* memfd_create (API 30, and the system call before it): shared memory with a name. */
+/*
+ * memfd_create (API 30, and the system call before it): shared memory with a name. Flags other than MFD_CLOEXEC,
+ * MFD_ALLOW_SEALING, MFD_NOEXEC_SEAL and MFD_EXEC are refused with EINVAL, as Linux refuses unknown ones (huge pages,
+ * MFD_HUGETLB, are not had here), and so is a name longer than Linux's 249 bytes. Chrome's Mojo asks memfd_create("", ~0)
+ * whether the kernel has it and CHECKs that the answer is EINVAL (or ENOSYS): the descriptor made there ended Chrome 158 as
+ * its first channel started, "[FATAL:mojo/core/channel_linux.cc:947] Check failed: . : Success (0)" (packages 757, 759).
+ */
 static int g_memfd_create(const char *name, unsigned flags)
 {
-    int fd = mg_fd_shm_create(name, 0);
+    int fd;
+    if (!name) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
+    if ((flags & ~(0x1u | 0x2u | 0x8u | 0x10u)) || strlen(name) > 249) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    fd = mg_fd_shm_create(name, 0);
     if (fd >= 0 && (flags & 1)) g_cloexec[fd] = 1;   /* MFD_CLOEXEC */
     return fd;
 }
@@ -5037,7 +5052,19 @@ static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, 
 
 static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait(epfd, out, max, timeout_ms, NULL); }
 
-static int g_eventfd(unsigned initial, int flags) { return mg_fd_eventfd(initial, flags); }
+/*
+ * eventfd and eventfd2: flags other than EFD_SEMAPHORE, EFD_NONBLOCK and EFD_CLOEXEC are refused with EINVAL, as Linux
+ * refuses them. Chrome's Mojo asks eventfd2(0, ~0) whether the kernel has eventfd, and CHECKs that the answer is EINVAL (or
+ * ENOSYS): an eventfd made there ended Chrome 158 as its first channel started (mojo/core/channel_linux.cc).
+ */
+static int g_eventfd(unsigned initial, int flags)
+{
+    if ((unsigned)flags & ~(1u | G_O_NONBLOCK | G_O_CLOEXEC)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    return mg_fd_eventfd(initial, flags);
+}
 /* The counter's eight bytes read or written, 0 or -1, as bionic's eventfd_read and eventfd_write (Zalo's libz3rdparty.so). */
 static int g_eventfd_read(int fd, u64 *value) { return g_read(fd, value, 8) == 8 ? 0 : -1; }
 static int g_eventfd_write(int fd, u64 value) { return g_write(fd, &value, 8) == 8 ? 0 : -1; }
