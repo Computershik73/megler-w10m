@@ -1,8 +1,8 @@
 // Settings: the size of the surface apps draw to, which OpenGL ES they draw with (Windows 10 Mobile), the language and region and
 // where apps are told the phone is, the phone's folders that are in Android's
 // storage, the default apps (the browser web links open in, the answers
-// "Always" of "Open with", and an app's own links), and what this build and
-// this phone are.
+// "Always" of "Open with", and an app's own links), Megler's theme and its
+// screen saver, and what this build and this phone are.
 //
 // Whose (shell/Settings.h): Megler's, on Megler's Settings tab, which every app
 // goes by unless it has its own; or one app's own, on its page in Megler (App
@@ -21,6 +21,7 @@
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/Platform.h"
+#include "shell/ScreenSaver.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
@@ -803,6 +804,26 @@ private:
                            "Windows' own in both. Megler's look changes at its next start, an app's at its next start.");
     }
 
+    /// Megler's screen saver (ui/ScreenSaver.h): after how long without a touch on its own screens it comes while Megler keeps
+    /// the screen on, or never. Megler's alone, which its apps' own packages go by too.
+    UIElement screenSaverSection() {
+        const int chosen = screenSaver::minutesOf(settings::get(settings::screenSaver, ""));
+        std::vector<UIElement> rows;
+        for (const int minutes : screenSaver::choices) {
+            const std::string title = minutes == 0 ? std::string("Off") : minutes == 1 ? std::string("1 Minute") : format("%d Minutes", minutes);
+            const std::string detail = minutes == 0   ? std::string("Megler's screens stay lit as they are")
+                                       : minutes == 1 ? std::string("After a minute without a touch")
+                                                      : format("After %d minutes without a touch", minutes) +
+                                                            (minutes == screenSaver::defaultMinutes ? ": the default" : "");
+            rows.push_back(choice(title, detail, chosen == minutes, [this, minutes] { put(settings::screenSaver, screenSaver::valueOf(minutes)); }));
+        }
+        return listSection("Screen Saver", rows,
+                           "While Megler keeps the screen on (an app running, packages being installed) and none of its own screens has been "
+                           "touched for this long, the screen goes black but for Megler's mark drifting across it, so that nothing stays lit "
+                           "in one place long enough to burn into an AMOLED screen. A touch, a key or Back brings the screen back as it was. "
+                           "Never over an app's own window. It applies at once.");
+    }
+
     /// The section "Developer": who makes Megler, the profile, the channel and the donation link (as in gecko-w10m's Settings).
     StackPanel developerSection() {
         const auto& p = palette();
@@ -1040,6 +1061,7 @@ private:
         add(column, localeSection());
         add(column, locationSection());
         if (!forApp()) add(column, themeSection());
+        if (!forApp()) add(column, screenSaverSection());
         if (!forApp() && !appPackage::isSingleApp()) add(column, updatesSection());
         storageNow_ = nullptr;
         if (showsAppsStorage()) add(column, appsStorageSection());
