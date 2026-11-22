@@ -130,7 +130,11 @@ So the shell's part is:
    `core/src/appx/mg_appx_manifest.c`, `MEGLER_APPX_CAP_NFC`). Windows gives
    the `ProximityDevice` (NDEF) only to a package with it; on the HP Elite x3
    the NFC smart card reader and the `SmartCardEmulator` came to a package
-   without it (0.1.0.764). The background task needs nothing in the manifest:
+   without it (0.1.0.764). With it (0.1.0.766: Megler and all 62 app packages
+   installed and updated by Update All) Mir Pay's package has all three: "a
+   proximity device (NDEF); a smart card reader of the kind Nfc, NXP PN547 NFC
+   I2C Transport Driver\SmardCardReader; card emulation for apps (host card
+   emulation)". The background task needs nothing in the manifest:
    a task run in the app's own process is not declared there (Microsoft, "Create
    and register an in-process background task"); the shell asks
    `BackgroundExecutionManager.RequestAccessAsync` (after `RemoveAccess`, which
