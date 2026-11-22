@@ -17,6 +17,7 @@
 #include "library/Library.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
+#include "player/NfcHost.h"
 #include "player/Session.h"
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
@@ -29,6 +30,8 @@
 #include "shell/Strings.h"
 #include "ui/AppShell.h"
 #include "ui/Theme.h"
+
+#include <winrt/Windows.ApplicationModel.Background.h>
 
 #include <chrono>
 #include <exception>
@@ -231,6 +234,12 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         ensureContent();
         activate();
         if (args.Kind() == ActivationKind::Protocol && shell_) shell_->openLink(args.as<ProtocolActivatedEventArgs>().Uri());
+    }
+
+    /// A background task of the package's, run in this process (Windows 10 1607's single-process model): an Android app's
+    /// card emulation, a reader's APDUs (player/NfcHost.h, docs/NFC.md). No window is made for it.
+    void OnBackgroundActivated(winrt::Windows::ApplicationModel::Activation::BackgroundActivatedEventArgs const& args) {
+        if (!NfcHost::backgroundActivated(args.TaskInstance())) shellLog::write("app: a background task of no kind known here");
     }
 
     /// An APK (or a bundle) opened in Megler from the phone's file manager or another app (Package.appxmanifest, the
