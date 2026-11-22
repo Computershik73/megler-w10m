@@ -2956,6 +2956,9 @@ static void fill_ashmem(g_stat *out, u64 size, const char *gpath)
     out->st_rdev = G_ASHMEM_RDEV;
 }
 
+static int g_fstat(int fd, g_stat *out);
+static int fd_link_number(const char *path);
+
 static int g_stat_path(const char *path, g_stat *out)
 {
     char *g, *h;
@@ -2966,6 +2969,11 @@ static int g_stat_path(const char *path, g_stat *out)
     if (!path || !*path) {
         mg_set_errno(GE_NOENT);
         return -1;
+    }
+    /* A descriptor's link in /proc/self/fd, followed: what the descriptor is (fstat), as Linux follows it. */
+    if (!strncmp(path, "/proc/", 6) && strstr(path, "/fd/")) {
+        int fd = fd_link_number(path);
+        if (fd >= 0) return g_fstat(fd, out);
     }
     g = normalize(path);
     if (!strncmp(g, "/dev/", 5) && (!strcmp(g, "/dev/null") || !strcmp(g, "/dev/zero") || !strcmp(g, "/dev/urandom") || !strcmp(g, "/dev/random"))) {
@@ -3007,8 +3015,26 @@ static int g_stat_path(const char *path, g_stat *out)
 }
 
 /*
+ * The links of /proc/self/fd (under the process's number and /proc/thread-self too, which normalize makes /proc/self): the
+ * number of the descriptor `path` names, or -1 for any other path.
+ */
+static int fd_link_number(const char *path)
+{
+    char *g = path && *path ? normalize(path) : NULL;
+    int fd = -1;
+    if (g && !strncmp(g, "/proc/self/fd/", 14) && g[14]) {
+        const char *p = g + 14;
+        long v = 0;
+        for (; *p >= '0' && *p <= '9' && v < 1000000; p++) v = v * 10 + (*p - '0');
+        if (!*p) fd = (int)v;
+    }
+    free(g);
+    return fd;
+}
+
+/*
  * The one symbolic link there is: the process's executable, /proc/self/exe (and under the process's number, and
- * /proc/thread-self), which readlink, below, reads.
+ * /proc/thread-self), which readlink, below, reads -- and those of the descriptors in /proc/self/fd (fd_link).
  */
 static bool is_exe_link(const char *path)
 {
@@ -3027,8 +3053,20 @@ static bool is_exe_link(const char *path)
  */
 static int g_lstat_path(const char *path, g_stat *out)
 {
+    int fd = fd_link_number(path);
     if (is_exe_link(path)) {
         fill_special(out, G_S_IFLNK | 0777, 0, "/proc/self/exe");
+        return 0;
+    }
+    if (fd >= 0) {
+        /* (a descriptor's link, of a descriptor that is open: Linux's are lrwx------, 64 bytes) */
+        gobj *o = fd_get(fd);
+        if (!o) {
+            mg_set_errno(GE_NOENT);
+            return -1;
+        }
+        fd_put(o);
+        fill_special(out, G_S_IFLNK | 0700, 64, path);
         return 0;
     }
     return g_stat_path(path, out);
@@ -3381,8 +3419,57 @@ static char *g_realpath(const char *path, char *out)
     return out;
 }
 
+/*
+ * What a descriptor's link in /proc/self/fd names, as Linux says it: the path a file or a folder was opened by, a pipe's,
+ * socket's or anonymous inode's kind (with a number of the pipe's or socket's own), /dev/null for the standard streams an
+ * app's process has; -1 with ENOENT for a number that is no open descriptor, which has no link. Apps read it to know what
+ * they opened: MT Manager's protection library opens its own APK by a system call of its own and reads that descriptor's
+ * link to see that it is the APK the package manager names; with EINVAL, the answer for every link but the executable's,
+ * it registered none of its native methods, and the first of its classes whose static initialiser is one ended the app
+ * (issue #36).
+ */
+static gssize fd_link(int fd, char *buf, size_t n)
+{
+    char made[64];
+    const char *text = NULL;
+    size_t len;
+    gobj *o = fd_get(fd);
+    if (!o) {
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
+    switch (o->type) {
+    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: text = o->path; break;
+    case OBJ_RANDOM: text = "/dev/urandom"; break;
+    case OBJ_PIPE_R: case OBJ_PIPE_W:
+        snprintf(made, sizeof(made), "pipe:[%u]", (unsigned)(((mg_addr)o->pipe >> 4) & 0x7fffffff));
+        text = made;
+        break;
+    case OBJ_EVENT: text = "anon_inode:[eventfd]"; break;
+    case OBJ_EPOLL: text = "anon_inode:[eventpoll]"; break;
+    case OBJ_TIMER: text = "anon_inode:[timerfd]"; break;
+    case OBJ_INOTIFY: text = "anon_inode:inotify"; break;
+    case OBJ_EXT:
+        if (o->ops && o->ops->file_type == 0140000u) {
+            snprintf(made, sizeof(made), "socket:[%u]", (unsigned)(((mg_addr)o->ext >> 4) & 0x7fffffff));
+            text = made;
+        }
+        break;
+    default: break;
+    }
+    if (!text) text = "/dev/null";
+    len = strlen(text);
+    if (len > n) len = n;
+    memcpy(buf, text, len);
+    fd_put(o);
+    return (gssize)len;
+}
+
 static gssize g_readlink(const char *path, char *buf, size_t n)
 {
+    int fd;
+    /* A descriptor's link in /proc/self/fd (fd_link). */
+    if (path && !strncmp(path, "/proc/", 6) && strstr(path, "/fd/") && (fd = fd_link_number(path)) >= 0) return fd_link(fd, buf, n);
     /* The one link code reads: its own executable, the zygote of the ABI's width. */
     if (is_exe_link(path)) {
         const char *exe = MG_GUEST_LP64 ? "/system/bin/app_process64" : "/system/bin/app_process32";

@@ -134,6 +134,9 @@ static struct {
      */
     char *picked[MAX_PICKED];
     int npicked;
+    /* The requests of folders asked of the shell (Native_pick), whose answer is a path, not a file's name: their ids, a ring. */
+    unsigned folder_picks[MAX_PICKED];
+    int nfolder_picks;
     volatile i32 keyboard_height;      /* pixels of the surface's bottom the keyboard covers */
     volatile i32 enter_newline;        /* the field the keyboard was last shown for takes Enter as a new line */
     /* The battery as the app was last told of it by a broadcast (at the start: as it was then), and the core's count of its changes at that time. */
@@ -1275,14 +1278,15 @@ static const char *extension_of(const char *name)
 }
 
 /*
- * pick(id, kind, types, multiple, max, folder, durationS, quality, start): the phone's picker of files or its camera, for
- * megler.Pickers (megler_system_host.pick, megler_pick_request): `folder` is the request's folder as the app sees it, which
- * the shell is given as a host path. True when the shell will answer (megler_pick_done); false when it will not, or there
- * is nothing here that picks -- the app hears RESULT_CANCELED then. What was asked is said in the log; no name of a file.
+ * pick(id, kind, types, multiple, max, folder, durationS, quality, start, initial): the phone's picker of files or of a
+ * folder, or its camera, for megler.Pickers (megler_system_host.pick, megler_pick_request): `folder` is the request's folder
+ * as the app sees it, which the shell is given as a host path; `initial` where a folder picker opens. True when the shell
+ * will answer (megler_pick_done); false when it will not, or there is nothing here that picks -- the app hears
+ * RESULT_CANCELED then. What was asked is said in the log; no name of a file or a folder.
  */
 N(Native_pick)
 {
-    static const char *const kinds[] = { "files", "a photo", "a video" };
+    static const char *const kinds[] = { "files", "a photo", "a video", "a folder" };
     const megler_system_host *s = &J.config->system;
     megler_pick_request r;
     char *host, *types, more[64] = "";
@@ -1290,7 +1294,7 @@ N(Native_pick)
     bool ok = false;
     memset(&r, 0, sizeof(r));
     r.id = (unsigned)c->args[0].i;
-    r.kind = c->args[1].i >= MEGLER_PICK_FILES && c->args[1].i <= MEGLER_PICK_VIDEO ? c->args[1].i : MEGLER_PICK_FILES;
+    r.kind = c->args[1].i >= MEGLER_PICK_FILES && c->args[1].i <= MEGLER_PICK_FOLDER ? c->args[1].i : MEGLER_PICK_FILES;
     r.types = c->args[2].l ? text_of(c->args[2].l) : "";
     r.multiple = c->args[3].i != 0;
     r.max = c->args[4].i > 0 ? c->args[4].i : 0;
@@ -1299,12 +1303,22 @@ N(Native_pick)
     r.duration_s = c->args[6].i > 0 ? c->args[6].i : 0;
     r.quality = c->args[7].i >= 0 && c->args[7].i <= 1 ? c->args[7].i : -1;
     r.start = c->args[8].i >= MEGLER_PICK_START_DOCUMENTS && c->args[8].i <= MEGLER_PICK_START_MUSIC ? c->args[8].i : MEGLER_PICK_START_DOCUMENTS;
+    r.initial = r.kind == MEGLER_PICK_FOLDER && c->args[9].l ? text_of(c->args[9].l) : "";
+    if (r.kind == MEGLER_PICK_FOLDER) {
+        /* (its answer is a path, which mg_java_picked takes from the shell for this request alone) */
+        mg_lock_acquire(&J.lock);
+        J.folder_picks[J.nfolder_picks++ % MAX_PICKED] = r.id;
+        mg_lock_release(&J.lock);
+    }
     /* (The types on one line, for the log.) */
     types = mg_strdup(r.types[0] ? r.types : "any type");
     for (i = 0; types[i]; i++)
         if (types[i] == '\n') types[i] = types[i + 1] ? ' ' : 0;
     if (host && s->pick) ok = s->pick(s->user, &r);
-    if (r.kind == MEGLER_PICK_FILES) {
+    if (r.kind == MEGLER_PICK_FOLDER) {
+        mg_info("java: the app asks for the phone's picker (request %u): a folder%s%s", r.id, r.initial[0] ? ", opening in one it names" : "",
+                ok ? "" : s->pick ? ": the shell will not show one" : ": nothing here picks folders");
+    } else if (r.kind == MEGLER_PICK_FILES) {
         if (r.multiple && r.max) snprintf(more, sizeof(more), ", at most %d", r.max);
         mg_info("java: the app asks for the phone's picker (request %u): %s of %s%s%s", r.id, r.multiple ? "several files" : "a file", types, more,
                 ok ? "" : s->pick ? ": the shell will not show one" : ": nothing here picks files");
@@ -3378,11 +3392,26 @@ void mg_java_picked(unsigned id, int status, int count, const char *const *names
     static const char *const said[] = { "", "the user backed out", "Windows could not" };
     char *item, *exts, files[32] = "";
     int i, kept = 0;
-    bool queued = false;
+    bool queued = false, folder = false;
     if (status < MEGLER_PICK_OK || status > MEGLER_PICK_FAILED) status = MEGLER_PICK_FAILED;
     if (status != MEGLER_PICK_OK || count < 0 || !names) count = 0;
+    mg_lock_acquire(&J.lock);
+    for (i = 0; i < MAX_PICKED && i < J.nfolder_picks; i++) folder = folder || J.folder_picks[i] == id;
+    mg_lock_release(&J.lock);
     item = mg_sprintf("%u\n%d\n", id, status);
     exts = mg_strdup("");
+    if (folder && count > 0) {
+        /* A folder's path under /sdcard (MEGLER_PICK_FOLDER): one, relative, with no part that leaves the storage; said as "a folder". */
+        const char *path = names[0];
+        bool fine = path && path[0] && path[0] != '/' && !strchr(path, '\\') && !strchr(path, '\n') && !strstr(path, "..");
+        if (fine) {
+            char *more = mg_sprintf("%s%s\n", item, path);
+            free(item);
+            item = more;
+            kept = 1;
+        }
+        count = 0;
+    }
     for (i = 0; i < count; i++) {
         const char *name = names[i];
         char *more;
@@ -3402,7 +3431,7 @@ void mg_java_picked(unsigned id, int status, int count, const char *const *names
         item = mg_sprintf("%u\n%d\n", id, MEGLER_PICK_FAILED);
         status = MEGLER_PICK_FAILED;
     }
-    if (status == MEGLER_PICK_OK) snprintf(files, sizeof(files), "%d file%s: ", kept, kept == 1 ? "" : "s");
+    if (status == MEGLER_PICK_OK) snprintf(files, sizeof(files), folder ? "a folder" : "%d file%s: ", kept, kept == 1 ? "" : "s");
     if (!java_runs()) {
         mg_info("java: the phone's answer to request %u came while no Java app runs: dropped", id);
         free(item);

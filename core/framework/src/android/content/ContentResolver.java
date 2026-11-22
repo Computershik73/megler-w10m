@@ -31,6 +31,8 @@ public class ContentResolver {
         if (p != null) return megler.Callers.through(p);
         if ("settings".equals(a)) return megler.SettingsProvider.INSTANCE;
         if ("downloads".equals(a)) return megler.Downloads.INSTANCE;
+        /* the phone's shared storage as Android's documents provider of it (megler.ExternalStorage: the trees of folders picked) */
+        if (megler.ExternalStorage.AUTHORITY.equals(a)) return megler.ExternalStorage.provider();
         /* the photos, videos and sounds of the shared storage, MediaStore's (megler.MediaProvider) */
         if ("media".equals(a)) return megler.MediaProvider.INSTANCE;
         /* the phone's text messages and calls that came while the app ran (megler.Phone) */
@@ -220,10 +222,10 @@ public class ContentResolver {
         if (at.size() >= changed.size()) return !(descendants && (flags & NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS) != 0);   /* at it, or below it */
         return descendants;                                                                                            /* above it */
     }
-    public void takePersistableUriPermission(Uri u, int flags) {}
-    public void releasePersistableUriPermission(Uri u, int flags) {}
-    public java.util.List<UriPermission> getPersistedUriPermissions() { return new ArrayList<>(); }
-    public static final class UriPermission {}
+    /* The URI permissions the app keeps from one run to the next, as Android's activity manager keeps them (megler.UriGrants). */
+    public void takePersistableUriPermission(Uri u, int flags) { megler.UriGrants.take(u, flags); }
+    public void releasePersistableUriPermission(Uri u, int flags) { megler.UriGrants.release(u, flags); }
+    public java.util.List<android.content.UriPermission> getPersistedUriPermissions() { return megler.UriGrants.list(); }
     // Syncs: the app's own sync adapters, run by megler.Syncs (the stubs said sync was off and could not be turned on: Gmail).
     public static void requestSync(android.accounts.Account a, String authority, Bundle extras) { megler.Syncs.request(a, authority, extras); }
     public static void requestSyncAsUser(android.accounts.Account a, String authority, int user, Bundle extras) { megler.Syncs.request(a, authority, extras); }

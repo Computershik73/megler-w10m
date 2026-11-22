@@ -31,6 +31,12 @@ import java.util.List;
  * empty reply would: false, 0, null, an empty list. A List answered where the interface says ParceledListSlice is made one.
  * The interface's Stub.asInterface finds the local interface and calls it directly, as it does in the service's own
  * process.
+ *
+ * The package service's (IPackageManager, "package") is every app's, as on Android, where any app may call it: Megler's
+ * framework declares that interface itself (android.content.pm.IPackageManager: Android 9's methods, and the forms with long
+ * flags of Android 13 and later, which Packages answers too), and an app that reads its own signature through it -- MT
+ * Manager's protection library, from its JNI_OnLoad (issue #36) -- is told the package manager's answer: the APK's real
+ * certificates.
  */
 public final class PlatformInterfaces {
     private PlatformInterfaces() {}
@@ -209,6 +215,43 @@ public final class PlatformInterfaces {
         public PackageInfo getPackageInfo(String pkg, int flags, int user) {
             try { return pm().getPackageInfo(pkg, flags); } catch (PackageManager.NameNotFoundException e) { return null; }
         }
+        public PackageInfo getPackageInfoVersioned(android.content.pm.VersionedPackage p, int flags, int user) { return p == null ? null : getPackageInfo(p.getPackageName(), flags, user); }
+        public String getInstallerPackageName(String pkg) {
+            try { return pm().getInstallerPackageName(pkg); } catch (IllegalArgumentException e) { return null; }
+        }
+        public android.content.pm.InstallSourceInfo getInstallSourceInfo(String pkg) {
+            try { return pm().getInstallSourceInfo(pkg); } catch (PackageManager.NameNotFoundException e) { return null; }
+        }
+        public android.content.pm.InstallSourceInfo getInstallSourceInfo(String pkg, int user) { return getInstallSourceInfo(pkg); }
+        public int checkSignatures(String a, String b) { return pm().checkSignatures(a, b); }
+        public android.content.pm.ProviderInfo getProviderInfo(ComponentName c, int flags, int user) {
+            try { return pm().getProviderInfo(c, flags); } catch (PackageManager.NameNotFoundException e) { return null; }
+        }
+        public android.content.pm.ProviderInfo resolveContentProvider(String authority, int flags, int user) { return pm().resolveContentProvider(authority, flags); }
+        public android.content.pm.ResolveInfo resolveService(Intent i, String type, int flags, int user) { return pm().resolveService(i, flags); }
+        public List<android.content.pm.ResolveInfo> queryIntentContentProviders(Intent i, String type, int flags, int user) { return pm().queryIntentContentProviders(i, flags); }
+        /*
+         * Android 13 and later: the same with their flags as a long (IPackageManager declares both forms). The flags of the
+         * int forms are what these give; Android 13's higher ones are not asked of the package manager.
+         */
+        public PackageInfo getPackageInfo(String pkg, long flags, int user) { return getPackageInfo(pkg, (int) flags, user); }
+        public PackageInfo getPackageInfoVersioned(android.content.pm.VersionedPackage p, long flags, int user) { return getPackageInfoVersioned(p, (int) flags, user); }
+        public int getPackageUid(String pkg, long flags, int user) { return getPackageUid(pkg, (int) flags, user); }
+        public ApplicationInfo getApplicationInfo(String pkg, long flags, int user) { return getApplicationInfo(pkg, (int) flags, user); }
+        public ActivityInfo getActivityInfo(ComponentName c, long flags, int user) { return getActivityInfo(c, (int) flags, user); }
+        public ActivityInfo getReceiverInfo(ComponentName c, long flags, int user) { return getReceiverInfo(c, (int) flags, user); }
+        public ServiceInfo getServiceInfo(ComponentName c, long flags, int user) { return getServiceInfo(c, (int) flags, user); }
+        public android.content.pm.ProviderInfo getProviderInfo(ComponentName c, long flags, int user) { return getProviderInfo(c, (int) flags, user); }
+        public android.content.pm.ResolveInfo resolveIntent(Intent i, String type, long flags, int user) { return resolveIntent(i, type, (int) flags, user); }
+        public android.content.pm.ResolveInfo resolveService(Intent i, String type, long flags, int user) { return resolveService(i, type, (int) flags, user); }
+        public List<android.content.pm.ResolveInfo> queryIntentActivities(Intent i, String type, long flags, int user) { return queryIntentActivities(i, type, (int) flags, user); }
+        public List<android.content.pm.ResolveInfo> queryIntentReceivers(Intent i, String type, long flags, int user) { return queryIntentReceivers(i, type, (int) flags, user); }
+        public List<android.content.pm.ResolveInfo> queryIntentServices(Intent i, String type, long flags, int user) { return queryIntentServices(i, type, (int) flags, user); }
+        public List<android.content.pm.ResolveInfo> queryIntentContentProviders(Intent i, String type, long flags, int user) { return queryIntentContentProviders(i, type, (int) flags, user); }
+        public List<PackageInfo> getInstalledPackages(long flags, int user) { return getInstalledPackages((int) flags, user); }
+        public List<ApplicationInfo> getInstalledApplications(long flags, int user) { return getInstalledApplications((int) flags, user); }
+        public android.content.pm.ProviderInfo resolveContentProvider(String authority, long flags, int user) { return resolveContentProvider(authority, (int) flags, user); }
+        public List<PackageInfo> getPackagesHoldingPermissions(String[] permissions, long flags, int user) { return getPackagesHoldingPermissions(permissions, (int) flags, user); }
         public List<ApplicationInfo> getInstalledApplications(int flags, int user) { return pm().getInstalledApplications(flags); }
         public List<PackageInfo> getInstalledPackages(int flags, int user) { return pm().getInstalledPackages(flags); }
         /** The packages that ask for any of those permissions (the special app access screens). */

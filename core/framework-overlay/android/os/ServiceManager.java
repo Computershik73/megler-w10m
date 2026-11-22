@@ -24,7 +24,8 @@ package android.os;
  * that stands for the service -- the same one each time, its interface's descriptor, alive, with no local interface (as a
  * binder of another process has none), and every transaction refused (Binder.onTransact's false, nothing in the reply), as a
  * service refuses a code it does not know. An app that goes on to the interface's stub (IWindowManager.Stub.asInterface)
- * finds no such class here, ClassNotFoundException, which such code catches, as it did before this class was there; Sui's
+ * finds no such class here, ClassNotFoundException, which such code catches, as it did before this class was there -- but
+ * for the package service's, whose interface every app has and gets answered, as on Android (PACKAGE); Sui's
  * transaction on the binder brings no binder back, and Sui is not there. Any other name is a service that is not there, as
  * a service missing on a phone is: getService and checkService answer null, getServiceOrThrow throws
  * ServiceNotFoundException. listServices lists the platform's names; services added are not kept.
@@ -89,6 +90,15 @@ public final class ServiceManager {
         { "window", "android.view.IWindowManager" },
     };
 
+    /*
+     * The package service's interface, which every app gets answered in its process (megler.PlatformInterfaces), as on Android
+     * where any app may call it: IPackageManager.Stub.asInterface(getService("package")) is the package manager's own answers
+     * -- the phone's apps, the app's real certificates -- and ActivityThread.getPackageManager the same. MT Manager's protection
+     * library reads the app's signature so in its JNI_OnLoad, and registered none of its native methods without the interface
+     * (issue #36).
+     */
+    private static final String PACKAGE = "android.content.pm.IPackageManager";
+
     /** The binders given so far, one a name. */
     private static final java.util.HashMap<String, IBinder> sGiven = new java.util.HashMap<>();
 
@@ -100,8 +110,9 @@ public final class ServiceManager {
             if (b != null) return b;
             for (String[] s : SERVICES) {
                 if (s[0].equals(name)) {
-                    // (For an app of the platform's own, the interface answered in the process: megler.PlatformInterfaces.)
-                    b = megler.Native.platformApp() ? megler.PlatformInterfaces.binder(s[1]) : new Binder(s[1]);
+                    // (For an app of the platform's own, the interface answered in the process: megler.PlatformInterfaces. And the
+                    // package service's for every app, as Android gives it: PACKAGE.)
+                    b = megler.Native.platformApp() || PACKAGE.equals(s[1]) ? megler.PlatformInterfaces.binder(s[1]) : new Binder(s[1]);
                     sGiven.put(name, b);
                     return b;
                 }

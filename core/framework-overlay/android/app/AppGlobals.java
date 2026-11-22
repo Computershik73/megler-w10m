@@ -1,15 +1,15 @@
 // Overlay of core/framework/src/android/app/AppGlobals.java (tools/build-framework.sh).
 // It differs in getPackageManager, Android's hidden way to the package manager's interface (IPackageManager), which an app of
 // the platform's own calls: Android's own Settings (AOSP 9, which Megler's package carries) lists the phone's apps through it
-// (SettingsLib's ApplicationsState) and ended on NoSuchMethodError at its Apps & notifications screen. Everything else is the
-// original's.
+// (SettingsLib's ApplicationsState) and ended on NoSuchMethodError at its Apps & notifications screen. Any other app has it
+// too, as on Android (android.os.ServiceManager: MT Manager's protection library). Everything else is the original's.
 package android.app;
 
 /** The hidden AppGlobals: the process's Application and package name. */
 public class AppGlobals {
     public static Application getInitialApplication() { return ActivityThread.currentApplication(); }
     public static String getInitialPackage() { return ActivityThread.currentPackageName(); }
-    /** The package manager's hidden interface: for an app of the platform's own, megler.PlatformInterfaces'; null for any other. */
+    /** The package manager's hidden interface: megler.PlatformInterfaces' answers, the package service binder's (every app's). */
     public static android.content.pm.IPackageManager getPackageManager() {
         return (android.content.pm.IPackageManager) megler.PlatformInterfaces.service("package");
     }
