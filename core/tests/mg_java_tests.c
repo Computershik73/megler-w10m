@@ -1050,6 +1050,22 @@ static MEGLER_CB bool system_install(void *user, const char *host_path, const ch
             fclose(f);
         }
         free(path);
+    } else if (!strncmp(name, "adbtest-", 8)) {
+        /* An APK `adb install` sent a test app's daemon (docs/ADB.md, pm install; named so by whoever runs adb against it):
+           installed, among the phone's apps at its version, as Megler's installer puts it. */
+        mg_apk_info *info = (mg_apk_info *)mg_alloc(sizeof(*info));
+        if (mg_apk_read_info(host_path, info) && info->package[0]) {
+            char *path = mg_sprintf("%s/apps.txt", phone_apps_fixture());
+            FILE *f = fopen(path, "ab");
+            if (f) {
+                fprintf(f, "%s\t%s.Main\t%s\t%s\t%d\n", info->package, info->package, info->label[0] ? info->label : info->package,
+                        info->version_name[0] ? info->version_name : "1", info->version_code);
+                fclose(f);
+            }
+            free(path);
+        }
+        mg_apk_info_free(info);
+        free(info);
     }
     return true;
 }

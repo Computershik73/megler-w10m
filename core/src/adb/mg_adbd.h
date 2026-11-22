@@ -41,6 +41,13 @@ typedef struct mg_adbd_options {
      * there) nothing listens, and a connection there was is ended. NULL: always on (the tests).
      */
     const char *enabled_file;
+    /*
+     * The shell's installer (megler_system_host.install_apk): an APK at a host path, by its name, for `pm install` (adb
+     * install). True when the shell took it; the app is installed when apps.txt has it at the APK's version, or not when
+     * installs/<name>.txt of the apps folder says why. NULL: pm install says there is no installer.
+     */
+    bool (*install_apk)(void *user, const char *host_path, const char *name);
+    void *install_user;
 } mg_adbd_options;
 
 /* Starts the daemon with these options (copied). False when it runs already or could not start a thread. */
@@ -50,7 +57,8 @@ bool mg_adbd_start(const mg_adbd_options *options);
  * file adb/enabled in the shared folder (its text `usb` for loopback alone), or the app's flag `adbd` -- with the shell's
  * question for a new key (megler_system_host.adb_key). Nothing where it is off.
  */
-void mg_adbd_start_for_app(const char *package, const char *apps_dir, int (*ask_key)(void *user, const char *fingerprint, const char *comment), void *ask_user);
+void mg_adbd_start_for_app(const char *package, const char *apps_dir, int (*ask_key)(void *user, const char *fingerprint, const char *comment), void *ask_user,
+                           bool (*install_apk)(void *user, const char *host_path, const char *name), void *install_user);
 /* adb_enabled was written in this process (megler.Native.adbSettingsChanged): looked at again at once. */
 void mg_adbd_setting_changed(void);
 /* "Revoke USB debugging authorizations": the allowed keys forgotten, every connection ended. */

@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../apk/mg_apk.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../run/mg_run.h"
@@ -924,12 +925,110 @@ static void pm_list_one(const char *package, void *user)
     else OUT("package:%s\n", package);
 }
 
+/* The version code apps.txt has for a package: its fifth field; -1 where the app is not there. */
+static long listed_version(const char *apps_dir, const char *package)
+{
+    char *path = mg_sprintf("%s/apps.txt", apps_dir), *line, *next;
+    size_t size = 0, n = strlen(package);
+    u8 *data = mg_file_read_all(path, &size);
+    long version = -1;
+    free(path);
+    for (line = (char *)data; line && *line && version < 0; line = next) {
+        int field;
+        const char *p = line;
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (strncmp(line, package, n) || line[n] != '\t') continue;
+        for (field = 0; field < 4 && p; field++) {
+            p = strchr(p, '\t');
+            if (p) p++;
+        }
+        version = p ? strtol(p, NULL, 10) : 0;
+    }
+    free(data);
+    return version;
+}
+
+/*
+ * pm install [-r -t -d -g] <file> (adb install pushes the APK to /data/local/tmp and asks for this, the device having no
+ * `cmd`): the APK handed to Megler's installer as an app hands one, and the answer waited for as long as the installer
+ * takes -- on Windows 10 Mobile it makes a package for the app (minutes), and Megler may ask the user first. "Success" once
+ * the phone's apps (apps.txt) have it at the APK's version; "Failure [...]" with what the installer wrote of it.
+ */
+static int pm_install(sh *S, const char *arg)
+{
+    const mg_adbd_options *o = adb_options();
+    char *h = host_or_say(S, "pm install", arg), *said = NULL, *name;
+    mg_apk_info *info;
+    u64 started = mg_time_realtime_ns(), now_ns = mg_time_monotonic_ns(), until = now_ns + 1200000000000ull, settled = now_ns + 10000000000ull;
+    long was;
+    int status = 1;
+    if (!h) return 1;
+    info = (mg_apk_info *)mg_alloc(sizeof(*info));
+    name = strrchr(h, '/') ? strrchr(h, '/') + 1 : h;
+    if (!mg_apk_read_info(h, info) || !info->package[0]) {
+        OUT("Failure [INSTALL_FAILED_INVALID_APK: %s]\n", info->error[0] ? info->error : "not an APK");
+    } else if (!o->install_apk || !o->apps_dir) {
+        OUT("Failure [INSTALL_FAILED_INTERNAL_ERROR: Megler's installer cannot be reached from this process]\n");
+    } else {
+        was = listed_version(o->apps_dir, info->package);
+        mg_info("adb: pm install of %s (%s, version %d), handed to Megler's installer", name, info->package, info->version_code);
+        if (!o->install_apk(o->install_user, h, name)) {
+            OUT("Failure [INSTALL_FAILED_ABORTED: Megler's installer did not take it]\n");
+        } else {
+            char *record = mg_sprintf("%s/installs/%s.txt", o->apps_dir, name);
+            for (;;) {
+                long now = listed_version(o->apps_dir, info->package);
+                mg_stat st;
+                /* (An APK of the version the phone has already changes nothing there: ten seconds with no failure said is its success.) */
+                if (now >= info->version_code && (now != was || mg_time_monotonic_ns() > settled)) {
+                    OUT("Success\n");
+                    status = 0;
+                    break;
+                }
+                if (mg_path_stat(record, &st, NULL) && st.mtime_ns >= (i64)started - 2000000000) {
+                    size_t size = 0;
+                    said = (char *)mg_file_read_all(record, &size);
+                    if (said) {
+                        /* "<when>\t<what>\t<why>": declined, incompatible, failed or busy. */
+                        char *what = strchr(said, '\t'), *why = what ? strchr(what + 1, '\t') : NULL;
+                        if (why) *why++ = 0;
+                        if (why) why[strcspn(why, "\r\n")] = 0;
+                        OUT("Failure [INSTALL_FAILED_%s: %s]\n", what ? (!strcmp(what + 1, "declined") ? "ABORTED" : !strcmp(what + 1, "incompatible")
+                                                                         ? "NO_MATCHING_ABIS" : "INTERNAL_ERROR") : "INTERNAL_ERROR", why ? why : "");
+                        break;
+                    }
+                }
+                if (mg_time_monotonic_ns() > until) {
+                    OUT("Failure [INSTALL_FAILED_INTERNAL_ERROR: no word from Megler's installer in twenty minutes]\n");
+                    break;
+                }
+                if (adb_out_gone(S->out)) break;
+                mg_sleep_ns(500000000ull);
+            }
+            free(record);
+        }
+    }
+    mg_apk_info_free(info);
+    free(info);
+    free(said);
+    free(h);
+    return status;
+}
+
 static int c_pm(sh *S, int argc, char **argv)
 {
     pm_list l;
     int i;
     memset(&l, 0, sizeof(l));
     l.S = S;
+    if (argc > 2 && !strcmp(argv[1], "install")) {
+        for (i = 2; i < argc - 1; i++) {
+            /* -r -t -d -g, and those that take a word: what an install on Megler is, is the installer's. */
+            if (!strcmp(argv[i], "-i") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--install-location") || !strcmp(argv[i], "-S")) i++;
+        }
+        return pm_install(S, argv[argc - 1]);
+    }
     if (argc > 2 && !strcmp(argv[1], "list") && !strcmp(argv[2], "packages")) {
         for (i = 3; i < argc; i++) {
             if (argv[i][0] == '-') {

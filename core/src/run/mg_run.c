@@ -741,6 +741,13 @@ static int ask_adb_key(void *user, const char *fingerprint, const char *comment)
     }
 }
 
+/* adb install's APK handed to the shell's installer, as an app hands one (megler_system_host.install_apk). */
+static bool install_for_adb(void *user, const char *host_path, const char *name)
+{
+    (void)user;
+    return g_config.system.install_apk && g_config.system.install_apk(g_config.system.user, host_path, name);
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -843,7 +850,7 @@ bool mg_run_start(const megler_run_config *config)
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
     /* adb's daemon (docs/ADB.md), which listens while USB debugging is on: the app's files are in place, its code not started yet. */
-    mg_adbd_start_for_app(info.package, g_config.apps_dir, ask_adb_key, NULL);
+    mg_adbd_start_for_app(info.package, g_config.apps_dir, ask_adb_key, NULL, install_for_adb, NULL);
 
     mg_guest_exit_hook = on_guest_exit;
     mg_core_set_crash_hook(on_crash);

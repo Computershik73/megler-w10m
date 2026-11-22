@@ -928,7 +928,8 @@ void mg_adbd_stop(void)
 
 /* ------------------------------------------------------------------------------------------------------ for megler_run */
 
-void mg_adbd_start_for_app(const char *package, const char *apps_dir, int (*ask_key)(void *user, const char *fingerprint, const char *comment), void *ask_user)
+void mg_adbd_start_for_app(const char *package, const char *apps_dir, int (*ask_key)(void *user, const char *fingerprint, const char *comment), void *ask_user,
+                           bool (*install_apk)(void *user, const char *host_path, const char *name), void *install_user)
 {
     mg_adbd_options o;
     char *file;
@@ -941,6 +942,8 @@ void mg_adbd_start_for_app(const char *package, const char *apps_dir, int (*ask_
     o.package = package;
     o.apps_dir = apps_dir;
     o.enabled_file = file;
+    o.install_apk = install_apk;
+    o.install_user = install_user;
     mg_adbd_start(&o);
     free(file);
 }
