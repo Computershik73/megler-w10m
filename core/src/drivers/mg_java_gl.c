@@ -1638,7 +1638,8 @@ static bool shell_frame(gl_surf *s, layer *l, bool *shown, u64 *finished)
     paused = mg_egl_turn_pause();
     taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->share, s->width, s->height);
     mg_egl_turn_resume(paused);
-    if (s->mutex && !mg_egl_keyed_mutex(s->mutex, true))
+    /* (And ANGLE made to bind the surface to its device again, which Direct3D unbound with the mutex: mg_egl_keyed_mutex_back.) */
+    if (s->mutex && !mg_egl_keyed_mutex_back(s->mutex))
         mg_note_once("java: a surface's keyed mutex could not be taken back from the shell: what the app draws in it now is dropped");
     *shown = taken;
     return taken;
@@ -1974,7 +1975,7 @@ bool mg_java_gl_share_frame(void *display, void *pbuffer, mg_java_gl_share *shar
     paused = mg_egl_turn_pause();
     taken = g_shell->texture_frame(g_shell->user, id, share->handle, width, height);
     mg_egl_turn_resume(paused);
-    if (share->mutex && !mg_egl_keyed_mutex(share->mutex, true))
+    if (share->mutex && !mg_egl_keyed_mutex_back(share->mutex))
         mg_note_once("java: a surface's keyed mutex could not be taken back from the shell: what the app draws in it now is dropped");
     return taken;
 }

@@ -15,7 +15,8 @@
  * state draws, where ANGLE as gecko-w10m builds it ended the app at the second. Each picture is read back (glReadPixels) and
  * its pixels checked, and written as <scratch>/gles1-<level>-<scene>.bmp. At 9_3 the version-1 context must be of version
  * 1 (no fallback to 2: mg_egl.c, es1_on_es2) and ANGLE's renderer must say level_9_3. And a pbuffer's texture shared by its
- * handle, as the WebView's draw functor hands its pictures to the shell, at either level (gl1_shared).
+ * handle, as the WebView's draw functor hands its pictures to the shell, at either level (gl1_shared); and the pbuffer's
+ * next frames after the shell's copy, its keyed mutex let go of and taken back (gl1_taken_back).
  *
  * And, given a Mesa mode, the app's setting Graphics set to Mesa's freedreno where it cannot be had (megler_run_config.gles,
  * mg_egl.c's mesa_load), before anything of OpenGL ES is loaded: "mesa-missing", its DLLs not in the package (the scratch
@@ -1343,6 +1344,55 @@ static void gl1_shared(gl1_run *r, void *d, void *ctx, void *own_pb, bool level_
     if (pb565) destroy(d, pb565);
 }
 
+/*
+ * Frames drawn after the shell has copied one out of the pbuffer: the scenes' pbuffer's keyed mutex let go of and taken back
+ * between two frames, as the core does around the shell's copy (drivers/mg_java_gl.c, shell_frame), and the next frame drawn
+ * as an app draws it -- the whole of it cleared (glClear: ClearRenderTargetView, which names its target), then a quad drawn
+ * (which goes to what is bound as the device's render target) -- with nothing changed in between but the quad's colour.
+ * Taken back with the mutex alone, the second frame's quad is said (Direct3D unbinds the texture as the mutex is let go of,
+ * ANGLE does not know it, and the quad went nowhere: issues #26 and #41); taken back as the core takes it
+ * (mg_egl_keyed_mutex_back), the third frame's quad is there.
+ */
+static void gl1_taken_back(gl1_run *r, void *d, void *pb)
+{
+    const gl1 *f = r->f;
+    void *mutex = mg_egl_surface_mutex(d, pb);
+    u32 got, beside;
+    u64 t0, t1;
+    if (!mutex) {
+        gl1_say(r, "  (the scenes' pbuffer has no keyed mutex at %s: frames after the shell's copy were not tried)", r->level);
+        return;
+    }
+    gl1_begin(r, "after-copy-1");
+    f->Color4f(1, 0, 0, 1);
+    gl1_quad(f, 16, 16, 48, 48);
+    gl1_expect(r, GL1_SIZE / 2, GL1_SIZE / 2, RED);
+    gl1_end(r);
+    mg_egl_keyed_mutex(mutex, false);
+    gl1_check(r, mg_egl_keyed_mutex(mutex, true), "the pbuffer's keyed mutex was not taken back");
+    gl1_begin(r, "after-copy-2");
+    f->Color4f(0, 1, 0, 1);
+    gl1_quad(f, 16, 16, 48, 48);
+    got = gl1_pixel(r, GL1_SIZE / 2, GL1_SIZE / 2);
+    beside = gl1_pixel(r, 2, 2);
+    gl1_say(r, "  a frame after the shell's copy at %s, the mutex alone taken back: %08x in the quad (drawn 00ff00ff), %08x beside it (cleared 4080bfff)%s",
+            r->level, (unsigned)got, (unsigned)beside, gl1_near(got, GREEN, 3) ? "" : ": the quad went nowhere");
+    gl1_end(r);
+    mg_egl_keyed_mutex(mutex, false);
+    t0 = mg_time_monotonic_ns();
+    gl1_check(r, mg_egl_keyed_mutex_back(mutex), "the pbuffer's keyed mutex was not taken back as the core takes it");
+    t1 = mg_time_monotonic_ns();
+    gl1_begin(r, "after-copy-3");
+    f->Color4f(1, 1, 0, 1);
+    gl1_quad(f, 16, 16, 48, 48);
+    got = gl1_pixel(r, GL1_SIZE / 2, GL1_SIZE / 2);
+    gl1_say(r, "  a frame after the shell's copy at %s, taken back as the core takes it (%.3f ms): %08x in the quad (drawn ffff00ff)", r->level,
+            (double)(t1 - t0) / 1e6, (unsigned)got);
+    gl1_expect(r, GL1_SIZE / 2, GL1_SIZE / 2, YELLOW);
+    gl1_expect(r, 2, 2, BACKGROUND);
+    gl1_end(r);
+}
+
 /* The core's line of a fallback from Mesa (mg_egl.c, angle), caught as it is said. */
 static char g_mesa_line[600];
 static mg_log_sink g_mesa_was;
@@ -1553,6 +1603,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_variants(&r);
     gl1_map_text(&r);
     gl1_shared(&r, d, ctx, pb, level_9_3);
+    gl1_taken_back(&r, d, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
                 r.compared ? "" : " (there were none: run it without 9_3 first, into the same folder)");

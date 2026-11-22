@@ -683,8 +683,10 @@ version 1 made as ANGLE makes it, with a configuration alone (refused without
 one with `EGL_BAD_MATCH`), and in the runs whose shell refuses the frames
 ("readback") refused, as an EGL without OpenGL ES 1 refuses it; and every
 surface with a keyed mutex, as gecko-w10m's ANGLE gives every pbuffer, what is
-done with one that is not held dropped (docs/ARCHITECTURE.md, "Keyed
-mutexes"). Every Java app of the tests runs with it.
+done with one that is not held dropped, and so is a draw into one whose mutex
+was let go of since its context was made current on it or a framebuffer bound,
+as Direct3D unbinds it then and ANGLE does not know (docs/ARCHITECTURE.md,
+"Keyed mutexes"). Every Java app of the tests runs with it.
 
 **The natives, called as the runtime calls them** (`core/tests/mg_gl_tests.c`,
 in both suites on both hosts; 86 checks on libcore, 67 on the built-in

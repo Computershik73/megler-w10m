@@ -75,7 +75,7 @@ would be called with the wrong convention without a word from the compiler
 | `tools/desktop-stubs.py` | from the ELF's own symbols: a stub in Megler.exe for each function the core exports, jumping through a slot the loader fills, and the table of Megler.exe's functions the core imports |
 | `tools/abi-check.py` | what the core gives guest code -- every binding of bionic's and the NDK's names, 54 structures -- against the NDK's headers, for each of the four ABIs (0 differences) |
 | `tools/build-angle.py --arch x64\|x86\|arm64` | ANGLE for the processor, from gecko-w10m's sources and object directory (below, "OpenGL ES") |
-| `tools/gl-adapters.py` | `ndk/mg_gl_adapters.inc` from the NDK's EGL and GLES headers: an adapter from the guest's convention to ANGLE's for each entry point |
+| `tools/gl-adapters.py` | `ndk/mg_gl_adapters.inc` from the NDK's EGL and GLES headers and ANGLE's own: an adapter from the guest's convention to ANGLE's for each entry point |
 
 ## Guest code of the processor's own
 
@@ -427,7 +427,8 @@ caller; on x86_64 it is Microsoft's x64 convention. Guest code and the core
 call with Android's. So on those two every function of ANGLE's is given as an
 **adapter** (`ndk/mg_gl_adapters.c`): a function of the guest's convention
 that calls ANGLE's, typed `MG_GLAPI`. `tools/gl-adapters.py` writes one for
-each of the 1177 entry points of the NDK's headers (`mg_gl_adapters.inc`);
+each of the 1177 entry points of the NDK's headers and the 180 more of ANGLE's
+own, those of its own extensions among them (`mg_gl_adapters.inc`);
 `mg_egl.c`'s `angle()`, where every ANGLE function is found -- for guest
 imports and `dlsym`, `eglGetProcAddress`, the core's own calls and the Java
 natives -- gives the adapter, so nothing gets ANGLE's own. The seven functions
@@ -762,10 +763,7 @@ folder the package's access.
 
 ## What is left
 
-1. **OpenGL ES**: ARM64's ANGLE is built and not run. On x86_64 and x86 a
-   function of ANGLE's that none of the NDK's headers declares (an extension
-   of ANGLE's own) has no adapter and is "no such function", where the phone
-   gives it.
+1. **OpenGL ES**: ARM64's ANGLE is built and not run.
 2. **Go on x86_64**: its g, its system calls, its clock and its goroutines'
    stacks on pages its scavenger gave back are the core's now, and a
    library's exports run (above). A fault in Go's code is not given to its

@@ -45,7 +45,9 @@ typedef struct mg_gl_standin_stats {
     i32 refused_surfaces;              /* surfaces refused because a test asked for that (mg_gl_standin_refuse_surfaces) */
     float clear[4];                    /* the last clear colour */
     i32 largest_es;                    /* the newest version a context was made for */
-    i32 dropped;                       /* clears, draws and reads of a surface whose keyed mutex was not held: dropped */
+    i32 dropped;                       /* clears, draws and reads of a surface whose keyed mutex was not held: dropped; and draws
+                                          into one whose mutex was let go of since the context was made current on it, or a
+                                          framebuffer bound (Direct3D unbound it, ANGLE does not know) */
     i32 makes;                         /* eglMakeCurrent calls */
     i32 overlaps;                      /* glClear calls that came while another thread's was still in the stand-in */
     i32 stale;                         /* glClear calls of a context other than the one any thread made current last */

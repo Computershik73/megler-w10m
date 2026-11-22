@@ -5,6 +5,7 @@
  */
 #include "mg_gl_standin.h"
 
+#include <stddef.h>
 #include <stdio.h>
 
 #include "../src/host/mg_host.h"
@@ -31,6 +32,7 @@ typedef struct sb_surface {
     int w, h;
     u8 *px;                            /* R, G, B, A, rows bottom first */
     int km;                            /* its keyed mutex, as ANGLE's: 0 released (key 0), 1 held by this OpenGL ES, 2 by a shell */
+    u32 lets;                          /* how many times this OpenGL ES has let go of that mutex */
 } sb_surface;
 
 /* What this OpenGL ES does with a surface whose keyed mutex it does not hold: nothing, as Direct3D drops it. */
@@ -61,6 +63,14 @@ typedef struct sb_context {
     i32 fb, read_fb, pack_align, unpack_align;
     u32 error;
     sb_attr attr[MAX_VARS];
+    /*
+     * The surface its draws go to as the "device" has it bound, and how many times that surface's mutex had been let go of
+     * then. Direct3D unbinds a texture from the device's output as its keyed mutex is released, and ANGLE binds its
+     * framebuffer again only when the context is made current or a framebuffer is bound: a draw (not a clear, which names
+     * its target) into a surface let go of since is dropped, as ANGLE's went nowhere (issues #26 and #41).
+     */
+    const struct sb_surface *bound;
+    u32 bound_lets;
 } sb_context;
 
 typedef struct sb_var {
@@ -207,6 +217,7 @@ static unsigned e_KeyedMutex(void *mutex, int acquire)
     mg_lock_acquire(&g_lock);
     ok = acquire ? *km == 0 : *km == 1;
     if (ok) *km = acquire ? 1 : 0;
+    if (ok && !acquire) ((sb_surface *)((u8 *)km - offsetof(sb_surface, km)))->lets++;
     mg_lock_release(&g_lock);
     return ok;
 }
@@ -359,6 +370,10 @@ static MG_GLAPI unsigned e_MakeCurrent(void *d, void *draw, void *read, void *ct
     t_ctx = (sb_context *)ctx;
     t_surf = ctx ? (sb_surface *)draw : NULL;
     if (ctx) g_renderer = (sb_context *)ctx;
+    if (t_ctx) {
+        t_ctx->bound = t_surf;
+        t_ctx->bound_lets = t_surf ? t_surf->lets : 0;
+    }
     mg_lock_acquire(&g_lock);
     S.stats.makes++;
     mg_lock_release(&g_lock);
@@ -1001,6 +1016,9 @@ static MG_GLAPI void g_BindFramebuffer(u32 target, u32 fb)
     if (!t_ctx) return;
     if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) t_ctx->fb = (i32)fb;
     if (target == GL_FRAMEBUFFER || target == GL_READ_FRAMEBUFFER) t_ctx->read_fb = (i32)fb;
+    /* (A framebuffer bound: ANGLE binds its output again at the next draw.) */
+    t_ctx->bound = t_surf;
+    t_ctx->bound_lets = t_surf ? t_surf->lets : 0;
 }
 static MG_GLAPI void g_OneEnum(u32 v) { (void)v; }
 static MG_GLAPI void g_TwoEnums(u32 a, u32 b) { (void)a; (void)b; }
@@ -1123,7 +1141,7 @@ static MG_GLAPI void g_DrawArrays(u32 mode, i32 first, i32 count)
     i32 stride;
     u8 rgba[4] = { 255, 255, 255, 255 };
     if (!t_ctx || !t_surf) return;
-    if (!held(t_surf)) {
+    if (!held(t_surf) || t_ctx->bound != t_surf || t_ctx->bound_lets != t_surf->lets) {
         mg_lock_acquire(&g_lock);
         S.stats.dropped++;
         mg_lock_release(&g_lock);
@@ -1341,10 +1359,14 @@ INERT(48, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8
 INERT(52, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12)
 INERT(56, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13)
 INERT(60, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13, u32 a14)
+INERT(64, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13, u32 a14,
+       u32 a15)
+INERT(68, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13, u32 a14,
+       u32 a15, u32 a16)
 static void *const k_inert[] = {
     (void *)g_Inert0, (void *)g_Inert4, (void *)g_Inert8, (void *)g_Inert12, (void *)g_Inert16, (void *)g_Inert20, (void *)g_Inert24,
     (void *)g_Inert28, (void *)g_Inert32, (void *)g_Inert36, (void *)g_Inert40, (void *)g_Inert44, (void *)g_Inert48, (void *)g_Inert52,
-    (void *)g_Inert56, (void *)g_Inert60,
+    (void *)g_Inert56, (void *)g_Inert60, (void *)g_Inert64, (void *)g_Inert68,
 };
 static void *inert_for(const char *name)
 {
