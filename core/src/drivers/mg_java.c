@@ -145,7 +145,17 @@ static struct {
     /* The surface's change (mg_surface.seq) the app was last told of, by an EV_SURFACE event; and the orientation it last asked the shell for (-2: none yet). */
     u32 surface_seq;
     volatile i32 orientation;
+    /* Android's Display size (Settings.Secure display_density_forced, megler.Screen): the density the app is told in place of
+       the surface's, 0 for the surface's own (Native.setDensityDpi). */
+    volatile i32 forced_dpi;
 } J;
+
+/* The density the app is told: Display size's, else the surface's (160 where it says none). */
+static int told_dpi(const mg_surface *s)
+{
+    int forced = J.forced_dpi;
+    return forced > 0 ? forced : s->density_dpi > 0 ? s->density_dpi : 160;
+}
 
 static i32 bits_of(float f)
 {
@@ -673,7 +683,22 @@ N(Native_density)
 {
     mg_surface s;
     mg_run_surface(&s);
-    c->ret.f = (float)(s.density_dpi > 0 ? s.density_dpi : 160) / 160.0f;
+    c->ret.f = (float)told_dpi(&s) / 160.0f;
+}
+/* screenDpi(): the surface's own density, whatever Display size says (DisplayMetrics.DENSITY_DEVICE_STABLE, Display size's sizes). */
+N(Native_screenDpi)
+{
+    mg_surface s;
+    mg_run_surface(&s);
+    c->ret.i = s.density_dpi > 0 ? s.density_dpi : 160;
+}
+/* setDensityDpi(dpi): Display size's density from now on, 0 for the surface's own (megler.Screen); native code's AConfiguration too. */
+N(Native_setDensityDpi)
+{
+    mg_surface s;
+    J.forced_dpi = c->args[0].i > 0 ? c->args[0].i : 0;
+    mg_run_surface(&s);
+    mg_configuration_set(s.width, s.height, told_dpi(&s));
 }
 /* displayRotation(): Display.getRotation's Surface.ROTATION_0 to _270, which way up the surface is drawn. */
 N(Native_displayRotation)
@@ -848,7 +873,7 @@ static void surface_news(void)
     mg_run_surface(&s);
     if (s.seq == J.surface_seq) return;
     J.surface_seq = s.seq;
-    mg_configuration_set(s.width, s.height, s.density_dpi > 0 ? s.density_dpi : 160);
+    mg_configuration_set(s.width, s.height, told_dpi(&s));
     push_event(EV_SURFACE, (int)s.seq, 0, 0);
 }
 
@@ -1046,6 +1071,15 @@ N(Native_systemBars)
     if (b->wanted) b->wanted(b->user, c->args[0].i & (MEGLER_BAR_STATUS | MEGLER_BAR_NAVIGATION | MEGLER_BAR_LIGHT_STATUS));
 }
 
+/* keepScreenAwake(awake): whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake:
+   megler.PhoneSettings decides it as Android's power manager does). */
+N(Native_keepScreenAwake)
+{
+    const megler_display_host *d = &J.config->display;
+    bool awake = c->args[0].z != 0;
+    mg_info("java: the screen %s", awake ? "stays on while the app runs" : "may turn off: no window keeps it on and the last touch is older than Sleep's timeout");
+    if (d->keep_awake) d->keep_awake(d->user, awake);
+}
 /*
  * setBrightness(level): how bright the screen is to be while the app is in front, 0 to 1, or negative for the phone's own
  * (megler.h, megler_display_host.brightness): the window's screenBrightness or the level Android's Settings set, said by
@@ -1800,6 +1834,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "screenWidth", NULL, Native_screenWidth },
     { "megler/Native", "screenHeight", NULL, Native_screenHeight },
     { "megler/Native", "density", NULL, Native_density },
+    { "megler/Native", "screenDpi", NULL, Native_screenDpi },
+    { "megler/Native", "setDensityDpi", NULL, Native_setDensityDpi },
     { "megler/Native", "displayRotation", NULL, Native_displayRotation },
     { "megler/Native", "setContentView", NULL, Native_nothing },
     { "megler/Native", "pollInput", NULL, Native_pollInput },
@@ -1809,6 +1845,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "showKeyboardAgain", NULL, Native_showKeyboardAgain },
     { "megler/Native", "systemBars", NULL, Native_systemBars },
     { "megler/Native", "setBrightness", NULL, Native_setBrightness },
+    { "megler/Native", "keepScreenAwake", NULL, Native_keepScreenAwake },
     { "megler/Native", "mediaSessionState", NULL, Native_mediaSessionState },
     { "megler/Native", "installApk", NULL, Native_installApk },
     { "megler/Native", "launchApp", NULL, Native_launchApp },

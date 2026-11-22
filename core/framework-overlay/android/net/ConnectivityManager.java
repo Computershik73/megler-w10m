@@ -5,6 +5,9 @@
 // And the tethering's interfaces and their patterns (getTetherableUsbRegexs, getTetheredIfaces...): none, where they said
 // null. Android's own Settings (AOSP 9) names its hotspot and tethering item by which of them there are, and its Network &
 // internet ended on the null.
+// And setAirplaneMode, Android's ConnectivityService's (later Settings call it; Android 9's writes airplane_mode_on itself):
+// the phone's airplane mode as Megler can make it (megler.PhoneSettings: the switch every app's, the Wi-Fi and Bluetooth
+// radios off as it is written, the broadcast); it did nothing.
 package android.net;
 /** The network as the app sees it: always connected, over Wi-Fi (the phone's network is not watched). */
 public class ConnectivityManager {
@@ -297,7 +300,7 @@ public class ConnectivityManager {
     public void reserveNetwork(android.net.NetworkRequest p0, android.os.Handler p1, android.net.ConnectivityManager.NetworkCallback p2) {}
     public void setAcceptPartialConnectivity(android.net.Network p0, boolean p1, boolean p2) {}
     public void setAcceptUnvalidated(android.net.Network p0, boolean p1, boolean p2) {}
-    public void setAirplaneMode(boolean p0) {}
+    public void setAirplaneMode(boolean p0) { megler.PhoneSettings.setAirplaneMode(p0); }
     public void setAvoidUnvalidated(android.net.Network p0) {}
     public void setBackgroundDataSetting(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "BackgroundDataSetting", Boolean.valueOf(p0)); }
     public void setDataSaverEnabled(boolean p0) {}

@@ -592,6 +592,35 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty())
             for (Object o : mDisappearingChildren.toArray()) drawChild(c, (View) o, getDrawingTime());
         c.restoreToCount(save);
+        // Developer options' Show layout bounds (megler.PhoneSettings), as Android's ViewGroup.onDebugDraw draws them
+        if (megler.PhoneSettings.debugLayout()) meglerDebugDraw(c, kids, n);
+    }
+    private static android.graphics.Paint sDebugBounds, sDebugCorners;
+    /* Each child shown: its bounds in red, and its corners marked in blue, 8 dp long (Android's DEBUG_CORNERS_COLOR). */
+    private void meglerDebugDraw(Canvas c, View[] kids, int n) {
+        float dp = getResources().getDisplayMetrics().density;
+        if (sDebugBounds == null) {
+            android.graphics.Paint b = new android.graphics.Paint(), k = new android.graphics.Paint();
+            b.setStyle(android.graphics.Paint.Style.STROKE);
+            b.setColor(0xFFFF0000);
+            k.setStyle(android.graphics.Paint.Style.FILL);
+            k.setColor(0xFF3F7FFF);
+            sDebugBounds = b;
+            sDebugCorners = k;
+        }
+        sDebugBounds.setStrokeWidth(Math.max(1f, dp));
+        float len = 8 * dp, w = Math.max(1f, 2 * dp);
+        for (int i = 0; i < n; i++) {
+            View v = kids[i];
+            if (v == null || v.getVisibility() != VISIBLE) continue;
+            float l = v.getLeft(), t = v.getTop(), r = v.getRight() - 1, b = v.getBottom() - 1;
+            c.drawRect(l, t, r, b, sDebugBounds);
+            float cl = Math.min(len, (r - l) / 2), ct = Math.min(len, (b - t) / 2);
+            c.drawRect(l, t, l + cl, t + w, sDebugCorners); c.drawRect(l, t, l + w, t + ct, sDebugCorners);
+            c.drawRect(r - cl, t, r, t + w, sDebugCorners); c.drawRect(r - w, t, r, t + ct, sDebugCorners);
+            c.drawRect(l, b - w, l + cl, b, sDebugCorners); c.drawRect(l, b - ct, l + w, b, sDebugCorners);
+            c.drawRect(r - cl, b - w, r, b, sDebugCorners); c.drawRect(r - w, b - ct, r, b, sDebugCorners);
+        }
     }
     protected boolean drawChild(Canvas c, View child, long time) { child.drawFromParent(c, this); return false; }
     public long getDrawingTime() { return android.os.SystemClock.uptimeMillis(); }

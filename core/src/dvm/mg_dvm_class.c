@@ -1296,6 +1296,10 @@ static mg_dvm_method *nio_covariant(mg_dvm_class *c, const char *name, const cha
  * superclasses are asked, as for a method they inherit. A static method is that method itself; one called on an object is
  * a copy of it that is not static and not virtual: the registers of a call are the same (the object, then the
  * arguments), and a method that is not virtual is called as it is (do_invoke). NULL when there is none.
+ * The framework's own classes are asked too: an app of the platform's own (Android's Settings, AOSP 9) calls Android 9's
+ * hidden methods, and where a later Android changed one that Megler's class has as the later one -- BluetoothDevice's
+ * setAlias(String), boolean in Android 9 and int in Android 12 -- Java cannot declare both. The framework's DEX files
+ * are added once the runtime runs (mg_java.c), so they are not boot files; an app's own never are asked.
  */
 static mg_dvm_method *boot_member(mg_dvm_class *c, const char *name, const char *sig, bool want_static)
 {
@@ -1307,7 +1311,7 @@ static mg_dvm_method *boot_member(mg_dvm_class *c, const char *name, const char 
         mg_dvm_class *e;
         mg_dvm_method *m, *g;
         int i;
-        if (!k->dex || !k->dex->boot || k->dex->app || k->dex->scope != 0) continue;
+        if (!k->dex || k->dex->app || k->dex->scope != 0) continue;
         if ((size_t)snprintf(members, sizeof(members), "megler/members/%s", k->name) >= sizeof(members) || !mg_dvm_class_exists(members)) continue;
         e = mg_dvm_find_class(members);
         if (!e) return NULL;

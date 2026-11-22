@@ -192,6 +192,8 @@ public final class AppRunner {
         Manifest.read();
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
+        // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
+        PhoneSettings.started();
         Screen.started();
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
@@ -536,6 +538,12 @@ public final class AppRunner {
     static Activity ensureConfiguration(Activity a, int to) {
         android.content.res.Configuration was = a.meglerCurrentConfig(), now = Screen.configuration();
         if (was == null || a.isFinishing() || a.isDestroyed()) return a;
+        /* Developer options' Don't keep activities (megler.PhoneSettings): one that was stopped comes back made again from the
+           state it saved, as Android, which destroyed it as it stopped, makes it then. */
+        if (!a.meglerStarted() && PhoneSettings.dontKeepActivities()) {
+            android.util.Log.i("Megler", "Don't keep activities: " + a.getClass().getName() + " made again from its saved state as it comes back");
+            return relaunch(a, 0, to);
+        }
         int changes = Screen.changes(was, now);
         if (changes == 0) return a;
         int handled = a.meglerHandledChanges();
@@ -554,6 +562,11 @@ public final class AppRunner {
 
     /* What the shell was last told the app wants of the screen; -2: nothing yet. */
     private static int sOrientation = -2;
+    /** The orientation told again, auto-rotate having changed (megler.PhoneSettings). */
+    static void reorient() {
+        sOrientation = -2;
+        updateOrientation();
+    }
     /*
      * How the activity in front wants the screen held, told to the shell when it changes (Native.setOrientation, Android's
      * SCREEN_ORIENTATION_*): the top activity's android:screenOrientation or setRequestedOrientation, as Android's window
@@ -571,6 +584,8 @@ public final class AppRunner {
             want = o;
             break;
         }
+        // (as Android's window manager holds it with auto-rotate off: megler.PhoneSettings)
+        want = PhoneSettings.orientationFor(want);
         if (want == sOrientation) return;
         sOrientation = want;
         Native.setOrientation(want);
@@ -1023,6 +1038,7 @@ public final class AppRunner {
                     KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0);
                     // A media key (the phone's media controls send them) is the active media session's, as on Android;
                     // with none, it is the window's like any other key.
+                    PhoneSettings.input();
                     if (android.media.session.MediaSession.meglerMediaKey(ke)) continue;
                     if (!InputMethods.key(ke)) ViewRootDispatch.key(ke);
                     continue;
@@ -1033,6 +1049,8 @@ public final class AppRunner {
                 long eventTime = ev.length >= 1 + 6 * n
                         ? ((long) ev[time + 1] << 32) | (ev[time] & 0xffffffffL)
                         : SystemClock.uptimeMillis();
+                // (a touch: Sleep's timeout starts again, megler.PhoneSettings)
+                PhoneSettings.input();
                 touch(phase, id, x, y, eventTime);
             } catch (RuntimeException e) {
                 android.util.Log.e("Megler", "input threw", e);
@@ -1167,6 +1185,8 @@ public final class AppRunner {
         if (!pause) Permissions.forget();
         // and the apps' look (the night mode, the font size) as another app or the phone's theme may have changed it: the activities come back to it
         if (!pause) Look.check();
+        // and the phone's own settings another process changed meanwhile (auto-rotate)
+        if (!pause) PhoneSettings.check();
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();
@@ -1212,7 +1232,15 @@ public final class AppRunner {
         if (!a.meglerStarted()) { a.meglerRestart(); a.meglerStart(); }
         if (!a.isResumedMegler()) a.meglerResume();
     }
+    /** The fingers on the screen now, in screen pixels (x, y pairs into `out`): how many (Show taps, megler.ViewRoot). */
+    static int touchesNow(float[] out) {
+        int n = Math.min(down, out.length / 2);
+        for (int i = 0; i < n; i++) { out[2 * i] = xs[i]; out[2 * i + 1] = ys[i]; }
+        return n;
+    }
     private static void touch(int phase, int id, float x, float y, long now) {
+        if (PhoneSettings.showTouches()) ViewRoot.touchesChanged();
+        if (PhoneSettings.pointerLocation()) ViewRoot.pointerTrace(phase, id, x, y, now);
         int idx = -1;
         for (int i = 0; i < down; i++) if (ids[i] == id) idx = i;
         int action;

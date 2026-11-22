@@ -23,6 +23,7 @@ struct mg_voice {
     u32 frac;                          /* 16.16 fraction between that frame and the next */
     u32 step;                          /* source frames per output frame, 16.16 */
     float gain, gain_l, gain_r;
+    int stream;                        /* Android's stream (STREAM_*), whose gain the mix applies too */
     u32 played;
     u64 position;
     mg_voice_done_fn done;
@@ -33,6 +34,8 @@ struct mg_voice {
 
 static mg_lock g_lock = MG_LOCK_INIT;
 static mg_voice *g_voices;
+/* Each Android stream's volume as a gain (mg_audio_stream_gain): 1 until Android's Settings lowers one. */
+static float g_stream_gain[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
 static mg_thread *g_mixer;
 static bool g_host_open;
 /*
@@ -77,8 +80,8 @@ static u32 mix_voice(mg_voice *v, float *mix, int from, int frames)
             l += (nl - l) * t;
             r += (nr - r) * t;
         }
-        mix[i * 2] += l * v->gain * v->gain_l;
-        mix[i * 2 + 1] += r * v->gain * v->gain_r;
+        mix[i * 2] += l * v->gain * v->gain_l * g_stream_gain[v->stream];
+        mix[i * 2 + 1] += r * v->gain * v->gain_r * g_stream_gain[v->stream];
         v->frac += v->step;
         v->pos += v->frac >> 16;
         v->position += v->frac >> 16;
@@ -323,6 +326,7 @@ mg_voice *mg_voice_create(int rate, int channels, int bits, bool is_float)
     v->frame_bytes = (u32)(channels * bits / 8);
     v->step = (u32)(((u64)rate << 16) / MG_AUDIO_RATE);
     v->gain = v->gain_l = v->gain_r = 1.0f;
+    v->stream = 3;
     ensure_mixer();
     mg_lock_acquire(&g_lock);
     v->next = g_voices;
@@ -377,6 +381,14 @@ void mg_voice_set_gains(mg_voice *v, float left, float right)
 {
     v->gain_l = left < 0 ? 0 : left;
     v->gain_r = right < 0 ? 0 : right;
+}
+
+void mg_voice_set_stream(mg_voice *v, int stream) { v->stream = stream >= 0 && stream < 16 ? stream : 3; }
+
+void mg_audio_stream_gain(int stream, float gain)
+{
+    if (stream < 0 || stream >= 16) return;
+    g_stream_gain[stream] = gain < 0 ? 0 : gain > 1 ? 1 : gain;
 }
 
 void mg_voice_set_rate(mg_voice *v, int rate)

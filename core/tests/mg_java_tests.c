@@ -4694,6 +4694,15 @@ static int run_data(void)
                                          "ssl-certificate",
                                          /* And no spell checker enabled: an empty array, as a phone with none answers. */
                                          "spell-checkers",
+                                         /* And the phone's own settings, one store for every app: defaults, an app's write refused,
+                                            auto-rotate and the 24-hour format acted on. */
+                                         "phone-settings-store",
+                                         /* And the streams' volumes, the phone's for every app. */
+                                         "stream-volumes",
+                                         /* And Android's screen lock as its lock settings service keeps it. */
+                                         "lock-settings",
+                                         /* And the screen's own density where Display size chose none. */
+                                         "density-stable",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",
@@ -5666,7 +5675,7 @@ static int run_camera(void)
 static int run_bluetooth(void)
 {
     /* (First, as an app made for Android 14 has it: no android.test.base, which it does not ask for -- JUnit 3's Assert not there.) */
-    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "alias-name", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
+    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "alias-name", "alias-set", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
                                          "write-no-response", "write-old", "read", "rssi", "bond-on-demand", "unbond", "bond-asked", "disconnect",
                                          "dropped", "unreachable" };
     mg_bluetooth_standin_counts n;
@@ -5759,7 +5768,7 @@ static int run_nfc(void)
  */
 static int run_wifi(void)
 {
-    static const char *const steps[] = { "permission", "scan", "results", "copies", "second-scan", "joined", "connection", "parcel" };
+    static const char *const steps[] = { "permission", "scan", "results", "copies", "second-scan", "joined", "connection", "parcel", "saved" };
     char text[120];
     int at = -1, i;
     expect_line("I/WifiTest: onCreate", &at, 120);

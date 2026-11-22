@@ -31,6 +31,9 @@ public final class Native {
     public static native int screenWidth();
     public static native int screenHeight();
     public static native float density();
+    /** The surface's own density in dpi, whatever Display size says; and Display size's (0: the surface's own). */
+    public static native int screenDpi();
+    public static native void setDensityDpi(int dpi);
     public static native void startGL(Object view, Object renderer, int esVersion);
     public static native void requestRender();
     public static native void setContentView(Object view);
@@ -44,6 +47,8 @@ public final class Native {
     public static native int[] insets();
     public static native boolean nightMode();                // the phone is in dark mode                     // left, top, right, bottom of the screen the app must keep clear
     public static native void vibrate(long ms);
+    /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
+    public static native void keepScreenAwake(boolean awake);
     public static native void openUrl(String url);
     public static native void exit();
     /** The class scope of the service (Google Play services hosted here) whose thread threw it, else 0 (core: mg_java.c). */

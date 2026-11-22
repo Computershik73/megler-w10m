@@ -254,6 +254,7 @@ public final class ViewRoot implements ViewParent {
         fullRedraw("a window removed: " + windowName());
         boolean hadFocus = mHasFocus;
         sRoots.remove(this);
+        PhoneSettings.windowsChanged();
         if (sTouchTarget == this) sTouchTarget = null;
         // (one removed before its first frame was never attached, and is not detached)
         if (!mAttachPending) {
@@ -291,6 +292,7 @@ public final class ViewRoot implements ViewParent {
         if (mInLayout && same(mLp, lp)) return;
         if (mWatchAsks) asked("its window's parameters given" + (same(mLp, lp) ? " as they were" : ""));
         boolean looks = lp.type != mLp.type || lp.flags != mLp.flags || lp.format != mLp.format || lp.alpha != mLp.alpha || lp.dimAmount != mLp.dimAmount;
+        if (((lp.flags ^ mLp.flags) & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) PhoneSettings.windowsChanged();
         mLp.copyFrom(lp);
         mView.setLayoutParams(mLp);
         mLayoutRequested = true;
@@ -406,7 +408,26 @@ public final class ViewRoot implements ViewParent {
     public int windowX() { return mX; }
     public int windowY() { return mY; }
     public KeyEvent.DispatcherState keyDispatcherState() { return mKeyState; }
-    public void keepScreenOn(boolean on) {}
+    /* (a view's setKeepScreenOn: the screen's timeout looked at again, megler.PhoneSettings) */
+    public void keepScreenOn(boolean on) { PhoneSettings.windowsChanged(); }
+    /** Whether a window keeps the screen on: its FLAG_KEEP_SCREEN_ON, or a view of it shown with setKeepScreenOn, as Android's
+     *  window manager finds it. */
+    static boolean keepsScreenOn() {
+        for (ViewRoot r : new java.util.ArrayList<>(sRoots)) {
+            if (r.mRemoved || r.mOwnerStopped) continue;
+            if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0 || keepsOn(r.mView)) return true;
+        }
+        return false;
+    }
+    private static boolean keepsOn(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        if (v.getKeepScreenOn()) return true;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) if (keepsOn(g.getChildAt(i))) return true;
+        }
+        return false;
+    }
     /** All of the window is to be drawn again. */
     public void invalidate() { mDirtyAll = true; noteDirtier("the window", Float.MAX_VALUE); scheduleFrame(); }
     /** The whole window, for a view of it (one with an animation running: View.meglerDirty). */
@@ -1271,7 +1292,148 @@ public final class ViewRoot implements ViewParent {
             }
             c.restoreToCount(save);
         }
+        // Developer options' Show taps (megler.PhoneSettings): the fingers on the screen, over every window, as Android's
+        // input manager draws them
+        if (drew && PhoneSettings.showTouches()) drawTouches(c);
+        // and Pointer location's paths and numbers, as Android's PointerLocationView draws them
+        if (drew && PhoneSettings.pointerLocation()) drawPointerLocation(c, sw, sh);
         return drew;
+    }
+    private static Paint sTouchFill, sTouchRing;
+    private static final float[] sTouches = new float[32];
+    private static void drawTouches(Canvas c) {
+        int n = AppRunner.touchesNow(sTouches);
+        if (n == 0) return;
+        float r = 18 * Native.density();
+        if (sTouchFill == null) {
+            sTouchFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sTouchFill.setColor(0x80FFFFFF);
+            sTouchRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sTouchRing.setStyle(Paint.Style.STROKE);
+            sTouchRing.setColor(0xA0606060);
+        }
+        sTouchRing.setStrokeWidth(Math.max(1f, Native.density()));
+        for (int i = 0; i < n; i++) {
+            c.drawCircle(sTouches[2 * i], sTouches[2 * i + 1], r, sTouchFill);
+            c.drawCircle(sTouches[2 * i], sTouches[2 * i + 1], r, sTouchRing);
+        }
+    }
+    /** The fingers moved, came or went while Show taps is on: the next frame drawn whole (they lie over every window). */
+    static void touchesChanged() {
+        fullRedraw("Show taps");
+        scheduleFrame();
+    }
+
+    /*
+     * Developer options' Pointer location: each finger's path since the gesture began (a new gesture, the first finger down
+     * again, starts them anew), the lines across the screen through each finger that is down, and a bar of numbers at the
+     * top -- fingers down of the most, the first finger's X and Y, its velocity in pixels a millisecond, its pressure and
+     * size -- as Android's PointerLocationView shows them.
+     */
+    private static final Object TRACE = new Object();
+    private static final int TRACE_FINGERS = 10, TRACE_POINTS = 4096;
+    private static final int[] sTraceIds = new int[TRACE_FINGERS], sTraceLen = new int[TRACE_FINGERS];
+    private static final float[][] sTrace = new float[TRACE_FINGERS][];
+    private static final boolean[] sTraceDown = new boolean[TRACE_FINGERS];
+    private static int sTraces, sTraceMost;
+    private static float sTraceVx, sTraceVy;
+    private static long sTraceTime;
+    private static Paint sTracePath, sTraceTarget, sTraceBar, sTraceText;
+
+    /** A finger came down (phase 0), moved (1), went up (2) or was cancelled (3) while Pointer location is on (AppRunner.touch). */
+    static void pointerTrace(int phase, int id, float x, float y, long now) {
+        synchronized (TRACE) {
+            int i = -1, down = 0;
+            for (int k = 0; k < sTraces; k++) {
+                if (sTraceIds[k] == id) i = k;
+                if (sTraceDown[k]) down++;
+            }
+            if (phase == 0) {
+                if (down == 0) { sTraces = 0; sTraceMost = 0; i = -1; sTraceVx = sTraceVy = 0; }
+                if (i < 0) {
+                    if (sTraces == TRACE_FINGERS) return;
+                    i = sTraces++;
+                    sTraceIds[i] = id;
+                    sTraceLen[i] = 0;
+                    if (sTrace[i] == null) sTrace[i] = new float[256];
+                }
+                sTraceDown[i] = true;
+                sTraceMost = Math.max(sTraceMost, down + 1);
+            } else if (i < 0) {
+                return;
+            }
+            int n = sTraceLen[i];
+            if (i == 0 && n >= 2 && now > sTraceTime) {
+                sTraceVx = (x - sTrace[0][n - 2]) / (now - sTraceTime);
+                sTraceVy = (y - sTrace[0][n - 1]) / (now - sTraceTime);
+            }
+            if (i == 0) sTraceTime = now;
+            if (n + 2 > sTrace[i].length && sTrace[i].length < 2 * TRACE_POINTS) sTrace[i] = java.util.Arrays.copyOf(sTrace[i], sTrace[i].length * 2);
+            if (n + 2 <= sTrace[i].length) {
+                sTrace[i][n] = x;
+                sTrace[i][n + 1] = y;
+                sTraceLen[i] = n + 2;
+            }
+            if (phase >= 2) sTraceDown[i] = false;
+        }
+        fullRedraw("Pointer location");
+        scheduleFrame();
+    }
+
+    private static void drawPointerLocation(Canvas c, int sw, int sh) {
+        float d = Native.density();
+        if (sTracePath == null) {
+            sTracePath = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sTracePath.setColor(0xFF0060FF);
+            sTraceTarget = new Paint();
+            sTraceTarget.setColor(0xFF0000C0);
+            sTraceBar = new Paint();
+            sTraceBar.setColor(0x80FFFFFF);
+            sTraceText = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sTraceText.setColor(0xFF000000);
+        }
+        sTracePath.setStrokeWidth(Math.max(1f, d));
+        sTraceText.setTextSize(10 * d);
+        String[] cells;
+        synchronized (TRACE) {
+            int down = 0;
+            for (int k = 0; k < sTraces; k++) {
+                float[] t = sTrace[k];
+                int n = sTraceLen[k];
+                for (int j = 2; j + 1 < n; j += 2) c.drawLine(t[j - 2], t[j - 1], t[j], t[j + 1], sTracePath);
+                if (sTraceDown[k] && n >= 2) {
+                    down++;
+                    c.drawLine(0, t[n - 1], sw, t[n - 1], sTraceTarget);
+                    c.drawLine(t[n - 2], 0, t[n - 2], sh, sTraceTarget);
+                }
+            }
+            boolean first = sTraces > 0 && sTraceLen[0] >= 2;
+            float x = first ? sTrace[0][sTraceLen[0] - 2] : 0, y = first ? sTrace[0][sTraceLen[0] - 1] : 0;
+            cells = new String[] { "P: " + down + " / " + sTraceMost, first ? "X: " + String.format(java.util.Locale.ROOT, "%.1f", x) : "X: ",
+                first ? "Y: " + String.format(java.util.Locale.ROOT, "%.1f", y) : "Y: ", String.format(java.util.Locale.ROOT, "Xv: %.3f", sTraceVx),
+                String.format(java.util.Locale.ROOT, "Yv: %.3f", sTraceVy), first ? "Prs: 1.00" : "Prs: ", first ? "Size: 0.00" : "Size: " };
+        }
+        Paint.FontMetrics m = sTraceText.getFontMetrics();
+        float h = m.descent - m.ascent + 2 * d, w = sw / (float) cells.length;
+        for (int k = 0; k < cells.length; k++) {
+            c.drawRect(k * w, 0, (k + 1) * w - d, h, sTraceBar);
+            c.drawText(cells[k], k * w + d, d - m.ascent, sTraceText);
+        }
+    }
+
+    /** Every window drawn again whole and every view recorded again (Developer options changed how views are drawn). */
+    static void redrawEverything(String why) {
+        for (ViewRoot r : new ArrayList<>(sRoots)) if (!r.mRemoved) invalidateTree(r.mView);
+        fullRedraw(why);
+        scheduleFrame();
+    }
+    private static void invalidateTree(View v) {
+        if (v == null) return;
+        v.invalidate();
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) invalidateTree(g.getChildAt(i));
+        }
     }
 
     // ---- input

@@ -2781,7 +2781,11 @@ virtual, which the interpreter calls as it is, the registers of the call being
 the same. The class's superclasses are asked in turn. There is
 `MeasureUnit.getIdentifier()` and `MeasureUnit.forIdentifier(String)`
 (Android 12's), ICU 60's names spelled as ICU 68 spells them
-(`inch-ofhg`, `liter-per-100-kilometer`).
+(`inch-ofhg`, `liter-per-100-kilometer`). The framework's own classes are
+asked the same way, for a method Android 9 had that a later Android changed
+and Megler's class has as the later one: Android's own Settings (AOSP 9)
+renames a Bluetooth device with `BluetoothDevice.setAlias(String)` returning
+boolean, which Android 12 made return int.
 
 **`android.icu.number`** is two packages. Android 9's core-libart has ICU 60's,
 which Android had not published, whose classes are other (`Rounder`, not
@@ -3907,6 +3911,86 @@ Tested in the data app (`screen-brightness`): the setting's default and
 range, an app's own write refused, the store's level read through
 `Settings.System`, and a window's own `screenBrightness` of 0.25 then none.
 The test's stand-in for the shell hears 25 and then -1.
+
+### The phone's settings
+
+A phone's settings are the phone's, not an app's. On Android one store holds
+them, which every process reads and only the system and Android's own Settings
+write. Megler keeps them in one store too: `defaults.ini` of the apps folder
+every package of Megler's shares (`megler.Defaults`), each under Android's own
+name, beside the look, the brightness, the location switch and the default
+apps (`android/provider/Settings.java`, "the phone's own settings").
+
+- **What it keeps.** USB debugging and Developer options (`adb_enabled`,
+  `development_settings_enabled`: the adb daemon of every app's process reads
+  this file itself, docs/ADB.md), airplane mode, Sleep (`screen_off_timeout`),
+  Stay awake (`stay_on_while_plugged_in`), auto-rotate
+  (`accelerometer_rotation`), the clock's switches (`auto_time`,
+  `auto_time_zone`, `time_12_24`), Show taps, Pointer location, Don't keep
+  activities, Display size (`display_density_forced`), the streams' volumes
+  (`volume_music`...), Show layout bounds (the system property
+  `debug.layout`). Until one is set, it is Android's default, but Sleep, which
+  is 30 minutes (before, the screen stayed on while an app ran), and the
+  24-hour format, Megler's as before. Date & time's "Use locale default" is
+  kept as none (an empty value), and the locale's format is had.
+- **Who writes it.** Only an app of the platform's own (Android's Settings).
+  Any other app's write gets Android's SecurityException
+  (WRITE_SECURE_SETTINGS, or WRITE_SETTINGS for System's). The volumes are
+  `AudioManager`'s, which any app may set, as on Android.
+- **Who is told.** A write tells this process's observers, and what acts on
+  the setting here (`megler.PhoneSettings`), at once. One watcher of the store
+  tells the observers of the other processes within half a second. The first
+  observer of one of these settings starts it, and so does the first sound an
+  app makes. An app that comes to the front looks again too.
+- **What acts on it, in every app.**
+  - Auto-rotate off holds an activity that leaves its orientation to the user
+    in the phone's natural one (`AppRunner.updateOrientation`). One that asks
+    for the sensor still turns, as on Android.
+  - The 24-hour format is `DateFormat.is24HourFormat`'s.
+  - The streams' volumes are gains of the mixer for every voice of each stream
+    (`megler.Audio.streamGain`, `ndk/mg_audio.c`). `AudioTrack`, `MediaPlayer`
+    and `SoundPool` say their stream (their stream type, or their attributes'
+    usage). Native code's sound is music's. Windows' own volume stays over it.
+  - Sleep, Stay awake while charging, and the windows that keep the screen on
+    (`FLAG_KEEP_SCREEN_ON`, `View.setKeepScreenOn`) decide whether the screen
+    stays on while an app runs (`megler_display_host.keep_awake`). The shell
+    holds its DisplayRequest until told false. Then the phone's own timeout
+    turns the screen off.
+  - Display size gives every app the density chosen
+    (`Native.setDensityDpi`: `DisplayMetrics`, `Configuration.densityDpi`, the
+    sizes in dp, native code's AConfiguration). A running app meets the change
+    as it meets the screen's own changes. `IWindowManager`'s
+    `getInitialDisplayDensity` is the screen's own, so Settings offers
+    Android's sizes for it.
+  - Show taps draws the fingers over every window (`megler.ViewRoot`).
+    Pointer location draws their paths, the lines through them and the bar of
+    numbers at the top, as Android's PointerLocationView. Show layout bounds
+    draws every view's bounds (`ViewGroup.dispatchDraw`).
+  - Don't keep activities makes a stopped activity again from its saved state
+    as it comes back (`AppRunner.ensureConfiguration`). Android destroys it as
+    it stops.
+- **What Windows keeps to itself.** Airplane mode, as Settings writes it (or
+  `ConnectivityManager.setAirplaneMode`), turns the Wi-Fi and Bluetooth
+  radios off in the process that wrote it (and back on after, those that
+  were on), and tells the user that Windows lets no app turn off the mobile
+  network. A date, time or zone set by hand
+  (`AlarmManager.setTime`, `setTimeZone`) is said to be Windows' own, and
+  nothing changes. The saved Wi-Fi networks are Windows' profiles
+  (`megler_wifi_host.known`): Settings lists them, and Forget is refused with
+  the reason. A paired device's rename is Megler's alias for every app
+  (`BluetoothDevice.setAlias`), as Windows lets no app rename it.
+- **The screen lock** Settings sets is kept as its lock settings service
+  keeps it (`PlatformInterfaces.LockSettings`): the credential's kind and a
+  salted PBKDF2 hash of it, never the credential, and Settings asks for it
+  before it is changed. It locks nothing. Windows locks the phone with its own
+  PIN, and the user is told so as a lock is set.
+- **Data usage** has a statistics service with nothing counted
+  (`PlatformInterfaces.NetStats`). Settings' Data usage, started by its
+  intent, ended on the missing session before.
+
+The data app's `phone-settings-store`, `stream-volumes`, `lock-settings` and
+`density-stable`, the Bluetooth app's `alias-set` and the Wi-Fi app's `saved`
+check them, beside `global-switches` (docs/ADB.md).
 
 ### The keyboard
 

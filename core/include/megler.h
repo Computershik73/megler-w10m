@@ -1593,6 +1593,13 @@ typedef struct megler_system_bars_host {
  *                 is on). Called when it changes, on the app's main thread, and must return at once; the shell sets it on
  *                 its own thread (Windows' BrightnessOverride, which holds only while the app's window is active, as
  *                 Android's holds for the window). Left NULL, the screen is as bright as the phone has it.
+ *   keep_awake(awake)  whether the screen is to stay on while the app runs, as Android's power manager decides it: a window
+ *                 that keeps it on (FLAG_KEEP_SCREEN_ON, View.setKeepScreenOn), Developer options' Stay awake while the
+ *                 phone charges, or the user's last touch within Display > Sleep's timeout (Settings.System's
+ *                 screen_off_timeout, 30 minutes until set); false once none of them holds, true again at the next touch.
+ *                 Called when it changes, on the app's main thread, and must return at once. The shell keeps the screen
+ *                 on while an app runs until told false; the phone's own timeout then turns it off. Left NULL, the screen
+ *                 stays on while the app runs.
  * The shell tells:
  *   megler_set_surface(width, height, density_dpi, rotation)  the app's surface is now `width` x `height` pixels at
  *                 `density_dpi`, drawn `rotation` quarter turns from the screen's natural way up (Android's
@@ -1621,6 +1628,7 @@ typedef struct megler_display_host {
     void *user;
     void (MEGLER_CB *orientation)(void *user, int requested);
     void (MEGLER_CB *brightness)(void *user, float level);
+    void (MEGLER_CB *keep_awake)(void *user, bool awake);
 } megler_display_host;
 
 /*
@@ -2068,6 +2076,10 @@ MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
  *                Windows' answer, 30 seconds at most: MEGLER_WIFI_JOIN_*. May be NULL.
  *   power(on)    the Wi-Fi radio turned on or off, as Android's WifiManager.setWifiEnabled (Windows' Radio.SetStateAsync, which
  *                asks the user first): true when Windows did it. May be NULL.
+ *   known(out, size)  the networks Windows knows (its saved Wi-Fi profiles: NetworkInformation.GetConnectionProfiles' Wi-Fi
+ *                ones), for Android's saved networks (WifiManager.getConfiguredNetworks): a line for each, "<kind>\t<name>\n",
+ *                <kind> open, wep, psk or eap, into `out` (UTF-8, ended by a zero); how many networks, or -1 when Windows
+ *                would not say. Windows lets no app forget one: Android's Forget is answered so. May be NULL.
  * May be left zero: the app is told the phone has no Wi-Fi to scan.
  */
 enum { MEGLER_WIFI_NONE = 0, MEGLER_WIFI_ON = 1, MEGLER_WIFI_OFF = 2, MEGLER_WIFI_DENIED = 3, MEGLER_WIFI_UNKNOWN = 4 };
@@ -2112,6 +2124,7 @@ typedef struct megler_wifi_host {
     bool (MEGLER_CB *connection)(void *user, megler_wifi_network *out);
     int (MEGLER_CB *join)(void *user, const unsigned char *ssid, int ssid_size, const char *password);
     bool (MEGLER_CB *power)(void *user, bool on);
+    int (MEGLER_CB *known)(void *user, char *out, int size);
 } megler_wifi_host;
 
 /*

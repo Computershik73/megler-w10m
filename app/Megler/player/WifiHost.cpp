@@ -478,6 +478,41 @@ int MEGLER_CB joinThunk(void*, const unsigned char* ssid, int ssidSize, const ch
     return *r;
 }
 
+/// The networks Windows knows, its Wi-Fi profiles (megler_wifi_host.known): "<kind>\t<name>\n" each, by the profile's
+/// authentication (open, wep, psk, eap); -1 when Windows would not say.
+int MEGLER_CB knownThunk(void*, char* out, int size) {
+    auto text = std::make_shared<std::string>();
+    auto count = std::make_shared<int>(-1);
+    if (!worker().run([text, count] {
+            try {
+                int n = 0;
+                for (const ConnectionProfile& p : winrt::Windows::Networking::Connectivity::NetworkInformation::GetConnectionProfiles()) {
+                    if (!p.IsWlanConnectionProfile()) continue;
+                    const std::string name = narrow(p.ProfileName());
+                    if (name.empty()) continue;
+                    std::string kind = "psk";
+                    try {
+                        using winrt::Windows::Networking::Connectivity::NetworkAuthenticationType;
+                        switch (p.NetworkSecuritySettings().NetworkAuthenticationType()) {
+                            case NetworkAuthenticationType::None: case NetworkAuthenticationType::Open80211: kind = "open"; break;
+                            case NetworkAuthenticationType::SharedKey80211: kind = "wep"; break;
+                            case NetworkAuthenticationType::Wpa: case NetworkAuthenticationType::Rsna: kind = "eap"; break;
+                            default: kind = "psk"; break;
+                        }
+                    } catch (const winrt::hresult_error&) {}
+                    *text += kind + "\t" + name + "\n";
+                    n++;
+                }
+                *count = n;
+            } catch (const winrt::hresult_error& e) {
+                shellLog::write(format("wifi: Windows' known networks not listed (0x%08X): %s", unsigned(e.code()), narrow(e.message()).c_str()));
+            }
+        }, callLimit)) return -1;
+    if (*count < 0 || int(text->size()) >= size) return -1;
+    memcpy(out, text->c_str(), text->size() + 1);
+    return *count;
+}
+
 bool MEGLER_CB powerThunk(void*, bool on) {
     auto r = std::make_shared<bool>(false);
     if (!worker().run([r, on] { *r = powerNow(on); }, powerLimit)) return false;
@@ -500,6 +535,7 @@ megler_wifi_host WifiHost::callbacks() {
     host.connection = &connectionThunk;
     host.join = &joinThunk;
     host.power = &powerThunk;
+    host.known = &knownThunk;
     return host;
 }
 
