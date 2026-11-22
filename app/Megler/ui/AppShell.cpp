@@ -663,6 +663,10 @@ void AppShell::showScreenSaver(const std::string& why) {
     if (saver_ && !stacks_.empty()) saver_->show(why + ", over " + currentStack().pages.back()->title());
 }
 
+void AppShell::holdScreenSaver(bool hold) {
+    if (saver_) saver_->holdForPicture(hold);
+}
+
 void AppShell::flagActed(bool dismiss, const std::string& why) {
     if (!saver_) return;
     saver_->input();

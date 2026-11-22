@@ -104,6 +104,8 @@ public:
     /// A flag that stands for the user's doing something (ui/UiShots.h): the screen saver's time starts again, and a saver
     /// that is up goes (`dismiss`; ui-back's Back takes it away itself, and does nothing more, as the phone's button).
     void flagActed(bool dismiss, const std::string& why);
+    /// A picture of the window being taken (ui-shot): the screen saver's mark held where it is for it, then let go.
+    void holdScreenSaver(bool hold);
 
     // Work off the UI thread. `work` runs on a new thread; `then` afterwards
     // on the UI thread (if the app is still there).

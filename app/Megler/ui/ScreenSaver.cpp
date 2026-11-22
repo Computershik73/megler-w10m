@@ -19,7 +19,6 @@ using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
 using namespace winrt::Windows::UI::Xaml::Input;
 using namespace winrt::Windows::UI::Xaml::Media;
-using namespace winrt::Windows::UI::Xaml::Media::Animation;
 using winrt::Windows::Devices::Input::PointerDeviceType;
 
 namespace {
@@ -142,7 +141,7 @@ void ScreenSaver::dismiss(const std::string& why) {
                     cpuBetween(shownFrom_, cpuNow()));
     clock_.input(now);
     try {
-        if (board_) board_.Stop();
+        stopMotion();
         if (held_) {
             // The finger that took it away is still down: the layer stays, see-through and empty, so that what is under it
             // is not touched by it, until it is lifted.
@@ -173,9 +172,9 @@ void ScreenSaver::remove() {
     mark_ = nullptr;
     move_ = nullptr;
     colour_ = nullptr;
-    board_ = nullptr;
-    animX_ = nullptr;
-    animY_ = nullptr;
+    visual_ = nullptr;
+    compositor_ = nullptr;
+    linear_ = nullptr;
 }
 
 void ScreenSaver::build() {
@@ -300,21 +299,14 @@ void ScreenSaver::build() {
         dismiss("a key");
     });
 
-    step_ = "the storyboard";
-    // The motion: the mark's transform animated from one edge to the next, which XAML runs on the compositor; at the end of
-    // each stretch the UI thread gives it the next.
-    board_ = Storyboard();
-    animX_ = DoubleAnimation();
-    animY_ = DoubleAnimation();
-    Storyboard::SetTarget(animX_, move_);
-    Storyboard::SetTargetProperty(animX_, L"X");
-    Storyboard::SetTarget(animY_, move_);
-    Storyboard::SetTargetProperty(animY_, L"Y");
-    board_.Children().Append(animX_);
-    board_.Children().Append(animY_);
-    board_.Completed([this](auto&&, auto&&) {
-        if (shown_ && moving_) guarded("its next stretch", [this] { nextStretch(); });
-    });
+    step_ = "its visual";
+    // The motion: the offset of the mark's visual animated from one edge to the next by Windows' compositor, which moves it
+    // at every frame with nothing of Megler's process; at the end of each stretch the UI thread gives it the next. (A XAML
+    // storyboard of its transform, 0.1.0.770's, was ticked on the UI thread at every frame: 9% of a core more than Megler
+    // idle on the Library took, on an HP Elite x3.)
+    visual_ = winrt::Windows::UI::Xaml::Hosting::ElementCompositionPreview::GetElementVisual(mark_);
+    compositor_ = visual_.Compositor();
+    linear_ = compositor_.CreateLinearEasingFunction();
 }
 
 void ScreenSaver::guarded(const char* what, const std::function<void()>& work) {
@@ -353,27 +345,60 @@ void ScreenSaver::whereNow(double& x, double& y) const {
     screenSaver::Motion::at(stretch_, std::chrono::duration<double>(std::chrono::steady_clock::now() - stretchAt_).count(), x, y);
 }
 
+void ScreenSaver::stopMotion() {
+    // (A stretch's batch that completes for being stopped is not the end of a stretch: its number is no longer the last.)
+    ++stretchNumber_;
+    if (visual_) visual_.StopAnimation(L"Offset");
+}
+
 void ScreenSaver::nextStretch() {
-    if (!board_) return;
+    if (!visual_) return;
     stretch_ = motion_.next();
     stretchAt_ = std::chrono::steady_clock::now();
     // (After a bounce, the next colour; the same after a resize.)
     colour_.Color(rgb(screenSaver::colours[motion_.colour()]));
-    board_.Stop();
-    // Where it starts, as the transform's own value too: what a picture of the window (ui-shot) shows when it takes no
-    // animation's value.
-    move_.X(stretch_.fromX);
-    move_.Y(stretch_.fromY);
+    stopMotion();
+    using winrt::Windows::Foundation::Numerics::float3;
+    const float3 from{float(stretch_.fromX), float(stretch_.fromY), 0}, to{float(stretch_.toX), float(stretch_.toY), 0};
+    visual_.Offset(from);
     if (stretch_.seconds <= 0) return; // no room to move in: it stays (a window smaller than the mark)
-    using winrt::Windows::Foundation::TimeSpan;
-    const auto duration = DurationHelper::FromTimeSpan(std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(stretch_.seconds)));
-    animX_.From(stretch_.fromX);
-    animX_.To(stretch_.toX);
-    animX_.Duration(duration);
-    animY_.From(stretch_.fromY);
-    animY_.To(stretch_.toY);
-    animY_.Duration(duration);
-    board_.Begin();
+    using namespace winrt::Windows::UI::Composition;
+    auto animation = compositor_.CreateVector3KeyFrameAnimation();
+    animation.InsertKeyFrame(0.0f, from, linear_);
+    animation.InsertKeyFrame(1.0f, to, linear_);
+    animation.Duration(std::chrono::duration_cast<winrt::Windows::Foundation::TimeSpan>(std::chrono::duration<double>(stretch_.seconds)));
+    const unsigned number = stretchNumber_;
+    auto batch = compositor_.CreateScopedBatch(CompositionBatchTypes::Animation);
+    visual_.StartAnimation(L"Offset", animation);
+    batch.End();
+    batch.Completed([this, number](auto&&, auto&&) {
+        if (number == stretchNumber_ && shown_ && moving_) guarded("its next stretch", [this] { nextStretch(); });
+    });
+}
+
+void ScreenSaver::holdForPicture(bool hold) {
+    if (!shown_ || !moving_ || !visual_ || !move_) return;
+    try {
+        if (hold) {
+            // The compositor's offset is not in a picture XAML renders: the mark is put where it is by its transform, still.
+            double x = 0, y = 0;
+            whereNow(x, y);
+            stopMotion();
+            visual_.Offset({0, 0, 0});
+            move_.X(x);
+            move_.Y(y);
+            heldAt_[0] = x;
+            heldAt_[1] = y;
+        } else {
+            move_.X(0);
+            move_.Y(0);
+            // On from there, at a new angle (no bounce, no colour).
+            motion_.resize(roomW_, roomH_, heldAt_[0], heldAt_[1]);
+            nextStretch();
+        }
+    } catch (const hresult_error& e) {
+        shellLog::write(format("screen saver: held for a picture: 0x%08X", unsigned(e.code())));
+    }
 }
 
 } // namespace megler::app::ui

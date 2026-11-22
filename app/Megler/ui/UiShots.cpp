@@ -62,11 +62,19 @@ int lastNumber(const std::wstring& name) {
     return n;
 }
 
-fire_and_forget shoot(std::wstring name) {
+fire_and_forget shoot(AppShell* shell, std::wstring name) {
     try {
         auto content = Window::Current().Content();
         Media::Imaging::RenderTargetBitmap target;
-        co_await target.RenderAsync(content);
+        // (The screen saver's mark, which the compositor moves, held where it is for XAML to render it there: ui/ScreenSaver.h.)
+        shell->holdScreenSaver(true);
+        try {
+            co_await target.RenderAsync(content);
+        } catch (const hresult_error&) {
+            shell->holdScreenSaver(false);
+            throw;
+        }
+        shell->holdScreenSaver(false);
         auto pixels = co_await target.GetPixelsAsync();
         const uint32_t width = uint32_t(target.PixelWidth()), height = uint32_t(target.PixelHeight());
         auto folder = ApplicationData::Current().LocalFolder();
@@ -151,7 +159,7 @@ void poll(AppShell& shell) {
         if (flag == L"ui-saver" || flag.rfind(L"ui-saver-", 0) == 0) {
             shell.showScreenSaver("by the flag " + narrow(flag));
         } else if (flag.rfind(L"ui-shot-", 0) == 0) {
-            shoot(flag.substr(8));
+            shoot(&shell, flag.substr(8));
         } else if (flag.rfind(L"ui-scroll-up-", 0) == 0) {
             scrollSample(true);
         } else if (flag.rfind(L"ui-scroll-down-", 0) == 0) {

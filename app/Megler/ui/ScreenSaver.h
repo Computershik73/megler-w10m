@@ -12,15 +12,17 @@
 // and how long it keeps the screen on are its own (an app that draws its first picture while the saver is up takes it
 // away). The flag ui-saver shows it at once (ui/UiShots.h).
 //
-// Light: the mark is moved by an animation of its transform, which XAML runs on the compositor, a stretch at a time from
-// edge to edge; the UI thread wakes only at each bounce, for the next stretch and the colour. Gone, nothing of it runs. It
-// says in the log what Megler's process took of the processor while it was up, at 1, 2, 4, 8... minutes and when it goes,
-// beside what it took in the time without input before it.
+// Light: the mark's visual is moved by an animation of Windows' compositor (Windows.UI.Composition), a stretch at a time
+// from edge to edge; the UI thread wakes only at each bounce, for the next stretch and the colour. Gone, nothing of it
+// runs. It says in the log what Megler's process took of the processor while it was up, at 1, 2, 4, 8... minutes and when
+// it goes, beside what it took in the time without input before it.
 #pragma once
 
 #include "shell/ScreenSaver.h"
 
-#include <winrt/Windows.UI.Xaml.Media.Animation.h>
+#include <winrt/Windows.Foundation.Numerics.h>
+#include <winrt/Windows.UI.Composition.h>
+#include <winrt/Windows.UI.Xaml.Hosting.h>
 
 #include <chrono>
 #include <functional>
@@ -47,6 +49,9 @@ public:
     bool shown() const { return shown_; }
     /// The phone's bars hidden for it: up, on a phone.
     bool hidesBars() const;
+    /// A picture of the window is being taken (ui-shot, which renders XAML's own tree, not the compositor's offset): the
+    /// mark held where it is by its XAML transform while `hold`, then set off again from there.
+    void holdForPicture(bool hold);
 
 private:
     struct Cpu {
@@ -60,6 +65,8 @@ private:
     void layout();
     /// The next stretch of the path, animated; after a bounce, in its new colour.
     void nextStretch();
+    /// The compositor's animation stopped, and the batch of the stretch it was let be.
+    void stopMotion();
     /// Where the mark is now along its stretch.
     void whereNow(double& x, double& y) const;
     /// The layer out of the window (once no finger that took the saver away is down on it).
@@ -92,8 +99,11 @@ private:
     winrt::Windows::UI::Xaml::Controls::StackPanel mark_{nullptr};
     winrt::Windows::UI::Xaml::Media::TranslateTransform move_{nullptr};
     winrt::Windows::UI::Xaml::Media::SolidColorBrush colour_{nullptr};
-    winrt::Windows::UI::Xaml::Media::Animation::Storyboard board_{nullptr};
-    winrt::Windows::UI::Xaml::Media::Animation::DoubleAnimation animX_{nullptr}, animY_{nullptr};
+    winrt::Windows::UI::Composition::Visual visual_{nullptr}; // the mark's, which the compositor moves
+    winrt::Windows::UI::Composition::Compositor compositor_{nullptr};
+    winrt::Windows::UI::Composition::CompositionEasingFunction linear_{nullptr};
+    unsigned stretchNumber_ = 0; // the stretch going on: a batch that completes for another is let be
+    double heldAt_[2] = {0, 0};  // where the mark was held for a picture
 };
 
 } // namespace megler::app::ui
