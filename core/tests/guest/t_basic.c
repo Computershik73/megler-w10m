@@ -2577,6 +2577,112 @@ int t_go_net_files(const char *dir)
 }
 
 /*
+ * /proc/self/map_files as Google Play's PairIP (libpairipcore.so) looks at it after it has mapped its own APK and read
+ * maps: a file of three pages mapped read-only and shared from its second page is in maps with its offset and path, and in
+ * map_files as a link named by its start and end in hex; readlink of the link, by path and from a descriptor of the
+ * directory, is the file's path; lstat says a link, stat and open of it are refused (EPERM: an app may not follow one);
+ * its first page unmapped, the rest is a mapping of its own, from the file's third page, and the old name is gone. And
+ * status says no tracer and the system call filter, as Android's. 0, or the step that failed.
+ */
+typedef struct t_dirent {
+    unsigned long long ino;
+    long long off;
+    unsigned short reclen;
+    unsigned char type;
+    char name[256];
+} t_dirent;
+void *opendir(const char *);
+t_dirent *readdir(void *);
+int closedir(void *);
+long readlink(const char *, char *, size_t);
+long readlinkat(int, const char *, char *, size_t);
+int lstat(const char *, void *);
+int fstatat(int, const char *, void *, int);
+
+/* Whether /proc/self/maps has a line that begins with `start` and ends with " <path>". */
+static int maps_has(const char *start, const char *path)
+{
+    char line[512];
+    void *f = fopen("/proc/self/maps", "r");
+    int found = 0;
+    size_t s = strlen(start), p = strlen(path);
+    if (!f) return 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        if (n && line[n - 1] == '\n') line[--n] = 0;
+        found = n > s + p && !memcmp(line, start, s) && line[n - p - 1] == ' ' && !strcmp(line + n - p, path);
+    }
+    fclose(f);
+    return found;
+}
+
+int t_map_files(const char *dir)
+{
+    static char page[4096];
+    char path[256], name[64], link_path[128], link[300], start[64], line[256];
+    unsigned st[ST_WORDS];
+    unsigned char *map;
+    void *d, *f;
+    t_dirent *e;
+    int fd, i, found = 0;
+    long n;
+    snprintf(path, sizeof(path), "%s/t_map_files.bin", dir);
+    fd = open(path, 01102, 0600);                       /* O_RDWR | O_CREAT | O_TRUNC */
+    if (fd < 0) return 1;
+    for (i = 0; i < 3; i++) {
+        memset(page, 'a' + i, sizeof(page));
+        if (write(fd, page, sizeof(page)) != (ssize_t)sizeof(page)) return 1;
+    }
+    close(fd);
+    fd = open(path, 0);
+    if (fd < 0) return 2;
+    map = mmap(0, 2 * 4096, 1, 1, fd, 4096);           /* PROT_READ, MAP_SHARED, from the second page */
+    close(fd);
+    if (map == (unsigned char *)-1 || map[0] != 'b' || map[4096] != 'c') return 2;
+    snprintf(start, sizeof(start), "%08lx-%08lx r--s 00001000 ", (unsigned long)map, (unsigned long)(map + 2 * 4096));
+    if (!maps_has(start, path)) return 3;
+    snprintf(name, sizeof(name), "%lx-%lx", (unsigned long)map, (unsigned long)(map + 2 * 4096));
+    d = opendir("/proc/self/map_files/");
+    if (!d) return 4;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->name, name)) found = e->type == 10 ? 1 : -1;     /* DT_LNK */
+    closedir(d);
+    if (found != 1) return 5;
+    snprintf(link_path, sizeof(link_path), "/proc/self/map_files/%s", name);
+    n = readlink(link_path, link, sizeof(link) - 1);
+    if (n != (long)strlen(path) || memcmp(link, path, (size_t)n)) return 6;
+    if (lstat(link_path, st) != 0 || (st[ST_MODE] & 0170000) != 0120000) return 7;
+    *__errno() = 0;
+    if (stat(link_path, st) != -1 || *__errno() != 1) return 8;          /* EPERM */
+    *__errno() = 0;
+    if (open(link_path, 0) != -1 || *__errno() != 1) return 9;
+    fd = open("/proc/self/map_files", O_DIRECTORY_ | 02000000);
+    if (fd < 0) return 10;
+    n = readlinkat(fd, name, link, sizeof(link) - 1);
+    if (n != (long)strlen(path) || memcmp(link, path, (size_t)n)) return 11;
+    if (fstatat(fd, name, st, 0x100 /* AT_SYMLINK_NOFOLLOW */) != 0 || (st[ST_MODE] & 0170000) != 0120000) return 12;
+    close(fd);
+    if (munmap(map, 4096) != 0) return 13;
+    *__errno() = 0;
+    if (lstat(link_path, st) != -1 || *__errno() != 2) return 14;         /* ENOENT */
+    snprintf(link_path, sizeof(link_path), "/proc/self/map_files/%lx-%lx", (unsigned long)(map + 4096), (unsigned long)(map + 2 * 4096));
+    n = readlink(link_path, link, sizeof(link) - 1);
+    if (n != (long)strlen(path) || memcmp(link, path, (size_t)n)) return 15;
+    snprintf(start, sizeof(start), "%08lx-%08lx r--s 00002000 ", (unsigned long)(map + 4096), (unsigned long)(map + 2 * 4096));
+    if (!maps_has(start, path)) return 16;
+    munmap(map + 4096, 4096);
+    if (readlink(link_path, link, sizeof(link) - 1) != -1) return 17;
+    unlink(path);
+    f = fopen("/proc/self/status", "r");
+    if (!f) return 18;
+    found = 0;
+    while (fgets(line, sizeof(line), f))
+        if (!strcmp(line, "TracerPid:\t0\n") || !strcmp(line, "Seccomp:\t2\n")) found++;
+    fclose(f);
+    return found == 2 ? 0 : 19;
+}
+
+/*
  * The vDSO in the auxiliary vector (AT_SYSINFO_EHDR), read as Go's runtime reads it on Android: from /proc/self/auxv,
  * which has the same vector as the init functions' block, the page size and AT_RANDOM in it too; then the image as
  * runtime/vdso_linux.go reads one: the load offset from the first PT_LOAD, the dynamic table, the version LINUX_2.6

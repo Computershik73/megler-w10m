@@ -907,8 +907,30 @@ typedef struct region {
     bool go;
     /* Its own number, given as it went into the list (g_region_serial): a write-back knows it again by it, the lock let go meanwhile. */
     u32 serial;
+    /*
+     * The file mapped into it, as /proc/self/maps and /proc/self/map_files say it (mg_mmap_files): its guest path
+     * (malloc'd; NULL for anonymous and shared memory, and for a file mapped over a mapping there was), its inode, which
+     * of the file's bytes the region's base holds, and the access and sharing it was mapped with.
+     */
+    char *path;
+    u32 path_ino;
+    u64 path_offset;
+    u8 path_prot;
+    bool path_shared;
     struct region *next;
 } region;
+
+/*
+ * A new region's file (region.path): the guest path of the regular file `fd` names, NULL for anything else. Taken before
+ * the region goes into the list, out of the mappings' lock: the descriptors' lock is never taken under it.
+ */
+static void region_name(region *r, int fd, u64 offset, int prot, int flags)
+{
+    r->path = mg_fd_file_path(fd, &r->path_ino);
+    r->path_offset = offset;
+    r->path_prot = (u8)(prot & 7);
+    r->path_shared = (flags & G_MAP_SHARED) != 0;
+}
 
 /* Marks the pages of [offset, offset + size) of a region as the app's or not; both are multiples of a page. */
 static void region_mark(region *r, size_t offset, size_t size, bool on)
@@ -1732,6 +1754,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->view_size = mapped;
                 r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
                 region_mark(r, 0, size, true);
+                region_name(r, fd, offset, prot, flags);
                 mg_lock_acquire(&g_region_lock);
                 region_link(r);
                 mg_lock_release(&g_region_lock);
@@ -1753,6 +1776,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             r->view_size = mapped;
             r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
             region_mark(r, 0, size, true);
+            region_name(r, fd, offset, prot, flags);
             mg_lock_acquire(&g_region_lock);
             region_link(r);
             mg_lock_release(&g_region_lock);
@@ -1842,6 +1866,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         region_mark(r, 0, size, true);
         if (!(prot & 7)) noaccess_mark(r, 0, size, true);
         r->opened = (prot & 7) || !(flags & G_MAP_ANONYMOUS);
+        if (!(flags & G_MAP_ANONYMOUS)) region_name(r, fd, offset, prot, flags);
         t_last_answer = p;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
@@ -1955,6 +1980,7 @@ static int g_munmap(void *addr, size_t len)
             free(r->live);
             free(r->gone);
             free(r->noaccess);
+            free(r->path);
             free(r);
             return 0;
         }
@@ -2611,6 +2637,49 @@ bool mg_mmap_holds(const void *p)
     for (r = g_regions; r && !held; r = r->next) held = (const u8 *)p >= r->base && (const u8 *)p < r->base + r->size;
     mg_lock_release(&g_region_lock);
     return held;
+}
+
+mg_mmap_file *mg_mmap_files(u32 *count)
+{
+    region *r;
+    mg_mmap_file *out = NULL;
+    u32 n = 0, cap = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        size_t page = 0, pages = r->size / MG_PAGE;
+        if (!r->path) continue;
+        /* (Each run of the pages it still has is a mapping of its own, as munmap splits one in two on Linux.) */
+        while (page < pages) {
+            size_t first;
+            if (!live_has(r, page)) {
+                page++;
+                continue;
+            }
+            for (first = page; page < pages && live_has(r, page); page++) {}
+            if (n == cap) {
+                cap = cap ? cap * 2 : 32;
+                out = (mg_mmap_file *)mg_realloc(out, cap * sizeof(*out));
+            }
+            out[n].lo = (mg_addr)(r->base + first * MG_PAGE);
+            out[n].hi = (mg_addr)(r->base + page * MG_PAGE);
+            out[n].offset = r->path_offset + (u64)first * MG_PAGE;
+            out[n].ino = r->path_ino;
+            out[n].prot = r->path_prot;
+            out[n].shared = r->path_shared;
+            out[n].path = mg_strdup(r->path);
+            n++;
+        }
+    }
+    mg_lock_release(&g_region_lock);
+    *count = n;
+    return out;
+}
+
+void mg_mmap_files_free(mg_mmap_file *files, u32 count)
+{
+    u32 i;
+    for (i = 0; i < count; i++) free(files[i].path);
+    free(files);
 }
 
 const char *mg_mmap_whose(const void *base)

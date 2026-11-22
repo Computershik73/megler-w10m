@@ -761,11 +761,45 @@ static void tb_add(textbuf *t, const char *fmt, ...)
     if (n > 0) t->n += (size_t)n < t->cap - t->n ? (size_t)n : t->cap - t->n - 1;
 }
 
-/* /proc/self/maps, and smaps (`details`): each region followed by its sizes, as Linux gives them. */
-typedef struct maps_out {
-    textbuf *t;
-    bool details;
-} maps_out;
+/*
+ * /proc/self/maps, smaps and map_files: the mappings of files there are, in the order of their addresses, as Linux lists
+ * them -- the loaded libraries' segments and what the app mapped of files itself (mg_mmap_files) -- each with its access
+ * ("r-xp"), the file's offset at its start, its inode and its path.
+ */
+typedef struct map_entry {
+    u64 lo, hi, offset;
+    u32 ino;
+    char perms[5];
+    char *path;
+} map_entry;
+
+typedef struct map_list {
+    map_entry *e;
+    u32 n, cap;
+} map_list;
+
+static void map_add(map_list *l, u64 lo, u64 hi, const char *perms, u64 offset, u32 ino, char *path)
+{
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->e = (map_entry *)mg_realloc(l->e, l->cap * sizeof(*l->e));
+    }
+    l->e[l->n].lo = lo;
+    l->e[l->n].hi = hi;
+    l->e[l->n].offset = offset;
+    l->e[l->n].ino = ino;
+    mg_strlcpy(l->e[l->n].perms, perms, sizeof(l->e[l->n].perms));
+    l->e[l->n].path = path;
+    l->n++;
+}
+
+static void map_list_free(map_list *l)
+{
+    u32 i;
+    for (i = 0; i < l->n; i++) free(l->e[i].path);
+    free(l->e);
+    memset(l, 0, sizeof(*l));
+}
 
 /*
  * What smaps says of a region after its maps line: its size, the kernel's page size (Instagram reads KernelPageSize there to
@@ -813,10 +847,11 @@ char *mg_fs_lib_path(const char *name, bool system)
  * its folder that its APK does not have, called Android's eight "EXTRA .SO FOUND", and was then served the same decoy video
  * for every film.
  */
+static u32 path_hash(const char *s);
+
 static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user)
 {
-    maps_out *o = (maps_out *)user;
-    textbuf *t = o->t;
+    map_list *l = (map_list *)user;
     const ElfW(Phdr) *ph = (const ElfW(Phdr) *)phdr;
     const mg_lib *lib = NULL;
     char *path;
@@ -826,13 +861,17 @@ static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned p
     path = mg_fs_lib_path(name, lib && mg_ld_lib_is_runtime(lib));
     for (i = 0; i < phnum; i++) {
         mg_addr lo, hi;
+        char perms[5];
         if (ph[i].p_type != PT_LOAD) continue;
         lo = (mg_addr)MG_ALIGN_DOWN(ph[i].p_vaddr, MG_PAGE);
         hi = (mg_addr)MG_ALIGN_UP(ph[i].p_vaddr + ph[i].p_memsz, MG_PAGE);
-        tb_add(t, "%08llx-%08llx %c%c%cp %08llx 103:01 %u %s\n", (unsigned long long)(bias + lo), (unsigned long long)(bias + hi),
-               (ph[i].p_flags & PF_R) ? 'r' : '-', (ph[i].p_flags & PF_W) ? 'w' : '-', (ph[i].p_flags & PF_X) ? 'x' : '-',
-               (unsigned long long)MG_ALIGN_DOWN(ph[i].p_offset, MG_PAGE), 1000 + i, path);
-        if (o->details) smaps_details(t, (u32)(hi - lo), (int)ph[i].p_flags);
+        perms[0] = (ph[i].p_flags & PF_R) ? 'r' : '-';
+        perms[1] = (ph[i].p_flags & PF_W) ? 'w' : '-';
+        perms[2] = (ph[i].p_flags & PF_X) ? 'x' : '-';
+        perms[3] = 'p';
+        perms[4] = 0;
+        /* (The segments of one file are of one inode.) */
+        map_add(l, (u64)(bias + lo), (u64)(bias + hi), perms, (u64)MG_ALIGN_DOWN(ph[i].p_offset, MG_PAGE), path_hash(path), mg_strdup(path));
     }
     free(path);
     return 0;
@@ -843,28 +882,141 @@ static int g_close(int fd);
 
 /*
  * The app's APK as maps shows it on Android, where the runtime maps its base.apk to read its resources and code: the first
- * 64 KB of it, mapped read-only and shared (a view of the file) the first time maps is read, and kept. Zona looks for the
- * APK's path in such a line to check its signature, and with none ("apkPath = ", "isGoodApk = 0") took itself for tampered.
+ * 64 KB of it, mapped read-only and shared (a view of the file) the first time maps is read, and kept: a mapping of the
+ * app's own (mg_mmap_files) from then on. Zona looks for the APK's path in such a line to check its signature, and with
+ * none ("apkPath = ", "isGoodApk = 0") took itself for tampered.
  */
-static void maps_apk(textbuf *t, bool details)
+static void maps_apk(void)
 {
     static volatile i32 state;                     /* 0 not tried, 1 being mapped, 2 done */
-    static void *at;
     if (mg_atomic_cas(&state, 0, 1) == 0) {
         char *path = mg_sprintf("/data/app/%s-1/base.apk", g_package);
         int fd = g_open(path, 0 /* O_RDONLY */, 0);
         if (fd >= 0) {
-            void *p = mg_g_mmap2(NULL, 65536, 1 /* PROT_READ */, 1 /* MAP_SHARED */, fd, 0);
-            if (p && p != (void *)(mg_addr)-1) at = p;
+            mg_g_mmap2(NULL, 65536, 1 /* PROT_READ */, 1 /* MAP_SHARED */, fd, 0);
             g_close(fd);
         }
         free(path);
         mg_atomic_xchg(&state, 2);
     }
-    if (state != 2 || !at) return;
-    tb_add(t, "%08llx-%08llx r--s 00000000 103:01 999 /data/app/%s-1/base.apk\n", (unsigned long long)(mg_addr)at,
-           (unsigned long long)((mg_addr)at + 65536), g_package);
-    if (details) smaps_details(t, 65536, PF_R);
+}
+
+static int map_order(const void *a, const void *b)
+{
+    const map_entry *x = (const map_entry *)a, *y = (const map_entry *)b;
+    return x->lo < y->lo ? -1 : x->lo > y->lo;
+}
+
+/* The mappings of files there are, in the order of their addresses (see map_entry). */
+static void maps_collect(map_list *l)
+{
+    mg_mmap_file *files;
+    u32 n = 0, i;
+    memset(l, 0, sizeof(*l));
+    maps_apk();
+    mg_ld_iterate(maps_one, l);
+    files = mg_mmap_files(&n);
+    for (i = 0; i < n; i++) {
+        char perms[5];
+        perms[0] = (files[i].prot & 1) ? 'r' : '-';
+        perms[1] = (files[i].prot & 2) ? 'w' : '-';
+        perms[2] = (files[i].prot & 4) ? 'x' : '-';
+        perms[3] = files[i].shared ? 's' : 'p';
+        perms[4] = 0;
+        map_add(l, (u64)files[i].lo, (u64)files[i].hi, perms, files[i].offset, files[i].ino, files[i].path);
+        files[i].path = NULL;
+    }
+    mg_mmap_files_free(files, n);
+    if (l->n > 1) qsort(l->e, l->n, sizeof(*l->e), map_order);
+}
+
+/* maps, or smaps (`details`): each mapping, and in smaps its sizes after it, as Linux writes them. */
+static void maps_text(textbuf *t, bool details)
+{
+    map_list l;
+    u32 i;
+    maps_collect(&l);
+    for (i = 0; i < l.n; i++) {
+        const map_entry *e = &l.e[i];
+        tb_add(t, "%08llx-%08llx %s %08llx 103:01 %u %s\n", (unsigned long long)e->lo, (unsigned long long)e->hi, e->perms,
+               (unsigned long long)e->offset, (unsigned)e->ino, e->path);
+        if (details)
+            smaps_details(t, (u32)(e->hi - e->lo), (e->perms[0] == 'r' ? PF_R : 0) | (e->perms[1] == 'w' ? PF_W : 0) | (e->perms[2] == 'x' ? PF_X : 0));
+    }
+    map_list_free(&l);
+}
+
+/*
+ * /proc/self/map_files, as Linux 4.4 (Android 9's) has it for an app: a directory (dr-x------) with a symbolic link for each
+ * mapping of a file in maps, named by its start and end in hex with no leading zeros ("7f0a1000-7f0a3000"); readlink of
+ * one says the file's path, lstat says a link (lr--------, lrw------- for a mapping that may be written: Linux's is the
+ * file's open mode, which is not kept here); following one -- stat, open, access -- needs CAP_SYS_ADMIN, which an app
+ * has not: EPERM. A name
+ * that is no mapping's is not there. Knowunity's and DevCheck's protection, Google Play's PairIP (libpairipcore.so), lists
+ * the directory as it starts, after it has mapped its own APK and read maps; it was not there at all (ENOENT), and the
+ * app ended in a fault in the library right after (package 758, a Lumia 650; issue 20).
+ */
+#define MAP_FILES "/proc/self/map_files"
+#define MAP_FILES_LEN 20
+
+static bool map_hex(const char **p, u64 *v)
+{
+    const char *s = *p;
+    u64 x = 0;
+    int digits = 0;
+    for (;; s++, digits++) {
+        int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+        if (d < 0 || digits > 16) break;
+        x = x * 16 + (u64)d;
+    }
+    if (!digits) return false;
+    *p = s;
+    *v = x;
+    return true;
+}
+
+/*
+ * What a normalized path is in /proc/self/map_files: -1 not in it, 0 nothing there (ENOENT), 1 the directory, 2 a mapping's
+ * link, whose entry (its path the caller's, with map_list_free) is in `*out` when it is not NULL.
+ */
+static int map_files_what(const char *g, map_entry *out)
+{
+    const char *p;
+    u64 lo, hi;
+    map_list l;
+    u32 i;
+    int what = 0;
+    if (strncmp(g, MAP_FILES, MAP_FILES_LEN) || (g[MAP_FILES_LEN] && g[MAP_FILES_LEN] != '/')) return -1;
+    if (!g[MAP_FILES_LEN]) return 1;
+    p = g + MAP_FILES_LEN + 1;
+    if (!map_hex(&p, &lo) || *p++ != '-' || !map_hex(&p, &hi) || *p) return 0;
+    maps_collect(&l);
+    for (i = 0; i < l.n && !what; i++) {
+        if (l.e[i].lo != lo || l.e[i].hi != hi) continue;
+        what = 2;
+        if (out) {
+            *out = l.e[i];
+            l.e[i].path = NULL;
+        }
+    }
+    map_list_free(&l);
+    return what;
+}
+
+/* The directory's entries, after "." and "..": each mapping's, a link (DT_LNK). */
+static void map_files_list(void (*add)(const char *name, void *user), void *user)
+{
+    map_list l;
+    u32 i;
+    maps_collect(&l);
+    for (i = 0; i < l.n; i++) {
+        char name[48];
+        /* (Two mappings of one range are one entry: Linux has one mapping there.) */
+        if (i && l.e[i].lo == l.e[i - 1].lo && l.e[i].hi == l.e[i - 1].hi) continue;
+        snprintf(name, sizeof(name), "%llx-%llx", (unsigned long long)l.e[i].lo, (unsigned long long)l.e[i].hi);
+        add(name, user);
+    }
+    map_list_free(&l);
 }
 
 /*
@@ -1081,13 +1233,10 @@ static char *synthetic(const char *g, size_t *size)
                    "SwapTotal:      0 kB\nSwapFree:       0 kB\n",
                (unsigned)(limit >> 10), (unsigned)((limit > used ? limit - used : 0) >> 10), (unsigned)((limit > used ? limit - used : 0) >> 10));
     } else if (!strcmp(g, "/proc/self/maps") || !strcmp(g, "/proc/self/smaps")) {
-        maps_out o;
-        o.t = &t;
-        o.details = g[11] == 's';
-        maps_apk(&t, o.details);
-        mg_ld_iterate(maps_one, &o);
+        const bool details = g[11] == 's';
+        maps_text(&t, details);
         /* (With no library loaded yet, smaps still says the page size, of a region of the app's heap.) */
-        if (o.details && !t.n) {
+        if (details && !t.n) {
             tb_add(&t, "10000000-10001000 rw-p 00000000 00:00 0 [anon:libc_malloc]\n");
             smaps_details(&t, MG_PAGE, PF_R | PF_W);
         }
@@ -1116,13 +1265,24 @@ static char *synthetic(const char *g, size_t *size)
         char *comm = comm_name();
         if (rss > hwm_kb) hwm_kb = rss;
         hwm = hwm_kb > rss ? hwm_kb : rss;
-        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
-                   "Gid:\t10100\t10100\t10100\t10100\n", comm);
+        /* Every line Android 9's kernel (4.4) writes, in its order: an app's groups (inet, everybody, its cache's and its
+           shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
+           later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
+           starts, with its maps and map_files. */
+        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nNgid:\t0\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
+                   "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t4242\nNSpid:\t4242\nNSpgid:\t4242\n"
+                   "NSsid:\t4242\n", comm);
         free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
                    "VmLib:\t%8u kB\nVmPTE:\t%8u kB\nVmPMD:\t%8u kB\nVmSwap:\t%8u kB\nThreads:\t1\n",
                hwm, rss, 0u, 0u, hwm, rss, rss, 0u, 0u, rss, 136u, 20u, 0u, 0u, 0u, 0u);
+        tb_add(&t, "SigQ:\t0/13342\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
+                   "SigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n"
+                   "CapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nSeccomp:\t2\n");
+        tb_add(&t, "Cpus_allowed:\t%x\nCpus_allowed_list:\t", cpus >= 32 ? 0xFFFFFFFFu : (1u << cpus) - 1u);
+        cpu_list(&t, cpus);
+        tb_add(&t, "Mems_allowed:\t1\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t100\nnonvoluntary_ctxt_switches:\t10\n");
     } else if (!strcmp(g, "/proc/self/stat")) {
         /*
          * The process's line, the kernel's 52 fields: its number, its name in parentheses (the main thread's, as status
@@ -1792,7 +1952,7 @@ static int g_open(const char *path, int flags, int mode)
     char *g, *h;
     gobj *o;
     mg_stat st;
-    int fd, err = 0, hf = 0, acc = flags & G_O_ACCMODE;
+    int fd, err = 0, hf = 0, acc = flags & G_O_ACCMODE, mf;
     (void)mode;
     mg_trace("open(%s, 0x%x)", path ? path : "(null)", (unsigned)flags);
     if (path && *path) open_counted(path);
@@ -1816,6 +1976,14 @@ static int g_open(const char *path, int flags, int mode)
         o->shm_prot = 7;
         o->mem = (u8 *)mg_alloc(1);
         o->mem_size = 0;
+    } else if ((mf = map_files_what(g, NULL)) >= 0) {
+        /* /proc/self/map_files: the directory opens as one; its links are not followed for an app (EPERM). */
+        if (mf != 1 || acc) {
+            obj_destroy(o);
+            mg_set_errno(mf == 1 ? GE_ISDIR : mf == 2 ? GE_PERM : GE_NOENT);
+            return -1;
+        }
+        o->type = OBJ_DIRFD;
     } else if (is_synthetic(g)) {
         size_t n = 0;
         o->mem = (u8 *)synthetic(g, &n);
@@ -2304,6 +2472,19 @@ static gssize g_write(int fd, const void *buf, size_t n)
 i32 mg_fd_read(int fd, void *buf, u32 n) { return (i32)g_read(fd, buf, n); }
 i32 mg_fd_write(int fd, const void *buf, u32 n) { return (i32)g_write(fd, buf, n); }
 int mg_fd_close(int fd) { return g_close(fd); }
+
+char *mg_fd_file_path(int fd, u32 *ino)
+{
+    gobj *o = fd_get(fd);
+    char *path = NULL;
+    if (!o) return NULL;
+    if (o->type == OBJ_FILE && o->path) {
+        path = mg_strdup(o->path);
+        if (ino) *ino = o->ino;
+    }
+    fd_put(o);
+    return path;
+}
 
 i32 mg_fd_pread(int fd, void *buf, u32 n, u64 offset)
 {
@@ -2960,7 +3141,7 @@ static int g_stat_path(const char *path, g_stat *out)
 {
     char *g, *h;
     mg_stat st;
-    int err = 0;
+    int err = 0, mf;
     size_t n = 0;
     char *text;
     if (!path || !*path) {
@@ -2968,6 +3149,16 @@ static int g_stat_path(const char *path, g_stat *out)
         return -1;
     }
     g = normalize(path);
+    /* /proc/self/map_files: the directory; its links are not followed for an app (EPERM, map_files_what). */
+    if ((mf = map_files_what(g, NULL)) >= 0) {
+        free(g);
+        if (mf == 1) {
+            fill_special(out, G_S_IFDIR | 0500, 0, MAP_FILES);
+            return 0;
+        }
+        mg_set_errno(mf == 2 ? GE_PERM : GE_NOENT);
+        return -1;
+    }
     if (!strncmp(g, "/dev/", 5) && (!strcmp(g, "/dev/null") || !strcmp(g, "/dev/zero") || !strcmp(g, "/dev/urandom") || !strcmp(g, "/dev/random"))) {
         fill_special(out, G_S_IFCHR | 0666, 0, g);
         free(g);
@@ -3031,6 +3222,18 @@ static int g_lstat_path(const char *path, g_stat *out)
         fill_special(out, G_S_IFLNK | 0777, 0, "/proc/self/exe");
         return 0;
     }
+    /* A link of /proc/self/map_files, itself: lr-------- (lrw------- for a mapping that may be written), 64 bytes, as Linux's. */
+    if (path && !strncmp(path, "/proc/", 6)) {
+        map_entry e;
+        char *g = normalize(path);
+        if (map_files_what(g, &e) == 2) {
+            fill_special(out, G_S_IFLNK | (e.perms[1] == 'w' ? 0600 : 0400), 64, g);
+            free(e.path);
+            free(g);
+            return 0;
+        }
+        free(g);
+    }
     return g_stat_path(path, out);
 }
 
@@ -3052,7 +3255,7 @@ static int g_fstat(int fd, g_stat *out)
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
         else fill_special(out, G_S_IFREG | 0444, o->mem_size, o->path);
         break;
-    case OBJ_DIRFD: fill_special(out, G_S_IFDIR | 0771, 4096, o->path); break;
+    case OBJ_DIRFD: fill_special(out, G_S_IFDIR | (map_files_what(o->path, NULL) == 1 ? 0500 : 0771), 4096, o->path); break;
     case OBJ_PIPE_R: case OBJ_PIPE_W: fill_special(out, G_S_IFIFO | 0600, 0, "pipe"); break;
     case OBJ_EXT:
         if (o->ops->file_type) {
@@ -3079,7 +3282,7 @@ static int g_fstatat(int dirfd, const char *path, g_stat *out, int flags)
         }
         full = mg_sprintf("%s/%s", d->path, path);
         fd_put(d);
-        r = g_stat_path(full, out);
+        r = (flags & 0x100) ? g_lstat_path(full, out) : g_stat_path(full, out);
         free(full);
         return r;
     }
@@ -3381,8 +3584,32 @@ static char *g_realpath(const char *path, char *out)
     return out;
 }
 
+/* readlink of /proc/self/map_files and what is in it: a mapping's file, cut to the buffer as Linux cuts it; -2 for any other path. */
+static gssize map_files_readlink(const char *path, char *buf, size_t n)
+{
+    map_entry e;
+    char *g;
+    int what;
+    size_t len;
+    if (!path || strncmp(path, "/proc/", 6)) return -2;
+    g = normalize(path);
+    what = map_files_what(g, &e);
+    free(g);
+    if (what < 0) return -2;
+    if (what != 2) {
+        mg_set_errno(what == 1 ? GE_INVAL : GE_NOENT);
+        return -1;
+    }
+    len = strlen(e.path);
+    if (len > n) len = n;
+    memcpy(buf, e.path, len);
+    free(e.path);
+    return (gssize)len;
+}
+
 static gssize g_readlink(const char *path, char *buf, size_t n)
 {
+    gssize mapped;
     /* The one link code reads: its own executable, the zygote of the ABI's width. */
     if (is_exe_link(path)) {
         const char *exe = MG_GUEST_LP64 ? "/system/bin/app_process64" : "/system/bin/app_process32";
@@ -3391,6 +3618,8 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         memcpy(buf, exe, len);
         return (gssize)len;
     }
+    /* A mapping's link in /proc/self/map_files: the file mapped there. */
+    if ((mapped = map_files_readlink(path, buf, n)) != -2) return mapped;
     mg_set_errno(GE_INVAL);
     return -1;
 }
@@ -3408,7 +3637,27 @@ static int g_fail_link(const char *a, const char *b)
  * And their *at forms, which Flutter's engine (dart:io) imports: as this file's other *at calls, the path as it is, its
  * directory descriptor not looked at. Each was missing, and its first call would have ended in the unresolved stub.
  */
-static gssize g_readlinkat(int dirfd, const char *path, char *buf, size_t n) { (void)dirfd; return g_readlink(path, buf, n); }
+static gssize g_readlinkat(int dirfd, const char *path, char *buf, size_t n)
+{
+    /* (Relative to a directory other than the current one: its path joined, as openat joins it. A link of /proc/self/map_files
+       is read so from a descriptor of the directory.) */
+    if (dirfd != -100 && path && path[0] != '/') {
+        gobj *d = fd_get(dirfd);
+        char *full;
+        gssize r;
+        if (!d || !d->path) {
+            if (d) fd_put(d);
+            mg_set_errno(GE_BADF);
+            return -1;
+        }
+        full = mg_sprintf("%s/%s", d->path, path);
+        fd_put(d);
+        r = g_readlink(full, buf, n);
+        free(full);
+        return r;
+    }
+    return g_readlink(path, buf, n);
+}
 static int g_symlinkat(const char *target, int dirfd, const char *path) { (void)dirfd; return g_fail_link(target, path); }
 /* linkat: link's answer, there being no second name for a file here (Discord's libappmodules.so imports it). */
 static int g_linkat(int fromfd, const char *from, int tofd, const char *to, int flags) { (void)fromfd; (void)tofd; (void)flags; return g_fail_link(from, to); }
@@ -3678,6 +3927,14 @@ static void dir_add_mounted(g_dir *d, const char *g, const char *below, const ch
     dir_add(name, is_dir, d);
 }
 
+/* An entry of /proc/self/map_files: a link (DT_LNK). */
+static void map_files_dir_add(const char *name, void *user)
+{
+    g_dir *d = (g_dir *)user;
+    dir_add(name, false, d);
+    d->types[d->count - 1] = 10;
+}
+
 static g_dir *g_opendir(const char *path)
 {
     char *g, *h;
@@ -3690,6 +3947,20 @@ static g_dir *g_opendir(const char *path)
         return NULL;
     }
     g = normalize(path);
+    /* /proc/self/map_files: a link for each mapping of a file (map_files_what); a link of it is not followed (EPERM). */
+    if ((k = map_files_what(g, NULL)) >= 0) {
+        free(g);
+        if (k != 1) {
+            mg_set_errno(k == 2 ? GE_PERM : GE_NOENT);
+            return NULL;
+        }
+        d = (g_dir *)mg_alloc(sizeof(*d));
+        d->fd = -1;
+        dir_add(".", true, d);
+        dir_add("..", true, d);
+        map_files_list(map_files_dir_add, d);
+        return d;
+    }
     h = host_of_normal(g);
     has_host = h != NULL;
     d = (g_dir *)mg_alloc(sizeof(*d));

@@ -417,6 +417,21 @@ void mg_mmap_go_refused(u32 *count, u64 *bytes);
 const char *mg_mmap_whose(const void *base);
 /* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */
 bool mg_mmap_holds(const void *p);
+/*
+ * The app's mappings of regular files (mmap's, not shared memory), as /proc/self/maps and /proc/self/map_files say them:
+ * a run of pages each, the file's offset at its start, the inode, PROT_* and MAP_SHARED as mapped, the guest path the file
+ * was opened by. Malloc'd, `*count` of them, in no order; mg_mmap_files_free lets them go.
+ */
+typedef struct mg_mmap_file {
+    mg_addr lo, hi;
+    u64 offset;
+    u32 ino;
+    int prot;
+    bool shared;
+    char *path;
+} mg_mmap_file;
+mg_mmap_file *mg_mmap_files(u32 *count);
+void mg_mmap_files_free(mg_mmap_file *files, u32 count);
 
 /* Android system properties, for __system_property_get. */
 int mg_sysprop_foreach(void (*visit)(const void *, void *), void *cookie);

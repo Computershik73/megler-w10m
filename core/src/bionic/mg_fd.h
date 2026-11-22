@@ -49,6 +49,8 @@ int mg_fd_install(void *ref, bool cloexec);
 void mg_fd_moved(void *held);
 i64 mg_fd_seek(int fd, i64 offset, int whence);
 int mg_fd_close(int fd);
+/* The guest path a regular file open as `fd` was opened by (malloc'd), and its inode; NULL for any other descriptor. */
+char *mg_fd_file_path(int fd, u32 *ino);
 /*
  * mmap(MAP_SHARED) of shared memory (ashmem, memfd, ASharedMemory): a view of the same pages as every other mapping of it,
  * at an address of its own. *writable says whether the view may be written; *base and *mapped are what
