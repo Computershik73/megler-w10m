@@ -2494,6 +2494,7 @@ public class Main extends Activity {
         ringtonePicker();
         contextClassLoader();
         wifiNetworkSticky();
+        ringtoneTitle();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -12756,6 +12757,25 @@ public class Main extends Activity {
             detail = "sticky " + sticky + ", info " + info + ", unquoted " + quoted + " / " + plain + " / " + none + " / " + one;
             return info != null && info.isConnected() && info.getType() == android.net.ConnectivityManager.TYPE_WIFI && "Home".equals(quoted) && "Home".equals(plain)
                     && none == null && "\"".equals(one);
+        });
+    }
+
+    /*
+     * A sound's name as Android's Settings shows it under its row in Sound: the hidden Ringtone.getTitle, "None" for no sound,
+     * "Default (None)" for the default sound's address followed, "Unknown" for it not followed.
+     */
+    private void ringtoneTitle() {
+        step("ringtone-title", () -> {
+            java.lang.reflect.Method title = android.media.Ringtone.class.getMethod("getTitle", android.content.Context.class, android.net.Uri.class, boolean.class, boolean.class);
+            Object silent = title.invoke(null, this, null, false, true), followed = title.invoke(null, this, android.provider.Settings.System.DEFAULT_RINGTONE_URI, true, true),
+                   unfollowed = title.invoke(null, this, android.provider.Settings.System.DEFAULT_RINGTONE_URI, false, true);
+            // (the platform's own words, in the language the app has: framework-res's ringtone_silent and the others)
+            android.content.res.Resources sys = android.content.res.Resources.getSystem();
+            String none = sys.getString(sys.getIdentifier("ringtone_silent", "string", "android")), unknown = sys.getString(sys.getIdentifier("ringtone_unknown", "string", "android"));
+            String def = sys.getString(sys.getIdentifier("ringtone_default_with_actual", "string", "android"), none);
+            boolean english = "en".equals(java.util.Locale.getDefault().getLanguage());
+            detail = silent + " / " + followed + " / " + unfollowed;
+            return none.equals(silent) && def.equals(followed) && unknown.equals(unfollowed) && (!english || "None".equals(silent) && "Default (None)".equals(followed) && "Unknown".equals(unfollowed));
         });
     }
 
