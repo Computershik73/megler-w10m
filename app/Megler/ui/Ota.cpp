@@ -467,12 +467,17 @@ void downloadAndInstall(Found f) {
     // opens it with Windows's own installer and Megler tries it again at each start, and the Library says why and what to do.
     // Left in LocalState\update, it was out of the user's reach, and the next offer would have downloaded it again.
     if (!result.ok && result.accessDenied) appPackage::keepRefusedUpdate(appx, certificate, f.version);
+    // Not begun, the battery low and the phone not charging (appPackage::ownUpdateWaitsForPower): kept in Pictures\Megler as
+    // well, where the next start with power enough installs it, not downloaded again.
+    if (!result.ok && result.waitsForPower) appPackage::keepRefusedUpdate(appx, certificate, f.version, result.said);
     std::lock_guard<std::mutex> lock(gMutex);
     // (Installed, this Megler is closed by Windows before it gets here, as a rule.)
     gSummary = result.ok             ? "Megler " + f.version + " installed: open Megler again"
                : result.accessDenied ? appPackage::selfUpdateFailure()
+               : result.waitsForPower ? result.said
                                      : "Megler " + f.version + " was not installed: " + result.said;
-    if (!result.ok) gFailure = Failure{"Megler " + f.version + " Was Not Installed", gSummary, false, f};
+    if (!result.ok)
+        gFailure = Failure{"Megler " + f.version + (result.waitsForPower ? " Waits for Power" : " Was Not Installed"), gSummary, false, f};
     gStep = Step::idle;
 }
 
@@ -1037,7 +1042,8 @@ void tick(AppShell& shell) {
         }
         // Not downloaded again by itself where Windows refused its last try for access: its package waits in Pictures\Megler,
         // tried at each start (appPackage::keepRefusedUpdate). Check Now offers it all the same.
-        if (appPackage::updateRefusedForAccess(gFound->version) && !gForced) {
+        // Nor where it waits there for power (appPackage::ownUpdateWaitsForPower).
+        if ((appPackage::updateRefusedForAccess(gFound->version) || appPackage::updateWaitsForPower(gFound->version)) && !gForced) {
             // (What the Library says, where this start's try from Pictures\Megler said it; else the way round without it.)
             const std::string failed = appPackage::selfUpdateFailure();
             gSummary = !failed.empty() ? failed : appPackage::ownUpdateRefusedText(gFound->version, gFound->file, false);

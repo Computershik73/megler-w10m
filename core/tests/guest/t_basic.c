@@ -593,6 +593,40 @@ int t_files(const char *dir)
     return ok;
 }
 
+/*
+ * mmap(MAP_FIXED) over this library's own image, as Linux takes one over any mapping (NetEase's libnesec.so maps its own
+ * file over its code so): a page of its .bss mapped anonymous comes back zero and writable, and mapped from a file, with
+ * the file's bytes. 2, or the negated step that failed.
+ */
+void *mmap(void *, size_t, int, int, int, long);
+int memcmp(const void *, const void *, size_t);
+static unsigned char t_image_pages[3 * 4096];
+
+int t_mmap_over_image(const char *dir)
+{
+    unsigned char *page = (unsigned char *)(((unsigned long)t_image_pages + 4095) & ~4095ul), bytes[4096];
+    char path[256];
+    int fd, i;
+    page[0] = 0x55;
+    page[4095] = 0x66;
+    if (mmap(page, 4096, 3, 0x32, -1, 0) != page) return -1;                 /* MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS */
+    if (page[0] || page[4095]) return -2;
+    page[1] = 7;
+    for (i = 0; i < 4096; i++) bytes[i] = (unsigned char)(i * 7 + 3);
+    snprintf(path, sizeof(path), "%s/t_image.bin", dir);
+    fd = open(path, 0x241, 0600);                                              /* O_WRONLY | O_CREAT | O_TRUNC */
+    if (fd < 0 || write(fd, bytes, sizeof(bytes)) != (long)sizeof(bytes)) return -3;
+    close(fd);
+    fd = open(path, 0);
+    if (fd < 0) return -4;
+    if (mmap(page, 4096, 3, 0x12, fd, 0) != page) return -5;                  /* MAP_PRIVATE | MAP_FIXED, the file */
+    close(fd);
+    unlink(path);
+    if (memcmp(page, bytes, sizeof(bytes))) return -6;
+    page[2] = 9;                                                               /* a private copy: writable */
+    return page[2] == 9 ? 2 : -7;
+}
+
 /* /proc/cpuinfo says what the processor has that the ABI's code looks for: NEON on ARM, ASIMD on ARM64, SSE4.2 and SSSE3
    on x86_64 and x86 (what their ABIs promise). 1 when it does. */
 #if defined(__aarch64__)
@@ -1329,6 +1363,71 @@ int t_mmap_hint(void)
     munmap(r, 4096);
     munmap(q, 2 << 20);
     return 3;
+}
+
+/*
+ * Mappings reserved as Chromium's PartitionAlloc reserves them on a 32-bit processor (AllocPagesWithAlignOffset), at
+ * addresses it picks at random between 512 MB and 1.5 GB lined up on the mapping's alignment: the address asked for
+ * first; where the answer is not lined up, it is given back and the lined-up address after it asked for; and failing
+ * that, the size and the alignment more asked for anywhere and its ends cut off. 48 of 256 KB lined up on 256 KB (V8's
+ * heap pages, as the WebView's gin reserves them) and 16 of 2 MB on 2 MB (super pages, and blocks of a megabyte and more).
+ * out[0]: the megabytes from the lowest to the end of the highest; out[1]: how many were cut from a larger mapping;
+ * out[2]: how many came back not lined up. 64, or the negated mapping that could not be had.
+ */
+int mprotect(void *, size_t, int);
+
+static unsigned long scatter_seed = 12345;
+
+static unsigned long scatter_random(void)
+{
+    scatter_seed = scatter_seed * 1103515245ul + 12345ul;
+    return 0x20000000ul + ((scatter_seed >> 2) & 0x3FFFF000ul);
+}
+
+static unsigned char *scatter_alloc(unsigned long len, unsigned long align, unsigned long *cut)
+{
+    unsigned long mask = align - 1, address = scatter_random() & ~mask, ret, try_len, pre, post;
+    int i;
+    for (i = 0; i < 2; i++) {
+        ret = (unsigned long)mmap((void *)address, len, 0, 0x22, -1, 0);
+        if (ret == (unsigned long)-1) ret = 0;
+        if (ret && !(ret & mask)) return (unsigned char *)ret;
+        if (ret) munmap((void *)ret, len);
+        address = (ret + mask) & ~mask;
+    }
+    try_len = len + align - 4096;
+    ret = (unsigned long)mmap((void *)scatter_random(), try_len, 0, 0x22, -1, 0);
+    if (ret == (unsigned long)-1) return 0;
+    pre = ((ret + mask) & ~mask) - ret;
+    post = try_len - pre - len;
+    if (pre) munmap((void *)ret, pre);
+    if (post) munmap((void *)(ret + pre + len), post);
+    ++*cut;
+    return (unsigned char *)(ret + pre);
+}
+
+int t_mmap_scatter(unsigned long *out)
+{
+    unsigned char *got[64];
+    unsigned long lo = ~0ul, hi = 0, len;
+    int i, n = 0;
+    out[0] = out[1] = out[2] = 0;
+    for (i = 0; i < 64; i++) {
+        unsigned long align = i % 4 == 3 ? 2ul << 20 : 256ul << 10;
+        len = align;
+        got[i] = scatter_alloc(len, align, &out[1]);
+        if (!got[i]) break;
+        n++;
+        if ((unsigned long)got[i] & (align - 1)) out[2]++;
+        if ((unsigned long)got[i] < lo) lo = (unsigned long)got[i];
+        if ((unsigned long)got[i] + len > hi) hi = (unsigned long)got[i] + len;
+        /* (Used, as an allocator uses what it reserved: made readable and writable, and written.) */
+        if (mprotect(got[i], 4096, 3) != 0) return -(i + 1);
+        got[i][0] = (unsigned char)i;
+    }
+    out[0] = n ? (hi - lo) >> 20 : 0;
+    for (i = 0; i < n; i++) munmap(got[i], i % 4 == 3 ? 2ul << 20 : 256ul << 10);
+    return n == 64 ? n : -(n + 1);
 }
 
 /*

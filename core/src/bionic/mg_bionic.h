@@ -303,6 +303,10 @@ void mg_g_malloc_caches(u32 *threads, u64 *bytes);
 void mg_g_malloc_caches_allow(int allow);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved);
+/* Of what they span, the addresses the app unmapped or never had, kept reserved until the rest of their mapping goes. */
+u64 mg_mmap_kept_unmapped(void);
+/* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
+void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed);
 void *mg_g_calloc(size_t n, size_t m);
 void *mg_g_realloc(void *p, size_t n);
 void mg_g_free(void *p);

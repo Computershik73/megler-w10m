@@ -1665,6 +1665,16 @@ mg_lib *mg_ld_lib_of(const void *addr)
 
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
 size_t mg_ld_lib_extent(const mg_lib *lib) { return lib->map_size + (lib->placed ? lib->island_size[0] : 0); }
+
+mg_lib *mg_ld_image_of(const void *p, size_t size)
+{
+    const u8 *a = (const u8 *)p;
+    mg_lib *l;
+    for (l = g_libs; l; l = l->next)
+        if (a >= l->base + l->vmin && a < l->base + l->vmax && size <= (size_t)(l->base + l->vmax - a)) return l;
+    return NULL;
+}
+
 const char *mg_ld_lib_name(const mg_lib *lib) { return lib->name; }
 int mg_ld_lib_scope(const mg_lib *lib) { return lib->service_scope; }
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out) { *out = lib->stats; }

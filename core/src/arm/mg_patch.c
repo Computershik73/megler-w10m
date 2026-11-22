@@ -632,6 +632,14 @@ bool mg_patch_lib_pristine(const mg_lib *lib)
     char flag[96];
     if (!strcmp(lib->name, "libmetasec_ov.so")) return true;
     /*
+     * NetEase's NIS (Yidun) protection, libnesec.so (its soname libsecexe.so), unpacks the library's real code as it loads,
+     * with a key it takes from its own code: with its code patched where it makes its four system calls, IT之家's
+     * (com.ruanmei.ithome) did not inflate, its error path freed the buffer, and its destructor freed it again (issue #35).
+     * Left as the file has it (under qemu, its system calls run as they were), it unpacked and went on to map its own file
+     * over its code (bionic/mg_libc_mem.c, over_image). Its four system calls stop at hardware breakpoints on a phone.
+     */
+    if (!strcmp(lib->name, "libnesec.so") || (lib->soname && !strcmp(lib->soname, "libsecexe.so"))) return true;
+    /*
      * DroidGuard returns a shorter result if its code changes, including when its ARM syscall stub becomes a UDF.
      * The server can send a VM with another library name. Both VMs export these same JNI functions.
      */

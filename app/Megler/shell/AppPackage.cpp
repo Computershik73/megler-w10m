@@ -23,6 +23,7 @@
 
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Management.Deployment.h>
+#include <winrt/Windows.System.Power.h>
 
 #include <activation.h>
 #include <roapi.h>
@@ -2599,6 +2600,8 @@ void showSigningCertificate(std::function<void(bool)> done) { showSigningCertifi
 static std::atomic<bool> gSelfUpdating{false};
 static std::mutex gSelfUpdateMutex;
 static std::string gSelfUpdateTo, gSelfUpdateFailure;
+// The version of Megler's own update that waits in Pictures\Megler for power this run (ownUpdateWaitsForPower).
+static std::string gWaitsForPower;
 
 bool selfUpdating() { return gSelfUpdating; }
 
@@ -2610,6 +2613,11 @@ std::string selfUpdateVersion() {
 std::string selfUpdateFailure() {
     std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
     return gSelfUpdateFailure;
+}
+
+bool updateWaitsForPower(const std::string& version) {
+    std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
+    return !version.empty() && gWaitsForPower == version;
 }
 
 namespace {
@@ -2647,7 +2655,7 @@ std::string ownUpdateRefusedText(const std::string& version, const std::string& 
                                        : "download " + file + " from Megler's releases on GitHub and open it in " + opener + ".");
 }
 
-bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version) {
+bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version, const std::string& why) {
     const std::string file = narrow(appx.substr(appx.find_last_of(L'\\') + 1));
     bool moved = false;
     try {
@@ -2663,8 +2671,23 @@ bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate
         shellLog::write(format("update: %s could not be moved to Pictures\\Megler: 0x%08x ", file.c_str(), unsigned(e.code())) + narrow(e.message()));
     }
     std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
-    gSelfUpdateFailure = ownUpdateRefusedText(version, file, moved);
+    gSelfUpdateFailure = why.empty() ? ownUpdateRefusedText(version, file, moved) : why;
+    if (!why.empty() && moved) gWaitsForPower = version;
     return moved;
+}
+
+std::string ownUpdateWaitsForPower(const std::string& version) {
+    if (flagSet(L"test-low-battery")) return ownUpdate::powerWaitText(version, 10);
+    try {
+        using namespace winrt::Windows::System::Power;
+        const int percent = PowerManager::RemainingChargePercent();
+        if (ownUpdate::waitsForPower(percent, PowerManager::BatteryStatus() == BatteryStatus::Discharging))
+            return ownUpdate::powerWaitText(version, percent);
+    } catch (hresult_error const& e) {
+        // (Where Windows cannot say how the battery is, the update goes, as it always did.)
+        shellLog::write(format("update: Windows does not say how the battery is (0x%08x)", unsigned(e.code())));
+    }
+    return {};
 }
 
 bool updateRefusedForAccess(const std::string& version) {
@@ -2676,6 +2699,15 @@ bool updateRefusedForAccess(const std::string& version) {
 }
 
 InstallResult installOwnUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version, const std::string& from) {
+    // Not with the battery low and the phone not charging (ownUpdate::minimumChargePercent): nothing is asked of Windows, and
+    // no try is written down.
+    if (const std::string power = ownUpdateWaitsForPower(version); !power.empty()) {
+        shellLog::write("update: Megler " + version + " " + from + ": not installed now: " + power);
+        InstallResult waits;
+        waits.said = power;
+        waits.waitsForPower = true;
+        return waits;
+    }
     const std::wstring tried = platform::localStateDirectory() + L"\\update-tried-" + widen(version);
     files::append(tried, "Megler " + versionString() + " installs " + version + "\r\n");
 #if defined(MEGLER_XBOX)
@@ -2848,6 +2880,15 @@ bool installCopiedUpdate() {
                 std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
                 gSelfUpdateFailure = "Megler " + best + " was not installed: Pictures\\Megler\\" + name +
                                      " is not whole -- still being copied, or cut short on its way. Once it is all there, open Megler again.";
+                return;
+            }
+            // Not with the battery low and the phone not charging (installOwnUpdate): said in the Library, and tried at a start
+            // with power enough, no try counted.
+            if (const std::string power = ownUpdateWaitsForPower(best); !power.empty()) {
+                shellLog::write("update: " + name + " in Pictures\\Megler: not installed now: " + power);
+                std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
+                gSelfUpdateFailure = power;
+                gWaitsForPower = best;
                 return;
             }
             /*

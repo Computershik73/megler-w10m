@@ -891,6 +891,8 @@ typedef struct region {
     size_t view_size;
     /* Anonymous memory, all of it (no file was mapped into it): what madvise may give back. */
     bool anon;
+    /* Some page of it was mapped or made accessible (mmap's or mprotect's protection not PROT_NONE): see hint_followed. */
+    bool opened;
     /* Which pages madvise gave back and nothing has touched since, a bit each (gone_mark); NULL until the first. */
     u8 *gone;
     u32 gone_pages;
@@ -957,6 +959,21 @@ void mg_g_mapped_addresses(u64 *spanned, u64 *reserved)
         *reserved += mg_host_reserved_in(r->base, r->size);
     }
     mg_lock_release(&g_region_lock);
+}
+
+/*
+ * Of the addresses the app's mappings span, those the app has not got: unmapped in pieces (an allocator's ends cut off a
+ * block it lined up) or past its last page to the host's 64 KB, and kept reserved until the rest of the mapping goes.
+ */
+u64 mg_mmap_kept_unmapped(void)
+{
+    region *r;
+    u64 n = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next)
+        if (!r->view && r->size > (size_t)r->live_pages * MG_PAGE) n += r->size - (size_t)r->live_pages * MG_PAGE;
+    mg_lock_release(&g_region_lock);
+    return n;
 }
 
 /*
@@ -1558,6 +1575,103 @@ static u8 *reserve_lined_up(size_t size, size_t align)
     return NULL;
 }
 
+/*
+ * An address asked for without MAP_FIXED, on a 32-bit host: where it is followed.
+ *
+ * Chromium picks such addresses at random -- V8 each 256 KB page of its heap, PartitionAlloc its 2 MB super pages and every
+ * block of a megabyte or more, each at a random address lined up on its size between 512 MB and 1.5 GB (GetRandomPageBase)
+ * -- and Linux, with 3 GB and more for a 32-bit process, places a mapping there when the range is free. Followed so in
+ * Windows's 2 GB, the WebView's pages lay scattered over that gigabyte, and what the app and Windows map anywhere filled
+ * the holes between them: Bili-Space's WebView, playing a video on a phone, ended after some two and a half minutes on a
+ * block of 14 MB with 820 MB of the process's addresses free, none of it in a stretch of more than 14 (issue #38).
+ * Chromium's own 32-bit Windows build picks no address at all, for that reason: "the randomization plus huge alignment
+ * causes excessive fragmentation".
+ *
+ * So on a 32-bit host the address of a reservation -- anonymous, with no access, as Chromium reserves -- is followed where
+ * it says something of where the caller's memory is to be:
+ *  - next to a mapping of the app's (PartitionAlloc asks for its next super page right after its last one, to keep its
+ *    pages together), or asked for by Go's runtime by number (its heap grows at a hint past what it has), or
+ *  - when the thread's last mapping without MAP_FIXED was given back whole, untouched, before it asked again: the caller
+ *    is looking for a place of its own -- PartitionAlloc's pool for its pointers' reference counts refuses super pages next
+ *    to memory it has seen used otherwise and asks again elsewhere (the out-of-memory crash of 66376a69, when every answer
+ *    was the same place), and a mapping that came back unaligned is given back and asked for again at the aligned address
+ *    after it;
+ * and otherwise it says how the caller wants the mapping lined up: the mapping goes where Windows has room, as an address of
+ * Chromium's own Windows build would, lined up as the address is (on its lowest bit set, up to the mapping's size and 2
+ * MB), so that the caller takes it as it is rather than giving it back and asking for more to cut a lined-up piece from.
+ * On a 64-bit host every address is followed when its range is free, as Linux follows it; and so it is on a 32-bit host
+ * under the flag mmap-follow-hints, to compare.
+ */
+static MG_THREAD_LOCAL u8 *t_last_answer;   /* the last mapping mmap gave this thread without MAP_FIXED */
+static MG_THREAD_LOCAL bool t_answer_refused; /* that mapping given back whole and untouched since */
+static volatile i32 g_hints_followed, g_hints_lined_up, g_hints_passed;
+
+void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed)
+{
+    if (followed) *followed = (u32)g_hints_followed;
+    if (lined_up) *lined_up = (u32)g_hints_lined_up;
+    if (passed) *passed = (u32)g_hints_passed;
+}
+
+static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, bool searching)
+{
+    static int every = -1;
+    region *r;
+    bool next_to = false;
+    mg_addr site;
+    if (sizeof(void *) != 4 || searching) return true;
+    /* (Only a reservation, anonymous and with no access, as Chromium makes them: LuaJIT maps its code readable and writable at
+       addresses it picks near its own, which its jumps reach, and gives up its compiler where it is answered elsewhere.) */
+    if ((prot & 7) || !(flags & G_MAP_ANONYMOUS) || (flags & G_MAP_SHARED)) return true;
+    if (every < 0) every = mg_flag("mmap-follow-hints") ? 1 : 0;
+    if (every) return true;
+    /* (Go's runtime by number: its heap's next arena at the hint past what it has, as before; see go_lined_up.) */
+    site = mg_bionic_syscall_site();
+    if (site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)))) return true;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !next_to; r = r->next) next_to = r->base + r->size == addr || addr + reserve == r->base;
+    mg_lock_release(&g_region_lock);
+    return next_to;
+}
+
+/* How an address not followed asks for its mapping to be lined up: on its lowest bit set, from 64 KB up to `reserve` and 2 MB. */
+static size_t hint_alignment(const u8 *addr, size_t reserve)
+{
+    size_t align = 65536;
+    while (align < (2u << 20) && align < reserve && !((mg_addr)addr & align)) align <<= 1;
+    return align;
+}
+
+/*
+ * mmap(MAP_FIXED) over a library's own image, which Linux takes as it takes one over any mapping: what was there goes, and
+ * the range is zero (anonymous) or a private copy of the file from `offset`, with the access asked for. NetEase's NIS
+ * protection (libnesec.so, in IT之家) maps its own file over its code so as it unpacks it, and aborted where this was
+ * refused (issue #35). The pages stay the library's, no region of the app's: munmap leaves them, as it leaves a library's.
+ */
+static int g_mprotect(void *addr, size_t len, int prot);
+
+static void *over_image(u8 *p, size_t size, size_t len, int prot, int flags, int fd, u64 offset)
+{
+    size_t got = 0;
+    if (!mg_mem_commit(p, size, MG_PROT_RW) || !mg_mem_protect(p, size, MG_PROT_RW)) {
+        mg_set_errno(GE_NOMEM);
+        return G_MAP_FAILED;
+    }
+    memset(p, 0, size);
+    if (!(flags & G_MAP_ANONYMOUS)) {
+        while (got < len) {
+            i32 n = mg_fd_pread(fd, p + got, (u32)(len - got), offset + got);
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+    }
+    mg_icache_flush(p, size);
+    if ((prot & 7) != (G_PROT_READ | G_PROT_WRITE)) g_mprotect(p, size, prot);
+    mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, over its library's own image, %u bytes of the file", (void *)p, (unsigned)len, prot,
+             (unsigned)flags, fd, (void *)p, (unsigned)got);
+    return p;
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -1652,8 +1766,15 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         mg_lock_acquire(&g_region_lock);
         r = region_of(addr);
         if (!r || (u8 *)addr + size > r->base + r->size || ((mg_addr)addr & (MG_PAGE - 1))) {
+            static volatile i32 said;
+            const mg_lib *in = mg_ld_lib_of(addr);
             mg_lock_release(&g_region_lock);
-            mg_note_once("mmap(MAP_FIXED) at an address the layer does not own");
+            /* Over a library's own image: as Linux has it (over_image). */
+            if (!r && !((mg_addr)addr & (MG_PAGE - 1)) && mg_ld_image_of(addr, size)) return over_image((u8 *)addr, size, len, prot, flags, fd, offset);
+            /* (Where and what, the first few times.) */
+            if (mg_atomic_add(&said, 1) <= 8)
+                mg_warn("mmap(MAP_FIXED) at %p, %u bytes, prot %d, flags 0x%x, fd %d: an address the layer does not own%s%s", addr, (unsigned)len,
+                        prot, (unsigned)flags, fd, in ? ", in the image of " : "", in ? mg_ld_lib_name(in) : "");
             mg_set_errno(GE_NOMEM);
             return G_MAP_FAILED;
         }
@@ -1661,6 +1782,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         gone_mark(r, (size_t)((u8 *)addr - r->base), size, false);
         noaccess_mark(r, (size_t)((u8 *)addr - r->base), size, !(prot & 7));
         if (!(flags & G_MAP_ANONYMOUS)) r->anon = false;
+        if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
         view = r->view != NULL;
         mg_lock_release(&g_region_lock);
@@ -1682,8 +1804,22 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          * the host can reserve that range (an address on the host's 64 KB granularity); anywhere else otherwise. Chromium's
          * PartitionAlloc reserves its 2 MB super pages at addresses it picks, at random and then one after another, until one
          * suits its pool, and gave up with an out-of-memory crash when every answer was the same place, which it had banned.
+         * On a 32-bit host only where it says where the caller's memory is to be (hint_followed); else as how it is to be
+         * lined up.
          */
-        p = addr && !((mg_addr)addr & 0xFFFF) ? (u8 *)mg_mem_reserve_at(addr, reserve) : NULL;
+        const bool searching = t_answer_refused;
+        size_t align = 0;
+        t_answer_refused = false;
+        p = NULL;
+        if (addr && !((mg_addr)addr & 0xFFFF)) {
+            if (hint_followed((const u8 *)addr, reserve, prot, flags, searching)) {
+                p = (u8 *)mg_mem_reserve_at(addr, reserve);
+                if (p) mg_atomic_add(&g_hints_followed, 1);
+            }
+            if (!p) align = hint_alignment((const u8 *)addr, reserve);
+            if (!p && align > 65536 && (p = reserve_lined_up(reserve, align)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
+            else if (!p) mg_atomic_add(&g_hints_passed, 1);
+        }
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA);
         if (!p) p = (u8 *)mg_mem_reserve(reserve);
         /* (Anonymous and with no access, reserved alone: see the top.) */
@@ -1705,6 +1841,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
         region_mark(r, 0, size, true);
         if (!(prot & 7)) noaccess_mark(r, 0, size, true);
+        r->opened = (prot & 7) || !(flags & G_MAP_ANONYMOUS);
+        t_last_answer = p;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
         mg_lock_release(&g_region_lock);
@@ -1805,7 +1943,8 @@ static int g_munmap(void *addr, size_t len)
         gone_mark(r, offset, size, false);
         region_mark(r, offset, size, false);
         if (!r->live_pages) {
-            /* The last of it: the reservation goes back. */
+            /* The last of it: the reservation goes back. (This thread's last answer, untouched: refused, see hint_followed.) */
+            if (r->base == t_last_answer && !r->opened && !r->view) t_answer_refused = true;
             *link = r->next;
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             mg_lock_release(&g_region_lock);
@@ -2192,6 +2331,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
             size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             if (r->gone_pages) gone_mark(r, off, n, false);
             noaccess_mark(r, off, n, !(prot & 7));
+            if (prot & 7) r->opened = true;
             if (r->file) r->file_prot = host_prot(prot);
             mem_note((prot & 7) ? 'A' : 'P', p, n);
         }

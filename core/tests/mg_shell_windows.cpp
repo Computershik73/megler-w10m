@@ -1159,6 +1159,18 @@ void testOwnUpdate() {
                   computer.find("over USB") == std::string::npos && computer.find("phone") == std::string::npos,
               "... on a computer: the folder's path, and nothing of a phone");
     }
+    // Not installed with the battery low and the phone not charging: a phone that ran flat around Megler's update was left with
+    // no Megler that started, and none that could be installed again (issue #29).
+    check(ou::waitsForPower(19, true) && ou::waitsForPower(0, true), "under 20% and discharging: the update waits for power");
+    check(!ou::waitsForPower(20, true) && !ou::waitsForPower(100, true), "... from 20% up: it goes");
+    check(!ou::waitsForPower(5, false), "... plugged in (charging, or idle on its charger): it goes");
+    check(!ou::waitsForPower(-1, true), "... where Windows says no percent: it goes, as it always did");
+    {
+        const std::string text = ou::powerWaitText("0.1.0.760", 14);
+        check(text.rfind("Megler 0.1.0.760 is not installed while the battery is at 14% and the phone is not charging", 0) == 0 &&
+                  text.find("charge it past 20%") != std::string::npos && text.find("open Megler again") != std::string::npos,
+              "what is said: " + text);
+    }
 }
 
 /// What a folder's files take, its folders' too (files::treeSize: an app's data and cache in its own package's Settings).

@@ -6254,6 +6254,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     snprintf(buf, sizeof(buf), "/scratch");
     (void)scratch;
     CHECK_INT(FN(lib, int (*)(const char *), "t_files")(buf), 1);
+    /* mmap(MAP_FIXED) over the library's own image, anonymous and from a file (bionic/mg_libc_mem.c, over_image: issue #35). */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_image")(buf), 2);
     CHECK_INT(FN(lib, int (*)(void), "t_proc")(), 1);
 #if MG_ARCH_ARM32
     /* AT_HWCAP says SDIV (idiva, idivt) and VFPv4 where the processor has SDIV, and neither where it has not -- a Surface
@@ -6299,6 +6301,24 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
+    {
+        /*
+         * Mappings at addresses picked at random, as Chromium's: on a 32-bit host lined up where Windows has room, together,
+         * not scattered over the gigabyte the addresses are picked in (bionic/mg_libc_mem.c, hint_followed: Bili-Space's
+         * WebView, issue #38); on a 64-bit one where they are asked for. Every one lined up as asked, either way.
+         */
+        unsigned long sc[3] = {0, 0, 0};
+        u32 followed0 = 0, lined0 = 0, followed = 0, lined = 0;
+        mg_mmap_hints(&followed0, &lined0, NULL);
+        CHECK_INT(FN(lib, int (*)(unsigned long *), "t_mmap_scatter")(sc), 64);
+        mg_mmap_hints(&followed, &lined, NULL);
+        say("  64 mappings at addresses picked at random: over %lu MB, %lu cut from larger ones, %lu not lined up; addresses followed %u, "
+            "taken for how to line up %u", sc[0], sc[1], sc[2], followed - followed0, lined - lined0);
+        CHECK_INT(sc[2], 0);
+        /* (Within half the gigabyte, where its random addresses spread over all of it, 1001 MB under qemu: the host's own
+           placement decides the rest, 141 MB to 259 there.) */
+        if (sizeof(void *) == 4) CHECK(sc[0] < 512);
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_surface_control")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_hardware_buffer")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
@@ -6769,6 +6789,16 @@ static void test_droidguard_syscall(const mg_lib *basic)
 
     say("guest library: DroidGuard's syscall with its original instruction where the host can watch it");
     CHECK(!mg_patch_lib_pristine(basic));
+    {
+        /* NetEase's NIS, by its file's name or its soname (issue #35). */
+        mg_lib nis;
+        memset(&nis, 0, sizeof(nis));
+        nis.name = (char *)"libnesec.so";
+        CHECK(mg_patch_lib_pristine(&nis));
+        nis.name = (char *)"libnesec2.so";
+        nis.soname = (char *)"libsecexe.so";
+        CHECK(mg_patch_lib_pristine(&nis));
+    }
     lib = mg_ld_load("libt_pristine.so");
     CHECK(lib != NULL);
     if (!lib) return;

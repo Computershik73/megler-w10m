@@ -154,4 +154,23 @@ inline std::string browserText(const std::string& file, const std::string& url, 
     return text;
 }
 
+/// The battery under which Megler's own update is not installed while the phone is not charging, in percent. Windows
+/// replaces a package in steps, and a phone that runs flat between them can be left with neither Megler: a user's phone
+/// that ran flat around Megler's update from 0.1.0.699 to 734 closed Megler at every start after it, then kept 699
+/// registered with no data and no way to remove it, and refused to install Megler again with 0x8103010D, "Adding a tile
+/// failed" (issue #29). Windows 10 Mobile turns its battery saver on at 20%.
+constexpr int minimumChargePercent = 20;
+
+/// Whether Megler's own update waits for power: the battery under minimumChargePercent and discharging. Not when the
+/// phone is plugged in, nor where Windows says no battery or no percent (a PC's, or under 0).
+inline bool waitsForPower(int percent, bool discharging) { return discharging && percent >= 0 && percent < minimumChargePercent; }
+
+/// What is said of Megler `version`'s update that waits for power, the battery at `percent`.
+inline std::string powerWaitText(const std::string& version, int percent) {
+    return format("Megler %s is not installed while the battery is at %d%% and the phone is not charging: a phone that runs flat while "
+                  "Windows replaces Megler can be left with no Megler that starts. Plug the phone in, or charge it past %d%%, and open "
+                  "Megler again: it installs the update then.",
+                  version.c_str(), percent, minimumChargePercent);
+}
+
 } // namespace megler::app::ownUpdate
