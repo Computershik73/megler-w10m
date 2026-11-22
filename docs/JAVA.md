@@ -5319,6 +5319,27 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    browser leaves room for one more. Other Chromium-based apps keep a single
    process.
 
+On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
+`SandboxedProcessService0` instance "0", which is made in
+`com.android.chrome:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0`
+(pid 30001, its `SplitChromeApplication` told `isIsolatedProcess=true`), its
+`ChildProcessService` created and set up, and its own libchrome.so loaded by
+Chrome's linker into a range of 192 MB of its own (the browser's address,
+which it asks for first, being taken: "ReserveAddressWithHint ... was not
+free to use"). The browser then ended at Mojo's question whether the kernel
+has `memfd_create` and `eventfd`, which it asks with every flag set and
+CHECKs that the answer is EINVAL (`mojo/core/channel_linux.cc:947`, "Check
+failed: . : Success (0)"; the same CHECK ended 757 after its renderer's):
+both made a descriptor whatever the flags. They refuse unknown flags now, as
+Linux does (`mg_libc_io.c`). On 0.1.0.760 that CHECK is passed, and the
+browser ended next at its compositor's surface, before the renderer had
+done more than load its library: Chromium asks `libandroid.so` by `dlsym`
+for every `ASurfaceControl` and `ASurfaceTransaction` function of the
+Android the platform says it is, and Megler, which says Android 14, had
+those of Android 10 only ("Unable to load ASurfaceControl_fromJava on sdk
+34"). The ones of 12 to 14 are there now, as the others are: no layer, no
+effect (`mg_ndk.c`).
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the

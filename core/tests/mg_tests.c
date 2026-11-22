@@ -2683,6 +2683,34 @@ static void test_libc_gaps(const char *scratch)
         if (fchmodat_) CHECK(fchmodat_(-100, "/syscall-files/log.gz", 0644, 0) == 0 && fchmodat_(-100, "/syscall-files/none", 0644, 0) == -1);
     }
 
+    say("surface control: every function Chromium 158 loads by dlsym when the platform says it is Android 14");
+    {
+        /* (ui/gfx/android/android_surface_control_compat.cc: one missing is a LOG(FATAL); Chrome 158 ended on fromJava.) */
+        static const char *const names[] = {
+            "ASurfaceControl_createFromWindow", "ASurfaceControl_create", "ASurfaceControl_fromJava", "ASurfaceControl_release",
+            "ASurfaceTransaction_create", "ASurfaceTransaction_delete", "ASurfaceTransaction_apply", "ASurfaceTransaction_setOnComplete",
+            "ASurfaceTransaction_setOnCommit", "ASurfaceTransaction_reparent", "ASurfaceTransaction_setVisibility",
+            "ASurfaceTransaction_setZOrder", "ASurfaceTransaction_setBuffer", "ASurfaceTransaction_setGeometry",
+            "ASurfaceTransaction_setPosition", "ASurfaceTransaction_setScale", "ASurfaceTransaction_setCrop",
+            "ASurfaceTransaction_setBufferTransparency", "ASurfaceTransaction_setDamageRegion", "ASurfaceTransaction_setBufferDataSpace",
+            "ASurfaceTransaction_setHdrMetadata_cta861_3", "ASurfaceTransaction_setHdrMetadata_smpte2086",
+            "ASurfaceTransaction_setExtendedRangeBrightness", "ASurfaceTransaction_setFrameRate", "ASurfaceTransaction_setFrameTimeline",
+            "ASurfaceTransactionStats_getPresentFenceFd", "ASurfaceTransactionStats_getLatchTime",
+            "ASurfaceTransactionStats_getASurfaceControls", "ASurfaceTransactionStats_releaseASurfaceControls",
+            "ASurfaceTransactionStats_getPreviousReleaseFenceFd", "ASurfaceTransaction_setEnableBackPressure",
+        };
+        size_t i;
+        for (i = 0; i < MG_COUNT(names); i++) {
+            CHECK(mg_bionic_find(names[i]) != NULL);
+            if (!mg_bionic_find(names[i])) say("  not there: %s", names[i]);
+        }
+        {
+            typedef void *(*from_java_fn)(void *, void *);
+            from_java_fn from_java = (from_java_fn)mg_bionic_find("ASurfaceControl_fromJava");
+            if (from_java) CHECK(from_java(NULL, NULL) == NULL);
+        }
+    }
+
     say("getgrgid, getgrnam and initgroups: the app's one group, none other (Jetpack Joyride's libmortargame.so imports them)");
     {
         typedef struct { char *name, *passwd; u32 gid; char **mem; } t_group;

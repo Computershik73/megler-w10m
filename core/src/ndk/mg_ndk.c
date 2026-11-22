@@ -871,7 +871,11 @@ static gfloat g_font_axis_value(const g_font *f, u32 i) { (void)f; (void)i; retu
  * a transaction that took them would close them once done. The functions are there because code asks whether they are, by
  * dlsym, as soon as the platform says it is Android 10 or later: Chromium's gfx::SurfaceControl::IsSupported() CHECKs that
  * every one is (ui/gfx/android/android_surface_control_compat.cc), and the WebView's start ended on that CHECK. It then
- * never makes a layer: its WebView draws in software here (drivers/mg_java_webview.c).
+ * never makes a layer: its WebView draws in software here (drivers/mg_java_webview.c). Chromium asks for more of them by the
+ * Android the platform says it is -- setPosition, setScale and setCrop from 12 on, setFrameTimeline from 13,
+ * ASurfaceControl_fromJava and setExtendedRangeBrightness from 14 -- and Chrome 158's browser, told 14, ended at "Unable to
+ * load ASurfaceControl_fromJava on sdk 34" as its compositor's surface was made (0.1.0.760). fromJava answers NULL too: a
+ * Java SurfaceControl here is no layer of a compositor's.
  */
 typedef struct g_stransaction {
     u32 magic;
@@ -902,6 +906,17 @@ static void g_st_set_buffer(void *t, void *sc, void *buffer, int fence)
     if (fence >= 0) mg_fd_close(fence);
 }
 static void g_st_geometry(void *t, void *sc, const void *src, const void *dst, i32 transform) { (void)t; (void)sc; (void)src; (void)dst; (void)transform; }
+static void *g_sc_from_java(void *env, void *surface_control)
+{
+    (void)env;
+    (void)surface_control;
+    mg_note_once("ASurfaceControl_fromJava: no system compositor here, so no layer of a Java SurfaceControl's; NULL");
+    return NULL;
+}
+/* setPosition (two int32), setScale and setExtendedRangeBrightness (two floats), setCrop (an ARect): nothing to set on no layer. */
+static void g_st_nothing4w(void *t, void *sc, uintptr_t a, uintptr_t b) { (void)t; (void)sc; (void)a; (void)b; }
+static void g_st_scale(void *t, void *sc, gfloat x, gfloat y) { (void)t; (void)sc; (void)x; (void)y; }
+static void g_st_frame_timeline(void *t, i64 vsync_id) { (void)t; (void)vsync_id; }
 static int g_stats_fence(void *stats) { (void)stats; return -1; }
 static int g_stats_release_fence(void *stats, void *sc) { (void)stats; (void)sc; return -1; }
 static i64 g_stats_latch(void *stats) { (void)stats; return 0; }
@@ -936,7 +951,10 @@ const mg_sym mg_tab_ndk[] = {
     N("ASurfaceTransaction_setBufferTransparency", g_st_nothing3), N("ASurfaceTransaction_setDamageRegion", g_st_nothing4),
     N("ASurfaceTransaction_setBufferDataSpace", g_st_nothing3), N("ASurfaceTransaction_setHdrMetadata_cta861_3", g_st_nothing3),
     N("ASurfaceTransaction_setHdrMetadata_smpte2086", g_st_nothing3), N("ASurfaceTransaction_setFrameRate", g_st_nothing4),
-    N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3),
+    N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceControl_fromJava", g_sc_from_java),
+    N("ASurfaceTransaction_setPosition", g_st_nothing4w), N("ASurfaceTransaction_setCrop", g_st_nothing3),
+    N("ASurfaceTransaction_setScale", g_st_scale), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_scale),
+    N("ASurfaceTransaction_setFrameTimeline", g_st_frame_timeline),
     N("ASurfaceTransactionStats_getPresentFenceFd", g_stats_fence), N("ASurfaceTransactionStats_getLatchTime", g_stats_latch),
     N("ASurfaceTransactionStats_getASurfaceControls", g_stats_controls),
     N("ASurfaceTransactionStats_releaseASurfaceControls", g_sc_nothing),
