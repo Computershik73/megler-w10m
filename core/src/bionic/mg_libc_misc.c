@@ -1461,7 +1461,7 @@ static gssize g_getrandom(void *buf, size_t n, unsigned flags) { (void)flags; mg
  * the signal waiting for the thread it names, and the handler runs on that
  * thread (mg_bionic.h says where and when). Nothing comes from the system: a
  * fault in guest code is this layer's to repair or to report, not the guest's,
- * but for a trap the app wrote into its code for its SIGILL (mg_signal_fault).
+ * but for a trap the app wrote into its code for its own handler (mg_signal_fault).
  *
  * bionic's sigset_t is an unsigned long: signals 1 to 32 in 32-bit Android, 1 to
  * 64 in 64-bit. The real-time ones, 33 to 64, are sent all the same (libcore's
@@ -1531,25 +1531,28 @@ static void call_handler(const g_sigaction *a, int sig)
 }
 
 /*
- * A fault's signal for the app's own handler, which nothing else gets (see above): SIGILL at a trap the app wrote into its
- * code to have its handler called there, an inline hook's (mg_mmap_app_trap). Facebook's libdistract hooks a function so:
- * its first instruction becomes a trap, and its handler, called through libsigmux, moves the ucontext's pc to the hook.
+ * A fault's signal for the app's own handler, which nothing else gets (see above): a trap the app wrote into its code to
+ * have its handler called there, an inline hook's (mg_mmap_app_trap). Facebook's libdistract hooks a function so: its
+ * first instruction becomes a trap, and its handler, called through libsigmux, moves the ucontext's pc to the hook.
  *
- * The handler, one taking a siginfo (SA_SIGINFO), runs on the faulting thread, inside the fault handler. It gets a siginfo
- * (si_code ILL_ILLOPC, si_addr the pc) and a ucontext laid out as bionic's for ARM: the registers in uc_mcontext from 0x20,
- * pc at 0x5c, cpsr at 0x60. The thread goes on with the registers the ucontext holds when the handler returns. False when
- * the app has no such handler: the fault is then reported as any other.
+ * The handler, one taking a siginfo (SA_SIGINFO), runs on the faulting thread, inside the fault handler. The thread goes on
+ * with the registers the ucontext holds when the handler returns. False when the app has no such handler: the fault is then
+ * reported as any other. The siginfo and ucontext are laid out as bionic's for the processor:
  *
- * That ucontext is 32-bit ARM's. The other processors' are laid out otherwise, and none of them is made here, so there it
- * is false too: a handler handed ARM's registers would send the thread on to a pc that is not one.
+ * - 32-bit ARM: SIGILL, si_code ILL_ILLOPC, si_addr the pc; the registers in uc_mcontext from 0x20, pc at 0x5c, cpsr at
+ *   0x60.
+ * - x86_64: SIGSEGV for a privileged instruction (sti, cli, hlt), as Linux's general protection fault sends it -- si_code
+ *   SI_KERNEL, no address, trap number 13 -- or SIGILL for ud2, ILL_ILLOPN at the pc, trap number 6. uc_mcontext's gregs
+ *   at 40, in REG_R8...REG_CR2's order (REG_RIP the 16th, REG_EFL the 17th), its fpregs pointing at __fpregs_mem (304).
+ *   Facebook's Lyra hooks __cxa_init_primary_exception so (sti, issue #39).
+ * - x86: the same signals; gregs at 20, in REG_GS...REG_SS's order (REG_EIP the 14th), fpregs pointing at __fpregs_mem
+ *   (116); si_addr at 12.
+ *
+ * ARM64's ucontext is not made here: there it is false, and the fault is reported.
  */
 bool mg_signal_fault(int sig, mg_fault *f)
 {
-#if !MG_ARCH_ARM32
-    (void)sig;
-    (void)f;
-    return false;
-#else
+#if MG_ARCH_ARM32
     g_sigaction a;
     u32 info[32], uc[192];
     u32 pc, cpsr, i;
@@ -1575,6 +1578,50 @@ bool mg_signal_fault(int sig, mg_fault *f)
     *f->cpsr = (*f->cpsr & ~0xF80F0000u) | (uc[24] & 0xF80F0000u);
     mg_fault_resume_at(f, (uc[23] & ~1u) | ((uc[24] & 0x20u) ? 1u : 0));
     return true;
+#elif MG_ARCH_X86_64 || MG_ARCH_X86
+#if MG_ARCH_X86_64
+    /* mg_fault's order (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15, rip) as gregs' indexes. */
+    static const u8 greg_of[MG_REG_COUNT] = { 13, 14, 12, 11, 15, 10, 9, 8, 0, 1, 2, 3, 4, 5, 6, 7, 16 };
+    enum { GREGS = 40, FPREGS = GREGS + 23 * 8, FPSTATE = 304, UC_SIZE = FPSTATE + 512, EFL = 17, TRAPNO = 20, ADDR_AT = 16 };
+    typedef u64 greg;
+#else
+    /* (eax, ecx, edx, ebx, esp, ebp, esi, edi, eip.) */
+    static const u8 greg_of[MG_REG_COUNT] = { 11, 10, 9, 8, 7, 6, 5, 4, 14 };
+    enum { GREGS = 20, FPREGS = GREGS + 19 * 4, FPSTATE = 116, UC_SIZE = FPSTATE + 112, EFL = 16, TRAPNO = 12, ADDR_AT = 12 };
+    typedef u32 greg;
+#endif
+    g_sigaction a;
+    mg_addr info[128 / sizeof(mg_addr)], uc[UC_SIZE / sizeof(mg_addr) + 1];
+    greg *gregs;
+    mg_addr pc;
+    u32 i;
+    if ((sig != 4 && sig != 11) || !f->regs || !f->cpsr) return false;
+    a = g_sigs[sig];
+    if (a.handler <= 1 || !(a.flags & G_SA_SIGINFO)) return false;
+    pc = f->regs[MG_REG_PC];
+    memset(info, 0, sizeof(info));
+    memset(uc, 0, sizeof(uc));
+    ((i32 *)info)[0] = sig;
+    ((i32 *)info)[2] = sig == 11 ? 0x80 : 2;        /* SI_KERNEL; ILL_ILLOPN */
+    if (sig == 4) memcpy((u8 *)info + ADDR_AT, &pc, sizeof(pc));
+    gregs = (greg *)((u8 *)uc + GREGS);
+    for (i = 0; i < MG_REG_COUNT; i++) gregs[greg_of[i]] = (greg)f->regs[i];
+#if MG_ARCH_X86
+    gregs[17] = (greg)f->regs[4];                   /* REG_UESP */
+#endif
+    gregs[EFL] = (greg)*f->cpsr;
+    gregs[TRAPNO] = sig == 11 ? 13 : 6;             /* a general protection fault; an invalid opcode */
+    *(mg_addr *)((u8 *)uc + FPREGS) = (mg_addr)((u8 *)uc + FPSTATE);
+    MG_GFN(void (*)(int, void *, void *), a.handler)(sig, info, uc);
+    for (i = 0; i < MG_REG_COUNT; i++) f->regs[i] = (mg_addr)gregs[greg_of[i]];
+    /* The flags a program may change (the arithmetic ones, direction, trap), as the kernel's sigreturn takes them. */
+    *f->cpsr = (*f->cpsr & ~0xDD5u) | ((u32)gregs[EFL] & 0xDD5u);
+    mg_fault_resume_at(f, f->regs[MG_REG_PC]);
+    return true;
+#else
+    (void)sig;
+    (void)f;
+    return false;
 #endif
 }
 

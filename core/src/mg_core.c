@@ -371,9 +371,14 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_atomic_add(&g_plt_rescues, 1);
             return true;
         }
-        /* A trap the app wrote into its code for its SIGILL handler: an inline hook's. */
-        if (mg_mmap_app_trap(pc) && mg_signal_fault(4, f)) return true;
     }
+    /*
+     * A trap the app wrote into its code for its own handler: an inline hook's (mg_mmap_app_trap). Its signal as Linux sends
+     * it: SIGILL for an undefined instruction (ARM's udf, x86's ud2), SIGSEGV for one user code may not run (x86's sti, cli,
+     * hlt, which Windows reports as a privileged instruction).
+     */
+    if (f->regs && pc && mg_mmap_app_trap(pc) && mg_signal_fault((MG_ARCH_X86 || MG_ARCH_X86_64) && ((const u8 *)pc)[0] != 0x0F ? 11 : 4, f))
+        return true;
 #if MG_HOST_ARM32
     /* A device probe that went wrong on purpose (mg_diag.c). */
     if (mg_probe_fix_fault(f)) return true;

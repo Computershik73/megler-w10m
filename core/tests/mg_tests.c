@@ -6286,7 +6286,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_libc_inline_hook")(), 0);
 #endif
     CHECK_INT(FN(lib, int (*)(void), "t_own_code_hook")(), 0);
-#if MG_ARCH_ARM32
+#if MG_ARCH_ARM32 || MG_ARCH_X86_64 || MG_ARCH_X86
+    /* (An app's trap delivered to its handler: a udf's SIGILL on 32-bit ARM, sti's SIGSEGV and ud2's SIGILL on the x86s.) */
     CHECK_INT(FN(lib, int (*)(void), "t_trap_hook")(), 0);
 #endif
 #if MG_ARCH_X86_64 || MG_ARCH_X86

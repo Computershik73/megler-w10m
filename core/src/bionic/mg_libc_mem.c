@@ -1950,13 +1950,22 @@ static void wx_code_say(const u8 *lo, const u8 *before, size_t size)
  * handler, and the thread went on at the next instruction with r0 to r2 changed (Instagram's hook on __cxa_throw: the
  * function got garbage for its arguments and wrote through it). Those are made `udf #0`, which is reported as any other
  * undefined instruction; the others are left as they are. A fault at a trap so recorded is the app's SIGILL
- * (mg_signal_fault). Kept for as long as the app runs: at most 256, under g_region_lock.
+ * (mg_signal_fault).
+ *
+ * On x86 and x86_64 a trap is one byte of an instruction user code may not run -- cli (0xfa), sti (0xfb), hlt (0xf4),
+ * which Linux answers with SIGSEGV -- or ud2 (0f 0b), SIGILL, written by itself, with the bytes on either side left as
+ * they were. Facebook's Lyra hooks __cxa_init_primary_exception in the app's own libc++_shared.so so: sti over its first
+ * byte (push rbp), its SIGSEGV handler sending the thread to the hook. The fault was taken for the app's crash, and
+ * Facebook ended half a minute into its start (STATUS_PRIVILEGED_INSTRUCTION, 0.1.0.734 x64, issue #39).
+ *
+ * Kept for as long as the app runs: at most 256, under g_region_lock.
  */
 #define APP_TRAP_THUMB 0xde00u
-static struct { mg_addr at; u32 value; } g_app_traps[256];
+static struct { mg_addr at; u32 value; u8 size; } g_app_traps[256];
 static u32 g_app_trap_count;
 
-static bool app_trap_add(mg_addr at, u32 value)
+/* `size` bytes at `at`, `value` as they read in this processor's order. */
+static bool app_trap_add(mg_addr at, u32 value, u8 size)
 {
     u32 i;
     bool ok = true;
@@ -1969,32 +1978,75 @@ static bool app_trap_add(mg_addr at, u32 value)
     if (ok) {
         g_app_traps[i].at = at;
         g_app_traps[i].value = value;
+        g_app_traps[i].size = size;
     }
     mg_lock_release(&g_region_lock);
     return ok;
 }
 
-/* For the fault handler: pc is a trap the app wrote, and still there. */
+/* For the fault handler: pc is a trap the app wrote, and still there. (Every fault asks: one in an app that wrote none takes no lock.) */
 bool mg_mmap_app_trap(mg_addr pc)
 {
     u32 i;
     bool found = false;
+    if (!*(volatile u32 *)&g_app_trap_count) return false;
     mg_lock_acquire(&g_region_lock);
     for (i = 0; i < g_app_trap_count && !found; i++) {
         if (g_app_traps[i].at != pc) continue;
-        if (g_app_traps[i].value >> 16) found = *(const u32 *)pc == g_app_traps[i].value;
-        else found = *(const u16 *)pc == g_app_traps[i].value;
+        if (g_app_traps[i].size == 4) found = mg_rd32((const void *)pc) == g_app_traps[i].value;
+        else if (g_app_traps[i].size == 2) found = mg_rd16((const void *)pc) == g_app_traps[i].value;
+        else found = *(const u8 *)pc == g_app_traps[i].value;
     }
     mg_lock_release(&g_region_lock);
     return found;
 }
 
+#if MG_ARCH_ARM32
 static bool same16(const u8 *lo, const u8 *before, size_t i, size_t n) { return i >= n || (lo[i] == before[i] && lo[i + 1] == before[i + 1]); }
+#endif
 
-/* The traps among what changed in [lo, lo + n): recorded, and the system's own made udf #0 (pages outside [p, p + size) put back executable). */
+#if MG_ARCH_X86 || MG_ARCH_X86_64
+/* Whether [lo + from, lo + to) is as it was (what lies outside [0, n) counts as so). */
+static bool same_bytes(const u8 *lo, const u8 *before, size_t from, size_t to, size_t n)
+{
+    size_t k;
+    for (k = from; k < to && k < n; k++)
+        if (lo[k] != before[k]) return false;
+    return true;
+}
+#endif
+
+/*
+ * The traps among what changed in [lo, lo + n): recorded, and the system's own made udf #0 (pages outside [p, p + size) put
+ * back executable). Each processor's own: x86's bytes read as ARM's would be taken for traps, and the other way round.
+ */
 static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_t size)
 {
     size_t i;
+#if MG_ARCH_X86 || MG_ARCH_X86_64
+    (void)p;
+    (void)size;
+    for (i = 0; i < n; i++) {
+        const char *lib = NULL;
+        const void *base = NULL;
+        size_t len;
+        u8 b = lo[i];
+        if (b == before[i] && !(b == 0x0F && i + 1 < n && lo[i + 1] != before[i + 1])) continue;
+        if (b == 0xFA || b == 0xFB || b == 0xF4) len = 1;
+        else if (b == 0x0F && i + 1 < n && lo[i + 1] == 0x0B) len = 2;
+        else continue;
+        if (!same_bytes(lo, before, i >= 4 ? i - 4 : 0, i, n) || !same_bytes(lo, before, i + len, i + len + 4, n)) continue;
+        if (!app_trap_add((mg_addr)(lo + i), len == 1 ? b : mg_rd16(lo + i), (u8)len)) {
+            mg_note_once("mprotect: more traps in the app's code than are kept; %p is left as it is", (void *)(lo + i));
+            continue;
+        }
+        mg_ld_symbol_at(lo + i, &lib, NULL, &base);
+        mg_info("mprotect: a trap the app wrote at %p (%s+0x%x), %s, is its %s", (void *)(lo + i), lib ? lib : "?",
+                (unsigned)(lo + i - (const u8 *)base), len == 2 ? "ud2" : b == 0xFA ? "cli" : b == 0xFB ? "sti" : "hlt",
+                len == 2 ? "SIGILL" : "SIGSEGV");
+        i += len - 1;
+    }
+#elif MG_ARCH_ARM32
     for (i = 0; i + 2 <= n; i += 2) {
         u16 now = (u16)(lo[i] | lo[i + 1] << 8);
         u32 word;
@@ -2005,7 +2057,7 @@ static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_
         mg_ld_symbol_at(lo + i, &lib, NULL, &base);
         if ((now & 0xff00u) == 0xde00u && (i < 2 || same16(lo, before, i - 2, n)) && same16(lo, before, i + 2, n)) {
             u16 put = (now & 0xfff8u) == 0xdef8u ? (u16)APP_TRAP_THUMB : now;
-            if (!app_trap_add((mg_addr)(lo + i), put)) {
+            if (!app_trap_add((mg_addr)(lo + i), put, 2)) {
                 mg_note_once("mprotect: more traps in the app's code than are kept; %p is left as it is", (void *)(lo + i));
                 continue;
             }
@@ -2024,13 +2076,22 @@ static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_
         if (!(i & 2) && i + 4 <= n) {
             word = (u32)now | (u32)(lo[i + 2] | lo[i + 3] << 8) << 16;
             if ((word & 0xfff000f0u) == 0xe7f000f0u && (i < 4 || (same16(lo, before, i - 4, n) && same16(lo, before, i - 2, n))) &&
-                same16(lo, before, i + 4, n) && same16(lo, before, i + 6, n) && app_trap_add((mg_addr)(lo + i), word)) {
+                same16(lo, before, i + 4, n) && same16(lo, before, i + 6, n) && app_trap_add((mg_addr)(lo + i), word, 4)) {
                 mg_info("mprotect: a trap the app wrote at %p (%s+0x%x), an ARM udf, is its SIGILL", (void *)(lo + i), lib ? lib : "?",
                         (unsigned)(lo + i - (const u8 *)base));
                 i += 2;
             }
         }
     }
+#else
+    (void)lo;
+    (void)before;
+    (void)n;
+    (void)p;
+    (void)size;
+    (void)i;
+    (void)app_trap_add;
+#endif
 }
 
 /* Pages of g_wx_code made not writable: what the app changed in them is said, its traps found, and what they held let go. */
