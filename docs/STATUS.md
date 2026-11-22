@@ -870,7 +870,7 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   `ConnectivityManager` that follows the phone: the framework always says
   connected over Wi-Fi, whatever the phone has.
 - **ETC1 textures** (see above).
-- **Direct system calls outside the recognised loader patterns**, including newly generated JIT code. Recognised ARM/Thumb `svc 0` wrappers now dispatch through the Linux shims; literal-loaded `cacheflush`, raw errno and a 4-byte-aligned guest stack pass under qemu-arm. The Windows exception path still needs a phone run (ARCHITECTURE.md, "Direct system calls").
+- **Direct system calls outside the recognised loader patterns**, including newly generated JIT code. Recognised ARM/Thumb `svc 0` wrappers now dispatch through the Linux shims; literal-loaded `cacheflush`, raw errno and a 4-byte-aligned guest stack pass under qemu-arm. The Windows exception path still needs a phone run (ARCHITECTURE.md, "Direct system calls"). Code a protection unpacks at run time has them too: Mir Pay's (`libgp.so`, docs/NFC.md, "Mir Pay") makes `readlinkat` of `/proc/self/exe`, `openat`, `read`, `lseek`, `close`, `prctl`, `setrlimit` and `getpid` by `svc` from anonymous memory it made executable, which no loader pattern sees; under qemu they reach Linux, and its `onCreate` then reads through a null pointer.
 - **The on-screen keyboard**, the software `ANativeWindow_lock` path on a driver's window (a NativeActivity's; a `SurfaceView`'s has one).
 - **Room.** A 32-bit process has 2 GB of addresses, and a big game wants more (see Unity above).
 - C++ exceptions thrown through guest frames are untested (no NDK here to build a
