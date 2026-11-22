@@ -8865,7 +8865,8 @@ kinda awful", every minute's summary "0 of them from the satellites").
   location -- the location not switched off, and `ACCESS_FINE_LOCATION` from
   Android 10 (FINE or COARSE before, or Android 13's `NEARBY_WIFI_DEVICES`) --
   else `startScan` false and an empty list, as Android has them, and said once
-  in the log. Google Play services in the app scans for it: the app's
+  in the log. Android's own Settings (holding `NETWORK_SETTINGS`) has them and
+  the network's name whatever the location, as Android 9 lets it. Google Play services in the app scans for it: the app's
   permission is what counts. The Wi-Fi's own permissions are not asked of the
   app (Transit, which asks Google Play services for the location, names
   neither). `getConnectionInfo`'s network has its name (quoted), BSSID, signal

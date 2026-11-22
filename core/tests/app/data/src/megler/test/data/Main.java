@@ -2493,6 +2493,7 @@ public class Main extends Activity {
         lineHeight();
         ringtonePicker();
         contextClassLoader();
+        wifiNetworkSticky();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -12741,6 +12742,22 @@ public class Main extends Activity {
     private static int sPickedResult;
     private static android.net.Uri sPicked;
     private static boolean sPickedHad;
+
+    /*
+     * The Wi-Fi network as Android's own Settings (AOSP 9) learns it: the sticky NETWORK_STATE_CHANGED_ACTION, connected, and
+     * the hidden WifiInfo.removeDoubleQuotes that takes its name out of its quotes.
+     */
+    private void wifiNetworkSticky() {
+        step("wifi-network-sticky", () -> {
+            android.content.Intent sticky = registerReceiver(null, new android.content.IntentFilter(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION));
+            android.net.NetworkInfo info = sticky != null ? (android.net.NetworkInfo) sticky.getParcelableExtra(android.net.wifi.WifiManager.EXTRA_NETWORK_INFO) : null;
+            java.lang.reflect.Method unquote = android.net.wifi.WifiInfo.class.getMethod("removeDoubleQuotes", String.class);
+            Object quoted = unquote.invoke(null, "\"Home\""), plain = unquote.invoke(null, "Home"), none = unquote.invoke(null, (Object) null), one = unquote.invoke(null, "\"");
+            detail = "sticky " + sticky + ", info " + info + ", unquoted " + quoted + " / " + plain + " / " + none + " / " + one;
+            return info != null && info.isConnected() && info.getType() == android.net.ConnectivityManager.TYPE_WIFI && "Home".equals(quoted) && "Home".equals(plain)
+                    && none == null && "\"".equals(one);
+        });
+    }
 
     /*
      * The base context's class loader in Android's field, mClassLoader, which Chromium's BundleUtils sets by reflection on the

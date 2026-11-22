@@ -4579,6 +4579,9 @@ static int run_data(void)
                                          /* And the base context's class loader in Android's field, mClassLoader, which Chromium's
                                             BundleUtils sets by reflection (Chrome 101's start). */
                                          "context-class-loader",
+                                         /* And the Wi-Fi network's sticky broadcast and its name out of its quotes (Settings'
+                                            Network & internet). */
+                                         "wifi-network-sticky",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
