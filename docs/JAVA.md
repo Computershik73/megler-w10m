@@ -3738,7 +3738,11 @@ framework here. The contract is in `megler.h` (`megler_display_host`,
   action bar. Any other is relaunched (`AppRunner.relaunch`, as
   `handleRelaunchActivity`): paused, stopped, its state saved -- its views'
   too, each with an id (`Activity.onSaveInstanceState` puts the window's
-  hierarchy in, as Android's does) -- its retained object kept
+  hierarchy in, as Android's does, and its framework fragments under
+  `android:fragments`, each made again in the new activity's `onCreate` with
+  its class, arguments, container, tag and saved state, as Android's
+  `restoreAllState`; Android's own Settings came back empty after Font size
+  changed, its fragment never made again) -- its retained object kept
   (`onRetainNonConfigurationInstance`: androidx keeps its ViewModels in it),
   destroyed with `isChangingConfigurations` and `getChangingConfigurations`
   saying why; then the same component made again at its place in the stack,
@@ -3867,6 +3871,42 @@ Then it hides the status bar by its window's `WindowInsetsController` (by
 reflection: it is built against API 29), shows it, hides both bars by its
 decor's system UI flags, and clears them. The test hears 0 at the first
 frame, then 1, 0, 3, 0.
+
+### The screen's brightness
+
+The screen's brightness is as Android's window manager makes it: the
+`screenBrightness` of the topmost window that sets one
+(`WindowManager.LayoutParams`: a video player's, a QR code's, a boarding
+pass's), else the level Android's own Settings set for every app. The
+contract is in `megler.h` (`megler_display_host.brightness`).
+
+- **The app asks.** At every frame `megler.ViewRoot` (`updateBrightness`)
+  works out the level, 0 to 1 or -1 for the phone's own, and tells the shell
+  when it changes (`Native.setBrightness`).
+- **The level for every app** (`megler.Brightness`) is kept in the apps
+  folder's `defaults.ini`, as the look is: `brightness=` (0 to 255,
+  `Settings.System.SCREEN_BRIGHTNESS`) and `brightness_mode=manual` while it
+  holds; without it Adaptive brightness is on, and the phone's own brightness
+  stands. Only an app of the platform's own writes them through
+  `Settings.System`, as Android lets only the system and `WRITE_SETTINGS`.
+  An app reads them again as its window comes back to the screen.
+- **Android's Settings** opens SystemUI's brightness dialog at Display >
+  Brightness level (`SHOW_BRIGHTNESS_DIALOG`). Megler had none, and Settings
+  ended on the `ActivityNotFoundException`. `megler.AppRunner` now shows
+  Megler's own: a slider at the screen's top, from Android's dimmest (10) to
+  255. The screen follows it as it is dragged, and the level is kept when it
+  is let go. `PowerManager`'s range of the setting is Android's (10 to 255,
+  102 by default). It was 0 to 0, and Settings' percentage divided by it.
+- **The shell does it.** The player holds the level with Windows'
+  `BrightnessOverride` of the app's view (`player/DisplayHost.cpp`). Windows
+  applies it only while that view is active, as Android holds a window's
+  brightness only while it is in front. Where the screen has no such control
+  (a PC's monitor), the shell's log says so and nothing changes.
+
+Tested in the data app (`screen-brightness`): the setting's default and
+range, an app's own write refused, the store's level read through
+`Settings.System`, and a window's own `screenBrightness` of 0.25 then none.
+The test's stand-in for the shell hears 25 and then -1.
 
 ### The keyboard
 
@@ -4259,7 +4299,12 @@ permissions and by the location (`player/LocationHost.h`, which follows the
 consent while the app runs), and so is why no fix is handed while an app has
 requests (`LocationService`: the location off, Windows' no, no location
 device, no permission held and so nothing asked, Windows not answering yet,
-nothing found in 30 s of following).
+nothing found in 30 s of following). And Android's own location switch, as
+Android's Settings turns it (Location's "Use location":
+`LocationManager.setLocationEnabledForUser`, `Settings.Secure.LOCATION_MODE`),
+is every app's: kept in the apps folder's `defaults.ini` (`location=off`), off
+it takes the location from every app of Megler's whatever Windows' switch says
+(`LocationService.switchedOn`); only an app of the platform's own turns it.
 
 The user's own say over every group is the app's **App Permissions**
 (`ui/PermissionsScreen.cpp`), as Android 11 and later's App info > Permissions
@@ -4404,6 +4449,36 @@ Megler's own look.
   CIE LCh palette turned the phone's #0000FF lavender.
 - The night bit of `Configuration.uiMode` is the theme. An app's DayNight
   theme follows it.
+- Unless Android's own night mode says otherwise, as Android's Settings sets it
+  for every app (Developer options > Night mode: `UiModeManager.setNightMode`,
+  which only an app of the platform's own may change, as Android 9 locks it to
+  the system): Always on or Always off; Automatic is the phone's theme. And
+  the font size likewise (Display > Font size: `Settings.System.FONT_SCALE`,
+  `Configuration.fontScale`, the sp of every app's text). Both are kept in the
+  apps folder's `defaults.ini` (`night=`, `font_scale=`; `megler.Look`), which
+  every app reads as it starts, and a running app meets a change as it comes
+  to the front (at once in the app that made it): its resources take it and
+  its activities are made again, as Android's configuration change makes them,
+  unless they take `uiMode` or `fontScale` themselves. The data app's
+  `look-shared` checks the store, `UiModeManager`, `Settings.System` and an
+  app's configuration and sp.
+- And the languages too, once Android's Settings sets them (Languages & input >
+  Languages: `IActivityManager.updatePersistentConfiguration`, again only by an
+  app of the platform's own): `locales=` in `defaults.ini` takes the place of
+  the language the shell gives (Megler's own or the phone's), as every app's
+  default locale from its start (`Look.started`, before its code) and a
+  running app's configuration change (`CONFIG_LOCALE`). Until then the shell's
+  language stays. The data app's `locales-shared` checks it.
+- And Developer options' animation scales (Window animation scale, Transition
+  animation scale, Animator duration scale), which Android's window manager
+  keeps for the phone: `IWindowManager.getAnimationScale` and
+  `setAnimationScale` (`megler.PlatformInterfaces.Windows`) and
+  `Settings.Global`'s three names read and write them, kept under those names
+  (none for 1x). The animator duration scale is every app's
+  `ValueAnimator.setDurationScale` from its start and as it comes to the front.
+  The window manager's interface answered 0 for each before, and Developer
+  options said "Animation off" while every app animated at 1x. The data app's
+  `animation-scales` checks it.
 
 The test app `data` (`theme-accent`) is told a cobalt accent, #0063B1, and a
 light theme. DeviceDefault's `colorAccent` is #0063B1, `system_accent1_600` is
@@ -5002,7 +5077,12 @@ platform's own (`J.platform_app`, `megler.Native.platformApp()`):
   (`core/framework/gen-src`: `INotificationManager`, `IBackupManager`,
   `IConnectivityManager`...) gives its place to the platform's
   (`mg_dvm_fill_empty_interfaces`, 102 of them), or the platform's own Stub and Proxy
-  were called through the empty one.
+  were called through the empty one. And a hidden class Megler's has only as such a
+  stand-in -- abstract, with no instance field, which nothing can make -- gives its place
+  to the platform's where that is a class that is not abstract (`PasswordMetrics`,
+  `RecurrenceRule`, `RemoteCallback`, `NetworkTemplate`, `Fingerprint`...: ten of those
+  Settings names): its password screen read the fields of a `PasswordMetrics` that
+  `computeForPassword` answered null for.
 - **The system's services in its own process.** The service manager gives it a binder
   for every name (`megler.PlatformInterfaces.binder`), whose local interface is made for
   whatever interface the platform's code asks it for: a `java.lang.reflect.Proxy` whose
@@ -5032,6 +5112,15 @@ platform's own (`J.platform_app`, `megler.Native.platformApp()`):
   `NetworkStats`, `IntentFilter`'s hosts and paths, `Formatter.formatBytes`, Do Not
   Disturb's policy, `UsbManager.getPorts` and `BluetoothAdapter.setScanMode` as
   Android 9 declared them.
+- **Screens of the phone's own process.** Settings' Access Point Names, SIM card
+  lock, radio information and band mode run in `com.android.phone`
+  (`android:process`), beside the telephony stack they reach there (`UiccController`,
+  `PhoneFactory`). Megler has no such process; the phone's cellular connection is
+  Windows'. `megler.AppRunner` starts none of them and says why in the log; a caller
+  that asked for a result hears `RESULT_CANCELED`. Settings shows the way to none of
+  them here (no Mobile network, no SIM card lock), as on a phone without mobile data.
+  Access Point Names, started by its intent, ended Settings before ("UiccController.
+  getInstance can't be called before make()").
 - **What it changes is Megler's.** Its Default apps' browser
   (`getDefaultBrowserPackageNameAsUser`, `setDefaultBrowserPackageNameAsUser`; Windows'
   browser is `com.android.browser`), an app's Open by default
@@ -8860,12 +8949,17 @@ a receiver of its broadcasts) on, takes what the radio did and hands it on:
   `.bluetooth_le` feature), named as the phone is, its address Android's for
   every app since Android 6 (02:00:00:00:00:00); `ACTION_STATE_CHANGED` as the
   radio turns, through `STATE_TURNING_ON` and `STATE_TURNING_OFF`; the scanner
-  while it is on; devices by their address; the paired ones. It cannot turn the
-  radio on: `ACTION_REQUEST_ENABLE` and `enable()` (an app of a target before
-  Android 13) show the phone's Bluetooth settings (`AppRunner.startActivity`),
-  and the request's result is `RESULT_OK` once the radio is on, `RESULT_CANCELED`
-  when the app is in front again with it off; `disable()` is refused, as for an
-  app on Android 13. No classic Bluetooth, no advertising (no peripheral role,
+  while it is on; devices by their address; the paired ones. It turns the radio
+  on and off: `enable()`, `disable()` (an app of a target before Android 13, and
+  Android's own Settings) and `ACTION_REQUEST_ENABLE` ask Windows' radio
+  (`megler_bluetooth_host.power`: `Radio.SetStateAsync`, Windows asking the user
+  first, the package's `radios` capability), and the request's result is
+  `RESULT_OK` once the radio is on, `RESULT_CANCELED` when it does not come on or
+  the app is in front again with it off. Only a shell that cannot turn it shows
+  the phone's Bluetooth settings instead. Discovery (`startDiscovery`, Android's
+  Settings' "Pair new device") is an LE scan of 12 seconds with Android's
+  `ACTION_DISCOVERY_STARTED`, `ACTION_FOUND` and `ACTION_DISCOVERY_FINISHED`. No
+  classic Bluetooth, no advertising (no peripheral role,
   `getBluetoothLeAdvertiser` null, `openGattServer` null).
 - **Scans**: each of the app's scans hears, on the main thread, the
   advertisements its filters pass (all of them with none): `onScanResult` for
@@ -8967,7 +9061,8 @@ kinda awful", every minute's summary "0 of them from the satellites").
   location -- the location not switched off, and `ACCESS_FINE_LOCATION` from
   Android 10 (FINE or COARSE before, or Android 13's `NEARBY_WIFI_DEVICES`) --
   else `startScan` false and an empty list, as Android has them, and said once
-  in the log. Google Play services in the app scans for it: the app's
+  in the log. Android's own Settings (holding `NETWORK_SETTINGS`) has them and
+  the network's name whatever the location, as Android 9 lets it. Google Play services in the app scans for it: the app's
   permission is what counts. The Wi-Fi's own permissions are not asked of the
   app (Transit, which asks Google Play services for the location, names
   neither). `getConnectionInfo`'s network has its name (quoted), BSSID, signal
@@ -8975,6 +9070,17 @@ kinda awful", every minute's summary "0 of them from the satellites").
   others ("<unknown ssid>", 02:00:00:00:00:00). `isScanAlwaysAvailable` stays
   false: Windows scans only with the Wi-Fi on. `getSystemService("wifiscanner")`
   stays null (`WifiScanner.java` says why).
+- **Joining and the radio**, as Android's Settings does them: `connect` with a
+  configuration (its SSID, its password) joins the network of that name the last
+  scan heard (`megler_wifi_host.join`, Windows' `WiFiAdapter.ConnectAsync`,
+  Windows joining it again by itself later), the listener hearing `onSuccess` or
+  `onFailure` and `NETWORK_STATE_CHANGED_ACTION` following; `setWifiEnabled`
+  (Settings, an app before Android 10) turns Windows' Wi-Fi radio
+  (`megler_wifi_host.power`, `Radio.SetStateAsync`, the package's `radios`
+  capability), `WIFI_STATE_CHANGED_ACTION` saying it as it turns, and
+  `getWifiState` says off while the radio is. Windows keeps the networks it
+  knows to itself: `getConfiguredNetworks` is empty, and there is nothing to
+  forget.
 
 **What Google Play services needs** (26.41.31, jadx of the user's GmsCore). Its
 network location is a module of its own ("network_location_provider") that runs

@@ -1,6 +1,8 @@
 // Overlay of core/framework/src/android/telephony/TelephonyManager.java (tools/build-framework.sh).
 // It differs in from(Context), Android's hidden way to the telephony manager: the context's, as Android's says, where it said null. Android's
 // own Settings (AOSP 9, which Megler's package carries) asks it so: Network & internet and About phone ask it for the SIM, and ended on the null.
+// And in getDefault(), Android's hidden other way to it: the application's, where it said null. Android's Settings' SIM cards
+// (SimSettings, made with the screen) asked it the phone's SIM slots and ended there.
 // Everything else is the original's.
 package android.telephony;
 /**
@@ -502,7 +504,7 @@ public class TelephonyManager {
     public static int[] getAllNetworkTypes() { return null; }
     public static long getAllNetworkTypesBitmask() { return 0L; }
     public static long getBitMaskForNetworkType(int p0) { return 0L; }
-    public static android.telephony.TelephonyManager getDefault() { return null; }
+    public static android.telephony.TelephonyManager getDefault() { return from(megler.ContextImpl.app()); }
     public static int getIntAtIndex(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0; }
     public static long getMaxNumberVerificationTimeoutMillis() { return 0L; }
     public static long getMaximumCallComposerPictureSize() { return 0L; }

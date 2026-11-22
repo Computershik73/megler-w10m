@@ -76,8 +76,18 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public void onHiddenChanged(boolean hidden) {}
     public void setRetainInstance(boolean r) { mRetainInstance = r; }
     public final boolean getRetainInstance() { return mRetainInstance; }
-    public void setHasOptionsMenu(boolean h) { mHasMenu = h; }
-    public void setMenuVisibility(boolean v) { mMenuVisible = v; }
+    /* A menu that comes or goes, of a fragment that is there to be seen: the activity's options menu is made again, as Android's
+       Fragment asks its FragmentManager (megler: FragmentManager.invalidateOptionsMenu). */
+    public void setHasOptionsMenu(boolean h) {
+        if (mHasMenu == h) return;
+        mHasMenu = h;
+        if (isAdded() && !mHidden) mFragmentManager.invalidateOptionsMenu();
+    }
+    public void setMenuVisibility(boolean v) {
+        if (mMenuVisible == v) return;
+        mMenuVisible = v;
+        if (mHasMenu && isAdded() && !mHidden) mFragmentManager.invalidateOptionsMenu();
+    }
     public void setUserVisibleHint(boolean v) { mUserVisibleHint = v; }
     public boolean getUserVisibleHint() { return mUserVisibleHint; }
     private LoaderManagerImpl mLoaders;

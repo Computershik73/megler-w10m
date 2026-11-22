@@ -50,6 +50,8 @@ public final class Bluetooth {
     public static native void pairingReply(long address, int answer, String pin);
     /** The phone's Bluetooth settings shown, for the user to turn the radio on; false with no shell to show them. */
     public static native boolean settings();
+    /** The radio turned on or off (BluetoothAdapter.enable, disable); false where the shell cannot. A STATE event says when it is. */
+    public static native boolean power(boolean on);
     /** What the core knows of a device: its bond (BluetoothDevice.BOND_*), its address's kind (ADDRESS_*), its name or null. */
     public static native int bondState(long address);
     public static native int addressType(long address);
@@ -104,10 +106,13 @@ public final class Bluetooth {
 
     /**
      * Android's own screens about the radio, which an app starts (AppRunner.startActivity). ACTION_REQUEST_ENABLE, Android's
-     * dialog that turns the radio on: Megler cannot turn it on, so the phone's Bluetooth settings are shown, and the result
-     * is RESULT_OK once the radio is on, RESULT_CANCELED when the app is in front again with the radio still off -- RESULT_OK
-     * at once when it is on already, as Android answers. Settings.ACTION_BLUETOOTH_SETTINGS shows the phone's settings.
-     * ACTION_REQUEST_DISCOVERABLE (classic Bluetooth's) is refused. False for any other intent.
+     * dialog that turns the radio on: the radio is asked to turn on (power; Windows asks the user whether the app may, as
+     * Android's dialog does), and the result is RESULT_OK once it is on, RESULT_CANCELED when it does not come on or the app
+     * is in front again with it still off -- RESULT_OK at once when it is on already, as Android answers. Where the shell
+     * cannot turn the radio, the phone's Bluetooth settings are shown instead, the result likewise.
+     * Settings.ACTION_BLUETOOTH_SETTINGS shows the phone's settings to an app that has no screen of its own for it
+     * (Android's own Settings has, and opens its own). ACTION_REQUEST_DISCOVERABLE (classic Bluetooth's) is refused. False
+     * for any other intent.
      */
     public static boolean request(final android.app.Activity caller, android.content.Intent i, final int request) {
         String action = i != null ? i.getAction() : null;
@@ -118,11 +123,26 @@ public final class Bluetooth {
                 result(caller, request, android.app.Activity.RESULT_OK);
                 return true;
             }
-            if (!settings()) {
+            boolean powered = state() != RADIO_NONE && power(true);
+            if (!powered && !settings()) {
                 result(caller, request, android.app.Activity.RESULT_CANCELED);
                 return true;
             }
-            Log.i(TAG, "asked to turn the radio on: the phone's Bluetooth settings are shown, for the user to");
+            Log.i(TAG, powered ? "asked to turn the radio on: it is turning on" : "asked to turn the radio on: the phone's Bluetooth settings are shown, for the user to");
+            if (powered && request >= 0) {
+                // (The radio that does not come on -- the user said no to Windows -- leaves the request unanswered: no, after a while.)
+                sMain.postDelayed(() -> {
+                    android.app.Activity c;
+                    int r;
+                    synchronized (Bluetooth.class) {
+                        if (sEnableCaller != caller || sEnableRequest != request) return;
+                        c = sEnableCaller;
+                        r = sEnableRequest;
+                        sEnableCaller = null;
+                    }
+                    result(c, r, state() == RADIO_ON ? android.app.Activity.RESULT_OK : android.app.Activity.RESULT_CANCELED);
+                }, 30000);
+            }
             synchronized (Bluetooth.class) {
                 // (One that waited before has its answer now: no.)
                 if (sEnableCaller != null) result(sEnableCaller, sEnableRequest, android.app.Activity.RESULT_CANCELED);
@@ -132,6 +152,7 @@ public final class Bluetooth {
             return true;
         }
         if (android.provider.Settings.ACTION_BLUETOOTH_SETTINGS.equals(action)) {
+            if (Manifest.resolve(i) != null) return false;
             settings();
             result(caller, request, android.app.Activity.RESULT_CANCELED);
             return true;

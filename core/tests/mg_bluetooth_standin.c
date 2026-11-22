@@ -404,8 +404,25 @@ static MEGLER_CB void settings_fn(void *user)
     mg_lock_release(&g_lock);
 }
 
+/* The radio turned as asked (BluetoothAdapter.enable, disable): STATE a moment later, as Windows' radio says it. */
+static MEGLER_CB void power_fn(void *user, bool on)
+{
+    megler_bluetooth_event e;
+    (void)user;
+    mg_lock_acquire(&g_lock);
+    g_counts.powers++;
+    if (g_radio != on) {
+        g_radio = on;
+        memset(&e, 0, sizeof(e));
+        e.kind = MEGLER_BT_EVENT_STATE;
+        e.value = on ? MEGLER_BT_RADIO_ON : MEGLER_BT_RADIO_OFF;
+        later_locked(50, &e, NULL, 0, false);
+    }
+    mg_lock_release(&g_lock);
+}
+
 static const megler_bluetooth_host k_host = { NULL, state_fn, scan_fn, connect_fn, disconnect_fn, discover_fn, read_fn, write_fn, mtu_fn, NULL, bond_fn,
-                                              pairing_reply_fn, settings_fn };
+                                              pairing_reply_fn, settings_fn, power_fn };
 
 const megler_bluetooth_host *mg_bluetooth_standin(void) { return &k_host; }
 

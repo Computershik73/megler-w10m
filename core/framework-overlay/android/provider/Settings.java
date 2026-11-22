@@ -2189,11 +2189,21 @@ public final class Settings {
     }
     static synchronized String meglerGet(String table, String name) {
         if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+        /* the font size is every app's (megler.Look), as Android's system setting is */
+        if ("font_scale".equals(name) && ("system".equals(table))) return Float.toString(megler.Look.fontScale());
+        /* and the animation scales (megler.Look), as Android's window manager keeps them in Global */
+        if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) return Float.toString(megler.Look.animationScale(megler.Look.animationScaleOf(name)));
+        /* and the phone's own switches, every app's (global-settings.ini: meglerGlobal) */
         if ("global".equals(table)) return meglerGlobal(name);
         String v = sValues.get(table + "/" + name);
+        /* the screen's brightness and its mode, every app's (megler.Brightness) */
+        if ("system".equals(table) && "screen_brightness".equals(name)) return Integer.toString(megler.Brightness.level());
+        if ("system".equals(table) && "screen_brightness_mode".equals(name)) return Integer.toString(megler.Brightness.mode());
         // A setting moved from System to Secure or Global, or from Secure to Global: its value where it is now.
         if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = meglerGlobal(name); }
         else if (v == null && "secure".equals(table)) v = meglerGlobal(name);
+        /* the location's mode, as Android's location switch, every app's, has it (megler.LocationService.switchedOn): high accuracy or off */
+        if ("location_mode".equals(name) && "secure".equals(table)) return megler.LocationService.switchedOn() ? "3" : "0";
         return v;
     }
     static boolean meglerPut(String table, String name, String value) {
@@ -2201,6 +2211,19 @@ public final class Settings {
             // (As Android's System.putString of a setting moved to Global: not written, and said.)
             if ("system".equals(table)) { android.util.Log.w("Megler", "settings: " + name + " is Global's, not System's: not written"); return false; }
             return meglerPutShared(name, value);
+        }
+        /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings alone writes them */
+        if ("system".equals(table) && ("screen_brightness".equals(name) || "screen_brightness_mode".equals(name))) {
+            try {
+                int v = Integer.parseInt(value);
+                return "screen_brightness".equals(name) ? megler.Brightness.setLevel(v) : megler.Brightness.setMode(v);
+            } catch (RuntimeException e) { return false; }
+        }
+        if ("font_scale".equals(name) && "system".equals(table)) {
+            try { return megler.Look.setFontScale(Float.parseFloat(value)); } catch (RuntimeException e) { return false; }
+        }
+        if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) {
+            try { return megler.Look.setAnimationScale(megler.Look.animationScaleOf(name), Float.parseFloat(value)); } catch (RuntimeException e) { return false; }
         }
         synchronized (Settings.class) {
             if (!sLoaded) { sLoaded = true; meglerDefaults(); }

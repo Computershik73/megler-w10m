@@ -192,10 +192,37 @@ N(Wifi_connection)
     c->ret.l = networks_of(&net, 1);
 }
 
+/*
+ * join(byte[] ssid, String password): the phone joined to that network (WifiManager.connect, from a thread of the framework's:
+ * it waits for Windows' answer): MEGLER_WIFI_JOIN_*, FAILED where the shell cannot. power(boolean on): the radio turned
+ * (WifiManager.setWifiEnabled): true when it was.
+ */
+N(Wifi_join)
+{
+    mg_jobj *ssid = c->args[0].l;
+    const char *password = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    int n = ssid ? (int)ssid->u.arr.len : 0;
+    if (!g_host.join || n <= 0 || n > 32) {
+        c->ret.i = MEGLER_WIFI_JOIN_FAILED;
+        return;
+    }
+    mg_info("wifi: the phone to join \"%.*s\"%s, as the app asks", n, (const char *)ssid->u.arr.data, password && *password ? " with a password" : "");
+    c->ret.i = g_host.join(g_host.user, (const unsigned char *)ssid->u.arr.data, n, password && *password ? password : NULL);
+    mg_info("wifi: joining \"%.*s\": %d", n, (const char *)ssid->u.arr.data, c->ret.i);
+}
+N(Wifi_power)
+{
+    bool on = c->args[0].z != 0;
+    c->ret.z = g_host.power && g_host.power(g_host.user, on);
+    mg_info("wifi: the radio to be turned %s, as the app asks: %s", on ? "on" : "off", c->ret.z ? "done" : "not done");
+}
+
 static const mg_jhle k_wifi[] = {
     { "megler/WifiNative", "state", NULL, Wifi_state },
     { "megler/WifiNative", "scan", NULL, Wifi_scan },
     { "megler/WifiNative", "connection", NULL, Wifi_connection },
+    { "megler/WifiNative", "join", NULL, Wifi_join },
+    { "megler/WifiNative", "power", NULL, Wifi_power },
     { NULL, NULL, NULL, NULL },
 };
 

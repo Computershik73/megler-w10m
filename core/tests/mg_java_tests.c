@@ -969,6 +969,20 @@ static MEGLER_CB void display_orientation(void *user, int requested)
     mg_lock_release(&g_orientations_lock);
 }
 
+/* How bright the app asked the screen to be (megler_display_host.brightness, on its main thread), in percent, in order: ",25,-1". */
+static char g_brightness_heard[128];
+static mg_lock g_brightness_lock = MG_LOCK_INIT;
+
+static MEGLER_CB void display_brightness(void *user, float level)
+{
+    size_t n;
+    (void)user;
+    mg_lock_acquire(&g_brightness_lock);
+    n = strlen(g_brightness_heard);
+    if (n + 8 < sizeof(g_brightness_heard)) snprintf(g_brightness_heard + n, sizeof(g_brightness_heard) - n, ",%d", level < 0 ? -1 : (int)(level * 100.0f + 0.5f));
+    mg_lock_release(&g_brightness_lock);
+}
+
 /* What the app's media session told (megler_media_session_host), in order: "state=3 actions=6;meta=Song/Band/Record 256x128 ff336699;". */
 static char g_media_heard[512];
 static mg_lock g_media_lock = MG_LOCK_INIT;
@@ -1757,9 +1771,12 @@ static const char *phone_apps_fixture(void)
             }
             free(browser);
             free(maps);
-            /* (No default apps from an earlier run: the steps set theirs and take them back.) */
+            /* (No default apps from an earlier run: the steps set theirs and take them back. But an app the test's user names,
+               mg_tests --java app, keeps the folder's defaults.ini from its last run, as a phone's apps folder keeps it: what
+               Android's own Settings set in one run -- the night mode, the font size, the languages -- is the next run's, as
+               another process's.) */
             path = mg_sprintf("%s/defaults.ini", dir);
-            remove(path);
+            if (!g_any_app) remove(path);
             free(path);
         }
         /* Which APK that is, as the shell writes it beside the description (PhoneAppsList.cpp): the file is where the data
@@ -1910,6 +1927,8 @@ static bool start(const char *apk, const char *android_root)
     g_bars_heard[0] = 0;
     cfg.display.orientation = display_orientation;
     g_orientations_heard[0] = 0;
+    cfg.display.brightness = display_brightness;
+    g_brightness_heard[0] = 0;
     cfg.media_session.state = media_state;
     cfg.media_session.metadata = media_metadata;
     g_media_heard[0] = 0;
@@ -1937,8 +1956,9 @@ static bool start(const char *apk, const char *android_root)
     cfg.wifi = *mg_wifi_standin();
     /* A device with one of each sensor, each reading a known value in Windows' units and signs (mg_sensor_standin.c). */
     cfg.sensors = *mg_sensor_standin();
-    /* A Bluetooth LE radio with a MeshCore radio and a beacon in range (mg_bluetooth_standin.c), as it starts. */
-    if (g_bluetooth_app) {
+    /* A Bluetooth LE radio with a MeshCore radio and a beacon in range (mg_bluetooth_standin.c), as it starts: the Bluetooth app's,
+       and with MG_JAVA_BLUETOOTH any app's, as a phone with Bluetooth has it (Android's Settings' Bluetooth screens). */
+    if (g_bluetooth_app || (g_any_app && getenv("MG_JAVA_BLUETOOTH") && *getenv("MG_JAVA_BLUETOOTH"))) {
         mg_bluetooth_standin_reset();
         cfg.bluetooth = *mg_bluetooth_standin();
     }
@@ -2164,6 +2184,22 @@ static bool halves(int w, int h, u32 first, u32 second, bool across)
     if (across)
         return pixel(w / 4, h * 3 / 4) == first && pixel(w / 2 - 3, h * 3 / 4) == first && pixel(w / 2 + 3, h * 3 / 4) == second && pixel(w - 4, h * 3 / 4) == second;
     return pixel(w / 2, h / 4) == first && pixel(w / 2, h / 2 - 3) == first && pixel(w / 2, h / 2 + 3) == second && pixel(w / 2, h - 4) == second;
+}
+
+/* Waits up to five seconds for the brightness the app asked for to be `want`; whether it is. */
+static bool brightness_heard(const char *want)
+{
+    char heard[sizeof(g_brightness_heard)];
+    int tries;
+    for (tries = 0; tries < 250; tries++) {
+        mg_lock_acquire(&g_brightness_lock);
+        mg_strlcpy(heard, g_brightness_heard, sizeof(heard));
+        mg_lock_release(&g_brightness_lock);
+        if (!strcmp(heard, want)) return true;
+        mg_sleep_ns(20000000ull);
+    }
+    say("  the brightness the app asked for: \"%s\", not \"%s\"", heard, want);
+    return false;
 }
 
 /* Waits up to five seconds for the orientations the app asked for to be `want`; whether they are. */
@@ -4608,6 +4644,50 @@ static int run_data(void)
                                          /* And the base context's class loader in Android's field, mClassLoader, which Chromium's
                                             BundleUtils sets by reflection (Chrome 101's start). */
                                          "context-class-loader",
+                                         /* And the Wi-Fi network's sticky broadcast and its name out of its quotes (Settings'
+                                            Network & internet). */
+                                         "wifi-network-sticky",
+                                         /* And a sound's title, "None" and "Default (None)" (Settings' Sound). */
+                                         "ringtone-title",
+                                         /* And the permission controller's screens opening nothing instead of throwing (Settings'
+                                            "App permissions"). */
+                                         "permission-screens",
+                                         /* And framework fragments' options menus in their activity's (Settings' VPN "+"). */
+                                         "fragment-options-menu",
+                                         /* And KeyChain's service, the Android root's authorities as Settings' Trusted credentials
+                                            lists them. */
+                                         "keychain-authorities",
+                                         /* And a layer-list's layers placed by Android's gravity (Settings' tiles' glyphs in the
+                                            middle of their circles). */
+                                         "layer-gravity",
+                                         /* And the apps' look, the system-wide night mode and font size every app shares (megler.Look). */
+                                         "look-shared",
+                                         /* And the languages Android's Settings gives every app, as an app starts (megler.Look). */
+                                         "locales-shared",
+                                         /* And Developer options' animation scales, every app's (megler.Look). */
+                                         "animation-scales",
+                                         /* And the screen's brightness: Settings' level for every app, and a window's own (the
+                                            shell's stand-in hears it, below). */
+                                         "screen-brightness",
+                                         /* And a framework fragment's state kept for the activity made in its place. */
+                                         "fragment-state-kept",
+                                         /* And a WifiConfiguration made as Android makes one. */
+                                         "wifi-configuration-new",
+                                         /* And Android's hidden TelephonyManager.getDefault, the application's. */
+                                         "telephony-default",
+                                         /* And android.net.http.SslCertificate as Android's. */
+                                         "ssl-certificate",
+                                         /* And no spell checker enabled: an empty array, as a phone with none answers. */
+                                         "spell-checkers",
+                                         /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
+                                            stand-in's Wi-Fi). */
+                                         "wifi-join",
+                                         /* And Android's own location switch, every app's (Settings' Location). */
+                                         "location-switch",
+                                         /* And a component exported by Android's default: a filter and no android:exported. */
+                                         "exported-default",
+                                         /* And the Wi-Fi network the phone is on, for Settings' network details. */
+                                         "wifi-current-network",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
@@ -4631,6 +4711,8 @@ static int run_data(void)
     }
     snprintf(text, sizeof(text), "I/DataTest: done ok=%d failed=0", (int)MG_COUNT(steps));
     expect_line(text, &at, 60);
+    /* The window's own brightness (screen-brightness) told to the shell as it was set, and the phone's own as it ended. */
+    CHECK(brightness_heard(",25,-1"));
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /* The TLS the app had is the one the Android root gives: conscrypt's where its library is there and this host runs ARM code (mg_dvm.c). */
@@ -5563,13 +5645,13 @@ static int run_camera(void)
 /*
  * The Bluetooth LE app (core/tests/app/bluetooth) on the stand-in for the shell's radio (mg_bluetooth_standin.c), as MeshCore's
  * app uses it: each step in order; the radio turned off when the app is ready for it, as a user would, and turned on again
- * by the stand-in's user in the phone's settings, which the app's request to enable it shows; then what the stand-in was
- * asked, and what the core said.
+ * by the app's request to enable it, which asks the radio itself (power), not the phone's settings; then what the stand-in
+ * was asked, and what the core said.
  */
 static int run_bluetooth(void)
 {
     /* (First, as an app made for Android 14 has it: no android.test.base, which it does not ask for -- JUnit 3's Assert not there.) */
-    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "scan", "scan-legacy", "connect", "discover", "mtu", "notify", "write",
+    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "alias-name", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
                                          "write-no-response", "write-old", "read", "rssi", "bond-on-demand", "unbond", "bond-asked", "disconnect",
                                          "dropped", "unreachable" };
     mg_bluetooth_standin_counts n;
@@ -5588,14 +5670,14 @@ static int run_bluetooth(void)
     expect_line(text, &at, 60);
     mg_bluetooth_standin_get(&n);
     say("  the stand-in: %d scans (%d active, %d stopped), %d connections asked for, %d left, %d bytes written, MTU %d asked, %d pairings (%d answered, "
-        "%d by the user, PIN \"%s\"), %d removed, the settings shown %d times",
+        "%d by the user, PIN \"%s\"), %d removed, the settings shown %d times, the radio turned %d times",
         n.scans, n.scans_active, n.scans_stopped, n.connects, n.connected, n.written, n.mtu_asked, n.bonds, n.pairing_answers, n.asked_user, n.pin, n.unbonds,
-        n.settings);
-    /* Both scans ran actively and stopped; every connection ended; the writes, the MTU, the pairings and the settings as the app made them. */
-    CHECK(n.scans == 2 && n.scans_active == 2 && n.scans_stopped == 2 && !n.scanning);
+        n.settings, n.powers);
+    /* The scans (the app's two and its discovery) ran actively and stopped; every connection ended; the writes, the MTU, the pairings and the radio's turning on as the app made them. */
+    CHECK(n.scans == 3 && n.scans_active == 3 && n.scans_stopped == 3 && !n.scanning);
     CHECK(n.connects == 3 && n.connected == 0 && n.connect_type == MEGLER_BT_ADDRESS_UNKNOWN);
     CHECK(n.written == 15 && n.mtu_asked == 247);
-    CHECK(n.bonds == 2 && n.pairing_answers == 2 && n.asked_user == 1 && !strcmp(n.pin, "123456") && n.unbonds == 1 && n.settings == 1);
+    CHECK(n.bonds == 2 && n.pairing_answers == 2 && n.asked_user == 1 && !strcmp(n.pin, "123456") && n.unbonds == 1 && n.settings == 0 && n.powers == 1);
     /* What the core said of it: the radio, the device heard, the connection, its database, the pairing's question and answers. */
     CHECK(find_line("bluetooth: the radio is on (\"Test Radio\")", 0) >= 0);
     CHECK(find_line("bluetooth: heard C0:FF:EE:00:00:01 (random) \"MeshCore-Test\", -50 dBm, takes connections", 0) >= 0);
@@ -5604,7 +5686,9 @@ static int run_bluetooth(void)
     CHECK(find_line("bluetooth: C0:FF:EE:00:00:01 asks for a PIN to pair", 0) >= 0);
     CHECK(find_line("bluetooth: C0:FF:EE:00:00:01's pairing answered with the app's PIN", 0) >= 0
           && find_line("bluetooth: C0:FF:EE:00:00:01's pairing not answered by the app: the user is asked", 0) >= 0);
-    CHECK(find_line("bluetooth: the radio is off", 0) >= 0 && find_line("bluetooth: the phone's Bluetooth settings shown", 0) >= 0);
+    /* The radio turned off by the test and on again by the app (enable): asked of the shell, not shown in Windows' settings. */
+    CHECK(find_line("bluetooth: the radio is off", 0) >= 0 && find_line("bluetooth: the radio to be turned on, as the app asks", 0) >= 0
+          && find_line("bluetooth: the phone's Bluetooth settings shown", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
     CHECK(find_line("java: the app's class path has android.test.base", 0) < 0);
     back_and_end("I/BluetoothTest: onDestroy", &at);

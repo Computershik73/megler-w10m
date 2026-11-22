@@ -2596,6 +2596,25 @@ public class Main extends Activity {
         lineHeight();
         ringtonePicker();
         contextClassLoader();
+        wifiNetworkSticky();
+        ringtoneTitle();
+        permissionScreens();
+        fragmentOptionsMenu();
+        keyChainAuthorities();
+        layerGravity();
+        lookShared();
+        localesShared();
+        animationScales();
+        screenBrightness();
+        fragmentStateKept();
+        wifiConfigurationNew();
+        telephonyDefault();
+        sslCertificate();
+        spellCheckers();
+        wifiJoin();
+        locationSwitch();
+        exportedDefault();
+        wifiCurrentNetwork();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -12954,6 +12973,497 @@ public class Main extends Activity {
     private static int sPickedResult;
     private static android.net.Uri sPicked;
     private static boolean sPickedHad;
+
+    /*
+     * Framework fragments' options menus, as Android's Activity dispatches them: the activity's onCreatePanelMenu,
+     * onPreparePanel and onMenuItemSelected ask each fragment added that has a menu and is not hidden (Android's own Settings'
+     * VPN "+" and apps' "Show system" are such fragments' items, and its bars had none).
+     */
+    private void fragmentOptionsMenu() {
+        step("fragment-options-menu", () -> {
+            MenuFragment shown = new MenuFragment(), hidden = new MenuFragment();
+            shown.id = 4711;
+            hidden.id = 4712;
+            getFragmentManager().beginTransaction().add(shown, "menu-shown").add(hidden, "menu-hidden").hide(hidden).commitNow();
+            android.view.Menu menu = new android.widget.PopupMenu(this, text).getMenu();
+            boolean created = onCreatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL, menu);
+            boolean prepared = onPreparePanel(android.view.Window.FEATURE_OPTIONS_PANEL, null, menu);
+            android.view.MenuItem item = menu.findItem(4711);
+            boolean selected = item != null && onMenuItemSelected(android.view.Window.FEATURE_OPTIONS_PANEL, item);
+            boolean other = menu.findItem(4712) != null;
+            getFragmentManager().beginTransaction().remove(shown).remove(hidden).commitNow();
+            detail = "created " + created + " prepared " + prepared + "/" + shown.prepared + " item " + item + " selected " + selected + "/" + shown.selected
+                    + ", the hidden fragment's item " + other + " prepared " + hidden.prepared;
+            return created && prepared && shown.prepared && item != null && selected && shown.selected && !other && !hidden.prepared;
+        });
+    }
+
+    /*
+     * The KeyChain service as Android's Settings reaches it (KeyChain.bind, hidden): a connection with a service, whose answers
+     * (megler.PlatformInterfaces.KeyChains, asked here directly: this app's IKeyChainService is Megler's, which declares no
+     * method) are the Android root's authorities as "system:" aliases, none of the user's, each one's bytes an X.509
+     * certificate that KeyChain.toCertificate reads.
+     */
+    private void keyChainAuthorities() {
+        step("keychain-authorities", () -> {
+            Object connection = android.security.KeyChain.class.getMethod("bind", android.content.Context.class).invoke(null, this);
+            Object service = connection != null ? connection.getClass().getMethod("getService").invoke(connection) : null;
+            Class<?> k = Class.forName("megler.PlatformInterfaces$KeyChains");
+            Object keys = k.newInstance();
+            java.util.List<?> system = (java.util.List<?>) k.getMethod("getSystemCaAliases").invoke(keys), user = (java.util.List<?>) k.getMethod("getUserCaAliases").invoke(keys);
+            String first = system.isEmpty() ? null : (String) system.get(0);
+            byte[] bytes = first != null ? (byte[]) k.getMethod("getEncodedCaCertificate", String.class, boolean.class).invoke(keys, first, true) : null;
+            java.security.cert.X509Certificate cert = bytes != null
+                    ? (java.security.cert.X509Certificate) android.security.KeyChain.class.getMethod("toCertificate", byte[].class).invoke(null, (Object) bytes) : null;
+            boolean contains = first != null && (Boolean) k.getMethod("containsCaAlias", String.class).invoke(keys, first);
+            boolean outside = (Boolean) k.getMethod("containsCaAlias", String.class).invoke(keys, "system:../../build.prop");
+            detail = "connection " + connection + ", service " + (service != null) + ", " + system.size() + " system, " + user.size() + " user, the first " + first + ": "
+                    + (cert != null ? cert.getSubjectX500Principal() : null);
+            return service != null && system.size() > 100 && user.isEmpty() && first.startsWith("system:") && cert != null && contains && !outside;
+        });
+    }
+
+    /*
+     * A layer-list's layers placed as Android's LayerDrawable places them: one of a size of its own and no gravity at the start
+     * and top of what its insets leave (Android's Settings' tiles: a 24 dp glyph inset 6 dp at the start and top of a 36 dp
+     * circle, in its middle), one with a gravity by it, one sized along one axis filling the other, one of no size filling it.
+     */
+    private void layerGravity() {
+        step("layer-gravity", () -> {
+            android.graphics.drawable.LayerDrawable d = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
+                new android.graphics.drawable.ColorDrawable(0xff0000ff), new android.graphics.drawable.ColorDrawable(0xffffffff),
+                new android.graphics.drawable.ColorDrawable(0xff00ff00), new android.graphics.drawable.ColorDrawable(0xffff0000) });
+            d.setLayerInset(1, 6, 6, 0, 0);
+            d.setLayerSize(1, 24, 24);
+            d.setLayerInset(2, 6, 6, 0, 0);
+            d.setLayerSize(2, 24, 24);
+            d.setLayerGravity(2, android.view.Gravity.CENTER);
+            d.setLayerWidth(3, 10);
+            d.setBounds(0, 0, 36, 36);
+            android.graphics.Rect fill = d.getDrawable(0).getBounds(), glyph = d.getDrawable(1).getBounds(), centred = d.getDrawable(2).getBounds(),
+                                   column = d.getDrawable(3).getBounds();
+            detail = "fill " + fill + " glyph " + glyph + " centred " + centred + " column " + column;
+            return fill.equals(new android.graphics.Rect(0, 0, 36, 36)) && glyph.equals(new android.graphics.Rect(6, 6, 30, 30))
+                    && centred.equals(new android.graphics.Rect(9, 9, 33, 33)) && column.equals(new android.graphics.Rect(0, 0, 10, 36));
+        });
+    }
+
+    /*
+     * The apps' look, Android's system-wide night mode and font size, from the store every app of Megler's shares (megler.Look,
+     * defaults.ini): an app's own UiModeManager.setNightMode changes nothing (Android 9 keeps it to the system); set there, as
+     * Android's Settings sets it in its own process, the night mode and the font scale are what UiModeManager and
+     * Settings.System say and what an app's configuration starts with (Configuration.meglerDevice), its sp scaled by it; the
+     * font scale put back to 1 takes its key out. Everything is put back before the main thread's next turn, which would
+     * otherwise meet the change and make this activity again.
+     */
+    private void lookShared() {
+        step("look-shared", () -> {
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class), get = defaults.getMethod("get", String.class);
+            android.app.UiModeManager ui = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+            android.content.ContentResolver cr = getContentResolver();
+            int before = ui.getNightMode();
+            float scaleBefore = android.provider.Settings.System.getFloat(cr, android.provider.Settings.System.FONT_SCALE, -1f);
+            ui.setNightMode(android.app.UiModeManager.MODE_NIGHT_YES);
+            boolean refused = ui.getNightMode() == before && get.invoke(null, "night") == null;
+            set.invoke(null, "night", "yes");
+            set.invoke(null, "font_scale", "1.25");
+            int night = ui.getNightMode();
+            float scale = android.provider.Settings.System.getFloat(cr, android.provider.Settings.System.FONT_SCALE, -1f);
+            android.content.res.Configuration device = (android.content.res.Configuration) android.content.res.Configuration.class.getMethod("meglerDevice").invoke(null);
+            android.content.res.Configuration bigger = new android.content.res.Configuration(getResources().getConfiguration());
+            bigger.fontScale = 1.25f;
+            android.util.DisplayMetrics m = createConfigurationContext(bigger).getResources().getDisplayMetrics();
+            android.provider.Settings.System.putFloat(cr, android.provider.Settings.System.FONT_SCALE, 1.0f);
+            Object scaleKey = get.invoke(null, "font_scale");
+            set.invoke(null, "night", null);
+            int after = ui.getNightMode();
+            detail = "before " + before + "/" + scaleBefore + " refused " + refused + ", set " + night + "/" + scale + ", the device's uiMode 0x" + Integer.toHexString(device.uiMode)
+                    + " fontScale " + device.fontScale + ", sp " + m.scaledDensity + " of " + m.density + ", after " + after + "/" + scaleKey;
+            return before == android.app.UiModeManager.MODE_NIGHT_AUTO && scaleBefore == 1f && refused && night == android.app.UiModeManager.MODE_NIGHT_YES
+                    && scale == 1.25f && (device.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    && device.fontScale == 1.25f && Math.abs(m.scaledDensity - m.density * 1.25f) < 0.001f && scaleKey == null
+                    && after == android.app.UiModeManager.MODE_NIGHT_AUTO;
+        });
+    }
+
+    /*
+     * The languages Android's Settings gives every app (Languages & input: IActivityManager.updatePersistentConfiguration, which
+     * megler.Look keeps as locales= in the apps folder's defaults.ini): an app of its own may not set them; once they are set,
+     * an app that starts has them as its default locale and in its resources' configuration (Look.started, as AppRunner
+     * calls it before the app's code). Put back as they were at the end.
+     */
+    private void localesShared() {
+        step("locales-shared", () -> {
+            Class<?> look = Class.forName("megler.Look"), defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class), get = defaults.getMethod("get", String.class);
+            android.os.LocaleList before = android.os.LocaleList.getDefault();
+            boolean refused = !(Boolean) look.getMethod("setLocales", android.os.LocaleList.class).invoke(null, android.os.LocaleList.forLanguageTags("de-DE"))
+                    && get.invoke(null, "locales") == null;
+            set.invoke(null, "locales", "fr-FR,en-US");
+            Object kept = look.getMethod("locales").invoke(null);
+            look.getMethod("started").invoke(null);
+            java.util.Locale now = java.util.Locale.getDefault();
+            String text = getResources().getConfiguration().getLocales().toLanguageTags();
+            set.invoke(null, "locales", null);
+            android.os.LocaleList.setDefault(before);
+            // (as the app started again: Look takes the shell's languages as what this process was given, and asks no change later)
+            look.getMethod("started").invoke(null);
+            android.content.res.Configuration back = new android.content.res.Configuration();
+            android.content.res.Configuration.class.getMethod("unset").invoke(back);
+            back.setLocales(before);
+            android.content.res.Resources.class.getMethod("meglerScreenChanged", android.content.res.Configuration.class, android.util.DisplayMetrics.class).invoke(null, back, null);
+            detail = "before " + before.toLanguageTags() + " refused " + refused + ", kept " + kept + ", default " + now.toLanguageTag() + ", resources " + text
+                    + ", after " + getResources().getConfiguration().getLocales().toLanguageTags();
+            return refused && kept != null && "fr-FR,en-US".equals(((android.os.LocaleList) kept).toLanguageTags()) && "fr-FR".equals(now.toLanguageTag())
+                    && "fr-FR,en-US".equals(text) && before.equals(getResources().getConfiguration().getLocales());
+        });
+    }
+
+    /*
+     * Developer options' animation scales, the phone's (IWindowManager.setAnimationScale; Settings.Global's
+     * animator_duration_scale and the others, megler.Look): an app of its own may not set them, they are 1 until set, and once
+     * set an app has the animator duration scale as its ValueAnimator's and reads it in Settings.Global. Put back at the end.
+     */
+    private void animationScales() {
+        step("animation-scales", () -> {
+            Class<?> look = Class.forName("megler.Look"), defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            android.content.ContentResolver cr = getContentResolver();
+            float before = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, -1f);
+            java.lang.reflect.Method durationScale = android.animation.ValueAnimator.class.getMethod("getDurationScale");
+            float animatorBefore = (Float) durationScale.invoke(null);
+            boolean refused = !(Boolean) look.getMethod("setAnimationScale", int.class, float.class).invoke(null, 2, 0.5f)
+                    && !android.provider.Settings.Global.putFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f);
+            set.invoke(null, "animator_duration_scale", "0.5");
+            set.invoke(null, "window_animation_scale", "0");
+            look.getMethod("animatorScaleNow").invoke(null);
+            float animator = (Float) durationScale.invoke(null);
+            float global = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, -1f);
+            float window = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, -1f);
+            set.invoke(null, "animator_duration_scale", null);
+            set.invoke(null, "window_animation_scale", null);
+            look.getMethod("animatorScaleNow").invoke(null);
+            float after = (Float) durationScale.invoke(null);
+            detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after;
+            return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f;
+        });
+    }
+
+    /*
+     * The screen's brightness (megler.Brightness): Settings.System's SCREEN_BRIGHTNESS and _MODE as Android's Settings sets them
+     * for every app -- not an app of its own, which is refused -- read by every app, and the range PowerManager gives
+     * (Android's 10 to 255). And a window's own screenBrightness, told to the shell while it holds and as it ends (checked
+     * on the C side: ",25,-1").
+     */
+    private void screenBrightness() {
+        step("screen-brightness", () -> {
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            android.content.ContentResolver cr = getContentResolver();
+            String level = android.provider.Settings.System.SCREEN_BRIGHTNESS, mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE;
+            int before = android.provider.Settings.System.getInt(cr, level, -1), modeBefore = android.provider.Settings.System.getInt(cr, mode, -1);
+            boolean refused = !android.provider.Settings.System.putInt(cr, level, 30) && android.provider.Settings.System.getInt(cr, level, -1) == before;
+            set.invoke(null, "brightness", "51");
+            set.invoke(null, "brightness_mode", "manual");
+            int set51 = android.provider.Settings.System.getInt(cr, level, -1), manual = android.provider.Settings.System.getInt(cr, mode, -1);
+            set.invoke(null, "brightness", null);
+            set.invoke(null, "brightness_mode", null);
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            int min = (Integer) android.os.PowerManager.class.getMethod("getMinimumScreenBrightnessSetting").invoke(pm);
+            int max = (Integer) android.os.PowerManager.class.getMethod("getMaximumScreenBrightnessSetting").invoke(pm);
+            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = 0.25f;
+            getWindow().setAttributes(lp);
+            new android.os.Handler().postDelayed(() -> {
+                android.view.WindowManager.LayoutParams back = getWindow().getAttributes();
+                back.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                getWindow().setAttributes(back);
+            }, 400);
+            detail = "before " + before + " mode " + modeBefore + " refused " + refused + ", set " + set51 + " mode " + manual + ", range " + min + "-" + max;
+            return before == 102 && modeBefore == 1 && refused && set51 == 51 && manual == 0 && min == 10 && max == 255;
+        });
+    }
+
+    /*
+     * A framework fragment's state saved with its activity's and given to the activity made in its place (a configuration
+     * change), as Android's saveAllState and restoreAllState carry it: the activity's onSaveInstanceState has the fragment
+     * under "android:fragments", and the fragment made again from it has its class, arguments and tag, and its onCreate sees
+     * what its onSaveInstanceState saved. Restored here into this activity's own manager (the fragment saved alone), then
+     * both removed.
+     */
+    private void fragmentStateKept() {
+        step("fragment-state-kept", () -> {
+            android.app.FragmentManager fm = getFragmentManager();
+            StateFragment f = new StateFragment();
+            Bundle args = new Bundle();
+            args.putString("arg", "seven");
+            f.setArguments(args);
+            fm.beginTransaction().add(f, "state-test").commitNow();
+            Bundle out = new Bundle();
+            onSaveInstanceState(out);
+            Bundle saved = out.getBundle("android:fragments");
+            java.util.ArrayList<Bundle> added = saved != null ? saved.getParcelableArrayList("added") : null;
+            java.util.ArrayList<Bundle> mine = new java.util.ArrayList<>();
+            if (added != null) for (Bundle b : added) if ("state-test".equals(b.getString("tag"))) mine.add(b);
+            Bundle only = new Bundle();
+            only.putParcelableArrayList("added", mine);
+            java.lang.reflect.Method restore = android.app.FragmentManager.class.getDeclaredMethod("meglerRestoreAllState", Bundle.class);
+            restore.setAccessible(true);
+            restore.invoke(fm, only);
+            android.app.Fragment again = fm.findFragmentByTag("state-test");
+            String restored = again instanceof StateFragment ? ((StateFragment) again).restored : null;
+            String arg = again != null && again.getArguments() != null ? again.getArguments().getString("arg") : null;
+            boolean other = again != f;
+            android.app.FragmentTransaction t = fm.beginTransaction().remove(f);
+            if (again != null && again != f) t.remove(again);
+            t.commitNow();
+            detail = "saved " + (saved != null) + " entries " + mine.size() + ", again " + (again == null ? "none" : again.getClass().getSimpleName()) + " other " + other
+                    + " arg " + arg + " restored " + restored + ", left " + (fm.findFragmentByTag("state-test") != null);
+            return saved != null && mine.size() == 1 && again instanceof StateFragment && other && "seven".equals(arg) && "kept seven".equals(restored)
+                    && fm.findFragmentByTag("state-test") == null;
+        });
+    }
+
+    public static class StateFragment extends android.app.Fragment {
+        String restored;
+        @Override public void onCreate(Bundle state) {
+            super.onCreate(state);
+            restored = state != null ? state.getString("said") : null;
+        }
+        @Override public void onSaveInstanceState(Bundle out) {
+            super.onSaveInstanceState(out);
+            out.putString("said", "kept " + getArguments().getString("arg"));
+        }
+    }
+
+    /*
+     * A WifiConfiguration made new is Android's: its BitSets empty, four WEP keys, no network id; and one copied has the
+     * other's fields, its BitSets as copies. Android's Settings sets allowedKeyManagement of the one it makes for an open
+     * network it joins.
+     */
+    private void wifiConfigurationNew() {
+        step("wifi-configuration-new", () -> {
+            android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+            boolean made = c.allowedKeyManagement != null && c.allowedProtocols != null && c.allowedAuthAlgorithms != null && c.allowedPairwiseCiphers != null
+                    && c.allowedGroupCiphers != null && c.wepKeys != null && c.wepKeys.length == 4 && c.networkId == -1 && c.enterpriseConfig != null;
+            c.SSID = "\"Megler Test\"";
+            c.preSharedKey = "\"megler-test\"";
+            c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            android.net.wifi.WifiConfiguration copy = android.net.wifi.WifiConfiguration.class.getConstructor(android.net.wifi.WifiConfiguration.class).newInstance(c);
+            c.allowedKeyManagement.clear();
+            detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement;
+            return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+        });
+    }
+
+    /*
+     * Android's hidden TelephonyManager.getDefault: a telephony manager, as the application's context gives it, with the
+     * phone's SIM slots (Android's Settings' SIM cards asks it).
+     */
+    private void telephonyDefault() {
+        step("telephony-default", () -> {
+            android.telephony.TelephonyManager t = (android.telephony.TelephonyManager) android.telephony.TelephonyManager.class.getMethod("getDefault").invoke(null);
+            int slots = t != null ? (Integer) android.telephony.TelephonyManager.class.getMethod("getPhoneCount").invoke(t) : -1;
+            detail = "manager " + (t != null) + ", slots " + slots;
+            return t != null && slots >= 1;
+        });
+    }
+
+    /*
+     * android.net.http.SslCertificate as Android's: made from a certificate it has its subject and issuer (the first CN, O and
+     * OU of each) and its dates, and it goes through saveState and restoreState whole; a name's quoted comma is the value's.
+     * Android's Settings' Trusted credentials names each authority by it.
+     */
+    private void sslCertificate() {
+        step("ssl-certificate", () -> {
+            int raw = getResources().getIdentifier("trust_test_ca", "raw", getPackageName());
+            java.security.cert.X509Certificate x;
+            try (java.io.InputStream in = getResources().openRawResource(raw)) {
+                x = (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in);
+            }
+            android.net.http.SslCertificate s = new android.net.http.SslCertificate(x);
+            String cn = s.getIssuedTo().getCName();
+            android.net.http.SslCertificate back = android.net.http.SslCertificate.restoreState(android.net.http.SslCertificate.saveState(s));
+            android.net.http.SslCertificate named = new android.net.http.SslCertificate("CN=Megler Test, O=\"Megler, Inc\", OU=Phones", "CN=Root", (java.util.Date) null, null);
+            detail = "subject " + s.getIssuedTo().getDName() + " cn " + cn + ", issuer " + s.getIssuedBy().getCName() + ", after " + s.getValidNotAfterDate()
+                    + ", restored " + (back != null ? back.getIssuedTo().getCName() + " " + (back.getX509Certificate() != null) : null) + ", named " + named.getIssuedTo().getOName();
+            return !cn.isEmpty() && x.getSubjectDN().getName().contains(cn) && s.getValidNotAfterDate() != null && x.getNotAfter().equals(s.getValidNotAfterDate())
+                    && back != null && cn.equals(back.getIssuedTo().getCName()) && x.equals(back.getX509Certificate())
+                    && "Megler Test".equals(named.getIssuedTo().getCName()) && "Megler, Inc".equals(named.getIssuedTo().getOName()) && "Phones".equals(named.getIssuedTo().getUName())
+                    && "Root".equals(named.getIssuedBy().getCName()) && s.toString().startsWith("Issued to: ");
+        });
+    }
+
+    /*
+     * The spell checkers enabled, as a phone with none answers (Android's hidden TextServicesManager.getEnabledSpellCheckers):
+     * an empty array, not null. Android's Settings' Spell checker takes its length.
+     */
+    private void spellCheckers() {
+        step("spell-checkers", () -> {
+            Object tsm = getSystemService(TEXT_SERVICES_MANAGER_SERVICE);
+            if (tsm == null) tsm = android.view.textservice.TextServicesManager.class.getMethod("getInstance").invoke(null);
+            Object[] enabled = (Object[]) android.view.textservice.TextServicesManager.class.getMethod("getEnabledSpellCheckers").invoke(tsm);
+            detail = "enabled " + (enabled == null ? "null" : enabled.length);
+            return enabled != null && enabled.length == 0;
+        });
+    }
+
+    /*
+     * Joining a network and turning the radio, as Android's Settings does it through WifiManager.connect and setWifiEnabled
+     * (megler.WifiNative, the shell's Windows.Devices.WiFi: the tests' stand-in here, which takes "megler-test" as its
+     * password): an open network joined and then the connection; a wrong password refused; a network not heard; the right
+     * password, back on the first network; the radio off, then on again, as the state says.
+     */
+    private void wifiJoin() {
+        step("wifi-join", () -> {
+            Class<?> n = Class.forName("megler.WifiNative");
+            java.lang.reflect.Method join = n.getMethod("join", byte[].class, String.class), power = n.getMethod("power", boolean.class),
+                                     state = n.getMethod("state", boolean.class), connection = n.getMethod("connection", long[].class);
+            java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+            int open = (Integer) join.invoke(null, "\u041a\u0430\u0444\u0435".getBytes(utf8), null);
+            Object[] c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            String joined = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
+            int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
+            c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            String back = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            boolean off = (Boolean) power.invoke(null, false);
+            int offState = (Integer) state.invoke(null, false);
+            boolean on = (Boolean) power.invoke(null, true);
+            int onState = (Integer) state.invoke(null, false);
+            detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
+                     + ", on " + on + "/" + onState;
+            return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
+                   && on && onState == 1;
+        });
+    }
+
+    /*
+     * Android's own location switch, every app's (megler.LocationService.switchedOn, defaults.ini): an app's own
+     * setLocationEnabledForUser changes nothing; switched off there, as Android's Settings switches it in its own process,
+     * LocationManager says the location is off and Settings.Secure's location_mode 0; on again, as before.
+     */
+    private void locationSwitch() {
+        step("location-switch", () -> {
+            android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            boolean before = lm.isLocationEnabled();
+            int modeBefore = android.provider.Settings.Secure.getInt(getContentResolver(), android.provider.Settings.Secure.LOCATION_MODE, -1);
+            android.location.LocationManager.class.getMethod("setLocationEnabledForUser", boolean.class, android.os.UserHandle.class)
+                .invoke(lm, false, android.os.Process.myUserHandle());
+            boolean refused = lm.isLocationEnabled() == before;
+            set.invoke(null, "location", "off");
+            boolean off = lm.isLocationEnabled(), gps = lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER);
+            int modeOff = android.provider.Settings.Secure.getInt(getContentResolver(), android.provider.Settings.Secure.LOCATION_MODE, -1);
+            set.invoke(null, "location", null);
+            boolean after = lm.isLocationEnabled();
+            detail = "before " + before + "/" + modeBefore + " refused " + refused + ", off " + off + "/" + gps + "/" + modeOff + ", after " + after;
+            return before && modeBefore == 3 && refused && !off && !gps && modeOff == 0 && after;
+        });
+    }
+
+    /*
+     * A component that does not say android:exported is exported where it has an intent filter, as Android's package parser
+     * decides it (Android's own Settings' activities are so): this app's Main, which says nothing and has its launcher's filter,
+     * is; Linked, which says so, is; Relay, a receiver with a filter that says it is not, is not.
+     */
+    private void exportedDefault() {
+        step("exported-default", () -> {
+            java.lang.reflect.Method activity = Class.forName("megler.Manifest").getMethod("activity", String.class);
+            Object main = activity.invoke(null, Main.class.getName()), linked = activity.invoke(null, Main.class.getName() + "$Linked");
+            java.lang.reflect.Field exported = main.getClass().getField("exported");
+            boolean m = exported.getBoolean(main), l = exported.getBoolean(linked);
+            android.content.pm.ActivityInfo relay = getPackageManager().getReceiverInfo(new android.content.ComponentName(this, Main.class.getName() + "$Relay"), 0);
+            detail = "Main " + m + ", Linked " + l + ", Relay " + relay.exported;
+            return m && l && !relay.exported;
+        });
+    }
+
+    /*
+     * The Wi-Fi network the phone is on (WifiManager.getCurrentNetwork, hidden), as Android's Settings asks it for a network's
+     * details: ConnectivityManager's active network, not null.
+     */
+    private void wifiCurrentNetwork() {
+        step("wifi-current-network", () -> {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            Object current = android.net.wifi.WifiManager.class.getMethod("getCurrentNetwork").invoke(wm);
+            Object active = ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
+            detail = "current " + current + ", active " + active;
+            return current != null && current.equals(active);
+        });
+    }
+
+    public static class MenuFragment extends android.app.Fragment {
+        int id;
+        boolean prepared, selected;
+        @Override
+        public void onCreate(android.os.Bundle saved) {
+            super.onCreate(saved);
+            setHasOptionsMenu(true);
+        }
+        @Override
+        public void onCreateOptionsMenu(android.view.Menu menu, android.view.MenuInflater inflater) {
+            menu.add(0, id, 0, "Item " + id);
+        }
+        @Override
+        public void onPrepareOptionsMenu(android.view.Menu menu) {
+            prepared = true;
+        }
+        @Override
+        public boolean onOptionsItemSelected(android.view.MenuItem item) {
+            selected = item.getItemId() == id;
+            return selected;
+        }
+    }
+
+    /*
+     * The Wi-Fi network as Android's own Settings (AOSP 9) learns it: the sticky NETWORK_STATE_CHANGED_ACTION, connected, and
+     * the hidden WifiInfo.removeDoubleQuotes that takes its name out of its quotes.
+     */
+    private void wifiNetworkSticky() {
+        step("wifi-network-sticky", () -> {
+            android.content.Intent sticky = registerReceiver(null, new android.content.IntentFilter(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION));
+            android.net.NetworkInfo info = sticky != null ? (android.net.NetworkInfo) sticky.getParcelableExtra(android.net.wifi.WifiManager.EXTRA_NETWORK_INFO) : null;
+            java.lang.reflect.Method unquote = android.net.wifi.WifiInfo.class.getMethod("removeDoubleQuotes", String.class);
+            Object quoted = unquote.invoke(null, "\"Home\""), plain = unquote.invoke(null, "Home"), none = unquote.invoke(null, (Object) null), one = unquote.invoke(null, "\"");
+            detail = "sticky " + sticky + ", info " + info + ", unquoted " + quoted + " / " + plain + " / " + none + " / " + one;
+            return info != null && info.isConnected() && info.getType() == android.net.ConnectivityManager.TYPE_WIFI && "Home".equals(quoted) && "Home".equals(plain)
+                    && none == null && "\"".equals(one);
+        });
+    }
+
+    /*
+     * A sound's name as Android's Settings shows it under its row in Sound: the hidden Ringtone.getTitle, "None" for no sound,
+     * "Default (None)" for the default sound's address followed, "Unknown" for it not followed.
+     */
+    private void ringtoneTitle() {
+        step("ringtone-title", () -> {
+            java.lang.reflect.Method title = android.media.Ringtone.class.getMethod("getTitle", android.content.Context.class, android.net.Uri.class, boolean.class, boolean.class);
+            Object silent = title.invoke(null, this, null, false, true), followed = title.invoke(null, this, android.provider.Settings.System.DEFAULT_RINGTONE_URI, true, true),
+                   unfollowed = title.invoke(null, this, android.provider.Settings.System.DEFAULT_RINGTONE_URI, false, true);
+            // (the platform's own words, in the language the app has: framework-res's ringtone_silent and the others)
+            android.content.res.Resources sys = android.content.res.Resources.getSystem();
+            String none = sys.getString(sys.getIdentifier("ringtone_silent", "string", "android")), unknown = sys.getString(sys.getIdentifier("ringtone_unknown", "string", "android"));
+            String def = sys.getString(sys.getIdentifier("ringtone_default_with_actual", "string", "android"), none);
+            boolean english = "en".equals(java.util.Locale.getDefault().getLanguage());
+            detail = silent + " / " + followed + " / " + unfollowed;
+            return none.equals(silent) && def.equals(followed) && unknown.equals(unfollowed) && (!english || "None".equals(silent) && "Default (None)".equals(followed) && "Unknown".equals(unfollowed));
+        });
+    }
+
+    /*
+     * The permission controller's screens, which Megler has none of (Android's Settings' "App permissions"), opening nothing
+     * instead of throwing ActivityNotFoundException.
+     */
+    private void permissionScreens() {
+        step("permission-screens", () -> {
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_PERMISSIONS"));
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_APP_PERMISSIONS").putExtra("android.intent.extra.PACKAGE_NAME", getPackageName()));
+            return true;
+        });
+    }
 
     /*
      * The base context's class loader in Android's field, mClassLoader, which Chromium's BundleUtils sets by reflection on the

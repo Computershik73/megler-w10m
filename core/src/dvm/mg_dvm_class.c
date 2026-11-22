@@ -170,9 +170,44 @@ const char *mg_dvm_own_desc(const mg_dvm_dex *d, const char *desc, char *buf, si
  * a definition of a later file takes the place of an earlier one that is an interface declaring no method, where the later
  * one is an interface that declares some and the class has not been linked yet. Megler's own code only names those
  * interfaces as types, which the platform's are as well.
+ *
+ * And the classes likewise. genstubs.py made a hidden class of the platform's an abstract one with no field and a protected
+ * constructor (android.app.admin.PasswordMetrics, android.util.RecurrenceRule, android.os.RemoteCallback,
+ * android.net.NetworkTemplate...), which no code can make and Megler's own names only as a type; the hidden methods
+ * tools/compat/platform-members.py added to some of them answer null. Settings' password screen read the fields of
+ * PasswordMetrics.computeForPassword's null (a NullPointerException at the first letter typed), its data usage the cycle of a
+ * RecurrenceRule that could not be made. A definition of a later file takes the place of an earlier one that is an abstract
+ * class with no instance field, where the later one is a class that is not abstract (Android 9's own, with its fields and
+ * its code) and the class has not been linked yet: ten of the classes Settings names.
  */
 static bool g_fill_empty_interfaces;
 void mg_dvm_fill_empty_interfaces(bool on) { g_fill_empty_interfaces = on; }
+
+/*
+ * Whether definition `def` of `d` is a class (not an interface): `standin` when it is abstract and has no instance field (a
+ * generated stand-in of Megler's), `concrete` when it is not abstract.
+ */
+static bool class_def(const mg_dvm_dex *d, u32 def, bool *standin, bool *concrete)
+{
+    const u8 *c, *p;
+    u32 flags, data;
+    *standin = *concrete = false;
+    if (!d->b || def >= d->ncls) return false;
+    c = d->b + d->cls_off + 32 * def;
+    flags = mg_dvm_rd32(c + 4);
+    if (flags & DVM_ACC_INTERFACE) return false;
+    *concrete = !(flags & DVM_ACC_ABSTRACT);
+    if (flags & DVM_ACC_ABSTRACT) {
+        data = mg_dvm_rd32(c + 24);
+        *standin = true;
+        if (data) {
+            p = d->b + data;
+            (void)mg_dvm_uleb(&p);     /* static fields */
+            *standin = mg_dvm_uleb(&p) == 0;
+        }
+    }
+    return true;
+}
 
 /* Whether definition `def` of `d` is an interface, and whether it declares a method of its own (a virtual one). */
 static bool interface_def(const mg_dvm_dex *d, u32 def, bool *has_methods)
@@ -279,11 +314,12 @@ void mg_dvm_classes_add_dex(mg_dvm_dex *d)
             g_cdef_buckets[h] = ++g_ncdefs;
             added++;
         } else if (g_fill_empty_interfaces && existing->dex != d && n - 2 < 512) {
-            bool theirs = false, mine = false;
+            bool theirs = false, mine = false, standin = false, concrete = false;
             char plain[512];
             memcpy(plain, name, n - 2);
             plain[n - 2] = 0;
-            if (interface_def(existing->dex, existing->def, &theirs) && !theirs && interface_def(d, i, &mine) && mine &&
+            if (((interface_def(existing->dex, existing->def, &theirs) && !theirs && interface_def(d, i, &mine) && mine) ||
+                 (class_def(existing->dex, existing->def, &standin, &theirs) && standin && class_def(d, i, &mine, &concrete) && concrete)) &&
                 !loaded_scope(plain, d->scope)) {
                 cdef *w = (cdef *)existing;
                 w->dex = d;
@@ -294,7 +330,7 @@ void mg_dvm_classes_add_dex(mg_dvm_dex *d)
         }
     }
     d->cdef_end = g_ncdefs;
-    if (filled) mg_info("dvm: %s: %u of its interfaces take the place of Megler's empty ones of their names", d->name, (unsigned)filled);
+    if (filled) mg_info("dvm: %s: %u of its interfaces and classes take the place of Megler's empty ones of their names", d->name, (unsigned)filled);
     mg_dvm_unlock();
     mg_info("dvm: %s: %u classes (%u new), %u methods, %u strings%s", d->name, (unsigned)d->ncls, (unsigned)added, (unsigned)d->nmeth, (unsigned)d->nstr,
             given ? "" : copied ? "; the names another scope's copy of it has" : twin ? "; the names in another scope's view of it" : "");
@@ -709,7 +745,8 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
     m->sig = mg_dvm_dex_proto_sig(d, mg_dvm_rd16(mi + 2));
     m->shorty = mg_dvm_dex_proto_shorty(d, mg_dvm_rd16(mi + 2));
     m->nparams = (u16)(strlen(m->shorty) ? strlen(m->shorty) - 1 : 0);
-    if (code_off && mg_dvm_stub_listed(c->name, m->name, m->sig)) m->stub = 1;
+    /* (Megler's framework's own: a class of the platform's in the place of Megler's stand-in has its code, not a signature alone.) */
+    if (code_off && d->name && strstr(d->name, "megler-framework") && mg_dvm_stub_listed(c->name, m->name, m->sig)) m->stub = 1;
     if (code_off) {
         const u8 *ci = d->b + code_off;
         u32 words = 0;

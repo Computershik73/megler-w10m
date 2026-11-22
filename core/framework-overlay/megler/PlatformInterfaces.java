@@ -40,15 +40,21 @@ public final class PlatformInterfaces {
         switch (descriptor) {
             case "android.content.pm.IPackageManager": return new Packages();
             case "android.app.IActivityManager": return new Activities();
+            case "android.view.IWindowManager": return new Windows();
             case "android.app.INotificationManager": return new Notifications();
             case "com.android.internal.app.IBatteryStats": return new Battery();
             case "com.android.internal.app.procstats.IProcessStats": return new Processes();
             case "android.webkit.IWebViewUpdateService": return new WebViews();
             case "android.hardware.usb.IUsbManager": return new Usb();
             case "android.debug.IAdbManager": return new Usb();
+            case "android.security.IKeyChainService": return new KeyChains();
             default: return null;
         }
     }
+
+    /** The local interface of that descriptor, as a service's binder here gives it: a service bound by intent that Megler has
+     *  no app for (KeyChain.bind: the KeyChain app's). */
+    public static IInterface local(String descriptor) { return new Local(descriptor).queryLocalInterface(descriptor); }
 
     /** The binder the service manager gives an app of the platform's own for a service of that descriptor (or name). */
     public static Binder binder(String descriptor) { return new Local(descriptor); }
@@ -244,6 +250,52 @@ public final class PlatformInterfaces {
         public boolean isFirstBoot() { return false; }
     }
 
+    /**
+     * IKeyChainService: the KeyChain app's service, which Megler has no app for (android.security.KeyChain.bind gives this): the
+     * authorities every app trusts, the Android root's etc/security/cacerts (android.security.net.config's
+     * SystemCertificateSource), each named as Android's TrustedCertificateStore names it, "system:" and the file's name; none
+     * of the user's, none removed. Android's Settings lists them in Trusted credentials.
+     */
+    public static final class KeyChains {
+        private static java.io.File dir() {
+            String root = System.getenv("ANDROID_ROOT");
+            return new java.io.File((root != null ? root : "/system") + "/etc/security/cacerts");
+        }
+        private static java.io.File file(String alias) {
+            if (alias == null || !alias.startsWith("system:")) return null;
+            String name = alias.substring(7);
+            if (name.isEmpty() || name.indexOf('/') >= 0) return null;
+            java.io.File f = new java.io.File(dir(), name);
+            return f.isFile() ? f : null;
+        }
+        public List<String> getSystemCaAliases() {
+            ArrayList<String> out = new ArrayList<>();
+            String[] names = dir().list();
+            if (names != null) {
+                java.util.Arrays.sort(names);
+                for (String n : names) out.add("system:" + n);
+            }
+            return out;
+        }
+        public List<String> getUserCaAliases() { return new ArrayList<>(); }
+        public boolean containsCaAlias(String alias) { return file(alias) != null; }
+        public byte[] getEncodedCaCertificate(String alias, boolean includeDeletedSystem) {
+            java.io.File f = file(alias);
+            if (f == null) return null;
+            try (java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(f))) {
+                return java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in).getEncoded();
+            } catch (Exception e) {
+                android.util.Log.w("Megler", "platform: the authority " + alias + " could not be read: " + e);
+                return null;
+            }
+        }
+        public List<String> getCaCertificateChainAliases(String rootAlias, boolean includeDeletedSystem) {
+            ArrayList<String> out = new ArrayList<>();
+            if (file(rootAlias) != null) out.add(rootAlias);
+            return out;
+        }
+    }
+
     /** IActivityManager: the phone's one user, running; the activity that started this one unknown. */
     public static final class Activities {
         public android.content.pm.UserInfo getCurrentUser() { return android.content.pm.UserInfo.owner(); }
@@ -253,6 +305,23 @@ public final class PlatformInterfaces {
         public String getLaunchedFromPackage(IBinder token) { return Native.packageName(); }
         public boolean switchUser(int user) { return user == 0; }
         public long[] getProcessPss(int[] pids) { return new long[pids == null ? 0 : pids.length]; }
+        /* The configuration every app has, and its languages as Android's Settings sets them (LocalePicker.updateLocales):
+           every app's (megler.Look). */
+        public android.content.res.Configuration getConfiguration() { return new android.content.res.Configuration(Screen.configuration()); }
+        public void updatePersistentConfiguration(android.content.res.Configuration c) {
+            if (c != null && !c.getLocales().isEmpty()) Look.setLocales(c.getLocales());
+        }
+    }
+
+    /** IWindowManager: the animation scales of every app (megler.Look), as Developer options shows and sets them. */
+    public static final class Windows {
+        public float getAnimationScale(int which) { return Look.animationScale(which); }
+        public float[] getAnimationScales() { return new float[] { Look.animationScale(0), Look.animationScale(1), Look.animationScale(2) }; }
+        public void setAnimationScale(int which, float scale) { Look.setAnimationScale(which, scale); }
+        public void setAnimationScales(float[] scales) {
+            for (int i = 0; scales != null && i < scales.length && i < 3; i++) Look.setAnimationScale(i, scales[i]);
+        }
+        public float getCurrentAnimatorScale() { return Look.animationScale(2); }
     }
 
     /**

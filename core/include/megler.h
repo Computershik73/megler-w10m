@@ -1586,6 +1586,13 @@ typedef struct megler_system_bars_host {
  *                 turns the screen on its own thread (Windows' DisplayInformation.AutoRotationPreferences) or, where the
  *                 window does not turn (a PC's), gives the app a surface of the shape it asked for, letterboxed, as
  *                 Android does on a large screen. Left NULL, the app runs and the screen is as the shell keeps it.
+ *   brightness(level)  how bright the screen is to be while the app is in front, 0 (the dimmest) to 1, or negative: as the
+ *                 phone has it. What Android's window manager takes: the screenBrightness of the topmost of the app's
+ *                 windows that sets one (WindowManager.LayoutParams, a video player's or a QR code's), else the level
+ *                 Android's own Settings set for every app (Display > Brightness level; none while Adaptive brightness
+ *                 is on). Called when it changes, on the app's main thread, and must return at once; the shell sets it on
+ *                 its own thread (Windows' BrightnessOverride, which holds only while the app's window is active, as
+ *                 Android's holds for the window). Left NULL, the screen is as bright as the phone has it.
  * The shell tells:
  *   megler_set_surface(width, height, density_dpi, rotation)  the app's surface is now `width` x `height` pixels at
  *                 `density_dpi`, drawn `rotation` quarter turns from the screen's natural way up (Android's
@@ -1613,6 +1620,7 @@ enum {
 typedef struct megler_display_host {
     void *user;
     void (MEGLER_CB *orientation)(void *user, int requested);
+    void (MEGLER_CB *brightness)(void *user, float level);
 } megler_display_host;
 
 /*
@@ -1928,6 +1936,8 @@ MEGLER_API void megler_sensor_push(const megler_sensor_sample *sample);
  *                  copied) where one was asked for; or ASK_USER: the app said nothing, and the shell asks the user, as
  *                  Android's own pairing dialog would.
  *   settings()     the phone's Bluetooth settings shown, for the user to turn the radio on: an app's request to enable it.
+ *   power(on)      the radio turned on or off, as Android's BluetoothAdapter.enable and disable do (Windows' Radio.SetStateAsync,
+ *                  which may ask the user first): STATE once it is. May be NULL (a shell made before it): the core says it cannot.
  * Statuses are Android's: 0 success; a GATT operation's ATT error as BluetoothGatt's GATT_* (5 insufficient authentication,
  * 15 insufficient encryption ...); 133 GATT_ERROR when the device could not be reached; 257 GATT_FAILURE otherwise.
  * May be left zero: the app is told the device has no Bluetooth.
@@ -2016,6 +2026,7 @@ typedef struct megler_bluetooth_host {
     void (MEGLER_CB *bond)(void *user, unsigned long long address, int address_type, bool create);
     void (MEGLER_CB *pairing_reply)(void *user, unsigned long long address, int answer, const char *pin);
     void (MEGLER_CB *settings)(void *user);
+    void (MEGLER_CB *power)(void *user, bool on);
 } megler_bluetooth_host;
 /* What the radio did, from any thread; everything it points to is copied before it returns. Nothing happens when no app runs. */
 MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
@@ -2042,9 +2053,21 @@ MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
  *   connection(out)  the network the phone is connected to by Wi-Fi: true, with as much of it as Windows says (its SSID; its
  *                BSSID, signal, channel and security where the last scan heard an access point of that SSID, the strongest
  *                such); false when the phone is not on Wi-Fi. May be NULL.
+ *   join(ssid, ssid_size, password)  the phone joined to that network, as Android's WifiManager.connect asks it (Android's
+ *                Settings' Wi-Fi: a network tapped, its password given): Windows' WiFiAdapter.ConnectAsync with the network of
+ *                that SSID the last scan heard (the strongest), the password where one is given (NULL for none: an open
+ *                network, or one Windows keeps the password of), Windows joining it again by itself later. Waits for
+ *                Windows' answer, 30 seconds at most: MEGLER_WIFI_JOIN_*. May be NULL.
+ *   power(on)    the Wi-Fi radio turned on or off, as Android's WifiManager.setWifiEnabled (Windows' Radio.SetStateAsync, which
+ *                asks the user first): true when Windows did it. May be NULL.
  * May be left zero: the app is told the phone has no Wi-Fi to scan.
  */
 enum { MEGLER_WIFI_NONE = 0, MEGLER_WIFI_ON = 1, MEGLER_WIFI_OFF = 2, MEGLER_WIFI_DENIED = 3, MEGLER_WIFI_UNKNOWN = 4 };
+/* What join says: joined; refused by Windows (no access); the password was wrong; no network of that SSID was heard; no answer in time; any other failure. */
+enum {
+    MEGLER_WIFI_JOIN_OK = 0, MEGLER_WIFI_JOIN_DENIED = 1, MEGLER_WIFI_JOIN_BAD_PASSWORD = 2, MEGLER_WIFI_JOIN_NOT_HEARD = 3, MEGLER_WIFI_JOIN_TIMEOUT = 4,
+    MEGLER_WIFI_JOIN_FAILED = 5
+};
 /* The authentication (the low byte) and the cipher (bits 8 to 15), as Windows' NetworkAuthenticationType and NetworkEncryptionType have them. */
 enum {
     MEGLER_WIFI_AUTH_UNKNOWN = 0, MEGLER_WIFI_AUTH_OPEN = 1, MEGLER_WIFI_AUTH_SHARED_KEY = 2, MEGLER_WIFI_AUTH_WPA = 3, MEGLER_WIFI_AUTH_WPA_PSK = 4,
@@ -2079,6 +2102,8 @@ typedef struct megler_wifi_host {
     int (MEGLER_CB *state)(void *user, bool ask);
     int (MEGLER_CB *scan)(void *user, megler_wifi_network *out, int max, long long *time_ns);
     bool (MEGLER_CB *connection)(void *user, megler_wifi_network *out);
+    int (MEGLER_CB *join)(void *user, const unsigned char *ssid, int ssid_size, const char *password);
+    bool (MEGLER_CB *power)(void *user, bool on);
 } megler_wifi_host;
 
 /*

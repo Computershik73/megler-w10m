@@ -27,9 +27,10 @@ import android.util.DisplayMetrics;
 public final class Screen {
     private Screen() {}
 
-    /** The configuration changes a change of the screen can bring: ActivityInfo.CONFIG_ORIENTATION, _SCREEN_LAYOUT, _SCREEN_SIZE, _SMALLEST_SCREEN_SIZE, _DENSITY. */
+    /** The configuration changes a change of the screen can bring: ActivityInfo.CONFIG_ORIENTATION, _SCREEN_LAYOUT, _SCREEN_SIZE, _SMALLEST_SCREEN_SIZE, _DENSITY;
+     *  and of the apps' look (megler.Look): _UI_MODE, _FONT_SCALE. */
     public static final int CONFIG_ORIENTATION = 0x80, CONFIG_SCREEN_LAYOUT = 0x100, CONFIG_SCREEN_SIZE = 0x400, CONFIG_SMALLEST_SCREEN_SIZE = 0x800,
-        CONFIG_DENSITY = 0x1000;
+        CONFIG_DENSITY = 0x1000, CONFIG_UI_MODE = 0x200, CONFIG_FONT_SCALE = 0x40000000, CONFIG_LOCALE = 0x4, CONFIG_LAYOUT_DIRECTION = 0x2000;
 
     /* The screen as the app was last told it, in pixels; -1 before the app started. */
     private static int sWidth = -1, sHeight, sDpi, sRotation;
@@ -67,6 +68,10 @@ public final class Screen {
         if (from.screenWidthDp != to.screenWidthDp || from.screenHeightDp != to.screenHeightDp) c |= CONFIG_SCREEN_SIZE;
         if (from.smallestScreenWidthDp != to.smallestScreenWidthDp) c |= CONFIG_SMALLEST_SCREEN_SIZE;
         if (from.densityDpi != to.densityDpi) c |= CONFIG_DENSITY;
+        if (from.uiMode != to.uiMode) c |= CONFIG_UI_MODE;
+        if (from.fontScale != to.fontScale) c |= CONFIG_FONT_SCALE;
+        if (!from.getLocales().equals(to.getLocales())) c |= CONFIG_LOCALE;
+        if (from.getLayoutDirection() != to.getLayoutDirection()) c |= CONFIG_LAYOUT_DIRECTION;
         return c;
     }
 
@@ -134,6 +139,25 @@ public final class Screen {
         AppRunner.screenChanged();
         ViewRoot.screenChanged(now, changes != 0, windows);
         android.hardware.display.DisplayManager.meglerDisplayChanged();
+    }
+
+    /**
+     * The apps' look changed (megler.Look: the night mode, the font scale; main thread): every resource of the app's takes
+     * `look` (its uiMode and fontScale, the rest undefined), and the app hears the change as it hears the screen's -- its
+     * components told, each activity on the screen meeting it now (made again, unless it takes uiMode or fontScale itself),
+     * the others as they come back, its windows laid out again.
+     */
+    static void lookChanged(Configuration look) {
+        Configuration was = new Configuration(configuration());
+        Resources.meglerScreenChanged(look, null);
+        Configuration now = new Configuration(configuration());
+        int changes = changes(was, now);
+        if (changes == 0) return;
+        android.util.Log.i("Megler", "configuration changes 0x" + Integer.toHexString(changes) + " (the apps' look): " + now);
+        tellComponents(now);
+        java.util.List<ViewRoot> windows = new java.util.ArrayList<>(ViewRoot.roots());
+        AppRunner.screenChanged();
+        ViewRoot.screenChanged(now, true, windows);
     }
 
     /* The application, the callbacks registered with it and with contexts, the running services and the providers: onConfigurationChanged. */

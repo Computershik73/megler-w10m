@@ -1446,6 +1446,36 @@ void MEGLER_CB settingsThunk(void*) {
     if (system.open_url) system.open_url(system.user, "ms-settings:bluetooth");
 }
 
+/// On the worker: the radio turned on or off, as Android's BluetoothAdapter.enable and disable (Windows asks the user whether
+/// Megler may, the first time: Radio.RequestAccessAsync). Its StateChanged says the new state as it comes (radioChanged).
+void powerOn(bool on) {
+    Radio radio{nullptr};
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        radio = gRadioObject;
+    }
+    if (!radio) {
+        shellLog::write("bluetooth: the radio cannot be turned: Windows gave none");
+        return;
+    }
+    try {
+        const auto access = Radio::RequestAccessAsync().get();
+        if (access != winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed) {
+            shellLog::write(format("bluetooth: Windows does not let Megler turn the radio %s (%d)", on ? "on" : "off", int(access)));
+            return;
+        }
+        const auto result = radio.SetStateAsync(on ? RadioState::On : RadioState::Off).get();
+        shellLog::write(format("bluetooth: the radio turned %s: %s", on ? "on" : "off",
+                               result == winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed ? "done" : "refused"));
+    } catch (const winrt::hresult_error& e) {
+        shellLog::write(format("bluetooth: the radio could not be turned %s (0x%08X)", on ? "on" : "off", unsigned(e.code())));
+    }
+}
+
+void MEGLER_CB powerThunk(void*, bool on) {
+    worker().post([on] { powerOn(on); });
+}
+
 } // namespace
 
 BluetoothHost& BluetoothHost::shared() {
@@ -1475,6 +1505,7 @@ megler_bluetooth_host BluetoothHost::callbacks() {
     host.bond = &bondThunk;
     host.pairing_reply = &pairingReplyThunk;
     host.settings = &settingsThunk;
+    host.power = &powerThunk;
     return host;
 }
 

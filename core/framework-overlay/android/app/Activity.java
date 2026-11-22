@@ -64,6 +64,10 @@
 // And startActivityAsUser and startActivityForResultAsUser are startActivity and startActivityForResult, as the phone has one
 // user; they did nothing. Android's own Settings (AOSP 9, which Megler's package carries) opens each section of its main
 // screen so (DashboardFeatureProviderImpl.launchIntentOrSelectProfile).
+//
+// And its framework fragments are saved with its state and made again in the activity made in its place, as Android's
+// onSaveInstanceState and onCreate carry them (FragmentManager.meglerSaveAllState, meglerRestoreAllState): after a
+// configuration change such a screen came back empty.
 package android.app;
 
 import android.content.*;
@@ -297,6 +301,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     // ---- lifecycle
     protected void onCreate(Bundle state) {
         mCalled = true;
+        /* its fragments again, as the one in whose place it was made saved them (FragmentManager.meglerRestoreAllState) */
+        Bundle fragments = state != null ? state.getBundle(FragmentManager.FRAGMENTS_TAG) : null;
+        if (fragments != null) getFragmentManager().meglerRestoreAllState(fragments);
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityCreated(this, state);
     }
     public void onCreate(Bundle state, android.os.PersistableBundle p) { onCreate(state); }
@@ -320,6 +327,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         /* as Android's: the window's views first (each with an id saves what it shows), then the callbacks */
         Bundle views = meglerSaveViews();
         if (views != null) out.putBundle(WINDOW_HIERARCHY_TAG, views);
+        /* and its fragments', as Android's saveAllState: the activity made in its place has them again (onCreate) */
+        Bundle fragments = mFragments != null ? mFragments.meglerSaveAllState() : null;
+        if (fragments != null) out.putBundle(FragmentManager.FRAGMENTS_TAG, fragments);
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivitySaveInstanceState(this, out);
     }
     public void onSaveInstanceState(Bundle out, android.os.PersistableBundle p) { onSaveInstanceState(out); }
@@ -805,10 +815,24 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
     // ---- menus (no on-screen menu: the options menu is created so apps can find their items, and the menu key can open it later)
     public View onCreatePanelView(int f) { return null; }
-    public boolean onCreatePanelMenu(int f, Menu m) { return f == Window.FEATURE_OPTIONS_PANEL && onCreateOptionsMenu(m); }
-    public boolean onPreparePanel(int f, View v, Menu m) { return f != Window.FEATURE_OPTIONS_PANEL || onPrepareOptionsMenu(m); }
+    // (The options menu is the activity's and its fragments', as Android's Activity asks its FragmentManager for theirs.)
+    public boolean onCreatePanelMenu(int f, Menu m) {
+        if (f != Window.FEATURE_OPTIONS_PANEL) return false;
+        boolean show = onCreateOptionsMenu(m);
+        if (mFragments != null) show |= mFragments.meglerCreateOptionsMenu(m, getMenuInflater());
+        return show;
+    }
+    public boolean onPreparePanel(int f, View v, Menu m) {
+        if (f != Window.FEATURE_OPTIONS_PANEL || m == null) return true;
+        boolean show = onPrepareOptionsMenu(m);
+        if (mFragments != null) show |= mFragments.meglerPrepareOptionsMenu(m);
+        return show;
+    }
     public boolean onMenuOpened(int f, Menu m) { return true; }
-    public boolean onMenuItemSelected(int f, MenuItem item) { return f == Window.FEATURE_OPTIONS_PANEL ? onOptionsItemSelected(item) : onContextItemSelected(item); }
+    public boolean onMenuItemSelected(int f, MenuItem item) {
+        if (f != Window.FEATURE_OPTIONS_PANEL) return onContextItemSelected(item);
+        return onOptionsItemSelected(item) || (mFragments != null && mFragments.meglerOptionsItemSelected(item));
+    }
     public void onPanelClosed(int f, Menu m) {}
     public boolean onCreateOptionsMenu(Menu m) { return true; }
     public boolean onPrepareOptionsMenu(Menu m) { return true; }

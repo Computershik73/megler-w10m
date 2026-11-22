@@ -88,6 +88,7 @@ public final class Manifest {
             XmlBlock.Parser p = new XmlBlock(d, "AndroidManifest.xml").newParser();
             Component cur = null; Filter filter = null;
             boolean inApp = false;          /* components are only those under <application> (<queries> names packages, intents and providers too) */
+            boolean exportedGiven = false;  /* whether the component's android:exported was written (else it is Android's default: exported) */
             int t;
             TypedValue v = new TypedValue();
             while ((t = p.next()) != XmlPullParser.END_DOCUMENT) {
@@ -95,7 +96,10 @@ public final class Manifest {
                     String n = p.getName();
                     if ("intent-filter".equals(n)) filter = null;
                     else if ("application".equals(n)) inApp = false;
-                    else if ("activity".equals(n) || "activity-alias".equals(n) || "service".equals(n) || "receiver".equals(n) || "provider".equals(n)) cur = null;
+                    else if ("activity".equals(n) || "activity-alias".equals(n) || "service".equals(n) || "receiver".equals(n) || "provider".equals(n)) {
+                        exported(cur, exportedGiven, n);
+                        cur = null;
+                    }
                     continue;
                 }
                 if (t != XmlPullParser.START_TAG) continue;
@@ -171,6 +175,7 @@ public final class Manifest {
                     cur.initOrder = p.getAttributeIntValue(NS, "initOrder", 0);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
+                    exportedGiven = p.getAttributeValue(NS, "exported") != null;
                     cur.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
                     cur.enabledResource = p.getAttributeResourceValue(NS, "enabled", 0);
                     cur.authorities = p.getAttributeValue(NS, "authorities");
@@ -215,6 +220,15 @@ public final class Manifest {
                 }
             }
         } catch (Exception e) { android.util.Log.e("Megler", "the manifest could not be read", e); }
+    }
+    /*
+     * A component whose manifest does not say android:exported is exported when it has an intent filter, as Android's package
+     * parser decides it -- an activity, a service or a receiver; a provider is not (Android 4.2 and later). It was never
+     * exported here: another app's request for an activity of Android's own Settings (android.settings.WIFI_SETTINGS's
+     * Settings$WifiSettingsActivity, none of which say it) was refused, "which this app does not export".
+     */
+    private static void exported(Component c, boolean given, String tag) {
+        if (c != null && !given && !"provider".equals(tag) && !c.filters.isEmpty()) c.exported = true;
     }
     public static Component activity(String cls) { read(); for (Component c : activities) if (c.name.equals(cls)) return c; return null; }
     public static Component launcher() {
@@ -329,7 +343,7 @@ public final class Manifest {
         try {
             XmlBlock.Parser p = new XmlBlock(manifest, label).newParser();
             Component cur = null; Filter filter = null;
-            boolean inApp = false;
+            boolean inApp = false, exportedGiven = false;
             int t, appTheme = 0;
             String appAffinity = pkg;
             while ((t = p.next()) != XmlPullParser.END_DOCUMENT) {
@@ -337,7 +351,10 @@ public final class Manifest {
                 if (t == XmlPullParser.END_TAG) {
                     if ("intent-filter".equals(tag)) filter = null;
                     else if ("application".equals(tag)) inApp = false;
-                    else if ("activity".equals(tag) || "activity-alias".equals(tag)) cur = null;
+                    else if ("activity".equals(tag) || "activity-alias".equals(tag)) {
+                        exported(cur, exportedGiven, tag);
+                        cur = null;
+                    }
                     continue;
                 }
                 if (t != XmlPullParser.START_TAG) continue;
@@ -367,6 +384,7 @@ public final class Manifest {
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
+                    exportedGiven = p.getAttributeValue(NS, "exported") != null;
                     cur.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
                     cur.process = p.getAttributeValue(NS, "process");
                     cur.isolatedProcess = p.getAttributeBooleanValue(NS, "isolatedProcess", false);

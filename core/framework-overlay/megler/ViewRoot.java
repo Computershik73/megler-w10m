@@ -751,6 +751,7 @@ public final class ViewRoot implements ViewParent {
         if (sHostHidden == hidden) return;
         sHostHidden = hidden;
         if (hidden) return;
+        Brightness.reload();
         fullRedraw("the app's window is on the screen again");
         scheduleFrame();
     }
@@ -763,6 +764,7 @@ public final class ViewRoot implements ViewParent {
         ArrayList<ViewRoot> roots = new ArrayList<>(sRoots);
         for (ViewRoot r : roots) if (!r.mRemoved) r.performLayout();
         updateBars(roots);
+        updateBrightness(roots);
         for (ViewRoot r : roots) if (!r.mRemoved && r.mObserver.dispatchOnPreDraw()) { scheduleFrame(); }
         Native.frameMark(2, 0);
         drawAll(roots);
@@ -778,6 +780,22 @@ public final class ViewRoot implements ViewParent {
      * insets that follow (Native.insets). Asked at every frame after layout: a flag set, a controller asked and a window
      * that comes or goes all bring one.
      */
+    /*
+     * The screen's brightness, told to the shell when it changes (Native.setBrightness): the screenBrightness of the topmost
+     * window that sets one, as Android's window manager takes it, else the level Android's Settings set (megler.Brightness).
+     */
+    private static float sBrightness = -1f;
+    private static void updateBrightness(ArrayList<ViewRoot> roots) {
+        float window = -1f;
+        for (int i = roots.size() - 1; i >= 0 && window < 0; i--) {
+            ViewRoot r = roots.get(i);
+            if (!r.mRemoved && r.mLp.screenBrightness >= 0) window = r.mLp.screenBrightness;
+        }
+        float want = Brightness.forFrame(window);
+        if (want == sBrightness) return;
+        sBrightness = want;
+        Native.setBrightness(want);
+    }
     private static int sBars = -1;
     private static void updateBars(ArrayList<ViewRoot> roots) {
         ViewRoot top = null;

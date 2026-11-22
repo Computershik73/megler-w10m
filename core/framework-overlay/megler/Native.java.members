@@ -96,6 +96,9 @@
      * first frame and whenever it changes; the shell hides and shows the bars, and the insets that follow come through insets().
      */
     public static native void systemBars(int bars);
+    /** How bright the screen is to be while the app is in front, 0 to 1, or -1: as the phone has it (megler.h,
+     *  megler_display_host.brightness). megler.ViewRoot says it when it changes (megler.Brightness). */
+    public static native void setBrightness(float level);
     /**
      * The app's active media session's PlaybackState: its state (STATE_*) and the ACTION_* bits it allows; state 0 when it
      * is released or made inactive (megler.h, megler_media_session_host). android.media.session.MediaSession says it.

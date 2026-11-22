@@ -114,6 +114,16 @@ import java.util.ArrayList;
  */
 public final class AppRunner {
     private static final ArrayList<Activity> sStack = new ArrayList<>();
+    /*
+     * The screens of Android's permission controller (its package's, by action alone): the permissions and the apps that
+     * hold them, an app's permissions, those of an app that wants to review them. Android's own Settings (AOSP 9) opens
+     * them from Apps & notifications' "App permissions", an app's App info and Location's "App-level permissions", and ended
+     * on the ActivityNotFoundException: Megler has none of them (the app's permissions are the shell's, in its App
+     * Permissions), and they are the system's as the screens of android.settings.* are.
+     */
+    private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
+        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE"));
     private static Application sApp;
     private static Handler sHandler;
     private static final int[] ids = new int[16];
@@ -180,6 +190,8 @@ public final class AppRunner {
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
         Manifest.read();
+        // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
+        Look.started();
         Screen.started();
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
@@ -764,11 +776,19 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
-        /* a screen of the system's (the account chooser, Settings pages, the permission dialog): Megler has none of them -- asked for a
-           result, the caller hears the user backed out, as it would on a phone; otherwise nothing opens */
+        /* a screen of the system's (the account chooser, Settings pages, the permission dialog, the permission controller's lists of
+           permissions and of apps, the certificate installer): Megler has none of them -- asked for a result, the caller hears the
+           user backed out, as it would on a phone; otherwise nothing opens */
         String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        // SystemUI's brightness dialog, which Android's Settings opens at Display > Brightness level: Megler's (megler.Brightness).
+        if ("com.android.intent.action.SHOW_BRIGHTNESS_DIALOG".equals(action)) {
+            final Activity over = from instanceof Activity ? (Activity) from : top();
+            sHandler.post(() -> Brightness.showDialog(over));
+            return;
+        }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
-            || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings")));
+            || "com.android.certinstaller".equals(pkg)
+            || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));
         if (system) {
             final Activity caller = from instanceof Activity ? (Activity) from : top();
             if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
@@ -776,10 +796,23 @@ public final class AppRunner {
         }
         throw new ActivityNotFoundException("No Activity found to handle " + i);
     }
+    /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
+    private static final String PHONE_PROCESS = "com.android.phone";
     /** An activity of the app's own, `c`, started with the intent: brought back where it is on the stack and its launch mode or
      *  the intent's flags say so, made anew otherwise (megler.Resolver starts one so too). */
     static void startOwn(Context from, Intent i, int request, Manifest.Component c) {
         final Activity caller = from instanceof Activity ? (Activity) from : top();
+        /* An activity the platform runs in the phone's own process (android:process="com.android.phone": Android's Settings'
+           Access Point Names, SIM card lock, radio information), beside the telephony stack it reaches there (UiccController,
+           PhoneFactory). Megler has no such process -- the phone's cellular connection is Windows' -- and Settings ended on
+           "UiccController.getInstance can't be called before make()". It is not started, as a screen of the system's that
+           Megler has none of (below); Settings shows the way to none of them here, as on a phone without mobile data. */
+        if (PHONE_PROCESS.equals(Manifest.processOf(c)) && !PHONE_PROCESS.equals(Native.packageName())) {
+            android.util.Log.w("Megler", "startActivity " + i + ": " + c.name + " runs in the phone's own process (" + PHONE_PROCESS
+                + "), which Megler has not: not started");
+            if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            return;
+        }
         final Intent intent = new Intent(i);
         if (intent.getComponent() == null) intent.setComponent(new ComponentName(Native.packageName(), c.name));
         sHandler.post(() -> {
@@ -1126,6 +1159,8 @@ public final class AppRunner {
         if (!pause) Bluetooth.resumed();
         // and what the shell said of the permission groups is asked again: the user may have changed Windows' settings meanwhile
         if (!pause) Permissions.forget();
+        // and the apps' look (the night mode, the font size) as another app or the phone's theme may have changed it: the activities come back to it
+        if (!pause) Look.check();
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();

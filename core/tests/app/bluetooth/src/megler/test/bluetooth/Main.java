@@ -241,8 +241,17 @@ public class Main extends Activity {
                     && "Old Radio".equals(old.getName()) && old.getBondState() == BluetoothDevice.BOND_BONDED;
         });
         registerReceiver(bonds, filter(BluetoothDevice.ACTION_BOND_STATE_CHANGED, BluetoothDevice.ACTION_PAIRING_REQUEST, BluetoothAdapter.ACTION_STATE_CHANGED));
+        // Android 9's hidden getAliasName, by which Android's Settings names a device: its alias, else its name; none for a
+        // device the radio has never heard of, as Android's.
+        step("alias-name", () -> {
+            java.lang.reflect.Method aliasName = BluetoothDevice.class.getMethod("getAliasName");
+            Object old = aliasName.invoke(adapter.getRemoteDevice(OLD)), unknown = aliasName.invoke(adapter.getRemoteDevice("12:34:56:78:9A:BC"));
+            detail = "old=" + old + " unknown=" + unknown;
+            return "Old Radio".equals(old) && unknown == null;
+        });
         step("scan", this::scan);
         step("scan-legacy", this::scanLegacy);
+        step("discovery", this::discovery);
         final BluetoothDevice device = adapter.getRemoteDevice(MESHCORE);
         final BluetoothGatt[] gatt = new BluetoothGatt[1];
         step("connect", () -> {
@@ -377,7 +386,7 @@ public class Main extends Activity {
                     && device.connectGatt(this, false, callback) == null;
         });
         step("enable", () -> {
-            // Android's dialog that turns the radio on: the phone's settings shown, where (the stand-in's) user turns it on.
+            // Android's dialog that turns the radio on: the radio asked to turn on (Windows' Radio.SetStateAsync, the stand-in's here).
             runOnUiThread(() -> startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 9));
             String s1 = await("state "), s2 = await("state ");
             boolean answered = enabled.await(30, TimeUnit.SECONDS);
@@ -465,6 +474,48 @@ public class Main extends Activity {
         adapter.stopLeScan(cb);
         detail += " started=" + started + " meshcore=" + meshcore + " beacon=" + beacon;
         return started && meshcore && beacon;
+    }
+
+    /*
+     * Discovery, as Android's Settings' "Pair new device" makes it: ACTION_DISCOVERY_STARTED, ACTION_FOUND once for the MeshCore
+     * radio with its name and signal, and ACTION_DISCOVERY_FINISHED when it is cancelled; isDiscovering while it runs.
+     */
+    private boolean discovery() throws Exception {
+        final BlockingQueue<String> heard = new LinkedBlockingQueue<>();
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                if (BluetoothDevice.ACTION_FOUND.equals(i.getAction())) {
+                    BluetoothDevice d = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                    heard.add("found " + (d != null ? d.getAddress() : null) + " " + i.getStringExtra(BluetoothDevice.EXTRA_NAME) + " "
+                              + i.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE));
+                } else {
+                    heard.add(i.getAction());
+                }
+            }
+        };
+        registerReceiver(r, filter(BluetoothAdapter.ACTION_DISCOVERY_STARTED, BluetoothDevice.ACTION_FOUND, BluetoothAdapter.ACTION_DISCOVERY_FINISHED));
+        boolean started = adapter.startDiscovery(), discovering = adapter.isDiscovering(), began = false, found = false, twice = false;
+        long until = System.currentTimeMillis() + 30000;
+        while (System.currentTimeMillis() < until && !(began && found)) {
+            String s = heard.poll(until - System.currentTimeMillis(), TimeUnit.MILLISECONDS);
+            if (s == null) break;
+            if (s.equals(BluetoothAdapter.ACTION_DISCOVERY_STARTED)) began = true;
+            else if (s.equals("found " + MESHCORE + " MeshCore-Test -50")) found = true;
+            else if (!s.startsWith("found ")) detail += " [" + s + "]";
+        }
+        boolean cancelled = adapter.cancelDiscovery();
+        String last = null;
+        until = System.currentTimeMillis() + 10000;
+        while (System.currentTimeMillis() < until) {
+            String s = heard.poll(until - System.currentTimeMillis(), TimeUnit.MILLISECONDS);
+            if (s == null) break;
+            if (s.equals("found " + MESHCORE + " MeshCore-Test -50")) twice = true;
+            if (s.equals(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)) { last = s; break; }
+        }
+        unregisterReceiver(r);
+        detail += " started=" + started + " discovering=" + discovering + " began=" + began + " found=" + found + " twice=" + twice + " cancelled=" + cancelled
+                  + " finished=" + (last != null) + " after=" + adapter.isDiscovering();
+        return started && discovering && began && found && !twice && cancelled && last != null && !adapter.isDiscovering();
     }
 
     /** The AD types the test reads by number (Android 13's ScanRecord.DATA_TYPE_*). */

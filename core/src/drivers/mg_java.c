@@ -1043,6 +1043,22 @@ N(Native_systemBars)
     if (b->wanted) b->wanted(b->user, c->args[0].i & (MEGLER_BAR_STATUS | MEGLER_BAR_NAVIGATION | MEGLER_BAR_LIGHT_STATUS));
 }
 
+/*
+ * setBrightness(level): how bright the screen is to be while the app is in front, 0 to 1, or negative for the phone's own
+ * (megler.h, megler_display_host.brightness): the window's screenBrightness or the level Android's Settings set, said by
+ * megler.ViewRoot when it changes.
+ */
+N(Native_setBrightness)
+{
+    const megler_display_host *d = &J.config->display;
+    float level = c->args[0].f;
+    if (level < 0)
+        mg_info("java: the screen's brightness while the app is in front: as the phone has it%s", d->brightness ? "" : " (the shell sets none)");
+    else
+        mg_info("java: the screen's brightness while the app is in front: %d%%%s", (int)(level * 100.0f + 0.5f), d->brightness ? "" : " (the shell sets none)");
+    if (d->brightness) d->brightness(d->user, level < 0 ? -1.0f : level > 1.0f ? 1.0f : level);
+}
+
 /* ----------------------------------------------------------- the keyboard */
 
 /*
@@ -1778,6 +1794,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "showKeyboard", NULL, Native_showKeyboard },
     { "megler/Native", "showKeyboardAgain", NULL, Native_showKeyboardAgain },
     { "megler/Native", "systemBars", NULL, Native_systemBars },
+    { "megler/Native", "setBrightness", NULL, Native_setBrightness },
     { "megler/Native", "mediaSessionState", NULL, Native_mediaSessionState },
     { "megler/Native", "installApk", NULL, Native_installApk },
     { "megler/Native", "launchApp", NULL, Native_launchApp },
@@ -2895,9 +2912,9 @@ static void add_shared_libraries(void)
  * com.android.internal.*), and ended at its start on the first of them; and of its telephony classes (telephony-common,
  * ims-common: com.android.internal.telephony.PhoneStateIntentReceiver, which its airplane mode switch makes). Such an app has Android 9's own framework on its
  * class path after Megler's (framework/platform-framework*.dex, tools/dvm-android-root.sh): a class Megler's framework has
- * is Megler's, and one it lacks is the platform's own -- but for the interfaces Megler's has only as generated, empty
- * stand-ins (core/framework/gen-src), whose places the platform's take (mg_dvm_fill_empty_interfaces). Any other app has
- * Megler's alone, as before.
+ * is Megler's, and one it lacks is the platform's own -- but for the interfaces and classes Megler's has only as generated,
+ * empty stand-ins (core/framework/gen-src: INotificationManager, PasswordMetrics, RecurrenceRule), whose places the
+ * platform's take (mg_dvm_fill_empty_interfaces). Any other app has Megler's alone, as before.
  */
 static void add_platform_framework(void)
 {
@@ -2905,7 +2922,7 @@ static void add_platform_framework(void)
                                          "platform-telephony-common.dex", "platform-ims-common.dex" };
     int i, added = 0;
     if (!J.platform_app) return;
-    /* (Its interfaces in place of Megler's generated ones that declare no method: mg_dvm_fill_empty_interfaces.) */
+    /* (Its interfaces and classes in place of Megler's generated empty ones: mg_dvm_fill_empty_interfaces.) */
     mg_dvm_fill_empty_interfaces(true);
     for (i = 0; i < (int)MG_COUNT(parts); i++) {
         char *path = mg_sprintf("%s/framework/%s", J.root, parts[i]);

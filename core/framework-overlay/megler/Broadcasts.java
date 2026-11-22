@@ -22,7 +22,10 @@
 // stood still (package 275), while the game's Java side, which asks ConnectivityManager, reached its server. The intent says
 // what ConnectivityManager says (a connected Wi-Fi network), with the extras Android's has. And the Wi-Fi's state likewise:
 // WIFI_STATE_CHANGED_ACTION, sticky on Android, as WifiManager says it is. Android's own Settings (AOSP 9) learns whether the
-// Wi-Fi is on from it alone (settingslib's WifiStatusTracker), and said "Off" under Wi-Fi beside a switch that was on.
+// Wi-Fi is on from it alone (settingslib's WifiStatusTracker), and said "Off" under Wi-Fi beside a switch that was on. And
+// the Wi-Fi network's, NETWORK_STATE_CHANGED_ACTION, which Android 9's Wi-Fi service sends sticky with the network's
+// NetworkInfo alone (WifiStateMachine.sendNetworkStateChangeBroadcast): Settings learns from it whether the Wi-Fi is
+// connected, and so whether to show the network's name, and said "Not connected" under Wi-Fi.
 //
 // And it differs in who receives a broadcast (send). An intent that names a component goes to that component alone, as on
 // Android: not to the receivers registered at run time, not to the manifest's receivers whose filters list its action.
@@ -66,7 +69,8 @@ import java.util.ArrayList;
 public final class Broadcasts {
     private static final ArrayList<Object[]> sReceivers = new ArrayList<>();
     /** The sticky broadcasts Megler keeps, as Android keeps them: one intent for each, the last that was sent. */
-    private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION };
+    private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION,
+                                             android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION };
     private Broadcasts() {}
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
     /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
@@ -79,7 +83,8 @@ public final class Broadcasts {
         Intent first = null;
         if (f != null) for (String action : STICKY) {
             if (!f.hasAction(action)) continue;
-            final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : action.equals(ConnectivityManager.CONNECTIVITY_ACTION) ? connectivity() : wifiState(context);
+            final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : action.equals(ConnectivityManager.CONNECTIVITY_ACTION) ? connectivity()
+                           : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context) : wifiNetwork();
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
@@ -143,8 +148,21 @@ public final class Broadcasts {
         b.putExtra(android.net.wifi.WifiManager.EXTRA_PREVIOUS_WIFI_STATE, android.net.wifi.WifiManager.WIFI_STATE_UNKNOWN);
         return b;
     }
+    /** The Wi-Fi network as Android 9's sticky NETWORK_STATE_CHANGED_ACTION says it: ConnectivityManager's Wi-Fi network, its NetworkInfo alone. */
+    public static Intent wifiNetwork() {
+        Intent b = new Intent(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_NETWORK_INFO, new ConnectivityManager().getNetworkInfo(ConnectivityManager.TYPE_WIFI));
+        return b;
+    }
     public static void unregister(BroadcastReceiver r) { synchronized (sReceivers) { for (int i = sReceivers.size() - 1; i >= 0; i--) if (sReceivers.get(i)[0] == r) sReceivers.remove(i); } }
     public static void send(Context from, Intent i) { send(from, i, null, null, false, null); }
+    /** WIFI_STATE_CHANGED_ACTION sent, as the Wi-Fi turns (WifiManager.setWifiEnabled): its state and the one before. */
+    public static void wifiStateChanged(int state, int previous) {
+        Intent b = new Intent(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_WIFI_STATE, state);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_PREVIOUS_WIFI_STATE, previous);
+        send(AppRunner.application(), b);
+    }
     /** To the receivers that hold `permission`. */
     public static void send(Context from, Intent i, String permission) { send(from, i, permission, null, false, null); }
     /** To the receivers that hold `permission`, with the sender's options (BroadcastOptions.toBundle, or null). */
