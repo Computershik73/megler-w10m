@@ -2613,6 +2613,7 @@ public class Main extends Activity {
         spellCheckers();
         phoneSettingsStore();
         streamVolumes();
+        lockSettings();
         densityStable();
         wifiJoin();
         locationSwitch();
@@ -13379,6 +13380,31 @@ public class Main extends Activity {
             Object after = get.invoke(null, "volume_alarm");
             detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed();
             return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed();
+        });
+    }
+
+    /*
+     * Android's screen lock as its lock settings service keeps it (megler.PlatformInterfaces.LockSettings, which Android's
+     * Settings reaches through LockPatternUtils): the service's own settings kept, a password kept as a salted hash -- never
+     * as it was typed -- so that one is there, and none after it is taken away.
+     */
+    private void lockSettings() {
+        step("lock-settings", () -> {
+            Class<?> k = Class.forName("megler.PlatformInterfaces$LockSettings"), defaults = Class.forName("megler.Defaults");
+            Object lock = k.newInstance();
+            java.lang.reflect.Method get = defaults.getMethod("get", String.class), set = defaults.getMethod("set", String.class, String.class);
+            k.getMethod("setLong", String.class, long.class, int.class).invoke(lock, "lockscreen.password_type", 131072L, 0);
+            long quality = (Long) k.getMethod("getLong", String.class, long.class, int.class).invoke(lock, "lockscreen.password_type", 0L, 0);
+            long other = (Long) k.getMethod("getLong", String.class, long.class, int.class).invoke(lock, "lockscreen.unset", 7L, 0);
+            java.lang.reflect.Method credential = k.getMethod("setLockCredential", String.class, int.class, String.class, int.class, int.class);
+            credential.invoke(lock, "1234", 2, null, 131072, 0);
+            boolean password = (Boolean) k.getMethod("havePassword", int.class).invoke(lock, 0), pattern = (Boolean) k.getMethod("havePattern", int.class).invoke(lock, 0);
+            Object hash = get.invoke(null, "lock.credential_hash");
+            credential.invoke(lock, null, -1, "1234", 0, 0);
+            boolean gone = !(Boolean) k.getMethod("havePassword", int.class).invoke(lock, 0) && get.invoke(null, "lock.credential_hash") == null;
+            set.invoke(null, "lock.lockscreen.password_type", null);
+            detail = "quality " + quality + " other " + other + ", password " + password + " pattern " + pattern + " hash " + (hash == null ? null : ((String) hash).length() + " chars") + ", gone " + gone;
+            return quality == 131072 && other == 7 && password && !pattern && hash instanceof String && ((String) hash).indexOf(':') > 0 && !((String) hash).contains("1234") && gone;
         });
     }
 

@@ -50,6 +50,7 @@ public final class PlatformInterfaces {
             case "android.hardware.usb.IUsbManager": return new Usb();
             case "android.debug.IAdbManager": return new Usb();
             case "android.security.IKeyChainService": return new KeyChains();
+            case "com.android.internal.widget.ILockSettings": return new LockSettings();
             default: return null;
         }
     }
@@ -295,6 +296,71 @@ public final class PlatformInterfaces {
             ArrayList<String> out = new ArrayList<>();
             if (file(rootAlias) != null) out.add(rootAlias);
             return out;
+        }
+    }
+
+    /**
+     * ILockSettings: the screen lock Android's Settings sets (LockPatternUtils), kept as its lock settings service keeps it --
+     * the credential's kind and a salted PBKDF2 hash of it, never the credential itself, and the service's own settings
+     * (lockscreen.password_type...) -- in the store all of Megler's packages share (megler.Defaults, "lock."), so that
+     * Settings shows the lock it was given, asks for it before it is changed and checks it as Android's does. It locks
+     * nothing: the phone's lock is Windows' own, which an app can neither set nor read, and the user is told so as a lock
+     * is set. Before, every call answered nothing: a lock "saved" was gone at once and Settings said None.
+     */
+    public static final class LockSettings {
+        private static final String PREFIX = "lock.", TYPE = "lock.credential_type", HASH = "lock.credential_hash";
+        public boolean getBoolean(String key, boolean def, int user) { String v = Defaults.get(PREFIX + key); return v != null ? Boolean.parseBoolean(v) : def; }
+        public long getLong(String key, long def, int user) {
+            String v = Defaults.get(PREFIX + key);
+            try { return v != null ? Long.parseLong(v) : def; } catch (NumberFormatException e) { return def; }
+        }
+        public String getString(String key, String def, int user) { String v = Defaults.get(PREFIX + key); return v != null ? v : def; }
+        public void setBoolean(String key, boolean value, int user) { Defaults.set(PREFIX + key, Boolean.toString(value)); }
+        public void setLong(String key, long value, int user) { Defaults.set(PREFIX + key, Long.toString(value)); }
+        public void setString(String key, String value, int user) { Defaults.set(PREFIX + key, value); }
+        public boolean havePassword(int user) { return "2".equals(Defaults.get(TYPE)); }
+        public boolean havePattern(int user) { return "1".equals(Defaults.get(TYPE)); }
+        public boolean getSeparateProfileChallengeEnabled(int user) { return false; }
+        public boolean checkVoldPassword(int user) { return false; }
+        /* (Android 9's: the credential, its kind -- -1 none, 1 a pattern, 2 a password or PIN -- the one before, the quality, the user) */
+        public void setLockCredential(String credential, int type, String saved, int quality, int user) {
+            if (type == -1 || credential == null) {
+                Defaults.set(TYPE, null);
+                Defaults.set(HASH, null);
+                android.util.Log.i("Megler", "Android's screen lock: none");
+                return;
+            }
+            Defaults.set(HASH, hash(credential, null));
+            Defaults.set(TYPE, Integer.toString(type));
+            android.util.Log.i("Megler", "Android's screen lock: a " + (type == 1 ? "pattern" : "password") + ", kept for Android's apps; the phone is locked by Windows");
+            String text = "Megler keeps this screen lock for Android's apps and asks for it before it is changed. It doesn't lock the phone: Windows does, with its own PIN.";
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(ContextImpl.app(), text, android.widget.Toast.LENGTH_LONG).show());
+        }
+        public Object checkCredential(String credential, int type, int user, Object progress) { return verify(credential); }
+        public Object verifyCredential(String credential, int type, long challenge, int user) { return verify(credential); }
+        private static Object verify(String credential) {
+            String kept = Defaults.get(HASH);
+            boolean ok = kept == null ? credential == null || credential.isEmpty() : credential != null && kept.equals(hash(credential, kept));
+            try {
+                Class<?> r = Class.forName("com.android.internal.widget.VerifyCredentialResponse");
+                return r.getField(ok ? "OK" : "ERROR").get(null);
+            } catch (ReflectiveOperationException e) {
+                android.util.Log.w("Megler", "platform: no VerifyCredentialResponse: " + e);
+                return null;
+            }
+        }
+        /* salt:hash of the credential (PBKDF2 with HMAC-SHA1, 20000 rounds), the salt new or that of `kept` */
+        private static String hash(String credential, String kept) {
+            try {
+                byte[] salt;
+                if (kept != null && kept.indexOf(':') > 0) salt = android.util.Base64.decode(kept.substring(0, kept.indexOf(':')), android.util.Base64.NO_WRAP);
+                else { salt = new byte[16]; new java.security.SecureRandom().nextBytes(salt); }
+                javax.crypto.SecretKeyFactory f = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1");
+                byte[] h = f.generateSecret(new javax.crypto.spec.PBEKeySpec(credential.toCharArray(), salt, 20000, 256)).getEncoded();
+                return android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP) + ":" + android.util.Base64.encodeToString(h, android.util.Base64.NO_WRAP);
+            } catch (java.security.GeneralSecurityException e) {
+                throw new IllegalStateException("no PBKDF2 here", e);
+            }
         }
     }
 
