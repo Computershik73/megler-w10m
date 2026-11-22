@@ -2613,6 +2613,7 @@ public class Main extends Activity {
         spellCheckers();
         phoneSettingsStore();
         streamVolumes();
+        densityStable();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -13378,6 +13379,20 @@ public class Main extends Activity {
             Object after = get.invoke(null, "volume_alarm");
             detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed();
             return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed();
+        });
+    }
+
+    /*
+     * Display size leaves the screen's own density where none is chosen: the apps' density is the screen's (160 here), and
+     * DisplayMetrics' stable density the screen's own whatever Display size says.
+     */
+    private void densityStable() {
+        step("density-stable", () -> {
+            int screen = (Integer) Class.forName("megler.Native").getMethod("screenDpi").invoke(null);
+            int forced = (Integer) Class.forName("megler.PhoneSettings").getMethod("forcedDensity").invoke(null);
+            int stable = android.util.DisplayMetrics.class.getField("DENSITY_DEVICE_STABLE").getInt(null);
+            detail = "screen " + screen + " forced " + forced + " stable " + stable + " told " + getResources().getDisplayMetrics().densityDpi;
+            return screen == 160 && forced == 0 && stable == 160 && getResources().getDisplayMetrics().densityDpi == 160;
         });
     }
 

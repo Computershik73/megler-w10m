@@ -31,6 +31,9 @@ public final class Native {
     public static native int screenWidth();
     public static native int screenHeight();
     public static native float density();
+    /** The surface's own density in dpi, whatever Display size says; and Display size's (0: the surface's own). */
+    public static native int screenDpi();
+    public static native void setDensityDpi(int dpi);
     public static native void startGL(Object view, Object renderer, int esVersion);
     public static native void requestRender();
     public static native void setContentView(Object view);

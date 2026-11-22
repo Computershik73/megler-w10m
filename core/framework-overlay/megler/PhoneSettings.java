@@ -10,6 +10,8 @@
 //                           phone's cellular radio, which Android's turns off too: said to the user as the switch is set.
 //   time_12_24              the 24-hour format: DateFormat.is24HourFormat reads it from the store.
 //   volume_*                the streams' volumes (android.media.AudioManager): this process's mixer takes them again.
+//   display_density_forced  Display size: the density every app is told (DisplayMetrics, Configuration, native code's), the
+//                           screen's own until set; a running app meets a change as it meets the screen's (megler.Screen).
 //   auto_time, auto_time_zone  kept; a date, a time or a zone set by hand (AlarmManager.setTime, setTimeZone) is the
 //                           phone's own clock's, which Windows keeps: said to the user, nothing changed (clockRefused).
 // A change made in another process comes here through the store's watcher (Settings.meglerObserving) and as the app comes
@@ -32,6 +34,7 @@ public final class PhoneSettings {
     /** A setting of the store changed (in this process, or another's as the watcher saw it): what acts on it here. */
     public static void changed(String name) {
         if ("accelerometer_rotation".equals(name)) post(AppRunner::reorient);
+        else if ("display_density_forced".equals(name)) post(PhoneSettings::densityNow);
         // (the look and the brightness another app set: met at once, as Android tells every process of its configuration)
         else if ("night".equals(name) || "font_scale".equals(name) || "locales".equals(name) || name.endsWith("_scale")) post(Look::check);
         else if (name.startsWith("brightness")) post(() -> { Brightness.reload(); ViewRoot.scheduleFrame(); });
@@ -40,6 +43,7 @@ public final class PhoneSettings {
 
     /** As the app comes to the front: what another process changed meanwhile and no watcher told. */
     public static void check() {
+        densityNow();
         AppRunner.updateOrientation();
         android.media.AudioManager.meglerApplyVolumes();
     }
@@ -133,5 +137,44 @@ public final class PhoneSettings {
                 android.util.Log.w("Megler", "not shown: " + text + " (" + e + ")");
             }
         });
+    }
+
+    // ---- Display size
+    /** Display size's density (Settings.Secure display_density_forced), or 0 for the screen's own. */
+    public static int forcedDensity() {
+        try {
+            String v = setting("display_density_forced");
+            int dpi = v != null && !v.isEmpty() ? Integer.parseInt(v) : 0;
+            return dpi >= 72 && dpi <= 1280 ? dpi : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static int sDensity = -1;
+    /**
+     * As the app starts (AppRunner.run, before its first resources are given the screen): Display size's density, the one
+     * the app is told from then on (Native.setDensityDpi: DisplayMetrics, Configuration.densityDpi and the sizes in dp, and
+     * native code's AConfiguration), as Android's window manager gives every app the forced density.
+     */
+    public static void started() {
+        sDensity = forcedDensity();
+        if (sDensity > 0) {
+            Native.setDensityDpi(sDensity);
+            android.util.Log.i("Megler", "Display size: the apps' density " + sDensity + " dpi (the screen's own " + Native.screenDpi() + ")");
+            // (the resources made so far take it, as the screen's own changes are given to them)
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            m.setToDefaults();
+            android.content.res.Resources.meglerScreenChanged(Screen.screenNow(), m);
+        }
+    }
+    /* Display size changed since this process was last told (main thread): told now, met as the screen's own changes are (megler.Screen). */
+    private static void densityNow() {
+        int f = forcedDensity();
+        if (f == sDensity) return;
+        sDensity = f;
+        Native.setDensityDpi(f);
+        android.util.Log.i("Megler", "Display size: the apps' density " + (f > 0 ? f + " dpi" : "the screen's own, " + Native.screenDpi() + " dpi"));
+        Screen.changed();
     }
 }

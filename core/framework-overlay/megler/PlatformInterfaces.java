@@ -322,6 +322,16 @@ public final class PlatformInterfaces {
             for (int i = 0; scales != null && i < scales.length && i < 3; i++) Look.setAnimationScale(i, scales[i]);
         }
         public float getCurrentAnimatorScale() { return Look.animationScale(2); }
+        /* Display size (Android's Settings' ScreenZoomSettings, DisplayDensityUtils): the screen's own density, the one every
+           app is given (Settings.Secure display_density_forced, megler.PhoneSettings), and Display size's choice of it. */
+        public int getInitialDisplayDensity(int display) { return Native.screenDpi(); }
+        public int getBaseDisplayDensity(int display) { int f = PhoneSettings.forcedDensity(); return f > 0 ? f : Native.screenDpi(); }
+        public void setForcedDisplayDensityForUser(int display, int density, int user) {
+            android.provider.Settings.Secure.putString(ContextImpl.app().getContentResolver(), "display_density_forced", density == Native.screenDpi() ? null : Integer.toString(density));
+        }
+        public void clearForcedDisplayDensityForUser(int display, int user) {
+            android.provider.Settings.Secure.putString(ContextImpl.app().getContentResolver(), "display_density_forced", null);
+        }
     }
 
     /**

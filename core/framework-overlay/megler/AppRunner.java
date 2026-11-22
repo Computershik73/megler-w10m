@@ -192,6 +192,8 @@ public final class AppRunner {
         Manifest.read();
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
+        // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
+        PhoneSettings.started();
         Screen.started();
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts

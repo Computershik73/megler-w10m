@@ -4684,6 +4684,8 @@ static int run_data(void)
                                          "phone-settings-store",
                                          /* And the streams' volumes, the phone's for every app. */
                                          "stream-volumes",
+                                         /* And the screen's own density where Display size chose none. */
+                                         "density-stable",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",
