@@ -2506,6 +2506,7 @@ public class Main extends Activity {
         fragmentStateKept();
         wifiConfigurationNew();
         telephonyDefault();
+        sslCertificate();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -13052,6 +13053,31 @@ public class Main extends Activity {
             int slots = t != null ? (Integer) android.telephony.TelephonyManager.class.getMethod("getPhoneCount").invoke(t) : -1;
             detail = "manager " + (t != null) + ", slots " + slots;
             return t != null && slots >= 1;
+        });
+    }
+
+    /*
+     * android.net.http.SslCertificate as Android's: made from a certificate it has its subject and issuer (the first CN, O and
+     * OU of each) and its dates, and it goes through saveState and restoreState whole; a name's quoted comma is the value's.
+     * Android's Settings' Trusted credentials names each authority by it.
+     */
+    private void sslCertificate() {
+        step("ssl-certificate", () -> {
+            int raw = getResources().getIdentifier("trust_test_ca", "raw", getPackageName());
+            java.security.cert.X509Certificate x;
+            try (java.io.InputStream in = getResources().openRawResource(raw)) {
+                x = (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in);
+            }
+            android.net.http.SslCertificate s = new android.net.http.SslCertificate(x);
+            String cn = s.getIssuedTo().getCName();
+            android.net.http.SslCertificate back = android.net.http.SslCertificate.restoreState(android.net.http.SslCertificate.saveState(s));
+            android.net.http.SslCertificate named = new android.net.http.SslCertificate("CN=Megler Test, O=\"Megler, Inc\", OU=Phones", "CN=Root", (java.util.Date) null, null);
+            detail = "subject " + s.getIssuedTo().getDName() + " cn " + cn + ", issuer " + s.getIssuedBy().getCName() + ", after " + s.getValidNotAfterDate()
+                    + ", restored " + (back != null ? back.getIssuedTo().getCName() + " " + (back.getX509Certificate() != null) : null) + ", named " + named.getIssuedTo().getOName();
+            return !cn.isEmpty() && x.getSubjectDN().getName().contains(cn) && s.getValidNotAfterDate() != null && x.getNotAfter().equals(s.getValidNotAfterDate())
+                    && back != null && cn.equals(back.getIssuedTo().getCName()) && x.equals(back.getX509Certificate())
+                    && "Megler Test".equals(named.getIssuedTo().getCName()) && "Megler, Inc".equals(named.getIssuedTo().getOName()) && "Phones".equals(named.getIssuedTo().getUName())
+                    && "Root".equals(named.getIssuedBy().getCName()) && s.toString().startsWith("Issued to: ");
         });
     }
 

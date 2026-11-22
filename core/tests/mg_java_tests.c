@@ -4643,6 +4643,8 @@ static int run_data(void)
                                          "wifi-configuration-new",
                                          /* And Android's hidden TelephonyManager.getDefault, the application's. */
                                          "telephony-default",
+                                         /* And android.net.http.SslCertificate as Android's. */
+                                         "ssl-certificate",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",
