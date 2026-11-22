@@ -1,0 +1,34 @@
+package megler.test.isoproc;
+
+import android.app.Application;
+import android.app.Service;
+import android.content.Intent;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Process;
+import android.util.Log;
+
+/** The isolated service, a process of its own for each instance it is bound as; its binder answers what Main asks. */
+public class Renderer extends Service {
+    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6;
+
+    @Override
+    public IBinder onBind(Intent i) {
+        Log.i(Main.T, "renderer bound in " + Application.getProcessName() + " isolated=" + Process.isIsolated());
+        return new Binder() {
+            @Override
+            protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                switch (code) {
+                case BUMP: reply.writeInt(Lib.bump()); return true;
+                case PID: reply.writeInt(Process.myPid()); return true;
+                case NATIVE_PID: reply.writeInt(Lib.pid()); return true;
+                case ISOLATED: reply.writeInt(Process.isIsolated() ? 1 : 0); return true;
+                case THREAD: reply.writeInt(Lib.threadOwn()); return true;
+                case EXIT: Lib.exitSoon(data.readInt()); reply.writeInt(0); return true;
+                default: return false;
+                }
+            }
+        };
+    }
+}

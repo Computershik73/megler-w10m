@@ -66,8 +66,38 @@ static void run_exit_fns(void)
     }
 }
 
+/* ------------------------------------------------ the app's other processes (mg_bionic.h) */
+
+#define MAX_PROCESS_SCOPES 64
+static volatile i32 g_process_pid[MAX_PROCESS_SCOPES];
+void (*mg_process_exit_hook)(int ld_scope, int status);
+
+void mg_bionic_set_process(int ld_scope, int pid)
+{
+    if (ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES) mg_atomic_xchg(&g_process_pid[ld_scope], pid);
+}
+int mg_bionic_process_pid(int ld_scope) { return ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES ? g_process_pid[ld_scope] : 0; }
+
+/*
+ * exit or _exit from the code of one of the app's other processes (the calling thread's scope, mg_ld_scope, which its
+ * threads inherit and every native call of its classes sets): that process ends, and only it. Chrome's renderer ends so
+ * when the browser lets it go -- its Mojo channel is closed and the renderer _exits -- and the browser goes on, as on
+ * Android. Its exit handlers are not run: there is one list of them for the whole app, and the process's own are as
+ * likely to tear down what the others still use. Returns only when the caller is no such process's.
+ */
+static void process_exit(int status, const char *how)
+{
+    int scope = mg_ld_scope(), pid = mg_bionic_process_pid(scope);
+    if (!pid) return;
+    mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread waits for good", how, status, scope, pid);
+    /* (The scope stays the process's: its other threads' exit, which follows, parks them too. Told once is enough for Java.) */
+    if (mg_process_exit_hook) mg_process_exit_hook(scope, status);
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+}
+
 static void g_exit(int status)
 {
+    process_exit(status, "exit");
     mg_info("guest: exit(%d)", status);
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
     run_exit_fns();
@@ -76,6 +106,7 @@ static void g_exit(int status)
 
 static void g__exit(int status)
 {
+    process_exit(status, "_exit");
     mg_info("guest: _exit(%d)", status);
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
     _Exit(status);
@@ -120,7 +151,12 @@ static void g_cxa_guard_abort(volatile i32 *guard)
     mg_futex_wake(guard, true);
 }
 
-static int g_getpid(void) { return 4242; }
+/* The process's id, 4242, or that of the other process of the app's whose code asks (mg_bionic_set_process). */
+static int g_getpid(void)
+{
+    int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
+    return pid ? pid : 4242;
+}
 static int g_getppid(void) { return 1; }
 static int g_getuid(void) { return 10100; }
 static int g_fail_nosys(void)

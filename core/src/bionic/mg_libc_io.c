@@ -845,10 +845,22 @@ static void maps_apk(textbuf *t, bool details)
 
 /*
  * The command line Chromium-based apps (Brave and its kind) read at start. Renderer and GPU run as Android services in
- * processes of their own, which this platform cannot start: in a single process the renderer runs on threads of the
- * browser's, and the GPU too.
+ * processes of their own: in a single process the renderer runs on threads of the browser's, and the GPU too.
+ *
+ * Google's Chrome has its renderer in a process of its own (chrome_itself): an isolated service bound by
+ * bindIsolatedService, which runs here as a process of the app's own (megler.Processes.instance) with a copy of its own of
+ * libchrome.so. Chrome 158 does not support a single process -- its renderer, on a thread of the browser's, ended at a CHECK
+ * that the process is a renderer's ("type") as it registered its URL schemes. Its GPU stays on a thread of the browser's,
+ * and one renderer process serves every tab: each copy of libchrome.so is 100 MB of the 2 GB of addresses a process has on
+ * the phone, which have room for two beside the rest and hardly for a third.
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
+
+static bool chrome_itself(void)
+{
+    return !strcmp(g_package, "com.android.chrome") || !strcmp(g_package, "com.chrome.beta") || !strcmp(g_package, "com.chrome.dev")
+        || !strcmp(g_package, "com.chrome.canary");
+}
 
 /*
  * The kernel's UUIDs, as text: /proc/sys/kernel/random/boot_id, one for as long as the phone has been up (made from the
@@ -1119,7 +1131,8 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
-        tb_add(&t, "chrome --single-process --in-process-gpu\n");
+        if (chrome_itself()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1\n");
+        else tb_add(&t, "chrome --single-process --in-process-gpu\n");
     } else {
         return NULL;
     }
@@ -2294,6 +2307,27 @@ bool mg_fd_held_same(const void *a, const void *b)
 void mg_fd_let_go(void *held)
 {
     if (held) fd_put((gobj *)held);
+}
+void *mg_fd_ref(int fd)
+{
+    gobj *o = fd_get(fd);
+    if (!o) mg_set_errno(GE_BADF);
+    return o;
+}
+int mg_fd_install(void *ref, bool cloexec)
+{
+    int fd;
+    if (!ref) {
+        mg_set_errno(GE_BADF);
+        return -1;
+    }
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    fd = fd_alloc_locked((gobj *)ref, 0);
+    if (fd >= 0) g_cloexec[fd] = cloexec;
+    mg_lock_release(&g_io_lock);
+    if (fd < 0) mg_set_errno(GE_MFILE);
+    return fd;
 }
 /* Data went through a held socket (send, recv, accept, and their kin in mg_net.c): epoll_check's EPOLLET reports it anew. Not
    for the calls that move none (getsockopt, setsockopt, names): an app that made one for each report would be told again
@@ -3976,10 +4010,25 @@ i64 mg_fd_shm_size(int fd)
     return r;
 }
 
-/* memfd_create (API 30, and the system call before it): shared memory with a name. */
+/*
+ * memfd_create (API 30, and the system call before it): shared memory with a name. Flags other than MFD_CLOEXEC,
+ * MFD_ALLOW_SEALING, MFD_NOEXEC_SEAL and MFD_EXEC are refused with EINVAL, as Linux refuses unknown ones (huge pages,
+ * MFD_HUGETLB, are not had here), and so is a name longer than Linux's 249 bytes. Chrome's Mojo asks memfd_create("", ~0)
+ * whether the kernel has it and CHECKs that the answer is EINVAL (or ENOSYS): the descriptor made there ended Chrome 158 as
+ * its first channel started, "[FATAL:mojo/core/channel_linux.cc:947] Check failed: . : Success (0)" (packages 757, 759).
+ */
 static int g_memfd_create(const char *name, unsigned flags)
 {
-    int fd = mg_fd_shm_create(name, 0);
+    int fd;
+    if (!name) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
+    if ((flags & ~(0x1u | 0x2u | 0x8u | 0x10u)) || strlen(name) > 249) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    fd = mg_fd_shm_create(name, 0);
     if (fd >= 0 && (flags & 1)) g_cloexec[fd] = 1;   /* MFD_CLOEXEC */
     return fd;
 }
@@ -5136,7 +5185,19 @@ static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, 
 
 static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait(epfd, out, max, timeout_ms, NULL); }
 
-static int g_eventfd(unsigned initial, int flags) { return mg_fd_eventfd(initial, flags); }
+/*
+ * eventfd and eventfd2: flags other than EFD_SEMAPHORE, EFD_NONBLOCK and EFD_CLOEXEC are refused with EINVAL, as Linux
+ * refuses them. Chrome's Mojo asks eventfd2(0, ~0) whether the kernel has eventfd, and CHECKs that the answer is EINVAL (or
+ * ENOSYS): an eventfd made there ended Chrome 158 as its first channel started (mojo/core/channel_linux.cc).
+ */
+static int g_eventfd(unsigned initial, int flags)
+{
+    if ((unsigned)flags & ~(1u | G_O_NONBLOCK | G_O_CLOEXEC)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    return mg_fd_eventfd(initial, flags);
+}
 /* The counter's eight bytes read or written, 0 or -1, as bionic's eventfd_read and eventfd_write (Zalo's libz3rdparty.so). */
 static int g_eventfd_read(int fd, u64 *value) { return g_read(fd, value, 8) == 8 ? 0 : -1; }
 static int g_eventfd_write(int fd, u64 value) { return g_write(fd, &value, 8) == 8 ? 0 : -1; }

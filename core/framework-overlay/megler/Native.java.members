@@ -118,6 +118,9 @@
     /** The Android process the app runs as (megler.Processes.own: its first activity's), for /proc/self's cmdline and status to
      *  say it (core/src/drivers/mg_java.c). */
     public static native void setProcessName(String process);
+    /** One of the app's other processes has the class scope `scope` (megler.ServiceClassLoader.scope): getpid in its native
+     *  code answers `pid`, and its exit or _exit ends it alone, which megler.Processes.exited is told; pid 0 forgets it. */
+    public static native void processScope(int scope, int pid);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.

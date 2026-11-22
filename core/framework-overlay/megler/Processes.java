@@ -36,6 +36,15 @@
 // process's receiver ended casting it to its own ("ProtoParsers$InternalDontUse cannot be cast to
 // ProtoParsers$InternalDontUse").
 //
+// An isolated service (android:isolatedProcess) bound with an instance name (Context.bindIsolatedService) runs in a process of
+// its own for each name, as Android starts one for each (instance): Chrome's renderers, each a SandboxedProcessService0 bound
+// as instance "0", "1"... Its native code is a scope of the linker's own too -- its own copy of each library, Chrome's
+// libchrome.so with its own globals, command line and Mojo -- and is told a pid of its own (getpid, Process.myPid), its process
+// isolated (Process.isIsolated). Its exit or _exit ends it alone (exited: the core parks the calling thread for good), as do its
+// last binding going (megler.Services.unbind: Android kills an isolated process that has no service left) and
+// Process.killProcess of its pid; those who had bound its services hear onServiceDisconnected, as on Android. Its threads cannot
+// be taken out of the one process here: they go on until they wait on what will not come, and its memory stays.
+//
 // Each process has a list of security providers of its own (java.security.Security), as on Android: libcore keeps one for
 // each of these scopes, a fresh process's at first (ownProviders; core/libcore-overlay/sun/security/jca/Providers.java.members).
 // The Google app's Application puts Google's SslGuard first in the list of every process it runs in and ends when it cannot;
@@ -59,11 +68,20 @@ public final class Processes {
         /* What its Application threw as it was made: the process ended there, as it would on Android (make). */
         Throwable ended;
         final Context context;
-        Scope(String name, ClassLoader loader) {
+        /* An isolated process's (instance): its own pid, 0 for the others, which are the app's pid's. */
+        final int pid;
+        /* An isolated process that has ended (end): its services are not bound again; a new binding gets a new process. */
+        volatile boolean dead;
+        /* The services made in an isolated process, by class (megler.Services.bindIsolated), and the binder each gave. */
+        final HashMap<String, android.app.Service> services = new HashMap<>();
+        final HashMap<String, android.os.IBinder> binders = new HashMap<>();
+        Scope(String name, ClassLoader loader, int pid) {
             this.name = name;
             this.loader = loader;
+            this.pid = pid;
             this.context = new ProcessContext(this, ContextImpl.app());
         }
+        public boolean isolated() { return pid != 0; }
         public ClassLoader classLoader() { return loader; }
         public Application application() { return app; }
         /** The base context of an activity of this process (megler.AppRunner.make): one of its own, as an activity's is, with its
@@ -227,12 +245,103 @@ public final class Processes {
         return s;
     }
 
-    private static Scope make(String process) {
+    /* An isolated process's pid: the class scope's number above PID_BASE, never the app's (4242) nor a thread's id. */
+    private static final int PID_BASE = 30000;
+    /* Isolated processes by service and instance name (instance), the latest of each. */
+    private static final HashMap<String, Scope> sInstances = new HashMap<>();
+    /* Whether any isolated process was made: until one is, every pid asked for is the app's. */
+    private static volatile boolean sAnyIsolated;
+
+    /**
+     * The isolated process of service `c` bound as `instance` (Context.bindIsolatedService), made the first time and again once
+     * that one has ended, as Android starts a process for each instance name of an isolated service and a new one when it
+     * died; null when no scope could be made. Ended, when its Application threw as it was made. On the main thread.
+     */
+    public static Scope instance(Manifest.Component c, String instance) {
+        String key = c.name + ":" + instance;
+        Scope s;
+        synchronized (sScopes) {
+            s = sInstances.get(key);
+            if (s == null || s.dead) {
+                s = make(Manifest.processOf(c) + ":" + c.name + ":" + instance, true);
+                if (s != null) sInstances.put(key, s);
+            }
+        }
+        if (s != null && s.ended != null) throw new Ended(s, c.name);
+        return s;
+    }
+
+    /** The pid of the code that asks (android.os.Process.myPid): its isolated process's, else the app's. */
+    public static int currentPid() {
+        if (!sAnyIsolated) return 4242;
+        Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
+        return s != null && s.pid != 0 ? s.pid : 4242;
+    }
+    /** Whether the code that asks runs in an isolated process (android.os.Process.isIsolated). */
+    public static boolean currentIsolated() { return sAnyIsolated && currentPid() != 4242; }
+
+    /*
+     * The scope of class loader `l` (or one under it); null for the app's own process. (As nameOf.)
+     */
+    private static Scope scopeOf(ClassLoader l) {
+        Scope[] named = sNamed;
+        if (l == null || named.length == 0) return null;
+        for (ClassLoader at = l; at != null; at = at.getParent())
+            for (Scope s : named)
+                if (s.loader == at) return s;
+        return null;
+    }
+
+    /**
+     * An isolated process ends (exited, killed, Services.unbind): it is dead from now on, and those who had bound its services
+     * are told it is gone (megler.Services.died), as Android tells them when the process dies. Its native code's own exit,
+     * should it come later, parks the thread that calls it (the core keeps the scope a process's). False when it had ended.
+     */
+    static boolean end(Scope s, String why) {
+        synchronized (s) {
+            if (s.dead) return false;
+            s.dead = true;
+        }
+        android.util.Log.i("Megler", "process " + s.name + " (pid " + s.pid + ") ends: " + why);
+        Services.died(s);
+        return true;
+    }
+
+    /** The core: code of the isolated process of class scope `scope` called exit or _exit with `status` (mg_bionic.h). Any thread. */
+    static void exited(int scope, int status) {
+        for (Scope s : sNamed)
+            if (s.pid != 0 && s.loader instanceof ServiceClassLoader && ((ServiceClassLoader) s.loader).scope() == scope)
+                end(s, "its code called exit(" + status + ")");
+    }
+
+    /** android.os.Process.killProcess(pid) of an isolated process: it ends. False when no isolated process has that pid. */
+    public static boolean kill(int pid) {
+        if (pid == 4242 || !sAnyIsolated) return false;
+        for (Scope s : sNamed)
+            if (s.pid == pid) {
+                end(s, "Process.killProcess");
+                return true;
+            }
+        return false;
+    }
+
+    private static Scope make(String process) { return make(process, false); }
+
+    private static Scope make(String process, boolean isolated) {
         String apk = ContextImpl.app().getPackageCodePath();
         Scope s;
         try {
             // Its native libraries are the app's, those of the splits too (ServiceClassLoader's second argument).
-            s = new Scope(process, new ServiceClassLoader(apk, ContextImpl.app().getApplicationInfo().nativeLibraryDir));
+            ServiceClassLoader loader = new ServiceClassLoader(apk, ContextImpl.app().getApplicationInfo().nativeLibraryDir);
+            int pid = isolated ? PID_BASE + loader.scope() : 0;
+            s = new Scope(process, loader, pid);
+            if (isolated) {
+                // (Before any of its code runs: its native code's getpid and exit are the process's from the first.)
+                Native.processScope(loader.scope(), pid);
+                sAnyIsolated = true;
+                android.util.Log.i("Megler", "process " + process + ": isolated, pid " + pid + ", class scope " + loader.scope()
+                    + ", its native libraries copies of its own");
+            }
         } catch (Throwable t) {
             android.util.Log.w("Megler", "process " + process + ": no class scope of its own (" + t + "); its components run in the app's");
             return null;
@@ -314,7 +423,9 @@ public final class Processes {
             android.os.Parcelable[] a = (android.os.Parcelable[]) v, c = null;
             for (int k = 0; k < a.length; k++) {
                 Object n = adaptValue(a[k], l);
-                if (n != a[k]) { if (c == null) c = a.clone(); c[k] = (android.os.Parcelable) n; }
+                // (A Parcelable[] made again, as Android unparcels one: the original's array is of the sender's class, which the
+                // receiver's objects cannot be stored in -- Chrome's FileDescriptorInfo[] for a child process.)
+                if (n != a[k]) { if (c == null) c = java.util.Arrays.copyOf(a, a.length, android.os.Parcelable[].class); c[k] = (android.os.Parcelable) n; }
             }
             return c != null ? c : v;
         }

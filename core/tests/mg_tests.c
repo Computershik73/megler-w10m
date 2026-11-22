@@ -2670,7 +2670,7 @@ static void test_libc_gaps(const char *scratch)
         }
     }
 
-    say("j0 and j1, erfcl and its like, eventfd_read and eventfd_write, fchmodat");
+    say("j0 and j1, erfcl and its like, eventfd_read and eventfd_write, eventfd and memfd_create refusing unknown flags, fchmodat");
     {
         typedef gdouble (*d_fn)(gdouble);                /* (as guest code calls them: softfp's bits on 32-bit ARM) */
         typedef int (*eventfd_fn)(unsigned, int);
@@ -2711,11 +2711,60 @@ static void test_libc_gaps(const char *scratch)
             }
         }
         if (eventfd_ && efd_read && efd_write && close_) {
+            typedef int (*memfd_fn)(const char *, unsigned);
+            typedef long (*syscall_fn)(long, ...);
+            memfd_fn memfd_ = (memfd_fn)mg_bionic_find("memfd_create");
+            syscall_fn syscall_ = (syscall_fn)mg_bionic_find("syscall");
             fd = eventfd_(0, 0);
             CHECK(fd >= 0 && efd_write(fd, 5) == 0 && efd_write(fd, 2) == 0 && efd_read(fd, &v) == 0 && v == 7);
             if (fd >= 0) close_(fd);
+            /*
+             * Flags the kernel does not know are refused with EINVAL, as Linux refuses them: Chrome's Mojo asks
+             * eventfd2(0, ~0) and memfd_create("", ~0) whether the kernel has them and CHECKs that the answer is EINVAL.
+             */
+            CHECK(eventfd_(0, ~0) == -1 && *mg_errno_ptr() == 22);
+            fd = eventfd_(0, 1 | 04000 | 02000000);         /* EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC */
+            CHECK(fd >= 0);
+            if (fd >= 0) close_(fd);
+            CHECK(memfd_ && syscall_);
+            if (memfd_ && syscall_) {
+                CHECK(memfd_("", ~0u) == -1 && *mg_errno_ptr() == 22);
+                /* (By its number too, as Mojo calls it: 385 on 32-bit ARM.) */
+                if (MG_ARCH_ARM32) CHECK(syscall_(385, "", ~0u) == -1 && *mg_errno_ptr() == 22 && syscall_(356, 0, ~0) == -1 && *mg_errno_ptr() == 22);
+                fd = memfd_("mojo_channel_linux", 1 | 2);     /* MFD_CLOEXEC | MFD_ALLOW_SEALING */
+                CHECK(fd >= 0);
+                if (fd >= 0) close_(fd);
+            }
         }
         if (fchmodat_) CHECK(fchmodat_(-100, "/syscall-files/log.gz", 0644, 0) == 0 && fchmodat_(-100, "/syscall-files/none", 0644, 0) == -1);
+    }
+
+    say("surface control: every function Chromium 158 loads by dlsym when the platform says it is Android 14");
+    {
+        /* (ui/gfx/android/android_surface_control_compat.cc: one missing is a LOG(FATAL); Chrome 158 ended on fromJava.) */
+        static const char *const names[] = {
+            "ASurfaceControl_createFromWindow", "ASurfaceControl_create", "ASurfaceControl_fromJava", "ASurfaceControl_release",
+            "ASurfaceTransaction_create", "ASurfaceTransaction_delete", "ASurfaceTransaction_apply", "ASurfaceTransaction_setOnComplete",
+            "ASurfaceTransaction_setOnCommit", "ASurfaceTransaction_reparent", "ASurfaceTransaction_setVisibility",
+            "ASurfaceTransaction_setZOrder", "ASurfaceTransaction_setBuffer", "ASurfaceTransaction_setGeometry",
+            "ASurfaceTransaction_setPosition", "ASurfaceTransaction_setScale", "ASurfaceTransaction_setCrop",
+            "ASurfaceTransaction_setBufferTransparency", "ASurfaceTransaction_setDamageRegion", "ASurfaceTransaction_setBufferDataSpace",
+            "ASurfaceTransaction_setHdrMetadata_cta861_3", "ASurfaceTransaction_setHdrMetadata_smpte2086",
+            "ASurfaceTransaction_setExtendedRangeBrightness", "ASurfaceTransaction_setFrameRate", "ASurfaceTransaction_setFrameTimeline",
+            "ASurfaceTransactionStats_getPresentFenceFd", "ASurfaceTransactionStats_getLatchTime",
+            "ASurfaceTransactionStats_getASurfaceControls", "ASurfaceTransactionStats_releaseASurfaceControls",
+            "ASurfaceTransactionStats_getPreviousReleaseFenceFd", "ASurfaceTransaction_setEnableBackPressure",
+        };
+        size_t i;
+        for (i = 0; i < MG_COUNT(names); i++) {
+            CHECK(mg_bionic_find(names[i]) != NULL);
+            if (!mg_bionic_find(names[i])) say("  not there: %s", names[i]);
+        }
+        {
+            typedef void *(*from_java_fn)(void *, void *);
+            from_java_fn from_java = (from_java_fn)mg_bionic_find("ASurfaceControl_fromJava");
+            if (from_java) CHECK(from_java(NULL, NULL) == NULL);
+        }
     }
 
     say("getgrgid, getgrnam and initgroups: the app's one group, none other (Jetpack Joyride's libmortargame.so imports them)");

@@ -8,6 +8,8 @@
 // And in the context of a split (createContextForSplit), and an activity's of a split (forActivity), for an app that loads its
 // splits in isolation (android:isolatedSplits, megler.Splits): a context with the split's class loader, as ContextImpl's
 // createContextForSplit and createActivityContext give, where the original answered the context itself for every app.
+// And in bindIsolatedService and bindServiceAsUser, which bind the app's services (megler.Services) where the original's
+// answered false.
 // Everything else is the original's.
 package megler;
 
@@ -149,6 +151,16 @@ public final class ContextImpl extends Context {
     @Override public boolean stopService(Intent s) { return Services.stop(s); }
     @Override public boolean bindService(Intent s, ServiceConnection c, int flags) { return Services.bind(this, s, c); }
     @Override public void unbindService(ServiceConnection c) { Services.unbind(c); }
+    /* An isolated service in a process of its own for each instance name (megler.Services.bindIsolated): Chrome's renderers. */
+    @Override public boolean bindIsolatedService(Intent s, int flags, String instance, java.util.concurrent.Executor e, ServiceConnection c) {
+        return Services.bindIsolated(this, s, instance, e, c);
+    }
+    /*
+     * The user's own services are the only ones there are: bound as bindService binds them. Chrome binds its other child
+     * processes' services so, finding the method by reflection on the base context, which answered false.
+     */
+    @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.Handler h, android.os.UserHandle u) { return bindService(s, c, flags); }
+    @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.UserHandle u) { return bindService(s, c, flags); }
     /* The app's own, as its manifest and the user have it (megler.Permissions): one process, so whoever asks is the app. */
     @Override public int checkPermission(String p, int pid, int uid) { return Permissions.check(p); }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {

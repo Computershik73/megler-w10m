@@ -5261,6 +5261,97 @@ interface fhmr", which ended the app (0.1.0.739; under qemu still once
 `:search` had its SslGuard). The test app `procs` checks a configuration
 context and the package's own of each activity.
 
+### Isolated processes, and Chrome's renderer
+
+Chrome 158 has its renderers, and could have its GPU and utility processes,
+in Android services of processes of their own: `SandboxedProcessService0`
+(`android:isolatedProcess`, `:sandboxed_process0`), bound by
+`Context.bindIsolatedService` with an instance name for each renderer, and
+`PrivilegedProcessService0..N`. The browser hands each, through its binder's
+`IChildProcessService.setupConnection`, a `Bundle` with the command line
+(`--type=renderer ...`) and descriptors -- Mojo's channel, a socket pair's
+end, the field trials' shared memory, the APK's paks and V8 snapshot by their
+offsets -- and the child loads its own libchrome.so, registers the
+descriptors and runs `ContentMain`; it `_exit`s when its channel closes. The
+two talk Mojo over the socket pair and pass every shared memory region and
+every other channel over it as descriptors (SCM_RIGHTS). Megler wrote
+`--single-process` into `/data/local/chrome-command-line`, which Chrome 158
+does not support: its renderer, on a thread of the browser's, ended at the
+CHECK that begins the function registering its URL schemes
+(`CommandLine::HasSwitch("type")`, libchrome+0x3325fa8; packages 755-757).
+
+A Windows phone's app cannot start a second Windows process, so a child
+process is a scope inside the app's (`megler.Processes`), and the pieces were:
+
+1. The linker can already hold a second copy of a library: a class scope of
+   the app's other processes (`megler.ServiceClassLoader`) is a scope of the
+   linker's of its own (`mg_ld_set_scope`), whose libraries are its own
+   copies -- their own data, relocations, TLS blocks and JNI_OnLoad -- and a
+   native method of its classes is bound to its copy. Chrome's linker
+   (`android_dlopen_ext` into a reserved range) finds and places the copy of
+   the caller's scope. What was missing: a thread made by such a copy ran in
+   the app's scope (its `dlsym`, `dlopen` and `FindClass` found the browser's
+   copy); now a thread is its start's library's scope (`mg_pthread.c`), and a
+   native thread's `FindClass` looks in its process's classes (`mg_jni.c`).
+2. Descriptors over AF_UNIX (SCM_RIGHTS, `mg_net.c`): none passed; now
+   sendmsg holds each one's open file and the reader gets a descriptor of its
+   own, as Linux gives it (test: `mg_net_tests.c`, "descriptors passed").
+3. The process itself (`megler.Processes.instance`, `Services.bindIsolated`):
+   an isolated service bound with an instance name is made in a process of its
+   own for that name, as Android starts one -- its own class scope, linker
+   scope and Application -- told on the binding's executor; its code is told a
+   pid of its own (`Process.myPid`, and `getpid` in its native code), that it
+   is isolated (`Process.isIsolated`); `exit` and `_exit` in its native code
+   end it alone (`mg_bionic_set_process`: the calling thread waits for good,
+   its death is reported), as do its last binding going (Android kills an
+   isolated process with no service left; Chrome's service would
+   `System.exit` in its `onDestroy`, which here would be the app's) and
+   `Process.killProcess` of its pid; its connections hear
+   `onServiceDisconnected`. `bindIsolatedService` said false before ("Failed
+   to establish the service connection"), and `bindServiceAsUser`, which
+   Chrome calls by reflection on the base context for its other services,
+   too. The test app `isoproc` binds an isolated service as two instances
+   with a native library each (`run_isoproc`).
+4. Chrome's command line (`mg_libc_io.c`): Chrome itself (and its beta, dev
+   and canary) without `--single-process`, the GPU in the browser
+   (`--in-process-gpu`) and one renderer process (`--renderer-process-limit=1`):
+   each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
+   browser leaves room for one more. Other Chromium-based apps keep a single
+   process.
+
+On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
+`SandboxedProcessService0` instance "0", which is made in
+`com.android.chrome:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0`
+(pid 30001, its `SplitChromeApplication` told `isIsolatedProcess=true`), its
+`ChildProcessService` created and set up, and its own libchrome.so loaded by
+Chrome's linker into a range of 192 MB of its own (the browser's address,
+which it asks for first, being taken: "ReserveAddressWithHint ... was not
+free to use"). The browser then ended at Mojo's question whether the kernel
+has `memfd_create` and `eventfd`, which it asks with every flag set and
+CHECKs that the answer is EINVAL (`mojo/core/channel_linux.cc:947`, "Check
+failed: . : Success (0)"; the same CHECK ended 757 after its renderer's):
+both made a descriptor whatever the flags. They refuse unknown flags now, as
+Linux does (`mg_libc_io.c`). On 0.1.0.760 that CHECK is passed, and the
+browser ended next at its compositor's surface, before the renderer had
+done more than load its library: Chromium asks `libandroid.so` by `dlsym`
+for every `ASurfaceControl` and `ASurfaceTransaction` function of the
+Android the platform says it is, and Megler, which says Android 14, had
+those of Android 10 only ("Unable to load ASurfaceControl_fromJava on sdk
+34"). The ones of 12 to 14 are there now, as the others are: no layer, no
+effect (`mg_ndk.c`).
+
+Size, as planned: about 250 lines of the core (descriptors over sockets 200,
+threads' scope and process exit 50), 250 of the framework, 200 of the test
+app and its checks. Not done: Chrome's renderer seen to draw a page on the
+phone; a process's threads taken out when it ends (they wait for good, its
+copy of the library and its memory stay); a fault in its code ends the app,
+as before; its own copy's read-only pages are not shared with the browser's
+(Android shares them through the file and the RELRO); `/proc/<its pid>`,
+`kill` of its pid; the GPU and utility processes out of the browser
+(`PrivilegedProcessService`), which would be processes as well but not
+isolated ones; the app zygote (`useAppZygote`, `ZygotePreload`), which only
+saves the child's start.
+
 ### Downloads
 
 `megler.Downloads` is the system's download provider
