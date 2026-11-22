@@ -92,6 +92,7 @@ static void process_exit(int status, const char *how)
     mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread waits for good", how, status, scope, pid);
     /* (The scope stays the process's: its other threads' exit, which follows, parks them too. Told once is enough for Java.) */
     if (mg_process_exit_hook) mg_process_exit_hook(scope, status);
+    mg_atomic_xchg(&mg_gthread_self()->parked, 1);
     for (;;) mg_sleep_ns(3600ull * 1000000000ull);
 }
 
@@ -1703,9 +1704,12 @@ static int g_raise(int sig)
     return 0;
 }
 
+static void process_park(mg_gthread *t);
+
 MG_HOSTCB void mg_signals_check(void)
 {
     mg_gthread *t = mg_gthread_self();
+    if (t->park && !t->parked) process_park(t);
     for (;;) {
         u32 ready = (u32)t->sig_pending & ~t->sig_blocked, ready_rt = (u32)t->sig_pending_rt & ~t->sig_blocked_rt, bit, saved, saved_rt;
         volatile i32 *word = &t->sig_pending;
@@ -1814,6 +1818,171 @@ static void sigpump_add(mg_gthread *t)
     mg_futex_wake(&G_SIGPUMP.busy, true);
 }
 
+/* ------------------------------------------------ the end of one of the app's other processes */
+
+static volatile i32 g_scope_ended[MAX_PROCESS_SCOPES];
+
+bool mg_bionic_scope_ended(int ld_scope) { return ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES && g_scope_ended[ld_scope]; }
+
+void mg_bionic_process_code(int ld_scope, int delta)
+{
+    if (ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES) mg_atomic_add(&mg_gthread_self()->process_code[ld_scope], delta);
+}
+
+/*
+ * Whether thread `t` may run the code of the ended process of `scope` again, which its unloading waits out: a thread its
+ * native code made (ld_scope), one that runs its code now (scope_now), and one with a call of a native method of its classes
+ * under way, deeper down (process_code: say, in Object.wait called from it).
+ */
+static bool process_reaches(const mg_gthread *t, int scope)
+{
+    volatile int *now = t->scope_now;
+    return t->ld_scope == scope || (now && *now == scope) || t->process_code[scope] > 0;
+}
+
+/*
+ * Whether `t` stops for good where it looks next (process_park): a thread the ended process made, natively; one of its Java
+ * threads (java_home: its classes started it) while it runs its code; and any other thread that runs its code not by a call
+ * of a native method of its classes. Another thread of the app's in such a call -- Megler makes an isolated service's
+ * binder calls on the caller's thread -- is waited out, not stopped: the app's own threads go on.
+ */
+static bool process_stops(const mg_gthread *t)
+{
+    volatile int *now = t->scope_now;
+    int s = now ? *now : 0;
+    if (t->ld_scope > 0 && mg_bionic_scope_ended(t->ld_scope)) return true;
+    if (s <= 0 || s >= MAX_PROCESS_SCOPES || !mg_bionic_scope_ended(s)) return false;
+    return t->java_home == s || t->process_code[s] <= 0;
+}
+
+/*
+ * The look of a thread asked to stop (park): one that process_stops says stops for good goes back to no guest code -- it
+ * waits here, holding nothing, as a thread the kernel took out holds nothing. One that has left the process's code since it
+ * was asked (a call of the framework's, its scope another) goes on, and is asked again where it runs that code.
+ */
+static void process_park(mg_gthread *t)
+{
+    if (!process_stops(t)) {
+        mg_atomic_xchg(&t->park, 0);
+        return;
+    }
+    mg_atomic_xchg(&t->parked, 1);
+    mg_trace("thread %d (%s) stops for good: its process has ended", (int)t->tid, t->name);
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+}
+
+typedef struct process_scan {
+    int scope;
+    int parked, holding;            /* its threads stopped for good (or stopping where their wait ends); threads that still may run its code */
+    char who[200];                  /* the first of those, for the log */
+    size_t who_used;
+} process_scan;
+
+static void process_end_scan(mg_gthread *t, void *user)
+{
+    process_scan *c = (process_scan *)user;
+    bool stops;
+    if (t->exited) return;                  /* (a thread that has ended, its record not yet joined) */
+    if (t->parked) {
+        if (t->ld_scope == c->scope || t->java_home == c->scope || (t->scope_now && *t->scope_now == c->scope)) c->parked++;
+        return;
+    }
+    if (!process_reaches(t, c->scope)) return;
+    stops = process_stops(t);
+    if (stops && !t->park) {
+        /* (Asked, then woken or stopped in the middle of guest code by the signals' pump: mg_signals_check looks.) */
+        mg_atomic_xchg(&t->park, 1);
+        sigpump_add(t);
+    }
+    /* One asked, in a wait that looks when it ends: it goes back to none of the process's code (mg_gwait), stopped as well. */
+    if (stops && t->waiting && t->park) {
+        c->parked++;
+        return;
+    }
+    c->holding++;
+    if (c->who_used < sizeof(c->who) - 48)
+        c->who_used += (size_t)snprintf(c->who + c->who_used, sizeof(c->who) - c->who_used, " %d (%s%s)", (int)t->tid, t->name,
+                                        stops ? "" : ", in a call of its code");
+}
+
+/* An exit function, signal handler or thread key of an unloaded library's code: whether `a` is in one of `libs`. */
+static bool in_libs(mg_lib *const *libs, int n, mg_addr a)
+{
+    int i;
+    for (i = 0; i < n; i++) if (a && mg_ld_lib_holds(libs[i], a)) return true;
+    return false;
+}
+
+/* What the ended process left in the app's lists that would call its code: its exit functions and its signal handlers. */
+static int forget_process_calls(mg_lib *const *libs, int n)
+{
+    int i, k = 0, forgotten = 0;
+    mg_lock_acquire(&g_exit_lock);
+    for (i = 0; i < g_nexit; i++) {
+        if (in_libs(libs, n, g_exit_fns[i].fn)) forgotten++;
+        else g_exit_fns[k++] = g_exit_fns[i];
+    }
+    g_nexit = k;
+    mg_lock_release(&g_exit_lock);
+    for (i = 1; i < (int)MG_COUNT(g_sigs); i++)
+        if (g_sigs[i].handler > 1 && in_libs(libs, n, g_sigs[i].handler)) {
+            g_sigs[i].handler = 0;                  /* SIG_DFL */
+            forgotten++;
+        }
+    return forgotten;
+}
+
+/*
+ * The thread of the core's that gives back what an ended process held, once none of its threads can run its code: each
+ * asked to stop (process_end_scan), and any other thread in a call of its native code waited out. Its own copies of the
+ * libraries go (mg_ld_unload_scope), what they mapped is unmapped (mg_mem_unmap_made_by) and their reservations given back
+ * (mg_ld_release_unloaded); exit functions, signal handlers and thread keys of their code are forgotten. A process whose
+ * threads have not all stopped in 30 seconds keeps it all, as before, with a line in the log saying which hold it.
+ */
+static MG_HOSTCB void process_end_main(void *arg)
+{
+    int scope = (int)(mg_addr)arg, n, keys, calls, round;
+    mg_lib *libs[32];
+    process_scan c;
+    u64 libs_bytes = 0, mapped, released;
+    for (round = 0;; round++) {
+        memset(&c, 0, sizeof(c));
+        c.scope = scope;
+        mg_gthreads_each(process_end_scan, &c);
+        if (!c.holding) break;
+        if (round == 600) {
+            mg_warn("process of scope %d: %d threads still may run its code after 30 s:%s; what it holds stays", scope, c.holding, c.who);
+            return;
+        }
+        mg_sleep_ns(50000000ull);
+    }
+    n = mg_ld_unload_scope(scope, libs, (int)MG_COUNT(libs));
+    calls = forget_process_calls(libs, n);
+    keys = mg_pthread_forget_keys(scope, libs, n);
+    /* (A thread that walked the linker's list without its lock, and was on one of them, is past it by now.) */
+    mg_sleep_ns(200000000ull);
+    {
+        int i;
+        for (i = 0; i < n; i++) libs_bytes += mg_ld_lib_extent(libs[i]);
+    }
+    mapped = mg_mem_unmap_made_by(libs, n);
+    released = mg_ld_release_unloaded(libs, n);
+    mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good; its %d libraries (%u MB) unloaded, %u MB of its"
+            " mappings and %u MB of the libraries' own reservations given back, %d exit functions and signal handlers and %d"
+            " thread keys forgotten -- as Android's kernel gives back a process that ends", scope, mg_bionic_process_pid(scope), c.parked, n,
+            (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20), (unsigned)(released >> 20), calls, keys);
+}
+
+void mg_bionic_end_process(int ld_scope)
+{
+    mg_thread *h;
+    if (ld_scope <= 0 || ld_scope >= MAX_PROCESS_SCOPES || !g_process_pid[ld_scope]) return;
+    if (mg_atomic_xchg(&g_scope_ended[ld_scope], 1)) return;
+    h = mg_thread_start(process_end_main, (void *)(mg_addr)ld_scope, 128 * 1024, "process-end");
+    if (h) mg_thread_detach(h);
+    else mg_warn("process of scope %d: no thread to give back what it holds; it stays", ld_scope);
+}
+
 void mg_signals_thread_gone(mg_gthread *t)
 {
     int i;
@@ -1859,7 +2028,10 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     mg_gthread *t = mg_gthread_self();
     bool ok = true;
     t->sig_wait_addr = addr;
+    /* (Said before the look, and taken back by an exchange, a barrier, before the look after: process_end_scan.) */
+    mg_atomic_xchg(&t->waiting, 1);
     if (!mg_signals_ready(t)) ok = mg_futex_wait(addr, expect, timeout_ns);
+    mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_addr = NULL;
     if (mg_signals_ready(t)) mg_signals_check();
     return ok;
@@ -1871,7 +2043,9 @@ void mg_gsleep(u64 ns)
     u64 end;
     /* A short one is over before anyone would be kept waiting, and keeps the host's better timer. */
     if (ns < 3000000ull) {
+        mg_atomic_xchg(&t->waiting, 1);
         mg_sleep_ns(ns);
+        mg_atomic_xchg(&t->waiting, 0);
         if (mg_signals_ready(t)) mg_signals_check();
         return;
     }
@@ -1885,7 +2059,9 @@ void mg_gsleep(u64 ns)
         }
         now = mg_time_monotonic_ns();
         if (now >= end) return;
-        mg_futex_wait(&t->sig_park, park, end - now);
+        mg_atomic_xchg(&t->waiting, 1);
+        if (!mg_signals_ready(t)) mg_futex_wait(&t->sig_park, park, end - now);
+        mg_atomic_xchg(&t->waiting, 0);
     }
 }
 

@@ -19,9 +19,27 @@ static mg_zip g_apks[MG_LD_MAX_APKS];
 static int g_napks;
 static mg_zip g_service_apks[MG_LD_MAX_SCOPES];
 static bool g_service_apk_ready[MG_LD_MAX_SCOPES];
-static MG_THREAD_LOCAL int g_service_scope;
-int mg_ld_scope(void) { return g_service_scope; }
-int mg_ld_set_scope(int scope) { int old = g_service_scope; g_service_scope = scope; return old; }
+/*
+ * The calling thread's scope, in a word of its own that outlives the thread: another thread reads it to know whose code
+ * this one runs (mg_gthread.scope_now, the end of an isolated process), and may still do so after the thread has ended,
+ * when its thread-local variables are gone.
+ */
+static MG_THREAD_LOCAL volatile int *g_scope_cell;
+static volatile int *scope_cell(void)
+{
+    if (!g_scope_cell) g_scope_cell = (volatile int *)mg_alloc(sizeof(int));
+    return g_scope_cell;
+}
+int mg_ld_scope(void) { return g_scope_cell ? *g_scope_cell : 0; }
+int mg_ld_set_scope(int scope)
+{
+    volatile int *cell = scope_cell();
+    int old = *cell;
+    *cell = scope;
+    return old;
+}
+volatile int *mg_ld_scope_ptr(void) { return scope_cell(); }
+#define g_service_scope (mg_ld_scope())
 bool mg_ld_add_service_apk(const char *path, int scope) {
     char why[160];
     if (scope <= 0 || scope >= MG_LD_MAX_SCOPES) return false;
@@ -1638,13 +1656,105 @@ static struct {
 } g_code_ranges[512];
 static volatile i32 g_code_range_count;
 
+static mg_lock g_code_range_lock = MG_LOCK_INIT;
+
 static void note_code_range(const u8 *map, size_t size)
 {
-    i32 n = g_code_range_count;
-    if (n >= (i32)MG_COUNT(g_code_ranges)) return;
-    g_code_ranges[n].lo = (mg_addr)map;
-    g_code_ranges[n].hi = (mg_addr)map + size;
-    mg_atomic_add(&g_code_range_count, 1);
+    i32 n, i;
+    mg_lock_acquire(&g_code_range_lock);
+    n = g_code_range_count;
+    /* (A range an unloaded library left empty is used again: its low end first, so that a reader sees none till both are in.) */
+    for (i = 0; i < n && g_code_ranges[i].hi; i++) { }
+    if (i < n) {
+        g_code_ranges[i].lo = (mg_addr)map;
+        mg_atomic_add(&g_code_range_count, 0);     /* (a full barrier) */
+        g_code_ranges[i].hi = (mg_addr)map + size;
+    } else if (n < (i32)MG_COUNT(g_code_ranges)) {
+        g_code_ranges[n].lo = (mg_addr)map;
+        g_code_ranges[n].hi = (mg_addr)map + size;
+        mg_atomic_add(&g_code_range_count, 1);
+    }
+    mg_lock_release(&g_code_range_lock);
+}
+
+/* The range [map, map + size) holds no library's code any more (mg_ld_unload_scope): its high end first, as a reader looks. */
+static void forget_code_range(const u8 *map, size_t size)
+{
+    i32 n, i;
+    mg_lock_acquire(&g_code_range_lock);
+    n = g_code_range_count;
+    for (i = 0; i < n; i++)
+        if (g_code_ranges[i].lo == (mg_addr)map && g_code_ranges[i].hi == (mg_addr)map + size) {
+            g_code_ranges[i].hi = 0;
+            mg_atomic_add(&g_code_range_count, 0); /* (a full barrier) */
+            g_code_ranges[i].lo = 0;
+        }
+    mg_lock_release(&g_code_range_lock);
+}
+
+/*
+ * The libraries of linker scope `scope` -- the copies of an isolated process of the app's that has ended, none of whose
+ * threads can run their code any more (bionic/mg_libc_misc.c, mg_bionic_end_process) -- taken out of the linker's lists:
+ * no lookup, dlsym, dl_iterate_phdr, unwinding or r_debug finds them from now on, and their code is no guest code. Their
+ * records stay (a thread walking the list without the lock may be on one; each still leads to the rest), and so does their
+ * memory until mg_ld_release_unloaded. Up to `max` of them in `out`; how many.
+ */
+int mg_ld_unload_scope(int scope, mg_lib **out, int max)
+{
+    mg_lib *l, *prev = NULL, *next;
+    int n = 0, i;
+    if (scope <= 0) return 0;
+    mg_lock_acquire(&g_lock);
+    for (l = g_libs; l; l = next) {
+        next = l->next;
+        if (l->runtime || l->service_scope != scope || n >= max) {
+            prev = l;
+            continue;
+        }
+        if (prev) prev->next = next;
+        else g_libs = next;
+        if (g_libs_tail == l) g_libs_tail = prev;
+        out[n++] = l;
+    }
+    mg_lock_release(&g_lock);
+    for (i = 0; i < n; i++) {
+        l = out[i];
+        if (l->map) forget_code_range(l->map, l->map_size);
+        if (l->placed && l->island[0]) forget_code_range(l->island[0], l->island_size[0]);
+        mg_ld_debug_remove(l);
+        mg_tls_forget(l);
+    }
+    return n;
+}
+
+/* Whether `a` is in what library `lib` occupies: its reservation, or what it was placed in, and its island below. */
+bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a)
+{
+    return (a >= (mg_addr)lib->map && a < (mg_addr)lib->map + lib->map_size) ||
+           (lib->island[0] && a >= (mg_addr)lib->island[0] && a < (mg_addr)lib->island[0] + lib->island_size[0]);
+}
+
+/*
+ * The address space of libraries mg_ld_unload_scope took out given back: a library's own reservation, all of it; a placed
+ * one's island below (its image is in the app's range, which goes with the app's mappings). The bytes given back.
+ */
+u64 mg_ld_release_unloaded(mg_lib **libs, int n)
+{
+    u64 bytes = 0;
+    int i;
+    for (i = 0; i < n; i++) {
+        mg_lib *l = libs[i];
+        if (l->placed) {
+            if (l->island[0]) {
+                mg_mem_release(l->island[0], l->island_size[0]);
+                bytes += l->island_size[0];
+            }
+        } else if (l->map) {
+            mg_mem_release(l->map, l->map_size);
+            bytes += l->map_size;
+        }
+    }
+    return bytes;
 }
 
 bool mg_ld_is_guest_code(mg_addr pc)

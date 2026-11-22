@@ -611,7 +611,12 @@ static MG_HOSTCB void thread_main(void *arg)
     t->owner_scope = s->owner_scope;
     free(s);
     /* One of the app's threads from the start: native methods run on it, and the guest's C library must know it. */
-    mg_gthread_self();
+    {
+        mg_gthread *g = mg_gthread_self();
+        /* (Started by the classes of one of the app's isolated processes: that process's thread, which stops when it ends.) */
+        int home = t->owner_scope > 0 ? mg_dvm_library_scope(t->owner_scope) : 0;
+        if (home > 0 && mg_bionic_process_pid(home)) g->java_home = home;
+    }
     t->peer = peer;
     mg_atomic_add(&g_thread_count, 1);
     set_long(peer, "nativePeer", (i64)(mg_addr)t);

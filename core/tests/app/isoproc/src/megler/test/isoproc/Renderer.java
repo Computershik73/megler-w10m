@@ -11,7 +11,7 @@ import android.util.Log;
 
 /** The isolated service, a process of its own for each instance it is bound as; its binder answers what Main asks. */
 public class Renderer extends Service {
-    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6;
+    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7;
 
     @Override
     public IBinder onBind(Intent i) {
@@ -26,6 +26,7 @@ public class Renderer extends Service {
                 case ISOLATED: reply.writeInt(Process.isIsolated() ? 1 : 0); return true;
                 case THREAD: reply.writeInt(Lib.threadOwn()); return true;
                 case EXIT: Lib.exitSoon(data.readInt()); reply.writeInt(0); return true;
+                case HOLD: reply.writeInt(Lib.hold()); return true;
                 default: return false;
                 }
             }

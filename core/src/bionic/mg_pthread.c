@@ -412,8 +412,32 @@ typedef struct key_slot {
     volatile i32 used;
     u32 seq;               /* bumped on delete: a thread's old value under a reused key reads as NULL */
     mg_addr dtor;
+    int scope;             /* the linker scope of the code that made it: an ended process's are deleted (mg_pthread_forget_keys) */
 } key_slot;
 static key_slot g_keys[MG_PTHREAD_KEYS];
+
+/*
+ * The keys an ended process made (bionic/mg_libc_misc.c, mg_bionic_end_process), or whose destructor is in its unloaded
+ * libraries, deleted as pthread_key_delete deletes one: free for the app's next, every thread's value under them gone, and
+ * their destructors never called. Chrome's renderer makes some in each of its copies of libchrome.so, and the app has 160.
+ */
+int mg_pthread_forget_keys(int scope, mg_lib *const *libs, int n)
+{
+    int i, k, forgotten = 0;
+    for (i = 0; i < MG_PTHREAD_KEYS; i++) {
+        bool theirs;
+        if (!g_keys[i].used) continue;
+        theirs = g_keys[i].scope == scope;
+        for (k = 0; k < n && !theirs; k++) theirs = g_keys[i].dtor && mg_ld_lib_holds(libs[k], g_keys[i].dtor);
+        if (!theirs) continue;
+        g_keys[i].dtor = 0;
+        g_keys[i].seq++;
+        g_keys[i].scope = 0;
+        mg_atomic_xchg(&g_keys[i].used, 0);
+        forgotten++;
+    }
+    return forgotten;
+}
 
 static int g_key_create(int *key, mg_addr dtor)
 {
@@ -422,6 +446,7 @@ static int g_key_create(int *key, mg_addr dtor)
         if (mg_atomic_cas(&g_keys[i].used, 0, 1) == 0) {
             g_keys[i].seq++;
             g_keys[i].dtor = dtor;
+            g_keys[i].scope = mg_ld_scope();
             *key = i;
             return 0;
         }
@@ -528,6 +553,12 @@ static MG_HOSTCB void thread_main(void *p)
     mg_gthread_take_breakpoints(t);
     if (mg_app_threads_give_way()) mg_thread_runs_app_code();
     mg_ld_set_scope(t->ld_scope);
+    t->scope_now = mg_ld_scope_ptr();
+    /* (Made by a process that ended meanwhile: it runs none of that process's code, and stops at once, mg_signals_check.) */
+    if (t->ld_scope && mg_bionic_scope_ended(t->ld_scope)) {
+        t->park = 1;
+        mg_signals_check();
+    }
     t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
     thread_finish(t);
 }

@@ -75,6 +75,14 @@ void mg_tls_ready(mg_lib *lib)
  * process, as bionic's, given to every thread as it first runs guest code: in its block, and in the host's own slot where
  * the patched reads find it (mg_guest_guard_set, x86/mg_patch_x86.c).
  */
+void mg_tls_forget(mg_lib *lib)
+{
+    if (!lib->has_tls) return;
+    mg_lock_acquire(&g_tls_lock);
+    lib->tls_ready = false;
+    mg_lock_release(&g_tls_lock);
+}
+
 static mg_addr stack_guard(void)
 {
     static volatile mg_addr guard;

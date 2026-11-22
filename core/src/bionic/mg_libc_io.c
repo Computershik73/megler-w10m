@@ -1990,10 +1990,13 @@ static int io_wait_as(io_waiter *w, u64 ns)
     if (g_waiters) g_waiters->prev = w;
     g_waiters = w;
     t->sig_wait_cond = w->cond;
+    /* (A thread of a process that ends meanwhile goes back to none of its code: mg_gwait says how.) */
+    mg_atomic_xchg(&t->waiting, 1);
     if (!mg_signals_ready(t)) {
         if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
         else mg_cond_wait(w->cond, &g_io_lock);
     }
+    mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_cond = NULL;
     if (w->prev) w->prev->next = w->next;
     else g_waiters = w->next;

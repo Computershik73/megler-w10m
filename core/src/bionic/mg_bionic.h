@@ -221,6 +221,18 @@ typedef struct mg_gthread {
     volatile i32 breakpoints;
     /* Its Android nice value, -20 (most urgent) to 19, as setpriority or Process.setThreadPriority set it (mg_gthread_set_nice). */
     volatile i32 nice;
+    /*
+     * The end of the process whose code it runs (mg_bionic_end_process): scope_now is its linker scope as it is at each moment
+     * (mg_ld_scope_ptr, the thread's own variable, which a native method's call changes), park says the thread is to stop
+     * for good at its next look (mg_signals_check), parked that it has, and waiting that it is in one of the waits that
+     * look when they end (mg_gwait, mg_gsleep, a wait for descriptors): such a thread goes back to no guest code.
+     */
+    volatile int *scope_now;
+    volatile i32 park, parked, waiting;
+    /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
+    int java_home;
+    /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
+    volatile i32 process_code[64];
     struct mg_gthread *next;
 } mg_gthread;
 
@@ -274,7 +286,7 @@ bool mg_mmap_writable(void *p, size_t n);
 bool mg_signal_fault(int sig, mg_fault *f);
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
-    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0;
+    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
 }
 /* mg_futex_wait for a guest thread: a signal for it ends the wait, and its handler has run by the time this returns. */
 bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
@@ -451,12 +463,31 @@ extern void (*mg_guest_exit_hook)(int status);
  * that process's code (the thread's scope says whose it is), 0 to forget the scope. exit, _exit and exit_group from code
  * of such a scope end that process alone, as they end a process of its own on Android: mg_process_exit_hook is told
  * (the Java driver tells megler.Processes, which reports its death to whoever had bound its services), and the calling
- * thread never returns -- it waits for good, since the threads of a process cannot be taken out of the one process here.
- * The process's other threads go on until they wait on what will never come.
+ * thread never returns -- it waits for good, since a thread cannot be taken out of the one process here. The process's
+ * other threads stop so too, and what it held is given back (mg_bionic_end_process).
  */
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
+/*
+ * The process of linker scope `ld_scope` has ended (megler.Processes.end, for an isolated one): what it held is given back
+ * as Android's kernel gives back a dead process's. Its threads -- those running its code -- stop for good at their next
+ * look (park: a wait's end, a signal's check, an interruption in the middle of its code), and once none of them can run its
+ * code again, a thread of the core's unloads its own copies of the libraries (mg_ld_unload_scope), unmaps what they mapped,
+ * and forgets their exit functions, signal handlers and thread keys. A native method of its classes called later throws
+ * instead of running (mg_bionic_scope_ended). Any thread.
+ */
+void mg_bionic_end_process(int ld_scope);
+/* Whether the process of linker scope `ld_scope` has ended (mg_bionic_end_process). */
+bool mg_bionic_scope_ended(int ld_scope);
+/* A native method of the classes of the isolated process of `ld_scope` is called on this thread (+1), or has returned (-1). */
+void mg_bionic_process_code(int ld_scope, int delta);
+/* The thread keys that process made, or whose destructors are in `libs`, deleted (mg_pthread.c); how many. */
+int mg_pthread_forget_keys(int ld_scope, mg_lib *const *libs, int n);
+/* The app's mappings that code of `libs` made, unmapped whole (an ended process's: mg_bionic_end_process); the bytes. */
+u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n);
+/* Every live guest thread, under the threads' lock: fn must not take it, start or end a thread. */
+void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
 
 #ifdef __cplusplus
 }

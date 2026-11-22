@@ -6172,7 +6172,9 @@ static int run_procs(void)
  * that its native code's getpid says too, is told it is isolated, and a thread its native code makes finds its copy's
  * symbols (the linker's scope goes with the thread). Then "1" _exits from such a thread: that process ends alone (the core
  * parks the thread), the activity hears onServiceDisconnected, and the app goes on; "0" let go -- its last binding -- ends
- * too, and bound again is a new process whose copy counts from 1, while the launcher's goes on to 4.
+ * too, and bound again is a new process whose copy counts from 1, while the launcher's goes on to 4. Before that each of the
+ * two had mapped 4 MB, registered an exit function and a thread key, and started four threads (waiting for good, sleeping,
+ * in timed waits, spinning): each end stops them and gives all of it back, and the app's exit runs none of it.
  */
 static int run_isoproc(void)
 {
@@ -6184,6 +6186,7 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: instance 0 bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: instance 1 bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: pids-differ=true", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: held true true", 0, 60) >= 0);
     exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
     CHECK(exit_at >= 0);
     CHECK(wait_line("I/Megler: process megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 (pid ", 0, 60) >= 0
@@ -6194,6 +6197,30 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: instance 0-again bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: new process for 0: pid-new=true; main bump=4", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: done", 0, 60) >= 0);
+    /*
+     * Each ended process gave back what it held: its threads stopped (the four it made, and the one that _exited), its copy of
+     * the library unloaded, the 4 MB it mapped unmapped, its exit function and thread key forgotten -- the app's own exit,
+     * below, would have called that exit function in unmapped code.
+     */
+    {
+        int k, from = 0, given = 0;
+        /* (Three end: "1", "0" and "0" again, whose process held nothing; the first two in either order, the third maybe not before the app.) */
+        for (k = 0; k < 3 && given < 2; k++) {
+            int at2 = wait_line(" ended: ", from, 60), stopped = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1, keys = -1;
+            const char *l = strstr(line_at(at2), " ended: ");
+            if (at2 < 0 || !l) break;
+            from = at2 + 1;
+            if (sscanf(l, " ended: %d of its threads stopped for good; its %d libraries (%d MB) unloaded, %d MB of its mappings and %d MB of"
+                          " the libraries' own reservations given back, %d exit functions and signal handlers and %d thread keys",
+                       &stopped, &libs, &lib_mb, &mapped_mb, &own_mb, &calls, &keys) == 7) {
+                say("  an ended process: %d threads stopped, %d libraries, %d MB of mappings, %d of reservations, %d calls and %d keys forgotten",
+                    stopped, libs, mapped_mb, own_mb, calls, keys);
+                if (stopped >= 4 && libs == 1 && mapped_mb >= 4 && calls >= 1 && keys >= 1) given++;
+            }
+        }
+        CHECK(given == 2);
+        CHECK(find_line("still may run its code after 30 s", 0) < 0);
+    }
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
     CHECK(g_exited && g_status == 0);
     if (g_exited) say("  the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);

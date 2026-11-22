@@ -43,8 +43,9 @@
 // libchrome.so with its own globals, command line and Mojo -- and is told a pid of its own (getpid, Process.myPid), its process
 // isolated (Process.isIsolated). Its exit or _exit ends it alone (exited: the core parks the calling thread for good), as do its
 // last binding going (megler.Services.unbind: Android kills an isolated process that has no service left) and
-// Process.killProcess of its pid; those who had bound its services hear onServiceDisconnected, as on Android. Its threads cannot
-// be taken out of the one process here: they go on until they wait on what will not come, and its memory stays.
+// Process.killProcess of its pid; those who had bound its services hear onServiceDisconnected, as on Android. What it held goes
+// back then, as the kernel gives back a process that dies (Native.processEnded): its threads stop for good at their next wait
+// or in the middle of its code, and its own copies of the native libraries are unloaded, with what they mapped.
 //
 // Each process has a list of security providers of its own (java.security.Security), as on Android: libcore keeps one for
 // each of these scopes, a fresh process's at first (ownProviders; core/libcore-overlay/sun/security/jca/Providers.java.members).
@@ -211,7 +212,13 @@ public final class Processes {
         android.util.Log.i("Megler", "process " + s.name + (s.pid != 0 ? " (pid " + s.pid + ")" : "") + " ends: " + why
             + ", as Android ends that process alone; its services are gone, and the app's other processes go on");
         Services.ended(s);
-        if (s.pid != 0) Services.died(s);
+        if (s.pid != 0) {
+            Services.died(s);
+            // Its threads stop and its own copies of the native libraries go, with what they mapped, as the kernel frees a
+            // process that dies: each of Chrome's renderers held a libchrome.so of 101 MB that stayed (and its linker's 192 MB
+            // reservation), and the fourth found no room in the app's 2 GB (0.1.0.765).
+            if (s.loader instanceof ServiceClassLoader) Native.processEnded(((ServiceClassLoader) s.loader).scope());
+        }
         return true;
     }
 

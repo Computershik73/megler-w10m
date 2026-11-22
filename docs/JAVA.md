@@ -5458,12 +5458,54 @@ callbacks with stats. Not done: transforms, blending of translucent layers,
 other formats than 32-bit RGBA; a frame costs a read-back of the whole
 buffer and a copy, where SurfaceFlinger costs none.
 
+On 0.1.0.765 Chrome's browser ran with its renderers apart and drew its New
+Tab Page; a page it opened (m.youtube.com) stayed white, and Chrome ended a
+minute in. Every process Chrome starts -- its renderer, a spare one, a
+utility process, each a `SandboxedProcessService0` instance -- loads a
+libchrome.so of its own, 101 MB (and its linker's 192 MB reservation where it
+gets one), and Chrome ends the spare and utility ones as it goes. An ended
+process kept all of it: its threads waited for good, its copy and what the
+copy had mapped stayed. Four copies in, there was no room for a fifth ("ld:
+libchrome.so: no address space for 101 MB"), Chrome started one renderer
+after another and each failed so, and with the largest free stretch of the
+2 GB 26 MB Direct3D could not allocate (an Adreno's driver takes addresses
+32 MB at a time): ANGLE loses a robust context on any GL_OUT_OF_MEMORY
+(its frontend feature `loseContextOnOutOfMemory`, on by default), so Chrome's
+GPU contexts were lost (`GL_UNKNOWN_CONTEXT_RESET`, 0x8255) and every new one
+was lost as it was made; then the renderer that drew the page, and at last the
+browser, ended in Chrome's own crash for a 2 MB super page PartitionAlloc
+could not reserve (`libchrome.so+0x2831788`, `r4` 0x200000).
+
+An ended isolated process gives back what it held now, as the kernel does
+(`mg_libc_misc.c`, `mg_bionic_end_process`, which `megler.Processes.end`
+calls through `Native.processEnded`). Its threads stop for good where they
+look next: the end of a wait (`mg_gwait`, `mg_gsleep`, a wait for
+descriptors), or in the middle of its code, where the signals' pump
+interrupts them; a thread its native code made stops so, and one of its Java
+threads while it runs its code. Another thread of the app's in a call of its
+classes' native methods (Megler makes an isolated service's binder calls on
+the caller's thread) is waited out, not stopped, and such a call made after
+the end throws instead of running (`mg_dvm_interp.c`). Once none of them can
+run its code, a thread of the core's takes its own copies of the libraries
+out of the linker's lists (`mg_ld_unload_scope`: lookups, `dlsym`,
+`dl_iterate_phdr`, unwinding, `r_debug`, the guest code's ranges), unmaps
+every mapping they made (`mg_mem_unmap_made_by`, by the mapping's maker: the
+linker's reservation with the image in it, the heaps' super pages, V8's),
+gives back their own reservations, and forgets their exit functions, signal
+handlers and thread keys. A process whose threads have not all stopped in 30
+seconds keeps it all, with a line naming them. The test app `isoproc` checks
+it: each of two renderers maps 4 MB, registers an exit function and a thread
+key, and starts four threads -- waiting for good, sleeping, in timed waits,
+spinning -- and each end stops them and gives it all back, and the app's own
+exit runs none of it.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
-phone; a process's threads taken out when it ends (they wait for good, its
-copy of the library and its memory stay); a fault in its code ends the app,
-as before; its own copy's read-only pages are not shared with the browser's
+phone; an ended process's descriptors closed, its class scope given back for
+another (15 in all), and the memory its code took from the core's allocator
+(malloc) or that Java objects of its classes hold; a fault in its code ends
+the app, as before; its own copy's read-only pages are not shared with the browser's
 (Android shares them through the file and the RELRO); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not
