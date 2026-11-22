@@ -845,10 +845,22 @@ static void maps_apk(textbuf *t, bool details)
 
 /*
  * The command line Chromium-based apps (Brave and its kind) read at start. Renderer and GPU run as Android services in
- * processes of their own, which this platform cannot start: in a single process the renderer runs on threads of the
- * browser's, and the GPU too.
+ * processes of their own: in a single process the renderer runs on threads of the browser's, and the GPU too.
+ *
+ * Google's Chrome has its renderer in a process of its own (chrome_itself): an isolated service bound by
+ * bindIsolatedService, which runs here as a process of the app's own (megler.Processes.instance) with a copy of its own of
+ * libchrome.so. Chrome 158 does not support a single process -- its renderer, on a thread of the browser's, ended at a CHECK
+ * that the process is a renderer's ("type") as it registered its URL schemes. Its GPU stays on a thread of the browser's,
+ * and one renderer process serves every tab: each copy of libchrome.so is 100 MB of the 2 GB of addresses a process has on
+ * the phone, which have room for two beside the rest and hardly for a third.
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
+
+static bool chrome_itself(void)
+{
+    return !strcmp(g_package, "com.android.chrome") || !strcmp(g_package, "com.chrome.beta") || !strcmp(g_package, "com.chrome.dev")
+        || !strcmp(g_package, "com.chrome.canary");
+}
 
 /*
  * The kernel's UUIDs, as text: /proc/sys/kernel/random/boot_id, one for as long as the phone has been up (made from the
@@ -1119,7 +1131,8 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
-        tb_add(&t, "chrome --single-process --in-process-gpu\n");
+        if (chrome_itself()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1\n");
+        else tb_add(&t, "chrome --single-process --in-process-gpu\n");
     } else {
         return NULL;
     }
