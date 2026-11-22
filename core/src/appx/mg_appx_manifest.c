@@ -226,6 +226,14 @@ static const struct {
      * imo Lite's call was refused the earpiece, and the loudspeaker its speaker button asked for.
      */
     { "android.permission.MODIFY_AUDIO_SETTINGS", MG_APPX_CAP_VOIP },
+    /*
+     * The phone's NFC (player/NfcHost.cpp, docs/NFC.md): tags' NDEF messages come from Windows' ProximityDevice, which a
+     * package without the device capability proximity is not given -- on the HP Elite x3 Mir Pay's package had the NFC
+     * smart card reader and the card emulator without it, and no ProximityDevice (package 764). Android 11's
+     * NFC_PREFERRED_PAYMENT_INFO is a payment app's too.
+     */
+    { "android.permission.NFC", MG_APPX_CAP_NFC },
+    { "android.permission.NFC_PREFERRED_PAYMENT_INFO", MG_APPX_CAP_NFC },
 };
 
 unsigned mg_appx_capabilities(const char *const *permissions, int count, bool sms_retriever)
@@ -268,6 +276,7 @@ static const struct {
        and disable, the Wi-Fi radio's for WifiManager.setWifiEnabled.) */
     { "radios", MG_APPX_CAP_BLUETOOTH | MG_APPX_CAP_WIFI },
     { "wiFiControl", MG_APPX_CAP_WIFI },
+    { "proximity", MG_APPX_CAP_NFC },
     /*
      * Never an app's: the documents library and a memory card are reached only with file types declared, and an app's package
      * declares none (Megler's association of APKs is taken out); a folder there comes in through the folder picker

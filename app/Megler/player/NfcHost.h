@@ -17,7 +17,7 @@
 //   write_ndef    ProximityDevice's PublishBinaryMessage("NDEF:WriteTag"), WRITTEN when Windows says it was written.
 //   register_group, activate  SmartCardEmulator's AID groups, of the type Host, registered by the app's package (Windows
 //                 keeps them; the group's registration id is kept in the package's local settings by the core's name for
-//                 it), and the background task of SmartCardTrigger EmulatorHostApplicationActivated registered once, in
+//                 it), and the background task of SmartCardTrigger EmulatorHostApplicationActivated registered once a process, in
 //                 the app's own process (no entry point: Application::OnBackgroundActivated, backgroundActivated below).
 //   respond       the reader's last command APDU of that connection answered (TryRespondAsync).
 //   settings      the phone's NFC settings (ms-settings:nfctransactions), through the system host.

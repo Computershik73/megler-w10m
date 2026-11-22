@@ -420,26 +420,29 @@ void pushGroup(const std::string& group, int policy) {
     push(e);
 }
 
-/// The background task of card emulation, registered once in the package (and the one for its groups' changes).
+/// The background tasks of card emulation (a reader's APDUs) and of the groups' changes in Settings, in the app's own process
+/// (no entry point: Application::OnBackgroundActivated; an in-process task needs nothing in the manifest). Made afresh once
+/// a process, access asked for again first: Windows wants RemoveAccess and RequestAccessAsync after an app is updated, and
+/// Megler's packages are updated often.
 void registerTasks() {
-    bool have = false, haveGroups = false;
-    for (auto const& [id, task] : BackgroundTaskRegistration::AllTasks()) {
-        have |= task.Name() == taskName;
-        haveGroups |= task.Name() == groupsTaskName;
-    }
-    if (!have) {
-        BackgroundTaskBuilder b;
-        b.Name(taskName);
-        b.SetTrigger(SmartCardTrigger(SmartCardTriggerType::EmulatorHostApplicationActivated));
-        b.Register();
-        shellLog::write("nfc: the background task of card emulation registered");
-    }
-    if (!haveGroups) {
-        BackgroundTaskBuilder b;
-        b.Name(groupsTaskName);
-        b.SetTrigger(SmartCardTrigger(SmartCardTriggerType::EmulatorAppletIdGroupRegistrationChanged));
-        b.Register();
-    }
+    static bool done = false;
+    if (done) return;
+    done = true;
+    using winrt::Windows::ApplicationModel::Background::BackgroundAccessStatus;
+    using winrt::Windows::ApplicationModel::Background::BackgroundExecutionManager;
+    BackgroundExecutionManager::RemoveAccess();
+    const BackgroundAccessStatus access = BackgroundExecutionManager::RequestAccessAsync().get();
+    for (auto const& [id, task] : BackgroundTaskRegistration::AllTasks())
+        if (task.Name() == taskName || task.Name() == groupsTaskName) task.Unregister(false);
+    BackgroundTaskBuilder b;
+    b.Name(taskName);
+    b.SetTrigger(SmartCardTrigger(SmartCardTriggerType::EmulatorHostApplicationActivated));
+    b.Register();
+    BackgroundTaskBuilder g;
+    g.Name(groupsTaskName);
+    g.SetTrigger(SmartCardTrigger(SmartCardTriggerType::EmulatorAppletIdGroupRegistrationChanged));
+    g.Register();
+    shellLog::write(format("nfc: the background tasks of card emulation registered (background access %d)", int(access)));
 }
 
 void MEGLER_CB registerGroupThunk(void*, const char* group, int category, const unsigned char* aids, const int* sizes, int count, const char* description) {
@@ -455,7 +458,11 @@ void MEGLER_CB registerGroupThunk(void*, const char* group, int category, const 
         }
         if (!hce) return pushGroup(name, MEGLER_NFC_GROUP_FAILED);
         try {
-            registerTasks();
+            try {
+                registerTasks();
+            } catch (const winrt::hresult_error& e) {
+                shellLog::write(format("nfc: the background tasks of card emulation not registered (0x%08X): %s", unsigned(e.code()), narrow(e.message()).c_str()));
+            }
             SmartCardAppletIdGroupRegistration r = registrationOf(name);
             if (r) {
                 // (Kept from an earlier run: the same AIDs keep it; others replace it.)

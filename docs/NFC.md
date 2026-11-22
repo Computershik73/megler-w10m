@@ -124,13 +124,17 @@ several apps could not say which app a group was.
 
 So the shell's part is:
 
-1. **Manifest** (`core/src/appx/mg_appx_manifest.c`, the per-app package): the
-   device capability `proximity` and the capability `sharedUserCertificates` for
-   an APK whose manifest asks for `android.permission.NFC`; and, for one with a
-   service that takes `android.nfc.cardemulation.action.HOST_APDU_SERVICE`, the
-   background task extension (`windows.backgroundTasks`, no `EntryPoint`, `Task
-   Type="systemEvent"`). Megler's own package declares `proximity` for apps run
-   in it (reading tags; no card emulation there).
+1. **Manifest**: the device capability `proximity` in Megler's
+   `Package.appxmanifest`, and in an app's own package for an APK that asks for
+   `android.permission.NFC` (or Android 11's `NFC_PREFERRED_PAYMENT_INFO`;
+   `core/src/appx/mg_appx_manifest.c`, `MEGLER_APPX_CAP_NFC`). Windows gives
+   the `ProximityDevice` (NDEF) only to a package with it; on the HP Elite x3
+   the NFC smart card reader and the `SmartCardEmulator` came to a package
+   without it (0.1.0.764). The background task needs nothing in the manifest:
+   a task run in the app's own process is not declared there (Microsoft, "Create
+   and register an in-process background task"); the shell asks
+   `BackgroundExecutionManager.RequestAccessAsync` (after `RemoveAccess`, which
+   Windows wants after each update of the app) before registering it.
 2. **`player/NfcHost.cpp`** (C++/WinRT, on a worker thread in the
    multithreaded apartment, as `BluetoothHost.cpp`): the host's calls; on the
    first `register_group`, `GetAppletIdGroupRegistrationsAsync`, a group
@@ -205,24 +209,11 @@ READ and WRITE). Written, not run on a phone (no phone in that round): the shell
 wiring (`player/Session.cpp`, `App::OnBackgroundActivated` in `App.cpp`).
 
 Not done:
-- **The manifests.** Megler's `Package.appxmanifest` and the per-app packages
-  (`core/src/appx/mg_appx_manifest.c`) declare neither `proximity` nor
-  `sharedUserCertificates`, nor the background task. On the HP Elite x3
-  (0.1.0.764, Mir Pay's own package, which declares nothing of NFC) the shell
-  found no proximity device -- it needs `proximity` -- but the NFC smart card
-  reader ("NXP PN547 NFC I2C Transport Driver\SmardCardReader") and the
-  `SmartCardEmulator`, host card emulation supported: tags' APDUs and card
-  emulation may need no capability; NDEF does. Whether a group registers and a
-  reader's APDUs come without the background task's declaration is not known. What to add, once it
-  can be tried on the phone (a wrong manifest stops every package's install):
-  `<DeviceCapability Name="proximity" />` and `<uap:Capability
-  Name="sharedUserCertificates" />` in Megler's manifest, kept in an app's
-  package for `android.permission.NFC` (a capability bit beside Bluetooth's in
-  `k_permission_caps`); and in `<Application><Extensions>`
-  `<Extension Category="windows.backgroundTasks"><BackgroundTasks><Task
-  Type="systemEvent" /></BackgroundTasks></Extension>` (no `EntryPoint`: the
-  task runs in the app's own process), for a package whose APK has a
-  `HostApduService`.
+- **On the phone**: whether a group registers, whether `RequestAccessAsync`
+  answers from the shell's worker thread (it may want the UI thread), and
+  whether a reader's APDUs come in through the in-process task, are not seen
+  yet: they need a payment terminal, or a phone with an NFC reader app held to
+  the HP.
 - A cold tap (no session running) is answered `6F 00` and the app is not
   started for it.
 - `RequestActivationPolicyChangeAsync` may want the UI thread for its question
