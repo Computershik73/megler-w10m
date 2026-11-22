@@ -168,14 +168,28 @@ So the shell's part is:
 Mir Pay declares (its manifest, version 407): `android.permission.NFC`,
 `android.hardware.nfc` and `android.hardware.nfc.hce` as features, and one
 `HostApduService` (`.mElxqzEFDfFhA`, `BIND_NFC_SERVICE`) whose XML has one
-payment group of eight AIDs (string resources) -- within Windows' nine. Its
-start crashed in its protection library before any of this (see
-docs/STATUS.md and the commit "Mir Pay's protection library finds the
-process's libraries..."); after the start a card is added only with the bank's
-and NSPK's servers' consent, which checks the device (Google Play Integrity, root
-and emulator checks). Megler answers those as they are and forges nothing: if
-the servers refuse a device that is not certified Android, no card is added, and
-no payment is possible however NFC is done.
+payment group of eight AIDs (string resources) -- within Windows' nine.
+
+Its start crashed in its protection library, `libgp.so`, before any of this: the
+library imports nothing and finds the process's libraries itself, through
+`/proc/self/stat`'s startstack, the auxiliary vector's `AT_PHDR`, the
+executable's `DT_DEBUG` and r_debug's `link_map` list (`ld/mg_ld_debug.c`;
+docs/ARCHITECTURE.md, "The executable and the linker's list"). With those answered as on
+Android it unpacks its code (420 KB, its strings encrypted too), links it
+against the list and runs it; under qemu that code's `JNI_OnLoad` then answers
+1206, an error of its own, having opened no file and made no system call, and
+the app ends with "Bad JNI version returned from JNI_OnLoad". Why is not known:
+it may want a library Android's zygote has loaded that the list lacks
+(`libart.so`, `libandroid_runtime.so`, the linker), or find Megler's system
+image unlike a real `libc.so`. Under qemu its own system calls would go to
+Linux, not to Megler, as the unpacked code's `svc` are no library's and are not
+patched: what it does on the phone may differ.
+
+After the start a card is added only with the bank's and NSPK's servers'
+consent, which checks the device (Google Play Integrity, root and emulator
+checks). Megler answers those as they are and forges nothing: if the servers
+refuse a device that is not certified Android, no card is added, and no payment
+is possible however NFC is done.
 
 ## What is done, and what is not
 
