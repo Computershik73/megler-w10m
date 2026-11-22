@@ -268,6 +268,9 @@ public final class ContextImpl extends Context {
             // Android's Settings asks for them.
             { "android.net.NetworkPolicyManager", "netpolicy" },
             { "android.net.NetworkScoreManager", "network_score" },
+            // (and the trust agents' manager, which Android's LockPatternUtils tells of every new screen lock: its password
+            // screen's saving ended on its null)
+            { "android.app.trust.TrustManager", "trust" },
         };
         for (String[] e : m) { try { sNames.put(Class.forName(e[0]), e[1]); } catch (Throwable t) {} }
     }
@@ -288,6 +291,8 @@ public final class ContextImpl extends Context {
                 Object v = null;                       /* if/else: a ?: chain of boxes would unbox them all */
                 if (Context.class.isAssignableFrom(t)) v = this;
                 else if (t.isInterface() && android.os.IInterface.class.isAssignableFrom(t)) v = platformInterface(t, name);
+                /* (a manager made on its service's binder itself, as Android's TrustManager(IBinder) is) */
+                else if (t == android.os.IBinder.class) v = android.os.ServiceManager.getService(name);
                 else if (t == boolean.class) v = Boolean.FALSE;
                 else if (t == int.class) v = Integer.valueOf(0);
                 else if (t == long.class) v = Long.valueOf(0);
