@@ -159,6 +159,8 @@ public class ContentResolver {
     public final void registerContentObserver(Uri u, boolean descendants, ContentObserver o) {
         if (u == null || o == null) throw new NullPointerException("registerContentObserver: " + (u == null ? "no URI" : "no observer"));
         synchronized (sObservers) { sObservers.add(new Object[] { u, descendants, o }); }
+        /* (The phone's own switches, which another app's process may change: a watcher of their file then tells this one.) */
+        android.provider.Settings.meglerObserving(u, descendants);
     }
     /* (Android's for another user, which is the one user here: the stubs registered nothing.) */
     public void registerContentObserver(Uri u, boolean descendants, ContentObserver o, int user) { registerContentObserver(u, descendants, o); }

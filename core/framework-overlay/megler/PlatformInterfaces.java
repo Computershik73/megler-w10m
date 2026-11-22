@@ -44,6 +44,8 @@ public final class PlatformInterfaces {
             case "com.android.internal.app.IBatteryStats": return new Battery();
             case "com.android.internal.app.procstats.IProcessStats": return new Processes();
             case "android.webkit.IWebViewUpdateService": return new WebViews();
+            case "android.hardware.usb.IUsbManager": return new Usb();
+            case "android.debug.IAdbManager": return new Usb();
             default: return null;
         }
     }
@@ -355,6 +357,16 @@ public final class PlatformInterfaces {
             android.util.Log.w("Megler", "platform: " + what + " could not be handed over: " + e);
             return null;
         }
+    }
+
+    /**
+     * IUsbManager and Android 11's IAdbManager, for USB debugging's part of Developer options: "Revoke USB debugging
+     * authorizations" (Settings 9's ClearAdbKeysPreferenceController calls clearUsbDebuggingKeys) forgets the computers'
+     * keys Megler's adb daemon keeps (docs/ADB.md). USB debugging's switch itself is Settings.Global's adb_enabled.
+     */
+    public static final class Usb {
+        public void clearUsbDebuggingKeys() { Native.adbClearKeys(); }
+        public void clearDebuggingKeys() { Native.adbClearKeys(); }
     }
 
     /** INotificationManager: every app may post notifications, in its one default channel. */

@@ -1661,6 +1661,14 @@ typedef struct megler_display_host {
  *                See megler_pick_request. It comes on the app's main thread and returns at once: true when the shell will
  *                answer (megler_pick_done, once), false when it will not (a picker is up already, or there is none) -- the
  *                app is then told the user backed out. Left NULL: every such request is answered so.
+ *   adb_key      Whether a computer may debug the apps over adb (docs/ADB.md): its adb key is not among those the user has
+ *                allowed. `fingerprint` is the key's as Android's SystemUI shows it (MD5, "AB:CD:..."), `comment` the name the
+ *                computer gave ("user@host"). The shell asks the user, as Android's "Allow USB debugging?" does, and returns 2
+ *                for Allow with "Always allow from this computer" -- the key is then kept in the shared folder's adb/adb_keys
+ *                and not asked about again, in any app, until Developer options' "Revoke USB debugging authorizations" -- 1
+ *                for Allow this once, 0 for anything else. It comes on a thread of the adb daemon's that waits for the answer,
+ *                one question at a time; only while USB debugging is on (Settings.Global's adb_enabled). Left NULL: every new
+ *                key is refused.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 
@@ -1716,6 +1724,7 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *uninstall_app)(void *user, const char *package);
     int (MEGLER_CB *permission)(void *user, const char *group, bool ask);
     bool (MEGLER_CB *pick)(void *user, const megler_pick_request *request);
+    int (MEGLER_CB *adb_key)(void *user, const char *fingerprint, const char *comment);
 } megler_system_host;
 
 /*
