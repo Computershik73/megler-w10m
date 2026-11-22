@@ -10,6 +10,9 @@
 //                           phone's cellular radio, which Android's turns off too: said to the user as the switch is set.
 //   time_12_24              the 24-hour format: DateFormat.is24HourFormat reads it from the store.
 //   volume_*                the streams' volumes (android.media.AudioManager): this process's mixer takes them again.
+//   screen_off_timeout, stay_on_while_plugged_in  Sleep and Developer options' Stay awake, with the windows that keep the
+//                           screen on (FLAG_KEEP_SCREEN_ON, View.setKeepScreenOn): whether the screen stays on while the app
+//                           runs, told to the shell (Native.keepScreenAwake), as Android's power manager decides it (awakeNow).
 //   display_density_forced  Display size: the density every app is told (DisplayMetrics, Configuration, native code's), the
 //                           screen's own until set; a running app meets a change as it meets the screen's (megler.Screen).
 //   auto_time, auto_time_zone  kept; a date, a time or a zone set by hand (AlarmManager.setTime, setTimeZone) is the
@@ -35,6 +38,7 @@ public final class PhoneSettings {
     public static void changed(String name) {
         if ("accelerometer_rotation".equals(name)) post(AppRunner::reorient);
         else if ("display_density_forced".equals(name)) post(PhoneSettings::densityNow);
+        else if ("screen_off_timeout".equals(name) || "stay_on_while_plugged_in".equals(name)) post(PhoneSettings::awakeNow);
         // (the look and the brightness another app set: met at once, as Android tells every process of its configuration)
         else if ("night".equals(name) || "font_scale".equals(name) || "locales".equals(name) || name.endsWith("_scale")) post(Look::check);
         else if (name.startsWith("brightness")) post(() -> { Brightness.reload(); ViewRoot.scheduleFrame(); });
@@ -44,6 +48,7 @@ public final class PhoneSettings {
     /** As the app comes to the front: what another process changed meanwhile and no watcher told. */
     public static void check() {
         densityNow();
+        awakeNow();
         AppRunner.updateOrientation();
         android.media.AudioManager.meglerApplyVolumes();
     }
@@ -158,6 +163,8 @@ public final class PhoneSettings {
      * native code's AConfiguration), as Android's window manager gives every app the forced density.
      */
     public static void started() {
+        // (the screen's timeout counted from the start, as from a touch)
+        windowsChanged();
         sDensity = forcedDensity();
         if (sDensity > 0) {
             Native.setDensityDpi(sDensity);
@@ -176,5 +183,56 @@ public final class PhoneSettings {
         Native.setDensityDpi(f);
         android.util.Log.i("Megler", "Display size: the apps' density " + (f > 0 ? f + " dpi" : "the screen's own, " + Native.screenDpi() + " dpi"));
         Screen.changed();
+    }
+
+    // ---- the screen kept on: a window that asks it, Stay awake while charging, or a touch within Sleep's timeout
+    private static long sLastInput = android.os.SystemClock.uptimeMillis();
+    private static boolean sAwake = true;      /* what the shell was told last: it keeps the screen on until told otherwise */
+    private static boolean sAwakePosted;
+    private static final Runnable AWAKE = () -> { sAwakePosted = false; awakeNow(); };
+
+    /** A touch or a key (AppRunner.deliver): the timeout starts again, and the screen is wanted on again if it was let go. */
+    public static void input() {
+        sLastInput = android.os.SystemClock.uptimeMillis();
+        if (!sAwake) awakeNow();
+    }
+
+    /** A window's keep-screen-on changed (megler.ViewRoot): looked at again on the main thread's next turn. */
+    public static void windowsChanged() {
+        if (sAwakePosted) return;
+        sAwakePosted = true;
+        post(AWAKE);
+    }
+
+    /**
+     * Whether the screen is to stay on now (main thread), as Android's power manager decides it -- a window that keeps it on,
+     * Stay awake (stay_on_while_plugged_in: any of its bits) while the phone charges, or the last touch within Sleep's timeout
+     * (screen_off_timeout) -- told to the shell when it changes; looked at again when the timeout runs out, and every minute
+     * while only the charger keeps it on.
+     */
+    static void awakeNow() {
+        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.removeCallbacks(AWAKE);
+        sAwakePosted = false;
+        long now = android.os.SystemClock.uptimeMillis(), timeout;
+        try {
+            timeout = Long.parseLong(setting("screen_off_timeout"));
+        } catch (RuntimeException e) {
+            timeout = 1800000;
+        }
+        int stay;
+        try {
+            stay = Integer.parseInt(android.provider.Settings.Global.getString(null, "stay_on_while_plugged_in"));
+        } catch (RuntimeException e) {
+            stay = 0;
+        }
+        boolean window = ViewRoot.keepsScreenOn(), charging = stay != 0 && Native.battery()[3] != 0, touched = now - sLastInput < timeout;
+        boolean awake = window || charging || touched;
+        if (awake != sAwake) {
+            sAwake = awake;
+            Native.keepScreenAwake(awake);
+        }
+        if (touched && !window && !charging) h.postDelayed(AWAKE, sLastInput + timeout - now + 50);
+        else if (charging && !window) h.postDelayed(AWAKE, 60000);
     }
 }

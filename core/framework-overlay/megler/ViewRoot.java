@@ -254,6 +254,7 @@ public final class ViewRoot implements ViewParent {
         fullRedraw("a window removed: " + windowName());
         boolean hadFocus = mHasFocus;
         sRoots.remove(this);
+        PhoneSettings.windowsChanged();
         if (sTouchTarget == this) sTouchTarget = null;
         // (one removed before its first frame was never attached, and is not detached)
         if (!mAttachPending) {
@@ -291,6 +292,7 @@ public final class ViewRoot implements ViewParent {
         if (mInLayout && same(mLp, lp)) return;
         if (mWatchAsks) asked("its window's parameters given" + (same(mLp, lp) ? " as they were" : ""));
         boolean looks = lp.type != mLp.type || lp.flags != mLp.flags || lp.format != mLp.format || lp.alpha != mLp.alpha || lp.dimAmount != mLp.dimAmount;
+        if (((lp.flags ^ mLp.flags) & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) PhoneSettings.windowsChanged();
         mLp.copyFrom(lp);
         mView.setLayoutParams(mLp);
         mLayoutRequested = true;
@@ -406,7 +408,26 @@ public final class ViewRoot implements ViewParent {
     public int windowX() { return mX; }
     public int windowY() { return mY; }
     public KeyEvent.DispatcherState keyDispatcherState() { return mKeyState; }
-    public void keepScreenOn(boolean on) {}
+    /* (a view's setKeepScreenOn: the screen's timeout looked at again, megler.PhoneSettings) */
+    public void keepScreenOn(boolean on) { PhoneSettings.windowsChanged(); }
+    /** Whether a window keeps the screen on: its FLAG_KEEP_SCREEN_ON, or a view of it shown with setKeepScreenOn, as Android's
+     *  window manager finds it. */
+    static boolean keepsScreenOn() {
+        for (ViewRoot r : new java.util.ArrayList<>(sRoots)) {
+            if (r.mRemoved || r.mOwnerStopped) continue;
+            if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0 || keepsOn(r.mView)) return true;
+        }
+        return false;
+    }
+    private static boolean keepsOn(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        if (v.getKeepScreenOn()) return true;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) if (keepsOn(g.getChildAt(i))) return true;
+        }
+        return false;
+    }
     /** All of the window is to be drawn again. */
     public void invalidate() { mDirtyAll = true; noteDirtier("the window", Float.MAX_VALUE); scheduleFrame(); }
     /** The whole window, for a view of it (one with an animation running: View.meglerDirty). */

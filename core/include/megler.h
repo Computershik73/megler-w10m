@@ -1593,6 +1593,13 @@ typedef struct megler_system_bars_host {
  *                 is on). Called when it changes, on the app's main thread, and must return at once; the shell sets it on
  *                 its own thread (Windows' BrightnessOverride, which holds only while the app's window is active, as
  *                 Android's holds for the window). Left NULL, the screen is as bright as the phone has it.
+ *   keep_awake(awake)  whether the screen is to stay on while the app runs, as Android's power manager decides it: a window
+ *                 that keeps it on (FLAG_KEEP_SCREEN_ON, View.setKeepScreenOn), Developer options' Stay awake while the
+ *                 phone charges, or the user's last touch within Display > Sleep's timeout (Settings.System's
+ *                 screen_off_timeout, 30 minutes until set); false once none of them holds, true again at the next touch.
+ *                 Called when it changes, on the app's main thread, and must return at once. The shell keeps the screen
+ *                 on while an app runs until told false; the phone's own timeout then turns it off. Left NULL, the screen
+ *                 stays on while the app runs.
  * The shell tells:
  *   megler_set_surface(width, height, density_dpi, rotation)  the app's surface is now `width` x `height` pixels at
  *                 `density_dpi`, drawn `rotation` quarter turns from the screen's natural way up (Android's
@@ -1621,6 +1628,7 @@ typedef struct megler_display_host {
     void *user;
     void (MEGLER_CB *orientation)(void *user, int requested);
     void (MEGLER_CB *brightness)(void *user, float level);
+    void (MEGLER_CB *keep_awake)(void *user, bool awake);
 } megler_display_host;
 
 /*

@@ -18,6 +18,7 @@ megler_display_host DisplayHost::callbacks() {
     host.user = this;
     host.orientation = &orientationThunk;
     host.brightness = &brightnessThunk;
+    host.keep_awake = &keepAwakeThunk;
     return host;
 }
 
@@ -71,6 +72,11 @@ void DisplayHost::orientationThunk(void* user, int requested) {
     } catch (const winrt::hresult_error&) {
         // The window is going away; so is the request.
     }
+}
+
+void DisplayHost::keepAwakeThunk(void* user, bool awake) {
+    // (AppShell::updateDisplayRequest, on the UI thread, reads it at its next tick.)
+    static_cast<DisplayHost*>(user)->awake_.store(awake);
 }
 
 void DisplayHost::brightnessThunk(void* user, float level) {

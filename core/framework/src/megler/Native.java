@@ -47,6 +47,8 @@ public final class Native {
     public static native int[] insets();
     public static native boolean nightMode();                // the phone is in dark mode                     // left, top, right, bottom of the screen the app must keep clear
     public static native void vibrate(long ms);
+    /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
+    public static native void keepScreenAwake(boolean awake);
     public static native void openUrl(String url);
     public static native void exit();
     /** The class scope of the service (Google Play services hosted here) whose thread threw it, else 0 (core: mg_java.c). */

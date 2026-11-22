@@ -1026,6 +1026,7 @@ public final class AppRunner {
                     KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0);
                     // A media key (the phone's media controls send them) is the active media session's, as on Android;
                     // with none, it is the window's like any other key.
+                    PhoneSettings.input();
                     if (android.media.session.MediaSession.meglerMediaKey(ke)) continue;
                     if (!InputMethods.key(ke)) ViewRootDispatch.key(ke);
                     continue;
@@ -1036,6 +1037,8 @@ public final class AppRunner {
                 long eventTime = ev.length >= 1 + 6 * n
                         ? ((long) ev[time + 1] << 32) | (ev[time] & 0xffffffffL)
                         : SystemClock.uptimeMillis();
+                // (a touch: Sleep's timeout starts again, megler.PhoneSettings)
+                PhoneSettings.input();
                 touch(phase, id, x, y, eventTime);
             } catch (RuntimeException e) {
                 android.util.Log.e("Megler", "input threw", e);

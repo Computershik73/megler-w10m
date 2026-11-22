@@ -4,6 +4,7 @@
 
 #include "auto/AutoRun.h"
 #include "library/Library.h"
+#include "player/DisplayHost.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
 #include "shell/AppPackage.h"
@@ -568,7 +569,10 @@ void AppShell::updateDisplayRequest() {
     const bool installing = !separateApps::working().empty() || appPackage::selfUpdating() || ota::busy();
     // And always, while Megler is in front, under the flag keep-screen-on (LocalState\flags): a phone left waiting for the
     // next package, which is copied to it and installed from it, or for a test, is not to lock meanwhile.
-    const bool wanted = state == session::State::starting || state == session::State::running || checks::running() || installing ||
+    // An app runs: on until it says the screen may turn off (Android's Sleep timeout and Stay awake, decided by the
+    // framework: megler_display_host.keep_awake), then the phone's own timeout turns it off.
+    const bool appAwake = state == session::State::starting || (state == session::State::running && DisplayHost::shared().appKeepsAwake());
+    const bool wanted = appAwake || checks::running() || installing ||
                         files::exists(platform::localStateDirectory() + L"\\flags\\keep-screen-on");
     if (wanted == displayRequestActive_) return;
     try {
