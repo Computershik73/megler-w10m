@@ -1882,6 +1882,24 @@ public class Main extends Activity {
             detail = "device_provisioned=" + global + " user_setup_complete=" + secure;
             return global == 1 && secure == 1;
         });
+        // The phone's own switches, one for every app's process (docs/ADB.md): USB debugging and Developer options off until
+        // Android's Settings turns them on, Secure's old ADB_ENABLED the same as Global's, and an app that is not the
+        // platform's refused as Android refuses it (WRITE_SECURE_SETTINGS), nothing changed.
+        step("global-switches", () -> {
+            android.content.ContentResolver cr = getContentResolver();
+            int adb = android.provider.Settings.Global.getInt(cr, android.provider.Settings.Global.ADB_ENABLED, -1);
+            int dev = android.provider.Settings.Global.getInt(cr, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, -1);
+            boolean refused = false;
+            try {
+                android.provider.Settings.Global.putInt(cr, android.provider.Settings.Global.ADB_ENABLED, 1);
+            } catch (SecurityException e) {
+                refused = true;
+            }
+            int after = android.provider.Settings.Global.getInt(cr, android.provider.Settings.Global.ADB_ENABLED, -1);
+            int secure = android.provider.Settings.Secure.getInt(cr, "adb_enabled", -1);
+            detail = "adb_enabled=" + adb + " development_settings_enabled=" + dev + " refused=" + refused + " after=" + after + " secure=" + secure;
+            return adb == 0 && dev == 0 && refused && after == 0 && secure == 0;
+        });
         // The phone's users: one, 0, with serial number 0, its handle found by that number (Play Store counts them before it
         // installs, and ended on the null array it was given; getSerialNumbersOfUsers is a system API, so by reflection).
         step("users", () -> {

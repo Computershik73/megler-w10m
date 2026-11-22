@@ -1540,6 +1540,7 @@ static void default_props(void)
         { "ro.board.platform", "msm8996" },
         { "ro.debuggable", "0" },
         { "ro.secure", "1" },
+        { "ro.adb.secure", "1" },
         { "ro.kernel.qemu", "0" },
         { "ro.sf.lcd_density", "320" },
         { "persist.sys.timezone", "UTC" },

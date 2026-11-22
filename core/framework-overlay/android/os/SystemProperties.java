@@ -35,6 +35,8 @@ public class SystemProperties {
             case "ro.product.cpu.abilist64": return String.join(",", megler.Abis.ALL_64);
             case "ro.hardware": return Build.HARDWARE;
             case "ro.debuggable": case "ro.secure": return key.equals("ro.secure") ? "1" : "0";
+            /* adb asks a computer for its key (docs/ADB.md): Developer options then offer to revoke the keys allowed. */
+            case "ro.adb.secure": return "1";
             case "persist.sys.locale": return java.util.Locale.getDefault().toLanguageTag();
         }
         return null;

@@ -86,11 +86,20 @@ void mg_log_get_sink(mg_log_sink *sink, void **user)
 
 void mg_log_set_level(int min_level) { g_min_level = min_level; }
 
+static void (*volatile g_tap)(int level, const char *line);
+void mg_log_set_tap(void (*tap)(int level, const char *line)) { g_tap = tap; }
+
 void mg_logv(int level, const char *fmt, va_list ap)
 {
     char line[1024];
-    if (level < g_min_level) return;
+    void (*tap)(int, const char *) = g_tap;
+    if (level < g_min_level && !tap) return;
     vsnprintf(line, sizeof(line), fmt, ap);
+    /* The adb daemon's logcat (adb/mg_adb_log.c) has every line, those below the level too, as Android's logd has Log.d's. */
+    if (tap) {
+        tap(level, line);
+        if (level < g_min_level) return;
+    }
     if (mg_holder_mine(&g_log_hold)) {
         /*
          * A fault or an exception on this thread while it writes a line, which the handler reports through the log too:

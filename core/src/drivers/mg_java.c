@@ -39,6 +39,7 @@
 #include "../run/mg_run.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
+#include "../adb/mg_adbd.h"
 #include "../apk/mg_arsc.h"
 #include "mg_java.h"
 #include "mg_java_gfx.h"
@@ -638,6 +639,14 @@ static void process_exited(int ld_scope, int status)
 /* Whether the app is one of the platform's own (its manifest's sharedUserId is android.uid.system: Android's Settings), which
    counts on the platform's services being there (android.os.ServiceManager). */
 N(Native_platformApp) { c->ret.z = J.platform_app; }
+N(Native_adbSettingsChanged) { (void)c; mg_adbd_setting_changed(); }
+/* Android's Settings revokes USB debugging's authorizations: an app of the platform's own alone (the framework asks for it so). */
+N(Native_adbClearKeys)
+{
+    (void)c;
+    if (J.platform_app) mg_adbd_clear_keys();
+    else mg_warn("java: an app not of the platform's own asked to forget adb's keys: refused");
+}
 /* The package name the hosted Google Play services go by (megler_run_config.gms_package): a microG of another name, MicroG RE's. */
 static const char *gms_package(void) { return J.config->gms_package ? J.config->gms_package : "com.google.android.gms"; }
 N(Native_gmsPackage) { c->ret.l = mg_dvm_new_string(gms_package()); }
@@ -1755,6 +1764,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
     { "megler/Native", "platformApp", NULL, Native_platformApp },
+    { "megler/Native", "adbSettingsChanged", NULL, Native_adbSettingsChanged },
+    { "megler/Native", "adbClearKeys", NULL, Native_adbClearKeys },
     { "megler/Native", "gmsPackage", NULL, Native_gmsPackage },
     { "megler/Native", "screenWidth", NULL, Native_screenWidth },
     { "megler/Native", "screenHeight", NULL, Native_screenHeight },

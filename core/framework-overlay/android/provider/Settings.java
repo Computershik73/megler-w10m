@@ -3,8 +3,10 @@
 // in Secure and then Global, one of Secure's in Global -- as Android's System.getString does for MOVED_TO_SECURE and
 // MOVED_TO_GLOBAL, and Secure's for its MOVED_TO_GLOBAL (with a line in the log there; the value all the same). And in
 // its defaults, which have the phone set up (device_provisioned, in Global and Secure), as a phone is once its first-use
-// setup is done: Play Store ran no install without it (its DeviceProvisionedConstraint: "Waiting for download"). The
-// rest is the original's, unchanged.
+// setup is done: Play Store ran no install without it (its DeviceProvisionedConstraint: "Waiting for download"). And in
+// the phone's own switches, adb_enabled and development_settings_enabled, which are one for every app's process (kept in the
+// shared apps folder, written by Android's own Settings alone; meglerPutShared says why). The rest is the original's,
+// unchanged.
 //
 // Why. ANDROID_ID has been Secure's since Android 1.5, and System.ANDROID_ID is kept, deprecated, as the same name; an
 // app that still asks System gets the Secure value on a phone. Here it got null: Sberbank Online's click-stream analytics
@@ -2187,16 +2189,113 @@ public final class Settings {
     }
     static synchronized String meglerGet(String table, String name) {
         if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+        if ("global".equals(table)) return meglerGlobal(name);
         String v = sValues.get(table + "/" + name);
         // A setting moved from System to Secure or Global, or from Secure to Global: its value where it is now.
-        if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = sValues.get("global/" + name); }
-        else if (v == null && "secure".equals(table)) v = sValues.get("global/" + name);
+        if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = meglerGlobal(name); }
+        else if (v == null && "secure".equals(table)) v = meglerGlobal(name);
         return v;
     }
-    static synchronized boolean meglerPut(String table, String name, String value) {
-        if (!sLoaded) { sLoaded = true; meglerDefaults(); }
-        sValues.put(table + "/" + name, value);
+    static boolean meglerPut(String table, String name, String value) {
+        if (meglerShared(name)) {
+            // (As Android's System.putString of a setting moved to Global: not written, and said.)
+            if ("system".equals(table)) { android.util.Log.w("Megler", "settings: " + name + " is Global's, not System's: not written"); return false; }
+            return meglerPutShared(name, value);
+        }
+        synchronized (Settings.class) {
+            if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+            sValues.put(table + "/" + name, value);
+        }
         return true;
+    }
+
+    // ---- the phone's own switches, one for every app (docs/ADB.md)
+    //
+    // Global settings are a phone's, not an app's: on Android one store that every process reads, written by the system and
+    // by holders of WRITE_SECURE_SETTINGS (Android's own Settings). Here an app's settings are kept in its process, but these
+    // -- Developer options and USB debugging, which Android's Settings switches (System > Developer options) -- must be the
+    // same in every app's process: the adb daemon of each one listens only while adb_enabled is 1 (core/src/adb). They are
+    // kept in the apps folder every package of Megler's shares, global-settings.ini, as name=value lines, and read from there
+    // each time. Only an app of the platform's own writes them; any other is refused as Android refuses it. A change is told
+    // at once to this process's observers and its daemon, and to the observers of the other processes within a second (a
+    // watcher, started by the first observer of one of them: meglerObserving).
+    private static final String SHARED_FILE = "global-settings.ini";
+    private static final String[] SHARED = { "adb_enabled", "development_settings_enabled" };
+    private static boolean meglerShared(String name) {
+        for (String s : SHARED) if (s.equals(name)) return true;
+        return false;
+    }
+    /** The shared switches as the file has them now; empty where there is none (nothing switched yet, or no apps folder). */
+    private static java.util.HashMap<String, String> meglerSharedValues() {
+        java.util.HashMap<String, String> m = new java.util.HashMap<>();
+        byte[] b = megler.Native.appsFile(SHARED_FILE);
+        if (b == null) return m;
+        for (String line : new String(b, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+            int eq = line.indexOf('=');
+            if (eq > 0) m.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+        }
+        return m;
+    }
+    private static String meglerGlobal(String name) {
+        if (meglerShared(name)) {
+            String v = meglerSharedValues().get(name);
+            if (v != null) return v;
+        }
+        return sValues.get("global/" + name);
+    }
+    private static boolean meglerPutShared(String name, String value) {
+        if (!megler.Native.platformApp())
+            throw new SecurityException("Permission denial: writing to settings requires:android.permission.WRITE_SECURE_SETTINGS");
+        boolean ok;
+        synchronized (SHARED_FILE) {
+            java.util.HashMap<String, String> m = meglerSharedValues();
+            if (value == null || value.equals("null")) m.remove(name);
+            else m.put(name, value);
+            StringBuilder sb = new StringBuilder();
+            for (String s : SHARED) if (m.containsKey(s)) sb.append(s).append('=').append(m.get(s)).append('\n');
+            ok = megler.Native.writeAppsFile(SHARED_FILE, sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        android.util.Log.i("Megler", "settings: global " + name + " = " + value + (ok ? ", for every app" : ": NOT kept (no apps folder)"));
+        if (ok) {
+            synchronized (Settings.class) { sValues.remove("global/" + name); }
+            megler.Native.adbSettingsChanged();
+            meglerNotify(Global.getUriFor(name));
+        }
+        return ok;
+    }
+    private static void meglerNotify(android.net.Uri u) {
+        try {
+            megler.ContextImpl.app().getContentResolver().notifyChange(u, null);
+        } catch (RuntimeException e) {
+            android.util.Log.w("Megler", "settings: the observers of " + u + " were not told: " + e);
+        }
+    }
+    private static Thread sWatcher;
+    /**
+     * ContentResolver.registerContentObserver: an observer of a settings URI. Where it may be told of a shared switch (its
+     * URI, or the global table's with descendants), a watcher looks at the file every second from then on and tells this
+     * process's observers of each switch another process changed.
+     */
+    public static void meglerObserving(android.net.Uri u, boolean descendants) {
+        if (u == null || !AUTHORITY.equals(u.getAuthority())) return;
+        java.util.List<String> parts = u.getPathSegments();
+        if (parts.isEmpty() || !"global".equals(parts.get(0))) return;
+        if (parts.size() > 1 ? !meglerShared(parts.get(1)) : !descendants) return;
+        synchronized (SHARED_FILE) {
+            if (sWatcher != null) return;
+            sWatcher = new Thread(() -> {
+                java.util.HashMap<String, String> was = meglerSharedValues();
+                for (;;) {
+                    try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                    java.util.HashMap<String, String> now = meglerSharedValues();
+                    for (String s : SHARED)
+                        if (!java.util.Objects.equals(was.get(s), now.get(s))) meglerNotify(Global.getUriFor(s));
+                    was = now;
+                }
+            }, "Megler global settings");
+            sWatcher.setDaemon(true);
+            sWatcher.start();
+        }
     }
     public static boolean canDrawOverlays(android.content.Context context) { return false; }
 }

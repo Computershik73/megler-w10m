@@ -222,6 +222,11 @@ void mg_log_set_sink(mg_log_sink sink, void *user);
 /* The sink now (the tests', which put one of their own in its place for a while). */
 void mg_log_get_sink(mg_log_sink *sink, void **user);
 void mg_log_set_level(int min_level);
+/*
+ * Every line, of every level -- those below the level too, which then go nowhere else -- handed to `tap` as well, on the
+ * thread that logs it, before the host and the sink have it: the adb daemon's logcat (adb/mg_adb_log.c). NULL: none.
+ */
+void mg_log_set_tap(void (*tap)(int level, const char *line));
 /* ------------------------------------------------------- a lock's holder */
 
 /*

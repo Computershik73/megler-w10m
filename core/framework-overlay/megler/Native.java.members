@@ -208,6 +208,12 @@
     /** Whether this app is one of the platform's own: its manifest's sharedUserId is android.uid.system, as Android's
      *  Settings' is (android.os.ServiceManager gives it a binder for every service it names). */
     public static native boolean platformApp();
+    /** Settings.Global's adb_enabled changed (an app of the platform's own wrote it): the adb daemon of this process looks
+     *  at it again at once, not at its next look of every half second (core/src/adb, docs/ADB.md). */
+    public static native void adbSettingsChanged();
+    /** Android's "Revoke USB debugging authorizations" (IUsbManager.clearUsbDebuggingKeys): every computer's key the user
+     *  allowed is forgotten, and every computer connected now is cut off; each is asked about again as it comes back. */
+    public static native void adbClearKeys();
     /** Another app's data, or its cache, cleared when that app next starts; an app of the platform's own alone may ask (Android's
      *  Settings, an app's App info). False when it could not be asked. */
     public static native boolean askClearDataOf(String packageName);
