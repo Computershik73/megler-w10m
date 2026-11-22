@@ -44,9 +44,14 @@ public final class PlatformInterfaces {
             case "com.android.internal.app.IBatteryStats": return new Battery();
             case "com.android.internal.app.procstats.IProcessStats": return new Processes();
             case "android.webkit.IWebViewUpdateService": return new WebViews();
+            case "android.security.IKeyChainService": return new KeyChains();
             default: return null;
         }
     }
+
+    /** The local interface of that descriptor, as a service's binder here gives it: a service bound by intent that Megler has
+     *  no app for (KeyChain.bind: the KeyChain app's). */
+    public static IInterface local(String descriptor) { return new Local(descriptor).queryLocalInterface(descriptor); }
 
     /** The binder the service manager gives an app of the platform's own for a service of that descriptor (or name). */
     public static Binder binder(String descriptor) { return new Local(descriptor); }
@@ -240,6 +245,52 @@ public final class PlatformInterfaces {
         public boolean isOnlyCoreApps() { return false; }
         public boolean isUpgrade() { return false; }
         public boolean isFirstBoot() { return false; }
+    }
+
+    /**
+     * IKeyChainService: the KeyChain app's service, which Megler has no app for (android.security.KeyChain.bind gives this): the
+     * authorities every app trusts, the Android root's etc/security/cacerts (android.security.net.config's
+     * SystemCertificateSource), each named as Android's TrustedCertificateStore names it, "system:" and the file's name; none
+     * of the user's, none removed. Android's Settings lists them in Trusted credentials.
+     */
+    public static final class KeyChains {
+        private static java.io.File dir() {
+            String root = System.getenv("ANDROID_ROOT");
+            return new java.io.File((root != null ? root : "/system") + "/etc/security/cacerts");
+        }
+        private static java.io.File file(String alias) {
+            if (alias == null || !alias.startsWith("system:")) return null;
+            String name = alias.substring(7);
+            if (name.isEmpty() || name.indexOf('/') >= 0) return null;
+            java.io.File f = new java.io.File(dir(), name);
+            return f.isFile() ? f : null;
+        }
+        public List<String> getSystemCaAliases() {
+            ArrayList<String> out = new ArrayList<>();
+            String[] names = dir().list();
+            if (names != null) {
+                java.util.Arrays.sort(names);
+                for (String n : names) out.add("system:" + n);
+            }
+            return out;
+        }
+        public List<String> getUserCaAliases() { return new ArrayList<>(); }
+        public boolean containsCaAlias(String alias) { return file(alias) != null; }
+        public byte[] getEncodedCaCertificate(String alias, boolean includeDeletedSystem) {
+            java.io.File f = file(alias);
+            if (f == null) return null;
+            try (java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(f))) {
+                return java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in).getEncoded();
+            } catch (Exception e) {
+                android.util.Log.w("Megler", "platform: the authority " + alias + " could not be read: " + e);
+                return null;
+            }
+        }
+        public List<String> getCaCertificateChainAliases(String rootAlias, boolean includeDeletedSystem) {
+            ArrayList<String> out = new ArrayList<>();
+            if (file(rootAlias) != null) out.add(rootAlias);
+            return out;
+        }
     }
 
     /** IActivityManager: the phone's one user, running; the activity that started this one unknown. */

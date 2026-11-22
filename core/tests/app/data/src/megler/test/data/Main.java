@@ -2497,6 +2497,7 @@ public class Main extends Activity {
         ringtoneTitle();
         permissionScreens();
         fragmentOptionsMenu();
+        keyChainAuthorities();
         exportedDefault();
         systemUiSame();
         secondPass();
@@ -12768,6 +12769,31 @@ public class Main extends Activity {
             detail = "created " + created + " prepared " + prepared + "/" + shown.prepared + " item " + item + " selected " + selected + "/" + shown.selected
                     + ", the hidden fragment's item " + other + " prepared " + hidden.prepared;
             return created && prepared && shown.prepared && item != null && selected && shown.selected && !other && !hidden.prepared;
+        });
+    }
+
+    /*
+     * The KeyChain service as Android's Settings reaches it (KeyChain.bind, hidden): a connection with a service, whose answers
+     * (megler.PlatformInterfaces.KeyChains, asked here directly: this app's IKeyChainService is Megler's, which declares no
+     * method) are the Android root's authorities as "system:" aliases, none of the user's, each one's bytes an X.509
+     * certificate that KeyChain.toCertificate reads.
+     */
+    private void keyChainAuthorities() {
+        step("keychain-authorities", () -> {
+            Object connection = android.security.KeyChain.class.getMethod("bind", android.content.Context.class).invoke(null, this);
+            Object service = connection != null ? connection.getClass().getMethod("getService").invoke(connection) : null;
+            Class<?> k = Class.forName("megler.PlatformInterfaces$KeyChains");
+            Object keys = k.newInstance();
+            java.util.List<?> system = (java.util.List<?>) k.getMethod("getSystemCaAliases").invoke(keys), user = (java.util.List<?>) k.getMethod("getUserCaAliases").invoke(keys);
+            String first = system.isEmpty() ? null : (String) system.get(0);
+            byte[] bytes = first != null ? (byte[]) k.getMethod("getEncodedCaCertificate", String.class, boolean.class).invoke(keys, first, true) : null;
+            java.security.cert.X509Certificate cert = bytes != null
+                    ? (java.security.cert.X509Certificate) android.security.KeyChain.class.getMethod("toCertificate", byte[].class).invoke(null, (Object) bytes) : null;
+            boolean contains = first != null && (Boolean) k.getMethod("containsCaAlias", String.class).invoke(keys, first);
+            boolean outside = (Boolean) k.getMethod("containsCaAlias", String.class).invoke(keys, "system:../../build.prop");
+            detail = "connection " + connection + ", service " + (service != null) + ", " + system.size() + " system, " + user.size() + " user, the first " + first + ": "
+                    + (cert != null ? cert.getSubjectX500Principal() : null);
+            return service != null && system.size() > 100 && user.isEmpty() && first.startsWith("system:") && cert != null && contains && !outside;
         });
     }
 
