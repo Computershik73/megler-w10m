@@ -7157,6 +7157,40 @@ public class Main extends Activity {
             return manager == getInstance.invoke(null) && app && l.size() == before + 1 && name != 0 && getString(name).equals(mine.getString(name))
                 && ((java.util.ArrayList<?>) refs.get(getInstance.invoke(null))).size() == before + 1;
         });
+        step("documents-provider", () -> {
+            // A documents provider of the app's own (Docs) reached through DocumentsContract's URIs and methods, as Android's
+            // DocumentsProvider dispatches them (issue #37): its roots; a document created under a tree, written and read
+            // back, its type; the tree's children; renamed, a child of the tree's document; deleted; a document outside the
+            // tree refused.
+            String auth = "megler.test.data.docs";
+            android.content.ContentResolver cr = getContentResolver();
+            android.net.Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(auth, "root");
+            android.net.Uri top = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "root");
+            int roots;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildRootsUri(auth), null, null, null, null)) { roots = c.getCount(); }
+            android.net.Uri made = android.provider.DocumentsContract.createDocument(cr, top, "text/plain", "a.txt");
+            try (java.io.OutputStream o = cr.openOutputStream(made)) { o.write("docs!".getBytes("UTF-8")); }
+            String body, type = cr.getType(made);
+            try (java.io.InputStream in = cr.openInputStream(made)) { body = readAll(in); }
+            int children;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "root"), null, null, null, null)) { children = c.getCount(); }
+            android.net.Uri renamed = android.provider.DocumentsContract.renameDocument(cr, made, "b.txt");
+            boolean child = android.provider.DocumentsContract.isChildDocument(cr, top, renamed), document = android.provider.DocumentsContract.isDocumentUri(this, renamed);
+            boolean deleted = android.provider.DocumentsContract.deleteDocument(cr, renamed);
+            int after;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "root"), null, null, null, null)) { after = c.getCount(); }
+            String outside;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "elsewhere"), null, null, null, null)) {
+                outside = "answered";
+            } catch (SecurityException e) {
+                outside = "refused";
+            }
+            detail = "roots=" + roots + " made=" + made + " body=" + body + " type=" + type + " children=" + children + " renamed=" + renamed + " child=" + child
+                + " document=" + document + " deleted=" + deleted + " after=" + after + " outside=" + outside;
+            return roots == 1 && "content://megler.test.data.docs/tree/root/document/root%2Fa.txt".equals(String.valueOf(made)) && "docs!".equals(body)
+                && "text/plain".equals(type) && children == 1 && "content://megler.test.data.docs/tree/root/document/root%2Fb.txt".equals(String.valueOf(renamed))
+                && child && document && deleted && after == 0 && "refused".equals(outside);
+        });
         step("url-query-sanitizer", () -> {
             // Android's UrlQuerySanitizer, as an analytics library of HBO Max reads its app id (new UrlQuerySanitizer(url)
             // .getValue("id"), which was null for every URL): a URL's parameters unescaped, a value's illegal characters
