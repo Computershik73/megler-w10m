@@ -1994,6 +1994,15 @@ public class Main extends Activity {
             detail = "serials=" + java.util.Arrays.toString(serials) + " first=" + first;
             return serials != null && serials.length == 1 && first != null && um.getSerialNumberForUser(first) == serials[0];
         });
+        // The app's restrictions, which no administrator has set: an empty Bundle from RestrictionsManager as from UserManager,
+        // as Android's service answers. Chrome 158 calls isEmpty on it when there is no restrictions provider, and ended on null.
+        step("app-restrictions", () -> {
+            android.content.RestrictionsManager rm = (android.content.RestrictionsManager) getSystemService(RESTRICTIONS_SERVICE);
+            android.os.UserManager um = (android.os.UserManager) getSystemService(USER_SERVICE);
+            android.os.Bundle r = rm.getApplicationRestrictions(), u = um.getApplicationRestrictions(getPackageName());
+            detail = "provider=" + rm.hasRestrictionsProvider() + " restrictions=" + r + " user=" + u;
+            return !rm.hasRestrictionsProvider() && r != null && r.isEmpty() && u != null && u.isEmpty();
+        });
         step("start-asked", () -> {
             startService(new android.content.Intent(this, Again.class));
             return true;
