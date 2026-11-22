@@ -2496,6 +2496,7 @@ public class Main extends Activity {
         wifiNetworkSticky();
         ringtoneTitle();
         permissionScreens();
+        fragmentOptionsMenu();
         exportedDefault();
         systemUiSame();
         secondPass();
@@ -12747,6 +12748,30 @@ public class Main extends Activity {
     private static boolean sPickedHad;
 
     /*
+     * Framework fragments' options menus, as Android's Activity dispatches them: the activity's onCreatePanelMenu,
+     * onPreparePanel and onMenuItemSelected ask each fragment added that has a menu and is not hidden (Android's own Settings'
+     * VPN "+" and apps' "Show system" are such fragments' items, and its bars had none).
+     */
+    private void fragmentOptionsMenu() {
+        step("fragment-options-menu", () -> {
+            MenuFragment shown = new MenuFragment(), hidden = new MenuFragment();
+            shown.id = 4711;
+            hidden.id = 4712;
+            getFragmentManager().beginTransaction().add(shown, "menu-shown").add(hidden, "menu-hidden").hide(hidden).commitNow();
+            android.view.Menu menu = new android.widget.PopupMenu(this, text).getMenu();
+            boolean created = onCreatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL, menu);
+            boolean prepared = onPreparePanel(android.view.Window.FEATURE_OPTIONS_PANEL, null, menu);
+            android.view.MenuItem item = menu.findItem(4711);
+            boolean selected = item != null && onMenuItemSelected(android.view.Window.FEATURE_OPTIONS_PANEL, item);
+            boolean other = menu.findItem(4712) != null;
+            getFragmentManager().beginTransaction().remove(shown).remove(hidden).commitNow();
+            detail = "created " + created + " prepared " + prepared + "/" + shown.prepared + " item " + item + " selected " + selected + "/" + shown.selected
+                    + ", the hidden fragment's item " + other + " prepared " + hidden.prepared;
+            return created && prepared && shown.prepared && item != null && selected && shown.selected && !other && !hidden.prepared;
+        });
+    }
+
+    /*
      * A component that does not say android:exported is exported where it has an intent filter, as Android's package parser
      * decides it (Android's own Settings' activities are so): this app's Main, which says nothing and has its launcher's filter,
      * is; Linked, which says so, is; Relay, a receiver with a filter that says it is not, is not.
@@ -12761,6 +12786,29 @@ public class Main extends Activity {
             detail = "Main " + m + ", Linked " + l + ", Relay " + relay.exported;
             return m && l && !relay.exported;
         });
+    }
+
+    public static class MenuFragment extends android.app.Fragment {
+        int id;
+        boolean prepared, selected;
+        @Override
+        public void onCreate(android.os.Bundle saved) {
+            super.onCreate(saved);
+            setHasOptionsMenu(true);
+        }
+        @Override
+        public void onCreateOptionsMenu(android.view.Menu menu, android.view.MenuInflater inflater) {
+            menu.add(0, id, 0, "Item " + id);
+        }
+        @Override
+        public void onPrepareOptionsMenu(android.view.Menu menu) {
+            prepared = true;
+        }
+        @Override
+        public boolean onOptionsItemSelected(android.view.MenuItem item) {
+            selected = item.getItemId() == id;
+            return selected;
+        }
     }
 
     /*

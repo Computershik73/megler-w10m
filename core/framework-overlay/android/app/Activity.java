@@ -805,10 +805,24 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
     // ---- menus (no on-screen menu: the options menu is created so apps can find their items, and the menu key can open it later)
     public View onCreatePanelView(int f) { return null; }
-    public boolean onCreatePanelMenu(int f, Menu m) { return f == Window.FEATURE_OPTIONS_PANEL && onCreateOptionsMenu(m); }
-    public boolean onPreparePanel(int f, View v, Menu m) { return f != Window.FEATURE_OPTIONS_PANEL || onPrepareOptionsMenu(m); }
+    // (The options menu is the activity's and its fragments', as Android's Activity asks its FragmentManager for theirs.)
+    public boolean onCreatePanelMenu(int f, Menu m) {
+        if (f != Window.FEATURE_OPTIONS_PANEL) return false;
+        boolean show = onCreateOptionsMenu(m);
+        if (mFragments != null) show |= mFragments.meglerCreateOptionsMenu(m, getMenuInflater());
+        return show;
+    }
+    public boolean onPreparePanel(int f, View v, Menu m) {
+        if (f != Window.FEATURE_OPTIONS_PANEL || m == null) return true;
+        boolean show = onPrepareOptionsMenu(m);
+        if (mFragments != null) show |= mFragments.meglerPrepareOptionsMenu(m);
+        return show;
+    }
     public boolean onMenuOpened(int f, Menu m) { return true; }
-    public boolean onMenuItemSelected(int f, MenuItem item) { return f == Window.FEATURE_OPTIONS_PANEL ? onOptionsItemSelected(item) : onContextItemSelected(item); }
+    public boolean onMenuItemSelected(int f, MenuItem item) {
+        if (f != Window.FEATURE_OPTIONS_PANEL) return onContextItemSelected(item);
+        return onOptionsItemSelected(item) || (mFragments != null && mFragments.meglerOptionsItemSelected(item));
+    }
     public void onPanelClosed(int f, Menu m) {}
     public boolean onCreateOptionsMenu(Menu m) { return true; }
     public boolean onPrepareOptionsMenu(Menu m) { return true; }

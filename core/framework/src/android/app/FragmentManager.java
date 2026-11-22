@@ -47,6 +47,7 @@ public class FragmentManager {
         if (state > old) {
             executePendingTransactions();
             for (Fragment f : new ArrayList<>(mAdded)) raise(f);
+            if (state == HOST_RESUMED && mNeedMenuInvalidate) { mNeedMenuInvalidate = false; invalidateOptionsMenu(); }
         } else if (state < old) {
             for (Fragment f : new ArrayList<>(mAdded)) {
                 if (state < HOST_RESUMED && f.mResumed) { f.onPause(); f.mResumed = false; }
@@ -154,6 +155,7 @@ public class FragmentManager {
          * ended as Wi-Fi opened.
          */
         raise(f);
+        menuChanged(f);
     }
     /** The fragment's view, made and put in its container (onCreateView, onViewCreated). */
     private void createView(Fragment f, Bundle saved) {
@@ -171,6 +173,7 @@ public class FragmentManager {
     void removeFragment(Fragment f) {
         if (!mAdded.remove(f)) return;
         f.mRemoving = true;
+        menuChanged(f);
         if (f.mResumed) { f.onPause(); f.mResumed = false; }
         if (f.mStarted) { f.onStop(); f.mStarted = false; }
         if (f.mView != null) { f.onDestroyView(); if (f.mView.getParent() instanceof ViewGroup) ((ViewGroup) f.mView.getParent()).removeView(f.mView); f.mView = null; }
@@ -260,8 +263,8 @@ public class FragmentManager {
                     break;
                 }
                 case 2: removeFragment(f); break;
-                case 3: f.mHidden = true; if (f.mView != null) f.mView.setVisibility(View.GONE); f.onHiddenChanged(true); break;
-                case 4: f.mHidden = false; if (f.mView != null) f.mView.setVisibility(View.VISIBLE); f.onHiddenChanged(false); break;
+                case 3: f.mHidden = true; if (f.mView != null) f.mView.setVisibility(View.GONE); f.onHiddenChanged(true); menuChanged(f); break;
+                case 4: f.mHidden = false; if (f.mView != null) f.mView.setVisibility(View.VISIBLE); f.onHiddenChanged(false); menuChanged(f); break;
                 case 9: ((Runnable) o[4]).run(); break;
                 }
             }
@@ -276,8 +279,8 @@ public class FragmentManager {
                 case 0: removeFragment(f); break;
                 case 1: removeFragment(f); if (o[4] != null) for (Fragment old : (ArrayList<Fragment>) o[4]) { old.mView = null; addFragment(old, old.mContainerId, old.mTag); } break;
                 case 2: addFragment(f, f.mContainerId, f.mTag); break;
-                case 3: f.mHidden = false; if (f.mView != null) f.mView.setVisibility(View.VISIBLE); break;
-                case 4: f.mHidden = true; if (f.mView != null) f.mView.setVisibility(View.GONE); break;
+                case 3: f.mHidden = false; if (f.mView != null) f.mView.setVisibility(View.VISIBLE); menuChanged(f); break;
+                case 4: f.mHidden = true; if (f.mView != null) f.mView.setVisibility(View.GONE); menuChanged(f); break;
                 }
             }
         }
@@ -286,11 +289,44 @@ public class FragmentManager {
         public int getBreadCrumbTitleRes() { return 0; } public int getBreadCrumbShortTitleRes() { return 0; }
         public CharSequence getBreadCrumbTitle() { return null; } public CharSequence getBreadCrumbShortTitle() { return null; }
     }
+    /*
+     * The fragments' part of the activity's options menu, as Android's FragmentManager dispatches it from the activity's
+     * onCreatePanelMenu, onPreparePanel and onMenuItemSelected: each fragment added and not hidden that has a menu
+     * (setHasOptionsMenu) and shows it (setMenuVisibility), in the order they were added. The fragments' menus were never asked
+     * for, and a screen of framework fragments had no actions on its bar: Android's own Settings (AOSP 9) has its VPN's "+",
+     * its apps' "Show system" and "Reset app preferences", App info's "Uninstall updates" so.
+     */
+    boolean meglerCreateOptionsMenu(android.view.Menu m, android.view.MenuInflater inflater) {
+        boolean show = false;
+        for (Fragment f : new ArrayList<>(mAdded)) if (!f.mHidden && f.mHasMenu && f.mMenuVisible) { f.onCreateOptionsMenu(m, inflater); show = true; }
+        return show;
+    }
+    boolean meglerPrepareOptionsMenu(android.view.Menu m) {
+        boolean show = false;
+        for (Fragment f : new ArrayList<>(mAdded)) if (!f.mHidden && f.mHasMenu && f.mMenuVisible) { f.onPrepareOptionsMenu(m); show = true; }
+        return show;
+    }
+    boolean meglerOptionsItemSelected(android.view.MenuItem item) {
+        for (Fragment f : new ArrayList<>(mAdded)) if (!f.mHidden && f.mHasMenu && f.mMenuVisible && f.onOptionsItemSelected(item)) return true;
+        return false;
+    }
+    private boolean mNeedMenuInvalidate;
+    /* A fragment with a menu came, went, or was shown or hidden: the menu is made again (Android's mNeedMenuInvalidate). */
+    private void menuChanged(Fragment f) { if (f.mHasMenu && f.mMenuVisible) invalidateOptionsMenu(); }
+    private boolean mMenuInvalidatePosted;
+    /* The activity's options menu made again, on the main thread's next turn if the activity is resumed (Android's bar makes it
+       again at its next frame: a fragment that asks for a menu in its onCreate is not asked for it inside that onCreate), else
+       when it is resumed (as Android's). */
+    public void invalidateOptionsMenu() {
+        if (mHostState != HOST_RESUMED) { mNeedMenuInvalidate = true; return; }
+        if (mMenuInvalidatePosted) return;
+        mMenuInvalidatePosted = true;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { mMenuInvalidatePosted = false; mActivity.invalidateOptionsMenu(); });
+    }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public static void enableDebugLogging(boolean p0) {}
     public void dump(java.lang.String p0, java.io.FileDescriptor p1, java.io.PrintWriter p2, java.lang.String[] p3) {}
     public android.app.Fragment getPrimaryNavigationFragment() { return null; }
-    public void invalidateOptionsMenu() {}
     public android.app.FragmentTransaction openTransaction() { return null; }
     // ---- end of generated members
 }

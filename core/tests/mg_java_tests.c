@@ -4587,6 +4587,8 @@ static int run_data(void)
                                          /* And the permission controller's screens opening nothing instead of throwing (Settings'
                                             "App permissions"). */
                                          "permission-screens",
+                                         /* And framework fragments' options menus in their activity's (Settings' VPN "+"). */
+                                         "fragment-options-menu",
                                          /* And a component exported by Android's default: a filter and no android:exported. */
                                          "exported-default",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
