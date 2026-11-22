@@ -2505,6 +2505,7 @@ public class Main extends Activity {
         wifiJoin();
         locationSwitch();
         exportedDefault();
+        wifiCurrentNetwork();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -12999,6 +13000,20 @@ public class Main extends Activity {
             android.content.pm.ActivityInfo relay = getPackageManager().getReceiverInfo(new android.content.ComponentName(this, Main.class.getName() + "$Relay"), 0);
             detail = "Main " + m + ", Linked " + l + ", Relay " + relay.exported;
             return m && l && !relay.exported;
+        });
+    }
+
+    /*
+     * The Wi-Fi network the phone is on (WifiManager.getCurrentNetwork, hidden), as Android's Settings asks it for a network's
+     * details: ConnectivityManager's active network, not null.
+     */
+    private void wifiCurrentNetwork() {
+        step("wifi-current-network", () -> {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            Object current = android.net.wifi.WifiManager.class.getMethod("getCurrentNetwork").invoke(wm);
+            Object active = ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
+            detail = "current " + current + ", active " + active;
+            return current != null && current.equals(active);
         });
     }
 

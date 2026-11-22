@@ -4609,6 +4609,8 @@ static int run_data(void)
                                          "location-switch",
                                          /* And a component exported by Android's default: a filter and no android:exported. */
                                          "exported-default",
+                                         /* And the Wi-Fi network the phone is on, for Settings' network details. */
+                                         "wifi-current-network",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

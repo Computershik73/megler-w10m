@@ -446,7 +446,9 @@ public class WifiManager {
     public java.util.List getConfiguredNetworks() { return (meglerProps.get("ConfiguredNetworks") != null ? (java.util.List) meglerProps.get("ConfiguredNetworks") : new java.util.ArrayList()); }
     public android.net.wifi.WifiInfo getConnectionInfo() { return megler.Wifi.connection(meglerAddress()[0]); }
     public java.lang.String getCountryCode() { return (java.lang.String) meglerProps.get("CountryCode"); }
-    public android.net.Network getCurrentNetwork() { return (android.net.Network) meglerProps.get("CurrentNetwork"); }
+    /* The Wi-Fi network the phone is on, as ConnectivityManager has it (its active network, a Wi-Fi one); null with the radio off.
+       Android's Settings opens a network's details only for it: the stub's null closed them as they opened. */
+    public android.net.Network getCurrentNetwork() { return getWifiState() == WIFI_STATE_ENABLED ? new android.net.ConnectivityManager().getActiveNetwork() : null; }
     public java.lang.String getCurrentNetworkWpsNfcConfigurationToken() { return (java.lang.String) meglerProps.get("CurrentNetworkWpsNfcConfigurationToken"); }
     public android.net.DhcpInfo getDhcpInfo() {
         int[] a = meglerAddress();
