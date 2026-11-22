@@ -1492,6 +1492,15 @@ static int permission_kept(const char *group)
     return state;
 }
 
+/* A computer asks to debug the app over adb (docs/ADB.md), where the data folder's apps folder has USB debugging on: the
+   test's user allows it always, as the shell's Always allow. */
+static MEGLER_CB int system_adb_key(void *user, const char *fingerprint, const char *comment)
+{
+    (void)user;
+    mg_info("test: a computer asks to debug over adb, %s (%s): allowed always", fingerprint, comment);
+    return 2;
+}
+
 static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
 {
     int state;
@@ -1889,6 +1898,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.launch_app = system_launch;
     cfg.system.uninstall_app = system_uninstall;
     cfg.system.permission = system_permission;
+    cfg.system.adb_key = system_adb_key;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
