@@ -1690,6 +1690,7 @@ static void file_said(const char *what, const char *path, long result, const voi
     mg_ld_symbol_at(ret, &lib, &sym, &base);
     /* (trace-files-anonymous: code of no library's -- a protector's, unpacked into memory of its own, as Mir Pay's is.) */
     if (!lib) {
+        if (!mg_mmap_holds(ret)) return;          /* (the layer's own code: Megler's opens of the Android root) */
         lib = "anonymous";
         base = NULL;
     }
