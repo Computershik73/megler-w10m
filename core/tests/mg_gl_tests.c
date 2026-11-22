@@ -273,10 +273,13 @@ static void test_angle_extensions(void)
     size_t i;
     int given = 0;
     say("the entry points of ANGLE's own extensions given to an app (Flutter's Skia binds glBindUniformLocationCHROMIUM)");
+    /* (The stand-in has a function for every name only as a complete driver, as ANGLE has these.) */
+    mg_gl_standin_set_complete(true);
     for (i = 0; i < MG_COUNT(names); i++) {
         if (mg_egl_resolve(names[i])) given++;
         else say("  not given: %s", names[i]);
     }
+    mg_gl_standin_set_complete(false);
     CHECK(given == (int)MG_COUNT(names));
 #if MG_GL_ADAPTERS
     /* (Each an adapter of its own: on x86 the arguments it puts on the stack are its prototype's, 17 words the most.) */
