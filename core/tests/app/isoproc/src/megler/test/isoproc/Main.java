@@ -60,13 +60,15 @@ public class Main extends Activity {
                 if (again) {
                     Log.i(T, "new process for 0: pid-new=" + (pid != pids.get("0")) + "; main bump=" + Lib.bump());
                     unbindService(this);
-                    Log.i(T, "done");
-                    finish();
+                    chain(0);
                     return;
                 }
                 if ("1".equals(name)) lastOne = b;
+                if ("0".equals(name)) firstZero = b;
                 if (pids.containsKey("0") && pids.containsKey("1")) {
                     Log.i(T, "pids-differ=" + (!pids.get("0").equals(pids.get("1"))));
+                    // Each holds memory, an exit function, a thread key and four threads, which its end gives back.
+                    Log.i(T, "held " + (call(firstZero, Renderer.HOLD, 0) != 0) + " " + (call(lastOne, Renderer.HOLD, 0) != 0));
                     // Instance "1" _exits from a thread of its native code.
                     call(lastOne, Renderer.EXIT, 7);
                 }
@@ -86,5 +88,38 @@ public class Main extends Activity {
             }
         };
     }
-    private IBinder lastOne;
+    private IBinder lastOne, firstZero;
+
+    /*
+     * Twenty more processes, one after another, each bound, asked and let go, as Chrome starts and ends its spare renderers and
+     * utility processes: each a fresh process (its copy counts from 1), more than the 15 class scopes there were for them.
+     */
+    static final int CHAIN = 20;
+    private boolean chainFresh = true;
+    private void chain(final int k) {
+        if (k == CHAIN) {
+            Log.i(T, "chain done " + CHAIN + " all-fresh=" + chainFresh);
+            // (The app goes on a while: the ended processes' memory is given back by a thread of the core's.)
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    Log.i(T, "done");
+                    finish();
+                }
+            }, 4000);
+            return;
+        }
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "s" + k, getMainExecutor(),
+            new ServiceConnection() {
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) {
+                    if (call(b, Renderer.BUMP, 0) != 1) chainFresh = false;
+                    unbindService(this);
+                    chain(k + 1);
+                }
+                @Override public void onServiceDisconnected(ComponentName cn) {}
+            });
+        if (!ok) {
+            Log.e(T, "chain " + k + ": not bound");
+            finish();
+        }
+    }
 }

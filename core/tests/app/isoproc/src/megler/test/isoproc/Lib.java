@@ -8,4 +8,5 @@ final class Lib {
     static native int pid();
     static native int threadOwn();
     static native void exitSoon(int status);
+    static native int hold();
 }

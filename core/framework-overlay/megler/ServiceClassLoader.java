@@ -17,8 +17,8 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     private final String libraries;
     /* The parent it was made with; another one there is the app's doing (loadClass). */
     private final ClassLoader madeUnder;
-    /* The loaders by their scopes (1 to 15), for the log to say whose a thread is (megler.Processes.threadsOf). */
-    private static final ServiceClassLoader[] sByScope = new ServiceClassLoader[16];
+    /* The loaders by their scopes (1 to 31), for the log to say whose a thread is (megler.Processes.threadsOf). */
+    private static final ServiceClassLoader[] sByScope = new ServiceClassLoader[32];
     /** A service hosted here (Google Play services, the WebView): no parent, the platform's classes being the scope's own. */
     public ServiceClassLoader(String apk) throws java.io.IOException {
         this(apk, null, null);
@@ -48,7 +48,7 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     }
     /** The APK it is over, by the name it was given. */
     String apk() { return apk; }
-    /** The number the runtime gave its class scope (1 to 15), 0 for none. */
+    /** The number the runtime gave its class scope (1 to 31), 0 for none. */
     int scope() { return scope; }
     /* Where findLibrary looks, for the path list to say the same. */
     private static String libraryPath(String apk, String libraries) {

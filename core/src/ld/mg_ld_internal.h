@@ -117,8 +117,9 @@ u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);
 /* A stub for an import nothing provides: logs the name when called, returns 0. In the library's island. */
 mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name);
 
-/* The linker's list of libraries, r_debug's (mg_ld_debug.c): a library is added once relocated. */
+/* The linker's list of libraries, r_debug's (mg_ld_debug.c): a library is added once relocated, and taken out when unloaded. */
 void mg_ld_debug_add(mg_lib *lib);
+void mg_ld_debug_remove(mg_lib *lib);
 /* The libraries loaded, in order, for walking without the list's lock (none is ever unloaded). */
 mg_lib *mg_ld_first_lib(void);
 
@@ -146,6 +147,8 @@ void mg_patch_syscall_stack_free(void *stack);
 bool mg_tls_register(mg_lib *lib);
 /* Its initial data, now relocated, copied into every thread's block, and into every block made from now on. */
 void mg_tls_ready(mg_lib *lib);
+/* An unloaded library's: no block made from now on is given its data (its place in the blocks is not used again). */
+void mg_tls_forget(mg_lib *lib);
 /* The calling thread's guest thread pointer, made on first use. */
 void **mg_tls_thread_pointer(void);
 void mg_tls_thread_exit(void);

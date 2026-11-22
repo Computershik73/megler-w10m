@@ -576,17 +576,41 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     const mg_jvalue *params = cparams;
     u64 native_started = 0, call_started = 0;
     bool is_static = (m->flags & DVM_ACC_STATIC) != 0, outermost, timed = false;
-    int library_scope = mg_ld_set_scope(mg_dvm_library_scope(m->cls->scope));
-    if ((mg_addr)&f < t->c_stack_min) t->c_stack_min = (mg_addr)&f;
+    int own_scope = mg_dvm_library_scope(m->cls->scope), library_scope;
+    /*
+     * The code of one of the app's isolated processes (mg_bionic_process_pid): counted while it runs on this thread, which
+     * the end of that process waits out before it unloads the process's libraries; and not run once the process has
+     * ended, whose copy of the library may be gone (mg_bionic_end_process) -- the call throws, as a call into a dead
+     * process does on Android (DeadObjectException), and the thread goes on.
+     */
+    bool in_process = own_scope > 0 && mg_bionic_process_pid(own_scope) != 0;
     result->j = 0;
+    if (in_process) {
+        if (mg_bionic_scope_ended(own_scope)) {
+            mg_dvm_throw("java/lang/IllegalStateException", "%s.%s: the process of its code (pid %d) has ended", m->cls->name, m->name,
+                         mg_bionic_process_pid(own_scope));
+            return false;
+        }
+        mg_bionic_process_code(own_scope, 1);
+    }
+    library_scope = mg_ld_set_scope(own_scope);
+    if ((mg_addr)&f < t->c_stack_min) t->c_stack_min = (mg_addr)&f;
     if (!(nat && nat->bound)) {
-        if (!mg_dvm_bind_native(m)) { mg_ld_set_scope(library_scope); return false; }
+        if (!mg_dvm_bind_native(m)) {
+            mg_ld_set_scope(library_scope);
+            if (in_process) mg_bionic_process_code(own_scope, -1);
+            return false;
+        }
         nat = m->nat;
     }
     /* The frame is what a stack trace shows of a native method; the parameters are laid out above it. */
     t->running_from = t->top ? t->top->m : NULL;
     f = push_frame(t, m, argv ? ((size_t)m->nparams * sizeof(mg_jvalue) + 8) / sizeof(mg_dvm_reg) + 1 : 0);
-    if (!f) { mg_ld_set_scope(library_scope); return false; }
+    if (!f) {
+        mg_ld_set_scope(library_scope);
+        if (in_process) mg_bionic_process_code(own_scope, -1);
+        return false;
+    }
     t->running = m;
     if (argv) {
         mg_jvalue *made = (mg_jvalue *)(void *)MG_ALIGN_UP((mg_addr)f->regs, (mg_addr)8);
@@ -680,6 +704,7 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     t->running = t->top ? t->top->m : NULL;
     normalise(m->shorty[0], result);
     mg_ld_set_scope(library_scope);
+    if (in_process) mg_bionic_process_code(own_scope, -1);
     return t->pending == NULL;
 }
 

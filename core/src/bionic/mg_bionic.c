@@ -164,6 +164,15 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
     mg_fatal("bionic: out of thread ids");
 }
 
+void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
+{
+    int i;
+    thread_lock("mg_gthreads_each");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i]) fn(g_tid_thread[i], user);
+    thread_unlock();
+}
+
 void mg_gthread_release_tid(i32 tid)
 {
     thread_lock("mg_gthread_release_tid");
@@ -1354,6 +1363,7 @@ mg_gthread *mg_gthread_self(void)
     if (t) return t;
     t = (mg_gthread *)mg_alloc(sizeof(*t));
     t->tp = tp;
+    t->scope_now = mg_ld_scope_ptr();
     t->tid = mg_gthread_take_tid(t);
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
     t->sig_thread = mg_thread_current();

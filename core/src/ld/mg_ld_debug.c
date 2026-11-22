@@ -321,6 +321,27 @@ void mg_ld_debug_add(mg_lib *lib)
     mg_lock_release(&g_debug_lock);
 }
 
+void mg_ld_debug_remove(mg_lib *lib)
+{
+    g_link_map *m;
+    mg_lock_acquire(&g_debug_lock);
+    if (lib->debug_listed) {
+        for (m = g_debug.r_map; m && !(m->l_addr == (mg_addr)lib->base && m->l_ld == lib->dyn); m = m->l_next) { }
+        if (m) {
+            /* (Unlinked, not freed: a reader walking the list without the lock may be on it, and goes on from it.) */
+            g_debug.r_state = 2;           /* RT_DELETE */
+            rtld_db_dlactivity();
+            if (m->l_prev) m->l_prev->l_next = m->l_next;
+            if (m->l_next) m->l_next->l_prev = m->l_prev;
+            if (g_tail == m) g_tail = m->l_prev;
+            g_debug.r_state = 0;           /* RT_CONSISTENT */
+            rtld_db_dlactivity();
+        }
+        lib->debug_listed = false;
+    }
+    mg_lock_release(&g_debug_lock);
+}
+
 const void *mg_ld_exe_phdr(unsigned *phnum, mg_addr *entry, mg_addr *start, mg_addr *end)
 {
     ensure();

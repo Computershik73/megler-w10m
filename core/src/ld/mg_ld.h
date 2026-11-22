@@ -44,12 +44,22 @@ struct mg_zip;
 bool mg_ld_add_apk(const char *path);
 /*
  * Service APK libraries and their dependencies are isolated from the client's; so are a module's, whose class loader has a
- * scope of its own (dvm/mg_dvm_art.c, child scopes: 16 on), from its APK.
+ * scope of its own (dvm/mg_dvm_art.c, child scopes: 32 on), from its APK.
  */
-#define MG_LD_MAX_SCOPES 64
+#define MG_LD_MAX_SCOPES 96
 bool mg_ld_add_service_apk(const char *path, int scope);
 int mg_ld_set_scope(int scope);
 int mg_ld_scope(void);
+/* The calling thread's own scope variable, which another thread may read to know whose code it runs now (mg_gthread.scope_now). */
+volatile int *mg_ld_scope_ptr(void);
+/*
+ * An ended isolated process's own copies of the libraries (bionic: mg_bionic_end_process): those of `scope` out of the
+ * linker's lists, up to `max` in `out` (how many); whether an address is in what one occupies; and, once nothing can reach
+ * them, their own reservations given back (the bytes).
+ */
+int mg_ld_unload_scope(int scope, mg_lib **out, int max);
+bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a);
+u64 mg_ld_release_unloaded(mg_lib **libs, int n);
 /* The APKs added, for asset access; NULL past the last. */
 const struct mg_zip *mg_ld_apk_at(int index);
 /* A folder to look for libraries in by file name, after the APKs. */

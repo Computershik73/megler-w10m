@@ -1974,6 +1974,39 @@ static int g_munmap(void *addr, size_t len)
 }
 
 /*
+ * The mappings whose maker is one of `libs` -- an ended process's own copies of the libraries (mg_bionic_end_process) --
+ * unmapped, all of each, as the kernel unmaps a dead process's: Chrome's renderer reserves 192 MB for its libchrome.so and
+ * maps its heaps' super pages, its V8 heap and its shared memory's views from its copy. The bytes they spanned.
+ */
+u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n)
+{
+    struct span { u8 *base; size_t size; } *spans = NULL;
+    int count = 0, cap = 0, i, k;
+    region *r;
+    u64 bytes = 0;
+    if (n <= 0) return 0;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        for (k = 0; k < n && r->maker != libs[k]; k++) { }
+        if (k == n) continue;
+        if (count == cap) {
+            cap = cap ? cap * 2 : 64;
+            spans = (struct span *)mg_realloc(spans, sizeof(*spans) * (size_t)cap);
+        }
+        spans[count].base = r->base;
+        spans[count++].size = r->size;
+    }
+    mg_lock_release(&g_region_lock);
+    /* (Outside the lock, which g_munmap takes: no thread of that process is left to map or unmap meanwhile.) */
+    for (i = 0; i < count; i++) {
+        g_munmap(spans[i].base, spans[i].size);
+        bytes += spans[i].size;
+    }
+    free(spans);
+    return bytes;
+}
+
+/*
  * mremap, as allocators use it to shrink or grow a block they mapped (NSS's arenas, Chromium's): shrinking unmaps the
  * tail; growing moves the block (MREMAP_MAYMOVE) to a new private anonymous mapping, readable and writable, with the old
  * bytes copied, since nothing here grows a mapping in place; without MREMAP_MAYMOVE growing fails with ENOMEM, which a
