@@ -873,6 +873,41 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
 - **Direct system calls outside the recognised loader patterns**, including newly generated JIT code. Recognised ARM/Thumb `svc 0` wrappers now dispatch through the Linux shims; literal-loaded `cacheflush`, raw errno and a 4-byte-aligned guest stack pass under qemu-arm. The Windows exception path still needs a phone run (ARCHITECTURE.md, "Direct system calls").
 - **The on-screen keyboard**, the software `ANativeWindow_lock` path on a driver's window (a NativeActivity's; a `SurfaceView`'s has one).
 - **Room.** A 32-bit process has 2 GB of addresses, and a big game wants more (see Unity above).
+- **Apps protected by Google Play's PairIP** (`libpairipcore.so`: DevCheck, Knowunity, Earn to Die Rogue; GitHub issue
+  20). As the app starts, PairIP's code (`ExecuteProgram`, plain ARM in DevCheck 6.65's library) sets
+  `PR_SET_DUMPABLE` and `PR_SET_PTRACER_ANY` and forks -- `syscall(__NR_clone, 0, 0, 0, 0)`. The child takes
+  `getppid()`, `PTRACE_ATTACH`es to its parent, waits for it to stop (passing any other signal on with `PTRACE_CONT`),
+  copies words of the parent's memory with `PTRACE_PEEKDATA` and `PTRACE_POKEDATA` (two on 32-bit ARM, one 64-bit word
+  on arm64) -- a value the parent worked out just before the fork, into a slot it reads right after -- detaches and
+  exits with 0; the parent waits in `wait4(__WCLONE)` and kills a child that ended otherwise. When the fork or the attach
+  fails, the parent says nothing and goes on with the slot empty. (A debugger attached first makes the attach fail: that
+  is what it is for.) Knowunity 6.47.6's arm64 library does the same. Then it maps its own APK, reads
+  `/proc/self/status` and `maps`, lists `/proc/self/map_files` and reads the link of its own code's mapping (all answered
+  as Android answers them now; `map_files` was not there at all), reads 512 bytes of `/dev/urandom`, starts a thread,
+  and its startup program (`assets/<name>`, read whole by `com.pairip.VMRunner` through `ZipFile` and handed to
+  `executeVM`) goes on. Its Java side makes the app's Context first, by reflection, from
+  `ActivityThread.mBoundApplication` and `ContextImpl.createAppContext` (there now too).
+
+  Under qemu (DevCheck 6.65, armeabi-v7a) it then faults at `libpairipcore.so+0x60878`, an FNV-1a hash of a stretch of
+  its program whose length, a signed 16-bit field, reads -634: past the program's end. It does so the same with
+  `map_files` there or not, with the Context or without, and -- tried with a diagnostic not kept in the tree, under
+  which `clone` with no flags forked the emulator and the child's `PTRACE_PEEKDATA` and `POKEDATA` were done on the
+  parent's memory -- with the child doing its work and the parent's `wait4` seeing it exit with 0. So under qemu the
+  fork is not the only thing in the way: something PairIP reads still differs from a phone's, or its timing (it reads
+  the monotonic clock all along, and qemu is many times slower) takes the emulator for a debugger. Not found yet. (Its
+  library is mapped from the split APK on Android where the manifest says `extractNativeLibs="false"`, as DevCheck's
+  does; Megler names `lib/arm/libpairipcore.so`, which is Android's name only where the libraries are extracted, as
+  Knowunity's are.)
+
+  The fork itself cannot be had on a phone: Megler runs an app in one Windows process, Windows has neither fork nor
+  ptrace, and a phone's app can start no process and reach no other process's memory. On desktop Windows a real child
+  might be had (ntdll's `RtlCloneUserProcess` clones a process copy-on-write; the clone could be handed a handle to its
+  parent with which to read and write its memory, and the parent wait for the clone's handle), if a packaged app may
+  clone itself at all -- not known -- and if Megler's runtime can go on in a clone that has one thread, every other
+  thread's locks held for good. Inside one process it could only be imitated (the child run first on the parent's
+  thread, the memory it writes put back afterwards), which is fork in name only unless every page the child writes is
+  tracked. Neither is done; the child's work is never done for it. The app's page says it is PairIP's
+  (`core/src/apk/mg_apk.c`).
 - C++ exceptions thrown through guest frames are untested (no NDK here to build a
   C++ test with); the unwinder's lookup (`dl_unwind_find_exidx`) is provided.
 - **ARM-to-Thumb translation** is not needed on the phone tried. It stays designed
