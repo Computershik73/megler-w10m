@@ -6562,6 +6562,16 @@ static void test_droidguard_syscall(const mg_lib *basic)
 
     say("guest library: DroidGuard's syscall with its original instruction where the host can watch it");
     CHECK(!mg_patch_lib_pristine(basic));
+    {
+        /* NetEase's NIS, by its file's name or its soname (issue #35). */
+        mg_lib nis;
+        memset(&nis, 0, sizeof(nis));
+        nis.name = (char *)"libnesec.so";
+        CHECK(mg_patch_lib_pristine(&nis));
+        nis.name = (char *)"libnesec2.so";
+        nis.soname = (char *)"libsecexe.so";
+        CHECK(mg_patch_lib_pristine(&nis));
+    }
     lib = mg_ld_load("libt_pristine.so");
     CHECK(lib != NULL);
     if (!lib) return;
