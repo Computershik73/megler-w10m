@@ -210,7 +210,7 @@ the code here is Megler's own, written from those descriptions.
 - Commands: `echo`, `true`, `false`, `exit`, `id`, `whoami`, `pwd`, `cd`, `uname [-a -m -r]`, `getprop [name [default]]`,
   `setprop` (refused, as to an app), `ls [-l -a -d]`, `cat`, `ps`, `pidof`, `mkdir [-p]`, `rm [-r -f]`, `rmdir`, `mv`,
   `touch`, `date`, `sleep`, `grep [-i -v -c]` (a string, as -F), `wc [-l]`, `head`/`tail [-n N]`, `which`, `help`,
-  `logcat`, `pm list packages [-f] [filter]`, `pm path <package>`. `am`, `cmd`, `dumpsys`, `input`, `run-as` and
+  `logcat`, `pm list packages [-f] [filter]`, `pm path <package>`, `pm install [-r] <file>` (below). `am`, `cmd`, `dumpsys`, `input`, `run-as` and
   `screencap` say they are phase 2's. An unknown one says `<name>: inaccessible or not found` with status 127, as
   Android's sh does.
 - `logcat`: a ring of the process's last 4096 lines, kept from the first time debugging is on in the process, filled
@@ -225,8 +225,14 @@ the code here is Megler's own, written from those descriptions.
 - `tcp:<port>` (`adb forward tcp:X tcp:Y`): a connection to the phone's 127.0.0.1:Y, both ways.
 - An unknown service is closed at once, as adbd closes it (`CLSE` with no id of ours), and adb says so.
 
+- `adb install`: with no `cmd` feature adb pushes the APK to /data/local/tmp and runs `pm install`, which hands it to
+  Megler's installer as an app hands one (`megler_system_host.install_apk`) and waits -- up to twenty minutes, a phone
+  making the app's package -- for the phone's apps (apps.txt) to have it at the APK's version ("Success"), or for the
+  installer's word in installs/<name>.txt ("Failure [INSTALL_FAILED_...: why]"); an APK of the version there already is
+  taken as installed once ten seconds pass with no failure said. Split APKs (`install-multiple`) are phase 2's.
+
 Not in phase 1: `localabstract:` (the WebView's DevTools socket: the layer's AF_UNIX sockets are guest descriptors, phase
-2), `adb install` (it goes through `pm install` or `cmd package`, phase 2), the other processes (phase 2).
+2), `adb install-multiple` and the streamed install of `cmd package`, the other processes (phase 2).
 
 Size: about 3500 lines of C (core/src/adb) and 850 of its tests, and 150 of Java for the switch; done in this round.
 
@@ -343,7 +349,9 @@ IUsbManager.Stub.asInterface(ServiceManager.getService("usb")).clearUsbDebugging
   loopback; WSL's NAT forwards no localhost to it): `adb devices -l` (`sailfish`, `Pixel`), `adb shell` (`getprop
   ro.build.version.release` 14, `ps` with `megler.test.hello`), `pm list packages` (the phone's apps from apps.txt and the
   app), `pm path`, `ls /data/data/megler.test.hello`, `cat /proc/cpuinfo` (the layer's own file, through its open),
-  `adb logcat -d -s HelloTest` (the app's own Log lines). Then `adb_enabled=0` written into the file: "USB debugging was
+  `adb logcat -d -s HelloTest` (the app's own Log lines), and in a second run `adb install -r adbtest-plugin.apk`
+  ("Performing Push Install", "Success", the app then in `pm list packages`; the tests' stand-in for the shell's
+  installer adds an APK of that name to apps.txt as Megler's would). Then `adb_enabled=0` written into the file: "USB debugging was
   turned off: the port is let go and every connection ended", and adb's device went offline.
 - The data app's step `global-switches` (an app that is not the platform's: adb_enabled and development_settings_enabled
   0, Secure's adb_enabled the same, its putInt refused with SecurityException, nothing changed): the data app 556 checks,
