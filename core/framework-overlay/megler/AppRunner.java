@@ -773,6 +773,12 @@ public final class AppRunner {
            permissions and of apps, the certificate installer): Megler has none of them -- asked for a result, the caller hears the
            user backed out, as it would on a phone; otherwise nothing opens */
         String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        // SystemUI's brightness dialog, which Android's Settings opens at Display > Brightness level: Megler's (megler.Brightness).
+        if ("com.android.intent.action.SHOW_BRIGHTNESS_DIALOG".equals(action)) {
+            final Activity over = from instanceof Activity ? (Activity) from : top();
+            sHandler.post(() -> Brightness.showDialog(over));
+            return;
+        }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
             || "com.android.certinstaller".equals(pkg)
             || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));

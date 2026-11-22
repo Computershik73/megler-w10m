@@ -1,6 +1,8 @@
 // Megler: the user's default apps, which every app of Megler's goes by (megler.Resolver): defaults.ini of the apps folder all
 // of Megler's packages share (Native.appsFile), a "key=value" line for each --
 //   browser=<package>/<activity>         the browser web links open in; none, or "windows": Windows' own browser
+//   brightness=<0..255>, brightness_mode=manual   the screen's brightness of every app (megler.Brightness: Settings.System's
+//                                        SCREEN_BRIGHTNESS, by Android's own Settings); no mode said: the phone's own
 //   links.<package>=all | off            which web links that app opens, as Android's "Open supported links": "all", every
 //                                        one its filters name; "off", none; none said: those verified for it (AssetLinks)
 //   location=off                         Android's location switch, every app's (megler.LocationService.switchedOn, by

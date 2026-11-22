@@ -2192,6 +2192,9 @@ public final class Settings {
         /* and the animation scales (megler.Look), as Android's window manager keeps them in Global */
         if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) return Float.toString(megler.Look.animationScale(megler.Look.animationScaleOf(name)));
         String v = sValues.get(table + "/" + name);
+        /* the screen's brightness and its mode, every app's (megler.Brightness) */
+        if ("system".equals(table) && "screen_brightness".equals(name)) return Integer.toString(megler.Brightness.level());
+        if ("system".equals(table) && "screen_brightness_mode".equals(name)) return Integer.toString(megler.Brightness.mode());
         // A setting moved from System to Secure or Global, or from Secure to Global: its value where it is now.
         if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = sValues.get("global/" + name); }
         else if (v == null && "secure".equals(table)) v = sValues.get("global/" + name);
@@ -2200,6 +2203,13 @@ public final class Settings {
         return v;
     }
     static synchronized boolean meglerPut(String table, String name, String value) {
+        /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings alone writes them */
+        if ("system".equals(table) && ("screen_brightness".equals(name) || "screen_brightness_mode".equals(name))) {
+            try {
+                int v = Integer.parseInt(value);
+                return "screen_brightness".equals(name) ? megler.Brightness.setLevel(v) : megler.Brightness.setMode(v);
+            } catch (RuntimeException e) { return false; }
+        }
         if (!sLoaded) { sLoaded = true; meglerDefaults(); }
         if ("font_scale".equals(name) && "system".equals(table)) {
             try { return megler.Look.setFontScale(Float.parseFloat(value)); } catch (RuntimeException e) { return false; }

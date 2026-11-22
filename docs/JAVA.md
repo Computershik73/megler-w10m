@@ -3866,6 +3866,42 @@ reflection: it is built against API 29), shows it, hides both bars by its
 decor's system UI flags, and clears them. The test hears 0 at the first
 frame, then 1, 0, 3, 0.
 
+### The screen's brightness
+
+The screen's brightness is as Android's window manager makes it: the
+`screenBrightness` of the topmost window that sets one
+(`WindowManager.LayoutParams`: a video player's, a QR code's, a boarding
+pass's), else the level Android's own Settings set for every app. The
+contract is in `megler.h` (`megler_display_host.brightness`).
+
+- **The app asks.** At every frame `megler.ViewRoot` (`updateBrightness`)
+  works out the level, 0 to 1 or -1 for the phone's own, and tells the shell
+  when it changes (`Native.setBrightness`).
+- **The level for every app** (`megler.Brightness`) is kept in the apps
+  folder's `defaults.ini`, as the look is: `brightness=` (0 to 255,
+  `Settings.System.SCREEN_BRIGHTNESS`) and `brightness_mode=manual` while it
+  holds; without it Adaptive brightness is on, and the phone's own brightness
+  stands. Only an app of the platform's own writes them through
+  `Settings.System`, as Android lets only the system and `WRITE_SETTINGS`.
+  An app reads them again as its window comes back to the screen.
+- **Android's Settings** opens SystemUI's brightness dialog at Display >
+  Brightness level (`SHOW_BRIGHTNESS_DIALOG`). Megler had none, and Settings
+  ended on the `ActivityNotFoundException`. `megler.AppRunner` now shows
+  Megler's own: a slider at the screen's top, from Android's dimmest (10) to
+  255. The screen follows it as it is dragged, and the level is kept when it
+  is let go. `PowerManager`'s range of the setting is Android's (10 to 255,
+  102 by default). It was 0 to 0, and Settings' percentage divided by it.
+- **The shell does it.** The player holds the level with Windows'
+  `BrightnessOverride` of the app's view (`player/DisplayHost.cpp`). Windows
+  applies it only while that view is active, as Android holds a window's
+  brightness only while it is in front. Where the screen has no such control
+  (a PC's monitor), the shell's log says so and nothing changes.
+
+Tested in the data app (`screen-brightness`): the setting's default and
+range, an app's own write refused, the store's level read through
+`Settings.System`, and a window's own `screenBrightness` of 0.25 then none.
+The test's stand-in for the shell hears 25 and then -1.
+
 ### The keyboard
 
 A Java app's text fields are edited with the shell's touch keyboard. The

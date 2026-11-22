@@ -966,6 +966,20 @@ static MEGLER_CB void display_orientation(void *user, int requested)
     mg_lock_release(&g_orientations_lock);
 }
 
+/* How bright the app asked the screen to be (megler_display_host.brightness, on its main thread), in percent, in order: ",25,-1". */
+static char g_brightness_heard[128];
+static mg_lock g_brightness_lock = MG_LOCK_INIT;
+
+static MEGLER_CB void display_brightness(void *user, float level)
+{
+    size_t n;
+    (void)user;
+    mg_lock_acquire(&g_brightness_lock);
+    n = strlen(g_brightness_heard);
+    if (n + 8 < sizeof(g_brightness_heard)) snprintf(g_brightness_heard + n, sizeof(g_brightness_heard) - n, ",%d", level < 0 ? -1 : (int)(level * 100.0f + 0.5f));
+    mg_lock_release(&g_brightness_lock);
+}
+
 /* What the app's media session told (megler_media_session_host), in order: "state=3 actions=6;meta=Song/Band/Record 256x128 ff336699;". */
 static char g_media_heard[512];
 static mg_lock g_media_lock = MG_LOCK_INIT;
@@ -1882,6 +1896,8 @@ static bool start(const char *apk, const char *android_root)
     g_bars_heard[0] = 0;
     cfg.display.orientation = display_orientation;
     g_orientations_heard[0] = 0;
+    cfg.display.brightness = display_brightness;
+    g_brightness_heard[0] = 0;
     cfg.media_session.state = media_state;
     cfg.media_session.metadata = media_metadata;
     g_media_heard[0] = 0;
@@ -2136,6 +2152,22 @@ static bool halves(int w, int h, u32 first, u32 second, bool across)
     if (across)
         return pixel(w / 4, h * 3 / 4) == first && pixel(w / 2 - 3, h * 3 / 4) == first && pixel(w / 2 + 3, h * 3 / 4) == second && pixel(w - 4, h * 3 / 4) == second;
     return pixel(w / 2, h / 4) == first && pixel(w / 2, h / 2 - 3) == first && pixel(w / 2, h / 2 + 3) == second && pixel(w / 2, h - 4) == second;
+}
+
+/* Waits up to five seconds for the brightness the app asked for to be `want`; whether it is. */
+static bool brightness_heard(const char *want)
+{
+    char heard[sizeof(g_brightness_heard)];
+    int tries;
+    for (tries = 0; tries < 250; tries++) {
+        mg_lock_acquire(&g_brightness_lock);
+        mg_strlcpy(heard, g_brightness_heard, sizeof(heard));
+        mg_lock_release(&g_brightness_lock);
+        if (!strcmp(heard, want)) return true;
+        mg_sleep_ns(20000000ull);
+    }
+    say("  the brightness the app asked for: \"%s\", not \"%s\"", heard, want);
+    return false;
 }
 
 /* Waits up to five seconds for the orientations the app asked for to be `want`; whether they are. */
@@ -4602,6 +4634,9 @@ static int run_data(void)
                                          "locales-shared",
                                          /* And Developer options' animation scales, every app's (megler.Look). */
                                          "animation-scales",
+                                         /* And the screen's brightness: Settings' level for every app, and a window's own (the
+                                            shell's stand-in hears it, below). */
+                                         "screen-brightness",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",
@@ -4634,6 +4669,8 @@ static int run_data(void)
     }
     snprintf(text, sizeof(text), "I/DataTest: done ok=%d failed=0", (int)MG_COUNT(steps));
     expect_line(text, &at, 60);
+    /* The window's own brightness (screen-brightness) told to the shell as it was set, and the phone's own as it ended. */
+    CHECK(brightness_heard(",25,-1"));
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /* The TLS the app had is the one the Android root gives: conscrypt's where its library is there and this host runs ARM code (mg_dvm.c). */

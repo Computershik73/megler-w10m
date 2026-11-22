@@ -1586,6 +1586,13 @@ typedef struct megler_system_bars_host {
  *                 turns the screen on its own thread (Windows' DisplayInformation.AutoRotationPreferences) or, where the
  *                 window does not turn (a PC's), gives the app a surface of the shape it asked for, letterboxed, as
  *                 Android does on a large screen. Left NULL, the app runs and the screen is as the shell keeps it.
+ *   brightness(level)  how bright the screen is to be while the app is in front, 0 (the dimmest) to 1, or negative: as the
+ *                 phone has it. What Android's window manager takes: the screenBrightness of the topmost of the app's
+ *                 windows that sets one (WindowManager.LayoutParams, a video player's or a QR code's), else the level
+ *                 Android's own Settings set for every app (Display > Brightness level; none while Adaptive brightness
+ *                 is on). Called when it changes, on the app's main thread, and must return at once; the shell sets it on
+ *                 its own thread (Windows' BrightnessOverride, which holds only while the app's window is active, as
+ *                 Android's holds for the window). Left NULL, the screen is as bright as the phone has it.
  * The shell tells:
  *   megler_set_surface(width, height, density_dpi, rotation)  the app's surface is now `width` x `height` pixels at
  *                 `density_dpi`, drawn `rotation` quarter turns from the screen's natural way up (Android's
@@ -1613,6 +1620,7 @@ enum {
 typedef struct megler_display_host {
     void *user;
     void (MEGLER_CB *orientation)(void *user, int requested);
+    void (MEGLER_CB *brightness)(void *user, float level);
 } megler_display_host;
 
 /*

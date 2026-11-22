@@ -2502,6 +2502,7 @@ public class Main extends Activity {
         lookShared();
         localesShared();
         animationScales();
+        screenBrightness();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -12928,6 +12929,41 @@ public class Main extends Activity {
             float after = (Float) durationScale.invoke(null);
             detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after;
             return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f;
+        });
+    }
+
+    /*
+     * The screen's brightness (megler.Brightness): Settings.System's SCREEN_BRIGHTNESS and _MODE as Android's Settings sets them
+     * for every app -- not an app of its own, which is refused -- read by every app, and the range PowerManager gives
+     * (Android's 10 to 255). And a window's own screenBrightness, told to the shell while it holds and as it ends (checked
+     * on the C side: ",25,-1").
+     */
+    private void screenBrightness() {
+        step("screen-brightness", () -> {
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            android.content.ContentResolver cr = getContentResolver();
+            String level = android.provider.Settings.System.SCREEN_BRIGHTNESS, mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE;
+            int before = android.provider.Settings.System.getInt(cr, level, -1), modeBefore = android.provider.Settings.System.getInt(cr, mode, -1);
+            boolean refused = !android.provider.Settings.System.putInt(cr, level, 30) && android.provider.Settings.System.getInt(cr, level, -1) == before;
+            set.invoke(null, "brightness", "51");
+            set.invoke(null, "brightness_mode", "manual");
+            int set51 = android.provider.Settings.System.getInt(cr, level, -1), manual = android.provider.Settings.System.getInt(cr, mode, -1);
+            set.invoke(null, "brightness", null);
+            set.invoke(null, "brightness_mode", null);
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            int min = (Integer) android.os.PowerManager.class.getMethod("getMinimumScreenBrightnessSetting").invoke(pm);
+            int max = (Integer) android.os.PowerManager.class.getMethod("getMaximumScreenBrightnessSetting").invoke(pm);
+            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = 0.25f;
+            getWindow().setAttributes(lp);
+            new android.os.Handler().postDelayed(() -> {
+                android.view.WindowManager.LayoutParams back = getWindow().getAttributes();
+                back.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                getWindow().setAttributes(back);
+            }, 400);
+            detail = "before " + before + " mode " + modeBefore + " refused " + refused + ", set " + set51 + " mode " + manual + ", range " + min + "-" + max;
+            return before == 102 && modeBefore == 1 && refused && set51 == 51 && manual == 0 && min == 10 && max == 255;
         });
     }
 

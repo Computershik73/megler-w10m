@@ -6,6 +6,11 @@
 //
 // The surface's new size goes the other way through session::setSurface (player/Session.h).
 //
+// And how bright the screen is to be while the app is in front (megler_display_host.brightness: a window's
+// screenBrightness, or the level Android's Settings set for every app), held on the UI thread with Windows'
+// BrightnessOverride of the app's view, which Windows applies only while that view is active, as Android holds a window's
+// brightness only while it is in front. Where the phone has no such control (a PC's monitor) it is said and nothing done.
+//
 // One DisplayHost serves the process: shared().
 #pragma once
 
@@ -35,6 +40,9 @@ private:
     DisplayHost() = default;
 
     static void orientationThunk(void* user, int requested);
+    static void brightnessThunk(void* user, float level);
+    /// UI thread: the brightness held for the app's view, or the phone's own again (level < 0).
+    static void applyBrightness(float level);
 
     std::mutex mutex_; // everything below
     winrt::Windows::UI::Core::CoreDispatcher dispatcher_{nullptr};
@@ -42,6 +50,7 @@ private:
     unsigned generation_ = 0; // goes up at every attach and detach: a request posted before is dropped after
     bool asked_ = false;      // the app has asked for something, last_ (before anyone took it, too)
     int last_ = MEGLER_ORIENTATION_UNSPECIFIED;
+    float brightness_ = -1.0f; // the last brightness asked for, held again by the view of each attach
 };
 
 } // namespace megler::app
