@@ -593,6 +593,40 @@ int t_files(const char *dir)
     return ok;
 }
 
+/*
+ * mmap(MAP_FIXED) over this library's own image, as Linux takes one over any mapping (NetEase's libnesec.so maps its own
+ * file over its code so): a page of its .bss mapped anonymous comes back zero and writable, and mapped from a file, with
+ * the file's bytes. 2, or the negated step that failed.
+ */
+void *mmap(void *, size_t, int, int, int, long);
+int memcmp(const void *, const void *, size_t);
+static unsigned char t_image_pages[3 * 4096];
+
+int t_mmap_over_image(const char *dir)
+{
+    unsigned char *page = (unsigned char *)(((unsigned long)t_image_pages + 4095) & ~4095ul), bytes[4096];
+    char path[256];
+    int fd, i;
+    page[0] = 0x55;
+    page[4095] = 0x66;
+    if (mmap(page, 4096, 3, 0x32, -1, 0) != page) return -1;                 /* MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS */
+    if (page[0] || page[4095]) return -2;
+    page[1] = 7;
+    for (i = 0; i < 4096; i++) bytes[i] = (unsigned char)(i * 7 + 3);
+    snprintf(path, sizeof(path), "%s/t_image.bin", dir);
+    fd = open(path, 0x241, 0600);                                              /* O_WRONLY | O_CREAT | O_TRUNC */
+    if (fd < 0 || write(fd, bytes, sizeof(bytes)) != (long)sizeof(bytes)) return -3;
+    close(fd);
+    fd = open(path, 0);
+    if (fd < 0) return -4;
+    if (mmap(page, 4096, 3, 0x12, fd, 0) != page) return -5;                  /* MAP_PRIVATE | MAP_FIXED, the file */
+    close(fd);
+    unlink(path);
+    if (memcmp(page, bytes, sizeof(bytes))) return -6;
+    page[2] = 9;                                                               /* a private copy: writable */
+    return page[2] == 9 ? 2 : -7;
+}
+
 /* /proc/cpuinfo says what the processor has that the ABI's code looks for: NEON on ARM, ASIMD on ARM64, SSE4.2 and SSSE3
    on x86_64 and x86 (what their ABIs promise). 1 when it does. */
 #if defined(__aarch64__)

@@ -1642,6 +1642,36 @@ static size_t hint_alignment(const u8 *addr, size_t reserve)
     return align;
 }
 
+/*
+ * mmap(MAP_FIXED) over a library's own image, which Linux takes as it takes one over any mapping: what was there goes, and
+ * the range is zero (anonymous) or a private copy of the file from `offset`, with the access asked for. NetEase's NIS
+ * protection (libnesec.so, in IT之家) maps its own file over its code so as it unpacks it, and aborted where this was
+ * refused (issue #35). The pages stay the library's, no region of the app's: munmap leaves them, as it leaves a library's.
+ */
+static int g_mprotect(void *addr, size_t len, int prot);
+
+static void *over_image(u8 *p, size_t size, size_t len, int prot, int flags, int fd, u64 offset)
+{
+    size_t got = 0;
+    if (!mg_mem_commit(p, size, MG_PROT_RW) || !mg_mem_protect(p, size, MG_PROT_RW)) {
+        mg_set_errno(GE_NOMEM);
+        return G_MAP_FAILED;
+    }
+    memset(p, 0, size);
+    if (!(flags & G_MAP_ANONYMOUS)) {
+        while (got < len) {
+            i32 n = mg_fd_pread(fd, p + got, (u32)(len - got), offset + got);
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+    }
+    mg_icache_flush(p, size);
+    if ((prot & 7) != (G_PROT_READ | G_PROT_WRITE)) g_mprotect(p, size, prot);
+    mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, over its library's own image, %u bytes of the file", (void *)p, (unsigned)len, prot,
+             (unsigned)flags, fd, (void *)p, (unsigned)got);
+    return p;
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -1736,8 +1766,15 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         mg_lock_acquire(&g_region_lock);
         r = region_of(addr);
         if (!r || (u8 *)addr + size > r->base + r->size || ((mg_addr)addr & (MG_PAGE - 1))) {
+            static volatile i32 said;
+            const mg_lib *in = mg_ld_lib_of(addr);
             mg_lock_release(&g_region_lock);
-            mg_note_once("mmap(MAP_FIXED) at an address the layer does not own");
+            /* Over a library's own image: as Linux has it (over_image). */
+            if (!r && !((mg_addr)addr & (MG_PAGE - 1)) && mg_ld_image_of(addr, size)) return over_image((u8 *)addr, size, len, prot, flags, fd, offset);
+            /* (Where and what, the first few times.) */
+            if (mg_atomic_add(&said, 1) <= 8)
+                mg_warn("mmap(MAP_FIXED) at %p, %u bytes, prot %d, flags 0x%x, fd %d: an address the layer does not own%s%s", addr, (unsigned)len,
+                        prot, (unsigned)flags, fd, in ? ", in the image of " : "", in ? mg_ld_lib_name(in) : "");
             mg_set_errno(GE_NOMEM);
             return G_MAP_FAILED;
         }

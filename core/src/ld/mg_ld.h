@@ -117,6 +117,8 @@ const char *mg_ld_lib_name(const mg_lib *lib);
 int mg_ld_lib_scope(const mg_lib *lib);
 /* The address space a library holds: its image and the code the patcher adds beside it. */
 size_t mg_ld_lib_extent(const mg_lib *lib);
+/* The library whose image -- from its first PT_LOAD's page to its last's end -- holds all of [p, p + size): NULL where none's does. */
+mg_lib *mg_ld_image_of(const void *p, size_t size);
 /* The nearest exported symbol at or below an address, for crash reports and dladdr. */
 const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base);
 
