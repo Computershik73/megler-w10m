@@ -2507,6 +2507,7 @@ public class Main extends Activity {
         wifiConfigurationNew();
         telephonyDefault();
         sslCertificate();
+        spellCheckers();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -13078,6 +13079,20 @@ public class Main extends Activity {
                     && back != null && cn.equals(back.getIssuedTo().getCName()) && x.equals(back.getX509Certificate())
                     && "Megler Test".equals(named.getIssuedTo().getCName()) && "Megler, Inc".equals(named.getIssuedTo().getOName()) && "Phones".equals(named.getIssuedTo().getUName())
                     && "Root".equals(named.getIssuedBy().getCName()) && s.toString().startsWith("Issued to: ");
+        });
+    }
+
+    /*
+     * The spell checkers enabled, as a phone with none answers (Android's hidden TextServicesManager.getEnabledSpellCheckers):
+     * an empty array, not null. Android's Settings' Spell checker takes its length.
+     */
+    private void spellCheckers() {
+        step("spell-checkers", () -> {
+            Object tsm = getSystemService(TEXT_SERVICES_MANAGER_SERVICE);
+            if (tsm == null) tsm = android.view.textservice.TextServicesManager.class.getMethod("getInstance").invoke(null);
+            Object[] enabled = (Object[]) android.view.textservice.TextServicesManager.class.getMethod("getEnabledSpellCheckers").invoke(tsm);
+            detail = "enabled " + (enabled == null ? "null" : enabled.length);
+            return enabled != null && enabled.length == 0;
         });
     }
 
