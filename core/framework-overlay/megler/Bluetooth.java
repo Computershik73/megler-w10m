@@ -56,6 +56,20 @@ public final class Bluetooth {
     public static native int bondState(long address);
     public static native int addressType(long address);
     public static native String deviceName(long address);
+
+    /* A device's alias (BluetoothDevice.setAlias), Megler's for every app: Windows lets no app rename a paired device. */
+    private static final String ALIAS = "bluetooth_alias.";
+    /** The alias Android's Settings gave the device of that address, or null. */
+    public static String alias(String address) {
+        return address != null ? Defaults.get(ALIAS + address.toUpperCase(java.util.Locale.ROOT)) : null;
+    }
+    /** The device's alias for every app (none for null or ""), as Android 9's setAlias keeps it in its Bluetooth stack. */
+    public static boolean setAlias(String address, String alias) {
+        if (address == null) return false;
+        boolean ok = Defaults.set(ALIAS + address.toUpperCase(java.util.Locale.ROOT), alias == null || alias.isEmpty() ? null : alias);
+        android.util.Log.i(TAG, "the alias of " + address + " for every app: " + alias + " (Windows keeps its own name of the device)");
+        return ok;
+    }
     /** The devices paired with the phone; those the app has a connection to. */
     public static native long[] bonded();
     public static native long[] connected();

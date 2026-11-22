@@ -2781,7 +2781,11 @@ virtual, which the interpreter calls as it is, the registers of the call being
 the same. The class's superclasses are asked in turn. There is
 `MeasureUnit.getIdentifier()` and `MeasureUnit.forIdentifier(String)`
 (Android 12's), ICU 60's names spelled as ICU 68 spells them
-(`inch-ofhg`, `liter-per-100-kilometer`).
+(`inch-ofhg`, `liter-per-100-kilometer`). The framework's own classes are
+asked the same way, for a method Android 9 had that a later Android changed
+and Megler's class has as the later one: Android's own Settings (AOSP 9)
+renames a Bluetooth device with `BluetoothDevice.setAlias(String)` returning
+boolean, which Android 12 made return int.
 
 **`android.icu.number`** is two packages. Android 9's core-libart has ICU 60's,
 which Android had not published, whose classes are other (`Rounder`, not

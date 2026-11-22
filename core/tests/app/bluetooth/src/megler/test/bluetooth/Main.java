@@ -249,6 +249,19 @@ public class Main extends Activity {
             detail = "old=" + old + " unknown=" + unknown;
             return "Old Radio".equals(old) && unknown == null;
         });
+        // Android 9's setAlias(String) returning boolean (megler.members: the runtime's), the alias every app reads then
+        // (getAlias, getAliasName), Windows' own name kept; none again after.
+        step("alias-set", () -> {
+            BluetoothDevice old = adapter.getRemoteDevice(OLD);
+            // (Android 9's setAlias(String), which returns boolean, as Android's Settings calls it: the stubs declare it, and the
+            // runtime takes it from megler.members.android.bluetooth.BluetoothDevice -- Megler's class has Android 12's, int)
+            boolean ok = old.setAlias("Kitchen Radio");
+            Object named = old.getAlias(), name = old.getName();
+            old.setAlias(null);
+            Object after = old.getAlias();
+            detail = "ok=" + ok + " alias=" + named + " name=" + name + " after=" + after;
+            return ok && "Kitchen Radio".equals(named) && "Old Radio".equals(name) && "Old Radio".equals(after);
+        });
         step("scan", this::scan);
         step("scan-legacy", this::scanLegacy);
         step("discovery", this::discovery);
