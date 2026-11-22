@@ -41,7 +41,10 @@
 //     the record of which packages were made with Mesa;
 //   - the screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the time without input that shows it,
 //     and the path of Megler's mark -- within the screen, edge to edge at one speed, another colour at each bounce, over
-//     the whole screen in time. Its drawing needs a window: not here.
+//     the whole screen in time. Its drawing needs a window: not here;
+//   - Update All by itself after Megler updated itself (shell/AfterUpdate.h): when it starts, once for each version and
+//     again after a start closed in the middle, what it waits for (the battery, an app running in Megler, the list, other
+//     installs) and what it says then.
 //
 // A Lumia 630's Megler 0.1.0.671 was ended at every start while it made those copies on its UI thread before its window
 // was shown (library/Library.cpp); what is tested here is the way they are made since.
@@ -53,6 +56,7 @@
 #include "library/Library.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "shell/AfterUpdate.h"
 #include "shell/AppPackage.h"
 #include "shell/BundledApks.h"
 #include "shell/Files.h"
@@ -1656,6 +1660,72 @@ void testScreenSaver() {
     }
 }
 
+/// Update All by itself after Megler updated itself (shell/AfterUpdate.h): started at the first start of a new version that
+/// finds apps to update, once for it, again after a start that was closed in the middle; waiting for the battery and for an
+/// app that runs in Megler, saying so; never before the apps' packages are listed and the library read, nor while other
+/// installs go on, nor in an app's own package.
+void testAfterUpdate() {
+    using namespace afterUpdate;
+    printf("Update All by itself after an update (shell/AfterUpdate.h)\n");
+    const std::string v = "0.1.0.770";
+    check(read("", v) == Record::none && read("0.1.0.769 done\r\n", v) == Record::none && read("0.1.0.7700 done\r\n", v) == Record::none,
+          "no record, or another version's: none");
+    check(read(write(v, Record::begun), v) == Record::begun && read(write(v, Record::done), v) == Record::done, "begun and done, written and read back");
+    Facts f;
+    f.ready = true;
+    f.outdated = 62;
+    f.batteryPercent = 80;
+    f.discharging = true;
+    check(decide(f).step == Step::start, "the first start of a new version with 62 apps made by another Megler: Update All now");
+    Facts g = f;
+    g.record = Record::begun;
+    check(decide(g).step == Step::start, "begun by a start that was closed in the middle: on again");
+    g.record = Record::done;
+    check(decide(g).step == Step::none, "done for this version: never again, whatever is outdated (a Graphics changed since is the user's)");
+    g = f;
+    g.ready = false;
+    check(decide(g).step == Step::none, "before the list of the apps' packages and every APK read: nothing, which are outdated is not known");
+    g = f;
+    g.outdated = 0;
+    check(decide(g).step == Step::done, "nothing to update with this version (or updated by hand already): done for it");
+    g.singleApp = true;
+    g.outdated = 5;
+    check(decide(g).step == Step::none, "an app's own package: nothing");
+    g = f;
+    g.working = true;
+    check(decide(g).step == Step::none && decide(g).why.empty(), "other installs going on (Google Play's, Android Settings'): it waits, nothing said");
+    g = f;
+    g.placePutOff = true;
+    check(decide(g).step == Step::none, "where the apps are kept put off: not asked again by it");
+    g = f;
+    g.batteryPercent = 15;
+    Decision d = decide(g);
+    check(d.step == Step::wait && d.why.find("15%") != std::string::npos && d.why.find("62 of the apps") != std::string::npos,
+          "the battery at 15% on battery: it waits, and says so (" + d.why + ")");
+    g.discharging = false;
+    check(decide(g).step == Step::start, "the same battery charging: Update All");
+    g.batteryPercent = -1;
+    g.discharging = true;
+    check(decide(g).step == Step::start, "no battery Windows tells of (a PC): Update All");
+    g = f;
+    g.appRunning = true;
+    d = decide(g);
+    check(d.step == Step::wait && d.why.find("closed") != std::string::npos, "an app running in Megler: it waits for it to be closed, and says so");
+    g.outdated = 1;
+    check(decide(g).why.rfind("An app on the phone is", 0) == 0, "one app: said so");
+    // Its own run.
+    g = f;
+    g.record = Record::begun;
+    g.started = true;
+    check(decide(g).step == Step::none, "started this run, its installs not seen yet: waits for them");
+    g.working = true;
+    g.seenWorking = true;
+    check(decide(g).step == Step::none, "its installs going on: nothing");
+    g.working = false;
+    g.outdated = 3;
+    check(decide(g).step == Step::done, "its installs ended, three refused: done all the same, not started again");
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
         printf("usage: mg_shell_tests <scratch folder>\n");
@@ -1687,6 +1757,7 @@ int wmain(int argc, wchar_t** argv) {
     testPicker(root);
     testGraphics();
     testScreenSaver();
+    testAfterUpdate();
     shellLog::flush();
     printf("shell: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
