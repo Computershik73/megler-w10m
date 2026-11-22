@@ -667,6 +667,11 @@ void mg_pcm_volume(mg_pcm *p, float left, float right)
     if (p && p->voice && !p->released) mg_voice_set_gains(p->voice, left, right);
 }
 
+void mg_pcm_stream(mg_pcm *p, int stream)
+{
+    if (p && p->voice && !p->released) mg_voice_set_stream(p->voice, stream);
+}
+
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
 int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill) : 0; }
 

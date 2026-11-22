@@ -32,6 +32,13 @@ void mg_voice_set_playing(mg_voice *v, bool playing);
 void mg_voice_set_gain(mg_voice *v, float gain);
 /* Left and right, besides the gain: SoundPool's and AudioTrack's two volumes. Both 1 when made. */
 void mg_voice_set_gains(mg_voice *v, float left, float right);
+/*
+ * Android's stream of the voice (AudioManager.STREAM_*: 3, music, when made), and the gain of every voice of a stream:
+ * the stream's volume as Android's own Settings sets it for every app (android.media.AudioManager), applied by the mixer
+ * besides each voice's own. 1 for every stream until set; a stream outside 0..15 is music.
+ */
+void mg_voice_set_stream(mg_voice *v, int stream);
+void mg_audio_stream_gain(int stream, float gain);
 /* The rate its frames are played at from now on: SoundPool's playback rate. */
 void mg_voice_set_rate(mg_voice *v, int rate);
 void mg_voice_set_done(mg_voice *v, mg_voice_done_fn fn, void *user);
@@ -64,6 +71,7 @@ int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait);
 void mg_pcm_play(mg_pcm *p, bool play);
 void mg_pcm_flush(mg_pcm *p);
 void mg_pcm_volume(mg_pcm *p, float left, float right);
+void mg_pcm_stream(mg_pcm *p, int stream);  /* Android's stream it plays in (mg_voice_set_stream) */
 u64 mg_pcm_position(mg_pcm *p);           /* frames played */
 int mg_pcm_pending(mg_pcm *p);            /* frames written and not yet played */
 void mg_pcm_close(mg_pcm *p);

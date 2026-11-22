@@ -9,6 +9,7 @@
 //                           radios off (and on again after, those that were on) through the shell. Windows lets no app turn the
 //                           phone's cellular radio, which Android's turns off too: said to the user as the switch is set.
 //   time_12_24              the 24-hour format: DateFormat.is24HourFormat reads it from the store.
+//   volume_*                the streams' volumes (android.media.AudioManager): this process's mixer takes them again.
 //   auto_time, auto_time_zone  kept; a date, a time or a zone set by hand (AlarmManager.setTime, setTimeZone) is the
 //                           phone's own clock's, which Windows keeps: said to the user, nothing changed (clockRefused).
 // A change made in another process comes here through the store's watcher (Settings.meglerObserving) and as the app comes
@@ -34,11 +35,13 @@ public final class PhoneSettings {
         // (the look and the brightness another app set: met at once, as Android tells every process of its configuration)
         else if ("night".equals(name) || "font_scale".equals(name) || "locales".equals(name) || name.endsWith("_scale")) post(Look::check);
         else if (name.startsWith("brightness")) post(() -> { Brightness.reload(); ViewRoot.scheduleFrame(); });
+        else if (name.startsWith("volume_")) android.media.AudioManager.meglerApplyVolumes();
     }
 
     /** As the app comes to the front: what another process changed meanwhile and no watcher told. */
     public static void check() {
         AppRunner.updateOrientation();
+        android.media.AudioManager.meglerApplyVolumes();
     }
 
     // ---- the store, and auto-rotate

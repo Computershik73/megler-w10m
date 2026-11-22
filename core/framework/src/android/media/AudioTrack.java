@@ -24,6 +24,13 @@ public class AudioTrack implements AudioRouting {
     private final int mRate, mChannels, mEncoding, mMode, mBufferBytes, mSession;
     private int mId = -1, mState, mPlayState = PLAYSTATE_STOPPED, mLoopCount, mMarker, mPeriod;
     private float mVolume = 1, mL = 1, mR = 1;
+    /* Android's stream it plays in, whose volume the mixer applies to it (AudioManager: the phone's volumes). */
+    private int mStream = AudioManager.STREAM_MUSIC;
+    private void meglerStream() {
+        if (mId < 0) return;
+        megler.Audio.trackStream(mId, mStream);
+        AudioManager.meglerSounding();
+    }
     private byte[] mStatic; private int mStaticLen;
     private Thread mStaticThread;
     private long mBase;
@@ -34,9 +41,10 @@ public class AudioTrack implements AudioRouting {
         mRate = sampleRate > 0 ? sampleRate : 44100;
         mChannels = AudioFormat.channelCount(channelConfig);
         mEncoding = audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat;
-        mMode = mode; mBufferBytes = bufferSizeInBytes; mSession = sessionId;
+        mMode = mode; mBufferBytes = bufferSizeInBytes; mSession = sessionId; mStream = streamType;
         if (mode == MODE_STREAM) {
             mId = megler.Audio.trackOpen(mRate, mChannels);
+            meglerStream();
             mState = mId >= 0 ? STATE_INITIALIZED : STATE_UNINITIALIZED;
             // As much written ahead as the app asked for, a tenth of a second at least (the track's own until now).
             if (mId >= 0) megler.Audio.trackBuffer(mId, Math.max(mRate / 10, bufferSizeInBytes / Math.max(1, frameBytes())));
@@ -44,7 +52,7 @@ public class AudioTrack implements AudioRouting {
         else { mStatic = new byte[Math.max(0, bufferSizeInBytes)]; mState = STATE_NO_STATIC_DATA; }
     }
     public AudioTrack(AudioAttributes attributes, AudioFormat format, int bufferSizeInBytes, int mode, int sessionId) {
-        this(AudioManager.STREAM_MUSIC, format.getSampleRate() > 0 ? format.getSampleRate() : 44100, format.getChannelMask(), format.getEncoding(), bufferSizeInBytes, mode, sessionId);
+        this(AudioManager.meglerStreamOf(attributes), format.getSampleRate() > 0 ? format.getSampleRate() : 44100, format.getChannelMask(), format.getEncoding(), bufferSizeInBytes, mode, sessionId);
     }
     public static class Builder {
         private AudioAttributes a; private AudioFormat f = new AudioFormat.Builder().build(); private int size = 8192, mode = MODE_STREAM, session;
@@ -132,7 +140,7 @@ public class AudioTrack implements AudioRouting {
     @Override protected void finalize() throws Throwable { try { release(); } finally { super.finalize(); } }
     private void startStatic() {
         if (mStaticThread != null) return;
-        if (mId < 0) { mId = megler.Audio.trackOpen(mRate, mChannels); applyVolume(); }
+        if (mId < 0) { mId = megler.Audio.trackOpen(mRate, mChannels); meglerStream(); applyVolume(); }
         megler.Audio.trackPlay(mId, true);
         final byte[] data = mStatic; final int len = mStaticLen; final int loops = mLoopCount;
         mStaticThread = new Thread(() -> {

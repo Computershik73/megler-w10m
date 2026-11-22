@@ -4682,6 +4682,8 @@ static int run_data(void)
                                          /* And the phone's own settings, one store for every app: defaults, an app's write refused,
                                             auto-rotate and the 24-hour format acted on. */
                                          "phone-settings-store",
+                                         /* And the streams' volumes, the phone's for every app. */
+                                         "stream-volumes",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",

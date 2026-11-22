@@ -2612,6 +2612,7 @@ public class Main extends Activity {
         sslCertificate();
         spellCheckers();
         phoneSettingsStore();
+        streamVolumes();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -13355,6 +13356,28 @@ public class Main extends Activity {
                     + ", on " + free + ", 24h " + h24 + " 12h " + h12 + ", the locale's " + locale + " " + localeHours;
             return rotation == 1 && "24".equals(hours) && sleep == 1800000 && refused && unchanged == 1 && off == 0 && user == 5 && sensor == 4
                     && userPortrait == 1 && free == -1 && h24 && !h12 && locale == null && localeHours;
+        });
+    }
+
+    /*
+     * The streams' volumes, the phone's for every app (AudioManager over the shared store): the maximum until set, any app's
+     * setStreamVolume kept for every app (and read in Settings.System, as Android's audio service writes it there), the
+     * maximum taking the setting out again; volumes are not fixed.
+     */
+    private void streamVolumes() {
+        step("stream-volumes", () -> {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method get = defaults.getMethod("get", String.class);
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM), before = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
+            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, 4, 0);
+            int alarm = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
+            Object kept = get.invoke(null, "volume_alarm");
+            int read = android.provider.Settings.System.getInt(getContentResolver(), "volume_alarm", -1);
+            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, max, 0);
+            Object after = get.invoke(null, "volume_alarm");
+            detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed();
+            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed();
         });
     }
 

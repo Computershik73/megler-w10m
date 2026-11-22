@@ -184,6 +184,16 @@ N(Audio_trackVolume)
     if (t) mg_pcm_volume(t->pcm, c->args[1].f, c->args[2].f);
 }
 
+/* trackStream(id, stream), voiceStream(v, stream): Android's stream (STREAM_*) the track or the sound plays in; streamGain(stream,
+   gain): that stream's volume for every voice of it (the mixer's: ndk/mg_audio.c), as AudioManager sets it. */
+N(Audio_trackStream)
+{
+    track *t = track_of(c->args[0].i);
+    if (t) mg_pcm_stream(t->pcm, c->args[1].i);
+}
+
+N(Audio_streamGain) { mg_audio_stream_gain(c->args[0].i, c->args[1].f); }
+
 N(Audio_trackPosition)
 {
     track *t = track_of(c->args[0].i);
@@ -774,6 +784,14 @@ N(Audio_voiceVolume)
     mg_lock_release(&g_lock);
 }
 
+N(Audio_voiceStream)
+{
+    play *p;
+    mg_lock_acquire(&g_lock);
+    if ((p = play_of(c->args[0].i)) != NULL) mg_voice_set_stream(p->voice, c->args[1].i);
+    mg_lock_release(&g_lock);
+}
+
 N(Audio_voiceRate)
 {
     play *p;
@@ -812,6 +830,9 @@ static const mg_jhle k_audio[] = {
     { "megler/Audio", "trackFlush", NULL, Audio_trackFlush },
     { "megler/Audio", "trackVolume", NULL, Audio_trackVolume },
     { "megler/Audio", "trackPosition", NULL, Audio_trackPosition },
+    { "megler/Audio", "trackStream", NULL, Audio_trackStream },
+    { "megler/Audio", "streamGain", NULL, Audio_streamGain },
+    { "megler/Audio", "voiceStream", NULL, Audio_voiceStream },
     { "megler/Audio", "trackPending", NULL, Audio_trackPending },
     { "megler/Audio", "trackClose", NULL, Audio_trackClose },
     { "megler/Audio", "soundLoad", NULL, Audio_soundLoad },

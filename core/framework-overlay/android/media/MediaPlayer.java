@@ -171,7 +171,13 @@ public class MediaPlayer implements AudioRouting {
         synchronized (mLock) {
             if (mState == COMPLETED) { megler.Audio.decSeek(mDec, 0); resetPosition(0); }
             if (mState != PREPARED && mState != PAUSED && mState != COMPLETED && mState != STARTED) throw new IllegalStateException("start called in state " + mState);
-            if (mTrack < 0 && mRate > 0 && mChannels > 0) { mTrack = megler.Audio.trackOpen(mRate, mChannels); megler.Audio.trackVolume(mTrack, mL, mR); resetPosition(mPosBaseMs); }
+            if (mTrack < 0 && mRate > 0 && mChannels > 0) {
+                mTrack = megler.Audio.trackOpen(mRate, mChannels);
+                megler.Audio.trackVolume(mTrack, mL, mR);
+                // (in its stream, at that stream's volume, the phone's: AudioManager)
+                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); AudioManager.meglerSounding(); }
+                resetPosition(mPosBaseMs);
+            }
             if (mRate > 0 && mChannels > 0 && mTrack < 0) { fail(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_IO); return; }
             if (mState != STARTED) mClockNs = System.nanoTime();
             if (mTrack >= 0) megler.Audio.trackPlay(mTrack, true);
@@ -338,8 +344,10 @@ public class MediaPlayer implements AudioRouting {
     public void setVideoScalingMode(int m) { if (m != 1 && m != 2) throw new IllegalArgumentException("scaling mode"); synchronized (mLock) { mScaling = m; } }
     public void setScreenOnWhilePlaying(boolean b) {}
     public void setWakeMode(Context c, int mode) {}
-    @Deprecated public void setAudioStreamType(int t) {}
-    public void setAudioAttributes(AudioAttributes a) {}
+    /* Android's stream it plays in (setAudioStreamType, setAudioAttributes' usage), music unless said: the volume it plays at. */
+    private volatile int mStream = AudioManager.STREAM_MUSIC;
+    @Deprecated public void setAudioStreamType(int t) { mStream = t; if (mTrack >= 0) megler.Audio.trackStream(mTrack, t); }
+    public void setAudioAttributes(AudioAttributes a) { setAudioStreamType(AudioManager.meglerStreamOf(a)); }
     public void setAudioSessionId(int id) { mSession = id; }
     public int getAudioSessionId() { return mSession; }
     public void setAuxEffectSendLevel(float l) {}
