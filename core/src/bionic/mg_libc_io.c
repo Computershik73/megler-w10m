@@ -2345,6 +2345,54 @@ static gssize g_writev(int fd, const g_iovec *iov, int count)
     return total;
 }
 
+/* preadv and pwritev, and their 64-bit names: readv and writev at an offset, which they leave the file's position as it was. */
+static gssize g_preadv64(int fd, const g_iovec *iov, int count, i64 offset)
+{
+    gssize total = 0;
+    int i;
+    for (i = 0; i < count; i++) {
+        gssize r = mg_fd_pread(fd, iov[i].base, mg_rw_count(iov[i].len), (u64)(offset + total));
+        if (r < 0) return total ? total : -1;
+        total += r;
+        if ((size_t)r < iov[i].len) break;
+    }
+    return total;
+}
+static gssize g_pwritev64(int fd, const g_iovec *iov, int count, i64 offset)
+{
+    gssize total = 0;
+    int i;
+    for (i = 0; i < count; i++) {
+        gssize r = g_pwrite64(fd, iov[i].base, iov[i].len, offset + total);
+        if (r < 0) return total ? total : -1;
+        total += r;
+        if ((size_t)r < iov[i].len) break;
+    }
+    return total;
+}
+static gssize g_preadv(int fd, const g_iovec *iov, int count, goff offset) { return g_preadv64(fd, iov, count, (i64)(gulong)offset); }
+static gssize g_pwritev(int fd, const g_iovec *iov, int count, goff offset) { return g_pwritev64(fd, iov, count, (i64)(gulong)offset); }
+
+/*
+ * vmsplice: the memory given goes into the pipe, or, from a pipe's reading end, what the pipe has comes into it. Linux
+ * moves the pages themselves where it can; a copy is the same to a caller that does not write to them after (with
+ * SPLICE_F_GIFT it promises not to). Anything but a pipe is EBADF, as Linux's. VLC's libvlc.so imports it (issue #28).
+ */
+static gssize g_vmsplice(int fd, const g_iovec *iov, gulong count, unsigned flags)
+{
+    int type;
+    (void)flags;
+    {
+        WITH_FD(fd, o, -1)
+        type = o->type;
+        fd_put(o);
+    }
+    if (type == OBJ_PIPE_W) return g_writev(fd, iov, (int)count);
+    if (type == OBJ_PIPE_R) return g_readv(fd, iov, (int)count);
+    mg_set_errno(GE_BADF);
+    return -1;
+}
+
 i64 mg_fd_seek(int fd, i64 offset, int whence)
 {
     i64 r = -1;
@@ -5295,7 +5343,8 @@ const mg_sym mg_tab_io[] = {
     /* (close_range is for a child about to exec, and no child is started here.) */
     IO("close_range", g_io_nosys),
     IO("tcgetattr", g_io_notty), IO("tcsetattr", g_io_notty), IO("tcdrain", g_io_notty), IO("tcsendbreak", g_io_notty),
-    IO("readv", g_readv), IO("writev", g_writev), IO("lseek", g_lseek), IO("lseek64", g_lseek64),
+    IO("readv", g_readv), IO("writev", g_writev), IO("preadv", g_preadv), IO("pwritev", g_pwritev), IO("preadv64", g_preadv64),
+    IO("pwritev64", g_pwritev64), IO("vmsplice", g_vmsplice), IO("lseek", g_lseek), IO("lseek64", g_lseek64),
     IO("ftruncate", g_ftruncate), IO("ftruncate64", g_ftruncate64), IO("truncate", g_truncate),
     IO("posix_fadvise", g_posix_fadvise), IO("posix_fadvise64", g_posix_fadvise64), IO("posix_fallocate", g_posix_fallocate), IO("fallocate", g_fallocate), IO("fallocate64", g_fallocate64),
     IO("fsync", g_fsync), IO("fdatasync", g_fsync), IO("sync", g_sync),

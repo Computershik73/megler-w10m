@@ -1645,6 +1645,23 @@ static void test_syscall_fds(const char *scratch)
 #endif
     b = 0;
     CHECK(read_(fds[0], &b, 1) == 1 && b == 42);
+    {
+        /* vmsplice into the pipe from two pieces and out of it into one (VLC's libvlc.so imports it, issue #28); anything
+           but a pipe is EBADF. */
+        typedef long (*vmsplice_fn)(int, const void *, unsigned long, unsigned);
+        vmsplice_fn vmsplice_ = (vmsplice_fn)mg_bionic_find("vmsplice");
+        struct { void *base; size_t len; } in[2], out[1];
+        char put[] = "abcdef", got6[8] = { 0 };
+        in[0].base = put;
+        in[0].len = 2;
+        in[1].base = put + 2;
+        in[1].len = 4;
+        out[0].base = got6;
+        out[0].len = 6;
+        say("vmsplice through the pipe");
+        CHECK(vmsplice_ && vmsplice_(fds[1], in, 2, 0) == 6 && vmsplice_(fds[0], out, 1, 0) == 6 && !memcmp(got6, "abcdef", 6));
+        CHECK(vmsplice_ && ep >= 0 && vmsplice_(ep, in, 1, 0) == -1);
+    }
     if (ep >= 0) close_(ep);
     close_(fds[0]);
     close_(fds[1]);
@@ -4018,6 +4035,27 @@ static u32 guest_stat_mode(const void *st)
     return mode;
 }
 
+/* search.h's callbacks for test_libc_odds: ints compared, a walk's order noted, the keys handed back counted. */
+static int by_int_key(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    return x < y ? -1 : x > y;
+}
+static char g_walked[64];
+static int g_walk_depth, g_keys_freed;
+static void note_walk(const void *node, int visit, int level)
+{
+    size_t n = strlen(g_walked);
+    /* In order: a node at its postorder visit (1) or as a leaf (3). */
+    if ((visit == 1 || visit == 3) && n + 3 < sizeof(g_walked)) snprintf(g_walked + n, sizeof(g_walked) - n, "%d,", **(int *const *)node);
+    if (level > g_walk_depth) g_walk_depth = level;
+}
+static void key_freed(void *key)
+{
+    (void)key;
+    g_keys_freed++;
+}
+
 static void test_libc_odds(void)
 {
     const u32 *size = (const u32 *)mg_bionic_find("__page_size"), *shift = (const u32 *)mg_bionic_find("__page_shift");
@@ -4219,6 +4257,93 @@ static void test_libc_odds(void)
                 CHECK(z && gusable(z) == (size_t)align);
                 if (z) memset(z, 0, gusable(z));
                 gfree(z);
+            }
+        }
+    }
+    /*
+     * search.h's tree, list and queue, and the 48-bit generator's array forms, which VLC's libvlc.so imports (KMPlayer
+     * ended at its start, issue #28): keys added once and found, the node's first word the key, a walk in order with the
+     * depths, one deleted from the middle and the root, the rest destroyed with each key handed back; lfind, lsearch
+     * adding at the end; insque and remque; erand48, nrand48 and jrand48 on the caller's state as drand48 steps its own.
+     */
+    {
+        typedef int (*cmp_fn)(const void *, const void *);
+        typedef void *(*tsearch_fn)(const void *, void **, cmp_fn);
+        typedef void (*twalk_fn)(const void *, void (*)(const void *, int, int));
+        typedef void (*tdestroy_fn)(void *, void (*)(void *));
+        typedef void *(*lfind_fn)(const void *, void *, size_t *, size_t, cmp_fn);
+        typedef void (*insque_fn)(void *, void *);
+        typedef void (*remque_fn)(void *);
+        typedef long (*rand48_fn)(unsigned short *);
+        typedef void (*srand48_fn)(long);
+        typedef long (*lrand48_fn)(void);
+        tsearch_fn tsearch_ = (tsearch_fn)mg_bionic_find("tsearch"), tfind_ = (tsearch_fn)mg_bionic_find("tfind");
+        tsearch_fn tdelete_ = (tsearch_fn)mg_bionic_find("tdelete");
+        twalk_fn twalk_ = (twalk_fn)mg_bionic_find("twalk");
+        tdestroy_fn tdestroy_ = (tdestroy_fn)mg_bionic_find("tdestroy");
+        lfind_fn lfind_ = (lfind_fn)mg_bionic_find("lfind"), lsearch_ = (lfind_fn)mg_bionic_find("lsearch");
+        insque_fn insque_ = (insque_fn)mg_bionic_find("insque");
+        remque_fn remque_ = (remque_fn)mg_bionic_find("remque");
+        rand48_fn nrand48_ = (rand48_fn)mg_bionic_find("nrand48"), jrand48_ = (rand48_fn)mg_bionic_find("jrand48");
+        srand48_fn srand48_ = (srand48_fn)mg_bionic_find("srand48");
+        lrand48_fn lrand48_ = (lrand48_fn)mg_bionic_find("lrand48"), mrand48_ = (lrand48_fn)mg_bionic_find("mrand48");
+        static int keys[] = { 50, 30, 70, 20, 40, 60, 80, 30 };
+        int probe = 40, absent = 45, i, list[8] = { 5, 6, 7 }, add = 9;
+        size_t count = 3;
+        void *root = NULL, *node;
+        struct q { struct q *next, *prev; } a, b, c;
+        say("search.h: tsearch, tfind, tdelete, twalk, tdestroy, lfind, lsearch, insque, remque; erand48's kin on the caller's state");
+        CHECK(tsearch_ && tfind_ && tdelete_ && twalk_ && tdestroy_ && lfind_ && lsearch_ && insque_ && remque_ && mg_bionic_find("erand48")
+              && nrand48_ && jrand48_ && srand48_ && lrand48_ && mrand48_ && mg_bionic_find("seed48") && mg_bionic_find("lcong48"));
+        if (tsearch_ && tfind_ && tdelete_ && twalk_ && tdestroy_ && lfind_ && lsearch_ && insque_ && remque_ && nrand48_ && jrand48_
+            && srand48_ && lrand48_ && mrand48_) {
+            for (i = 0; i < 8; i++) {
+                node = tsearch_(&keys[i], &root, by_int_key);
+                /* The second 30 finds the first's node. */
+                CHECK(node && *(int **)node == (i == 7 ? &keys[1] : &keys[i]));
+            }
+            node = tfind_(&probe, &root, by_int_key);
+            CHECK(node && *(int **)node == &keys[4] && !tfind_(&absent, &root, by_int_key) && !tfind_(&probe, NULL, by_int_key));
+            g_walked[0] = 0;
+            g_walk_depth = 0;
+            twalk_(root, note_walk);
+            CHECK(!strcmp(g_walked, "20,30,40,50,60,70,80,") && g_walk_depth == 2);
+            /* 30 (two children) and then 50, the root: what is left still in order, each found. */
+            CHECK(tdelete_(&keys[1], &root, by_int_key) != NULL && !tfind_(&keys[1], &root, by_int_key));
+            CHECK(tdelete_(&keys[0], &root, by_int_key) != NULL && root && !tdelete_(&absent, &root, by_int_key));
+            g_walked[0] = 0;
+            twalk_(root, note_walk);
+            CHECK(!strcmp(g_walked, "20,40,60,70,80,"));
+            g_keys_freed = 0;
+            tdestroy_(root, key_freed);
+            CHECK(g_keys_freed == 5);
+            CHECK(lfind_(&list[1], list, &count, sizeof(int), by_int_key) == &list[1] && !lfind_(&add, list, &count, sizeof(int), by_int_key) && count == 3);
+            CHECK(lsearch_(&add, list, &count, sizeof(int), by_int_key) == &list[3] && count == 4 && list[3] == 9);
+            CHECK(lsearch_(&list[0], list, &count, sizeof(int), by_int_key) == &list[0] && count == 4);
+            insque_(&a, NULL);
+            insque_(&c, &a);
+            insque_(&b, &a);
+            CHECK(a.next == &b && b.next == &c && c.prev == &b && b.prev == &a && !c.next && !a.prev);
+            remque_(&b);
+            CHECK(a.next == &c && c.prev == &a);
+            {
+                /* srand48(7) makes the state {0x330E, 7, 0}: the same three shorts stepped by nrand48 and jrand48 give lrand48's and mrand48's. */
+                unsigned short x[3] = { 0x330E, 7, 0 }, y[3] = { 0x330E, 7, 0 };
+                long n1, n2, j1;
+                srand48_(7);
+                n1 = lrand48_();
+                n2 = mrand48_();
+                CHECK(nrand48_(x) == n1 && jrand48_(x) == n2 && n1 >= 0);
+                j1 = jrand48_(y);
+                CHECK(((u32)j1 >> 1) == (u32)n1 && (x[0] != y[0] || x[1] != y[1]));
+            }
+            {
+                /* tempnam: a name with the prefix and ten characters after it, in memory the app frees. */
+                typedef char *(*tempnam_fn)(const char *, const char *);
+                tempnam_fn tempnam_ = (tempnam_fn)mg_bionic_find("tempnam");
+                char *t = tempnam_ ? tempnam_("/data/local/tmp", "vlc") : NULL;
+                CHECK(t && strstr(t, "/vlc") && strlen(strstr(t, "/vlc")) == 14);
+                if (t) mg_g_free(t);
             }
         }
     }
