@@ -1139,7 +1139,7 @@ static char g_pick_heard[1024];
 static volatile i32 g_picks;
 static const char *const g_pick_script[] = { "photo.png", "photo.png doc.pdf", "photo.png", "photo.png", "-", "doc.pdf",
                                              "IMG_20261111_120000.jpg", "IMG_20261111_120001.jpg", "VID_20261111_120002.mp4", "photo.png",
-                                             "turned.jpg" };
+                                             "turned.jpg", "dir:Documents/Picked" };
 
 typedef struct pick_job {
     unsigned id;
@@ -1244,7 +1244,15 @@ static MG_HOSTCB void pick_answer(void *arg)
     for (word = copy; strcmp(script, "-") && word && *word && n < 4; word = space ? space + 1 : NULL) {
         space = strchr(word, ' ');
         if (space) *space = 0;
-        if (write_pick_file(job->folder, word)) names[n++] = word;
+        if (!strncmp(word, "dir:", 4)) {
+            /* A folder the user picked (MEGLER_PICK_FOLDER): made in the app's shared storage, and its path there the answer. */
+            char *guest = mg_sprintf("/sdcard/%s", word + 4), *host = mg_fs_host_path(guest);
+            if (host && mg_path_mkdirs(host)) names[n++] = word + 4;
+            free(guest);
+            free(host);
+        } else if (write_pick_file(job->folder, word)) {
+            names[n++] = word;
+        }
     }
     megler_pick_done(job->id, strcmp(script, "-") ? MEGLER_PICK_OK : MEGLER_PICK_CANCELED, n, names);
     if (hides) {
@@ -1265,8 +1273,8 @@ static MEGLER_CB bool system_pick(void *user, const megler_pick_request *r)
     mg_strlcpy(types, r->types, sizeof(types));
     for (i = 0; types[i]; i++)
         if (types[i] == '\n') types[i] = types[i + 1] ? ',' : 0;
-    snprintf(g_pick_heard + n, sizeof(g_pick_heard) - n, "%d %s %c%d s%d d%d q%d;", r->kind, types, r->multiple ? 'm' : 'o', r->max, r->start,
-             r->duration_s, r->quality);
+    snprintf(g_pick_heard + n, sizeof(g_pick_heard) - n, "%d %s %c%d s%d d%d q%d%s%s;", r->kind, types, r->multiple ? 'm' : 'o', r->max, r->start,
+             r->duration_s, r->quality, r->initial && r->initial[0] ? " i" : "", r->initial ? r->initial : "");
     job = (pick_job *)calloc(1, sizeof(*job));
     if (!job) return false;
     job->id = r->id;
@@ -5628,10 +5636,10 @@ static int run_wifi(void)
 static int run_pickers(void)
 {
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
-                                         "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused" };
+                                         "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
-                                "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;";
+                                "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;";
     char text[160];
     int at = -1, i, asked, stop, made, started, result, resume;
     expect_line("I/PickersTest: onCreate", &at, 120);
@@ -5671,9 +5679,16 @@ static int run_pickers(void)
     CHECK(find_line("I/MeglerPickers: request 9 (android.media.action.VIDEO_CAPTURE of video/mp4): RESULT_OK, the video (.mp4) written to the app's file: URI", 0) >= 0);
     CHECK(find_line("I/MeglerPickers: request 10 (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
     CHECK(find_line("W/MeglerPickers: a picked file opened to write (mode w): refused", 0) >= 0);
+    /* The folder (ACTION_OPEN_DOCUMENT_TREE): asked as a folder opening where the app said, answered as a folder, given as a
+       tree of the external storage provider -- its name said nowhere of Megler's. */
+    CHECK(find_line("java: the app asks for the phone's picker (request 12): a folder, opening in one it names", 0) >= 0);
+    CHECK(find_line("java: the phone's answer to request 12: a folder", 0) >= 0);
+    CHECK(find_line("I/MeglerPickers: request 12 (android.intent.action.OPEN_DOCUMENT_TREE of a folder): RESULT_OK, a folder of the phone's storage, "
+                    "as a tree of com.android.externalstorage.documents, to megler.test.pickers.Main (request code 21)", 0) >= 0);
     mg_lock_acquire(&g_log_lock);
     for (i = 0; i < g_nlines; i++)
-        if ((strstr(g_lines[i], "java: ") || strstr(g_lines[i], "/MeglerPickers: ")) && (strstr(g_lines[i], "photo.png") || strstr(g_lines[i], "doc.pdf") || strstr(g_lines[i], "IMG_") || strstr(g_lines[i], "VID_"))) {
+        if ((strstr(g_lines[i], "java: ") || strstr(g_lines[i], "/MeglerPickers: ")) && (strstr(g_lines[i], "photo.png") || strstr(g_lines[i], "doc.pdf") || strstr(g_lines[i], "IMG_") || strstr(g_lines[i], "VID_")
+                                                                                     || strstr(g_lines[i], "Picked"))) {
             say("  a line that names a picked file: %s", g_lines[i]);
             g_failed++;
         }

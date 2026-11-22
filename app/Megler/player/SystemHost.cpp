@@ -5,6 +5,7 @@
 #include "library/PhoneAppsList.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/StorageHost.h"
 
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
@@ -197,6 +198,21 @@ void attach(Hooks hooks) {
     gDispatcher = winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread().Dispatcher();
     gHooks = std::move(hooks);
     pickerHost::attach(gDispatcher);
+    // A folder picked for an app (ACTION_OPEN_DOCUMENT_TREE) is found among the storage's links, or added as one.
+    pickerHost::setStorage(
+        [] {
+            std::vector<pickerHost::LinkedFolder> l;
+            for (const StorageHost::Link& link : StorageHost::shared().links())
+                if (link.answers && !link.path.empty()) l.push_back({link.name, widen(link.path)});
+            return l;
+        },
+        [](winrt::Windows::Storage::StorageFolder const& folder) {
+            const std::vector<std::string> names = StorageHost::shared().namesFor(narrow(std::wstring(folder.Name())));
+            if (names.empty()) return std::string();
+            const std::string name = names.back(), why = StorageHost::shared().add(folder, name);
+            if (!why.empty()) shellLog::write("picker: the folder picked could not be added to Android's storage: " + why);
+            return why.empty() ? name : std::string();
+        });
 }
 
 megler_system_host callbacks() {

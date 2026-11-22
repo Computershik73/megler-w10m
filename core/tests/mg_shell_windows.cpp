@@ -1401,6 +1401,29 @@ void testPicker(const std::wstring& root) {
     check(pickerHost::thunk(nullptr, &r) && pickAnswer(10, done) && done.status == MEGLER_PICK_CANCELED, "pick-cancel answers as the user backing out");
     r.id = 11;
     check(!pickerHost::thunk(nullptr, &r), "with no flag and no window to show a picker over, the thunk answers false at once");
+
+    // A folder (MEGLER_PICK_FOLDER, ACTION_OPEN_DOCUMENT_TREE): its path in Android's storage, found among the links -- a link's
+    // own folder, one within it, letters of either case, a link's path given with a backslash at its end -- and none for a
+    // folder beside a link whose name begins alike, or in no link. The flag pick-folder-<path> answers a folder's request in
+    // the user's place ('~' for '/'), and a file's flag does not.
+    const std::vector<pickerHost::LinkedFolder> links = {{"Music", L"C:\\Users\\Someone\\Music"}, {"Notes", L"D:\\Work\\notes\\"}};
+    check(pickerHost::pathInStorage(L"C:\\Users\\Someone\\Music", links) == "Music", "a link's own folder is the link's name");
+    check(pickerHost::pathInStorage(L"c:\\users\\someone\\music\\Live 2020\\Set", links) == "Music/Live 2020/Set", "a folder within a link: the link's name and the parts below it");
+    check(pickerHost::pathInStorage(L"D:\\Work\\notes\\a", links) == "Notes/a", "a link's path with a backslash at its end");
+    check(pickerHost::pathInStorage(L"C:\\Users\\Someone\\Musical", links).empty(), "a folder beside a link's, its name beginning alike, is in none");
+    check(pickerHost::pathInStorage(L"E:\\Other", links).empty(), "a folder in no link is in none");
+    files::write(flags + L"\\pick-folder-Documents~Picked", "");
+    r.id = 12;
+    r.kind = MEGLER_PICK_FOLDER;
+    r.types = "";
+    r.initial = "Documents";
+    check(pickerHost::thunk(nullptr, &r) && pickAnswer(12, done) && done.status == MEGLER_PICK_OK && done.names.size() == 1 && done.names[0] == "Documents/Picked" &&
+              !files::exists(flags + L"\\pick-folder-Documents~Picked"),
+          "pick-folder-Documents~Picked answers a folder's request with Documents/Picked, and goes");
+    files::write(flags + L"\\pick-file-doc.pdf", "");
+    r.id = 13;
+    check(!pickerHost::thunk(nullptr, &r) && files::exists(flags + L"\\pick-file-doc.pdf"), "a pick-file- flag answers no folder's request");
+    files::remove(flags + L"\\pick-file-doc.pdf");
     pickerHost::setFlagSource(L"");
 }
 
