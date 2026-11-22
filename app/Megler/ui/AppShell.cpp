@@ -496,8 +496,12 @@ void AppShell::selectTab(int tab) {
 
 void AppShell::poll() {
     try {
-        if (!stacks_.empty()) currentStack().pages.back()->refresh();
-        refreshChrome();
+        // Under the screen saver one of Megler's own pages is not looked at: it is not refreshed (it is again, and its chrome,
+        // the moment the saver goes: AppShell::refreshChrome through the saver's word). The player's refresh goes on: it
+        // follows the app it starts, whose first picture takes the saver away.
+        const bool covered = saver_ && saver_->shown() && !stacks_.empty() && !currentStack().pages.back()->fullScreen();
+        if (!stacks_.empty() && !covered) currentStack().pages.back()->refresh();
+        if (!covered) refreshChrome();
         updateDisplayRequest();
         updateScreenSaver();
         platform::sampleMemory();
