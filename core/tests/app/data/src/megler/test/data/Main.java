@@ -7978,6 +7978,27 @@ public class Main extends Activity {
             detail = "a field of " + field.getType().getName() + " holding " + held + ", getInstrumentation " + given;
             return field.getType() == android.app.Instrumentation.class && held instanceof android.app.Instrumentation && given == held;
         });
+        // The app's Context made as Google Play's PairIP makes it before the Application exists (com.pairip.InitContextProvider):
+        // ActivityThread's hidden mBoundApplication, its AppBindData's `info` (a LoadedApk), and ContextImpl.createAppContext with
+        // the two, all by reflection: a Context of the app's package. The field was not there (NoSuchFieldException), and
+        // PairIP's startup program ran with no Context (DevCheck, Knowunity).
+        step("activity-thread-bound-context", () -> {
+            Class<?> at = Class.forName("android.app.ActivityThread"), loaded = Class.forName("android.app.LoadedApk");
+            Object thread = at.getMethod("currentActivityThread", (Class<?>[]) null).invoke(null);
+            java.lang.reflect.Field bound = at.getDeclaredField("mBoundApplication");
+            bound.setAccessible(true);
+            java.lang.reflect.Field info = Class.forName("android.app.ActivityThread$AppBindData").getDeclaredField("info");
+            info.setAccessible(true);
+            java.lang.reflect.Method create = Class.forName("android.app.ContextImpl").getDeclaredMethod("createAppContext", at, loaded);
+            create.setAccessible(true);
+            Object data = bound.get(thread), apk = data != null ? info.get(data) : null;
+            Object made = create.invoke(null, thread, apk);
+            detail = "bound " + data + ", info " + apk + ", context " + made
+                    + (made instanceof android.content.Context ? " of " + ((android.content.Context) made).getPackageName() : "");
+            return apk != null && loaded.isInstance(apk) && made instanceof android.content.Context
+                    && getPackageName().equals(((android.content.Context) made).getPackageName())
+                    && getPackageName().equals(loaded.getMethod("getPackageName").invoke(apk));
+        });
         // The hidden ServiceManager, which Shizuku's SystemServiceHelper reaches by reflection for the system's binders (Sui asks it
         // for "package"): there (Morphe Manager ended at its start without the class), the platform's own services each a binder
         // that stands for it -- the same one each time, its interface's descriptor, alive, every transaction refused; the

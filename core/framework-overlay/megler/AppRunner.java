@@ -206,6 +206,8 @@ public final class AppRunner {
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
+        // Bound to the app, as handleBindApplication first sets mBoundApplication: what PairIP's factory reads (ActivityThread).
+        android.app.ActivityThread.meglerBound(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader);
         installComponentFactory();
         ContextImpl base = ContextImpl.app();
         // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:

@@ -19,6 +19,11 @@
 // process is bound, before the Application is made, with peekPackageInfo and getPackageInfoNoCheck answering from them:
 // Mir Pay's protection library reads mBoundApplication.info.mClassLoader through JNI in its JNI_OnLoad, from
 // attachBaseContext, and without the field its JNI_OnLoad answered -1206 (0.1.0.766).
+// Set early too (meglerBound), Android's hidden record of what the process was bound to (AppBindData, its LoadedApk in `info`),
+// set before the app's component factory is made, as handleBindApplication sets it: Google Play's PairIP
+// (com.pairip.InitContextProvider) makes the app's Context from it with ContextImpl.createAppContext, by reflection, in the
+// factory's static initialiser, before the Application exists. The field was not there (NoSuchFieldException), and
+// PairIP's startup program ran with no Context (DevCheck, Knowunity; issue 20).
 package android.app;
 
 /** The hidden ActivityThread apps reach by reflection for the process's Application (ActivityThread.currentApplication() and
@@ -123,6 +128,22 @@ public final class ActivityThread {
     }
     /** Android's: the LoadedApk for an ApplicationInfo; the process's own package is the one it has (no other is made here). */
     public final LoadedApk getPackageInfoNoCheck(android.content.pm.ApplicationInfo ai) { return ai != null ? peekPackageInfo(ai.packageName, true) : null; }
+    /**
+     * Megler: the process bound early, before the app's component factory is made, as handleBindApplication sets
+     * mBoundApplication first thing: Google Play's PairIP (com.pairip.InitContextProvider) makes the app's Context from it
+     * with ContextImpl.createAppContext, by reflection, in the factory's static initialiser, before the Application exists
+     * (DevCheck, Knowunity; issue 20). Its LoadedApk has the class loader of the APK alone; meglerBind gives the whole one.
+     */
+    public static void meglerBound(android.content.pm.ApplicationInfo ai, String processName, ClassLoader loader) {
+        ActivityThread t = sCurrentActivityThread;
+        LoadedApk info = new LoadedApk(t, ai, loader, loader, null, null);
+        AppBindData data = new AppBindData();
+        data.info = info;
+        data.processName = processName;
+        data.appInfo = ai;
+        synchronized (t.mPackages) { t.mPackages.put(ai.packageName, new java.lang.ref.WeakReference<>(info)); }
+        t.mBoundApplication = data;
+    }
 
     public static ActivityThread currentActivityThread() { return sCurrentActivityThread; }
     public static Application currentApplication() { ActivityThread t = sCurrentActivityThread; return t != null ? t.mInitialApplication : null; }

@@ -4435,6 +4435,9 @@ static int run_data(void)
                                          "activity-thread-bound-application",
                                          /* And its Instrumentation in the hidden mInstrumentation, which TikTok Lite's "mini" app replaces. */
                                          "activity-thread-instrumentation",
+                                         /* And the app's Context as Google Play's PairIP makes it before the Application exists:
+                                            mBoundApplication's LoadedApk and ContextImpl.createAppContext, by reflection. */
+                                         "activity-thread-bound-context",
                                          /* And the hidden ServiceManager, the platform's services each a binder that refuses every
                                             transaction and any other name a service that is not there, as Shizuku's SystemServiceHelper
                                             asks it (Morphe Manager ended at its start without the class); and its "window" cast to
