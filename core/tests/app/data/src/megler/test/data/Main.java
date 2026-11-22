@@ -2498,6 +2498,7 @@ public class Main extends Activity {
         permissionScreens();
         fragmentOptionsMenu();
         keyChainAuthorities();
+        layerGravity();
         exportedDefault();
         systemUiSame();
         secondPass();
@@ -12794,6 +12795,31 @@ public class Main extends Activity {
             detail = "connection " + connection + ", service " + (service != null) + ", " + system.size() + " system, " + user.size() + " user, the first " + first + ": "
                     + (cert != null ? cert.getSubjectX500Principal() : null);
             return service != null && system.size() > 100 && user.isEmpty() && first.startsWith("system:") && cert != null && contains && !outside;
+        });
+    }
+
+    /*
+     * A layer-list's layers placed as Android's LayerDrawable places them: one of a size of its own and no gravity at the start
+     * and top of what its insets leave (Android's Settings' tiles: a 24 dp glyph inset 6 dp at the start and top of a 36 dp
+     * circle, in its middle), one with a gravity by it, one sized along one axis filling the other, one of no size filling it.
+     */
+    private void layerGravity() {
+        step("layer-gravity", () -> {
+            android.graphics.drawable.LayerDrawable d = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
+                new android.graphics.drawable.ColorDrawable(0xff0000ff), new android.graphics.drawable.ColorDrawable(0xffffffff),
+                new android.graphics.drawable.ColorDrawable(0xff00ff00), new android.graphics.drawable.ColorDrawable(0xffff0000) });
+            d.setLayerInset(1, 6, 6, 0, 0);
+            d.setLayerSize(1, 24, 24);
+            d.setLayerInset(2, 6, 6, 0, 0);
+            d.setLayerSize(2, 24, 24);
+            d.setLayerGravity(2, android.view.Gravity.CENTER);
+            d.setLayerWidth(3, 10);
+            d.setBounds(0, 0, 36, 36);
+            android.graphics.Rect fill = d.getDrawable(0).getBounds(), glyph = d.getDrawable(1).getBounds(), centred = d.getDrawable(2).getBounds(),
+                                   column = d.getDrawable(3).getBounds();
+            detail = "fill " + fill + " glyph " + glyph + " centred " + centred + " column " + column;
+            return fill.equals(new android.graphics.Rect(0, 0, 36, 36)) && glyph.equals(new android.graphics.Rect(6, 6, 30, 30))
+                    && centred.equals(new android.graphics.Rect(9, 9, 33, 33)) && column.equals(new android.graphics.Rect(0, 0, 10, 36));
         });
     }
 

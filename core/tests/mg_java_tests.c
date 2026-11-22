@@ -4592,6 +4592,9 @@ static int run_data(void)
                                          /* And KeyChain's service, the Android root's authorities as Settings' Trusted credentials
                                             lists them. */
                                          "keychain-authorities",
+                                         /* And a layer-list's layers placed by Android's gravity (Settings' tiles' glyphs in the
+                                            middle of their circles). */
+                                         "layer-gravity",
                                          /* And a component exported by Android's default: a filter and no android:exported. */
                                          "exported-default",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
