@@ -5000,7 +5000,12 @@ platform's own (`J.platform_app`, `megler.Native.platformApp()`):
   (`core/framework/gen-src`: `INotificationManager`, `IBackupManager`,
   `IConnectivityManager`...) gives its place to the platform's
   (`mg_dvm_fill_empty_interfaces`, 102 of them), or the platform's own Stub and Proxy
-  were called through the empty one.
+  were called through the empty one. And a hidden class Megler's has only as such a
+  stand-in -- abstract, with no instance field, which nothing can make -- gives its place
+  to the platform's where that is a class that is not abstract (`PasswordMetrics`,
+  `RecurrenceRule`, `RemoteCallback`, `NetworkTemplate`, `Fingerprint`...: ten of those
+  Settings names): its password screen read the fields of a `PasswordMetrics` that
+  `computeForPassword` answered null for.
 - **The system's services in its own process.** The service manager gives it a binder
   for every name (`megler.PlatformInterfaces.binder`), whose local interface is made for
   whatever interface the platform's code asks it for: a `java.lang.reflect.Proxy` whose
