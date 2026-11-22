@@ -7,13 +7,19 @@ debugger -- over Wi-Fi and over USB, while at least one Android app is open.
 
 ## What a developer does
 
-- **Turns it on.** Megler's Settings, Developer options, "Android debugging", off unless the user turns it on, as
-  Android's USB debugging is. Until the switch is in the shell, the file `adb\enabled` in Megler's shared folder (the
-  publisher cache's `shared`) is the switch; its text says where the daemon listens: `wifi` (every interface, the
-  default) or `usb` (127.0.0.1 alone, for IP over USB and a PC's own adb). For one app the flag `adbd` (a file in its
-  LocalState\flags) turns it on as well, for trying.
-- **Wi-Fi.** `adb connect <the phone's address>:5555`. The first time, Megler asks "Allow debugging from this
-  computer?" with the key's fingerprint; with Allow, the key is kept and not asked about again.
+- **Turns it on as on a phone**, in Android's own Settings, which Megler carries (AOSP Settings 9, `com.android.settings`):
+  System > About phone, Build number tapped seven times, then System > Developer options > USB debugging. Off until the
+  user turns it on. The one switch covers both ways in, the network and IP over USB (Settings 9 has no "Wireless
+  debugging"; that came with Android 11). Developer options' "Revoke USB debugging authorizations" forgets every
+  computer allowed.
+- **Learns where to connect.** The port is always 5555. The address is the phone's on its Wi-Fi: Windows' own Settings
+  (Wi-Fi, the network's properties), or Android's Settings > About phone > Status > IP address where Megler's
+  framework fills it in. Megler's shell will say it as well (phase 2: when the daemon begins to listen, a notice of the
+  shell's with `adb connect <address>:5555`); meanwhile the log of the app says it ("adb: USB debugging is on: listening
+  on port 5555").
+- **Wi-Fi.** `adb connect <the phone's address>:5555`. The first time, Megler asks "Allow USB debugging?" with the key's
+  fingerprint, as Android's SystemUI does: Always allow (the key kept, not asked about again, in any app), Allow once,
+  or Don't allow.
 - **USB, Windows 10 Mobile.** Once on the PC, as an administrator, an entry for IP over USB and a restart of its
   service (below); then `adb connect 127.0.0.1:5556`, or nothing at all with port 5555 (adb finds it as an emulator).
 - **Desktop Windows.** `adb connect 127.0.0.1:5555` on the same PC (with Windows' loopback rule for packaged apps,
@@ -42,10 +48,22 @@ registers (phase 2), on a thread attached for it, never holding the daemon's con
 Several Android apps can be open at once, each in its own Windows process: Megler, or the app's own package
 (`MeglerApp.<package>`, docs/PER-APP-PACKAGES.md). What they all reach is the shared folder. So:
 
-- **Every app process starts the daemon** where it is on (the switch above), at `megler_run` (run/mg_run.c), after the
-  app's files are set up and before its driver starts.
-- **One of them holds the port.** Each tries to listen on 5555 (`SO_EXCLUSIVEADDRUSE` on Windows: no other process may
-  take the port from under it). The one whose bind succeeds is the *holder*; the others are *followers* and try again
+- **Every app process starts the daemon** at `megler_run` (run/mg_run.c), after the app's files are set up and before
+  its driver starts. It listens only while USB debugging is on.
+- **The switch is one for every process.** Android keeps Settings.Global in one store that every process reads, and
+  tells a ContentObserver of any process of a change. Megler kept an app's settings in its own process, in memory
+  (`android/provider/Settings.java`'s table), nothing shared and nothing told: Settings' switch would have been
+  Settings' alone. So the phone's own switches -- `adb_enabled` and `development_settings_enabled` -- are kept in the
+  apps folder every package of Megler's shares (`megler_run_config.apps_dir`, `global-settings.ini`, name=value lines,
+  written whole and renamed into place), read from there each time they are asked for, and written only by an app of the
+  platform's own (Android's Settings: `megler.Native.platformApp`), any other app being refused as Android refuses it
+  (SecurityException, WRITE_SECURE_SETTINGS). A write tells the writing process's observers and its daemon at once
+  (`megler.Native.adbSettingsChanged`); the daemon of every other process looks at the file every half second (its size
+  and time; a read only when they changed), and the observers of another process are told within a second by a watcher
+  that the first observer of one of those settings starts. Switched off, the port is let go and every connection ended.
+- **One of them holds the port.** Each tries to listen on 5555 (Winsock refuses a second bind of a port without
+  SO_REUSEADDR, which the daemon never sets; `SO_EXCLUSIVEADDRUSE` would also keep a process that sets it from taking the
+  port: the host layer has no such option yet). The one whose bind succeeds is the *holder*; the others are *followers* and try again
   every two seconds, so when the holder's process ends (the user closed that app, Windows suspended and ended it) a
   follower takes the port within two seconds. adb's server reconnects to a device it was told to `connect` to, so the
   developer sees the device go `offline` and come back.
@@ -117,13 +135,16 @@ from it unless the package is exempted. `CheckNetIsolation.exe LoopbackExempt -a
 administrator, once) exempts it for its own connections out, which docs/XBOX.md uses; for connections *in* (adb.exe to
 Megler's 5555) Windows wants `CheckNetIsolation.exe LoopbackExempt -is -n=<family>` running meanwhile, which is a
 debugging tool's way. Whether the first suffices for a server on this Windows is to be tried with an installed
-package (not done here: no package in this round). Connections from another machine on the network are not loopback
-and need nothing of this, only Windows Firewall's question, which Windows asks the first time the app listens.
-The tests' own program is no app container, and adb.exe reaches it on 127.0.0.1 with nothing (below, "Proven").
+package (not done here: no package in this round). Each of Megler's packages is a container of its own, and the port
+may be held by any app's (MeglerApp.<package>_7p434m16tbgc6 as well as Megler_7p434m16tbgc6): each needs it. On this
+PC (2026-11-22) Megler 0.1.0.699 and six apps' packages are installed and none is exempted. Connections from another
+machine on the network are not loopback and need nothing of this, only Windows Firewall's question, which Windows asks
+the first time the app listens. The tests' own program is no app container, and adb.exe reaches it on 127.0.0.1 with
+nothing (below, "What was built").
 
 ## Authorization
 
-No service is given before the host is authorized, and nothing listens unless the user turned debugging on.
+No service is given before the host is authorized, and nothing listens unless the user turned USB debugging on.
 
 - **adb's RSA keys** (the way of `adb connect` and of USB). After the host's `CNXN` the daemon sends `AUTH TOKEN` with
   20 random bytes (`mg_random`); the host signs it with its key (`~/.android/adbkey`, RSA 2048) and sends `AUTH
@@ -131,18 +152,24 @@ No service is given before the host is authorized, and nothing listens unless th
   it keeps, and sends its own `CNXN` when one fits. When none does, it sends a new token; the host, out of keys, sends
   `AUTH RSAPUBLICKEY` with its public key (adb's own format: the modulus' length in words, n0inv, the modulus, R^2 mod
   n, the exponent, little-endian words, in base64, then " user@host"). The daemon asks the user, once at a time, with
-  the key's fingerprint (MD5 of the decoded key, as Android shows it); Allow keeps the key, Don't allow leaves the
-  connection unauthorized (adb says so). Nothing is asked again for the same key within a connection.
-- **Where the keys are**: `<shared>\adb\adb_keys`, one line each as Android's `/data/misc/adb/adb_keys`, shared by every
-  Megler package, so a key allowed in one app is allowed in all. The shared folder outside `sdcard` is no guest path:
-  an app's Java code cannot reach it through the file system. (An app's native code runs in the same process as the
-  core and could reach anything the process can; Megler does not defend against the app it runs.)
-- **The question** is the shell's: `megler_system_host.adb_key` (megler.h), which the shell answers with its own
-  dialog over the app (`systemHost::askUser`, as Megler's permission questions are asked), waiting on a thread of the
-  daemon's. With no shell to ask (the field left NULL) the key is refused. Megler's Settings will list the allowed keys
-  and revoke them (Android's "Revoke USB debugging authorizations"): deleting the file does that meanwhile.
-- **Rate**: a host whose signatures fail waits a second before its next token, as adbd does, and a key refused by the
-  user is not asked about again for a minute.
+  the key's fingerprint (MD5 of the decoded key, as Android shows it). Nothing is asked again for the same key within a
+  connection; a key not allowed leaves the connection unauthorized (adb says so).
+- **Where the keys are**: `<shared>\adb\adb_keys` (the shared storage's folder, `megler_config.storage_dir`), one line
+  each as Android's `/data/misc/adb/adb_keys`, shared by every Megler package, so a key allowed in one app is allowed in
+  all. That folder outside `sdcard` is no guest path: an app's Java code cannot reach it through the file system. (An
+  app's native code runs in the same process as the core and could reach anything the process can; Megler does not
+  defend against the app it runs.)
+- **The question** is Megler's, as Android's is SystemUI's: `megler_system_host.adb_key` (megler.h), which the shell
+  answers with its own dialog over the app (`systemHost::askUser`, as Megler's permission questions are asked; shell's
+  player/SystemHost.cpp, adbKeyThunk): "Allow USB debugging?", "The computer's RSA key fingerprint is: AB:CD:...", the
+  name the computer gave, and three buttons for Android's dialog and its check box -- Always allow (kept), Allow once
+  (this connection), Don't allow. It waits on a thread of the daemon's. With no shell to ask the key is refused.
+- **Revoking**: Developer options' "Revoke USB debugging authorizations" (shown where `ro.adb.secure` is 1, which Megler
+  says) calls `IUsbManager.clearUsbDebuggingKeys` through the service manager (Settings 9's
+  ClearAdbKeysPreferenceController); Megler answers that interface in the process of a platform app
+  (`megler.PlatformInterfaces.Usb`, and Android 11's `IAdbManager.clearDebuggingKeys` likewise), which has the core forget
+  the keys and end every connection (`mg_adbd_clear_keys`); each computer is asked about again as it comes back.
+- **Rate**: a host whose signatures fail more than three times waits a second before each next token, as adbd does.
 - **Wireless pairing** (Android 11: `adb pair <ip>:<port> <code>`, SPAKE2 over the code Megler shows, then TLS 1.3 with
   the host's certificate kept; `STLS` after `CNXN` on the transport): the encrypted way, and the only one a host with
   only a pairing record knows. It needs SPAKE2 (BoringSSL's, which Android 9's libcrypto does not have) and a TLS 1.3
@@ -162,39 +189,46 @@ the code here is Megler's own, written from those descriptions.
   (one write in flight each way, the next only after its `OKAY`: adb's flow control), `CLSE`. A stream's service runs
   on a thread of its own; the connection's reader thread only hands payloads over and never waits for a service. A
   write to the host waits for its `OKAY`.
-- Features by phase: phase 1 `shell_v2,cmd,stat_v2,ls_v2,fixed_push_mkdir`; phase 2 adds `abb,abb_exec,
-  fixed_push_symlink_timestamp,sendrecv_v2`,
-  `track_app`; `delayed_ack` and compression later.
+- Features by phase: phase 1 `shell_v2,stat_v2,ls_v2,fixed_push_mkdir`; phase 2 adds `cmd,abb,abb_exec`
+  (`adb install` streams through `cmd package install` or `abb_exec:package`; without them adb pushes the APK to
+  /data/local/tmp and runs `pm install`), `fixed_push_symlink_timestamp,sendrecv_v2,track_app`; `delayed_ack` and
+  compression later.
 
 ## Services by phase
 
 ### Phase 1 (this round)
 
-- The transport, TCP listening, the holder's election (the bind; the takeover by retrying), RSA key auth with the
-  user's answer.
-- `shell:` and `shell,v2,raw:`/`shell,v2,pty:` (shell_v2: stdin, stdout, stderr, exit code, window size), and `exec:`
-  (`adb exec-out`): Megler's own little shell -- commands separated by `;`, `&&`, `||`, words in quotes, `export`,
-  `exec`, a redirection to a file (`>`, `>>`), `cd`. Interactive `adb shell` reads lines with its own echo and
-  backspace, a prompt of `<model>:/ $ `.
-- Commands: `echo`, `true`, `false`, `id`, `whoami`, `pwd`, `cd`, `uname`, `getprop [name]`, `ls [-l] [-a] [-d]
-  [-1]`, `cat`, `ps [-A]`, `pidof`, `mkdir [-p]`, `rm [-r] [-f]`, `rmdir`, `mv`, `touch`, `stat`, `df`, `date`,
-  `sleep`, `wc`, `which`, `logcat`, `pm list packages [-f]`, `pm path <package>`, `exit`. An unknown one says
-  `<name>: inaccessible or not found` with status 127, as toybox's sh does.
-- `logcat`: a ring of the process's log lines (256 KB), kept from the daemon's start, filled from the core's log
-  (mg_log_set_tap: every line, Android's `X/Tag: text` lines with their level and tag, the core's own as tag `megler`);
-  `-d`, `-c`, `-v brief|threadtime|time|tag|raw`, `-s`, filters `Tag:L`, `*:S`, `-t N`, `-e regex` no; and following
-  for as long as the host keeps the stream (the plain `adb logcat`). Android's log lines below the core's level (Log.d,
-  Log.v) are not formatted by the core at all unless a logcat is attached; with one attached they are.
-- `sync:`: `STAT`, `STA2`/`LST2`, `LIST`/`LIS2`, `SEND` (push, its parent folders made), `RECV` (pull), `QUIT`, on the
-  guest's paths as the app sees them (`/sdcard`, `/data/data/<package>`, `/data/local/tmp` -- the last a folder of the
-  shared folder's, `adb\tmp`). What the app's process cannot reach is refused as Android refuses it (`Permission
-  denied` for another app's private folder until phase 2's relay).
-- `tcp:<port>` (`adb forward tcp:X tcp:Y`): a connection to 127.0.0.1:Y in the phone, passed through. And
-  `localabstract:<name>` for the app's own abstract sockets where the layer has them (the WebView's DevTools:
-  `webview_devtools_remote_<pid>`) -- in phase 1 if the layer's AF_UNIX can be reached from the daemon, else phase 2.
-- What is not there answers as adbd does for an unknown service: `CLSE` after `OPEN`, and adb says "closed".
+- The transport: TCP on port 5555 of every interface, in every app's process while USB debugging is on, the holder
+  chosen by the bind and a follower taking over within two seconds; RSA key authorization with Megler's question
+  (Always allow, Allow once, Don't allow) and Developer options' revoking; the banner from the system properties;
+  features `shell_v2,stat_v2,ls_v2,fixed_push_mkdir`.
+- `shell:` and `shell,v2,raw:`/`shell,v2,pty:` (shell_v2: stdin, stdout, stderr, the exit status; the window's size read
+  past), and `exec:` (`adb exec-out`): Megler's own little shell -- commands joined by `;`, `&&`, `||` and `|` (what a
+  command writes is the next one's input, whole), words quoted as sh quotes them, `$?`, `>`, `>>`, `<`, `2>&1`,
+  `2>/dev/null`, assignments and `export` taken and forgotten, `exec`. Interactive `adb shell` echoes what is typed, takes
+  backspace, Ctrl-C and Ctrl-D, and prompts `<device>:<folder> $ `.
+- Commands: `echo`, `true`, `false`, `exit`, `id`, `whoami`, `pwd`, `cd`, `uname [-a -m -r]`, `getprop [name [default]]`,
+  `setprop` (refused, as to an app), `ls [-l -a -d]`, `cat`, `ps`, `pidof`, `mkdir [-p]`, `rm [-r -f]`, `rmdir`, `mv`,
+  `touch`, `date`, `sleep`, `grep [-i -v -c]` (a string, as -F), `wc [-l]`, `head`/`tail [-n N]`, `which`, `help`,
+  `logcat`, `pm list packages [-f] [filter]`, `pm path <package>`. `am`, `cmd`, `dumpsys`, `input`, `run-as` and
+  `screencap` say they are phase 2's. An unknown one says `<name>: inaccessible or not found` with status 127, as
+  Android's sh does.
+- `logcat`: a ring of the process's last 4096 lines, kept from the first time debugging is on in the process, filled
+  from the core's log (`mg_log_set_tap`: every line of every level, so an app's native Log.d too, which the core's log
+  drops); Android's `X/Tag: text` lines with their letter and tag, the pieces after the first of a long one (a stack
+  trace) with its, the core's own lines tagged by their first word (`dvm`, `network`, `adb`); `-d`, `-c`, `-t N`, `-s`,
+  `-v brief|threadtime|time|tag|raw|process`, filters `Tag:L` and `*:S`, and following while the host keeps the stream
+  (the plain `adb logcat`); into a pipe what there is, as `-d`.
+- `sync:`: `STAT`, `STA2`/`LST2`, `LIST`/`LIS2` (with "." and ".." as adbd sends them), `SEND` (push: its folders
+  made, its time set, a failure said after all of it is read, as adbd does), `RECV` (pull) in pieces of 64 KB, `QUIT`,
+  on the guest's paths as the app sees them (`/sdcard`, `/data/data/<package>`, `/data/local/tmp`, the app's own).
+- `tcp:<port>` (`adb forward tcp:X tcp:Y`): a connection to the phone's 127.0.0.1:Y, both ways.
+- An unknown service is closed at once, as adbd closes it (`CLSE` with no id of ours), and adb says so.
 
-Size: some 2500 lines of C with its tests; done in this round as far as "What was built" says.
+Not in phase 1: `localabstract:` (the WebView's DevTools socket: the layer's AF_UNIX sockets are guest descriptors, phase
+2), `adb install` (it goes through `pm install` or `cmd package`, phase 2), the other processes (phase 2).
+
+Size: about 3500 lines of C (core/src/adb) and 850 of its tests, and 150 of Java for the switch; done in this round.
 
 ### Phase 2: the phone's commands and the other processes (about 2 weeks)
 
@@ -223,8 +257,11 @@ Size: some 2500 lines of C with its tests; done in this round as far as "What wa
 The transport part is small: `jdwp` lists the debuggable processes' pids (each app process is one, marked debuggable
 where its manifest says `android:debuggable` or Megler's per-app setting "Debuggable" is on), `track-jdwp` sends the
 list again when it changes, `jdwp:<pid>` gives a stream to that process's JDWP agent (relayed to the process that has
-it), and `am start -D` makes the app wait in `Debug.waitForDebugger()` before its Application is made. What is large is
-the agent in the Dalvik runtime (core/src/dvm), which has none of it yet:
+it), and `am start -D` makes the app wait in `Debug.waitForDebugger()` before its Application is made. It needs a pid
+of its own for each process: the layer's getpid says 4242 in every app (bionic/mg_libc_misc.c), and so do `ps` and
+logcat here; phase 2 gives each process the low bits of its Windows process id, the same for getpid,
+`Process.myPid()`, `/proc/self` and the daemon. What is large is the agent in the Dalvik runtime (core/src/dvm), which
+has none of it yet:
 
 | part | what the runtime needs | size |
 |---|---|---|
@@ -248,17 +285,77 @@ makes), `sendrecv_v2` compression, `delayed_ack`.
 
 ## Security
 
-- Off by default; on only by the user's switch. The switch's state is the shell's (Megler's settings, the shared
-  folder), never an app's.
+- Off by default; on only by the user's switch, USB debugging in Android's Settings: Settings.Global's adb_enabled,
+  which only an app of the platform's own may write (an app's Java is refused, as on Android; an app's native code,
+  in the core's own process, is not kept from the file -- but even so it opens the port, not the door: every computer
+  still needs the user's Allow).
 - No stream before authorization, on any transport; no unauthenticated shell, file, or port forward.
 - What an authorized host may do is what the app's process may do -- its own files, the shared storage, the phone's
   apps' list -- and in phase 2 what Megler may do for the developer (start, stop and install apps): never anything of
   Windows' beyond the package's capabilities. On Android an authorized host is the `shell` user; here it is the app.
-- `usb` listens on loopback alone. `wifi` is every network the phone is on: the developer's choice, said under the
-  switch, as Android says it for wireless debugging.
+- The port is on every network the phone is on, as Android's `adb tcpip` is: Settings 9 has one switch for USB
+  debugging and no separate one for the network. (A setting for loopback alone -- IP over USB and a PC's own adb, never
+  the Wi-Fi -- is the daemon's `loopback_only`, which no switch sets yet.)
 - The followers' loopback ports take only the holder (the secret of the shared folder), and the holder takes them only
   as relays of streams it has authorized.
 
 ## What was built (phase 1)
 
-(This part follows the work.)
+2026-11-22, branch adbd-1122:
+
+- `core/src/adb`: the daemon (mg_adbd.c: transport, authorization, listening and its switch, `tcp:`), its keys and
+  signatures (mg_adb_rsa.c), its shell (mg_adb_shell.c), sync (mg_adb_sync.c) and logcat (mg_adb_log.c); the log's tap
+  in mg_base.c. Started for every app at `megler_run`.
+- The switch: `android/provider/Settings.java`'s shared switches (global-settings.ini of the apps folder), their observers
+  (`ContentResolver.registerContentObserver` starts the watcher), `megler.Native.adbSettingsChanged` and `adbClearKeys`
+  (drivers/mg_java.c), `megler.PlatformInterfaces.Usb` for Developer options' revoke, `ro.adb.secure` 1 in Java's and
+  bionic's properties.
+- The question: `megler_system_host.adb_key`, the shell's `adbKeyThunk` (player/SystemHost.cpp).
+
+What Megler takes from Android's Settings 9 for this, unchanged (another agent goes through its screens): Developer options
+made visible by Build number's seven taps (DevelopmentSettingsEnabler: Settings.Global's development_settings_enabled),
+USB debugging (AbstractEnableAdbPreferenceController: Settings.Global's adb_enabled, and Settings' own warning before it
+is turned on), the master switch's turning everything off (onDeveloperOptionsSwitchDisabled writes adb_enabled 0), and
+"Revoke USB debugging authorizations" (ClearAdbKeysPreferenceController: shown where ro.adb.secure is 1, then
+IUsbManager.Stub.asInterface(ServiceManager.getService("usb")).clearUsbDebuggingKeys()).
+
+### Proven
+
+- **Under qemu** (32-bit ARM, `mg_tests --adbd-tests`; the same tests run with the rest of the core's): 89 checks, 0
+  failed -- RSA, base64 and MD5 against known answers, the key refused, allowed, kept; shell_v2's output and status;
+  sync's push of 150 KB in three pieces, STA2, LIS2, pull and its FAIL; logcat with a line below the log's level;
+  `tcp:` both ways; the switch off, on, off again (the port let go, the connection ended), the keys revoked (the
+  connection ended, the computer asked again, allowed once and nothing kept).
+- **On this PC with the real adb** (platform-tools 36.0.0, its own key `~/.android/adbkey`), against `mg_tests.exe
+  --adbd` of the desktop x64 build (the core's ELF, the daemon alone, every new key allowed as the shell's Always allow
+  would): `adb connect 127.0.0.1:5600` (the first time adb says "failed to authenticate", as it says to a phone whose
+  dialog is up, and the device is there a moment later), `adb devices -l` (product, model and device from the
+  properties), `adb shell` with commands, quotes, `;` and `&&`, its exit status (`false` 1, `exit 3` 3, an unknown
+  command 127), `adb exec-out`, `adb push` and `adb pull` of 300 KB (the same bytes back), `adb ls`, `adb logcat -d` and
+  `-s`, `adb forward tcp:5611 tcp:5612` with an HTTP server's file through it, and a second `adb connect` with the key
+  kept, nothing asked.
+- The real adb's key, signature and format check against the daemon's own RSA (the first connection is the proof: adb
+  signs the token with its private key, the daemon checks it with the public key adb sent).
+- **In a Java app's process, over a network**: the test app `hello` run by `megler_run` under qemu in WSL
+  (`mg_tests --java app`), its apps folder's `global-settings.ini` saying `adb_enabled=1` as Android's Settings writes
+  it: the daemon started with the app ("adb: USB debugging is on: listening on port 5555"), and the real adb of the
+  Windows side connected to WSL's address (172.29.12.124:5555, from 172.29.0.1: another host on a network, not
+  loopback; WSL's NAT forwards no localhost to it): `adb devices -l` (`sailfish`, `Pixel`), `adb shell` (`getprop
+  ro.build.version.release` 14, `ps` with `megler.test.hello`), `pm list packages` (the phone's apps from apps.txt and the
+  app), `pm path`, `ls /data/data/megler.test.hello`, `cat /proc/cpuinfo` (the layer's own file, through its open),
+  `adb logcat -d -s HelloTest` (the app's own Log lines). Then `adb_enabled=0` written into the file: "USB debugging was
+  turned off: the port is let go and every connection ended", and adb's device went offline.
+- The data app's step `global-switches` (an app that is not the platform's: adb_enabled and development_settings_enabled
+  0, Secure's adb_enabled the same, its putInt refused with SecurityException, nothing changed): the data app 556 checks,
+  0 failed, under qemu with this framework.
+
+### Not verified
+
+- On a phone: nothing. Whether IP over USB's tunnel reaches an app container's listening socket on the phone; whether
+  the phone's firewall lets the Wi-Fi in to an app (internetClientServer, privateNetworkClientServer).
+- From another machine on a real network: only WSL's virtual one.
+- An app of the platform's own writing the switch (Android's Settings itself, the write and its watcher's notice in
+  another process): compiled, not run.
+- In a package: the shell's dialog (SystemHost.cpp compiles; it was not run), Megler's own process with debugging on,
+  Android's Settings switching it (the switch's file and the daemon's reading of it are tested; Settings' screens were not
+  run here), desktop Windows' loopback rule for packaged apps.
