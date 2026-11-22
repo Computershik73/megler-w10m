@@ -70,6 +70,77 @@ static bool a32_b(u8 *at, mg_addr from, mg_addr to)
     return true;
 }
 
+/*
+ * Far from every island. A library larger than a branch reaches has its islands below and above its image, and an ARM
+ * site more than 32 MB from both cannot branch to either: Haven's libgojni.so (148 MB, Go's runtime with its cgo) has its
+ * three thread-pointer reads 43 MB in, and they were left as they were -- the guest's thread pointer never read, Go's g
+ * nil, and the app ended writing to address 8 as its runtime started (0.1.0.734, issue #42). In a library of Go's the
+ * site and the instruction after it become
+ *
+ *         ldr   pc, [pc, #-4]
+ *         .word <a piece of the island>
+ *
+ * and the piece, wherever it is, does what the site did, then that instruction, then jumps back past the two. Only where
+ * the instruction after the site can be moved (a32_moved), and only in Go's libraries: a branch to that instruction would
+ * land on the address, and Go's assembly has these sites where none does (save_g, load_g and _initcgo read the thread
+ * pointer first thing; its system calls are followed by the store of their result or a compare).
+ */
+
+/*
+ * The ARM instruction `w`, which was at `from`, written at `out` to do the same there: as it is, one that neither reads nor
+ * writes pc -- data processing, a load or a store by an immediate or a register offset; or a word or byte loaded from a
+ * literal by pc, as a load of the literal's address, kept in the piece's word `lit`, and a load through it. The bytes
+ * written, 4 or 8; 0 for an instruction that cannot be moved so.
+ */
+static u32 a32_moved(u8 *out, u32 w, mg_addr from, u8 *lit)
+{
+    u32 rn = (w >> 16) & 15, rd = (w >> 12) & 15, rm = w & 15;
+    if ((w >> 28) == 15) return 0;
+    switch ((w >> 25) & 7) {
+    case 0:
+        /* Multiplies, the extra loads and stores, swp; mrs, msr, bx and the other miscellaneous ones: not moved. */
+        if ((w & 0x90u) == 0x90u || (w & 0x01900000u) == 0x01000000u) return 0;
+        if (rd == 15 || rn == 15 || rm == 15 || ((w & 0x10u) && ((w >> 8) & 15) == 15)) return 0;
+        break;
+    case 1:
+        if ((w & 0x01B00000u) == 0x01200000u) return 0;                 /* msr by an immediate, hints */
+        if ((w & 0x01B00000u) == 0x01000000u) {                         /* movw, movt: their bits 16..19 are the value's */
+            if (rd == 15) return 0;
+            break;
+        }
+        if (rd == 15 || rn == 15) return 0;
+        break;
+    case 2:
+        if (rd == 15) return 0;
+        if (rn == 15) {
+            /* ldr{b} rt, [pc, #+/-imm], no writeback: ldr rt, [pc, #to lit] ; ldr{b} rt, [rt] (the condition on both). */
+            u32 imm = w & 0xFFFu, to;
+            if ((w & 0x01300000u) != 0x01100000u || (mg_addr)lit < (mg_addr)out + 8) return 0;
+            to = (u32)((mg_addr)lit - ((mg_addr)out + 8));
+            if (to > 0xFFFu) return 0;
+            mg_wr32(lit, (u32)((w & (1u << 23)) ? from + 8 + imm : from + 8 - imm));
+            mg_wr32(out, (w & 0xF0000000u) | 0x059F0000u | (rd << 12) | to);
+            mg_wr32(out + 4, (w & 0xF0400000u) | 0x05900000u | (rd << 16) | (rd << 12));
+            return 8;
+        }
+        break;
+    case 3:
+        if ((w & 0x10u) || rd == 15 || rn == 15 || rm == 15) return 0;  /* (the media instructions, not moved) */
+        break;
+    default:
+        return 0;
+    }
+    mg_wr32(out, w);
+    return 4;
+}
+
+/* The site's two words made the jump to `piece` (the second the piece's address): the site last, the piece being whole. */
+static void a32_far_jump(u8 *site, const u8 *piece)
+{
+    mg_wr32(site + 4, (u32)(mg_addr)piece);
+    mg_wr32(site, 0xE51FF004u);                 /* ldr pc, [pc, #-4] */
+}
+
 /* -------------------------------------------------- thread-pointer reads */
 
 static bool is_t32_tp_read(const u8 *p, int *reg)
@@ -120,11 +191,15 @@ static bool in_code(const mg_lib *lib, const u8 *at, size_t n)
 }
 
 /* One read made a branch to the island, which reads the guest's thread pointer: false when it could not be. */
+/* The tests' way to the far form without a library of 64 MB: no island taken to be in a branch's reach. */
+static bool g_far_only;
+void mg_patch_set_far_only(bool on) { g_far_only = on; }
+
 static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
 {
     u32 opc2 = 0, offset = 0;
     u8 *tr;
-    if (!mg_guest_tp_where(&opc2, &offset)) return false;
+    if (!mg_guest_tp_where(&opc2, &offset) || g_far_only) return false;
     tr = mg_island_alloc(lib, (mg_addr)site, 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
     if (!tr) return false;
     if (thumb) {
@@ -141,6 +216,37 @@ static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
     return a32_b(tr + 8, (mg_addr)tr + 8, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
 }
 
+/*
+ * An ARM read no island is in reach of, in a library of Go's (see "Far from every island"): the piece
+ *
+ *         mrc   p15, 0, reg, c13, c0, opc2   ; the host's register
+ *         ldr   reg, [reg, #offset]           ; the guest's thread pointer
+ *         <the instruction after the site>
+ *         ldr   pc, [pc, #-4]
+ *         .word <the site + 8>
+ *         .word <a literal of the moved instruction's, if it has one>
+ *
+ * True when made; the caller then skips the instruction after the site as well.
+ */
+static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
+{
+    u32 opc2 = 0, offset = 0, n;
+    u8 *piece;
+    if (!lib->go || !in_code(lib, site, 8) || !mg_guest_tp_where(&opc2, &offset)) return false;
+    piece = mg_island_alloc(lib, 0, 28, 0);
+    if (!piece) return false;
+    mg_wr32(piece + 0, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
+    mg_wr32(piece + 4, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
+    n = a32_moved(piece + 8, mg_rd32(site + 4), (mg_addr)site + 4, piece + 24);
+    /* (A piece not used stays in the island: a few bytes nothing jumps to.) */
+    if (!n) return false;
+    mg_wr32(piece + 8 + n, 0xE51FF004u);        /* ldr pc, [pc, #-4] */
+    mg_wr32(piece + 12 + n, (u32)(mg_addr)site + 8);
+    a32_far_jump(site, piece);
+    lib->stats.far_sites++;
+    return true;
+}
+
 static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
@@ -151,6 +257,11 @@ static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
         if (!thumb && ((i & 3) || !is_a32_tp_read(site, &reg))) continue;
         if (!in_code(lib, site, 4)) continue;
         if (!patch_tp_read(lib, site, thumb, reg)) {
+            if (!thumb && patch_tp_read_far(lib, site, reg)) {
+                lib->stats.tp_reads++;
+                i += 6;
+                continue;
+            }
             lib->stats.tp_reads_failed++;
             continue;
         }
@@ -333,15 +444,43 @@ static void patch_svc_site(mg_lib *lib, u8 *at, bool thumb, bool trap)
  * stack for system calls (ld/mg_tls.c, MG_TCB_SYSCALL), or on its own stack where the guest's sp already is. Every register
  * but r0, the flags and the VFP registers are as they were after it, as the kernel keeps them. Only Go's libraries'
  * (mg_ld_lib_is_go), whose code is all ARM: elsewhere an svc runs on the thread's own stack, and stays the trap it was.
- * False where it cannot be done (no island within a branch's reach, no entry): the site is then made a trap.
+ * With no island within a branch's reach of the site, the far form (see "Far from every island"): the site and the
+ * instruction after it the jump to the piece, which after its pop has that instruction and the jump back past the two,
+ * its words at the end; `*far` says so, and the caller skips that instruction. False where it cannot be done (no entry;
+ * no island in reach and the instruction after not one to be moved): the site is then made a trap.
  */
-static bool lead_out_svc(mg_lib *lib, u8 *at)
+static bool lead_out_svc_far(mg_lib *lib, u8 *at, void *entry)
+{
+    u8 *piece;
+    u32 n;
+    if (!in_code(lib, at, 8) || !(piece = mg_island_alloc(lib, 0, 52, 0))) return false;
+    mg_wr32(piece + 0, 0xE92D5000u);            /* push {r12, lr} */
+    mg_wr32(piece + 4, 0xE59FC000u | (44 - 12));   /* ldr r12, [pc, #32]: the word at 44 */
+    mg_wr32(piece + 8, 0xE12FFF3Cu);            /* blx r12 */
+    mg_wr32(piece + 12, 0xEA000000u);           /* b piece + 20 */
+    mg_wr32(piece + 16, 0xE7F00AF6u);           /* the registered trap */
+    mg_wr32(piece + 20, 0xE8BD5000u);           /* pop {r12, lr} */
+    n = a32_moved(piece + 24, mg_rd32(at + 4), (mg_addr)at + 4, piece + 48);
+    if (!n) return false;
+    mg_wr32(piece + 24 + n, 0xE51FF004u);       /* ldr pc, [pc, #-4] */
+    mg_wr32(piece + 28 + n, (u32)(mg_addr)at + 8);
+    mg_wr32(piece + 44, (u32)(mg_addr)entry);
+    if (!record_svc_site(lib, piece + 16, false)) return false;
+    a32_far_jump(at, piece);
+    lib->stats.svc_sites++;
+    lib->stats.svc_led_out++;
+    lib->stats.far_sites++;
+    return true;
+}
+
+static bool lead_out_svc(mg_lib *lib, u8 *at, bool *far)
 {
     void *entry = mg_stub(MG_STUB_SVC_ENTRY);
     u8 *piece;
+    *far = false;
     if (!entry) return false;
-    piece = mg_island_alloc(lib, (mg_addr)at, 32, (1u << 25) - 64);
-    if (!piece) return false;
+    piece = g_far_only ? NULL : mg_island_alloc(lib, (mg_addr)at, 32, (1u << 25) - 64);
+    if (!piece) return (*far = lead_out_svc_far(lib, at, entry));
     mg_wr32(piece + 0, 0xE92D5000u);           /* push {r12, lr} */
     mg_wr32(piece + 4, 0xE59FC010u);           /* ldr r12, [pc, #16] */
     mg_wr32(piece + 8, 0xE12FFF3Cu);           /* blx r12 */
@@ -429,9 +568,15 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
     trap = g_trap_svc > 0;
     for (i = 2; i + 2 <= size; i += 2)
         if (mg_rd16(seg + i) == 0xDF00 && t_svc_numbered(seg, i) && in_code(lib, seg + i, 2)) patch_svc_site(lib, seg + i, true, trap);
-    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4)
-        if (mg_rd32(seg + i) == 0xEF000000u && in_code(lib, seg + i, 4) && !(!trap && lib->go && lead_out_svc(lib, seg + i)))
-            patch_svc_site(lib, seg + i, false, trap);
+    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+        bool far = false;
+        if (mg_rd32(seg + i) != 0xEF000000u || !in_code(lib, seg + i, 4)) continue;
+        if (!trap && lib->go && lead_out_svc(lib, seg + i, &far)) {
+            if (far) i += 4;
+            continue;
+        }
+        patch_svc_site(lib, seg + i, false, trap);
+    }
     /* Every thread a stack for them from now on: those there already, and each one made later (ld/mg_tls.c). */
     if (lib->stats.svc_led_out != led_out) mg_tls_syscall_stacks();
 }

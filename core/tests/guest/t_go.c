@@ -214,6 +214,23 @@ __asm__(".text\n"
         "  mov sp, r4\n"
         "  pop {r4, r7, pc}\n"
         ".size t_go_arm_on_stack, .-t_go_arm_on_stack\n"
+
+        /* Reads of the thread pointer in ARM state, as Go's load_g makes them: one followed by an add, one by a load of a
+           literal by pc (the guest's thread pointer plus 12). */
+        ".globl t_go_arm_tp_add\n.type t_go_arm_tp_add, %function\n"
+        "t_go_arm_tp_add:\n"
+        "  mrc p15, 0, r1, c13, c0, 3\n"
+        "  add r0, r1, r0\n"
+        "  bx lr\n"
+        ".size t_go_arm_tp_add, .-t_go_arm_tp_add\n"
+        ".globl t_go_arm_tp_lit\n.type t_go_arm_tp_lit, %function\n"
+        "t_go_arm_tp_lit:\n"
+        "  mrc p15, 0, r0, c13, c0, 3\n"
+        "  ldr r1, 1f\n"
+        "  add r0, r0, r1\n"
+        "  bx lr\n"
+        "1: .word 12\n"
+        ".size t_go_arm_tp_lit, .-t_go_arm_tp_lit\n"
         ".thumb\n");
 #elif defined(__aarch64__)
 __asm__(".text\n"

@@ -6470,6 +6470,11 @@ static void test_go_stack(void)
     CHECK_INT(st.svc_led_out, 2);
 #endif
 #endif
+#if MG_ARCH_ARM32
+    /* Its ARM reads of the thread pointer, Go's load_g's way, through the island: the guest's. */
+    CHECK(FN(go, mg_addr (*)(mg_addr), "t_go_arm_tp_add")(8) == (mg_addr)mg_guest_tp_get() + 8);
+    CHECK(FN(go, mg_addr (*)(void), "t_go_arm_tp_lit")() == (mg_addr)mg_guest_tp_get() + 12);
+#endif
     /* prctl by number: the names Go's runtime gives its mappings refused as a kernel without them refuses them (EINVAL),
        a thread's name set and read as libc's prctl does it (MCO Advanced's libgojni.so, package 669). */
     CHECK_INT(FN(go, long (*)(void), "t_go_prctl")(), 0);
@@ -6495,6 +6500,38 @@ static void test_go_stack(void)
     CHECK(again0 > again);
 #endif
     FN(go, void (*)(void), "t_go_heap_free")();
+}
+#endif
+
+#if MG_ARCH_ARM32
+/*
+ * A library of Go's larger than a branch reaches has ARM sites no island is in reach of: Haven's libgojni.so (148 MB) has
+ * its three reads of the thread pointer 43 MB in, which were left as they were, and the app ended writing to address 8 as
+ * Go's runtime started (issue #42). The far form (arm/mg_patch.c) without a library of 64 MB: libt_go.so again, as
+ * libt_go_far.so, with no island taken to be in reach. Its two ARM reads -- one followed by an add, one by a load of a
+ * literal -- read the guest's thread pointer; of its four ARM system calls the two followed by an instruction that can
+ * be moved are led out so (getpid's, whose result is the layer's), the two followed by a push or a pop of several are traps.
+ */
+static void test_go_far(void)
+{
+    mg_lib *go;
+    mg_ld_stats st;
+    say("guest library: a library of Go's with no island in a branch's reach, its ARM sites jumping to theirs by address");
+    mg_patch_set_far_only(true);
+    go = mg_ld_load("libt_go_far.so");
+    mg_patch_set_far_only(false);
+    CHECK(go && mg_ld_init(go));
+    if (!go) return;
+    mg_ld_get_stats(go, &st);
+    CHECK_INT(st.far_sites, 4);
+    CHECK_INT(st.tp_reads, 2);
+    CHECK_INT(st.tp_reads_failed, 0);
+    CHECK_INT(st.svc_sites, 5);
+    CHECK_INT(st.svc_led_out, 2);
+    CHECK(FN(go, mg_addr (*)(mg_addr), "t_go_arm_tp_add")(8) == (mg_addr)mg_guest_tp_get() + 8);
+    CHECK(FN(go, mg_addr (*)(void), "t_go_arm_tp_lit")() == (mg_addr)mg_guest_tp_get() + 12);
+    CHECK_INT(FN(go, long (*)(void), "t_go_arm_getpid")(), FN(go, long (*)(long, long, long, long), "t_go_syscall3")(20, 0, 0, 0));
+    CHECK(FN(go, long (*)(void), "t_go_arm_getpid")() > 0);
 }
 #endif
 
@@ -7026,6 +7063,9 @@ static void test_guest(const char *libdir, const char *scratch)
     }
 #if !MG_ARCH_X86
     test_go_stack();
+#endif
+#if MG_ARCH_ARM32
+    test_go_far();
 #endif
     test_go_reserve();
 }
