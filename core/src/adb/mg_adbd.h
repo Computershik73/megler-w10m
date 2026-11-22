@@ -36,8 +36,8 @@ typedef struct mg_adbd_options {
     /* The folder of the phone's apps (megler_run_config.apps_dir: apps.txt), for `pm list packages`; may be NULL. */
     const char *apps_dir;
     /*
-     * The file whose line adb_enabled=1 has the daemon listen: Settings.Global's shared switches, global-settings.ini of
-     * the apps folder (android/provider/Settings.java), looked at every half second; while it says otherwise (or is not
+     * The file whose line adb_enabled=1 has the daemon listen: the phone's settings every app shares, Settings.Global's
+     * among them, defaults.ini of the apps folder (android/provider/Settings.java), looked at every half second; while it says otherwise (or is not
      * there) nothing listens, and a connection there was is ended. NULL: always on (the tests).
      */
     const char *enabled_file;

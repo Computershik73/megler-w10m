@@ -54,12 +54,12 @@ Several Android apps can be open at once, each in its own Windows process: Megle
   tells a ContentObserver of any process of a change. Megler kept an app's settings in its own process, in memory
   (`android/provider/Settings.java`'s table), nothing shared and nothing told: Settings' switch would have been
   Settings' alone. So the phone's own switches -- `adb_enabled` and `development_settings_enabled` -- are kept in the
-  apps folder every package of Megler's shares (`megler_run_config.apps_dir`, `global-settings.ini`, name=value lines,
-  written whole and renamed into place), read from there each time they are asked for, and written only by an app of the
+  apps folder every package of Megler's shares (`megler_run_config.apps_dir`, `defaults.ini`, name=value lines,
+  written whole and renamed into place, the store of the phone's other settings too: JAVA.md, "The phone's settings"), read from there each time they are asked for, and written only by an app of the
   platform's own (Android's Settings: `megler.Native.platformApp`), any other app being refused as Android refuses it
   (SecurityException, WRITE_SECURE_SETTINGS). A write tells the writing process's observers and its daemon at once
   (`megler.Native.adbSettingsChanged`); the daemon of every other process looks at the file every half second (its size
-  and time; a read only when they changed), and the observers of another process are told within a second by a watcher
+  and time; a read only when they changed), and the observers of another process are told within half a second by the store's watcher
   that the first observer of one of those settings starts. Switched off, the port is let go and every connection ended.
 - **One of them holds the port.** Each tries to listen on 5555 (Winsock refuses a second bind of a port without
   SO_REUSEADDR, which the daemon never sets; `SO_EXCLUSIVEADDRUSE` would also keep a process that sets it from taking the
@@ -312,7 +312,7 @@ makes), `sendrecv_v2` compression, `delayed_ack`.
 - `core/src/adb`: the daemon (mg_adbd.c: transport, authorization, listening and its switch, `tcp:`), its keys and
   signatures (mg_adb_rsa.c), its shell (mg_adb_shell.c), sync (mg_adb_sync.c) and logcat (mg_adb_log.c); the log's tap
   in mg_base.c. Started for every app at `megler_run`.
-- The switch: `android/provider/Settings.java`'s shared switches (global-settings.ini of the apps folder), their observers
+- The switch: `android/provider/Settings.java`'s shared settings (defaults.ini of the apps folder), their observers
   (`ContentResolver.registerContentObserver` starts the watcher), `megler.Native.adbSettingsChanged` and `adbClearKeys`
   (drivers/mg_java.c), `megler.PlatformInterfaces.Usb` for Developer options' revoke, `ro.adb.secure` 1 in Java's and
   bionic's properties.
@@ -343,7 +343,7 @@ IUsbManager.Stub.asInterface(ServiceManager.getService("usb")).clearUsbDebugging
 - The real adb's key, signature and format check against the daemon's own RSA (the first connection is the proof: adb
   signs the token with its private key, the daemon checks it with the public key adb sent).
 - **In a Java app's process, over a network**: the test app `hello` run by `megler_run` under qemu in WSL
-  (`mg_tests --java app`), its apps folder's `global-settings.ini` saying `adb_enabled=1` as Android's Settings writes
+  (`mg_tests --java app`), its apps folder's `global-settings.ini` (since then `defaults.ini`) saying `adb_enabled=1` as Android's Settings writes
   it: the daemon started with the app ("adb: USB debugging is on: listening on port 5555"), and the real adb of the
   Windows side connected to WSL's address (172.29.12.124:5555, from 172.29.0.1: another host on a network, not
   loopback; WSL's NAT forwards no localhost to it): `adb devices -l` (`sailfish`, `Pixel`), `adb shell` (`getprop

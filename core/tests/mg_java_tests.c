@@ -4679,6 +4679,9 @@ static int run_data(void)
                                          "ssl-certificate",
                                          /* And no spell checker enabled: an empty array, as a phone with none answers. */
                                          "spell-checkers",
+                                         /* And the phone's own settings, one store for every app: defaults, an app's write refused,
+                                            auto-rotate and the 24-hour format acted on. */
+                                         "phone-settings-store",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",

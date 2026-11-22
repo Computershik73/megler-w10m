@@ -551,6 +551,11 @@ public final class AppRunner {
 
     /* What the shell was last told the app wants of the screen; -2: nothing yet. */
     private static int sOrientation = -2;
+    /** The orientation told again, auto-rotate having changed (megler.PhoneSettings). */
+    static void reorient() {
+        sOrientation = -2;
+        updateOrientation();
+    }
     /*
      * How the activity in front wants the screen held, told to the shell when it changes (Native.setOrientation, Android's
      * SCREEN_ORIENTATION_*): the top activity's android:screenOrientation or setRequestedOrientation, as Android's window
@@ -568,6 +573,8 @@ public final class AppRunner {
             want = o;
             break;
         }
+        // (as Android's window manager holds it with auto-rotate off: megler.PhoneSettings)
+        want = PhoneSettings.orientationFor(want);
         if (want == sOrientation) return;
         sOrientation = want;
         Native.setOrientation(want);
@@ -1161,6 +1168,8 @@ public final class AppRunner {
         if (!pause) Permissions.forget();
         // and the apps' look (the night mode, the font size) as another app or the phone's theme may have changed it: the activities come back to it
         if (!pause) Look.check();
+        // and the phone's own settings another process changed meanwhile (auto-rotate)
+        if (!pause) PhoneSettings.check();
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();

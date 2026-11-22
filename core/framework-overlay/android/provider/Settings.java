@@ -4,8 +4,9 @@
 // MOVED_TO_GLOBAL, and Secure's for its MOVED_TO_GLOBAL (with a line in the log there; the value all the same). And in
 // its defaults, which have the phone set up (device_provisioned, in Global and Secure), as a phone is once its first-use
 // setup is done: Play Store ran no install without it (its DeviceProvisionedConstraint: "Waiting for download"). And in
-// the phone's own switches, adb_enabled and development_settings_enabled, which are one for every app's process (kept in the
-// shared apps folder, written by Android's own Settings alone; meglerPutShared says why). The rest is the original's,
+// the phone's own settings -- USB debugging and Developer options, airplane mode, the screen's timeout, auto-rotate, the
+// clock's settings and the like -- which are one for every app's process (kept in the store all of Megler's packages share,
+// written by Android's own Settings alone; "the phone's own settings" below says why). The rest is the original's,
 // unchanged.
 //
 // Why. ANDROID_ID has been Secure's since Android 1.5, and System.ANDROID_ID is kept, deprecated, as the same name; an
@@ -2158,13 +2159,12 @@ public final class Settings {
     private static void meglerDefaults() {
         String[][] d = {
             { "system", "screen_brightness", "128" }, { "system", "screen_brightness_mode", "1" }, { "system", "font_scale", "1.0" },
-            { "system", "accelerometer_rotation", "1" }, { "system", "haptic_feedback_enabled", "1" }, { "system", "sound_effects_enabled", "1" },
-            { "system", "time_12_24", "24" }, { "system", "screen_off_timeout", "60000" }, { "system", "vibrate_when_ringing", "0" },
+            { "system", "haptic_feedback_enabled", "1" }, { "system", "sound_effects_enabled", "1" },
+            { "system", "vibrate_when_ringing", "0" },
             { "system", "dtmf_tone", "1" }, { "system", "user_rotation", "0" }, { "system", "show_password", "1" },
-            { "global", "auto_time", "1" }, { "global", "auto_time_zone", "1" }, { "global", "adb_enabled", "0" },
-            { "global", "development_settings_enabled", "0" }, { "global", "airplane_mode_on", "0" }, { "global", "animator_duration_scale", "1.0" },
+            { "global", "animator_duration_scale", "1.0" },
             { "global", "transition_animation_scale", "1.0" }, { "global", "window_animation_scale", "1.0" }, { "global", "device_name", "Megler" },
-            { "global", "always_finish_activities", "0" }, { "global", "stay_on_while_plugged_in", "0" }, { "global", "wifi_on", "1" },
+            { "global", "wifi_on", "1" },
             { "global", "bluetooth_on", "0" }, { "global", "data_roaming", "0" }, { "global", "install_non_market_apps", "1" },
             { "global", "mobile_data", "1" }, { "global", "boot_count", "1" }, { "global", "zen_mode", "0" },
             /* set up, as a phone is once its first-use setup is done: Play Store runs no install until it is (DeviceProvisionedConstraint) */
@@ -2189,28 +2189,34 @@ public final class Settings {
     }
     static synchronized String meglerGet(String table, String name) {
         if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+        /* the phone's own settings, every app's (the shared store: meglerShared) */
+        String[] shared = meglerShared(name);
+        if (shared != null) {
+            String v = megler.Defaults.get(name);
+            // (an empty value: none written over a default -- Date & time's "Use locale default")
+            return v == null ? shared[2] : v.isEmpty() ? null : v;
+        }
         /* the font size is every app's (megler.Look), as Android's system setting is */
         if ("font_scale".equals(name) && ("system".equals(table))) return Float.toString(megler.Look.fontScale());
         /* and the animation scales (megler.Look), as Android's window manager keeps them in Global */
         if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) return Float.toString(megler.Look.animationScale(megler.Look.animationScaleOf(name)));
-        /* and the phone's own switches, every app's (global-settings.ini: meglerGlobal) */
-        if ("global".equals(table)) return meglerGlobal(name);
         String v = sValues.get(table + "/" + name);
         /* the screen's brightness and its mode, every app's (megler.Brightness) */
         if ("system".equals(table) && "screen_brightness".equals(name)) return Integer.toString(megler.Brightness.level());
         if ("system".equals(table) && "screen_brightness_mode".equals(name)) return Integer.toString(megler.Brightness.mode());
         // A setting moved from System to Secure or Global, or from Secure to Global: its value where it is now.
-        if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = meglerGlobal(name); }
-        else if (v == null && "secure".equals(table)) v = meglerGlobal(name);
+        if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = sValues.get("global/" + name); }
+        else if (v == null && "secure".equals(table)) v = sValues.get("global/" + name);
         /* the location's mode, as Android's location switch, every app's, has it (megler.LocationService.switchedOn): high accuracy or off */
         if ("location_mode".equals(name) && "secure".equals(table)) return megler.LocationService.switchedOn() ? "3" : "0";
         return v;
     }
     static boolean meglerPut(String table, String name, String value) {
-        if (meglerShared(name)) {
+        String[] shared = meglerShared(name);
+        if (shared != null) {
             // (As Android's System.putString of a setting moved to Global: not written, and said.)
-            if ("system".equals(table)) { android.util.Log.w("Megler", "settings: " + name + " is Global's, not System's: not written"); return false; }
-            return meglerPutShared(name, value);
+            if ("system".equals(table) && !"system".equals(shared[0])) { android.util.Log.w("Megler", "settings: " + name + " is Global's, not System's: not written"); return false; }
+            return meglerPutShared(shared, value);
         }
         /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings alone writes them */
         if ("system".equals(table) && ("screen_brightness".equals(name) || "screen_brightness_mode".equals(name))) {
@@ -2232,57 +2238,63 @@ public final class Settings {
         return true;
     }
 
-    // ---- the phone's own switches, one for every app (docs/ADB.md)
+    // ---- the phone's own settings, one store for every app's process (docs/JAVA.md, "The phone's settings")
     //
-    // Global settings are a phone's, not an app's: on Android one store that every process reads, written by the system and
-    // by holders of WRITE_SECURE_SETTINGS (Android's own Settings). Here an app's settings are kept in its process, but these
-    // -- Developer options and USB debugging, which Android's Settings switches (System > Developer options) -- must be the
-    // same in every app's process: the adb daemon of each one listens only while adb_enabled is 1 (core/src/adb). They are
-    // kept in the apps folder every package of Megler's shares, global-settings.ini, as name=value lines, and read from there
-    // each time. Only an app of the platform's own writes them; any other is refused as Android refuses it. A change is told
-    // at once to this process's observers and its daemon, and to the observers of the other processes within a second (a
-    // watcher, started by the first observer of one of them: meglerObserving).
-    private static final String SHARED_FILE = "global-settings.ini";
-    private static final String[] SHARED = { "adb_enabled", "development_settings_enabled" };
-    private static boolean meglerShared(String name) {
-        for (String s : SHARED) if (s.equals(name)) return true;
-        return false;
+    // A phone's settings are the phone's, not an app's: on Android one store that every process reads, written by the system
+    // and by holders of WRITE_SECURE_SETTINGS and WRITE_SETTINGS (Android's own Settings). Here they are kept in the one store
+    // every package of Megler's shares, defaults.ini of the apps folder (megler.Defaults), each under its own name, beside the
+    // look (megler.Look: the night mode, the font size, the languages, the animation scales), the brightness
+    // (megler.Brightness), the location switch (megler.LocationService) and the default apps: USB debugging and Developer
+    // options (adb_enabled, which the adb daemon of every app's process reads in that file itself: core/src/adb), airplane
+    // mode, the screen's timeout and stay awake, auto-rotate, the clock's settings and Developer options' switches. Only an
+    // app of the platform's own writes them; any other gets Android's SecurityException. A change is told at once to this
+    // process's observers (and its daemon, and what acts on it: megler.PhoneSettings), and to the observers of the other
+    // processes within half a second, by one watcher of the store, started by the first observer of a setting it keeps
+    // (meglerObserving), which tells each changed setting's URI.
+    //
+    // Before, USB debugging and Developer options had a file of their own, global-settings.ini, and a watcher of their own,
+    // and the look its store with no watcher; the other settings were each process's own.
+    private static final String[][] SHARED = {
+        /* table, name, value until one is set */
+        { "global", "adb_enabled", "0" }, { "global", "development_settings_enabled", "0" },
+        { "global", "airplane_mode_on", "0" }, { "global", "stay_on_while_plugged_in", "0" }, { "global", "always_finish_activities", "0" },
+        { "global", "auto_time", "1" }, { "global", "auto_time_zone", "1" },
+        /* (Sleep: 30 minutes until the user chooses, Android's longest -- the screen stayed on while an app ran before; the
+           24-hour format Megler's, as before, until the user chooses it or the locale's) */
+        { "system", "screen_off_timeout", "1800000" }, { "system", "accelerometer_rotation", "1" }, { "system", "time_12_24", "24" },
+        { "system", "show_touches", "0" }, { "system", "pointer_location", "0" },
+        /* Display size: the density every app is given, the screen's own until set (megler.PhoneSettings) */
+        { "secure", "display_density_forced", null },
+        /* the streams' volumes, which AudioManager sets for every app (any app may, as on Android), the maximum until set */
+        { "system", "volume_voice", "15" }, { "system", "volume_system", "15" }, { "system", "volume_ring", "15" },
+        { "system", "volume_music", "15" }, { "system", "volume_alarm", "15" }, { "system", "volume_notification", "15" },
+    };
+    /* What the watcher tells of besides: the settings kept in the store by their own classes (table, name, the store's key). */
+    private static final String[][] WATCHED = {
+        { "system", "font_scale", "font_scale" }, { "global", "window_animation_scale", "window_animation_scale" },
+        { "global", "transition_animation_scale", "transition_animation_scale" }, { "global", "animator_duration_scale", "animator_duration_scale" },
+        { "system", "screen_brightness", "brightness" }, { "system", "screen_brightness_mode", "brightness_mode" },
+        { "secure", "location_mode", "location" },
+    };
+    /** The phone's own setting of that name, every app's ({ table, name, default }), or null for an app's own. */
+    public static String[] meglerShared(String name) {
+        for (String[] s : SHARED) if (s[1].equals(name)) return s;
+        return null;
     }
-    /** The shared switches as the file has them now; empty where there is none (nothing switched yet, or no apps folder). */
-    private static java.util.HashMap<String, String> meglerSharedValues() {
-        java.util.HashMap<String, String> m = new java.util.HashMap<>();
-        byte[] b = megler.Native.appsFile(SHARED_FILE);
-        if (b == null) return m;
-        for (String line : new String(b, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
-            int eq = line.indexOf('=');
-            if (eq > 0) m.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
-        }
-        return m;
-    }
-    private static String meglerGlobal(String name) {
-        if (meglerShared(name)) {
-            String v = meglerSharedValues().get(name);
-            if (v != null) return v;
-        }
-        return sValues.get("global/" + name);
-    }
-    private static boolean meglerPutShared(String name, String value) {
+    private static boolean meglerPutShared(String[] shared, String value) {
+        String name = shared[1];
         if (!megler.Native.platformApp())
-            throw new SecurityException("Permission denial: writing to settings requires:android.permission.WRITE_SECURE_SETTINGS");
-        boolean ok;
-        synchronized (SHARED_FILE) {
-            java.util.HashMap<String, String> m = meglerSharedValues();
-            if (value == null || value.equals("null")) m.remove(name);
-            else m.put(name, value);
-            StringBuilder sb = new StringBuilder();
-            for (String s : SHARED) if (m.containsKey(s)) sb.append(s).append('=').append(m.get(s)).append('\n');
-            ok = megler.Native.writeAppsFile(SHARED_FILE, sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-        android.util.Log.i("Megler", "settings: global " + name + " = " + value + (ok ? ", for every app" : ": NOT kept (no apps folder)"));
+            throw new SecurityException("Permission denial: writing to settings requires:android.permission."
+                + ("system".equals(shared[0]) ? "WRITE_SETTINGS" : "WRITE_SECURE_SETTINGS"));
+        // (none written over a default is kept as an empty value, so that the default does not come back)
+        if (value == null || value.equals("null")) value = shared[2] != null ? "" : null;
+        boolean ok = megler.Defaults.set(name, value);
+        android.util.Log.i("Megler", "settings: " + shared[0] + " " + name + " = " + (value == null || value.isEmpty() ? "none" : value)
+            + (ok ? ", for every app" : ": NOT kept (no apps folder)"));
         if (ok) {
-            synchronized (Settings.class) { sValues.remove("global/" + name); }
-            megler.Native.adbSettingsChanged();
-            meglerNotify(Global.getUriFor(name));
+            if ("adb_enabled".equals(name)) megler.Native.adbSettingsChanged();
+            megler.PhoneSettings.written(name);
+            meglerNotify(android.net.Uri.parse("content://settings/" + shared[0] + "/" + name));
         }
         return ok;
     }
@@ -2295,30 +2307,47 @@ public final class Settings {
     }
     private static Thread sWatcher;
     /**
-     * ContentResolver.registerContentObserver: an observer of a settings URI. Where it may be told of a shared switch (its
-     * URI, or the global table's with descendants), a watcher looks at the file every second from then on and tells this
-     * process's observers of each switch another process changed.
+     * ContentResolver.registerContentObserver: an observer of a settings URI. Where it may be told of a setting the store
+     * keeps (its URI, or a table's with descendants), the watcher looks at the store every half second from then on and tells
+     * this process's observers of each setting another process changed (and what acts on it here: megler.PhoneSettings).
      */
     public static void meglerObserving(android.net.Uri u, boolean descendants) {
         if (u == null || !AUTHORITY.equals(u.getAuthority())) return;
         java.util.List<String> parts = u.getPathSegments();
-        if (parts.isEmpty() || !"global".equals(parts.get(0))) return;
-        if (parts.size() > 1 ? !meglerShared(parts.get(1)) : !descendants) return;
-        synchronized (SHARED_FILE) {
+        if (parts.isEmpty()) return;
+        if (parts.size() > 1 && meglerShared(parts.get(1)) == null && meglerWatchedKey(parts.get(1)) == null) return;
+        if (parts.size() == 1 && !descendants) return;
+        meglerWatch();
+    }
+    /** The store watched from now on in this process (an observer of one of its settings, an app that makes a sound). */
+    public static void meglerWatch() {
+        synchronized (SHARED) {
             if (sWatcher != null) return;
             sWatcher = new Thread(() -> {
-                java.util.HashMap<String, String> was = meglerSharedValues();
+                java.util.Map<String, String> was = megler.Defaults.fresh();
                 for (;;) {
-                    try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
-                    java.util.HashMap<String, String> now = meglerSharedValues();
-                    for (String s : SHARED)
-                        if (!java.util.Objects.equals(was.get(s), now.get(s))) meglerNotify(Global.getUriFor(s));
+                    try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+                    java.util.Map<String, String> now = megler.Defaults.fresh();
+                    java.util.HashSet<String> keys = new java.util.HashSet<>(was.keySet());
+                    keys.addAll(now.keySet());
+                    for (String key : keys) {
+                        if (java.util.Objects.equals(was.get(key), now.get(key))) continue;
+                        // (what acts on it here, megler.PhoneSettings; and its observers, where it is a setting's)
+                        megler.PhoneSettings.changed(key);
+                        String[] shared = meglerShared(key);
+                        if (shared != null) meglerNotify(android.net.Uri.parse("content://settings/" + shared[0] + "/" + key));
+                        for (String[] s : WATCHED) if (s[2].equals(key)) meglerNotify(android.net.Uri.parse("content://settings/" + s[0] + "/" + s[1]));
+                    }
                     was = now;
                 }
-            }, "Megler global settings");
+            }, "Megler phone settings");
             sWatcher.setDaemon(true);
             sWatcher.start();
         }
+    }
+    private static String meglerWatchedKey(String name) {
+        for (String[] s : WATCHED) if (s[1].equals(name)) return s[2];
+        return null;
     }
     public static boolean canDrawOverlays(android.content.Context context) { return false; }
 }

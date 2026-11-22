@@ -2611,6 +2611,7 @@ public class Main extends Activity {
         telephonyDefault();
         sslCertificate();
         spellCheckers();
+        phoneSettingsStore();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -8077,10 +8078,12 @@ public class Main extends Activity {
             boolean clock24 = android.text.format.DateFormat.is24HourFormat(this);
             String time24 = ((java.text.SimpleDateFormat) android.text.format.DateFormat.getTimeFormat(this)).toPattern();
             String shown24 = android.text.format.DateFormat.getTimeFormat(this).format(when.getTime());
-            android.provider.Settings.System.putString(getContentResolver(), android.provider.Settings.System.TIME_12_24, "12");
+            // (written as Android's Settings writes it, in the phone's store: an app's own write is refused, as on Android)
+            java.lang.reflect.Method store = Class.forName("megler.Defaults").getMethod("set", String.class, String.class);
+            store.invoke(null, "time_12_24", "12");
             boolean clock12 = android.text.format.DateFormat.is24HourFormat(this);
             String time12 = ((java.text.SimpleDateFormat) android.text.format.DateFormat.getTimeFormat(this)).toPattern();
-            android.provider.Settings.System.putString(getContentResolver(), android.provider.Settings.System.TIME_12_24, "24");
+            store.invoke(null, "time_12_24", null);
             detail = "full=" + full + " alone=" + alone + " quoted=" + quoted + " spanned=" + spanned + " (" + spanned.getClass().getSimpleName() + ") plain="
                     + plain + " (" + plain.getClass().getSimpleName() + ") month=" + month + " mon=" + mon + " day=" + day + " dy=" + dy + " pm=" + pm
                     + " clock " + clock24 + " " + time24 + " " + shown24 + ", 12: " + clock12 + " " + time12;
@@ -13306,6 +13309,52 @@ public class Main extends Activity {
             Object[] enabled = (Object[]) android.view.textservice.TextServicesManager.class.getMethod("getEnabledSpellCheckers").invoke(tsm);
             detail = "enabled " + (enabled == null ? "null" : enabled.length);
             return enabled != null && enabled.length == 0;
+        });
+    }
+
+    /*
+     * The phone's own settings, one store for every app's process (android.provider.Settings, "the phone's own settings"):
+     * the defaults until set (auto-rotate on, the 24-hour format, Sleep 30 minutes), an app's own write refused as Android
+     * refuses it (SecurityException), and what the store says read back through Settings, acted on by the framework --
+     * auto-rotate off holds an activity that leaves it to the user in the natural orientation, and DateFormat's 24-hour
+     * format follows TIME_12_24, none (Date & time's "Use locale default", kept as an empty value) the locale's. Put back
+     * at the end.
+     */
+    private void phoneSettingsStore() {
+        step("phone-settings-store", () -> {
+            Class<?> defaults = Class.forName("megler.Defaults"), phone = Class.forName("megler.PhoneSettings");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            java.lang.reflect.Method orientationFor = phone.getMethod("orientationFor", int.class);
+            android.content.ContentResolver cr = getContentResolver();
+            int rotation = android.provider.Settings.System.getInt(cr, "accelerometer_rotation", -1);
+            String hours = android.provider.Settings.System.getString(cr, "time_12_24");
+            long sleep = android.provider.Settings.System.getLong(cr, "screen_off_timeout", -1);
+            boolean refused = false;
+            try {
+                android.provider.Settings.System.putInt(cr, "accelerometer_rotation", 0);
+            } catch (SecurityException e) {
+                refused = true;
+            }
+            int unchanged = android.provider.Settings.System.getInt(cr, "accelerometer_rotation", -1);
+            set.invoke(null, "accelerometer_rotation", "0");
+            int off = android.provider.Settings.System.getInt(cr, "accelerometer_rotation", -1);
+            int user = (Integer) orientationFor.invoke(null, -1), sensor = (Integer) orientationFor.invoke(null, 4), userPortrait = (Integer) orientationFor.invoke(null, 12);
+            set.invoke(null, "accelerometer_rotation", null);
+            int free = (Integer) orientationFor.invoke(null, -1);
+            set.invoke(null, "time_12_24", "24");
+            boolean h24 = android.text.format.DateFormat.is24HourFormat(this);
+            set.invoke(null, "time_12_24", "12");
+            boolean h12 = android.text.format.DateFormat.is24HourFormat(this);
+            set.invoke(null, "time_12_24", "");
+            String locale = android.provider.Settings.System.getString(cr, "time_12_24");
+            // (is24HourLocale is hidden in the SDK the app is built with: by reflection)
+            boolean localeHours = android.text.format.DateFormat.is24HourFormat(this)
+                    == (Boolean) android.text.format.DateFormat.class.getMethod("is24HourLocale", java.util.Locale.class).invoke(null, java.util.Locale.getDefault());
+            set.invoke(null, "time_12_24", null);
+            detail = "rotation " + rotation + " hours " + hours + " sleep " + sleep + " refused " + refused + "/" + unchanged + ", off " + off + ": " + user + " " + sensor + " " + userPortrait
+                    + ", on " + free + ", 24h " + h24 + " 12h " + h12 + ", the locale's " + locale + " " + localeHours;
+            return rotation == 1 && "24".equals(hours) && sleep == 1800000 && refused && unchanged == 1 && off == 0 && user == 5 && sensor == 4
+                    && userPortrait == 1 && free == -1 && h24 && !h12 && locale == null && localeHours;
         });
     }
 

@@ -935,7 +935,8 @@ void mg_adbd_start_for_app(const char *package, const char *apps_dir, int (*ask_
     char *file;
     /* With no apps folder there are no switches every app shares, and nobody to turn debugging on: no daemon. */
     if (!apps_dir || !apps_dir[0]) return;
-    file = mg_sprintf("%s/global-settings.ini", apps_dir);
+    /* (The phone's settings every app shares, Settings.Global's among them: defaults.ini, android/provider/Settings.java.) */
+    file = mg_sprintf("%s/defaults.ini", apps_dir);
     memset(&o, 0, sizeof(o));
     o.ask_key = ask_key;
     o.ask_user = ask_user;

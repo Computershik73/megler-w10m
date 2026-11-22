@@ -16,6 +16,11 @@
 //                                        the shell's
 //   window_animation_scale=, transition_animation_scale=, animator_duration_scale=<scale>
 //                                        the animation scales of every app (megler.Look: Developer options); none said: 1
+//   adb_enabled=, development_settings_enabled=, airplane_mode_on=, stay_on_while_plugged_in=, always_finish_activities=,
+//   auto_time=, auto_time_zone=, screen_off_timeout=, accelerometer_rotation=, time_12_24=, show_touches=, pointer_location=
+//                                        the phone's own settings by Android's names, every app's (android.provider.Settings:
+//                                        "the phone's own settings", written by Android's own Settings); none said: Android's
+//                                        default. The adb daemon of every app's process reads adb_enabled here itself.
 // Megler's Settings show and change them too (app/Megler/ui/SettingsScreen.cpp, DefaultApps), and Android's screens of
 // them that an app opens (megler.SystemScreens). Read again when it is a second old, as another app or Megler may have
 // changed it meanwhile.
@@ -35,6 +40,12 @@ public final class Defaults {
     public static synchronized String get(String key) {
         load(false);
         return sMap.get(key);
+    }
+
+    /** Every key and value, the file read again now (the phone's settings' watcher: android.provider.Settings). */
+    public static synchronized java.util.Map<String, String> fresh() {
+        load(true);
+        return new java.util.LinkedHashMap<>(sMap);
     }
 
     /** Every key and value, as the file has them now. */
