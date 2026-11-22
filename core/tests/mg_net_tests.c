@@ -1043,6 +1043,138 @@ static void test_unix(void)
     N.close(s);
 }
 
+/*
+ * Descriptors passed over a pair (SCM_RIGHTS), as Mojo's channels pass shared memory and other channels between Chrome's
+ * processes: each arrives with the first byte of the bytes it was sent with, as a descriptor of the reader's own of the
+ * same open file; what the control buffer has no room for, or a plain read, closes and says MSG_CTRUNC; a socket closed
+ * with descriptors unread closes them.
+ */
+typedef struct t_cmsghdr {
+    size_t len;
+    int level, type;
+} t_cmsghdr;
+#define T_CMSG_HDR ((sizeof(t_cmsghdr) + sizeof(glong) - 1) & ~(sizeof(glong) - 1))
+
+static i32 send_fds(int s, const char *bytes, u32 n, const int *fds, int nfds)
+{
+    u8 ctl[64];
+    t_iovec iov;
+    t_msghdr m;
+    t_cmsghdr *c = (t_cmsghdr *)(void *)ctl;
+    memset(ctl, 0, sizeof(ctl));
+    memset(&m, 0, sizeof(m));
+    iov.base = (void *)bytes;
+    iov.len = n;
+    m.iov = &iov;
+    m.iovlen = 1;
+    if (nfds) {
+        c->len = T_CMSG_HDR + (size_t)nfds * sizeof(int);
+        c->level = SOL_SOCKET_;
+        c->type = 1; /* SCM_RIGHTS */
+        memcpy(ctl + T_CMSG_HDR, fds, (size_t)nfds * sizeof(int));
+        m.control = ctl;
+        m.controllen = (c->len + sizeof(glong) - 1) & ~(sizeof(glong) - 1);
+    }
+    return N.sendmsg(s, &m, 0);
+}
+
+/* recvmsg into buf; the descriptors received in fds (at most `room` of them, the control buffer's room); *flags the message's. */
+static i32 recv_fds(int s, char *buf, u32 n, int *fds, int room, int *nfds, int *flags)
+{
+    u8 ctl[64];
+    t_iovec iov;
+    t_msghdr m;
+    const t_cmsghdr *c = (const t_cmsghdr *)(const void *)ctl;
+    i32 r;
+    memset(ctl, 0xEE, sizeof(ctl));
+    memset(&m, 0, sizeof(m));
+    iov.base = buf;
+    iov.len = n;
+    m.iov = &iov;
+    m.iovlen = 1;
+    m.control = room ? ctl : NULL;
+    m.controllen = room ? T_CMSG_HDR + (size_t)room * sizeof(int) : 0;
+    r = N.recvmsg(s, &m, 0);
+    *nfds = 0;
+    *flags = m.flags;
+    if (r >= 0 && m.controllen >= T_CMSG_HDR && c->level == SOL_SOCKET_ && c->type == 1) {
+        *nfds = (int)((c->len - T_CMSG_HDR) / sizeof(int));
+        memcpy(fds, ctl + T_CMSG_HDR, (size_t)*nfds * sizeof(int));
+    }
+    return r;
+}
+
+static void test_unix_rights(void)
+{
+    char buf[16];
+    int sv[2], p[2], q[2], got[4], n = 0, flags = 0, two[2];
+    say("network: descriptors passed over the app's own sockets (SCM_RIGHTS)");
+    CHECK(N.socketpair(AF_UNIX_, SOCK_STREAM_, 0, sv) == 0 && N.pipe2(p, 0) == 0);
+    /* A pipe's writing end, sent and closed here: the one received writes into the same pipe. */
+    CHECK(N.send(sv[0], "ab", 2, 0) == 2);
+    CHECK(send_fds(sv[0], "cd", 2, &p[1], 1) == 2);
+    CHECK(N.close(p[1]) == 0);
+    CHECK(N.send(sv[0], "ef", 2, 0) == 2);
+    /* The bytes before them come alone; then the descriptor with the first byte it was sent with. */
+    CHECK(recv_fds(sv[1], buf, sizeof(buf), got, 4, &n, &flags) == 2 && !memcmp(buf, "ab", 2) && n == 0 && !(flags & 0x8));
+    CHECK(recv_fds(sv[1], buf, sizeof(buf), got, 4, &n, &flags) == 4 && !memcmp(buf, "cdef", 4) && n == 1 && !(flags & 0x8));
+    CHECK(n == 1 && got[0] != sv[0] && got[0] != sv[1] && got[0] != p[0]);
+    if (n == 1) {
+        CHECK(N.write(got[0], "via", 3) == 3 && N.read(p[0], buf, sizeof(buf)) == 3 && !memcmp(buf, "via", 3));
+        CHECK(N.close(got[0]) == 0);
+    }
+    /* Every writing end closed now: the pipe reads its end. */
+    CHECK(N.read(p[0], buf, sizeof(buf)) == 0);
+    N.close(p[0]);
+
+    /* Two sent, room for one: one given, the other closed, MSG_CTRUNC said. */
+    CHECK(N.pipe2(p, 0) == 0 && N.pipe2(q, 0) == 0);
+    two[0] = p[1];
+    two[1] = q[1];
+    CHECK(send_fds(sv[0], "g", 1, two, 2) == 1);
+    CHECK(N.close(p[1]) == 0 && N.close(q[1]) == 0);
+    CHECK(recv_fds(sv[1], buf, sizeof(buf), got, 1, &n, &flags) == 1 && buf[0] == 'g' && n == 1 && (flags & 0x8));
+    if (n == 1) {
+        CHECK(N.write(got[0], "1", 1) == 1 && N.read(p[0], buf, 1) == 1 && buf[0] == '1');
+        N.close(got[0]);
+    }
+    CHECK(N.read(q[0], buf, 1) == 0);
+    N.close(p[0]);
+    N.close(q[0]);
+
+    /* A plain read takes the bytes and closes what came with them. */
+    CHECK(N.pipe2(p, 0) == 0);
+    CHECK(send_fds(sv[0], "h", 1, &p[1], 1) == 1 && N.close(p[1]) == 0);
+    CHECK(N.read(sv[1], buf, sizeof(buf)) == 1 && buf[0] == 'h');
+    CHECK(N.read(p[0], buf, 1) == 0);
+    N.close(p[0]);
+
+    /* One that is not open is refused, and nothing is sent. */
+    two[0] = 999;
+    CHECK(send_fds(sv[0], "i", 1, two, 1) == -1 && err() == GE_BADF);
+
+    /* A socket closed with descriptors unread closes them. */
+    CHECK(N.pipe2(p, 0) == 0);
+    CHECK(send_fds(sv[0], "j", 1, &p[1], 1) == 1 && N.close(p[1]) == 0);
+    CHECK(N.close(sv[1]) == 0);
+    CHECK(N.read(p[0], buf, 1) == 0);
+    N.close(p[0]);
+    N.close(sv[0]);
+
+    /* A message socket: the descriptor is its message's. */
+    CHECK(N.socketpair(AF_UNIX_, SOCK_SEQPACKET_, 0, sv) == 0 && N.pipe2(p, 0) == 0);
+    CHECK(N.send(sv[0], "k", 1, 0) == 1 && send_fds(sv[0], "lm", 2, &p[1], 1) == 2 && N.close(p[1]) == 0);
+    CHECK(recv_fds(sv[1], buf, sizeof(buf), got, 4, &n, &flags) == 1 && buf[0] == 'k' && n == 0);
+    CHECK(recv_fds(sv[1], buf, sizeof(buf), got, 4, &n, &flags) == 2 && !memcmp(buf, "lm", 2) && n == 1);
+    if (n == 1) {
+        CHECK(N.write(got[0], "z", 1) == 1 && N.read(p[0], buf, 1) == 1 && buf[0] == 'z');
+        N.close(got[0]);
+    }
+    N.close(p[0]);
+    N.close(sv[0]);
+    N.close(sv[1]);
+}
+
 /* --------------------------------------------------------------- names */
 
 static void test_names(void)
@@ -1799,6 +1931,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
             test_interfaces();
             test_netlink();
             test_unix();
+            test_unix_rights();
             goto out;
         }
         N.close(s);
@@ -1817,6 +1950,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_descriptor();
     test_waiting();
     test_unix();
+    test_unix_rights();
     test_names();
     test_interfaces();
     test_netlink();

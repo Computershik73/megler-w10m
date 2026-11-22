@@ -37,6 +37,14 @@ i32 mg_fd_held_pread(void *held, void *buf, u32 n, u64 offset);
 /* Whether two held files are one: the same open file, or files of the same guest path (another descriptor of it). */
 bool mg_fd_held_same(const void *a, const void *b);
 void mg_fd_let_go(void *held);
+/*
+ * A descriptor passed over a socket (SCM_RIGHTS, mg_net.c): mg_fd_ref holds its open file, whatever it is, apart from the
+ * descriptor (NULL with errno EBADF when it is not open), as the kernel holds a file in flight; mg_fd_install makes a new
+ * descriptor of such a hold, the lowest free one, which then owns it (-1 with errno EMFILE, the hold still the caller's).
+ * A hold never installed is let go with mg_fd_let_go.
+ */
+void *mg_fd_ref(int fd);
+int mg_fd_install(void *ref, bool cloexec);
 /* Data went through a held socket: an edge-triggered epoll set reports it anew (mg_libc_io.c, epoll_check). */
 void mg_fd_moved(void *held);
 i64 mg_fd_seek(int fd, i64 offset, int whence);

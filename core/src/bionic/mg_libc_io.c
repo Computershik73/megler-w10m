@@ -2292,6 +2292,27 @@ void mg_fd_let_go(void *held)
 {
     if (held) fd_put((gobj *)held);
 }
+void *mg_fd_ref(int fd)
+{
+    gobj *o = fd_get(fd);
+    if (!o) mg_set_errno(GE_BADF);
+    return o;
+}
+int mg_fd_install(void *ref, bool cloexec)
+{
+    int fd;
+    if (!ref) {
+        mg_set_errno(GE_BADF);
+        return -1;
+    }
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    fd = fd_alloc_locked((gobj *)ref, 0);
+    if (fd >= 0) g_cloexec[fd] = cloexec;
+    mg_lock_release(&g_io_lock);
+    if (fd < 0) mg_set_errno(GE_MFILE);
+    return fd;
+}
 /* Data went through a held socket (send, recv, accept, and their kin in mg_net.c): epoll_check's EPOLLET reports it anew. Not
    for the calls that move none (getsockopt, setsockopt, names): an app that made one for each report would be told again
    and again. */
