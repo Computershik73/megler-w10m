@@ -5340,6 +5340,19 @@ those of Android 10 only ("Unable to load ASurfaceControl_fromJava on sdk
 34"). The ones of 12 to 14 are there now, as the others are: no layer, no
 effect (`mg_ndk.c`).
 
+Chrome told Android 10 or later gives every frame to a layer under its
+SurfaceView's window (`features::IsAndroidSurfaceControlEnabled`,
+`gpu::ImageTransportSurface::CreatePresenter`), which Android's
+SurfaceFlinger shows; with no layer it had nothing to show and no
+transaction acknowledged. The layers of a window are composed into it now
+(`mg_ndk.c`, surface control): a layer made from a window is its root, each
+transaction applied draws the window again from its visible layers'
+hardware buffers -- read back and copied into the window's software buffer
+by their geometry, siblings by z, clipped -- and calls the transaction's
+callbacks with stats. Not done: transforms, blending of translucent layers,
+other formats than 32-bit RGBA; a frame costs a read-back of the whole
+buffer and a copy, where SurfaceFlinger costs none.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the

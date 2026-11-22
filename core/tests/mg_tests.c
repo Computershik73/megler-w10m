@@ -2516,6 +2516,166 @@ static int walk_told(const char *path, const void *st, int what, t_ftw *f)
 }
 static int walk_told3(const char *path, const void *st, int what) { return walk_told(path, st, what, NULL); }
 
+/*
+ * Surface control composed into a window (ndk/mg_ndk.c): a window of the test's own, 8 x 4 pixels, whose software buffer
+ * the composition fills, two layers under it with hardware buffers of two colours -- one scaled up to the whole window by its
+ * geometry, one above it by its z order, placed by its position and clipped by the window -- and the transaction's callbacks,
+ * committed then complete, with stats that name both layers. Then one layer hidden, and the window drawn again without it.
+ */
+typedef struct sc_window_buf {
+    i32 width, height, stride, format;
+    void *bits;
+    u32 reserved[6];
+} sc_window_buf;
+static u32 g_sc_pixels[8 * 4];
+static int g_sc_posts, g_sc_locks;
+static void sc_win_size(const mg_nwindow *w, int *width, int *height) { (void)w; *width = 8; *height = 4; }
+static bool sc_win_valid(const mg_nwindow *w) { (void)w; return true; }
+static int sc_win_lock(mg_nwindow *w, void *buffer, i32 *dirty)
+{
+    sc_window_buf *b = (sc_window_buf *)buffer;
+    (void)w;
+    (void)dirty;
+    memset(b, 0, sizeof(*b));
+    b->width = 8, b->height = 4, b->stride = 8, b->format = 1;
+    b->bits = g_sc_pixels;
+    g_sc_locks++;
+    return 0;
+}
+static int sc_win_unlock(mg_nwindow *w) { (void)w; g_sc_posts++; return 0; }
+static const mg_nwindow_ops k_sc_window = { sc_win_size, sc_win_valid, sc_win_lock, sc_win_unlock, NULL, NULL, NULL, NULL, NULL };
+typedef struct sc_heard {
+    int commits, completes, order, controls, fences;
+    i64 latch;
+} sc_heard;
+static sc_heard g_sc_heard;
+static void sc_told(void *ctx, void *stats, bool complete)
+{
+    typedef void (*controls_fn)(void *, void ***, size_t *);
+    typedef void (*release_fn)(void **);
+    typedef int (*fence_fn)(void *, void *);
+    typedef int (*present_fn)(void *);
+    typedef i64 (*latch_fn)(void *);
+    controls_fn controls = (controls_fn)mg_bionic_find("ASurfaceTransactionStats_getASurfaceControls");
+    release_fn release = (release_fn)mg_bionic_find("ASurfaceTransactionStats_releaseASurfaceControls");
+    fence_fn fence = (fence_fn)mg_bionic_find("ASurfaceTransactionStats_getPreviousReleaseFenceFd");
+    present_fn present = (present_fn)mg_bionic_find("ASurfaceTransactionStats_getPresentFenceFd");
+    latch_fn latch = (latch_fn)mg_bionic_find("ASurfaceTransactionStats_getLatchTime");
+    void **list = NULL;
+    size_t n = 0, i;
+    (void)ctx;
+    if (complete) {
+        g_sc_heard.completes++;
+        if (g_sc_heard.commits) g_sc_heard.order++;
+    } else {
+        g_sc_heard.commits++;
+    }
+    if (!controls || !release || !fence || !present || !latch) return;
+    controls(stats, &list, &n);
+    g_sc_heard.controls = (int)n;
+    for (i = 0; i < n; i++)
+        if (fence(stats, list[i]) != -1) g_sc_heard.fences++;
+    if (present(stats) != -1) g_sc_heard.fences++;
+    g_sc_heard.latch = latch(stats);
+    release(list);
+}
+static void sc_committed(void *ctx, void *stats) { sc_told(ctx, stats, false); }
+static void sc_completed(void *ctx, void *stats) { sc_told(ctx, stats, true); }
+
+static void test_surface_control(void)
+{
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    typedef struct { i32 left, top, right, bottom; } rect_t;
+    typedef int (*alloc_fn)(const desc_t *, void **);
+    typedef void (*ref_fn)(void *);
+    typedef int (*lock_fn)(void *, u64, int, const void *, void **);
+    typedef int (*unlock_fn)(void *, int *);
+    typedef void *(*from_window_fn)(void *, const char *);
+    typedef void *(*create_fn)(void *, const char *);
+    typedef void *(*tcreate_fn)(void);
+    typedef void (*t1_fn)(void *);
+    typedef void (*buffer_fn)(void *, void *, void *, int);
+    typedef void (*geometry_fn)(void *, void *, const rect_t *, const rect_t *, i32);
+    typedef void (*pos_fn)(void *, void *, i32, i32);
+    typedef void (*int_fn)(void *, void *, i32);
+    typedef void (*cb_fn)(void *, void *, void (*)(void *, void *));
+    alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+    ref_fn release = (ref_fn)mg_bionic_find("AHardwareBuffer_release");
+    lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    unlock_fn unlock = (unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+    from_window_fn from_window = (from_window_fn)mg_bionic_find("ASurfaceControl_createFromWindow");
+    create_fn create = (create_fn)mg_bionic_find("ASurfaceControl_create");
+    t1_fn sc_release = (t1_fn)mg_bionic_find("ASurfaceControl_release");
+    tcreate_fn tcreate = (tcreate_fn)mg_bionic_find("ASurfaceTransaction_create");
+    t1_fn apply = (t1_fn)mg_bionic_find("ASurfaceTransaction_apply"), tdelete = (t1_fn)mg_bionic_find("ASurfaceTransaction_delete");
+    buffer_fn set_buffer = (buffer_fn)mg_bionic_find("ASurfaceTransaction_setBuffer");
+    geometry_fn set_geometry = (geometry_fn)mg_bionic_find("ASurfaceTransaction_setGeometry");
+    pos_fn set_position = (pos_fn)mg_bionic_find("ASurfaceTransaction_setPosition");
+    int_fn set_z = (int_fn)mg_bionic_find("ASurfaceTransaction_setZOrder"), set_visible = (int_fn)mg_bionic_find("ASurfaceTransaction_setVisibility");
+    cb_fn on_commit = (cb_fn)mg_bionic_find("ASurfaceTransaction_setOnCommit"), on_complete = (cb_fn)mg_bionic_find("ASurfaceTransaction_setOnComplete");
+    void (*reparent)(void *, void *, void *) = (void (*)(void *, void *, void *))mg_bionic_find("ASurfaceTransaction_reparent");
+    desc_t want = { 4, 2, 1, 1, 0x33, 0, 0, 0 };   /* R8G8B8A8, CPU read and write often */
+    void *red = NULL, *blue = NULL, *root, *under, *over, *t;
+    u32 *px;
+    mg_nwindow *w;
+    rect_t src = { 0, 0, 4, 2 }, dst = { 0, 0, 8, 4 };
+    int i;
+    say("surface control: layers of a window composed into it, and the transaction's callbacks");
+    CHECK(allocate && release && lock && unlock && from_window && create && sc_release && tcreate && apply && tdelete && set_buffer && set_geometry &&
+          set_position && set_z && set_visible && on_commit && on_complete);
+    if (!allocate || !release || !lock || !unlock || !from_window || !create || !sc_release || !tcreate || !apply || !tdelete || !set_buffer ||
+        !set_geometry || !set_position || !set_z || !set_visible || !on_commit || !on_complete)
+        return;
+    CHECK(allocate(&want, &red) == 0 && allocate(&want, &blue) == 0);
+    if (!red || !blue) return;
+    CHECK(lock(red, 0x30, -1, NULL, (void **)&px) == 0);
+    for (i = 0; i < 8; i++) px[i] = 0xFF0000FFu;    /* R, G, B, A in memory: red */
+    unlock(red, NULL);
+    CHECK(lock(blue, 0x30, -1, NULL, (void **)&px) == 0);
+    for (i = 0; i < 8; i++) px[i] = 0xFFFF0000u;    /* blue */
+    unlock(blue, NULL);
+    w = mg_nwindow_create(8, 4);
+    w->ops = &k_sc_window;
+    memset(g_sc_pixels, 0x55, sizeof(g_sc_pixels));
+    memset(&g_sc_heard, 0, sizeof(g_sc_heard));
+    root = from_window(w, "root");
+    under = create(root, "under");
+    over = create(root, "over");
+    CHECK(root && under && over && create(NULL, "none") == NULL);
+    t = tcreate();
+    set_buffer(t, under, red, -1);
+    set_geometry(t, under, &src, &dst, 0);       /* 4 x 2 scaled up to the whole window */
+    set_buffer(t, over, blue, -1);
+    set_position(t, over, 6, 3);                 /* its 4 x 2 at (6, 3): two pixels of it within the window */
+    set_z(t, over, 1);
+    on_commit(t, NULL, sc_committed);
+    on_complete(t, NULL, sc_completed);
+    apply(t);
+    CHECK(g_sc_posts == 1 && g_sc_locks == 1);
+    CHECK(g_sc_pixels[0] == 0xFF0000FFu && g_sc_pixels[5 + 2 * 8] == 0xFF0000FFu && g_sc_pixels[0 + 3 * 8] == 0xFF0000FFu);
+    CHECK(g_sc_pixels[6 + 3 * 8] == 0xFFFF0000u && g_sc_pixels[7 + 3 * 8] == 0xFFFF0000u && g_sc_pixels[5 + 3 * 8] == 0xFF0000FFu);
+    CHECK(g_sc_heard.commits == 1 && g_sc_heard.completes == 1 && g_sc_heard.order == 1);
+    CHECK(g_sc_heard.controls == 2 && g_sc_heard.fences == 0 && g_sc_heard.latch > 0);
+    /* The layer under hidden: the window drawn again, cleared where it was, the other layer as it was. */
+    set_visible(t, under, 0);
+    apply(t);
+    CHECK(g_sc_posts == 2 && g_sc_pixels[0] == 0 && g_sc_pixels[6 + 3 * 8] == 0xFFFF0000u);
+    CHECK(g_sc_heard.commits == 1 && g_sc_heard.completes == 1);  /* (callbacks are a transaction's once) */
+    /* The other taken out of the tree (Chromium's way of removing an overlay): the window it left is drawn again without it. */
+    if (reparent) {
+        reparent(t, over, NULL);
+        apply(t);
+        CHECK(g_sc_posts == 3 && g_sc_pixels[6 + 3 * 8] == 0);
+    }
+    tdelete(t);
+    sc_release(over);
+    sc_release(under);
+    sc_release(root);
+    release(red);
+    release(blue);
+    mg_nwindow_release(w);
+}
+
 static void test_libc_gaps(const char *scratch)
 {
     enum { EXT = 1, ICASE = 2, NOSUB = 4, NEWLINE = 8 };
@@ -2710,6 +2870,7 @@ static void test_libc_gaps(const char *scratch)
             if (from_java) CHECK(from_java(NULL, NULL) == NULL);
         }
     }
+    test_surface_control();
 
     say("getgrgid, getgrnam and initgroups: the app's one group, none other (Jetpack Joyride's libmortargame.so imports them)");
     {

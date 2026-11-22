@@ -864,67 +864,535 @@ static u32 g_font_axis_tag(const g_font *f, u32 i) { (void)f; (void)i; return 0;
 static gfloat g_font_axis_value(const g_font *f, u32 i) { (void)f; (void)i; return mg_gfb(0.0f); }
 
 /*
- * Surface control (Android 10's ASurfaceControl and ASurfaceTransaction): the system compositor's layers, which an app can
- * give buffers to directly. Here no layer can be made: there is no system compositor to give one to, and a window's
- * pictures reach the shell through the layer's own views (drivers/mg_java.c). So every ASurfaceControl_create* answers
- * NULL, and a transaction, which can be made, carries nothing and has nothing to apply; its buffers' fences are closed, as
- * a transaction that took them would close them once done. The functions are there because code asks whether they are, by
- * dlsym, as soon as the platform says it is Android 10 or later: Chromium's gfx::SurfaceControl::IsSupported() CHECKs that
- * every one is (ui/gfx/android/android_surface_control_compat.cc), and the WebView's start ended on that CHECK. It then
- * never makes a layer: its WebView draws in software here (drivers/mg_java_webview.c). Chromium asks for more of them by the
- * Android the platform says it is -- setPosition, setScale and setCrop from 12 on, setFrameTimeline from 13,
- * ASurfaceControl_fromJava and setExtendedRangeBrightness from 14 -- and Chrome 158's browser, told 14, ended at "Unable to
- * load ASurfaceControl_fromJava on sdk 34" as its compositor's surface was made (0.1.0.760). fromJava answers NULL too: a
- * Java SurfaceControl here is no layer of a compositor's.
+ * Surface control (ASurfaceControl and ASurfaceTransaction, Android 10 and later): the system compositor's layers, which an
+ * app gives buffers to directly. Android's SurfaceFlinger composes them into the display; here a window's pictures reach the
+ * shell through the layer's own views (drivers/mg_java.c), so the layers of a window are composed here, into that window: a
+ * layer made from a window (ASurfaceControl_createFromWindow) is its root, layers made under it are its children, and each
+ * transaction applied draws the window again from the buffers its layers hold -- each AHardwareBuffer read back
+ * (AHardwareBuffer_lock, ndk/mg_ahb.c) and copied into the window's software buffer (ANativeWindow_lock, unlockAndPost),
+ * siblings in their z order, by their geometry (source and destination, or position, scale and crop), clipped to the window.
+ * Buffers are copied as they are, not blended, and only without a transform; a layer whose buffer is of another format than
+ * 32 bits a pixel is left out. Then the transaction's callbacks are called, on the thread that applied it, which the
+ * platform allows (Chromium's post themselves to the thread that wants them): committed, then complete, with stats that name
+ * each layer the transaction changed, no present fence and no release fences (a buffer that was copied is free as soon as
+ * the next one replaces it), the latch time now.
+ *
+ * Chrome 158, which Megler tells it is on Android 14, draws its whole page so (gpu::ImageTransportSurface::CreatePresenter:
+ * features::IsAndroidSurfaceControlEnabled is true from Android 10 on): its compositor gives its frames to a layer under its
+ * SurfaceView's window, and with no layer it had nothing to show, nor any transaction acknowledged. Every function is there
+ * because Chromium loads them all by dlsym, those of each Android up to the one the platform says it is -- setPosition,
+ * setScale and setCrop from 12 on, setFrameTimeline from 13, ASurfaceControl_fromJava and setExtendedRangeBrightness from 14
+ * -- and LOG(FATAL)s at one that is missing (ui/gfx/android/android_surface_control_compat.cc): the WebView's start ended so
+ * at Android 10's, and Chrome's at "Unable to load ASurfaceControl_fromJava on sdk 34" (0.1.0.760). A Java SurfaceControl
+ * (fromJava) is no layer of a window here: NULL. Dataspaces, HDR metadata, damage, frame rates and timelines change nothing.
  */
+#define SC_MAGIC 0x5343544Cu           /* 'SCTL' */
+#define ST_MAGIC 0x53544e58u
+
+typedef struct g_arect {
+    i32 left, top, right, bottom;
+} g_arect;
+
+typedef struct g_sc {
+    u32 magic;
+    volatile i32 refs;
+    struct g_sc *parent;               /* a reference; NULL for a window's own layer, or one taken out of the tree */
+    mg_nwindow *window;                /* a window's own layer: its window (a reference) */
+    void *buffer;                      /* an AHardwareBuffer (a reference), or NULL */
+    bool visible, opaque;
+    i32 z;
+    bool has_src, has_dst, has_crop;
+    g_arect src, dst, crop;
+    i32 transform;
+    i32 x, y;
+    float sx, sy;
+    char name[40];
+    struct g_sc *next;                 /* every layer (g_scs) */
+} g_sc;
+
+enum { CH_PARENT = 1, CH_VISIBLE = 2, CH_Z = 4, CH_BUFFER = 8, CH_GEOMETRY = 16, CH_POSITION = 32, CH_SCALE = 64, CH_CROP = 128, CH_OPAQUE = 256 };
+
+/* What a transaction changes of one layer, until it is applied. */
+typedef struct g_change {
+    g_sc *sc;                          /* a reference */
+    u32 mask;
+    g_sc *parent;                      /* a reference, or NULL */
+    bool visible, opaque;
+    i32 z;
+    void *buffer;                      /* a reference, or NULL */
+    g_arect src, dst, crop;
+    i32 transform;
+    i32 x, y;
+    float sx, sy;
+} g_change;
+
 typedef struct g_stransaction {
     u32 magic;
+    g_change *ch;
+    int n, cap;
+    mg_addr on_complete, on_commit;    /* the app's callbacks, and their contexts */
+    void *complete_ctx, *commit_ctx;
 } g_stransaction;
 
-static void *g_sc_none(void *parent, const char *name)
+/* What a transaction's callbacks are told (ASurfaceTransactionStats). */
+typedef struct g_stats {
+    i64 latch;
+    int n;
+    g_sc **scs;
+} g_stats;
+
+static mg_lock g_sc_lock = MG_LOCK_INIT;
+static g_sc *g_scs;
+
+typedef int (*ahb_lock_fn)(void *, u64, int, const void *, void **);
+typedef int (*ahb_unlock_fn)(void *, int *);
+typedef void (*ahb_ref_fn)(void *);
+typedef void (*ahb_describe_fn)(const void *, void *);
+static struct {
+    ahb_lock_fn lock;
+    ahb_unlock_fn unlock;
+    ahb_ref_fn acquire, release;
+    ahb_describe_fn describe;
+} A;
+
+static bool ahb_found(void)
 {
-    (void)parent;
-    mg_note_once("ASurfaceControl_create: \"%s\" -- no system compositor here to make a layer of; NULL", name ? name : "");
-    return NULL;
+    if (!A.lock) {
+        A.unlock = (ahb_unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+        A.acquire = (ahb_ref_fn)mg_bionic_find("AHardwareBuffer_acquire");
+        A.release = (ahb_ref_fn)mg_bionic_find("AHardwareBuffer_release");
+        A.describe = (ahb_describe_fn)mg_bionic_find("AHardwareBuffer_describe");
+        A.lock = (ahb_lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    }
+    return A.lock && A.unlock && A.acquire && A.release && A.describe;
 }
-static void g_sc_nothing(void *sc) { (void)sc; }
-static void *g_st_create(void)
+static void buffer_ref(void *b) { if (b && ahb_found()) A.acquire(b); }
+static void buffer_unref(void *b) { if (b && ahb_found()) A.release(b); }
+
+static g_sc *sc_of(void *p)
 {
-    g_stransaction *t = (g_stransaction *)mg_alloc(sizeof(*t));
-    t->magic = 0x53544e58u;
-    return t;
+    g_sc *s = (g_sc *)p;
+    return s && s->magic == SC_MAGIC ? s : NULL;
 }
-static void g_st_delete(void *t) { free(t); }
-static void g_st_nothing1(void *t) { (void)t; }
-static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b; }
-static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
-static void g_st_set_buffer(void *t, void *sc, void *buffer, int fence)
+
+static g_sc *sc_new(g_sc *parent, mg_nwindow *window, const char *name)
 {
-    (void)t;
-    (void)sc;
-    (void)buffer;
-    if (fence >= 0) mg_fd_close(fence);
+    g_sc *s = (g_sc *)mg_alloc(sizeof(*s));
+    s->magic = SC_MAGIC;
+    s->refs = 1;
+    s->parent = parent;
+    s->window = window;
+    s->visible = true;
+    s->sx = s->sy = 1.0f;
+    mg_strlcpy(s->name, name ? name : "", sizeof(s->name));
+    if (parent) mg_atomic_add(&parent->refs, 1);
+    if (window) mg_nwindow_acquire(window);
+    mg_lock_acquire(&g_sc_lock);
+    s->next = g_scs;
+    g_scs = s;
+    mg_lock_release(&g_sc_lock);
+    return s;
 }
-static void g_st_geometry(void *t, void *sc, const void *src, const void *dst, i32 transform) { (void)t; (void)sc; (void)src; (void)dst; (void)transform; }
+
+static void sc_unref(g_sc *s)
+{
+    g_sc **at;
+    if (!s || mg_atomic_add(&s->refs, -1) != 0) return;
+    mg_lock_acquire(&g_sc_lock);
+    for (at = &g_scs; *at; at = &(*at)->next)
+        if (*at == s) {
+            *at = s->next;
+            break;
+        }
+    mg_lock_release(&g_sc_lock);
+    s->magic = 0;
+    buffer_unref(s->buffer);
+    if (s->window) mg_nwindow_release(s->window);
+    sc_unref(s->parent);
+    free(s);
+}
+
+static void *g_sc_from_window(mg_nwindow *window, const char *name)
+{
+    if (!window || !mg_nwindow_valid(window)) return NULL;
+    return sc_new(NULL, window, name);
+}
+static void *g_sc_create(void *parent, const char *name)
+{
+    g_sc *p = sc_of(parent);
+    if (!p) return NULL;
+    return sc_new(p, NULL, name);
+}
 static void *g_sc_from_java(void *env, void *surface_control)
 {
     (void)env;
     (void)surface_control;
-    mg_note_once("ASurfaceControl_fromJava: no system compositor here, so no layer of a Java SurfaceControl's; NULL");
+    mg_note_once("ASurfaceControl_fromJava: a Java SurfaceControl is no layer of a window's here; NULL");
     return NULL;
 }
-/* setPosition (two int32), setScale and setExtendedRangeBrightness (two floats), setCrop (an ARect): nothing to set on no layer. */
-static void g_st_nothing4w(void *t, void *sc, uintptr_t a, uintptr_t b) { (void)t; (void)sc; (void)a; (void)b; }
-static void g_st_scale(void *t, void *sc, gfloat x, gfloat y) { (void)t; (void)sc; (void)x; (void)y; }
+static void g_sc_acquire(void *p) { g_sc *s = sc_of(p); if (s) mg_atomic_add(&s->refs, 1); }
+static void g_sc_release(void *p) { sc_unref(sc_of(p)); }
+
+static void *g_st_create(void)
+{
+    g_stransaction *t = (g_stransaction *)mg_alloc(sizeof(*t));
+    t->magic = ST_MAGIC;
+    return t;
+}
+
+static g_stransaction *st_of(void *p)
+{
+    g_stransaction *t = (g_stransaction *)p;
+    return t && t->magic == ST_MAGIC ? t : NULL;
+}
+
+/* The transaction's entry for a layer, made the first time (with a reference to the layer). NULL for no layer of these. */
+static g_change *change_of(void *tp, void *scp)
+{
+    g_stransaction *t = st_of(tp);
+    g_sc *s = sc_of(scp);
+    int i;
+    if (!t || !s) return NULL;
+    for (i = 0; i < t->n; i++)
+        if (t->ch[i].sc == s) return &t->ch[i];
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 8;
+        t->ch = (g_change *)mg_realloc(t->ch, sizeof(g_change) * (size_t)t->cap);
+    }
+    memset(&t->ch[t->n], 0, sizeof(g_change));
+    t->ch[t->n].sc = s;
+    mg_atomic_add(&s->refs, 1);
+    return &t->ch[t->n++];
+}
+
+static void changes_clear(g_stransaction *t)
+{
+    int i;
+    for (i = 0; i < t->n; i++) {
+        if (t->ch[i].mask & CH_BUFFER) buffer_unref(t->ch[i].buffer);
+        if (t->ch[i].mask & CH_PARENT) sc_unref(t->ch[i].parent);
+        sc_unref(t->ch[i].sc);
+    }
+    t->n = 0;
+}
+
+static void g_st_delete(void *p)
+{
+    g_stransaction *t = st_of(p);
+    if (!t) return;
+    changes_clear(t);
+    free(t->ch);
+    t->magic = 0;
+    free(t);
+}
+
+static void g_st_set_buffer(void *t, void *sc, void *buffer, int fence)
+{
+    g_change *c = change_of(t, sc);
+    /* (A fence of this layer's is signalled when it is made: ndk/mg_egl.c's fence syncs.) */
+    if (fence >= 0) mg_fd_close(fence);
+    if (!c) return;
+    if (c->mask & CH_BUFFER) buffer_unref(c->buffer);
+    c->buffer = buffer;
+    buffer_ref(buffer);
+    c->mask |= CH_BUFFER;
+}
+static void g_st_reparent(void *t, void *sc, void *parent)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    if (c->mask & CH_PARENT) sc_unref(c->parent);
+    c->parent = sc_of(parent);
+    if (c->parent) mg_atomic_add(&c->parent->refs, 1);
+    c->mask |= CH_PARENT;
+}
+static void g_st_visibility(void *t, void *sc, i32 visibility)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->visible = (i8)visibility != 0;  /* ASURFACE_TRANSACTION_VISIBILITY_HIDE 0, SHOW 1 */
+    c->mask |= CH_VISIBLE;
+}
+static void g_st_z(void *t, void *sc, i32 z)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->z = z;
+    c->mask |= CH_Z;
+}
+static void g_st_transparency(void *t, void *sc, i32 transparency)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->opaque = (i8)transparency == 2;  /* ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE */
+    c->mask |= CH_OPAQUE;
+}
+static void g_st_geometry(void *t, void *sc, const g_arect *src, const g_arect *dst, i32 transform)
+{
+    g_change *c = change_of(t, sc);
+    if (!c || !src || !dst) return;
+    c->src = *src;
+    c->dst = *dst;
+    c->transform = transform;
+    c->mask |= CH_GEOMETRY;
+}
+static void g_st_position(void *t, void *sc, i32 x, i32 y)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->x = x;
+    c->y = y;
+    c->mask |= CH_POSITION;
+}
+static void g_st_scale(void *t, void *sc, gfloat x, gfloat y)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->sx = mg_gf(x);
+    c->sy = mg_gf(y);
+    c->mask |= CH_SCALE;
+}
+static void g_st_crop(void *t, void *sc, const g_arect *crop)
+{
+    g_change *c = change_of(t, sc);
+    if (!c || !crop) return;
+    c->crop = *crop;
+    c->mask |= CH_CROP;
+}
+static void g_st_on_complete(void *tp, void *ctx, mg_addr fn)
+{
+    g_stransaction *t = st_of(tp);
+    if (!t) return;
+    t->on_complete = fn;
+    t->complete_ctx = ctx;
+}
+static void g_st_on_commit(void *tp, void *ctx, mg_addr fn)
+{
+    g_stransaction *t = st_of(tp);
+    if (!t) return;
+    t->on_commit = fn;
+    t->commit_ctx = ctx;
+}
+static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b; }
+static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
+static void g_st_brightness(void *t, void *sc, gfloat a, gfloat b) { (void)t; (void)sc; (void)a; (void)b; }
 static void g_st_frame_timeline(void *t, i64 vsync_id) { (void)t; (void)vsync_id; }
+
+/* The window a layer is under (its root's), or NULL when it is under none. */
+static g_sc *root_of(g_sc *s)
+{
+    int depth;
+    for (depth = 0; s && s->parent && depth < 64; depth++) s = s->parent;
+    return s && s->window ? s : NULL;
+}
+
+/* Copy a layer's buffer into the window's buffer by its geometry: nearest pixel where the sizes differ, clipped to the window. */
+static void blit(const g_sc *s, i32 ox, i32 oy, u8 *win, i32 ww, i32 wh, i32 wstride)
+{
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc;
+    desc d;
+    g_arect src, dst;
+    u8 *pix = NULL;
+    i32 y, sw, sh, dw, dh;
+    if (!ahb_found()) return;
+    memset(&d, 0, sizeof(d));
+    A.describe(s->buffer, &d);
+    if (d.format != 1 && d.format != 2) {       /* R8G8B8A8, R8G8B8X8: the window's own layout */
+        mg_note_once("surface control: a layer's buffer of format %u is not composed (32-bit RGBA ones are)", d.format);
+        return;
+    }
+    if (s->transform) mg_note_once("surface control: a layer's transform %d is not done; its buffer is copied as it is", s->transform);
+    src.left = 0, src.top = 0, src.right = (i32)d.width, src.bottom = (i32)d.height;
+    if (s->has_src) src = s->src;
+    else if (s->has_crop) src = s->crop;
+    if (s->has_dst) dst = s->dst;
+    else {
+        dst.left = s->x;
+        dst.top = s->y;
+        dst.right = s->x + (i32)((float)(src.right - src.left) * s->sx + 0.5f);
+        dst.bottom = s->y + (i32)((float)(src.bottom - src.top) * s->sy + 0.5f);
+    }
+    dst.left += ox, dst.right += ox, dst.top += oy, dst.bottom += oy;
+    if (src.left < 0) src.left = 0;
+    if (src.top < 0) src.top = 0;
+    if (src.right > (i32)d.width) src.right = (i32)d.width;
+    if (src.bottom > (i32)d.height) src.bottom = (i32)d.height;
+    sw = src.right - src.left, sh = src.bottom - src.top, dw = dst.right - dst.left, dh = dst.bottom - dst.top;
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    if (A.lock(s->buffer, 3 /* AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN */, -1, NULL, (void **)&pix) != 0 || !pix) return;
+    for (y = dst.top < 0 ? 0 : dst.top; y < dst.bottom && y < wh; y++) {
+        const u32 *from = (const u32 *)(const void *)(pix + ((size_t)(src.top + (i64)(y - dst.top) * sh / dh) * d.stride) * 4);
+        u32 *to = (u32 *)(void *)(win + (size_t)y * (size_t)wstride * 4);
+        i32 x0 = dst.left < 0 ? 0 : dst.left, x1 = dst.right < ww ? dst.right : ww, x;
+        if (x0 >= x1) continue;
+        if (sw == dw) {
+            memcpy(to + x0, from + src.left + (x0 - dst.left), (size_t)(x1 - x0) * 4);
+        } else {
+            for (x = x0; x < x1; x++) to[x] = from[src.left + (i32)((i64)(x - dst.left) * sw / dw)];
+        }
+    }
+    A.unlock(s->buffer, NULL);
+}
+
+/* Under g_sc_lock: `s`'s layers under it drawn into the window, in z order, a layer's own buffer above those under it with z < 0. */
+static void draw_tree(g_sc *s, i32 ox, i32 oy, u8 *win, i32 ww, i32 wh, i32 wstride, int depth)
+{
+    g_sc *kids[64], *k;
+    int n = 0, i, j;
+    if (depth > 32 || !s->visible) return;
+    for (k = g_scs; k && n < 64; k = k->next)
+        if (k->parent == s) kids[n++] = k;
+    /* By z; among equals the older first (the list is newest first, so reversed before the stable sort). */
+    for (i = 0; i < n / 2; i++) {
+        g_sc *x = kids[i];
+        kids[i] = kids[n - 1 - i];
+        kids[n - 1 - i] = x;
+    }
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && kids[j - 1]->z > kids[j]->z; j--) {
+            g_sc *x = kids[j];
+            kids[j] = kids[j - 1];
+            kids[j - 1] = x;
+        }
+    for (i = 0; i < n; i++)
+        if (kids[i]->z < 0) draw_tree(kids[i], ox, oy, win, ww, wh, wstride, depth + 1);
+    if (s->buffer) blit(s, ox, oy, win, ww, wh, wstride);
+    for (i = 0; i < n; i++)
+        if (kids[i]->z >= 0) draw_tree(kids[i], ox, oy, win, ww, wh, wstride, depth + 1);
+}
+
+typedef struct g_anw_buffer {
+    i32 width, height, stride, format;
+    void *bits;
+    u32 reserved[6];
+} g_anw_buffer;
+
+/* A window drawn again from its layers. Under g_sc_lock. */
+static void compose(g_sc *root)
+{
+    g_anw_buffer b;
+    i32 y;
+    memset(&b, 0, sizeof(b));
+    if (!root->window || !mg_nwindow_valid(root->window)) return;
+    if (g_nw_lock(root->window, &b, NULL) != 0 || !b.bits) return;
+    if (b.format == 1 || b.format == 2) {
+        static volatile i32 said;
+        for (y = 0; y < b.height; y++) memset((u8 *)b.bits + (size_t)y * (size_t)b.stride * 4, 0, (size_t)b.width * 4);
+        draw_tree(root, 0, 0, (u8 *)b.bits, b.width, b.height, b.stride, 0);
+        if (!mg_atomic_xchg(&said, 1))
+            mg_info("surface control: the layers of \"%s\" composed into its window, %dx%d, the first time (each frame read back and copied)", root->name, b.width, b.height);
+    } else {
+        mg_note_once("surface control: a window of format %d is not composed into (32-bit RGBA ones are)", b.format);
+    }
+    g_nw_unlock(root->window);
+}
+
+static g_stats *stats_of(const g_stransaction *t)
+{
+    g_stats *st = (g_stats *)mg_alloc(sizeof(*st));
+    int i;
+    st->latch = (i64)mg_time_monotonic_ns();
+    st->scs = (g_sc **)mg_alloc(sizeof(g_sc *) * (size_t)(t->n ? t->n : 1));
+    for (i = 0; i < t->n; i++) {
+        st->scs[st->n++] = t->ch[i].sc;
+        mg_atomic_add(&t->ch[i].sc->refs, 1);
+    }
+    return st;
+}
+static void stats_free(g_stats *st)
+{
+    int i;
+    for (i = 0; i < st->n; i++) sc_unref(st->scs[i]);
+    free(st->scs);
+    free(st);
+}
+
+static void g_st_apply(void *tp)
+{
+    g_stransaction *t = st_of(tp);
+    g_sc *roots[16], *gone[64];
+    void *old[64];
+    int nroots = 0, ngone = 0, nold = 0, i, k;
+    mg_addr complete, commit;
+    void *complete_ctx, *commit_ctx;
+    g_stats *st;
+    if (!t) return;
+    mg_lock_acquire(&g_sc_lock);
+    for (i = 0; i < t->n; i++) {
+        g_change *c = &t->ch[i];
+        g_sc *s = c->sc, *r;
+        if (c->mask & CH_PARENT) {
+            /* (The window it leaves is drawn again without it. The old parent's reference is let go once the lock is: it may be the last.) */
+            r = root_of(s);
+            for (k = 0; k < nroots && roots[k] != r; k++) { }
+            if (r && k == nroots && nroots < 16) roots[nroots++] = r;
+            if (ngone < 64) gone[ngone++] = s->parent;
+            s->parent = c->parent;
+            c->parent = NULL;
+            c->mask &= ~(u32)CH_PARENT;
+        }
+        if (c->mask & CH_VISIBLE) s->visible = c->visible;
+        if (c->mask & CH_Z) s->z = c->z;
+        if (c->mask & CH_OPAQUE) s->opaque = c->opaque;
+        if (c->mask & CH_BUFFER) {
+            if (nold < 64) old[nold++] = s->buffer;
+            s->buffer = c->buffer;
+            c->buffer = NULL;
+            c->mask &= ~(u32)CH_BUFFER;
+        }
+        if (c->mask & CH_GEOMETRY) {
+            s->src = c->src, s->dst = c->dst, s->transform = c->transform;
+            s->has_src = s->has_dst = true;
+        }
+        if (c->mask & CH_POSITION) s->x = c->x, s->y = c->y, s->has_dst = false;
+        if (c->mask & CH_SCALE) s->sx = c->sx, s->sy = c->sy, s->has_dst = false;
+        if (c->mask & CH_CROP) s->crop = c->crop, s->has_crop = true, s->has_src = false;
+        r = root_of(s);
+        for (k = 0; k < nroots && roots[k] != r; k++) { }
+        if (r && k == nroots && nroots < 16) roots[nroots++] = r;
+    }
+    for (i = 0; i < nroots; i++) compose(roots[i]);
+    mg_lock_release(&g_sc_lock);
+    for (i = 0; i < nold; i++) buffer_unref(old[i]);
+    for (i = 0; i < ngone; i++) sc_unref(gone[i]);
+    complete = t->on_complete, complete_ctx = t->complete_ctx;
+    commit = t->on_commit, commit_ctx = t->commit_ctx;
+    t->on_complete = t->on_commit = 0;
+    st = stats_of(t);
+    changes_clear(t);
+    if (commit) MG_GFN(void (*)(void *, void *), commit)(commit_ctx, st);
+    if (complete) MG_GFN(void (*)(void *, void *), complete)(complete_ctx, st);
+    stats_free(st);
+}
+
 static int g_stats_fence(void *stats) { (void)stats; return -1; }
 static int g_stats_release_fence(void *stats, void *sc) { (void)stats; (void)sc; return -1; }
-static i64 g_stats_latch(void *stats) { (void)stats; return 0; }
-static void g_stats_controls(void *stats, void ***out, u32 *count)
+static i64 g_stats_latch(void *stats) { return stats ? ((g_stats *)stats)->latch : 0; }
+/* The layers the transaction changed, in an array the app gives back (releaseASurfaceControls): its count before it. */
+static void g_stats_controls(void *stats, void ***out, size_t *count)
 {
-    (void)stats;
+    g_stats *st = (g_stats *)stats;
+    void **a;
+    int i;
     if (out) *out = NULL;
     if (count) *count = 0;
+    if (!st || !out) return;
+    a = (void **)mg_alloc(sizeof(void *) * (size_t)(st->n + 1));
+    a[0] = (void *)(uintptr_t)st->n;
+    for (i = 0; i < st->n; i++) {
+        a[i + 1] = st->scs[i];
+        mg_atomic_add(&st->scs[i]->refs, 1);
+    }
+    *out = a + 1;
+    if (count) *count = (size_t)st->n;
+}
+static void g_stats_release_controls(void **controls)
+{
+    uintptr_t n, i;
+    if (!controls) return;
+    n = (uintptr_t)controls[-1];
+    for (i = 0; i < n; i++) sc_unref(sc_of(controls[i]));
+    free(controls - 1);
 }
 
 /* Tracing: off. */
@@ -942,22 +1410,21 @@ const mg_sym mg_tab_ndk[] = {
     N("AFont_getAxisValue", g_font_axis_value),
     N("ASharedMemory_create", g_ashmem_create), N("ASharedMemory_getSize", g_ashmem_size), N("ASharedMemory_setProt", g_ashmem_set_prot),
     N("ASharedMemory_dupFromJava", g_ashmem_from_java),
-    N("ASurfaceControl_createFromWindow", g_sc_none), N("ASurfaceControl_create", g_sc_none), N("ASurfaceControl_acquire", g_sc_nothing),
-    N("ASurfaceControl_release", g_sc_nothing), N("ASurfaceTransaction_create", g_st_create), N("ASurfaceTransaction_delete", g_st_delete),
-    N("ASurfaceTransaction_apply", g_st_nothing1), N("ASurfaceTransaction_setOnComplete", g_st_nothing3),
-    N("ASurfaceTransaction_setOnCommit", g_st_nothing3), N("ASurfaceTransaction_reparent", g_st_nothing3),
-    N("ASurfaceTransaction_setVisibility", g_st_nothing3), N("ASurfaceTransaction_setZOrder", g_st_nothing3),
+    N("ASurfaceControl_createFromWindow", g_sc_from_window), N("ASurfaceControl_create", g_sc_create), N("ASurfaceControl_acquire", g_sc_acquire),
+    N("ASurfaceControl_release", g_sc_release), N("ASurfaceControl_fromJava", g_sc_from_java), N("ASurfaceTransaction_create", g_st_create),
+    N("ASurfaceTransaction_delete", g_st_delete), N("ASurfaceTransaction_apply", g_st_apply), N("ASurfaceTransaction_setOnComplete", g_st_on_complete),
+    N("ASurfaceTransaction_setOnCommit", g_st_on_commit), N("ASurfaceTransaction_reparent", g_st_reparent),
+    N("ASurfaceTransaction_setVisibility", g_st_visibility), N("ASurfaceTransaction_setZOrder", g_st_z),
     N("ASurfaceTransaction_setBuffer", g_st_set_buffer), N("ASurfaceTransaction_setGeometry", g_st_geometry),
-    N("ASurfaceTransaction_setBufferTransparency", g_st_nothing3), N("ASurfaceTransaction_setDamageRegion", g_st_nothing4),
+    N("ASurfaceTransaction_setPosition", g_st_position), N("ASurfaceTransaction_setScale", g_st_scale), N("ASurfaceTransaction_setCrop", g_st_crop),
+    N("ASurfaceTransaction_setBufferTransparency", g_st_transparency), N("ASurfaceTransaction_setDamageRegion", g_st_nothing4),
     N("ASurfaceTransaction_setBufferDataSpace", g_st_nothing3), N("ASurfaceTransaction_setHdrMetadata_cta861_3", g_st_nothing3),
     N("ASurfaceTransaction_setHdrMetadata_smpte2086", g_st_nothing3), N("ASurfaceTransaction_setFrameRate", g_st_nothing4),
-    N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceControl_fromJava", g_sc_from_java),
-    N("ASurfaceTransaction_setPosition", g_st_nothing4w), N("ASurfaceTransaction_setCrop", g_st_nothing3),
-    N("ASurfaceTransaction_setScale", g_st_scale), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_scale),
+    N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_brightness),
     N("ASurfaceTransaction_setFrameTimeline", g_st_frame_timeline),
     N("ASurfaceTransactionStats_getPresentFenceFd", g_stats_fence), N("ASurfaceTransactionStats_getLatchTime", g_stats_latch),
     N("ASurfaceTransactionStats_getASurfaceControls", g_stats_controls),
-    N("ASurfaceTransactionStats_releaseASurfaceControls", g_sc_nothing),
+    N("ASurfaceTransactionStats_releaseASurfaceControls", g_stats_release_controls),
     N("ASurfaceTransactionStats_getPreviousReleaseFenceFd", g_stats_release_fence),
     N("ANativeWindow_acquire", mg_nwindow_acquire), N("ANativeWindow_release", mg_nwindow_release),
     N("ANativeWindow_getWidth", g_nw_width), N("ANativeWindow_getHeight", g_nw_height), N("ANativeWindow_getFormat", g_nw_format),
