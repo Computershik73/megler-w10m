@@ -3445,6 +3445,58 @@ static glong g_io_notsup(void) { mg_set_errno(GE_OPNOTSUPP); return -1; }
 /* And no descriptor is a terminal. */
 static int g_io_notty(void) { mg_set_errno(GE_NOTTY); return -1; }
 
+/*
+ * The pseudo-terminals, as bionic makes them: posix_openpt (and getpt, openpty, forkpty) opens /dev/ptmx, which is not
+ * here, and fails with ENOENT -- a terminal's master is for a program started on its other end, and an app's process
+ * starts none here (no fork, no exec: forkAndExec in dvm/mg_dvm_art.c); grantpt has nothing to do, as bionic's; unlockpt,
+ * ptsname_r and ptsname of a descriptor that is no master fail as their ioctls do, ENOTTY (EBADF for one not open). They
+ * were missing: Pebrel's terminal (ghostty's libpebrel_ghostty.so) called the loader's stubs, which answer 0, and took
+ * descriptor 0 for its master before its local shell failed to start (issue #30).
+ */
+static int pty_not_master(int fd)
+{
+    gobj *o = fd_get(fd);
+    if (!o) return GE_BADF;
+    fd_put(o);
+    return GE_NOTTY;
+}
+static int g_posix_openpt(int flags)
+{
+    (void)flags;
+    mg_set_errno(GE_NOENT);
+    return -1;
+}
+static int g_getpt(void) { return g_posix_openpt(2 /* O_RDWR */); }
+static int g_grantpt(int fd) { (void)fd; return 0; }
+static int g_unlockpt(int fd)
+{
+    mg_set_errno(pty_not_master(fd));
+    return -1;
+}
+/* ptsname_r says its error as its result too, as bionic's. */
+static int g_ptsname_r(int fd, char *buf, size_t n)
+{
+    int e = buf ? pty_not_master(fd) : GE_INVAL;
+    (void)n;
+    mg_set_errno(e);
+    return e;
+}
+static char *g_ptsname(int fd)
+{
+    mg_set_errno(pty_not_master(fd));
+    return NULL;
+}
+static int g_openpty(int *master, int *slave, char *name, const void *termios, const void *winsize)
+{
+    (void)master; (void)slave; (void)name; (void)termios; (void)winsize;
+    return g_posix_openpt(2);
+}
+static int g_forkpty(int *master, char *name, const void *termios, const void *winsize)
+{
+    (void)master; (void)name; (void)termios; (void)winsize;
+    return g_posix_openpt(2);
+}
+
 /* pathconf: the limits of the one kind of file system there is. Those it has no figure for answer -1 and leave errno alone, which is how "no limit" is said. */
 static glong g_pathconf(const char *path, int name)
 {
@@ -5343,6 +5395,8 @@ const mg_sym mg_tab_io[] = {
     /* (close_range is for a child about to exec, and no child is started here.) */
     IO("close_range", g_io_nosys),
     IO("tcgetattr", g_io_notty), IO("tcsetattr", g_io_notty), IO("tcdrain", g_io_notty), IO("tcsendbreak", g_io_notty),
+    IO("posix_openpt", g_posix_openpt), IO("getpt", g_getpt), IO("grantpt", g_grantpt), IO("unlockpt", g_unlockpt),
+    IO("ptsname_r", g_ptsname_r), IO("ptsname", g_ptsname), IO("openpty", g_openpty), IO("forkpty", g_forkpty),
     IO("readv", g_readv), IO("writev", g_writev), IO("preadv", g_preadv), IO("pwritev", g_pwritev), IO("preadv64", g_preadv64),
     IO("pwritev64", g_pwritev64), IO("vmsplice", g_vmsplice), IO("lseek", g_lseek), IO("lseek64", g_lseek64),
     IO("ftruncate", g_ftruncate), IO("ftruncate64", g_ftruncate64), IO("truncate", g_truncate),

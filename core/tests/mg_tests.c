@@ -4347,6 +4347,31 @@ static void test_libc_odds(void)
             }
         }
     }
+    /*
+     * The pseudo-terminals as bionic's over a system with no /dev/ptmx (no program is started here to be on a terminal's other
+     * end): posix_openpt fails with ENOENT, grantpt does nothing, unlockpt and ptsname_r say a descriptor is no master's,
+     * ENOTTY -- not the loader's stubs' 0, which gave Pebrel's terminal descriptor 0 for its master (issue #30).
+     */
+    {
+        typedef int (*fd_fn)(int);
+        typedef int (*ptsname_r_fn)(int, char *, size_t);
+        typedef int *(*errno_fn)(void);
+        fd_fn openpt = (fd_fn)mg_bionic_find("posix_openpt"), grantpt_ = (fd_fn)mg_bionic_find("grantpt"), unlockpt_ = (fd_fn)mg_bionic_find("unlockpt");
+        fd_fn dup_ = (fd_fn)mg_bionic_find("dup"), close_ = (fd_fn)mg_bionic_find("close");
+        ptsname_r_fn ptsname_r_ = (ptsname_r_fn)mg_bionic_find("ptsname_r");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        char name[32];
+        int fd;
+        say("posix_openpt, grantpt, unlockpt, ptsname_r: no /dev/ptmx, and no descriptor a terminal's master");
+        CHECK(openpt && grantpt_ && unlockpt_ && ptsname_r_ && dup_ && close_ && errno_ && mg_bionic_find("openpty") && mg_bionic_find("ptsname"));
+        if (openpt && grantpt_ && unlockpt_ && ptsname_r_ && dup_ && close_ && errno_) {
+            CHECK(openpt(2) == -1 && *errno_() == 2);
+            fd = dup_(1);
+            CHECK(fd >= 0 && grantpt_(fd) == 0 && unlockpt_(fd) == -1 && *errno_() == 25 && ptsname_r_(fd, name, sizeof(name)) == 25);
+            if (fd >= 0) close_(fd);
+            CHECK(unlockpt_(999) == -1 && *errno_() == 9);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ malloc across threads
