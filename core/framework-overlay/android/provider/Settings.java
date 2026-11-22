@@ -2195,6 +2195,8 @@ public final class Settings {
         // A setting moved from System to Secure or Global, or from Secure to Global: its value where it is now.
         if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = sValues.get("global/" + name); }
         else if (v == null && "secure".equals(table)) v = sValues.get("global/" + name);
+        /* the location's mode, as Android's location switch, every app's, has it (megler.LocationService.switchedOn): high accuracy or off */
+        if ("location_mode".equals(name) && "secure".equals(table)) return megler.LocationService.switchedOn() ? "3" : "0";
         return v;
     }
     static synchronized boolean meglerPut(String table, String name, String value) {

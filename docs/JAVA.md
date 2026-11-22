@@ -4257,7 +4257,12 @@ permissions and by the location (`player/LocationHost.h`, which follows the
 consent while the app runs), and so is why no fix is handed while an app has
 requests (`LocationService`: the location off, Windows' no, no location
 device, no permission held and so nothing asked, Windows not answering yet,
-nothing found in 30 s of following).
+nothing found in 30 s of following). And Android's own location switch, as
+Android's Settings turns it (Location's "Use location":
+`LocationManager.setLocationEnabledForUser`, `Settings.Secure.LOCATION_MODE`),
+is every app's: kept in the apps folder's `defaults.ini` (`location=off`), off
+it takes the location from every app of Megler's whatever Windows' switch says
+(`LocationService.switchedOn`); only an app of the platform's own turns it.
 
 The user's own say over every group is the app's **App Permissions**
 (`ui/PermissionsScreen.cpp`), as Android 11 and later's App info > Permissions

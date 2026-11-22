@@ -3,6 +3,8 @@
 //   browser=<package>/<activity>         the browser web links open in; none, or "windows": Windows' own browser
 //   links.<package>=all | off            which web links that app opens, as Android's "Open supported links": "all", every
 //                                        one its filters name; "off", none; none said: those verified for it (AssetLinks)
+//   location=off                         Android's location switch, every app's (megler.LocationService.switchedOn, by
+//                                        Android's own Settings); none said: on
 //   always.<kind>=<package>/<activity>   the answer "Always" of "Open with" for that kind of intent (Resolver.kind), or
 //                                        "windows"
 //   night=yes | no                       the night mode of every app (megler.Look: Android's UiModeManager.setNightMode, by

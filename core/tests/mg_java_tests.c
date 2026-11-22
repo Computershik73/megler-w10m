@@ -4605,6 +4605,8 @@ static int run_data(void)
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",
+                                         /* And Android's own location switch, every app's (Settings' Location). */
+                                         "location-switch",
                                          /* And a component exported by Android's default: a filter and no android:exported. */
                                          "exported-default",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a

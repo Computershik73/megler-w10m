@@ -2503,6 +2503,7 @@ public class Main extends Activity {
         localesShared();
         animationScales();
         wifiJoin();
+        locationSwitch();
         exportedDefault();
         systemUiSame();
         secondPass();
@@ -12956,6 +12957,31 @@ public class Main extends Activity {
                      + ", on " + on + "/" + onState;
             return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
                    && on && onState == 1;
+        });
+    }
+
+    /*
+     * Android's own location switch, every app's (megler.LocationService.switchedOn, defaults.ini): an app's own
+     * setLocationEnabledForUser changes nothing; switched off there, as Android's Settings switches it in its own process,
+     * LocationManager says the location is off and Settings.Secure's location_mode 0; on again, as before.
+     */
+    private void locationSwitch() {
+        step("location-switch", () -> {
+            android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            boolean before = lm.isLocationEnabled();
+            int modeBefore = android.provider.Settings.Secure.getInt(getContentResolver(), android.provider.Settings.Secure.LOCATION_MODE, -1);
+            android.location.LocationManager.class.getMethod("setLocationEnabledForUser", boolean.class, android.os.UserHandle.class)
+                .invoke(lm, false, android.os.Process.myUserHandle());
+            boolean refused = lm.isLocationEnabled() == before;
+            set.invoke(null, "location", "off");
+            boolean off = lm.isLocationEnabled(), gps = lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER);
+            int modeOff = android.provider.Settings.Secure.getInt(getContentResolver(), android.provider.Settings.Secure.LOCATION_MODE, -1);
+            set.invoke(null, "location", null);
+            boolean after = lm.isLocationEnabled();
+            detail = "before " + before + "/" + modeBefore + " refused " + refused + ", off " + off + "/" + gps + "/" + modeOff + ", after " + after;
+            return before && modeBefore == 3 && refused && !off && !gps && modeOff == 0 && after;
         });
     }
 
