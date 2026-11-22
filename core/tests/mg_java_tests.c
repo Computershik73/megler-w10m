@@ -5606,7 +5606,7 @@ static int run_camera(void)
 static int run_bluetooth(void)
 {
     /* (First, as an app made for Android 14 has it: no android.test.base, which it does not ask for -- JUnit 3's Assert not there.) */
-    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
+    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "alias-name", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
                                          "write-no-response", "write-old", "read", "rssi", "bond-on-demand", "unbond", "bond-asked", "disconnect",
                                          "dropped", "unreachable" };
     mg_bluetooth_standin_counts n;

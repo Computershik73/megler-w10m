@@ -241,6 +241,14 @@ public class Main extends Activity {
                     && "Old Radio".equals(old.getName()) && old.getBondState() == BluetoothDevice.BOND_BONDED;
         });
         registerReceiver(bonds, filter(BluetoothDevice.ACTION_BOND_STATE_CHANGED, BluetoothDevice.ACTION_PAIRING_REQUEST, BluetoothAdapter.ACTION_STATE_CHANGED));
+        // Android 9's hidden getAliasName, by which Android's Settings names a device: its alias, else its name; none for a
+        // device the radio has never heard of, as Android's.
+        step("alias-name", () -> {
+            java.lang.reflect.Method aliasName = BluetoothDevice.class.getMethod("getAliasName");
+            Object old = aliasName.invoke(adapter.getRemoteDevice(OLD)), unknown = aliasName.invoke(adapter.getRemoteDevice("12:34:56:78:9A:BC"));
+            detail = "old=" + old + " unknown=" + unknown;
+            return "Old Radio".equals(old) && unknown == null;
+        });
         step("scan", this::scan);
         step("scan-legacy", this::scanLegacy);
         step("discovery", this::discovery);
