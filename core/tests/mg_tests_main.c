@@ -115,6 +115,12 @@
  *       (res/mipmap-anydpi-v26/ic_launcher.xml), that one drawn as an icon instead
  *   mg_tests --run <apk> <data dir> [milliseconds]
  *       start the APK with a stand-in for OpenGL ES, touch it, press Back, and say what happened
+ *   mg_tests --adbd <data dir> [port] [allow | refuse]
+ *       the adb daemon alone (docs/ADB.md), for the real adb to connect to: `adb connect 127.0.0.1:<port>` (5555), every
+ *       new key allowed (or refused), /sdcard and the app's own folders under the data folder; until the file `stop` is
+ *       in the data folder, or ten minutes
+ *   mg_tests --adbd-tests <scratch dir>
+ *       only the adb daemon's tests (mg_adbd_tests.c), which the first form runs with the rest
  *   mg_tests --load <dir> <library>...
  *       load real Android libraries from a folder, say what each needed and what was done to it,
  *       run their constructors, and try the few functions known by name (OpenSSL's)
@@ -134,6 +140,7 @@
 #include "../src/ld/mg_ld.h"
 #include "../src/ndk/mg_sensors.h"
 #include "../src/run/mg_bluetooth.h"
+#include "mg_adbd_tests.h"
 #include "mg_codec_tests.h"
 #include "mg_gfx_record.h"
 #include "mg_gfx_scenes.h"
@@ -1853,6 +1860,19 @@ int main(int argc, char **argv)
         return ok ? 0 : 1;
     }
     if (argc >= 4 && !strcmp(argv[1], "--sqlite-hold")) return mg_tests_sqlite_hold(argv[2], argv[3]);
+    if (argc >= 3 && !strcmp(argv[1], "--adbd"))
+        return mg_adbd_serve(argv[2], argc >= 4 ? atoi(argv[3]) : 5555, !(argc >= 5 && !strcmp(argv[4], "refuse")));
+    if (argc >= 3 && !strcmp(argv[1], "--adbd-tests")) {
+        int checks = 0, failed;
+        megler_config config;
+        memset(&config, 0, sizeof(config));
+        config.data_dir = argv[2];
+        config.package_dir = argv[2];
+        megler_init(&config);
+        failed = mg_adbd_tests_run(argv[2], NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
+    }
 #if MG_GUEST_CODE
     if (argc >= 4 && !strcmp(argv[1], "--load")) return load_mode(argc, argv);
     if (argc >= 4 && !strcmp(argv[1], "--run")) {
