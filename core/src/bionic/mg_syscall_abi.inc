@@ -58,6 +58,7 @@ static const u16 g_abi_nr[][2] = {
     {89, 85},      /* readlink */
     {91, 94},      /* fchmod */
     {93, 95},      /* fchown */
+    {95, 60},      /* umask */
     {96, 78},      /* gettimeofday */
     {97, 191},     /* ugetrlimit, getrlimit here */
     {99, 116},     /* sysinfo */
@@ -184,6 +185,7 @@ static const u16 g_abi_nr[][2] = {
     {160, 122},    /* uname */
     {163, 191},    /* ugetrlimit, getrlimit here */
     {164, 75},     /* setrlimit */
+    {166, 60},     /* umask */
     {167, 172},    /* prctl */
     {168, 345},    /* getcpu */
     {169, 78},     /* gettimeofday */
@@ -246,6 +248,7 @@ static const u16 g_abi_nr[][2] = {
     {50, 50},      /* getegid */
     {54, 54},      /* ioctl */
     {55, 55},      /* fcntl */
+    {60, 60},      /* umask */
     {63, 63},      /* dup2 */
     {64, 64},      /* getppid */
     {67, 67},      /* sigaction */

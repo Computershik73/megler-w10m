@@ -182,6 +182,8 @@ size_t mg_ld_unresolved_count(void);
 /* Recognised direct Linux calls are intercepted by default. Diagnostic mode
  * makes them fatal UDFs instead; it applies only to subsequently loaded code. */
 void mg_patch_set_trap_svc(bool on);
+/* 32-bit ARM, for the tests: every thread-pointer read and Go's svc made in the far form, as if no island were in reach. */
+void mg_patch_set_far_only(bool on);
 /* Exact registered trap lookup; returns the continuation with its ISA bit. */
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target);
 /* A thread-pointer read left as the file has it, at a hardware breakpoint: the register it sets, and where to go on. */
@@ -216,6 +218,7 @@ typedef struct mg_ld_stats {
     u32 svc_led_out;       /* 32-bit ARM: of svc_sites, ARM ones of a library of Go's led out to the core (arm/mg_patch.c), not traps; ARM64: every one led out */
     u32 x18_writes;        /* ARM64: instructions of its code that write x18, Windows' TEB (arm64/mg_patch_arm64.c), less words its mapping symbols mark as data */
     u32 ctr_reads;         /* ARM64: reads of CTR_EL0 made MG_ARM64_CTR_EL0's (Windows refuses them in user mode) */
+    u32 far_sites;         /* 32-bit ARM: of tp_reads and svc_led_out, those with no island in reach, made a jump by address (arm/mg_patch.c) */
 } mg_ld_stats;
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */

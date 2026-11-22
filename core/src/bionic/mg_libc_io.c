@@ -1137,6 +1137,7 @@ typedef struct pipe_buf {
     u8 data[PIPE_CAP];
     u32 head, count;
     int readers, writers;
+    i32 writes;                    /* writes that put something in it, under g_io_lock: each an edge for EPOLLET (epoll_check) */
 } pipe_buf;
 
 typedef struct epoll_item {
@@ -1174,7 +1175,7 @@ typedef struct gobj {
     int nitems, epoll_next;
     const mg_fd_ops *ops;          /* OBJ_EXT: another module's object (a socket) */
     void *ext;
-    volatile i32 io_seq;           /* OBJ_EXT: the app's calls on it that have ended (epoll_check, EPOLLET) */
+    volatile i32 io_seq;           /* OBJ_EXT: the app's calls on it that have ended; OBJ_EVENT: its writes (epoll_check, EPOLLET) */
     /* OBJ_MEM made as shared memory (mg_fd_shm_create): writable, resized by ftruncate, and the protection mmap allows. */
     bool shm;
     int shm_prot;
@@ -2170,6 +2171,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             p->data[(p->head + p->count) % PIPE_CAP] = ((const u8 *)buf)[put++];
             p->count++;
         }
+        if (put) p->writes++;
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return (i32)put;
@@ -2183,6 +2185,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         memcpy(&v, buf, 8);
         mg_lock_acquire(&g_io_lock);
         o->counter += v;
+        o->io_seq++;
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return 8;
@@ -2343,6 +2346,54 @@ static gssize g_writev(int fd, const g_iovec *iov, int count)
         if ((size_t)r < iov[i].len) break;
     }
     return total;
+}
+
+/* preadv and pwritev, and their 64-bit names: readv and writev at an offset, which they leave the file's position as it was. */
+static gssize g_preadv64(int fd, const g_iovec *iov, int count, i64 offset)
+{
+    gssize total = 0;
+    int i;
+    for (i = 0; i < count; i++) {
+        gssize r = mg_fd_pread(fd, iov[i].base, mg_rw_count(iov[i].len), (u64)(offset + total));
+        if (r < 0) return total ? total : -1;
+        total += r;
+        if ((size_t)r < iov[i].len) break;
+    }
+    return total;
+}
+static gssize g_pwritev64(int fd, const g_iovec *iov, int count, i64 offset)
+{
+    gssize total = 0;
+    int i;
+    for (i = 0; i < count; i++) {
+        gssize r = g_pwrite64(fd, iov[i].base, iov[i].len, offset + total);
+        if (r < 0) return total ? total : -1;
+        total += r;
+        if ((size_t)r < iov[i].len) break;
+    }
+    return total;
+}
+static gssize g_preadv(int fd, const g_iovec *iov, int count, goff offset) { return g_preadv64(fd, iov, count, (i64)(gulong)offset); }
+static gssize g_pwritev(int fd, const g_iovec *iov, int count, goff offset) { return g_pwritev64(fd, iov, count, (i64)(gulong)offset); }
+
+/*
+ * vmsplice: the memory given goes into the pipe, or, from a pipe's reading end, what the pipe has comes into it. Linux
+ * moves the pages themselves where it can; a copy is the same to a caller that does not write to them after (with
+ * SPLICE_F_GIFT it promises not to). Anything but a pipe is EBADF, as Linux's. VLC's libvlc.so imports it (issue #28).
+ */
+static gssize g_vmsplice(int fd, const g_iovec *iov, gulong count, unsigned flags)
+{
+    int type;
+    (void)flags;
+    {
+        WITH_FD(fd, o, -1)
+        type = o->type;
+        fd_put(o);
+    }
+    if (type == OBJ_PIPE_W) return g_writev(fd, iov, (int)count);
+    if (type == OBJ_PIPE_R) return g_readv(fd, iov, (int)count);
+    mg_set_errno(GE_BADF);
+    return -1;
 }
 
 i64 mg_fd_seek(int fd, i64 offset, int whence)
@@ -3283,7 +3334,10 @@ static int g_chroot(const char *path)
     return -1;
 }
 
-static int g_umask(int mask) { (void)mask; return 022; }
+/* The process's mask for new files' modes: the one asked for kept, the one before returned, as Linux's. Nothing here takes
+   it from a mode, a file's mode being only its write bits here (fchmodat). */
+static volatile i32 g_umask_now = 022;
+static int g_umask(int mask) { return (int)mg_atomic_xchg(&g_umask_now, mask & 0777); }
 /* The checked forms a library built with _FORTIFY_SOURCE calls: the same, the buffer's size being the caller's business. */
 static int g_umask_chk(int mask) { return g_umask(mask); }
 static gssize g_pread64_chk(int fd, void *buf, size_t n, i64 offset, size_t buf_size)
@@ -3396,6 +3450,58 @@ static int g_io_perm(void) { mg_set_errno(GE_PERM); return -1; }
 static glong g_io_notsup(void) { mg_set_errno(GE_OPNOTSUPP); return -1; }
 /* And no descriptor is a terminal. */
 static int g_io_notty(void) { mg_set_errno(GE_NOTTY); return -1; }
+
+/*
+ * The pseudo-terminals, as bionic makes them: posix_openpt (and getpt, openpty, forkpty) opens /dev/ptmx, which is not
+ * here, and fails with ENOENT -- a terminal's master is for a program started on its other end, and an app's process
+ * starts none here (no fork, no exec: forkAndExec in dvm/mg_dvm_art.c); grantpt has nothing to do, as bionic's; unlockpt,
+ * ptsname_r and ptsname of a descriptor that is no master fail as their ioctls do, ENOTTY (EBADF for one not open). They
+ * were missing: Pebrel's terminal (ghostty's libpebrel_ghostty.so) called the loader's stubs, which answer 0, and took
+ * descriptor 0 for its master before its local shell failed to start (issue #30).
+ */
+static int pty_not_master(int fd)
+{
+    gobj *o = fd_get(fd);
+    if (!o) return GE_BADF;
+    fd_put(o);
+    return GE_NOTTY;
+}
+static int g_posix_openpt(int flags)
+{
+    (void)flags;
+    mg_set_errno(GE_NOENT);
+    return -1;
+}
+static int g_getpt(void) { return g_posix_openpt(2 /* O_RDWR */); }
+static int g_grantpt(int fd) { (void)fd; return 0; }
+static int g_unlockpt(int fd)
+{
+    mg_set_errno(pty_not_master(fd));
+    return -1;
+}
+/* ptsname_r says its error as its result too, as bionic's. */
+static int g_ptsname_r(int fd, char *buf, size_t n)
+{
+    int e = buf ? pty_not_master(fd) : GE_INVAL;
+    (void)n;
+    mg_set_errno(e);
+    return e;
+}
+static char *g_ptsname(int fd)
+{
+    mg_set_errno(pty_not_master(fd));
+    return NULL;
+}
+static int g_openpty(int *master, int *slave, char *name, const void *termios, const void *winsize)
+{
+    (void)master; (void)slave; (void)name; (void)termios; (void)winsize;
+    return g_posix_openpt(2);
+}
+static int g_forkpty(int *master, char *name, const void *termios, const void *winsize)
+{
+    (void)master; (void)name; (void)termios; (void)winsize;
+    return g_posix_openpt(2);
+}
 
 /* pathconf: the limits of the one kind of file system there is. Those it has no figure for answer -1 and leave errno alone, which is how "no limit" is said. */
 static glong g_pathconf(const char *path, int name)
@@ -4958,6 +5064,20 @@ typedef struct epoll_ctx {
     int max;
 } epoll_ctx;
 
+/*
+ * What tells an edge-triggered item that something new came, with g_io_lock held: a socket's the app's calls on it that
+ * have ended (see epoll_check); an eventfd's and a pipe's reading end's the writes into them. Linux wakes an EPOLLET
+ * waiter at every write into an eventfd or a pipe, whether or not it could be read already, and a program may count on it:
+ * mio, the event loop of Rust's tokio, wakes its loop by writing to an eventfd it never reads, registered edge-triggered.
+ * Here only the first write was reported, the counter being readable from then on: the loop slept in epoll_wait until a
+ * socket or a timer woke it, and Pebrel's SSH sessions took keys late and timed out every 10 to 30 seconds (issue #31).
+ */
+static i32 edge_seq(const gobj *o)
+{
+    if (o->type == OBJ_PIPE_R) return o->pipe->writes;
+    return o->io_seq;
+}
+
 static int epoll_check(void *ctx, bool *looks_itself)
 {
     epoll_ctx *c = (epoll_ctx *)ctx;
@@ -4981,12 +5101,12 @@ static int epoll_check(void *ctx, bool *looks_itself)
         now = ready_locked(o, (int)(it->events & G_EPOLL_EVENTS));
         /* Read or written since its report: it may have been emptied and filled again between two looks, a new edge on
            Linux. Reported again -- an edge-triggered app takes one report too many, never one too few. */
-        if (it->seq != o->io_seq) it->last = 0;
+        if (it->seq != edge_seq(o)) it->last = 0;
         fresh = (it->events & G_EPOLLET) ? now & ~it->last : now;
         it->last &= now;
         if (!fresh) continue;
         it->last = now;
-        it->seq = o->io_seq;
+        it->seq = edge_seq(o);
         c->out[got].events = (u32)now;
         c->out[got].data = it->data;
         got++;
@@ -5295,7 +5415,10 @@ const mg_sym mg_tab_io[] = {
     /* (close_range is for a child about to exec, and no child is started here.) */
     IO("close_range", g_io_nosys),
     IO("tcgetattr", g_io_notty), IO("tcsetattr", g_io_notty), IO("tcdrain", g_io_notty), IO("tcsendbreak", g_io_notty),
-    IO("readv", g_readv), IO("writev", g_writev), IO("lseek", g_lseek), IO("lseek64", g_lseek64),
+    IO("posix_openpt", g_posix_openpt), IO("getpt", g_getpt), IO("grantpt", g_grantpt), IO("unlockpt", g_unlockpt),
+    IO("ptsname_r", g_ptsname_r), IO("ptsname", g_ptsname), IO("openpty", g_openpty), IO("forkpty", g_forkpty),
+    IO("readv", g_readv), IO("writev", g_writev), IO("preadv", g_preadv), IO("pwritev", g_pwritev), IO("preadv64", g_preadv64),
+    IO("pwritev64", g_pwritev64), IO("vmsplice", g_vmsplice), IO("lseek", g_lseek), IO("lseek64", g_lseek64),
     IO("ftruncate", g_ftruncate), IO("ftruncate64", g_ftruncate64), IO("truncate", g_truncate),
     IO("posix_fadvise", g_posix_fadvise), IO("posix_fadvise64", g_posix_fadvise64), IO("posix_fallocate", g_posix_fallocate), IO("fallocate", g_fallocate), IO("fallocate64", g_fallocate64),
     IO("fsync", g_fsync), IO("fdatasync", g_fsync), IO("sync", g_sync),

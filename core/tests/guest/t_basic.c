@@ -1930,6 +1930,57 @@ int t_trap_hook(void)
 
 #if defined(__x86_64__) || defined(__i386__)
 /*
+ * And as Facebook's Lyra hooks __cxa_init_primary_exception on x86_64 (issue #39): the function's first byte made sti,
+ * which user code may not run -- Linux's answer a SIGSEGV with si_code SI_KERNEL and no address -- and then ud2, a SIGILL
+ * with ILL_ILLOPN at the instruction; the handler moves the ucontext's instruction pointer to the hook (bionic's gregs at
+ * 40 on x86_64, REG_RIP the 16th; at 20 on x86, REG_EIP the 14th; si_addr at 16 and 12).
+ */
+static int trap_calls;
+static void trap_handler(int sig, void *info, void *context)
+{
+    int *si = info;
+#if defined(__x86_64__)
+    long *ip = (long *)((char *)context + 40) + 16;
+    void *addr = *(void **)((char *)info + 16);
+#else
+    long *ip = (long *)((char *)context + 20) + 14;
+    void *addr = *(void **)((char *)info + 12);
+#endif
+    if (si[0] != sig || *ip != (long)(size_t)own_hooked) return;
+    if (sig == 11 ? (si[2] != 0x80 || addr) : (si[2] != 2 || addr != (void *)own_hooked)) return;
+    *ip = (long)(size_t)own_hook;
+    trap_calls++;
+}
+int t_trap_hook(void)
+{
+    int (*volatile fn)(int) = own_hooked;
+    unsigned char *code = (unsigned char *)(size_t)fn, saved[2];
+    void *page = (void *)((size_t)code & ~(size_t)4095);
+    t_sigaction act = T_SIGACTION(trap_handler, 0, 4), old_segv, old_ill; /* SA_SIGINFO */
+    int result = 0;
+    if (sigaction(11, &act, &old_segv) || sigaction(4, &act, &old_ill)) return -1;
+    memcpy(saved, code, 2);
+    if (mprotect(page, 4096, 7)) return -2;
+    code[0] = 0xfb;                                  /* sti */
+    if (mprotect(page, 4096, 5)) return -3;
+    trap_calls = 0;
+    if (fn(1) != 101 || trap_calls != 1) result = -4;
+    if (fn(2) != 102 || trap_calls != 2) result = -5;
+    if (mprotect(page, 4096, 7)) return -6;
+    code[0] = 0x0f;                                  /* ud2 */
+    code[1] = 0x0b;
+    if (mprotect(page, 4096, 5)) return -7;
+    if (fn(3) != 103 || trap_calls != 3) result = -8;
+    if (mprotect(page, 4096, 7)) return -9;
+    memcpy(code, saved, 2);
+    if (mprotect(page, 4096, 5)) return -10;
+    if (fn(1) != 2 || trap_calls != 3) result = -11;
+    sigaction(11, &old_segv, 0);
+    sigaction(4, &old_ill, 0);
+    return result;
+}
+
+/*
  * Code that writes the page it runs from, as Titanium Backup's libtitanium.so decrypts its code: a function on a page of
  * its own, asked to be writable and executable at once, xors a byte of that page twice and returns. Flipped writable for
  * the write and executable for the instruction, it would never get past the write. 0 when it returned with the byte as it

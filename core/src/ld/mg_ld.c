@@ -1469,6 +1469,9 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
         if (lib->stats.svc_led_out)
             mg_info("ld: %s: %u of its %u system calls by number led out to the core, made on a stack of the thread's for them", lib->name,
                     lib->stats.svc_led_out, lib->stats.svc_sites);
+        if (lib->stats.far_sites)
+            mg_info("ld: %s: %u thread-pointer reads and system calls with no island in a branch's reach jump to theirs by its address",
+                    lib->name, lib->stats.far_sites);
 #elif MG_ARCH_X86_64 || MG_ARCH_X86
         /* (x86/mg_patch_x86.c: libcrypto's 16 were all data among its code -- ChaCha's "expand 32-byte k", AES's tables.) */
         if (lib->stats.tp_reads_failed)

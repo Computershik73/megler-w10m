@@ -988,6 +988,9 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
      * here, and a new one taken as setrlimit takes it.
      */
     case 122: return ((buf_fn)mg_bionic_find("uname"))((void *)(mg_addr)a);                                              /* uname */
+    /* umask by number, as Go's syscall.Umask asks: rclone's VFS (Haven's libgojni.so on x64, issue #42) read -ENOSYS as a mask,
+       "37777777732", refused it as no octal mode and ended the app with _exit(1). */
+    case 60: return ((fd_fn)mg_bionic_find("umask"))((int)a);                                                            /* umask */
     /* sysinfo by number, as the libc's own: Geekbench 5's libgeekbench.so has a sysinfo of its own (push {r4, r7}; mov r7, #116;
        svc 0; pop; movs r0, r0; bxpl lr), which returns only when the call gave 0 or more -- Linux's never fails -- and otherwise
        runs on into the function after it (SHA-1's start, which stored to -ENOSYS + 32): "syscall(116) is not supported" and an
@@ -1219,6 +1222,163 @@ static void *g_bsearch(const void *key, const void *base, size_t n, size_t size,
     return NULL;
 }
 
+/* ---------------------------------------------------------------- search.h
+ *
+ * The tree search functions as bionic has them (NetBSD's): a binary tree left unbalanced, each node three pointers made
+ * with the app's malloc, the key first -- what callers count on, *(void **)tsearch(...) being the key. VLC's libvlc.so
+ * keeps every object's variables so (src/misc/variables.c): with nothing behind tsearch no variable was ever made, and
+ * KMPlayer ended at its start on VLC's assertion "logger != NULL" (issue #28). And lfind and lsearch, insque and remque.
+ */
+typedef struct g_tnode {
+    const void *key;
+    struct g_tnode *left, *right;
+} g_tnode;
+typedef void (*twalk_fn)(const void *, int, int);
+typedef void (*tfree_fn)(void *);
+
+static void *g_tfind(const void *key, void *const *rootp, mg_addr cmp)
+{
+    cmp_fn f = MG_GFN(cmp_fn, cmp);
+    g_tnode *n;
+    if (!rootp) return NULL;
+    for (n = (g_tnode *)*rootp; n;) {
+        int c = f(key, n->key);
+        if (!c) return n;
+        n = c < 0 ? n->left : n->right;
+    }
+    return NULL;
+}
+
+static void *g_tsearch(const void *key, void **rootp, mg_addr cmp)
+{
+    cmp_fn f = MG_GFN(cmp_fn, cmp);
+    g_tnode **at = (g_tnode **)rootp, *n;
+    if (!rootp) return NULL;
+    while (*at) {
+        int c = f(key, (*at)->key);
+        if (!c) return *at;
+        at = c < 0 ? &(*at)->left : &(*at)->right;
+    }
+    n = (g_tnode *)mg_g_malloc(sizeof(*n));
+    if (n) {
+        n->key = key;
+        n->left = n->right = NULL;
+        *at = n;
+    }
+    return n;
+}
+
+/* The node's parent, or the node itself when it was the root (freed: POSIX leaves that one unspecified but for not null). */
+static void *g_tdelete(const void *key, void **rootp, mg_addr cmp)
+{
+    cmp_fn f = MG_GFN(cmp_fn, cmp);
+    g_tnode **at = (g_tnode **)rootp, *parent, *q, *r;
+    int c;
+    if (!rootp || !(parent = *at)) return NULL;
+    while ((c = f(key, (*at)->key)) != 0) {
+        parent = *at;
+        at = c < 0 ? &(*at)->left : &(*at)->right;
+        if (!*at) return NULL;
+    }
+    r = (*at)->right;
+    if (!(q = (*at)->left)) {
+        q = r;
+    } else if (r) {
+        if (!r->left) {
+            r->left = q;
+            q = r;
+        } else {
+            for (q = r->left; q->left; q = r->left) r = q;
+            r->left = q->right;
+            q->left = (*at)->left;
+            q->right = (*at)->right;
+        }
+    }
+    mg_g_free(*at);
+    *at = q;
+    return parent;
+}
+
+/* twalk: preorder 0, postorder 1, endorder 2, leaf 3, with the node's depth. */
+static void twalk_from(const g_tnode *n, twalk_fn action, int level)
+{
+    if (!n->left && !n->right) {
+        action(n, 3, level);
+        return;
+    }
+    action(n, 0, level);
+    if (n->left) twalk_from(n->left, action, level + 1);
+    action(n, 1, level);
+    if (n->right) twalk_from(n->right, action, level + 1);
+    action(n, 2, level);
+}
+static void g_twalk(const void *root, mg_addr action)
+{
+    if (root && action) twalk_from((const g_tnode *)root, MG_GFN(twalk_fn, action), 0);
+}
+
+/* tdestroy: every key to the app's function and every node freed -- without recursion, a tree left unbalanced being as deep as it is long. */
+static void g_tdestroy(void *root, mg_addr free_key)
+{
+    tfree_fn f = free_key ? MG_GFN(tfree_fn, free_key) : NULL;
+    g_tnode *n = (g_tnode *)root;
+    while (n) {
+        if (n->left) {
+            g_tnode *l = n->left;
+            n->left = l->right;
+            l->right = n;
+            n = l;
+        } else {
+            g_tnode *next = n->right;
+            if (f) f((void *)n->key);
+            mg_g_free(n);
+            n = next;
+        }
+    }
+}
+
+static void *g_lfind(const void *key, const void *base, const size_t *count, size_t size, mg_addr cmp)
+{
+    cmp_fn f = MG_GFN(cmp_fn, cmp);
+    size_t i;
+    for (i = 0; i < *count; i++)
+        if (!f(key, (const u8 *)base + i * size)) return (void *)((const u8 *)base + i * size);
+    return NULL;
+}
+
+/* lsearch: as lfind, and a key not there is put at the end, the count one more. */
+static void *g_lsearch(const void *key, void *base, size_t *count, size_t size, mg_addr cmp)
+{
+    u8 *found = (u8 *)g_lfind(key, base, count, size, cmp);
+    if (found) return found;
+    found = (u8 *)base + *count * size;
+    memcpy(found, key, size);
+    (*count)++;
+    return found;
+}
+
+typedef struct g_qelem {
+    struct g_qelem *next, *prev;
+} g_qelem;
+static void g_insque(void *elem, void *pred)
+{
+    g_qelem *e = (g_qelem *)elem, *p = (g_qelem *)pred;
+    if (!p) {
+        e->next = e->prev = NULL;
+        return;
+    }
+    e->next = p->next;
+    e->prev = p;
+    p->next = e;
+    if (e->next) e->next->prev = e;
+}
+static void g_remque(void *elem)
+{
+    g_qelem *e = (g_qelem *)elem;
+    if (e->next) e->next->prev = e->prev;
+    if (e->prev) e->prev->next = e->next;
+}
+
 /* ---------------------------------------------------------- random numbers */
 
 static u32 g_rand_state = 1;
@@ -1231,16 +1391,58 @@ static int g_rand(void) { return g_rand_r(&g_rand_state); }
 static void g_srand(unsigned seed) { g_rand_state = seed; }
 static long g_random(void) { return g_rand(); }
 
-static u64 g_r48 = 0x1234ABCD330Eull;
-static u64 r48_next(void)
+/*
+ * The 48-bit generator of drand48 and its kin. Those that take an array (erand48, nrand48, jrand48) step the caller's
+ * three shorts instead of the shared state, with the same multiplier and addend, which lcong48 sets and srand48 and seed48
+ * put back to the defaults, as POSIX has it. VLC's libvlc.so imports erand48, nrand48 and jrand48 (KMPlayer, issue #28).
+ */
+static u16 g_r48[3] = { 0x330E, 0xABCD, 0x1234 };
+static u64 g_r48_mult = 0x5DEECE66Dull;
+static u16 g_r48_add = 0xB;
+static u64 r48_step(u16 *x)
 {
-    g_r48 = (g_r48 * 0x5DEECE66Dull + 0xB) & 0xFFFFFFFFFFFFull;
-    return g_r48;
+    u64 v = (u64)x[0] | (u64)x[1] << 16 | (u64)x[2] << 32;
+    v = (v * g_r48_mult + g_r48_add) & 0xFFFFFFFFFFFFull;
+    x[0] = (u16)v;
+    x[1] = (u16)(v >> 16);
+    x[2] = (u16)(v >> 32);
+    return v;
 }
-static void g_srand48(long seed) { g_r48 = (((u64)(u32)seed) << 16) | 0x330E; }
+static u64 r48_next(void) { return r48_step(g_r48); }
+static void r48_defaults(void)
+{
+    g_r48_mult = 0x5DEECE66Dull;
+    g_r48_add = 0xB;
+}
+static void g_srand48(long seed)
+{
+    g_r48[0] = 0x330E;
+    g_r48[1] = (u16)seed;
+    g_r48[2] = (u16)((u32)seed >> 16);
+    r48_defaults();
+}
 static long g_lrand48(void) { return (long)(r48_next() >> 17); }
 static long g_mrand48(void) { return (long)(i32)(r48_next() >> 16); }
 static gdouble g_drand48(void) { return mg_gdb((double)r48_next() / 281474976710656.0); }
+static long g_nrand48(u16 *x) { return (long)(r48_step(x) >> 17); }
+static long g_jrand48(u16 *x) { return (long)(i32)(r48_step(x) >> 16); }
+static gdouble g_erand48(u16 *x) { return mg_gdb((double)r48_step(x) / 281474976710656.0); }
+/* seed48: the new state, and the old one in a buffer of its own, which the next call writes again. */
+static u16 *g_seed48(const u16 *seed)
+{
+    static u16 old[3];
+    memcpy(old, g_r48, sizeof(old));
+    memcpy(g_r48, seed, sizeof(g_r48));
+    r48_defaults();
+    return old;
+}
+/* lcong48: the state from the first three shorts, the multiplier from the next three, the addend from the last. */
+static void g_lcong48(const u16 *p)
+{
+    memcpy(g_r48, p, sizeof(g_r48));
+    g_r48_mult = (u64)p[3] | (u64)p[4] << 16 | (u64)p[5] << 32;
+    g_r48_add = p[6];
+}
 
 static u32 g_arc4random(void)
 {
@@ -1259,7 +1461,7 @@ static gssize g_getrandom(void *buf, size_t n, unsigned flags) { (void)flags; mg
  * the signal waiting for the thread it names, and the handler runs on that
  * thread (mg_bionic.h says where and when). Nothing comes from the system: a
  * fault in guest code is this layer's to repair or to report, not the guest's,
- * but for a trap the app wrote into its code for its SIGILL (mg_signal_fault).
+ * but for a trap the app wrote into its code for its own handler (mg_signal_fault).
  *
  * bionic's sigset_t is an unsigned long: signals 1 to 32 in 32-bit Android, 1 to
  * 64 in 64-bit. The real-time ones, 33 to 64, are sent all the same (libcore's
@@ -1329,25 +1531,28 @@ static void call_handler(const g_sigaction *a, int sig)
 }
 
 /*
- * A fault's signal for the app's own handler, which nothing else gets (see above): SIGILL at a trap the app wrote into its
- * code to have its handler called there, an inline hook's (mg_mmap_app_trap). Facebook's libdistract hooks a function so:
- * its first instruction becomes a trap, and its handler, called through libsigmux, moves the ucontext's pc to the hook.
+ * A fault's signal for the app's own handler, which nothing else gets (see above): a trap the app wrote into its code to
+ * have its handler called there, an inline hook's (mg_mmap_app_trap). Facebook's libdistract hooks a function so: its
+ * first instruction becomes a trap, and its handler, called through libsigmux, moves the ucontext's pc to the hook.
  *
- * The handler, one taking a siginfo (SA_SIGINFO), runs on the faulting thread, inside the fault handler. It gets a siginfo
- * (si_code ILL_ILLOPC, si_addr the pc) and a ucontext laid out as bionic's for ARM: the registers in uc_mcontext from 0x20,
- * pc at 0x5c, cpsr at 0x60. The thread goes on with the registers the ucontext holds when the handler returns. False when
- * the app has no such handler: the fault is then reported as any other.
+ * The handler, one taking a siginfo (SA_SIGINFO), runs on the faulting thread, inside the fault handler. The thread goes on
+ * with the registers the ucontext holds when the handler returns. False when the app has no such handler: the fault is then
+ * reported as any other. The siginfo and ucontext are laid out as bionic's for the processor:
  *
- * That ucontext is 32-bit ARM's. The other processors' are laid out otherwise, and none of them is made here, so there it
- * is false too: a handler handed ARM's registers would send the thread on to a pc that is not one.
+ * - 32-bit ARM: SIGILL, si_code ILL_ILLOPC, si_addr the pc; the registers in uc_mcontext from 0x20, pc at 0x5c, cpsr at
+ *   0x60.
+ * - x86_64: SIGSEGV for a privileged instruction (sti, cli, hlt), as Linux's general protection fault sends it -- si_code
+ *   SI_KERNEL, no address, trap number 13 -- or SIGILL for ud2, ILL_ILLOPN at the pc, trap number 6. uc_mcontext's gregs
+ *   at 40, in REG_R8...REG_CR2's order (REG_RIP the 16th, REG_EFL the 17th), its fpregs pointing at __fpregs_mem (304).
+ *   Facebook's Lyra hooks __cxa_init_primary_exception so (sti, issue #39).
+ * - x86: the same signals; gregs at 20, in REG_GS...REG_SS's order (REG_EIP the 14th), fpregs pointing at __fpregs_mem
+ *   (116); si_addr at 12.
+ *
+ * ARM64's ucontext is not made here: there it is false, and the fault is reported.
  */
 bool mg_signal_fault(int sig, mg_fault *f)
 {
-#if !MG_ARCH_ARM32
-    (void)sig;
-    (void)f;
-    return false;
-#else
+#if MG_ARCH_ARM32
     g_sigaction a;
     u32 info[32], uc[192];
     u32 pc, cpsr, i;
@@ -1373,6 +1578,50 @@ bool mg_signal_fault(int sig, mg_fault *f)
     *f->cpsr = (*f->cpsr & ~0xF80F0000u) | (uc[24] & 0xF80F0000u);
     mg_fault_resume_at(f, (uc[23] & ~1u) | ((uc[24] & 0x20u) ? 1u : 0));
     return true;
+#elif MG_ARCH_X86_64 || MG_ARCH_X86
+#if MG_ARCH_X86_64
+    /* mg_fault's order (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15, rip) as gregs' indexes. */
+    static const u8 greg_of[MG_REG_COUNT] = { 13, 14, 12, 11, 15, 10, 9, 8, 0, 1, 2, 3, 4, 5, 6, 7, 16 };
+    enum { GREGS = 40, FPREGS = GREGS + 23 * 8, FPSTATE = 304, UC_SIZE = FPSTATE + 512, EFL = 17, TRAPNO = 20, ADDR_AT = 16 };
+    typedef u64 greg;
+#else
+    /* (eax, ecx, edx, ebx, esp, ebp, esi, edi, eip.) */
+    static const u8 greg_of[MG_REG_COUNT] = { 11, 10, 9, 8, 7, 6, 5, 4, 14 };
+    enum { GREGS = 20, FPREGS = GREGS + 19 * 4, FPSTATE = 116, UC_SIZE = FPSTATE + 112, EFL = 16, TRAPNO = 12, ADDR_AT = 12 };
+    typedef u32 greg;
+#endif
+    g_sigaction a;
+    mg_addr info[128 / sizeof(mg_addr)], uc[UC_SIZE / sizeof(mg_addr) + 1];
+    greg *gregs;
+    mg_addr pc;
+    u32 i;
+    if ((sig != 4 && sig != 11) || !f->regs || !f->cpsr) return false;
+    a = g_sigs[sig];
+    if (a.handler <= 1 || !(a.flags & G_SA_SIGINFO)) return false;
+    pc = f->regs[MG_REG_PC];
+    memset(info, 0, sizeof(info));
+    memset(uc, 0, sizeof(uc));
+    ((i32 *)info)[0] = sig;
+    ((i32 *)info)[2] = sig == 11 ? 0x80 : 2;        /* SI_KERNEL; ILL_ILLOPN */
+    if (sig == 4) memcpy((u8 *)info + ADDR_AT, &pc, sizeof(pc));
+    gregs = (greg *)((u8 *)uc + GREGS);
+    for (i = 0; i < MG_REG_COUNT; i++) gregs[greg_of[i]] = (greg)f->regs[i];
+#if MG_ARCH_X86
+    gregs[17] = (greg)f->regs[4];                   /* REG_UESP */
+#endif
+    gregs[EFL] = (greg)*f->cpsr;
+    gregs[TRAPNO] = sig == 11 ? 13 : 6;             /* a general protection fault; an invalid opcode */
+    *(mg_addr *)((u8 *)uc + FPREGS) = (mg_addr)((u8 *)uc + FPSTATE);
+    MG_GFN(void (*)(int, void *, void *), a.handler)(sig, info, uc);
+    for (i = 0; i < MG_REG_COUNT; i++) f->regs[i] = (mg_addr)gregs[greg_of[i]];
+    /* The flags a program may change (the arithmetic ones, direction, trap), as the kernel's sigreturn takes them. */
+    *f->cpsr = (*f->cpsr & ~0xDD5u) | ((u32)gregs[EFL] & 0xDD5u);
+    mg_fault_resume_at(f, f->regs[MG_REG_PC]);
+    return true;
+#else
+    (void)sig;
+    (void)f;
+    return false;
 #endif
 }
 
@@ -1817,6 +2066,38 @@ static char *g_tmpnam(char *s)
     return NULL;
 }
 
+/*
+ * tempnam: a name no file has, in memory of the app's malloc that it frees, as bionic's (OpenBSD's): in TMPDIR where that
+ * is set, else in the folder asked for ("." for an empty one), else in /data/local/tmp; the prefix "tmp." when none is
+ * given; no file is made. VLC's libvlc.so imports it (issue #28).
+ */
+static char *g_tempnam(const char *dir, const char *prefix)
+{
+    typedef int (*access_fn)(const char *, int);
+    static const char chars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+    access_fn access_ = (access_fn)mg_bionic_find("access");
+    const char *tmp = g_getenv("TMPDIR"), *in = tmp && *tmp ? tmp : dir ? (*dir ? dir : ".") : "/data/local/tmp";
+    size_t len = strlen(in), size;
+    char *name;
+    int tries, i;
+    if (!prefix) prefix = "tmp.";
+    size = len + strlen(prefix) + 13;
+    name = (char *)mg_g_malloc(size);
+    if (!name) return NULL;
+    for (tries = 0; tries < 100; tries++) {
+        u8 r[10];
+        char rand_part[11];
+        mg_random(r, 10);
+        for (i = 0; i < 10; i++) rand_part[i] = chars[r[i] % 36];
+        rand_part[10] = 0;
+        snprintf(name, size, "%s%s%s%s", in, len && in[len - 1] == '/' ? "" : "/", prefix, rand_part);
+        if (!access_ || access_(name, 0) != 0) return name;
+    }
+    mg_g_free(name);
+    mg_set_errno(GE_EXIST);
+    return NULL;
+}
+
 static char *g_mkdtemp(char *tmpl)
 {
     typedef int (*mkdir_fn)(const char *, int);
@@ -2196,8 +2477,9 @@ const mg_sym mg_tab_misc[] = {
     M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("setgroups", g_zero), M("getpgrp", g_getpid), M("setsid", g_getpid),
     /* The exec family, all of bionic's, ENOSYS: no program is started here. WhatsApp's libessential.so imports execle, which
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
-       and an exec that returns at all says -1 and why. */
-    M("fork", g_fork), M("vfork", g_fork), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
+       and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's
+       libvlc.so imports it, issue #28). */
+    M("fork", g_fork), M("vfork", g_fork), M("daemon", g_fork), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
     M("execl", g_fail_nosys), M("execlp", g_fail_nosys), M("execle", g_fail_nosys), M("execvpe", g_fail_nosys), M("fexecve", g_fail_nosys),
     M("wait", g_fail_nosys), M("waitpid", g_fail_nosys), M("system", g_system),
     M("getenv", g_getenv), M("setenv", g_setenv), M("unsetenv", g_unsetenv), M("putenv", g_putenv), M("clearenv", g_clearenv),
@@ -2215,8 +2497,11 @@ const mg_sym mg_tab_misc[] = {
     M("prlimit", g_prlimit), M("prlimit64", g_prlimit64), M("getrusage", g_getrusage),
     M("getpriority", g_getpriority), M("setpriority", g_setpriority), M("nice", g_nice),
     M("qsort", g_qsort), M("bsearch", g_bsearch),
+    M("tsearch", g_tsearch), M("tfind", g_tfind), M("tdelete", g_tdelete), M("twalk", g_twalk), M("tdestroy", g_tdestroy),
+    M("lfind", g_lfind), M("lsearch", g_lsearch), M("insque", g_insque), M("remque", g_remque),
     M("rand", g_rand), M("srand", g_srand), M("rand_r", g_rand_r), M("random", g_random), M("srandom", g_srand),
     M("srand48", g_srand48), M("lrand48", g_lrand48), M("mrand48", g_mrand48), M("drand48", g_drand48),
+    M("erand48", g_erand48), M("nrand48", g_nrand48), M("jrand48", g_jrand48), M("seed48", g_seed48), M("lcong48", g_lcong48),
     M("arc4random", g_arc4random), M("arc4random_uniform", g_arc4random_uniform), M("arc4random_buf", g_arc4random_buf),
     M("getentropy", g_getentropy), M("getrandom", g_getrandom),
     M("sigaction", g_sigaction_fn), M("signal", g_signal), M("bsd_signal", g_signal), M("sysv_signal", g_signal), M("raise", g_raise),
@@ -2228,7 +2513,7 @@ const mg_sym mg_tab_misc[] = {
     M("freelocale", g_freelocale), M("duplocale", g_duplocale), M("nl_langinfo", g_nl_langinfo), M("nl_langinfo_l", g_nl_langinfo),
     M("__ctype_get_mb_cur_max", g_mb_cur_max),
     M("basename", g_basename), M("__gnu_basename", g_basename), M("dirname", g_dirname), M("mkstemp", g_mkstemp),
-    M("mkstemp64", g_mkstemp), M("mktemp", g_mktemp), M("mkdtemp", g_mkdtemp), M("tmpnam", g_tmpnam),
+    M("mkstemp64", g_mkstemp), M("mktemp", g_mktemp), M("mkdtemp", g_mkdtemp), M("tmpnam", g_tmpnam), M("tempnam", g_tempnam),
     M("getpwuid", g_getpwuid), M("getpwnam", g_getpwnam), M("getlogin", g_getlogin),
     M("getpwuid_r", g_getpwuid_r), M("getpwnam_r", g_getpwnam_r), M("getprogname", g_getprogname), MG_DATA("__progname", &g_progname),
     M("getgrgid_r", g_getgrgid_r), M("getgrnam_r", g_getgrnam_r), M("getgrgid", g_getgrgid), M("getgrnam", g_getgrnam), M("initgroups", g_initgroups),
