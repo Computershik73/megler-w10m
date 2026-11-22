@@ -4,7 +4,9 @@
 // referer, redirects followed), into the file the row names (a file: hint) or one of the app's cache; the row's status and
 // bytes are what a query gives, a change of them is told to the row's and the provider's URI (ContentResolver.notifyChange:
 // a cursor that set its notification URI hears it), and at the end the receiver the row names is told
-// android.intent.action.DOWNLOAD_COMPLETE with the download's id. openFile gives the file.
+// android.intent.action.DOWNLOAD_COMPLETE with the download's id. openFile gives the file. A row of a file the app already
+// has (DownloadManager.addCompletedDownload's destination) is complete as it is inserted, and a row whose status is made
+// pending again after it ended is downloaded again (DownloadManager.restartDownload).
 //
 // Why. There was no such provider: an insert gave null, and Play Store's self-update ended at once ("null uri for
 // com.android.vending", "Self-update failed because of HTTP error code: 0").
@@ -36,6 +38,8 @@ public final class Downloads extends ContentProvider {
         UNHANDLED_HTTP_CODE = 494, HTTP_DATA_ERROR = 495, TOO_MANY_REDIRECTS = 497;
     /* Downloads.Impl's destinations: the file the row's hint names, else the app's cache. */
     static final int DESTINATION_FILE_URI = 4;
+    /* A file the app has, added as a complete download (DownloadManager.addCompletedDownload): Downloads.Impl's own. */
+    static final int DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD = 6;
     private static final String[] COLUMNS = { "_id", "uri", "status", "current_bytes", "total_bytes", "_data", "hint", "destination", "title",
         "description", "mimetype", "visibility", "notificationpackage", "notificationclass", "allowed_network_types", "lastmod", "deleted",
         "etag", "errorMsg", "control", "otheruid", "is_public_api", "allow_roaming", "allow_metered", "is_visible_in_downloads_ui" };
@@ -49,7 +53,7 @@ public final class Downloads extends ContentProvider {
         volatile int status = PENDING;
         volatile long current, total = -1, lastmod = System.currentTimeMillis();
         volatile String data, mimetype, error;
-        volatile boolean canceled;
+        volatile boolean canceled, restarting;
         Row(long id, ContentValues values) { this.id = id; this.values = values; mimetype = values.getAsString("mimetype"); }
         Uri uri() { return Uri.withAppendedPath(CONTENT, Long.toString(id)); }
     }
@@ -63,12 +67,27 @@ public final class Downloads extends ContentProvider {
         if (values == null || values.getAsString("uri") == null) throw new IllegalArgumentException("a download needs a uri");
         Row r;
         synchronized (mRows) { r = new Row(mNext++, new ContentValues(values)); mRows.put(r.id, r); }
+        Integer dest = r.values.getAsInteger("destination");
+        if (dest != null && dest == DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD) {
+            /* A file the app has, put among its downloads as complete (DownloadManager.addCompletedDownload): nothing to fetch. */
+            r.data = r.values.getAsString("_data");
+            Long total = r.values.getAsLong("total_bytes");
+            r.total = r.current = total != null ? total : r.data != null ? new File(r.data).length() : 0;
+            r.status = SUCCESS;
+            android.util.Log.i("Megler", "downloads: " + r.id + " added as complete (" + r.data + ")");
+            changed(r);
+            return r.uri();
+        }
         android.util.Log.i("Megler", "downloads: " + r.id + " enqueued (" + Uri.parse(r.values.getAsString("uri")).getHost() + ")");
+        start(r);
+        changed(r);
+        return r.uri();
+    }
+
+    private void start(Row r) {
         Thread t = new Thread(() -> run(r), "download-" + r.id);
         t.setDaemon(true);
         t.start();
-        changed(r);
-        return r.uri();
     }
 
     /* The rows a URI and a selection name: the URI's one, or those a simple selection of DownloadManager's or Play Store's
@@ -129,8 +148,9 @@ public final class Downloads extends ContentProvider {
     @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
         ArrayList<Row> l = rows(uri, selection, args);
         for (Row r : l) {
-            Integer deleted = values.getAsInteger("deleted");
+            Integer deleted = values.getAsInteger("deleted"), status = values.getAsInteger("status");
             if (deleted != null && deleted != 0) remove(r);
+            else if (status != null && status == PENDING && r.status >= SUCCESS && !r.restarting) restart(r, values);
             else { r.values.putAll(values); r.lastmod = System.currentTimeMillis(); changed(r); }
         }
         return l.size();
@@ -140,6 +160,23 @@ public final class Downloads extends ContentProvider {
         ArrayList<Row> l = rows(uri, selection, args);
         for (Row r : l) remove(r);
         return l.size();
+    }
+
+    /* A download that ended, run again from the start (DownloadManager.restartDownload: its status pending once more). */
+    private void restart(Row r, ContentValues values) {
+        r.restarting = true;
+        for (String key : values.keySet())
+            if (!key.equals("status") && !key.equals("current_bytes") && !key.equals("total_bytes") && !key.equals("_data")) r.values.put(key, values.getAsString(key));
+        r.current = 0;
+        r.total = -1;
+        r.data = null;
+        r.error = null;
+        r.status = PENDING;
+        r.lastmod = System.currentTimeMillis();
+        android.util.Log.i("Megler", "downloads: " + r.id + " restarted");
+        changed(r);
+        r.restarting = false;
+        start(r);
     }
 
     private void remove(Row r) {

@@ -11,7 +11,8 @@
 // with an instance name (Context.bindIsolatedService: Chrome's renderers) is made in a process of its own for that name
 // (megler.Processes.instance), its connection told on the executor it was bound with; its last binding going ends that
 // process, as Android kills an isolated process with no service left, and a process that ends tells its connections
-// onServiceDisconnected (died). Everything else is the original's, unchanged.
+// onServiceDisconnected (died). And the services of a process that called exit go with it, their clients told
+// (ended). Everything else is the original's, unchanged.
 package megler;
 
 import android.app.Service;
@@ -69,6 +70,7 @@ public final class Services {
         if (c == null) return HostedApps.start(from, i);
         postStart(sLastStart, c.name, id -> {
             try { Service s = create(c); s.onStartCommand(Processes.forLoader(i, s.getClass().getClassLoader()), 0, id); }
+            catch (Processes.Exited e) { throw e; }
             catch (Processes.Ended e) { android.util.Log.w("Megler", "service " + c.name + " not started: " + e.getMessage()); }
             catch (Throwable t) { android.util.Log.e("Megler", "service " + c.name + " failed", t); }
         });
@@ -143,6 +145,8 @@ public final class Services {
                 ComponentName cn = new ComponentName(Native.packageName(), c.name);
                 if (b != null) conn.onServiceConnected(cn, b); else conn.onNullBinding(cn);
             }
+            // (its process called exit: megler.Processes.exiting, which the main thread's Looper goes on past)
+            catch (Processes.Exited e) { throw e; }
             // (its process ended as its Application was made, megler.Processes: on Android the binding never connects)
             catch (Processes.Ended e) { android.util.Log.w("Megler", "binding " + c.name + " failed: " + e.getMessage()); }
             catch (Throwable t) { android.util.Log.e("Megler", "binding " + c.name + " failed", t); }
@@ -223,6 +227,36 @@ public final class Services {
             final Isolated b = e.getValue();
             b.executor.execute(() -> conn.onServiceDisconnected(b.cn));
         }
+    }
+
+    /**
+     * One of the app's other processes ended (megler.Processes.end): its services are gone with it, without their onDestroy, as
+     * when a process dies, and each client bound to one of them from another process is told onServiceDisconnected, on the
+     * main thread, as Android tells a client whose service's process died.
+     */
+    static void ended(Processes.Scope process) {
+        final ClassLoader scope = process.classLoader();
+        java.util.HashSet<String> gone = new java.util.HashSet<>();
+        synchronized (sRunning) {
+            for (java.util.Iterator<java.util.Map.Entry<String, Service>> i = sRunning.entrySet().iterator(); i.hasNext();) {
+                java.util.Map.Entry<String, Service> e = i.next();
+                if (!Processes.isOf(e.getValue().getClass().getClassLoader(), scope)) continue;
+                gone.add(e.getKey());
+                i.remove();
+            }
+        }
+        if (gone.isEmpty()) return;
+        android.util.Log.i("Megler", "services gone with their process: " + gone);
+        MicroG.onMain(() -> {
+            java.util.ArrayList<java.util.Map.Entry<ServiceConnection, String>> told = new java.util.ArrayList<>();
+            for (java.util.Map.Entry<ServiceConnection, String> e : sBound.entrySet()) if (gone.contains(e.getValue())) told.add(e);
+            for (java.util.Map.Entry<ServiceConnection, String> e : told) {
+                sBound.remove(e.getKey());
+                if (Processes.isOf(e.getKey().getClass().getClassLoader(), scope)) continue;
+                try { e.getKey().onServiceDisconnected(new ComponentName(Native.packageName(), e.getValue())); }
+                catch (Throwable t) { android.util.Log.e("Megler", "onServiceDisconnected of " + e.getValue() + " failed", t); }
+            }
+        });
     }
 
     /** A system service by name, or null for those Megler has nothing for. */

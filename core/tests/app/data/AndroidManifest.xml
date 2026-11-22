@@ -128,6 +128,13 @@
         <service android:name=".Main$EngineWork" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- A sync adapter and the provider it syncs (Main's step "sync"), as Gmail has them. -->
         <provider android:name=".Main$Synced" android:authorities="megler.test.sync" android:exported="false" />
+        <!-- A documents provider of the app's own (the step documents-provider), declared as Android asks one to be. -->
+        <provider android:name=".Docs" android:authorities="megler.test.data.docs" android:exported="true" android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
         <service android:name=".Main$SyncService" android:exported="false">
             <intent-filter>
                 <action android:name="android.content.SyncAdapter" />

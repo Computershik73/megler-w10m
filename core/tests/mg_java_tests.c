@@ -4350,7 +4350,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-parcel",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "rollback-service", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "url-query-sanitizer", "html-tag-handler", "stats-manager", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-manager", "rollback-service", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "url-query-sanitizer", "html-tag-handler", "stats-manager", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -4844,6 +4844,11 @@ static int run_data(void)
     /* The download of the step "downloads": done, its row and file with the server's five bytes, the cookie sent, its cursor's
        observer told. */
     CHECK(wait_line("I/DataTest: downloads ok status=200 bytes=5 body=hello cookie=true observed=true file=5", 0, 30) >= 0);
+    /* The step "download-manager"'s, through DownloadManager (issue #40): complete, its header sent, its row as DownloadManager's
+       columns say it (successful, no reason, nine bytes of nine, its title and the server's type, its file's URI and name), no
+       failed one, its content URI reading the file, removed and in no query, the file kept where the app asked it put. */
+    CHECK(wait_line("I/DataTest: download-manager ok status=8 reason=0 bytes=9/9 title=spawn.mpq type=application/x-mpq local=true name=true"
+                    " header=true failed=0 content=true body=megler-dm mime=application/x-mpq removed=1 left=0 file=9", 0, 30) >= 0);
     /* The list of the step "list-row-click": its row, clickable itself, clicked by a tap. */
     CHECK(wait_line("I/DataTest: list-row-click rows=3 clicked=true", 0, 30) >= 0);
     /* The fragments the steps "list-fragment" and "fragment-saved-state" added in the activity's onCreate have their views
@@ -5892,14 +5897,15 @@ static void providers_line(char *out, size_t size, const char *who, const char *
  * /proc/self/cmdline, and has its process's Application, one made there; the other activity, of the other process,
  * answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
  * Each process has its own list of security providers, which its Application puts a provider of one name first in, as the
- * Google app's puts SslGuard. The app ends with its first activity.
+ * Google app's puts SslGuard. A process whose code calls System.exit, as Gecko's child processes do, ends alone (Exiting,
+ * in ":exiting"), and a component of it made later starts it again. The app ends with its first activity.
  */
 static int run_procs(void)
 {
     const bool far = g_procs_alias;
     const char *own = far ? "megler.test.procs:far" : "megler.test.procs", *other = far ? "megler.test.procs" : "megler.test.procs:far";
     char line[400], made[120];
-    int at = -1, tries, first, second;
+    int at = -1, tries, first, second, third;
     say("  the app is started %s", far ? "for another app's request for Far, its intent reaching FarAlias (Far's alias, in :far)" : "from its launcher (Main)");
     if (far) {
         expect_line("java: the app runs as the process megler.test.procs:far", &at, 120);
@@ -5977,13 +5983,32 @@ static int run_procs(void)
     CHECK(wait_line("E/Megler: starting megler.test.procs.Broken failed: process megler.test.procs:broken ended as its Application was made", second, 60) > second);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard Broken: 0 null", far ? "far" : "main");
     CHECK(wait_line(line, second, 60) > second);
+    /*
+     * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
+     * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
+     * ":exiting", its Application made again as the first of its process, which a start asking it to end ends too, with
+     * Process.killProcess of its own pid (Runtime.halt): its client hears it disconnected, and finishes.
+     */
+    third = wait_line("I/ProcsTest: exiting-service onDestroy in megler.test.procs:exiting", second, 60);
+    CHECK(third > second);
+    CHECK(wait_line("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)", third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s alive after :exiting ended", far ? "far" : "main");
+    CHECK(wait_line(line, third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s bound .Exiting", far ? "far" : "main");
+    CHECK(wait_line(line, third, 60) > third);
+    CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
+    CHECK(wait_line(line, third, 60) > third);
+    CHECK(count_lines("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)") == 2);
+    CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
+    CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
     CHECK(g_exited && g_status == 0);
     if (g_exited) say("  the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
     else say("  the app did not end with its first activity");
     CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
-    CHECK(count_lines("I/ProcsTest: application made in ") == 3);
+    CHECK(count_lines("I/ProcsTest: application made in ") == 5);
     if (far) CHECK(find_line("D/Megler: launch megler.test.procs.Far", 0) >= 0 && find_line("D/Megler: launch megler.test.procs.Far", 0) < find_line("D/Megler: launch megler.test.procs.Main", 0));
     else CHECK(find_line("the app runs as the process", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0);

@@ -64,12 +64,38 @@ abstract class Shown extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == 2) {
             Log.i("ProcsTest", who() + " heard Broken: " + result + " " + data);
-            finish();
+            exiting();
             return;
         }
         Log.i("ProcsTest", who() + " heard " + other().getSimpleName() + ": " + result + " from " + (data == null ? null : data.getStringExtra("process")));
         Log.i("ProcsTest", who() + " providers after " + other().getSimpleName() + " removed its: " + App.providers());
         startActivityForResult(new Intent(this, Broken.class), 2);
+    }
+
+    /*
+     * Exiting, in ":exiting", started and stopped: its onDestroy calls System.exit(0), which ends that process alone, and this
+     * activity goes on. Bound again, Exiting is in a fresh ":exiting" -- its Application made again, the first of its process --
+     * and, asked to end as it is started (Process.killProcess of its own pid), ends that one too: this activity hears it
+     * disconnected, and finishes.
+     */
+    private void exiting() {
+        final android.os.Handler h = new android.os.Handler();
+        final Intent exiting = new Intent(this, Exiting.class);
+        startService(exiting);
+        h.postDelayed(() -> stopService(exiting), 300);
+        h.postDelayed(() -> {
+            Log.i("ProcsTest", who() + " alive after :exiting ended");
+            bindService(exiting, new ServiceConnection() {
+                @Override public void onServiceConnected(ComponentName name, IBinder b) {
+                    Log.i("ProcsTest", who() + " bound " + name.getShortClassName());
+                    startService(new Intent(exiting).putExtra("exit", true));
+                }
+                @Override public void onServiceDisconnected(ComponentName name) {
+                    Log.i("ProcsTest", who() + " disconnected " + name.getShortClassName());
+                    finish();
+                }
+            }, BIND_AUTO_CREATE);
+        }, 900);
     }
 
     @Override

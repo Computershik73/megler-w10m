@@ -592,9 +592,13 @@ public class Main extends Activity {
             if (watched != null) watched.registerContentObserver(watcher);
             final java.io.File file = new java.io.File(getCacheDir(), "downloaded.txt");
             file.delete();
+            final long[] mine = { -1 };
             registerReceiver(new android.content.BroadcastReceiver() {
                 @Override public void onReceive(android.content.Context c, android.content.Intent i) {
                     long id = i.getLongExtra("extra_download_id", -1);
+                    // (the step download-manager's download is told to every receiver of the action too)
+                    if (id != mine[0]) return;
+                    unregisterReceiver(this);
                     String status = "?", bytes = "?", body = "?";
                     try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(id)), new String[] { "status", "current_bytes" }, null, null, null)) {
                         if (row != null && row.moveToFirst()) { status = row.getString(0); bytes = row.getString(1); }
@@ -616,8 +620,89 @@ public class Main extends Activity {
             v.put("cookiedata", "a=b");
             v.put("notificationpackage", getPackageName());
             android.net.Uri row = getContentResolver().insert(all, v);
+            if (row != null) mine[0] = Long.parseLong(row.getLastPathSegment());
             detail = "row=" + row;
             return row != null && row.toString().startsWith("content://downloads/my_downloads/");
+        });
+        // DownloadManager over that provider, as DevilutionX fetches its game data (issue #40): a request with a header of its
+        // own into the app's external files, enqueued; DOWNLOAD_COMPLETE with its id; the query of it by id says it succeeded,
+        // with its bytes, its local URI and file, its title and type, and a query of the failed ones has none; its content URI
+        // reads the file; removed, no query has it. A URI that is not HTTP's is refused, as Android refuses it.
+        step("download-manager", () -> {
+            final java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+            final boolean[] header = { false };
+            new Thread(() -> {
+                try (java.net.Socket s = server.accept()) {
+                    java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                    for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) if (line.equalsIgnoreCase("X-Megler: yes")) header[0] = true;
+                    s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nContent-Type: application/x-mpq\r\nConnection: close\r\n\r\nmegler-dm".getBytes("ISO-8859-1"));
+                    s.getOutputStream().flush();
+                } catch (java.io.IOException e) {
+                    Log.w("DataTest", "download-manager server: " + e);
+                } finally {
+                    try { server.close(); } catch (java.io.IOException e) {}
+                }
+            }, "download-manager-server").start();
+            final android.app.DownloadManager dm = (android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            final java.io.File file = new java.io.File(getExternalFilesDir(null), "dm/spawn.mpq");
+            file.delete();
+            final long[] id = { -1 };
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    long got = i.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                    if (got != id[0]) return;
+                    unregisterReceiver(this);
+                    String row = "none", body = "?";
+                    int failed = -1, left = -1, removed = -1;
+                    android.net.Uri content = null;
+                    String mime = null;
+                    try {
+                        try (android.database.Cursor q = dm.query(new android.app.DownloadManager.Query().setFilterById(got))) {
+                            if (q != null && q.moveToFirst())
+                                row = "status=" + q.getInt(q.getColumnIndex(android.app.DownloadManager.COLUMN_STATUS))
+                                    + " reason=" + q.getInt(q.getColumnIndex(android.app.DownloadManager.COLUMN_REASON))
+                                    + " bytes=" + q.getLong(q.getColumnIndex(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                    + "/" + q.getLong(q.getColumnIndex(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                    + " title=" + q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE))
+                                    + " type=" + q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_MEDIA_TYPE))
+                                    + " local=" + android.net.Uri.fromFile(file).toString().equals(q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_LOCAL_URI)))
+                                    + " name=" + file.getPath().equals(q.getString(q.getColumnIndex(android.app.DownloadManager.COLUMN_LOCAL_FILENAME)));
+                        }
+                        try (android.database.Cursor f = dm.query(new android.app.DownloadManager.Query().setFilterById(got)
+                                .setFilterByStatus(android.app.DownloadManager.STATUS_FAILED | android.app.DownloadManager.STATUS_RUNNING))) {
+                            failed = f.getCount();
+                        }
+                        content = dm.getUriForDownloadedFile(got);
+                        try (java.io.InputStream in = getContentResolver().openInputStream(content)) {
+                            byte[] b = new byte[16];
+                            int n = in.read(b);
+                            body = n > 0 ? new String(b, 0, n) : "";
+                        }
+                        mime = dm.getMimeTypeForDownloadedFile(got);
+                        removed = dm.remove(got);
+                        try (android.database.Cursor q = dm.query(new android.app.DownloadManager.Query().setFilterById(got))) {
+                            left = q.getCount();
+                        }
+                    } catch (Exception e) {
+                        body = String.valueOf(e);
+                    }
+                    Log.i("DataTest", "download-manager ok " + row + " header=" + header[0] + " failed=" + failed + " content="
+                            + ("content://downloads/all_downloads/" + got).equals(String.valueOf(content)) + " body=" + body + " mime=" + mime
+                            + " removed=" + removed + " left=" + left + " file=" + file.length());
+                }
+            }, new android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+            android.app.DownloadManager.Request r = new android.app.DownloadManager.Request(android.net.Uri.parse("http://127.0.0.1:" + server.getLocalPort() + "/spawn.mpq"))
+                .setTitle("spawn.mpq").setDescription("Shareware data").setDestinationInExternalFilesDir(this, null, "dm/spawn.mpq")
+                .addRequestHeader("X-Megler", "yes").setAllowedOverRoaming(true);
+            id[0] = dm.enqueue(r);
+            boolean refused = false;
+            try {
+                new android.app.DownloadManager.Request(android.net.Uri.parse("ftp://example.test/x"));
+            } catch (IllegalArgumentException e) {
+                refused = true;
+            }
+            detail = "id=" + id[0] + " refused=" + refused + " dm=" + dm;
+            return id[0] > 0 && refused;
         });
         // Android 10's rollback service (a system API, so by reflection): there, with no rollbacks (Play Store ends without it).
         step("rollback-service", () -> {
@@ -7098,6 +7183,116 @@ public class Main extends Activity {
             android.net.Uri bare = new android.net.Uri.Builder().encodedPath("a/b").build();
             detail = u + " path=" + u.getPath() + " hierarchical=" + u.isHierarchical() + "; " + bare + " path=" + bare.getPath();
             return "max:/:chat-list".equals(u.toString()) && "/:chat-list".equals(u.getPath()) && u.isHierarchical() && "a/b".equals(bare.getPath());
+        });
+        step("documents-contract", () -> {
+            // The Storage Access Framework's URIs as DocumentsContract builds and reads them: Material Files builds the tree of
+            // Android/data and a document in it in a static initialiser, and the builders' null ended its "Add storage" dialog
+            // (issue #37). A tree, a document in it, its children, a plain document, roots, a search, the manage mode, and a
+            // document's path through a Parcel.
+            // (Android's hidden members, which apps reach too, by reflection: the manage mode, the search's arguments)
+            Class<?> dc = android.provider.DocumentsContract.class;
+            String authority = "com.android.externalstorage.documents";
+            android.net.Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(authority, "primary:Android/data");
+            android.net.Uri doc = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "primary:Android/data/x y");
+            android.net.Uri children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "primary:Android/data");
+            android.net.Uri plain = android.provider.DocumentsContract.buildDocumentUri("megler.test.docs", "42");
+            android.net.Uri search = android.provider.DocumentsContract.buildSearchDocumentsUri("megler.test.docs", "home", "a b");
+            android.net.Uri roots = android.provider.DocumentsContract.buildRootsUri(authority), root = android.provider.DocumentsContract.buildRootUri(authority, "primary");
+            android.provider.DocumentsContract.Path path = new android.provider.DocumentsContract.Path("primary", Arrays.asList("primary:", "primary:Android"));
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeParcelable(path, 0);
+            p.setDataPosition(0);
+            Object back = p.readParcelable(getClassLoader());
+            p.recycle();
+            java.lang.reflect.Method manage = dc.getMethod("setManageMode", android.net.Uri.class), managed = dc.getMethod("isManageMode", android.net.Uri.class);
+            java.lang.reflect.Method match = dc.getMethod("matchSearchQueryArguments", Bundle.class, String.class, String.class, long.class, long.class);
+            Bundle query = new Bundle();
+            query.putString(android.provider.DocumentsContract.QUERY_ARG_DISPLAY_NAME, "Report");
+            query.putStringArray(android.provider.DocumentsContract.QUERY_ARG_MIME_TYPES, new String[] { "image/*" });
+            detail = tree + " " + doc + " " + children + " " + plain + " " + search + " " + roots + " " + root + " " + back;
+            return "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata".equals(tree.toString())
+                && "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata/document/primary%3AAndroid%2Fdata%2Fx%20y".equals(doc.toString())
+                && "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata/document/primary%3AAndroid%2Fdata/children".equals(children.toString())
+                && "content://megler.test.docs/document/42".equals(plain.toString())
+                && "content://megler.test.docs/root/home/search?query=a%20b".equals(search.toString())
+                && "primary:Android/data".equals(android.provider.DocumentsContract.getTreeDocumentId(doc))
+                && "primary:Android/data/x y".equals(android.provider.DocumentsContract.getDocumentId(doc))
+                && "42".equals(android.provider.DocumentsContract.getDocumentId(plain)) && "a b".equals(android.provider.DocumentsContract.getSearchDocumentsQuery(search))
+                && "primary".equals(android.provider.DocumentsContract.getRootId(root))
+                && android.provider.DocumentsContract.isTreeUri(tree) && android.provider.DocumentsContract.isTreeUri(doc) && !android.provider.DocumentsContract.isTreeUri(plain)
+                && android.provider.DocumentsContract.isDocumentUri(this, doc) && !android.provider.DocumentsContract.isDocumentUri(this, tree)
+                && android.provider.DocumentsContract.isRootsUri(this, roots) && android.provider.DocumentsContract.isRootUri(this, root)
+                && !android.provider.DocumentsContract.isDocumentUri(this, plain)
+                && (Boolean) managed.invoke(null, manage.invoke(null, doc)) && !(Boolean) managed.invoke(null, doc)
+                && path.equals(back)
+                && (Boolean) match.invoke(null, query, "Monthly report.png", "image/png", 0L, 10L)
+                && !(Boolean) match.invoke(null, query, "Monthly report.pdf", "application/pdf", 0L, 10L)
+                && !(Boolean) match.invoke(null, query, "Other.png", "image/png", 0L, 10L);
+        });
+        step("resources-manager", () -> {
+            // Android's hidden ResourcesManager, reached as Facebook reaches it at an activity's first getResources (issue #33):
+            // Resources of the app's own made over the activity's implementation (getImpl, setImpl), and added to the
+            // manager's mResourceReferences, which has the app's Resources already; one manager, which can be locked.
+            Class<?> impl = Class.forName("android.content.res.ResourcesImpl");
+            java.lang.reflect.Method getImpl = android.content.res.Resources.class.getDeclaredMethod("getImpl");
+            getImpl.setAccessible(true);
+            java.lang.reflect.Method setImpl = android.content.res.Resources.class.getDeclaredMethod("setImpl", impl);
+            setImpl.setAccessible(true);
+            Class<?> rm = Class.forName("android.app.ResourcesManager");
+            java.lang.reflect.Method getInstance = rm.getDeclaredMethod("getInstance");
+            getInstance.setAccessible(true);
+            java.lang.reflect.Field refs = rm.getDeclaredField("mResourceReferences");
+            refs.setAccessible(true);
+            android.content.res.Resources mine = new android.content.res.Resources(getAssets(), getResources().getDisplayMetrics(), getResources().getConfiguration());
+            setImpl.invoke(mine, getImpl.invoke(getResources()));
+            Object manager = getInstance.invoke(null);
+            Object list = refs.get(manager);
+            boolean app = false;
+            if (list instanceof java.util.ArrayList)
+                for (Object o : (java.util.ArrayList<?>) list) app |= ((java.lang.ref.Reference<?>) o).get() == getResources();
+            @SuppressWarnings("unchecked") java.util.ArrayList<java.lang.ref.WeakReference<android.content.res.Resources>> l =
+                (java.util.ArrayList<java.lang.ref.WeakReference<android.content.res.Resources>>) list;
+            int before = l.size(), name = getResources().getIdentifier("app_name", "string", getPackageName());
+            l.add(new java.lang.ref.WeakReference<>(mine));
+            synchronized (manager) {
+                detail = list.getClass().getName() + " app=" + app + " before=" + before + " name=" + mine.getString(name);
+            }
+            return manager == getInstance.invoke(null) && app && l.size() == before + 1 && name != 0 && getString(name).equals(mine.getString(name))
+                && ((java.util.ArrayList<?>) refs.get(getInstance.invoke(null))).size() == before + 1;
+        });
+        step("documents-provider", () -> {
+            // A documents provider of the app's own (Docs) reached through DocumentsContract's URIs and methods, as Android's
+            // DocumentsProvider dispatches them (issue #37): its roots; a document created under a tree, written and read
+            // back, its type; the tree's children; renamed, a child of the tree's document; deleted; a document outside the
+            // tree refused.
+            String auth = "megler.test.data.docs";
+            android.content.ContentResolver cr = getContentResolver();
+            android.net.Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(auth, "root");
+            android.net.Uri top = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "root");
+            int roots;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildRootsUri(auth), null, null, null, null)) { roots = c.getCount(); }
+            android.net.Uri made = android.provider.DocumentsContract.createDocument(cr, top, "text/plain", "a.txt");
+            try (java.io.OutputStream o = cr.openOutputStream(made)) { o.write("docs!".getBytes("UTF-8")); }
+            String body, type = cr.getType(made);
+            try (java.io.InputStream in = cr.openInputStream(made)) { body = readAll(in); }
+            int children;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "root"), null, null, null, null)) { children = c.getCount(); }
+            android.net.Uri renamed = android.provider.DocumentsContract.renameDocument(cr, made, "b.txt");
+            boolean child = android.provider.DocumentsContract.isChildDocument(cr, top, renamed), document = android.provider.DocumentsContract.isDocumentUri(this, renamed);
+            boolean deleted = android.provider.DocumentsContract.deleteDocument(cr, renamed);
+            int after;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "root"), null, null, null, null)) { after = c.getCount(); }
+            String outside;
+            try (Cursor c = cr.query(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "elsewhere"), null, null, null, null)) {
+                outside = "answered";
+            } catch (SecurityException e) {
+                outside = "refused";
+            }
+            detail = "roots=" + roots + " made=" + made + " body=" + body + " type=" + type + " children=" + children + " renamed=" + renamed + " child=" + child
+                + " document=" + document + " deleted=" + deleted + " after=" + after + " outside=" + outside;
+            return roots == 1 && "content://megler.test.data.docs/tree/root/document/root%2Fa.txt".equals(String.valueOf(made)) && "docs!".equals(body)
+                && "text/plain".equals(type) && children == 1 && "content://megler.test.data.docs/tree/root/document/root%2Fb.txt".equals(String.valueOf(renamed))
+                && child && document && deleted && after == 0 && "refused".equals(outside);
         });
         step("url-query-sanitizer", () -> {
             // Android's UrlQuerySanitizer, as an analytics library of HBO Max reads its app id (new UrlQuerySanitizer(url)
