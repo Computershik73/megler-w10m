@@ -4595,6 +4595,12 @@ static int run_data(void)
                                          /* And a layer-list's layers placed by Android's gravity (Settings' tiles' glyphs in the
                                             middle of their circles). */
                                          "layer-gravity",
+                                         /* And the apps' look, the system-wide night mode and font size every app shares (megler.Look). */
+                                         "look-shared",
+                                         /* And the languages Android's Settings gives every app, as an app starts (megler.Look). */
+                                         "locales-shared",
+                                         /* And Developer options' animation scales, every app's (megler.Look). */
+                                         "animation-scales",
                                          /* And a component exported by Android's default: a filter and no android:exported. */
                                          "exported-default",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a

@@ -5,6 +5,13 @@
 //                                        one its filters name; "off", none; none said: those verified for it (AssetLinks)
 //   always.<kind>=<package>/<activity>   the answer "Always" of "Open with" for that kind of intent (Resolver.kind), or
 //                                        "windows"
+//   night=yes | no                       the night mode of every app (megler.Look: Android's UiModeManager.setNightMode, by
+//                                        Android's own Settings); none said: as the phone's theme
+//   font_scale=<scale>                   the font size of every app (megler.Look: Settings.System.FONT_SCALE); none said: 1
+//   locales=<tags>                       the languages of every app (megler.Look: Android's Settings' Languages); none said:
+//                                        the shell's
+//   window_animation_scale=, transition_animation_scale=, animator_duration_scale=<scale>
+//                                        the animation scales of every app (megler.Look: Developer options); none said: 1
 // Megler's Settings show and change them too (app/Megler/ui/SettingsScreen.cpp, DefaultApps), and Android's screens of
 // them that an app opens (megler.SystemScreens). Read again when it is a second old, as another app or Megler may have
 // changed it meanwhile.

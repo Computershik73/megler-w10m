@@ -4402,6 +4402,36 @@ Megler's own look.
   CIE LCh palette turned the phone's #0000FF lavender.
 - The night bit of `Configuration.uiMode` is the theme. An app's DayNight
   theme follows it.
+- Unless Android's own night mode says otherwise, as Android's Settings sets it
+  for every app (Developer options > Night mode: `UiModeManager.setNightMode`,
+  which only an app of the platform's own may change, as Android 9 locks it to
+  the system): Always on or Always off; Automatic is the phone's theme. And
+  the font size likewise (Display > Font size: `Settings.System.FONT_SCALE`,
+  `Configuration.fontScale`, the sp of every app's text). Both are kept in the
+  apps folder's `defaults.ini` (`night=`, `font_scale=`; `megler.Look`), which
+  every app reads as it starts, and a running app meets a change as it comes
+  to the front (at once in the app that made it): its resources take it and
+  its activities are made again, as Android's configuration change makes them,
+  unless they take `uiMode` or `fontScale` themselves. The data app's
+  `look-shared` checks the store, `UiModeManager`, `Settings.System` and an
+  app's configuration and sp.
+- And the languages too, once Android's Settings sets them (Languages & input >
+  Languages: `IActivityManager.updatePersistentConfiguration`, again only by an
+  app of the platform's own): `locales=` in `defaults.ini` takes the place of
+  the language the shell gives (Megler's own or the phone's), as every app's
+  default locale from its start (`Look.started`, before its code) and a
+  running app's configuration change (`CONFIG_LOCALE`). Until then the shell's
+  language stays. The data app's `locales-shared` checks it.
+- And Developer options' animation scales (Window animation scale, Transition
+  animation scale, Animator duration scale), which Android's window manager
+  keeps for the phone: `IWindowManager.getAnimationScale` and
+  `setAnimationScale` (`megler.PlatformInterfaces.Windows`) and
+  `Settings.Global`'s three names read and write them, kept under those names
+  (none for 1x). The animator duration scale is every app's
+  `ValueAnimator.setDurationScale` from its start and as it comes to the front.
+  The window manager's interface answered 0 for each before, and Developer
+  options said "Animation off" while every app animated at 1x. The data app's
+  `animation-scales` checks it.
 
 The test app `data` (`theme-accent`) is told a cobalt accent, #0063B1, and a
 light theme. DeviceDefault's `colorAccent` is #0063B1, `system_accent1_600` is

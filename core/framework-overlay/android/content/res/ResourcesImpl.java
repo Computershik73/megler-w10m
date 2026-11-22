@@ -103,6 +103,8 @@ public class ResourcesImpl {
     }
     private void updateCfg() {
         Configuration c = mConfiguration;
+        /* sp as the configuration's font scale makes them, as Android's updateConfiguration sets them (megler.Look's font size) */
+        mMetrics.scaledDensity = mMetrics.density * (c.fontScale > 0 ? c.fontScale : 1f);
         String lang = c.locale != null ? c.locale.getLanguage() : "en", country = c.locale != null ? c.locale.getCountry() : "US";
         mCfg = new ResTable.Config(lang, country, c.screenWidthDp, c.screenHeightDp, mMetrics.densityDpi,
                                    (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES, Resources.PLATFORM_RESOURCES_SDK);

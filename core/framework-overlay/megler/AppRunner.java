@@ -190,6 +190,8 @@ public final class AppRunner {
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
         Manifest.read();
+        // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
+        Look.started();
         Screen.started();
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
@@ -1131,6 +1133,8 @@ public final class AppRunner {
         if (!pause) Bluetooth.resumed();
         // and what the shell said of the permission groups is asked again: the user may have changed Windows' settings meanwhile
         if (!pause) Permissions.forget();
+        // and the apps' look (the night mode, the font size) as another app or the phone's theme may have changed it: the activities come back to it
+        if (!pause) Look.check();
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();

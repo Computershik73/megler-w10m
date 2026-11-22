@@ -2499,6 +2499,9 @@ public class Main extends Activity {
         fragmentOptionsMenu();
         keyChainAuthorities();
         layerGravity();
+        lookShared();
+        localesShared();
+        animationScales();
         exportedDefault();
         systemUiSame();
         secondPass();
@@ -12820,6 +12823,108 @@ public class Main extends Activity {
             detail = "fill " + fill + " glyph " + glyph + " centred " + centred + " column " + column;
             return fill.equals(new android.graphics.Rect(0, 0, 36, 36)) && glyph.equals(new android.graphics.Rect(6, 6, 30, 30))
                     && centred.equals(new android.graphics.Rect(9, 9, 33, 33)) && column.equals(new android.graphics.Rect(0, 0, 10, 36));
+        });
+    }
+
+    /*
+     * The apps' look, Android's system-wide night mode and font size, from the store every app of Megler's shares (megler.Look,
+     * defaults.ini): an app's own UiModeManager.setNightMode changes nothing (Android 9 keeps it to the system); set there, as
+     * Android's Settings sets it in its own process, the night mode and the font scale are what UiModeManager and
+     * Settings.System say and what an app's configuration starts with (Configuration.meglerDevice), its sp scaled by it; the
+     * font scale put back to 1 takes its key out. Everything is put back before the main thread's next turn, which would
+     * otherwise meet the change and make this activity again.
+     */
+    private void lookShared() {
+        step("look-shared", () -> {
+            Class<?> defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class), get = defaults.getMethod("get", String.class);
+            android.app.UiModeManager ui = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+            android.content.ContentResolver cr = getContentResolver();
+            int before = ui.getNightMode();
+            float scaleBefore = android.provider.Settings.System.getFloat(cr, android.provider.Settings.System.FONT_SCALE, -1f);
+            ui.setNightMode(android.app.UiModeManager.MODE_NIGHT_YES);
+            boolean refused = ui.getNightMode() == before && get.invoke(null, "night") == null;
+            set.invoke(null, "night", "yes");
+            set.invoke(null, "font_scale", "1.25");
+            int night = ui.getNightMode();
+            float scale = android.provider.Settings.System.getFloat(cr, android.provider.Settings.System.FONT_SCALE, -1f);
+            android.content.res.Configuration device = (android.content.res.Configuration) android.content.res.Configuration.class.getMethod("meglerDevice").invoke(null);
+            android.content.res.Configuration bigger = new android.content.res.Configuration(getResources().getConfiguration());
+            bigger.fontScale = 1.25f;
+            android.util.DisplayMetrics m = createConfigurationContext(bigger).getResources().getDisplayMetrics();
+            android.provider.Settings.System.putFloat(cr, android.provider.Settings.System.FONT_SCALE, 1.0f);
+            Object scaleKey = get.invoke(null, "font_scale");
+            set.invoke(null, "night", null);
+            int after = ui.getNightMode();
+            detail = "before " + before + "/" + scaleBefore + " refused " + refused + ", set " + night + "/" + scale + ", the device's uiMode 0x" + Integer.toHexString(device.uiMode)
+                    + " fontScale " + device.fontScale + ", sp " + m.scaledDensity + " of " + m.density + ", after " + after + "/" + scaleKey;
+            return before == android.app.UiModeManager.MODE_NIGHT_AUTO && scaleBefore == 1f && refused && night == android.app.UiModeManager.MODE_NIGHT_YES
+                    && scale == 1.25f && (device.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    && device.fontScale == 1.25f && Math.abs(m.scaledDensity - m.density * 1.25f) < 0.001f && scaleKey == null
+                    && after == android.app.UiModeManager.MODE_NIGHT_AUTO;
+        });
+    }
+
+    /*
+     * The languages Android's Settings gives every app (Languages & input: IActivityManager.updatePersistentConfiguration, which
+     * megler.Look keeps as locales= in the apps folder's defaults.ini): an app of its own may not set them; once they are set,
+     * an app that starts has them as its default locale and in its resources' configuration (Look.started, as AppRunner
+     * calls it before the app's code). Put back as they were at the end.
+     */
+    private void localesShared() {
+        step("locales-shared", () -> {
+            Class<?> look = Class.forName("megler.Look"), defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class), get = defaults.getMethod("get", String.class);
+            android.os.LocaleList before = android.os.LocaleList.getDefault();
+            boolean refused = !(Boolean) look.getMethod("setLocales", android.os.LocaleList.class).invoke(null, android.os.LocaleList.forLanguageTags("de-DE"))
+                    && get.invoke(null, "locales") == null;
+            set.invoke(null, "locales", "fr-FR,en-US");
+            Object kept = look.getMethod("locales").invoke(null);
+            look.getMethod("started").invoke(null);
+            java.util.Locale now = java.util.Locale.getDefault();
+            String text = getResources().getConfiguration().getLocales().toLanguageTags();
+            set.invoke(null, "locales", null);
+            android.os.LocaleList.setDefault(before);
+            // (as the app started again: Look takes the shell's languages as what this process was given, and asks no change later)
+            look.getMethod("started").invoke(null);
+            android.content.res.Configuration back = new android.content.res.Configuration();
+            android.content.res.Configuration.class.getMethod("unset").invoke(back);
+            back.setLocales(before);
+            android.content.res.Resources.class.getMethod("meglerScreenChanged", android.content.res.Configuration.class, android.util.DisplayMetrics.class).invoke(null, back, null);
+            detail = "before " + before.toLanguageTags() + " refused " + refused + ", kept " + kept + ", default " + now.toLanguageTag() + ", resources " + text
+                    + ", after " + getResources().getConfiguration().getLocales().toLanguageTags();
+            return refused && kept != null && "fr-FR,en-US".equals(((android.os.LocaleList) kept).toLanguageTags()) && "fr-FR".equals(now.toLanguageTag())
+                    && "fr-FR,en-US".equals(text) && before.equals(getResources().getConfiguration().getLocales());
+        });
+    }
+
+    /*
+     * Developer options' animation scales, the phone's (IWindowManager.setAnimationScale; Settings.Global's
+     * animator_duration_scale and the others, megler.Look): an app of its own may not set them, they are 1 until set, and once
+     * set an app has the animator duration scale as its ValueAnimator's and reads it in Settings.Global. Put back at the end.
+     */
+    private void animationScales() {
+        step("animation-scales", () -> {
+            Class<?> look = Class.forName("megler.Look"), defaults = Class.forName("megler.Defaults");
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            android.content.ContentResolver cr = getContentResolver();
+            float before = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, -1f);
+            java.lang.reflect.Method durationScale = android.animation.ValueAnimator.class.getMethod("getDurationScale");
+            float animatorBefore = (Float) durationScale.invoke(null);
+            boolean refused = !(Boolean) look.getMethod("setAnimationScale", int.class, float.class).invoke(null, 2, 0.5f)
+                    && !android.provider.Settings.Global.putFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f);
+            set.invoke(null, "animator_duration_scale", "0.5");
+            set.invoke(null, "window_animation_scale", "0");
+            look.getMethod("animatorScaleNow").invoke(null);
+            float animator = (Float) durationScale.invoke(null);
+            float global = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, -1f);
+            float window = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, -1f);
+            set.invoke(null, "animator_duration_scale", null);
+            set.invoke(null, "window_animation_scale", null);
+            look.getMethod("animatorScaleNow").invoke(null);
+            float after = (Float) durationScale.invoke(null);
+            detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after;
+            return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f;
         });
     }
 

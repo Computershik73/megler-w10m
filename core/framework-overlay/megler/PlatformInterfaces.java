@@ -40,6 +40,7 @@ public final class PlatformInterfaces {
         switch (descriptor) {
             case "android.content.pm.IPackageManager": return new Packages();
             case "android.app.IActivityManager": return new Activities();
+            case "android.view.IWindowManager": return new Windows();
             case "android.app.INotificationManager": return new Notifications();
             case "com.android.internal.app.IBatteryStats": return new Battery();
             case "com.android.internal.app.procstats.IProcessStats": return new Processes();
@@ -302,6 +303,23 @@ public final class PlatformInterfaces {
         public String getLaunchedFromPackage(IBinder token) { return Native.packageName(); }
         public boolean switchUser(int user) { return user == 0; }
         public long[] getProcessPss(int[] pids) { return new long[pids == null ? 0 : pids.length]; }
+        /* The configuration every app has, and its languages as Android's Settings sets them (LocalePicker.updateLocales):
+           every app's (megler.Look). */
+        public android.content.res.Configuration getConfiguration() { return new android.content.res.Configuration(Screen.configuration()); }
+        public void updatePersistentConfiguration(android.content.res.Configuration c) {
+            if (c != null && !c.getLocales().isEmpty()) Look.setLocales(c.getLocales());
+        }
+    }
+
+    /** IWindowManager: the animation scales of every app (megler.Look), as Developer options shows and sets them. */
+    public static final class Windows {
+        public float getAnimationScale(int which) { return Look.animationScale(which); }
+        public float[] getAnimationScales() { return new float[] { Look.animationScale(0), Look.animationScale(1), Look.animationScale(2) }; }
+        public void setAnimationScale(int which, float scale) { Look.setAnimationScale(which, scale); }
+        public void setAnimationScales(float[] scales) {
+            for (int i = 0; scales != null && i < scales.length && i < 3; i++) Look.setAnimationScale(i, scales[i]);
+        }
+        public float getCurrentAnimatorScale() { return Look.animationScale(2); }
     }
 
     /**

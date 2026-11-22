@@ -2187,6 +2187,10 @@ public final class Settings {
     }
     static synchronized String meglerGet(String table, String name) {
         if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+        /* the font size is every app's (megler.Look), as Android's system setting is */
+        if ("font_scale".equals(name) && ("system".equals(table))) return Float.toString(megler.Look.fontScale());
+        /* and the animation scales (megler.Look), as Android's window manager keeps them in Global */
+        if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) return Float.toString(megler.Look.animationScale(megler.Look.animationScaleOf(name)));
         String v = sValues.get(table + "/" + name);
         // A setting moved from System to Secure or Global, or from Secure to Global: its value where it is now.
         if (v == null && "system".equals(table)) { v = sValues.get("secure/" + name); if (v == null) v = sValues.get("global/" + name); }
@@ -2195,6 +2199,12 @@ public final class Settings {
     }
     static synchronized boolean meglerPut(String table, String name, String value) {
         if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+        if ("font_scale".equals(name) && "system".equals(table)) {
+            try { return megler.Look.setFontScale(Float.parseFloat(value)); } catch (RuntimeException e) { return false; }
+        }
+        if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) {
+            try { return megler.Look.setAnimationScale(megler.Look.animationScaleOf(name), Float.parseFloat(value)); } catch (RuntimeException e) { return false; }
+        }
         sValues.put(table + "/" + name, value);
         return true;
     }
