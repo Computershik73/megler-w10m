@@ -17,6 +17,7 @@
 #include "ui/AndroidSettings.h"
 #include "ui/GooglePlay.h"
 #include "ui/Ota.h"
+#include "ui/ScreenSaver.h"
 #include "ui/SeparateApps.h"
 #include "ui/SharedFolders.h"
 #include "ui/Theme.h"
@@ -27,6 +28,8 @@
 #include "megler.h"
 
 #include <winrt/Windows.System.UserProfile.h>
+
+#include <cmath>
 
 namespace megler::app::ui {
 
@@ -143,6 +146,9 @@ UIElement AppShell::root() {
     buildChrome();
     buildTabBar();
     showTop();
+    // The screen saver, over all of it, and the input that keeps it away.
+    saver_ = std::make_unique<ScreenSaver>(root_, [this] { refreshChrome(); });
+    watchInput();
 
     // Keep clear of the status bar and the navigation bar. On the phone
     // UseVisible alone (App.cpp) still leaves the window spanning the whole
@@ -394,7 +400,13 @@ void AppShell::refreshChrome() {
     auto& stack = currentStack();
     auto page = stack.pages.back();
     const bool full = page->fullScreen();
-    applyFullScreen(full, page->orientations(), page->hideStatusBar(), page->hideNavigationBar(), page->lightStatusBar());
+    // The screen saver up over one of Megler's pages on a phone: the whole screen, the phone's bars gone (their icons stay
+    // lit in one place too), upright as the page was. Over a full-screen page (the player, its app not drawn yet) the bars
+    // are as the page has them: the app being started is told what they cover, and is not to lay itself out again for it.
+    if (!full && saver_ && saver_->hidesBars())
+        applyFullScreen(true, unsigned(winrt::Windows::Graphics::Display::DisplayOrientations::Portrait), true, true, false);
+    else
+        applyFullScreen(full, page->orientations(), page->hideStatusBar(), page->hideNavigationBar(), page->lightStatusBar());
     setVisible(navigationBar_, !full);
     setVisible(tabBar_, !full);
     const bool canGoBack = stack.pages.size() > 1;
@@ -433,6 +445,11 @@ void AppShell::pop() {
 }
 
 bool AppShell::goBack() {
+    // Back takes the screen saver away and does nothing more: the screen is as it was.
+    if (saver_ && saver_->shown()) {
+        saver_->dismiss("Back");
+        return true;
+    }
     if (dialogOpen_) {
         closeDialog(-1); // Back dismisses a dialog, as on Android
         return true;
@@ -481,6 +498,7 @@ void AppShell::poll() {
         if (!stacks_.empty()) currentStack().pages.back()->refresh();
         refreshChrome();
         updateDisplayRequest();
+        updateScreenSaver();
         platform::sampleMemory();
         autorun::tick(*this);
         uiShots::poll(*this);
@@ -583,6 +601,67 @@ void AppShell::updateDisplayRequest() {
         shellLog::write("display: DisplayRequest failed: " + narrow(e.message()));
     }
     displayRequestActive_ = wanted;
+}
+
+void AppShell::watchInput() {
+    using namespace winrt::Windows::UI::Xaml::Input;
+    auto any = [this](auto&&, auto&&) {
+        if (saver_) saver_->input();
+    };
+    // Every touch, click, wheel and key of the window, from the window itself and again from XAML, handled by whatever took
+    // it or not (the saver's own included): one route left out by the other (a control's own input) still counts.
+    try {
+        auto core = Window::Current().CoreWindow();
+        core.PointerPressed(any);
+        core.PointerWheelChanged(any);
+        core.KeyDown(any);
+        // And a mouse that moves (a finger moves only after it pressed), not one that stays where it is.
+        core.PointerMoved([this](auto&&, winrt::Windows::UI::Core::PointerEventArgs const& e) {
+            const auto at = e.CurrentPoint().Position();
+            if (std::fabs(at.X - pointerAt_.X) + std::fabs(at.Y - pointerAt_.Y) < 3) return;
+            pointerAt_ = at;
+            if (saver_) saver_->input();
+        });
+    } catch (const hresult_error& e) {
+        shellLog::write("ui: the window's input is not heard for the screen saver: " + narrow(e.message()));
+    }
+    try {
+        root_.AddHandler(UIElement::PointerPressedEvent(), box_value(PointerEventHandler(any)), true);
+        root_.AddHandler(UIElement::KeyDownEvent(), box_value(KeyEventHandler(any)), true);
+    } catch (const hresult_error& e) {
+        shellLog::write("ui: XAML's input is not heard for the screen saver: " + narrow(e.message()));
+    }
+    // Megler out of sight: no saver, nothing of it running; on a PC, another window in front: not Megler's idle time.
+    Window::Current().VisibilityChanged([this](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {
+        windowVisible_ = e.Visible();
+        if (saver_ && !e.Visible()) saver_->dismiss("Megler went out of sight");
+    });
+    Window::Current().Activated([this](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
+        windowActive_ = e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated;
+        if (saver_) saver_->input();
+    });
+}
+
+void AppShell::updateScreenSaver() {
+    if (!saver_ || stacks_.empty()) return;
+    auto page = currentStack().pages.back();
+    // An app that drew its first picture while the saver was up has the screen now.
+    const bool appWindow = page->showsAppWindow();
+    if (appWindow && saver_->shown()) saver_->dismiss("the app's own window is in front");
+    // Only while Megler keeps the display on: otherwise the phone's own timeout turns the screen off (a PC's own screen saver
+    // comes), and nothing is left lit. On a PC, only while Megler's window is the one in front.
+    const bool eligible = displayRequestActive_ && windowVisible_ && (platform::isMobile() || windowActive_) && !appWindow;
+    saver_->poll(eligible, page->title());
+}
+
+void AppShell::showScreenSaver(const std::string& why) {
+    if (saver_ && !stacks_.empty()) saver_->show(why + ", over " + currentStack().pages.back()->title());
+}
+
+void AppShell::flagActed(bool dismiss, const std::string& why) {
+    if (!saver_) return;
+    saver_->input();
+    if (dismiss) saver_->dismiss(why);
 }
 
 void AppShell::runInBackground(std::function<void()> work, std::function<void()> then) {

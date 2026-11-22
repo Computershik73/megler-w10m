@@ -107,6 +107,11 @@ constexpr const char* otaAtStart = "megler.ota";
 /// goes on with either, and an app that has ended runs on with neither.
 constexpr const char* background = "megler.background";
 
+/// After how many minutes without a touch Megler's own screens give way to its screen saver while Megler keeps the display
+/// on (ui/ScreenSaver.h): "1", "2", "5", "10", or "off". Empty: 2 (shell/ScreenSaver.h, minutesOf). Megler's alone; an
+/// app's own package goes by it too.
+constexpr const char* screenSaver = "megler.screenSaver";
+
 } // namespace megler::app::settings
 
 namespace megler::app::settings::location {

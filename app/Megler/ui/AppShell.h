@@ -21,6 +21,7 @@
 namespace megler::app::ui {
 
 class AppShell;
+class ScreenSaver;
 
 class Page : public std::enable_shared_from_this<Page> {
 public:
@@ -55,6 +56,9 @@ public:
     /// The flag ui-quit (ui/UiShots.h): the page's running app stopped, and Megler closed once it has ended. False: the
     /// page has no app running, and Megler is closed at once.
     virtual bool quitAndClose() { return false; }
+    /// A running app's own window is what the page shows now (the player, once the app's first picture has come): no screen
+    /// saver over it (ui/ScreenSaver.h), what an app shows being its own business.
+    virtual bool showsAppWindow() { return false; }
     /// Every poll while visible, and right after being shown.
     virtual void refresh() {}
     virtual void appeared() {}
@@ -94,6 +98,12 @@ public:
     void selectTab(int tab);
     /// Re-reads the current page's title, toolbar item and full-screen wish.
     void refreshChrome();
+
+    /// The screen saver (ui/ScreenSaver.h) shown at once, over whatever screen of Megler's is in front: the flag ui-saver.
+    void showScreenSaver(const std::string& why);
+    /// A flag that stands for the user's doing something (ui/UiShots.h): the screen saver's time starts again, and a saver
+    /// that is up goes (`dismiss`; ui-back's Back takes it away itself, and does nothing more, as the phone's button).
+    void flagActed(bool dismiss, const std::string& why);
 
     // Work off the UI thread. `work` runs on a new thread; `then` afterwards
     // on the UI thread (if the app is still there).
@@ -179,6 +189,10 @@ private:
     /// The dialog's moving part (DialogSpec::live) asked and shown, the dialog closed when it says so.
     void refreshDialogLive();
     void updateDisplayRequest();
+    /// Input to the window, any of it, told to the screen saver; and whether Megler is seen and in front.
+    void watchInput();
+    /// At every poll: the screen saver shown when its time has come, taken away from an app's window.
+    void updateScreenSaver();
     Stack& currentStack();
 
     std::vector<std::unique_ptr<Stack>> stacks_;
@@ -188,6 +202,9 @@ private:
     unsigned orientations_ = 0; // a full-screen page's DisplayOrientations, as last asked of the display
     bool hideStatus_ = false, hideNavigation_ = false, lightStatus_ = false;
     bool displayRequestActive_ = false;
+    std::unique_ptr<ScreenSaver> saver_;
+    bool windowVisible_ = true, windowActive_ = true;   // Megler's window seen, and in front (the screen saver's)
+    winrt::Windows::Foundation::Point pointerAt_{-1, -1}; // where the mouse last moved to: one that stays put is no input
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
     bool foldersPublished_ = false; // Megler: its added folders listed for the separate apps (ui/SharedFolders.h)
     bool storageShared_ = false;    // Megler: the copy of its storage to the shared folder has been started (shell/AppPackage.h)

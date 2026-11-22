@@ -1,0 +1,324 @@
+#include "pch.h"
+
+#include "ui/ScreenSaver.h"
+
+#include "shell/Platform.h"
+#include "shell/Settings.h"
+#include "shell/ShellLog.h"
+#include "shell/Strings.h"
+#include "ui/Theme.h"
+
+#include <winrt/Windows.Devices.Input.h>
+
+#include <cmath>
+
+namespace megler::app::ui {
+
+using namespace winrt;
+using namespace winrt::Windows::UI::Xaml;
+using namespace winrt::Windows::UI::Xaml::Controls;
+using namespace winrt::Windows::UI::Xaml::Input;
+using namespace winrt::Windows::UI::Xaml::Media;
+using namespace winrt::Windows::UI::Xaml::Media::Animation;
+using winrt::Windows::Devices::Input::PointerDeviceType;
+
+namespace {
+
+uint64_t milliseconds(const FILETIME& t) { return ((uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000; }
+
+/// "2 min 05 s", "40 s".
+std::string span(uint64_t ms) {
+    const unsigned long long s = ms / 1000;
+    return s >= 60 ? format("%llu min %02llu s", s / 60, s % 60) : format("%llu s", s);
+}
+
+/// The mark's side, in view pixels, and the word's size beside it.
+constexpr double markSide = 44, wordSize = 34;
+
+} // namespace
+
+ScreenSaver::Cpu ScreenSaver::cpuNow() {
+    Cpu cpu;
+    cpu.at = GetTickCount64();
+    FILETIME created{}, ended{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)) cpu.process = milliseconds(kernel) + milliseconds(user);
+    if (GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) cpu.thread = milliseconds(kernel) + milliseconds(user);
+    return cpu;
+}
+
+std::string ScreenSaver::cpuBetween(const Cpu& from, const Cpu& to) {
+    if (from.at == 0 || to.at <= from.at) return "the processor's time not measured";
+    // (Windows counts a thread's time at each tick of its clock, some 15.6 ms: over minutes that is near enough.)
+    const double wall = double(to.at - from.at), process = double(to.process - from.process), thread = double(to.thread - from.thread);
+    return format("Megler's process took %.2f s of the processor (%.2f%% of one core), its UI thread %.2f s (%.2f%%)", process / 1000,
+                  100 * process / wall, thread / 1000, 100 * thread / wall);
+}
+
+ScreenSaver::ScreenSaver(Grid root, std::function<void()> changed) : root_(std::move(root)), changed_(std::move(changed)) {}
+
+bool ScreenSaver::hidesBars() const { return shown_ && platform::isMobile(); }
+
+void ScreenSaver::input() { clock_.input(GetTickCount64()); }
+
+void ScreenSaver::poll(bool eligible, const std::string& over) {
+    const uint64_t now = GetTickCount64();
+    // A finger that took it away whose lifting was never told: the layer goes all the same.
+    if (held_ && !shown_ && now - heldSince_ > 3000) remove();
+    if (shown_) {
+        if (now >= nextReport_) {
+            const Cpu cpu = cpuNow();
+            shellLog::write(format("screen saver: up %s, %d bounces; in the last %s ", span(now - shownAt_).c_str(), motion_.bounces(),
+                                   span(cpu.at - reportFrom_.at).c_str()) +
+                            cpuBetween(reportFrom_, cpu));
+            reportFrom_ = cpu;
+            // At 1, 2, 4, 8... minutes: a few lines in an hour, however long it is up.
+            ++reports_;
+            nextReport_ = shownAt_ + (uint64_t(60000) << (reports_ < 16 ? reports_ : 16));
+        }
+        return;
+    }
+    const int minutes = screenSaver::minutesOf(settings::get(settings::screenSaver, ""));
+    const bool due = clock_.due(now, eligible, minutes);
+    // What the process took while there was no input, for the log's comparison once the saver is up.
+    if (clock_.since() != idleSampled_) {
+        idleSampled_ = clock_.since();
+        idleFrom_ = cpuNow();
+    }
+    if (!due) return;
+    // The phone's keyboard up: someone is typing, and its keys are not the window's touches.
+    try {
+        if (winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView().OccludedRect().Height > 0) {
+            clock_.input(now);
+            return;
+        }
+    } catch (const hresult_error&) {
+    }
+    show(format("after %d min without input, over ", minutes) + over);
+}
+
+void ScreenSaver::show(const std::string& why) {
+    if (shown_ || !root_) return;
+    // (A layer still kept for a finger that took the last one away goes first.)
+    if (layer_) remove();
+    const uint64_t now = GetTickCount64();
+    shown_ = true;
+    moving_ = false;
+    mouseSeen_ = false;
+    roomW_ = roomH_ = -1;
+    shownAt_ = now;
+    motion_ = screenSaver::Motion(uint32_t(now * 2654435761u) ^ 0x9E3779B9u);
+    build();
+    root_.Children().Append(layer_);
+    shownFrom_ = reportFrom_ = cpuNow();
+    reports_ = 0;
+    nextReport_ = now + 60000;
+    std::string line = "screen saver: shown " + why;
+    if (idleFrom_.at && shownFrom_.at - idleFrom_.at >= 10000)
+        line += "; in the " + span(shownFrom_.at - idleFrom_.at) + " without input before it, " + cpuBetween(idleFrom_, shownFrom_);
+    shellLog::write(line);
+    if (changed_) changed_();
+}
+
+void ScreenSaver::dismiss(const std::string& why) {
+    if (!shown_) return;
+    shown_ = false;
+    moving_ = false;
+    if (board_) board_.Stop();
+    const uint64_t now = GetTickCount64();
+    shellLog::write("screen saver: gone (" + why + ") after " + span(now - shownAt_) + format(", %d bounces; ", motion_.bounces()) +
+                    cpuBetween(shownFrom_, cpuNow()));
+    clock_.input(now);
+    if (held_) {
+        // The finger that took it away is still down: the layer stays, see-through and empty, so that what is under it is
+        // not touched by it, until it is lifted.
+        if (area_) area_.Background(brush(withAlpha(rgb(0x000000), 0)));
+        if (mark_) mark_.Visibility(Visibility::Collapsed);
+    } else {
+        remove();
+    }
+    if (changed_) changed_();
+}
+
+void ScreenSaver::remove() {
+    held_ = false;
+    if (layer_ && root_) {
+        uint32_t at = 0;
+        if (root_.Children().IndexOf(layer_, at)) root_.Children().RemoveAt(at);
+    }
+    layer_ = nullptr;
+    area_ = nullptr;
+    mark_ = nullptr;
+    move_ = nullptr;
+    colour_ = nullptr;
+    board_ = nullptr;
+    animX_ = nullptr;
+    animY_ = nullptr;
+}
+
+void ScreenSaver::build() {
+    // A control, to have the keyboard's focus while it is up: a key that takes it away is its own, not the button's that had
+    // the focus. Above every other child of the window's grid (a dialog that comes while it is up is put under it).
+    layer_ = ContentControl();
+    layer_.IsTabStop(true);
+    layer_.UseSystemFocusVisuals(false);
+    layer_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    layer_.VerticalAlignment(VerticalAlignment::Stretch);
+    layer_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    layer_.VerticalContentAlignment(VerticalAlignment::Stretch);
+    Grid::SetRowSpan(layer_, 3);
+    Canvas::SetZIndex(layer_, 1 << 20);
+
+    area_ = Grid();
+    area_.Background(brush(rgb(0x000000)));
+    colour_ = SolidColorBrush(rgb(screenSaver::colours[motion_.colour()]));
+
+    // Megler's mark, as its tiles have it (Assets/make-assets.ps1): an M of round strokes with a dot under its middle, in a
+    // square of 44, and the word beside it; all of it in the one colour, as the DVD logo was.
+    mark_ = StackPanel();
+    mark_.Orientation(Orientation::Horizontal);
+    mark_.HorizontalAlignment(HorizontalAlignment::Left);
+    mark_.VerticalAlignment(VerticalAlignment::Top);
+    move_ = TranslateTransform();
+    mark_.RenderTransform(move_);
+    Grid icon;
+    icon.Width(markSide);
+    icon.Height(markSide);
+    icon.VerticalAlignment(VerticalAlignment::Center);
+    Shapes::Polyline m;
+    const double strokes[][2] = {{0.14, 0.80}, {0.14, 0.20}, {0.50, 0.60}, {0.86, 0.20}, {0.86, 0.80}};
+    for (const auto& point : strokes) m.Points().Append(winrt::Windows::Foundation::Point{float(point[0] * markSide), float(point[1] * markSide)});
+    m.Stroke(colour_);
+    m.StrokeThickness(0.15 * markSide);
+    m.StrokeLineJoin(PenLineJoin::Round);
+    m.StrokeStartLineCap(PenLineCap::Round);
+    m.StrokeEndLineCap(PenLineCap::Round);
+    icon.Children().Append(m);
+    Shapes::Ellipse dot;
+    const double r = 0.075 * markSide;
+    dot.Width(2 * r);
+    dot.Height(2 * r);
+    dot.Fill(colour_);
+    dot.HorizontalAlignment(HorizontalAlignment::Left);
+    dot.VerticalAlignment(VerticalAlignment::Top);
+    dot.Margin(ThicknessHelper::FromLengths(0.50 * markSide - r, 0.86 * markSide - r, 0, 0));
+    icon.Children().Append(dot);
+    mark_.Children().Append(icon);
+    auto word = text("Megler", wordSize, weightMedium());
+    word.Foreground(colour_);
+    word.VerticalAlignment(VerticalAlignment::Center);
+    word.Margin(ThicknessHelper::FromLengths(10, 0, 2, 4));
+    mark_.Children().Append(word);
+    area_.Children().Append(mark_);
+    layer_.Content(area_);
+
+    // The room it has: the screen less the mark, known once both are laid out, and again when either changes (the phone's
+    // bars gone, the window resized or turned).
+    area_.SizeChanged([this](auto&&, auto&&) { layout(); });
+    mark_.SizeChanged([this](auto&&, auto&&) { layout(); });
+    layer_.Loaded([this](auto&&, auto&&) {
+        if (layer_ && shown_) layer_.Focus(FocusState::Programmatic);
+    });
+
+    // What takes it away. A finger, a pen or a mouse button pressed: it is gone at once, and the layer keeps the pointer
+    // until it is lifted, so that the press goes no further.
+    layer_.PointerPressed([this](auto&&, PointerRoutedEventArgs const& e) {
+        e.Handled(true);
+        if (!layer_ || !shown_) return;
+        held_ = true;
+        heldSince_ = GetTickCount64();
+        layer_.CapturePointer(e.Pointer());
+        const PointerDeviceType type = e.Pointer().PointerDeviceType();
+        dismiss(type == PointerDeviceType::Touch ? "a touch" : type == PointerDeviceType::Pen ? "the pen" : "a mouse button");
+    });
+    auto lifted = [this](auto&&, PointerRoutedEventArgs const& e) {
+        e.Handled(true);
+        held_ = false;
+        if (!shown_ && layer_) remove();
+    };
+    layer_.PointerReleased(lifted);
+    layer_.PointerCanceled(lifted);
+    layer_.PointerCaptureLost(lifted);
+    // A mouse moved (not merely there when it came up, which XAML may tell as a move).
+    layer_.PointerMoved([this](auto&&, PointerRoutedEventArgs const& e) {
+        e.Handled(true);
+        if (!shown_ || !layer_ || e.Pointer().PointerDeviceType() == PointerDeviceType::Touch) return;
+        const auto at = e.GetCurrentPoint(layer_).Position();
+        if (!mouseSeen_) {
+            mouseSeen_ = true;
+            mouseAt_ = at;
+            return;
+        }
+        if (std::fabs(at.X - mouseAt_.X) + std::fabs(at.Y - mouseAt_.Y) > 8) dismiss("the mouse");
+    });
+    layer_.PointerWheelChanged([this](auto&&, PointerRoutedEventArgs const& e) {
+        e.Handled(true);
+        dismiss("the mouse wheel");
+    });
+    layer_.KeyDown([this](auto&&, KeyRoutedEventArgs const& e) {
+        e.Handled(true);
+        dismiss("a key");
+    });
+
+    // The motion: the mark's transform animated from one edge to the next, which XAML runs on the compositor; at the end of
+    // each stretch the UI thread gives it the next.
+    board_ = Storyboard();
+    animX_ = DoubleAnimation();
+    animY_ = DoubleAnimation();
+    Storyboard::SetTarget(animX_, move_);
+    Storyboard::SetTargetProperty(animX_, L"X");
+    Storyboard::SetTarget(animY_, move_);
+    Storyboard::SetTargetProperty(animY_, L"Y");
+    board_.Children().Append(animX_);
+    board_.Children().Append(animY_);
+    board_.Completed([this](auto&&, auto&&) {
+        if (shown_ && moving_) nextStretch();
+    });
+}
+
+void ScreenSaver::layout() {
+    if (!shown_ || !area_ || !mark_) return;
+    const double areaW = area_.ActualWidth(), areaH = area_.ActualHeight(), markW = mark_.ActualWidth(), markH = mark_.ActualHeight();
+    if (areaW <= 0 || areaH <= 0 || markW <= 0 || markH <= 0) return;
+    const double w = areaW - markW, h = areaH - markH;
+    if (moving_ && w == roomW_ && h == roomH_) return;
+    if (!moving_) {
+        motion_.place(w, h);
+        moving_ = true;
+    } else {
+        double x = 0, y = 0;
+        whereNow(x, y);
+        motion_.resize(w, h, x, y);
+    }
+    roomW_ = w;
+    roomH_ = h;
+    nextStretch();
+}
+
+void ScreenSaver::whereNow(double& x, double& y) const {
+    screenSaver::Motion::at(stretch_, std::chrono::duration<double>(std::chrono::steady_clock::now() - stretchAt_).count(), x, y);
+}
+
+void ScreenSaver::nextStretch() {
+    if (!board_) return;
+    stretch_ = motion_.next();
+    stretchAt_ = std::chrono::steady_clock::now();
+    // (After a bounce, the next colour; the same after a resize.)
+    colour_.Color(rgb(screenSaver::colours[motion_.colour()]));
+    board_.Stop();
+    // Where it starts, as the transform's own value too: what a picture of the window (ui-shot) shows when it takes no
+    // animation's value.
+    move_.X(stretch_.fromX);
+    move_.Y(stretch_.fromY);
+    if (stretch_.seconds <= 0) return; // no room to move in: it stays (a window smaller than the mark)
+    using winrt::Windows::Foundation::TimeSpan;
+    const auto duration = DurationHelper::FromTimeSpan(std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(stretch_.seconds)));
+    animX_.From(stretch_.fromX);
+    animX_.To(stretch_.toX);
+    animX_.Duration(duration);
+    animY_.From(stretch_.fromY);
+    animY_.To(stretch_.toY);
+    animY_.Duration(duration);
+    board_.Begin();
+}
+
+} // namespace megler::app::ui

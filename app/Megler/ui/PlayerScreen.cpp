@@ -190,6 +190,10 @@ public:
 
     bool backIsTheSystems() override { return backLeaves_; }
 
+    // The app's own window once its first picture has come and until it ends; the busy overlay before ("Starting ...",
+    // "Stopping ...") and the end's panel after are Megler's screens, the screen saver's to cover (ui/ScreenSaver.h).
+    bool showsAppWindow() override { return started_ && !busyUp_ && !endShown_; }
+
     bool quitAndClose() override {
         const session::State state = session::snapshot().state;
         if (state != session::State::running && state != session::State::starting) return false;
@@ -714,6 +718,7 @@ private:
         const bool stopping = snap.state == session::State::running && snap.stopRequested;
         const bool up = !ended && (!started_ || waitingForPicture || stopping);
         setVisible(busyOverlay_, up);
+        busyUp_ = up;
         if (!up && started_ && pictures > 0 && !firstPictureSaid_) {
             firstPictureSaid_ = true;
             const auto window = session::window();
@@ -1728,6 +1733,7 @@ private:
 
     bool started_ = false;
     bool running_ = false;
+    bool busyUp_ = true; // the busy overlay is up (showBusy): Megler's screen, not yet the app's window
     std::chrono::steady_clock::time_point playAt_{}; // when the app was started (start)
     bool firstPictureSaid_ = false;                  // the log has said the busy overlay went with the app's first picture
     int noPictureSaid_ = 0;                          // times the log said no picture was on the screen (sayNoPicture)

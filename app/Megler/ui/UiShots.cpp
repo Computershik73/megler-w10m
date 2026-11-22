@@ -142,7 +142,15 @@ void poll(AppShell& shell) {
     next = now + 1000;
     for (const std::wstring& flag : newFlags()) {
         shellLog::write("ui: flag " + narrow(flag));
-        if (flag.rfind(L"ui-shot-", 0) == 0) {
+        // A flag that does something stands for the user's doing it: the screen saver's time starts again, and a saver that
+        // is up goes first (ui-back's Back takes it away and does nothing more, as the phone's button). Those that only
+        // look -- a picture of the window or of the app's, the saver itself, a probe -- leave it as it is.
+        const bool looks = flag.rfind(L"ui-shot-", 0) == 0 || flag.rfind(L"ui-frame-", 0) == 0 || flag.rfind(L"ui-saver", 0) == 0 ||
+                           flag.rfind(L"ui-dump-module-", 0) == 0 || flag == L"ui-probe-breakpoints";
+        if (!looks) shell.flagActed(flag.rfind(L"ui-back-", 0) != 0, "the flag " + narrow(flag));
+        if (flag == L"ui-saver" || flag.rfind(L"ui-saver-", 0) == 0) {
+            shell.showScreenSaver("by the flag " + narrow(flag));
+        } else if (flag.rfind(L"ui-shot-", 0) == 0) {
             shoot(flag.substr(8));
         } else if (flag.rfind(L"ui-scroll-up-", 0) == 0) {
             scrollSample(true);

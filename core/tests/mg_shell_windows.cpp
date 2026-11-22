@@ -38,7 +38,10 @@
 //     picker over. The pickers themselves need a user and an app's window: not here;
 //   - Graphics (shell/Graphics.cpp): which files of a package are Mesa's freedreno, an app's choice of ANGLE or Mesa from
 //     its own setting, Megler's and the package's default, what its process starts with where its package lacks Mesa, and
-//     the record of which packages were made with Mesa.
+//     the record of which packages were made with Mesa;
+//   - the screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the time without input that shows it,
+//     and the path of Megler's mark -- within the screen, edge to edge at one speed, another colour at each bounce, over
+//     the whole screen in time. Its drawing needs a window: not here.
 //
 // A Lumia 630's Megler 0.1.0.671 was ended at every start while it made those copies on its UI thread before its window
 // was shown (library/Library.cpp); what is tested here is the way they are made since.
@@ -58,6 +61,7 @@
 #include "shell/PackageVersions.h"
 #include "shell/Placement.h"
 #include "shell/Platform.h"
+#include "shell/ScreenSaver.h"
 #include "shell/Settings.h"
 #include "shell/SharedApks.h"
 #include "shell/ShellLog.h"
@@ -1531,6 +1535,127 @@ void testGraphics() {
     for (const wchar_t* file : graphics::mesaFiles) files::remove(gInstall + L"\\" + file);
 }
 
+/// The screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the clock of the time without input that
+/// shows it, and the mark's path -- within the room it has, from edge to edge at one speed, a new colour at each bounce,
+/// over the whole screen in time rather than along a few lines, and still where it has no room.
+void testScreenSaver() {
+    using namespace screenSaver;
+    printf("the screen saver (shell/ScreenSaver.h)\n");
+    check(minutesOf("") == 2 && minutesOf("off") == 0 && minutesOf("1") == 1 && minutesOf("5") == 5 && minutesOf("10") == 10,
+          "the delay: 2 minutes where nothing is set, off, 1, 5, 10");
+    check(minutesOf("3") == 2 && minutesOf("Off") == 2 && minutesOf("10 ") == 2 && minutesOf("0") == 2, "anything else Settings do not offer: the default");
+    bool roundTrip = true;
+    for (const int m : choices) roundTrip = roundTrip && minutesOf(valueOf(m)) == m;
+    check(roundTrip && valueOf(0) == "off", "each choice written and read back");
+    // Through Megler's settings' file, as Settings write it and the saver reads it at every poll.
+    files::makeDirectories(gShared);
+    settings::load(gLocal, gShared, "");
+    check(minutesOf(settings::get(settings::screenSaver, "")) == 2, "a Megler that never set it: 2 minutes");
+    settings::setMegler(settings::screenSaver, valueOf(5));
+    check(minutesOf(settings::get(settings::screenSaver, "")) == 5 && settings::meglerNow(settings::screenSaver).value_or("") == "5",
+          "set to 5 minutes: read so at once, and in the file");
+    settings::setMegler(settings::screenSaver, valueOf(0));
+    check(minutesOf(settings::get(settings::screenSaver, "")) == 0, "set to off");
+    // An app's own package goes by Megler's.
+    settings::load(gLocal, gShared, "org.megler.test.saver");
+    check(minutesOf(settings::get(settings::screenSaver, "")) == 0, "an app's own package: Megler's, off");
+    settings::load(gLocal, gShared, "");
+    settings::setMegler(settings::screenSaver, "");
+
+    // The clock: a poll every 250 ms.
+    {
+        IdleClock clock;
+        uint64_t ms = 1000000, shownAt = 0;
+        for (; ms < 1000000 + 5 * 60000; ms += 250)
+            if (clock.due(ms, true, 2)) {
+                shownAt = ms;
+                break;
+            }
+        check(shownAt == 1000000 + 2 * 60000, format("2 minutes without input: due at the poll 2 minutes after the first (%llu ms)",
+                                                       (unsigned long long)(shownAt - 1000000)));
+    }
+    {
+        IdleClock clock;
+        check(!clock.due(5000, true, 1) && clock.since() == 5000, "the first poll starts the time, whenever it comes");
+        check(!clock.due(5000 + 59750, true, 1) && clock.due(5000 + 60000, true, 1), "1 minute: not a poll before");
+        clock.input(70000);
+        check(!clock.due(70000 + 59750, true, 1) && clock.due(70000 + 60000, true, 1), "a touch starts it again");
+        check(!clock.due(200000, false, 1) && !clock.due(200000 + 59750, true, 1) && clock.due(200000 + 60000, true, 1),
+              "a time not eligible (an app's window in front, the display not held, Megler not in front) counts as input");
+        check(!clock.due(400000, true, 0) && !clock.due(400000 + 3600000, true, 0), "off: never, in an hour");
+        check(!clock.due(399000, true, 1) && clock.since() == 399000, "a clock that went back: started again, not due");
+    }
+
+    // The path, in a phone's room held upright (its 411 x 731 view pixels less a mark of 160 x 44) and on a PC's window.
+    const double rooms[][2] = {{251, 687}, {640, 380}, {1, 500}};
+    for (const auto& room : rooms) {
+        Motion motion(0x5EED1234u + uint32_t(room[0]));
+        motion.place(room[0], room[1]);
+        bool inside = motion.x() >= 0 && motion.x() <= room[0] && motion.y() >= 0 && motion.y() <= room[1];
+        bool onEdge = true, steady = true, recoloured = true, away = true, angled = true, chained = true;
+        int corners = 0;
+        bool cells[4][4] = {};
+        double lastX = motion.x(), lastY = motion.y(), seconds = 0;
+        for (int i = 0; i < 2000; ++i) {
+            const int colourBefore = motion.colour();
+            const Segment s = motion.next();
+            chained = chained && s.fromX == lastX && s.fromY == lastY;
+            lastX = s.toX;
+            lastY = s.toY;
+            seconds += s.seconds;
+            inside = inside && s.toX >= 0 && s.toX <= room[0] && s.toY >= 0 && s.toY <= room[1];
+            onEdge = onEdge && (s.hitX || s.hitY) && (!s.hitX || s.toX == 0 || s.toX == room[0]) && (!s.hitY || s.toY == 0 || s.toY == room[1]);
+            const double distance = std::hypot(s.toX - s.fromX, s.toY - s.fromY);
+            // (A corner is met within a hundredth of a pixel, the other edge then taken as met exactly.)
+            steady = steady && s.seconds > 0 && std::fabs(distance - Motion::speed * s.seconds) < 0.02;
+            // (The first stretch keeps the colour it was shown in; each after an edge has the next.)
+            recoloured = recoloured && (i == 0) == (motion.colour() == colourBefore) && motion.colour() >= 0 && motion.colour() < colourCount;
+            // Away from the edge it hit; at an angle of 30 to 60 degrees where it has room both ways.
+            if (s.hitX) away = away && (s.toX == 0 ? motion.vx() > 0 : motion.vx() < 0);
+            if (s.hitY) away = away && (s.toY == 0 ? motion.vy() > 0 : motion.vy() < 0);
+            if (room[0] > 0 && room[1] > 0) {
+                const double degrees = std::atan2(std::fabs(motion.vy()), std::fabs(motion.vx())) * 180 / 3.14159265358979323846;
+                angled = angled && degrees >= Motion::minDegrees - 1e-9 && degrees <= Motion::maxDegrees + 1e-9;
+            }
+            if (s.hitX && s.hitY) corners++;
+            // Where the mark has been: the room in a grid of 4 x 4, each cell crossed or not (at ten points of each stretch).
+            for (int k = 0; k <= 10; ++k) {
+                double x, y;
+                Motion::at(s, s.seconds * k / 10, x, y);
+                cells[std::min(3, int(4 * x / (room[0] + 1e-9)))][std::min(3, int(4 * y / (room[1] + 1e-9)))] = true;
+            }
+        }
+        int crossed = 0;
+        for (auto& column : cells)
+            for (bool cell : column) crossed += cell;
+        const std::string where = format("a room of %.0f x %.0f", room[0], room[1]);
+        check(inside && chained, where + ": 2000 stretches, each from where the last ended, all within the room");
+        check(onEdge && away, where + ": each ends on an edge, and the next goes away from it");
+        check(steady && recoloured, where + format(": one speed, %.0f view pixels a second, and another colour at every bounce (%d bounces, %.0f minutes, %d corners)",
+                                                    Motion::speed, motion.bounces(), seconds / 60, corners));
+        check(angled, where + ": every new angle between 30 and 60 degrees");
+        check(crossed == 16, where + format(": over the whole room in time, %d of its 16 parts crossed", crossed));
+    }
+    {
+        Motion motion(7);
+        motion.place(0, 300);
+        const Segment s = motion.next();
+        check(s.fromX == 0 && s.toX == 0 && s.seconds > 0 && (s.toY == 0 || s.toY == 300), "no room across: up and down alone");
+        motion.place(0, 0);
+        const Segment none = motion.next();
+        check(none.seconds == 0 && none.toX == 0 && none.toY == 0, "no room at all (a window smaller than the mark): it stays, nothing to animate");
+        motion.place(400, 300);
+        motion.next();
+        motion.resize(200, 100, 350, 250);
+        check(motion.x() == 200 && motion.y() == 100 && motion.vx() < 0 && motion.vy() < 0, "the room made smaller: kept within it, going away from the edges it lies on");
+        const Segment after = motion.next();
+        check(after.fromX == 200 && after.fromY == 100 && after.seconds > 0 && after.toX >= 0 && after.toY >= 0, "and on from there");
+        double x, y;
+        Motion::at(after, after.seconds / 2, x, y);
+        check(std::fabs(x - (after.fromX + after.toX) / 2) < 1e-9 && std::fabs(y - (after.fromY + after.toY) / 2) < 1e-9, "half way along a stretch at half its time");
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
         printf("usage: mg_shell_tests <scratch folder>\n");
@@ -1561,6 +1686,7 @@ int wmain(int argc, wchar_t** argv) {
     testPermissions();
     testPicker(root);
     testGraphics();
+    testScreenSaver();
     shellLog::flush();
     printf("shell: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
