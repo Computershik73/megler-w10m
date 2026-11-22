@@ -5106,6 +5106,15 @@ platform's own (`J.platform_app`, `megler.Native.platformApp()`):
   `NetworkStats`, `IntentFilter`'s hosts and paths, `Formatter.formatBytes`, Do Not
   Disturb's policy, `UsbManager.getPorts` and `BluetoothAdapter.setScanMode` as
   Android 9 declared them.
+- **Screens of the phone's own process.** Settings' Access Point Names, SIM card
+  lock, radio information and band mode run in `com.android.phone`
+  (`android:process`), beside the telephony stack they reach there (`UiccController`,
+  `PhoneFactory`). Megler has no such process; the phone's cellular connection is
+  Windows'. `megler.AppRunner` starts none of them and says why in the log; a caller
+  that asked for a result hears `RESULT_CANCELED`. Settings shows the way to none of
+  them here (no Mobile network, no SIM card lock), as on a phone without mobile data.
+  Access Point Names, started by its intent, ended Settings before ("UiccController.
+  getInstance can't be called before make()").
 - **What it changes is Megler's.** Its Default apps' browser
   (`getDefaultBrowserPackageNameAsUser`, `setDefaultBrowserPackageNameAsUser`; Windows'
   browser is `com.android.browser`), an app's Open by default

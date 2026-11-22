@@ -789,10 +789,23 @@ public final class AppRunner {
         }
         throw new ActivityNotFoundException("No Activity found to handle " + i);
     }
+    /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
+    private static final String PHONE_PROCESS = "com.android.phone";
     /** An activity of the app's own, `c`, started with the intent: brought back where it is on the stack and its launch mode or
      *  the intent's flags say so, made anew otherwise (megler.Resolver starts one so too). */
     static void startOwn(Context from, Intent i, int request, Manifest.Component c) {
         final Activity caller = from instanceof Activity ? (Activity) from : top();
+        /* An activity the platform runs in the phone's own process (android:process="com.android.phone": Android's Settings'
+           Access Point Names, SIM card lock, radio information), beside the telephony stack it reaches there (UiccController,
+           PhoneFactory). Megler has no such process -- the phone's cellular connection is Windows' -- and Settings ended on
+           "UiccController.getInstance can't be called before make()". It is not started, as a screen of the system's that
+           Megler has none of (below); Settings shows the way to none of them here, as on a phone without mobile data. */
+        if (PHONE_PROCESS.equals(Manifest.processOf(c)) && !PHONE_PROCESS.equals(Native.packageName())) {
+            android.util.Log.w("Megler", "startActivity " + i + ": " + c.name + " runs in the phone's own process (" + PHONE_PROCESS
+                + "), which Megler has not: not started");
+            if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            return;
+        }
         final Intent intent = new Intent(i);
         if (intent.getComponent() == null) intent.setComponent(new ComponentName(Native.packageName(), c.name));
         sHandler.post(() -> {
