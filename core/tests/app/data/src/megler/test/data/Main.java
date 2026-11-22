@@ -2496,6 +2496,7 @@ public class Main extends Activity {
         wifiNetworkSticky();
         ringtoneTitle();
         permissionScreens();
+        exportedDefault();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -12744,6 +12745,23 @@ public class Main extends Activity {
     private static int sPickedResult;
     private static android.net.Uri sPicked;
     private static boolean sPickedHad;
+
+    /*
+     * A component that does not say android:exported is exported where it has an intent filter, as Android's package parser
+     * decides it (Android's own Settings' activities are so): this app's Main, which says nothing and has its launcher's filter,
+     * is; Linked, which says so, is; Relay, a receiver with a filter that says it is not, is not.
+     */
+    private void exportedDefault() {
+        step("exported-default", () -> {
+            java.lang.reflect.Method activity = Class.forName("megler.Manifest").getMethod("activity", String.class);
+            Object main = activity.invoke(null, Main.class.getName()), linked = activity.invoke(null, Main.class.getName() + "$Linked");
+            java.lang.reflect.Field exported = main.getClass().getField("exported");
+            boolean m = exported.getBoolean(main), l = exported.getBoolean(linked);
+            android.content.pm.ActivityInfo relay = getPackageManager().getReceiverInfo(new android.content.ComponentName(this, Main.class.getName() + "$Relay"), 0);
+            detail = "Main " + m + ", Linked " + l + ", Relay " + relay.exported;
+            return m && l && !relay.exported;
+        });
+    }
 
     /*
      * The Wi-Fi network as Android's own Settings (AOSP 9) learns it: the sticky NETWORK_STATE_CHANGED_ACTION, connected, and
