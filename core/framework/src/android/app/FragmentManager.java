@@ -104,6 +104,61 @@ public class FragmentManager {
         return out.isEmpty() ? null : new Fragment.SavedState(out);
     }
     static final String VIEW_STATE = "android:view_state";
+    /*
+     * The fragments' state, saved with their activity's (Activity.onSaveInstanceState, under "android:fragments") and given
+     * to the activity made again in its place -- a configuration change: the screen turned, the night mode, the font size,
+     * the languages -- as Android's saveAllState and restoreAllState carry them: each fragment added (not one of a layout's
+     * <fragment> tags, which its layout makes again) by its class, arguments, container, tag and whether it is hidden, with
+     * what its onSaveInstanceState and its views saved. The new activity has them again from its onCreate, each made with
+     * that state (its onCreate, onCreateView, onActivityCreated and onViewStateRestored see it), in the order they were
+     * added. A screen of framework fragments had none after such a change: Android's own Settings (AOSP 9), whose onCreate
+     * leaves its fragment to be restored when it has a saved state, came back with its title and nothing under it after
+     * Font size changed. The back stack is not kept: Back after the change leaves the activity.
+     */
+    static final String FRAGMENTS_TAG = "android:fragments";
+    Bundle meglerSaveAllState() {
+        ArrayList<Bundle> list = new ArrayList<>();
+        for (Fragment f : mAdded) {
+            if (f.mInLayout || f.mRemoving) continue;
+            Bundle b = new Bundle();
+            b.putString("class", f.getClass().getName());
+            if (f.mArguments != null) b.putBundle("arguments", f.mArguments);
+            b.putInt("id", f.mFragmentId);
+            b.putInt("container", f.mContainerId);
+            if (f.mTag != null) b.putString("tag", f.mTag);
+            b.putBoolean("hidden", f.mHidden);
+            Bundle state = new Bundle();
+            f.onSaveInstanceState(state);
+            if (f.mView != null) {
+                android.util.SparseArray<android.os.Parcelable> views = new android.util.SparseArray<>();
+                f.mView.saveHierarchyState(views);
+                if (views.size() > 0) state.putSparseParcelableArray(VIEW_STATE, views);
+            }
+            b.putBundle("state", state);
+            list.add(b);
+        }
+        if (list.isEmpty()) return null;
+        Bundle out = new Bundle();
+        out.putParcelableArrayList("added", list);
+        return out;
+    }
+    void meglerRestoreAllState(Bundle in) {
+        ArrayList<Bundle> list = in != null ? in.getParcelableArrayList("added") : null;
+        if (list == null) return;
+        for (Bundle b : list) {
+            Fragment f;
+            try {
+                f = Fragment.instantiate(mActivity, b.getString("class"), b.getBundle("arguments"));
+            } catch (RuntimeException e) {
+                android.util.Log.w("Megler", "the fragment " + b.getString("class") + " was not made again with its activity: " + e);
+                continue;
+            }
+            f.mSavedFragmentState = b.getBundle("state");
+            f.mHidden = b.getBoolean("hidden");
+            f.mFragmentId = b.getInt("id");
+            addFragment(f, b.getInt("container"), b.getString("tag"));
+        }
+    }
     public boolean isDestroyed() { return mActivity.isDestroyed(); }
     public boolean isStateSaved() { return false; }
     public void registerFragmentLifecycleCallbacks(FragmentLifecycleCallbacks c, boolean r) {}

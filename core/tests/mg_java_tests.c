@@ -4637,6 +4637,8 @@ static int run_data(void)
                                          /* And the screen's brightness: Settings' level for every app, and a window's own (the
                                             shell's stand-in hears it, below). */
                                          "screen-brightness",
+                                         /* And a framework fragment's state kept for the activity made in its place. */
+                                         "fragment-state-kept",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",

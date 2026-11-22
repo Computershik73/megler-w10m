@@ -64,6 +64,10 @@
 // And startActivityAsUser and startActivityForResultAsUser are startActivity and startActivityForResult, as the phone has one
 // user; they did nothing. Android's own Settings (AOSP 9, which Megler's package carries) opens each section of its main
 // screen so (DashboardFeatureProviderImpl.launchIntentOrSelectProfile).
+//
+// And its framework fragments are saved with its state and made again in the activity made in its place, as Android's
+// onSaveInstanceState and onCreate carry them (FragmentManager.meglerSaveAllState, meglerRestoreAllState): after a
+// configuration change such a screen came back empty.
 package android.app;
 
 import android.content.*;
@@ -297,6 +301,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     // ---- lifecycle
     protected void onCreate(Bundle state) {
         mCalled = true;
+        /* its fragments again, as the one in whose place it was made saved them (FragmentManager.meglerRestoreAllState) */
+        Bundle fragments = state != null ? state.getBundle(FragmentManager.FRAGMENTS_TAG) : null;
+        if (fragments != null) getFragmentManager().meglerRestoreAllState(fragments);
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityCreated(this, state);
     }
     public void onCreate(Bundle state, android.os.PersistableBundle p) { onCreate(state); }
@@ -320,6 +327,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         /* as Android's: the window's views first (each with an id saves what it shows), then the callbacks */
         Bundle views = meglerSaveViews();
         if (views != null) out.putBundle(WINDOW_HIERARCHY_TAG, views);
+        /* and its fragments', as Android's saveAllState: the activity made in its place has them again (onCreate) */
+        Bundle fragments = mFragments != null ? mFragments.meglerSaveAllState() : null;
+        if (fragments != null) out.putBundle(FragmentManager.FRAGMENTS_TAG, fragments);
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivitySaveInstanceState(this, out);
     }
     public void onSaveInstanceState(Bundle out, android.os.PersistableBundle p) { onSaveInstanceState(out); }

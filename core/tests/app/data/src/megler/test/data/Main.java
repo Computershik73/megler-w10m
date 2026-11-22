@@ -2503,6 +2503,7 @@ public class Main extends Activity {
         localesShared();
         animationScales();
         screenBrightness();
+        fragmentStateKept();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -12965,6 +12966,58 @@ public class Main extends Activity {
             detail = "before " + before + " mode " + modeBefore + " refused " + refused + ", set " + set51 + " mode " + manual + ", range " + min + "-" + max;
             return before == 102 && modeBefore == 1 && refused && set51 == 51 && manual == 0 && min == 10 && max == 255;
         });
+    }
+
+    /*
+     * A framework fragment's state saved with its activity's and given to the activity made in its place (a configuration
+     * change), as Android's saveAllState and restoreAllState carry it: the activity's onSaveInstanceState has the fragment
+     * under "android:fragments", and the fragment made again from it has its class, arguments and tag, and its onCreate sees
+     * what its onSaveInstanceState saved. Restored here into this activity's own manager (the fragment saved alone), then
+     * both removed.
+     */
+    private void fragmentStateKept() {
+        step("fragment-state-kept", () -> {
+            android.app.FragmentManager fm = getFragmentManager();
+            StateFragment f = new StateFragment();
+            Bundle args = new Bundle();
+            args.putString("arg", "seven");
+            f.setArguments(args);
+            fm.beginTransaction().add(f, "state-test").commitNow();
+            Bundle out = new Bundle();
+            onSaveInstanceState(out);
+            Bundle saved = out.getBundle("android:fragments");
+            java.util.ArrayList<Bundle> added = saved != null ? saved.getParcelableArrayList("added") : null;
+            java.util.ArrayList<Bundle> mine = new java.util.ArrayList<>();
+            if (added != null) for (Bundle b : added) if ("state-test".equals(b.getString("tag"))) mine.add(b);
+            Bundle only = new Bundle();
+            only.putParcelableArrayList("added", mine);
+            java.lang.reflect.Method restore = android.app.FragmentManager.class.getDeclaredMethod("meglerRestoreAllState", Bundle.class);
+            restore.setAccessible(true);
+            restore.invoke(fm, only);
+            android.app.Fragment again = fm.findFragmentByTag("state-test");
+            String restored = again instanceof StateFragment ? ((StateFragment) again).restored : null;
+            String arg = again != null && again.getArguments() != null ? again.getArguments().getString("arg") : null;
+            boolean other = again != f;
+            android.app.FragmentTransaction t = fm.beginTransaction().remove(f);
+            if (again != null && again != f) t.remove(again);
+            t.commitNow();
+            detail = "saved " + (saved != null) + " entries " + mine.size() + ", again " + (again == null ? "none" : again.getClass().getSimpleName()) + " other " + other
+                    + " arg " + arg + " restored " + restored + ", left " + (fm.findFragmentByTag("state-test") != null);
+            return saved != null && mine.size() == 1 && again instanceof StateFragment && other && "seven".equals(arg) && "kept seven".equals(restored)
+                    && fm.findFragmentByTag("state-test") == null;
+        });
+    }
+
+    public static class StateFragment extends android.app.Fragment {
+        String restored;
+        @Override public void onCreate(Bundle state) {
+            super.onCreate(state);
+            restored = state != null ? state.getString("said") : null;
+        }
+        @Override public void onSaveInstanceState(Bundle out) {
+            super.onSaveInstanceState(out);
+            out.putString("said", "kept " + getArguments().getString("arg"));
+        }
     }
 
     /*

@@ -3736,7 +3736,11 @@ framework here. The contract is in `megler.h` (`megler_display_host`,
   action bar. Any other is relaunched (`AppRunner.relaunch`, as
   `handleRelaunchActivity`): paused, stopped, its state saved -- its views'
   too, each with an id (`Activity.onSaveInstanceState` puts the window's
-  hierarchy in, as Android's does) -- its retained object kept
+  hierarchy in, as Android's does, and its framework fragments under
+  `android:fragments`, each made again in the new activity's `onCreate` with
+  its class, arguments, container, tag and saved state, as Android's
+  `restoreAllState`; Android's own Settings came back empty after Font size
+  changed, its fragment never made again) -- its retained object kept
   (`onRetainNonConfigurationInstance`: androidx keeps its ViewModels in it),
   destroyed with `isChangingConfigurations` and `getChangingConfigurations`
   saying why; then the same component made again at its place in the stack,
