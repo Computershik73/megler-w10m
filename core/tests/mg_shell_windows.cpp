@@ -1579,15 +1579,24 @@ void testScreenSaver() {
                                                        (unsigned long long)(shownAt - 1000000)));
     }
     {
+        // Polls every 250 ms from `from` until one is due (its time; 0: none by `to`).
         IdleClock clock;
+        auto poll = [&clock](uint64_t from, uint64_t to, bool eligible, int minutes) -> uint64_t {
+            for (uint64_t ms = from; ms <= to; ms += 250)
+                if (clock.due(ms, eligible, minutes)) return ms;
+            return 0;
+        };
         check(!clock.due(5000, true, 1) && clock.since() == 5000, "the first poll starts the time, whenever it comes");
-        check(!clock.due(5000 + 59750, true, 1) && clock.due(5000 + 60000, true, 1), "1 minute: not a poll before");
+        check(poll(5250, 5000 + 60000, true, 1) == 5000 + 60000, "1 minute: due at the poll a minute after, not one before");
         clock.input(70000);
-        check(!clock.due(70000 + 59750, true, 1) && clock.due(70000 + 60000, true, 1), "a touch starts it again");
-        check(!clock.due(200000, false, 1) && !clock.due(200000 + 59750, true, 1) && clock.due(200000 + 60000, true, 1),
+        check(poll(70000, 70000 + 120000, true, 1) == 70000 + 60000, "a touch starts it again");
+        check(poll(200000, 200000 + 30000, false, 1) == 0 && poll(230250, 400000, true, 1) == 230000 + 60000,
               "a time not eligible (an app's window in front, the display not held, Megler not in front) counts as input");
-        check(!clock.due(400000, true, 0) && !clock.due(400000 + 3600000, true, 0), "off: never, in an hour");
+        check(poll(400000, 400000 + 3600000, true, 0) == 0, "off: never, in an hour");
         check(!clock.due(399000, true, 1) && clock.since() == 399000, "a clock that went back: started again, not due");
+        check(poll(399250, 420000, true, 1) == 0 && !clock.due(420000 + 300000, true, 1) && clock.since() == 720000 &&
+                  poll(720250, 900000, true, 1) == 720000 + 60000,
+              "Megler suspended in between (no poll for five minutes): the time starts again when it polls again, not due at once");
     }
 
     // The path, in a phone's room held upright (its 411 x 731 view pixels less a mark of 160 x 44) and on a PC's window.

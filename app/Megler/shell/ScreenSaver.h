@@ -38,8 +38,12 @@ public:
 
     /// At every poll. `eligible`: one of Megler's own screens is in front while Megler keeps the display on; anything
     /// else counts as input, and the time starts once it is so again. True: the saver is due, after `minutes` (0: never).
+    /// A poll that comes more than `gapMs` after the one before starts the time again too: Megler was suspended in
+    /// between, and nobody was shown its screens meanwhile (0.1.0.770 showed the saver at once when it was opened again).
     bool due(uint64_t ms, bool eligible, int minutes) {
-        if (since_ == unset || !eligible || minutes <= 0 || ms < since_) {
+        const bool gap = polled_ != unset && ms > polled_ && ms - polled_ > gapMs;
+        polled_ = ms;
+        if (since_ == unset || gap || !eligible || minutes <= 0 || ms < since_) {
             since_ = ms;
             return false;
         }
@@ -49,9 +53,11 @@ public:
     /// Since when there has been no input; 0 before the first poll.
     uint64_t since() const { return since_ == unset ? 0 : since_; }
 
+    static constexpr uint64_t gapMs = 5000;
+
 private:
     static constexpr uint64_t unset = ~uint64_t(0);
-    uint64_t since_ = unset;
+    uint64_t since_ = unset, polled_ = unset;
 };
 
 /// The colours the mark takes, one after another at each bounce and never the same twice running: Megler's green and

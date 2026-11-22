@@ -638,6 +638,8 @@ void AppShell::watchInput() {
     Window::Current().VisibilityChanged([this](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {
         windowVisible_ = e.Visible();
         if (saver_ && !e.Visible()) saver_->dismiss("Megler went out of sight");
+        // (Seen again: its screens have been looked at only from now.)
+        if (saver_ && e.Visible()) saver_->input();
     });
     Window::Current().Activated([this](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
         windowActive_ = e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated;
