@@ -1142,8 +1142,11 @@ static void tok_add(tokens *t, int kind, char *word)
     t->n++;
 }
 
+/* Where a word has $?: the status of the command before the one it is a word of, put in as that command is run. */
+#define STATUS_MARK '\001'
+
 /* The line into words and operators, as sh quotes: '...' as it is, "..." with \ before " \ $ `, \ outside quotes. */
-static bool tokenize(const char *line, tokens *t, int status, const char **why)
+static bool tokenize(const char *line, tokens *t, const char **why)
 {
     const char *p = line;
     for (;;) {
@@ -1177,7 +1180,7 @@ static bool tokenize(const char *line, tokens *t, int status, const char **why)
                 while (*p && *p != '"') {
                     if (*p == '\\' && p[1] && strchr("\"\\$`", p[1])) p++;
                     if (*p == '$' && p[1] == '?') {
-                        n += (size_t)snprintf(w + n, cap - n, "%d", status);
+                        w[n++] = STATUS_MARK;
                         p += 2;
                         continue;
                     }
@@ -1189,7 +1192,7 @@ static bool tokenize(const char *line, tokens *t, int status, const char **why)
                 w[n++] = p[1];
                 p += 2;
             } else if (*p == '$' && p[1] == '?') {
-                n += (size_t)snprintf(w + n, cap - n, "%d", status);
+                w[n++] = STATUS_MARK;
                 p += 2;
             } else {
                 w[n++] = *p++;
@@ -1245,6 +1248,18 @@ static int run_simple(sh *S, tokens *t, int from, int to, adb_in *in, adb_out *o
         } else if (k == T_ERR_OUT) {
             err_to_out = true;
         } else if (k == T_WORD) {
+            if (strchr(t->v[i].word, STATUS_MARK)) {
+                /* $? now, as the command before this one left it. */
+                const char *w = t->v[i].word;
+                char *x = (char *)mg_alloc(strlen(w) * 12 + 1), *o = x;
+                for (; *w; w++) {
+                    if (*w == STATUS_MARK) o += sprintf(o, "%d", S->status);
+                    else *o++ = *w;
+                }
+                *o = 0;
+                free(t->v[i].word);
+                t->v[i].word = x;
+            }
             argv[argc++] = t->v[i].word;
         }
     }
@@ -1354,7 +1369,7 @@ static int run_line(sh *S, const char *line)
     const char *why = NULL;
     int i, start = 0, op = T_SEMI;
     memset(&t, 0, sizeof(t));
-    if (!tokenize(line, &t, S->status, &why)) {
+    if (!tokenize(line, &t, &why)) {
         adb_out_printf(S->out, 2, "/system/bin/sh: syntax error: %s\n", why);
         S->status = 2;
     } else {

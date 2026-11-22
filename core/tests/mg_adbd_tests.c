@@ -479,6 +479,9 @@ static void test_shell(cli *c)
     /* Paths against the shell's folder, not the app's. */
     st = run_v2(c, 18, "cd /data/adbtest/made && mkdir rel && touch rel/x && ls rel && rm -r rel", out, sizeof(out), err, sizeof(err));
     CHECK(st == 0 && !strcmp(out, "x\n"));
+    /* $? as the command before it left it, not as the line found it. */
+    st = run_v2(c, 20, "false; echo $?; pm install /none.apk > /dev/null; echo \"was $?\"", out, sizeof(out), err, sizeof(err));
+    CHECK(st == 0 && !strcmp(out, "1\nwas 1\n"));
     /* pm install of what is not an APK: refused before anything is handed to the installer. */
     st = run_v2(c, 19, "pm install -r /data/adbtest/made/f.txt", out, sizeof(out), err, sizeof(err));
     CHECK(st == 1 && !strncmp(out, "Failure [INSTALL_FAILED_INVALID_APK", 35));
