@@ -2,6 +2,7 @@
 
 #include "ui/ScreenSaver.h"
 
+#include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
@@ -106,6 +107,8 @@ void ScreenSaver::show(const std::string& why) {
     roomW_ = roomH_ = -1;
     shownAt_ = now;
     motion_ = screenSaver::Motion(uint32_t(now * 2654435761u) ^ 0x9E3779B9u);
+    // (The flag saver-still: the mark put somewhere and left there, for measuring what its motion costs; a diagnosis only.)
+    still_ = files::exists(platform::localStateDirectory() + L"\\flags\\saver-still");
     try {
         build();
         step_ = "the window";
@@ -125,7 +128,7 @@ void ScreenSaver::show(const std::string& why) {
     shownFrom_ = reportFrom_ = cpuNow();
     reports_ = 0;
     nextReport_ = now + 60000;
-    std::string line = "screen saver: shown " + why;
+    std::string line = "screen saver: shown " + why + (still_ ? " (still, by the flag saver-still)" : "");
     if (idleFrom_.at && shownFrom_.at - idleFrom_.at >= 10000)
         line += "; in the " + span(shownFrom_.at - idleFrom_.at) + " without input before it, " + cpuBetween(idleFrom_, shownFrom_);
     shellLog::write(line);
@@ -361,7 +364,7 @@ void ScreenSaver::nextStretch() {
     using winrt::Windows::Foundation::Numerics::float3;
     const float3 from{float(stretch_.fromX), float(stretch_.fromY), 0}, to{float(stretch_.toX), float(stretch_.toY), 0};
     visual_.Offset(from);
-    if (stretch_.seconds <= 0) return; // no room to move in: it stays (a window smaller than the mark)
+    if (stretch_.seconds <= 0 || still_) return; // no room to move in: it stays (a window smaller than the mark)
     using namespace winrt::Windows::UI::Composition;
     auto animation = compositor_.CreateVector3KeyFrameAnimation();
     animation.InsertKeyFrame(0.0f, from, linear_);

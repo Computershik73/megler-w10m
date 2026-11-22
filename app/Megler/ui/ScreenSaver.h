@@ -15,7 +15,8 @@
 // Light: the mark's visual is moved by an animation of Windows' compositor (Windows.UI.Composition), a stretch at a time
 // from edge to edge; the UI thread wakes only at each bounce, for the next stretch and the colour. Gone, nothing of it
 // runs. It says in the log what Megler's process took of the processor while it was up, at 1, 2, 4, 8... minutes and when
-// it goes, beside what it took in the time without input before it.
+// it goes, beside what it took in the time without input before it. The page under it is not refreshed meanwhile
+// (AppShell::poll). The flag saver-still leaves the mark where it is first put, to measure what the motion costs.
 #pragma once
 
 #include "shell/ScreenSaver.h"
@@ -81,6 +82,7 @@ private:
     bool held_ = false;     // a finger (or a button) that took it away is still down on the layer
     uint64_t heldSince_ = 0;
     bool moving_ = false;   // the mark has been set off in this showing
+    bool still_ = false;    // the flag saver-still: no motion (a diagnosis of what it costs)
     const char* step_ = ""; // how far build() came, for the log when it fails
     uint64_t shownAt_ = 0;
     Cpu idleFrom_, shownFrom_, reportFrom_;
