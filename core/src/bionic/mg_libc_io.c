@@ -1137,6 +1137,7 @@ typedef struct pipe_buf {
     u8 data[PIPE_CAP];
     u32 head, count;
     int readers, writers;
+    i32 writes;                    /* writes that put something in it, under g_io_lock: each an edge for EPOLLET (epoll_check) */
 } pipe_buf;
 
 typedef struct epoll_item {
@@ -1174,7 +1175,7 @@ typedef struct gobj {
     int nitems, epoll_next;
     const mg_fd_ops *ops;          /* OBJ_EXT: another module's object (a socket) */
     void *ext;
-    volatile i32 io_seq;           /* OBJ_EXT: the app's calls on it that have ended (epoll_check, EPOLLET) */
+    volatile i32 io_seq;           /* OBJ_EXT: the app's calls on it that have ended; OBJ_EVENT: its writes (epoll_check, EPOLLET) */
     /* OBJ_MEM made as shared memory (mg_fd_shm_create): writable, resized by ftruncate, and the protection mmap allows. */
     bool shm;
     int shm_prot;
@@ -2170,6 +2171,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             p->data[(p->head + p->count) % PIPE_CAP] = ((const u8 *)buf)[put++];
             p->count++;
         }
+        if (put) p->writes++;
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return (i32)put;
@@ -2183,6 +2185,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         memcpy(&v, buf, 8);
         mg_lock_acquire(&g_io_lock);
         o->counter += v;
+        o->io_seq++;
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return 8;
@@ -5061,6 +5064,20 @@ typedef struct epoll_ctx {
     int max;
 } epoll_ctx;
 
+/*
+ * What tells an edge-triggered item that something new came, with g_io_lock held: a socket's the app's calls on it that
+ * have ended (see epoll_check); an eventfd's and a pipe's reading end's the writes into them. Linux wakes an EPOLLET
+ * waiter at every write into an eventfd or a pipe, whether or not it could be read already, and a program may count on it:
+ * mio, the event loop of Rust's tokio, wakes its loop by writing to an eventfd it never reads, registered edge-triggered.
+ * Here only the first write was reported, the counter being readable from then on: the loop slept in epoll_wait until a
+ * socket or a timer woke it, and Pebrel's SSH sessions took keys late and timed out every 10 to 30 seconds (issue #31).
+ */
+static i32 edge_seq(const gobj *o)
+{
+    if (o->type == OBJ_PIPE_R) return o->pipe->writes;
+    return o->io_seq;
+}
+
 static int epoll_check(void *ctx, bool *looks_itself)
 {
     epoll_ctx *c = (epoll_ctx *)ctx;
@@ -5084,12 +5101,12 @@ static int epoll_check(void *ctx, bool *looks_itself)
         now = ready_locked(o, (int)(it->events & G_EPOLL_EVENTS));
         /* Read or written since its report: it may have been emptied and filled again between two looks, a new edge on
            Linux. Reported again -- an edge-triggered app takes one report too many, never one too few. */
-        if (it->seq != o->io_seq) it->last = 0;
+        if (it->seq != edge_seq(o)) it->last = 0;
         fresh = (it->events & G_EPOLLET) ? now & ~it->last : now;
         it->last &= now;
         if (!fresh) continue;
         it->last = now;
-        it->seq = o->io_seq;
+        it->seq = edge_seq(o);
         c->out[got].events = (u32)now;
         c->out[got].data = it->data;
         got++;

@@ -1665,6 +1665,42 @@ static void test_syscall_fds(const char *scratch)
     /* umask by number, as Go's syscall.Umask asks (Haven's rclone ended on -ENOSYS taken for a mask, issue #42): the mask before. */
     say("syscall() by number: umask");
     CHECK(sys(60, 027, 0, 0, 0, 0, 0) == 022 && sys(60, 022, 0, 0, 0, 0, 0) == 027);
+    {
+        /*
+         * Edge-triggered: every write into an eventfd or a pipe is a new edge, whether or not it was read, as Linux wakes an
+         * EPOLLET waiter at each write. mio, tokio's event loop, wakes itself so, through an eventfd it never reads: only
+         * its first wake was reported, and Pebrel's SSH sessions took keys late and timed out (issue #31).
+         */
+        typedef int (*epoll_create1_fn)(int);
+        typedef int (*epoll_ctl_fn)(int, int, int, void *);
+        typedef int (*epoll_wait_fn)(int, void *, int, int);
+        typedef int (*eventfd_fn)(unsigned, int);
+        typedef int (*pipe_fn)(int *);
+        epoll_create1_fn epoll_create1_ = (epoll_create1_fn)mg_bionic_find("epoll_create1");
+        epoll_ctl_fn epoll_ctl_ = (epoll_ctl_fn)mg_bionic_find("epoll_ctl");
+        epoll_wait_fn epoll_wait_ = (epoll_wait_fn)mg_bionic_find("epoll_wait");
+        eventfd_fn eventfd_ = (eventfd_fn)mg_bionic_find("eventfd");
+        pipe_fn pipe_ = (pipe_fn)mg_bionic_find("pipe");
+        u64 et[2] = { 0x80000001u /* EPOLLIN | EPOLLET, data 0 */, 0 }, seen[8];
+        int e2 = -1, efd = -1, pp[2] = { -1, -1 };
+        say("epoll: EPOLLET's edge at every write into an eventfd or a pipe");
+        CHECK(epoll_create1_ && epoll_ctl_ && epoll_wait_ && eventfd_ && pipe_);
+        if (epoll_create1_ && epoll_ctl_ && epoll_wait_ && eventfd_ && pipe_) {
+            e2 = epoll_create1_(0);
+            efd = eventfd_(0, 0);
+            CHECK(e2 >= 0 && efd >= 0 && pipe_(pp) == 0);
+            CHECK(epoll_ctl_(e2, 1, efd, et) == 0 && epoll_ctl_(e2, 1, pp[0], et) == 0 && epoll_wait_(e2, seen, 2, 0) == 0);
+            CHECK(write_(efd, &one, 8) == 8 && epoll_wait_(e2, seen, 2, 0) == 1 && epoll_wait_(e2, seen, 2, 0) == 0);
+            CHECK(write_(efd, &one, 8) == 8 && epoll_wait_(e2, seen, 2, 0) == 1 && epoll_wait_(e2, seen, 2, 0) == 0);
+            b = 7;
+            CHECK(write_(pp[1], &b, 1) == 1 && epoll_wait_(e2, seen, 2, 0) == 1 && epoll_wait_(e2, seen, 2, 0) == 0);
+            CHECK(write_(pp[1], &b, 1) == 1 && epoll_wait_(e2, seen, 2, 0) == 1 && epoll_wait_(e2, seen, 2, 0) == 0);
+            if (e2 >= 0) close_(e2);
+            if (efd >= 0) close_(efd);
+            if (pp[0] >= 0) close_(pp[0]);
+            if (pp[1] >= 0) close_(pp[1]);
+        }
+    }
     if (ep >= 0) close_(ep);
     close_(fds[0]);
     close_(fds[1]);
