@@ -377,6 +377,80 @@ static void test_dl_open_why(void)
  * handle went, and TikTok Lite's updates, whose archive it deletes as it reads it before renaming their folder into place,
  * never took on a phone (0.1.0.680, mg_path_remove's remove_open).
  */
+/*
+ * The links of /proc/self/fd, as Linux has them: readlink of an open descriptor names the path it was opened by -- under the
+ * process's number and /proc/thread-self too -- a pipe's "pipe:[n]", /dev/null's itself; lstat says a link and stat what the
+ * descriptor is; a number that is not open has no link (ENOENT). MT Manager's protection library reads its APK's
+ * descriptor's link so, and had EINVAL (issue #36).
+ */
+static u32 guest_stat_mode(const void *st);
+
+static void test_fd_links(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, ...);
+    typedef int (*close_fn)(int);
+    typedef int (*pipe_fn)(int *);
+    typedef long (*readlink_fn)(const char *, char *, size_t);
+    typedef int (*stat_fn)(const char *, void *);
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pipe_fn pipe_ = (pipe_fn)mg_bionic_find("pipe");
+    readlink_fn readlink_ = (readlink_fn)mg_bionic_find("readlink");
+    stat_fn lstat_ = (stat_fn)mg_bionic_find("lstat64"), stat_ = (stat_fn)mg_bionic_find("stat64");
+    char *dir = mg_sprintf("%s/fd-links", scratch), link[64], got[256];
+    u32 st[64];
+    int fd, null_fd, ends[2] = { -1, -1 };
+    long n;
+    say("the links of /proc/self/fd name what each descriptor is");
+    CHECK(open_ && close_ && pipe_ && readlink_ && lstat_ && stat_);
+    if (!open_ || !close_ || !pipe_ || !readlink_ || !lstat_ || !stat_) {
+        free(dir);
+        return;
+    }
+    CHECK(mg_path_mkdirs(dir));
+    mg_fs_mount("/data/data/megler.fdlinks.test", dir);
+    fd = open_("/data/data/megler.fdlinks.test/base.apk", 0x40 | 0x2 /* O_CREAT | O_RDWR */, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        memset(got, 0, sizeof(got));
+        n = readlink_(link, got, sizeof(got) - 1);
+        CHECK(n == (long)strlen("/data/data/megler.fdlinks.test/base.apk") && !strcmp(got, "/data/data/megler.fdlinks.test/base.apk"));
+        if (n < 0 || strcmp(got, "/data/data/megler.fdlinks.test/base.apk")) say("  readlink said %ld \"%s\"", n, got);
+        snprintf(link, sizeof(link), "/proc/4242/fd/%d", fd);
+        memset(got, 0, sizeof(got));
+        CHECK(readlink_(link, got, sizeof(got) - 1) > 0 && !strcmp(got, "/data/data/megler.fdlinks.test/base.apk"));
+        snprintf(link, sizeof(link), "/proc/thread-self/fd/%d", fd);
+        memset(got, 0, sizeof(got));
+        CHECK(readlink_(link, got, 5) == 5 && !strncmp(got, "/data", 5));             /* cut to the buffer, as Linux cuts it */
+        memset(st, 0, sizeof(st));
+        CHECK(lstat_(link, st) == 0 && (guest_stat_mode(st) & 0170000u) == 0120000u);
+        memset(st, 0, sizeof(st));
+        CHECK(stat_(link, st) == 0 && (guest_stat_mode(st) & 0170000u) == 0100000u);
+        close_(fd);
+        *mg_errno_ptr() = 0;
+        CHECK(readlink_(link, got, sizeof(got)) == -1 && *mg_errno_ptr() == GE_NOENT);
+        CHECK(lstat_(link, st) == -1);
+    }
+    null_fd = open_("/dev/null", 0, 0);
+    CHECK(null_fd >= 0);
+    if (null_fd >= 0) {
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", null_fd);
+        memset(got, 0, sizeof(got));
+        CHECK(readlink_(link, got, sizeof(got) - 1) == 9 && !strcmp(got, "/dev/null"));
+        close_(null_fd);
+    }
+    CHECK(pipe_(ends) == 0);
+    if (ends[0] >= 0) {
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", ends[0]);
+        memset(got, 0, sizeof(got));
+        CHECK(readlink_(link, got, sizeof(got) - 1) > 6 && !strncmp(got, "pipe:[", 6) && got[strlen(got) - 1] == ']');
+        close_(ends[0]);
+        close_(ends[1]);
+    }
+    free(dir);
+}
+
 static void test_unlink_open(const char *scratch)
 {
     char *dir = mg_sprintf("%s/unlink-open/139141132--updating", scratch);
@@ -8112,6 +8186,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_lock_holders();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
+    test_fd_links(scratch);
 #if defined(MG_DL_TESTS)
     test_dl_open_why();
 #endif
