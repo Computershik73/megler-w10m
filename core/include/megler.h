@@ -2068,6 +2068,10 @@ MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
  *                Windows' answer, 30 seconds at most: MEGLER_WIFI_JOIN_*. May be NULL.
  *   power(on)    the Wi-Fi radio turned on or off, as Android's WifiManager.setWifiEnabled (Windows' Radio.SetStateAsync, which
  *                asks the user first): true when Windows did it. May be NULL.
+ *   known(out, size)  the networks Windows knows (its saved Wi-Fi profiles: NetworkInformation.GetConnectionProfiles' Wi-Fi
+ *                ones), for Android's saved networks (WifiManager.getConfiguredNetworks): a line for each, "<kind>\t<name>\n",
+ *                <kind> open, wep, psk or eap, into `out` (UTF-8, ended by a zero); how many networks, or -1 when Windows
+ *                would not say. Windows lets no app forget one: Android's Forget is answered so. May be NULL.
  * May be left zero: the app is told the phone has no Wi-Fi to scan.
  */
 enum { MEGLER_WIFI_NONE = 0, MEGLER_WIFI_ON = 1, MEGLER_WIFI_OFF = 2, MEGLER_WIFI_DENIED = 3, MEGLER_WIFI_UNKNOWN = 4 };
@@ -2112,6 +2116,7 @@ typedef struct megler_wifi_host {
     bool (MEGLER_CB *connection)(void *user, megler_wifi_network *out);
     int (MEGLER_CB *join)(void *user, const unsigned char *ssid, int ssid_size, const char *password);
     bool (MEGLER_CB *power)(void *user, bool on);
+    int (MEGLER_CB *known)(void *user, char *out, int size);
 } megler_wifi_host;
 
 /*

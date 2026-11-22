@@ -195,6 +195,23 @@ public class Main extends Activity {
                 && a.timestamp == back.timestamp && a.capabilities.equals(back.capabilities) && a.channelWidth == back.channelWidth
                 && "\"Кафе\"".equals(String.valueOf(call(back, "getWifiSsid")));
         });
+        /* The networks Windows knows, as an app that may have the location gets them (getConfiguredNetworks): one configuration
+           each, its SSID quoted, CURRENT for the one the phone is on; and Forget refused, as Windows forbids it. */
+        step("saved", () -> {
+            java.util.List<android.net.wifi.WifiConfiguration> saved = wifi.getConfiguredNetworks();
+            StringBuilder s = new StringBuilder();
+            for (android.net.wifi.WifiConfiguration w : saved) s.append(w.SSID).append('/').append(w.networkId).append('/').append(w.status).append(' ');
+            final BlockingQueue<String> answer = new LinkedBlockingQueue<>();
+            // (forget is hidden in the SDK the app is built with: by reflection)
+            Class<?> listener = Class.forName("android.net.wifi.WifiManager$ActionListener");
+            Object l = java.lang.reflect.Proxy.newProxyInstance(getClassLoader(), new Class<?>[] { listener },
+                (proxy, m, args) -> { if (m.getName().startsWith("on")) answer.add(m.getName() + (args != null ? " " + args[0] : "")); return null; });
+            WifiManager.class.getMethod("forget", int.class, listener).invoke(wifi, 1, l);
+            String forgot = answer.poll(10, TimeUnit.SECONDS);
+            detail = s + "forget: " + forgot;
+            return saved.size() == 2 && "\"Megler Test\"".equals(saved.get(0).SSID) && saved.get(0).status == 0 && "\"Home\"".equals(saved.get(1).SSID)
+                && saved.get(1).status == 2 && "onFailure 0".equals(forgot);
+        });
         Log.i(T, "done ok=" + ok + " failed=" + failed);
     }
 }

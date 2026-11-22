@@ -435,7 +435,16 @@ public class WifiManager {
     public void enableVerboseLogging(int p0) {}
     public void factoryReset() {}
     public void flushPasspointAnqpCache() {}
-    public void forget(int p0, android.net.wifi.WifiManager.ActionListener p1) {}
+    /* Windows keeps the networks it knows: an app may list them (getConfiguredNetworks) and not forget one. The listener hears
+       onFailure(ERROR), and the user is told why, as Android's Settings shows nothing of its own for a refusal. */
+    public void forget(int p0, final android.net.wifi.WifiManager.ActionListener p1) {
+        android.util.Log.w("Megler", "wifi: forget network " + p0 + ": Windows keeps the networks it knows, and an app may not forget one");
+        final android.content.Context c = megler.ContextImpl.app();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            android.widget.Toast.makeText(c, "Windows keeps the Wi-Fi networks it knows; an app can't forget one.", android.widget.Toast.LENGTH_LONG).show();
+            if (p1 != null) p1.onFailure(0);
+        });
+    }
     public java.util.List getAllMatchingWifiConfigs(java.util.List p0) { return new java.util.ArrayList(); }
     public java.util.List getAllowedChannels(int p0, int p1) { return new java.util.ArrayList(); }
     public void getAutojoinDisallowedSecurityTypes(java.util.concurrent.Executor p0, java.util.function.Consumer p1) {}
@@ -443,7 +452,36 @@ public class WifiManager {
     public void getBssidBlocklist(java.util.List p0, java.util.concurrent.Executor p1, java.util.function.Consumer p2) {}
     public java.util.List getCallerConfiguredNetworks() { return (meglerProps.get("CallerConfiguredNetworks") != null ? (java.util.List) meglerProps.get("CallerConfiguredNetworks") : new java.util.ArrayList()); }
     public void getChannelData(java.util.concurrent.Executor p0, java.util.function.Consumer p1) {}
-    public java.util.List getConfiguredNetworks() { return (meglerProps.get("ConfiguredNetworks") != null ? (java.util.List) meglerProps.get("ConfiguredNetworks") : new java.util.ArrayList()); }
+    /*
+     * The networks Windows knows, its saved Wi-Fi profiles (megler.WifiNative.known), as Android's saved networks: one
+     * configuration for each, its SSID quoted, its security by the profile's authentication, an id of its own (its place,
+     * from 1), CURRENT for the one the phone is on. For an app that may have them as Android lets it -- Android's own
+     * Settings (NETWORK_SETTINGS), an app with the location (megler.Wifi.refusal) --; none for any other. Windows lets no
+     * app forget one (forget). They were none at all.
+     */
+    public java.util.List getConfiguredNetworks() {
+        java.util.ArrayList<android.net.wifi.WifiConfiguration> out = new java.util.ArrayList<>();
+        if (megler.Wifi.refusal() != null) return out;
+        String[] known = megler.WifiNative.known();
+        if (known == null) return out;
+        android.net.wifi.WifiInfo now = getConnectionInfo();
+        String current = now != null ? now.getSSID() : null;
+        for (int i = 0; i < known.length; i++) {
+            int tab = known[i].indexOf('\t');
+            if (tab <= 0) continue;
+            String kind = known[i].substring(0, tab), name = known[i].substring(tab + 1);
+            android.net.wifi.WifiConfiguration w = new android.net.wifi.WifiConfiguration();
+            w.SSID = "\"" + name + "\"";
+            w.networkId = i + 1;
+            if ("open".equals(kind)) w.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE);
+            else if ("wep".equals(kind)) { w.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE); w.allowedAuthAlgorithms.set(android.net.wifi.WifiConfiguration.AuthAlgorithm.SHARED); }
+            else if ("eap".equals(kind)) w.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_EAP);
+            else w.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            w.status = w.SSID.equals(current) ? 0 /* CURRENT */ : 2 /* ENABLED */;
+            out.add(w);
+        }
+        return out;
+    }
     public android.net.wifi.WifiInfo getConnectionInfo() { return megler.Wifi.connection(meglerAddress()[0]); }
     public java.lang.String getCountryCode() { return (java.lang.String) meglerProps.get("CountryCode"); }
     /* The Wi-Fi network the phone is on, as ConnectivityManager has it (its active network, a Wi-Fi one); null with the radio off.
@@ -515,7 +553,7 @@ public class WifiManager {
     public java.util.Set getOemPrivilegedWifiAdminPackages() { return (meglerProps.get("OemPrivilegedWifiAdminPackages") != null ? (java.util.Set) meglerProps.get("OemPrivilegedWifiAdminPackages") : new java.util.HashSet()); }
     public java.util.List getPasspointConfigurations() { return (meglerProps.get("PasspointConfigurations") != null ? (java.util.List) meglerProps.get("PasspointConfigurations") : new java.util.ArrayList()); }
     public void getPerSsidRoamingModes(java.util.concurrent.Executor p0, java.util.function.Consumer p1) {}
-    public java.util.List getPrivilegedConfiguredNetworks() { return (meglerProps.get("PrivilegedConfiguredNetworks") != null ? (java.util.List) meglerProps.get("PrivilegedConfiguredNetworks") : new java.util.ArrayList()); }
+    public java.util.List getPrivilegedConfiguredNetworks() { return getConfiguredNetworks(); }
     public android.net.wifi.WifiConfiguration getPrivilegedConnectedNetwork() { return (android.net.wifi.WifiConfiguration) meglerProps.get("PrivilegedConnectedNetwork"); }
     public java.util.List getScanResults() { return megler.Wifi.results(); }
     public android.net.wifi.SoftApConfiguration getSoftApConfiguration() { return (android.net.wifi.SoftApConfiguration) meglerProps.get("SoftApConfiguration"); }

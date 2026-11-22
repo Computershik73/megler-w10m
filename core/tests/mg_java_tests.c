@@ -5713,7 +5713,7 @@ static int run_bluetooth(void)
  */
 static int run_wifi(void)
 {
-    static const char *const steps[] = { "permission", "scan", "results", "copies", "second-scan", "joined", "connection", "parcel" };
+    static const char *const steps[] = { "permission", "scan", "results", "copies", "second-scan", "joined", "connection", "parcel", "saved" };
     char text[120];
     int at = -1, i;
     expect_line("I/WifiTest: onCreate", &at, 120);
