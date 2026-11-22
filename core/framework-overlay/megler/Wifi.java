@@ -95,6 +95,14 @@ public final class Wifi {
         say(what);
     }
 
+    /** What was known of the state and the connection forgotten: the radio was turned, or a network joined. */
+    public static void forget() {
+        synchronized (LOCK) {
+            sState = -1;
+            sConnection = null;
+        }
+    }
+
     /** The Wi-Fi as the shell has it (WifiNative's NONE, ON, OFF, DENIED, UNKNOWN), asked at most every two seconds. */
     public static int state() {
         long now = SystemClock.elapsedRealtime();

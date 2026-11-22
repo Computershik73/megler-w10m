@@ -2502,6 +2502,7 @@ public class Main extends Activity {
         lookShared();
         localesShared();
         animationScales();
+        wifiJoin();
         exportedDefault();
         systemUiSame();
         secondPass();
@@ -12925,6 +12926,36 @@ public class Main extends Activity {
             float after = (Float) durationScale.invoke(null);
             detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after;
             return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f;
+        });
+    }
+
+    /*
+     * Joining a network and turning the radio, as Android's Settings does it through WifiManager.connect and setWifiEnabled
+     * (megler.WifiNative, the shell's Windows.Devices.WiFi: the tests' stand-in here, which takes "megler-test" as its
+     * password): an open network joined and then the connection; a wrong password refused; a network not heard; the right
+     * password, back on the first network; the radio off, then on again, as the state says.
+     */
+    private void wifiJoin() {
+        step("wifi-join", () -> {
+            Class<?> n = Class.forName("megler.WifiNative");
+            java.lang.reflect.Method join = n.getMethod("join", byte[].class, String.class), power = n.getMethod("power", boolean.class),
+                                     state = n.getMethod("state", boolean.class), connection = n.getMethod("connection", long[].class);
+            java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+            int open = (Integer) join.invoke(null, "\u041a\u0430\u0444\u0435".getBytes(utf8), null);
+            Object[] c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            String joined = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
+            int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
+            c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            String back = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            boolean off = (Boolean) power.invoke(null, false);
+            int offState = (Integer) state.invoke(null, false);
+            boolean on = (Boolean) power.invoke(null, true);
+            int onState = (Integer) state.invoke(null, false);
+            detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
+                     + ", on " + on + "/" + onState;
+            return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
+                   && on && onState == 1;
         });
     }
 

@@ -156,6 +156,13 @@ public final class Broadcasts {
     }
     public static void unregister(BroadcastReceiver r) { synchronized (sReceivers) { for (int i = sReceivers.size() - 1; i >= 0; i--) if (sReceivers.get(i)[0] == r) sReceivers.remove(i); } }
     public static void send(Context from, Intent i) { send(from, i, null, null, false, null); }
+    /** WIFI_STATE_CHANGED_ACTION sent, as the Wi-Fi turns (WifiManager.setWifiEnabled): its state and the one before. */
+    public static void wifiStateChanged(int state, int previous) {
+        Intent b = new Intent(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_WIFI_STATE, state);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_PREVIOUS_WIFI_STATE, previous);
+        send(AppRunner.application(), b);
+    }
     /** To the receivers that hold `permission`. */
     public static void send(Context from, Intent i, String permission) { send(from, i, permission, null, false, null); }
     /** To the receivers that hold `permission`, with the sender's options (BroadcastOptions.toBundle, or null). */

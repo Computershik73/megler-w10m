@@ -2036,9 +2036,21 @@ MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
  *   connection(out)  the network the phone is connected to by Wi-Fi: true, with as much of it as Windows says (its SSID; its
  *                BSSID, signal, channel and security where the last scan heard an access point of that SSID, the strongest
  *                such); false when the phone is not on Wi-Fi. May be NULL.
+ *   join(ssid, ssid_size, password)  the phone joined to that network, as Android's WifiManager.connect asks it (Android's
+ *                Settings' Wi-Fi: a network tapped, its password given): Windows' WiFiAdapter.ConnectAsync with the network of
+ *                that SSID the last scan heard (the strongest), the password where one is given (NULL for none: an open
+ *                network, or one Windows keeps the password of), Windows joining it again by itself later. Waits for
+ *                Windows' answer, 30 seconds at most: MEGLER_WIFI_JOIN_*. May be NULL.
+ *   power(on)    the Wi-Fi radio turned on or off, as Android's WifiManager.setWifiEnabled (Windows' Radio.SetStateAsync, which
+ *                asks the user first): true when Windows did it. May be NULL.
  * May be left zero: the app is told the phone has no Wi-Fi to scan.
  */
 enum { MEGLER_WIFI_NONE = 0, MEGLER_WIFI_ON = 1, MEGLER_WIFI_OFF = 2, MEGLER_WIFI_DENIED = 3, MEGLER_WIFI_UNKNOWN = 4 };
+/* What join says: joined; refused by Windows (no access); the password was wrong; no network of that SSID was heard; no answer in time; any other failure. */
+enum {
+    MEGLER_WIFI_JOIN_OK = 0, MEGLER_WIFI_JOIN_DENIED = 1, MEGLER_WIFI_JOIN_BAD_PASSWORD = 2, MEGLER_WIFI_JOIN_NOT_HEARD = 3, MEGLER_WIFI_JOIN_TIMEOUT = 4,
+    MEGLER_WIFI_JOIN_FAILED = 5
+};
 /* The authentication (the low byte) and the cipher (bits 8 to 15), as Windows' NetworkAuthenticationType and NetworkEncryptionType have them. */
 enum {
     MEGLER_WIFI_AUTH_UNKNOWN = 0, MEGLER_WIFI_AUTH_OPEN = 1, MEGLER_WIFI_AUTH_SHARED_KEY = 2, MEGLER_WIFI_AUTH_WPA = 3, MEGLER_WIFI_AUTH_WPA_PSK = 4,
@@ -2073,6 +2085,8 @@ typedef struct megler_wifi_host {
     int (MEGLER_CB *state)(void *user, bool ask);
     int (MEGLER_CB *scan)(void *user, megler_wifi_network *out, int max, long long *time_ns);
     bool (MEGLER_CB *connection)(void *user, megler_wifi_network *out);
+    int (MEGLER_CB *join)(void *user, const unsigned char *ssid, int ssid_size, const char *password);
+    bool (MEGLER_CB *power)(void *user, bool on);
 } megler_wifi_host;
 
 /*

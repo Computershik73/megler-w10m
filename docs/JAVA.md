@@ -8909,6 +8909,17 @@ kinda awful", every minute's summary "0 of them from the satellites").
   others ("<unknown ssid>", 02:00:00:00:00:00). `isScanAlwaysAvailable` stays
   false: Windows scans only with the Wi-Fi on. `getSystemService("wifiscanner")`
   stays null (`WifiScanner.java` says why).
+- **Joining and the radio**, as Android's Settings does them: `connect` with a
+  configuration (its SSID, its password) joins the network of that name the last
+  scan heard (`megler_wifi_host.join`, Windows' `WiFiAdapter.ConnectAsync`,
+  Windows joining it again by itself later), the listener hearing `onSuccess` or
+  `onFailure` and `NETWORK_STATE_CHANGED_ACTION` following; `setWifiEnabled`
+  (Settings, an app before Android 10) turns Windows' Wi-Fi radio
+  (`megler_wifi_host.power`, `Radio.SetStateAsync`, the package's `radios`
+  capability), `WIFI_STATE_CHANGED_ACTION` saying it as it turns, and
+  `getWifiState` says off while the radio is. Windows keeps the networks it
+  knows to itself: `getConfiguredNetworks` is empty, and there is nothing to
+  forget.
 
 **What Google Play services needs** (26.41.31, jadx of the user's GmsCore). Its
 network location is a module of its own ("network_location_provider") that runs

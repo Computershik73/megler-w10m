@@ -8,6 +8,7 @@
 #include <winrt/Windows.Devices.Radios.h>
 #include <winrt/Windows.Devices.WiFi.h>
 #include <winrt/Windows.Networking.Connectivity.h>
+#include <winrt/Windows.Security.Credentials.h>
 
 #include <algorithm>
 #include <atomic>
@@ -31,15 +32,20 @@ using winrt::Windows::Devices::Radios::RadioState;
 using winrt::Windows::Devices::WiFi::WiFiAccessStatus;
 using winrt::Windows::Devices::WiFi::WiFiAdapter;
 using winrt::Windows::Devices::WiFi::WiFiAvailableNetwork;
+using winrt::Windows::Devices::WiFi::WiFiConnectionStatus;
+using winrt::Windows::Devices::WiFi::WiFiReconnectionKind;
 using winrt::Windows::Devices::WiFi::WiFiNetworkKind;
 using winrt::Windows::Devices::WiFi::WiFiNetworkReport;
 using winrt::Windows::Foundation::AsyncStatus;
 using winrt::Windows::Networking::Connectivity::ConnectionProfile;
+using winrt::Windows::Security::Credentials::PasswordCredential;
 
 /// How long a scan of Windows' is waited for, and how long what is known of the state and the connection is kept.
 constexpr std::chrono::seconds scanLimit{10}, stateKept{10}, connectionKept{10};
 /// How long a call of the core's waits for this host's thread at most: a scan's limit and a little.
 constexpr std::chrono::seconds callLimit{15};
+/// How long joining a network is waited for (Windows' own gives up after about 20 seconds), and turning the radio.
+constexpr std::chrono::seconds joinLimit{30}, powerLimit{30};
 
 /// A thread of the multithreaded apartment that runs what is posted to it, in order.
 class Worker {
@@ -111,6 +117,8 @@ bool gAsked = false;
 std::chrono::steady_clock::time_point gStateAt{};
 WiFiAdapter gAdapter{nullptr};
 std::vector<megler_wifi_network> gLastReport;
+/// The last report's networks as Windows gave them, which joining one takes (WiFiAdapter.ConnectAsync).
+std::vector<WiFiAvailableNetwork> gLastAvailable;
 bool gHaveConnection = false, gConnected = false;
 megler_wifi_network gConnection = {};
 std::chrono::steady_clock::time_point gConnectionAt{};
@@ -305,10 +313,15 @@ int scanNow(std::vector<megler_wifi_network>& out, long long& when) {
     const WiFiNetworkReport report = adapter.NetworkReport();
     when = (report.Timestamp().time_since_epoch().count() - 116444736000000000LL) * 100;
     out.clear();
-    for (const WiFiAvailableNetwork& n : report.AvailableNetworks()) out.push_back(networkOf(n));
+    std::vector<WiFiAvailableNetwork> available;
+    for (const WiFiAvailableNetwork& n : report.AvailableNetworks()) {
+        out.push_back(networkOf(n));
+        available.push_back(n);
+    }
     {
         std::lock_guard<std::mutex> lock(gMutex);
         gLastReport = out;
+        gLastAvailable = std::move(available);
         // (The connection's access point is the strongest of its SSID in this report: asked again with it.)
         gConnectionAt = {};
     }
@@ -351,6 +364,77 @@ void connectionNow() {
     gConnectionAt = std::chrono::steady_clock::now();
 }
 
+/// On the worker: the phone joined to the network of that SSID the last report heard, the strongest (a scan made first when none
+/// did), with the password if one is given -- Windows joining it again by itself later (WiFiReconnectionKind::Automatic).
+int joinNow(const std::string& ssid, const std::string& password, bool withPassword) {
+    WiFiAdapter adapter{nullptr};
+    WiFiAvailableNetwork best{nullptr};
+    for (int round = 0; round < 2 && !best; round++) {
+        if (round == 1) {
+            std::vector<megler_wifi_network> ignored;
+            long long when = 0;
+            if (scanNow(ignored, when) < 0) break;
+        }
+        std::lock_guard<std::mutex> lock(gMutex);
+        adapter = gAdapter;
+        for (size_t i = 0; i < gLastAvailable.size() && i < gLastReport.size(); i++) {
+            const megler_wifi_network& n = gLastReport[i];
+            if (n.ssid_size == int(ssid.size()) && !memcmp(n.ssid, ssid.data(), ssid.size()) &&
+                (!best || n.rssi_dbm > best.NetworkRssiInDecibelMilliwatts()))
+                best = gLastAvailable[i];
+        }
+    }
+    if (!adapter) return MEGLER_WIFI_JOIN_FAILED;
+    if (!best) {
+        shellLog::write("wifi: no network \"" + ssid + "\" was heard to join");
+        return MEGLER_WIFI_JOIN_NOT_HEARD;
+    }
+    WiFiConnectionStatus status;
+    if (withPassword) {
+        PasswordCredential credential;
+        credential.Password(winrt::to_hstring(password));
+        status = adapter.ConnectAsync(best, WiFiReconnectionKind::Automatic, credential).get().ConnectionStatus();
+    } else {
+        status = adapter.ConnectAsync(best, WiFiReconnectionKind::Automatic).get().ConnectionStatus();
+    }
+    {
+        // (The connection is asked again: it is this network now, or still the one before.)
+        std::lock_guard<std::mutex> lock(gMutex);
+        gConnectionAt = {};
+    }
+    shellLog::write(format("wifi: joining \"%s\": Windows says %d", ssid.c_str(), int(status)));
+    switch (status) {
+    case WiFiConnectionStatus::Success: return MEGLER_WIFI_JOIN_OK;
+    case WiFiConnectionStatus::AccessRevoked: return MEGLER_WIFI_JOIN_DENIED;
+    case WiFiConnectionStatus::InvalidCredential: return MEGLER_WIFI_JOIN_BAD_PASSWORD;
+    case WiFiConnectionStatus::NetworkNotAvailable: return MEGLER_WIFI_JOIN_NOT_HEARD;
+    case WiFiConnectionStatus::Timeout: return MEGLER_WIFI_JOIN_TIMEOUT;
+    default: return MEGLER_WIFI_JOIN_FAILED;
+    }
+}
+
+/// On the worker: Windows' Wi-Fi radio turned on or off (Windows asks the user whether Megler may, the first time).
+bool powerNow(bool on) {
+    if (Radio::RequestAccessAsync().get() != winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed) {
+        shellLog::write("wifi: Windows does not let Megler turn the radio");
+        return false;
+    }
+    for (const Radio& r : Radio::GetRadiosAsync().get()) {
+        if (r.Kind() != RadioKind::WiFi) continue;
+        const bool done = r.SetStateAsync(on ? RadioState::On : RadioState::Off).get() == winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed;
+        {
+            // (The state is looked at again.)
+            std::lock_guard<std::mutex> lock(gMutex);
+            gStateAt = {};
+            gConnectionAt = {};
+        }
+        shellLog::write(format("wifi: the radio turned %s: %s", on ? "on" : "off", done ? "done" : "refused"));
+        return done;
+    }
+    shellLog::write("wifi: Windows has no Wi-Fi radio to turn");
+    return false;
+}
+
 int MEGLER_CB stateThunk(void*, bool ask) { return state(ask); }
 
 int MEGLER_CB scanThunk(void*, megler_wifi_network* out, int max, long long* time_ns) {
@@ -385,6 +469,21 @@ bool MEGLER_CB connectionThunk(void*, megler_wifi_network* out) {
     return gHaveConnection && gConnected;
 }
 
+int MEGLER_CB joinThunk(void*, const unsigned char* ssid, int ssidSize, const char* password) {
+    if (state(true) != MEGLER_WIFI_ON) return MEGLER_WIFI_JOIN_NOT_HEARD;
+    auto r = std::make_shared<int>(MEGLER_WIFI_JOIN_TIMEOUT);
+    const std::string name(reinterpret_cast<const char*>(ssid), size_t(ssidSize)), pw = password ? password : "";
+    const bool withPassword = password != nullptr;
+    if (!worker().run([r, name, pw, withPassword] { *r = joinNow(name, pw, withPassword); }, joinLimit)) return MEGLER_WIFI_JOIN_TIMEOUT;
+    return *r;
+}
+
+bool MEGLER_CB powerThunk(void*, bool on) {
+    auto r = std::make_shared<bool>(false);
+    if (!worker().run([r, on] { *r = powerNow(on); }, powerLimit)) return false;
+    return *r;
+}
+
 } // namespace
 
 WifiHost& WifiHost::shared() {
@@ -399,6 +498,8 @@ megler_wifi_host WifiHost::callbacks() {
     host.state = &stateThunk;
     host.scan = &scanThunk;
     host.connection = &connectionThunk;
+    host.join = &joinThunk;
+    host.power = &powerThunk;
     return host;
 }
 
