@@ -1332,6 +1332,71 @@ int t_mmap_hint(void)
 }
 
 /*
+ * Mappings reserved as Chromium's PartitionAlloc reserves them on a 32-bit processor (AllocPagesWithAlignOffset), at
+ * addresses it picks at random between 512 MB and 1.5 GB lined up on the mapping's alignment: the address asked for
+ * first; where the answer is not lined up, it is given back and the lined-up address after it asked for; and failing
+ * that, the size and the alignment more asked for anywhere and its ends cut off. 48 of 256 KB lined up on 256 KB (V8's
+ * heap pages, as the WebView's gin reserves them) and 16 of 2 MB on 2 MB (super pages, and blocks of a megabyte and more).
+ * out[0]: the megabytes from the lowest to the end of the highest; out[1]: how many were cut from a larger mapping;
+ * out[2]: how many came back not lined up. 64, or the negated mapping that could not be had.
+ */
+int mprotect(void *, size_t, int);
+
+static unsigned long scatter_seed = 12345;
+
+static unsigned long scatter_random(void)
+{
+    scatter_seed = scatter_seed * 1103515245ul + 12345ul;
+    return 0x20000000ul + ((scatter_seed >> 2) & 0x3FFFF000ul);
+}
+
+static unsigned char *scatter_alloc(unsigned long len, unsigned long align, unsigned long *cut)
+{
+    unsigned long mask = align - 1, address = scatter_random() & ~mask, ret, try_len, pre, post;
+    int i;
+    for (i = 0; i < 2; i++) {
+        ret = (unsigned long)mmap((void *)address, len, 0, 0x22, -1, 0);
+        if (ret == (unsigned long)-1) ret = 0;
+        if (ret && !(ret & mask)) return (unsigned char *)ret;
+        if (ret) munmap((void *)ret, len);
+        address = (ret + mask) & ~mask;
+    }
+    try_len = len + align - 4096;
+    ret = (unsigned long)mmap((void *)scatter_random(), try_len, 0, 0x22, -1, 0);
+    if (ret == (unsigned long)-1) return 0;
+    pre = ((ret + mask) & ~mask) - ret;
+    post = try_len - pre - len;
+    if (pre) munmap((void *)ret, pre);
+    if (post) munmap((void *)(ret + pre + len), post);
+    ++*cut;
+    return (unsigned char *)(ret + pre);
+}
+
+int t_mmap_scatter(unsigned long *out)
+{
+    unsigned char *got[64];
+    unsigned long lo = ~0ul, hi = 0, len;
+    int i, n = 0;
+    out[0] = out[1] = out[2] = 0;
+    for (i = 0; i < 64; i++) {
+        unsigned long align = i % 4 == 3 ? 2ul << 20 : 256ul << 10;
+        len = align;
+        got[i] = scatter_alloc(len, align, &out[1]);
+        if (!got[i]) break;
+        n++;
+        if ((unsigned long)got[i] & (align - 1)) out[2]++;
+        if ((unsigned long)got[i] < lo) lo = (unsigned long)got[i];
+        if ((unsigned long)got[i] + len > hi) hi = (unsigned long)got[i] + len;
+        /* (Used, as an allocator uses what it reserved: made readable and writable, and written.) */
+        if (mprotect(got[i], 4096, 3) != 0) return -(i + 1);
+        got[i][0] = (unsigned char)i;
+    }
+    out[0] = n ? (hi - lo) >> 20 : 0;
+    for (i = 0; i < n; i++) munmap(got[i], i % 4 == 3 ? 2ul << 20 : 256ul << 10);
+    return n == 64 ? n : -(n + 1);
+}
+
+/*
  * Clocks of processor time, as Gecko's profiler and Chromium's tracing read them: pthread_getcpuclockid's clock for this
  * thread, which advances while the thread computes; CLOCK_THREAD_CPUTIME_ID; the process's through clock_getcpuclockid;
  * clock_getres for each; and the clock of a thread id nobody has, which is refused. 6, or the negated step that failed.

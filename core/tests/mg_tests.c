@@ -6109,6 +6109,24 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
+    {
+        /*
+         * Mappings at addresses picked at random, as Chromium's: on a 32-bit host lined up where Windows has room, together,
+         * not scattered over the gigabyte the addresses are picked in (bionic/mg_libc_mem.c, hint_followed: Bili-Space's
+         * WebView, issue #38); on a 64-bit one where they are asked for. Every one lined up as asked, either way.
+         */
+        unsigned long sc[3] = {0, 0, 0};
+        u32 followed0 = 0, lined0 = 0, followed = 0, lined = 0;
+        mg_mmap_hints(&followed0, &lined0, NULL);
+        CHECK_INT(FN(lib, int (*)(unsigned long *), "t_mmap_scatter")(sc), 64);
+        mg_mmap_hints(&followed, &lined, NULL);
+        say("  64 mappings at addresses picked at random: over %lu MB, %lu cut from larger ones, %lu not lined up; addresses followed %u, "
+            "taken for how to line up %u", sc[0], sc[1], sc[2], followed - followed0, lined - lined0);
+        CHECK_INT(sc[2], 0);
+        /* (Within half the gigabyte, where its random addresses spread over all of it, 1001 MB under qemu: the host's own
+           placement decides the rest, 141 MB to 259 there.) */
+        if (sizeof(void *) == 4) CHECK(sc[0] < 512);
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_surface_control")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_hardware_buffer")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
