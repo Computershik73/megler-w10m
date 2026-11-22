@@ -114,6 +114,16 @@ import java.util.ArrayList;
  */
 public final class AppRunner {
     private static final ArrayList<Activity> sStack = new ArrayList<>();
+    /*
+     * The screens of Android's permission controller (its package's, by action alone): the permissions and the apps that
+     * hold them, an app's permissions, those of an app that wants to review them. Android's own Settings (AOSP 9) opens
+     * them from Apps & notifications' "App permissions", an app's App info and Location's "App-level permissions", and ended
+     * on the ActivityNotFoundException: Megler has none of them (the app's permissions are the shell's, in its App
+     * Permissions), and they are the system's as the screens of android.settings.* are.
+     */
+    private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
+        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE"));
     private static Application sApp;
     private static Handler sHandler;
     private static final int[] ids = new int[16];
@@ -757,11 +767,13 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
-        /* a screen of the system's (the account chooser, Settings pages, the permission dialog): Megler has none of them -- asked for a
-           result, the caller hears the user backed out, as it would on a phone; otherwise nothing opens */
+        /* a screen of the system's (the account chooser, Settings pages, the permission dialog, the permission controller's lists of
+           permissions and of apps, the certificate installer): Megler has none of them -- asked for a result, the caller hears the
+           user backed out, as it would on a phone; otherwise nothing opens */
         String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
-            || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings")));
+            || "com.android.certinstaller".equals(pkg)
+            || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));
         if (system) {
             final Activity caller = from instanceof Activity ? (Activity) from : top();
             if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));

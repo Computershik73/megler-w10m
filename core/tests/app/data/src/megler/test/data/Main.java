@@ -2495,6 +2495,7 @@ public class Main extends Activity {
         contextClassLoader();
         wifiNetworkSticky();
         ringtoneTitle();
+        permissionScreens();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -12776,6 +12777,18 @@ public class Main extends Activity {
             boolean english = "en".equals(java.util.Locale.getDefault().getLanguage());
             detail = silent + " / " + followed + " / " + unfollowed;
             return none.equals(silent) && def.equals(followed) && unknown.equals(unfollowed) && (!english || "None".equals(silent) && "Default (None)".equals(followed) && "Unknown".equals(unfollowed));
+        });
+    }
+
+    /*
+     * The permission controller's screens, which Megler has none of (Android's Settings' "App permissions"), opening nothing
+     * instead of throwing ActivityNotFoundException.
+     */
+    private void permissionScreens() {
+        step("permission-screens", () -> {
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_PERMISSIONS"));
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_APP_PERMISSIONS").putExtra("android.intent.extra.PACKAGE_NAME", getPackageName()));
+            return true;
         });
     }
 
