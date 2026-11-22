@@ -254,6 +254,39 @@ static void test_bound(void)
 }
 
 /*
+ * The entry points of ANGLE's own extensions, which ANGLE names in GL_EXTENSIONS (GL_CHROMIUM_bind_uniform_location,
+ * GL_ANGLE_provoking_vertex, ...): given to an app that asks for them, as ANGLE's other functions are, on every processor --
+ * on x86_64 and x86 as adapters made from ANGLE's own headers (tools/gl-adapters.py). Flutter's Skia binds
+ * glBindUniformLocationCHROMIUM for the first, and with none given for an extension the context said it had it refused its
+ * whole interface: "Failed to set up Skia Gr context", and every Flutter app on a PC drew nothing (issue #27), where the
+ * phone's 32-bit ARM, which gives ANGLE's functions as they are, drew them.
+ */
+static void test_angle_extensions(void)
+{
+    static const char *const names[] = {
+        "glBindUniformLocationCHROMIUM", "glCopyTextureCHROMIUM", "glCopySubTextureCHROMIUM", "glLoseContextCHROMIUM",
+        "glProvokingVertexANGLE", "glPolygonModeANGLE", "glRequestExtensionANGLE", "glTexStorage2DMultisampleANGLE",
+        "glDrawArraysInstancedBaseInstanceANGLE", "glDrawElementsInstancedBaseVertexBaseInstanceANGLE",
+        "glMultiDrawArraysInstancedBaseInstanceANGLE", "glMultiDrawElementsInstancedBaseVertexBaseInstanceANGLE",
+        "glCopySubTexture3DANGLE", "glGetInteger64vEXT",
+    };
+    size_t i;
+    int given = 0;
+    say("the entry points of ANGLE's own extensions given to an app (Flutter's Skia binds glBindUniformLocationCHROMIUM)");
+    for (i = 0; i < MG_COUNT(names); i++) {
+        if (mg_egl_resolve(names[i])) given++;
+        else say("  not given: %s", names[i]);
+    }
+    CHECK(given == (int)MG_COUNT(names));
+#if MG_GL_ADAPTERS
+    /* (Each an adapter of its own: on x86 the arguments it puts on the stack are its prototype's, 17 words the most.) */
+    CHECK(mg_gl_adapter_arg_bytes("glBindUniformLocationCHROMIUM") == 12);
+    CHECK(mg_gl_adapter_arg_bytes("glCopySubTexture3DANGLE") == 68);
+    CHECK(mg_gl_adapter_arg_bytes("glBlobCacheCallbacksANGLE") == -1);
+#endif
+}
+
+/*
  * Which graphics processors Mesa's freedreno is tried on, where an app is set to it (megler_run_config.gles, mg_egl.c's
  * mesa_load): an Adreno, by Qualcomm's vendor id or by its name as Windows gives it, and nothing else -- on any other, the app
  * draws with ANGLE. And under a stand-in, which is no Mesa, megler_gles says ANGLE. (The fallbacks themselves, with ANGLE
@@ -1978,6 +2011,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     }
     test_bound();
     mg_egl_set_provider(mg_gl_standin);
+    test_angle_extensions();
     test_gles_choice();
     test_display_choice();
     mg_gl_standin_reset(true, false);

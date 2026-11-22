@@ -1341,10 +1341,14 @@ INERT(48, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8
 INERT(52, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12)
 INERT(56, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13)
 INERT(60, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13, u32 a14)
+INERT(64, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13, u32 a14,
+       u32 a15)
+INERT(68, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7, u32 a8, u32 a9, u32 a10, u32 a11, u32 a12, u32 a13, u32 a14,
+       u32 a15, u32 a16)
 static void *const k_inert[] = {
     (void *)g_Inert0, (void *)g_Inert4, (void *)g_Inert8, (void *)g_Inert12, (void *)g_Inert16, (void *)g_Inert20, (void *)g_Inert24,
     (void *)g_Inert28, (void *)g_Inert32, (void *)g_Inert36, (void *)g_Inert40, (void *)g_Inert44, (void *)g_Inert48, (void *)g_Inert52,
-    (void *)g_Inert56, (void *)g_Inert60,
+    (void *)g_Inert56, (void *)g_Inert60, (void *)g_Inert64, (void *)g_Inert68,
 };
 static void *inert_for(const char *name)
 {
