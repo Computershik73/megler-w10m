@@ -2694,6 +2694,114 @@ int t_vdso(void)
     return 6;
 }
 
+/*
+ * The linker's list of libraries, found as Mir Pay's protection library (libgp.so) finds it, importing nothing for it:
+ * /proc/self/stat's 28th field, startstack, the process's first stack -- argc, argv and its NULL, envp and its NULL, then
+ * the auxiliary vector -- and there the executable's program headers (AT_PHDR, AT_PHNUM), its PT_DYNAMIC by the load bias
+ * PT_PHDR gives, DT_DEBUG's r_debug, and in its link_map list libc.so by its file name, whose hash table and symbols lead
+ * to getpid, which is called; and this library itself, listed at the place dladdr says it is. 0, or the step that failed.
+ */
+typedef struct t_link_map {
+    t_word addr;
+    const char *name;
+    const void *ld;
+    struct t_link_map *next, *prev;
+} t_link_map;
+typedef struct t_dl_info {
+    const char *fname;
+    void *fbase;
+    const char *sname;
+    void *saddr;
+} t_dl_info;
+int dladdr(const void *addr, t_dl_info *info);
+int getpid(void);
+char *strchr(const char *, int);
+char *strrchr(const char *, int);
+
+int t_link_map_walk(void)
+{
+#if defined(__LP64__)
+    typedef struct { unsigned type, flags; unsigned long offset, vaddr, paddr, filesz, memsz, align; } t_phdr;
+    typedef struct { long tag; unsigned long val; } t_dyn;
+    typedef struct { unsigned name; unsigned char info, other; unsigned short shndx; unsigned long value, size; } t_sym;
+#else
+    typedef struct { unsigned type, offset, vaddr, paddr, filesz, memsz, flags, align; } t_phdr;
+    typedef struct { int tag; unsigned val; } t_dyn;
+    typedef struct { unsigned name, value, size; unsigned char info, other; unsigned short shndx; } t_sym;
+#endif
+    struct { int version; t_link_map *map; t_word brk; int state; t_word ldbase; } *debug = 0;
+    char text[1024];
+    const char *p;
+    const t_word *stack, *v;
+    const t_phdr *ph = 0, *pt_phdr = 0, *pt_dyn = 0;
+    const t_dyn *d;
+    const t_link_map *m, *libc = 0, *self = 0;
+    t_word phnum = 0, start = 0, bias;
+    t_dl_info info;
+    int fd = open("/proc/self/stat", 0), got, field = 2, i;
+    if (fd < 0) return 1;
+    got = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (got <= 0) return 2;
+    text[got] = 0;
+    /* The fields after the name's ')': the 28th is startstack, in decimal. */
+    for (p = strchr(text, ')'); p && *p && field < 28; p++)
+        if (*p == ' ') field++;
+    if (!p || field != 28) return 3;
+    for (; *p >= '0' && *p <= '9'; p++) start = start * 10 + (t_word)(*p - '0');
+    if (!start) return 4;
+    stack = (const t_word *)(size_t)start;
+    if (stack[0] != 1 || !stack[1] || stack[2]) return 5;          /* argc 1, argv[0], argv's NULL */
+    v = stack + 3;
+    while (*v) v++;                                                 /* envp */
+    for (v++; v[0]; v += 2) {
+        if (v[0] == 3) ph = (const t_phdr *)(size_t)v[1];
+        if (v[0] == 5) phnum = v[1];
+    }
+    if (!ph || !phnum) return 6;
+    for (i = 0; i < (int)phnum; i++) {
+        if (ph[i].type == 6) pt_phdr = &ph[i];
+        if (ph[i].type == 2) pt_dyn = &ph[i];
+    }
+    if (!pt_phdr || !pt_dyn) return 7;
+    bias = (t_word)(size_t)ph - pt_phdr->vaddr;
+    for (d = (const t_dyn *)(size_t)(bias + pt_dyn->vaddr); d->tag; d++)
+        if (d->tag == 21 && d->val) debug = (void *)(size_t)d->val;
+    if (!debug || debug->version != 1 || !debug->map || !debug->brk) return 8;
+    if (!dladdr((const void *)t_link_map_walk, &info) || !info.fbase) return 9;
+    for (m = debug->map; m; m = m->next) {
+        const char *base = m->name ? strrchr(m->name, '/') : 0;
+        base = base ? base + 1 : m->name;
+        if (base && !strcmp(base, "libc.so") && !libc) libc = m;
+        if (m->addr == (t_word)(size_t)info.fbase && m->ld && base && !strncmp(base, "libt_basic", 10)) self = m;
+    }
+    if (!libc || !self) return 10;
+    {
+        const unsigned *hash = 0;
+        const t_sym *syms = 0;
+        const char *strs = 0;
+        unsigned h = 0, g, chain;
+        int (*fn)(void) = 0;
+        for (d = (const t_dyn *)libc->ld; d->tag; d++) {
+            if (d->tag == 4) hash = (const unsigned *)(size_t)(libc->addr + d->val);
+            if (d->tag == 5) strs = (const char *)(size_t)(libc->addr + d->val);
+            if (d->tag == 6) syms = (const t_sym *)(size_t)(libc->addr + d->val);
+        }
+        if (!hash || !syms || !strs) return 11;
+        for (p = "getpid"; *p; p++) {
+            h = (h << 4) + (unsigned char)*p;
+            g = h & 0xf0000000u;
+            if (g) h ^= g >> 24;
+            h &= ~g;
+        }
+        for (chain = hash[2 + h % hash[0]]; chain; chain = hash[2 + hash[0] + chain])
+            if (!strcmp(strs + syms[chain].name, "getpid") && syms[chain].shndx) fn = (int (*)(void))(size_t)(libc->addr + syms[chain].value);
+        if (!fn) return 12;
+        if (fn() != getpid()) return 13;
+    }
+    return 0;
+}
+
 #if defined(__x86_64__)
 /*
  * System calls of the library's own: `syscall` with Linux's x86_64 numbers and registers, which the loader leads out of

@@ -122,6 +122,14 @@ mg_lib *mg_ld_image_of(const void *p, size_t size);
 /* The nearest exported symbol at or below an address, for crash reports and dladdr. */
 const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base);
 
+/*
+ * The executable as Android's linker shows it (mg_ld_debug.c): app_process's program headers, their count, its entry point
+ * and its span -- an image of one, made on the first call, whose DT_DEBUG leads to the linker's r_debug and its list of
+ * libraries. For the auxiliary vector (AT_PHDR, AT_PHNUM, AT_ENTRY) and /proc/self/stat. NULL when it could not be made.
+ */
+const void *mg_ld_exe_phdr(unsigned *phnum, mg_addr *entry, mg_addr *start, mg_addr *end);
+/* The linker's r_debug: its version, its list of libraries (link_map), the debugger's breakpoint. */
+const void *mg_ld_r_debug(void);
 /* dl_iterate_phdr: load bias, name, program headers and their count; a non-zero return stops the walk. */
 typedef int (*mg_ld_phdr_cb)(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user);
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user);

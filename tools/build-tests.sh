@@ -156,6 +156,8 @@
 # follows; and an activity of theirs, which reads their splits' resources.
 # And `bluetooth`, Bluetooth LE's central side as MeshCore's app uses it, on a
 # stand-in for the shell's radio (core/tests/mg_bluetooth_standin.c). And
+# `nfc`, NFC's tags and card emulation on a stand-in for the shell's controller
+# (core/tests/mg_nfc_standin.c, docs/NFC.md). And
 # `wifi`, WifiManager's scans as Google Play services' network location uses
 # them, on a stand-in for the shell's Wi-Fi (core/tests/mg_wifi_standin.c). And
 # `pickers`, the intents of Android's documents UI, photo picker and camera app
@@ -285,7 +287,7 @@ EOF
     # Bundles of split APKs, unpacked as the shell unpacks them.
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "rm -rf $WB/scratch-bundles && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles' 2>&1; STATUS=\$?; rm -rf $WB/scratch-bundles; exit \$STATUS" || STATUS=1
     if [ "$JAVA" = 1 ]; then
-      for app in hello demos natives crash gc gl screen bluetooth wifi pickers; do
+      for app in hello demos natives crash gc gl screen bluetooth nfc wifi pickers; do
         if [ ! -f "$ROOT/build/guest/java/$app.apk" ]; then
           echo "(the Java test app $app is not run: build/guest/java/$app.apk was not built -- its native library needs the NDK, see tools/build-test-app.sh)"
           continue

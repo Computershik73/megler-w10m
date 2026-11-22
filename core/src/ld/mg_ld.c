@@ -1453,6 +1453,8 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     }
     note_code_range(lib->map, lib->map_size);
     if (lib->placed && lib->island[0]) note_code_range(lib->island[0], lib->island_size[0]);
+    /* (In the linker's list once linked and before its constructors run, as bionic adds it.) */
+    mg_ld_debug_add(lib);
     if (g_verbosity >= 1) {
         mg_info("ld: %s at %p (%u KB), %u Thumb / %u ARM functions, %u thread-pointer reads and %u PLT entries rewritten%s",
                 lib->name, (void *)(lib->base + lib->vmin), (unsigned)((lib->vmax - lib->vmin) >> 10), lib->stats.thumb_functions, lib->stats.arm_functions,
@@ -1723,6 +1725,8 @@ const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void 
     if (sym_addr) *sym_addr = lib->base + MG_CODE_ADDR((mg_addr)best->st_value);
     return lib->strtab + best->st_name;
 }
+
+mg_lib *mg_ld_first_lib(void) { return g_libs; }
 
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user)
 {

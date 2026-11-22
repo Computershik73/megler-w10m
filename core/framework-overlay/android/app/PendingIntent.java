@@ -6,8 +6,9 @@
 // the original wrote nothing and read null -- Google Play services' answers carry PendingIntents in their SafeParcelables,
 // and Play Store's install (its billing sheet's) got null for one and ended (package 539). And in its sends with an
 // OnFinished, a required permission or options (send's six- and seven-argument forms, send(Bundle), sendAndReturnResult),
-// which sent nothing: they send as the others do and then tell the OnFinished (sendAndReturnResult says why). The rest is
-// the original's, unchanged.
+// which sent nothing: they send as the others do and then tell the OnFinished (sendAndReturnResult says why). And in what a
+// send's fill-in gives the intent, which was its extras alone: Intent.fillIn's, as Android's. The rest is the original's,
+// unchanged.
 package android.app;
 
 import android.content.Context;
@@ -76,7 +77,9 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public void send(android.os.Bundle options) throws CanceledException { sendAndReturnResult(mContext, 0, null, null, null, null, options); }
     /*
-     * Each of the sends: the intent with the fill-in's extras started as the app would start it -- a broadcast to the receivers
+     * Each of the sends: the intent filled in from the fill-in as Android fills it in (Intent.fillIn: its extras, and its action
+     * and data where the intent has none -- NFC's foreground dispatch sends an activity's PendingIntent with the tag's action,
+     * NDEF_DISCOVERED, and its URI, megler.Nfc) started as the app would start it -- a broadcast to the receivers
      * that hold `requiredPermission` where one is named -- and then `f` told it was sent, on `h`'s thread, or without one on a
      * thread of its own after the send has returned, as Android tells it on a binder thread; with Android's result for an
      * activity or a service (0, as START_SUCCESS; a broadcast's is its receivers' to give, and here 0 too). The forms with an
@@ -88,7 +91,7 @@ public final class PendingIntent implements android.os.Parcelable {
             throws CanceledException {
         if (mCanceled) throw new CanceledException();
         final Intent i = new Intent(mIntent);
-        if (fill != null) i.putExtras(fill);
+        if (fill != null) i.fillIn(fill, 0);
         if ((mFlags & FLAG_ONE_SHOT) != 0) cancel();
         // (A fix of Google Play services' network location on its way to its fused provider: seen by megler.LocationService.)
         megler.LocationService.sent(this, i);

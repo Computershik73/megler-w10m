@@ -2107,6 +2107,100 @@ typedef struct megler_wifi_host {
 } megler_wifi_host;
 
 /*
+ * NFC, for an app's android.nfc (core/src/run/mg_nfc.c; the framework's megler.Nfc; docs/NFC.md): the controller's state,
+ * the tags and cards held to the phone while an activity of the app wants them (reader mode, foreground dispatch) -- their
+ * NDEF message, ISO-DEP's APDUs, NFC-A's frames -- and host card emulation, an app's HostApduService answering a reader's
+ * APDUs for the AIDs its groups register. The shell has the controller (Windows.Networking.Proximity's ProximityDevice,
+ * Windows.Devices.SmartCards' SmartCardReader of the kind Nfc and SmartCardEmulator); the core keeps Android's side.
+ *
+ * Every call comes on one of the app's threads and returns at once; what it asked for comes back through megler_nfc_push,
+ * from any thread, as an event (MEGLER_NFC_EVENT_*):
+ *   state(features)  MEGLER_NFC_NONE (the phone has no NFC), OFF or ON, and into *features what it can do:
+ *                  MEGLER_NFC_FEATURE_READER (tags and cards read), HCE (host card emulation). Asked when the app first wants
+ *                  NFC; a change comes as STATE.
+ *   reader(on)     tags wanted (an activity in reader mode or with foreground dispatch is resumed): each tag or card held to
+ *                  the phone comes as TAG, its NDEF message (if it has one) as NDEF, its leaving as TAG_LOST. Off: none.
+ *   transceive(tag, request, kind, data, size)  bytes to the tag, `kind` MEGLER_NFC_TX_APDU (ISO-DEP: a command APDU, ISO
+ *                  7816-4) or MEGLER_NFC_TX_NFCA (a frame of NFC-A's, as NfcA.transceive sends it); TRANSCEIVED with the same
+ *                  request answers, with the response (an APDU's ends with its status word) or a status.
+ *   write_ndef(tag, request, data, size)  an NDEF message written to the tag: WRITTEN with the same request.
+ *   register_group(group, category, aids, sizes, count, description)  one of an app's HostApduService's AID groups, which
+ *                  the core names (`group`, "<service class>#<n>"): `count` AIDs, each of `sizes[i]` bytes (5 to 16, or 0
+ *                  for every APDU while the app is in front), one after the other in `aids`; MEGLER_NFC_CATEGORY_*. The
+ *                  shell registers it with the phone where it is not yet (Windows keeps registrations), and answers GROUP
+ *                  with its activation (MEGLER_NFC_GROUP_*).
+ *   activate(group, policy)  MEGLER_NFC_GROUP_ENABLED (for a payment group: the phone's default card for tap to pay, which
+ *                  the phone asks its user about), FOREGROUND (only while the app is in front, asked of nobody) or DISABLED:
+ *                  GROUP with what the group is then.
+ *   respond(conn, data, size)  the response APDU to the last command APDU of connection `conn` (an APDU event's).
+ *   settings(which)  the phone's NFC settings (MEGLER_NFC_SETTINGS_NFC) or its tap-to-pay settings (PAYMENT) shown.
+ * The bytes a call passes are the call's: the shell copies them before it returns. May be left zero: the app is told the
+ * phone has no NFC.
+ */
+enum { MEGLER_NFC_NONE = 0, MEGLER_NFC_OFF = 1, MEGLER_NFC_ON = 2 };
+enum { MEGLER_NFC_FEATURE_READER = 1, MEGLER_NFC_FEATURE_HCE = 2 };
+/* A tag's technologies, Android's TagTechnology numbers as bits (1 << NFC_A ...). */
+enum {
+    MEGLER_NFC_TECH_NFCA = 1 << 1, MEGLER_NFC_TECH_NFCB = 1 << 2, MEGLER_NFC_TECH_ISODEP = 1 << 3, MEGLER_NFC_TECH_NFCF = 1 << 4,
+    MEGLER_NFC_TECH_NFCV = 1 << 5, MEGLER_NFC_TECH_NDEF = 1 << 6, MEGLER_NFC_TECH_NDEF_FORMATABLE = 1 << 7,
+    MEGLER_NFC_TECH_MIFARE_CLASSIC = 1 << 8, MEGLER_NFC_TECH_MIFARE_ULTRALIGHT = 1 << 9
+};
+enum { MEGLER_NFC_TX_APDU = 1, MEGLER_NFC_TX_NFCA = 2 };
+/* Windows' SmartCardEmulationCategory and SmartCardAppletIdGroupActivationPolicy, as they are numbered. */
+enum { MEGLER_NFC_CATEGORY_OTHER = 0, MEGLER_NFC_CATEGORY_PAYMENT = 1 };
+enum { MEGLER_NFC_GROUP_FAILED = -1, MEGLER_NFC_GROUP_DISABLED = 0, MEGLER_NFC_GROUP_FOREGROUND = 1, MEGLER_NFC_GROUP_ENABLED = 2 };
+enum { MEGLER_NFC_SETTINGS_NFC = 0, MEGLER_NFC_SETTINGS_PAYMENT = 1 };
+/* A transceive's or a write's failure: the tag has gone, the tag cannot do it, anything else. */
+enum { MEGLER_NFC_ERROR_LOST = 1, MEGLER_NFC_ERROR_UNSUPPORTED = 2, MEGLER_NFC_ERROR_IO = 3 };
+/*
+ * The events, with what each uses of megler_nfc_event:
+ *   STATE        value: MEGLER_NFC_*, extra: MEGLER_NFC_FEATURE_*
+ *   TAG          tag (the shell's number for this tag while it is held), value: MEGLER_NFC_TECH_*, id: its UID; atqa and sak
+ *                (NFC-A's), data: ISO-DEP's historical bytes (NFC-A) or its higher layer response (NFC-B); extra: the largest
+ *                transceive in bytes (0: 253)
+ *   NDEF         tag, data: the NDEF message read from it (none: an empty tag); value: the NDEF type (Android's Ndef.TYPE_*),
+ *                extra: the most it can hold, flags: 1 writable
+ *   TAG_LOST     tag
+ *   TRANSCEIVED  tag, request, status (0 or MEGLER_NFC_ERROR_*), data: the response
+ *   WRITTEN      tag, request, status
+ *   GROUP        group, value: MEGLER_NFC_GROUP_* (what it is now)
+ *   APDU         conn (a number for this reader's field, new each time the phone is held to one), data: the command APDU
+ *   DEACTIVATED  conn, value: Android's HostApduService.DEACTIVATION_* (0 the link was lost, 1 another AID was selected)
+ */
+enum {
+    MEGLER_NFC_EVENT_STATE = 1, MEGLER_NFC_EVENT_TAG = 2, MEGLER_NFC_EVENT_NDEF = 3, MEGLER_NFC_EVENT_TAG_LOST = 4, MEGLER_NFC_EVENT_TRANSCEIVED = 5,
+    MEGLER_NFC_EVENT_WRITTEN = 6, MEGLER_NFC_EVENT_GROUP = 7, MEGLER_NFC_EVENT_APDU = 8, MEGLER_NFC_EVENT_DEACTIVATED = 9
+};
+
+typedef struct megler_nfc_event {
+    int kind;                       /* MEGLER_NFC_EVENT_* */
+    int tag, request, conn;
+    int status, value, extra, flags;
+    const unsigned char *id;
+    int id_size;
+    unsigned char atqa[2];
+    int sak;
+    const unsigned char *data;
+    int size;
+    const char *group;              /* UTF-8 */
+} megler_nfc_event;
+
+typedef struct megler_nfc_host {
+    void *user;
+    int (MEGLER_CB *state)(void *user, int *features);
+    void (MEGLER_CB *reader)(void *user, bool on);
+    void (MEGLER_CB *transceive)(void *user, int tag, int request, int kind, const unsigned char *data, int size);
+    void (MEGLER_CB *write_ndef)(void *user, int tag, int request, const unsigned char *data, int size);
+    void (MEGLER_CB *register_group)(void *user, const char *group, int category, const unsigned char *aids, const int *sizes, int count,
+                                     const char *description);
+    void (MEGLER_CB *activate)(void *user, const char *group, int policy);
+    void (MEGLER_CB *respond)(void *user, int conn, const unsigned char *data, int size);
+    void (MEGLER_CB *settings)(void *user, int which);
+} megler_nfc_host;
+/* What the controller did, from any thread; everything it points to is copied before it returns. Nothing happens when no app runs. */
+MEGLER_API void megler_nfc_push(const megler_nfc_event *event);
+
+/*
  * A font of the host's own, for an app whose own code draws text with Android's fonts (megler_run_config.host_fonts).
  */
 typedef struct megler_host_font {
@@ -2172,6 +2266,8 @@ typedef struct megler_run_config {
     megler_bluetooth_host bluetooth;
     /* The phone's Wi-Fi, its scans and its connection, for an app's WifiManager (see megler_wifi_host). May be left zero: none. */
     megler_wifi_host wifi;
+    /* The phone's NFC: its state, tags read, host card emulation, for an app's android.nfc (see megler_nfc_host). May be left zero: none. */
+    megler_nfc_host nfc;
     /*
      * Drawing for an app whose user interface is Java (see megler_gfx_host). All of it may be left NULL: such an app still starts,
      * lays its views out and takes input, but nothing is drawn (its bitmaps hold only what the layer does itself: erasing, single

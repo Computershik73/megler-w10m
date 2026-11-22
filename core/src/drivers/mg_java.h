@@ -121,6 +121,8 @@ bool mg_jlocation_last(megler_location *fix);
 const mg_jhle *mg_java_sensors_natives(void);
 /* megler.Bluetooth: the phone's Bluetooth LE radio behind android.bluetooth, over run/mg_bluetooth.c (mg_java_bluetooth.c). */
 const mg_jhle *mg_java_bluetooth_natives(void);
+/* megler.Nfc: the phone's NFC for android.nfc (mg_java_nfc.c, over run/mg_nfc.c). */
+const mg_jhle *mg_java_nfc_natives(void);
 /*
  * megler.WifiNative: the phone's Wi-Fi behind android.net.wifi.WifiManager, over the shell's (megler_wifi_host;
  * mg_java_wifi.c). The host is copied; NULL or one left zero has no Wi-Fi. The same without Java for the tests: whether the

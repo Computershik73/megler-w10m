@@ -13,6 +13,7 @@
 #include "player/KeyboardHost.h"
 #include "player/BiometricHost.h"
 #include "player/BluetoothHost.h"
+#include "player/NfcHost.h"
 #include "player/LocationHost.h"
 #include "player/MicrophoneHost.h"
 #include "player/MediaHost.h"
@@ -223,6 +224,7 @@ megler_gfx_host gfxCallbacks() {
 void onExit(void*, int status, const char* reason) {
     const std::string why = reason ? reason : "";
     shellLog::write(format("session: the app has ended, status %d%s%s", status, why.empty() ? "" : ": ", why.c_str()));
+    NfcHost::shared().sessionRunning(false);
     // Out to the file now: an app that ends itself with exit() (System.exit) ends the process right after this, sooner
     // than the log's 200 ms, and its last lines were lost -- ACBridge's log stopped at "EXPORT ICONS START", and its
     // icons, its toast, its "Runtime.exit(0)" and this line were never in the file, so that it looked hung.
@@ -443,6 +445,10 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
         // finds the phone's location from.
         config.wifi = WifiHost::shared().callbacks();
+        // Its android.nfc: tags read and card emulation over Windows.Networking.Proximity and Windows.Devices.SmartCards
+        // (player/NfcHost.h, docs/NFC.md); a reader's APDUs reach this session while it runs.
+        config.nfc = NfcHost::shared().callbacks();
+        NfcHost::shared().sessionRunning(true);
         // For an app that is Java: its drawing, and where Android's libcore and the framework are -- NULL is the folder
         // `android` of the installed package, which is where tools/build-appx.sh --libcore (or --java) puts them. An app
         // with a native engine uses neither.

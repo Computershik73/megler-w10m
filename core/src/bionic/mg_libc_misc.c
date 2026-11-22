@@ -536,41 +536,51 @@ static mg_addr vdso_image(void)
 
 /*
  * What a library's init functions are given (ld/mg_ld.c, mg_ld_init), as bionic's linker gives them what the kernel put
- * on the process's first stack: argv, its NULL, the environment (none) and its NULL, then the auxiliary vector, pairs of
- * tag and value up to AT_NULL -- getauxval's own, and the vDSO (AT_SYSINFO_EHDR, above). Go's runtime, loaded as a
+ * on the process's first stack: argc, argv, its NULL, the environment (none) and its NULL, then the auxiliary vector, pairs
+ * of tag and value up to AT_NULL -- getauxval's own, and the vDSO (AT_SYSINFO_EHDR, above). Go's runtime, loaded as a
  * library, finds the vector so, right after envp's NULL, for the page size, the random bytes it starts from and the vDSO;
  * there was what came after a separate array.
+ * The block begins with argc, where the kernel's first stack does and where /proc/self/stat's startstack says it is
+ * (mg_bionic_initial_stack): Mir Pay's protection library (libgp.so) reads its vector so, from argc on, for the
+ * executable's program headers (AT_PHDR, AT_PHENT, AT_PHNUM: ld/mg_ld_debug.c) and AT_ENTRY.
  */
 static unsigned long g_getauxval(unsigned long type);
-char **mg_bionic_initial_argv(void)
+static mg_addr *initial_block(void)
 {
-    static mg_addr block[34];
-    static const unsigned long tags[] = { 6 /* AT_PAGESZ */, 15 /* AT_PLATFORM */, 16 /* AT_HWCAP */, 26 /* AT_HWCAP2 */,
-                                          25 /* AT_RANDOM */, 17 /* AT_CLKTCK */, 23 /* AT_SECURE */, 11, 12, 13, 14 /* uids, gids */,
-                                          31 /* AT_EXECFN */ };
-    static int made;
-    if (!made) {
+    static mg_addr block[48];
+    static const unsigned long tags[] = { 16 /* AT_HWCAP */, 6 /* AT_PAGESZ */, 17 /* AT_CLKTCK */, 3 /* AT_PHDR */, 4 /* AT_PHENT */,
+                                          5 /* AT_PHNUM */, 8 /* AT_FLAGS */, 9 /* AT_ENTRY */, 11, 12, 13, 14 /* uids, gids */,
+                                          23 /* AT_SECURE */, 25 /* AT_RANDOM */, 26 /* AT_HWCAP2 */, 31 /* AT_EXECFN */,
+                                          15 /* AT_PLATFORM */ };
+    static volatile i32 made;
+    if (made != 2 && mg_atomic_cas(&made, 0, 1) == 0) {
         int n = 0;
         size_t i;
+        block[n++] = 1;                                  /* argc */
         block[n++] = (mg_addr)"app_process";
         block[n++] = 0;                                  /* argv's end */
         block[n++] = 0;                                  /* envp, empty */
+        block[n] = vdso_image();
+        if (block[n]) {
+            block[n + 1] = block[n];
+            block[n] = 33;                               /* AT_SYSINFO_EHDR, first, as the kernel puts it */
+            n += 2;
+        }
         for (i = 0; i < MG_COUNT(tags); i++) {
             block[n++] = (mg_addr)tags[i];
             block[n++] = (mg_addr)g_getauxval(tags[i]);
         }
-        block[n] = vdso_image();
-        if (block[n]) {
-            block[n + 1] = block[n];
-            block[n] = 33;                               /* AT_SYSINFO_EHDR */
-            n += 2;
-        }
         block[n++] = 0;                                  /* AT_NULL */
         block[n] = 0;
-        made = 1;
+        mg_atomic_xchg(&made, 2);
     }
-    return (char **)block;
+    /* (Another thread making it: it takes moments, and nothing is given out before it is whole.) */
+    while (made != 2) mg_sleep_ns(100000ull);
+    return block;
 }
+
+char **mg_bionic_initial_argv(void) { return (char **)(initial_block() + 1); }
+mg_addr mg_bionic_initial_stack(void) { return (mg_addr)initial_block(); }
 
 /*
  * That vector as /proc/self/auxv has it: tags and values as longs (32 bits in 32-bit Android), up to AT_NULL's pair and with
@@ -580,7 +590,7 @@ char **mg_bionic_initial_argv(void)
  */
 size_t mg_bionic_auxv_words(gulong *out, size_t max)
 {
-    const mg_addr *v = (const mg_addr *)(void *)mg_bionic_initial_argv() + 3;
+    const mg_addr *v = initial_block() + 4;
     size_t n = 0;
     for (; n + 2 <= max; v += 2) {
         out[n++] = (gulong)v[0];
@@ -619,6 +629,24 @@ static unsigned long g_getauxval(unsigned long type)
      */
     case 31: return (unsigned long)(mg_addr)(MG_GUEST_LP64 ? "/system/bin/app_process64" : "/system/bin/app_process32");
     case 33: return 0;                             /* AT_SYSINFO_EHDR: as before, the vector's own alone (it makes the image) */
+    /*
+     * The executable's program headers, their size and number, and its entry point: app_process's on Android, an image of
+     * one here (ld/mg_ld_debug.c), whose dynamic section leads to the linker's list of libraries. They were not in the
+     * vector, and getauxval said ENOENT for them.
+     */
+    case 3: return (unsigned long)(mg_addr)mg_ld_exe_phdr(NULL, NULL, NULL, NULL);   /* AT_PHDR */
+    case 4: return sizeof(ElfW(Phdr));             /* AT_PHENT */
+    case 5: {                                      /* AT_PHNUM */
+        unsigned n = 0;
+        mg_ld_exe_phdr(&n, NULL, NULL, NULL);
+        return n;
+    }
+    case 8: return 0;                              /* AT_FLAGS */
+    case 9: {                                      /* AT_ENTRY */
+        mg_addr entry = 0;
+        mg_ld_exe_phdr(NULL, &entry, NULL, NULL);
+        return (unsigned long)entry;
+    }
     default:
         /* Not in the vector: zero, and ENOENT, as bionic says it. */
         mg_set_errno(GE_NOENT);

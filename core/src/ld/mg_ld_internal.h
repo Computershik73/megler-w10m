@@ -71,6 +71,7 @@ struct mg_lib {
     size_t island_size[2], island_used[2], island_committed[2];
 
     bool relocated, sealed, inited, initing;
+    bool debug_listed;         /* in the linker's list of libraries (mg_ld_debug.c) */
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
@@ -115,6 +116,11 @@ bool mg_patch_lib_pristine(const mg_lib *lib);
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);
 /* A stub for an import nothing provides: logs the name when called, returns 0. In the library's island. */
 mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name);
+
+/* The linker's list of libraries, r_debug's (mg_ld_debug.c): a library is added once relocated. */
+void mg_ld_debug_add(mg_lib *lib);
+/* The libraries loaded, in order, for walking without the list's lock (none is ever unloaded). */
+mg_lib *mg_ld_first_lib(void);
 
 /* bionic/: a system symbol by name, and whether a soname is the system's. */
 void *mg_bionic_find(const char *name);

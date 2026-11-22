@@ -76,6 +76,13 @@ void *mg_bionic_find(const char *name)
     return NULL;
 }
 
+void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *user)
+{
+    u32 i;
+    for (i = 0; i < REG_SLOTS; i++)
+        if (g_reg[i].name && g_reg[i].addr) cb(g_reg[i].name, g_reg[i].addr, user);
+}
+
 bool mg_bionic_is_system_lib(const char *soname)
 {
     static const char *const libs[] = {

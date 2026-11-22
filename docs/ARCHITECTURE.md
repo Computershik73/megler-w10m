@@ -314,12 +314,32 @@ the start, `mg_tests --load` with `MG_TESTS_LOAD_PEEK`) is that function, and
 no clock is read by number. `getauxval` does not name it: libraries that read
 a vDSO's unwind tables through `getauxval` find none, as before.
 
+**The executable and the linker's list.** Code that finds the process's
+libraries without asking the linker -- a protector that imports nothing, as
+Mir Pay's `libgp.so` -- reads what the kernel and bionic's linker leave in an
+Android process: `/proc/self/stat`'s startstack (the first stack: argc, argv,
+envp, the auxiliary vector), the vector's `AT_PHDR` and `AT_PHNUM`, the
+executable's `PT_DYNAMIC`, its `DT_DEBUG` (the linker's `r_debug`) and
+r_debug's `link_map` list, whose entries' dynamic sections it parses for
+symbols. `ld/mg_ld_debug.c` makes them: an image of `app_process32`
+(`PT_PHDR`, `PT_INTERP`, `PT_LOAD`, `PT_DYNAMIC` with `DT_DEBUG`, an empty
+symbol table), r_debug, and the list -- the executable, the system's
+libraries (`libc.so`, `libm.so`, `libdl.so`, `liblog.so`, `libz.so`,
+`libandroid.so`...: one ELF image whose symbol table is every registered shim,
+about 1800, each symbol's value its distance from the image, listed under each
+name, as an import is bound by name whichever of them it names), then each
+library as it is linked, with its own dynamic section, under the path
+`/proc/self/maps` gives it. Made once, when the executable is first asked for
+(the first library's constructors). The block init functions get begins with
+argc, and `/proc/self/stat` has the kernel's 52 fields (docs/NFC.md, "Mir Pay").
+
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
 `runtime/vdso_linux.go` parses one, the clock called), `t_go_calls`,
 `t_go_net_files` (a TCP connection on loopback and a socket pair by number,
 a file as Bolt uses it, a directory read twice, the limits), and `t_ffcalls`
-for the two sigactions.
+for the two sigactions; `t_link_map_walk` (the list found as `libgp.so` finds it,
+and `libc.so`'s `getpid` called through the image's hash table).
 
 The Thumb scanner recognises immediate/register moves and literal loads into
 `r7` within the eight halfwords before `svc 0` (Chromium's and bionic's

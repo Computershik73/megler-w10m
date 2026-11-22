@@ -2603,6 +2603,16 @@ static const char *owner_name(const mg_lib *lib, bool go)
     return g_owner_names[i].name;
 }
 
+bool mg_mmap_holds(const void *p)
+{
+    region *r;
+    bool held = false;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !held; r = r->next) held = (const u8 *)p >= r->base && (const u8 *)p < r->base + r->size;
+    mg_lock_release(&g_region_lock);
+    return held;
+}
+
 const char *mg_mmap_whose(const void *base)
 {
     region *r;

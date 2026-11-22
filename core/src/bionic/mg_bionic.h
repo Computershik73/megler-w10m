@@ -86,6 +86,8 @@ void mg_bionic_init(void);
 void mg_bionic_register(const mg_sym *table);
 void *mg_g_mmap2(void *addr, size_t len, int prot, int flags, int fd, u32 pgoffset);
 void *mg_bionic_find(const char *name);
+/* Every system symbol registered, each once with its address now (ld/mg_ld_debug.c: the system's libraries' images). */
+void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *user);
 bool mg_bionic_is_system_lib(const char *soname);
 /*
  * A library asked for by its path (System.load, dlopen) that is to be loaded from that file: one with something in it, in the
@@ -153,6 +155,10 @@ int *mg_errno_ptr(void);
 /* argv as the kernel lays it out for a process, envp (empty) and the auxiliary vector after it: what a library's init
    functions are given (mg_libc_misc.c). */
 char **mg_bionic_initial_argv(void);
+/* Where that block begins, with argc before argv: the process's first stack, /proc/self/stat's startstack. */
+mg_addr mg_bionic_initial_stack(void);
+/* When the process began, on the monotonic clock (mg_libc_time.c): /proc/self/stat's starttime. */
+u64 mg_time_process_start_ns(void);
 /* Its auxiliary vector as /proc/self/auxv has it: tags and values as longs, AT_NULL's pair the last; the number of words. */
 size_t mg_bionic_auxv_words(gulong *out, size_t max);
 /* ARM EABI kernel convention: negative errno in r0, guest errno unchanged. The svc's place is regs[15]. */
@@ -374,6 +380,8 @@ char *mg_fs_host_path(const char *guest_path);
 const char *mg_fs_internal_dir(void);  /* guest paths */
 const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
+/* A library's path as Android has it: the system's (/system/lib/<name>) or the app's APK's (/data/app/...); malloc'd. */
+char *mg_fs_lib_path(const char *name, bool system);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
 
@@ -407,6 +415,8 @@ void mg_mmap_go_refused(u32 *count, u64 *bytes);
  * "<library>'s mappings", "the app's mappings"; NULL when no mapping of the app's starts there.
  */
 const char *mg_mmap_whose(const void *base);
+/* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */
+bool mg_mmap_holds(const void *p);
 
 /* Android system properties, for __system_property_get. */
 int mg_sysprop_foreach(void (*visit)(const void *, void *), void *cookie);

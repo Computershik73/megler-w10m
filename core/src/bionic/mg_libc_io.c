@@ -542,6 +542,19 @@ void mg_fs_set_process(const char *process)
 
 static const char *process_name(void) { return g_process[0] ? g_process : g_package; }
 
+/*
+ * The main thread's name, the kernel's comm of the process, as Android's runtime sets it from the process's name
+ * (art/runtime/utils.cc, SetThreadName): 15 characters at most, the last 15 of a longer name with a dot and no '@'
+ * ("ndroid.systemui" for com.android.systemui), else the first. Malloc'd.
+ */
+static char *comm_name(void)
+{
+    const char *name = process_name();
+    size_t n = strlen(name);
+    if (n >= 15 && strchr(name, '.') && !strchr(name, '@')) name += n - 15;
+    return mg_sprintf("%.15s", name);
+}
+
 /* A path that begins with one of the shared storage's other names, said with its own; else the path as it is. Takes `g`. */
 static char *without_alias(char *g)
 {
@@ -785,11 +798,20 @@ static void smaps_details(textbuf *t, u32 size, int prot)
 #endif
 
 /*
- * A loaded library's segments, as the kernel's maps has them: addresses of eight hex digits at least, as many as they take.
- * The app's own libraries are its APK's (/data/app/<package>-1/lib/<isa>/), and Android's own, which the runtime loads from
- * its root (libjavacore.so, libicuuc.so, libcrypto.so and the rest: mg_ld_load_runtime), the system's, where Android keeps
- * them. They were all named the app's: Zona (package 573) looks in maps for libraries in its folder that its APK does not
- * have, called Android's eight "EXTRA .SO FOUND", and was then served the same decoy video for every film.
+ * A loaded library's path, as Android has it: the app's own libraries are its APK's (/data/app/<package>-1/lib/<isa>/), and
+ * Android's own, which the runtime loads from its root (libjavacore.so, libicuuc.so, libcrypto.so and the rest:
+ * mg_ld_load_runtime), and the system's libraries, the system's, where Android keeps them. Malloc'd.
+ */
+char *mg_fs_lib_path(const char *name, bool system)
+{
+    return system ? mg_sprintf(G_SYSTEM_LIB "%s", name) : mg_sprintf("/data/app/%s-1/lib/" G_LIB_ISA "/%s", g_package, name);
+}
+
+/*
+ * A loaded library's segments, as the kernel's maps has them: addresses of eight hex digits at least, as many as they take,
+ * and the library's path (mg_fs_lib_path). They were all named the app's: Zona (package 573) looks in maps for libraries in
+ * its folder that its APK does not have, called Android's eight "EXTRA .SO FOUND", and was then served the same decoy video
+ * for every film.
  */
 static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user)
 {
@@ -797,20 +819,22 @@ static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned p
     textbuf *t = o->t;
     const ElfW(Phdr) *ph = (const ElfW(Phdr) *)phdr;
     const mg_lib *lib = NULL;
+    char *path;
     unsigned i;
     for (i = 0; i < phnum && !lib; i++)
         if (ph[i].p_type == PT_LOAD) lib = mg_ld_lib_of((const void *)(bias + (mg_addr)ph[i].p_vaddr));
+    path = mg_fs_lib_path(name, lib && mg_ld_lib_is_runtime(lib));
     for (i = 0; i < phnum; i++) {
         mg_addr lo, hi;
         if (ph[i].p_type != PT_LOAD) continue;
         lo = (mg_addr)MG_ALIGN_DOWN(ph[i].p_vaddr, MG_PAGE);
         hi = (mg_addr)MG_ALIGN_UP(ph[i].p_vaddr + ph[i].p_memsz, MG_PAGE);
-        tb_add(t, "%08llx-%08llx %c%c%cp %08llx 103:01 %u ", (unsigned long long)(bias + lo), (unsigned long long)(bias + hi), (ph[i].p_flags & PF_R) ? 'r' : '-',
-               (ph[i].p_flags & PF_W) ? 'w' : '-', (ph[i].p_flags & PF_X) ? 'x' : '-', (unsigned long long)MG_ALIGN_DOWN(ph[i].p_offset, MG_PAGE), 1000 + i);
-        if (lib && mg_ld_lib_is_runtime(lib)) tb_add(t, G_SYSTEM_LIB "%s\n", name);
-        else tb_add(t, "/data/app/%s-1/lib/" G_LIB_ISA "/%s\n", g_package, name);
+        tb_add(t, "%08llx-%08llx %c%c%cp %08llx 103:01 %u %s\n", (unsigned long long)(bias + lo), (unsigned long long)(bias + hi),
+               (ph[i].p_flags & PF_R) ? 'r' : '-', (ph[i].p_flags & PF_W) ? 'w' : '-', (ph[i].p_flags & PF_X) ? 'x' : '-',
+               (unsigned long long)MG_ALIGN_DOWN(ph[i].p_offset, MG_PAGE), 1000 + i, path);
         if (o->details) smaps_details(t, (u32)(hi - lo), (int)ph[i].p_flags);
     }
+    free(path);
     return 0;
 }
 
@@ -1089,14 +1113,42 @@ static char *synthetic(const char *g, size_t *size)
            reads VmHWM, and "failed to find: VmHWM" when it was not there (package 576). */
         static volatile u32 hwm_kb;
         u32 rss = (u32)(mg_mem_usage() >> 10), hwm;
+        char *comm = comm_name();
         if (rss > hwm_kb) hwm_kb = rss;
         hwm = hwm_kb > rss ? hwm_kb : rss;
-        tb_add(&t, "Name:\t%.15s\nState:\tR (running)\nTgid:\t4242\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
-                   "Gid:\t10100\t10100\t10100\t10100\n", process_name());
+        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
+                   "Gid:\t10100\t10100\t10100\t10100\n", comm);
+        free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
                    "VmLib:\t%8u kB\nVmPTE:\t%8u kB\nVmPMD:\t%8u kB\nVmSwap:\t%8u kB\nThreads:\t1\n",
                hwm, rss, 0u, 0u, hwm, rss, rss, 0u, 0u, rss, 136u, 20u, 0u, 0u, 0u, 0u);
+    } else if (!strcmp(g, "/proc/self/stat")) {
+        /*
+         * The process's line, the kernel's 52 fields: its number, its name in parentheses (the main thread's, as status
+         * says it), state, parent, group and session as getppid, getpgrp and getsid answer them, its processor time in
+         * ticks of 100 a second (all of it user time: Windows' count is one), its start after the boot, its sizes as
+         * status says them, and the executable's and the first stack's places: the code's span (startcode, endcode, and
+         * the data's and the heap's start after it), the first stack (startstack: argc, then argv, envp and the auxiliary
+         * vector, bionic/mg_libc_misc.c), argv's strings and envp's (none).
+         * Mir Pay's protection library (libgp.so) opens it as its first act, takes startstack for its way to the auxiliary
+         * vector and on to the linker's list of libraries (ld/mg_ld_debug.c), and read through null when the file was not
+         * there (package 759).
+         */
+        mg_addr code_lo = 0, code_hi = 0, stack = mg_bionic_initial_stack();
+        const char *arg0 = ((char **)(void *)(stack + sizeof(mg_addr)))[0];
+        mg_addr args_lo = (mg_addr)arg0, args_hi = args_lo + strlen(arg0) + 1;
+        u64 cpu = mg_process_cpu_ns() / 10000000ull, start = mg_time_process_start_ns() / 10000000ull;
+        u32 rss = (u32)(mg_mem_usage() >> 10);
+        char *comm = comm_name();
+        mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
+        tb_add(&t, "4242 (%s) R 1 4242 4242 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 1 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
+                   "%llu %llu %llu %llu %llu %llu %llu 0\n",
+               comm, (unsigned long long)cpu, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
+               (unsigned long long)(MG_GUEST_LP64 ? ~0ull : 0xFFFFFFFFull), (unsigned long long)code_lo, (unsigned long long)code_hi, (unsigned long long)stack,
+               (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
+               (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
+        free(comm);
     } else if (!strcmp(g, "/proc/stat")) {
         tb_add(&t, "cpu  100 0 100 10000 0 0 0 0 0 0\n");
         for (i = 0; i < cpus; i++) tb_add(&t, "cpu%d 100 0 100 10000 0 0 0 0 0 0\n", i);
@@ -1622,7 +1674,8 @@ int mg_fd_open_host(const char *host_path, int host_flags)
  * what the call gave, at most 3000 lines a run. What a library that checks the device it runs on looks at: Google Play
  * services' DroidGuard opens /proc/cpuinfo so (its calls by number, /sys/fs/selinux/enforce, are trace-syscalls'). Known
  * by the call's return address, which is the library's where its code calls the C library directly, as on a 32-bit ARM
- * host; a call from another function of this layer is not said.
+ * host; a call from another function of this layer is not said. Code that is no library's -- a protector's, which unpacks
+ * itself into memory of its own (Mir Pay's libgp.so) -- is "anonymous" (trace-files-anonymous), said by its address.
  */
 const char *megler_data_dir(void);
 const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base);
@@ -1648,7 +1701,12 @@ static void file_said(const char *what, const char *path, long result, const voi
     }
     if (!g_files_traced_n || !ret) return;
     mg_ld_symbol_at(ret, &lib, &sym, &base);
-    if (!lib) return;
+    /* (trace-files-anonymous: code of no library's -- a protector's, unpacked into memory of its own, as Mir Pay's is.) */
+    if (!lib) {
+        if (!mg_mmap_holds(ret)) return;          /* (the layer's own code: Megler's opens of the Android root) */
+        lib = "anonymous";
+        base = NULL;
+    }
     for (i = 0; i < g_files_traced_n; i++) {
         if (strncmp(lib, g_files_traced[i], strlen(g_files_traced[i]))) continue;
         err[0] = 0;

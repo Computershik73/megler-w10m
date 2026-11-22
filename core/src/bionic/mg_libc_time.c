@@ -717,6 +717,8 @@ void mg_time_init(void)
     g_tzset();
 }
 
+u64 mg_time_process_start_ns(void) { return g_process_start; }
+
 const mg_sym mg_tab_time[] = {
     MG_WRAP("time", g_time), MG_WRAP("gettimeofday", g_gettimeofday), MG_WRAP("clock_gettime", g_clock_gettime), MG_WRAP("clock_getcpuclockid", g_clock_getcpuclockid),
     MG_WRAP("clock_getres", g_clock_getres), MG_WRAP("nanosleep", g_nanosleep), MG_WRAP("clock_nanosleep", g_clock_nanosleep),
