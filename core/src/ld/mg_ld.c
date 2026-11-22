@@ -1717,6 +1717,11 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         out[n++] = l;
     }
     mg_lock_release(&g_lock);
+    /* (Its APK's directory, which only loads in this scope read, and its file: closed, as nothing loads there again.) */
+    if (scope < MG_LD_MAX_SCOPES && g_service_apk_ready[scope]) {
+        g_service_apk_ready[scope] = false;
+        mg_zip_close(&g_service_apks[scope]);
+    }
     for (i = 0; i < n; i++) {
         l = out[i];
         if (l->map) forget_code_range(l->map, l->map_size);

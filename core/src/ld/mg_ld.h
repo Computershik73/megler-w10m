@@ -44,9 +44,9 @@ struct mg_zip;
 bool mg_ld_add_apk(const char *path);
 /*
  * Service APK libraries and their dependencies are isolated from the client's; so are a module's, whose class loader has a
- * scope of its own (dvm/mg_dvm_art.c, child scopes: 16 on), from its APK.
+ * scope of its own (dvm/mg_dvm_art.c, child scopes: 32 on), from its APK.
  */
-#define MG_LD_MAX_SCOPES 64
+#define MG_LD_MAX_SCOPES 96
 bool mg_ld_add_service_apk(const char *path, int scope);
 int mg_ld_set_scope(int scope);
 int mg_ld_scope(void);

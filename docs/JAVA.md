@@ -5497,15 +5497,27 @@ seconds keeps it all, with a line naming them. The test app `isoproc` checks
 it: each of two renderers maps 4 MB, registers an exit function and a thread
 key, and starts four threads -- waiting for good, sleeping, in timed waits,
 spinning -- and each end stops them and gives it all back, and the app's own
-exit runs none of it.
+exit runs none of it; then twenty more processes are bound, asked and let go
+one after another, each a fresh one.
+
+On 0.1.0.769 Chrome ran its New Tab Page for the whole two and a half minutes
+it was given, where 765 ended in one: seven of its processes ended and gave
+back what they held (101 MB of library and 6 MB of mappings each that had
+loaded it), the next copy went where the last had been (77CF0000 three times),
+and no GPU context was lost. A third copy at once still found no room now and
+then ("no address space for 101 MB" four times; 351 MB free, its largest
+stretch 67 MB, 1347 MB committed): Chrome starts a spare renderer and utility
+processes beside its renderer, each with a libchrome.so of 101 MB, and the rest
+of the app -- Google Play services in it, the graphics -- leaves room for two.
 
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
 phone; an ended process's descriptors closed, its class scope given back for
-another (15 in all), and the memory its code took from the core's allocator
-(malloc) or that Java objects of its classes hold; a fault in its code ends
-the app, as before; its own copy's read-only pages are not shared with the browser's
+another (each process has one for good: 31 in all, 15 before, where Chrome
+started ten in its first two and a half minutes on 0.1.0.769), and the memory
+its code took from the core's allocator (malloc) or that Java objects of its
+classes hold; a fault in its code ends the app, as before; its own copy's read-only pages are not shared with the browser's
 (Android shares them through the file and the RELRO); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not

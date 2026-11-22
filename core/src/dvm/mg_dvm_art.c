@@ -78,10 +78,13 @@ static mg_jvalue get(mg_jobj *o, const char *name)
 }
 
 /*
- * Service APK loaders are explicit: they share platform classes, never a client's libraries. Scopes 1 to 15 are theirs (the
- * native linker keeps a service's APK by its scope, ld/mg_ld.c); 16 on are child scopes (below), whose loaders are kept here too.
+ * Service APK loaders are explicit: they share platform classes, never a client's libraries. Scopes 1 to 31 are theirs (the
+ * native linker keeps a service's APK by its scope, ld/mg_ld.c); 32 on are child scopes (below), whose loaders are kept here too.
+ * Each of the app's other processes is one of them for good, an ended one too (megler.Processes): Chrome 158 starts one for
+ * its renderer, a spare one and each utility process, and ends them as it goes -- ten in its first two and a half minutes on
+ * 0.1.0.769, where 15 were all there was.
  */
-#define SERVICE_SCOPES 16
+#define SERVICE_SCOPES 32
 #define MAX_SCOPES MG_LD_MAX_SCOPES
 static mg_jobj *g_service_loaders[MAX_SCOPES];
 static char *g_service_apks[SERVICE_SCOPES]; /* the APK each one opened, by the name the app knows it under */
@@ -348,7 +351,11 @@ static int service_scope_open(mg_jobj *loader, const char *path)
     for (scope = 1; scope < SERVICE_SCOPES && g_service_loaders[scope]; scope++);
     if (scope < SERVICE_SCOPES) g_service_loaders[scope] = loader;
     mg_dvm_unlock();
-    if (scope == SERVICE_SCOPES) { mg_dvm_throw("java/lang/IllegalStateException", "Too many service loaders"); return 0; }
+    if (scope == SERVICE_SCOPES) {
+        mg_err("dvm: no class scope left for another service loader or process of the app's (%d in all): %s", SERVICE_SCOPES - 1, path);
+        mg_dvm_throw("java/lang/IllegalStateException", "Too many service loaders");
+        return 0;
+    }
     host = mg_fs_host_path(path);
     if (!host || (added = mg_dvm_add_apk_scope(host, scope)) < 1 || !mg_ld_add_service_apk(host, scope)) {
         free(host);

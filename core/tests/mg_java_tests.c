@@ -6196,6 +6196,7 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: bound 0 again true", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: instance 0-again bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: new process for 0: pid-new=true; main bump=4", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: chain done 20 all-fresh=true", 0, 300) >= 0);
     CHECK(wait_line("I/IsoprocTest: done", 0, 60) >= 0);
     /*
      * Each ended process gave back what it held: its threads stopped (the four it made, and the one that _exited), its copy of
@@ -6204,8 +6205,8 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Three end: "1", "0" and "0" again, whose process held nothing; the first two in either order, the third maybe not before the app.) */
-        for (k = 0; k < 3 && given < 2; k++) {
+        /* (Twenty-three end: "1" and "0", which held all that, "0" again and the chain's, which held nothing.) */
+        for (k = 0; k < 30 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1, keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");
             if (at2 < 0 || !l) break;
