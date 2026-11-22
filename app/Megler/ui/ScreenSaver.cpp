@@ -107,8 +107,22 @@ void ScreenSaver::show(const std::string& why) {
     roomW_ = roomH_ = -1;
     shownAt_ = now;
     motion_ = screenSaver::Motion(uint32_t(now * 2654435761u) ^ 0x9E3779B9u);
-    build();
-    root_.Children().Append(layer_);
+    try {
+        build();
+        step_ = "the window";
+        root_.Children().Append(layer_);
+    } catch (const hresult_error& e) {
+        // (0.1.0.768: a z-index past XAML's million was refused, and the saver stood "up" with nothing of it shown.)
+        shown_ = false;
+        shellLog::write(format("screen saver: could not be shown, at %s (0x%08X %s)", step_, unsigned(e.code()), narrow(e.message()).c_str()));
+        try {
+            remove();
+        } catch (const hresult_error&) {
+        }
+        clock_.input(now);
+        if (changed_) changed_();
+        return;
+    }
     shownFrom_ = reportFrom_ = cpuNow();
     reports_ = 0;
     nextReport_ = now + 60000;
@@ -123,18 +137,27 @@ void ScreenSaver::dismiss(const std::string& why) {
     if (!shown_) return;
     shown_ = false;
     moving_ = false;
-    if (board_) board_.Stop();
     const uint64_t now = GetTickCount64();
     shellLog::write("screen saver: gone (" + why + ") after " + span(now - shownAt_) + format(", %d bounces; ", motion_.bounces()) +
                     cpuBetween(shownFrom_, cpuNow()));
     clock_.input(now);
-    if (held_) {
-        // The finger that took it away is still down: the layer stays, see-through and empty, so that what is under it is
-        // not touched by it, until it is lifted.
-        if (area_) area_.Background(brush(withAlpha(rgb(0x000000), 0)));
-        if (mark_) mark_.Visibility(Visibility::Collapsed);
-    } else {
-        remove();
+    try {
+        if (board_) board_.Stop();
+        if (held_) {
+            // The finger that took it away is still down: the layer stays, see-through and empty, so that what is under it
+            // is not touched by it, until it is lifted.
+            if (area_) area_.Background(brush(withAlpha(rgb(0x000000), 0)));
+            if (mark_) mark_.Visibility(Visibility::Collapsed);
+        } else {
+            remove();
+        }
+    } catch (const hresult_error& e) {
+        shellLog::write(format("screen saver: taking it away failed (0x%08X %s)", unsigned(e.code()), narrow(e.message()).c_str()));
+        try {
+            if (layer_) layer_.Visibility(Visibility::Collapsed);
+            remove();
+        } catch (const hresult_error&) {
+        }
     }
     if (changed_) changed_();
 }
@@ -158,20 +181,31 @@ void ScreenSaver::remove() {
 void ScreenSaver::build() {
     // A control, to have the keyboard's focus while it is up: a key that takes it away is its own, not the button's that had
     // the focus. Above every other child of the window's grid (a dialog that comes while it is up is put under it).
+    step_ = "the layer";
     layer_ = ContentControl();
     layer_.IsTabStop(true);
-    layer_.UseSystemFocusVisuals(false);
+    try {
+        layer_.UseSystemFocusVisuals(false);
+    } catch (const hresult_error&) {
+    }
     layer_.HorizontalAlignment(HorizontalAlignment::Stretch);
     layer_.VerticalAlignment(VerticalAlignment::Stretch);
     layer_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     layer_.VerticalContentAlignment(VerticalAlignment::Stretch);
     Grid::SetRowSpan(layer_, 3);
-    Canvas::SetZIndex(layer_, 1 << 20);
+    // (XAML refuses a z-index past a million, E_INVALIDARG: 0.1.0.768 asked for 2^20. Refused all the same, the layer is the
+    // grid's last child, above the rest but a dialog that comes after it.)
+    try {
+        Canvas::SetZIndex(layer_, 100000);
+    } catch (const hresult_error& e) {
+        shellLog::write(format("screen saver: its z-index was refused (0x%08X)", unsigned(e.code())));
+    }
 
     area_ = Grid();
     area_.Background(brush(rgb(0x000000)));
     colour_ = SolidColorBrush(rgb(screenSaver::colours[motion_.colour()]));
 
+    step_ = "the mark";
     // Megler's mark, as its tiles have it (Assets/make-assets.ps1): an M of round strokes with a dot under its middle, in a
     // square of 44, and the word beside it; all of it in the one colour, as the DVD logo was.
     mark_ = StackPanel();
@@ -211,12 +245,16 @@ void ScreenSaver::build() {
     area_.Children().Append(mark_);
     layer_.Content(area_);
 
+    step_ = "its events";
     // The room it has: the screen less the mark, known once both are laid out, and again when either changes (the phone's
     // bars gone, the window resized or turned).
-    area_.SizeChanged([this](auto&&, auto&&) { layout(); });
-    mark_.SizeChanged([this](auto&&, auto&&) { layout(); });
+    area_.SizeChanged([this](auto&&, auto&&) { guarded("its layout", [this] { layout(); }); });
+    mark_.SizeChanged([this](auto&&, auto&&) { guarded("its layout", [this] { layout(); }); });
     layer_.Loaded([this](auto&&, auto&&) {
-        if (layer_ && shown_) layer_.Focus(FocusState::Programmatic);
+        try {
+            if (layer_ && shown_) layer_.Focus(FocusState::Programmatic);
+        } catch (const hresult_error&) {
+        }
     });
 
     // What takes it away. A finger, a pen or a mouse button pressed: it is gone at once, and the layer keeps the pointer
@@ -226,7 +264,10 @@ void ScreenSaver::build() {
         if (!layer_ || !shown_) return;
         held_ = true;
         heldSince_ = GetTickCount64();
-        layer_.CapturePointer(e.Pointer());
+        try {
+            layer_.CapturePointer(e.Pointer());
+        } catch (const hresult_error&) {
+        }
         const PointerDeviceType type = e.Pointer().PointerDeviceType();
         dismiss(type == PointerDeviceType::Touch ? "a touch" : type == PointerDeviceType::Pen ? "the pen" : "a mouse button");
     });
@@ -259,6 +300,7 @@ void ScreenSaver::build() {
         dismiss("a key");
     });
 
+    step_ = "the storyboard";
     // The motion: the mark's transform animated from one edge to the next, which XAML runs on the compositor; at the end of
     // each stretch the UI thread gives it the next.
     board_ = Storyboard();
@@ -271,8 +313,21 @@ void ScreenSaver::build() {
     board_.Children().Append(animX_);
     board_.Children().Append(animY_);
     board_.Completed([this](auto&&, auto&&) {
-        if (shown_ && moving_) nextStretch();
+        if (shown_ && moving_) guarded("its next stretch", [this] { nextStretch(); });
     });
+}
+
+void ScreenSaver::guarded(const char* what, const std::function<void()>& work) {
+    // An exception out of an event handler of XAML's ends the app: a saver that cannot go on goes, and says why.
+    try {
+        work();
+    } catch (const hresult_error& e) {
+        shellLog::write(format("screen saver: %s failed (0x%08X %s)", what, unsigned(e.code()), narrow(e.message()).c_str()));
+        dismiss(std::string(what) + " failed");
+    } catch (const std::exception& e) {
+        shellLog::write(format("screen saver: %s failed (%s)", what, e.what()));
+        dismiss(std::string(what) + " failed");
+    }
 }
 
 void ScreenSaver::layout() {

@@ -64,6 +64,8 @@ private:
     void whereNow(double& x, double& y) const;
     /// The layer out of the window (once no finger that took the saver away is down on it).
     void remove();
+    /// `work` of an event handler's: what it throws said, and the saver taken away, rather than the app ended.
+    void guarded(const char* what, const std::function<void()>& work);
 
     winrt::Windows::UI::Xaml::Controls::Grid root_{nullptr};
     std::function<void()> changed_;
@@ -72,6 +74,7 @@ private:
     bool held_ = false;     // a finger (or a button) that took it away is still down on the layer
     uint64_t heldSince_ = 0;
     bool moving_ = false;   // the mark has been set off in this showing
+    const char* step_ = ""; // how far build() came, for the log when it fails
     uint64_t shownAt_ = 0;
     Cpu idleFrom_, shownFrom_, reportFrom_;
     uint64_t idleSampled_ = 0; // the clock's since() idleFrom_ was taken for
