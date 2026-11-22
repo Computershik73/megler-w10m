@@ -41,6 +41,8 @@ public final class PlatformInterfaces {
             case "android.content.pm.IPackageManager": return new Packages();
             case "android.app.IActivityManager": return new Activities();
             case "android.view.IWindowManager": return new Windows();
+            case "android.net.INetworkStatsService": return new NetStats();
+            case "android.net.INetworkStatsSession": return new NetStatsSession();
             case "android.app.INotificationManager": return new Notifications();
             case "com.android.internal.app.IBatteryStats": return new Battery();
             case "com.android.internal.app.procstats.IProcessStats": return new Processes();
@@ -310,6 +312,36 @@ public final class PlatformInterfaces {
         public android.content.res.Configuration getConfiguration() { return new android.content.res.Configuration(Screen.configuration()); }
         public void updatePersistentConfiguration(android.content.res.Configuration c) {
             if (c != null && !c.getLocales().isEmpty()) Look.setLocales(c.getLocales());
+        }
+    }
+
+    /**
+     * INetworkStatsService: the phone's data usage, as a statistics service with nothing counted answers -- a session whose
+     * summaries and histories are empty (Windows' own count of the phone's data is not read here). The service answered
+     * nothing: Android's Settings' Data usage, started by its intent, found no session (DataUsageController: "no stats
+     * session") and ended on the null it made of it.
+     */
+    public static final class NetStats {
+        public Object openSession() { return local("android.net.INetworkStatsSession"); }
+        public Object openSessionForUsageStats(int flags, String callingPackage) { return openSession(); }
+        public String[] getMobileIfaces() { return new String[0]; }
+    }
+    /** INetworkStatsSession: empty statistics (NetworkStats) and histories (Android 9's NetworkStatsHistory, of hour buckets). */
+    public static final class NetStatsSession {
+        public Object getSummaryForNetwork(Object template, long start, long end) { return new android.net.NetworkStats(android.os.SystemClock.elapsedRealtime(), 0); }
+        public Object getSummaryForAllUid(Object template, long start, long end, boolean includeTags) { return new android.net.NetworkStats(android.os.SystemClock.elapsedRealtime(), 0); }
+        public Object getHistoryForNetwork(Object template, int fields) { return history(); }
+        public Object getHistoryForUid(Object template, int uid, int set, int tag, int fields) { return history(); }
+        public Object getHistoryIntervalForUid(Object template, int uid, int set, int tag, int fields, long start, long end) { return history(); }
+        public int[] getRelevantUids() { return new int[0]; }
+        public void close() {}
+        private static Object history() {
+            try {
+                return Class.forName("android.net.NetworkStatsHistory").getConstructor(long.class).newInstance(3600000L);
+            } catch (ReflectiveOperationException e) {
+                android.util.Log.w("Megler", "platform: no NetworkStatsHistory: " + e);
+                return null;
+            }
         }
     }
 
