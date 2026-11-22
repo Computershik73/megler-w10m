@@ -35,6 +35,11 @@ public final class Looper {
             if (m == null) return;
             try {
                 m.target.dispatchMessage(m);
+            } catch (megler.Processes.Exited e) {
+                // One of the app's other processes called exit here and has ended (megler.Processes.exiting): the main thread,
+                // every process's here, goes on to its next message; another Looper's thread, that process's, ends with it.
+                android.util.Log.i("Looper", Thread.currentThread().getName() + ": " + e.getMessage());
+                if (!main) return;
             } catch (Throwable t) {
                 android.util.Log.e("Looper", "uncaught exception on " + Thread.currentThread().getName(), t);
                 if (main) throw t;

@@ -292,6 +292,11 @@ public final class AppRunner {
     static final class UncaughtLogging implements Thread.UncaughtExceptionHandler {
         volatile Throwable logged;
         public void uncaughtException(Thread t, Throwable e) {
+            // (a thread of one of the app's other processes that called exit on it: the process ended, and so does the thread)
+            if (e instanceof Processes.Exited && t != Looper.getMainLooper().getThread()) {
+                t.setUncaughtExceptionHandler(PROCESS_EXITED);
+                return;
+            }
             if (t != Looper.getMainLooper().getThread() && Native.thrownInService(e) != 0) {
                 t.setUncaughtExceptionHandler(SERVICE_THREAD_ENDS);
                 return;
@@ -300,6 +305,8 @@ public final class AppRunner {
             android.util.Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: " + Processes.own() + ", PID: " + android.os.Process.myPid(), e);
         }
     }
+    static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
+        android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
     static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) ->
         android.util.Log.e("Megler", Processes.threadsOf(Native.thrownInService(e)) + " thread " + t.getName() + " ended with an uncaught exception; on Android its process would, and the app goes on", e);
     static final class UncaughtLogger implements Thread.UncaughtExceptionHandler {

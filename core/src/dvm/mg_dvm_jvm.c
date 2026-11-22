@@ -81,6 +81,27 @@ static void JVM_Exit(i32 status)
     frames[0] = 0;
     mg_dvm_fault_frames(frames, sizeof(frames));
     mg_warn("java: Runtime.exit(%d)%s", (int)status, frames[0] ? frames : ", from no Java frame");
+    /*
+     * Code of one of the app's other processes (megler.Processes: a class scope of its own) ends that process alone, as Android
+     * ends only the process that calls exit: the framework forgets the process and throws Processes$Exited, which this returns
+     * with, pending, to unwind the thread that called it (Runtime.nativeExit throws it). Fennec's Gecko child processes call
+     * System.exit(0) as their service is destroyed, and the whole app ended with them (issue #32). Anything else it throws is
+     * no reason to stay: the app ends, as before.
+     */
+    if (mg_dvm_class_exists("megler/Processes")) {
+        mg_jvalue arg;
+        mg_jobj *e;
+        arg.j = 0;
+        arg.i = status;
+        if (mg_dvm_call_static("megler/Processes", "exiting", "(I)V", &arg, NULL) && !mg_dvm_pending()) {
+            /* the app's own process: it ends */
+        } else if ((e = mg_dvm_pending()) != NULL && mg_dvm_class_exists("megler/Processes$Exited")
+                   && mg_dvm_is_instance(e, mg_dvm_find_class("megler/Processes$Exited"))) {
+            return;
+        } else {
+            mg_dvm_clear_pending();
+        }
+    }
     ((void (*)(i32))libc("exit"))(status);
 }
 static void *JVM_FindLibraryEntry(void *handle, const char *name) { return ((void *(*)(void *, const char *))libc("dlsym"))(handle, name); }

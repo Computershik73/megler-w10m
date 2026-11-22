@@ -5868,14 +5868,15 @@ static void providers_line(char *out, size_t size, const char *who, const char *
  * /proc/self/cmdline, and has its process's Application, one made there; the other activity, of the other process,
  * answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
  * Each process has its own list of security providers, which its Application puts a provider of one name first in, as the
- * Google app's puts SslGuard. The app ends with its first activity.
+ * Google app's puts SslGuard. A process whose code calls System.exit, as Gecko's child processes do, ends alone (Exiting,
+ * in ":exiting"), and a component of it made later starts it again. The app ends with its first activity.
  */
 static int run_procs(void)
 {
     const bool far = g_procs_alias;
     const char *own = far ? "megler.test.procs:far" : "megler.test.procs", *other = far ? "megler.test.procs" : "megler.test.procs:far";
     char line[400], made[120];
-    int at = -1, tries, first, second;
+    int at = -1, tries, first, second, third;
     say("  the app is started %s", far ? "for another app's request for Far, its intent reaching FarAlias (Far's alias, in :far)" : "from its launcher (Main)");
     if (far) {
         expect_line("java: the app runs as the process megler.test.procs:far", &at, 120);
@@ -5953,13 +5954,32 @@ static int run_procs(void)
     CHECK(wait_line("E/Megler: starting megler.test.procs.Broken failed: process megler.test.procs:broken ended as its Application was made", second, 60) > second);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard Broken: 0 null", far ? "far" : "main");
     CHECK(wait_line(line, second, 60) > second);
+    /*
+     * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
+     * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
+     * ":exiting", its Application made again as the first of its process, which a start asking it to end ends too, with
+     * Process.killProcess of its own pid (Runtime.halt): its client hears it disconnected, and finishes.
+     */
+    third = wait_line("I/ProcsTest: exiting-service onDestroy in megler.test.procs:exiting", second, 60);
+    CHECK(third > second);
+    CHECK(wait_line("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)", third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s alive after :exiting ended", far ? "far" : "main");
+    CHECK(wait_line(line, third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s bound .Exiting", far ? "far" : "main");
+    CHECK(wait_line(line, third, 60) > third);
+    CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
+    CHECK(wait_line(line, third, 60) > third);
+    CHECK(count_lines("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)") == 2);
+    CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
+    CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
     CHECK(g_exited && g_status == 0);
     if (g_exited) say("  the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
     else say("  the app did not end with its first activity");
     CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
-    CHECK(count_lines("I/ProcsTest: application made in ") == 3);
+    CHECK(count_lines("I/ProcsTest: application made in ") == 5);
     if (far) CHECK(find_line("D/Megler: launch megler.test.procs.Far", 0) >= 0 && find_line("D/Megler: launch megler.test.procs.Far", 0) < find_line("D/Megler: launch megler.test.procs.Main", 0));
     else CHECK(find_line("the app runs as the process", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0);

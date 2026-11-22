@@ -5191,6 +5191,20 @@ as one of Google Play services' does, and the log says whose it was
 ("process com.facebook.lite:fbns's thread ..."; `megler.Processes.threadsOf`):
 it said "Google Play services' thread" for every scope.
 
+`System.exit`, `Runtime.exit` and `Runtime.halt` (so `Process.killProcess` of
+its own pid) called by the code of such a process end that process alone, as
+Android ends only the process that calls them: the core's `JVM_Exit`
+(`dvm/mg_dvm_jvm.c`) asks `Processes.exiting`, which ends the process
+(`Processes.end`: dead, so that the next component of it makes a fresh scope
+with an Application of its own; its services gone, without their
+`onDestroy`, their clients in other processes told `onServiceDisconnected`)
+and throws `Processes.Exited`, which unwinds the calling thread -- the main
+thread, every process's here, goes on past it in its `Looper` -- instead of
+ending the app. Fennec's Gecko child processes (`GeckoServiceChildProcess`)
+call `System.exit(0)` in their service's `onDestroy`, and the whole app ended
+with them (issue #32). The test app `procs` has such a service (`Exiting`, in
+`:exiting`). The threads the process started go on, as above.
+
 Each such process has a list of security providers of its own, as on Android,
 where `java.security.Security`'s list is the process's: what `insertProviderAt`,
 `addProvider` and `removeProvider` change, and what `getProviders`,
