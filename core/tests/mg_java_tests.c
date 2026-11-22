@@ -123,6 +123,7 @@
 #include "mg_wifi_standin.h"
 #include "mg_sensor_standin.h"
 #include "mg_bluetooth_standin.h"
+#include "mg_nfc_standin.h"
 #include "mg_codec_standin.h"
 #include "mg_gfx_standin.h"
 #include "mg_gfx_record.h"
@@ -888,6 +889,7 @@ static void find_host_fonts(void)
 }
 /* The Bluetooth app: it alone has a radio (the stand-in), so that the others still see a phone without one. */
 static bool g_bluetooth_app;
+static bool g_nfc_app;
 static volatile i32 g_exited;
 static int g_status;
 static char g_reason[1600];
@@ -1912,6 +1914,11 @@ static bool start(const char *apk, const char *android_root)
     if (g_bluetooth_app) {
         mg_bluetooth_standin_reset();
         cfg.bluetooth = *mg_bluetooth_standin();
+    }
+    /* An NFC controller that is on, reads tags and emulates cards, a tag and a reader at hand (mg_nfc_standin.c). */
+    if (g_nfc_app) {
+        mg_nfc_standin_reset();
+        cfg.nfc = *mg_nfc_standin();
     }
     /*
      * A microphone that hears a ramp (mic_start), and a SIM of the country the run's language and region are in, as a
@@ -5579,6 +5586,46 @@ static int run_bluetooth(void)
 }
 
 /*
+ * NFC (the test app nfc, on the stand-in for the shell's controller, mg_nfc_standin.c), as an app reads tags and emulates a
+ * card: the adapter and the features; NDEF records and messages written and read; the app's AID groups registered as its
+ * HostApduService's XML has them, the group of the category other turned on at once, and the reader's visit to it answered
+ * by the card -- a GET DATA later, by sendResponseApdu -- and an AID no service has answered 6A82; a tag in reader mode, its
+ * NDEF message, ISO-DEP's APDUs and NFC-A's frames, its leaving; a tag by foreground dispatch; the default payment service
+ * asked for and the reader's visit to it; a preferred service; the NFC settings.
+ */
+static int run_nfc(void)
+{
+    static const char *const steps[] = { "adapter", "ndef", "card-emulation", "hce-other", "reader", "foreground-dispatch", "default-payment", "preferred",
+                                         "settings" };
+    mg_nfc_standin_counts n;
+    char text[120];
+    int at = -1, i;
+    expect_line("I/NfcTest: onCreate", &at, 120);
+    for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        snprintf(text, sizeof(text), "I/NfcTest: %s ok", steps[i]);
+        expect_line(text, &at, 120);
+    }
+    snprintf(text, sizeof(text), "I/NfcTest: done ok=%d failed=0", (int)MG_COUNT(steps));
+    expect_line(text, &at, 60);
+    mg_nfc_standin_get(&n);
+    say("  the stand-in: readers %d on, %d off; %d transceives; %d groups registered; asked enabled %d, in front %d, disabled %d; settings %d; "
+        "the card answered %s", n.readers_on, n.readers_off, n.transceives, n.groups, n.enabled, n.foreground, n.disabled, n.settings, n.responses);
+    /* The card's answers: the loyalty card's SELECT, its GET DATA (later), an AID nobody has; the payment card's PPSE. */
+    CHECK(!strcmp(n.responses, "1:9000 1:CAFE9000 1:6A82 2:6F009000"));
+    CHECK(n.readers_on == 2 && n.readers_off == 2 && n.transceives == 4 && n.groups == 2);
+    /* (Enabled: the loyalty card as it was registered, the payment card made the default, both again as the preferred service is unset.) */
+    CHECK(n.enabled == 4 && n.foreground == 2 && n.disabled == 0 && n.settings == 1);
+    CHECK(find_line("nfc: the controller is on; it reads tags and cards; it emulates cards for the apps (host card emulation)", 0) >= 0);
+    CHECK(find_line("nfc: the app's AID group megler.test.nfc.Card#1 (payment) registered: 325041592E5359532E4444463031 A0000006581010", 0) >= 0);
+    CHECK(find_line("nfc: a tag held to the phone (7): NfcA IsoDep, its UID 04A1B2C3D4E5F6", 0) >= 0);
+    CHECK(find_line("I/Nfc: connection 1: the AID A0000000999999 is no service's of the app's", 0) >= 0);
+    CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
+    back_and_end("I/NfcTest: onDestroy", &at);
+    if (g_failed) say_app_lines("/NfcTest: ");
+    return g_failed;
+}
+
+/*
  * The phone's Wi-Fi (the test app wifi, on the stand-in for the shell's Wi-Fi, mg_wifi_standin.c), as an app and Google Play
  * services' network location in it use it: a scan asked for and its broadcast, its networks as ScanResults, a second scan no
  * sooner than three seconds after the first, two requests answered by one scan and its callback, the connection's network,
@@ -6482,6 +6529,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_camera_app = !strcmp(which, "camera");
     g_webview_app = !strcmp(which, "webview");
     g_bluetooth_app = !strcmp(which, "bluetooth");
+    g_nfc_app = !strcmp(which, "nfc");
     g_pickers_app = !strcmp(which, "pickers");
     g_webview_app = !strcmp(which, "webview");
     g_data_app = !strcmp(which, "data");
@@ -6611,6 +6659,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "screen")) run_screen();
         else if (!strcmp(which, "scroll")) run_scroll();
         else if (!strcmp(which, "bluetooth")) run_bluetooth();
+        else if (!strcmp(which, "nfc")) run_nfc();
         else if (!strcmp(which, "wifi")) run_wifi();
         else if (!strcmp(which, "pickers")) run_pickers();
         else if (!strcmp(which, "crossapp")) run_crossapp();

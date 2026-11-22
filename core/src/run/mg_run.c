@@ -20,6 +20,7 @@
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
 #include "mg_bluetooth.h"
+#include "mg_nfc.h"
 
 static megler_run_config g_config;
 static char *g_apk_path;
@@ -122,6 +123,8 @@ void mg_run_ended(int status, const char *reason)
     mg_sensors_end();
     /* Its Bluetooth scan stopped and its connections closed (run/mg_bluetooth.c). */
     mg_bluetooth_end();
+    /* Its tags no longer read, its transceives failed (run/mg_nfc.c). */
+    mg_nfc_end();
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
 }
@@ -827,6 +830,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_sensors_set_host(&g_config.sensors);
     /* The phone's Bluetooth LE radio, for its android.bluetooth (run/mg_bluetooth.c). */
     mg_bluetooth_set_host(&g_config.bluetooth);
+    /* The phone's NFC, for its android.nfc: tags read, card emulation (run/mg_nfc.c). */
+    mg_nfc_set_host(&g_config.nfc);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
 

@@ -7,7 +7,8 @@
 // location (android.hardware.location, .gps, .network), wherever the shell can
 // find the phone (megler.LocationNative). And a fingerprint sensor (android.hardware.fingerprint)
 // where Windows Hello can check the user (megler.Biometrics). And Bluetooth and Bluetooth LE
-// (android.hardware.bluetooth, .bluetooth_le) where the phone has a radio for LE's central side (megler.Bluetooth). And getSystemAvailableFeatures lists those same
+// (android.hardware.bluetooth, .bluetooth_le) where the phone has a radio for LE's central side (megler.Bluetooth). And NFC
+// (android.hardware.nfc, .nfc.any) and its host card emulation (.nfc.hce) where the phone has them (megler.Nfc). And getSystemAvailableFeatures lists those same
 // features and the OpenGL ES version, and getSystemSharedLibraryNames the legacy
 // Apache HTTP client and android.test.base, where both said nothing.
 // And getPackageInfo names the app's split APKs (splitNames, splitRevisionCodes),
@@ -298,6 +299,10 @@ public class PackageManager {
         if (name.equals(FEATURE_FINGERPRINT)) return megler.Biometrics.available() != megler.Biometrics.NONE;
         // Bluetooth, Low Energy's central side, where the shell has a radio for it (megler.Bluetooth): on or off, it is there.
         if (name.equals(FEATURE_BLUETOOTH) || name.equals(FEATURE_BLUETOOTH_LE)) return megler.Bluetooth.state() != megler.Bluetooth.RADIO_NONE;
+        // NFC where the phone has it (megler.Nfc: on or off, it is there), and host card emulation where the phone emulates
+        // cards for apps (Windows' SmartCardEmulator, docs/NFC.md). Mir Pay names both in its manifest.
+        if (name.equals(FEATURE_NFC) || name.equals(FEATURE_NFC_ANY)) return megler.Nfc.has();
+        if (name.equals(FEATURE_NFC_HOST_CARD_EMULATION)) return megler.Nfc.hasHce();
         return false;
     }
     /*

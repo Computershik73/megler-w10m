@@ -225,6 +225,9 @@ public final class AppRunner {
         android.app.ActivityThread.meglerInstrumentation().callApplicationOnCreate(app);
         Syncs.started();
         Installs.sweep(app);
+        // (the AID groups of its HostApduServices registered with the phone, as Android's NFC service registers an installed
+        // app's: megler.Nfc. Nothing for an app with none.)
+        Nfc.appStarted();
         Manifest.Component launcher = Manifest.activity(activityClass);
         Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         // started through the launcher's alias, the activity's component is the alias (Android compares that, not the class, when
@@ -703,6 +706,9 @@ public final class AppRunner {
         // Android's screens about the Bluetooth radio (BluetoothAdapter.ACTION_REQUEST_ENABLE and the like): the phone's
         // Bluetooth settings, the result as the radio turns out (megler.Bluetooth.request).
         if (Bluetooth.request(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // Android's screens about NFC: the default payment service's dialog (CardEmulation.ACTION_CHANGE_DEFAULT: the phone's
+        // own question), the NFC and tap-to-pay settings (megler.Nfc.request).
+        if (Nfc.request(from instanceof Activity ? (Activity) from : top(), i, request)) return;
         // A link, an address, a file of a type, for no package (megler.Resolver): the activity of this app's or of another
         // app's that takes it, as Android resolves it -- a web link to the apps approved for its domain, else to the browser
         // --, or "Open with" where several do. Nothing taking it, it goes on below as before.
