@@ -1337,6 +1337,40 @@ bool mg_egl_keyed_mutex(void *mutex, bool acquire)
     return mg_host_keyed_mutex(mutex, acquire, acquire ? 1000 : 0);
 }
 
+/*
+ * Taken back by ANGLE's device once the shell has copied a frame out of the texture, for the app to draw its next frame
+ * there: acquired, and the calling thread's context made current again where it was, inside ANGLE (none in between), so
+ * that ANGLE binds its framebuffer to the device afresh at the next draw. Direct3D unbinds a texture from the device's
+ * output when its keyed mutex is let go of, and ANGLE keeps what it has bound (StateManager11) and binds again only for a
+ * framebuffer it sees change: an app that draws each frame straight into its window -- no framebuffer object bound and
+ * unbound between -- had its first frame, and after the shell's first copy only its clears, which name their target
+ * (ClearRenderTargetView), while every draw went nowhere. Unciv showed its clear colour alone (issue #26), DevilutionX black
+ * (#41), as soon as the shell composed their windows; composed here the mutex is never let go of, and they drew. The
+ * thread's surfaces and turns as Megler keeps them are as they were: ANGLE alone is told, with its own eglMakeCurrent.
+ */
+bool mg_egl_keyed_mutex_back(void *mutex)
+{
+    typedef EGLDisplay (*fn_current_display)(void);
+    fn_make_current make = A(fn_make_current, "eglMakeCurrent");
+    fn_current_surface surface = A(fn_current_surface, "eglGetCurrentSurface");
+    fn_current_ctx context = A(fn_current_ctx, "eglGetCurrentContext");
+    fn_current_display display = A(fn_current_display, "eglGetCurrentDisplay");
+    EGLDisplay d;
+    EGLContext ctx;
+    EGLSurface draw, read;
+    const bool held = mg_egl_keyed_mutex(mutex, true);
+    if (!make || !surface || !context || !display) return held;
+    ctx = context();
+    d = display();
+    if (!ctx || !d) return held;
+    draw = surface(EGL_DRAW);
+    read = surface(EGL_READ);
+    if (!make(d, NULL, NULL, NULL) || !make(d, draw, read, ctx))
+        mg_note_once("egl: the context could not be made current again after the shell's copy (EGL error 0x%x): its next frame may go nowhere",
+                     (unsigned)(A(fn_get_error, "eglGetError") ? A(fn_get_error, "eglGetError")() : 0));
+    return held;
+}
+
 void *mg_egl_surface_mutex(void *d, void *surface)
 {
     typedef EGLBoolean (*fn_pointer)(EGLDisplay, EGLSurface, EGLint, void **);

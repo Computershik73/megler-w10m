@@ -1094,15 +1094,28 @@ composed there and nothing is read back, neither the frames nor the views:
   since the app's other threads draw on it meanwhile), and keeps it, as an
   Android app's pbuffer is simply its own; a swap that hands a frame to the
   shell releases it for the call, the shell copies holding it (`AcquireSync`,
-  `ReleaseSync`), and the core takes it back before the app draws again.
+  `ReleaseSync`), and the core takes it back before the app draws again
+  (`mg_egl_keyed_mutex_back`) -- and has ANGLE bind its framebuffer to the
+  device afresh, by making the thread's context current again inside ANGLE:
+  Direct3D unbinds the texture from the device's output as its mutex is
+  released, and ANGLE, which keeps what it has bound, binds again only when a
+  framebuffer is bound or the context made current. An app that draws every
+  frame straight into its window, no framebuffer object between, had its first
+  frame and then only its clears (`ClearRenderTargetView` names its target),
+  its draws going nowhere: Unciv showed its clear colour, DevilutionX black
+  (issues #26, #41), on a PC with the shell composing.
 - Tests: under qemu the Java test app `gl` runs twice, once with a test shell
   that composes from what the core hands it (the GL stand-in's surfaces by
   their "share handles"), once with a shell that refuses frames, the core
   composing; the same picture checks hold for both. The stand-in's surfaces
   have keyed mutexes as ANGLE's do and drop what is done without one held, and
+  a draw into a surface whose mutex the core let go of since its context was
+  made current on it (Direct3D's unbinding), and
   the test shell takes it before it copies a frame. On the PC's graphics
   processor a second Direct3D device stands for ANGLE's (`mg_gfx_windows.cpp`),
-  its texture shared plainly and then with a keyed mutex.
+  its texture shared plainly and then with a keyed mutex. And on ANGLE itself
+  (`mg_angle_windows.c`, `tools/build-tests.sh win`): a pbuffer's next frame
+  after its mutex was let go of and taken back as the core takes it.
 
 **Surfaces over the window.** Android orders a `SurfaceView`'s surface by its
 sublayer: under the window (the default), under it but over those

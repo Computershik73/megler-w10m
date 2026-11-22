@@ -93,6 +93,12 @@ const char *mg_egl_gles(void);
  */
 void *mg_egl_surface_mutex(void *display, void *surface);
 bool mg_egl_keyed_mutex(void *mutex, bool acquire);
+/*
+ * The mutex of the pbuffer the calling thread draws into taken back after the shell's copy, the thread's context current
+ * on it: acquired, and ANGLE made to bind the context's framebuffer to its device again (Direct3D unbound the texture when
+ * the mutex was let go of). False: the mutex was not had.
+ */
+bool mg_egl_keyed_mutex_back(void *mutex);
 
 /*
  * Around a wait inside a call of EGL's that makes no call of EGL or OpenGL ES itself -- a swap's pacing, the shell taking
