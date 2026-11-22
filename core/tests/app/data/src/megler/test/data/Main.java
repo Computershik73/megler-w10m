@@ -2505,6 +2505,7 @@ public class Main extends Activity {
         screenBrightness();
         fragmentStateKept();
         wifiConfigurationNew();
+        telephonyDefault();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -13038,6 +13039,19 @@ public class Main extends Activity {
             c.allowedKeyManagement.clear();
             detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement;
             return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+        });
+    }
+
+    /*
+     * Android's hidden TelephonyManager.getDefault: a telephony manager, as the application's context gives it, with the
+     * phone's SIM slots (Android's Settings' SIM cards asks it).
+     */
+    private void telephonyDefault() {
+        step("telephony-default", () -> {
+            android.telephony.TelephonyManager t = (android.telephony.TelephonyManager) android.telephony.TelephonyManager.class.getMethod("getDefault").invoke(null);
+            int slots = t != null ? (Integer) android.telephony.TelephonyManager.class.getMethod("getPhoneCount").invoke(t) : -1;
+            detail = "manager " + (t != null) + ", slots " + slots;
+            return t != null && slots >= 1;
         });
     }
 
