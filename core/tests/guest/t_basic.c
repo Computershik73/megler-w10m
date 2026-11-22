@@ -2798,6 +2798,10 @@ int t_link_map_walk(void)
             if (!strcmp(strs + syms[chain].name, "getpid") && syms[chain].shndx) fn = (int (*)(void))(size_t)(libc->addr + syms[chain].value);
         if (!fn) return 12;
         if (fn() != getpid()) return 13;
+        /* dladdr names the function's library and the function, as Android's does for libc's. */
+        if (!dladdr((const void *)fn, &info) || !info.fname || !strrchr(info.fname, '/') || strcmp(strrchr(info.fname, '/'), "/libc.so") ||
+            !info.sname || strcmp(info.sname, "getpid") || info.saddr != (void *)fn || (t_word)(size_t)info.fbase != libc->addr)
+            return 14;
     }
     return 0;
 }

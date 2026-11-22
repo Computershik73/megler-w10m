@@ -203,10 +203,14 @@ public final class AppRunner {
         Manifest.Component first = request != null && !request.startsWith(PlaySplits.MARKER) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         installClassLoader();
+        ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
         installComponentFactory();
         ContextImpl base = ContextImpl.app();
+        // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:
+        // ActivityThread.mBoundApplication and its LoadedApk, which code reads by reflection and JNI (android.app.LoadedApk).
+        android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
         // As Android's handleBindApplication, before the app's code can make anything of TLS: its network security configuration.
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its
@@ -231,6 +235,7 @@ public final class AppRunner {
             sMakingApplication = false;
         }
         if (sApp != app) processApplication(app);       // (an Instrumentation of the app's own that made it by itself)
+        android.app.ActivityThread.meglerApplicationAttached(app);
         installProviders(app);
         // (and the provider of the files picked or taken for the app, megler.Pickers: links to them kept from an earlier run work)
         Pickers.install();
@@ -334,28 +339,58 @@ public final class AppRunner {
         }
     }
 
-    private static void installProviders(Application app) {
-        /* as ActivityThread: providers with a higher initOrder first (Reddit builds its object graph in one that the startup
-           initializers then wait for), the rest in manifest order */
+    /**
+     * The app's content providers as Android's handleBindApplication is given them (ActivityThread's mBoundApplication.providers,
+     * ActivityThread.meglerBind): higher initOrder first (Reddit builds its object graph in one that the startup initializers then
+     * wait for), the rest in manifest order, each described as installProvider has it.
+     */
+    private static java.util.List<ProviderInfo> providerInfos() {
         java.util.ArrayList<Manifest.Component> ordered = new java.util.ArrayList<>(Manifest.providers);
         java.util.Collections.sort(ordered, (x, y) -> Integer.compare(y.initOrder, x.initOrder));
+        java.util.ArrayList<ProviderInfo> list = new java.util.ArrayList<>();
         for (Manifest.Component p : ordered) {
-            if (!p.enabled) continue;
+            ProviderInfo info = new ProviderInfo();
+            info.name = p.name; info.authority = p.authorities; info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
+            info.splitName = p.split;
+            info.initOrder = p.initOrder;
+            info.applicationInfo = android.content.pm.ApplicationInfo.self();
+            // As the manifest says them: android:readPermission and writePermission, else android:permission for both
+            // (Android's SearchIndexablesProvider refuses to start without READ_SEARCH_INDEXABLES there).
+            info.readPermission = p.readPermission != null ? p.readPermission : p.permission;
+            info.writePermission = p.writePermission != null ? p.writePermission : p.permission;
+            list.add(info);
+        }
+        return list;
+    }
+
+    /*
+     * As handleBindApplication, once the Application is made and attached: the providers mBoundApplication holds then, which
+     * the app may have changed meanwhile. An app whose classes a protection loads only later takes them out in its
+     * attachBaseContext and installs them itself, through ActivityThread.installContentProviders, once its classes are there
+     * (Mir Pay's protection asks for that method from its attachBaseContext).
+     */
+    private static void installProviders(Application app) {
+        java.util.List<ProviderInfo> list = android.app.ActivityThread.meglerBoundProviders();
+        if (list != null && !list.isEmpty()) installProviders(app, new java.util.ArrayList<>(list));
+    }
+
+    /**
+     * As ActivityThread.installContentProviders: each provider made by the app's component factory and attached, in the
+     * order given. One of an isolated split's is made by the split's class loader, on the split's context, as installProvider
+     * makes it; one the manifest does not name, by the context's class loader.
+     */
+    public static void installProviders(Context context, java.util.List<ProviderInfo> providers) {
+        for (ProviderInfo info : providers) {
+            if (info == null || info.name == null) continue;
+            Manifest.Component p = null;
+            for (Manifest.Component c : Manifest.providers) if (info.name.equals(c.name)) { p = c; break; }
+            if (p != null && !p.enabled) continue;
             try {
-                // (one of an isolated split's: made by the split's class loader, on the split's context, as installProvider makes it)
-                ContentProvider cp = sFactory.instantiateProvider(Splits.loaderOf(p), p.name);
-                ProviderInfo info = new ProviderInfo();
-                info.name = p.name; info.authority = p.authorities; info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
-                info.splitName = p.split;
-                info.applicationInfo = app.getApplicationInfo();
-                // As the manifest says them: android:readPermission and writePermission, else android:permission for both
-                // (Android's SearchIndexablesProvider refuses to start without READ_SEARCH_INDEXABLES there).
-                info.readPermission = p.readPermission != null ? p.readPermission : p.permission;
-                info.writePermission = p.writePermission != null ? p.writePermission : p.permission;
-                cp.attachInfo(Splits.contextOf(app, p), info);
-                ContentResolver.register(p.authorities, cp);
+                ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
+                cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
+                ContentResolver.register(info.authority, cp);
             } catch (Throwable t) {
-                android.util.Log.w("Megler", "content provider " + p.name + " did not start", t);
+                android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
             }
         }
     }

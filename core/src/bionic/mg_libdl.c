@@ -291,7 +291,8 @@ static int g_dladdr(const void *addr, g_dl_info *info)
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
     sym = mg_ld_symbol_at(addr, &lib, &sym_addr, &base);
-    if (!lib) return 0;
+    /* (A system function: libc.so's, as Android's dladdr names it -- ld/mg_ld_debug.c.) */
+    if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) return 0;
     info->dli_fname = lib;
     info->dli_fbase = base;
     info->dli_sname = sym;

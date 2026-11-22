@@ -172,6 +172,12 @@
          Google Play services in the app finds the phone's location from.
          Windows asks nothing for it. -->
     <DeviceCapability Name="wiFiControl" />
+    <!-- The phone's NFC for an Android app's android.nfc (player/NfcHost.cpp,
+         docs/NFC.md): Android's NFC permission. Windows gives the NDEF messages
+         of tags (Windows.Networking.Proximity's ProximityDevice) only to a
+         package with this; the NFC smart card reader and the card emulator
+         need none. Windows asks nothing for it. -->
+    <DeviceCapability Name="proximity" />
     <!-- The Bluetooth and Wi-Fi radios turned on and off for an Android app's
          BluetoothAdapter.enable and disable and WifiManager.setWifiEnabled, and
          for Android's own Settings (player/BluetoothHost.cpp, WifiHost.cpp:

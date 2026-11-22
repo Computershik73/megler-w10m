@@ -15,6 +15,10 @@
 // Everything else is the original's, unchanged.
 // And getPackageManager, the package manager's hidden interface as AppGlobals gives it, which an app of the platform's own
 // (Android's Settings) calls.
+// And in mBoundApplication (AppBindData) and mPackages, which hold the package's LoadedApk (overlaid) from the moment the
+// process is bound, before the Application is made, with peekPackageInfo and getPackageInfoNoCheck answering from them:
+// Mir Pay's protection library reads mBoundApplication.info.mClassLoader through JNI in its JNI_OnLoad, from
+// attachBaseContext, and without the field its JNI_OnLoad answered -1206 (0.1.0.766).
 package android.app;
 
 /** The hidden ActivityThread apps reach by reflection for the process's Application (ActivityThread.currentApplication() and
@@ -31,6 +35,94 @@ public final class ActivityThread {
     /** Android's: the process's Instrumentation, which the app's Application and activities are made and called through.
      *  An app may put its own here; whoever makes or calls one takes what is here at that moment (meglerInstrumentation). */
     Instrumentation mInstrumentation = sPlatformInstrumentation;
+    /** Android's: what the process was bound to run (handleBindApplication), the package's LoadedApk in its info; set by
+     *  meglerBind before the app's Application is made. */
+    AppBindData mBoundApplication;
+    /** Android's: the LoadedApk of each package the process has code of, by package name (here the app's own). */
+    final android.util.ArrayMap<String, java.lang.ref.WeakReference<LoadedApk>> mPackages = new android.util.ArrayMap<>();
+    /** Android's: the same for packages only the resources of which it has (none here). */
+    final android.util.ArrayMap<String, java.lang.ref.WeakReference<LoadedApk>> mResourcePackages = new android.util.ArrayMap<>();
+    /* Megler: the base context the app's Application is attached to (meglerBind), whose Application.mLoadedApk is the package's. */
+    private android.content.Context mBoundContext;
+
+    /** Android's: what handleBindApplication was given and made for the process. Megler fills what it has (meglerBind). */
+    static final class AppBindData {
+        AppBindData() {}
+        LoadedApk info;
+        String processName;
+        android.content.pm.ApplicationInfo appInfo;
+        java.util.List<android.content.pm.ProviderInfo> providers;
+        android.content.ComponentName instrumentationName;
+        android.os.Bundle instrumentationArgs;
+        int debugMode;
+        boolean enableBinderTracking;
+        boolean trackAllocation;
+        boolean restrictedBackupMode;
+        boolean persistent;
+        android.content.res.Configuration config;
+        String buildSerial;
+        ProfilerInfo initProfilerInfo;
+        long[] disabledCompatChanges;
+        long startRequestedElapsedTime;
+        long startRequestedUptime;
+        @Override public String toString() { return "AppBindData{appInfo=" + appInfo + "}"; }
+    }
+
+    /**
+     * Megler: the process is bound to the app's package, as Android's handleBindApplication binds it before the Application is
+     * made: mBoundApplication with the package's LoadedApk (its directories, the class loader before and after the component
+     * factory, the base context's Resources), in mPackages too. megler.AppRunner calls it once its class loader and factory
+     * are made.
+     */
+    public static void meglerBind(android.content.pm.ApplicationInfo ai, String processName, ClassLoader defaultLoader, ClassLoader loader, AppComponentFactory factory,
+            android.content.Context base, java.util.List<android.content.pm.ProviderInfo> providers) {
+        ActivityThread t = sCurrentActivityThread;
+        android.content.res.Resources res = null;
+        try { res = base.getResources(); } catch (RuntimeException e) { android.util.Log.w("Megler", "the package's Resources for its LoadedApk: " + e); }
+        LoadedApk info = new LoadedApk(t, ai, defaultLoader, loader, factory, res);
+        AppBindData data = new AppBindData();
+        data.info = info;
+        data.processName = processName;
+        data.appInfo = ai;
+        data.providers = providers;
+        data.config = res != null ? res.getConfiguration() : null;
+        data.buildSerial = android.os.Build.UNKNOWN;
+        data.startRequestedElapsedTime = android.os.SystemClock.elapsedRealtime();
+        data.startRequestedUptime = android.os.SystemClock.uptimeMillis();
+        synchronized (t.mPackages) { t.mPackages.put(ai.packageName, new java.lang.ref.WeakReference<>(info)); }
+        t.mBoundContext = base;
+        t.mBoundApplication = data;
+    }
+    /** Megler: the providers mBoundApplication holds now, which megler.AppRunner installs once the Application is made and
+     *  attached, as handleBindApplication does: the app may have changed them meanwhile. */
+    public static java.util.List<android.content.pm.ProviderInfo> meglerBoundProviders() {
+        AppBindData data = sCurrentActivityThread.mBoundApplication;
+        return data != null ? data.providers : null;
+    }
+    /** Android's, which apps call by reflection and JNI (Mir Pay's protection asks for it from its attachBaseContext): the
+     *  providers given, made and attached in `context`'s package (megler.AppRunner). */
+    private void installContentProviders(android.content.Context context, java.util.List<android.content.pm.ProviderInfo> providers) {
+        if (providers != null) megler.AppRunner.installProviders(context, providers);
+    }
+    /** Megler: the app's Application has been made and attached (megler.AppRunner): its LoadedApk keeps it, as makeApplication. */
+    public static void meglerApplicationAttached(Application app) {
+        AppBindData data = sCurrentActivityThread.mBoundApplication;
+        if (data != null && data.info != null) data.info.meglerApplicationMade(app);
+    }
+    /** Megler: the LoadedApk of the package `base` is the base context of (Application.attach's mLoadedApk), null for another. */
+    static LoadedApk meglerPackageInfoOf(android.content.Context base) {
+        ActivityThread t = sCurrentActivityThread;
+        AppBindData data = t.mBoundApplication;
+        return data != null && base != null && base == t.mBoundContext ? data.info : null;
+    }
+    /** Android's: the LoadedApk of a package the process has code of (here the app's own, else null). */
+    public final LoadedApk peekPackageInfo(String packageName, boolean includeCode) {
+        java.lang.ref.WeakReference<LoadedApk> ref;
+        synchronized (mPackages) { ref = (includeCode ? mPackages : mResourcePackages).get(packageName); }
+        return ref != null ? ref.get() : null;
+    }
+    /** Android's: the LoadedApk for an ApplicationInfo; the process's own package is the one it has (no other is made here). */
+    public final LoadedApk getPackageInfoNoCheck(android.content.pm.ApplicationInfo ai) { return ai != null ? peekPackageInfo(ai.packageName, true) : null; }
 
     public static ActivityThread currentActivityThread() { return sCurrentActivityThread; }
     public static Application currentApplication() { ActivityThread t = sCurrentActivityThread; return t != null ? t.mInitialApplication : null; }
@@ -111,7 +203,6 @@ public final class ActivityThread {
     public android.app.ActivityThread.ActivityClientRecord getActivityClient(android.os.IBinder p0) { return null; }
     public java.util.concurrent.Executor getExecutor() { return null; }
     public android.app.Activity getLastCreatedActivity() { return null; }
-    public android.app.LoadedApk getPackageInfoNoCheck(android.content.pm.ApplicationInfo p0) { return null; }
     public java.lang.String getProfileFilePath() { return null; }
     public android.content.Context getSystemUiContext() { return null; }
     public android.content.Context getSystemUiContext(int p0) { return null; }
@@ -138,7 +229,6 @@ public final class ActivityThread {
     public boolean isInDensityCompatMode() { return false; }
     public boolean isProfiling() { return false; }
     public void onNewSceneTransitionInfo(android.os.IBinder p0, android.app.ActivityOptions.SceneTransitionInfo p1) {}
-    public android.app.LoadedApk peekPackageInfo(java.lang.String p0, boolean p1) { return null; }
     public void performRestartActivity(android.app.ActivityThread.ActivityClientRecord p0, boolean p1) {}
     public boolean performResumeActivity(android.app.ActivityThread.ActivityClientRecord p0, boolean p1, java.lang.String p2) { return false; }
     public void registerSplashScreenManager(android.window.SplashScreen.SplashScreenManagerGlobal p0) {}

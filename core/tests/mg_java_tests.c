@@ -4430,6 +4430,9 @@ static int run_data(void)
                                          /* And the process's Application through ActivityThread's hidden fields, on a thread of the Application's
                                             own while it is created, as Tuya Smart's library loader asks, and afterwards. */
                                          "activity-thread-application",
+                                         /* And its hidden mBoundApplication with the package's LoadedApk (class loader, package, directories,
+                                            Application), as Mir Pay's protection library reads it through JNI from attachBaseContext. */
+                                         "activity-thread-bound-application",
                                          /* And its Instrumentation in the hidden mInstrumentation, which TikTok Lite's "mini" app replaces. */
                                          "activity-thread-instrumentation",
                                          /* And the hidden ServiceManager, the platform's services each a binder that refuses every

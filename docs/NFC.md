@@ -124,13 +124,21 @@ several apps could not say which app a group was.
 
 So the shell's part is:
 
-1. **Manifest** (`core/src/appx/mg_appx_manifest.c`, the per-app package): the
-   device capability `proximity` and the capability `sharedUserCertificates` for
-   an APK whose manifest asks for `android.permission.NFC`; and, for one with a
-   service that takes `android.nfc.cardemulation.action.HOST_APDU_SERVICE`, the
-   background task extension (`windows.backgroundTasks`, no `EntryPoint`, `Task
-   Type="systemEvent"`). Megler's own package declares `proximity` for apps run
-   in it (reading tags; no card emulation there).
+1. **Manifest**: the device capability `proximity` in Megler's
+   `Package.appxmanifest`, and in an app's own package for an APK that asks for
+   `android.permission.NFC` (or Android 11's `NFC_PREFERRED_PAYMENT_INFO`;
+   `core/src/appx/mg_appx_manifest.c`, `MEGLER_APPX_CAP_NFC`). Windows gives
+   the `ProximityDevice` (NDEF) only to a package with it; on the HP Elite x3
+   the NFC smart card reader and the `SmartCardEmulator` came to a package
+   without it (0.1.0.764). With it (0.1.0.766: Megler and all 62 app packages
+   installed and updated by Update All) Mir Pay's package has all three: "a
+   proximity device (NDEF); a smart card reader of the kind Nfc, NXP PN547 NFC
+   I2C Transport Driver\SmardCardReader; card emulation for apps (host card
+   emulation)". The background task needs nothing in the manifest:
+   a task run in the app's own process is not declared there (Microsoft, "Create
+   and register an in-process background task"); the shell asks
+   `BackgroundExecutionManager.RequestAccessAsync` (after `RemoveAccess`, which
+   Windows wants after each update of the app) before registering it.
 2. **`player/NfcHost.cpp`** (C++/WinRT, on a worker thread in the
    multithreaded apartment, as `BluetoothHost.cpp`): the host's calls; on the
    first `register_group`, `GetAppletIdGroupRegistrationsAsync`, a group
@@ -176,15 +184,54 @@ library imports nothing and finds the process's libraries itself, through
 executable's `DT_DEBUG` and r_debug's `link_map` list (`ld/mg_ld_debug.c`;
 docs/ARCHITECTURE.md, "The executable and the linker's list"). With those answered as on
 Android it unpacks its code (420 KB, its strings encrypted too), links it
-against the list and runs it; that code's `JNI_OnLoad` then answers 1206, an
-error of its own -- under qemu having opened no file and made no system call --
-and the app ends with "Bad JNI version returned from JNI_OnLoad": so under qemu
-and so on the HP Elite x3 with package 764, 27 ms after `libgp.so` was loaded. Why is not known:
-it may want a library Android's zygote has loaded that the list lacks
-(`libart.so`, `libandroid_runtime.so`, the linker), or find Megler's system
-image unlike a real `libc.so`. Under qemu its own system calls would go to
-Linux, not to Megler, as the unpacked code's `svc` are no library's and are not
-patched; the phone ends the same way.
+against the list and runs it. That code's `JNI_OnLoad` (the protection's: the
+Application is `ProtectedMirApplication`, the component factory
+`ProtectedAppComponentFactory`) first takes, through JNI,
+`ActivityThread.currentActivityThread().mBoundApplication.info.mClassLoader`
+and asks it for a class of its own, then the `LoadedApk`'s string fields
+(`mPackageName` and the directories). Megler's `ActivityThread` had no
+`mBoundApplication` and its `LoadedApk` was an empty stand-in: `GetFieldID`
+threw, the code stopped, and the routine that would report its error found no
+class to report through and answered 1206 -- "Bad JNI version returned from
+JNI_OnLoad", under qemu and on the HP Elite x3 (packages 764 and 766). Now the
+process is bound as Android's `handleBindApplication` binds it
+(`ActivityThread.meglerBind`, from `megler.AppRunner` before the Application is
+made): `mBoundApplication` (`AppBindData`: the package's `LoadedApk`, the
+process name, the `ApplicationInfo`, the providers), `mPackages`,
+`peekPackageInfo`, `getPackageInfoNoCheck`, and a `LoadedApk`
+(`android/app/LoadedApk.java`, overlaid) with Android's fields and getters:
+the directories, the class loader before and after the component factory, the
+Resources, the Application once made; `Application.mLoadedApk` as `attach`
+sets it. Under qemu `JNI_OnLoad` then succeeds and the app goes on to its
+Application's `onCreate`. The runtime now says in the log the exception a
+failing `JNI_OnLoad` left pending (`mg_dvm_jvm.c`, `JVM_NativeLoad`), which
+trace-exceptions does not see.
+
+In its `attachBaseContext` the protection also asks, through JNI, for
+`ActivityThread.installContentProviders(Context, List)`, Android's private
+method, by which such protections install the app's providers themselves once
+their classes are loaded, having taken them out of `mBoundApplication.providers`
+(it threw NoSuchMethodError, and Megler went on to make the providers, whose
+classes were not there yet). Now `mBoundApplication.providers` holds the app's
+providers, `megler.AppRunner` installs what that list holds once the
+Application is made, as `handleBindApplication` does (none, when the app took
+them out), and `installContentProviders` installs the ones given. Mir Pay does
+take them out: under qemu no provider of its is made before its `onCreate`
+(before, Megler tried to make each, and none of their classes was there yet).
+
+Next, under qemu, its `onCreate` (native `kH`) reads a list that `JNI_OnLoad`
+should have built from the executable: its own code reads
+`readlinkat("/proc/self/exe")`, opens that file and parses its ELF headers --
+by `svc`, in the code it unpacked at run time, which the loader never saw
+(docs/STATUS.md, "Direct system calls outside the recognised loader
+patterns"). Under qemu those calls go to Linux, which names `mg_tests`; the
+list stays empty and `kH` reads through a null pointer. On the phone an `svc`
+of code made at run time is not answered by Megler either (what Windows does
+with it is not seen yet). Megler answers `/proc/self/exe` as Android
+(`/system/bin/app_process32`) only to calls through its libc; such calls need
+the system call path for code made at run time, without changing a byte of
+the app's code (as TikTok Lite's `libmetasec_ov.so` has hardware breakpoints
+instead of patches).
 
 After the start a card is added only with the bank's and NSPK's servers'
 consent, which checks the device (Google Play Integrity, root and emulator
@@ -205,24 +252,11 @@ READ and WRITE). Written, not run on a phone (no phone in that round): the shell
 wiring (`player/Session.cpp`, `App::OnBackgroundActivated` in `App.cpp`).
 
 Not done:
-- **The manifests.** Megler's `Package.appxmanifest` and the per-app packages
-  (`core/src/appx/mg_appx_manifest.c`) declare neither `proximity` nor
-  `sharedUserCertificates`, nor the background task. On the HP Elite x3
-  (0.1.0.764, Mir Pay's own package, which declares nothing of NFC) the shell
-  found no proximity device -- it needs `proximity` -- but the NFC smart card
-  reader ("NXP PN547 NFC I2C Transport Driver\SmardCardReader") and the
-  `SmartCardEmulator`, host card emulation supported: tags' APDUs and card
-  emulation may need no capability; NDEF does. Whether a group registers and a
-  reader's APDUs come without the background task's declaration is not known. What to add, once it
-  can be tried on the phone (a wrong manifest stops every package's install):
-  `<DeviceCapability Name="proximity" />` and `<uap:Capability
-  Name="sharedUserCertificates" />` in Megler's manifest, kept in an app's
-  package for `android.permission.NFC` (a capability bit beside Bluetooth's in
-  `k_permission_caps`); and in `<Application><Extensions>`
-  `<Extension Category="windows.backgroundTasks"><BackgroundTasks><Task
-  Type="systemEvent" /></BackgroundTasks></Extension>` (no `EntryPoint`: the
-  task runs in the app's own process), for a package whose APK has a
-  `HostApduService`.
+- **On the phone**: whether a group registers, whether `RequestAccessAsync`
+  answers from the shell's worker thread (it may want the UI thread), and
+  whether a reader's APDUs come in through the in-process task, are not seen
+  yet: they need a payment terminal, or a phone with an NFC reader app held to
+  the HP.
 - A cold tap (no session running) is answered `6F 00` and the app is not
   started for it.
 - `RequestActivationPolicyChangeAsync` may want the UI thread for its question
