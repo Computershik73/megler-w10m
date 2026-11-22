@@ -1743,9 +1743,12 @@ static const char *phone_apps_fixture(void)
             }
             free(browser);
             free(maps);
-            /* (No default apps from an earlier run: the steps set theirs and take them back.) */
+            /* (No default apps from an earlier run: the steps set theirs and take them back. But an app the test's user names,
+               mg_tests --java app, keeps the folder's defaults.ini from its last run, as a phone's apps folder keeps it: what
+               Android's own Settings set in one run -- the night mode, the font size, the languages -- is the next run's, as
+               another process's.) */
             path = mg_sprintf("%s/defaults.ini", dir);
-            remove(path);
+            if (!g_any_app) remove(path);
             free(path);
         }
         /* Which APK that is, as the shell writes it beside the description (PhoneAppsList.cpp): the file is where the data
