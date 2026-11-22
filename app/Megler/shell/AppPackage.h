@@ -163,6 +163,9 @@ struct InstallResult {
     /// What else is to be said of an install that was done: that the package could not be moved to where Megler's apps are
     /// kept (appsStorage), with what Windows said. Empty as a rule.
     std::string note;
+    /// Megler's own update not begun: the battery is low and the phone not charging (ownUpdateWaitsForPower). Nothing was
+    /// asked of Windows, and no try is written down: it is made when Megler next starts with power enough.
+    bool waitsForPower = false;
 };
 
 /// What Megler says where Windows refused it for access (InstallResult::accessDenied): that Windows does not let Megler
@@ -283,6 +286,12 @@ std::string ownPackageSuffix();
 /// (selfUpdating), and `from` says in the log where the package came from. Off the UI thread: the Pictures folder's update
 /// and GitHub's (ui/Ota.h).
 InstallResult installOwnUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version, const std::string& from);
+/// Why Megler's own update to `version` is not to be installed now (ownUpdate::powerWaitText): the battery under
+/// ownUpdate::minimumChargePercent and the phone not charging, or the flag test-low-battery. Empty when it may be.
+std::string ownUpdateWaitsForPower(const std::string& version);
+/// Whether Megler's own update to `version` waits in Pictures\Megler for power this run (installCopiedUpdate found the battery
+/// low, or GitHub's download was kept there for it): GitHub's package of it is not downloaded again by itself (ui/Ota.cpp).
+bool updateWaitsForPower(const std::string& version);
 
 /// Megler's own update put into Pictures\Megler -- copied to the phone over USB (MTP), or downloaded with the browser and
 /// moved there (ui/Ota.h) --: the newest Megler_<version>_<ownPackageSuffix>.appx there (in the folder Megler of any of the
@@ -326,8 +335,9 @@ std::string ownUpdateRefusedText(const std::string& version, const std::string& 
 /// Megler's own update downloaded from GitHub (ui/Ota.cpp) that Windows refused for access: moved, with its certificate, from
 /// LocalState\update to Pictures\Megler, where the file manager opens it and where Megler tries it again at each start
 /// (installCopiedUpdate) -- by itself, once the phone's interop unlock is complete; and what the Library says
-/// (selfUpdateFailure) set to that. Whether it is there now. Off the UI thread.
-bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version);
+/// (selfUpdateFailure) set to that. Whether it is there now. Off the UI thread. `why`, where it is not empty, is what the
+/// Library says instead: the update that waits for power is kept so too (InstallResult::waitsForPower).
+bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version, const std::string& why = {});
 /// Whether Megler's last try of its update to `version` was refused for access (LocalState\update-tried-<version>): GitHub's
 /// package of it is not offered again by itself (ui/Ota.cpp), for it waits in Pictures\Megler.
 bool updateRefusedForAccess(const std::string& version);
