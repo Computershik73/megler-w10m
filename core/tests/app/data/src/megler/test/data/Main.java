@@ -7081,6 +7081,51 @@ public class Main extends Activity {
             detail = u + " path=" + u.getPath() + " hierarchical=" + u.isHierarchical() + "; " + bare + " path=" + bare.getPath();
             return "max:/:chat-list".equals(u.toString()) && "/:chat-list".equals(u.getPath()) && u.isHierarchical() && "a/b".equals(bare.getPath());
         });
+        step("documents-contract", () -> {
+            // The Storage Access Framework's URIs as DocumentsContract builds and reads them: Material Files builds the tree of
+            // Android/data and a document in it in a static initialiser, and the builders' null ended its "Add storage" dialog
+            // (issue #37). A tree, a document in it, its children, a plain document, roots, a search, the manage mode, and a
+            // document's path through a Parcel.
+            // (Android's hidden members, which apps reach too, by reflection: the manage mode, the search's arguments)
+            Class<?> dc = android.provider.DocumentsContract.class;
+            String authority = "com.android.externalstorage.documents";
+            android.net.Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(authority, "primary:Android/data");
+            android.net.Uri doc = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, "primary:Android/data/x y");
+            android.net.Uri children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "primary:Android/data");
+            android.net.Uri plain = android.provider.DocumentsContract.buildDocumentUri("megler.test.docs", "42");
+            android.net.Uri search = android.provider.DocumentsContract.buildSearchDocumentsUri("megler.test.docs", "home", "a b");
+            android.net.Uri roots = android.provider.DocumentsContract.buildRootsUri(authority), root = android.provider.DocumentsContract.buildRootUri(authority, "primary");
+            android.provider.DocumentsContract.Path path = new android.provider.DocumentsContract.Path("primary", Arrays.asList("primary:", "primary:Android"));
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeParcelable(path, 0);
+            p.setDataPosition(0);
+            Object back = p.readParcelable(getClassLoader());
+            p.recycle();
+            java.lang.reflect.Method manage = dc.getMethod("setManageMode", android.net.Uri.class), managed = dc.getMethod("isManageMode", android.net.Uri.class);
+            java.lang.reflect.Method match = dc.getMethod("matchSearchQueryArguments", Bundle.class, String.class, String.class, long.class, long.class);
+            Bundle query = new Bundle();
+            query.putString(android.provider.DocumentsContract.QUERY_ARG_DISPLAY_NAME, "Report");
+            query.putStringArray(android.provider.DocumentsContract.QUERY_ARG_MIME_TYPES, new String[] { "image/*" });
+            detail = tree + " " + doc + " " + children + " " + plain + " " + search + " " + roots + " " + root + " " + back;
+            return "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata".equals(tree.toString())
+                && "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata/document/primary%3AAndroid%2Fdata%2Fx%20y".equals(doc.toString())
+                && "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata/document/primary%3AAndroid%2Fdata/children".equals(children.toString())
+                && "content://megler.test.docs/document/42".equals(plain.toString())
+                && "content://megler.test.docs/root/home/search?query=a%20b".equals(search.toString())
+                && "primary:Android/data".equals(android.provider.DocumentsContract.getTreeDocumentId(doc))
+                && "primary:Android/data/x y".equals(android.provider.DocumentsContract.getDocumentId(doc))
+                && "42".equals(android.provider.DocumentsContract.getDocumentId(plain)) && "a b".equals(android.provider.DocumentsContract.getSearchDocumentsQuery(search))
+                && "primary".equals(android.provider.DocumentsContract.getRootId(root))
+                && android.provider.DocumentsContract.isTreeUri(tree) && android.provider.DocumentsContract.isTreeUri(doc) && !android.provider.DocumentsContract.isTreeUri(plain)
+                && android.provider.DocumentsContract.isDocumentUri(this, doc) && !android.provider.DocumentsContract.isDocumentUri(this, tree)
+                && android.provider.DocumentsContract.isRootsUri(this, roots) && android.provider.DocumentsContract.isRootUri(this, root)
+                && !android.provider.DocumentsContract.isDocumentUri(this, plain)
+                && (Boolean) managed.invoke(null, manage.invoke(null, doc)) && !(Boolean) managed.invoke(null, doc)
+                && path.equals(back)
+                && (Boolean) match.invoke(null, query, "Monthly report.png", "image/png", 0L, 10L)
+                && !(Boolean) match.invoke(null, query, "Monthly report.pdf", "application/pdf", 0L, 10L)
+                && !(Boolean) match.invoke(null, query, "Other.png", "image/png", 0L, 10L);
+        });
         step("url-query-sanitizer", () -> {
             // Android's UrlQuerySanitizer, as an analytics library of HBO Max reads its app id (new UrlQuerySanitizer(url)
             // .getValue("id"), which was null for every URL): a URL's parameters unescaped, a value's illegal characters
