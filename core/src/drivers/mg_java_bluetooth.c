@@ -64,6 +64,7 @@ N(Bt_pairingReply)
     mg_bluetooth_pairing_reply((u64)c->args[0].j, c->args[1].i, pin);
 }
 N(Bt_settings) { c->ret.z = mg_bluetooth_settings(); }
+N(Bt_power) { c->ret.z = mg_bluetooth_power(c->args[0].z != 0); }
 /* bondState(long address), addressType(long address), deviceName(long address) */
 N(Bt_bondState) { c->ret.i = mg_bluetooth_bond_state((u64)c->args[0].j); }
 N(Bt_addressType) { c->ret.i = mg_bluetooth_address_type((u64)c->args[0].j); }
@@ -146,6 +147,7 @@ static const mg_jhle k_bluetooth[] = {
     { "megler/Bluetooth", "bond", NULL, Bt_bond },
     { "megler/Bluetooth", "pairingReply", NULL, Bt_pairingReply },
     { "megler/Bluetooth", "settings", NULL, Bt_settings },
+    { "megler/Bluetooth", "power", NULL, Bt_power },
     { "megler/Bluetooth", "bondState", NULL, Bt_bondState },
     { "megler/Bluetooth", "addressType", NULL, Bt_addressType },
     { "megler/Bluetooth", "deviceName", NULL, Bt_deviceName },

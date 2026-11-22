@@ -172,6 +172,11 @@
          Google Play services in the app finds the phone's location from.
          Windows asks nothing for it. -->
     <DeviceCapability Name="wiFiControl" />
+    <!-- The Bluetooth and Wi-Fi radios turned on and off for an Android app's
+         BluetoothAdapter.enable and disable and WifiManager.setWifiEnabled, and
+         for Android's own Settings (player/BluetoothHost.cpp, WifiHost.cpp:
+         Radio.SetStateAsync). Windows asks the user the first time. -->
+    <DeviceCapability Name="radios" />
   </Capabilities>
 
   <!-- The folder every package of this publisher shares (ApplicationData.

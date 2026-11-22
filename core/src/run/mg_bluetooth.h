@@ -37,6 +37,8 @@ bool mg_bluetooth_bond(u64 address, int address_type, bool create);
 void mg_bluetooth_pairing_reply(u64 address, int answer, const char *pin);
 /* The phone's Bluetooth settings, for the user to turn the radio on. False with no shell to show them. */
 bool mg_bluetooth_settings(void);
+/* The radio turned on or off (BluetoothAdapter.enable, disable): true when the shell was asked; its STATE event says when it is. */
+bool mg_bluetooth_power(bool on);
 
 /* What is known of a device: its bond state (MEGLER_BT_BOND_*), its address's kind (MEGLER_BT_ADDRESS_UNKNOWN when it was never heard), its name. */
 int mg_bluetooth_bond_state(u64 address);

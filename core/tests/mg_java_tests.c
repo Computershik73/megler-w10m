@@ -1908,8 +1908,9 @@ static bool start(const char *apk, const char *android_root)
     cfg.wifi = *mg_wifi_standin();
     /* A device with one of each sensor, each reading a known value in Windows' units and signs (mg_sensor_standin.c). */
     cfg.sensors = *mg_sensor_standin();
-    /* A Bluetooth LE radio with a MeshCore radio and a beacon in range (mg_bluetooth_standin.c), as it starts. */
-    if (g_bluetooth_app) {
+    /* A Bluetooth LE radio with a MeshCore radio and a beacon in range (mg_bluetooth_standin.c), as it starts: the Bluetooth app's,
+       and with MG_JAVA_BLUETOOTH any app's, as a phone with Bluetooth has it (Android's Settings' Bluetooth screens). */
+    if (g_bluetooth_app || (g_any_app && getenv("MG_JAVA_BLUETOOTH") && *getenv("MG_JAVA_BLUETOOTH"))) {
         mg_bluetooth_standin_reset();
         cfg.bluetooth = *mg_bluetooth_standin();
     }
@@ -5553,13 +5554,13 @@ static int run_camera(void)
 /*
  * The Bluetooth LE app (core/tests/app/bluetooth) on the stand-in for the shell's radio (mg_bluetooth_standin.c), as MeshCore's
  * app uses it: each step in order; the radio turned off when the app is ready for it, as a user would, and turned on again
- * by the stand-in's user in the phone's settings, which the app's request to enable it shows; then what the stand-in was
- * asked, and what the core said.
+ * by the app's request to enable it, which asks the radio itself (power), not the phone's settings; then what the stand-in
+ * was asked, and what the core said.
  */
 static int run_bluetooth(void)
 {
     /* (First, as an app made for Android 14 has it: no android.test.base, which it does not ask for -- JUnit 3's Assert not there.) */
-    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "scan", "scan-legacy", "connect", "discover", "mtu", "notify", "write",
+    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
                                          "write-no-response", "write-old", "read", "rssi", "bond-on-demand", "unbond", "bond-asked", "disconnect",
                                          "dropped", "unreachable" };
     mg_bluetooth_standin_counts n;
@@ -5578,14 +5579,14 @@ static int run_bluetooth(void)
     expect_line(text, &at, 60);
     mg_bluetooth_standin_get(&n);
     say("  the stand-in: %d scans (%d active, %d stopped), %d connections asked for, %d left, %d bytes written, MTU %d asked, %d pairings (%d answered, "
-        "%d by the user, PIN \"%s\"), %d removed, the settings shown %d times",
+        "%d by the user, PIN \"%s\"), %d removed, the settings shown %d times, the radio turned %d times",
         n.scans, n.scans_active, n.scans_stopped, n.connects, n.connected, n.written, n.mtu_asked, n.bonds, n.pairing_answers, n.asked_user, n.pin, n.unbonds,
-        n.settings);
-    /* Both scans ran actively and stopped; every connection ended; the writes, the MTU, the pairings and the settings as the app made them. */
-    CHECK(n.scans == 2 && n.scans_active == 2 && n.scans_stopped == 2 && !n.scanning);
+        n.settings, n.powers);
+    /* The scans (the app's two and its discovery) ran actively and stopped; every connection ended; the writes, the MTU, the pairings and the radio's turning on as the app made them. */
+    CHECK(n.scans == 3 && n.scans_active == 3 && n.scans_stopped == 3 && !n.scanning);
     CHECK(n.connects == 3 && n.connected == 0 && n.connect_type == MEGLER_BT_ADDRESS_UNKNOWN);
     CHECK(n.written == 15 && n.mtu_asked == 247);
-    CHECK(n.bonds == 2 && n.pairing_answers == 2 && n.asked_user == 1 && !strcmp(n.pin, "123456") && n.unbonds == 1 && n.settings == 1);
+    CHECK(n.bonds == 2 && n.pairing_answers == 2 && n.asked_user == 1 && !strcmp(n.pin, "123456") && n.unbonds == 1 && n.settings == 0 && n.powers == 1);
     /* What the core said of it: the radio, the device heard, the connection, its database, the pairing's question and answers. */
     CHECK(find_line("bluetooth: the radio is on (\"Test Radio\")", 0) >= 0);
     CHECK(find_line("bluetooth: heard C0:FF:EE:00:00:01 (random) \"MeshCore-Test\", -50 dBm, takes connections", 0) >= 0);
@@ -5594,7 +5595,9 @@ static int run_bluetooth(void)
     CHECK(find_line("bluetooth: C0:FF:EE:00:00:01 asks for a PIN to pair", 0) >= 0);
     CHECK(find_line("bluetooth: C0:FF:EE:00:00:01's pairing answered with the app's PIN", 0) >= 0
           && find_line("bluetooth: C0:FF:EE:00:00:01's pairing not answered by the app: the user is asked", 0) >= 0);
-    CHECK(find_line("bluetooth: the radio is off", 0) >= 0 && find_line("bluetooth: the phone's Bluetooth settings shown", 0) >= 0);
+    /* The radio turned off by the test and on again by the app (enable): asked of the shell, not shown in Windows' settings. */
+    CHECK(find_line("bluetooth: the radio is off", 0) >= 0 && find_line("bluetooth: the radio to be turned on, as the app asks", 0) >= 0
+          && find_line("bluetooth: the phone's Bluetooth settings shown", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
     CHECK(find_line("java: the app's class path has android.test.base", 0) < 0);
     back_and_end("I/BluetoothTest: onDestroy", &at);

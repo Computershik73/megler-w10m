@@ -8788,12 +8788,17 @@ a receiver of its broadcasts) on, takes what the radio did and hands it on:
   `.bluetooth_le` feature), named as the phone is, its address Android's for
   every app since Android 6 (02:00:00:00:00:00); `ACTION_STATE_CHANGED` as the
   radio turns, through `STATE_TURNING_ON` and `STATE_TURNING_OFF`; the scanner
-  while it is on; devices by their address; the paired ones. It cannot turn the
-  radio on: `ACTION_REQUEST_ENABLE` and `enable()` (an app of a target before
-  Android 13) show the phone's Bluetooth settings (`AppRunner.startActivity`),
-  and the request's result is `RESULT_OK` once the radio is on, `RESULT_CANCELED`
-  when the app is in front again with it off; `disable()` is refused, as for an
-  app on Android 13. No classic Bluetooth, no advertising (no peripheral role,
+  while it is on; devices by their address; the paired ones. It turns the radio
+  on and off: `enable()`, `disable()` (an app of a target before Android 13, and
+  Android's own Settings) and `ACTION_REQUEST_ENABLE` ask Windows' radio
+  (`megler_bluetooth_host.power`: `Radio.SetStateAsync`, Windows asking the user
+  first, the package's `radios` capability), and the request's result is
+  `RESULT_OK` once the radio is on, `RESULT_CANCELED` when it does not come on or
+  the app is in front again with it off. Only a shell that cannot turn it shows
+  the phone's Bluetooth settings instead. Discovery (`startDiscovery`, Android's
+  Settings' "Pair new device") is an LE scan of 12 seconds with Android's
+  `ACTION_DISCOVERY_STARTED`, `ACTION_FOUND` and `ACTION_DISCOVERY_FINISHED`. No
+  classic Bluetooth, no advertising (no peripheral role,
   `getBluetoothLeAdvertiser` null, `openGattServer` null).
 - **Scans**: each of the app's scans hears, on the main thread, the
   advertisements its filters pass (all of them with none): `onScanResult` for

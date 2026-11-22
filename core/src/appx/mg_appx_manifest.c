@@ -264,6 +264,9 @@ static const struct {
     { "microphone", MG_APPX_CAP_MICROPHONE },
     { "location", MG_APPX_CAP_LOCATION },
     { "bluetooth", MG_APPX_CAP_BLUETOOTH },
+    /* (Turning the radios on and off goes with them, Windows' Radio.SetStateAsync: the Bluetooth radio's for BluetoothAdapter.enable
+       and disable, the Wi-Fi radio's for WifiManager.setWifiEnabled.) */
+    { "radios", MG_APPX_CAP_BLUETOOTH | MG_APPX_CAP_WIFI },
     { "wiFiControl", MG_APPX_CAP_WIFI },
     /*
      * Never an app's: the documents library and a memory card are reached only with file types declared, and an app's package

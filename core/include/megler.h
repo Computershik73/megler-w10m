@@ -1919,6 +1919,8 @@ MEGLER_API void megler_sensor_push(const megler_sensor_sample *sample);
  *                  copied) where one was asked for; or ASK_USER: the app said nothing, and the shell asks the user, as
  *                  Android's own pairing dialog would.
  *   settings()     the phone's Bluetooth settings shown, for the user to turn the radio on: an app's request to enable it.
+ *   power(on)      the radio turned on or off, as Android's BluetoothAdapter.enable and disable do (Windows' Radio.SetStateAsync,
+ *                  which may ask the user first): STATE once it is. May be NULL (a shell made before it): the core says it cannot.
  * Statuses are Android's: 0 success; a GATT operation's ATT error as BluetoothGatt's GATT_* (5 insufficient authentication,
  * 15 insufficient encryption ...); 133 GATT_ERROR when the device could not be reached; 257 GATT_FAILURE otherwise.
  * May be left zero: the app is told the device has no Bluetooth.
@@ -2007,6 +2009,7 @@ typedef struct megler_bluetooth_host {
     void (MEGLER_CB *bond)(void *user, unsigned long long address, int address_type, bool create);
     void (MEGLER_CB *pairing_reply)(void *user, unsigned long long address, int answer, const char *pin);
     void (MEGLER_CB *settings)(void *user);
+    void (MEGLER_CB *power)(void *user, bool on);
 } megler_bluetooth_host;
 /* What the radio did, from any thread; everything it points to is copied before it returns. Nothing happens when no app runs. */
 MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);

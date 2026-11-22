@@ -641,6 +641,18 @@ bool mg_bluetooth_settings(void)
     return true;
 }
 
+bool mg_bluetooth_power(bool on)
+{
+    megler_bluetooth_host host;
+    mg_lock_acquire(&g_lock);
+    host = g_host;
+    mg_lock_release(&g_lock);
+    if (!g_has_host || g_ended || !host.power) return false;
+    mg_info("bluetooth: the radio to be turned %s, as the app asks", on ? "on" : "off");
+    host.power(host.user, on);
+    return true;
+}
+
 /* ------------------------------------------------------------- what is known */
 
 int mg_bluetooth_bond_state(u64 address)
