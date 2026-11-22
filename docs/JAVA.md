@@ -8311,6 +8311,34 @@ on a looper thread of its own and takes it back with `next()`.
   on a thread of its own in its `onCreate`, and the step
   "activity-thread-application" checks what it found and every other way.
 
+- `android/app/LoadedApk.java` (in place of the generated stand-in, an empty
+  abstract class), `android/app/ActivityThread.java`,
+  `android/app/Application.java` and `megler/AppRunner.java`: the process
+  bound to the app's package as Android's `handleBindApplication` binds it,
+  before the Application is made (`ActivityThread.meglerBind`):
+  `mBoundApplication`, an `AppBindData` with the package's `LoadedApk` in
+  `info`, the process name, the `ApplicationInfo` and the app's providers;
+  `mPackages`, `peekPackageInfo` and `getPackageInfoNoCheck`; the
+  `LoadedApk`'s fields and getters as Android's (`mPackageName`,
+  `mApplicationInfo`, `mAppDir`, `mResDir`, `mDataDir`, `mLibDir`, the data
+  directories' files, `mSplitAppDirs`, `mDefaultClassLoader` -- the
+  PathClassLoader -- and `mClassLoader`, the component factory's, its factory,
+  `mResources`, and `mApplication` once the Application is made and
+  attached); `Application.mLoadedApk`, as `attach` sets it. The providers are
+  installed from `mBoundApplication.providers` once the Application is made,
+  as `handleBindApplication` installs them (an app that took them out has
+  none installed), and the private `installContentProviders(Context, List)`
+  installs the ones given. Mir Pay's protection library reads
+  `mBoundApplication.info.mClassLoader` and the `LoadedApk`'s strings through
+  JNI in its `JNI_OnLoad`, from `attachBaseContext`: the field was not there,
+  and `JNI_OnLoad` answered -1206 (0.1.0.766; docs/NFC.md, "Mir Pay"). An
+  app's own value put in `mClassLoader` is kept for whoever reads it;
+  Megler's own code takes the class loader from `AppRunner`.
+  `makeApplication`, the receivers' and services' dispatchers and the split
+  loader are not there. The data app's Application asks for them from its
+  `attachBaseContext`, and the step "activity-thread-bound-application"
+  checks what it found and the fields afterwards.
+
 - `android/app/Instrumentation.java` (in place of the generated stub),
   `android/app/ActivityThread.java`, `android/app/Activity.java` and
   `megler/AppRunner.java`: the process's `Instrumentation` in

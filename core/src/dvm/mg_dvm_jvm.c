@@ -178,7 +178,16 @@ static mg_jobj *JVM_NativeLoad(void *env, mg_jobj *path, mg_jobj *loader)
     g_loading_for_scope = was_loading;
     mg_ld_set_scope(previous);
     if (loaded) return NULL;
-    /* An exception JNI_OnLoad left is not the answer: the reason is. */
+    /*
+     * An exception JNI_OnLoad left is not the answer: the reason is. The log says it, as it is often why: Mir Pay's libgp.so
+     * asked through JNI for a hidden field Megler's ActivityThread lacked then (mBoundApplication), stopped at the exception
+     * and answered -1206, and nothing showed which (an exception that native code meets is not one bytecode throws:
+     * trace-exceptions does not see it).
+     */
+    if (mg_dvm_pending()) {
+        char text[400];
+        mg_warn("dvm: %s: its JNI_OnLoad left this exception pending: %s", name, mg_dvm_describe_pending(text, sizeof(text)) ? text : "?");
+    }
     mg_dvm_clear_pending();
     return mg_dvm_new_string(why);
 }

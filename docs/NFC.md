@@ -184,15 +184,54 @@ library imports nothing and finds the process's libraries itself, through
 executable's `DT_DEBUG` and r_debug's `link_map` list (`ld/mg_ld_debug.c`;
 docs/ARCHITECTURE.md, "The executable and the linker's list"). With those answered as on
 Android it unpacks its code (420 KB, its strings encrypted too), links it
-against the list and runs it; that code's `JNI_OnLoad` then answers 1206, an
-error of its own -- under qemu having opened no file and made no system call --
-and the app ends with "Bad JNI version returned from JNI_OnLoad": so under qemu
-and so on the HP Elite x3 with package 764, 27 ms after `libgp.so` was loaded. Why is not known:
-it may want a library Android's zygote has loaded that the list lacks
-(`libart.so`, `libandroid_runtime.so`, the linker), or find Megler's system
-image unlike a real `libc.so`. Under qemu its own system calls would go to
-Linux, not to Megler, as the unpacked code's `svc` are no library's and are not
-patched; the phone ends the same way.
+against the list and runs it. That code's `JNI_OnLoad` (the protection's: the
+Application is `ProtectedMirApplication`, the component factory
+`ProtectedAppComponentFactory`) first takes, through JNI,
+`ActivityThread.currentActivityThread().mBoundApplication.info.mClassLoader`
+and asks it for a class of its own, then the `LoadedApk`'s string fields
+(`mPackageName` and the directories). Megler's `ActivityThread` had no
+`mBoundApplication` and its `LoadedApk` was an empty stand-in: `GetFieldID`
+threw, the code stopped, and the routine that would report its error found no
+class to report through and answered 1206 -- "Bad JNI version returned from
+JNI_OnLoad", under qemu and on the HP Elite x3 (packages 764 and 766). Now the
+process is bound as Android's `handleBindApplication` binds it
+(`ActivityThread.meglerBind`, from `megler.AppRunner` before the Application is
+made): `mBoundApplication` (`AppBindData`: the package's `LoadedApk`, the
+process name, the `ApplicationInfo`, the providers), `mPackages`,
+`peekPackageInfo`, `getPackageInfoNoCheck`, and a `LoadedApk`
+(`android/app/LoadedApk.java`, overlaid) with Android's fields and getters:
+the directories, the class loader before and after the component factory, the
+Resources, the Application once made; `Application.mLoadedApk` as `attach`
+sets it. Under qemu `JNI_OnLoad` then succeeds and the app goes on to its
+Application's `onCreate`. The runtime now says in the log the exception a
+failing `JNI_OnLoad` left pending (`mg_dvm_jvm.c`, `JVM_NativeLoad`), which
+trace-exceptions does not see.
+
+In its `attachBaseContext` the protection also asks, through JNI, for
+`ActivityThread.installContentProviders(Context, List)`, Android's private
+method, by which such protections install the app's providers themselves once
+their classes are loaded, having taken them out of `mBoundApplication.providers`
+(it threw NoSuchMethodError, and Megler went on to make the providers, whose
+classes were not there yet). Now `mBoundApplication.providers` holds the app's
+providers, `megler.AppRunner` installs what that list holds once the
+Application is made, as `handleBindApplication` does (none, when the app took
+them out), and `installContentProviders` installs the ones given. Mir Pay does
+take them out: under qemu no provider of its is made before its `onCreate`
+(before, Megler tried to make each, and none of their classes was there yet).
+
+Next, under qemu, its `onCreate` (native `kH`) reads a list that `JNI_OnLoad`
+should have built from the executable: its own code reads
+`readlinkat("/proc/self/exe")`, opens that file and parses its ELF headers --
+by `svc`, in the code it unpacked at run time, which the loader never saw
+(docs/STATUS.md, "Direct system calls outside the recognised loader
+patterns"). Under qemu those calls go to Linux, which names `mg_tests`; the
+list stays empty and `kH` reads through a null pointer. On the phone an `svc`
+of code made at run time is not answered by Megler either (what Windows does
+with it is not seen yet). Megler answers `/proc/self/exe` as Android
+(`/system/bin/app_process32`) only to calls through its libc; such calls need
+the system call path for code made at run time, without changing a byte of
+the app's code (as TikTok Lite's `libmetasec_ov.so` has hardware breakpoints
+instead of patches).
 
 After the start a card is added only with the bank's and NSPK's servers'
 consent, which checks the device (Google Play Integrity, root and emulator

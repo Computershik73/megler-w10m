@@ -7878,6 +7878,51 @@ public class Main extends Activity {
             return app instanceof DataApplication && "field true current true".equals(DataApplication.seenInOnCreate) && current.get(null) == thread
                     && fromField == app && apps != null && apps.contains(app) && fromGetter == app && fromCurrent == app && fromGlobals == app;
         });
+        // ActivityThread's hidden mBoundApplication and the package's LoadedApk in its info, as Mir Pay's protection library reads
+        // them through JNI from attachBaseContext (DataApplication): there then, with the app's class loader, its package and no
+        // Application yet; afterwards the Application in mApplication and the LoadedApk in Application.mLoadedApk and
+        // peekPackageInfo, its directories ApplicationInfo's; and the app's providers in mBoundApplication.providers, and
+        // ActivityThread.installContentProviders, which Mir Pay's protection asks for.
+        step("activity-thread-bound-application", () -> {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field bound = at.getDeclaredField("mBoundApplication");
+            bound.setAccessible(true);
+            Object data = bound.get(thread);
+            java.lang.reflect.Field info = data.getClass().getDeclaredField("info");
+            info.setAccessible(true);
+            Object apk = info.get(data);
+            Class<?> la = Class.forName("android.app.LoadedApk");
+            java.util.function.Function<String, Object> field = n -> {
+                try {
+                    java.lang.reflect.Field f = la.getDeclaredField(n);
+                    f.setAccessible(true);
+                    return f.get(apk);
+                } catch (ReflectiveOperationException e) {
+                    return e;
+                }
+            };
+            java.lang.reflect.Field loaded = android.app.Application.class.getDeclaredField("mLoadedApk");
+            android.app.Application app = getApplication();
+            android.content.pm.ApplicationInfo ai = getApplicationInfo();
+            Object peeked = at.getMethod("peekPackageInfo", String.class, boolean.class).invoke(thread, getPackageName(), true);
+            java.lang.reflect.Field providers = data.getClass().getDeclaredField("providers");
+            providers.setAccessible(true);
+            java.lang.reflect.Method install = at.getDeclaredMethod("installContentProviders", android.content.Context.class, java.util.List.class);
+            install.setAccessible(true);
+            install.invoke(thread, getApplication(), new java.util.ArrayList<android.content.pm.ProviderInfo>());
+            StringBuilder authorities = new StringBuilder();
+            for (Object o : (java.util.List<?>) providers.get(data)) authorities.append(((android.content.pm.ProviderInfo) o).authority).append(' ');
+            detail = "in attachBaseContext: " + DataApplication.seenInAttach + "; now " + data + " " + apk + ", loader " + field.apply("mClassLoader") + ", application "
+                    + field.apply("mApplication") + ", app dir " + field.apply("mAppDir") + ", data dir " + field.apply("mDataDir") + ", lib dir " + field.apply("mLibDir")
+                    + ", mLoadedApk " + loaded.get(app) + ", peeked " + peeked + ", providers " + authorities;
+            String expectAttach = "android.app.ActivityThread$AppBindData loader true application null package " + getPackageName();
+            return expectAttach.equals(DataApplication.seenInAttach) && DataApplication.boundInfo == apk && la.isInstance(apk)
+                    && field.apply("mClassLoader") == DataApplication.class.getClassLoader() && field.apply("mApplication") == app
+                    && getPackageName().equals(field.apply("mPackageName")) && ai.sourceDir.equals(field.apply("mAppDir")) && ai.dataDir.equals(field.apply("mDataDir"))
+                    && java.util.Objects.equals(ai.nativeLibraryDir, field.apply("mLibDir")) && loaded.get(app) == apk && peeked == apk
+                    && authorities.toString().contains("megler.test.sync ") && authorities.toString().contains("megler.test.data.docs ");
+        });
         // ActivityThread's hidden mInstrumentation, which an app puts an Instrumentation of its own in (TikTok Lite's "mini" app):
         // there, of that type, holding the Instrumentation getInstrumentation gives. (That one put there is the one asked from
         // then on: replacedInstrumentation, the harness's F10.)
