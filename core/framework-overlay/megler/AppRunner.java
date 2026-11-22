@@ -535,6 +535,12 @@ public final class AppRunner {
     static Activity ensureConfiguration(Activity a, int to) {
         android.content.res.Configuration was = a.meglerCurrentConfig(), now = Screen.configuration();
         if (was == null || a.isFinishing() || a.isDestroyed()) return a;
+        /* Developer options' Don't keep activities (megler.PhoneSettings): one that was stopped comes back made again from the
+           state it saved, as Android, which destroyed it as it stopped, makes it then. */
+        if (!a.meglerStarted() && PhoneSettings.dontKeepActivities()) {
+            android.util.Log.i("Megler", "Don't keep activities: " + a.getClass().getName() + " made again from its saved state as it comes back");
+            return relaunch(a, 0, to);
+        }
         int changes = Screen.changes(was, now);
         if (changes == 0) return a;
         int handled = a.meglerHandledChanges();
@@ -1220,7 +1226,15 @@ public final class AppRunner {
         if (!a.meglerStarted()) { a.meglerRestart(); a.meglerStart(); }
         if (!a.isResumedMegler()) a.meglerResume();
     }
+    /** The fingers on the screen now, in screen pixels (x, y pairs into `out`): how many (Show taps, megler.ViewRoot). */
+    static int touchesNow(float[] out) {
+        int n = Math.min(down, out.length / 2);
+        for (int i = 0; i < n; i++) { out[2 * i] = xs[i]; out[2 * i + 1] = ys[i]; }
+        return n;
+    }
     private static void touch(int phase, int id, float x, float y, long now) {
+        if (PhoneSettings.showTouches()) ViewRoot.touchesChanged();
+        if (PhoneSettings.pointerLocation()) ViewRoot.pointerTrace(phase, id, x, y, now);
         int idx = -1;
         for (int i = 0; i < down; i++) if (ids[i] == id) idx = i;
         int action;

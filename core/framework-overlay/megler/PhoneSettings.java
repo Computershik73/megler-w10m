@@ -13,6 +13,12 @@
 //   screen_off_timeout, stay_on_while_plugged_in  Sleep and Developer options' Stay awake, with the windows that keep the
 //                           screen on (FLAG_KEEP_SCREEN_ON, View.setKeepScreenOn): whether the screen stays on while the app
 //                           runs, told to the shell (Native.keepScreenAwake), as Android's power manager decides it (awakeNow).
+//   always_finish_activities  Don't keep activities: an activity that was stopped is made again from its saved state as it
+//                           comes back (AppRunner.ensureConfiguration), where Android destroys it as it stops.
+//   show_touches, pointer_location, debug.layout  Developer options' Show taps, Pointer location and Show layout bounds
+//                           (the last a system property, as Android's, kept in the store by android.os.SystemProperties):
+//                           every app's windows show the fingers on the screen, or their paths and numbers (megler.ViewRoot),
+//                           and draw their views' bounds (ViewGroup.dispatchDraw).
 //   display_density_forced  Display size: the density every app is told (DisplayMetrics, Configuration, native code's), the
 //                           screen's own until set; a running app meets a change as it meets the screen's (megler.Screen).
 //   auto_time, auto_time_zone  kept; a date, a time or a zone set by hand (AlarmManager.setTime, setTimeZone) is the
@@ -39,6 +45,7 @@ public final class PhoneSettings {
         if ("accelerometer_rotation".equals(name)) post(AppRunner::reorient);
         else if ("display_density_forced".equals(name)) post(PhoneSettings::densityNow);
         else if ("screen_off_timeout".equals(name) || "stay_on_while_plugged_in".equals(name)) post(PhoneSettings::awakeNow);
+        else if ("show_touches".equals(name) || "pointer_location".equals(name) || "debug.layout".equals(name)) post(PhoneSettings::debugNow);
         // (the look and the brightness another app set: met at once, as Android tells every process of its configuration)
         else if ("night".equals(name) || "font_scale".equals(name) || "locales".equals(name) || name.endsWith("_scale")) post(Look::check);
         else if (name.startsWith("brightness")) post(() -> { Brightness.reload(); ViewRoot.scheduleFrame(); });
@@ -47,6 +54,7 @@ public final class PhoneSettings {
 
     /** As the app comes to the front: what another process changed meanwhile and no watcher told. */
     public static void check() {
+        debugNow();
         densityNow();
         awakeNow();
         AppRunner.updateOrientation();
@@ -234,5 +242,39 @@ public final class PhoneSettings {
         }
         if (touched && !window && !charging) h.postDelayed(AWAKE, sLastInput + timeout - now + 50);
         else if (charging && !window) h.postDelayed(AWAKE, 60000);
+    }
+
+    // ---- Developer options: Don't keep activities, Show taps, Pointer location, Show layout bounds
+    /** Developer options' Don't keep activities (Settings.Global always_finish_activities): a stopped activity made again as it comes back (AppRunner.ensureConfiguration). */
+    public static boolean dontKeepActivities() {
+        return "1".equals(android.provider.Settings.Global.getString(null, "always_finish_activities"));
+    }
+
+    private static volatile int sShowTouches = -1, sPointerLocation = -1, sDebugLayout = -1;
+    /** Developer options' Show taps (Settings.System show_touches): the fingers drawn over every app's windows. */
+    public static boolean showTouches() {
+        int v = sShowTouches;
+        if (v < 0) sShowTouches = v = "1".equals(setting("show_touches")) ? 1 : 0;
+        return v > 0;
+    }
+    /** Developer options' Pointer location (Settings.System pointer_location): the fingers' paths and numbers drawn over every app's windows. */
+    public static boolean pointerLocation() {
+        int v = sPointerLocation;
+        if (v < 0) sPointerLocation = v = "1".equals(setting("pointer_location")) ? 1 : 0;
+        return v > 0;
+    }
+    /** Developer options' Show layout bounds (the system property debug.layout): every view's bounds drawn. */
+    public static boolean debugLayout() {
+        int v = sDebugLayout;
+        if (v < 0) sDebugLayout = v = "true".equals(Defaults.get("debug.layout")) ? 1 : 0;
+        return v > 0;
+    }
+    /* One of them changed (main thread): read again, and the windows drawn again whole, their views recorded again. */
+    private static void debugNow() {
+        int touches = sShowTouches, pointer = sPointerLocation, layout = sDebugLayout;
+        sShowTouches = sPointerLocation = sDebugLayout = -1;
+        boolean t = showTouches(), p = pointerLocation(), l = debugLayout();
+        if ((touches >= 0 && t != (touches > 0)) || (pointer >= 0 && p != (pointer > 0)) || (layout >= 0 && l != (layout > 0)))
+            ViewRoot.redrawEverything("Developer options' Show taps, Pointer location or Show layout bounds");
     }
 }
