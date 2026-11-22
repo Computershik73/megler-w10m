@@ -21,6 +21,11 @@
 //   ui-type-<text>          the text typed into the running app's field being edited, each '_' a space (a flag's name has
 //                           none): ui-type-never_gonna (megler_text_commit, as the keyboard's text goes)
 //   ui-enter-<n>            Enter in that field: its action, Search in a search box (megler_text_key)
+//   ui-saver, ui-saver-<n>  the screen saver at once, over whatever screen of Megler's is in front (ui/ScreenSaver.h), as
+//                           if its minutes without input had passed; ui-back-<n> takes it away, as Back does
+//
+// Every flag here but the pictures (ui-shot, ui-frame), ui-saver and the probes stands for the user's doing something: the
+// screen saver's time starts again, and a saver that is up goes before the flag is acted on.
 #pragma once
 
 namespace megler::app::ui {

@@ -9,6 +9,7 @@
 #include "shell/BundledApks.h"
 #include "shell/OwnUpdate.h"
 #include "shell/Strings.h"
+#include "ui/AfterUpdate.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
 #include "ui/GooglePlay.h"
@@ -266,7 +267,10 @@ public:
         if (!working.empty() && narrow(std::wstring(workText_.Text())) != working) workText_.Text(hs(working));
 
         const unsigned generation = Library::instance().generation(), phone = separateApps::generation();
-        if (generation == generation_ && phone == phoneGeneration_) return;
+        // (And when what Update All by itself waits for changed: ui/AfterUpdate.h.)
+        const std::string waits = afterUpdate::waiting();
+        if (generation == generation_ && phone == phoneGeneration_ && waits == waitsShown_) return;
+        waitsShown_ = waits;
         generation_ = generation;
         phoneGeneration_ = phone;
         rebuildList();
@@ -351,8 +355,10 @@ private:
         if (separateApps::working().empty() && !outdated.empty()) {
             auto column = vstack(16);
             // (Or their Graphics changed, where Mesa's freedreno can be chosen: it goes into an app's package only while the app
-            // draws with it, shell/Graphics.h.)
-            auto line = text(appPackage::mesaChoosable()
+            // draws with it, shell/Graphics.h.) What Update All by itself waits for, when it waits: the battery, an app running
+            // (ui/AfterUpdate.h); the button does it at once all the same.
+            auto line = text(!waitsShown_.empty() ? waitsShown_
+                             : appPackage::mesaChoosable()
                                  ? format("%u of the apps on the phone are to be updated: made by another Megler (a package carries the Megler "
                                           "that made it), or with other Graphics than they are set to now (Mesa's freedreno is in an app's "
                                           "package only while the app draws with it). Update All makes and installs each again with this one.",
@@ -468,6 +474,7 @@ private:
     TextBlock workText_{nullptr};
     Button addButton_{nullptr};
     unsigned generation_ = 0, phoneGeneration_ = 0;
+    std::string waitsShown_; // what Update All by itself waited for when the list was built
 };
 
 } // namespace

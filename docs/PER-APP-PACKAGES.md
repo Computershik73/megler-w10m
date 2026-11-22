@@ -250,7 +250,13 @@ installed as an app of the phone's own, and Megler is where that is done
   update), or Not installed; a list that cannot be had is said above the list;
 - a package carries the Megler that made it, so an update of Megler updates none:
   above the list, **Update All** makes and installs again every app made by
-  another Megler;
+  another Megler. Since 0.1.0.773 Megler starts it by itself at the first start
+  of a new version that finds such apps (`ui/AfterUpdate.cpp`, decided by
+  `shell/AfterUpdate.h`), once for that version -- `LocalState\update-all.txt`
+  says it began, then that it is done -- and again at the next start when Megler
+  was closed in the middle of it; it waits, the Library saying why, while the
+  battery is under 20% and the phone not charging, and while an app runs in
+  Megler itself;
 - an app's page has the section **On This Phone**: its state, **Install** (or
   **Update**, **Install Again**), which makes the package and installs it
   by Windows's deployment engine in one go, **App Settings** (below), and
