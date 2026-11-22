@@ -206,9 +206,13 @@ wiring (`player/Session.cpp`, `App::OnBackgroundActivated` in `App.cpp`).
 Not done:
 - **The manifests.** Megler's `Package.appxmanifest` and the per-app packages
   (`core/src/appx/mg_appx_manifest.c`) declare neither `proximity` nor
-  `sharedUserCertificates`, nor the background task; until they do, Windows
-  refuses the proximity device and the reader, the shell finds no NFC, and an
-  app is told the phone has none (the safe way to fail). What to add, once it
+  `sharedUserCertificates`, nor the background task. On the HP Elite x3
+  (0.1.0.764, Mir Pay's own package, which declares nothing of NFC) the shell
+  found no proximity device -- it needs `proximity` -- but the NFC smart card
+  reader ("NXP PN547 NFC I2C Transport Driver\SmardCardReader") and the
+  `SmartCardEmulator`, host card emulation supported: tags' APDUs and card
+  emulation may need no capability; NDEF does. Whether a group registers and a
+  reader's APDUs come without the background task's declaration is not known. What to add, once it
   can be tried on the phone (a wrong manifest stops every package's install):
   `<DeviceCapability Name="proximity" />` and `<uap:Capability
   Name="sharedUserCertificates" />` in Megler's manifest, kept in an app's

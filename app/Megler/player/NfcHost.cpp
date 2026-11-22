@@ -183,9 +183,11 @@ int MEGLER_CB stateThunk(void*, int* features) {
     if (!waitLooked()) return MEGLER_NFC_NONE;
     std::lock_guard<std::mutex> lock(gMutex);
     if (features) *features = (gReader ? MEGLER_NFC_FEATURE_READER : 0) | (gHce ? MEGLER_NFC_FEATURE_HCE : 0);
-    // (No radio object for NFC on Windows 10 Mobile: a reader without the proximity device is NFC turned off.)
+    // (No radio object for NFC on Windows 10 Mobile: either device there is NFC on. The proximity device is a package's
+    // only with the capability proximity; the HP Elite x3 gives the reader, its NXP PN547's, and the emulator to a package
+    // that declares nothing of NFC -- Mir Pay's own on 0.1.0.764.)
     if (!gProximity && !gReader) return MEGLER_NFC_NONE;
-    return gProximity ? MEGLER_NFC_ON : MEGLER_NFC_OFF;
+    return MEGLER_NFC_ON;
 }
 
 /// The technologies and ISO-DEP's historical bytes of a card, from its answer to reset as PC/SC part 3 makes it.
