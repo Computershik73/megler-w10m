@@ -4,7 +4,13 @@
 //   accelerometer_rotation  auto-rotate: off, an activity that leaves its orientation to the user (unspecified, user,
 //                           full user) is held in the phone's natural one (Android's user_rotation 0); one that asks for
 //                           the sensor still turns, as on Android (orientationFor, AppRunner.updateOrientation).
+//   airplane_mode_on        airplane mode, written by Android's Settings (or ConnectivityManager.setAirplaneMode, as
+//                           Android's ConnectivityService sets it): the process that wrote it turns the Wi-Fi and Bluetooth
+//                           radios off (and on again after, those that were on) through the shell. Windows lets no app turn the
+//                           phone's cellular radio, which Android's turns off too: said to the user as the switch is set.
 //   time_12_24              the 24-hour format: DateFormat.is24HourFormat reads it from the store.
+//   auto_time, auto_time_zone  kept; a date, a time or a zone set by hand (AlarmManager.setTime, setTimeZone) is the
+//                           phone's own clock's, which Windows keeps: said to the user, nothing changed (clockRefused).
 // A change made in another process comes here through the store's watcher (Settings.meglerObserving) and as the app comes
 // to the front (check).
 package megler;
@@ -19,6 +25,7 @@ public final class PhoneSettings {
      */
     public static void written(String name) {
         changed(name);
+        if ("airplane_mode_on".equals(name)) airplaneNow();
     }
 
     /** A setting of the store changed (in this process, or another's as the watcher saw it): what acts on it here. */
@@ -61,5 +68,67 @@ public final class PhoneSettings {
             case 12: return 1;
             default: return requested;
         }
+    }
+
+    // ---- airplane mode and the clock
+    /**
+     * ConnectivityManager.setAirplaneMode, by an app of the platform's own (holding NETWORK_SETTINGS): the switch kept for
+     * every app (the radios follow it: airplaneNow) and ACTION_AIRPLANE_MODE_CHANGED sent, as Android's ConnectivityService
+     * does. (Android 9's own Settings writes the setting and sends the broadcast itself.)
+     */
+    public static void setAirplaneMode(boolean on) {
+        if (!Native.platformApp()) throw new SecurityException("ConnectivityManager.setAirplaneMode: neither user nor current process has android.permission.NETWORK_SETTINGS");
+        android.content.Context c = ContextImpl.app();
+        android.provider.Settings.Global.putInt(c.getContentResolver(), "airplane_mode_on", on ? 1 : 0);
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_AIRPLANE_MODE_CHANGED);
+        i.putExtra("state", on);
+        Broadcasts.send(c, i);
+    }
+
+    /**
+     * Settings.Global airplane_mode_on written in this process: as Android's radios each follow it, the ones Windows lets an
+     * app turn -- Wi-Fi and Bluetooth -- turned off, or on again where they were on before (kept in the store as
+     * "airplane_radios", so that writing the same value again does nothing); the user told that the cellular radio stays
+     * Windows'.
+     */
+    private static void airplaneNow() {
+        boolean on = "1".equals(Defaults.get("airplane_mode_on"));
+        String radios = Defaults.get("airplane_radios");
+        android.content.Context c = ContextImpl.app();
+        if (on && radios == null) {
+            android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) c.getSystemService(android.content.Context.WIFI_SERVICE);
+            android.bluetooth.BluetoothAdapter bt = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+            boolean wifiOn = wifi != null && wifi.isWifiEnabled(), btOn = bt != null && bt.isEnabled();
+            Defaults.set("airplane_radios", (wifiOn ? "wifi" : "") + "," + (btOn ? "bluetooth" : ""));
+            new Thread(() -> {
+                // (each radio's answer is waited for: off the main thread)
+                boolean wifiOff = !wifiOn || WifiNative.power(false), btOff = !btOn || Bluetooth.power(false);
+                android.util.Log.i("Megler", "airplane mode on: the Wi-Fi radio " + (wifiOn ? wifiOff ? "turned off" : "NOT turned off" : "was off")
+                        + ", Bluetooth's " + (btOn ? btOff ? "turned off" : "NOT turned off" : "was off") + "; the cellular radio is Windows' alone");
+            }, "Megler airplane mode").start();
+            say(c, "Airplane mode: Wi-Fi and Bluetooth are off. Windows doesn't let an app turn off the phone's mobile network.");
+        } else if (!on && radios != null) {
+            Defaults.set("airplane_radios", null);
+            new Thread(() -> {
+                boolean wifi = radios.contains("wifi") && WifiNative.power(true), bt = radios.contains("bluetooth") && Bluetooth.power(true);
+                android.util.Log.i("Megler", "airplane mode off: the radios on again as they were (Wi-Fi " + wifi + ", Bluetooth " + bt + ")");
+            }, "Megler airplane mode").start();
+        }
+    }
+
+    /** AlarmManager.setTime or setTimeZone, which Windows keeps to itself: the user told, nothing changed. */
+    public static void clockRefused(String what) {
+        android.util.Log.w("Megler", "the phone's " + what + " is Windows' own, which an app may not set: not changed");
+        say(ContextImpl.app(), "Windows keeps the phone's " + what + "; an app can't change it.");
+    }
+
+    private static void say(android.content.Context c, String text) {
+        post(() -> {
+            try {
+                android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_LONG).show();
+            } catch (RuntimeException e) {
+                android.util.Log.w("Megler", "not shown: " + text + " (" + e + ")");
+            }
+        });
     }
 }
