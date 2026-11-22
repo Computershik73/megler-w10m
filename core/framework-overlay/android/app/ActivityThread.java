@@ -15,6 +15,11 @@
 // Everything else is the original's, unchanged.
 // And getPackageManager, the package manager's hidden interface as AppGlobals gives it, which an app of the platform's own
 // (Android's Settings) calls.
+// And mBoundApplication, Android's hidden record of what the process was bound to (AppBindData, its LoadedApk in `info`),
+// set before the app's component factory is made, as handleBindApplication sets it: Google Play's PairIP
+// (com.pairip.InitContextProvider) makes the app's Context from it with ContextImpl.createAppContext, by reflection, in the
+// factory's static initialiser, before the Application exists. The field was not there (NoSuchFieldException), and
+// PairIP's startup program ran with no Context (DevCheck, Knowunity; issue 20).
 package android.app;
 
 /** The hidden ActivityThread apps reach by reflection for the process's Application (ActivityThread.currentApplication() and
@@ -31,6 +36,27 @@ public final class ActivityThread {
     /** Android's: the process's Instrumentation, which the app's Application and activities are made and called through.
      *  An app may put its own here; whoever makes or calls one takes what is here at that moment (meglerInstrumentation). */
     Instrumentation mInstrumentation = sPlatformInstrumentation;
+    /** Android's: what the process was bound to (meglerBound), as handleBindApplication keeps it; null before. */
+    AppBindData mBoundApplication;
+
+    /** Android's ActivityThread.AppBindData, as far as apps read it: the process's name, its ApplicationInfo, its LoadedApk. */
+    static final class AppBindData {
+        String processName;
+        android.content.pm.ApplicationInfo appInfo;
+        LoadedApk info;
+    }
+
+    /**
+     * Megler: the process is bound to its app (megler.AppRunner, before the app's component factory and its Application are
+     * made), as handleBindApplication sets mBoundApplication first thing, with the LoadedApk of the app's package.
+     */
+    public static void meglerBound(android.content.pm.ApplicationInfo appInfo, String processName) {
+        AppBindData d = new AppBindData();
+        d.processName = processName;
+        d.appInfo = appInfo;
+        d.info = new LoadedApk(appInfo);
+        sCurrentActivityThread.mBoundApplication = d;
+    }
 
     public static ActivityThread currentActivityThread() { return sCurrentActivityThread; }
     public static Application currentApplication() { ActivityThread t = sCurrentActivityThread; return t != null ? t.mInitialApplication : null; }

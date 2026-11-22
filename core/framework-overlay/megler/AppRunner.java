@@ -203,6 +203,8 @@ public final class AppRunner {
         installClassLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
+        // Bound to the app, as handleBindApplication first sets mBoundApplication: what PairIP's factory reads (ActivityThread).
+        android.app.ActivityThread.meglerBound(android.content.pm.ApplicationInfo.self(), Processes.current());
         installComponentFactory();
         ContextImpl base = ContextImpl.app();
         // As Android's handleBindApplication, before the app's code can make anything of TLS: its network security configuration.
