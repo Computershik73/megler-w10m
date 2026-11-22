@@ -988,6 +988,9 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
      * here, and a new one taken as setrlimit takes it.
      */
     case 122: return ((buf_fn)mg_bionic_find("uname"))((void *)(mg_addr)a);                                              /* uname */
+    /* umask by number, as Go's syscall.Umask asks: rclone's VFS (Haven's libgojni.so on x64, issue #42) read -ENOSYS as a mask,
+       "37777777732", refused it as no octal mode and ended the app with _exit(1). */
+    case 60: return ((fd_fn)mg_bionic_find("umask"))((int)a);                                                            /* umask */
     /* sysinfo by number, as the libc's own: Geekbench 5's libgeekbench.so has a sysinfo of its own (push {r4, r7}; mov r7, #116;
        svc 0; pop; movs r0, r0; bxpl lr), which returns only when the call gave 0 or more -- Linux's never fails -- and otherwise
        runs on into the function after it (SHA-1's start, which stored to -ENOSYS + 32): "syscall(116) is not supported" and an

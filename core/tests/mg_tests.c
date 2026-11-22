@@ -1662,6 +1662,9 @@ static void test_syscall_fds(const char *scratch)
         CHECK(vmsplice_ && vmsplice_(fds[1], in, 2, 0) == 6 && vmsplice_(fds[0], out, 1, 0) == 6 && !memcmp(got6, "abcdef", 6));
         CHECK(vmsplice_ && ep >= 0 && vmsplice_(ep, in, 1, 0) == -1);
     }
+    /* umask by number, as Go's syscall.Umask asks (Haven's rclone ended on -ENOSYS taken for a mask, issue #42): the mask before. */
+    say("syscall() by number: umask");
+    CHECK(sys(60, 027, 0, 0, 0, 0, 0) == 022 && sys(60, 022, 0, 0, 0, 0, 0) == 027);
     if (ep >= 0) close_(ep);
     close_(fds[0]);
     close_(fds[1]);

@@ -3331,7 +3331,10 @@ static int g_chroot(const char *path)
     return -1;
 }
 
-static int g_umask(int mask) { (void)mask; return 022; }
+/* The process's mask for new files' modes: the one asked for kept, the one before returned, as Linux's. Nothing here takes
+   it from a mode, a file's mode being only its write bits here (fchmodat). */
+static volatile i32 g_umask_now = 022;
+static int g_umask(int mask) { return (int)mg_atomic_xchg(&g_umask_now, mask & 0777); }
 /* The checked forms a library built with _FORTIFY_SOURCE calls: the same, the buffer's size being the caller's business. */
 static int g_umask_chk(int mask) { return g_umask(mask); }
 static gssize g_pread64_chk(int fd, void *buf, size_t n, i64 offset, size_t buf_size)
