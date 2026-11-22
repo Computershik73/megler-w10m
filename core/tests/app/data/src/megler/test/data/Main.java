@@ -7126,6 +7126,37 @@ public class Main extends Activity {
                 && !(Boolean) match.invoke(null, query, "Monthly report.pdf", "application/pdf", 0L, 10L)
                 && !(Boolean) match.invoke(null, query, "Other.png", "image/png", 0L, 10L);
         });
+        step("resources-manager", () -> {
+            // Android's hidden ResourcesManager, reached as Facebook reaches it at an activity's first getResources (issue #33):
+            // Resources of the app's own made over the activity's implementation (getImpl, setImpl), and added to the
+            // manager's mResourceReferences, which has the app's Resources already; one manager, which can be locked.
+            Class<?> impl = Class.forName("android.content.res.ResourcesImpl");
+            java.lang.reflect.Method getImpl = android.content.res.Resources.class.getDeclaredMethod("getImpl");
+            getImpl.setAccessible(true);
+            java.lang.reflect.Method setImpl = android.content.res.Resources.class.getDeclaredMethod("setImpl", impl);
+            setImpl.setAccessible(true);
+            Class<?> rm = Class.forName("android.app.ResourcesManager");
+            java.lang.reflect.Method getInstance = rm.getDeclaredMethod("getInstance");
+            getInstance.setAccessible(true);
+            java.lang.reflect.Field refs = rm.getDeclaredField("mResourceReferences");
+            refs.setAccessible(true);
+            android.content.res.Resources mine = new android.content.res.Resources(getAssets(), getResources().getDisplayMetrics(), getResources().getConfiguration());
+            setImpl.invoke(mine, getImpl.invoke(getResources()));
+            Object manager = getInstance.invoke(null);
+            Object list = refs.get(manager);
+            boolean app = false;
+            if (list instanceof java.util.ArrayList)
+                for (Object o : (java.util.ArrayList<?>) list) app |= ((java.lang.ref.Reference<?>) o).get() == getResources();
+            @SuppressWarnings("unchecked") java.util.ArrayList<java.lang.ref.WeakReference<android.content.res.Resources>> l =
+                (java.util.ArrayList<java.lang.ref.WeakReference<android.content.res.Resources>>) list;
+            int before = l.size(), name = getResources().getIdentifier("app_name", "string", getPackageName());
+            l.add(new java.lang.ref.WeakReference<>(mine));
+            synchronized (manager) {
+                detail = list.getClass().getName() + " app=" + app + " before=" + before + " name=" + mine.getString(name);
+            }
+            return manager == getInstance.invoke(null) && app && l.size() == before + 1 && name != 0 && getString(name).equals(mine.getString(name))
+                && ((java.util.ArrayList<?>) refs.get(getInstance.invoke(null))).size() == before + 1;
+        });
         step("url-query-sanitizer", () -> {
             // Android's UrlQuerySanitizer, as an analytics library of HBO Max reads its app id (new UrlQuerySanitizer(url)
             // .getValue("id"), which was null for every URL): a URL's parameters unescaped, a value's illegal characters
