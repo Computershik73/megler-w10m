@@ -1,0 +1,90 @@
+package megler.test.isoproc;
+
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Process;
+import android.util.Log;
+
+/**
+ * Counts in its own copy of the library, binds the isolated service as instances "0" and "1", asks each what its process is,
+ * has "1" _exit, lets "0" go and binds "0" again: each step said in the log (run_isoproc reads it).
+ */
+public class Main extends Activity {
+    static final String T = "IsoprocTest";
+    private final java.util.HashMap<String, Integer> pids = new java.util.HashMap<>();
+    private ServiceConnection zero, one;
+    private boolean gone1, again;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        Log.i(T, "main bump=" + Lib.bump() + "," + Lib.bump() + "," + Lib.bump() + " pid=" + Process.myPid() + " native-pid=" + Lib.pid()
+            + " isolated=" + Process.isIsolated() + " thread-own=" + Lib.threadOwn());
+        zero = connection("0");
+        one = connection("1");
+        boolean a = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "0", getMainExecutor(), zero);
+        boolean c = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "1", getMainExecutor(), one);
+        Log.i(T, "bound " + a + " " + c);
+    }
+
+    private static int call(IBinder b, int code, int arg) {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeInt(arg);
+            if (!b.transact(code, d, r, 0)) return -100;
+            return r.readInt();
+        } catch (Exception e) {
+            Log.e(T, "call " + code, e);
+            return -200;
+        } finally {
+            d.recycle();
+            r.recycle();
+        }
+    }
+
+    private ServiceConnection connection(final String name) {
+        return new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName cn, IBinder b) {
+                int bump1 = call(b, Renderer.BUMP, 0), bump2 = call(b, Renderer.BUMP, 0), pid = call(b, Renderer.PID, 0);
+                int nativePid = call(b, Renderer.NATIVE_PID, 0), isolated = call(b, Renderer.ISOLATED, 0), thread = call(b, Renderer.THREAD, 0);
+                String key = again ? name + "-again" : name;
+                pids.put(key, pid);
+                Log.i(T, "instance " + key + " bump=" + bump1 + "," + bump2 + " pid-own=" + (pid != Process.myPid() && pid > 0)
+                    + " native-pid-same=" + (nativePid == pid) + " isolated=" + isolated + " thread-own=" + thread);
+                if (again) {
+                    Log.i(T, "new process for 0: pid-new=" + (pid != pids.get("0")) + "; main bump=" + Lib.bump());
+                    unbindService(this);
+                    Log.i(T, "done");
+                    finish();
+                    return;
+                }
+                if ("1".equals(name)) lastOne = b;
+                if (pids.containsKey("0") && pids.containsKey("1")) {
+                    Log.i(T, "pids-differ=" + (!pids.get("0").equals(pids.get("1"))));
+                    // Instance "1" _exits from a thread of its native code.
+                    call(lastOne, Renderer.EXIT, 7);
+                }
+            }
+            @Override public void onServiceDisconnected(ComponentName cn) {
+                Log.i(T, "instance " + name + " disconnected");
+                if ("1".equals(name) && !gone1) {
+                    gone1 = true;
+                    unbindService(one);
+                    // "0" let go: its last binding, so its process ends; bound again, it is a new one.
+                    unbindService(zero);
+                    again = true;
+                    boolean ok = bindIsolatedService(new Intent(Main.this, Renderer.class), Context.BIND_AUTO_CREATE, "0", getMainExecutor(),
+                        connection("0"));
+                    Log.i(T, "bound 0 again " + ok);
+                }
+            }
+        };
+    }
+    private IBinder lastOne;
+}

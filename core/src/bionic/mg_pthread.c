@@ -527,6 +527,7 @@ static MG_HOSTCB void thread_main(void *p)
     /* The process's hardware breakpoints, if a library left as the file has it was loaded (arm/mg_patch.c). */
     mg_gthread_take_breakpoints(t);
     if (mg_app_threads_give_way()) mg_thread_runs_app_code();
+    mg_ld_set_scope(t->ld_scope);
     t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
     thread_finish(t);
 }
@@ -538,6 +539,11 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->start = start;
     t->arg = arg;
+    /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */
+    {
+        mg_lib *in = mg_ld_lib_of((const void *)start);
+        t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
+    }
     t->detached = attr && (attr->flags & 1) ? 1 : 0;
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */

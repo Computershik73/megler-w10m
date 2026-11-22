@@ -171,7 +171,9 @@
 # started for it and reads it. And `procs`, an app's activities, services and
 # receivers in two processes, twice: from its launcher, and started for another
 # app's request for its activity in the other process, which it then runs as
-# (megler.Processes). Their pictures are written to
+# (megler.Processes). And `isoproc`, an isolated service bound as two
+# instances, each a process of its own with its own copy of the app's native
+# library, as Chrome's renderers are. Their pictures are written to
 # build/java-pictures as BMP files. Each is then run
 # once more with its calls of the shell's drawing recorded
 # (build/gfx-records/<app>.rec), for the Windows build to draw again.
@@ -312,6 +314,12 @@ EOF
           echo "the Java test app procs (build/guest/java/procs.apk), through megler_run: started $([ "$how" = alias ] && echo "for another app's request, its intent reaching FarAlias" || echo "from its launcher")"
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/procs.apk' $WB/procs.apk && rm -rf $WB/java-data-procs && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java procs $WB/procs.apk $WB/java-data-procs $WB/android-root - 0 480x800@160 $how 2>&1" || STATUS=1
         done
+      fi
+      # Isolated processes (`isoproc`), as Chrome's renderers: an isolated service bound as two instances, each a process with
+      # its own copy of the app's native library (mg_java_tests.c: run_isoproc).
+      if [ -f "$ROOT/build/guest/java/isoproc.apk" ]; then
+        echo "the Java test app isoproc (build/guest/java/isoproc.apk), through megler_run: isolated processes"
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/isoproc.apk' $WB/isoproc.apk && rm -rf $WB/java-data-isoproc && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java isoproc $WB/isoproc.apk $WB/java-data-isoproc $WB/android-root - 0 480x800@160 2>&1" || STATUS=1
       fi
       # Optional real microG integration, including a conflicting client GMS class.
       # Fetch the pinned upstream APK with tools/microg-fetch.sh first.

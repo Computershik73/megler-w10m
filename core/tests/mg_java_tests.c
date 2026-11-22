@@ -86,6 +86,9 @@
  * script's `launcher`), and started for another app's request for its activity in the other process (`alias`, its intent
  * reaching an alias of it), which the app then runs as (run_procs).
  *
+ * `isoproc` binds an isolated service as two instances, each a process of its own with its own copy of the app's native
+ * library, as Chrome's renderers are (run_isoproc).
+ *
  * `first` is hello started as the player starts an app on a PC's window or on an Xbox's television (`pc`, `xbox`): the
  * player's busy overlay must go at the app's first picture, whichever way it came and at whatever size, the surface changed
  * and the bars' insets told as the app starts (an Xbox's), and the pictures after the change come at the new size.
@@ -5965,6 +5968,49 @@ static int run_procs(void)
     return g_failed;
 }
 
+/*
+ * `isoproc` (core/tests/app/isoproc): isolated processes, as Chrome's renderers are -- an isolated service bound by
+ * Context.bindIsolatedService as the instances "0" and "1", each a process of its own (megler.Processes.instance) with its
+ * own copy of the app's native library: each counts from 1 where the launcher's copy has counted to 3, has a pid of its own
+ * that its native code's getpid says too, is told it is isolated, and a thread its native code makes finds its copy's
+ * symbols (the linker's scope goes with the thread). Then "1" _exits from such a thread: that process ends alone (the core
+ * parks the thread), the activity hears onServiceDisconnected, and the app goes on; "0" let go -- its last binding -- ends
+ * too, and bound again is a new process whose copy counts from 1, while the launcher's goes on to 4.
+ */
+static int run_isoproc(void)
+{
+    int at = -1, exit_at, tries;
+    expect_line("I/IsoprocTest: main bump=1,2,3 pid=4242 native-pid=4242 isolated=false thread-own=1", &at, 120);
+    expect_line("I/IsoprocTest: bound true true", &at, 60);
+    CHECK(wait_line("I/IsoprocTest: renderer bound in megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:0 isolated=true", 0, 120) >= 0);
+    CHECK(wait_line("I/IsoprocTest: renderer bound in megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 isolated=true", 0, 120) >= 0);
+    CHECK(wait_line("I/IsoprocTest: instance 0 bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
+    CHECK(wait_line("I/IsoprocTest: instance 1 bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
+    CHECK(wait_line("I/IsoprocTest: pids-differ=true", 0, 60) >= 0);
+    exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
+    CHECK(exit_at >= 0);
+    CHECK(wait_line("I/Megler: process megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 (pid ", 0, 60) >= 0
+          && find_line("ends: its code called exit(7)", 0) >= 0);
+    CHECK(wait_line("I/IsoprocTest: instance 1 disconnected", 0, 60) >= 0);
+    CHECK(wait_line("ends: its last binding went (megler.test.isoproc.Renderer)", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: bound 0 again true", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: instance 0-again bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
+    CHECK(wait_line("I/IsoprocTest: new process for 0: pid-new=true; main bump=4", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: done", 0, 60) >= 0);
+    for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(g_exited && g_status == 0);
+    if (g_exited) say("  the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
+    else say("  the app did not end with its activity");
+    /* The connection let go is not told its process ended; nothing failed. */
+    CHECK(find_line("I/IsoprocTest: instance 0 disconnected", 0) < 0);
+    CHECK(find_line("E/IsoprocTest", 0) < 0 && find_line("binding megler.test.isoproc.Renderer", 0) < 0);
+    if (g_failed) {
+        say_app_lines("/IsoprocTest: ");
+        say_app_lines("/Megler: ");
+    }
+    return g_failed;
+}
+
 /* Regression: a client and GmsCore carry incompatible classes of identical names. */
 static int run_microg(void)
 {
@@ -6616,6 +6662,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "crossapp")) run_crossapp();
         else if (!strcmp(which, "plugin")) run_plugin();
         else if (!strcmp(which, "procs")) run_procs();
+        else if (!strcmp(which, "isoproc")) run_isoproc();
         else if (g_any_app) run_app();
         else run_hello();
         if (running()) {

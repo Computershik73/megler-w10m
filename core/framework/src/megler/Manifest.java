@@ -14,6 +14,9 @@ public final class Manifest {
         public String taskAffinity;
         public int theme, label, icon, screenOrientation = -1, configChanges, launchMode, windowSoftInputMode, uiOptions, initOrder;
         public boolean exported, enabled = true, grantUriPermissions;
+        /** A service's android:isolatedProcess: it runs in a process of its own, isolated, one for each instance it is bound as
+         *  (Context.bindIsolatedService; megler.Processes.instance). Chrome's renderers are such services. */
+        public boolean isolatedProcess;
         /** android:enabled when it is a boolean resource of the app's (read by PackageManager once there are resources); 0 for a literal. */
         public int enabledResource;
         public Bundle metaData;
@@ -173,6 +176,7 @@ public final class Manifest {
                     cur.authorities = p.getAttributeValue(NS, "authorities");
                     cur.grantUriPermissions = p.getAttributeBooleanValue(NS, "grantUriPermissions", false);
                     cur.process = p.getAttributeValue(NS, "process");
+                    cur.isolatedProcess = p.getAttributeBooleanValue(NS, "isolatedProcess", false);
                     cur.permission = p.getAttributeValue(NS, "permission");
                     cur.readPermission = p.getAttributeValue(NS, "readPermission");
                     cur.writePermission = p.getAttributeValue(NS, "writePermission");
@@ -365,6 +369,7 @@ public final class Manifest {
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
                     cur.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
                     cur.process = p.getAttributeValue(NS, "process");
+                    cur.isolatedProcess = p.getAttributeBooleanValue(NS, "isolatedProcess", false);
                     cur.permission = p.getAttributeValue(NS, "permission");
                     out.add(cur);
                     break;

@@ -182,6 +182,9 @@ typedef struct mg_gthread {
     u32 key_seq[MG_PTHREAD_KEYS];
     mg_addr start;
     void *arg, *retval;
+    /* The linker's scope its code runs in (mg_ld_set_scope), its creator's: a thread of one of the app's other processes is
+       that process's (mg_bionic_set_process), and its dlopen and dlsym look among that process's copies of the libraries. */
+    int ld_scope;
     volatile i32 exited;               /* a futex word: joiners wait on it */
     volatile i32 detached;
     volatile i32 joined;
@@ -427,6 +430,19 @@ void mg_locale_parts(char *language, size_t language_size, char *region, size_t 
 
 /* exit() from guest code: the driver decides what it means (the default ends the process). */
 extern void (*mg_guest_exit_hook)(int status);
+
+/*
+ * The app's other processes whose native code has a scope of the linker's own (mg_ld_set_scope: megler.Processes makes one
+ * for each, and Chrome's renderer is such a process, with its own copy of libchrome.so): `pid` is what getpid answers
+ * that process's code (the thread's scope says whose it is), 0 to forget the scope. exit, _exit and exit_group from code
+ * of such a scope end that process alone, as they end a process of its own on Android: mg_process_exit_hook is told
+ * (the Java driver tells megler.Processes, which reports its death to whoever had bound its services), and the calling
+ * thread never returns -- it waits for good, since the threads of a process cannot be taken out of the one process here.
+ * The process's other threads go on until they wait on what will never come.
+ */
+void mg_bionic_set_process(int ld_scope, int pid);
+int mg_bionic_process_pid(int ld_scope);
+extern void (*mg_process_exit_hook)(int ld_scope, int status);
 
 #ifdef __cplusplus
 }

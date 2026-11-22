@@ -1317,8 +1317,13 @@ static mg_jobj *j_FindClass(JNIEnvP e, const char *name)
     (void)e;
     if (!g_dvm.running) return mg_jni_class_object(name);
     mg_dvm_thread *thread = mg_dvm_self();
+    /*
+     * (A thread with no Java method under it: one of the app's other processes' own native threads looks in its process's
+     * classes -- Chrome's renderer has a copy of every class of Chrome's own, in its scope -- and any other in the app's.)
+     */
+    int ld = mg_ld_scope();
     int scope = thread->onload_running && thread->top == thread->onload_frame ? thread->onload_scope :
-        thread->top ? thread->top->m->cls->scope : 0;
+        thread->top ? thread->top->m->cls->scope : ld && mg_bionic_process_pid(ld) ? ld : 0;
     if (scope) {
         mg_dvm_class *type;
         if (!mg_dvm_class_exists_scope(name, scope)) { throw_not_found(name, ASKER_APP, false); return NULL; }

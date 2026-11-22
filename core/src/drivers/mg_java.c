@@ -607,6 +607,34 @@ N(Native_setProcessName)
     mg_fs_set_process(text_of(c->args[0].l));
     mg_info("java: the app runs as the process %s", text_of(c->args[0].l));
 }
+/*
+ * processScope(scope, pid): one of the app's other processes (megler.Processes) has the class scope `scope`, whose native code
+ * is the linker's scope of that number: getpid there answers `pid`, and exit and _exit there end that process alone
+ * (mg_bionic_set_process); pid 0 forgets it. Such an end is told to megler.Processes.exited (process_exited).
+ */
+N(Native_processScope) { mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i); }
+/*
+ * The code of one of the app's other processes called exit or _exit (mg_bionic.h, mg_process_exit_hook), on the thread that
+ * called it, which never returns: megler.Processes.exited(scope, status) reports the process's death to those who had bound
+ * its services, as Android does when such a process dies. A thread of the process's own native code is made one of the
+ * runtime's to tell it (Chrome's renderer _exits on its IO thread when the browser lets it go).
+ */
+static void process_exited(int ld_scope, int status)
+{
+    mg_jvalue args[2];
+    mg_gthread_self();
+    mg_dvm_self();
+    mg_dvm_thread_attach("process exit", NULL, true);
+    args[0].j = 0;
+    args[0].i = ld_scope;
+    args[1].j = 0;
+    args[1].i = status;
+    if (!mg_dvm_call_static("megler/Processes", "exited", "(II)V", args, NULL)) {
+        mg_warn("java: the end of the process of scope %d was not reported: %s", ld_scope,
+                mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Processes.exited did not run");
+        mg_dvm_clear_pending();
+    }
+}
 /* Whether the app is one of the platform's own (its manifest's sharedUserId is android.uid.system: Android's Settings), which
    counts on the platform's services being there (android.os.ServiceManager). */
 N(Native_platformApp) { c->ret.z = J.platform_app; }
@@ -1725,6 +1753,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "audioRoute", NULL, Native_audioRoute },
     { "megler/Native", "packageName", NULL, Native_packageName },
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
+    { "megler/Native", "processScope", NULL, Native_processScope },
     { "megler/Native", "platformApp", NULL, Native_platformApp },
     { "megler/Native", "gmsPackage", NULL, Native_gmsPackage },
     { "megler/Native", "screenWidth", NULL, Native_screenWidth },
@@ -3126,6 +3155,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     memset(&J, 0, sizeof(J));
     mg_lock_init(&J.lock);
     J.config = config;
+    mg_process_exit_hook = process_exited;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
     mg_strlcpy(J.activity, info->activity, sizeof(J.activity));
     mg_strlcpy(J.application, info->application, sizeof(J.application));
