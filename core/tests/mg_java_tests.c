@@ -4639,6 +4639,8 @@ static int run_data(void)
                                          "screen-brightness",
                                          /* And a framework fragment's state kept for the activity made in its place. */
                                          "fragment-state-kept",
+                                         /* And a WifiConfiguration made as Android makes one. */
+                                         "wifi-configuration-new",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the
                                             stand-in's Wi-Fi). */
                                          "wifi-join",

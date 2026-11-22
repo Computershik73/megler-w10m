@@ -2504,6 +2504,7 @@ public class Main extends Activity {
         animationScales();
         screenBrightness();
         fragmentStateKept();
+        wifiConfigurationNew();
         wifiJoin();
         locationSwitch();
         exportedDefault();
@@ -13018,6 +13019,26 @@ public class Main extends Activity {
             super.onSaveInstanceState(out);
             out.putString("said", "kept " + getArguments().getString("arg"));
         }
+    }
+
+    /*
+     * A WifiConfiguration made new is Android's: its BitSets empty, four WEP keys, no network id; and one copied has the
+     * other's fields, its BitSets as copies. Android's Settings sets allowedKeyManagement of the one it makes for an open
+     * network it joins.
+     */
+    private void wifiConfigurationNew() {
+        step("wifi-configuration-new", () -> {
+            android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+            boolean made = c.allowedKeyManagement != null && c.allowedProtocols != null && c.allowedAuthAlgorithms != null && c.allowedPairwiseCiphers != null
+                    && c.allowedGroupCiphers != null && c.wepKeys != null && c.wepKeys.length == 4 && c.networkId == -1 && c.enterpriseConfig != null;
+            c.SSID = "\"Megler Test\"";
+            c.preSharedKey = "\"megler-test\"";
+            c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            android.net.wifi.WifiConfiguration copy = android.net.wifi.WifiConfiguration.class.getConstructor(android.net.wifi.WifiConfiguration.class).newInstance(c);
+            c.allowedKeyManagement.clear();
+            detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement;
+            return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+        });
     }
 
     /*
