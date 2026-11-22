@@ -7276,6 +7276,36 @@ public class Main extends Activity {
                 && "text/plain".equals(type) && children == 1 && "content://megler.test.data.docs/tree/root/document/root%2Fb.txt".equals(String.valueOf(renamed))
                 && child && document && deleted && after == 0 && "refused".equals(outside);
         });
+        step("package-service", () -> {
+            // The package service's hidden interface as any app reaches it on Android, past the PackageManager, by reflection or
+            // from native code (MT Manager's protection library, issue #36): the service manager's binder for "package",
+            // IPackageManager.Stub.asInterface of it, and ActivityThread.getPackageManager. It answers what the package manager
+            // does: the app's own package with its real certificates (Android 9's form and the long-flags form of 13 and later),
+            // the phone's packages in a ParceledListSlice, the installer; and what nothing answers here as an empty reply would.
+            Class<?> iface = Class.forName("android.content.pm.IPackageManager");
+            android.os.IBinder b = (android.os.IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "package");
+            Object ipm = Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
+            Object viaThread = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+            int signatures = android.content.pm.PackageManager.GET_SIGNATURES;
+            android.content.pm.PackageInfo own = (android.content.pm.PackageInfo) iface.getMethod("getPackageInfo", String.class, int.class, int.class)
+                .invoke(ipm, getPackageName(), signatures, 0);
+            android.content.pm.PackageInfo later = (android.content.pm.PackageInfo) iface.getMethod("getPackageInfo", String.class, long.class, int.class)
+                .invoke(ipm, getPackageName(), (long) signatures, 0);
+            android.content.pm.PackageInfo direct = getPackageManager().getPackageInfo(getPackageName(), signatures);
+            Object slice = iface.getMethod("getInstalledPackages", int.class, int.class).invoke(ipm, 0, 0);
+            java.util.List<?> all = (java.util.List<?>) slice.getClass().getMethod("getList").invoke(slice);
+            boolean listed = false;
+            for (Object p : all) listed |= getPackageName().equals(((android.content.pm.PackageInfo) p).packageName);
+            String installer = (String) iface.getMethod("getInstallerPackageName", String.class).invoke(ipm, getPackageName());
+            Object nobody = iface.getMethod("getVerifierDeviceIdentity").invoke(ipm);
+            boolean safe = (Boolean) iface.getMethod("isSafeMode").invoke(ipm);
+            detail = "binder=" + b + " ipm=" + ipm + " thread=" + viaThread + " own=" + (own == null ? null : own.signatures == null ? "no signatures" : own.signatures.length)
+                + " slice=" + slice.getClass().getName() + "/" + all.size() + " installer=" + installer + " nobody=" + nobody;
+            return b != null && iface.isInstance(ipm) && iface.isInstance(viaThread) && own != null && own.signatures != null && own.signatures.length > 0
+                && Arrays.equals(own.signatures, direct.signatures) && later != null && Arrays.equals(later.signatures, direct.signatures)
+                && "android.content.pm.ParceledListSlice".equals(slice.getClass().getName()) && listed
+                && java.util.Objects.equals(installer, getPackageManager().getInstallerPackageName(getPackageName())) && nobody == null && !safe;
+        });
         step("url-query-sanitizer", () -> {
             // Android's UrlQuerySanitizer, as an analytics library of HBO Max reads its app id (new UrlQuerySanitizer(url)
             // .getValue("id"), which was null for every URL): a URL's parameters unescaped, a value's illegal characters
@@ -7855,9 +7885,10 @@ public class Main extends Activity {
         });
         // The hidden ServiceManager, which Shizuku's SystemServiceHelper reaches by reflection for the system's binders (Sui asks it
         // for "package"): there (Morphe Manager ended at its start without the class), the platform's own services each a binder
-        // that stands for it -- the same one each time, its interface's descriptor, alive, no local interface, every transaction
-        // refused -- and any other name a service that is not there. Sui's bridge, a transaction of its own code on the binder,
-        // brings no binder back: no Sui.
+        // that stands for it -- the same one each time, its interface's descriptor, alive, every transaction refused; the
+        // package service's with its interface answered in the process, as any app may call it on Android (the step
+        // package-service), the others with no local interface -- and any other name a service that is not there. Sui's bridge,
+        // a transaction of its own code on the binder, brings no binder back: no Sui.
         step("service-manager", () -> {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             java.lang.reflect.Method get = sm.getMethod("getService", String.class);
@@ -7891,8 +7922,8 @@ public class Main extends Activity {
                     + ", a transaction of Sui's answered " + answered + " with " + bridged;
             return pkg != null && pkg == again && pkg == orThrow && pkg.pingBinder() && pkg.isBinderAlive()
                     && "android.content.pm.IPackageManager".equals(pkg.getInterfaceDescriptor())
-                    && pkg.queryLocalInterface("android.content.pm.IPackageManager") == null
-                    && checked != null && "android.app.IActivityManager".equals(checked.getInterfaceDescriptor())
+                    && pkg.queryLocalInterface("android.content.pm.IPackageManager") != null
+                    && checked != null && checked.queryLocalInterface("android.app.IActivityManager") == null && "android.app.IActivityManager".equals(checked.getInterfaceDescriptor())
                     && none == null && threw && names.contains("window") && names.contains("package") && names.contains("activity")
                     && !names.contains("megler.test.none") && !answered && bridged == null;
         });
