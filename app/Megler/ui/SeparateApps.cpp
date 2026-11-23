@@ -486,14 +486,29 @@ void run(Job& job, int number, int total) {
             }
             std::lock_guard<std::mutex> lock(gMutex);
             gStatus[package].queued = true;
-        } else if (job.whenRead) {
-            setStep(package, stepOf("Reading the APK…"));
+        } else {
+            /*
+             * The library's entry as it is now, read first where it is still being read: not as it was when the job was asked
+             * for. Update All's jobs wait their turn for an hour on a phone, and meanwhile the user may remove the app or add
+             * another APK of it: Ozon's, unpacked again from RuStore, was replaced in its job by the entry Update All had taken
+             * an hour before, whose package was made from the old APK and its splits, and the new copy was removed (778).
+             */
+            if (job.whenRead) setStep(package, stepOf("Reading the APK…"));
+            bool found = false;
             for (int i = 0; i < 600; i++) {
-                const auto found = Library::instance().find(job.id);
-                if (!found) break;
-                entry = *found;
+                const auto now = Library::instance().find(job.id);
+                if (!now) break;
+                found = true;
+                entry = *now;
                 if (entry.analysed && !entry.analysing) break;
+                if (i == 0 && !job.whenRead) setStep(package, stepOf("Reading the APK…"));
                 Sleep(500);
+            }
+            if (!found || (!job.whenRead && entry.report.package != job.package)) {
+                shellLog::write("separate apps: " + job.id + " is no longer in the library" +
+                                (found ? " as " + job.package + "'s APK" : std::string()) + ": not installed");
+                setStep(package, "It is no longer in Megler's library.");
+                return;
             }
             package = entry.report.package;
             job.package = package;
@@ -609,9 +624,17 @@ void run(Job& job, int number, int total) {
         }
         // The library's entry is that APK now, and Megler's own copy, if it had one, goes: one copy of it on the phone. (In the
         // package, as before 645, Megler could not read it once Windows installed it as the Store installs an app.)
-        if (!replacement.path.empty()) files::write(Library::instance().directory() + L"\\" + widen(job.id) + L".json", replacement.report);
+        // Unless the library has another APK of the app by now, added while this package was made: that one is kept, for its
+        // own job (enqueue), and not removed as the APK just installed.
+        const std::optional<ApkEntry> now = job.picked ? std::optional<ApkEntry>() : Library::instance().find(job.id);
+        const bool replaced = now && now->installedPackage.empty() && _wcsicmp(now->path.c_str(), entry.path.c_str()) != 0;
+        if (!replacement.path.empty() && !replaced)
+            files::write(Library::instance().directory() + L"\\" + widen(job.id) + L".json", replacement.report);
         appPackage::sharedApkInstalled(made);
-        Library::instance().adopt(job.id, made.fullName, made.apkFolder);
+        if (replaced)
+            shellLog::write("separate apps: " + job.id + " is another APK in the library since its package was made: kept, to be installed");
+        else
+            Library::instance().adopt(job.id, made.fullName, made.apkFolder);
         // (And where it is, when Windows did not move it to where Megler's apps are kept: InstallResult::note.)
         setStep(package, "Installed. Its APK is kept once, in the shared folder, where the app and Megler read it." +
                              (result.note.empty() ? std::string() : " " + result.note));
