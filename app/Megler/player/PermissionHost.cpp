@@ -93,6 +93,22 @@ int windowsNow(const std::string& group) {
     return ofAccess(DeviceAccessInformation::CreateFromDeviceClass(group == "camera" ? DeviceClass::VideoCapture : DeviceClass::AudioCapture).CurrentStatus());
 }
 
+/// Whether Windows let this app's package open the camera (or the microphone) when the app asked for it, where Windows'
+/// consent of the package has said nothing since. Windows 10 Mobile puts no question for them and leaves the consent
+/// Unspecified after MediaCapture opened, so the yes could not be read back, and the app was told no at its next check:
+/// Sberbank's QR scanner, granted the camera, checked again and said it had no access to it (Megler 778, HP Elite x3).
+/// Kept in the app's settings as Android keeps a grant, and forgotten with the app's data (forgetAll); Windows' own yes or
+/// no, once its consent says one, stands over it.
+const char* const kOpened = ".opened";
+
+bool openedBefore(const std::string& package, const std::string& group) {
+    return !package.empty() && settings::app(package, "megler.permission." + group + kOpened).value_or("") == "yes";
+}
+
+void rememberOpened(const std::string& package, const std::string& group) {
+    if (!package.empty()) settings::setApp(package, "megler.permission." + group + kOpened, std::optional<std::string>("yes"));
+}
+
 /// What Windows says of a group it decides, in words, for the log and the app's settings.
 std::string windowsSaidNow(const std::string& group) {
     if (group == "location") {
@@ -201,8 +217,9 @@ HRESULT openOnce(const std::string& group) {
     return hr;
 }
 
-/// Windows' own question for a group it decides, when it has not been answered; then what Windows says.
-int askWindows(const std::string& group) {
+/// Windows' own question for a group it decides, when it has not been answered; then what Windows says. A camera or
+/// microphone that opened where Windows' consent still says nothing is kept as opened for the app (openedBefore).
+int askWindows(const std::string& group, const std::string& package) {
     int now = MEGLER_PERMISSION_UNDECIDED;
     inMta([&] { now = windowsNow(group); });
     if (now != MEGLER_PERMISSION_UNDECIDED) return now;
@@ -225,7 +242,10 @@ int askWindows(const std::string& group) {
     inMta([&] { now = windowsNow(group); });
     if (now != MEGLER_PERMISSION_UNDECIDED) return now;
     // A phone that asks nothing (or has asked already) and opened it: allowed; one that refused it: Windows' no.
-    if (hr == S_OK) return MEGLER_PERMISSION_GRANTED;
+    if (hr == S_OK) {
+        rememberOpened(package, group);
+        return MEGLER_PERMISSION_GRANTED;
+    }
     if (hr == E_ACCESSDENIED) return MEGLER_PERMISSION_DENIED_FIXED;
     shellLog::write(format("permissions: %s could not be asked of Windows (0x%08X)", group.c_str(), unsigned(hr)));
     return MEGLER_PERMISSION_UNDECIDED;
@@ -304,15 +324,18 @@ int MEGLER_CB thunk(void*, const char* name, bool ask) {
                (said != EVERY_TIME || run == MEGLER_PERMISSION_GRANTED);
     };
     int windowsState = MEGLER_PERMISSION_UNDECIDED;
-    if (windowsCounts()) inMta([&] { windowsState = windowsNow(group); });
+    if (windowsCounts()) {
+        inMta([&] { windowsState = windowsNow(group); });
+        if (windowsState == MEGLER_PERMISSION_UNDECIDED && openedBefore(package, group)) windowsState = MEGLER_PERMISSION_GRANTED;
+    }
     int state = decide(g->decider, said, windowsState, run);
     if (ask && !package.empty()) {
         if (said == EVERY_TIME && run != MEGLER_PERMISSION_GRANTED && run != MEGLER_PERMISSION_DENIED_FIXED) {
             // Asked every time: Megler's question, this run's; then Windows' own for a group it decides.
             run = askUser(*g, package, run, true);
-            if (windowsCounts()) windowsState = askWindows(group);
+            if (windowsCounts()) windowsState = askWindows(group, package);
         } else if (g->decider == Decider::windows) {
-            if (windowsCounts() && windowsState == MEGLER_PERMISSION_UNDECIDED) windowsState = askWindows(group);
+            if (windowsCounts() && windowsState == MEGLER_PERMISSION_UNDECIDED) windowsState = askWindows(group, package);
         } else if (state == MEGLER_PERMISSION_UNDECIDED || state == MEGLER_PERMISSION_DENIED) {
             askUser(*g, package, state, false);
         }
