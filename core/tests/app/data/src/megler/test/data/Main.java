@@ -3600,6 +3600,22 @@ public class Main extends Activity {
             detail = String.valueOf(dns);
             return dns != null && !dns.isEmpty() && dns.get(0) != null && dns.get(0).getHostAddress() != null;
         });
+        /* The network's handle, as Chrome passes it to android_res_nquery: Android's (its netId over 0xcafed00d), and back. */
+        step("network-handle", () -> {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.Network net = cm.getActiveNetwork();
+            long handle = net.getNetworkHandle();
+            boolean refused = false;
+            try {
+                android.net.Network.fromNetworkHandle(100);
+            } catch (IllegalArgumentException e) {
+                refused = true;
+            }
+            // (Network.toString is its netId, as Android writes it; getNetId is hidden from apps.)
+            detail = "handle=0x" + Long.toHexString(handle) + " network=" + net + " refused=" + refused;
+            return (handle & 0xffffffffL) == 0xcafed00dL && (handle >>> 32) > 0 && net.toString().equals(Long.toString(handle >>> 32))
+                    && net.equals(android.net.Network.fromNetworkHandle(handle)) && refused;
+        });
     }
 
     /**

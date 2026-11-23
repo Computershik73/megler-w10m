@@ -17,6 +17,7 @@
 
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
+#include "../src/bionic/mg_net.h"
 #include "../src/mg_base.h"
 #include "../src/host/mg_host.h"
 
@@ -1269,6 +1270,210 @@ static void test_names(void)
     CHECK(h && h->h_addrtype == AF_INET_ && h->h_length == 4 && h->h_addr_list[0] && !memcmp(h->h_addr_list[0], k_lo4, 4) && !h->h_addr_list[1] && !strcmp(h->h_name, "localhost"));
 }
 
+/* ---------------------------------------------- Android's DnsResolver (libandroid) */
+
+#define NET_HANDLE_ 0x00000064cafed00dull       /* Android's handle of netId 100, Megler's one network */
+enum { ENONET_ = 64, EMSGSIZE_ = 90, EINVAL_ = 22, EBADF_ = 9, EAI_SYSTEM_ = 11, NS_A_ = 1, NS_AAAA_ = 28, NS_HTTPS_ = 65, NS_IN_ = 1 };
+
+static struct {
+    int (*nquery)(u64, const char *, int, int, u32);
+    int (*nsend)(u64, const u8 *, size_t, u32);
+    int (*nresult)(int, int *, u8 *, size_t);
+    void (*cancel)(int);
+    int (*getaddrinfofornetwork)(u64, const char *, const char *, const t_addrinfo *, t_addrinfo **);
+    int (*setsocknetwork)(u64, int);
+    int (*setprocnetwork)(u64);
+    int (*getprocnetwork)(u64 *);
+} R;
+
+/* An answer read as Chrome's parser reads it: its header, and whether its question is `name` (labels on the wire) of `type`. */
+typedef struct t_dns {
+    u32 id, flags, qd, an, ns, ar, qtype, qclass, at;   /* `at`: where the answers begin */
+    bool question_ok;
+} t_dns;
+
+static u32 be16(const u8 *p) { return ((u32)p[0] << 8) | p[1]; }
+
+static t_dns dns_read(const u8 *m, int n, const u8 *name, u32 name_len)
+{
+    t_dns d;
+    memset(&d, 0, sizeof(d));
+    if (n < 12) return d;
+    d.id = be16(m);
+    d.flags = be16(m + 2);
+    d.qd = be16(m + 4);
+    d.an = be16(m + 6);
+    d.ns = be16(m + 8);
+    d.ar = be16(m + 10);
+    if ((u32)n >= 12 + name_len + 4) {
+        d.question_ok = !memcmp(m + 12, name, name_len);
+        d.qtype = be16(m + 12 + name_len);
+        d.qclass = be16(m + 14 + name_len);
+        d.at = 12 + name_len + 4;
+    }
+    return d;
+}
+
+/* Waits for the query's descriptor as an app's event loop does (poll), up to 20 seconds: whether it became readable. */
+static bool dns_ready(int fd)
+{
+    mg_pollfd p;
+    p.fd = fd;
+    p.events = POLLIN_;
+    p.revents = 0;
+    return N.poll(&p, 1, 20000) == 1 && (p.revents & POLLIN_);
+}
+
+static const u8 k_localhost_wire[] = { 9, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', 0 };
+
+static void test_dns_resolver(void)
+{
+    static const char *const names[] = { "android_res_nquery", "android_res_nsend", "android_res_nresult", "android_res_cancel",
+                                         "android_getaddrinfofornetwork", "android_setsocknetwork", "android_setprocnetwork", "android_getprocnetwork" };
+    void **slot = (void **)&R;
+    u8 ans[1024], *made = NULL;
+    t_dns d;
+    t_addrinfo *res = NULL;
+    u64 handle = 1;
+    size_t i;
+    int fd, rcode, n, k, ep, s;
+    bool found = false;
+    say("network: Android's DnsResolver (android_res_nquery, nsend, nresult, cancel) and the multinetwork calls");
+    for (i = 0; i < MG_COUNT(names); i++) {
+        slot[i] = mg_bionic_find(names[i]);
+        CHECK(slot[i] != NULL);
+        if (!slot[i]) return;
+    }
+    /* An A query of "localhost", as Chrome makes it: a descriptor at once, readable once Windows (or Linux) has answered,
+       then the answer as a DNS server writes it -- recursion desired and available, the question echoed, 127.0.0.1 among
+       its A records, each with its TTL. The descriptor is closed by nresult. */
+    fd = R.nquery(0, "localhost", NS_IN_, NS_A_, 0);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(dns_ready(fd));
+        rcode = -1;
+        n = R.nresult(fd, &rcode, ans, sizeof(ans));
+        CHECK(n > 12);
+        CHECK_INT(rcode, 0);
+        d = dns_read(ans, n, k_localhost_wire, sizeof(k_localhost_wire));
+        CHECK_INT(d.flags, 0x8180);
+        CHECK(d.qd == 1 && d.question_ok && d.qtype == NS_A_ && d.qclass == NS_IN_ && d.an >= 1 && !d.ns && !d.ar);
+        for (k = 0, i = d.at; k < (int)d.an && i + 12 <= (size_t)n; k++) {
+            u32 len = be16(ans + i + 10);
+            CHECK(be16(ans + i) == 0xC00C && be16(ans + i + 2) == NS_A_ && be16(ans + i + 4) == NS_IN_ && be16(ans + i + 8) == 60 && len == 4);
+            if (len == 4 && !memcmp(ans + i + 12, k_lo4, 4)) found = true;
+            i += 12 + len;
+        }
+        CHECK(found && i == (size_t)n);
+        CHECK(N.fcntl(fd, F_GETFD_, 0) == -1 && err() == EBADF_);
+    }
+    /* HTTPS (type 65), which Windows' resolver cannot be asked: NOERROR and no records, the name being there. Waited for
+       with epoll, edge-triggered, as Chrome's message pump waits; Android's handle of the network named. */
+    fd = R.nquery(NET_HANDLE_, "localhost.", NS_IN_, NS_HTTPS_, 0);
+    ep = N.epoll_create1(0);
+    CHECK(fd >= 0 && ep >= 0);
+    if (fd >= 0 && ep >= 0) {
+        t_epoll_event ev, got[2];
+        ev.events = EPOLLIN_ | (u32)EPOLLET_;
+        ev.data = 77;
+        CHECK(N.epoll_ctl(ep, EPOLL_CTL_ADD_, fd, &ev) == 0);
+        CHECK(N.epoll_wait(ep, got, 2, 20000) == 1 && got[0].data == 77 && (got[0].events & EPOLLIN_));
+        rcode = -1;
+        n = R.nresult(fd, &rcode, ans, sizeof(ans));
+        d = dns_read(ans, n, k_localhost_wire, sizeof(k_localhost_wire));
+        CHECK(n == 12 + (int)sizeof(k_localhost_wire) + 4 && rcode == 0 && d.question_ok && d.qtype == NS_HTTPS_ && d.an == 0 && (d.flags & 0xF) == 0);
+    }
+    if (ep >= 0) N.close(ep);
+    /* nresult straight after nquery: it waits for the answer. */
+    fd = R.nquery(0, "localhost", NS_IN_, NS_A_, 0);
+    rcode = -1;
+    CHECK(fd >= 0 && R.nresult(fd, &rcode, ans, sizeof(ans)) > 12 && rcode == 0);
+    /* A query made by hand (nsend): its id, its flags (no recursion asked) and its name's letters come back as they went. */
+    {
+        static const u8 q[] = { 0x12, 0x34, 0x00, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 9, 'L', 'o', 'c', 'a', 'l', 'H', 'o', 's', 't', 0, 0, NS_A_, 0, NS_IN_ };
+        fd = R.nsend(0, q, sizeof(q), 0);
+        CHECK(fd >= 0 && dns_ready(fd));
+        rcode = -1;
+        n = fd >= 0 ? R.nresult(fd, &rcode, ans, sizeof(ans)) : -1;
+        d = dns_read(ans, n, q + 12, 11);
+        CHECK(n > 12 && rcode == 0 && d.id == 0x1234 && d.flags == 0x8080 && d.question_ok && d.an >= 1);
+    }
+    /* What is no query is answered -EINVAL through the descriptor, as DnsResolver answers it; a buffer too small, -EMSGSIZE. */
+    fd = R.nsend(0, (const u8 *)"\x01\x02\x03", 3, 0);
+    CHECK(fd >= 0 && dns_ready(fd) && R.nresult(fd, &rcode, ans, sizeof(ans)) == -EINVAL_);
+    fd = R.nquery(0, "localhost", NS_IN_, NS_A_, 0);
+    CHECK(fd >= 0 && R.nresult(fd, &rcode, ans, 20) == -EMSGSIZE_);
+    /* What libandroid refuses before anything is asked: a handle that is none, a name with no form on the wire. */
+    CHECK_INT(R.nquery(100, "localhost", NS_IN_, NS_A_, 0), -ENONET_);
+    CHECK_INT(R.nquery(0, "a.0123456789012345678901234567890123456789012345678901234567890123.b", NS_IN_, NS_A_, 0), -EMSGSIZE_);
+    CHECK_INT(R.nquery(0, "a..b", NS_IN_, NS_A_, 0), -EMSGSIZE_);
+    /* Cancelled at once, many times over: the descriptor goes, and the lookups end on their own with nobody to read them. */
+    for (k = 0; k < 24; k++) {
+        fd = R.nquery(0, "localhost", NS_IN_, k & 1 ? NS_AAAA_ : NS_A_, 0);
+        CHECK(fd >= 0);
+        if (fd < 0) break;
+        R.cancel(fd);
+        CHECK(N.fcntl(fd, F_GETFD_, 0) == -1 && err() == EBADF_);
+    }
+    /* A name no resolver knows (.invalid, RFC 6761): NXDOMAIN, where this machine's resolver says so (without a network,
+       Linux's says it cannot tell: SERVFAIL, said and not counted). */
+    fd = R.nquery(0, "megler-no-such-name.invalid", NS_IN_, NS_A_, 0);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        rcode = -1;
+        n = R.nresult(fd, &rcode, ans, sizeof(ans));
+        if (n > 12 && rcode == 2) say("network: (this machine's resolver could not tell whether megler-no-such-name.invalid exists: SERVFAIL, not counted)");
+        else CHECK(n > 12 && rcode == 3 && be16(ans + 6) == 0 && (be16(ans + 2) & 0xF) == 3);
+    }
+    /* The answers to outcomes a resolver gives only now and then, made as the descriptor's are. */
+    {
+        static const u8 q4[] = { 0xAB, 0xCD, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'x', 0, 0, NS_A_, 0, NS_IN_ };
+        static const u8 q6[] = { 0xAB, 0xCE, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'x', 0, 0, NS_AAAA_, 0, NS_IN_ };
+        static const u8 qch[] = { 0xAB, 0xCF, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'x', 0, 0, NS_A_, 0, 3 };
+        mg_sockaddr two[2];
+        memset(two, 0, sizeof(two));
+        two[0].family = MG_AF_INET6;
+        two[0].addr[0] = 0x20;
+        two[0].addr[15] = 7;
+        two[1].family = MG_AF_INET;
+        memcpy(two[1].addr, "\x0a\x00\x00\x05", 4);
+        n = mg_net_dns_answer(q4, sizeof(q4), MG_EAI_NONAME, NULL, 0, &made, &rcode);
+        CHECK(n == 19 && rcode == 3 && made && be16(made) == 0xABCD && be16(made + 2) == 0x8183 && be16(made + 6) == 0);
+        free(made);
+        n = mg_net_dns_answer(q4, sizeof(q4), MG_EAI_NODATA, NULL, 0, &made, &rcode);
+        CHECK(n == 19 && rcode == 0 && made && be16(made + 6) == 0);
+        free(made);
+        n = mg_net_dns_answer(q4, sizeof(q4), MG_EAI_AGAIN, NULL, 0, &made, &rcode);
+        CHECK(n == 19 && rcode == 2 && made && be16(made + 2) == 0x8182);
+        free(made);
+        /* Of Windows' addresses, an A query gets the IPv4 ones and an AAAA query the IPv6 ones. */
+        n = mg_net_dns_answer(q4, sizeof(q4), MG_EAI_OK, two, 2, &made, &rcode);
+        CHECK(n == 19 + 16 && rcode == 0 && made && be16(made + 6) == 1 && be16(made + 19 + 2) == NS_A_ && !memcmp(made + 19 + 12, "\x0a\x00\x00\x05", 4));
+        free(made);
+        n = mg_net_dns_answer(q6, sizeof(q6), MG_EAI_OK, two, 2, &made, &rcode);
+        CHECK(n == 19 + 28 && rcode == 0 && made && be16(made + 6) == 1 && be16(made + 19 + 2) == NS_AAAA_ && be16(made + 19 + 10) == 16 && made[19 + 12] == 0x20);
+        free(made);
+        /* A class other than IN is not answered: NOTIMP. */
+        n = mg_net_dns_answer(qch, sizeof(qch), MG_EAI_OK, two, 2, &made, &rcode);
+        CHECK(n == 19 && rcode == 4 && made && be16(made + 6) == 0);
+        free(made);
+        CHECK(mg_net_dns_answer(q4, 11, MG_EAI_OK, NULL, 0, &made, &rcode) == -1 && !made);
+    }
+    /* The multinetwork calls: Android's handle of the network and 0 are taken, anything else is EINVAL. */
+    res = NULL;
+    CHECK(R.getaddrinfofornetwork(NET_HANDLE_, "localhost", NULL, NULL, &res) == 0 && res);
+    if (res) N.freeaddrinfo(res);
+    res = NULL;
+    CHECK(R.getaddrinfofornetwork(5, "localhost", NULL, NULL, &res) == EAI_SYSTEM_ && err() == EINVAL_ && !res);
+    CHECK(R.getprocnetwork(&handle) == 0 && handle == 0);
+    CHECK(R.setprocnetwork(NET_HANDLE_) == 0 && R.getprocnetwork(&handle) == 0 && handle == NET_HANDLE_);
+    CHECK(R.setprocnetwork(7) == -1 && err() == EINVAL_ && R.setprocnetwork(0) == 0);
+    s = N.socket(AF_INET_, SOCK_DGRAM_, 0);
+    CHECK(s >= 0 && R.setsocknetwork(NET_HANDLE_, s) == 0 && R.setsocknetwork(3, s) == -1 && err() == EINVAL_);
+    if (s >= 0) N.close(s);
+    CHECK(R.setsocknetwork(0, s) == -1 && err() == EBADF_);
+}
+
 /* ------------------------------------------------------------- interfaces */
 
 static void test_interfaces(void)
@@ -1928,6 +2133,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
             if (!phone) CHECK(s >= 0);
             if (probe >= 0) N.close(probe);
             test_names();
+            test_dns_resolver();
             test_interfaces();
             test_netlink();
             test_unix();
@@ -1952,6 +2158,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_unix();
     test_unix_rights();
     test_names();
+    test_dns_resolver();
     test_interfaces();
     test_netlink();
 #if MG_HOST_ARM32
