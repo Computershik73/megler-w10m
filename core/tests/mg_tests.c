@@ -4504,6 +4504,17 @@ static void test_libc_odds(void)
             *mg_errno_ptr() = 0;
             CHECK(f() == -1 && *mg_errno_ptr() == GE_NOSYS);
         }
+        /* posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid: Chrome's crashpad imports them. */
+        for (k = 0; k < 2; k++) {
+            typedef int (*spawn_fn)(int *, const char *, const void *, const void *, char *const *, char *const *);
+            spawn_fn f = (spawn_fn)mg_bionic_find(k ? "posix_spawnp" : "posix_spawn");
+            char *argv[] = { (char *)"sh", NULL };
+            int pid = 12345;
+            CHECK(f != NULL);
+            if (!f) continue;
+            *mg_errno_ptr() = 0;
+            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, argv + 1) == GE_NOSYS && pid == 12345 && *mg_errno_ptr() == 0);
+        }
     }
     /*
      * malloc's blocks at bionic's alignment, 16 bytes but on 32-bit ARM 8 (x86-64's SSE stores fault on less: exteraGram's

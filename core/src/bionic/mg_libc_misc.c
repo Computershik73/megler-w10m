@@ -2104,6 +2104,17 @@ static int g_fork(void)
     mg_trace("fork() = -1 ENOSYS");
     return g_fail_nosys();
 }
+/*
+ * posix_spawn and posix_spawnp start a program as fork and exec would, and fail as they do here, ENOSYS -- given as their
+ * result, as they give every error, errno left alone, and no child's pid written. Chrome 158's crashpad starts its handler
+ * with them (spawn_subprocess.cc); they were missing, and the loader's stub answered 0, a child started, whose pid was
+ * never written.
+ */
+static int g_posix_spawn(void)
+{
+    mg_trace("posix_spawn() = ENOSYS");
+    return GE_NOSYS;
+}
 static int g_sigprocmask(int how, const gulong *set, gulong *old)
 {
     int e = mg_signal_mask(how, set, old);
@@ -2722,6 +2733,7 @@ const mg_sym mg_tab_misc[] = {
     M("fork", g_fork), M("vfork", g_fork), M("daemon", g_fork), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
     M("execl", g_fail_nosys), M("execlp", g_fail_nosys), M("execle", g_fail_nosys), M("execvpe", g_fail_nosys), M("fexecve", g_fail_nosys),
     M("wait", g_fail_nosys), M("waitpid", g_fail_nosys), M("system", g_system),
+    M("posix_spawn", g_posix_spawn), M("posix_spawnp", g_posix_spawn),
     M("getenv", g_getenv), M("setenv", g_setenv), M("unsetenv", g_unsetenv), M("putenv", g_putenv), M("clearenv", g_clearenv),
     M("secure_getenv", g_getenv), MG_DATA("environ", &g_environ),
     M("sysconf", g_sysconf), M("getpagesize", g_getpagesize), M("__getpagesize", g_getpagesize), M("uname", g_uname),
