@@ -326,6 +326,13 @@ void mg_g_malloc_caches_allow(int allow);
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved);
 /* Of what they span, the addresses the app unmapped or never had, kept reserved until the rest of their mapping goes. */
 u64 mg_mmap_kept_unmapped(void);
+/*
+ * A big reservation of the app's (anonymous, with no access, 16 MB or more) is made of pieces of a megabyte on the host, each
+ * given back as the app unmaps the last of its pages (mg_libc_mem.c, "pieces"): the bytes given back so. On a 32-bit host
+ * only; mg_mmap_set_pieces(1) makes them on any host, 0 on none, -1 as the host is (the tests).
+ */
+u64 mg_mmap_pieces_given(void);
+void mg_mmap_set_pieces(int on);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
 void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed);
 void *mg_g_calloc(size_t n, size_t m);
