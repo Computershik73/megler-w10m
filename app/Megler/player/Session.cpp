@@ -218,6 +218,12 @@ megler_gfx_host gfxCallbacks() {
         shellLog::write("flag: gfx-profile is on");
         gfx.setProfiling(true);
     }
+    // The flag "trace-text": short runs of text as the drawing finds them, each the first time (GfxHost::setTraceText); the
+    // core and the framework say their half under the same flag.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\trace-text")) {
+        shellLog::write("flag: trace-text is on");
+        gfx.setTraceText(true);
+    }
     return gfx.callbacks();
 }
 

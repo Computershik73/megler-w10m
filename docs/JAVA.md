@@ -3770,6 +3770,48 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   directly, through a list and in a node, on the stand-in and, in the
   Windows build, on the shell: the same pixels every way.
 
+### Sberbank Online's PIN pad: the digits not drawn (0.1.0.782, open)
+
+On the owner's HP Elite x3, Sberbank Online 17.15.0's sign-in screen showed
+its 3x4 PIN pad with each key's small letters and none of the big digits but
+the 1's; a digit showed once its key had been pressed. The pad is Compose
+(`c22.o0.k`, its keys `c22.o0.i`): each key a `Box` in a graphics layer that
+scales when pressed and a layer that clips it to a 20 dp rounded rectangle;
+the digit a `Text` of 30 sp in SB Sans Display SemiBold (`ds_sbsans_display_
+semibold.otf`, CFF outlines; line height 36 sp, letter spacing
+`Float.MIN_VALUE` em) with `TextOverflow.Ellipsis`, 13 dp of padding above
+and 21 dp below; the letters a `Text` at the key's bottom. At 560 dpi a key
+is about 240 px high, so the digit's 126 px line gets 121 px: Compose lays it
+out again with one line (its paragraph's ellipsis by height) and draws it
+under a clip of the 121 px (`TextStringSimpleNode`); the letters are under
+no clip of their own.
+
+What was found not to be it, under qemu with Sber's own dex: a harness APK
+(Sber's APK, its dex moved up by one and a `classes.dex` of an activity built
+on Sber's `ComponentActivity` that sets a `ComposeView` with `c22.o0.k` inside
+the PIN screen's keyboard theme, `t12.o.a`) draws every digit -- on the
+stand-in, on the stand-in with SB Sans's own advances and vertical metrics,
+with the keyboard made smaller after its first frames (the one-line layout
+and the clip then happen), and drawn again from its record by Direct2D and
+DirectWrite on a PC (`--gfx-replay`); DirectWrite's measures, bounds and
+breaks of the font's digits through the shell's own functions are sane. The
+paragraphs, the clips (`getClipBounds` is never false for them) and the
+lists are as on Android. Where Megler differs from Android on this path, and
+was not found to matter here: `BoringLayout.isBoring` and `make` of API 33
+are signatures alone (Compose then lays every text out as a `StaticLayout`),
+and `isFallbackLineSpacingEnabled` is false (Compose then pads a line by its
+glyphs' ink where it reaches beyond the font's ascent or descent).
+
+The flag `trace-text` says on the phone where a short run of text goes: the
+framework who is told by `getClipBounds` that nothing is left of the clip
+(`MeglerText`; Compose draws a paragraph only where there is a clip), the
+core each run the first time it is drawn at a size or whenever it is left out
+for an empty clip, with its place and the clip's box in pixels (`gfx: text`),
+and the shell how DirectWrite laid it out, where its ink lands, the clip's box
+and whether a layer clips it. What is left: a phone's run with the flag, and
+the flag `gfx-software` (canvases drawn in memory) to tell Direct2D on the
+phone's graphics processor apart.
+
 ### The screen resized and turned
 
 The app's screen changes under it: a phone turned, a PC's window resized or

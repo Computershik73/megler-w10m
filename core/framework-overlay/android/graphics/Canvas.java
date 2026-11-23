@@ -1,7 +1,8 @@
 // Overlay of core/framework/src/android/graphics/Canvas.java (tools/build-framework.sh).
 // It differs in saying, with the flag trace-readbacks, who made a canvas on a large bitmap or drew one
 // (Bitmap.meglerTraceRead): the core reads back what other canvases drew there first (bm_settle); and with the flag
-// trace-colors, who fills with a translucent colour or with opaque black (meglerTraceColor); and in drawColor(long,
+// trace-colors, who fills with a translucent colour or with opaque black (meglerTraceColor); with the flag trace-text, who
+// is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
 // BlendMode), which draws, where the original's was a signature alone. Everything else is the original's.
 package android.graphics;
 
@@ -111,7 +112,25 @@ public class Canvas {
     public boolean getClipBounds(Rect r) {
         boolean ok = mNative != 0 && megler.Gfx.cvClipBounds(mNative, mClip);
         if (r != null) r.set(mClip[0], mClip[1], mClip[2], mClip[3]);
+        if (!ok) meglerTraceNoClip();
         return ok;
+    }
+    /*
+     * trace-text (LocalState\flags): who was told the clip has nothing left in it -- each caller once, forty at most, with its
+     * stack, in the log (MeglerText). Compose draws a paragraph only where getClipBounds says there is a clip (its TextLayout's
+     * paint), and the core's own half of the flag (mg_java_gfx.c, trace_text) says what reached the shell.
+     */
+    private static volatile Boolean sTraceText;
+    private static final java.util.HashSet<String> sNoClipTraced = new java.util.HashSet<>();
+    private void meglerTraceNoClip() {
+        Boolean on = sTraceText;
+        if (on == null) { on = megler.Native.flag("trace-text"); sTraceText = on; }
+        if (!on) return;
+        Throwable t = new Throwable("getClipBounds: nothing left of the clip, on " + getClass().getName() + (mNative == 0 ? " without a canvas of the core's" : ""));
+        StackTraceElement[] st = t.getStackTrace();
+        String key = st.length > 2 ? st[2].toString() : "";
+        synchronized (sNoClipTraced) { if (sNoClipTraced.size() >= 40 || !sNoClipTraced.add(key)) return; }
+        android.util.Log.i("MeglerText", t.getMessage(), t);
     }
     public final Rect getClipBounds() { Rect r = new Rect(); getClipBounds(r); return r; }
     public boolean quickReject(RectF r, EdgeType t) { return quickReject(r.left, r.top, r.right, r.bottom); }

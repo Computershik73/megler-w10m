@@ -369,6 +369,9 @@ struct State {
     std::atomic<bool> windowDirect{false};
     /// The flag gfx-profile (GfxHost::setProfiling, "The calls profiled"), and the thread that shows the window's pictures.
     std::atomic<bool> profiling{false};
+    /// The flag trace-text (GfxHost::setTraceText): short runs of text drawn, each the first time, as drawText found them.
+    std::atomic<bool> traceText{false};
+    std::atomic<int> textTraced{0};
     std::atomic<DWORD> presentThread{0};
     /// Clips found to be one rounded rectangle (clipPath), and the drawings under such clips: with the box alone, filled
     /// through the rectangle (fillThroughRound), with a layer.
@@ -6751,6 +6754,45 @@ Ref<ID2D1Geometry> glyphOutlines(const Shaped& shaped, const Matrix3x2F& textMat
 
 // MARK: megler_gfx_host: text
 
+/// The flag trace-text (GfxHost::setTraceText): a short run of text (eight units at most) the first time it is drawn at a
+/// size, 120 lines at most -- laid out or not, its glyphs, where its ink lands and the clip's box in the canvas's pixels,
+/// whether the clip is a rounded rectangle the ink keeps off the corners of, how deep in saves and layers the canvas is.
+void traceText(Canvas& cv, const uint16_t* text, int count, const megler_gfx_paint& paint, const Shaped* shaped, const Ink* ink) {
+    State& s = G();
+    if (!s.traceText.load(std::memory_order_relaxed) || count > 8 || s.textTraced.load(std::memory_order_relaxed) >= 120) return;
+    std::string run;
+    for (int i = 0; i < count; i++) {
+        char unit[8];
+        if (text[i] >= 0x20 && text[i] < 0x7F && text[i] != '"') snprintf(unit, sizeof(unit), "%c", char(text[i]));
+        else snprintf(unit, sizeof(unit), "\\u%04x", unsigned(text[i]));
+        run += unit;
+    }
+    {
+        static std::set<std::string>* traced = new std::set<std::string>();
+        char sized[32];
+        snprintf(sized, sizeof(sized), "@%.1f", paint.text_size);
+        std::lock_guard<std::mutex> lock(s.logMutex);
+        if (!traced->insert(run + sized).second) return;
+    }
+    s.textTraced.fetch_add(1);
+    const Clip& clip = cv.clip();
+    int layers = 0;
+    for (const Level& level : cv.levels)
+        if (level.isLayer) layers++;
+    if (!shaped || !ink) {
+        say("text \"%s\" size %.1f: not laid out (%s), nothing drawn", run.c_str(), paint.text_size, shaped ? "no glyph runs" : "DirectWrite laid nothing out");
+        return;
+    }
+    size_t glyphs = 0;
+    for (const TextRun& r : shaped->plain) glyphs += r.glyphs.size();
+    const Box lands = inkCover(*ink, cv.matrix);
+    say("text \"%s\" size %.1f colour %08x: %zu glyph runs, %zu glyphs, %.1f wide; ink %d,%d to %d,%d; clip box %d,%d to %d,%d%s%s; %zu saves, %d of "
+        "them layers; %s",
+        run.c_str(), paint.text_size, paint.color, shaped->plain.size(), glyphs, shaped->width, lands.l, lands.t, lands.r, lands.b, clip.box.l, clip.box.t,
+        clip.box.r, clip.box.b, clip.g ? (clip.round ? ", a rounded rectangle" : ", a shape") : "", clip.round ? (clip.offCorners(lands) ? " the ink keeps off the corners of" : " whose corners the ink reaches") : "",
+        cv.levels.size() - 1, layers, drawsDirect(paint, nullptr, paint.style) ? "drawn by Direct2D" : "drawn another way (a mode or a shader)");
+}
+
 void drawText(void*, void* canvas, const uint16_t* text, int count, float x, float y, const megler_gfx_paint* given, void* typeface, void* shader) {
     Canvas* cv = canvasOf(canvas);
     if (!cv || !given) return;
@@ -6760,7 +6802,10 @@ void drawText(void*, void* canvas, const uint16_t* text, int count, float x, flo
         const megler_gfx_paint* paint = &fixed;
         if (!sane(x) || !sane(y)) return;
         std::shared_ptr<Shaped> shaped = shapedRun(typeface, *paint, text, count);
-        if (!shaped || shaped->plain.empty()) return;
+        if (!shaped || shaped->plain.empty()) {
+            traceText(*cv, text, count, *paint, shaped.get(), nullptr);
+            return;
+        }
         const float sx = scaleOf(*paint), skew = std::isfinite(paint->text_skew_x) ? paint->text_skew_x : 0.0f;
         const float width = shaped->width * sx;
         if (paint->text_align == MEGLER_GFX_ALIGN_CENTER) x -= width / 2;
@@ -6781,6 +6826,7 @@ void drawText(void*, void* canvas, const uint16_t* text, int count, float x, flo
         ink.b = y + inkB;
         const bool bold = (paint->flags & MEGLER_GFX_FAKE_BOLD) != 0;
         Shader* brush = shaderOf(shader);
+        traceText(*cv, text, count, *paint, shaped.get(), &ink);
         Ref<ID2D1Geometry> outlines;
         if (paint->style != MEGLER_GFX_FILL || bold) {
             // Stroked, or thickened (by a stroke of a twenty-fourth of the size, the original's): the glyphs' outlines, as a shape like any other.
@@ -7860,6 +7906,11 @@ void GfxHost::setWindow(const Window& window) {
 }
 
 void GfxHost::releaseWindowBack() { releaseBack(); }
+
+void GfxHost::setTraceText(bool on) {
+    G().traceText.store(on);
+    if (on) say("the flag trace-text: the first drawing of each short run of text at each size is said, as drawText finds it");
+}
 
 void GfxHost::setProfiling(bool on) {
     G().profiling.store(on);
