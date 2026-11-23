@@ -4873,6 +4873,8 @@ static int run_data(void)
                                          "memory-stats",
                                          /* And Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */
                                          "small-values",
+                                         /* And FocusFinder's next focus by direction (RecyclerView's and NestedScrollView's keys). */
+                                         "focus-finder",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

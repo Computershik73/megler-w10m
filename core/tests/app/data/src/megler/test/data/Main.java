@@ -2650,6 +2650,7 @@ public class Main extends Activity {
         tzdataVersion();
         memoryStats();
         smallValues();
+        focusFinder();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14360,6 +14361,34 @@ public class Main extends Activity {
             detail = "rect " + r + ", gles " + f.getGlEsVersion() + ", mode " + filter.getMode();
             return new android.graphics.Rect(1, 2, 3, 4).equals(r) && android.graphics.Rect.unflattenFromString("1 2") == null && "3.2".equals(f.getGlEsVersion()) &&
                    filter.getMode() == android.graphics.BlendMode.MULTIPLY;
+        });
+    }
+
+    /*
+     * FocusFinder over three buttons one under another: down from the first is the second, up from it nothing, forward from the
+     * last round to the first, and down from a rectangle above them the first -- what RecyclerView's and NestedScrollView's arrow
+     * keys ask.
+     */
+    private void focusFinder() {
+        step("focus-finder", () -> {
+            android.widget.LinearLayout root = new android.widget.LinearLayout(this);
+            root.setOrientation(android.widget.LinearLayout.VERTICAL);
+            android.widget.Button[] b = new android.widget.Button[3];
+            for (int i = 0; i < b.length; i++) {
+                b[i] = new android.widget.Button(this);
+                b[i].setFocusable(true);
+                root.addView(b[i], new android.widget.LinearLayout.LayoutParams(200, 50));
+            }
+            root.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+                         android.view.View.MeasureSpec.makeMeasureSpec(150, android.view.View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 200, 150);
+            android.view.FocusFinder ff = android.view.FocusFinder.getInstance();
+            android.view.View down = ff.findNextFocus(root, b[0], android.view.View.FOCUS_DOWN);
+            android.view.View up = ff.findNextFocus(root, b[0], android.view.View.FOCUS_UP);
+            android.view.View round = ff.findNextFocus(root, b[2], android.view.View.FOCUS_FORWARD);
+            android.view.View fromAbove = ff.findNextFocusFromRect(root, new android.graphics.Rect(0, -10, 200, -5), android.view.View.FOCUS_DOWN);
+            detail = "down " + Arrays.asList(b).indexOf(down) + ", up " + up + ", forward from the last " + Arrays.asList(b).indexOf(round) + ", from above " + Arrays.asList(b).indexOf(fromAbove);
+            return down == b[1] && up == null && round == b[0] && fromAbove == b[0];
         });
     }
 
