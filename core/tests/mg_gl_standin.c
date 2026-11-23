@@ -1296,6 +1296,11 @@ static MG_GLAPI u32 g_GetError(void)
     return e;
 }
 
+/* glGetGraphicsResetStatusKHR: what a test said the contexts are to say (mg_gl_standin_set_reset_status), 0 by default. */
+static volatile u32 g_reset_status;
+static MG_GLAPI u32 g_GetGraphicsResetStatusKHR(void) { return g_reset_status; }
+void mg_gl_standin_set_reset_status(u32 status) { g_reset_status = status; }
+
 /*
  * GL_OES_EGL_image as ANGLE names it (glEGLImageTargetTexture2DOES, above): with it and EGL's images and fence syncs the
  * WebView's Chromium takes its GPU to share textures across threads, and draws a page straight into a canvas's pixels
@@ -1541,7 +1546,7 @@ void *mg_gl_standin(const char *name)
         { "glCompressedTexImage2D", (void *)g_CompressedTexImage2D }, { "glGetTexLevelParameterivANGLE", (void *)g_GetTexLevelParameteriv },
         { "eglDestroyImageKHR", (void *)e_DestroyImage }, { "glEGLImageTargetTexture2DOES", (void *)g_EGLImageTargetTexture2DOES },
         { "glGenFramebuffers", (void *)g_GenFramebuffers }, { "glFramebufferTexture2D", (void *)g_FramebufferTexture2D },
-        { "glCheckFramebufferStatus", (void *)g_CheckFramebufferStatus },
+        { "glCheckFramebufferStatus", (void *)g_CheckFramebufferStatus }, { "glGetGraphicsResetStatusKHR", (void *)g_GetGraphicsResetStatusKHR },
     };
     size_t i;
     for (i = 0; i < MG_COUNT(k); i++)

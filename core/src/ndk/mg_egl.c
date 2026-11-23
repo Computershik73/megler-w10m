@@ -39,6 +39,7 @@ static int g_no_config = -1;
 /* ANGLE's glGetString, under the layer's own (w_get_string); looked up again after this changes. */
 static const u8 *(*h_get_string)(u32 name);
 static void kept_forget(void);
+static void reset_status_forget(void);
 
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
@@ -46,6 +47,7 @@ void mg_egl_set_provider(void *(*resolve)(const char *name))
     g_no_config = -1;
     h_get_string = NULL;
     kept_forget();
+    reset_status_forget();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -1058,23 +1060,64 @@ static EGLSurface window_real(surface *s, int *width, int *height) { return (EGL
  * at a time, so 300 MB free in stretches of 18 are none): Age of History II's surface was refused as the app came back
  * with 1.2 GB in use, and its log could not say which it was.
  */
+static void state_text(char *text, size_t size)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, used = 0, budget = 0, gone;
+    size_t at;
+    gone = mg_egl_device_removed();
+    if (gone) at = (size_t)snprintf(text, size, "the Direct3D device has been removed (0x%x)", (unsigned)gone);
+    else at = (size_t)snprintf(text, size, "the Direct3D device %s", g_d3d_device ? "is there" : "is not known");
+    if (at < size)
+        at += (size_t)snprintf(text + at, size - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed) && at < size)
+        at += (size_t)snprintf(text + at, size - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
+                               (unsigned)committed);
+    if (mg_egl_gpu_memory(&used, &budget) && at < size) snprintf(text + at, size - at, ", graphics memory %u of %u MB", (unsigned)used, (unsigned)budget);
+}
+
 static void refused_state(EGLint e)
 {
     static volatile i32 said;
-    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, used = 0, budget = 0, gone;
     char text[320];
-    size_t at;
     if ((e != EGL_BAD_ALLOC && e != EGL_CONTEXT_LOST) || mg_atomic_add(&said, 1) > 5) return;
-    gone = mg_egl_device_removed();
-    if (gone) at = (size_t)snprintf(text, sizeof(text), "the Direct3D device has been removed (0x%x)", (unsigned)gone);
-    else at = (size_t)snprintf(text, sizeof(text), "the Direct3D device %s", g_d3d_device ? "is there" : "is not known");
-    at += (size_t)snprintf(text + at, sizeof(text) - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
-    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed) && at < sizeof(text))
-        at += (size_t)snprintf(text + at, sizeof(text) - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
-                               (unsigned)committed);
-    if (mg_egl_gpu_memory(&used, &budget) && at < sizeof(text)) snprintf(text + at, sizeof(text) - at, ", graphics memory %u of %u MB", (unsigned)used, (unsigned)budget);
+    state_text(text, sizeof(text));
     mg_warn("egl: as it was refused, %s", text);
 }
+
+/*
+ * glGetGraphicsResetStatus (and its EXT and KHR names): the first times a context of the app's says it was reset, with what
+ * there was then, as for a refused call above; and how many times it has been said, now and then. ANGLE says so for a
+ * Direct3D device removed, and -- for a context made to be lost on a reset, as Chromium's are -- after any GL_OUT_OF_MEMORY
+ * of the context's own (its frontend feature loseContextOnOutOfMemory), with the device there. Chrome 158's GPU contexts were
+ * lost on 0.1.0.778, and each new one as it was made, 8322 in 30 s, its page standing still, and nothing in the log said
+ * which it was (HP Elite x3: three copies of libchrome.so in the process then, its largest free stretch of addresses 9 MB).
+ */
+typedef u32 (*fn_gl_reset_status)(void);
+static fn_gl_reset_status h_reset_status[3];
+static const char *const k_reset_status[3] = { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusEXT", "glGetGraphicsResetStatusKHR" };
+
+static u32 reset_said(u32 status)
+{
+    static volatile i32 said;
+    char text[320];
+    i32 n;
+    if (!status) return status;
+    n = mg_atomic_add(&said, 1);
+    if (n <= 3) {
+        state_text(text, sizeof(text));
+        mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s", (unsigned)status,
+                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
+                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text);
+    } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
+        mg_warn("gl: contexts of the app's have said %d times that they were reset", (int)n);
+    }
+    return status;
+}
+static u32 w_reset_status0(void) { return reset_said(h_reset_status[0]()); }
+static u32 w_reset_status1(void) { return reset_said(h_reset_status[1]()); }
+static u32 w_reset_status2(void) { return reset_said(h_reset_status[2]()); }
+static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
+static void reset_status_forget(void) { memset((void *)h_reset_status, 0, sizeof(h_reset_status)); }
 
 /*
  * An EGL call of the app's that EGL refused: said in the log, the first ten of each kind, with the error -- which stays the
@@ -4160,6 +4203,12 @@ static void *resolve(const char *name)
     }
     /* (What the WebView's Chromium is told of the extensions on a display of OpenGL ES 2: w_get_string.) */
     if (!strcmp(name, "glGetString")) return angle(name) ? (void *)w_get_string : NULL;
+    /* (A context that says it was reset is said in the log: reset_said.) */
+    for (i = 0; i < MG_COUNT(k_reset_status); i++) {
+        if (strcmp(name, k_reset_status[i])) continue;
+        if (!h_reset_status[i]) h_reset_status[i] = (fn_gl_reset_status)angle(name);
+        return h_reset_status[i] ? k_reset_status_wrappers[i] : NULL;
+    }
 #if MG_GUEST_SOFTFP
     for (i = 0; i < MG_COUNT(g_adapters); i++) {
         if (strcmp(g_adapters[i].name, name)) continue;
