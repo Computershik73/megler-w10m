@@ -2639,6 +2639,7 @@ public class Main extends Activity {
         deviceContext();
         attributionSource();
         iconKinds();
+        inputContentInfo();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14162,6 +14163,23 @@ public class Main extends Activity {
             return data != null && data.getType() == android.graphics.drawable.Icon.TYPE_DATA && (Integer) android.graphics.drawable.Icon.class.getMethod("getDataLength").invoke(data) == bytes.length && dataWidth == 6 &&
                    fileHeight == 4 && uri != null && uri.getType() == android.graphics.drawable.Icon.TYPE_URI &&
                    "content://megler.test/icon".equals(uri.getUri().toString()) && adaptive != null && ((android.graphics.drawable.Icon) adaptive).getType() == 6 && refused;
+        });
+    }
+
+    /* A keyboard's committed content (InputContentInfo): its URI, description and link back, and a URI of another scheme refused. */
+    private void inputContentInfo() {
+        step("input-content-info", () -> {
+            android.net.Uri content = android.net.Uri.parse("content://megler.test/picture/1");
+            android.content.ClipDescription description = new android.content.ClipDescription("picture", new String[] { "image/png" });
+            android.view.inputmethod.InputContentInfo info = new android.view.inputmethod.InputContentInfo(content, description, android.net.Uri.parse("https://example.com/p"));
+            boolean refused = false;
+            try { new android.view.inputmethod.InputContentInfo(android.net.Uri.parse("file:///sdcard/p.png"), description); }
+            catch (java.security.InvalidParameterException e) { refused = true; }
+            // (validate is hidden in the SDK the app is built against)
+            boolean valid = (Boolean) android.view.inputmethod.InputContentInfo.class.getMethod("validate").invoke(info);
+            detail = "uri " + info.getContentUri() + ", description " + info.getDescription() + ", link " + info.getLinkUri() + ", valid " + valid + ", file refused " + refused;
+            return content.equals(info.getContentUri()) && info.getDescription() == description && "https://example.com/p".equals(String.valueOf(info.getLinkUri())) &&
+                   valid && refused;
         });
     }
 
