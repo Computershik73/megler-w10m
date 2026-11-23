@@ -4718,6 +4718,9 @@ static int run_data(void)
                                          "exported-default",
                                          /* And the Wi-Fi network the phone is on, for Settings' network details. */
                                          "wifi-current-network",
+                                         /* And Android 9's hidden members Settings calls that Megler's framework had under later
+                                            names or not at all (its Wi-Fi list's network selection status). */
+                                         "platform9-members",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

@@ -2628,6 +2628,7 @@ public class Main extends Activity {
         locationSwitch();
         exportedDefault();
         wifiCurrentNetwork();
+        platform9Members();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -13627,6 +13628,26 @@ public class Main extends Activity {
             Object active = ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
             detail = "current " + current + ", active " + active;
             return current != null && current.equals(active);
+        });
+    }
+
+    /*
+     * Android 9's hidden members that Android's own Settings (AOSP 9) calls, which Megler's framework, a later Android's, had
+     * under later names or not at all: the Wi-Fi network selection status's getHasEverConnected, isNotRecommended and
+     * getNetworkDisableReasonString (Settings' Wi-Fi list ended on NoSuchMethodError, Megler 778).
+     */
+    private void platform9Members() {
+        step("platform9-members", () -> {
+            android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+            Object status = android.net.wifi.WifiConfiguration.class.getMethod("getNetworkSelectionStatus").invoke(c);
+            Class<?> s = status.getClass();
+            boolean before = (Boolean) s.getMethod("getHasEverConnected").invoke(status);
+            s.getMethod("setHasEverConnected", boolean.class).invoke(status, true);
+            boolean ever = (Boolean) s.getMethod("getHasEverConnected").invoke(status);
+            boolean notRecommended = (Boolean) s.getMethod("isNotRecommended").invoke(status);
+            s.getMethod("getNetworkDisableReasonString", int.class).invoke(null, 0);
+            detail = "ever connected " + before + " then " + ever + ", not recommended " + notRecommended;
+            return !before && ever && !notRecommended;
         });
     }
 
