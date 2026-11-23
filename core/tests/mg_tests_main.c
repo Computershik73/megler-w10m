@@ -89,6 +89,13 @@
  *       WifiManager: Windows' access, this PC's adapter and radio, one scan -- its networks counted, the first eight said with
  *       their numbers -- and the network the PC is connected to. A PC without Wi-Fi, or with it off, says so and has nothing to
  *       check. Only in the build tools/build-tests.sh win makes; any other says so and does nothing
+ *   mg_tests --speech-windows <scratch dir>
+ *       the shell's speech synthesis (app/Megler/player/SpeechHost.cpp: Windows.Media.SpeechSynthesis) through
+ *       megler_speech_host, as Megler's TextToSpeech engine uses it: this PC's voices, Windows' default one speaking SSML as the
+ *       engine makes it -- at the usual rate, at twice it, an octave up -- each time its sound, its format and its words'
+ *       marks checked, and one long utterance stopped as it is made; the first written to <scratch dir>/speech.wav. A PC
+ *       without voices says so and has nothing to check. Only in the build tools/build-tests.sh win makes; any other says so
+ *       and does nothing
  *   mg_tests --portal-windows <address> <user> <password> <scratch dir> <received dir> <mock's log>
  *       the Xbox build's client of the console's Device Portal (app/Megler/shell/DevicePortal.cpp) against a portal of the
  *       tests' own at that address (tools/device-portal-mock.py, which tools/build-tests.sh win starts): its handshake, user
@@ -1626,6 +1633,263 @@ static int wifi_windows_mode(int argc, char **argv)
 #endif
 }
 
+/* --------------------------------------------------------- --speech-windows */
+
+#ifdef MG_SPEECH_WINDOWS
+/* mg_speech_windows.cpp: the shell's own megler_speech_host. */
+MG_HOSTAPI const megler_speech_host *mg_speech_windows_host(void);
+MG_HOSTAPI void mg_speech_windows_summary(char *out, size_t size);
+
+/* What one speak handed over: its format (and how many times it was said), its samples, its marks as they came. */
+typedef struct speech_heard {
+    int rate, channels, formats, marks;
+    i16 *pcm;
+    size_t frames, cap;
+    int mark_name[64];
+    long long mark_frame[64];
+} speech_heard;
+
+static MEGLER_CB void heard_format(void *user, int rate, int channels)
+{
+    speech_heard *h = (speech_heard *)user;
+    h->rate = rate;
+    h->channels = channels;
+    h->formats++;
+}
+
+static MEGLER_CB void heard_audio(void *user, const int16_t *samples, int frames)
+{
+    speech_heard *h = (speech_heard *)user;
+    size_t n = (size_t)frames * (size_t)(h->channels > 0 ? h->channels : 1);
+    if (h->frames * (size_t)h->channels + n > h->cap) {
+        h->cap = (h->frames * (size_t)h->channels + n) * 2;
+        h->pcm = (i16 *)realloc(h->pcm, h->cap * sizeof(i16));
+    }
+    memcpy(h->pcm + h->frames * (size_t)h->channels, samples, n * sizeof(i16));
+    h->frames += (size_t)frames;
+}
+
+static MEGLER_CB void heard_mark(void *user, const char *name, long long frame)
+{
+    speech_heard *h = (speech_heard *)user;
+    if (h->marks < (int)MG_COUNT(h->mark_name)) {
+        h->mark_name[h->marks] = atoi(name);
+        h->mark_frame[h->marks] = frame;
+    }
+    h->marks++;
+}
+
+/* The words spoken, as Megler's engine makes its SSML of them (megler/Speech.java, ssml): a mark before each. */
+static const char *const k_speech_words[] = { "Hello,", "this", "is", "Megler", "speaking", "with", "the", "voices", "of", "Windows." };
+
+static void speech_ssml(char *out, size_t size, const char *language, const char *prosody, int repeats)
+{
+    size_t n = (size_t)snprintf(out, size, "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"%s\">%s", language,
+                                prosody ? prosody : "");
+    int r, i, mark = 0;
+    for (r = 0; r < repeats; r++)
+        for (i = 0; i < (int)MG_COUNT(k_speech_words) && n < size; i++)
+            n += (size_t)snprintf(out + n, size - n, "<mark name=\"%d\"/>%s ", mark++, k_speech_words[i]);
+    if (n < size) snprintf(out + n, size - n, "%s</speak>", prosody ? "</prosody>" : "");
+}
+
+static int speak_heard(const megler_speech_host *h, const char *voice, const char *ssml, speech_heard *heard)
+{
+    megler_speech_sink sink;
+    memset(heard, 0, sizeof(*heard));
+    memset(&sink, 0, sizeof(sink));
+    sink.user = heard;
+    sink.format = heard_format;
+    sink.audio = heard_audio;
+    sink.mark = heard_mark;
+    return h->speak(h->user, voice, ssml, &sink);
+}
+
+/* A speak's sound and marks as the engine needs them: made, of a format, long enough, every word's mark once, in order, within it. */
+static bool speech_sane(const speech_heard *h, int words, double min_seconds)
+{
+    int i;
+    if (h->formats != 1 || h->rate < 8000 || h->rate > 48000 || h->channels < 1 || h->channels > 2) return false;
+    if ((double)h->frames < min_seconds * h->rate || h->marks != words) return false;
+    for (i = 0; i < words && i < (int)MG_COUNT(h->mark_name); i++)
+        if (h->mark_name[i] != i || h->mark_frame[i] < (i ? h->mark_frame[i - 1] : 0) || h->mark_frame[i] > (long long)h->frames) return false;
+    return true;
+}
+
+/*
+ * The voice's pitch: the median of the fundamental frequencies of the sound's voiced 40 ms frames (those loud enough), each the
+ * lag of 60 to 800 Hz at which the frame is most like itself (autocorrelation). Mono; 0 where nothing is voiced.
+ */
+static int speech_pitch_hz(const speech_heard *h)
+{
+    int n = h->rate * 40 / 1000, count = 0, frames = (int)h->frames, st, lag, i, k;
+    int *f0 = (int *)calloc((size_t)(frames / (n > 0 ? n : 1) + 1), sizeof(int));
+    for (st = 0; n > 0 && h->channels == 1 && st + n <= frames; st += n) {
+        const i16 *fr = h->pcm + st;
+        double e = 0, best = 0;
+        int best_lag = 0;
+        for (i = 0; i < n; i++) e += (double)fr[i] * fr[i];
+        if (e / n < 1e6) continue;
+        for (lag = h->rate / 800; lag < h->rate / 60 && lag < n; lag++) {
+            double c = 0;
+            for (i = 0; i + lag < n; i++) c += (double)fr[i] * fr[i + lag];
+            if (c > best) {
+                best = c;
+                best_lag = lag;
+            }
+        }
+        if (best_lag) f0[count++] = h->rate / best_lag;
+    }
+    /* (the median, by a sort of the few there are) */
+    for (i = 1; i < count; i++)
+        for (k = i; k > 0 && f0[k - 1] > f0[k]; k--) {
+            int t = f0[k];
+            f0[k] = f0[k - 1];
+            f0[k - 1] = t;
+        }
+    i = count ? f0[count / 2] : 0;
+    free(f0);
+    return i;
+}
+
+/* The long utterance of the stop's check, on a thread of its own: how it ended. */
+typedef struct speech_long {
+    const megler_speech_host *host;
+    const char *voice, *ssml;
+    speech_heard heard;
+    volatile i32 status, done;
+} speech_long;
+
+static MG_HOSTCB void speech_long_thread(void *arg)
+{
+    speech_long *l = (speech_long *)arg;
+    l->status = speak_heard(l->host, l->voice, l->ssml, &l->heard);
+    mg_atomic_xchg(&l->done, 1);
+}
+#endif
+
+/*
+ * This PC's voices through the shell's host, as Megler's TextToSpeech engine speaks with them: listed; Windows' default voice
+ * speaking the SSML the engine makes (megler/Speech.java) of ten words -- at the usual rate, at twice it (its sound shorter by
+ * a third at least), an octave up (the voice's pitch, by autocorrelation, higher by a seventh at least: Windows' voices go
+ * about half the semitones SSML asks, and no further than about five -- Microsoft Irina from 193 Hz to 225 at +6st, to 254 at
+ * +12st, +50% or +200Hz alike) -- each time made, of a format, at least a second long at the usual rate, with each word's
+ * mark once and in order within its sound; the first written to speech.wav in the scratch folder; and a long utterance
+ * stopped 50 ms after it began, which says STOPPED. A PC without voices says so and checks nothing.
+ */
+static int speech_windows_mode(int argc, char **argv)
+{
+#ifdef MG_SPEECH_WINDOWS
+    static char ssml[65536];
+    const megler_speech_host *h;
+    megler_speech_voice voices[64];
+    speech_heard plain, fast, high;
+    speech_long *l;
+    mg_thread *t;
+    char summary[2000], *path;
+    const megler_speech_voice *voice = NULL;
+    int checks = 0, failed = 0, n, i, status;
+    (void)argc;
+    mg_path_mkdirs(argv[2]);
+    h = mg_speech_windows_host();
+    mg_speech_windows_summary(summary, sizeof(summary));
+    printf("  Windows' voices: %s\n", summary);
+    n = h->voices(h->user, voices, (int)MG_COUNT(voices));
+    for (i = 0; i < n; i++)
+        if (voices[i].is_default || !voice) voice = &voices[i];
+    if (!voice) {
+        printf("(no voices on this PC: --speech-windows has nothing to speak, and nothing is checked)\n0 checks, 0 failed\n");
+        return 0;
+    }
+    printf("  speaking with %s (%s)\n", voice->name, voice->language);
+    speech_ssml(ssml, sizeof(ssml), voice->language, NULL, 1);
+    status = speak_heard(h, voice->id, ssml, &plain);
+    checks++;
+    if (status != MEGLER_SPEECH_DONE || !speech_sane(&plain, (int)MG_COUNT(k_speech_words), 1.0)) failed++;
+    printf("  %s the usual rate: status %d, %d Hz, %d channels, %.2f s, %d marks (the first at frame %lld, the last at %lld)\n",
+           status == MEGLER_SPEECH_DONE && speech_sane(&plain, (int)MG_COUNT(k_speech_words), 1.0) ? "ok" : "FAIL", status, plain.rate, plain.channels,
+           plain.rate ? (double)plain.frames / plain.rate : 0.0, plain.marks, plain.marks ? plain.mark_frame[0] : -1,
+           plain.marks ? plain.mark_frame[(plain.marks < 64 ? plain.marks : 64) - 1] : -1);
+    /* (what it said, as a WAV, for an ear to check) */
+    path = mg_sprintf("%s/speech.wav", argv[2]);
+    if (plain.frames && plain.channels) {
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            u32 bytes = (u32)(plain.frames * (size_t)plain.channels * 2), v32;
+            u16 v16;
+            fwrite("RIFF", 1, 4, f);
+            v32 = 36 + bytes;
+            fwrite(&v32, 4, 1, f);
+            fwrite("WAVEfmt ", 1, 8, f);
+            v32 = 16;
+            fwrite(&v32, 4, 1, f);
+            v16 = 1;
+            fwrite(&v16, 2, 1, f);
+            v16 = (u16)plain.channels;
+            fwrite(&v16, 2, 1, f);
+            v32 = (u32)plain.rate;
+            fwrite(&v32, 4, 1, f);
+            v32 = (u32)(plain.rate * plain.channels * 2);
+            fwrite(&v32, 4, 1, f);
+            v16 = (u16)(plain.channels * 2);
+            fwrite(&v16, 2, 1, f);
+            v16 = 16;
+            fwrite(&v16, 2, 1, f);
+            fwrite("data", 1, 4, f);
+            fwrite(&bytes, 4, 1, f);
+            fwrite(plain.pcm, 1, bytes, f);
+            fclose(f);
+            printf("  written to %s\n", path);
+        }
+    }
+    free(path);
+    /* Twice the rate, as the engine writes it (Speech.rateOf: 200 is "2.00"): a third shorter at least. */
+    speech_ssml(ssml, sizeof(ssml), voice->language, "<prosody rate=\"2.00\" pitch=\"+0.0st\">", 1);
+    status = speak_heard(h, voice->id, ssml, &fast);
+    checks++;
+    if (status != MEGLER_SPEECH_DONE || !speech_sane(&fast, (int)MG_COUNT(k_speech_words), 0.3) || fast.frames * 3 > plain.frames * 2) failed++;
+    printf("  %s twice the rate: status %d, %.2f s, %d marks\n", status == MEGLER_SPEECH_DONE && speech_sane(&fast, (int)MG_COUNT(k_speech_words), 0.3)
+           && fast.frames * 3 <= plain.frames * 2 ? "ok" : "FAIL", status, fast.rate ? (double)fast.frames / fast.rate : 0.0, fast.marks);
+    /* An octave up (Speech.pitchOf: 200 is "+12.0st"), at the usual rate: the voice's pitch higher by a seventh at least (as far
+       as Windows' voices go: about five semitones, a third higher). */
+    speech_ssml(ssml, sizeof(ssml), voice->language, "<prosody rate=\"1.00\" pitch=\"+12.0st\">", 1);
+    status = speak_heard(h, voice->id, ssml, &high);
+    {
+        int low_hz = speech_pitch_hz(&plain), high_hz = speech_pitch_hz(&high);
+        bool held = status == MEGLER_SPEECH_DONE && speech_sane(&high, (int)MG_COUNT(k_speech_words), 0.5) && low_hz > 0 && high_hz * 7 >= low_hz * 8;
+        checks++;
+        if (!held) failed++;
+        printf("  %s an octave up: status %d, %.2f s, %d marks, the voice at %d Hz where it was at %d\n", held ? "ok" : "FAIL", status,
+               high.rate ? (double)high.frames / high.rate : 0.0, high.marks, high_hz, low_hz);
+    }
+    /* A long utterance (the words forty times) stopped 50 ms after it began: STOPPED, sooner than it would have taken. */
+    l = (speech_long *)calloc(1, sizeof(*l));
+    l->host = h;
+    l->voice = voice->id;
+    speech_ssml(ssml, sizeof(ssml), voice->language, NULL, 40);
+    l->ssml = ssml;
+    t = mg_thread_start(speech_long_thread, l, 256 * 1024, "speech-long");
+    mg_sleep_ns(50000000ull);
+    h->stop(h->user);
+    mg_thread_join(t);
+    checks++;
+    if (l->status != MEGLER_SPEECH_STOPPED) failed++;
+    printf("  %s a long utterance stopped: status %d (%d stopped)\n", l->status == MEGLER_SPEECH_STOPPED ? "ok" : "FAIL", (int)l->status, MEGLER_SPEECH_STOPPED);
+    free(l->heard.pcm);
+    free(l);
+    free(plain.pcm);
+    free(fast.pcm);
+    free(high.pcm);
+    printf("%d checks, %d failed\n", checks, failed);
+    return failed ? 1 : 0;
+#else
+    (void)argc;
+    (void)argv;
+    printf("(the shell's speech synthesis -- Windows.Media.SpeechSynthesis -- is not in this build of the tests: --speech-windows does nothing here; tools/build-tests.sh win runs it)\n");
+    return 0;
+#endif
+}
+
 /* ------------------------------------------------------- --portal-windows */
 
 #ifdef MG_PORTAL_WINDOWS
@@ -1785,6 +2049,7 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "--sensors-windows")) return sensors_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--bluetooth-windows")) return bluetooth_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--wifi-windows")) return wifi_windows_mode(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "--speech-windows")) return speech_windows_mode(argc, argv);
     if (argc >= 8 && !strcmp(argv[1], "--portal-windows")) return portal_windows_mode(argv);
     if (argc >= 2 && !strcmp(argv[1], "--window-windows")) return window_windows_mode();
     if (argc >= 4 && !strcmp(argv[1], "--angle-windows")) return angle_windows_mode(argc, argv);
