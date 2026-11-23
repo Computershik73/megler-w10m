@@ -2641,6 +2641,7 @@ public class Main extends Activity {
         iconKinds();
         inputContentInfo();
         remoteActionInput();
+        fontVariationAxes();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14199,6 +14200,20 @@ public class Main extends Activity {
             return action.getIcon() == icon && "Copy".equals(String.valueOf(action.getTitle())) && "Copy the code".equals(String.valueOf(action.getContentDescription())) &&
                    action.getActionIntent() == pi && action.isEnabled() && "reply".equals(input.getResultKey()) && "Reply".equals(String.valueOf(input.getLabel())) &&
                    input.getChoices() != null && input.getChoices().length == 2 && !input.getAllowFreeFormInput() && "v".equals(input.getExtras().getString("k"));
+        });
+    }
+
+    /* Font variation settings read into axes and written back, as AndroidX's TypefaceCompatApi26Impl reads a font's. */
+    private void fontVariationAxes() {
+        step("font-variation-axes", () -> {
+            android.graphics.fonts.FontVariationAxis[] axes = android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("'wght' 700, \"wdth\" 80.5");
+            String back = android.graphics.fonts.FontVariationAxis.toFontVariationSettings(axes);
+            boolean malformed = false;
+            try { android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("wght 700"); } catch (IllegalArgumentException e) { malformed = true; }
+            detail = "axes " + Arrays.toString(axes) + ", back " + back + ", malformed refused " + malformed;
+            return axes != null && axes.length == 2 && "wght".equals(axes[0].getTag()) && axes[0].getStyleValue() == 700f && axes[1].getStyleValue() == 80.5f &&
+                   (Integer) android.graphics.fonts.FontVariationAxis.class.getMethod("getOpenTypeTagValue").invoke(axes[0]) == 0x77676874 && "'wght' 700.0,'wdth' 80.5".equals(back) &&
+                   android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("") == null && malformed;
         });
     }
 

@@ -4854,6 +4854,8 @@ static int run_data(void)
                                          "input-content-info",
                                          /* And a RemoteAction's and a RemoteInput's values as built. */
                                          "remote-action-input",
+                                         /* And font variation settings read into axes and back (TypefaceCompatApi26Impl). */
+                                         "font-variation-axes",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
