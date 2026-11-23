@@ -2644,6 +2644,7 @@ public class Main extends Activity {
         fontVariationAxes();
         textViewCallbacks();
         pathAnimators();
+        drawableXmlInner();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14284,6 +14285,19 @@ public class Main extends Activity {
             return points.length == 9 && Math.abs(points[3] - 2 / 3f) < 1e-4 && points[4] == 100 && points[5] == 0 && points[6] == 1 && points[8] == 50 &&
                    along != null && at[0] != null && Math.abs(at[0].x - 75) < 0.01 && at[0].y == 0 && Math.abs(x[0] - 37.5f) < 0.01 && !hadValue && k.hasValue() &&
                    k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4;
+        });
+    }
+
+    /* A drawable of the element a parser is on (Drawable.createFromXmlInner), as a drawable that holds others inflates each child. */
+    private void drawableXmlInner() {
+        step("drawable-xml-inner", () -> {
+            android.content.res.XmlResourceParser p = getResources().getXml(R.drawable.thumb_icon);
+            int t;
+            while ((t = p.next()) != org.xmlpull.v1.XmlPullParser.START_TAG && t != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {}
+            android.graphics.drawable.Drawable d = android.graphics.drawable.Drawable.createFromXmlInner(getResources(), p, android.util.Xml.asAttributeSet(p), getTheme());
+            android.graphics.drawable.Drawable same = getResources().getDrawable(R.drawable.thumb_icon, getTheme());
+            detail = "inner " + d + (d == null ? "" : " " + d.getIntrinsicWidth()) + ", resource's " + same + " " + same.getIntrinsicWidth();
+            return d != null && d.getClass() == same.getClass() && d.getIntrinsicWidth() == same.getIntrinsicWidth();
         });
     }
 
