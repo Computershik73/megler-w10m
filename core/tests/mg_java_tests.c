@@ -6494,6 +6494,30 @@ static int run_microg(void)
 static int run_gms_host(void)
 {
     const bool deny = g_script_count && !strcmp(g_script[0], "deny");
+    /*
+     * Run with MG_TEST_GMS_MAIN_BUSY (the third of the runs, which ends here): their provider asked, before their Application
+     * is attached, by a thread of the app's while the main thread computes for four seconds (Main.askWhileMainBusy). The main
+     * thread takes nothing posted to it meanwhile, so their Application is attached on the asking thread a quarter of a
+     * second into the wait, and the provider answers while the main thread is still busy (the stand-in's takes two seconds to
+     * attach). The thread waited for the main thread to be done and attach it: Google Maps' login controller, which asks
+     * their accounts provider as the map's activity starts, was answered after the start, and the GetToken binding it then
+     * made came behind a check of the main thread's that waits for that controller -- a white screen for good at every start
+     * (HP Elite x3, 0.1.0.727 to 785).
+     */
+    if (getenv("MG_TEST_GMS_MAIN_BUSY")) {
+        int at = wait_line("I/GmsHostTest: the main thread was busy for ", 0, 600);
+        const char *busy = at >= 0 ? strstr(line_at(at), " busy for ") : NULL;
+        const char *after = at >= 0 ? strstr(line_at(at), "their provider answered after ") : NULL;
+        int attached = find_line("I/GmsOwnTest: application attached", 0);
+        CHECK(busy && atol(busy + 10) >= 4000 && strstr(busy, " ms (true)"));
+        CHECK(busy && after && atol(after + strlen("their provider answered after ")) < atol(busy + 10));
+        CHECK(attached >= 0 && attached < at);
+        CHECK(find_line("I/MicroG: Google Play services' provider is asked by a thread (gms-host-main-busy) and the main thread, busy with the app's own "
+                        "work, has not begun attaching it in a quarter of a second: their Application is attached on the asking thread", 0) >= 0);
+        say("  %s", at >= 0 ? line_at(at) : "a provider asked while the main thread is busy: nothing said");
+        CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+        return g_failed;
+    }
     CHECK(wait_line("I/GmsOwnTest: main process true application=megler.test.gmshost current=megler.test.gmshost", 0, 600) >= 0);
     CHECK(find_line("I/GmsHostTest: package permissions true", 0) >= 0);
     /* Android 14's Credential Manager, which answers "no credential" here, is kept from an app whose manifest has AndroidX's
