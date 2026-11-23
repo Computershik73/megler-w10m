@@ -1071,6 +1071,9 @@ struct GpuContext {
 
     /// Nothing drawing through it, and what was drawn handed over; `why` (State::EndWhy) for the log's count.
     void finish(int why);
+    /// What was drawn has been handed over (an EndDraw, finish's or present's own): the layers' bitmaps laid from in it
+    /// are kept for others now, or let go of.
+    void handedOver();
 };
 
 /// With the flag gfx-profile ("The calls profiled"): the context the call on this thread drew with (Surface::beginGpu), to be
@@ -1607,16 +1610,22 @@ struct Surface {
 
 void GpuContext::finish(int why) {
     if (owner) owner->detach();
-    if (!inDraw) return;
-    inDraw = false;
-    const uint64_t from = ticksNow();
-    const HRESULT hr = dc->EndDraw();
-    const uint64_t took = ticksNow() - from;
-    State& s = G();
-    s.endTicks += took;
-    s.endsBy[why]++;
-    s.endTicksBy[why] += took;
-    if (FAILED(hr)) gpuFailed("ID2D1DeviceContext::EndDraw", hr);
+    if (inDraw) {
+        inDraw = false;
+        const uint64_t from = ticksNow();
+        const HRESULT hr = dc->EndDraw();
+        const uint64_t took = ticksNow() - from;
+        State& s = G();
+        s.endTicks += took;
+        s.endsBy[why]++;
+        s.endTicksBy[why] += took;
+        if (FAILED(hr)) gpuFailed("ID2D1DeviceContext::EndDraw", hr);
+    }
+    // (Not drawing, what is waiting here was handed over by an EndDraw of present's: kept now all the same.)
+    handedOver();
+}
+
+void GpuContext::handedOver() {
     for (Ref<ID2D1Bitmap1>& b : givenAfter) giveBitmap(std::move(b), false);
     givenAfter.clear();
 }
@@ -4755,6 +4764,12 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
         s.endTicks += took;
         s.endsBy[State::endPresent]++;
         s.endTicksBy[State::endPresent] += took;
+        // The layers this frame restored were laid from in what that handed over: their bitmaps go to be kept for the next
+        // ones now. They stayed in the context before, which finish then found not drawing, so every layer of every frame
+        // shown so held a bitmap of its own for good: Top Reader's pages, a few dozen layers each 5 s as they were turned,
+        // came to 1358 such bitmaps in 647 MB on a Lumia 550 in seven minutes, and Windows ended the app at its 390 MB
+        // limit (0.1.0.734).
+        g.handedOver();
         if (direct) {
             // No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every
             // reference to them gone.
@@ -8108,6 +8123,8 @@ GfxHost::Counts GfxHost::counts() {
     c.keptMade = s.keptMade;
     c.keptReused = s.keptReused;
     c.glTurnWaited = s.glTurnWaited;
+    c.bitmapsLive = s.targetsLive.load();
+    c.bitmapBytesLive = s.targetBytesLive.load();
     if (c.started && s.gpu) snprintf(c.device, sizeof(c.device), "%s", s.gpuName.c_str());
     return c;
 }
