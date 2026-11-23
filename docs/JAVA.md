@@ -5248,6 +5248,54 @@ One fix there was Megler's for every app: an array resource's items are read in 
 order whatever their keys. aapt2, as the platform's build runs it, keys each item of an
 array 0, and the items, kept by key, were one (`Resources.meglerBag`).
 
+What 778 showed on the HP Elite x3 (2026-11-23), and what came of it:
+
+- **Dark.** Settings is of `Theme.DeviceDefault.Settings` and has no night resources of
+  its own; Android 9's resources have that theme light alone, so the night mode chosen
+  in Settings turned every app dark but Settings. The platform's theme is dark by night
+  now, as Android 10 and later define it (`Resources.nightSettings`), and an activity
+  made again for the night mode has it at once (styles' bags chosen again:
+  `ResourcesImpl.updateConfiguration`). Display > Advanced > Device theme, Android 9's
+  SystemUI theme (`Settings.Secure` `theme_mode`), which nothing read here, is the same
+  night mode (`android.provider.Settings`, `THEME_MODE`): Automatic, Light, Dark, as
+  Developer options' Night mode says it.
+- **Search.** Settings 9 starts `com.android.settings.action.SETTINGS_SEARCH`, which
+  Settings Intelligence answers on Android 9, with no check of its own (its search bar,
+  each bar's magnifier), and ended on `ActivityNotFoundException`. `megler.SettingsSearch`
+  answers it for Settings, over the app (`megler.SystemScreens`): Settings' own
+  `SearchIndexablesProvider` gives its screens' XML, its entries written in code and the
+  keys of what is not here, as Settings Intelligence reads them; a result opens its
+  screen as Settings' `SearchResultTrampoline` does (`SubSettings`, the fragment, the
+  preference's key to highlight). The main screen's search bar is a toolbar whose click
+  starts it: Megler's `Toolbar` ate every touch and now lets a clickable one hear its
+  click, as Android's does.
+- **Android 9's members.** A scan of every method and field Settings' DEX names,
+  resolved as the runtime resolves them for this app (boot class path, Megler's
+  framework, Android 9's in place of Megler's empty stand-ins, `megler.members`,
+  inherited constructors), found ten missing; those on screens one opens are there now:
+  the Wi-Fi network selection status's `getHasEverConnected`, `isNotRecommended` and
+  `getNetworkDisableReasonString` (the Wi-Fi list ended), `ActivityManager.
+  getGrantedUriPermissions` (App info > Storage), `TextUtils.CHAR_SEQUENCE_CREATOR`.
+  The other five are on nothing one reaches here (`AppOpsManager.OpEntry`'s constructor
+  and `getDuration`, `BluetoothCodecStatus`' array of codecs, a task description's
+  icon, view hierarchy dumps). And what Android makes and Megler had null: `WifiConfiguration.recentFailure` (the
+  Wi-Fi list, next), `WifiManager.getWifiApConfiguration` (About phone > Device name).
+  And the connection's network id is its saved configuration's (it was 0, which none
+  has, and the network the phone is on showed as "Saved"), each network Windows keeps a
+  profile of has connected before (a tap joins it instead of asking its password),
+  `MathUtils` is Android's (Brightness level said 0%).
+- **A fragment's results.** A framework fragment's request
+  (`Fragment.startActivityForResult`, Android 9's `startActivityForResultAsUser`) is
+  answered to the fragment, as Android's `dispatchActivityResult` gives it; it went to
+  the activity, which Settings gives on to no fragment, and Sound's ringtones opened
+  nothing.
+
+Checked under qemu-arm (`mg_tests --java app`): Device theme > Dark turns Display dark at
+once and the main screen as it comes back; the search bar and a screen's magnifier open
+the search, "display" finds its screens and a result opens with its preference
+highlighted; the Wi-Fi list keeps the network the phone is on connected and opens its
+details; Sound's Phone ringtone opens the sound picker.
+
 ### Jobs, and an app's other processes
 
 `android.app.job` (overlaid): the app's jobs are run, once for the app whichever
