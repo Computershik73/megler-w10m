@@ -2647,6 +2647,7 @@ public class Main extends Activity {
         drawableXmlInner();
         pendingActivities();
         intentMembers();
+        tzdataVersion();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14323,6 +14324,15 @@ public class Main extends Activity {
             @SuppressWarnings("deprecation") String uri = i.toURI();
             detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects);
             return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0]);
+        });
+    }
+
+    /* The time zone data's version (hidden TimeUtils.getTimeZoneDatabaseVersion), as Android's: "2018e" and the like. */
+    private void tzdataVersion() {
+        step("tzdata-version", () -> {
+            Object v = Class.forName("android.util.TimeUtils").getMethod("getTimeZoneDatabaseVersion").invoke(null);
+            detail = "version " + v;
+            return v instanceof String && ((String) v).matches("\\d{4}[a-z]");
         });
     }
 

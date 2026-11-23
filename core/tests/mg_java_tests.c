@@ -4867,6 +4867,8 @@ static int run_data(void)
                                          "pending-activities",
                                          /* And Intent.normalizeMimeType, toURI and the typed array extra. */
                                          "intent-members",
+                                         /* And the time zone data's version (Google's libraries as they start). */
+                                         "tzdata-version",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
