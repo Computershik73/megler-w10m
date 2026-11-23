@@ -2637,6 +2637,7 @@ public class Main extends Activity {
         mathUtils();
         regionMembers();
         deviceContext();
+        textRunShaper();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14101,6 +14102,33 @@ public class Main extends Activity {
             detail = "device context " + (device == null ? "null" : device.getClass().getName()) + ", id " + id + ", camera service " +
                      (camera == null ? "null" : camera.getClass().getName());
             return device != null && id == 0 && camera != null;
+        });
+    }
+
+    /*
+     * Android 12's TextRunShaper and PositionedGlyphs (by reflection: the SDK the app is built against is older): a run
+     * shaped with a paint has a glyph a code point, left to right by the paint's advances, an id where the face has it, a
+     * font, the run's advance and the font's ascent and descent -- never null. Google's Calculator ended on the null.
+     */
+    private void textRunShaper() {
+        step("text-run-shaper", () -> {
+            android.graphics.Paint paint = new android.graphics.Paint();
+            paint.setTextSize(40f);
+            Class<?> shaper = Class.forName("android.graphics.text.TextRunShaper");
+            Object g = shaper.getMethod("shapeTextRun", CharSequence.class, int.class, int.class, int.class, int.class, float.class, float.class,
+                    boolean.class, android.graphics.Paint.class).invoke(null, "xAb1", 1, 3, 0, 4, 10f, 20f, false, paint);
+            if (g == null) { detail = "null"; return false; }
+            Class<?> c = g.getClass();
+            int count = (Integer) c.getMethod("glyphCount").invoke(g);
+            float x0 = (Float) c.getMethod("getGlyphX", int.class).invoke(g, 0), x2 = (Float) c.getMethod("getGlyphX", int.class).invoke(g, 2);
+            float y0 = (Float) c.getMethod("getGlyphY", int.class).invoke(g, 0), advance = (Float) c.getMethod("getAdvance").invoke(g);
+            float ascent = (Float) c.getMethod("getAscent").invoke(g), descent = (Float) c.getMethod("getDescent").invoke(g);
+            int id = (Integer) c.getMethod("getGlyphId", int.class).invoke(g, 0);
+            Object font = c.getMethod("getFont", int.class).invoke(g, 0);
+            float measured = paint.measureText("Ab1");
+            detail = "count " + count + ", x " + x0 + ".." + x2 + ", y " + y0 + ", advance " + advance + " (measured " + measured + "), ascent " +
+                     ascent + ", descent " + descent + ", id " + id + ", font " + (font == null ? "null" : "there");
+            return count == 3 && x0 == 10f && x2 > x0 && y0 == 20f && Math.abs(advance - measured) < 0.5f && ascent < 0 && descent > 0 && id != 0 && font != null;
         });
     }
 
