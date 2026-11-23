@@ -966,6 +966,10 @@ public final class MicroG {
         // serve the API asked of it) is to be read against
         if (intent.getComponent() == null && intent.getAction() != null && g.boundActions.add(intent.getAction()))
             android.util.Log.i("MicroG", "binding " + intent.getAction() + ": " + e.info.name);
+        // and a service bound by its name, once each, with the thread that asks: Google Maps' GoogleAuthUtil binds their
+        // GetToken so, on a thread of its own, and the binding's work then waits for the main thread (its "bound" line)
+        else if (intent.getComponent() != null && g.boundActions.add(e.info.name))
+            android.util.Log.i("MicroG", "binding " + e.info.name + " by its name, asked on " + Thread.currentThread().getName());
         synchronized (g.bindings) {
             if (g.bindings.containsKey(conn)) return true;
             g.bindings.put(conn, pending);

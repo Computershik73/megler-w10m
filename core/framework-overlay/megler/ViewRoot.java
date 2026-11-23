@@ -746,7 +746,8 @@ public final class ViewRoot implements ViewParent {
                 h.postAtFrontOfQueue(() -> { sayStall(asked, "the main thread answers"); answered.countDown(); });
                 boolean ok = false;
                 try { ok = answered.await(2, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { return; }
-                if (!ok) sayStall(asked, "the main thread does not answer in 2 s");
+                // (And what waits for it on its queue -- the probe first: android.os.MessageQueue.meglerPending.)
+                if (!ok) sayStall(asked, "the main thread does not answer in 2 s; its queue: " + Looper.getMainLooper().getQueue().meglerPending(8));
             }
         }, "megler-frame-watch");
         sWatch.setDaemon(true);
