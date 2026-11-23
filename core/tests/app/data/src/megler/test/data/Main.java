@@ -7920,7 +7920,9 @@ public class Main extends Activity {
      * sCurrentActivityThread, which currentActivityThread() gives too; that one's mInitialApplication -- which Tuya Smart's
      * library loader reads on a worker thread while its Application starts, and found no such field -- mAllApplications and
      * getApplication(); currentApplication() and AppGlobals.getInitialApplication(). All are the app's Application, here and
-     * on the thread DataApplication.onCreate started, as Android sets them before the Application's onCreate.
+     * on the thread DataApplication.onCreate started, as Android sets them before the Application's onCreate -- and none of
+     * them in its attachBaseContext, as Android sets them once makeApplication has attached it (Mir Pay's protection checks
+     * mInitialApplication is null there), while getSystemContext() answers there already.
      */
     private void activityThreadApplication() {
         step("activity-thread-application", () -> {
@@ -7938,9 +7940,11 @@ public class Main extends Activity {
             Object fromGetter = at.getMethod("getApplication").invoke(thread);
             Object fromCurrent = at.getMethod("currentApplication").invoke(null);
             Object fromGlobals = Class.forName("android.app.AppGlobals").getMethod("getInitialApplication").invoke(null);
-            detail = "application " + app + ", in its onCreate: " + DataApplication.seenInOnCreate + "; field " + fromField + ", all " + apps
-                    + ", getApplication " + fromGetter + ", currentApplication " + fromCurrent + ", AppGlobals " + fromGlobals;
-            return app instanceof DataApplication && "field true current true".equals(DataApplication.seenInOnCreate) && current.get(null) == thread
+            detail = "application " + app + ", in its attachBaseContext: " + DataApplication.applicationInAttach + ", in its onCreate: "
+                    + DataApplication.seenInOnCreate + "; field " + fromField + ", all " + apps + ", getApplication " + fromGetter
+                    + ", currentApplication " + fromCurrent + ", AppGlobals " + fromGlobals;
+            return app instanceof DataApplication && "field true current true".equals(DataApplication.seenInOnCreate)
+                    && "field null current null all false system true".equals(DataApplication.applicationInAttach) && current.get(null) == thread
                     && fromField == app && apps != null && apps.contains(app) && fromGetter == app && fromCurrent == app && fromGlobals == app;
         });
         // ActivityThread's hidden mBoundApplication and the package's LoadedApk in its info, as Mir Pay's protection library reads
