@@ -4871,6 +4871,8 @@ static int run_data(void)
                                          "tzdata-version",
                                          /* And the process's memory and getMemoryStat's summaries (Google's Primes). */
                                          "memory-stats",
+                                         /* And Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */
+                                         "small-values",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

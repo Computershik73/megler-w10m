@@ -2649,6 +2649,7 @@ public class Main extends Activity {
         intentMembers();
         tzdataVersion();
         memoryStats();
+        smallValues();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14346,6 +14347,19 @@ public class Main extends Activity {
             detail = "java heap " + java + ", total " + total + ", pss " + m.getTotalPss() + ", stats " + m.getMemoryStats();
             return java != null && Integer.parseInt(java) > 0 && total != null && Integer.parseInt(total) == m.getTotalPss() && m.getTotalPss() >= Integer.parseInt(java) &&
                    m.getMemoryStats().size() == 9 && m.getMemoryStat("summary.nonsense") == null;
+        });
+    }
+
+    /* Small values that answered null: Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */
+    private void smallValues() {
+        step("small-values", () -> {
+            android.graphics.Rect r = android.graphics.Rect.unflattenFromString("1 2 3 4");
+            android.content.pm.FeatureInfo f = new android.content.pm.FeatureInfo();
+            f.reqGlEsVersion = 0x30002;
+            android.graphics.BlendModeColorFilter filter = new android.graphics.BlendModeColorFilter(0xFF00FF00, android.graphics.BlendMode.MULTIPLY);
+            detail = "rect " + r + ", gles " + f.getGlEsVersion() + ", mode " + filter.getMode();
+            return new android.graphics.Rect(1, 2, 3, 4).equals(r) && android.graphics.Rect.unflattenFromString("1 2") == null && "3.2".equals(f.getGlEsVersion()) &&
+                   filter.getMode() == android.graphics.BlendMode.MULTIPLY;
         });
     }
 
