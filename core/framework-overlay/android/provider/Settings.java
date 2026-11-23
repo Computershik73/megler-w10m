@@ -2155,6 +2155,16 @@ public final class Settings {
 
     // ---- the settings, as the phone would answer them: written values kept, ANDROID_ID one per app, kept in its data
     private static final java.util.HashMap<String, String> sValues = new java.util.HashMap<>();
+    /*
+     * Display > Device theme in Android's own Settings (AOSP 9): Android 9's Settings.Secure.THEME_MODE, 0 automatic (by the
+     * wallpaper), 1 light, 2 dark. On Android 9 it is SystemUI's theme alone (the notification shade, quick settings); Megler,
+     * having no SystemUI, takes it as what one choosing it means, and as Android 10 made it (Display > Dark theme): the night
+     * mode of every app (megler.Look), whose numbers are UiModeManager's MODE_NIGHT_AUTO, _NO and _YES -- Automatic following
+     * the phone's own dark or light theme, as the night mode's Automatic does here. It was kept in this process alone, which
+     * nothing read: choosing Dark turned nothing dark. Read, it is the night mode as it is (Developer options' Night mode, the
+     * same setting).
+     */
+    private static final String THEME_MODE = "theme_mode";
     private static boolean sLoaded;
     private static void meglerDefaults() {
         String[][] d = {
@@ -2200,6 +2210,8 @@ public final class Settings {
         if ("font_scale".equals(name) && ("system".equals(table))) return Float.toString(megler.Look.fontScale());
         /* and the animation scales (megler.Look), as Android's window manager keeps them in Global */
         if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) return Float.toString(megler.Look.animationScale(megler.Look.animationScaleOf(name)));
+        /* and Display > Device theme, the night mode (megler.Look) */
+        if ("secure".equals(table) && THEME_MODE.equals(name)) return Integer.toString(megler.Look.nightMode());
         String v = sValues.get(table + "/" + name);
         /* the screen's brightness and its mode, every app's (megler.Brightness) */
         if ("system".equals(table) && "screen_brightness".equals(name)) return Integer.toString(megler.Brightness.level());
@@ -2230,6 +2242,14 @@ public final class Settings {
         }
         if ("global".equals(table) && megler.Look.animationScaleOf(name) >= 0) {
             try { return megler.Look.setAnimationScale(megler.Look.animationScaleOf(name), Float.parseFloat(value)); } catch (RuntimeException e) { return false; }
+        }
+        if ("secure".equals(table) && THEME_MODE.equals(name)) {
+            if (!megler.Native.platformApp()) throw new SecurityException("Permission denial: writing to settings requires:android.permission.WRITE_SECURE_SETTINGS");
+            int mode;
+            try { mode = Integer.parseInt(value); } catch (RuntimeException e) { return false; }
+            if (mode < 0 || mode > 2 || !megler.Look.setNightMode(mode)) return false;
+            meglerNotify(android.net.Uri.parse("content://settings/secure/" + THEME_MODE));
+            return true;
         }
         synchronized (Settings.class) {
             if (!sLoaded) { sLoaded = true; meglerDefaults(); }

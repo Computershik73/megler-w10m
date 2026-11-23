@@ -2630,6 +2630,7 @@ public class Main extends Activity {
         wifiCurrentNetwork();
         platform9Members();
         nightStyles();
+        deviceTheme();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -13664,6 +13665,29 @@ public class Main extends Activity {
         android.util.TypedValue v = new android.util.TypedValue();
         return t.resolveAttribute(attr, v, true) ? v.data : 0x0BAD0BAD;
     }
+    /*
+     * Display > Device theme in Android's Settings (Settings.Secure's theme_mode: 0 automatic, 1 light, 2 dark) is the night mode
+     * of every app (megler.Look): read, it says the night mode as the store has it; an app's own write is refused as Android
+     * refuses it (SecurityException, WRITE_SECURE_SETTINGS). The store is put back before the main thread's next turn.
+     */
+    private void deviceTheme() {
+        step("device-theme", () -> {
+            java.lang.reflect.Method set = Class.forName("megler.Defaults").getMethod("set", String.class, String.class);
+            android.content.ContentResolver cr = getContentResolver();
+            int auto = android.provider.Settings.Secure.getInt(cr, "theme_mode", -1);
+            set.invoke(null, "night", "yes");
+            int dark = android.provider.Settings.Secure.getInt(cr, "theme_mode", -1);
+            set.invoke(null, "night", "no");
+            int light = android.provider.Settings.Secure.getInt(cr, "theme_mode", -1);
+            set.invoke(null, "night", null);
+            boolean refused = false;
+            try { android.provider.Settings.Secure.putInt(cr, "theme_mode", 2); } catch (SecurityException e) { refused = true; }
+            int after = ((android.app.UiModeManager) getSystemService(UI_MODE_SERVICE)).getNightMode();
+            detail = "theme_mode automatic " + auto + ", dark " + dark + ", light " + light + "; the app's write refused " + refused + ", the night mode after " + after;
+            return auto == 0 && dark == 2 && light == 1 && refused && after == android.app.UiModeManager.MODE_NIGHT_AUTO;
+        });
+    }
+
     /* The colorForeground of a theme of ProbeTheme made now (values: #111111, values-night: #222222). */
     private int probeForeground() {
         android.content.res.Resources.Theme t = getResources().newTheme();
