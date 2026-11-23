@@ -2640,6 +2640,7 @@ public class Main extends Activity {
         attributionSource();
         iconKinds();
         inputContentInfo();
+        remoteActionInput();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14180,6 +14181,24 @@ public class Main extends Activity {
             detail = "uri " + info.getContentUri() + ", description " + info.getDescription() + ", link " + info.getLinkUri() + ", valid " + valid + ", file refused " + refused;
             return content.equals(info.getContentUri()) && info.getDescription() == description && "https://example.com/p".equals(String.valueOf(info.getLinkUri())) &&
                    valid && refused;
+        });
+    }
+
+    /* A RemoteAction's icon, title, description and intent, and a RemoteInput's key, label, choices and extras, as they were built. */
+    private void remoteActionInput() {
+        step("remote-action-input", () -> {
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 3, new android.content.Intent(this, Main.class), android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.graphics.drawable.Icon icon = android.graphics.drawable.Icon.createWithBitmap(android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888));
+            android.app.RemoteAction action = new android.app.RemoteAction(icon, "Copy", "Copy the code", pi);
+            Bundle extras = new Bundle();
+            extras.putString("k", "v");
+            android.app.RemoteInput input = new android.app.RemoteInput.Builder("reply").setLabel("Reply").setChoices(new CharSequence[] { "Yes", "No" })
+                    .setAllowFreeFormInput(false).addExtras(extras).build();
+            detail = "action " + action.getTitle() + "/" + action.getContentDescription() + "/" + action.getIcon() + "/" + action.getActionIntent() +
+                     ", input " + input.getResultKey() + "/" + input.getLabel() + "/" + Arrays.toString(input.getChoices()) + "/" + input.getAllowFreeFormInput();
+            return action.getIcon() == icon && "Copy".equals(String.valueOf(action.getTitle())) && "Copy the code".equals(String.valueOf(action.getContentDescription())) &&
+                   action.getActionIntent() == pi && action.isEnabled() && "reply".equals(input.getResultKey()) && "Reply".equals(String.valueOf(input.getLabel())) &&
+                   input.getChoices() != null && input.getChoices().length == 2 && !input.getAllowFreeFormInput() && "v".equals(input.getExtras().getString("k"));
         });
     }
 

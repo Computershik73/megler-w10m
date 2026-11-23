@@ -4852,6 +4852,8 @@ static int run_data(void)
                                          "icon-kinds",
                                          /* And a keyboard's committed content's URI and description (InputContentInfoCompat). */
                                          "input-content-info",
+                                         /* And a RemoteAction's and a RemoteInput's values as built. */
+                                         "remote-action-input",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
