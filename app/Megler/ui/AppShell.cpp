@@ -661,9 +661,12 @@ void AppShell::updateScreenSaver() {
     // An app that drew its first picture while the saver was up has the screen now.
     const bool appWindow = page->showsAppWindow();
     if (appWindow && saver_->shown()) saver_->dismiss("the app's own window is in front");
-    // Only while Megler keeps the display on: otherwise the phone's own timeout turns the screen off (a PC's own screen saver
-    // comes), and nothing is left lit. On a PC, only while Megler's window is the one in front.
-    const bool eligible = displayRequestActive_ && windowVisible_ && (platform::isMobile() || windowActive_) && !appWindow;
+    // On a phone, whenever one of Megler's own pages is in front and untouched: the phone may keep the screen on by its own
+    // setting (Lock screen > Screen times out after: Never), which Megler cannot read, and where the phone's timeout comes
+    // first the screen simply goes off. Asked only while Megler kept the display on, the saver never came over an idle
+    // Library on a phone set never to time out (the owner, 0.1.0.785, HP Elite x3). On a PC, only while Megler keeps the
+    // display on and its window is the one in front: otherwise the PC's own screen saver comes.
+    const bool eligible = windowVisible_ && !appWindow && (platform::isMobile() || (displayRequestActive_ && windowActive_));
     saver_->poll(eligible, page->title());
 }
 

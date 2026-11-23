@@ -1,5 +1,6 @@
-// The screen saver, against an AMOLED screen's burn-in: when Megler keeps the display on (an app running, packages being
-// installed, the flag keep-screen-on) and one of Megler's own screens -- the Library, an app's page, Settings, the install
+// The screen saver, against an AMOLED screen's burn-in: on a phone whenever the screen is on (kept on by Megler -- an app
+// running, packages being installed, the flag keep-screen-on -- or by the phone's own timeout setting), on a PC when Megler
+// keeps the display on, and one of Megler's own screens -- the Library, an app's page, Settings, the install
 // screens, the busy overlay of an app not drawn yet -- has had no touch for the minutes Settings say (Screen Saver, 2 where
 // nothing is set), the whole screen goes black but for Megler's mark, which drifts across it at a slow, even speed,
 // bounces off the edges and takes another colour at each, as the DVD players' screen saver of old did (shell/ScreenSaver.h
