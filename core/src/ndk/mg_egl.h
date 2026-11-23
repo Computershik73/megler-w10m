@@ -150,6 +150,20 @@ bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);
 
+/*
+ * The block-compressed textures EGL images are made of, which ANGLE cannot copy for an image when the texture is deleted
+ * (mg_egl.c, "images of textures ANGLE cannot copy"). mg_egl_sources_kept: whether there is any. mg_egl_sources_deleting,
+ * for mg_gltex.c's glDeleteTextures, with the app's context current: of the `n` names, those that are such an image's
+ * texture are kept until it is destroyed, and the others go into `out` -- how many, which are deleted now.
+ * mg_egl_sources_count, for the tests: the images kept, and in `later` the textures whose images are gone that wait for a
+ * context of their own to be deleted in.
+ */
+bool mg_egl_sources_kept(void);
+i32 mg_egl_sources_deleting(i32 n, const u32 *names, u32 *out);
+int mg_egl_sources_count(int *later);
+/* mg_gltex.c: whether it gives ANGLE a texture's levels block-compressed (kept as DXT5 or BC1, or ETC sent so), by its name. */
+bool mg_gltex_block_compressed(u32 name);
+
 /* mg_gltex.c: the wrapper a texture-making function goes through (or `host` itself for any other), and what has been asked for so far. */
 void *mg_gltex_wrap(const char *name, void *host);
 void mg_gltex_report(char *out, size_t size);
