@@ -9187,6 +9187,103 @@ once the call has ended; the microphone then hears as a call does
 to the earpiece, the loudspeaker and back; the harness checks the shell was
 told each.
 
+### Text to speech: Windows' voices
+
+Every app has a text-to-speech engine, as a phone has one installed: Megler's
+own (`megler.Speech`, a package of the system's, `megler.speech`, "Windows'
+speech"), which speaks with the voices Windows has
+(`megler_speech_host`, megler.h; `player/SpeechHost.cpp`:
+Windows.Media.SpeechSynthesis). A phone has the voices of its speech
+languages, a PC its own; the user adds more in Windows' speech settings.
+Before, `TextToSpeech` was a generated stub that bound nothing and never
+called its `OnInitListener`: Top Reader said "Модуль синтеза речи не готов"
+(the speech module is not ready) at every word it was asked to read out
+(a Lumia 550, 0.1.0.734), and Google's engine could not be installed from
+the Play Store on the user's network.
+
+- **Android's client and service**, as Android 9 has them, in the overlay:
+  `TextToSpeech` binds an engine -- the one asked for, else the user's
+  default (`Settings.Secure.TTS_DEFAULT_SYNTH`), else the first system engine
+  `TtsEngines` finds among the package manager's services of the action
+  `TTS_SERVICE` -- and says `SUCCESS` to its `OnInitListener` on the main
+  thread once the default language and voice are set up.
+  `TextToSpeechService` queues each caller's requests on its synthesis
+  thread (`QUEUE_FLUSH` and `stop` flush a caller's), and plays what an
+  engine hands its `SynthesisCallback` on its playback thread through an
+  `AudioTrack` of the app's own (`PlaybackSynthesisCallback`,
+  `SynthesisPlaybackQueueItem`, `BlockingAudioTrack`): `onStart` as the
+  sound begins, `onRangeStart` as the track reaches each word's mark (by the
+  track's position: Megler's `AudioTrack` has no marker notifications),
+  `onDone` once all of it has been heard, `onStop` for what is stopped and
+  what was queued behind it. `synthesizeToFile` writes a WAV
+  (`FileSynthesisCallback`). The two talk through `ITextToSpeechService` and
+  `ITextToSpeechCallback`, whose binders are local: an engine and its
+  clients are in one process here, Megler's engine and an engine app's
+  hosted by `megler.HostedApps` alike.
+- **The engine.** The package manager lists its service and knows its
+  package (`queryIntentServices`, `getServiceInfo`, `getApplicationInfo`,
+  `getPackageInfo`); binding it (`megler.Services.bind`) makes it once in the
+  app's process, on the main thread, and it goes with its last binding. Its
+  languages are those of the voices: `isLanguageAvailable` is
+  `LANG_COUNTRY_AVAILABLE` for a voice of the language and the country,
+  `LANG_AVAILABLE` for one of the language, `LANG_MISSING_DATA` for a
+  language Windows has a speech language of and none installed, and
+  `LANG_NOT_SUPPORTED` for any other, as Android's engines tell a voice not
+  downloaded from a language they have not. Its voices are Windows', by their
+  names ("Microsoft Irina Mobile"). A request is made as SSML
+  (`Speech.ssml`): the text in the voice's language, a `<prosody>` with the
+  rate (a multiplier) and the pitch (in semitones: twice the pitch is an
+  octave) -- in the SSML because Windows 10 Mobile has no
+  `SpeechSynthesizer.Options` -- and a `<mark>` before each word, whose time
+  Windows gives back. Windows makes all of an utterance before it gives any
+  of it, so a text goes a sentence or so at a time (`Speech.pieces`), the
+  next made while the one before is played. A request in a language with no
+  voice is spoken by Windows' default voice; with no voice at all it ends in
+  `onError` with `ERROR_NOT_INSTALLED_YET`. `stop` cancels the synthesis that
+  runs (`IAsyncOperation.Cancel`).
+- **Its activities**: `ACTION_CHECK_TTS_DATA` answers with the voices there
+  are (`availableVoices`, as "rus-RUS") and the speech languages Windows
+  could add (`unavailableVoices`), `CHECK_VOICE_DATA_PASS` where there is a
+  voice; `ACTION_GET_SAMPLE_TEXT` whether the language has one;
+  `ACTION_INSTALL_TTS_DATA`, and the engine's settings, open Windows' speech
+  settings (`ms-settings:speech`).
+- **Android's Settings** (Accessibility, Text-to-speech output) lists the
+  engine, its languages, the speech rate and pitch, and plays its sample:
+  the rate, the pitch, the engine and each engine's language are the phone's
+  own settings, every app's (`android.provider.Settings`' shared store), as
+  on Android.
+
+The data app's step `text-to-speech` runs on the harness's two voices
+(`core/tests/mg_speech_standin.c`, English and Russian, a tone 30 ms a
+character): the engine listed, the voices' check, the languages, an
+utterance heard for as long as its sound lasts with a range for each word,
+one stopped and one queued behind it, a WAV written; the harness checks the
+SSML the last one was made from. `mg_tests --speech-windows`
+(`tools/build-tests.sh win`) has this PC's own voices speak that SSML through
+`SpeechHost.cpp` and checks the sound, its format and its marks; at twice the
+rate it is shorter by a third at least, an octave up the voice's pitch
+(autocorrelation) is higher by a seventh at least; and a long utterance is
+stopped. On the PC it was written on (Windows 11, Microsoft Irina and Pavel,
+ru-RU): 16 kHz mono, ten words 5.27 s at the usual rate and 2.74 s at twice
+it, every mark in order. **The pitch goes less far than asked:** Windows'
+voices take about half the semitones of a `<prosody pitch>` and stop near
+five -- Irina from 193 Hz to 225 at +6st, and to 254 at +12st, +50% and
++200Hz alike; down, 158 at -6st. So an app's `setPitch(2.0f)` is a third
+higher, not an octave; the rate is as asked. Android's Settings under qemu
+(its Text-to-speech output, started by its activity) shows the engine ("Preferred
+engine", its gear opening Windows' speech settings), its languages, the
+speech rate and pitch, and plays its sample: the rate slider wrote
+`tts_default_rate` for every app and the next sample was spoken at it.
+
+On a phone with no voice at all (the speech languages removed in Windows'
+settings, or a shell with no `megler_speech_host`), `TextToSpeech` still
+binds the engine and says `SUCCESS`; every language is `LANG_MISSING_DATA` or
+`LANG_NOT_SUPPORTED`, `getVoices` is empty, `CHECK_TTS_DATA` answers
+`CHECK_VOICE_DATA_FAIL` with the languages Windows could add, and an
+utterance ends in `onError` with `ERROR_NOT_INSTALLED_YET` -- what an app
+tells as "install voice data" on Android. (So the code says; no test runs
+with no voices.)
+
 ### Sensors
 
 `SensorManager` hands out the phone's sensors as Android's own

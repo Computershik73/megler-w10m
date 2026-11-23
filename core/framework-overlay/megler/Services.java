@@ -12,7 +12,8 @@
 // (megler.Processes.instance), its connection told on the executor it was bound with; its last binding going ends that
 // process, as Android kills an isolated process with no service left, and a process that ends tells its connections
 // onServiceDisconnected (died). And the services of a process that called exit go with it, their clients told
-// (ended). Everything else is the original's, unchanged.
+// (ended). And Megler's text-to-speech engine, the service of a package of the system's that every app's TextToSpeech binds,
+// is bound first (megler.Speech). Everything else is the original's, unchanged.
 package megler;
 
 import android.app.Service;
@@ -128,6 +129,8 @@ public final class Services {
         });
     }
     public static boolean bind(Context from, Intent i, ServiceConnection conn) {
+        // (Megler's text-to-speech engine, a system package's service made in this process: megler.Speech)
+        if (Speech.bind(from, i, conn)) return true;
         if (MicroG.bind(from, i, conn)) return true;
         final IBinder play = PlayStore.bind(i);
         if (play != null) {
@@ -164,7 +167,7 @@ public final class Services {
             if (last) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
             return;
         }
-        if (!MicroG.unbind(conn) && !HostedApps.unbind(conn)) sBound.remove(conn);
+        if (!Speech.unbind(conn) && !MicroG.unbind(conn) && !HostedApps.unbind(conn)) sBound.remove(conn);
     }
 
     /* A binding of an isolated service's instance: its process, its service's name, and where its connection is told. */

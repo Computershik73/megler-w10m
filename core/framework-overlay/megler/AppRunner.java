@@ -92,6 +92,9 @@
 // as Android's LoadedApk makes it; an activity or a content provider its feature split declares is made by the split's class
 // loader and given the split's context, as ActivityThread makes them. Chrome 158's browser is in its split "chrome".
 //
+// And the activities a text-to-speech engine has, which apps start to check for voices (ACTION_CHECK_TTS_DATA and the
+// like), are answered by Megler's engine (megler.Speech.request), where they ended in ActivityNotFoundException.
+//
 // Everything else is the original's, unchanged.
 package megler;
 
@@ -780,6 +783,9 @@ public final class AppRunner {
         // Android's screens about NFC: the default payment service's dialog (CardEmulation.ACTION_CHANGE_DEFAULT: the phone's
         // own question), the NFC and tap-to-pay settings (megler.Nfc.request).
         if (Nfc.request(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // A text-to-speech engine's activities (TextToSpeech.Engine's ACTION_CHECK_TTS_DATA, GET_SAMPLE_TEXT, INSTALL_TTS_DATA),
+        // Megler's engine's: its voices told, or Windows' speech settings shown (megler.Speech.request).
+        if (Speech.request(from instanceof Activity ? (Activity) from : top(), i, request)) return;
         // A link, an address, a file of a type, for no package (megler.Resolver): the activity of this app's or of another
         // app's that takes it, as Android resolves it -- a web link to the apps approved for its domain, else to the browser
         // --, or "Open with" where several do. Nothing taking it, it goes on below as before.

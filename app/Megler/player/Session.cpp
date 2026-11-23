@@ -21,6 +21,7 @@
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/SensorHost.h"
+#include "player/SpeechHost.h"
 #include "player/StorageHost.h"
 #include "player/WifiHost.h"
 
@@ -436,6 +437,8 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         config.microphone = MicrophoneHost::shared().callbacks();
         // A Java app's BiometricPrompt and FingerprintManager: Windows Hello (player/BiometricHost.h).
         config.biometric = biometricHost::callbacks();
+        // Its TextToSpeech: Megler's engine speaks with Windows' voices, Windows.Media.SpeechSynthesis (player/SpeechHost.h).
+        config.speech = SpeechHost::shared().callbacks();
         // A Java app's SensorManager and native code's ASensorManager: Windows.Devices.Sensors (player/SensorHost.h); what
         // the device has is looked for from here on, while the app starts.
         config.sensors = SensorHost::shared().callbacks();

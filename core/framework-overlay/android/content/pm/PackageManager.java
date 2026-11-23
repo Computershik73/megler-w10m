@@ -68,6 +68,11 @@
 // clearPackagePreferredActivities the user's "Always" answers, getAllIntentFilters the app's filters. They said nothing and
 // did nothing: Android's own Settings (AOSP 9, which Megler's package carries) shows and changes these in its Default apps and
 // an app's Open by default.
+// And Megler's text-to-speech engine, a package of the system's (megler.Speech.PACKAGE): queryIntentServices and resolveService
+// find its service for the action TTS_SERVICE, after the app's own and the other apps', and queryIntentActivities and
+// resolveActivity its activities of TextToSpeech.Engine's ACTION_CHECK_TTS_DATA, INSTALL_TTS_DATA and GET_SAMPLE_TEXT;
+// getServiceInfo, getApplicationInfo and getPackageInfo know it. TextToSpeech finds its engine so, as on Android, and found
+// none.
 package android.content.pm;
 
 import android.content.ComponentName;
@@ -157,6 +162,7 @@ public class PackageManager {
             return p;
         }
         if (!mine(pkg) && megler.GooglePackages.is(pkg)) return megler.GooglePackages.packageInfo(pkg, flags);
+        if (megler.Speech.PACKAGE.equals(pkg)) return megler.Speech.packageInfo(flags);
         if (!mine(pkg)) {
             // Another app the phone has (megler.PhoneApps), or none.
             megler.PhoneApps.App other = megler.PhoneApps.find(pkg);
@@ -193,6 +199,7 @@ public class PackageManager {
     public static final class ResolveInfoFlags { private final long v; private ResolveInfoFlags(long v) { this.v = v; } public static ResolveInfoFlags of(long v) { return new ResolveInfoFlags(v); } public long getValue() { return v; } }
     public ApplicationInfo getApplicationInfo(String pkg, int flags) throws NameNotFoundException {
         if (!mine(pkg) && megler.GooglePackages.is(pkg)) return megler.GooglePackages.applicationInfo(pkg);
+        if (megler.Speech.PACKAGE.equals(pkg)) return megler.Speech.packageInfo(0).applicationInfo;
         if (!mine(pkg)) {
             megler.PhoneApps.App other = megler.PhoneApps.find(pkg);
             if (other != null) return megler.PhoneApps.applicationInfo(other);
@@ -253,7 +260,7 @@ public class PackageManager {
     public ActivityInfo getReceiverInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getReceiverInfo(c, (int) flags.getValue()); }
     public ProviderInfo getProviderInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getProviderInfo(c, (int) flags.getValue()); }
     public ActivityInfo getReceiverInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component r : megler.Manifest.receivers) if (r.name.equals(c.getClassName())) return activity(r); throw new NameNotFoundException(c.toString()); }
-    public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException { ServiceInfo external = megler.MicroG.resolve(new Intent().setComponent(c)); if (external != null) return external; ServiceInfo other = otherService(c); if (other != null) return other; for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(c.getClassName())) return service(s); throw new NameNotFoundException(c.toString()); }
+    public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException { ServiceInfo speech = megler.Speech.serviceInfo(c); if (speech != null) return speech; ServiceInfo external = megler.MicroG.resolve(new Intent().setComponent(c)); if (external != null) return external; ServiceInfo other = otherService(c); if (other != null) return other; for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(c.getClassName())) return service(s); throw new NameNotFoundException(c.toString()); }
     public ServiceInfo getServiceInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getServiceInfo(c, (int) flags.getValue()); }
     public ProviderInfo getProviderInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component p : megler.Manifest.providers) if (p.name.equals(c.getClassName())) return provider(p); throw new NameNotFoundException(c.toString()); }
     public ProviderInfo resolveContentProvider(String authority, int flags) {
@@ -419,6 +426,8 @@ public class PackageManager {
         // Android's picker answers is not looked for among Google Play services' activities (read whole for it, 3.8 s on a
         // Lumia 650; and their own photo picker is not one that runs here).
         ResolveInfo system = megler.Pickers.resolveInfo(i);
+        // (or the text-to-speech engine's check for voices and the like: megler.Speech, which an app asks for before it starts one)
+        if (system == null) system = megler.Speech.activityResolveInfo(i);
         if (system != null) {
             if (c != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = activity(c); l.add(r); }
             l.add(system);
@@ -483,6 +492,8 @@ public class PackageManager {
             r.serviceInfo = s; l.add(r);
         }
         l.addAll(megler.PhoneApps.queryServices(i));
+        // (Megler's text-to-speech engine, a system package's, which every app's TextToSpeech finds so: megler.Speech)
+        l.addAll(megler.Speech.queryServices(i));
         return l;
     }
     private static boolean googleService(Intent i) {

@@ -33,6 +33,14 @@
     public static native int biometricAvailable();
     public static native int biometricVerify(String message);
     public static native void biometricCancel();
+    /** The phone's voices (megler_speech_host, core/src/drivers/mg_java.c), for megler.Speech: a line each, its fields
+     *  separated by tabs -- id, name, BCP 47 language, gender (0 unknown, 1 female, 2 male), 1 for Windows' default voice --
+     *  "" for none and null where the shell has no speech; SSML spoken by a voice, blocking, as 16-bit samples, `info` told
+     *  how it ended (0 made, 1 stopped, -1 failed), the rate, the channels, how many marks came and each mark's number and
+     *  frame; and the synthesis that runs on another thread stopped. */
+    public static native String speechVoices();
+    public static native short[] speechSynthesize(String voice, String ssml, int[] info);
+    public static native void speechStop();
     /** Where the app's sound is to go, as its AudioManager has it: 0 as ever, 1 the earpiece, 2 the loudspeaker, for a
      *  call (megler_audio_host.route, core/src/drivers/mg_java.c). */
     public static native void audioRoute(int route);
