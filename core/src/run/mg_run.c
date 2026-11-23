@@ -189,6 +189,48 @@ void mg_cellular_set(const mg_cellular *now)
     mg_lock_release(&g_cellular_lock);
 }
 
+/* --------------------------------------------------- the network (mg_run.h) */
+
+/* The Internet over a Wi-Fi network that is not metered, Android's first netId: what apps were told before the shell watched. */
+static const mg_network k_network_default = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false, 100 };
+static mg_network g_network = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false, 100 };
+static volatile i32 g_network_changes;
+static mg_lock g_network_lock = MG_LOCK_INIT;
+
+void mg_network_read(mg_network *out)
+{
+    mg_lock_acquire(&g_network_lock);
+    *out = g_network;
+    mg_lock_release(&g_network_lock);
+}
+
+void mg_network_set(const mg_network *now)
+{
+    mg_network is = now ? *now : k_network_default;
+    if (is.access < MEGLER_NETWORK_NONE) is.access = MEGLER_NETWORK_NONE;
+    if (is.access > MEGLER_NETWORK_INTERNET) is.access = MEGLER_NETWORK_INTERNET;
+    if (is.transport < MEGLER_NETWORK_WIFI || is.transport > MEGLER_NETWORK_ETHERNET) is.transport = MEGLER_NETWORK_WIFI;
+    mg_lock_acquire(&g_network_lock);
+    if (is.access == MEGLER_NETWORK_NONE) {
+        /* No network: the one there was is what the app lost (its broadcast names it). */
+        is.transport = g_network.transport;
+        is.metered = g_network.metered;
+        is.roaming = g_network.roaming;
+        is.net_id = g_network.net_id;
+    } else {
+        /* One after none, or over another transport, is another network, as on Android: Wi-Fi's place taken by the cellular
+           network's is no change of the Wi-Fi's capabilities. */
+        is.net_id = g_network.access == MEGLER_NETWORK_NONE || is.transport != g_network.transport ? g_network.net_id + 1 : g_network.net_id;
+    }
+    if (is.access != g_network.access || is.transport != g_network.transport || is.metered != g_network.metered || is.roaming != g_network.roaming ||
+        is.net_id != g_network.net_id)
+        mg_atomic_add(&g_network_changes, 1);
+    g_network = is;
+    mg_lock_release(&g_network_lock);
+}
+
+u32 mg_network_changes(void) { return (u32)g_network_changes; }
+
 static void on_guest_exit(int status) { mg_run_ended(status, NULL); }
 static void on_crash(const char *report) { mg_run_ended(-1, report); }
 

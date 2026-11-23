@@ -116,6 +116,26 @@ typedef struct mg_cellular {
 void mg_cellular_read(mg_cellular *out);
 void mg_cellular_set(const mg_cellular *now);
 
+/*
+ * The phone's network, as megler_set_network says it (megler.h), and mg_network_read is the one place the layer's Android
+ * side asks (the Java driver, for megler.Connectivity). Until mg_network_set says otherwise it reaches the Internet over a
+ * Wi-Fi network that is not metered. `net_id` is the core's own, Android's netId of the network: 100 for the first, one
+ * more for each network that comes after none or over another transport; while there is none, the last one's, with its
+ * transport, metered and roaming, which is what an app is told it lost. mg_network_changes counts the times the network
+ * became another (its access, transport, metering, roaming or netId), and the Java driver, which watches the count, tells
+ * the app (megler.Connectivity.changed). Any thread.
+ */
+typedef struct mg_network {
+    int access;    /* MEGLER_NETWORK_NONE .. MEGLER_NETWORK_INTERNET */
+    int transport; /* MEGLER_NETWORK_WIFI, _CELLULAR, _ETHERNET */
+    bool metered, roaming;
+    int net_id;
+} mg_network;
+void mg_network_read(mg_network *out);
+/* NULL: back to the network before any call (with a netId of its own if it was another). `net_id` is not read. */
+void mg_network_set(const mg_network *now);
+u32 mg_network_changes(void);
+
 /* The running app's configuration and window host, for the layers below (EGL presents through the host). */
 const megler_run_config *mg_run_config(void);
 

@@ -2579,6 +2579,32 @@ typedef struct megler_cellular {
 MEGLER_API void megler_set_cellular(const megler_cellular *now);
 
 /*
+ * The phone's network, for a Java app's ConnectivityManager (the framework's megler.Connectivity): how far the network the
+ * phone uses reaches -- `access`, in the numbers of Windows' NetworkConnectivityLevel: no network, the local network alone,
+ * the Internet behind a captive portal (or otherwise constrained), the Internet --, over what it goes, whether its data is
+ * paid for by the amount (a cellular plan, a Wi-Fi network Windows is told is metered) and whether the phone is roaming on
+ * it. Any thread, any time, also while an app runs: said before an app starts and whenever it changes. Until it is said,
+ * and after NULL, the phone reaches the Internet over a Wi-Fi network that is not metered, which is what apps were told
+ * before the shell watched the network and what a host that cannot tell keeps.
+ *
+ * The app is told as Android tells it: with no network, getActiveNetwork and getActiveNetworkInfo are null; a network has
+ * NET_CAPABILITY_INTERNET, and NET_CAPABILITY_VALIDATED only when it reaches the Internet (one behind a captive portal has
+ * NET_CAPABILITY_CAPTIVE_PORTAL instead), NET_CAPABILITY_NOT_METERED when it is not metered; its NetworkCallbacks hear
+ * onAvailable, onCapabilitiesChanged and onLost, and CONNECTIVITY_ACTION is broadcast. A network that comes after none, or
+ * over another transport, is another network with a netId of its own, as on Android. Saying what is there already is no
+ * change and tells the app nothing. The transport, metered and roaming of no network do not matter.
+ */
+enum { MEGLER_NETWORK_NONE = 0, MEGLER_NETWORK_LOCAL = 1, MEGLER_NETWORK_CONSTRAINED = 2, MEGLER_NETWORK_INTERNET = 3 };
+enum { MEGLER_NETWORK_WIFI = 0, MEGLER_NETWORK_CELLULAR = 1, MEGLER_NETWORK_ETHERNET = 2 };
+typedef struct megler_network {
+    int access;    /* MEGLER_NETWORK_NONE .. MEGLER_NETWORK_INTERNET */
+    int transport; /* MEGLER_NETWORK_WIFI, _CELLULAR or _ETHERNET */
+    bool metered;
+    bool roaming;
+} megler_network;
+MEGLER_API void megler_set_network(const megler_network *now);
+
+/*
  * The phone's text messages and calls, for a Java app as Android has them (the framework's megler.Phone). Any thread.
  *
  * megler_sms_received: a text message that came to the phone -- who it is from as the phone has it (a number, or a name
