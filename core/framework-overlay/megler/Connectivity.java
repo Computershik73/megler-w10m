@@ -26,7 +26,8 @@
 //   - CONNECTIVITY_ACTION when a network comes, goes or another takes its place -- to the receivers registered while the app
 //     runs, and for an app that targets Android 6 or older to its manifest's as well, as Android 7 sends it --, and the Wi-Fi's
 //     NETWORK_STATE_CHANGED_ACTION when the phone came onto Wi-Fi or left it (to a manifest's receivers below Android 8's
-//     target); the sticky ones say what is there now (megler.Broadcasts).
+//     target); the sticky ones say what is there now (megler.Broadcasts);
+//   - jobs that need a network wait for one that satisfies them (android.app.job.JobScheduler, told here).
 // Where the shell says nothing -- the tests under qemu, a host that cannot tell -- the network is the one apps always had: the
 // Internet over Wi-Fi, not metered.
 //
@@ -307,7 +308,7 @@ public final class Connectivity {
     /**
      * The core's network became another (the Java driver, on the main thread: mg_java.c's network_news); `before` is the one the
      * app was told of last, as Native.network gives one. Each callback is told what changed for it, CONNECTIVITY_ACTION is sent
-     * where a network came, went or another took its place.
+     * where a network came, went or another took its place, and the jobs that wait for a network are looked at again.
      */
     public static void changed(int[] before) {
         State was = new State(before), now = now();
@@ -337,6 +338,7 @@ public final class Connectivity {
         boolean sent = broadcast(was, now);
         android.util.Log.i(TAG, "the network is now " + now + " (it was " + was + "): " + available + " callback(s) told it is available, " + lost + " that one was lost, "
                            + capabilities + " its capabilities" + (sent ? "; CONNECTIVITY_ACTION sent" : ""));
+        try { android.app.job.JobScheduler.Impl.networkChanged(); } catch (Throwable t) { android.util.Log.w(TAG, "the jobs that wait for a network were not looked at again", t); }
     }
 
     /** CONNECTIVITY_ACTION (and the Wi-Fi's NETWORK_STATE_CHANGED_ACTION) for the change from `was` to `now`; whether one was sent. */

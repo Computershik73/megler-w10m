@@ -4180,7 +4180,10 @@ static void phone_events(void)
  *     cellular network went, failing over, and the Wi-Fi network came;
  *   - the same Wi-Fi network once it reaches the Internet: its capabilities changed, validated, to the two callbacks; no broadcast;
  *   - NULL, the network before any call: which is that one, and nothing is told.
- * Each callback on the connectivity thread and each broadcast on the main thread, no line twice.
+ * Each callback on the connectivity thread and each broadcast on the main thread, no line twice. And the jobs the app schedules
+ * when the network goes, as Android's job scheduler holds them back: none runs with no network but the one whose deadline
+ * comes (64, at it); the one that needs any network (61) runs on the cellular network; those that need an unmetered one (62,
+ * and 63 asked as a NetworkRequest) wait through it and the captive portal, and run once the Wi-Fi network is validated.
  */
 static void network_changes(void)
 {
@@ -4210,6 +4213,9 @@ static void network_changes(void)
     CHECK(wait_line("I/DataTest: net-broadcast 2 WIFI/false type=1 noConnectivity=true failover=false", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: net-wifi-broadcast WIFI/false", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: net-timed-request unavailable", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-jobs scheduled type63=2 request63=true", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-job 64 network=none deadline=true", 0, 30) >= 0);
+    CHECK(find_line("I/DataTest: net-job 61 ", 0) < 0 && find_line("I/DataTest: net-job 62 ", 0) < 0 && find_line("I/DataTest: net-job 63 ", 0) < 0);
 
     megler_set_network(&cellular);
     snprintf(text, sizeof(text), "I/DataTest: net-default available %d cellular internet=true validated=true portal=false unmetered=false roaming=false active=true "
@@ -4218,6 +4224,8 @@ static void network_changes(void)
     snprintf(text, sizeof(text), "I/DataTest: net-waiting-request available %d cellular internet=true validated=true portal=false unmetered=false roaming=false", n + 1);
     CHECK(wait_line(text, 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: net-broadcast 3 MOBILE/true type=0 noConnectivity=false failover=false", 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-job 61 network=%d cellular internet=true validated=true portal=false unmetered=false roaming=false deadline=false", n + 1);
+    CHECK(wait_line(text, 0, 30) >= 0);
 
     megler_set_network(&portal);
     snprintf(text, sizeof(text), "I/DataTest: net-default available %d wifi internet=true validated=false portal=true unmetered=true roaming=false active=true "
@@ -4231,8 +4239,14 @@ static void network_changes(void)
     CHECK(wait_line("I/DataTest: net-broadcast 5 WIFI/true type=1 noConnectivity=false failover=false", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: net-wifi-broadcast WIFI/true", find_line("I/DataTest: net-wifi-broadcast WIFI/false", 0), 30) >= 0);
 
+    /* (The jobs that want an unmetered network had the portal's, which is not validated: they wait still.) */
+    CHECK(find_line("I/DataTest: net-job 62 ", 0) < 0 && find_line("I/DataTest: net-job 63 ", 0) < 0);
     megler_set_network(&wifi);
     snprintf(text, sizeof(text), "I/DataTest: net-default caps %d wifi internet=true validated=true portal=false unmetered=true roaming=false", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-job 62 network=%d wifi internet=true validated=true portal=false unmetered=true roaming=false deadline=false", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-job 63 network=%d wifi internet=true validated=true portal=false unmetered=true roaming=false deadline=false", n + 2);
     CHECK(wait_line(text, 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/DataTest: net-unmetered caps %d wifi internet=true validated=true portal=false unmetered=true roaming=false", n + 2);
     CHECK(wait_line(text, 0, 30) >= 0);
@@ -4247,6 +4261,7 @@ static void network_changes(void)
     CHECK(count_lines("I/DataTest: net-broadcast ") == 5 && count_lines("I/DataTest: net-wifi-broadcast ") == 3);
     CHECK(count_lines("I/DataTest: net-timed-request ") == 1 && count_lines("I/DataTest: net-waiting-request ") == 2 && count_lines("net-cellular-request") == 0);
     CHECK(count_lines("OFF THE CONNECTIVITY THREAD") == 0 && count_lines("OFF THE MAIN THREAD") == 0);
+    CHECK(count_lines("I/DataTest: net-job ") == 4);
 }
 
 /*

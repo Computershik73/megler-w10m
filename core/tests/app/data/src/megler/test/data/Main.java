@@ -3507,6 +3507,21 @@ public class Main extends Activity {
                       + "/" + wifi.getConnectionInfo().getNetworkId() + " current=" + currentNetwork(wifi));
                 if (requested) return;
                 requested = true;
+                /*
+                 * With no network, jobs that need one wait for one that satisfies them (Work, 61 to 64): 61 any network, 62 an unmetered one,
+                 * 63 the same asked as a NetworkRequest (as WorkManager asks), 64 any network or its deadline of 2 s, whichever comes first.
+                 */
+                android.app.job.JobScheduler js = (android.app.job.JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+                android.content.ComponentName work = new android.content.ComponentName(Main.this, Work.class);
+                js.schedule(new android.app.job.JobInfo.Builder(61, work).setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY).build());
+                js.schedule(new android.app.job.JobInfo.Builder(62, work).setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_UNMETERED).build());
+                android.app.job.JobInfo asked = new android.app.job.JobInfo.Builder(63, work).setRequiredNetwork(new android.net.NetworkRequest.Builder()
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED).build()).build();
+                js.schedule(asked);
+                js.schedule(new android.app.job.JobInfo.Builder(64, work).setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY).setOverrideDeadline(2000).build());
+                Log.i("DataTest", "net-jobs scheduled type63=" + asked.getNetworkType() + " request63=" + (asked.getRequiredNetwork() != null
+                      && asked.getRequiredNetwork().hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)));
                 /* With no network, a request waits for one: with a timeout it is unavailable when that passes, without one it is told the next network. */
                 android.net.NetworkRequest internet = new android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
                 cm.requestNetwork(internet, new android.net.ConnectivityManager.NetworkCallback() {
@@ -6083,6 +6098,13 @@ public class Main extends Activity {
                     .setTriggerContentUpdateDelay(500).build();
         }
         @Override public boolean onStartJob(final android.app.job.JobParameters p) {
+            if (p.getJobId() >= 61 && p.getJobId() <= 64) {
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                android.net.Network n = p.getNetwork();
+                android.net.NetworkCapabilities c = n != null ? cm.getNetworkCapabilities(n) : null;
+                Log.i("DataTest", "net-job " + p.getJobId() + " network=" + (n == null ? "none" : describe(n, c)) + " deadline=" + p.isOverrideDeadlineExpired());
+                return false;
+            }
             if (p.getJobId() == 41) {
                 Log.i("DataTest", "job 41 said=" + p.getExtras().getString("said") + " network=" + (p.getNetwork() != null));
                 new Thread(() -> jobFinished(p, false)).start();
