@@ -72,6 +72,12 @@
 // left as they are. The colour is given wherever one of those resources is met while a reference is followed
 // (meglerValue): a theme's attribute, getColor, a colour state list's item.
 //
+// And the platform's Theme.DeviceDefault.Settings by night (nightSettings): dark, as Android 10 and later define it in their
+// values-night -- Theme.DeviceDefault with the Settings' dark colours (primary_dark_device_default_settings, Android 9 has it
+// too) -- where Android 9's resources have it light alone. Android's own Settings (AOSP 9), which Megler carries, is of that
+// theme (its Theme.SettingsBase): the night mode chosen in it (Developer options > Night mode, Display > Device theme) turned
+// every app of Megler's dark but Settings itself. Megler tells apps it is Android 14, whose Settings theme follows the night.
+//
 // And the tables (tableOf): a resources.arsc that its APK stores rather than deflates -- as an app built for Android 11 or
 // later must -- is read where it lies in the APK, through a buffer over the file (megler.Native.mapApkFile), not copied into
 // the heap. Spotify's is 49.8 MB: read, it was a fifth of the heap on a Lumia 650, and the collector, keeping within what the
@@ -551,6 +557,12 @@ public class Resources {
         ResTable.Entry e = t.find(id, mResourcesImpl.mCfg);
         if (e == null || !e.complex()) return null;
         Bag b = new Bag();
+        // (The platform's Theme.DeviceDefault.Settings by night, as Android 10 and later have it: see the top.)
+        if (t == sFramework && id == megler.IR.style.Theme_DeviceDefault_Settings && mResourcesImpl.mCfg.night()) {
+            nightSettings(b);
+            cache.put(id, b);
+            return b;
+        }
         int parent = t.bagParent(e);
         if (parent != 0 && parent != id) {
             Bag pb = meglerBag(parent);
@@ -575,6 +587,24 @@ public class Resources {
         }
         cache.put(id, b);
         return b;
+    }
+    /*
+     * Theme.DeviceDefault.Settings by night, as Android 10 and later define it (core/res/res/values-night/
+     * themes_device_defaults.xml): Theme.DeviceDefault's items -- the dark theme -- with the Settings' dark colours over them,
+     * the bars not light. Android 9's resources have it light alone; the colours are Android 9's own resources of the same names.
+     */
+    private void nightSettings(Bag b) {
+        Bag pb = meglerBag(megler.IR.style.Theme_DeviceDefault);
+        if (pb != null) for (int i = 0; i < pb.n; i++) b.put(pb.keys[i], pb.types[i], pb.data[i], pb.strings[i], pb.dens[i]);
+        int ref = TypedValue.TYPE_REFERENCE, bool = TypedValue.TYPE_INT_BOOLEAN, dark = megler.IR.color.primary_dark_device_default_settings;
+        b.put(android.R.attr.windowLightStatusBar, bool, 0, null, 0);
+        b.put(android.R.attr.navigationBarColor, ref, android.R.color.black, null, 0);
+        b.put(android.R.attr.windowLightNavigationBar, bool, 0, null, 0);
+        b.put(android.R.attr.colorPrimary, ref, dark, null, 0);
+        b.put(android.R.attr.colorPrimaryDark, ref, dark, null, 0);
+        b.put(android.R.attr.colorBackground, ref, dark, null, 0);
+        // (edge_effect_device_default_dark, Android 10's, is white)
+        b.put(android.R.attr.colorEdgeEffect, ref, android.R.color.white, null, 0);
     }
     /** The implementation's bags by id (ResourcesImpl.mBags: Resources that share it share them, as an AssetManager's). */
     private HashMap<Integer, Bag> bagCache() { ResourcesImpl i = mResourcesImpl; HashMap<Integer, Bag> b = i.mBags; if (b == null) i.mBags = b = new HashMap<>(); return b; }

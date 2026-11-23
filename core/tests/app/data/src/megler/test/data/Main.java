@@ -13634,23 +13634,35 @@ public class Main extends Activity {
 
     /*
      * The night mode met while the app runs (megler.Look: Screen.lookChanged gives every Resources the new uiMode, and the
-     * activities are made again): a theme made after it has the night's styles -- the app's own of values-night (ProbeTheme) --
-     * and the day's again once the day is back. The styles' bags were kept from their first lookup, and an activity made again
-     * for the night mode had its day's theme until the app started again.
+     * activities are made again): a theme made after it has the night's styles -- the app's own of values-night (ProbeTheme),
+     * and the platform's Theme.DeviceDefault.Settings dark, as Android 10 and later have it (Android's own Settings is of that
+     * theme): its background Settings' dark blue-grey, its status bar not light -- and the day's again once the day is back.
+     * The styles' bags were kept from their first lookup, and an activity made again for the night mode had its day's theme
+     * until the app started again.
      */
     private void nightStyles() {
         step("night-styles", () -> {
             int was = getResources().getConfiguration().uiMode;
-            int day = probeForeground();
+            int day = probeForeground(), dayBackground = settingsAttr(android.R.attr.colorBackground), dayLight = settingsAttr(android.R.attr.windowLightStatusBar);
             uiModeNow(android.content.res.Configuration.UI_MODE_TYPE_NORMAL | android.content.res.Configuration.UI_MODE_NIGHT_YES);
-            int night = probeForeground();
+            int night = probeForeground(), nightBackground = settingsAttr(android.R.attr.colorBackground), nightLight = settingsAttr(android.R.attr.windowLightStatusBar);
             uiModeNow(was);
-            int back = probeForeground();
+            int back = probeForeground(), backBackground = settingsAttr(android.R.attr.colorBackground);
             detail = "uiMode 0x" + Integer.toHexString(was) + ": ProbeTheme's foreground " + Integer.toHexString(day) + ", by night " + Integer.toHexString(night)
-                    + ", back " + Integer.toHexString(back);
+                    + ", back " + Integer.toHexString(back) + "; Theme.DeviceDefault.Settings' background " + Integer.toHexString(dayBackground)
+                    + " light status bar " + dayLight + ", by night " + Integer.toHexString(nightBackground) + " " + nightLight + ", back " + Integer.toHexString(backBackground);
             return (was & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
-                    && day == 0xFF111111 && night == 0xFF222222 && back == day;
+                    && day == 0xFF111111 && night == 0xFF222222 && back == day
+                    && dayBackground == 0xFFFAFAFA && dayLight != 0 && dayLight != 0x0BAD0BAD && nightBackground == 0xFF21272B && nightLight == 0
+                    && backBackground == dayBackground;
         });
+    }
+    /* An attribute's value in a theme of the platform's Theme.DeviceDefault.Settings made now. */
+    private int settingsAttr(int attr) {
+        android.content.res.Resources.Theme t = getResources().newTheme();
+        t.applyStyle(android.R.style.Theme_DeviceDefault_Settings, true);
+        android.util.TypedValue v = new android.util.TypedValue();
+        return t.resolveAttribute(attr, v, true) ? v.data : 0x0BAD0BAD;
     }
     /* The colorForeground of a theme of ProbeTheme made now (values: #111111, values-night: #222222). */
     private int probeForeground() {

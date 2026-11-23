@@ -4545,7 +4545,16 @@ Megler's own look.
   its activities are made again, as Android's configuration change makes them,
   unless they take `uiMode` or `fontScale` themselves. The data app's
   `look-shared` checks the store, `UiModeManager`, `Settings.System` and an
-  app's configuration and sp.
+  app's configuration and sp. The activities made again have the night's
+  look at once: styles' bags are chosen again when the night, the languages
+  or the density change (`ResourcesImpl.updateConfiguration`), as Android's
+  AssetManager2 lets its bags go; they had been kept from their first lookup,
+  and a DayNight theme stayed light until the app started again. And the
+  platform's `Theme.DeviceDefault.Settings` is dark by night, as Android 10
+  and later define it (Theme.DeviceDefault with the Settings' dark colours;
+  `Resources.nightSettings`), where Android 9's resources have it light
+  alone: Android's own Settings is of that theme, and stayed light while
+  every other app turned dark. The data app's `night-styles` checks both.
 - And the languages too, once Android's Settings sets them (Languages & input >
   Languages: `IActivityManager.updatePersistentConfiguration`, again only by an
   app of the platform's own): `locales=` in `defaults.ini` takes the place of
