@@ -194,7 +194,55 @@ public class Path {
         android.util.Log.w("Path", "Path.op " + op + " of paths this does not combine exactly: "
             + (op == Op.INTERSECT ? "left as it was, answered false" : "the even-odd sum of the two, right where the one lies within the other"));
     }
-    public float[] approximate(float acceptableError) { return new float[0]; }
+    /*
+     * The path as points along it, each three floats: the fraction of its length at the point, x and y, as Android's: lines
+     * as they are, quads and cubics cut into lines within about acceptableError of the curve, a move a point at the same
+     * fraction as the one before it (a jump), an empty path [0, 0, 0, 1, 0, 0]. It answered no points: a path animation
+     * (ObjectAnimator.ofObject with a path, androidx.transition's ArcMotion and ChangeBounds) follows it.
+     */
+    public float[] approximate(float acceptableError) {
+        if (acceptableError < 0) throw new IllegalArgumentException("AcceptableError cannot be negative");
+        float err = Math.max(acceptableError, 0.01f);
+        float[] out = new float[3 * 16];
+        int count = 0;
+        float len = 0, cx = 0, cy = 0, sx = 0, sy = 0;
+        float[] p = new float[8];
+        PathIterator it = getPathIterator();
+        while (it.hasNext()) {
+            int verb = it.next(p, 0), steps;
+            float tx, ty;
+            if (verb == PathIterator.VERB_MOVE) { cx = sx = p[0]; cy = sy = p[1]; steps = 0; }
+            else if (verb == PathIterator.VERB_CLOSE) { if (cx == sx && cy == sy) continue; steps = 1; }
+            else {
+                if (count == 0) { out[0] = 0; out[1] = p[0]; out[2] = p[1]; count = 1; }
+                int k = verb == PathIterator.VERB_LINE ? 2 : verb == PathIterator.VERB_QUAD ? 4 : 6;
+                float poly = 0;
+                for (int i = 2; i <= k; i += 2) poly += (float) Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+                steps = verb == PathIterator.VERB_LINE ? 1 : Math.max(1, Math.min(256, (int) Math.ceil(Math.sqrt(poly / err))));
+            }
+            if (steps == 0) {
+                if (count > 0) { if (3 * (count + 1) > out.length) out = java.util.Arrays.copyOf(out, out.length * 2); out[3 * count] = len; out[3 * count + 1] = cx; out[3 * count + 2] = cy; count++; }
+                continue;
+            }
+            for (int s = 1; s <= steps; s++) {
+                float t = (float) s / steps, u = 1 - t;
+                if (verb == PathIterator.VERB_CLOSE) { tx = sx; ty = sy; }
+                else if (verb == PathIterator.VERB_LINE) { tx = p[2]; ty = p[3]; }
+                else if (verb == PathIterator.VERB_QUAD) { tx = u * u * p[0] + 2 * u * t * p[2] + t * t * p[4]; ty = u * u * p[1] + 2 * u * t * p[3] + t * t * p[5]; }
+                else { tx = u * u * u * p[0] + 3 * u * u * t * p[2] + 3 * u * t * t * p[4] + t * t * t * p[6]; ty = u * u * u * p[1] + 3 * u * u * t * p[3] + 3 * u * t * t * p[5] + t * t * t * p[7]; }
+                len += (float) Math.hypot(tx - cx, ty - cy);
+                cx = tx; cy = ty;
+                if (3 * (count + 1) > out.length) out = java.util.Arrays.copyOf(out, out.length * 2);
+                out[3 * count] = len; out[3 * count + 1] = cx; out[3 * count + 2] = cy; count++;
+            }
+            if (verb == PathIterator.VERB_CLOSE) { cx = sx; cy = sy; }
+        }
+        if (count == 0) return new float[] { 0, 0, 0, 1, 0, 0 };
+        if (count == 1) { out = java.util.Arrays.copyOf(out, 6); out[3] = 1; out[4] = out[1]; out[5] = out[2]; return out; }
+        float[] r = java.util.Arrays.copyOf(out, 3 * count);
+        for (int i = 0; i < count; i++) r[3 * i] = len > 0 ? r[3 * i] / len : (i == count - 1 ? 1 : 0);
+        return r;
+    }
     /** Its segments as they are drawn (PathIterator). */
     public PathIterator getPathIterator() { return new PathIterator(this); }
     /** For Canvas and Region: the fill rule, 0 winding or 1 even-odd, and 2 more when it is inverse. */

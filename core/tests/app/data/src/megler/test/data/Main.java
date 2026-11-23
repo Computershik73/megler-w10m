@@ -2643,6 +2643,7 @@ public class Main extends Activity {
         remoteActionInput();
         fontVariationAxes();
         textViewCallbacks();
+        pathAnimators();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14233,6 +14234,56 @@ public class Main extends Activity {
             t.setFontVariationSettings("'wght' 700");
             detail = "selection " + t.getCustomSelectionActionModeCallback() + ", insertion " + t.getCustomInsertionActionModeCallback() + ", variation " + t.getFontVariationSettings();
             return t.getCustomSelectionActionModeCallback() == cb && t.getCustomInsertionActionModeCallback() == cb && "'wght' 700".equals(t.getFontVariationSettings());
+        });
+    }
+
+    /*
+     * A path's points (Path.approximate), an object animated along a path and a float through a converter of its points (as
+     * androidx.transition's ChangeBounds and ArcMotion animate a view), a keyframe of an object without a value, and a
+     * PathInterpolator that follows its path.
+     */
+    private void pathAnimators() {
+        step("path-animators", () -> {
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(0, 0);
+            path.lineTo(100, 0);
+            path.lineTo(100, 50);
+            float[] points = path.approximate(0.5f);
+            final android.graphics.PointF[] at = new android.graphics.PointF[1];
+            android.util.Property<Object, android.graphics.PointF> point = new android.util.Property<Object, android.graphics.PointF>(android.graphics.PointF.class, "point") {
+                public android.graphics.PointF get(Object o) { return at[0]; }
+                public void set(Object o, android.graphics.PointF p) { at[0] = p; }
+            };
+            android.animation.ObjectAnimator along = android.animation.ObjectAnimator.ofObject(new Object(), point, (android.animation.TypeConverter<android.graphics.PointF, android.graphics.PointF>) null, path);
+            along.setInterpolator(new android.view.animation.LinearInterpolator());
+            along.setDuration(1000);
+            along.setCurrentFraction(0.5f);
+            final float[] x = { -1 };
+            android.util.Property<Object, Float> xp = new android.util.Property<Object, Float>(Float.class, "x") {
+                public Float get(Object o) { return x[0]; }
+                public void set(Object o, Float v) { x[0] = v; }
+            };
+            android.animation.TypeConverter<android.graphics.PointF, Float> toX = new android.animation.TypeConverter<android.graphics.PointF, Float>(android.graphics.PointF.class, Float.class) {
+                public Float convert(android.graphics.PointF p) { return p.x; }
+            };
+            android.animation.ObjectAnimator converted = android.animation.ObjectAnimator.ofPropertyValuesHolder(new Object(),
+                    android.animation.PropertyValuesHolder.ofObject(xp, toX, path));
+            converted.setInterpolator(new android.view.animation.LinearInterpolator());
+            converted.setDuration(1000);
+            converted.setCurrentFraction(0.25f);
+            android.animation.Keyframe k = android.animation.Keyframe.ofObject(0.5f);
+            boolean hadValue = k.hasValue();
+            k.setValue("v");
+            android.graphics.Path ease = new android.graphics.Path();
+            ease.moveTo(0, 0);
+            ease.lineTo(0.5f, 0.8f);
+            ease.lineTo(1, 1);
+            float eased = new android.view.animation.PathInterpolator(ease).getInterpolation(0.5f);
+            detail = "points " + Arrays.toString(points) + ", along " + at[0] + ", converted x " + x[0] + ", keyframe " + hadValue + "/" + k.hasValue() + "/" + k.getType() +
+                     ", eased " + eased;
+            return points.length == 9 && Math.abs(points[3] - 2 / 3f) < 1e-4 && points[4] == 100 && points[5] == 0 && points[6] == 1 && points[8] == 50 &&
+                   along != null && at[0] != null && Math.abs(at[0].x - 75) < 0.01 && at[0].y == 0 && Math.abs(x[0] - 37.5f) < 0.01 && !hadValue && k.hasValue() &&
+                   k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4;
         });
     }
 

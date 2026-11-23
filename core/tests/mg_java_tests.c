@@ -4858,6 +4858,9 @@ static int run_data(void)
                                          "font-variation-axes",
                                          /* And a text view's action mode callbacks and variation settings given back (AppCompat). */
                                          "text-view-callbacks",
+                                         /* And animations along a path and through a converter, keyframes without values, a
+                                            PathInterpolator of a path (androidx.transition). */
+                                         "path-animators",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
