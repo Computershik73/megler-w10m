@@ -761,6 +761,9 @@ static void tb_add(textbuf *t, const char *fmt, ...)
     if (n > 0) t->n += (size_t)n < t->cap - t->n ? (size_t)n : t->cap - t->n - 1;
 }
 
+/* The process's executable, as Android names it: the zygote of the ABI's width, which /proc/self/exe names. */
+#define EXE_PATH (MG_GUEST_LP64 ? "/system/bin/app_process64" : "/system/bin/app_process32")
+
 /*
  * /proc/self/maps, smaps and map_files: the mappings of files there are, in the order of their addresses, as Linux lists
  * them -- the loaded libraries' segments and what the app mapped of files itself (mg_mmap_files) -- each with its access
@@ -914,6 +917,11 @@ static void maps_collect(map_list *l)
     u32 n = 0, i;
     memset(l, 0, sizeof(*l));
     maps_apk();
+    {
+        /* The executable, app_process, where its image is (ld/mg_ld_debug.c), mapped from the file of that name (synthetic()). */
+        mg_addr lo = 0, hi = 0;
+        if (mg_ld_exe_phdr(NULL, NULL, &lo, &hi) && hi > lo) map_add(l, (u64)lo, (u64)hi, "r-xp", 0, path_hash(EXE_PATH), mg_strdup(EXE_PATH));
+    }
     mg_ld_iterate(maps_one, l);
     files = mg_mmap_files(&n);
     for (i = 0; i < n; i++) {
@@ -1070,10 +1078,13 @@ static void kernel_uuid(textbuf *t, bool boot)
            b[11], b[12], b[13], b[14], b[15]);
 }
 
+/* A made-up file's mode: the executable's as Android's (-rwxr-xr-x), the others' read-only. */
+static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
+
 /* Whether a path is one of the files synthetic() makes up. */
 static bool is_synthetic(const char *g)
 {
-    return !strncmp(g, "/proc/", 6) || !strncmp(g, "/sys/", 5) || !strcmp(g, CHROME_COMMAND_LINE);
+    return !strncmp(g, "/proc/", 6) || !strncmp(g, "/sys/", 5) || !strcmp(g, CHROME_COMMAND_LINE) || !strcmp(g, EXE_PATH);
 }
 
 /*
@@ -1309,6 +1320,20 @@ static char *synthetic(const char *g, size_t *size)
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
         free(comm);
+    } else if (!strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe")) {
+        /*
+         * The executable, as a file: the image of app_process the process is shown to have (ld/mg_ld_debug.c), the bytes
+         * that maps says are mapped from it at its place -- its ELF header, program headers and dynamic section, as the
+         * file has them where Android's kernel mapped the real one. Code that finds the linker's list from the file reads
+         * them so: T-Bank's and Mir Pay's protection (their unpacked code) reads /proc/self/exe's link, opens the file,
+         * takes PT_DYNAMIC's distance from the first PT_LOAD, adds it to the file's first line in maps and looks there for
+         * DT_DEBUG. Neither the file nor the line was there, and the code read r_debug from a null it kept.
+         */
+        mg_addr lo = 0, hi = 0;
+        if (!mg_ld_exe_phdr(NULL, NULL, &lo, &hi) || hi <= lo) return NULL;
+        t.s = (char *)mg_realloc(NULL, (size_t)(hi - lo) + 1);
+        memcpy(t.s, (const void *)lo, (size_t)(hi - lo));
+        t.n = (size_t)(hi - lo);
     } else if (!strcmp(g, "/proc/stat")) {
         tb_add(&t, "cpu  100 0 100 10000 0 0 0 0 0 0\n");
         for (i = 0; i < cpus; i++) tb_add(&t, "cpu%d 100 0 100 10000 0 0 0 0 0 0\n", i);
@@ -3183,7 +3208,7 @@ static int g_stat_path(const char *path, g_stat *out)
     text = is_synthetic(g) ? synthetic(g, &n) : NULL;
     if (text) {
         free(text);
-        fill_special(out, G_S_IFREG | 0444, n, g);
+        fill_special(out, G_S_IFREG | synthetic_mode(g), n, g);
         free(g);
         return 0;
     }
@@ -3243,7 +3268,7 @@ static bool is_exe_link(const char *path)
  * it, its size 0); of anything else, stat's. It said "no such file" of a link readlink read. Dart's runtime
  * (Platform.resolvedExecutable) asks lstat whether /proc/self/exe is a link before it reads it, takes its own -1 for a
  * length, and copies that many bytes: LocalSend's Flutter engine ended there, in memcpy, three seconds into its start.
- * (What the link names is no file here: stat, which follows it, finds none.)
+ * (What the link names is the executable's image, a file of its own here: synthetic().)
  */
 static int g_lstat_path(const char *path, g_stat *out)
 {
@@ -3294,7 +3319,7 @@ static int g_fstat(int fd, g_stat *out)
         break;
     case OBJ_MEM:
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
-        else fill_special(out, G_S_IFREG | 0444, o->mem_size, o->path);
+        else fill_special(out, G_S_IFREG | (o->path ? synthetic_mode(o->path) : 0444), o->mem_size, o->path);
         break;
     case OBJ_DIRFD: fill_special(out, G_S_IFDIR | (map_files_what(o->path, NULL) == 1 ? 0500 : 0771), 4096, o->path); break;
     case OBJ_PIPE_R: case OBJ_PIPE_W: fill_special(out, G_S_IFIFO | 0600, 0, "pipe"); break;
@@ -3702,7 +3727,7 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
     if (path && !strncmp(path, "/proc/", 6) && strstr(path, "/fd/") && (fd = fd_link_number(path)) >= 0) return fd_link(fd, buf, n);
     /* The one link code reads: its own executable, the zygote of the ABI's width. */
     if (is_exe_link(path)) {
-        const char *exe = MG_GUEST_LP64 ? "/system/bin/app_process64" : "/system/bin/app_process32";
+        const char *exe = EXE_PATH;
         size_t len = strlen(exe);
         if (len > n) len = n;
         memcpy(buf, exe, len);

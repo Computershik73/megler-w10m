@@ -2912,6 +2912,122 @@ int t_link_map_walk(void)
     return 0;
 }
 
+/*
+ * liblog's event log writers, which Android's liblog.so exports and the code T-Bank's and Mir Pay's protection unpacks
+ * looks up in the linker's list (__android_log_btwrite): each answers the bytes of its entry (4 of the tag, 1 of the type
+ * where there is one, the payload; a string's type and 4 bytes of its length too). 0, or the step that failed.
+ */
+int t_event_log(void)
+{
+    void *log = dlopen("liblog.so", 0);
+    int (*bwrite)(int, const void *, size_t) = log ? (int (*)(int, const void *, size_t))dlsym(log, "__android_log_bwrite") : 0;
+    int (*btwrite)(int, char, const void *, size_t) = log ? (int (*)(int, char, const void *, size_t))dlsym(log, "__android_log_btwrite") : 0;
+    int (*bswrite)(int, const char *) = log ? (int (*)(int, const char *))dlsym(log, "__android_log_bswrite") : 0;
+    static const char payload[] = "12,34";
+    if (!bwrite || !btwrite || !bswrite) return 1;
+    if (bwrite(30014, payload, 5) != 9) return 2;
+    if (btwrite(30014, 2, payload, 5) != 10) return 3;
+    if (bswrite(30014, payload) != 14) return 4;
+    return 0;
+}
+
+/*
+ * The linker's list found from the executable's file, as the code T-Bank's and Mir Pay's protection unpacks finds it:
+ * readlink of /proc/self/exe, that file opened and its ELF header and program headers read, PT_DYNAMIC's distance from the
+ * first PT_LOAD added to the start of the file's first line in /proc/self/maps, and there DT_DEBUG's r_debug, whose list
+ * begins with the executable under the same path. 0, or the step that failed.
+ */
+long lseek(int, long, int);
+
+int t_exe_file_walk(void)
+{
+#if defined(__LP64__)
+    typedef struct { unsigned type, flags; unsigned long offset, vaddr, paddr, filesz, memsz, align; } t_phdr;
+    typedef struct { long tag; unsigned long val; } t_dyn;
+    enum { PHOFF = 0x20, PHENT = 0x36, PHNUM = 0x38, EHDR = 64 };
+#else
+    typedef struct { unsigned type, offset, vaddr, paddr, filesz, memsz, flags, align; } t_phdr;
+    typedef struct { int tag; unsigned val; } t_dyn;
+    enum { PHOFF = 0x1c, PHENT = 0x2a, PHNUM = 0x2c, EHDR = 52 };
+#endif
+    struct { int version; t_link_map *map; t_word brk; int state; t_word ldbase; } *debug = 0;
+    static char maps[65536];
+    char exe[256], *line;
+    unsigned char eh[64];
+    t_phdr ph;
+    t_word phoff = 0, load = 0, dyn = 0, start = 0;
+    const t_dyn *d;
+    int fd, got = 0, n, i, phnum, loads = 0, dyns = 0;
+    long len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (len <= 0) return 1;
+    exe[len] = 0;
+    if ((fd = open(exe, 0)) < 0) return 2;
+    if (read(fd, eh, EHDR) != EHDR || memcmp(eh, "\177ELF", 4)) return 3;
+    memcpy(&phoff, eh + PHOFF, sizeof(phoff));
+    if (eh[PHENT] != sizeof(t_phdr) || !(phnum = eh[PHNUM] | eh[PHNUM + 1] << 8) || lseek(fd, (long)phoff, 0) != (long)phoff) return 4;
+    for (i = 0; i < phnum; i++) {
+        if (read(fd, &ph, sizeof(ph)) != (long)sizeof(ph)) return 5;
+        if (ph.type == 1 && !loads++) load = ph.vaddr;
+        if (ph.type == 2 && !dyns++) dyn = ph.vaddr;
+    }
+    close(fd);
+    if (!loads || !dyns) return 6;
+    if ((fd = open("/proc/self/maps", 0)) < 0) return 7;
+    while (got < (int)sizeof(maps) - 1 && (n = (int)read(fd, maps + got, sizeof(maps) - 1 - got)) > 0) got += n;
+    close(fd);
+    maps[got] = 0;
+    /* Its first line: "start-end perms offset dev inode path". */
+    for (line = maps; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : 0) {
+        const char *path = strchr(line, '/'), *eol = strchr(line, '\n');
+        size_t plen = eol ? (size_t)(eol - path) : strlen(path ? path : "");
+        if (!path || (eol && path > eol) || plen != (size_t)len || strncmp(path, exe, plen)) continue;
+        for (; (*line >= '0' && *line <= '9') || (*line >= 'a' && *line <= 'f'); line++)
+            start = start * 16 + (t_word)(*line <= '9' ? *line - '0' : *line - 'a' + 10);
+        break;
+    }
+    if (!start) return 8;
+    for (d = (const t_dyn *)(size_t)(start + dyn - load); d->tag; d++)
+        if (d->tag == 21 && d->val) debug = (void *)(size_t)d->val;
+    if (!debug || debug->version != 1 || !debug->map || !debug->map->name || strcmp(debug->map->name, exe)) return 9;
+    return 0;
+}
+
+/*
+ * Code with system calls of its own, written into anonymous memory and made executable, as T-Bank's and Mir Pay's
+ * protection unpacks its code into memory it maps (arm/mg_patch.c, mg_patch_code_written): getpid by number in Thumb
+ * (movs r7, #20; svc 0) and in ARM (mov r7, #20; svc 0) answers the layer's pid (4242), not the host's, which an svc left
+ * as it is gives under qemu; an svc right after a return, which nothing falls through to, and an ARM word 0xEF000000
+ * after one (a literal) are left as they were written. 32-bit ARM's alone (0 elsewhere); 0, or the negated step that failed.
+ */
+int t_anon_code_svc(void)
+{
+#if defined(__arm__)
+    static const unsigned short thumb[] = { 0xb580, 0x2714, 0xdf00, 0xbd80, 0x4770, 0xdf00 };  /* push {r7, lr}; movs r7, #20; svc 0; pop {r7, pc}; bx lr; svc 0 */
+    static const unsigned arm[] = { 0xe92d4080u, 0xe3a07014u, 0xef000000u, 0xe8bd8080u, 0xe12fff1eu, 0xef000000u };  /* push {r7, lr}; mov r7, #20; svc 0; pop {r7, pc}; bx lr; .word */
+    unsigned char *p = (unsigned char *)mmap(0, 8192, 0, 0x22, -1, 0);   /* no access, as the protection maps it */
+    long (*call)(void);
+    unsigned short h;
+    unsigned w;
+    int result = 0;
+    if (p == (unsigned char *)-1) return -1;
+    if (mprotect(p, 8192, 3)) return -2;
+    memcpy(p, thumb, sizeof(thumb));
+    memcpy(p + 4096 + 64, arm, sizeof(arm));
+    if (mprotect(p, 8192, 5)) return -3;
+    call = (long (*)(void))((size_t)p | 1);
+    if (call() != getpid()) result = -4;
+    call = (long (*)(void))(size_t)(p + 4096 + 64);
+    if (!result && call() != getpid()) result = -5;
+    memcpy(&h, p + 10, 2);
+    memcpy(&w, p + 4096 + 64 + 20, 4);
+    if (!result && (h != 0xdf00 || w != 0xef000000u)) result = -6;
+    munmap(p, 8192);
+    return result;
+#else
+    return 0;
+#endif
+}
+
 #if defined(__x86_64__)
 /*
  * System calls of the library's own: `syscall` with Linux's x86_64 numbers and registers, which the loader leads out of

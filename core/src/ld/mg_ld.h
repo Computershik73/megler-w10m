@@ -208,6 +208,15 @@ void mg_patch_set_trap_svc(bool on);
 void mg_patch_set_far_only(bool on);
 /* Exact registered trap lookup; returns the continuation with its ISA bit. */
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target);
+/*
+ * 32-bit ARM: the system calls by number in code the app wrote into anonymous memory of its own, which it is making
+ * executable (bionic/mg_libc_mem.c's mprotect, while the pages are still writable), made registered traps, as a library's
+ * are; how many. mg_patch_code_forget lets those of a range go as the app unmaps it. Only with the flag written-svc, or
+ * mg_patch_set_written_svc (the tests): arm/mg_patch.c says why. (Nothing elsewhere, yet.)
+ */
+u32 mg_patch_code_written(u8 *p, size_t size);
+void mg_patch_code_forget(const u8 *p, size_t size);
+void mg_patch_set_written_svc(bool on);
 /* A thread-pointer read left as the file has it, at a hardware breakpoint: the register it sets, and where to go on. */
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target);
 /*

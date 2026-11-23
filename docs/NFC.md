@@ -219,25 +219,83 @@ them out), and `installContentProviders` installs the ones given. Mir Pay does
 take them out: under qemu no provider of its is made before its `onCreate`
 (before, Megler tried to make each, and none of their classes was there yet).
 
-Next, under qemu, its `onCreate` (native `kH`) reads a list that `JNI_OnLoad`
-should have built from the executable: its own code reads
-`readlinkat("/proc/self/exe")`, opens that file and parses its ELF headers --
-by `svc`, in the code it unpacked at run time, which the loader never saw
-(docs/STATUS.md, "Direct system calls outside the recognised loader
-patterns"). Under qemu those calls go to Linux, which names `mg_tests`; the
-list stays empty and `kH` reads through a null pointer. On the phone an `svc`
-of code made at run time is not answered by Megler either (what Windows does
-with it is not seen yet). Megler answers `/proc/self/exe` as Android
-(`/system/bin/app_process32`) only to calls through its libc; such calls need
-the system call path for code made at run time, without changing a byte of
-the app's code (as TikTok Lite's `libmetasec_ov.so` has hardware breakpoints
-instead of patches).
+Next its `onCreate` (native `kH`) reads through a null pointer (`kH` at the
+unpacked code's +0x30698, on the HP Elite x3 with package 778 as under qemu):
+`r_debug`, which its `JNI_OnLoad` keeps for it. That `JNI_OnLoad` (Mir Pay
+407's at +0x3be84 of the unpacked code) first checks, through JNI, that
+`ActivityThread.mInitialApplication` is null -- it is, on Android, in the
+Application's `attachBaseContext`, which is where it runs -- before it puts its
+own Application there; Megler had put the app's there before `attach`, and the
+check answered its error 120 (read under qemu with gdb), with which the
+`JNI_OnLoad` reports and returns before it reads `r_debug`. Now the field is
+set once the Application is attached, as Android sets it (docs/JAVA.md). Past
+that check comes what T-Bank's does (below): the same code. Under qemu with
+the flag `written-svc` Mir Pay's now gets past it, finds `r_debug`, writes its
+event and reads maps a second time (the check that answers 90 in T-Bank's);
+then the protection has loaded none of the app's classes, and the app ends
+with `ClassNotFoundException: ru.nspk.mirpay.olcDxABqhyieE` from
+`ProtectedAppComponentFactory.instantiateActivity`, instead of reading through
+null in `kH`.
 
 After the start a card is added only with the bank's and NSPK's servers'
 consent, which checks the device (Google Play Integrity, root and emulator
 checks). Megler answers those as they are and forges nothing: if the servers
 refuse a device that is not certified Android, no card is added, and no payment
 is possible however NFC is done.
+
+## T-Bank
+
+T-Bank (`com.idamob.tinkoff.android`, 8.7.0 from RuStore) holds the Mir
+payment SDK (`ru.nspk.mir.hce.sdk`), whose content provider
+(`LibContentProvider.attachInfo`, native `Application.AGHFcxs`) loads
+`libprotector.ydsb.so`: Mir Pay's packer (soname `liblinker.so`, 336 KB, one
+exported `JNI_OnLoad`), which unpacks 368 KB of code into memory it maps
+(docs/ARCHITECTURE.md, "Direct system calls", "Code an app writes into memory
+of its own"). On 0.1.0.778 the app ended 2 s after its start in that code
+(+0x2f5f8, `ldr r6, [r0, #4]` with `r0` 0), as Mir Pay's does at its +0x30698:
+the getter of `r_debug` gave the null the code had kept.
+
+What that code does, in its `JNI_OnLoad` (+0x3aa10), by its own `svc` (238
+of them in its code; none goes through the libc):
+1. `setrlimit(RLIMIT_CORE)`, `getpid`, `prctl(PR_SET_PTRACER)`, `/proc/self/stat`;
+2. `r_debug` from the executable's file: `readlinkat("/proc/self/exe")`,
+   `openat` of what it names, its ELF header and program headers read,
+   `/proc/self/maps` read for the file's first line, and `DT_DEBUG` at
+   `PT_DYNAMIC`'s distance from the first `PT_LOAD` past that line's start;
+3. `prctl(PR_SET_DUMPABLE)` around an `open` of `/proc/self/pagemap`, `uname`,
+   `/dev/urandom`;
+4. `__android_log_btwrite` of `liblog.so` found in the linker's list and an
+   event written with it (error 709 when it is not there);
+5. a SipHash of its own code (+0x102f0 to +0x566ec) compared with the one it
+   was built with; then more checks of its own.
+
+Where Megler differed from Android, and what is done:
+- the `svc` of that code went to Windows' own dispatcher, which knows no Linux
+  number (under qemu, to Linux): only with the flag `written-svc` are they the
+  core's (they are rewritten into the core's traps, which the code's own sum
+  in step 5 would see: so not by default);
+- `/proc/self/exe` named `/system/bin/app_process32`, which was no file, and
+  maps had no line of it: now the file is the executable's image and maps
+  lists it where the image is;
+- `liblog.so` had no `__android_log_btwrite`: now it has the event log's
+  writers.
+
+Under qemu with the flag, its calls are the core's, step 2 finds `r_debug`
+and the code no longer reads through null, and step 4 writes its event. It
+then stops at a check of its own (the function at +0x449dc answers 90, read
+with gdb): it reads `/proc/self/maps` for the lines of three libraries and
+looks the same three up in the linker's list (+0x452a0, by name; 90 where one
+is missing). Their names are encrypted in the code; by their lengths and how
+they are used they are `libc.so`, `libart.so` and `libandroid_runtime.so`
+(not seen decrypted), which every Android app's process has from the zygote.
+Here the list has `libc.so` (the system's image) and neither of the others,
+and maps lists none of them. That error comes back as a
+`LibMessageGuardException` from `AGHFcxs`, Megler says the provider "did not
+start", and T-Bank goes on to its screens. (On Android an exception from a
+provider's `attachInfo` ends the process.) Not done: listing the system's
+image under those names too, in the list and in maps, would be the next step;
+what the checks after it (+0x450bc, +0x44bc8) read of those libraries is not
+known, and the code's own sum (step 5) comes after them.
 
 ## What is done, and what is not
 

@@ -8584,18 +8584,28 @@ on a looper thread of its own and takes it back with `next()`.
   hidden fields that hold the process's `ActivityThread` and `Application`,
   `sCurrentActivityThread`, `mInitialApplication` and `mAllApplications`,
   which code with no `Context` reads by reflection as well as the methods.
-  `AppRunner` puts the Application in them as soon as it has made it
-  (`ActivityThread.meglerApplicationMade`), before its providers and its
-  `onCreate`, as Android's `handleBindApplication` and
-  `LoadedApk.makeApplication` put it; `currentApplication()` and
-  `getApplication()` answer from `mInitialApplication`, as Android's do.
+  `AppRunner` puts the Application in them once it has made and attached it
+  (`ActivityThread.meglerApplicationAttached`), after its `attachBaseContext`
+  and before its providers and its `onCreate`, as Android's
+  `LoadedApk.makeApplication` and `handleBindApplication` put it;
+  `currentApplication()` and `getApplication()` answer from
+  `mInitialApplication`, as Android's do, null in `attachBaseContext`
+  (`currentPackageName()` answers from `mBoundApplication` there, and
+  `getSystemContext()` from the process's base context, as Android's system
+  context is there all along). Megler put it there before `attach` until
+  0.1.0.781: Mir Pay's protection (the `JNI_OnLoad` of the code it unpacks,
+  from `attachBaseContext`) checks that `mInitialApplication` is null before
+  it puts its own Application there, and took its error path (120) with
+  Megler's in it, after which its `onCreate` read through a null pointer.
   Tuya Smart's library loader (`ThingLibraryLoader.getContext`) reads
   `currentActivityThread()`'s `mInitialApplication` on a worker thread while
   the Application starts: there was no such field (`NoSuchFieldException`
   in its log), it had no `Context`, and the thread ended on "context is
   null" (0.1.0.673). The data app's Application (`DataApplication`) asks so
   on a thread of its own in its `onCreate`, and the step
-  "activity-thread-application" checks what it found and every other way.
+  "activity-thread-application" checks what it found and every other way,
+  and what its `attachBaseContext` found (no Application anywhere, a system
+  context).
 
 - `android/app/LoadedApk.java` (in place of the generated stand-in, an empty
   abstract class), `android/app/ActivityThread.java`,

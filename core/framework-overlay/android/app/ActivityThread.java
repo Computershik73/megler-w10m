@@ -1,12 +1,16 @@
 // Overlay of core/framework/src/android/app/ActivityThread.java (tools/build-framework.sh). It differs in
 // currentProcessName, which is the process of the code that asks, as Application.getProcessName (overlaid) says why.
 // And in Android's hidden fields that hold the process's ActivityThread and Application, which apps read by reflection as
-// well as the methods: sCurrentActivityThread, mInitialApplication and mAllApplications. The Application is put in them as
-// soon as megler.AppRunner has made it -- before its content providers and its onCreate, as Android's handleBindApplication
-// and LoadedApk.makeApplication put it -- and currentApplication and getApplication answer from mInitialApplication, as
-// Android's do. Tuya Smart's library loader (ThingLibraryLoader.getContext) takes its Context from
-// currentActivityThread()'s mInitialApplication, on a worker thread while the Application starts: the field was not there
-// (NoSuchFieldException), it had no Context, and the thread ended with "context is null" (0.1.0.673).
+// well as the methods: sCurrentActivityThread, mInitialApplication and mAllApplications. The Application is put in them once
+// megler.AppRunner has made and attached it -- after its attachBaseContext, before its content providers and its onCreate,
+// as Android's LoadedApk.makeApplication and handleBindApplication put it -- and currentApplication and getApplication
+// answer from mInitialApplication, as Android's do. Tuya Smart's library loader (ThingLibraryLoader.getContext) takes its
+// Context from currentActivityThread()'s mInitialApplication, on a worker thread while the Application starts: the field
+// was not there (NoSuchFieldException), it had no Context, and the thread ended with "context is null" (0.1.0.673). In
+// attachBaseContext the field is null, as on Android: Mir Pay's protection (its unpacked code's JNI_OnLoad, from
+// attachBaseContext) checks that it is before it puts its own Application there, and with Megler's already in it took its
+// error path (120), leaving the linker's list it reads in onCreate unread (kH read through null). getSystemContext and
+// getConfiguration answer from the process's base context meanwhile, as Android's system context is there all along.
 // And in mInstrumentation, Android's hidden field of the process's Instrumentation, with getInstrumentation: the one that
 // makes the app's Application and activities and calls their lifecycle (android.app.Instrumentation, overlaid, says how),
 // which an app replaces with its own by reflection. TikTok Lite from Google Play (its "mini" app) does, while its
@@ -33,7 +37,7 @@ public final class ActivityThread {
     private static final Instrumentation sPlatformInstrumentation = new Instrumentation();
     /** Android's: the process's ActivityThread, which apps read as a field too (currentActivityThread gives it). */
     private static volatile ActivityThread sCurrentActivityThread = new ActivityThread();
-    /** Android's: the process's Application, from the moment it is made (meglerApplicationMade), as Android sets it. */
+    /** Android's: the process's Application, once it is made and attached (meglerApplicationAttached), as Android sets it. */
     Application mInitialApplication;
     /** Android's: the Applications made in the process. */
     final java.util.ArrayList<Application> mAllApplications = new java.util.ArrayList<>();
@@ -109,10 +113,20 @@ public final class ActivityThread {
     private void installContentProviders(android.content.Context context, java.util.List<android.content.pm.ProviderInfo> providers) {
         if (providers != null) megler.AppRunner.installProviders(context, providers);
     }
-    /** Megler: the app's Application has been made and attached (megler.AppRunner): its LoadedApk keeps it, as makeApplication. */
+    /**
+     * Megler: the app's Application has been made and attached (megler.AppRunner): its LoadedApk keeps it and mAllApplications
+     * has it, as LoadedApk.makeApplication has them once Instrumentation.newApplication has attached it, and it is the
+     * process's (mInitialApplication), as handleBindApplication sets it then -- before the providers and onCreate, not before
+     * its attachBaseContext.
+     */
     public static void meglerApplicationAttached(Application app) {
-        AppBindData data = sCurrentActivityThread.mBoundApplication;
+        ActivityThread t = sCurrentActivityThread;
+        AppBindData data = t.mBoundApplication;
         if (data != null && data.info != null) data.info.meglerApplicationMade(app);
+        synchronized (t.mAllApplications) {
+            if (!t.mAllApplications.contains(app)) t.mAllApplications.add(app);
+        }
+        t.mInitialApplication = app;
     }
     /** Megler: the LoadedApk of the package `base` is the base context of (Application.attach's mLoadedApk), null for another. */
     static LoadedApk meglerPackageInfoOf(android.content.Context base) {
@@ -147,21 +161,16 @@ public final class ActivityThread {
 
     public static ActivityThread currentActivityThread() { return sCurrentActivityThread; }
     public static Application currentApplication() { ActivityThread t = sCurrentActivityThread; return t != null ? t.mInitialApplication : null; }
-    /**
-     * Megler: the process's Application has been made (megler.AppRunner, before it is attached, its providers installed and its
-     * onCreate called): it is the process's from now on, as LoadedApk.makeApplication adds it to mAllApplications and
-     * handleBindApplication sets mInitialApplication before the providers and onCreate.
-     */
-    public static void meglerApplicationMade(Application app) {
-        ActivityThread t = sCurrentActivityThread;
-        synchronized (t.mAllApplications) {
-            if (!t.mAllApplications.contains(app)) t.mAllApplications.add(app);
-        }
-        t.mInitialApplication = app;
-    }
     /** The package manager's hidden interface, as AppGlobals.getPackageManager gives it (an app of the platform's own has it). */
     public static android.content.pm.IPackageManager getPackageManager() { return android.app.AppGlobals.getPackageManager(); }
-    public static String currentPackageName() { Application a = currentApplication(); return a != null ? a.getPackageName() : null; }
+    /* (Android's answers from mBoundApplication, which is there before the Application is: in its attachBaseContext too.) */
+    public static String currentPackageName() {
+        ActivityThread t = sCurrentActivityThread;
+        AppBindData data = t != null ? t.mBoundApplication : null;
+        if (data != null && data.appInfo != null) return data.appInfo.packageName;
+        Application a = currentApplication();
+        return a != null ? a.getPackageName() : null;
+    }
     public static String currentOpPackageName() { return currentPackageName(); }
     /* As Application.getProcessName (overlaid): the process of the code that asks, a class scope's for code of one, the own
        scope's (megler.Processes.own) for the app's. */
@@ -181,10 +190,11 @@ public final class ActivityThread {
      *  the activities of Google Play services hosted here, and Megler's screens of Android's Settings. */
     public static Instrumentation meglerPlatformInstrumentation() { return sPlatformInstrumentation; }
     public String getProcessName() { return currentProcessName(); }
-    public android.content.Context getSystemContext() { return currentApplication(); }
+    /* (The Application once there is one, the process's base context before: an Android process has its system context all along.) */
+    public android.content.Context getSystemContext() { Application a = mInitialApplication; return a != null ? a : mBoundContext; }
     public android.os.Looper getLooper() { return android.os.Looper.getMainLooper(); }
     public android.os.Handler getHandler() { return new android.os.Handler(android.os.Looper.getMainLooper()); }
-    public android.content.res.Configuration getConfiguration() { Application a = currentApplication(); return a != null ? a.getResources().getConfiguration() : new android.content.res.Configuration(); }
+    public android.content.res.Configuration getConfiguration() { android.content.Context c = getSystemContext(); return c != null ? c.getResources().getConfiguration() : new android.content.res.Configuration(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public static final boolean DEBUG_BROADCAST = false;
     public static final boolean DEBUG_CONFIGURATION = false;

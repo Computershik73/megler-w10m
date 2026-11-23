@@ -55,10 +55,10 @@
 // And Android's screens about the Bluetooth radio an app starts (BluetoothAdapter.ACTION_REQUEST_ENABLE, the Bluetooth
 // settings) are the phone's Bluetooth settings, the request's result RESULT_OK once the radio is on (megler.Bluetooth).
 //
-// And the Application, once made, is put in ActivityThread's fields (mInitialApplication, mAllApplications:
-// ActivityThread.meglerApplicationMade) before its providers and its onCreate, as Android's handleBindApplication puts it
-// there: code that reads them by reflection on another thread while the Application starts finds it (android/app/
-// ActivityThread.java says who).
+// And the Application, once made and attached, is put in ActivityThread's fields (mInitialApplication, mAllApplications:
+// ActivityThread.meglerApplicationAttached) before its providers and its onCreate, as Android's handleBindApplication puts
+// it there: code that reads them by reflection on another thread while the Application starts finds it, and code in its
+// attachBaseContext finds them empty, as on Android (android/app/ActivityThread.java says who).
 //
 // And an intent for the phone's home screen (ACTION_MAIN with CATEGORY_HOME) sends the app to the back, as the launcher
 // coming in front does on Android (isHome): Facebook's Back goes home so on Facebook Lite's sign-in screen and Messenger's
@@ -295,11 +295,10 @@ public final class AppRunner {
     public static Application application() { return sApp; }
     /* run() is having the process's Application made (Instrumentation.newApplication). */
     private static boolean sMakingApplication;
-    /** The process's Application from now on, for whoever asks: here, Application and the contexts, and ActivityThread, for
-     *  code that asks it by reflection, its fields as well as its methods. */
+    /** The process's Application from now on, for Megler: here, Application and the contexts. (ActivityThread has it once it is
+     *  attached, as Android's: meglerApplicationAttached.) */
     private static void processApplication(Application app) {
         sApp = app;
-        android.app.ActivityThread.meglerApplicationMade(app);
         Application.meglerSet(app);
         ContextImpl.setApplication(app);
     }

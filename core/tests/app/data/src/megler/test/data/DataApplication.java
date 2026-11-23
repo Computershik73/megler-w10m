@@ -6,7 +6,10 @@ package megler.test.data;
  * ActivityThread.currentActivityThread() and its field mInitialApplication, and currentApplication(), by reflection. Main's
  * step "activity-thread-application" looks at what it found. And in attachBaseContext, as Mir Pay's protection library asks
  * from there through JNI: ActivityThread's mBoundApplication, its info (the package's LoadedApk) and that one's mClassLoader,
- * mApplication and mPackageName (Main's step "activity-thread-bound-application").
+ * mApplication and mPackageName (Main's step "activity-thread-bound-application"); and its mInitialApplication,
+ * currentApplication() and mAllApplications, which have no Application yet there on Android (Mir Pay's protection checks
+ * the field is null before it puts its own Application in it), and getSystemContext(), which is there all along
+ * (Main's step "activity-thread-application").
  */
 public class DataApplication extends android.app.Application {
     /** What the thread found while onCreate ran. */
@@ -14,6 +17,8 @@ public class DataApplication extends android.app.Application {
     /** What attachBaseContext found: the LoadedApk, its class loader, its Application and package then. */
     static volatile Object boundInfo;
     static volatile String seenInAttach = "not run";
+    /** What ActivityThread said of the process's Application in attachBaseContext. */
+    static volatile String applicationInAttach = "not run";
 
     @Override
     protected void attachBaseContext(android.content.Context base) {
@@ -37,6 +42,17 @@ public class DataApplication extends android.app.Application {
                     + " package " + pkg.get(apk);
         } catch (Throwable e) {
             seenInAttach = String.valueOf(e);
+        }
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field initial = at.getDeclaredField("mInitialApplication"), all = at.getDeclaredField("mAllApplications");
+            initial.setAccessible(true);
+            all.setAccessible(true);
+            applicationInAttach = "field " + initial.get(thread) + " current " + at.getMethod("currentApplication").invoke(null) + " all "
+                    + ((java.util.List<?>) all.get(thread)).contains(this) + " system " + (at.getMethod("getSystemContext").invoke(thread) != null);
+        } catch (Throwable e) {
+            applicationInAttach = String.valueOf(e);
         }
     }
 
