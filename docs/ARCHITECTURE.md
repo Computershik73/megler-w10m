@@ -197,6 +197,37 @@ result (negative Linux errno on failure) to `r0`, and resumes after the instruct
 Guest errno, sp and the other registers are preserved. Unknown numbers return
 `-ENOSYS` rather than entering the host kernel.
 
+**Code an app writes into memory of its own.** A protection that unpacks its
+code at run time maps anonymous memory, makes it writable, writes the code,
+and makes it executable with `mprotect`: T-Bank's `libprotector.ydsb.so` and
+Mir Pay's `libgp.so` (one packer, soname `liblinker.so`) unpack some 370 KB
+so, whose code makes about 240 Linux calls by `svc 0` itself (`readlinkat`,
+`openat`, `read`, `mmap2`, `prctl`, `ioctl`...). No library holds that code,
+so the loader never saw it: on Windows each `svc` went to Windows' own
+dispatcher, which answered with a status of its own, and under qemu to Linux.
+With the flag `written-svc`, when the app makes pages of its anonymous memory
+executable (and not writable), `mprotect` has them walked as the loader walks
+a file's code while they are still writable (`arm/mg_patch.c`,
+`mg_patch_code_written`): a Thumb `svc 0` with `r7` set within the eight
+halfwords before it and an ARM one with `r7` set within the six words before
+it (no section headers say what is code there, so a literal `0xEF000000` after
+a return is left) become the registered trap, kept by address rather than by
+library and let go when the app unmaps them; the fault handler answers them as
+a library's. 32-bit ARM only. It is not on by default because it changes the
+app's bytes, and that protection sums them: its `JNI_OnLoad` takes a SipHash
+of its unpacked code (T-Bank's +0x102f0 to +0x566ec, where 237 of its 238
+sites are) and compares it with the one it was built with. A library that
+sums itself is left as the file has it, its sites at hardware breakpoints
+("Libraries left as the file has them", below), and a phone has six of those
+for 238 sites; an `svc` of Windows cannot be made to fault instead. So without
+the flag such calls still go to Windows, and the protection's code ends as on
+0.1.0.778. Under qemu, with the flag, T-Bank 8.7.0's protection makes its calls
+through the core and its Mir payment provider starts its checks (docs/NFC.md,
+"T-Bank"). `t_anon_code_svc` (with the flag) writes `getpid` by number in Thumb
+and in ARM into memory mapped with no access and made writable, makes it
+executable and calls both (the layer's pid, not the host's), and checks that
+an `svc` after a return and a literal are left.
+
 A trap's handler runs on the stack the `svc` was made on, below its `sp`: Windows
 has no other stack for an exception's records, and the core's fault handler has a
 frame of 5.6 KB. On a thread's own stack that is room enough. **Go's runtime**

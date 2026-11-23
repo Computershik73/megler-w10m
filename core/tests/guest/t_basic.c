@@ -2992,7 +2992,41 @@ int t_exe_file_walk(void)
     return 0;
 }
 
-
+/*
+ * Code with system calls of its own, written into anonymous memory and made executable, as T-Bank's and Mir Pay's
+ * protection unpacks its code into memory it maps (arm/mg_patch.c, mg_patch_code_written): getpid by number in Thumb
+ * (movs r7, #20; svc 0) and in ARM (mov r7, #20; svc 0) answers the layer's pid (4242), not the host's, which an svc left
+ * as it is gives under qemu; an svc right after a return, which nothing falls through to, and an ARM word 0xEF000000
+ * after one (a literal) are left as they were written. 32-bit ARM's alone (0 elsewhere); 0, or the negated step that failed.
+ */
+int t_anon_code_svc(void)
+{
+#if defined(__arm__)
+    static const unsigned short thumb[] = { 0xb580, 0x2714, 0xdf00, 0xbd80, 0x4770, 0xdf00 };  /* push {r7, lr}; movs r7, #20; svc 0; pop {r7, pc}; bx lr; svc 0 */
+    static const unsigned arm[] = { 0xe92d4080u, 0xe3a07014u, 0xef000000u, 0xe8bd8080u, 0xe12fff1eu, 0xef000000u };  /* push {r7, lr}; mov r7, #20; svc 0; pop {r7, pc}; bx lr; .word */
+    unsigned char *p = (unsigned char *)mmap(0, 8192, 0, 0x22, -1, 0);   /* no access, as the protection maps it */
+    long (*call)(void);
+    unsigned short h;
+    unsigned w;
+    int result = 0;
+    if (p == (unsigned char *)-1) return -1;
+    if (mprotect(p, 8192, 3)) return -2;
+    memcpy(p, thumb, sizeof(thumb));
+    memcpy(p + 4096 + 64, arm, sizeof(arm));
+    if (mprotect(p, 8192, 5)) return -3;
+    call = (long (*)(void))((size_t)p | 1);
+    if (call() != getpid()) result = -4;
+    call = (long (*)(void))(size_t)(p + 4096 + 64);
+    if (!result && call() != getpid()) result = -5;
+    memcpy(&h, p + 10, 2);
+    memcpy(&w, p + 4096 + 64 + 20, 4);
+    if (!result && (h != 0xdf00 || w != 0xef000000u)) result = -6;
+    munmap(p, 8192);
+    return result;
+#else
+    return 0;
+#endif
+}
 
 #if defined(__x86_64__)
 /*

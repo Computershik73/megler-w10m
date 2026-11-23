@@ -581,11 +581,13 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
     if (lib->stats.svc_led_out != led_out) mg_tls_syscall_stacks();
 }
 
+static bool written_svc_target(mg_addr pc, mg_addr *target);
+
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
 {
     mg_lib *lib = mg_ld_lib_of((const void *)pc);
     mg_svc_site *site;
-    if (!lib) return false;
+    if (!lib) return written_svc_target(pc, target);
     for (site = lib->svc_sites; site; site = site->next) {
         bool thumb = (site->pc & 1) != 0;
         if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg >= 0) continue;
@@ -611,6 +613,181 @@ bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
         return true;
     }
     return false;
+}
+
+/* ------------------------------------------- code the app writes into memory of its own */
+
+/*
+ * System calls by number in code an app writes into anonymous memory of its own and then makes executable: a protection
+ * that unpacks its real code at run time. T-Bank's libprotector.ydsb.so and Mir Pay's libgp.so (one packer, its soname
+ * liblinker.so) map 400 KB with no access, make it writable, inflate their code into it, make it executable (mprotect,
+ * PROT_READ | PROT_EXEC) and run it, and that code makes some 240 Linux system calls of its own by svc 0 (readlinkat,
+ * openat, read, mmap2, prctl, ioctl...), none through the libc. On Android each reaches the kernel. The loader leads out
+ * the svc of a library's file (patch_svc, above), but no library holds these: on Windows each went to Windows' own
+ * dispatcher, which knows no Linux number and answered with a status, and under qemu to Linux. The code reads
+ * /proc/self/exe so, then the executable's program headers and /proc/self/maps, for the linker's r_debug; it found none,
+ * kept a null for it, and read through that (T-Bank's content provider of the Mir payment SDK, AGHFcxs, and Mir Pay's
+ * Application.onCreate, kH, both at their +0x4 on 0.1.0.778).
+ *
+ * So, where the app makes pages of its anonymous memory executable (bionic/mg_libc_mem.c, mprotect), what they hold is
+ * walked as the loader walks a file's code: a Thumb svc 0 with r7 set within the eight halfwords before it
+ * (t_svc_numbered) and an ARM svc 0 with r7 set within the six words before it (a_svc_numbered) are made the registered
+ * trap, as patch_svc makes them, the fault handler makes the call (mg_patch_svc_target), and the thread goes on after it,
+ * as the kernel would answer it. There are no sections to say what is code, hence the r7 producer for ARM too: a word
+ * of a literal pool that is 0xEF000000 is left as it is. The sites are kept by address (written_svc), not by library,
+ * and let go as the app unmaps them (mg_patch_code_forget); a site whose trap the app has written over is no longer one
+ * (its bytes are looked at, as a library's are).
+ *
+ * Only with the flag written-svc (mg_patch_set_written_svc for the tests): the code this changes is the app's, and that
+ * protection sums it. Its JNI_OnLoad takes a SipHash of its unpacked code (+0x102f0 to +0x566ec of T-Bank's, where 237 of
+ * the 238 sites are) and compares it with the one it was built with, as TikTok Lite's libmetasec_ov.so sums its own: with
+ * the traps there the sums would differ, which the protection keeps (read in its code at +0x3abf8; under qemu it stops at
+ * an earlier check of its own, so the comparison has not been seen made). A library that sums itself is left as the file
+ * has it, its sites at hardware breakpoints (mg_patch_lib_pristine); a phone has six of those, this code 238 sites. So by
+ * default such code is left as the app wrote it, and its system calls go where an svc goes on the host (on Windows,
+ * Windows' own dispatcher; under qemu, Linux).
+ */
+static volatile i32 g_written_svc = -1;
+
+void mg_patch_set_written_svc(bool on) { g_written_svc = on ? 1 : 0; }
+
+static mg_lock g_written_lock = MG_LOCK_INIT;
+static mg_addr *g_written;             /* the sites' addresses, ascending; bit 0 set for a Thumb one */
+static u32 g_written_n, g_written_cap;
+
+/* The index of the first site at or after `pc` (its ISA bit aside); the caller holds g_written_lock. */
+static u32 written_at(mg_addr pc)
+{
+    u32 lo = 0, hi = g_written_n;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if ((g_written[mid] & ~(mg_addr)1) < pc) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static bool written_svc_target(mg_addr pc, mg_addr *target)
+{
+    bool found = false, thumb = false;
+    u32 i;
+    mg_lock_acquire(&g_written_lock);
+    i = written_at(pc);
+    if (i < g_written_n && (g_written[i] & ~(mg_addr)1) == pc) {
+        found = true;
+        thumb = (g_written[i] & 1) != 0;
+    }
+    mg_lock_release(&g_written_lock);
+    if (!found || (thumb ? mg_rd16((const void *)pc) != 0xDEA6 : mg_rd32((const void *)pc) != 0xE7F00AF6u)) return false;
+    *target = (pc + (thumb ? 2 : 4)) | (thumb ? 1u : 0u);
+    return true;
+}
+
+/* Sites of [p, p + size) let go: all of them (`all`), or those whose trap is no longer there; the caller holds the lock. */
+static void written_drop(const u8 *p, size_t size, bool all)
+{
+    u32 i = written_at((mg_addr)p), k = i;
+    for (; i < g_written_n && (g_written[i] & ~(mg_addr)1) < (mg_addr)p + size; i++) {
+        mg_addr at = g_written[i] & ~(mg_addr)1;
+        bool kept = !all && ((g_written[i] & 1) ? mg_rd16((const void *)at) == 0xDEA6 : mg_rd32((const void *)at) == 0xE7F00AF6u);
+        if (kept) g_written[k++] = g_written[i];
+    }
+    if (k != i) {
+        memmove(g_written + k, g_written + i, (g_written_n - i) * sizeof(*g_written));
+        g_written_n -= i - k;
+    }
+}
+
+/* A site added in its place; false where there is no memory for it (the caller holds the lock). */
+static bool written_add(mg_addr site)
+{
+    u32 i = written_at(site & ~(mg_addr)1);
+    if (g_written_n == g_written_cap) {
+        u32 cap = g_written_cap ? g_written_cap * 2 : 256;
+        mg_addr *grown = (mg_addr *)realloc(g_written, cap * sizeof(*g_written));
+        if (!grown) return false;
+        g_written = grown;
+        g_written_cap = cap;
+    }
+    memmove(g_written + i + 1, g_written + i, (g_written_n - i) * sizeof(*g_written));
+    g_written[i] = site;
+    g_written_n++;
+    return true;
+}
+
+/* ARM instructions that set r7: mov, mvn (an immediate or a register), movw, movt, ldr (any form). */
+static bool a_sets_r7(u32 w)
+{
+    if (((w >> 12) & 0xF) != 7) return false;
+    return (w & 0x0DEF0000u) == 0x01A00000u || (w & 0x0DEF0000u) == 0x01E00000u || (w & 0x0FF00000u) == 0x03000000u ||
+           (w & 0x0FF00000u) == 0x03400000u || (w & 0x0C500000u) == 0x04100000u;
+}
+
+/* ARM instructions after which straight-line code ends: b, bx, a load of pc (ldm/pop with pc, ldr pc), a move into pc. */
+static bool a_ends_flow(u32 w)
+{
+    return (w & 0x0F000000u) == 0x0A000000u || (w & 0x0FFFFFF0u) == 0x012FFF10u || (w & 0x0E108000u) == 0x08108000u ||
+           (w & 0x0C50F000u) == 0x0410F000u || (w & 0x0DEFF000u) == 0x01A0F000u;
+}
+
+/* Whether the ARM svc at seg + i makes a system call: r7 set within the six words before it, none between ending the flow. */
+static bool a_svc_numbered(const u8 *seg, size_t i)
+{
+    size_t k;
+    for (k = 4; k <= 24 && k <= i; k += 4) {
+        u32 w = mg_rd32(seg + i - k);
+        if (a_ends_flow(w)) return false;
+        if (a_sets_r7(w)) return true;
+    }
+    return false;
+}
+
+u32 mg_patch_code_written(u8 *p, size_t size)
+{
+    static volatile i32 said;
+    u32 svc = 0, failed = 0;
+    u8 *writable = NULL;
+    bool diag;
+    size_t i;
+    if (g_written_svc < 0) g_written_svc = mg_flag("written-svc") ? 1 : 0;
+    if (g_written_svc <= 0 || !p || size < 4) return 0;
+    if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
+    diag = g_trap_svc > 0;
+    mg_lock_acquire(&g_written_lock);
+    written_drop(p, size, false);
+    for (i = 2; i + 2 <= size; i += 2) {
+        bool thumb = mg_rd16(p + i) == 0xDF00 && t_svc_numbered(p, i);
+        bool arm = !thumb && !(((mg_addr)p + i) & 3) && i + 4 <= size && mg_rd32(p + i) == 0xEF000000u && a_svc_numbered(p, i);
+        u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)(p + i), (mg_addr)MG_PAGE);
+        bool kept;
+        if (!thumb && !arm) continue;
+        /* (The caller makes the pages executable after this: until then they may be written.) */
+        if (page != writable) {
+            mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
+            writable = page;
+        }
+        /* Fail closed, as patch_svc_site: a site with no room to be kept is the plain trap, never a host system call. */
+        kept = !diag && written_add((mg_addr)(p + i) | (thumb ? 1u : 0u));
+        if (!diag && !kept) failed++;
+        if (thumb) mg_wr16(p + i, kept ? 0xDEA6 : 0xDEA5);
+        else mg_wr32(p + i, kept ? 0xE7F00AF6u : 0xE7F00AF5u);
+        svc++;
+        if (arm) i += 2;
+    }
+    mg_lock_release(&g_written_lock);
+    if (svc && mg_atomic_add(&said, 1) <= 16)
+        mg_info("mprotect: code the app wrote at %p (%u KB) made executable: %u system calls of its own by svc made traps the core "
+                "answers%s", (void *)p, (unsigned)(size >> 10), (unsigned)svc, diag ? " (trap-svc: not done)" : "");
+    if (failed) mg_err("mprotect: %u system calls of code the app wrote could not be kept: they will fault", (unsigned)failed);
+    return svc;
+}
+
+void mg_patch_code_forget(const u8 *p, size_t size)
+{
+    if (!g_written_n) return;
+    mg_lock_acquire(&g_written_lock);
+    written_drop(p, size, true);
+    mg_lock_release(&g_written_lock);
 }
 
 /* ------------------------------------------------ libraries left as the file has them */

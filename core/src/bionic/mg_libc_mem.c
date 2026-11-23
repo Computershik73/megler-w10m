@@ -1943,6 +1943,8 @@ static int g_munmap(void *addr, size_t len)
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *keep_lo, *keep_hi;
     mg_trace("munmap(%p, %u)", addr, (unsigned)len);
+    /* (System calls of code the app wrote there, made the core's, are no longer: mg_patch_code_written.) */
+    if (size) mg_patch_code_forget((const u8 *)addr, size);
     /*
      * What a library loaded into the app's own range occupies stays mapped (mg_ld_placed_overlap): its image, and the code
      * the patcher added right after it, which on Android is the free end of the range. Chromium's linker unmaps that end
@@ -2422,12 +2424,25 @@ static int g_mprotect(void *addr, size_t len, int prot)
     }
     if (!(prot & G_PROT_WRITE)) {
         region *r;
-        bool wx;
+        bool wx, code = false;
+        size_t n = 0;
         wx_code_written(p, size);
         mg_lock_acquire(&g_region_lock);
         r = region_of(p);
         wx = r && r->wx;
+        /*
+         * Anonymous memory of the app's made executable: code it wrote there, whose system calls by number are made the
+         * core's before it runs where the flag written-svc says so (arm/mg_patch.c, mg_patch_code_written, says why only
+         * then), as a library's are as it is loaded -- T-Bank's and Mir Pay's protection unpacks its code so. Its pages are
+         * writable still (committed so above); a view of shared memory is left as it is, its pages another mapping's too.
+         */
+        if (r && r->anon && !r->view && (prot & G_PROT_EXEC)) {
+            n = (size_t)(r->base + r->size - p);
+            if (n > size) n = size;
+            code = true;
+        }
         mg_lock_release(&g_region_lock);
+        if (code) mg_patch_code_written(p, n);
         if (wx && (prot & G_PROT_EXEC)) wx_region_say(p);
     }
     if (!mg_mem_protect(p, size, host_prot(prot))) {

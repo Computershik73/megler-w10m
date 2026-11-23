@@ -6707,6 +6707,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_event_log")(), 0);
     /* The same list from the executable's file and maps, as T-Bank's and Mir Pay's unpacked protection code finds it. */
     CHECK_INT(FN(lib, int (*)(void), "t_exe_file_walk")(), 0);
+    /* System calls by number of code written into anonymous memory and made executable: the core's (32-bit ARM), with the
+       flag written-svc. */
+    mg_patch_set_written_svc(true);
+    CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
+    mg_patch_set_written_svc(false);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_calls")(buf), 0);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
