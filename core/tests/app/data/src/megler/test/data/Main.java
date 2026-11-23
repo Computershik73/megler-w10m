@@ -2642,6 +2642,7 @@ public class Main extends Activity {
         inputContentInfo();
         remoteActionInput();
         fontVariationAxes();
+        textViewCallbacks();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14214,6 +14215,24 @@ public class Main extends Activity {
             return axes != null && axes.length == 2 && "wght".equals(axes[0].getTag()) && axes[0].getStyleValue() == 700f && axes[1].getStyleValue() == 80.5f &&
                    (Integer) android.graphics.fonts.FontVariationAxis.class.getMethod("getOpenTypeTagValue").invoke(axes[0]) == 0x77676874 && "'wght' 700.0,'wdth' 80.5".equals(back) &&
                    android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("") == null && malformed;
+        });
+    }
+
+    /* A text view's custom action mode callbacks and font variation settings given back, as AppCompat's text views read them. */
+    private void textViewCallbacks() {
+        step("text-view-callbacks", () -> {
+            TextView t = new TextView(this);
+            android.view.ActionMode.Callback cb = new android.view.ActionMode.Callback() {
+                public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) { return true; }
+                public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu menu) { return false; }
+                public boolean onActionItemClicked(android.view.ActionMode m, android.view.MenuItem item) { return false; }
+                public void onDestroyActionMode(android.view.ActionMode m) {}
+            };
+            t.setCustomSelectionActionModeCallback(cb);
+            t.setCustomInsertionActionModeCallback(cb);
+            t.setFontVariationSettings("'wght' 700");
+            detail = "selection " + t.getCustomSelectionActionModeCallback() + ", insertion " + t.getCustomInsertionActionModeCallback() + ", variation " + t.getFontVariationSettings();
+            return t.getCustomSelectionActionModeCallback() == cb && t.getCustomInsertionActionModeCallback() == cb && "'wght' 700".equals(t.getFontVariationSettings());
         });
     }
 

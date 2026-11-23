@@ -4856,6 +4856,8 @@ static int run_data(void)
                                          "remote-action-input",
                                          /* And font variation settings read into axes and back (TypefaceCompatApi26Impl). */
                                          "font-variation-axes",
+                                         /* And a text view's action mode callbacks and variation settings given back (AppCompat). */
+                                         "text-view-callbacks",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
