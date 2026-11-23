@@ -13369,9 +13369,9 @@ public class Main extends Activity {
     }
 
     /*
-     * A WifiConfiguration made new is Android's: its BitSets empty, four WEP keys, no network id; and one copied has the
-     * other's fields, its BitSets as copies. Android's Settings sets allowedKeyManagement of the one it makes for an open
-     * network it joins.
+     * A WifiConfiguration made new is Android's: its BitSets empty, four WEP keys, no network id, a recent failure of none;
+     * and one copied has the other's fields, its BitSets as copies. Android's Settings sets allowedKeyManagement of the one it
+     * makes for an open network it joins, and its Wi-Fi list reads the recent failure of every saved network in range.
      */
     private void wifiConfigurationNew() {
         step("wifi-configuration-new", () -> {
@@ -13383,8 +13383,12 @@ public class Main extends Activity {
             c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
             android.net.wifi.WifiConfiguration copy = android.net.wifi.WifiConfiguration.class.getConstructor(android.net.wifi.WifiConfiguration.class).newInstance(c);
             c.allowedKeyManagement.clear();
-            detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement;
-            return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            // (and its recentFailure, Android's from the start, which Settings' Wi-Fi list reads: hidden)
+            Object failure = android.net.wifi.WifiConfiguration.class.getField("recentFailure").get(c);
+            int association = failure != null ? (Integer) failure.getClass().getMethod("getAssociationStatus").invoke(failure) : -1;
+            detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement + ", recent failure " + association;
+            return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK)
+                    && association == 0;
         });
     }
 
