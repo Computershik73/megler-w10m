@@ -2631,6 +2631,7 @@ public class Main extends Activity {
         platform9Members();
         nightStyles();
         deviceTheme();
+        fragmentResult();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -6785,6 +6786,7 @@ public class Main extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
+        sActivityHeard = request;
         // (the sound picker's answers, which the step "ringtone-picker" reads)
         if (request == 91) {
             sPickedResult = result;
@@ -13101,7 +13103,7 @@ public class Main extends Activity {
             return held;
         });
     }
-    private static int sPickedResult;
+    private static int sPickedResult, sActivityHeard = -1;
     private static android.net.Uri sPicked;
     private static boolean sPickedHad;
 
@@ -13700,6 +13702,38 @@ public class Main extends Activity {
             detail = "theme_mode automatic " + auto + ", dark " + dark + ", light " + light + "; the app's write refused " + refused + ", the night mode after " + after;
             return auto == 0 && dark == 2 && light == 1 && refused && after == android.app.UiModeManager.MODE_NIGHT_AUTO;
         });
+    }
+
+    /*
+     * A framework fragment's request is answered to the fragment: its onActivityResult hears the result, the activity's does
+     * not, as Android's dispatchActivityResult gives it (by the fragment's "who"). Asked through Android 9's hidden
+     * startActivityForResultAsUser, as Android's Settings' Sound asks for its ringtone picker: the sound picker shown (Megler's,
+     * megler.RingtonePicker), cancelled.
+     */
+    private void fragmentResult() {
+        step("fragment-result", () -> {
+            ResultFragment f = new ResultFragment();
+            android.app.FragmentManager fm = getFragmentManager();
+            fm.beginTransaction().add(f, "result").commit();
+            fm.executePendingTransactions();
+            java.lang.reflect.Field shown = Class.forName("megler.RingtonePicker").getDeclaredField("sShown");
+            shown.setAccessible(true);
+            android.content.Intent pick = new android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_RINGTONE);
+            sActivityHeard = -1;
+            android.app.Fragment.class.getMethod("startActivityForResultAsUser", android.content.Intent.class, int.class, Bundle.class, android.os.UserHandle.class)
+                .invoke(f, pick, 93, null, android.os.Process.myUserHandle());
+            android.app.AlertDialog d = (android.app.AlertDialog) shown.get(null);
+            if (d != null) d.cancel();
+            fm.beginTransaction().remove(f).commit();
+            fm.executePendingTransactions();
+            detail = "picker " + (d != null) + ", the fragment heard " + f.heard + " (" + f.code + "), the activity " + sActivityHeard;
+            return d != null && f.heard == 93 && f.code == RESULT_CANCELED && sActivityHeard == -1;
+        });
+    }
+    public static class ResultFragment extends android.app.Fragment {
+        int heard = -1, code = 99;
+        @Override public void onActivityResult(int r, int res, android.content.Intent d) { heard = r; code = res; }
     }
 
     /* The colorForeground of a theme of ProbeTheme made now (values: #111111, values-night: #222222). */

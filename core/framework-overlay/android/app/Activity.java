@@ -284,7 +284,30 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerForwardedResult() { mRequestCode = -1; }
     public final int meglerResultCode() { return mResultCode; }
     public final Intent meglerResultData() { return mResultData; }
-    public final void meglerActivityResult(int request, int result, Intent data) { onActivityResult(request, result, data); }
+    /*
+     * The requests this activity's framework fragments made (Fragment.startActivityForResult, startActivityFromFragment), by
+     * their codes: the result of one is that fragment's onActivityResult's, not the activity's, as Android's
+     * dispatchActivityResult gives it by the fragment's "who". The activity heard them all, and Android's Settings, whose
+     * screens are fragments that ask (a ringtone in Sound, a screen lock's confirmation), gives none on to them. A fragment
+     * that has gone since -- the activity made again -- leaves its result to the activity, as before.
+     */
+    private android.util.SparseArray<Fragment> mFragmentRequests;
+    public final void meglerFragmentRequest(int request, Fragment f) {
+        if (request < 0 || f == null) return;
+        if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
+        mFragmentRequests.put(request, f);
+    }
+    public final void meglerActivityResult(int request, int result, Intent data) {
+        Fragment f = mFragmentRequests != null ? mFragmentRequests.get(request) : null;
+        if (f != null) {
+            mFragmentRequests.remove(request);
+            if (f.isAdded()) {
+                f.onActivityResult(request, result, data);
+                return;
+            }
+        }
+        onActivityResult(request, result, data);
+    }
     void makeVisible() {
         View decor = getWindow().getDecorView();
         if (megler.ViewRoot.of(decor) == null) getWindowManager().addView(decor, getWindow().getAttributes());
@@ -615,7 +638,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         megler.AppRunner.startActivity(this, i, request, o);
     }
     public void startActivityFromChild(Activity child, Intent i, int request) { startActivityForResult(i, request); }
-    public void startActivityFromFragment(Fragment f, Intent i, int request) { startActivityForResult(i, request); }
+    public void startActivityFromFragment(Fragment f, Intent i, int request) { meglerFragmentRequest(request, f); startActivityForResult(i, request); }
     public boolean startActivityIfNeeded(Intent i, int request) { startActivityForResult(i, request); return true; }
     public boolean startNextMatchingActivity(Intent i) { return false; }
     /*
@@ -982,7 +1005,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                 startActivityForResult(p0, p2, p3);
             }
             public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
-            public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
+            public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) { meglerFragmentRequest(p2, p0); startActivityForResult(p1, p2, p3); }
             public boolean startActivityIfNeeded(android.content.Intent p0, int p1, android.os.Bundle p2) { return false; }
             public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4) { startIntentSender(p0, p1, p2, p3, p4, null); }
             public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4, android.os.Bundle p5) {
