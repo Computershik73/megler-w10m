@@ -675,16 +675,29 @@ public abstract class TextToSpeechService extends Service {
             synchronized (mCallerToCallback) { return mCallerToCallback.get((IBinder) caller); }
         }
 
-        /* Each callback is the app's code: what it throws is said and goes no further than here, as across a binder. */
+        /*
+         * Each callback is the app's code: what it throws is said and goes no further than here, as across a binder. And each
+         * is called in turn on one thread of its own, the caller not waiting, as Android's oneway calls to one binder arrive:
+         * called where they were made, the audio thread's onStop of the utterance it played and the synthesis thread's of the
+         * one queued behind it ran at once, and an app's listener, written for one call at a time, was called from two threads
+         * together (the data app's step text-to-speech saw its events interleaved).
+         */
         private interface Call { void on(ITextToSpeechCallback cb) throws RemoteException; }
+        private final java.util.concurrent.ExecutorService mCalls = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "TTS callbacks");
+            t.setDaemon(true);
+            return t;
+        });
         private void tell(Object caller, String what, Call call) {
             ITextToSpeechCallback cb = getCallbackFor(caller);
             if (cb == null) return;
-            try {
-                call.on(cb);
-            } catch (RemoteException | RuntimeException e) {
-                Log.e(TAG, "Callback " + what + " failed: " + e, e);
-            }
+            mCalls.execute(() -> {
+                try {
+                    call.on(cb);
+                } catch (RemoteException | RuntimeException e) {
+                    Log.e(TAG, "Callback " + what + " failed: " + e, e);
+                }
+            });
         }
 
         void dispatchOnStop(Object caller, String utteranceId, boolean started) { tell(caller, "onStop", cb -> cb.onStop(utteranceId, started)); }

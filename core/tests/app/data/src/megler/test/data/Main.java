@@ -6626,23 +6626,23 @@ public class Main extends Activity {
                 why.append(" set=").append(set).append(' ').append(voice);
             tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
                 @Override public void onStart(String id) {
-                    events.append("start:").append(id).append(';');
+                    events.append("start:" + id + ";");
                     if ("u1".equals(id)) at[0] = System.nanoTime();
                     if ("u2".equals(id)) u2started.countDown();
                 }
                 @Override public void onDone(String id) {
-                    events.append("done:").append(id).append(';');
+                    events.append("done:" + id + ";");
                     if ("u1".equals(id)) { at[1] = System.nanoTime(); u1.countDown(); }
                     if ("f1".equals(id)) f1.countDown();
                 }
-                @Override public void onError(String id) { events.append("error:").append(id).append(';'); }
+                @Override public void onError(String id) { events.append("error:" + id + ";"); }
                 @Override public void onError(String id, int code) {
-                    events.append("error:").append(id).append(':').append(code).append(';');
+                    events.append("error:" + id + ":" + code + ";");
                     u1.countDown();
                     f1.countDown();
                 }
                 @Override public void onStop(String id, boolean interrupted) {
-                    events.append("stop:").append(id).append(':').append(interrupted).append(';');
+                    events.append("stop:" + id + ":" + interrupted + ";");
                     stopped.countDown();
                 }
                 @Override public void onBeginSynthesis(String id, int rate, int encoding, int channels) {
