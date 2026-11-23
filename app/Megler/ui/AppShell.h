@@ -106,6 +106,9 @@ public:
     void flagActed(bool dismiss, const std::string& why);
     /// A picture of the window being taken (ui-shot): the screen saver's mark held where it is for it, then let go.
     void holdScreenSaver(bool hold);
+    /// Input that reaches no window of Megler's (the phone's keyboard typing into an app): the screen saver's idle time starts
+    /// again, as for a touch.
+    void inputElsewhere();
 
     // Work off the UI thread. `work` runs on a new thread; `then` afterwards
     // on the UI thread (if the app is still there).
@@ -206,6 +209,7 @@ private:
     bool displayRequestActive_ = false;
     std::unique_ptr<ScreenSaver> saver_;
     bool windowVisible_ = true, windowActive_ = true;   // Megler's window seen, and in front (the screen saver's)
+    bool saverOverApp_ = false;                         // the page under the saver last polled was an app's window
     winrt::Windows::Foundation::Point pointerAt_{-1, -1}; // where the mouse last moved to: one that stays put is no input
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
     bool foldersPublished_ = false; // Megler: its added folders listed for the separate apps (ui/SharedFolders.h)

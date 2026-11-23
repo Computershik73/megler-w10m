@@ -1460,6 +1460,8 @@ private:
 
     /// The keyboard changed the text: a range of it replaced. Taken as asked, and the difference told to the app.
     void editTextUpdating(winrt::Windows::UI::Text::Core::CoreTextTextUpdatingEventArgs const& e) {
+        // (Typing on the phone's keyboard touches no window of Megler's: it keeps the screen saver away all the same.)
+        shell_.inputElsewhere();
         const winrt::Windows::UI::Text::Core::CoreTextRange range = e.Range();
         const int32_t size = int32_t(keyboardText_.size());
         const int32_t start = std::min(std::max(range.StartCaretPosition, 0), size);

@@ -658,15 +658,21 @@ void AppShell::watchInput() {
 void AppShell::updateScreenSaver() {
     if (!saver_ || stacks_.empty()) return;
     auto page = currentStack().pages.back();
-    // An app that drew its first picture while the saver was up has the screen now.
+    // An app whose window came in front while the saver was up (its first picture) has the screen now.
     const bool appWindow = page->showsAppWindow();
-    if (appWindow && saver_->shown()) saver_->dismiss("the app's own window is in front");
-    // On a phone, whenever one of Megler's own pages is in front and untouched: the phone may keep the screen on by its own
-    // setting (Lock screen > Screen times out after: Never), which Megler cannot read, and where the phone's timeout comes
-    // first the screen simply goes off. Asked only while Megler kept the display on, the saver never came over an idle
-    // Library on a phone set never to time out (the owner, 0.1.0.785, HP Elite x3). On a PC, only while Megler keeps the
-    // display on and its window is the one in front: otherwise the PC's own screen saver comes.
-    const bool eligible = windowVisible_ && !appWindow && (platform::isMobile() || (displayRequestActive_ && windowActive_));
+    if (appWindow && !saverOverApp_ && saver_->shown()) saver_->dismiss("the app's own window is in front");
+    saverOverApp_ = appWindow;
+    // On a phone, in every state of Megler's -- its own pages and an app's window alike -- once nothing has touched it for
+    // the time set: against the burn-in of an AMOLED screen (the owner, 2026-11-23: "make the saver come in any mode of
+    // Megler's"). The phone may keep the screen on by its own setting (Lock screen > Screen times out after: Never), which
+    // Megler cannot read; where the phone's timeout comes first the screen simply goes off. Asked only while Megler kept the
+    // display on and never over an app, the saver never came over an idle Library or an app left open on a phone set never
+    // to time out (0.1.0.785, HP Elite x3). Not over an app that keeps the screen on itself (a video playing, a game's
+    // FLAG_KEEP_SCREEN_ON): what it shows is meant to be looked at without a touch. On a PC, only over Megler's own pages,
+    // while Megler keeps the display on and its window is the one in front: otherwise the PC's own screen saver comes.
+    const bool appAwake = appWindow && DisplayHost::shared().appKeepsAwake();
+    if (appAwake && saver_->shown()) saver_->dismiss("the app keeps the screen on");
+    const bool eligible = windowVisible_ && (platform::isMobile() ? !appAwake : displayRequestActive_ && windowActive_ && !appWindow);
     saver_->poll(eligible, page->title());
 }
 
@@ -676,6 +682,10 @@ void AppShell::showScreenSaver(const std::string& why) {
 
 void AppShell::holdScreenSaver(bool hold) {
     if (saver_) saver_->holdForPicture(hold);
+}
+
+void AppShell::inputElsewhere() {
+    if (saver_) saver_->input();
 }
 
 void AppShell::flagActed(bool dismiss, const std::string& why) {

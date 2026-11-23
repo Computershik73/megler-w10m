@@ -9,9 +9,10 @@
 // tests awake.
 //
 // Any touch, key, mouse wheel or Back takes it away and leaves the screen as it was: the touch that does so goes no
-// further (the saver's layer keeps it until the finger is lifted). Never over a running app's own window: what an app shows
-// and how long it keeps the screen on are its own (an app that draws its first picture while the saver is up takes it
-// away). The flag ui-saver shows it at once (ui/UiShots.h).
+// further (the saver's layer keeps it until the finger is lifted). On a phone over a running app's own window too, once
+// nothing has touched it for the time set -- but not over an app that keeps the screen on itself (a video, a game), whose
+// picture is meant to be looked at untouched; an app whose window first comes in front while the saver is up takes it
+// away. On a PC never over an app's window. The flag ui-saver shows it at once (ui/UiShots.h).
 //
 // Light: the mark's visual is moved by an animation of Windows' compositor (Windows.UI.Composition), a stretch at a time
 // from edge to edge; the UI thread wakes only at each bounce, for the next stretch and the colour. Gone, nothing of it
