@@ -2638,6 +2638,7 @@ public class Main extends Activity {
         regionMembers();
         deviceContext();
         textRunShaper();
+        pathApproximate();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14129,6 +14130,35 @@ public class Main extends Activity {
             detail = "count " + count + ", x " + x0 + ".." + x2 + ", y " + y0 + ", advance " + advance + " (measured " + measured + "), ascent " +
                      ascent + ", descent " + descent + ", id " + id + ", font " + (font == null ? "null" : "there");
             return count == 3 && x0 == 10f && x2 > x0 && y0 == 20f && Math.abs(advance - measured) < 0.5f && ascent < 0 && descent > 0 && id != 0 && font != null;
+        });
+    }
+
+    /*
+     * Path.approximate as Android 8's: a curve from (0,0) to (1,1) cut within the error asked, its fractions from 0 to 1 never
+     * going back; two lines with a move between them, the move's point at the fraction the first ended; and the framework's
+     * PathInterpolator over such a curve. It answered an empty array, and AndroidX's PathInterpolatorCompat ended Google's
+     * Calculator.
+     */
+    private void pathApproximate() {
+        step("path-approximate", () -> {
+            android.graphics.Path curve = new android.graphics.Path();
+            curve.moveTo(0f, 0f);
+            curve.cubicTo(0.4f, 0f, 0.2f, 1f, 1f, 1f);
+            float[] a = curve.approximate(0.002f);
+            boolean ordered = a.length >= 9 && a.length % 3 == 0;
+            for (int i = 3; ordered && i < a.length; i += 3) ordered = a[i] >= a[i - 3];
+            boolean ends = a.length >= 6 && a[0] == 0f && a[1] == 0f && a[2] == 0f && a[a.length - 3] == 1f && a[a.length - 2] == 1f && a[a.length - 1] == 1f;
+            android.graphics.Path lines = new android.graphics.Path();
+            lines.moveTo(0f, 0f);
+            lines.lineTo(10f, 0f);
+            lines.moveTo(20f, 0f);
+            lines.lineTo(30f, 0f);
+            float[] b = lines.approximate(0.5f);
+            boolean moved = java.util.Arrays.equals(b, new float[] { 0f, 0f, 0f, 0.5f, 10f, 0f, 0.5f, 20f, 0f, 1f, 30f, 0f });
+            float half = new android.view.animation.PathInterpolator(curve).getInterpolation(0.5f);
+            detail = "curve " + a.length / 3 + " points, ordered " + ordered + ", ends " + ends + "; lines " + java.util.Arrays.toString(b) +
+                     "; interpolation at 0.5 " + half;
+            return ordered && ends && moved && half > 0f && half < 1f;
         });
     }
 

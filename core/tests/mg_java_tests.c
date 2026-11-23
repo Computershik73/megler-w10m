@@ -4847,6 +4847,8 @@ static int run_data(void)
                                          "device-context",
                                          /* And Android 12's TextRunShaper: a run shaped into positioned glyphs (Google's Calculator). */
                                          "text-run-shaper",
+                                         /* And Path.approximate and PathInterpolator over it (Google's Calculator's arrow). */
+                                         "path-approximate",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
