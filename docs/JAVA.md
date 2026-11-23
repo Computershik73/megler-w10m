@@ -5741,13 +5741,24 @@ stayed taken: the host gives a reservation back only whole ("186 MB of it
 unmapped by the app and kept until the rest goes"). A big reservation is made
 of pieces of a megabyte now (`mg_libc_mem.c`, "pieces"), and what the app
 unmaps of one goes back to the system at once, but for the megabyte that holds
-the library's end: each Chrome process costs its copy's 101 MB and no more.
+the library's end: each copy of libchrome.so costs its 101 MB and no more.
 Sharing a copy's read-only pages with the others' (95 MB of libchrome.so's 101)
 would save memory and not addresses: each copy's code reaches its own data at
 fixed distances from itself, so every copy needs its own 101 MB of addresses
 wherever its pages come from. The core test "one library in two of the app's
 processes" loads libt_dep.so into two scopes' ranges as Chrome's linker does,
 and checks each copy's data its own and what is left of each range.
+Under qemu (Chrome 158 with this change, five minutes from its start) the
+browser's range and each child's gave back 90 MB as Chrome's linker unmapped
+them ("mmap: 90 MB of a reservation (libchromium_android_linker.so's
+mappings) that the app unmapped are the system's again"), and a child that
+ended gave back 108 MB of mappings (what was left of its range, and its own)
+where it would have given back 198. Chrome started eight sandboxed children
+there, six at once at the most, with `--renderer-process-limit=1`: its
+renderer, and utility processes or spare renderers beside it, which Chrome
+asks for (`bindIsolatedService`) and Megler does not add to. Which is which
+is not in the log: the child's command line (`--type`) reaches it in a
+Bundle Megler does not see.
 
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
