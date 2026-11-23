@@ -1940,6 +1940,20 @@ datagram entry and once as a stream entry, as bionic gives them.
 `getnameinfo`, the `gethostby*` calls, `inet_pton`/`inet_ntop` (IPv6 written
 as bionic writes it), services and protocols by name are there too.
 
+libandroid's DNS queries (`<android/multinetwork.h>`, API 29), which Chrome
+asks its names through: `android_res_nquery` and `android_res_nsend` return a
+descriptor at once (on Android a socket to netd's `dnsproxyd`), readable once
+the answer is there; `android_res_nresult` reads the rcode and the raw answer
+from it and closes it; `android_res_cancel` closes it. The question is put to
+the same host resolver on a thread of the core's (eight at most), and its
+answer written as a DNS server's: the query's id and question, A or AAAA
+records of the addresses it gave (TTL 60 s: the host does not say the
+records' own), NXDOMAIN for a name it says does not exist, and for one that
+exists NOERROR with no records for every other type (HTTPS, SVCB, TXT: the
+host answers addresses only), SERVFAIL when it could not tell. A network is named by Android's handle (netId 100 over `0xcafed00d`,
+what `Network.getNetworkHandle` gives) or 0; `android_getaddrinfofornetwork`,
+`android_setsocknetwork` and `android_set/getprocnetwork` take the same.
+
 **Interfaces** are the host's (`GetAdaptersAddresses`) under the names an
 Android phone gives them: `lo`, `wlan0`, `eth0`, `rmnet0`, each with a link
 entry (`AF_PACKET`) and its addresses, as Linux's `getifaddrs` lists them;
