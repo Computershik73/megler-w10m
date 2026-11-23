@@ -38,12 +38,14 @@ static int g_no_config = -1;
 
 /* ANGLE's glGetString, under the layer's own (w_get_string); looked up again after this changes. */
 static const u8 *(*h_get_string)(u32 name);
+static void kept_forget(void);
 
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
     g_provider = resolve;
     g_no_config = -1;
     h_get_string = NULL;
+    kept_forget();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -1406,27 +1408,55 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
 /*
  * The app's contexts that live, by share group, for what their objects take (mg_egl_objects_memory): ANGLE counts a share
  * group's buffers, textures and renderbuffers once, asked of any context in it. Sixteen at most; more go uncounted.
+ * And by the textures they share (`textures`, for the images of textures ANGLE cannot copy, below): their share group's,
+ * or, for a context made with EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, the display's, whose textures every such context of
+ * it has -- as Chromium's command decoders' contexts are made.
  */
-static struct { EGLDisplay d; EGLContext ctx; u32 group; } g_live[16];
+#define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
+static struct { EGLDisplay d; EGLContext ctx; u32 group, textures; bool display_textures; } g_live[16];
 static u32 g_live_groups;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
-static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share)
+static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLint *attribs)
 {
-    u32 group = 0;
+    u32 group = 0, textures = 0;
+    bool display_textures = false;
     size_t i;
+    for (; attribs && attribs[0] != EGL_NONE; attribs += 2)
+        if (attribs[0] == EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE) display_textures = attribs[1] != 0;
     mg_lock_acquire(&g_live_lock);
     for (i = 0; share && i < MG_COUNT(g_live); i++)
-        if (g_live[i].ctx == share) group = g_live[i].group;
+        if (g_live[i].ctx == share) {
+            group = g_live[i].group;
+            textures = g_live[i].textures;
+        }
+    for (i = 0; display_textures && !textures && i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx && g_live[i].d == d && g_live[i].display_textures) textures = g_live[i].textures;
     if (!group) group = ++g_live_groups;
+    if (!textures) textures = display_textures ? ++g_live_groups : group;
     for (i = 0; i < MG_COUNT(g_live); i++)
         if (!g_live[i].ctx) {
             g_live[i].d = d;
             g_live[i].ctx = ctx;
             g_live[i].group = group;
+            g_live[i].textures = textures;
+            g_live[i].display_textures = display_textures;
             break;
         }
     mg_lock_release(&g_live_lock);
+}
+
+/* The textures a context of the app's shares (above): 0 for none known. */
+static u32 live_textures(EGLContext ctx)
+{
+    u32 textures = 0;
+    size_t i;
+    if (!ctx) return 0;
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx == ctx) textures = g_live[i].textures;
+    mg_lock_release(&g_live_lock);
+    return textures;
 }
 
 static void live_remove(EGLContext ctx)
@@ -1567,7 +1597,7 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         mg_note_once("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface, as ANGLE makes version 1 only "
                      "with one (every other version without)");
     if (!made) context_refused(share, attribs, &said);
-    else live_add(d, made, share);
+    else live_add(d, made, share, attribs);
     mg_trace("eglCreateContext -> %p", made);
     return made;
 }
@@ -1873,9 +1903,12 @@ static void turn_forget(EGLDisplay d);
  * which had every frame of its map's thread made current again after the other's turns -- where ANGLE ended it (package
  * 530).
  */
+static void kept_textures_gone(u32 textures);
+
 static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
 {
     fn_destroy_context real = A(fn_destroy_context, "eglDestroyContext");
+    u32 textures = live_textures(ctx);
     mg_trace("eglDestroyContext(%p)%s", ctx, ctx && turn_own_ctx() == ctx ? ", current here" : "");
     if (ctx && turn_own_ctx() == ctx) {
         static volatile i32 said;
@@ -1883,6 +1916,7 @@ static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
         g_eglMakeCurrent(d, NULL, NULL, NULL);
     }
     live_remove(ctx);
+    kept_textures_gone(textures);
     if (doom(d, ctx, true)) return 1;
     if (!real || !real(d, ctx)) return 0;
     turn_forget(d);
@@ -2707,6 +2741,8 @@ static const u8 *w_get_string(u32 name)
     return s;
 }
 
+static void kept_sweep(void);
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
@@ -2729,6 +2765,8 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
         surface_let_go(was_read);
         turn_bound(d, real_draw, real_read, ctx);
         if (ctx && gl_errors_wanted()) gl_debug_context(ctx);
+        /* (Textures whose EGL images are gone, of this context's textures, deleted now: below.) */
+        if (ctx) kept_sweep();
     } else {
         refused(wd || wr ? "eglMakeCurrent of a window surface on a view's window" : "eglMakeCurrent", &said);
     }
@@ -3293,12 +3331,307 @@ static void *g_eglGetNativeClientBufferANDROID(const void *buffer)
     return (u8 *)b + MG_AHB_ANWB_OFFSET;
 }
 
+/* ------------------------------------------ images of textures ANGLE cannot copy
+ *
+ * A texture that is an EGL image's source may be deleted while the image lives: the image keeps what it shows. Android's
+ * drivers keep the texture's memory for it; ANGLE copies the texture into a render target of the image's own as the texture
+ * goes ("orphaning": EGLImageD3D::copyToLocalRendertarget). A texture Direct3D cannot draw into has no render target to copy
+ * from: a block-compressed one, as the RGB ETC textures are that the layer gives ANGLE as BC1 (mg_gltex.c), RGBA8 ETC2 as
+ * DXT5, and an app's own S3TC ones. The copy fails -- Direct3D refuses the view asked of it, a "C++ exception" in d3d11.dll
+ * in the log, from TextureStorage11_2D::getRenderTarget -- and ANGLE deletes the texture all the same (Texture::onDestroy does
+ * not look at what orphaning said): the image is left with its source in freed memory, and destroying it reads there. Chrome
+ * 158 has a tab's thumbnail, an ETC1 picture (620x908, as ETC2's RGB8), in such a texture and makes an EGL image of it; it
+ * deleted the texture, the copy failed, and a third of a second later it ended in eglDestroyImageKHR, ANGLE's
+ * egl::Image::onDestroy reading 0xe5e5e5e5, the freed memory's fill (package 775, seconds into its first page).
+ *
+ * So an image of a texture whose level is block-compressed (asked of ANGLE as the image is made, with the texture bound for
+ * a moment, GL_ANGLE_get_tex_level_parameter; else what mg_gltex.c made of it) is kept here with its texture and the
+ * textures' share group (live_add). When the app deletes that texture while the image lives (glDeleteTextures in a context
+ * of that group, through mg_gltex.c), it is unbound from that context's units and left to the image: ANGLE deletes it once
+ * the image is destroyed -- at once, when the thread that destroys it has a context of that group current; else at the next
+ * make-current of one, or the next glDeleteTextures in one. Its name is the app's no more, though ANGLE gives it to nothing
+ * else meanwhile. And no image of such a texture is made a target (glEGLImageTargetTexture2DOES and the like): ANGLE over
+ * Direct3D cannot reach its render target either, and the target, made before that failed, held the image alive past
+ * eglDestroyImageKHR, to a deletion of its texture as above. Such a call is refused as ANGLE refuses an image it does not
+ * know (GL_INVALID_VALUE), and the target is left as it was.
+ */
+#define EGL_GL_TEXTURE_LEVEL_KHR 0x30BC
+
+typedef struct kept_source {
+    EGLDisplay d;
+    void *image;                       /* NULL: a free entry */
+    u32 textures;                      /* the textures its source is among (live_textures) */
+    u32 texture;                       /* its source */
+    bool deleted;                      /* deleted by the app: ANGLE deletes it once no image of it is left */
+} kept_source;
+static kept_source g_kept[64];
+static struct { u32 textures, texture; } g_kept_later[64];    /* their images gone: deleted in a context of theirs */
+static volatile i32 g_nkept, g_nkept_later;                     /* read without the lock: 0, nothing to do */
+static mg_lock g_kept_lock = MG_LOCK_INIT;
+
+/* Whether a level of a 2D texture of the textures current here is block-compressed, which Direct3D cannot draw into. */
+static bool level_compressed(u32 texture, EGLint level)
+{
+    enum { TEXTURE_2D = 0x0DE1, TEXTURE_BINDING_2D = 0x8069, TEXTURE_COMPRESSED = 0x86A1 };
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    const char *ext = get_string ? (const char *)get_string(GL_EXTENSIONS) : NULL;
+    int was = 0, compressed = 0;
+    /* (Asked only where the context has the extension, so that the app's context is left with no error of the layer's.) */
+    if (get && bind && level_param && has_ext(ext, "GL_ANGLE_get_tex_level_parameter")) {
+        get(TEXTURE_BINDING_2D, &was);
+        bind(TEXTURE_2D, texture);
+        level_param(TEXTURE_2D, level, TEXTURE_COMPRESSED, &compressed);
+        bind(TEXTURE_2D, (u32)was);
+        return compressed != 0;
+    }
+    return mg_gltex_block_compressed(texture);
+}
+
+/* An image of a texture made: kept, when that texture is one ANGLE cannot copy for it. In the turn of the calling thread. */
+static void kept_image_gone(EGLDisplay d, void *image);
+static void kept_image_made(EGLDisplay d, EGLContext ctx, u32 texture, const EGLint *attribs, void *image)
+{
+    EGLint level = 0;
+    u32 textures;
+    size_t i;
+    if (mg_egl_is_mesa()) return;
+    /* (An entry of the same handle is of an image destroyed some way not seen here: ANGLE gives a destroyed image's handle again.) */
+    kept_image_gone(d, image);
+    for (; attribs && attribs[0] != EGL_NONE; attribs += 2)
+        if (attribs[0] == EGL_GL_TEXTURE_LEVEL_KHR) level = attribs[1];
+    textures = live_textures(ctx);
+    if (!textures || textures != live_textures(t_turn.ctx) || !level_compressed(texture, level)) return;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < MG_COUNT(g_kept) && g_kept[i].image; i++) {}
+    if (i < MG_COUNT(g_kept)) {
+        g_kept[i].d = d;
+        g_kept[i].image = image;
+        g_kept[i].textures = textures;
+        g_kept[i].texture = texture;
+        g_kept[i].deleted = false;
+        mg_atomic_add(&g_nkept, 1);
+    }
+    mg_lock_release(&g_kept_lock);
+    if (i == MG_COUNT(g_kept))
+        mg_note_once("egl: more than %d EGL images of block-compressed textures at once: the next ones' textures are deleted as ANGLE deletes them",
+                     (int)MG_COUNT(g_kept));
+    else
+        mg_note_once("egl: an EGL image of a block-compressed texture, which ANGLE cannot copy for the image: the texture is deleted once the image is");
+}
+
+/* An image destroyed (or found gone): its entry let go of, and its texture, deleted by the app, left for a context of its textures. */
+static void kept_image_gone(EGLDisplay d, void *image)
+{
+    size_t i, j;
+    if (!g_nkept || !image) return;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < MG_COUNT(g_kept); i++) {
+        kept_source e = g_kept[i];
+        bool other = false;
+        if (e.image != image || e.d != d) continue;
+        g_kept[i].image = NULL;
+        mg_atomic_add(&g_nkept, -1);
+        for (j = 0; e.deleted && j < MG_COUNT(g_kept); j++)
+            if (g_kept[j].image && g_kept[j].textures == e.textures && g_kept[j].texture == e.texture) other = true;
+        if (e.deleted && !other && g_nkept_later < (i32)MG_COUNT(g_kept_later)) {
+            g_kept_later[g_nkept_later].textures = e.textures;
+            g_kept_later[g_nkept_later].texture = e.texture;
+            mg_atomic_add(&g_nkept_later, 1);
+        }
+    }
+    mg_lock_release(&g_kept_lock);
+}
+
+/* With a context current here, in its turn: the textures of its textures whose images are gone, deleted by ANGLE now. */
+static void kept_sweep(void)
+{
+    typedef void (*fn_delete)(i32, const u32 *);
+    fn_delete del;
+    u32 names[MG_COUNT(g_kept_later)], textures;
+    int i, n = 0;
+    if (!g_nkept_later || !(textures = live_textures(t_turn.ctx))) return;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < g_nkept_later;) {
+        if (g_kept_later[i].textures == textures) {
+            names[n++] = g_kept_later[i].texture;
+            g_kept_later[i] = g_kept_later[g_nkept_later - 1];
+            mg_atomic_add(&g_nkept_later, -1);
+        } else {
+            i++;
+        }
+    }
+    mg_lock_release(&g_kept_lock);
+    del = A(fn_delete, "glDeleteTextures");
+    if (n && del) del(n, names);
+}
+
+/* A texture deleted by the app, kept for its image: unbound from every unit of the context current here, as deleting it would. */
+static void kept_unbind(u32 texture)
+{
+    enum { TEXTURE_2D = 0x0DE1, TEXTURE_BINDING_2D = 0x8069, ACTIVE_TEXTURE = 0x84E0, TEXTURE0 = 0x84C0, MAX_COMBINED_UNITS = 0x8B4D };
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_active)(u32);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_active active = A(fn_active, "glActiveTexture");
+    int units = 0, was = TEXTURE0, bound, u;
+    if (!get || !bind || !active) return;
+    get(MAX_COMBINED_UNITS, &units);
+    get(ACTIVE_TEXTURE, &was);
+    for (u = 0; u < units && u < 96; u++) {
+        bound = 0;
+        active(TEXTURE0 + (u32)u);
+        get(TEXTURE_BINDING_2D, &bound);
+        if ((u32)bound == texture) bind(TEXTURE_2D, 0);
+    }
+    active((u32)was);
+}
+
+/*
+ * A context destroyed whose textures no live context has any more: ANGLE deletes them with it. Those left for a context of
+ * theirs need none now; an image still kept of one of them is left with its texture gone as ANGLE leaves it (said).
+ */
+static void kept_textures_gone(u32 textures)
+{
+    size_t i;
+    int left = 0;
+    if (!textures || (!g_nkept && !g_nkept_later)) return;
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx && g_live[i].textures == textures) textures = 0;
+    mg_lock_release(&g_live_lock);
+    if (!textures) return;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < (size_t)g_nkept_later;) {
+        if (g_kept_later[i].textures == textures) {
+            g_kept_later[i] = g_kept_later[g_nkept_later - 1];
+            mg_atomic_add(&g_nkept_later, -1);
+        } else {
+            i++;
+        }
+    }
+    for (i = 0; i < MG_COUNT(g_kept); i++)
+        if (g_kept[i].image && g_kept[i].textures == textures) left++;
+    mg_lock_release(&g_kept_lock);
+    if (left)
+        mg_note_once("egl: the last context of textures that EGL images of block-compressed ones are made of was destroyed before the images: "
+                     "ANGLE deletes those textures with it");
+}
+
+bool mg_egl_sources_kept(void) { return g_nkept || g_nkept_later; }
+
+i32 mg_egl_sources_deleting(i32 n, const u32 *names, u32 *out)
+{
+    u32 textures = live_textures(t_turn.ctx);
+    i32 i, m = 0;
+    size_t j;
+    for (i = 0; i < n; i++) {
+        bool keep = false;
+        mg_lock_acquire(&g_kept_lock);
+        for (j = 0; textures && names[i] && j < MG_COUNT(g_kept); j++)
+            if (g_kept[j].image && g_kept[j].textures == textures && g_kept[j].texture == names[i] && !g_kept[j].deleted) {
+                g_kept[j].deleted = true;
+                keep = true;
+            }
+        mg_lock_release(&g_kept_lock);
+        if (keep) kept_unbind(names[i]);
+        else out[m++] = names[i];
+    }
+    if (m < n) mg_note_once("egl: a block-compressed texture that an EGL image is made of was deleted while the image lives: deleted once the image is destroyed");
+    kept_sweep();
+    return m;
+}
+
+int mg_egl_sources_count(int *later)
+{
+    if (later) *later = g_nkept_later;
+    return g_nkept;
+}
+
+/* Whether an image is one of those, of the display current here: made a target, refused. */
+static bool kept_image(void *image)
+{
+    size_t i;
+    bool found = false;
+    if (!g_nkept || !image) return false;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < MG_COUNT(g_kept); i++)
+        if (g_kept[i].image == image && g_kept[i].d == t_turn.dpy) found = true;
+    mg_lock_release(&g_kept_lock);
+    if (found) mg_note_once("egl: an EGL image of a block-compressed texture made a target: refused (GL_INVALID_VALUE), as ANGLE over Direct3D cannot draw from it");
+    return found;
+}
+
+typedef void (*fn_image_target)(u32, void *);
+typedef void (*fn_image_target_attribs)(u32, void *, const i32 *);
+static fn_image_target h_image_target_2d, h_image_target_renderbuffer;
+static fn_image_target_attribs h_image_target_storage;
+static void w_image_target_2d(u32 target, void *image)
+{
+    if (h_image_target_2d) h_image_target_2d(target, kept_image(image) ? NULL : image);
+}
+static void w_image_target_renderbuffer(u32 target, void *image)
+{
+    if (h_image_target_renderbuffer) h_image_target_renderbuffer(target, kept_image(image) ? NULL : image);
+}
+static void w_image_target_storage(u32 target, void *image, const i32 *attribs)
+{
+    if (h_image_target_storage) h_image_target_storage(target, kept_image(image) ? NULL : image, attribs);
+}
+
+/* Another OpenGL ES given (mg_egl_set_provider, the tests): nothing of the last one's kept. */
+static void kept_forget(void)
+{
+    mg_lock_acquire(&g_kept_lock);
+    memset(g_kept, 0, sizeof(g_kept));
+    g_nkept = g_nkept_later = 0;
+    h_image_target_2d = h_image_target_renderbuffer = NULL;
+    h_image_target_storage = NULL;
+    mg_lock_release(&g_kept_lock);
+}
+
+/* The functions of OpenGL ES that make a target of an EGL image: wrapped (above); `host` itself for any other. */
+static void *image_target_wrap(const char *name, void *host)
+{
+    static const struct { const char *name; void *wrapper; void **host; } k[] = {
+        { "glEGLImageTargetTexture2DOES", (void *)w_image_target_2d, (void **)&h_image_target_2d },
+        { "glEGLImageTargetRenderbufferStorageOES", (void *)w_image_target_renderbuffer, (void **)&h_image_target_renderbuffer },
+        { "glEGLImageTargetTexStorageEXT", (void *)w_image_target_storage, (void **)&h_image_target_storage },
+    };
+    size_t i;
+    if (!host) return NULL;
+    for (i = 0; i < MG_COUNT(k); i++)
+        if (!strcmp(k[i].name, name)) {
+            if (!*k[i].host) *k[i].host = host;
+            return *k[i].host == host ? k[i].wrapper : host;
+        }
+    return host;
+}
+
+typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
+
+static EGLBoolean g_eglDestroyImageKHR(EGLDisplay d, void *image)
+{
+    fn_destroy_image real = A(fn_destroy_image, "eglDestroyImageKHR");
+    EGLBoolean ok = real ? real(d, image) : 0;
+    if (ok && g_nkept) {
+        kept_image_gone(d, image);
+        kept_sweep();
+    }
+    return ok;
+}
+
 static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs)
 {
     fn_create_image real = A(fn_create_image, "eglCreateImageKHR");
+    void *image;
     if (target == EGL_NATIVE_BUFFER_ANDROID) {
         mg_ahb *b = mg_ahb_of_client_buffer(buffer);
-        void *image;
         if (!ours(d)) {
             g_error = EGL_BAD_DISPLAY;
             return NULL;
@@ -3311,7 +3644,9 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
         if (!image) g_error = EGL_BAD_ALLOC;
         return image;
     }
-    return real ? real(d, ctx, target, buffer, attribs) : NULL;
+    image = real ? real(d, ctx, target, buffer, attribs) : NULL;
+    if (image && target == EGL_GL_TEXTURE_2D_KHR) kept_image_made(d, ctx, (u32)(mg_addr)buffer, attribs, image);
+    return image;
 }
 
 /* ------------------------------------------------------------- fence syncs
@@ -3524,6 +3859,7 @@ static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglQueryString", g_eglQueryString),
     MG_WRAP("eglGetNativeClientBufferANDROID", g_eglGetNativeClientBufferANDROID),
     MG_WRAP("eglCreateImageKHR", g_eglCreateImageKHR),
+    MG_WRAP("eglDestroyImageKHR", g_eglDestroyImageKHR),
     MG_WRAP("eglCreateSyncKHR", g_eglCreateSyncKHR),
     MG_WRAP("eglDestroySyncKHR", g_eglDestroySyncKHR),
     MG_WRAP("eglClientWaitSyncKHR", g_eglClientWaitSyncKHR),
@@ -3585,7 +3921,7 @@ static void *resolve(const char *name)
         return *g_adapters[i].host ? g_adapters[i].wrapper : NULL;
     }
 #endif
-    return mg_gltex_wrap(name, angle(name));
+    return mg_gltex_wrap(name, image_target_wrap(name, angle(name)));
 }
 
 /* ------------------------------------------------- tracing the app's GL calls
@@ -3789,7 +4125,7 @@ void *mg_egl_host(const char *name)
         told = true;
         mg_gltex_set_host(angle);
     }
-    return turn_thunk(mg_gltex_wrap(name, angle(name)), true);
+    return turn_thunk(mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
 }
 
 u32 mg_egl_device_removed(void) { return mg_host_d3d11_removed_reason(g_d3d_device); }

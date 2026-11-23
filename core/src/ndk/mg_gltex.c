@@ -1420,7 +1420,23 @@ static void w_delete_textures(i32 n, const u32 *names)
             if (T.array[u] == names[i]) T.array[u] = 0;
         }
     }
+    /* A block-compressed texture an EGL image is made of is deleted when the image is (mg_egl.c): ANGLE cannot copy it for the image. */
+    if (names && n > 0 && mg_egl_sources_kept()) {
+        u32 some[16], *now = n <= 16 ? some : (u32 *)malloc(sizeof(u32) * (size_t)n);
+        if (now) {
+            i32 m = mg_egl_sources_deleting(n, names, now);
+            if (m > 0) h_delete_textures(m, now);
+            if (now != some) free(now);
+            return;
+        }
+    }
     h_delete_textures(n, names);
+}
+
+bool mg_gltex_block_compressed(u32 name)
+{
+    tex_info *t = info_of(name);
+    return (t && t->state == S_PACKED) || (name < MG_COUNT(g_etc) && (g_etc[name] == 1 || g_etc[name] == 3));
 }
 
 static void w_generate_mipmap(u32 target)

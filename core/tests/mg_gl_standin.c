@@ -42,6 +42,7 @@ static bool held(const sb_surface *s) { return s && s->km == 1; }
 typedef struct sb_store {
     int w, h, refs;
     u8 *px;
+    bool compressed;                   /* block-compressed (glCompressedTexImage2D): Direct3D cannot draw into it */
 } sb_store;
 
 typedef struct sb_image {
@@ -824,6 +825,13 @@ static MG_GLAPI void g_DeleteTextures(i32 n, const u32 *names)
     mg_lock_acquire(&g_lock);
     for (i = 0; i < n; i++)
         if (names[i] && names[i] < MAX_OBJECTS) {
+            sb_store *s = S.textures[names[i]].store;
+            /* An EGL image of it lives: ANGLE over Direct3D copies the texture for the image, which it cannot do from a
+               block-compressed one; it says so and deletes the texture all the same, the image's source left freed. */
+            if (s && s->compressed && s->refs > 1) {
+                g_error(GL_INVALID_OPERATION);
+                S.stats.orphans_failed++;
+            }
             S.textures[names[i]].alive = false;
             store_release(S.textures[names[i]].store);
             S.textures[names[i]].store = NULL;
@@ -931,6 +939,42 @@ static MG_GLAPI void g_TexSubImage2D(u32 target, i32 level, i32 x, i32 y, i32 w,
     }
     store_put(S.textures[t].store, x, y, w, h, format, type, (const u8 *)pixels);
 }
+/* A block-compressed level: its pixels are not decoded here (they read as nothing), the store is marked so. */
+static MG_GLAPI void g_CompressedTexImage2D(u32 target, i32 level, u32 internal, i32 w, i32 h, i32 border, i32 size, const void *data)
+{
+    u32 t = t_ctx ? t_ctx->texture : 0;
+    sb_store *s;
+    (void)target; (void)level; (void)internal; (void)border; (void)size; (void)data;
+    if (!t || t >= MAX_OBJECTS || w <= 0 || h <= 0) {
+        g_error(GL_INVALID_OPERATION);
+        return;
+    }
+    s = (sb_store *)calloc(1, sizeof(*s));
+    s->w = w;
+    s->h = h;
+    s->refs = 1;
+    s->px = (u8 *)calloc((size_t)w * (size_t)h, 4);
+    s->compressed = true;
+    mg_lock_acquire(&g_lock);
+    store_release(S.textures[t].store);
+    S.textures[t].store = s;
+    S.textures[t].w = w;
+    S.textures[t].h = h;
+    mg_lock_release(&g_lock);
+}
+/* GL_ANGLE_get_tex_level_parameter's, for GL_TEXTURE_COMPRESSED alone (the core asks it of an EGL image's texture). */
+static MG_GLAPI void g_GetTexLevelParameteriv(u32 target, i32 level, u32 pname, i32 *v)
+{
+    u32 t = t_ctx ? t_ctx->texture : 0;
+    (void)target; (void)level;
+    if (pname != 0x86A1) {
+        g_error(GL_INVALID_ENUM);
+        return;
+    }
+    mg_lock_acquire(&g_lock);
+    *v = t && t < MAX_OBJECTS && S.textures[t].store && S.textures[t].store->compressed;
+    mg_lock_release(&g_lock);
+}
 
 /* EGL images of textures (EGL_KHR_gl_texture_2D_image): the texture's pixels, which a texture made of the image shares. */
 static void *g_image_display;
@@ -966,8 +1010,9 @@ static MG_GLAPI void g_EGLImageTargetTexture2DOES(u32 target, void *image)
     sb_image *im = (sb_image *)image;
     u32 t = t_ctx ? t_ctx->texture : 0;
     (void)target;
+    /* (No image: ANGLE's validation refuses one it does not know with GL_INVALID_VALUE.) */
     if (!im || !t || t >= MAX_OBJECTS) {
-        g_error(GL_INVALID_OPERATION);
+        g_error(!im ? GL_INVALID_VALUE : GL_INVALID_OPERATION);
         return;
     }
     mg_lock_acquire(&g_lock);
@@ -977,6 +1022,9 @@ static MG_GLAPI void g_EGLImageTargetTexture2DOES(u32 target, void *image)
     S.textures[t].w = im->store->w;
     S.textures[t].h = im->store->h;
     mg_lock_release(&g_lock);
+    /* An image of a block-compressed texture: ANGLE over Direct3D makes the target, holding the image, and then fails to reach
+       the image's render target. */
+    if (im->store->compressed) g_error(GL_INVALID_OPERATION);
 }
 
 /* Framebuffer objects with a texture for their colour: drawn into by glClear and read by glReadPixels. */
@@ -1255,7 +1303,8 @@ static MG_GLAPI u32 g_GetError(void)
  */
 static const char *extensions(void)
 {
-    return S.bgra ? "GL_EXT_read_format_bgra GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image" : "GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image";
+    return S.bgra ? "GL_EXT_read_format_bgra GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image GL_ANGLE_get_tex_level_parameter"
+                  : "GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image GL_ANGLE_get_tex_level_parameter";
 }
 
 static MG_GLAPI const u8 *g_GetString(u32 name)
@@ -1489,6 +1538,7 @@ void *mg_gl_standin(const char *name)
         { "glReadPixels", (void *)g_ReadPixels }, { "glGetError", (void *)g_GetError }, { "glGetString", (void *)g_GetString },
         { "glGetIntegerv", (void *)g_GetIntegerv }, { "glGetFloatv", (void *)g_GetFloatv },
         { "glTexSubImage2D", (void *)g_TexSubImage2D }, { "eglCreateImageKHR", (void *)e_CreateImage },
+        { "glCompressedTexImage2D", (void *)g_CompressedTexImage2D }, { "glGetTexLevelParameterivANGLE", (void *)g_GetTexLevelParameteriv },
         { "eglDestroyImageKHR", (void *)e_DestroyImage }, { "glEGLImageTargetTexture2DOES", (void *)g_EGLImageTargetTexture2DOES },
         { "glGenFramebuffers", (void *)g_GenFramebuffers }, { "glFramebufferTexture2D", (void *)g_FramebufferTexture2D },
         { "glCheckFramebufferStatus", (void *)g_CheckFramebufferStatus },

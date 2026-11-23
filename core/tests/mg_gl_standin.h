@@ -14,7 +14,11 @@
  * glTexSubImage2D of RGBA, RGB, the packed 5-6-5, 4-4-4-4 and 5-5-5-1, and the formats of one and two bytes: alpha, luminance,
  * luminance and alpha, red, red and green); an EGL image of a texture (EGL_KHR_gl_texture_2D_image, which its EGL lists)
  * shares them with a texture made of it (glEGLImageTargetTexture2DOES); a framebuffer object with a texture for its colour
- * is what glClear fills and glReadPixels reads. Anything it does not have is "no such function".
+ * is what glClear fills and glReadPixels reads. A block-compressed level (glCompressedTexImage2D) is kept as nothing but
+ * its size, and said to be compressed (glGetTexLevelParameterivANGLE, GL_TEXTURE_COMPRESSED); as with ANGLE over Direct3D,
+ * which cannot draw into one, such a texture deleted while an EGL image of it lives gives an error (and is counted: ANGLE
+ * leaves the image's source freed then), and a texture made of such an image is made and gives one. Anything it does not
+ * have is "no such function".
  */
 #ifndef MG_GL_STANDIN_H
 #define MG_GL_STANDIN_H
@@ -51,6 +55,8 @@ typedef struct mg_gl_standin_stats {
     i32 makes;                         /* eglMakeCurrent calls */
     i32 overlaps;                      /* glClear calls that came while another thread's was still in the stand-in */
     i32 stale;                         /* glClear calls of a context other than the one any thread made current last */
+    i32 orphans_failed;                /* block-compressed textures deleted while an EGL image of them lived: ANGLE over
+                                          Direct3D cannot copy one for the image, says so, and leaves the image's source freed */
 } mg_gl_standin_stats;
 void mg_gl_standin_stats_get(mg_gl_standin_stats *out);
 /*

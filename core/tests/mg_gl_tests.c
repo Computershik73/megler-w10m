@@ -707,6 +707,123 @@ static void test_hardware_buffers(void)
 }
 
 /*
+ * EGL images of block-compressed textures (mg_egl.c, "images of textures ANGLE cannot copy"), as Chrome 158 makes one of a
+ * tab's thumbnail, through the core's EGL and OpenGL ES, over the stand-in, which plays ANGLE over Direct3D there: deleting
+ * such a texture while an image of it lives fails ANGLE's copy of it for the image (an error, and orphans_failed: the image
+ * left with its source freed, where Chrome ended in eglDestroyImageKHR, package 775), and a target of such an image is made
+ * and fails. In a context of no surface: an S3TC texture, an EGL image of it made with the context current, kept by the core;
+ * a target of it refused (GL_INVALID_VALUE); the texture deleted with no error and nothing failed, still a texture to the
+ * stand-in, as the core keeps it for the image; the image destroyed, and the texture deleted then. An image destroyed with
+ * no context current: its texture deleted at the next make-current of its context. An RGBA8 texture's image is not kept.
+ */
+static void test_compressed_images(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void *(*image_fn)(void *, void *, unsigned, void *, const int *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*tex_image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef u8 (*is_fn)(u32);
+    typedef u32 (*error_fn)(void);
+    typedef void (*target_fn)(u32, void *);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    image_fn create_image = (image_fn)mg_egl_resolve("eglCreateImageKHR");
+    destroy_fn destroy_image = (destroy_fn)mg_egl_resolve("eglDestroyImageKHR");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    tex_image_fn tex_image = (tex_image_fn)mg_egl_resolve("glTexImage2D");
+    is_fn is_texture = (is_fn)mg_egl_resolve("glIsTexture");
+    error_fn get_error = (error_fn)mg_egl_resolve("glGetError");
+    target_fn target = (target_fn)mg_egl_resolve("glEGLImageTargetTexture2DOES");
+    static const int es2[] = { 0x3098, 2, 0x3038 }, preserved[] = { 0x30D2, 1, 0x3038 };
+    static const u8 blocks[32] = { 1, 2, 3, 4, 5, 6, 7, 8 }, rgba[64] = { 9 };
+    mg_gl_standin_stats before, after;
+    void *d, *ctx, *image;
+    u32 tex = 0, tex2 = 0, e, e_target;
+    int major = 0, minor = 0, later = -1, kept;
+    bool alive, gone;
+    say("EGL images of block-compressed textures (a tab's thumbnail in Chrome): the texture deleted once the image is");
+    CHECK(get_display && initialize && create && make && destroy_ctx && create_image && destroy_image && gen && del && bind && compressed && tex_image &&
+          is_texture && get_error && target);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !create_image || !destroy_image || !gen || !del || !bind || !compressed ||
+        !tex_image || !is_texture || !get_error || !target)
+        return;
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx) return;
+    while (get_error()) {}
+    mg_gl_standin_stats_get(&before);
+    /* Chrome's order: the texture deleted while the image lives, the image destroyed after. */
+    gen(1, &tex);
+    bind(0x0DE1, tex);
+    compressed(0x0DE1, 0, 0x83F0 /* GL_COMPRESSED_RGB_S3TC_DXT1_EXT */, 8, 8, 0, (i32)sizeof(blocks), blocks);
+    image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex, preserved);
+    kept = mg_egl_sources_count(&later);
+    CHECK(image && kept == 1 && later == 0);
+    gen(1, &tex2);
+    bind(0x0DE1, tex2);
+    target(0x0DE1, image);
+    e_target = get_error();
+    CHECK_HEX(e_target, 0x0501);
+    del(1, &tex2);
+    bind(0x0DE1, tex);
+    del(1, &tex);
+    e = get_error();
+    alive = is_texture(tex) != 0;
+    mg_gl_standin_stats_get(&after);
+    CHECK_HEX(e, 0);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    CHECK(alive);
+    CHECK(image && destroy_image(d, image));
+    gone = !is_texture(tex);
+    kept = mg_egl_sources_count(&later);
+    CHECK(gone && kept == 0 && later == 0);
+    say("  an S3TC texture's image: a target of it 0x%x, the texture deleted while it lives 0x%x (%s), the image destroyed: the texture %s",
+        (unsigned)e_target, (unsigned)e, alive ? "kept for it" : "NOT kept for it", gone ? "deleted" : "NOT deleted");
+    /* The image destroyed with no context current: its texture deleted at the next make-current of its context. */
+    gen(1, &tex);
+    bind(0x0DE1, tex);
+    compressed(0x0DE1, 0, 0x83F0, 8, 8, 0, (i32)sizeof(blocks), blocks);
+    image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex, preserved);
+    del(1, &tex);
+    make(d, NULL, NULL, NULL);
+    CHECK(image && destroy_image(d, image));
+    kept = mg_egl_sources_count(&later);
+    CHECK(kept == 0 && later == 1);
+    CHECK(make(d, NULL, NULL, ctx));
+    kept = mg_egl_sources_count(&later);
+    CHECK(later == 0 && !is_texture(tex));
+    /* An RGBA8 texture's image: ANGLE's to copy as its texture goes. */
+    gen(1, &tex);
+    bind(0x0DE1, tex);
+    tex_image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, rgba);
+    image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex, preserved);
+    kept = mg_egl_sources_count(&later);
+    CHECK(image && kept == 0);
+    del(1, &tex);
+    CHECK(!is_texture(tex) && get_error() == 0);
+    if (image) destroy_image(d, image);
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+}
+
+/*
  * The stand-in's textures of one and two bytes a pixel (GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA), read through a
  * framebuffer object as OpenGL samples them: alpha alone over black, luminance as grey, rows as the unpack alignment lays
  * them out. (It took every format but RGBA for three bytes a pixel and read past the end of what it was given: LocalSend's
@@ -2024,6 +2141,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();
+    test_compressed_images();
     test_texture_formats();
     test_webview_display();
     mg_egl_webview_own_display(false);

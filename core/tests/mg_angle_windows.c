@@ -16,7 +16,9 @@
  * its pixels checked, and written as <scratch>/gles1-<level>-<scene>.bmp. At 9_3 the version-1 context must be of version
  * 1 (no fallback to 2: mg_egl.c, es1_on_es2) and ANGLE's renderer must say level_9_3. And a pbuffer's texture shared by its
  * handle, as the WebView's draw functor hands its pictures to the shell, at either level (gl1_shared); and the pbuffer's
- * next frames after the shell's copy, its keyed mutex let go of and taken back (gl1_taken_back).
+ * next frames after the shell's copy, its keyed mutex let go of and taken back (gl1_taken_back). And an EGL image of a
+ * block-compressed texture, as Chrome makes of a tab's thumbnail, its texture deleted while it lives and the image destroyed
+ * after, in a context of OpenGL ES 3 (2 at 9_3) of its own (gl1_compressed_image).
  *
  * And, given a Mesa mode, the app's setting Graphics set to Mesa's freedreno where it cannot be had (megler_run_config.gles,
  * mg_egl.c's mesa_load), before anything of OpenGL ES is loaded: "mesa-missing", its DLLs not in the package (the scratch
@@ -1393,6 +1395,153 @@ static void gl1_taken_back(gl1_run *r, void *d, void *pb)
     gl1_end(r);
 }
 
+/*
+ * An EGL image of a texture Direct3D cannot draw into, as Chrome 158 makes of a tab's thumbnail -- an ETC1 picture, which a
+ * context of OpenGL ES 3 has as ETC2's RGB8 and the core gives ANGLE as BC1 (mg_gltex.c) -- in a context of no surface: the
+ * texture uploaded and an EGL image made of it with the context current (EGL_GL_TEXTURE_2D_KHR, as Chromium's EGLImageBacking
+ * does), its level block-compressed (where the ETC one is not, an S3TC one, the same to Direct3D). A target of the image is
+ * refused (GL_INVALID_VALUE): ANGLE cannot draw from it. Then Chrome's order: the texture deleted while the image lives -- with
+ * no error, where ANGLE's copy of it for the image failed and said so, and left the image's source in freed memory -- its name
+ * not given again; and the image destroyed, where Chrome ended (package 775): the texture deleted then, its name given again.
+ * The image destroyed with no context of its textures current: the texture deleted at the next make-current of one. The
+ * other order, the image destroyed first: the texture deleted at once. And an image of an RGBA8 texture is left to ANGLE,
+ * which copies that texture as it goes, with no error.
+ */
+static void gl1_compressed_image(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_GL_TEXTURE_2D_KHR_ = 0x30B1, EGL_IMAGE_PRESERVED_KHR_ = 0x30D2,
+           GL_EXTENSIONS_ = 0x1F03, GL_COMPRESSED_RGB8_ETC2_ = 0x9274, GL_COMPRESSED_RGB_S3TC_DXT1_ = 0x83F0, GL_TEXTURE_COMPRESSED_ = 0x86A1,
+           GL_INVALID_VALUE_ = 0x0501, S = 8 };
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void *(*fn_create_image)(void *, void *, unsigned, void *, const int *);
+    typedef void (*fn_compressed)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*fn_target)(u32, void *);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_create_image create_image = (fn_create_image)mg_egl_host("eglCreateImageKHR");
+    fn_destroy destroy_image = (fn_destroy)mg_egl_host("eglDestroyImageKHR");
+    fn_compressed compressed = (fn_compressed)mg_egl_host("glCompressedTexImage2D");
+    fn_target target = (fn_target)mg_egl_host("glEGLImageTargetTexture2DOES");
+    fn_level_param level_param = (fn_level_param)mg_egl_host("glGetTexLevelParameterivANGLE");
+    static const int preserved[] = { EGL_IMAGE_PRESERVED_KHR_, 1, EGL_NONE_ };
+    const int version[] = { EGL_CONTEXT_CLIENT_VERSION_, level_9_3 ? 2 : 3, EGL_NONE_ };
+    const gl1 *f = r->f;
+    u8 blocks[(S / 4) * (S / 4) * 8], rgba[S * S * 4];
+    const char *ext, *as = "ETC2's RGB8";
+    u32 format = GL_COMPRESSED_RGB8_ETC2_, tex = 0, tex2 = 0, probe = 0, e;
+    void *ctx, *image;
+    int i, is_compressed = 0, kept, later = 0;
+    bool current;
+    char what[200];
+    snprintf(r->scene, sizeof(r->scene), "an image of a BC1 texture");
+    if (!(create && make_current && destroy_context && create_image && destroy_image && compressed && target && level_param)) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        return;
+    }
+    for (i = 0; i < (int)sizeof(blocks); i++) blocks[i] = (u8)(i * 37 + 11);
+    for (i = 0; i < (int)sizeof(rgba); i++) rgba[i] = (u8)(i * 13);
+    ctx = create(d, NULL, NULL, version);
+    current = ctx && make_current(d, NULL, NULL, ctx);
+    gl1_check(r, current, "no context of OpenGL ES with no surface made current");
+    if (!current) goto back;
+    ext = (const char *)f->GetString(GL_EXTENSIONS_);
+    gl1_check(r, ext && strstr(ext, "GL_ANGLE_get_tex_level_parameter"), "ANGLE does not name GL_ANGLE_get_tex_level_parameter");
+    while (f->GetError()) {}
+    /* The thumbnail's texture: ETC2's RGB8, block-compressed in ANGLE where the core gives it BC1 (GL_ANGLE_lossy_etc_decode). */
+    for (i = 0; i < 2 && !is_compressed; i++) {
+        if (i) {
+            f->DeleteTextures(1, &tex);
+            while (f->GetError()) {}
+            format = GL_COMPRESSED_RGB_S3TC_DXT1_;
+            as = "S3TC's DXT1 (the ETC one went to ANGLE as ETC, which ANGLE decodes to RGBA8)";
+        }
+        f->GenTextures(1, &tex);
+        f->BindTexture(GL_TEXTURE_2D_, tex);
+        compressed(GL_TEXTURE_2D_, 0, format, S, S, 0, (i32)sizeof(blocks), blocks);
+        level_param(GL_TEXTURE_2D_, 0, GL_TEXTURE_COMPRESSED_, &is_compressed);
+    }
+    e = f->GetError();
+    gl1_say(r, "  an %dx%d texture of %s: %s in ANGLE, glGetError 0x%x", S, S, as, is_compressed ? "block-compressed" : "NOT block-compressed", (unsigned)e);
+    gl1_check(r, is_compressed && e == GL_NO_ERROR_, "the texture is not block-compressed in ANGLE, or its upload failed");
+    image = create_image(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+    kept = mg_egl_sources_count(&later);
+    gl1_check(r, image != NULL, "no EGL image of the texture");
+    gl1_check(r, kept == 1 && later == 0, "the core did not keep the image of a block-compressed texture");
+    if (!image) goto done;
+    /* A target of it: refused, as ANGLE cannot draw from it. */
+    f->GenTextures(1, &tex2);
+    f->BindTexture(GL_TEXTURE_2D_, tex2);
+    target(GL_TEXTURE_2D_, image);
+    e = f->GetError();
+    snprintf(what, sizeof(what), "a target of the image: glGetError 0x%x, expected 0x501 (GL_INVALID_VALUE: refused)", (unsigned)e);
+    gl1_check(r, e == GL_INVALID_VALUE_, what);
+    f->DeleteTextures(1, &tex2);
+    /* Chrome's order: the texture deleted, the image destroyed after. */
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    f->DeleteTextures(1, &tex);
+    e = f->GetError();
+    f->GenTextures(1, &probe);
+    gl1_say(r, "  the texture %u deleted while its image lives: glGetError 0x%x, the next name given %u", tex, (unsigned)e, probe);
+    snprintf(what, sizeof(what), "deleting the texture while its image lives gave 0x%x (ANGLE could not copy it for the image)", (unsigned)e);
+    gl1_check(r, e == GL_NO_ERROR_, what);
+    gl1_check(r, probe != tex, "the deleted texture's name was given again while the image lives: ANGLE deleted the texture");
+    f->DeleteTextures(1, &probe);
+    gl1_check(r, destroy_image(d, image) != 0, "the image was not destroyed");
+    kept = mg_egl_sources_count(&later);
+    f->GenTextures(1, &probe);
+    gl1_say(r, "  the image destroyed: %d images kept, %d textures waiting; the next name given %u", kept, later, probe);
+    gl1_check(r, kept == 0 && later == 0 && probe == tex, "the texture was not deleted once its image was destroyed");
+    f->DeleteTextures(1, &probe);
+    /* The image destroyed with no context of its textures current: its texture deleted at the next make-current of one. */
+    f->GenTextures(1, &tex);
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    compressed(GL_TEXTURE_2D_, 0, format, S, S, 0, (i32)sizeof(blocks), blocks);
+    image = create_image(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+    f->DeleteTextures(1, &tex);
+    make_current(d, NULL, NULL, NULL);
+    gl1_check(r, image && destroy_image(d, image) != 0, "no second image, or it was not destroyed with no context current");
+    kept = mg_egl_sources_count(&later);
+    gl1_check(r, kept == 0 && later == 1, "the texture of an image destroyed with no context current does not wait for one");
+    make_current(d, NULL, NULL, ctx);
+    kept = mg_egl_sources_count(&later);
+    f->GenTextures(1, &probe);
+    gl1_say(r, "  an image destroyed with no context current, its context current again: %d textures waiting; the next name given %u (was %u)", later, probe, tex);
+    gl1_check(r, later == 0 && probe == tex, "the waiting texture was not deleted at the next make-current of its context");
+    f->DeleteTextures(1, &probe);
+    /* The other order: the image destroyed first, the texture deleted at once. */
+    f->GenTextures(1, &tex);
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    compressed(GL_TEXTURE_2D_, 0, format, S, S, 0, (i32)sizeof(blocks), blocks);
+    image = create_image(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+    gl1_check(r, image && destroy_image(d, image) != 0, "no third image, or it was not destroyed");
+    f->DeleteTextures(1, &tex);
+    e = f->GetError();
+    f->GenTextures(1, &probe);
+    gl1_check(r, e == GL_NO_ERROR_ && probe == tex && mg_egl_sources_count(&later) == 0, "a texture whose image was destroyed first was not deleted at once");
+    f->DeleteTextures(1, &probe);
+    /* An image of an RGBA8 texture: ANGLE's to copy as the texture goes. */
+    f->GenTextures(1, &tex);
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    f->TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA_, S, S, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
+    image = create_image(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+    kept = mg_egl_sources_count(&later);
+    f->DeleteTextures(1, &tex);
+    e = f->GetError();
+    gl1_say(r, "  an image of an RGBA8 texture: %d kept by the core; its texture deleted while it lives: glGetError 0x%x", kept, (unsigned)e);
+    gl1_check(r, image && kept == 0 && e == GL_NO_ERROR_, "an image of an RGBA8 texture was kept by the core, or ANGLE could not copy that texture for it");
+    if (image) destroy_image(d, image);
+done:
+    while (f->GetError()) {}
+    make_current(d, NULL, NULL, NULL);
+    destroy_context(d, ctx);
+back:
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /* The core's line of a fallback from Mesa (mg_egl.c, angle), caught as it is said. */
 static char g_mesa_line[600];
 static mg_log_sink g_mesa_was;
@@ -1604,6 +1753,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_map_text(&r);
     gl1_shared(&r, d, ctx, pb, level_9_3);
     gl1_taken_back(&r, d, pb);
+    gl1_compressed_image(&r, d, ctx, pb, level_9_3);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
                 r.compared ? "" : " (there were none: run it without 9_3 first, into the same folder)");
