@@ -151,6 +151,26 @@ bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);
 
 /*
+ * Surface control's layers (ndk/mg_ndk.c), the lowest first, drawn on the graphics processor into a pbuffer of width x height
+ * of the layer's own on the app's display -- its texture shared with a keyed mutex, as a window surface's is -- cleared to
+ * opaque black first, each buffer's texture drawn opaque into its place, rows top first in the buffers and the places, the
+ * pbuffer's rows bottom first as OpenGL has them. In the hardware buffers' thread's context (above), which has the pbuffer
+ * current while `hand` is called with the display and the pbuffer (fresh: made anew for this frame, its shared handle not
+ * asked for yet), to hand the frame on as a window surface's is handed (mg_java_gl_share_frame); what hand says is said.
+ * False, and nothing drawn, where a buffer has no texture on the app's display (one never made an EGL image of, or the
+ * WebView's), on Mesa, or where no such pbuffer can be made. `target` is the caller's, zero at first, and kept between
+ * frames: the pbuffer, made again at another size; mg_egl_ahb_compose_end lets go of it.
+ */
+struct mg_nwindow_layer;
+typedef struct mg_egl_compose_target {
+    void *pbuffer;
+    int width, height;
+} mg_egl_compose_target;
+bool mg_egl_ahb_compose(mg_egl_compose_target *target, int width, int height, const struct mg_nwindow_layer *layers, int n,
+                        bool (*hand)(void *display, void *pbuffer, bool fresh, void *user), void *user);
+void mg_egl_ahb_compose_end(mg_egl_compose_target *target);
+
+/*
  * The block-compressed textures EGL images are made of, which ANGLE cannot copy for an image when the texture is deleted
  * (mg_egl.c, "images of textures ANGLE cannot copy"). mg_egl_sources_kept: whether there is any. mg_egl_sources_deleting,
  * for mg_gltex.c's glDeleteTextures, with the app's context current: of the `n` names, those that are such an image's
