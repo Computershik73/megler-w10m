@@ -97,7 +97,6 @@ public final class SettingsSearch extends Activity {
         list.setOnItemClickListener((parent, view, position, id) -> open(mShown.get(position)));
         column.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(column);
-        mQuery.requestFocus();
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         filter();
         Thread t = new Thread(() -> {
@@ -115,6 +114,32 @@ public final class SettingsSearch extends Activity {
         }, "settings-search-index");
         t.setDaemon(true);
         t.start();
+    }
+
+    /*
+     * The field takes the focus and the keyboard once the window is there, as a search screen's does (and as a fallback a
+     * moment after it is resumed): asked in onCreate, the field thought it had the focus and the window, made later, did not
+     * know of it -- typed text went nowhere until the field was tapped.
+     */
+    private boolean mFocusAsked;
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) focusField();
+    }
+    @Override
+    protected void onResume() {
+        super.onResume();
+        mQuery.postDelayed(this::focusField, 300);
+    }
+    private void focusField() {
+        if (mFocusAsked || getWindow().getDecorView().getParent() == null && !mQuery.isAttachedToWindow()) return;
+        mFocusAsked = true;
+        // (a field that thinks it has the focus already gives it again, so that the window takes it)
+        if (mQuery.isFocused()) mQuery.clearFocus();
+        mQuery.requestFocus();
+        android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(mQuery, 0);
     }
 
     // ---- the index, as Settings Intelligence makes it from Settings' SearchIndexablesProvider
