@@ -1149,8 +1149,8 @@ the main thread (5 checks).
 **The network's sticky broadcast.** Android keeps `CONNECTIVITY_ACTION` as
 it keeps the battery's and gives it to whoever registers for it, the same
 two ways; `megler.Broadcasts` does too now (`Broadcasts.connectivity`). The
-intent says what `ConnectivityManager` says -- a connected Wi-Fi network --
-with Android's extras: `networkInfo`, `networkType`, `inetCondition`, and
+intent says what `ConnectivityManager` says -- the phone's network, or with
+none the one that went ("The phone's network", below) -- with Android's extras: `networkInfo`, `networkType`, `inetCondition`, and
 `noConnectivity` when there is no connection. Asphalt 9 registers a receiver
 for it in its activity's `onResume` and tells its native code the type of
 connection (`JNIBridge.SetConnectionType`) from that receiver and from
@@ -1158,8 +1158,71 @@ nowhere else. Never told, the native code took the phone to have no network,
 opened no socket, and said "no network" over a loading screen that stood
 still (package 275), while the game's Java side reached its server. The data
 app's step "connectivity" reads the sticky intent and has a receiver called
-with it once, afterwards, on the main thread. A change of network is not
-broadcast: the framework says Wi-Fi throughout.
+with it once, afterwards, on the main thread. A change of network is
+broadcast since 2026-11-23 (below).
+
+**The phone's network.** `ConnectivityManager` said the phone was connected
+over Wi-Fi, always. Play Store on the HP Elite x3 with no network (package
+778) went on to fetch: Google Play services' token came back `NETWORK_ERROR`,
+`AccountManager` said `NetworkError` as it should, Finsky's Volley took that
+for an `AuthFailureError` and its gRPC call for `UNAUTHENTICATED`, and it
+asked its owner to sign in again where Android shows "You're offline". Now
+the shell watches Windows' network (`app/Megler/player/NetworkState.cpp`:
+the Internet connection profile, its `NetworkConnectivityLevel`, WLAN or
+WWAN, its `ConnectionCost`; again at each `NetworkStatusChanged`; a Wi-Fi or
+cellular profile that reaches the local network alone where there is no
+Internet profile) and tells the core (`megler_set_network`), which keeps it
+with Android's netId (`mg_network`: 100 for the first network, one more for
+each that comes after none or over another transport) and counts its
+changes; the Java driver tells the framework at the main loop's next poll
+(`megler.Connectivity.changed`), as it tells the battery. `ConnectivityManager`
+answers as Android 9 and 14 do: with no network `getActiveNetwork` and
+`getActiveNetworkInfo` are null, `getAllNetworks` empty and
+`isActiveNetworkMetered` true; a network has `INTERNET`, `VALIDATED` only
+where Windows says it reaches the Internet (`CAPTIVE_PORTAL` behind a
+portal), `NOT_METERED` and `NOT_ROAMING` where it is not, and its transport;
+a network that went has no capabilities, `NetworkInfo` or link properties;
+`getNetworkInfo(TYPE_WIFI)` and `(TYPE_MOBILE)` are a phone's, connected or
+not. Callbacks are told as Android tells them, on their handler or the
+connectivity thread: `onAvailable` (then `onCapabilitiesChanged`,
+`onLinkPropertiesChanged`, `onBlockedStatusChanged`) when a network that
+satisfies their request comes, `onCapabilitiesChanged` when it changes,
+`onLost` when it goes; a callback of every network hears the old one lost
+when another takes its place, the default network's and a request's only
+that the new one is available. `requestNetwork` waits for a network while
+there is none (unavailable at its timeout), and is unavailable at once where
+the network there does not satisfy it, as before: Megler brings up no other.
+`CONNECTIVITY_ACTION` goes to the receivers registered while the app runs,
+and to the manifest's only for an app that targets Android 6 or older; the
+Wi-Fi's `NETWORK_STATE_CHANGED_ACTION` when the phone came onto Wi-Fi or
+left it. `WifiManager.getConnectionInfo` is Android's for no Wi-Fi network
+while the phone is on another or none, and `TelephonyManager.getDataState`
+connected on the cellular network. `NetworkCapabilities`, `NetworkInfo` and
+`Network` keep what they are given now (each answered a connected Wi-Fi
+network before, whatever it was made with). With no shell to say it -- the
+tests under qemu, a host that cannot tell -- the network is the Internet over
+Wi-Fi, not metered, as always.
+
+What changes on a phone on cellular data: its network is metered (Windows'
+cost is a plan's, or unknown, which Android takes a cellular network to be),
+so an app that downloads on Wi-Fi alone -- by `isActiveNetworkMetered`, a
+`NOT_METERED` request, WorkManager's `UNMETERED` work, a job of
+`NETWORK_TYPE_UNMETERED` -- waits for Wi-Fi as on Android, where before it went
+ahead. And where Windows says a network reaches only the local network or a
+captive portal (its own probe, msftconnecttest.com), the network is not
+validated: WorkManager's work that needs a network, and jobs, wait as they do
+on Android for a network whose validation failed.
+
+The data app's steps "network-state" and "network-request-unsatisfied" ask
+in the tests' network; after its steps the harness takes the network away,
+gives a metered cellular one, a Wi-Fi network behind a captive portal and
+then the same reaching the Internet, and checks what each callback, receiver
+and job heard (`network_changes` in core/tests/mg_java_tests.c); the core's
+`test_network` checks the netIds and the count of changes, and
+mg_shell_tests the shell's reading of Windows' profiles and this PC's own
+network. The log says each change ("phone: a Wi-Fi network (netId 102) that
+reaches the Internet, not metered" from the core, "MeglerNet" lines from the
+framework with who was told, and the shell's "network: ...").
 
 **Ordered broadcasts.** `sendOrderedBroadcast` with a result receiver (each of
 its overloads, and `sendOrderedBroadcastAsUser`, from a context or a wrapper)
@@ -8894,8 +8957,10 @@ on a looper thread of its own and takes it back with `next()`.
   tells an app without the location permission ("<unknown ssid>", BSSID
   02:00:00:00:00:00), with the phone's IPv4 address from
   `NetworkInterface`, which `getDhcpInfo()` has too, with its netmask; and
-  `calculateSignalLevel` is Android's formula. Which network the phone is
-  really on is not asked of Windows: the framework says Wi-Fi throughout.
+  `calculateSignalLevel` is Android's formula. Since 2026-11-23 the
+  connection follows the phone's network: while it is on a cellular network
+  or none, `getConnectionInfo` is Android's for no Wi-Fi network and
+  `getCurrentNetwork` null ("The phone's network").
   The data app's step "wifi" asks as the installer does. And the phone's
   scans and its connection's network for an app that may have the location
   ("Wi-Fi, and Google's network location" below; `ScanResult.java` and

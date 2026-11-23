@@ -867,9 +867,10 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   Build 222 also negotiates HTTP/2 ALPN through the Android 10 public socket
   APIs; see [the phone network investigation](PHONE-NETWORK.md). Not there: ancillary
   data over sockets (no descriptors passed), `AF_NETLINK` (an app asking the
-  kernel for routes is told there is no such family), and a
-  `ConnectivityManager` that follows the phone: the framework always says
-  connected over Wi-Fi, whatever the phone has.
+  kernel for routes is told there is no such family). `ConnectivityManager`
+  follows the phone's network since 2026-11-23 (docs/JAVA.md, "The phone's
+  network"): no network, Wi-Fi or cellular, metered, validated or behind a
+  captive portal, as Windows says it; not yet seen on a phone.
 - **ETC1 textures** (see above).
 - **Direct system calls outside the recognised loader patterns**, including newly generated JIT code. Recognised ARM/Thumb `svc 0` wrappers now dispatch through the Linux shims; literal-loaded `cacheflush`, raw errno and a 4-byte-aligned guest stack pass under qemu-arm. The Windows exception path still needs a phone run (ARCHITECTURE.md, "Direct system calls"). Code a protection unpacks at run time has them too: Mir Pay's (`libgp.so`, docs/NFC.md, "Mir Pay") makes `readlinkat` of `/proc/self/exe`, `openat`, `read`, `lseek`, `close`, `prctl`, `setrlimit` and `getpid` by `svc` from anonymous memory it made executable, which no loader pattern sees; under qemu they reach Linux, and its `onCreate` then reads through a null pointer.
 - **The on-screen keyboard**, the software `ANativeWindow_lock` path on a driver's window (a NativeActivity's; a `SurfaceView`'s has one).
