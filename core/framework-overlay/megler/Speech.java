@@ -231,8 +231,8 @@ public final class Speech {
 
     /**
      * The piece text[from, to) as SSML for Windows' synthesizer, in the voice's language: a <prosody> with the rate (a
-     * multiplier: 100 is 1) and the pitch (in semitones: 200, twice the frequency, is an octave up) where they are not the
-     * usual, and before each word -- a run of letters and digits within what spaces part -- a <mark> named by its number in
+     * multiplier: 100 is 1) and the pitch (in semitones: 200, twice the frequency, is an octave up -- which Windows' voices
+     * take about half of, and no more than about five: docs/JAVA.md) where they are not the usual, and before each word -- a run of letters and digits within what spaces part -- a <mark> named by its number in
      * `words`, where {start, end} of it in the text is added. What XML cannot carry (controls, lone surrogates) is a space.
      */
     static String ssml(String text, int from, int to, Locale language, int rate, int pitch, List<int[]> words) {
