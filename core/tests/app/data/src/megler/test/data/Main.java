@@ -2628,6 +2628,11 @@ public class Main extends Activity {
         locationSwitch();
         exportedDefault();
         wifiCurrentNetwork();
+        platform9Members();
+        nightStyles();
+        deviceTheme();
+        fragmentResult();
+        mathUtils();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -6782,6 +6787,7 @@ public class Main extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
+        sActivityHeard = request;
         // (the sound picker's answers, which the step "ringtone-picker" reads)
         if (request == 91) {
             sPickedResult = result;
@@ -13098,7 +13104,7 @@ public class Main extends Activity {
             return held;
         });
     }
-    private static int sPickedResult;
+    private static int sPickedResult, sActivityHeard = -1;
     private static android.net.Uri sPicked;
     private static boolean sPickedHad;
 
@@ -13366,9 +13372,9 @@ public class Main extends Activity {
     }
 
     /*
-     * A WifiConfiguration made new is Android's: its BitSets empty, four WEP keys, no network id; and one copied has the
-     * other's fields, its BitSets as copies. Android's Settings sets allowedKeyManagement of the one it makes for an open
-     * network it joins.
+     * A WifiConfiguration made new is Android's: its BitSets empty, four WEP keys, no network id, a recent failure of none;
+     * and one copied has the other's fields, its BitSets as copies. Android's Settings sets allowedKeyManagement of the one it
+     * makes for an open network it joins, and its Wi-Fi list reads the recent failure of every saved network in range.
      */
     private void wifiConfigurationNew() {
         step("wifi-configuration-new", () -> {
@@ -13380,8 +13386,12 @@ public class Main extends Activity {
             c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
             android.net.wifi.WifiConfiguration copy = android.net.wifi.WifiConfiguration.class.getConstructor(android.net.wifi.WifiConfiguration.class).newInstance(c);
             c.allowedKeyManagement.clear();
-            detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement;
-            return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            // (and its recentFailure, Android's from the start, which Settings' Wi-Fi list reads: hidden)
+            Object failure = android.net.wifi.WifiConfiguration.class.getField("recentFailure").get(c);
+            int association = failure != null ? (Integer) failure.getClass().getMethod("getAssociationStatus").invoke(failure) : -1;
+            detail = "made " + made + ", copy " + copy.SSID + " " + copy.allowedKeyManagement + ", recent failure " + association;
+            return made && c.SSID.equals(copy.SSID) && c.preSharedKey.equals(copy.preSharedKey) && copy.allowedKeyManagement.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK)
+                    && association == 0;
         });
     }
 
@@ -13618,15 +13628,177 @@ public class Main extends Activity {
 
     /*
      * The Wi-Fi network the phone is on (WifiManager.getCurrentNetwork, hidden), as Android's Settings asks it for a network's
-     * details: ConnectivityManager's active network, not null.
+     * details: ConnectivityManager's active network, not null. And the hotspot's configuration (hidden), as Android always has
+     * one: its default, WPA2 with a password of twelve characters, then what was set (Settings' About phone > Device name).
      */
     private void wifiCurrentNetwork() {
         step("wifi-current-network", () -> {
             android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             Object current = android.net.wifi.WifiManager.class.getMethod("getCurrentNetwork").invoke(wm);
             Object active = ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
-            detail = "current " + current + ", active " + active;
-            return current != null && current.equals(active);
+            // (and the hotspot's configuration, Android's default until one is set: About phone > Device name names it)
+            java.lang.reflect.Method getAp = android.net.wifi.WifiManager.class.getMethod("getWifiApConfiguration");
+            android.net.wifi.WifiConfiguration ap = (android.net.wifi.WifiConfiguration) getAp.invoke(wm);
+            if (ap != null) {
+                ap.SSID = "Megler";
+                android.net.wifi.WifiManager.class.getMethod("setWifiApConfiguration", android.net.wifi.WifiConfiguration.class).invoke(wm, ap);
+            }
+            android.net.wifi.WifiConfiguration named = (android.net.wifi.WifiConfiguration) getAp.invoke(wm);
+            detail = "current " + current + ", active " + active + ", hotspot " + (ap == null ? null : "made") + " then " + (named == null ? null : named.SSID);
+            return current != null && current.equals(active) && ap != null && ap.preSharedKey != null && ap.preSharedKey.length() == 12
+                    && named != null && "Megler".equals(named.SSID);
+        });
+    }
+
+    /*
+     * The night mode met while the app runs (megler.Look: Screen.lookChanged gives every Resources the new uiMode, and the
+     * activities are made again): a theme made after it has the night's styles -- the app's own of values-night (ProbeTheme),
+     * and the platform's Theme.DeviceDefault.Settings dark, as Android 10 and later have it (Android's own Settings is of that
+     * theme): its background Settings' dark blue-grey, its status bar not light -- and the day's again once the day is back.
+     * The styles' bags were kept from their first lookup, and an activity made again for the night mode had its day's theme
+     * until the app started again.
+     */
+    private void nightStyles() {
+        step("night-styles", () -> {
+            int was = getResources().getConfiguration().uiMode;
+            int day = probeForeground(), dayBackground = settingsAttr(android.R.attr.colorBackground), dayLight = settingsAttr(android.R.attr.windowLightStatusBar);
+            uiModeNow(android.content.res.Configuration.UI_MODE_TYPE_NORMAL | android.content.res.Configuration.UI_MODE_NIGHT_YES);
+            int night = probeForeground(), nightBackground = settingsAttr(android.R.attr.colorBackground), nightLight = settingsAttr(android.R.attr.windowLightStatusBar);
+            uiModeNow(was);
+            int back = probeForeground(), backBackground = settingsAttr(android.R.attr.colorBackground);
+            detail = "uiMode 0x" + Integer.toHexString(was) + ": ProbeTheme's foreground " + Integer.toHexString(day) + ", by night " + Integer.toHexString(night)
+                    + ", back " + Integer.toHexString(back) + "; Theme.DeviceDefault.Settings' background " + Integer.toHexString(dayBackground)
+                    + " light status bar " + dayLight + ", by night " + Integer.toHexString(nightBackground) + " " + nightLight + ", back " + Integer.toHexString(backBackground);
+            return (was & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    && day == 0xFF111111 && night == 0xFF222222 && back == day
+                    && dayBackground == 0xFFFAFAFA && dayLight != 0 && dayLight != 0x0BAD0BAD && nightBackground == 0xFF21272B && nightLight == 0
+                    && backBackground == dayBackground;
+        });
+    }
+    /* An attribute's value in a theme of the platform's Theme.DeviceDefault.Settings made now. */
+    private int settingsAttr(int attr) {
+        android.content.res.Resources.Theme t = getResources().newTheme();
+        t.applyStyle(android.R.style.Theme_DeviceDefault_Settings, true);
+        android.util.TypedValue v = new android.util.TypedValue();
+        return t.resolveAttribute(attr, v, true) ? v.data : 0x0BAD0BAD;
+    }
+    /*
+     * Display > Device theme in Android's Settings (Settings.Secure's theme_mode: 0 automatic, 1 light, 2 dark) is the night mode
+     * of every app (megler.Look): read, it says the night mode as the store has it; an app's own write is refused as Android
+     * refuses it (SecurityException, WRITE_SECURE_SETTINGS). The store is put back before the main thread's next turn.
+     */
+    private void deviceTheme() {
+        step("device-theme", () -> {
+            java.lang.reflect.Method set = Class.forName("megler.Defaults").getMethod("set", String.class, String.class);
+            android.content.ContentResolver cr = getContentResolver();
+            int auto = android.provider.Settings.Secure.getInt(cr, "theme_mode", -1);
+            set.invoke(null, "night", "yes");
+            int dark = android.provider.Settings.Secure.getInt(cr, "theme_mode", -1);
+            set.invoke(null, "night", "no");
+            int light = android.provider.Settings.Secure.getInt(cr, "theme_mode", -1);
+            set.invoke(null, "night", null);
+            boolean refused = false;
+            try { android.provider.Settings.Secure.putInt(cr, "theme_mode", 2); } catch (SecurityException e) { refused = true; }
+            int after = ((android.app.UiModeManager) getSystemService(UI_MODE_SERVICE)).getNightMode();
+            detail = "theme_mode automatic " + auto + ", dark " + dark + ", light " + light + "; the app's write refused " + refused + ", the night mode after " + after;
+            return auto == 0 && dark == 2 && light == 1 && refused && after == android.app.UiModeManager.MODE_NIGHT_AUTO;
+        });
+    }
+
+    /*
+     * A framework fragment's request is answered to the fragment: its onActivityResult hears the result, the activity's does
+     * not, as Android's dispatchActivityResult gives it (by the fragment's "who"). Asked through Android 9's hidden
+     * startActivityForResultAsUser, as Android's Settings' Sound asks for its ringtone picker: the sound picker shown (Megler's,
+     * megler.RingtonePicker), cancelled.
+     */
+    private void fragmentResult() {
+        step("fragment-result", () -> {
+            ResultFragment f = new ResultFragment();
+            android.app.FragmentManager fm = getFragmentManager();
+            fm.beginTransaction().add(f, "result").commit();
+            fm.executePendingTransactions();
+            java.lang.reflect.Field shown = Class.forName("megler.RingtonePicker").getDeclaredField("sShown");
+            shown.setAccessible(true);
+            android.content.Intent pick = new android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_RINGTONE);
+            sActivityHeard = -1;
+            android.app.Fragment.class.getMethod("startActivityForResultAsUser", android.content.Intent.class, int.class, Bundle.class, android.os.UserHandle.class)
+                .invoke(f, pick, 93, null, android.os.Process.myUserHandle());
+            android.app.AlertDialog d = (android.app.AlertDialog) shown.get(null);
+            if (d != null) d.cancel();
+            fm.beginTransaction().remove(f).commit();
+            fm.executePendingTransactions();
+            detail = "picker " + (d != null) + ", the fragment heard " + f.heard + " (" + f.code + "), the activity " + sActivityHeard;
+            return d != null && f.heard == 93 && f.code == RESULT_CANCELED && sActivityHeard == -1;
+        });
+    }
+    public static class ResultFragment extends android.app.Fragment {
+        int heard = -1, code = 99;
+        @Override public void onActivityResult(int r, int res, android.content.Intent d) { heard = r; code = res; }
+    }
+
+    /*
+     * Android's hidden MathUtils as Android's (each member answered 0): Android's Settings says Display > Brightness level's
+     * level through settingslib's BrightnessUtils, which is norm, sqrt and log.
+     */
+    private void mathUtils() {
+        step("math-utils", () -> {
+            Class<?> math = Class.forName("android.util.MathUtils");
+            float norm = (Float) math.getMethod("norm", float.class, float.class, float.class).invoke(null, 0f, 200f, 50f);
+            float root = (Float) math.getMethod("sqrt", float.class).invoke(null, 0.25f);
+            float lerp = (Float) math.getMethod("lerp", float.class, float.class, float.class).invoke(null, 10f, 20f, 0.5f);
+            int bounded = (Integer) math.getMethod("constrain", int.class, int.class, int.class).invoke(null, 300, 0, 255);
+            detail = "norm " + norm + ", sqrt " + root + ", lerp " + lerp + ", constrain " + bounded;
+            return norm == 0.25f && root == 0.5f && lerp == 15f && bounded == 255;
+        });
+    }
+
+    /* The colorForeground of a theme of ProbeTheme made now (values: #111111, values-night: #222222). */
+    private int probeForeground() {
+        android.content.res.Resources.Theme t = getResources().newTheme();
+        t.applyStyle(R.style.ProbeTheme, true);
+        android.util.TypedValue v = new android.util.TypedValue();
+        return t.resolveAttribute(android.R.attr.colorForeground, v, true) ? v.data : 0;
+    }
+    /* Every Resources of the app given this uiMode, as megler.Screen gives the look's changes (hidden: Resources.meglerScreenChanged). */
+    private void uiModeNow(int uiMode) throws Exception {
+        android.content.res.Configuration c = new android.content.res.Configuration();
+        android.content.res.Configuration.class.getMethod("unset").invoke(c);
+        c.uiMode = uiMode;
+        android.content.res.Resources.class.getMethod("meglerScreenChanged", android.content.res.Configuration.class, android.util.DisplayMetrics.class).invoke(null, c, null);
+    }
+
+    /*
+     * Android 9's hidden members that Android's own Settings (AOSP 9) calls, which Megler's framework, a later Android's, had
+     * under later names or not at all: the Wi-Fi network selection status's getHasEverConnected, isNotRecommended and
+     * getNetworkDisableReasonString (Settings' Wi-Fi list ended on NoSuchMethodError, Megler 778); ActivityManager's
+     * getGrantedUriPermissions, an empty list (App info > Storage); TextUtils.CHAR_SEQUENCE_CREATOR, which reads back what
+     * writeToParcel wrote (Settings' tiles).
+     */
+    private void platform9Members() {
+        step("platform9-members", () -> {
+            android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+            Object status = android.net.wifi.WifiConfiguration.class.getMethod("getNetworkSelectionStatus").invoke(c);
+            Class<?> s = status.getClass();
+            boolean before = (Boolean) s.getMethod("getHasEverConnected").invoke(status);
+            s.getMethod("setHasEverConnected", boolean.class).invoke(status, true);
+            boolean ever = (Boolean) s.getMethod("getHasEverConnected").invoke(status);
+            boolean notRecommended = (Boolean) s.getMethod("isNotRecommended").invoke(status);
+            s.getMethod("getNetworkDisableReasonString", int.class).invoke(null, 0);
+            // (ActivityManager.getGrantedUriPermissions: App info > Storage)
+            Object grants = android.app.ActivityManager.class.getMethod("getGrantedUriPermissions", String.class)
+                    .invoke(getSystemService(ACTIVITY_SERVICE), getPackageName());
+            java.util.List<?> granted = (java.util.List<?>) grants.getClass().getMethod("getList").invoke(grants);
+            // (TextUtils.CHAR_SEQUENCE_CREATOR: what writeToParcel wrote, read back -- Settings' tiles)
+            android.os.Parcel p = android.os.Parcel.obtain();
+            android.text.TextUtils.writeToParcel("Wi-Fi", p, 0);
+            p.setDataPosition(0);
+            @SuppressWarnings("unchecked")
+            android.os.Parcelable.Creator<CharSequence> creator = (android.os.Parcelable.Creator<CharSequence>) android.text.TextUtils.class.getField("CHAR_SEQUENCE_CREATOR").get(null);
+            CharSequence read = creator.createFromParcel(p);
+            p.recycle();
+            detail = "ever connected " + before + " then " + ever + ", not recommended " + notRecommended + ", URI grants " + granted + ", read back " + read;
+            return !before && ever && !notRecommended && granted.isEmpty() && "Wi-Fi".equals(String.valueOf(read));
         });
     }
 

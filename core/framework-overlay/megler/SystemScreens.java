@@ -14,6 +14,8 @@
 //    whose links are not verified sends the user there to allow them.
 //  - the default apps (android.settings.MANAGE_DEFAULT_APPS_SETTINGS): the browser web links open in -- Windows' own, or a
 //    browser app -- and every "Always" answer of "Open with", each to be forgotten (megler.Resolver, megler.Defaults).
+//  - Android's own Settings' search (com.android.settings.action.SETTINGS_SEARCH, Settings Intelligence's on Android 9), for
+//    Settings itself: megler.SettingsSearch, over Settings' own index.
 // They are made from their classes, not by the app's component factory: on Android they are the Settings app's.
 package megler;
 
@@ -43,7 +45,7 @@ public final class SystemScreens {
     private SystemScreens() {}
 
     static final String ACCOUNTS = Accounts.class.getName(), APP_INFO = AppInfo.class.getName(), OPEN_BY_DEFAULT = OpenByDefault.class.getName(),
-                        DEFAULT_APPS = DefaultApps.class.getName();
+                        DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName();
 
     /** The screen of these that `i` asks for, by class, or null. */
     static String screenFor(Intent i) {
@@ -60,6 +62,8 @@ public final class SystemScreens {
                 return own(i) ? OPEN_BY_DEFAULT : null;
             case "android.settings.MANAGE_DEFAULT_APPS_SETTINGS":
                 return DEFAULT_APPS;
+            case SettingsSearch.ACTION:
+                return SettingsSearch.asks(i) ? SETTINGS_SEARCH : null;
             default:
                 return null;
         }
@@ -71,14 +75,16 @@ public final class SystemScreens {
         return u != null && "package".equals(u.getScheme()) && Native.packageName().equals(u.getSchemeSpecificPart());
     }
 
-    static boolean isScreen(String cls) { return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls); }
+    static boolean isScreen(String cls) {
+        return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls);
+    }
 
-    /** What the manifest would say of such an activity: the platform's theme, no more. */
+    /** What the manifest would say of such an activity: the platform's theme (Settings' own for its search), no more. */
     static Manifest.Component component(String cls) {
         Manifest.Component c = new Manifest.Component();
         c.name = cls;
         c.kind = "activity";
-        c.theme = android.R.style.Theme_DeviceDefault;
+        c.theme = SETTINGS_SEARCH.equals(cls) ? android.R.style.Theme_DeviceDefault_Settings : android.R.style.Theme_DeviceDefault;
         return c;
     }
 

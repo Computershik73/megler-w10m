@@ -94,8 +94,15 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public LoaderManager getLoaderManager() { if (mLoaders == null) mLoaders = new LoaderManagerImpl(true); return mLoaders; }
     public void startActivity(Intent i) { mActivity.startActivity(i); }
     public void startActivity(Intent i, Bundle o) { mActivity.startActivity(i, o); }
-    public void startActivityForResult(Intent i, int r) { mActivity.startActivityForResult(i, r); }
-    public void startActivityForResult(Intent i, int r, Bundle o) { mActivity.startActivityForResult(i, r, o); }
+    public void startActivityForResult(Intent i, int r) { startActivityForResult(i, r, null); }
+    /* A fragment's request is answered to the fragment (Activity.meglerFragmentRequest), as Android's Activity gives a result to
+       the fragment whose request it answers (startActivityFromFragment, dispatchActivityResult by the fragment's "who"); it was
+       answered to the activity alone, and Android's Settings, whose screens are fragments, lost what it asked for. */
+    public void startActivityForResult(Intent i, int r, Bundle o) {
+        if (mActivity == null) throw new IllegalStateException("Fragment " + this + " not attached to Activity");
+        mActivity.meglerFragmentRequest(r, this);
+        mActivity.startActivityForResult(i, r, o);
+    }
     public void onActivityResult(int r, int res, Intent d) {}
     /* A fragment's request is answered to the fragment, as Android's FragmentHostCallback has it (megler.Permissions); one not
        attached to an activity is refused, as Android refuses it. */
@@ -160,7 +167,9 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public void onInflate(android.util.AttributeSet p0, android.os.Bundle p1) {}
     public void onMultiWindowModeChanged(boolean p0, android.content.res.Configuration p1) {}
     public void onPictureInPictureModeChanged(boolean p0, android.content.res.Configuration p1) {}
-    public void startActivityForResultAsUser(android.content.Intent p0, int p1, android.os.Bundle p2, android.os.UserHandle p3) {}
+    /* (Android 9's hidden way for another user, which Android's own Settings starts its ringtone picker with -- Sound's tones did
+       nothing: the phone has one user, this one) */
+    public void startActivityForResultAsUser(android.content.Intent p0, int p1, android.os.Bundle p2, android.os.UserHandle p3) { startActivityForResult(p0, p1, p2); }
     public void startIntentSenderForResult(android.content.IntentSender p0, int p1, android.content.Intent p2, int p3, int p4, int p5, android.os.Bundle p6) {}
     // ---- end of generated members
 }

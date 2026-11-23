@@ -196,11 +196,21 @@ public class Main extends Activity {
                 && "\"Кафе\"".equals(String.valueOf(call(back, "getWifiSsid")));
         });
         /* The networks Windows knows, as an app that may have the location gets them (getConfiguredNetworks): one configuration
-           each, its SSID quoted, CURRENT for the one the phone is on; and Forget refused, as Windows forbids it. */
+           each, its SSID quoted, CURRENT for the one the phone is on, each one that has connected (Windows keeps a profile of
+           a network it joined); the connection's network id that of its configuration (Android's Settings matches them by it);
+           and Forget refused, as Windows forbids it. */
         step("saved", () -> {
             java.util.List<android.net.wifi.WifiConfiguration> saved = wifi.getConfiguredNetworks();
             StringBuilder s = new StringBuilder();
-            for (android.net.wifi.WifiConfiguration w : saved) s.append(w.SSID).append('/').append(w.networkId).append('/').append(w.status).append(' ');
+            boolean connected = !saved.isEmpty();
+            for (android.net.wifi.WifiConfiguration w : saved) {
+                s.append(w.SSID).append('/').append(w.networkId).append('/').append(w.status).append(' ');
+                // (the network selection status is hidden in the SDK the app is built with: by reflection)
+                Object status = android.net.wifi.WifiConfiguration.class.getMethod("getNetworkSelectionStatus").invoke(w);
+                connected &= (Boolean) status.getClass().getMethod("getHasEverConnected").invoke(status);
+            }
+            int on = wifi.getConnectionInfo().getNetworkId();
+            s.append("connected before ").append(connected).append(", the connection's id ").append(on).append(' ');
             final BlockingQueue<String> answer = new LinkedBlockingQueue<>();
             // (forget is hidden in the SDK the app is built with: by reflection)
             Class<?> listener = Class.forName("android.net.wifi.WifiManager$ActionListener");
@@ -210,7 +220,7 @@ public class Main extends Activity {
             String forgot = answer.poll(10, TimeUnit.SECONDS);
             detail = s + "forget: " + forgot;
             return saved.size() == 2 && "\"Megler Test\"".equals(saved.get(0).SSID) && saved.get(0).status == 0 && "\"Home\"".equals(saved.get(1).SSID)
-                && saved.get(1).status == 2 && "onFailure 0".equals(forgot);
+                && saved.get(1).status == 2 && "onFailure 0".equals(forgot) && connected && on == saved.get(0).networkId;
         });
         Log.i(T, "done ok=" + ok + " failed=" + failed);
     }

@@ -1,5 +1,6 @@
 // Megler: new in the overlay. The look every Android app of Megler's has together, as Android's system-wide settings give it:
-// the night mode (UiModeManager.setNightMode: Android's own Settings, Developer options > Night mode) and the font size
+// the night mode (UiModeManager.setNightMode: Android's own Settings, Developer options > Night mode, and Display > Device
+// theme, Settings.Secure's theme_mode, which android.provider.Settings takes as the same) and the font size
 // (Settings.System.FONT_SCALE: Android's own Settings, Display > Font size; Accessibility's too).
 //
 // Why. UiModeManager kept a night mode for its own instance, which no configuration ever saw, and the font scale was a

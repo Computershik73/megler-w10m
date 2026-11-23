@@ -4718,6 +4718,20 @@ static int run_data(void)
                                          "exported-default",
                                          /* And the Wi-Fi network the phone is on, for Settings' network details. */
                                          "wifi-current-network",
+                                         /* And Android 9's hidden members Settings calls that Megler's framework had under later
+                                            names or not at all (its Wi-Fi list's network selection status). */
+                                         "platform9-members",
+                                         /* And the night mode met while the app runs: a theme made then has the night's styles
+                                            (values-night, and the platform's Theme.DeviceDefault.Settings dark, which Android's
+                                            Settings is of), and the day's once it is back. */
+                                         "night-styles",
+                                         /* And Settings' Display > Device theme, the same night mode (megler.Look). */
+                                         "device-theme",
+                                         /* And a framework fragment's request answered to the fragment (Settings' Sound's ringtone
+                                            picker, through Android 9's startActivityForResultAsUser). */
+                                         "fragment-result",
+                                         /* And Android's hidden MathUtils as Android's (Settings' Brightness level). */
+                                         "math-utils",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

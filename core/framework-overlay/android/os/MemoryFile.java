@@ -11,7 +11,11 @@ public class MemoryFile {
     /** The size of the file behind the descriptor (Android's: of a shared memory region; here any file's), or -1. */
     public static int getSize(java.io.FileDescriptor p0) {
         try {
-            return (int) new java.io.FileInputStream(p0).getChannel().size();   /* (fstat; the stream is not closed, the descriptor stays) */
+            /* fstat, as the descriptor is (libcore's android.system.Os, which the framework is not compiled against): a stream over
+               it, left open so as not to close the descriptor, made CloseGuard say a leak at each call (Android's Settings' battery
+               summary, twice as it starts) */
+            Object st = Class.forName("android.system.Os").getMethod("fstat", java.io.FileDescriptor.class).invoke(null, p0);
+            return (int) st.getClass().getField("st_size").getLong(st);
         } catch (Throwable t) {
             return -1;
         }
