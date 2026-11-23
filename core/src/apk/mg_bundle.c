@@ -42,6 +42,7 @@ typedef struct item {
     char lang[16];             /* K_LANGUAGE */
     bool keep, is_base;
     bool tried;                /* unpacked to see whether it is the base, and it was not */
+    bool learned;              /* a processor's or density's split that its manifest said it was, its file's name not */
     char why[160];             /* why it was left out */
     char file[120];            /* where it went in the folder of splits */
 } item;
@@ -568,7 +569,16 @@ static bool take_split(ctx *c, item *it, int index)
         int named = it->kind, k;
         mg_strlcpy(it->name, c->part->split, sizeof(it->name));
         it->kind = kind_of(it->name, it);
-        if (it->kind != named) decide(c, it);
+        /*
+         * A processor's or a density's split is kept for now: the rule for those was made from the files' names, and a
+         * bundle whose files say nothing ("0.apk", "1.apk" -- RuStore's install session) gave it no densities to choose
+         * from, so config.xxxhdpi, the only one, was left out by it (Ozon, 775). The rule is made again once all
+         * manifests are read (relearn).
+         */
+        if (it->kind != named) {
+            if (it->kind == K_ABI || it->kind == K_DENSITY) it->learned = true;
+            else decide(c, it);
+        }
         /* The same split twice in one bundle (under two names): the first is kept. */
         for (k = 0; k < c->nitems && it->keep; k++)
             if (&c->items[k] != it && c->items[k].keep && c->items[k].file[0] && !strcmp(c->items[k].name, it->name)) {
@@ -589,6 +599,34 @@ static bool take_split(ctx *c, item *it, int index)
     free(tmp);
     free(final);
     return ok;
+}
+
+/*
+ * The rule for processors and densities made again, from what the splits are by their manifests, and put to those
+ * whose manifests said what they are for (take_split kept them for now): one it does not want goes again. How many
+ * splits are kept then.
+ */
+static int relearn(ctx *c, int density_dpi, const char *languages, int kept)
+{
+    int i;
+    bool any = false;
+    for (i = 0; i < c->nitems; i++) any |= c->items[i].learned;
+    if (!any) return kept;
+    policy(c, density_dpi, languages);
+    for (i = 0; i < c->nitems; i++) {
+        item *it = &c->items[i];
+        char *path;
+        if (!it->learned || !it->keep || !it->file[0]) continue;
+        decide(c, it);
+        if (it->keep) continue;
+        path = mg_sprintf("%s/%s", c->work, it->file);
+        mg_path_remove(path, NULL);
+        forget_written(c, path);
+        free(path);
+        it->file[0] = 0;
+        kept--;
+    }
+    return kept;
 }
 
 /* The icon the bundle came with: manifest.json's "icon", else an icon.png of its own; NULL for none, or one too big for an icon. */
@@ -666,6 +704,11 @@ static char *answer(ctx *c, const char *bundle_path, const item *base, const cha
     mg_jraw(&r, "}");
     mg_info("bundle: %s is %s %s (%d): its base and %d split(s) kept, %d expansion file(s)", last_part(bundle_path), c->package, c->base->version_name,
             c->base->version_code, kept, nexp);
+    for (i = 0; i < c->nitems; i++) {
+        const item *it = &c->items[i];
+        if (!it->is_base && !it->keep)
+            mg_info("bundle: left out %s (%s): %s", it->e->name, it->name[0] ? it->name : "no split name", it->why[0] ? it->why : "not wanted");
+    }
     return r.s;
 }
 
@@ -758,6 +801,7 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
             if (it->keep) kept++;
         }
     }
+    kept = relearn(c, density_dpi, languages, kept);
 
     /* The expansion files, where the app finds them. */
     mg_jraw(&x, "[");

@@ -823,6 +823,34 @@ static void test_odd_bundles(const char *java_dir, const char *scratch)
         megler_free(report);
         free(bundle);
     }
+
+    /*
+     * Files whose names say nothing, as RuStore's install session has them ("0.apk", "1.apk", ...): the densities are
+     * learned from the manifests, and the rule for them is made from those -- at 560 dpi the nearest below, xxhdpi,
+     * is kept and mdpi and ldpi are not. Megler 775 left all of them out, and Ozon ended in Resources$NotFoundException
+     * for the pictures and layouts its config.xxxhdpi alone had.
+     */
+    {
+        static const char *const names[] = { "megler.test.splits.apk", "config.armeabi_v7a.apk", "config.ldpi.apk", "config.mdpi.apk", "config.xxhdpi.apk", "config.en.apk" };
+        static const char *const as[] = { "0.apk", "1.apk", "2.apk", "3.apk", "4.apk", "5.apk" };
+        char kept[32][96];
+        int n;
+        bundle = mg_sprintf("%s/unnamed.apks", dir);
+        CHECK(make_bundle(xapk, bundle, names, as, 6));
+        json = unpack(bundle, apk, splits, 560, "en,ru", NULL);
+        CHECK(json && strstr(json, "\"ok\":true") && strstr(json, "\"base\":\"0.apk\""));
+        n = json ? names_in(json, "splits", kept, 32) : 0;
+        CHECK(n == 3 && has_name(kept, n, "config.armeabi_v7a") && has_name(kept, n, "config.xxhdpi") && has_name(kept, n, "config.en"));
+        CHECK(json && left_out_because(json, "config.mdpi", "density (160 dpi)") && left_out_because(json, "config.ldpi", "density (120 dpi)"));
+        {
+            char *mdpi = mg_sprintf("%s/split_config.mdpi.apk", splits), *xx = mg_sprintf("%s/split_config.xxhdpi.apk", splits);
+            CHECK(exists(xx) && !exists(mdpi));
+            free(mdpi);
+            free(xx);
+        }
+        megler_free(json);
+        free(bundle);
+    }
     remove_tree(dir);
 done:
     free(base);
