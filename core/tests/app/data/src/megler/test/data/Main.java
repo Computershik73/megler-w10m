@@ -13634,7 +13634,8 @@ public class Main extends Activity {
     /*
      * Android 9's hidden members that Android's own Settings (AOSP 9) calls, which Megler's framework, a later Android's, had
      * under later names or not at all: the Wi-Fi network selection status's getHasEverConnected, isNotRecommended and
-     * getNetworkDisableReasonString (Settings' Wi-Fi list ended on NoSuchMethodError, Megler 778).
+     * getNetworkDisableReasonString (Settings' Wi-Fi list ended on NoSuchMethodError, Megler 778); ActivityManager's
+     * getGrantedUriPermissions, an empty list (App info > Storage).
      */
     private void platform9Members() {
         step("platform9-members", () -> {
@@ -13646,8 +13647,12 @@ public class Main extends Activity {
             boolean ever = (Boolean) s.getMethod("getHasEverConnected").invoke(status);
             boolean notRecommended = (Boolean) s.getMethod("isNotRecommended").invoke(status);
             s.getMethod("getNetworkDisableReasonString", int.class).invoke(null, 0);
-            detail = "ever connected " + before + " then " + ever + ", not recommended " + notRecommended;
-            return !before && ever && !notRecommended;
+            // (ActivityManager.getGrantedUriPermissions: App info > Storage)
+            Object grants = android.app.ActivityManager.class.getMethod("getGrantedUriPermissions", String.class)
+                    .invoke(getSystemService(ACTIVITY_SERVICE), getPackageName());
+            java.util.List<?> granted = (java.util.List<?>) grants.getClass().getMethod("getList").invoke(grants);
+            detail = "ever connected " + before + " then " + ever + ", not recommended " + notRecommended + ", URI grants " + granted;
+            return !before && ever && !notRecommended && granted.isEmpty();
         });
     }
 
