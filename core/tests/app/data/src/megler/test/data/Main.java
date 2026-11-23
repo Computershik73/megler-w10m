@@ -2639,6 +2639,7 @@ public class Main extends Activity {
         deviceContext();
         textRunShaper();
         pathApproximate();
+        notificationExtras();
         attributionSource();
         iconKinds();
         inputContentInfo();
@@ -14447,6 +14448,27 @@ public class Main extends Activity {
             android.view.View fromAbove = ff.findNextFocusFromRect(root, new android.graphics.Rect(0, -10, 200, -5), android.view.View.FOCUS_DOWN);
             detail = "down " + Arrays.asList(b).indexOf(down) + ", up " + up + ", forward from the last " + Arrays.asList(b).indexOf(round) + ", from above " + Arrays.asList(b).indexOf(fromAbove);
             return down == b[1] && up == null && round == b[0] && fromAbove == b[0];
+        });
+    }
+
+    /*
+     * Notification.Builder's extras as Android's: setExtras(null) leaves them as they were and addExtras(null) adds nothing.
+     * Media3's MediaStyle sets null extras before adding its own, and BBPlayer ended on the null (issue #44).
+     */
+    private void notificationExtras() {
+        step("notification-extras", () -> {
+            android.app.Notification.Builder b = new android.app.Notification.Builder(this);
+            android.os.Bundle first = new android.os.Bundle();
+            first.putString("megler.first", "1");
+            b.setExtras(first);
+            b.setExtras(null);
+            b.addExtras(null);
+            android.os.Bundle more = new android.os.Bundle();
+            more.putString("megler.more", "2");
+            b.addExtras(more);
+            android.os.Bundle e = b.getExtras();
+            detail = "extras " + (e == null ? "null" : e.keySet());
+            return e != null && "1".equals(e.getString("megler.first")) && "2".equals(e.getString("megler.more"));
         });
     }
 

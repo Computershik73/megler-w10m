@@ -4849,6 +4849,8 @@ static int run_data(void)
                                          "text-run-shaper",
                                          /* And Path.approximate and PathInterpolator over it (Google's Calculator's arrow). */
                                          "path-approximate",
+                                         /* And Notification.Builder's extras past a null (issue #44, Media3's MediaStyle). */
+                                         "notification-extras",
                                          /* And a context's attribution source and its preferences by file (Google's libraries,
                                             Chrome, Play Store). */
                                          "attribution-source",
