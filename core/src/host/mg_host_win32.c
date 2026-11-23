@@ -369,19 +369,52 @@ void mg_section_close(mg_section *s)
     free(s);
 }
 
+/*
+ * [p, p + size) one allocation at a time, where it spans several: VirtualAlloc, VirtualProtect and VirtualFree each take
+ * the pages of one allocation only, and refuse a range over two whole, changing nothing. A big reservation of the app's is
+ * made of pieces, each an allocation of its own (bionic/mg_libc_mem.c, "pieces"), and what is done to its pages -- a
+ * library's segments placed in it, Chrome's libchrome.so over a hundred of them -- may cross from one to the next. Only
+ * after the call over the whole range failed and where the range does span several: a failure within one is the call's own.
+ */
+static bool by_allocation(void *p, size_t size, bool (*fn)(u8 *at, size_t n, DWORD how), DWORD how)
+{
+    u8 *at = (u8 *)p, *end = at + size;
+    MEMORY_BASIC_INFORMATION a, b;
+    if (!size || VirtualQuery(at, &a, sizeof(a)) != sizeof(a) || VirtualQuery(end - 1, &b, sizeof(b)) != sizeof(b) || a.State == MEM_FREE ||
+        b.State == MEM_FREE || a.AllocationBase == b.AllocationBase)
+        return false;
+    while (at < end) {
+        u8 *stop;
+        /* (Private memory alone, as the pieces are: never a DLL's image or a view the range runs into.) */
+        if (VirtualQuery(at, &a, sizeof(a)) != sizeof(a) || a.State == MEM_FREE || a.Type != MEM_PRIVATE) return false;
+        stop = (u8 *)a.BaseAddress + a.RegionSize;
+        /* (The allocation's regions that follow this one: its pages of other states.) */
+        while (stop < end && VirtualQuery(stop, &b, sizeof(b)) == sizeof(b) && b.State != MEM_FREE && b.AllocationBase == a.AllocationBase)
+            stop = (u8 *)b.BaseAddress + b.RegionSize;
+        if (stop > end) stop = end;
+        if (!fn(at, (size_t)(stop - at), how)) return false;
+        at = stop;
+    }
+    return true;
+}
+
+static bool commit_one(u8 *at, size_t n, DWORD how) { return valloc(at, n, MEM_COMMIT, how) != NULL; }
+static bool protect_one(u8 *at, size_t n, DWORD how) { return vprotect(at, n, how) != 0; }
+static bool decommit_one(u8 *at, size_t n, DWORD how) { (void)how; return VirtualFree(at, n, MEM_DECOMMIT) != 0; }
+
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
     /* An executable commit is never allowed: commit writable, flip later. */
     if (prot == MG_PROT_RX) prot = MG_PROT_RW;
-    return valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL;
+    return valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL || by_allocation(p, size, commit_one, prot_of(prot));
 }
 
 bool mg_mem_protect(void *p, size_t size, int prot)
 {
-    return vprotect(p, size, prot_of(prot)) != 0;
+    return vprotect(p, size, prot_of(prot)) != 0 || by_allocation(p, size, protect_one, prot_of(prot));
 }
 
-bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0; }
+bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0); }
 
 /* Each run of pages of one state in [p, p + size), in turn: `fn` with the run, whether it is committed, and whether it is the process's own (not a view of a file or a section). */
 static bool mem_runs(const void *p, size_t size, bool (*fn)(u8 *at, size_t n, bool committed, bool own, void *user), void *user)

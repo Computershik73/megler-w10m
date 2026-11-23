@@ -1880,6 +1880,83 @@ static void test_mmap_commit(void)
 }
 
 /*
+ * A big reservation is made of pieces on the host (bionic/mg_libc_mem.c, "pieces"): what the app unmaps of it goes back to
+ * the system a piece at a time, there for another reservation at once -- Chrome's linker reserves 192 MB for its
+ * libchrome.so and unmaps what the library did not take -- while access, commit and decommit go over the pieces as over
+ * one reservation, and a piece unmapped in the middle leaves two mappings that both work. Tried on any host
+ * (mg_mmap_set_pieces), as a 32-bit one has them.
+ */
+static void test_mmap_pieces(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20, FIXED = 0x10, MB = 1 << 20, RANGE = 40 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u64 given = mg_mmap_pieces_given(), kept = mg_mmap_kept_unmapped();
+    u8 *p, *q;
+    i64 c;
+    say("mmap: a big reservation is pieces, and what the app unmaps of it goes back to the system");
+    CHECK(mmap_ && mprotect_ && munmap_);
+    if (!mmap_ || !mprotect_ || !munmap_) return;
+    mg_mmap_set_pieces(1);
+    p = (u8 *)mmap_(NULL, RANGE, NONE, PRIVATE | ANONYMOUS, -1, 0);
+    mg_mmap_set_pieces(-1);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    /* Access, commit and decommit over three pieces and more. */
+    CHECK(mprotect_(p + MB / 2, 3 * MB, RW) == 0);
+    p[MB / 2] = 1;
+    p[2 * MB] = 2;
+    p[3 * MB + MB / 2 - 1] = 3;
+    c = mg_mem_committed(p, RANGE);
+    CHECK(c == -1 || c == 3 * MB);
+    CHECK(mmap_(p + MB / 2, 3 * MB, NONE, PRIVATE | ANONYMOUS | FIXED, -1, 0) == p + MB / 2);
+    c = mg_mem_committed(p, RANGE);
+    CHECK(c == -1 || c == 0);
+    CHECK(mprotect_(p + MB / 2, 3 * MB, RW) == 0 && p[MB / 2] == 0 && p[2 * MB] == 0 && p[3 * MB + MB / 2 - 1] == 0);
+    /* Its end unmapped from 5.5 MB on: the piece it keeps a page of stays, the 34 MB after it are the system's again. */
+    CHECK(munmap_(p + 5 * MB + MB / 2, RANGE - 5 * MB - MB / 2) == 0);
+    CHECK(mg_mmap_pieces_given() - given == RANGE - 6 * MB);
+    CHECK(mg_mmap_kept_unmapped() - kept <= MB);
+    q = (u8 *)mg_mem_reserve_at(p + 6 * MB, RANGE - 6 * MB);
+    CHECK(q == p + 6 * MB);
+    if (q) mg_mem_release(q, RANGE - 6 * MB);
+    say("  40 MB reserved, the last 34.5 of it unmapped: %u MB given back, %u KB kept", (unsigned)((mg_mmap_pieces_given() - given) >> 20),
+        (unsigned)((mg_mmap_kept_unmapped() - kept) >> 10));
+    /* A piece in the middle: given back, and what is on either side of it works as before. */
+    CHECK(munmap_(p + 2 * MB, MB) == 0);
+    CHECK(mg_mmap_pieces_given() - given == RANGE - 5 * MB);
+    q = (u8 *)mg_mem_reserve_at(p + 2 * MB, MB);
+    CHECK(q == p + 2 * MB);
+    if (q) mg_mem_release(q, MB);
+    p[MB / 2] = 4;
+    p[3 * MB] = 5;
+    CHECK(p[MB / 2] == 4 && p[3 * MB] == 5);
+    CHECK(mprotect_(p + 3 * MB, 2 * MB, RW) == 0);
+    p[5 * MB - 1] = 6;
+    CHECK(p[5 * MB - 1] == 6);
+    /* The rest unmapped at once, over both: all of it goes back. */
+    CHECK(munmap_(p, 6 * MB) == 0);
+    CHECK(mg_mmap_pieces_given() - given == RANGE - 5 * MB);
+    CHECK(mg_mmap_kept_unmapped() == kept);
+    q = (u8 *)mg_mem_reserve_at(p, RANGE);
+    CHECK(q == p);
+    if (q) mg_mem_release(q, RANGE);
+    /* A small reservation stays one, as before. */
+    mg_mmap_set_pieces(1);
+    p = (u8 *)mmap_(NULL, 4 * MB, NONE, PRIVATE | ANONYMOUS, -1, 0);
+    mg_mmap_set_pieces(-1);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(munmap_(p + MB, 3 * MB) == 0 && mg_mmap_pieces_given() - given == RANGE - 5 * MB);
+        CHECK(munmap_(p, MB) == 0);
+    }
+}
+
+/*
  * A file mapped read-only and shared is a view of the file (bionic/mg_libc_mem.c, mg_fd_file_map): its bytes from a
  * page's offset, none of it memory of the process's own (on Windows, where that is said); a mapping that reaches past the
  * file's end is a copy, zero past it, as before; unmapped like any other.
@@ -7268,6 +7345,112 @@ static void test_droidguard_syscall(const mg_lib *basic)
 }
 #endif
 
+/*
+ * One library in two of the app's processes, as Chrome's browser and renderer each have their libchrome.so: two linker
+ * scopes, each with its APK (megler.Processes gives an isolated process its own), and in each the library loaded by name
+ * into a range of 32 MB the process reserved, as Chrome's linker loads it (android_dlopen_ext, ANDROID_DLEXT_RESERVED_ADDRESS),
+ * and the range unmapped after it, as that linker unmaps what its library did not take. Each copy runs, with data of its
+ * own (a counter of libt_basic.so's that libt_dep.so bumps; the app's own copy keeps its value), and of each range only
+ * what its library takes stays the app's, to the megabyte (bionic/mg_libc_mem.c, "pieces"): the rest is the system's
+ * again at once, there for another reservation. Then each process ends as megler.Processes ends one
+ * (mg_bionic_end_process): its copies unloaded, what is left of its range unmapped, the libraries' own reservations given
+ * back -- and the native libraries of the memory line are as they were before.
+ */
+static void test_process_copies(const char *libdir, const char *scratch, mg_lib *app_dep)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, PRIVATE = 0x02, ANONYMOUS = 0x20, MB = 1 << 20, RANGE = 32 * MB, SCOPES = 2 };
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_dep.so", "lib/" MG_GUEST_ABI "/libt_basic.so" };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    char *apk = mg_sprintf("%s/processes.apk", scratch), *dep_path = mg_sprintf("%s/libt_dep.so", libdir);
+    char *basic_path = mg_sprintf("%s/libt_basic.so", libdir);
+    size_t dep_size = 0, basic_size = 0;
+    u8 *dep_file = mg_file_read_all(dep_path, &dep_size), *basic_file = mg_file_read_all(basic_path, &basic_size);
+    const u8 *data[2];
+    u32 sizes[2];
+    u8 *range[SCOPES] = { NULL, NULL };
+    mg_lib *copy[SCOPES] = { NULL, NULL };
+    int app_count, s;
+    u64 images = mg_ld_image_bytes(), given = mg_mmap_pieces_given();
+    say("guest library: one library in two of the app's processes, each loaded into a range of its own and the rest of it given back");
+    CHECK(mmap_ && munmap_ && dep_file && basic_file);
+    data[0] = dep_file;
+    data[1] = basic_file;
+    sizes[0] = (u32)dep_size;
+    sizes[1] = (u32)basic_size;
+    if (!mmap_ || !munmap_ || !dep_file || !basic_file || !stored_apk(apk, names, data, sizes, 2)) goto out;
+    app_count = *FN(mg_ld_find_lib("libt_basic.so"), int *(*)(void), "t_counter_ptr")();
+    for (s = 0; s < SCOPES; s++) {
+        int scope = 50 + s, previous;
+        char why[200];
+        u64 kept = mg_mmap_kept_unmapped();
+        u8 *q;
+        CHECK(mg_ld_add_service_apk(apk, scope));
+        previous = mg_ld_set_scope(scope);
+        /* (Pieces as on a 32-bit host, whatever this one is.) */
+        mg_mmap_set_pieces(1);
+        range[s] = (u8 *)mmap_(NULL, RANGE, NONE, PRIVATE | ANONYMOUS, -1, 0);
+        mg_mmap_set_pieces(-1);
+        CHECK(range[s] && range[s] != (u8 *)(mg_addr)-1);
+        if (!range[s] || range[s] == (u8 *)(mg_addr)-1) {
+            range[s] = NULL;
+            mg_ld_set_scope(previous);
+            break;
+        }
+        copy[s] = mg_ld_load_placed("libt_dep.so", range[s], RANGE, false, false, why, sizeof(why));
+        CHECK(copy[s] && copy[s] != app_dep && mg_ld_lib_scope(copy[s]) == scope && (u8 *)mg_ld_lib_base(copy[s]) == range[s]);
+        CHECK(copy[s] && mg_ld_init(copy[s]));
+        CHECK(munmap_(range[s], RANGE) == 0);
+        mg_ld_set_scope(previous);
+        if (!copy[s]) break;
+        /* What the library takes, to the megabyte, is all that stays of the range: the rest can be reserved again. */
+        {
+            size_t held = MG_ALIGN_UP(mg_ld_lib_extent(copy[s]), (size_t)MB);
+            CHECK(held < RANGE && mg_mmap_kept_unmapped() - kept < MB);
+            q = (u8 *)mg_mem_reserve_at(range[s] + held, RANGE - held);
+            CHECK(q == range[s] + held);
+            if (q) mg_mem_release(q, RANGE - held);
+            say("  process %d: its copy at %p, %u KB of the 32 MB range kept, the other %u KB given back", s + 1, (void *)range[s],
+                (unsigned)(held >> 10), (unsigned)((RANGE - held) >> 10));
+        }
+        CHECK_INT(FN(copy[s], int (*)(int, int), "d_add_twice")(1, 2), 5);
+    }
+    if (copy[0] && copy[1]) {
+        /* Each copy's data its own: libt_basic.so's counter, 5 as loaded, bumped twice in the first process and once in the second. */
+        CHECK(FN(copy[0], void *(*)(void), "d_add_ptr")() != FN(copy[1], void *(*)(void), "d_add_ptr")());
+        CHECK_INT(FN(copy[0], int (*)(void), "d_bump")(), 6);
+        CHECK_INT(FN(copy[0], int (*)(void), "d_bump")(), 7);
+        CHECK_INT(FN(copy[1], int (*)(void), "d_bump")(), 6);
+        CHECK_INT(*FN(mg_ld_find_lib("libt_basic.so"), int *(*)(void), "t_counter_ptr")(), app_count);
+        CHECK(mg_mmap_pieces_given() - given >= 2 * (RANGE - 2 * MB));
+    }
+    /* Each process ends: its copies out of the linker, what is left of its range unmapped, their reservations given back. */
+    for (s = 0; s < SCOPES; s++) {
+        mg_lib *libs[8];
+        int n = mg_ld_unload_scope(50 + s, libs, 8);
+        if (!range[s]) continue;
+        CHECK_INT(n, 2);
+        CHECK(munmap_(range[s], RANGE) == 0);
+        mg_ld_release_unloaded(libs, n);
+    }
+    /* (Both gone before either range is tried: the second process's may have been reserved where the first gave back.) */
+    for (s = 0; s < SCOPES; s++) {
+        u8 *q = range[s] ? (u8 *)mg_mem_reserve_at(range[s], RANGE) : NULL;
+        CHECK(!range[s] || q == range[s]);
+        if (q) mg_mem_release(q, RANGE);
+    }
+    CHECK(mg_ld_image_bytes() == images);
+out:
+    mg_path_remove(apk, NULL);
+    free(dep_file);
+    free(basic_file);
+    free(apk);
+    free(dep_path);
+    free(basic_path);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -7320,6 +7503,7 @@ static void test_guest(const char *libdir, const char *scratch)
 #else
         (void)before;
 #endif
+        test_process_copies(libdir, scratch, dep);
     }
 
     CHECK(mg_ld_find_lib("libt_basic.so") == basic && mg_ld_lib_of(SYM(basic, "t_add")) == basic);
@@ -8850,6 +9034,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_palette();
     test_syscall_fds(scratch);
     test_mmap_commit();
+    test_mmap_pieces();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
     test_host_font_names(scratch);

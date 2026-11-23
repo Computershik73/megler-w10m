@@ -2455,10 +2455,12 @@ static void meter_census(void)
                 /* (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.) */
                 mg_info("java: of the private memory reserved and not committed: the frame stacks' %u MB (of the %u MB their segments reserve; "
                         "the deepest thread's frames %u KB now), the app's mappings' %u MB (of the %u MB they span, %u MB of it unmapped by the "
-                        "app and kept until the rest goes; addresses asked for followed %u times, taken for how to line up %u, neither %u), "
+                        "app and kept until the rest goes, %u MB given back a megabyte at a time so far; addresses asked for followed %u times, "
+                        "taken for how to line up %u, neither %u), "
                         "its libraries' %u MB, the rest %u MB (thread stacks, the shell's and the system's DLLs')",
                         (unsigned)((frames_reserved - frames_committed) >> 20), (unsigned)(frames_reserved >> 20), (unsigned)(deepest >> 10),
-                        (unsigned)(mapped_reserved >> 20), (unsigned)(spanned >> 20), (unsigned)(mg_mmap_kept_unmapped() >> 20), (unsigned)followed,
+                        (unsigned)(mapped_reserved >> 20), (unsigned)(spanned >> 20), (unsigned)(mg_mmap_kept_unmapped() >> 20),
+                        (unsigned)(mg_mmap_pieces_given() >> 20), (unsigned)followed,
                         (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20),
                         (unsigned)(((u64)k.private_reserved_mb << 20) > known ? (((u64)k.private_reserved_mb << 20) - known) >> 20 : 0));
             }

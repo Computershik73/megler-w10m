@@ -25,6 +25,7 @@ struct mg_lib {
     bool placed;
     u8 *base;                  /* load bias: where vaddr 0 is */
     mg_addr vmin, vmax;        /* the PT_LOADs' span, page-aligned */
+    u64 committed;             /* its segments' pages, committed as it was mapped: its part of mg_ld_image_bytes */
     ElfW(Phdr) *phdr;
     int phnum;
     const ElfW(Dyn) *dyn;

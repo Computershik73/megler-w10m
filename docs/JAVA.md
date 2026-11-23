@@ -5729,6 +5729,37 @@ stretch 67 MB, 1347 MB committed): Chrome starts a spare renderer and utility
 processes beside its renderer, each with a libchrome.so of 101 MB, and the rest
 of the app -- Google Play services in it, the graphics -- leaves room for two.
 
+On 0.1.0.782 (the HP Elite x3) Chrome froze a few seconds into a heavy page
+(4pda.to): ANGLE lost its GPU contexts on GL_OUT_OF_MEMORY with 134 MB of the
+2 GB free and the largest stretch 3 MB, and a renderer started later found no
+101 MB for its libchrome.so. Only two copies were loaded then, the browser's
+and its renderer's (the memory line's "native libraries 422 MB" also counted
+two that had ended: what an ended process's copies held is no longer in it).
+Both had been loaded by Chrome's linker into a range of 192 MB of its own, the
+image at its start, and the linker unmapped the rest of each, some 90 MB, which
+stayed taken: the host gives a reservation back only whole ("186 MB of it
+unmapped by the app and kept until the rest goes"). A big reservation is made
+of pieces of a megabyte now (`mg_libc_mem.c`, "pieces"), and what the app
+unmaps of one goes back to the system at once, but for the megabyte that holds
+the library's end: each copy of libchrome.so costs its 101 MB and no more.
+Sharing a copy's read-only pages with the others' (95 MB of libchrome.so's 101)
+would save memory and not addresses: each copy's code reaches its own data at
+fixed distances from itself, so every copy needs its own 101 MB of addresses
+wherever its pages come from. The core test "one library in two of the app's
+processes" loads libt_dep.so into two scopes' ranges as Chrome's linker does,
+and checks each copy's data its own and what is left of each range.
+Under qemu (Chrome 158 with this change, five minutes from its start) the
+browser's range and each child's gave back 90 MB as Chrome's linker unmapped
+them ("mmap: 90 MB of a reservation (libchromium_android_linker.so's
+mappings) that the app unmapped are the system's again"), and a child that
+ended gave back 108 MB of mappings (what was left of its range, and its own)
+where it would have given back 198. Chrome started eight sandboxed children
+there, six at once at the most, with `--renderer-process-limit=1`: its
+renderer, and utility processes or spare renderers beside it, which Chrome
+asks for (`bindIsolatedService`) and Megler does not add to. Which is which
+is not in the log: the child's command line (`--type`) reaches it in a
+Bundle Megler does not see.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
@@ -5737,7 +5768,7 @@ another (each process has one for good: 31 in all, 15 before, where Chrome
 started ten in its first two and a half minutes on 0.1.0.769), and the memory
 its code took from the core's allocator (malloc) or that Java objects of its
 classes hold; a fault in its code ends the app, as before; its own copy's read-only pages are not shared with the browser's
-(Android shares them through the file and the RELRO); `/proc/<its pid>`,
+(Android shares them through the file and the RELRO: here it would save memory, not addresses, above); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not
 isolated ones; the app zygote (`useAppZygote`, `ZygotePreload`), which only
