@@ -107,8 +107,11 @@ public abstract class Drawable {
     public boolean canApplyTheme() { return false; }
     public void applyTheme(Resources.Theme t) {}
     public Region getTransparentRegion() { return null; }
-    public void inflate(Resources r, org.xmlpull.v1.XmlPullParser p, android.util.AttributeSet a) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {}
-    public void inflate(Resources r, org.xmlpull.v1.XmlPullParser p, android.util.AttributeSet a, Resources.Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { inflate(r, p, a); }
+    // As Android's: the one without a theme calls the one with, never the other way round. A drawable that overrides both
+    // and calls super from each (Material's FocusRingDrawable, in Google's Clock) went round between them until the stack
+    // ran out (StackOverflowError, 12157 frames).
+    public void inflate(Resources r, org.xmlpull.v1.XmlPullParser p, android.util.AttributeSet a) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { inflate(r, p, a, null); }
+    public void inflate(Resources r, org.xmlpull.v1.XmlPullParser p, android.util.AttributeSet a, Resources.Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {}
 
     public static int resolveOpacity(int a, int b) { if (a == b) return a; if (a == PixelFormat.UNKNOWN || b == PixelFormat.UNKNOWN) return PixelFormat.UNKNOWN; if (a == PixelFormat.TRANSLUCENT || b == PixelFormat.TRANSLUCENT) return PixelFormat.TRANSLUCENT; if (a == PixelFormat.TRANSPARENT || b == PixelFormat.TRANSPARENT) return PixelFormat.TRANSPARENT; return PixelFormat.OPAQUE; }
     public static Drawable createFromStream(java.io.InputStream in, String src) { Bitmap b = BitmapFactory.decodeStream(in); return b == null ? null : new BitmapDrawable(null, b); }
