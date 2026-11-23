@@ -56,6 +56,8 @@ struct GraphicsState {
 std::map<std::string, GraphicsState> gGraphics;
 std::map<std::string, Status> gStatus; // the actions' part (queued, step, made), by Android package
 std::deque<Job> gJobs;
+Job gRunning;                        // the job the worker is doing now (enqueue), gRunningNow while it does
+bool gRunningNow = false;
 bool gWorking = false;
 std::string gWorkingLine;
 std::vector<std::function<void()>> gListWaiters; // what waits for the list (askList)
@@ -718,13 +720,20 @@ void startWorker(AppShell& shell) {
                     if (gJobs.empty()) break;
                     job = gJobs.front();
                     gJobs.pop_front();
+                    gRunning = job;
+                    gRunningNow = true;
                     number = ++gDone;
                     total = std::max(gTotal, gDone + int(gJobs.size()));
                     gTotal = total;
                 }
                 run(job, number, total);
                 std::lock_guard<std::mutex> lock(gMutex);
-                if (!job.package.empty()) gStatus[job.package].queued = false;
+                gRunningNow = false;
+                gRunning = Job();
+                // (Queued still where another job of the app waits: one asked for while this ran.)
+                if (!job.package.empty())
+                    gStatus[job.package].queued =
+                        std::any_of(gJobs.begin(), gJobs.end(), [&](const Job& j) { return j.package == job.package; });
                 gGeneration++;
             }
             {
@@ -746,14 +755,45 @@ void startWorker(AppShell& shell) {
         });
 }
 
+/// Whether two jobs ask for the same thing: of one app, one kind, and for an install the same APK the same way.
+bool sameRequest(const Job& a, const Job& b) {
+    if (a.install != b.install || a.move != b.move || a.package != b.package) return false;
+    if (a.move || !a.install) return a.identity == b.identity;
+    return !a.picked && !b.picked && a.id == b.id && a.whenRead == b.whenRead && _wcsicmp(a.entry.path.c_str(), b.entry.path.c_str()) == 0;
+}
+
+/*
+ * A job of an app that has one waiting or running already. Each used to be dropped while the app had a job queued: an
+ * uninstall asked for while Update All's install of the app waited its turn did nothing, nor did the install of the app's
+ * APK added again meanwhile -- and Update All's job, with the library's entry as it was an hour before, installed the
+ * old APK and removed the new one (a user's Ozon from RuStore, 778). Now the newer request takes the place of a job of the
+ * app that waits, as what the user wants now, and waits for one that runs; the same request again is all that is dropped.
+ */
 void enqueue(AppShell& shell, Job job) {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (!job.package.empty()) {
             Status& s = gStatus[job.package];
-            if (s.queued) return;
+            const auto waiting = std::find_if(gJobs.begin(), gJobs.end(), [&](const Job& j) { return j.package == job.package; });
+            const std::string step = job.move ? "Waiting to be moved…" : job.install ? "Waiting…" : "Waiting to uninstall…";
+            if (waiting != gJobs.end()) {
+                if (sameRequest(*waiting, job)) return;
+                shellLog::write("separate apps: " + job.package + ": " + (job.move ? "the move" : job.install ? "the install" : "the uninstall") +
+                                " asked for now takes the place of the job that waited");
+                *waiting = std::move(job);
+                s.queued = true;
+                s.step = step;
+                gGeneration++;
+                return;
+            }
+            const bool running = gRunningNow && gRunning.package == job.package;
+            if (running && sameRequest(gRunning, job)) return;
+            if (running)
+                shellLog::write("separate apps: " + job.package + ": " + (job.move ? "the move" : job.install ? "the install" : "the uninstall") +
+                                " asked for now waits for the job of the app that runs");
+            else
+                s.step = step;
             s.queued = true;
-            s.step = job.move ? "Waiting to be moved…" : job.install ? "Waiting…" : "Waiting to uninstall…";
         }
         gTotal++;
         if (!gWorking) gWorkingLine = job.picked ? "Reading " + job.picked->name() + "…" : "Starting…";
