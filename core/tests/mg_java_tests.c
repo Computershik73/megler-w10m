@@ -4730,6 +4730,8 @@ static int run_data(void)
                                          /* And a framework fragment's request answered to the fragment (Settings' Sound's ringtone
                                             picker, through Android 9's startActivityForResultAsUser). */
                                          "fragment-result",
+                                         /* And Android's hidden MathUtils as Android's (Settings' Brightness level). */
+                                         "math-utils",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

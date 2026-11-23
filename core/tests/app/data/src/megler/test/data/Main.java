@@ -2632,6 +2632,7 @@ public class Main extends Activity {
         nightStyles();
         deviceTheme();
         fragmentResult();
+        mathUtils();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -13734,6 +13735,22 @@ public class Main extends Activity {
     public static class ResultFragment extends android.app.Fragment {
         int heard = -1, code = 99;
         @Override public void onActivityResult(int r, int res, android.content.Intent d) { heard = r; code = res; }
+    }
+
+    /*
+     * Android's hidden MathUtils as Android's (each member answered 0): Android's Settings says Display > Brightness level's
+     * level through settingslib's BrightnessUtils, which is norm, sqrt and log.
+     */
+    private void mathUtils() {
+        step("math-utils", () -> {
+            Class<?> math = Class.forName("android.util.MathUtils");
+            float norm = (Float) math.getMethod("norm", float.class, float.class, float.class).invoke(null, 0f, 200f, 50f);
+            float root = (Float) math.getMethod("sqrt", float.class).invoke(null, 0.25f);
+            float lerp = (Float) math.getMethod("lerp", float.class, float.class, float.class).invoke(null, 10f, 20f, 0.5f);
+            int bounded = (Integer) math.getMethod("constrain", int.class, int.class, int.class).invoke(null, 300, 0, 255);
+            detail = "norm " + norm + ", sqrt " + root + ", lerp " + lerp + ", constrain " + bounded;
+            return norm == 0.25f && root == 0.5f && lerp == 15f && bounded == 255;
+        });
     }
 
     /* The colorForeground of a theme of ProbeTheme made now (values: #111111, values-night: #222222). */
