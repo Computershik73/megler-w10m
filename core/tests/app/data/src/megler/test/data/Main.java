@@ -13625,15 +13625,25 @@ public class Main extends Activity {
 
     /*
      * The Wi-Fi network the phone is on (WifiManager.getCurrentNetwork, hidden), as Android's Settings asks it for a network's
-     * details: ConnectivityManager's active network, not null.
+     * details: ConnectivityManager's active network, not null. And the hotspot's configuration (hidden), as Android always has
+     * one: its default, WPA2 with a password of twelve characters, then what was set (Settings' About phone > Device name).
      */
     private void wifiCurrentNetwork() {
         step("wifi-current-network", () -> {
             android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             Object current = android.net.wifi.WifiManager.class.getMethod("getCurrentNetwork").invoke(wm);
             Object active = ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
-            detail = "current " + current + ", active " + active;
-            return current != null && current.equals(active);
+            // (and the hotspot's configuration, Android's default until one is set: About phone > Device name names it)
+            java.lang.reflect.Method getAp = android.net.wifi.WifiManager.class.getMethod("getWifiApConfiguration");
+            android.net.wifi.WifiConfiguration ap = (android.net.wifi.WifiConfiguration) getAp.invoke(wm);
+            if (ap != null) {
+                ap.SSID = "Megler";
+                android.net.wifi.WifiManager.class.getMethod("setWifiApConfiguration", android.net.wifi.WifiConfiguration.class).invoke(wm, ap);
+            }
+            android.net.wifi.WifiConfiguration named = (android.net.wifi.WifiConfiguration) getAp.invoke(wm);
+            detail = "current " + current + ", active " + active + ", hotspot " + (ap == null ? null : "made") + " then " + (named == null ? null : named.SSID);
+            return current != null && current.equals(active) && ap != null && ap.preSharedKey != null && ap.preSharedKey.length() == 12
+                    && named != null && "Megler".equals(named.SSID);
         });
     }
 

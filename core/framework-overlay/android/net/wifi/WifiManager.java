@@ -566,7 +566,27 @@ public class WifiManager {
     public java.util.List getUsableChannels(int p0, int p1) { return new java.util.ArrayList(); }
     public int getVerboseLoggingLevel() { return (meglerProps.get("VerboseLoggingLevel") instanceof Integer ? (Integer) meglerProps.get("VerboseLoggingLevel") : 0); }
     public void getWifiActivityEnergyInfoAsync(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.OnWifiActivityEnergyInfoListener p1) {}
-    public android.net.wifi.WifiConfiguration getWifiApConfiguration() { return (android.net.wifi.WifiConfiguration) meglerProps.get("WifiApConfiguration"); }
+    /*
+     * The hotspot's configuration (hidden), which Android always has: its WifiApConfigStore makes a default one until one is set
+     * -- "AndroidAP_" and four digits, WPA2 with a random password of twelve characters. Megler has no hotspot to start, and
+     * keeps what is set for the process. It answered null, and Android's own Settings (AOSP 9), which names the hotspot after
+     * the device (About phone > Device name: DeviceNamePreferenceController.setTetherSsidName sets its SSID), ended there on
+     * the NullPointerException.
+     */
+    private static android.net.wifi.WifiConfiguration sApConfig;
+    public android.net.wifi.WifiConfiguration getWifiApConfiguration() {
+        synchronized (WifiManager.class) {
+            if (sApConfig == null) {
+                android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+                c.SSID = "AndroidAP_" + (1000 + new java.util.Random().nextInt(9000));
+                c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA2_PSK);
+                String uuid = java.util.UUID.randomUUID().toString();
+                c.preSharedKey = uuid.substring(0, 8) + uuid.substring(9, 13);
+                sApConfig = c;
+            }
+            return new android.net.wifi.WifiConfiguration(sApConfig);
+        }
+    }
     public int getWifiApState() { return (meglerProps.get("WifiApState") instanceof Integer ? (Integer) meglerProps.get("WifiApState") : 0); }
     public java.util.List getWifiConfigForMatchedNetworkSuggestionsSharedWithUser(java.util.List p0) { return new java.util.ArrayList(); }
     /* On, as the phone on Wi-Fi is; off where the shell says the radio is switched off. */
@@ -725,7 +745,11 @@ public class WifiManager {
     public void setVerboseLoggingEnabled(boolean p0) { meglerProps.put("VerboseLoggingEnabled", Boolean.valueOf(p0)); }
     public void setVerboseLoggingLevel(int p0) { meglerProps.put("VerboseLoggingLevel", Integer.valueOf(p0)); }
     public void setWepAllowed(boolean p0) { meglerProps.put("WepAllowed", Boolean.valueOf(p0)); }
-    public boolean setWifiApConfiguration(android.net.wifi.WifiConfiguration p0) { return false; }
+    public boolean setWifiApConfiguration(android.net.wifi.WifiConfiguration p0) {
+        if (p0 == null) return false;
+        synchronized (WifiManager.class) { sApConfig = new android.net.wifi.WifiConfiguration(p0); }
+        return true;
+    }
     public boolean setWifiConnectedNetworkScorer(java.util.concurrent.Executor p0, android.net.wifi.WifiManager.WifiConnectedNetworkScorer p1) { return false; }
     /*
      * The radio turned on or off, as Android's setWifiEnabled does it for Android's own Settings and an app before Android 10:
