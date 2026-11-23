@@ -2008,6 +2008,9 @@ static bool start(const char *apk, const char *android_root)
     /* MG_TEST_GMS_MAIN_STANDS=1: gms-host asks Google Play services' provider while its main thread stands on a latch (run_gms_host). */
     if (getenv("MG_TEST_GMS_MAIN_STANDS") && mg_bionic_find("setenv"))
         ((int (*)(const char *, const char *, int))mg_bionic_find("setenv"))("MG_TEST_GMS_MAIN_STANDS", "1", 1);
+    /* MG_TEST_GMS_MAIN_BUSY=1: and while its main thread computes for four seconds (run_gms_host). */
+    if (getenv("MG_TEST_GMS_MAIN_BUSY") && mg_bionic_find("setenv"))
+        ((int (*)(const char *, const char *, int))mg_bionic_find("setenv"))("MG_TEST_GMS_MAIN_BUSY", "1", 1);
     if (getenv("MG_MICROG_DROIDGUARD_TEST") && mg_bionic_find("setenv"))
         ((int (*)(const char *, const char *, int))mg_bionic_find("setenv"))("MG_MICROG_DROIDGUARD_TEST", "1", 1);
     if (getenv("MG_MICROG_DROIDGUARD_HANDLE_TEST") && mg_bionic_find("setenv"))
