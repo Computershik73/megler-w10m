@@ -200,8 +200,26 @@ bool sameApk(const ApkEntry& entry, const std::wstring& apk) {
     std::string json;
     if (!files::read(apk + L".json", json)) return false;
     const ApkReport report = ApkReport::parse(json);
-    return report.valid && report.package == entry.report.package && report.versionCode == entry.report.versionCode &&
-           files::sameEnd(entry.path, apk, 65536);
+    if (!report.valid || report.package != entry.report.package || report.versionCode != entry.report.versionCode ||
+        !files::sameEnd(entry.path, apk, 65536))
+        return false;
+    /*
+     * And the same splits, by name and size: an app's bundle unpacked again keeps its base byte for byte and may keep other
+     * splits. Ozon from RuStore, reinstalled under 778, whose unpacking had learnt to keep the density split that 775's left
+     * out, was its installed package's base: the library's new copy, splits and all, would have been removed for the
+     * installed package's folder without that split.
+     */
+    std::vector<std::wstring> mine, theirs;
+    if (!entry.splitsDir.empty()) mine = files::list(entry.splitsDir, L"*");
+    const std::wstring splits = Library::splitsDirFor(apk);
+    if (files::exists(splits)) theirs = files::list(splits, L"*");
+    if (mine.size() != theirs.size()) return false;
+    std::sort(mine.begin(), mine.end());
+    std::sort(theirs.begin(), theirs.end());
+    for (size_t i = 0; i < mine.size(); i++)
+        if (_wcsicmp(mine[i].c_str(), theirs[i].c_str()) != 0 || files::size(entry.splitsDir + L"\\" + mine[i]) != files::size(splits + L"\\" + theirs[i]))
+            return false;
+    return true;
 }
 
 /*
