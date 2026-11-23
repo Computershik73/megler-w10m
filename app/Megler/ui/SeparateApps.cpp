@@ -650,10 +650,13 @@ void run(Job& job, int number, int total) {
             setStep(job.package, "It is not installed.");
             return;
         }
-        // An app whose APK is the installed package's: copied back first, so that the library keeps it.
-        if (!job.entry.installedPackage.empty()) {
+        // An app whose APK is the installed package's: copied back first, so that the library keeps it -- as the library has
+        // it now: one removed from the library meanwhile (an app's uninstall removes it at once, AppShell::uninstallApp) is
+        // not, and was then never uninstalled, restore having no entry to copy into.
+        const std::optional<ApkEntry> now = job.id.empty() ? std::optional<ApkEntry>() : Library::instance().find(job.id);
+        if (now && !now->installedPackage.empty()) {
             setStep(job.package, stepOf("Copying its APK back into Megler…"));
-            const std::string error = Library::instance().restore(job.entry.id);
+            const std::string error = Library::instance().restore(now->id);
             if (!error.empty()) {
                 setStep(job.package, "Not uninstalled: " + error);
                 return;
