@@ -142,6 +142,9 @@ static struct {
     /* The battery as the app was last told of it by a broadcast (at the start: as it was then), and the core's count of its changes at that time. */
     mg_battery battery;
     u32 battery_changes;
+    /* The network as the app was last told of it (at the start: as it was then), and the core's count of its changes at that time. */
+    mg_network network;
+    u32 network_changes;
     /* The surface's change (mg_surface.seq) the app was last told of, by an EV_SURFACE event; and the orientation it last asked the shell for (-2: none yet). */
     u32 surface_seq;
     volatile i32 orientation;
@@ -827,6 +830,34 @@ static void battery_news(void)
 }
 
 /*
+ * The network has become another since the app was last told (mg_network_set, from any thread; this is the app's main
+ * thread). The framework's megler.Connectivity tells the app as Android does: its NetworkCallbacks, each on its own thread,
+ * and CONNECTIVITY_ACTION. It is given the network the app was told of last, in the order megler.Native.network gives it:
+ * what each callback was told it keeps itself, but the broadcast says what changed.
+ */
+static void network_news(void)
+{
+    mg_network now;
+    mg_jvalue before;
+    mg_jobj *a = mg_dvm_new_array("[I", 5);
+    J.network_changes = mg_network_changes();
+    mg_network_read(&now);
+    if (!a) return;
+    ((i32 *)a->u.arr.data)[0] = J.network.access;
+    ((i32 *)a->u.arr.data)[1] = J.network.transport;
+    ((i32 *)a->u.arr.data)[2] = J.network.metered ? 1 : 0;
+    ((i32 *)a->u.arr.data)[3] = J.network.roaming ? 1 : 0;
+    ((i32 *)a->u.arr.data)[4] = J.network.net_id;
+    J.network = now;
+    before.j = 0;
+    before.l = a;
+    if (!mg_dvm_call_static("megler/Connectivity", "changed", "([I)V", &before, NULL)) {
+        mg_note_once("java: the network changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Connectivity.changed did not run");
+        mg_dvm_clear_pending();
+    }
+}
+
+/*
  * An activity another app asked for (megler_start_activity, from the shell's thread): kept until the main loop next asks
  * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. The latest ask wins.
  */
@@ -884,7 +915,7 @@ static void surface_news(void)
  * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words. Called by the main
  * loop between messages, so this is also where a stop asked from outside
  * reaches the app: every activity is finished, on the thread they live on.
- * And where news of the battery and of the surface does.
+ * And where news of the battery, the network and the surface does.
  */
 N(Native_pollInput)
 {
@@ -895,6 +926,7 @@ N(Native_pollInput)
         if (mg_dvm_pending()) return;
     }
     if (mg_battery_changes() != J.battery_changes) battery_news();
+    if (mg_network_changes() != J.network_changes) network_news();
     surface_news();
     requested_activity();
     mg_lock_acquire(&J.lock);
@@ -1027,6 +1059,24 @@ N(Native_biometricCancel)
     const megler_biometric_host *h = &J.config->biometric;
     (void)c;
     if (h->cancel) h->cancel(h->user);
+}
+
+/* network(): the network as the core has it (mg_network_read): its access (MEGLER_NETWORK_*), transport, metered (1 or 0),
+   roaming (1 or 0) and netId, for megler.Connectivity. */
+N(Native_network)
+{
+    mg_network n;
+    mg_jobj *a = mg_dvm_new_array("[I", 5);
+    mg_network_read(&n);
+    if (a) {
+        i32 *v = (i32 *)a->u.arr.data;
+        v[0] = n.access;
+        v[1] = n.transport;
+        v[2] = n.metered ? 1 : 0;
+        v[3] = n.roaming ? 1 : 0;
+        v[4] = n.net_id;
+    }
+    c->ret.l = a;
 }
 
 /* cellular(): the SIM as the core has it (mg_cellular_read): "1" or "0" for a SIM ready, the operator's name, MCC and MNC,
@@ -1817,6 +1867,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "battery", NULL, Native_battery },
     { "megler/Native", "batteryTechnology", NULL, Native_batteryTechnology },
     { "megler/Native", "cellular", NULL, Native_cellular },
+    { "megler/Native", "network", NULL, Native_network },
     { "megler/Native", "micStart", NULL, Native_micStart },
     { "megler/Native", "micStop", NULL, Native_micStop },
     { "megler/Native", "micRead", NULL, Native_micRead },
@@ -3264,6 +3315,9 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
     J.battery_changes = mg_battery_changes();
     mg_battery_read(&J.battery);
+    /* And the network likewise (network_news). */
+    J.network_changes = mg_network_changes();
+    mg_network_read(&J.network);
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);

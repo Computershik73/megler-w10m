@@ -1,8 +1,10 @@
 package android.net;
-// Megler has one network, which is Android's netId 100 (the first a phone's ConnectivityService gives). Its handle is
-// Android's: the netId shifted up 32 bits over the magic 0xcafed00d, which libandroid's multinetwork calls check
-// (android_res_nquery, android_getaddrinfofornetwork: core/src/bionic/mg_netdb.c) -- the 100 it was before is no handle
-// there, and Chrome 158 names the network it asks its DNS queries on by it. Networks are equal by their netId, as Android's.
+// Megler has one network at a time, the one the phone uses (megler.Connectivity), with Android's netId: 100 for the first (the
+// first a phone's ConnectivityService gives), one more for each that comes after none or over another transport, as Android
+// gives a network that connects a netId of its own (the core's mg_network). Its handle is Android's: the netId shifted up 32
+// bits over the magic 0xcafed00d, which libandroid's multinetwork calls check (android_res_nquery,
+// android_getaddrinfofornetwork: core/src/bionic/mg_netdb.c) -- the 100 it was before is no handle there, and Chrome 158 names
+// the network it asks its DNS queries on by it. Networks are equal by their netId, as Android's.
 public class Network implements android.os.Parcelable {
     private static final int MEGLER_NET_ID = 100;
     private static final long HANDLE_MAGIC = 0xcafed00dL;
@@ -13,11 +15,11 @@ public class Network implements android.os.Parcelable {
     public javax.net.SocketFactory getSocketFactory() { return javax.net.SocketFactory.getDefault(); }
     public void bindSocket(java.net.Socket s) {}
     public long getNetworkHandle() { return (((long) getNetId()) << HANDLE_MAGIC_SIZE) | HANDLE_MAGIC; }
-    public int getNetId() { return MEGLER_NET_ID; }
+    public int getNetId() { return netId; }
     public static android.net.Network fromNetworkHandle(long networkHandle) {
         if (networkHandle == 0) throw new IllegalArgumentException("Network.fromNetworkHandle refusing to instantiate NETID_UNSET Network.");
         if ((networkHandle & ((1L << HANDLE_MAGIC_SIZE) - 1)) != HANDLE_MAGIC) throw new IllegalArgumentException("Value passed to fromNetworkHandle() is not a network handle.");
-        return new Network();
+        return new Network((int) (networkHandle >>> HANDLE_MAGIC_SIZE));
     }
     @Override public boolean equals(Object o) { return o instanceof Network && ((Network) o).getNetId() == getNetId(); }
     @Override public int hashCode() { return getNetId() * 11; }
@@ -27,9 +29,9 @@ public class Network implements android.os.Parcelable {
     public Network() {}
     public static android.os.Parcelable.Creator CREATOR;
     public int netId = MEGLER_NET_ID;
-    public Network(int p0) { this(); }
-    public Network(int p0, boolean p1) { this(); }
-    public Network(android.net.Network p0) { this(); }
+    public Network(int p0) { netId = p0; }
+    public Network(int p0, boolean p1) { netId = p0; }
+    public Network(android.net.Network p0) { netId = p0.netId; }
     public void bindSocket(java.io.FileDescriptor p0) {}
     public void bindSocket(java.net.DatagramSocket p0) {}
     public int getNetIdForResolv() { return getNetId(); }

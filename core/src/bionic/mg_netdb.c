@@ -1569,7 +1569,8 @@ static void g_herror(const char *s)
  *
  * libandroid's <android/multinetwork.h>. A network is named by its handle: Android's netId shifted up 32 bits over the
  * magic 0xcafed00d (android.net.Network.getNetworkHandle), or 0, NETWORK_UNSPECIFIED, for the default one. Megler has one
- * network (netId 100 in Network.java): every handle of Android's form names it, 0 names it, and anything else is no handle
+ * network at a time (its netId, 100 and up, is the core's mg_network's): every handle of Android's form names the one there
+ * is -- an app's own sockets reach what Windows reaches --, 0 names it, and anything else is no handle
  * -- ENONET for a query, EINVAL for the rest -- as Android's libandroid checks it.
  *
  * DnsResolver's queries (API 29): android_res_nquery (a name, a class, a type) and android_res_nsend (a query as the app

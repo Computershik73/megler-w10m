@@ -5854,6 +5854,69 @@ static void test_battery(void)
 }
 
 /*
+ * The network the core answers for (run/mg_run.h, megler_set_network): the Internet over a Wi-Fi network that is not metered,
+ * netId 100, until the shell says another; a network that comes after none, or over another transport, a netId of its own;
+ * none keeping the one that went; each change counted once, and the same again, or another transport with no network, none.
+ */
+static void test_network(void)
+{
+    mg_network n;
+    megler_network set;
+    u32 changes;
+    say("the network");
+    mg_network_read(&n);
+    CHECK(n.access == MEGLER_NETWORK_INTERNET && n.transport == MEGLER_NETWORK_WIFI && !n.metered && !n.roaming && n.net_id >= 100);
+    megler_set_network(NULL);
+    mg_network_read(&n);
+    {
+        const int first = n.net_id;
+        changes = mg_network_changes();
+        memset(&set, 0, sizeof(set));
+        set.access = MEGLER_NETWORK_INTERNET;
+        set.transport = MEGLER_NETWORK_WIFI;
+        megler_set_network(&set);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes && n.net_id == first);
+        /* Gone: the Wi-Fi's network is what was lost; gone again over another transport is the same. */
+        set.access = MEGLER_NETWORK_NONE;
+        megler_set_network(&set);
+        set.transport = MEGLER_NETWORK_CELLULAR;
+        megler_set_network(&set);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes + 1 && n.access == MEGLER_NETWORK_NONE && n.transport == MEGLER_NETWORK_WIFI && n.net_id == first);
+        /* The cellular network, metered: another network. Roaming on it: the same one, changed. */
+        set.access = MEGLER_NETWORK_INTERNET;
+        set.metered = true;
+        megler_set_network(&set);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes + 2 && n.transport == MEGLER_NETWORK_CELLULAR && n.metered && n.net_id == first + 1);
+        set.roaming = true;
+        megler_set_network(&set);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes + 3 && n.roaming && n.net_id == first + 1);
+        /* A Wi-Fi network behind a captive portal takes its place, then reaches the Internet: one network, then changed. */
+        set.transport = MEGLER_NETWORK_WIFI;
+        set.access = MEGLER_NETWORK_CONSTRAINED;
+        set.metered = set.roaming = false;
+        megler_set_network(&set);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes + 4 && n.access == MEGLER_NETWORK_CONSTRAINED && n.net_id == first + 2);
+        set.access = MEGLER_NETWORK_INTERNET;
+        megler_set_network(&set);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes + 5 && n.access == MEGLER_NETWORK_INTERNET && n.net_id == first + 2);
+        /* What cannot be is brought to what can; NULL is the network before any call, which this is already. */
+        set.access = 9;
+        set.transport = -3;
+        megler_set_network(&set);
+        CHECK(mg_network_changes() == changes + 5);
+        megler_set_network(NULL);
+        mg_network_read(&n);
+        CHECK(mg_network_changes() == changes + 5 && n.access == MEGLER_NETWORK_INTERNET && n.transport == MEGLER_NETWORK_WIFI && !n.metered && n.net_id == first + 2);
+    }
+}
+
+/*
  * The thread an app's sound callbacks come on (ndk/mg_audio.c's mixer: OpenSL ES buffer queues' callbacks, AAudio's data
  * callbacks) has the stack Android's has, pthread's default megabyte. A game mixes its sound in the callback with what
  * it likes in its frames -- Smash Hit two of 128 KB, one inside the other once a channel plays -- and on the 256 KB the
@@ -8768,6 +8831,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_codecs();
     test_camera();
     test_battery();
+    test_network();
     test_libc_odds();
     test_malloc_threads();
     test_appx_manifest();

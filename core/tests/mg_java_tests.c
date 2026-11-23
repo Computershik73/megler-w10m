@@ -4167,6 +4167,104 @@ static void phone_events(void)
 }
 
 /*
+ * The phone's network changing under the app, as the shell says it (megler_set_network; megler.Connectivity). The app has, from its
+ * step network-state on, the default network's callback, a callback of unmetered networks and receivers of CONNECTIVITY_ACTION and
+ * the Wi-Fi's NETWORK_STATE_CHANGED_ACTION, each told of the network it started on (the Internet over Wi-Fi, netId `n`). Then:
+ *   - no network: the default's callback hears it lost and reads no active network, no NetworkInfo, metered, no networks, no
+ *     capabilities of the one lost, Wi-Fi not connected and WifiManager's connection DISCONNECTED; the unmetered callback hears it
+ *     lost; CONNECTIVITY_ACTION says no connectivity, the Wi-Fi's broadcast not connected. The default's callback then requests a
+ *     network twice: the request with a timeout of 1.5 s is unavailable when it passes, the other waits;
+ *   - the cellular network, metered (n + 1): the default's callback and the waiting request hear it available, validated, metered,
+ *     and TelephonyManager says its data is connected; the unmetered callback hears nothing; CONNECTIVITY_ACTION says it;
+ *   - a Wi-Fi network behind a captive portal, not metered (n + 2): available to the three, not validated; CONNECTIVITY_ACTION says the
+ *     cellular network went, failing over, and the Wi-Fi network came;
+ *   - the same Wi-Fi network once it reaches the Internet: its capabilities changed, validated, to the two callbacks; no broadcast;
+ *   - NULL, the network before any call: which is that one, and nothing is told.
+ * Each callback on the connectivity thread and each broadcast on the main thread, no line twice. And the jobs the app schedules
+ * when the network goes, as Android's job scheduler holds them back: none runs with no network but the one whose deadline
+ * comes (64, at it); the one that needs any network (61) runs on the cellular network; those that need an unmetered one (62,
+ * and 63 asked as a NetworkRequest) wait through it and the captive portal, and run once the Wi-Fi network is validated.
+ */
+static void network_changes(void)
+{
+    static const megler_network none = { MEGLER_NETWORK_NONE, MEGLER_NETWORK_WIFI, false, false },
+                                cellular = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false },
+                                portal = { MEGLER_NETWORK_CONSTRAINED, MEGLER_NETWORK_WIFI, false, false },
+                                wifi = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false };
+    char text[400];
+    mg_network now;
+    int n;
+    CHECK(wait_line("I/DataTest: net-ready", 0, 30) >= 0);
+    mg_network_read(&now);
+    n = now.net_id;
+    snprintf(text, sizeof(text), "I/DataTest: net-default available %d wifi internet=true validated=true portal=false unmetered=true roaming=false active=true info=WIFI/true "
+             "metered=false supplicant=COMPLETED data=0", n);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-unmetered available %d", n);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-broadcast 1 WIFI/true type=1 noConnectivity=false failover=false", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-wifi-broadcast WIFI/true", 0, 30) >= 0);
+
+    megler_set_network(&none);
+    snprintf(text, sizeof(text), "I/DataTest: net-default lost %d active=null info=null metered=true all=0 caps=null wifi=false supplicant=DISCONNECTED/-1 current=null", n);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-unmetered lost %d", n);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-broadcast 2 WIFI/false type=1 noConnectivity=true failover=false", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-wifi-broadcast WIFI/false", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-timed-request unavailable", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-jobs scheduled type63=2 request63=true", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-job 64 network=none deadline=true", 0, 30) >= 0);
+    CHECK(find_line("I/DataTest: net-job 61 ", 0) < 0 && find_line("I/DataTest: net-job 62 ", 0) < 0 && find_line("I/DataTest: net-job 63 ", 0) < 0);
+
+    megler_set_network(&cellular);
+    snprintf(text, sizeof(text), "I/DataTest: net-default available %d cellular internet=true validated=true portal=false unmetered=false roaming=false active=true "
+             "info=MOBILE/true metered=true supplicant=DISCONNECTED data=2", n + 1);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-waiting-request available %d cellular internet=true validated=true portal=false unmetered=false roaming=false", n + 1);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-broadcast 3 MOBILE/true type=0 noConnectivity=false failover=false", 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-job 61 network=%d cellular internet=true validated=true portal=false unmetered=false roaming=false deadline=false", n + 1);
+    CHECK(wait_line(text, 0, 30) >= 0);
+
+    megler_set_network(&portal);
+    snprintf(text, sizeof(text), "I/DataTest: net-default available %d wifi internet=true validated=false portal=true unmetered=true roaming=false active=true "
+             "info=WIFI/true metered=false supplicant=COMPLETED data=0", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-unmetered available %d", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-waiting-request available %d wifi internet=true validated=false portal=true", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-broadcast 4 MOBILE/false type=0 noConnectivity=false failover=true", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-broadcast 5 WIFI/true type=1 noConnectivity=false failover=false", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: net-wifi-broadcast WIFI/true", find_line("I/DataTest: net-wifi-broadcast WIFI/false", 0), 30) >= 0);
+
+    /* (The jobs that want an unmetered network had the portal's, which is not validated: they wait still.) */
+    CHECK(find_line("I/DataTest: net-job 62 ", 0) < 0 && find_line("I/DataTest: net-job 63 ", 0) < 0);
+    megler_set_network(&wifi);
+    snprintf(text, sizeof(text), "I/DataTest: net-default caps %d wifi internet=true validated=true portal=false unmetered=true roaming=false", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-job 62 network=%d wifi internet=true validated=true portal=false unmetered=true roaming=false deadline=false", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-job 63 network=%d wifi internet=true validated=true portal=false unmetered=true roaming=false deadline=false", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/DataTest: net-unmetered caps %d wifi internet=true validated=true portal=false unmetered=true roaming=false", n + 2);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    megler_set_network(NULL);
+    mg_network_read(&now);
+    CHECK(now.net_id == n + 2 && now.access == MEGLER_NETWORK_INTERNET && now.transport == MEGLER_NETWORK_WIFI);
+
+    /* A moment for anything told twice to come, then each count: nothing more than the above, nothing on another thread. */
+    mg_sleep_ns(1000000000ull);
+    CHECK(count_lines("I/DataTest: net-default available ") == 3 && count_lines("I/DataTest: net-default lost ") == 1 && count_lines("I/DataTest: net-default caps ") == 4);
+    CHECK(count_lines("I/DataTest: net-unmetered available ") == 2 && count_lines("I/DataTest: net-unmetered lost ") == 1 && count_lines("I/DataTest: net-unmetered caps ") == 3);
+    CHECK(count_lines("I/DataTest: net-broadcast ") == 5 && count_lines("I/DataTest: net-wifi-broadcast ") == 3);
+    CHECK(count_lines("I/DataTest: net-timed-request ") == 1 && count_lines("I/DataTest: net-waiting-request ") == 2 && count_lines("net-cellular-request") == 0);
+    CHECK(count_lines("OFF THE CONNECTIVITY THREAD") == 0 && count_lines("OFF THE MAIN THREAD") == 0);
+    CHECK(count_lines("I/DataTest: net-job ") == 4);
+}
+
+/*
  * The phone's bars, as the shell has them. Said to cover 60 pixels at the top and 90 at the bottom (megler_set_insets), they
  * keep the app's content off them: its decor moves it down by 60 and shortens it by 150. Then the app hides and shows them
  * -- the status bar by its window's WindowInsetsController, both by its decor's system UI flags -- and the shell is asked
@@ -4368,8 +4466,10 @@ static int run_data(void)
                                             the phone's sensors, the stand-in's (mg_sensor_standin.c), listed and listened to. And
                                             android.test.base, which an app made for Android 10 or before has: junit.framework.Assert
                                             as Facebook's SDK asserts the main thread, its failures worded as Android's, a TestSuite
-                                            of a TestCase's class run. */
-                                         "battery", "connectivity", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
+                                            of a TestCase's class run. And the phone's network as ConnectivityManager tells it while
+                                            the shell says nothing (the Internet over Wi-Fi, not metered; a request for a cellular
+                                            network unavailable at once); what it does when the network changes is network_changes'. */
+                                         "battery", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
                                          "network-trust", "network-trust-domains", "network-trust-pins", "keystore", "keystore-strongbox-spec", "keystore-certificates", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs",
                                          /* And what Android's WebView asks of the platform before it shows a page, each answered as Android
                                             answers it: the app's id within its user (UserHandle.getAppId), whether cleartext HTTP is
@@ -5105,6 +5205,7 @@ static int run_data(void)
                     0) >= 0);
     battery_changes(run == 2 && want == 2);
     phone_events();
+    network_changes();
     bars_and_insets();
     media_session_keys();
     system_requests();

@@ -216,6 +216,28 @@ void megler_set_cellular(const megler_cellular *now)
         mg_info("phone: no SIM");
 }
 
+/* The network (run/mg_run.h, mg_network_set, which gives it its netId), and the log says each change of it. */
+void megler_set_network(const megler_network *now)
+{
+    static const char *const reach[] = { "no network", "the local network alone", "the Internet behind a captive portal", "the Internet" };
+    static const char *const over[] = { "Wi-Fi", "cellular", "Ethernet" };
+    mg_network n;
+    u32 before = mg_network_changes();
+    memset(&n, 0, sizeof(n));
+    if (now) {
+        n.access = now->access;
+        n.transport = now->transport;
+        n.metered = now->metered;
+        n.roaming = now->roaming;
+    }
+    mg_network_set(now ? &n : NULL);
+    if (mg_network_changes() == before) return;
+    mg_network_read(&n);
+    if (n.access == MEGLER_NETWORK_NONE) mg_info("phone: no network: the %s one (netId %d) is gone", over[n.transport], n.net_id);
+    else mg_info("phone: a %s network (netId %d) that reaches %s, %s%s%s", over[n.transport], n.net_id, reach[n.access], n.metered ? "metered" : "not metered",
+                 n.roaming ? ", roaming" : "", now ? "" : " (as before the shell said one)");
+}
+
 void megler_set_battery(const megler_battery *now)
 {
     mg_battery b;

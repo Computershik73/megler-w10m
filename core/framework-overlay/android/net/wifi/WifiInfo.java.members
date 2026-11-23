@@ -37,6 +37,22 @@
         if (standard != 0) w.meglerProps.put("WifiStandard", Integer.valueOf(standard));
         return w;
     }
+    // No Wi-Fi network, as Android's getConnectionInfo gives it while the phone is on none (WifiManager, overlaid, while the phone's
+    // network is not a Wi-Fi one): disconnected, no BSSID, no address, network id -1, no signal or speed.
+    public static WifiInfo meglerDisconnected() {
+        WifiInfo w = new WifiInfo();
+        w.meglerProps.put("SSID", "<unknown ssid>");
+        w.meglerProps.put("MacAddress", "02:00:00:00:00:00");
+        w.meglerProps.put("Rssi", Integer.valueOf(-127));
+        w.meglerProps.put("LinkSpeed", Integer.valueOf(-1));
+        w.meglerProps.put("TxLinkSpeedMbps", Integer.valueOf(-1));
+        w.meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(-1));
+        w.meglerProps.put("Frequency", Integer.valueOf(-1));
+        w.meglerProps.put("IpAddress", Integer.valueOf(0));
+        w.meglerProps.put("NetworkId", Integer.valueOf(-1));
+        w.meglerProps.put("SupplicantState", SupplicantState.DISCONNECTED);
+        return w;
+    }
     // Android 9's hidden fields of the connection's packet rates (packets a second, as the phone's Wi-Fi service averages them),
     // which Android's own Settings (AOSP 9) reads of the network it is connected to: none is counted here.
     public double txBadRate;

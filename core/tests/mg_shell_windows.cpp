@@ -44,7 +44,11 @@
 //     the whole screen in time. Its drawing needs a window: not here;
 //   - Update All by itself after Megler updated itself (shell/AfterUpdate.h): when it starts, once for each version and
 //     again after a start closed in the middle, what it waits for (the battery, an app running in Megler, the list, other
-//     installs) and what it says then.
+//     installs) and what it says then;
+//   - the phone's network for an app's ConnectivityManager (player/NetworkState.cpp): Windows' profiles as the core is told of
+//     them -- the Internet, a captive portal, a Wi-Fi network without the Internet, none; Wi-Fi, cellular, Ethernet; metered by
+//     cost, roaming or a data limit --, the log's words, and this PC's own network told to the core (megler_set_network, stood
+//     in for below) once, and at no second watch.
 //
 // A Lumia 630's Megler 0.1.0.671 was ended at every start while it made those copies on its UI thread before its window
 // was shown (library/Library.cpp); what is tested here is the way they are made since.
@@ -54,6 +58,7 @@
 #include "pch.h"
 
 #include "library/Library.h"
+#include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
 #include "shell/AfterUpdate.h"
@@ -130,6 +135,16 @@ extern "C" void megler_pick_done(unsigned id, int status, int count, const char*
     for (int i = 0; i < count; ++i) d.names.push_back(names[i]);
     std::lock_guard<std::mutex> lock(gPickMutex);
     gPicksDone.push_back(d);
+}
+
+// The core's side of the network (player/NetworkState.cpp tells it): each state it was told, from whatever thread.
+namespace {
+std::mutex gNetworkMutex;
+std::vector<megler_network> gNetworksTold;
+} // namespace
+extern "C" void megler_set_network(const megler_network* now) {
+    std::lock_guard<std::mutex> lock(gNetworkMutex);
+    gNetworksTold.push_back(now ? *now : megler_network{});
 }
 
 using namespace megler::app;
@@ -1735,6 +1750,76 @@ void testAfterUpdate() {
     check(decide(g).step == Step::done, "its installs ended, three refused: done all the same, not started again");
 }
 
+/// The phone's network as the core is told of it (player/NetworkState.cpp), from Windows' profiles; then this PC's.
+void testNetwork() {
+    using networkState::Profile;
+    auto profile = [](int level, bool wlan, bool wwan, int cost) {
+        Profile p;
+        p.present = true;
+        p.level = level;
+        p.wlan = wlan;
+        p.wwan = wwan;
+        p.cost = cost;
+        return p;
+    };
+    auto is = [](const megler_network& n, int access, int transport, bool metered, bool roaming) {
+        return n.access == access && n.transport == transport && n.metered == metered && n.roaming == roaming;
+    };
+    const Profile none;
+    check(is(networkState::describe(profile(3, true, false, 1), none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false),
+          "a Wi-Fi profile that reaches the Internet, unrestricted: the Internet over Wi-Fi, not metered");
+    check(is(networkState::describe(profile(2, true, false, 0), none), MEGLER_NETWORK_CONSTRAINED, MEGLER_NETWORK_WIFI, false, false),
+          "constrained Internet access (a captive portal), its cost unknown: behind a portal, a Wi-Fi network not metered");
+    check(is(networkState::describe(profile(3, false, true, 0), none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false),
+          "a cellular profile whose cost Windows does not say: metered, as Android takes one");
+    check(is(networkState::describe(profile(3, false, true, 1), none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, false, false),
+          "a cellular profile Windows says is unrestricted: not metered");
+    check(is(networkState::describe(profile(3, true, false, 3), none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, true, false) &&
+              is(networkState::describe(profile(3, true, false, 2), none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, true, false),
+          "a Wi-Fi network of a variable or a fixed cost (a phone's hotspot): metered");
+    Profile roaming = profile(3, false, true, 1), over = profile(3, true, false, 1);
+    roaming.roaming = true;
+    over.overDataLimit = true;
+    check(is(networkState::describe(roaming, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, true) &&
+              is(networkState::describe(over, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, true, false),
+          "roaming, or over its data limit: metered");
+    check(is(networkState::describe(profile(3, false, false, 1), none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_ETHERNET, false, false),
+          "neither WLAN nor WWAN (a PC's cable): Ethernet");
+    check(is(networkState::describe(none, profile(1, true, false, 1)), MEGLER_NETWORK_LOCAL, MEGLER_NETWORK_WIFI, false, false) &&
+              is(networkState::describe(profile(0, true, false, 1), profile(1, true, false, 1)), MEGLER_NETWORK_LOCAL, MEGLER_NETWORK_WIFI, false, false),
+          "no Internet profile (or one that reaches nothing) and a Wi-Fi network that reaches the local network: that one, the local network alone");
+    check(networkState::describe(none, none).access == MEGLER_NETWORK_NONE && networkState::describe(profile(0, true, false, 1), none).access == MEGLER_NETWORK_NONE,
+          "no profile that reaches anything: no network");
+    check(networkState::line(networkState::describe(profile(3, true, false, 1), none)) == "the Internet over Wi-Fi, not metered" &&
+              networkState::line(networkState::describe(roaming, none)) == "the Internet over the cellular network, metered, roaming" &&
+              networkState::line(networkState::describe(profile(2, true, false, 1), none)) == "the Internet behind a captive portal over Wi-Fi, not metered" &&
+              networkState::line(networkState::describe(none, none)) == "no network",
+          "the log's words");
+    // This PC's network, as Windows says it: told to the core once by the first watch, said in the log; a second watch tells nothing.
+    megler_network pc = {};
+    const bool known = networkState::now(pc);
+    check(known && pc.access >= MEGLER_NETWORK_NONE && pc.access <= MEGLER_NETWORK_INTERNET && pc.transport >= MEGLER_NETWORK_WIFI &&
+              pc.transport <= MEGLER_NETWORK_ETHERNET,
+          "Windows says this PC's network: " + (known ? networkState::line(pc) : std::string("nothing")));
+    networkState::watch();
+    networkState::watch();
+    size_t told;
+    megler_network first = {};
+    {
+        std::lock_guard<std::mutex> lock(gNetworkMutex);
+        told = gNetworksTold.size();
+        if (told) first = gNetworksTold[0];
+    }
+    check(told == 1 && networkState::line(first) == networkState::line(pc) && count(writtenLog(), "network: " + networkState::line(pc)) == 1,
+          format("watched: the core told once (%u times), and the log says it", unsigned(told)));
+    networkState::tell();
+    {
+        std::lock_guard<std::mutex> lock(gNetworkMutex);
+        told = gNetworksTold.size();
+    }
+    check(told == 1, "told again with nothing changed: the core hears nothing");
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
         printf("usage: mg_shell_tests <scratch folder>\n");
@@ -1767,6 +1852,7 @@ int wmain(int argc, wchar_t** argv) {
     testGraphics();
     testScreenSaver();
     testAfterUpdate();
+    testNetwork();
     shellLog::flush();
     printf("shell: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;

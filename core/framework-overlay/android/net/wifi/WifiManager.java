@@ -21,6 +21,10 @@
 // networks sent to Google). isScanAlwaysAvailable stays false: Windows scans only with the Wi-Fi on, and has no scanning of
 // its own while it is off. isScanThrottleEnabled is false: no app's scans are throttled as Android's are, only none begins
 // sooner than three seconds after the last (megler.Wifi.MIN_GAP_MS).
+//
+// And the connection follows the phone's network (megler.Connectivity): while the phone is on a cellular network, or on none,
+// getConnectionInfo is Android's for no Wi-Fi network (DISCONNECTED, no BSSID, no address, network id -1) and getCurrentNetwork
+// null, as ConnectivityManager's getNetworkInfo(TYPE_WIFI) says it is not connected.
 package android.net.wifi;
 
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
@@ -492,6 +496,7 @@ public class WifiManager {
      * AccessPoint.isInfoForThisAccessPoint), showed the network it is on as "Saved", not connected, once its list was updated.
      */
     public android.net.wifi.WifiInfo getConnectionInfo() {
+        if (!megler.Connectivity.now().wifi()) return android.net.wifi.WifiInfo.meglerDisconnected();
         android.net.wifi.WifiInfo w = megler.Wifi.connection(meglerAddress()[0]);
         if (w == null || megler.Wifi.refusal() != null) return w;
         String ssid = w.getSSID();
@@ -505,9 +510,13 @@ public class WifiManager {
         return w;
     }
     public java.lang.String getCountryCode() { return (java.lang.String) meglerProps.get("CountryCode"); }
-    /* The Wi-Fi network the phone is on, as ConnectivityManager has it (its active network, a Wi-Fi one); null with the radio off.
-       Android's Settings opens a network's details only for it: the stub's null closed them as they opened. */
-    public android.net.Network getCurrentNetwork() { return getWifiState() == WIFI_STATE_ENABLED ? new android.net.ConnectivityManager().getActiveNetwork() : null; }
+    /* The Wi-Fi network the phone is on, as ConnectivityManager has it (its active network, a Wi-Fi one); null with the radio off,
+       or with the phone on another network or none. Android's Settings opens a network's details only for it: the stub's null
+       closed them as they opened. */
+    public android.net.Network getCurrentNetwork() {
+        megler.Connectivity.State s = megler.Connectivity.now();
+        return getWifiState() == WIFI_STATE_ENABLED && s.wifi() ? s.network() : null;
+    }
     public java.lang.String getCurrentNetworkWpsNfcConfigurationToken() { return (java.lang.String) meglerProps.get("CurrentNetworkWpsNfcConfigurationToken"); }
     public android.net.DhcpInfo getDhcpInfo() {
         int[] a = meglerAddress();

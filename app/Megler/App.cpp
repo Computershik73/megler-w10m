@@ -15,6 +15,7 @@
 
 #include "auto/AutoRun.h"
 #include "library/Library.h"
+#include "player/NetworkState.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/NfcHost.h"
@@ -166,6 +167,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             session::setSuspended(false);
             // A call takes the screen, and may have come and gone while Megler was suspended under it.
             phoneEvents::check();
+            // And the network may have come or gone meanwhile, with no NetworkStatusChanged to a suspended app: said again if so.
+            networkState::tell();
         });
         try {
             CoreApplication::Exiting([](auto&&, auto&&) {

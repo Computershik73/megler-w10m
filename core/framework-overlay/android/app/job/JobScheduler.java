@@ -23,8 +23,16 @@
 // once: Files by Google's WorkManager work that waits for content to change ran, was enqueued again by its worker and ran
 // again, every two seconds for as long as the app lived (job ids from 30 to 1246 in an hour).
 //
-// Not here: jobs persisted across the app's runs (setPersisted), constraints other than the time and content (charging, idle,
-// a network of a kind: taken to hold), and the deadline of a job without content triggers: such a job runs once it may.
+// A job that needs a network (JobInfo.getRequiredNetwork) runs once the phone's network satisfies it, as Android's
+// ConnectivityController holds it back: a validated network, an unmetered one for NETWORK_TYPE_UNMETERED, and so on
+// (megler.Connectivity, which looks at the waiting jobs again at each change of the network); one with an override deadline
+// runs at its deadline all the same. Before, a network was taken to be there always: Play Store's download jobs ran with
+// the phone offline, and an app's work that waits for Wi-Fi ran on the cellular network.
+//
+// Not here: jobs persisted across the app's runs (setPersisted), constraints other than the time, content and the network
+// (charging, idle: taken to hold), a running job stopped when its network goes (it goes on, and fails or asks to be run
+// again as it would on a network that broke), and the deadline of a job with no content triggers and a network that is
+// there: such a job runs once it may.
 //
 // Everything else is the original's, unchanged.
 package android.app.job;
@@ -41,6 +49,10 @@ public abstract class JobScheduler {
         JobParameters params;
         Runnable planned;
         boolean running;
+        /* It came to its start and its network did not satisfy it: it waits for the network (networkChanged). */
+        boolean waitsForNetwork;
+        /* When it was scheduled (uptime): its override deadline counts from then. */
+        long scheduledAt;
         int failures, stopReason;
         /* Of a job that waits for a change of content (JobInfo.getTriggerContentUris), all under sJobs' lock: its observers
            while it is watched; what was told changed since its last run began; whether it may run for it (the delay after a
@@ -77,6 +89,7 @@ public abstract class JobScheduler {
             boolean content = run.content();
             long now = android.os.SystemClock.uptimeMillis();
             run.earliest = now + Math.max(0, j.getMinLatencyMillis());
+            run.scheduledAt = now;
             run.deadline = content && j.getMaxExecutionDelayMillis() > 0 ? now + j.getMaxExecutionDelayMillis() : 0;
             synchronized (sJobs) {
                 old = sJobs.put(j.getId(), run);
@@ -207,6 +220,35 @@ public abstract class JobScheduler {
         }
         private static boolean current(Run run) { synchronized (sJobs) { return sJobs.get(run.info.getId()) == run; } }
 
+        /** Whether the phone's network satisfies the network the job needs (or it needs none). */
+        private static boolean networkHolds(JobInfo j) {
+            android.net.NetworkRequest r = j.getRequiredNetwork();
+            if (r == null) return true;
+            megler.Connectivity.State s = megler.Connectivity.now();
+            return s.connected() && r.canBeSatisfiedBy(s.capabilities());
+        }
+
+        /** The uptime its override deadline is at, or 0 for none (one that repeats has none). */
+        private static long deadlineOf(Run run) {
+            long d = run.info.getMaxExecutionDelayMillis();
+            return d > 0 && !run.info.isPeriodic() ? run.scheduledAt + d : 0;
+        }
+
+        /**
+         * The phone's network changed (megler.Connectivity.changed, on the main thread): each job that waits for its network
+         * and is satisfied now runs.
+         */
+        public static void networkChanged() {
+            java.util.ArrayList<Run> ready = new java.util.ArrayList<>();
+            synchronized (sJobs) {
+                for (Run run : sJobs.values()) if (run.waitsForNetwork && !run.running && networkHolds(run.info)) { run.waitsForNetwork = false; ready.add(run); }
+            }
+            for (Run run : ready) {
+                android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") has its network now");
+                plan(run, 0);
+            }
+        }
+
         private static void start(Run run) {
             android.net.Uri[] uris = null;
             String[] authorities = null;
@@ -214,13 +256,31 @@ public abstract class JobScheduler {
             synchronized (sJobs) {
                 run.planned = null;
                 if (sJobs.get(run.info.getId()) != run || run.running) return;
+                long due = deadlineOf(run), at = android.os.SystemClock.uptimeMillis();
+                boolean holds = networkHolds(run.info);
+                if (!holds && (due == 0 || at < due)) {
+                    /* As Android's ConnectivityController: held back until a network satisfies it, or its deadline comes. */
+                    if (!run.waitsForNetwork)
+                        android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") waits for a network "
+                                           + run.info.getRequiredNetwork() + ": the phone has " + megler.Connectivity.now());
+                    run.waitsForNetwork = true;
+                    if (due != 0) {
+                        Runnable r = () -> start(run);
+                        run.planned = r;
+                        handler().postDelayed(r, due - at);
+                    }
+                    return;
+                }
+                run.waitsForNetwork = false;
+                /* (At its deadline without its network: its parameters say the deadline is why.) */
+                deadline = !holds;
                 run.running = true;
                 if (content) {
                     /* What was told changed is this run's; what is told from now on is the next one's. */
                     if (run.changedUris != null) uris = run.changedUris.toArray(new android.net.Uri[0]);
                     if (run.changedAuthorities != null) authorities = run.changedAuthorities.toArray(new String[0]);
                     run.changedUris = null; run.changedAuthorities = null;
-                    deadline = !run.triggered && run.deadline != 0 && android.os.SystemClock.uptimeMillis() >= run.deadline;
+                    deadline |= !run.triggered && run.deadline != 0 && android.os.SystemClock.uptimeMillis() >= run.deadline;
                     run.triggered = false;
                     untime(run);
                 }
