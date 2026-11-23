@@ -506,6 +506,16 @@ public final class ResTable {
             return r;
         }
         public int density() { return d[DENSITY]; }
+        /** Whether the night resources are chosen (uiMode's night bits: night). */
+        public boolean night() { return (d[UIMODE] & 0x30) == 0x20; }
+        /**
+         * Whether a style chosen for this configuration may be another for `o`: their night bits, languages or densities
+         * differ. (Not their screens' sizes and orientation, which change at each step of a window's resizing, and by which
+         * hardly any style differs.)
+         */
+        boolean stylesDiffer(Config o) {
+            return o == null || ((d[UIMODE] ^ o.d[UIMODE]) & 0x30) != 0 || d[LANG] != o.d[LANG] || d[COUNTRY] != o.d[COUNTRY] || d[DENSITY] != o.d[DENSITY];
+        }
         /** Whether a resource configuration can be used on this device at all. */
         boolean matches(int[] c) {
             if (c[LANG] != 0 && c[LANG] != d[LANG]) return false;

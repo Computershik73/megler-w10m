@@ -2629,6 +2629,7 @@ public class Main extends Activity {
         exportedDefault();
         wifiCurrentNetwork();
         platform9Members();
+        nightStyles();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -13629,6 +13630,41 @@ public class Main extends Activity {
             detail = "current " + current + ", active " + active;
             return current != null && current.equals(active);
         });
+    }
+
+    /*
+     * The night mode met while the app runs (megler.Look: Screen.lookChanged gives every Resources the new uiMode, and the
+     * activities are made again): a theme made after it has the night's styles -- the app's own of values-night (ProbeTheme) --
+     * and the day's again once the day is back. The styles' bags were kept from their first lookup, and an activity made again
+     * for the night mode had its day's theme until the app started again.
+     */
+    private void nightStyles() {
+        step("night-styles", () -> {
+            int was = getResources().getConfiguration().uiMode;
+            int day = probeForeground();
+            uiModeNow(android.content.res.Configuration.UI_MODE_TYPE_NORMAL | android.content.res.Configuration.UI_MODE_NIGHT_YES);
+            int night = probeForeground();
+            uiModeNow(was);
+            int back = probeForeground();
+            detail = "uiMode 0x" + Integer.toHexString(was) + ": ProbeTheme's foreground " + Integer.toHexString(day) + ", by night " + Integer.toHexString(night)
+                    + ", back " + Integer.toHexString(back);
+            return (was & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    && day == 0xFF111111 && night == 0xFF222222 && back == day;
+        });
+    }
+    /* The colorForeground of a theme of ProbeTheme made now (values: #111111, values-night: #222222). */
+    private int probeForeground() {
+        android.content.res.Resources.Theme t = getResources().newTheme();
+        t.applyStyle(R.style.ProbeTheme, true);
+        android.util.TypedValue v = new android.util.TypedValue();
+        return t.resolveAttribute(android.R.attr.colorForeground, v, true) ? v.data : 0;
+    }
+    /* Every Resources of the app given this uiMode, as megler.Screen gives the look's changes (hidden: Resources.meglerScreenChanged). */
+    private void uiModeNow(int uiMode) throws Exception {
+        android.content.res.Configuration c = new android.content.res.Configuration();
+        android.content.res.Configuration.class.getMethod("unset").invoke(c);
+        c.uiMode = uiMode;
+        android.content.res.Resources.class.getMethod("meglerScreenChanged", android.content.res.Configuration.class, android.util.DisplayMetrics.class).invoke(null, c, null);
     }
 
     /*

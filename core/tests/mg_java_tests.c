@@ -4721,6 +4721,9 @@ static int run_data(void)
                                          /* And Android 9's hidden members Settings calls that Megler's framework had under later
                                             names or not at all (its Wi-Fi list's network selection status). */
                                          "platform9-members",
+                                         /* And the night mode met while the app runs: a theme made then has the night's styles
+                                            (values-night), and the day's once it is back. */
+                                         "night-styles",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",
