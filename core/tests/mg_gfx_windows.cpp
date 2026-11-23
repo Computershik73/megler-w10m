@@ -58,6 +58,13 @@ ID3D11Texture2D* windowTarget(void*, int width, int height) {
 
 void windowShow(void*) { g_window.shown++; }
 
+/// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
+/// here the window's own texture, said to have no picture of its own yet, so that each is drawn whole.
+ID3D11Texture2D* windowBack(void* user, int width, int height, int* age) {
+    *age = 0;
+    return windowTarget(user, width, height);
+}
+
 /// What the window shows, top row first, read through a staging copy under
 /// Direct2D's lock on the device, as WindowHost uses the device's context.
 bool readWindow(std::vector<uint32_t>& out) {
@@ -582,6 +589,59 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
     snprintf(text, sizeof(text), "    %d pictures shown, %llu read-backs of the window's canvas (the one flush)", g_window.shown,
              static_cast<unsigned long long>(gfx.counts().windowReadBacks));
     line(text, nullptr);
+    // Frames with a layer, shown so: each layer's bitmap goes back to be kept for the next layers once its frame is handed
+    // over, whether the picture goes into the window's texture or straight into the swap chain's buffer. A layer of the
+    // same size each frame takes the one kept; layers of ever other sizes leave no more there than giveBitmap keeps for use
+    // again (12 MB). Left in the context, every layer of every frame shown held a bitmap of its own for good: Top Reader's
+    // page turns, a few dozen layers each 5 s, came to 647 MB of them on a Lumia 550 in seven minutes (0.1.0.734).
+    for (int straight = 0; straight < 2; straight++) {
+        megler::app::GfxHost::Window frames = window;
+        if (straight) {
+            frames.back = windowBack;
+            frames.showBack = windowShow;
+        }
+        gfx.setWindow(frames);
+        const int fw = 512, fh = 512;
+        std::vector<uint32_t> page(size_t(fw) * fh, 0);
+        void* pc = h->canvas_new(h->user, page.data(), fw, fh, fw * 4);
+        check(pc != nullptr, "no canvas for the frames with layers");
+        if (!pc) break;
+        char why[300];
+        // White, and over it a layer of the canvas's width and `layerH` rows, at half its alpha, with a blue rectangle in it.
+        auto frame = [&](int layerH) {
+            const float bounds[] = {0, 0, float(fw), float(layerH)};
+            h->draw_color(h->user, pc, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save_layer(h->user, pc, bounds, 128, MEGLER_GFX_BLEND_SRC_OVER);
+            p.color = 0xFF2060C0u;
+            h->draw_rect(h->user, pc, 16, 16, 200, float(layerH - 16), &p, nullptr);
+            h->restore(h->user, pc);
+            return h->present(h->user, pc, 0, 0, fw, fh);
+        };
+        bool all = frame(300);
+        const megler::app::GfxHost::Counts begun = gfx.counts();
+        for (int i = 0; i < 100; i++) all = frame(300) && all;
+        const megler::app::GfxHost::Counts same = gfx.counts();
+        for (int i = 0; i < 200; i++) all = frame(100 + (i % 64) * 4) && all;
+        const megler::app::GfxHost::Counts others = gfx.counts();
+        const char* how = straight ? "straight into the swap chain's buffer" : "into the window's texture";
+        snprintf(why, sizeof(why), "frames with a layer shown %s were not, or not as drawn (the layer at half its alpha at 100,50, white at 300,50)", how);
+        check(all && readWindow(shown) && shown.size() == page.size() && shown[50 * fw + 100] != 0xFFFFFFFFu && shown[50 * fw + 100] != 0xFF2060C0u &&
+                  shown[50 * fw + 300] == 0xFFFFFFFFu,
+              why);
+        snprintf(why, sizeof(why), "a layer of the same size in each frame shown %s made a bitmap of its own each time (%lld there, then %lld)", how,
+                 static_cast<long long>(begun.bitmapsLive), static_cast<long long>(same.bitmapsLive));
+        check(same.bitmapsLive <= begun.bitmapsLive, why);
+        snprintf(why, sizeof(why), "layers of other sizes in frames shown %s kept their bitmaps, beyond what is kept for use again (%.1f MB, then %.1f MB)", how,
+                 double(same.bitmapBytesLive) / 1048576.0, double(others.bitmapBytesLive) / 1048576.0);
+        check(others.bitmapBytesLive - same.bitmapBytesLive < (int64_t(16) << 20), why);
+        snprintf(text, sizeof(text), "    301 frames with a layer each shown %s: the bitmaps there %lld in %.1f MB after the first, %lld in %.1f MB after 100 more of its "
+                 "size, %lld in %.1f MB after 200 of others", how, static_cast<long long>(begun.bitmapsLive), double(begun.bitmapBytesLive) / 1048576.0,
+                 static_cast<long long>(same.bitmapsLive), double(same.bitmapBytesLive) / 1048576.0, static_cast<long long>(others.bitmapsLive),
+                 double(others.bitmapBytesLive) / 1048576.0);
+        line(text, nullptr);
+        h->canvas_free(h->user, pc);
+    }
+    gfx.setWindow(window);
     // What it costs here: a frame of a 720x1280 window that redraws a strip of 720x64, shown so, against the same frame
     // flushed (read back) as before. The processor is waited for once, at the end of each hundred, by reading the window.
     {

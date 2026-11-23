@@ -299,6 +299,8 @@ public:
         uint64_t keptMade = 0;     // bitmaps of the core's uploaded to be kept
         uint64_t keptReused = 0;   // ... and drawn again from there
         uint64_t glTurnWaited = 0; // OpenGL ES frames in turn from a surface's textures (Mesa's ring), the copy of the frame before waited for
+        int64_t bitmapsLive = 0;   // the canvases' and layers' bitmaps there now, those kept for use again among them ...
+        int64_t bitmapBytesLive = 0; // ... and their bytes (the gfx line's "canvases' bitmaps there now")
         char device[128] = {};     // the graphics processor's name, and Direct3D's feature level
     };
     Counts counts();
