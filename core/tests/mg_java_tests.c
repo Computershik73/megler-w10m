@@ -4845,6 +4845,9 @@ static int run_data(void)
                                          /* And a device context through a wrapper, with the camera service (CameraX, Sberbank's QR
                                             scanner). */
                                          "device-context",
+                                         /* And a context's attribution source and its preferences by file (Google's libraries,
+                                            Chrome, Play Store). */
+                                         "attribution-source",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

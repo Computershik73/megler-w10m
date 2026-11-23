@@ -1107,6 +1107,7 @@ public final class MicroG {
         private final String tag;
         Attributed(Context base, String tag) { super(base); this.tag = tag; }
         @Override public String getAttributionTag() { return tag; }
+        @Override public android.content.AttributionSource getAttributionSource() { return ContextImpl.attributionOf(this); }
         @Override public Context createAttributionContext(String other) { return getBaseContext().createAttributionContext(other); }
     }
     private final class PackageContext extends ContextWrapper {
@@ -1154,6 +1155,8 @@ public final class MicroG {
         }
         @Override public String getPackageName() { return GooglePackages.GMS; }
         @Override public String getOpPackageName() { return getPackageName(); }
+        /* Google Play services' own, as their context on a phone has it: their package and this context's tag. */
+        @Override public android.content.AttributionSource getAttributionSource() { return ContextImpl.attributionOf(this); }
         /*
          * Google Play services' own location requests must carry an attribution tag of their own on Android 11 and later
          * (GmsCore's gerz.h: "internal location usage has a forbidden attribution tag", null among the forbidden), and the

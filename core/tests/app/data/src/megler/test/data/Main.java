@@ -2637,6 +2637,7 @@ public class Main extends Activity {
         mathUtils();
         regionMembers();
         deviceContext();
+        attributionSource();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14101,6 +14102,31 @@ public class Main extends Activity {
             detail = "device context " + (device == null ? "null" : device.getClass().getName()) + ", id " + id + ", camera service " +
                      (camera == null ? "null" : camera.getClass().getName());
             return device != null && id == 0 && camera != null;
+        });
+    }
+
+    /*
+     * A context's attribution source (Android 12, by reflection) through the activity and its content resolver: the app's
+     * package and uid, never null; a Builder keeps its uid; the preferences of a file are those of its name.
+     */
+    private void attributionSource() {
+        step("attribution-source", () -> {
+            Object src = android.content.Context.class.getMethod("getAttributionSource").invoke(this);
+            Class<?> c = Class.forName("android.content.AttributionSource");
+            String pkg = src == null ? null : (String) c.getMethod("getPackageName").invoke(src);
+            int uid = src == null ? -1 : (Integer) c.getMethod("getUid").invoke(src);
+            Object resolver = android.content.ContentResolver.class.getMethod("getAttributionSource").invoke(getContentResolver());
+            Class<?> bc = Class.forName("android.content.AttributionSource$Builder");
+            Object b = bc.getConstructor(int.class).newInstance(1234);
+            bc.getMethod("setPackageName", String.class).invoke(b, "megler.test.other");
+            Object built = bc.getMethod("build").invoke(b);
+            int builtUid = (Integer) c.getMethod("getUid").invoke(built);
+            File path = (File) android.content.Context.class.getMethod("getSharedPreferencesPath", String.class).invoke(this, "attribution");
+            Object byFile = android.content.Context.class.getMethod("getSharedPreferences", File.class, int.class).invoke(this, path, 0);
+            Object byName = getSharedPreferences("attribution", 0);
+            detail = "source " + src + ", resolver's " + resolver + ", built uid " + builtUid + ", path " + path + ", same preferences " + (byFile == byName);
+            return src != null && getPackageName().equals(pkg) && uid == android.os.Process.myUid() && src.equals(resolver) && builtUid == 1234 &&
+                   path != null && path.getName().equals("attribution.xml") && byFile == byName;
         });
     }
 

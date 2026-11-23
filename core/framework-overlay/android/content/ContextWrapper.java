@@ -72,6 +72,11 @@ public class ContextWrapper extends Context {
        its permission granted (Megler 782, HP Elite x3). */
     @Override public Context createDeviceContext(int deviceId) { return b().createDeviceContext(deviceId); }
     @Override public int getDeviceId() { return b().getDeviceId(); }
+    /* As Android's, the base's: its attribution source (never null: megler.ContextImpl's), and its preferences by file and
+       their file. The stubs answered null, to Chrome, Play Store and Google's libraries in 47 other apps (2026-11-23). */
+    @Override public AttributionSource getAttributionSource() { return b().getAttributionSource(); }
+    @Override public SharedPreferences getSharedPreferences(File file, int mode) { return b().getSharedPreferences(file, mode); }
+    @Override public File getSharedPreferencesPath(String name) { return b().getSharedPreferencesPath(name); }
     @Override public void registerComponentCallbacks(ComponentCallbacks c) { b().registerComponentCallbacks(c); }
     @Override public void unregisterComponentCallbacks(ComponentCallbacks c) { b().unregisterComponentCallbacks(c); }
     @Override public File getDatabasePath(String name) { return b().getDatabasePath(name); }
@@ -120,7 +125,6 @@ public class ContextWrapper extends Context {
     public void enforceUriPermission(android.net.Uri p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5, java.lang.String p6) {}
     public android.os.IBinder getActivityToken() { return null; }
     public int getAssociatedDisplayId() { return 0; }
-    public android.content.AttributionSource getAttributionSource() { return null; }
     public android.view.autofill.AutofillManager.AutofillClient getAutofillClient() { return (android.view.autofill.AutofillManager.AutofillClient) megler.Fill.get(meglerFill, "AutofillClient"); }
     public android.content.ContentCaptureOptions getContentCaptureOptions() { return (android.content.ContentCaptureOptions) megler.Fill.get(meglerFill, "ContentCaptureOptions"); }
     public java.io.File getCrateDir(java.lang.String p0) { return null; }
@@ -133,8 +137,6 @@ public class ContextWrapper extends Context {
     public android.os.IBinder getProcessToken() { return null; }
     public java.util.List getRegisteredIntentFilters(android.content.BroadcastReceiver p0) { return new java.util.ArrayList(); }
     public android.app.IServiceConnection getServiceDispatcher(android.content.ServiceConnection p0, android.os.Handler p1, long p2) { return null; }
-    public android.content.SharedPreferences getSharedPreferences(java.io.File p0, int p1) { return null; }
-    public java.io.File getSharedPreferencesPath(java.lang.String p0) { return null; }
     public android.os.UserHandle getUser() { return null; }
     public android.graphics.drawable.Drawable getWallpaper() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "Wallpaper"); }
     public int getWallpaperDesiredMinimumHeight() { return 0; }
