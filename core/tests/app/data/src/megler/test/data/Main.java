@@ -2633,6 +2633,7 @@ public class Main extends Activity {
         deviceTheme();
         fragmentResult();
         mathUtils();
+        regionMembers();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -13750,6 +13751,34 @@ public class Main extends Activity {
             int bounded = (Integer) math.getMethod("constrain", int.class, int.class, int.class).invoke(null, 300, 0, 255);
             detail = "norm " + norm + ", sqrt " + root + ", lerp " + lerp + ", constrain " + bounded;
             return norm == 0.25f && root == 0.5f && lerp == 15f && bounded == 255;
+        });
+    }
+
+    /*
+     * Region's members that answered nothing: getBoundaryPath, a path of the region's outline and never null (Messenger's
+     * call screen ended on its null), obtain, op of two operands, quickReject and translate into another region.
+     */
+    private void regionMembers() {
+        step("region-members", () -> {
+            android.graphics.Region region = new android.graphics.Region(10, 20, 110, 70);
+            android.graphics.Path path = region.getBoundaryPath();
+            android.graphics.RectF bounds = new android.graphics.RectF();
+            if (path != null) path.computeBounds(bounds, true);
+            android.graphics.Path emptyPath = new android.graphics.Region().getBoundaryPath();
+            // (obtain is hidden in the SDK the app is built against)
+            android.graphics.Region obtained = (android.graphics.Region) android.graphics.Region.class
+                    .getMethod("obtain", android.graphics.Region.class).invoke(null, region);
+            android.graphics.Region both = new android.graphics.Region();
+            boolean overlap = both.op(new android.graphics.Rect(0, 0, 50, 50), region, android.graphics.Region.Op.INTERSECT);
+            android.graphics.Region moved = new android.graphics.Region();
+            region.translate(5, 5, moved);
+            detail = "path " + bounds + ", empty's " + (emptyPath == null ? "null" : emptyPath.isEmpty() ? "empty" : "not empty") +
+                     ", obtained " + (obtained == null ? "null" : obtained.getBounds()) + ", intersect " + both.getBounds() +
+                     ", moved " + moved.getBounds();
+            return path != null && bounds.equals(new android.graphics.RectF(10, 20, 110, 70)) && emptyPath != null && emptyPath.isEmpty() &&
+                   obtained != null && obtained.getBounds().equals(new android.graphics.Rect(10, 20, 110, 70)) && overlap &&
+                   both.getBounds().equals(new android.graphics.Rect(10, 20, 50, 50)) && region.quickReject(200, 200, 300, 300) &&
+                   !region.quickReject(0, 0, 50, 50) && moved.getBounds().equals(new android.graphics.Rect(15, 25, 115, 75));
         });
     }
 
