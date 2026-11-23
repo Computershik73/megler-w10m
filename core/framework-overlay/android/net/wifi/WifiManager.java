@@ -478,11 +478,32 @@ public class WifiManager {
             else if ("eap".equals(kind)) w.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_EAP);
             else w.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
             w.status = w.SSID.equals(current) ? 0 /* CURRENT */ : 2 /* ENABLED */;
+            /* (Windows keeps a profile of a network it joined: one Android's Settings connects to again with a tap, as to a saved
+               network that has connected, instead of asking for its password -- WifiSettings asks getHasEverConnected) */
+            w.getNetworkSelectionStatus().setHasEverConnected(true);
             out.add(w);
         }
         return out;
     }
-    public android.net.wifi.WifiInfo getConnectionInfo() { return megler.Wifi.connection(meglerAddress()[0]); }
+    /*
+     * The network the phone is on; its network id that of its saved configuration as getConfiguredNetworks numbers them (-1 for
+     * one Windows keeps no profile of), as Android's is the current configuration's. It was 0, which no configuration has, and
+     * Android's Settings, which matches the connection to its saved network by that id (settingslib's
+     * AccessPoint.isInfoForThisAccessPoint), showed the network it is on as "Saved", not connected, once its list was updated.
+     */
+    public android.net.wifi.WifiInfo getConnectionInfo() {
+        android.net.wifi.WifiInfo w = megler.Wifi.connection(meglerAddress()[0]);
+        if (w == null || megler.Wifi.refusal() != null) return w;
+        String ssid = w.getSSID();
+        int id = -1;
+        String[] known = ssid != null && ssid.length() > 1 && ssid.startsWith("\"") ? megler.WifiNative.known() : null;
+        for (int i = 0; known != null && i < known.length; i++) {
+            int tab = known[i].indexOf('\t');
+            if (tab > 0 && ssid.equals("\"" + known[i].substring(tab + 1) + "\"")) { id = i + 1; break; }
+        }
+        if (w.getNetworkId() != id) w.setNetworkId(id);
+        return w;
+    }
     public java.lang.String getCountryCode() { return (java.lang.String) meglerProps.get("CountryCode"); }
     /* The Wi-Fi network the phone is on, as ConnectivityManager has it (its active network, a Wi-Fi one); null with the radio off.
        Android's Settings opens a network's details only for it: the stub's null closed them as they opened. */
