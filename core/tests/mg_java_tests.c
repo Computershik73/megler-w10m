@@ -4863,6 +4863,8 @@ static int run_data(void)
                                          "path-animators",
                                          /* And the drawable of the element a parser is on (Drawable.createFromXmlInner). */
                                          "drawable-xml-inner",
+                                         /* And a PendingIntent of activities with options (AndroidX's TaskStackBuilder). */
+                                         "pending-activities",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

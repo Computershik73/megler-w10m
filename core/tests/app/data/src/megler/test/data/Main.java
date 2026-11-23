@@ -2645,6 +2645,7 @@ public class Main extends Activity {
         textViewCallbacks();
         pathAnimators();
         drawableXmlInner();
+        pendingActivities();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14298,6 +14299,16 @@ public class Main extends Activity {
             android.graphics.drawable.Drawable same = getResources().getDrawable(R.drawable.thumb_icon, getTheme());
             detail = "inner " + d + (d == null ? "" : " " + d.getIntrinsicWidth()) + ", resource's " + same + " " + same.getIntrinsicWidth();
             return d != null && d.getClass() == same.getClass() && d.getIntrinsicWidth() == same.getIntrinsicWidth();
+        });
+    }
+
+    /* A PendingIntent of activities with options (AndroidX's TaskStackBuilder makes a notification's so), never null. */
+    private void pendingActivities() {
+        step("pending-activities", () -> {
+            android.content.Intent[] stack = { new android.content.Intent(this, Main.class), new android.content.Intent(this, Main.class).putExtra("top", true) };
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivities(this, 11, stack, android.app.PendingIntent.FLAG_IMMUTABLE, null);
+            detail = "pending intent " + pi;
+            return pi != null;
         });
     }
 
