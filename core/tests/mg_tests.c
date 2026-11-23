@@ -6703,6 +6703,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_vdso")(), 0);
     /* The linker's list of libraries as Mir Pay's libgp.so finds it: /proc/self/stat, the first stack, AT_PHDR, DT_DEBUG. */
     CHECK_INT(FN(lib, int (*)(void), "t_link_map_walk")(), 0);
+    /* liblog's event log writers, which that code looks up in liblog.so's symbols. */
+    CHECK_INT(FN(lib, int (*)(void), "t_event_log")(), 0);
     /* The same list from the executable's file and maps, as T-Bank's and Mir Pay's unpacked protection code finds it. */
     CHECK_INT(FN(lib, int (*)(void), "t_exe_file_walk")(), 0);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_calls")(buf), 0);

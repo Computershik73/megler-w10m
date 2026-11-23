@@ -2913,6 +2913,25 @@ int t_link_map_walk(void)
 }
 
 /*
+ * liblog's event log writers, which Android's liblog.so exports and the code T-Bank's and Mir Pay's protection unpacks
+ * looks up in the linker's list (__android_log_btwrite): each answers the bytes of its entry (4 of the tag, 1 of the type
+ * where there is one, the payload; a string's type and 4 bytes of its length too). 0, or the step that failed.
+ */
+int t_event_log(void)
+{
+    void *log = dlopen("liblog.so", 0);
+    int (*bwrite)(int, const void *, size_t) = log ? (int (*)(int, const void *, size_t))dlsym(log, "__android_log_bwrite") : 0;
+    int (*btwrite)(int, char, const void *, size_t) = log ? (int (*)(int, char, const void *, size_t))dlsym(log, "__android_log_btwrite") : 0;
+    int (*bswrite)(int, const char *) = log ? (int (*)(int, const char *))dlsym(log, "__android_log_bswrite") : 0;
+    static const char payload[] = "12,34";
+    if (!bwrite || !btwrite || !bswrite) return 1;
+    if (bwrite(30014, payload, 5) != 9) return 2;
+    if (btwrite(30014, 2, payload, 5) != 10) return 3;
+    if (bswrite(30014, payload) != 14) return 4;
+    return 0;
+}
+
+/*
  * The linker's list found from the executable's file, as the code T-Bank's and Mir Pay's protection unpacks finds it:
  * readlink of /proc/self/exe, that file opened and its ELF header and program headers read, PT_DYNAMIC's distance from the
  * first PT_LOAD added to the start of the file's first line in /proc/self/maps, and there DT_DEBUG's r_debug, whose list
