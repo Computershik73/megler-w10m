@@ -125,6 +125,7 @@
 #include "mg_location_standin.h"
 #include "mg_wifi_standin.h"
 #include "mg_sensor_standin.h"
+#include "mg_speech_standin.h"
 #include "mg_bluetooth_standin.h"
 #include "mg_nfc_standin.h"
 #include "mg_codec_standin.h"
@@ -1991,6 +1992,9 @@ static bool start(const char *apk, const char *android_root)
     cfg.biometric.available = bio_available;
     cfg.biometric.verify = bio_verify;
     g_bio_heard[0] = 0;
+    /* And the phone's voices, an English and a Russian one, that speak a tone (mg_speech_standin.c): any app's TextToSpeech, the
+       data app's step text-to-speech. */
+    cfg.speech = *mg_speech_standin();
     {
         static const megler_cellular us = { true, "Test Operator", "310260", 13, false }, ru = { true, "Test Operator", "25001", 13, false };
         megler_set_cellular(g_script_count && !strcmp(g_script[0], "run:2") ? &ru : &us);
@@ -4607,6 +4611,9 @@ static int run_data(void)
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
                                          "audio-track", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
+                                         /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
+                                            package and service listed, its voices' check; the rest says "tts-done" (below). */
+                                         "text-to-speech",
                                          /* And MediaCodec over the stand-in for the shell's decoders: H.264 shown on a Surface in display
                                             order, a flush, parameter sets in a codec-config buffer, the asynchronous mode, AAC with an
                                             AudioSpecificConfig and with ADTS headers, a decoder that fills while its pictures wait, MP3. */
@@ -5053,6 +5060,22 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: media-player-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-ogg-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: sound-pool-played ok", 0, 30) >= 0);
+    /*
+     * The step "text-to-speech": TextToSpeech bound Megler's engine on the stand-in's voices (mg_speech_standin.c), and all it
+     * checked held -- the languages, the voices, an utterance heard for as long as its sound and its words' ranges, one stopped,
+     * a WAV written -- and the voices' check answered. The last thing spoken, the WAV's, was made as this SSML: the voice's
+     * language, the usual rate and twice the pitch (an octave, 12 semitones), and a mark before each word.
+     */
+    CHECK(wait_line("I/DataTest: tts-done ok", 0, 90) >= 0);
+    CHECK(wait_line("I/DataTest: tts-check-data ok", 0, 30) >= 0);
+    {
+        char heard[4096];
+        int speaks = mg_speech_standin_heard(heard, sizeof(heard));
+        say("  speech: %d made, the last %s", speaks, heard);
+        CHECK(speaks >= 3 && !strcmp(heard, "test-en|<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"en-US\">"
+                                            "<prosody rate=\"1.00\" pitch=\"+12.0st\"><mark name=\"0\"/>Testing <mark name=\"1\"/>one <mark name=\"2\"/>two."
+                                            "</prosody></speak>"));
+    }
     /* The idle handlers of the step "idle-handler": the one that answered false ran once, the one that answered true again after it. */
     CHECK(wait_line("I/DataTest: idle-handler-done ok", 0, 30) >= 0);
     /* The asynchronous decoder of "codec-avc-async": every picture came to its callback, in display order, on its handler's thread. */

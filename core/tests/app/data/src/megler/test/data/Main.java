@@ -2593,6 +2593,7 @@ public class Main extends Activity {
         remoteCallbacks();
         sessionControllers();
         sound();
+        textToSpeech();
         mediaCodec();
         protectedMedia();
         network();
@@ -6406,6 +6407,147 @@ public class Main extends Activity {
     }
 
     /**
+     * Text to speech, as a reading app uses it. The engine every app has (megler.Speech: Windows' voices; here the test's two,
+     * English and Russian, which speak a tone: mg_speech_standin.c) is a system package's service the package manager lists
+     * for TTS_SERVICE, with an activity for the voices' check; the check, started for a result, answers in onActivityResult
+     * (request 93, "tts-check-data"). TextToSpeech binds it and says SUCCESS on the main thread; the rest runs on a thread of
+     * its own and says "tts-done": the engine listed and the default, isLanguageAvailable of a language with a voice of its
+     * country, of its language, one Windows has a speech language for and none installed, and one it has none for; the voices;
+     * an utterance at 1.5 times the rate, heard from onStart to onDone for as long as its sound lasts, with its format and a
+     * range for each word; a long one stopped as it plays, and one queued behind it, each told onStop; and a WAV written by
+     * synthesizeToFile at twice the pitch, its header as its sound has it. The SSML that last one was made from is checked by
+     * the test (mg_speech_standin_heard).
+     */
+    private static android.speech.tts.TextToSpeech sTts;
+    private void textToSpeech() {
+        step("text-to-speech", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            java.util.List<android.content.pm.ResolveInfo> services = pm.queryIntentServices(new android.content.Intent(android.speech.tts.TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0);
+            boolean listed = services.size() == 1 && "megler.speech".equals(services.get(0).serviceInfo.packageName)
+                && (services.get(0).serviceInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                && "Windows' speech".contentEquals(services.get(0).loadLabel(pm));
+            boolean check = pm.resolveActivity(new android.content.Intent(android.speech.tts.TextToSpeech.Engine.ACTION_CHECK_TTS_DATA), 0) != null;
+            boolean known;
+            try { known = (pm.getApplicationInfo("megler.speech", 0).flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0; }
+            catch (android.content.pm.PackageManager.NameNotFoundException e) { known = false; }
+            sTts = new android.speech.tts.TextToSpeech(this, status -> {
+                boolean main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper();
+                new Thread(() -> ttsHeard(status, main), "tts-test").start();
+            });
+            startActivityForResult(new android.content.Intent(android.speech.tts.TextToSpeech.Engine.ACTION_CHECK_TTS_DATA), 93);
+            detail = "listed=" + listed + " check=" + check + " known=" + known;
+            return listed && check && known;
+        });
+    }
+
+    /* The rest of the step text-to-speech, once TextToSpeech has said how its start went: "tts-done ok", or FAILED and what. */
+    private void ttsHeard(int status, boolean onMain) {
+        final android.speech.tts.TextToSpeech tts = sTts;
+        final StringBuffer events = new StringBuffer(), why = new StringBuffer();
+        final java.util.concurrent.CountDownLatch u1 = new java.util.concurrent.CountDownLatch(1), u2started = new java.util.concurrent.CountDownLatch(1),
+            stopped = new java.util.concurrent.CountDownLatch(2), f1 = new java.util.concurrent.CountDownLatch(1);
+        final long[] at = new long[2];
+        final int[] format = new int[3], ranges = new int[2], firstRange = { -1, -1 };
+        try {
+            if (status != android.speech.tts.TextToSpeech.SUCCESS || !onMain) why.append(" init=").append(status).append(onMain ? "" : " not-on-main");
+            java.util.List<android.speech.tts.TextToSpeech.EngineInfo> engines = tts.getEngines();
+            // (EngineInfo.system and getCurrentEngine are hidden: Android's Settings reads them, by reflection here)
+            if (engines.size() != 1 || !"megler.speech".equals(engines.get(0).name) || !"Windows' speech".equals(engines.get(0).label)
+                    || !android.speech.tts.TextToSpeech.EngineInfo.class.getField("system").getBoolean(engines.get(0)))
+                why.append(" engines=").append(engines);
+            Object current = android.speech.tts.TextToSpeech.class.getMethod("getCurrentEngine").invoke(tts);
+            if (!"megler.speech".equals(tts.getDefaultEngine()) || !"megler.speech".equals(current))
+                why.append(" engine=").append(tts.getDefaultEngine()).append('/').append(current);
+            int us = tts.isLanguageAvailable(java.util.Locale.US), ru = tts.isLanguageAvailable(new java.util.Locale("ru")),
+                ja = tts.isLanguageAvailable(java.util.Locale.JAPAN), eo = tts.isLanguageAvailable(new java.util.Locale("eo"));
+            if (us != android.speech.tts.TextToSpeech.LANG_COUNTRY_AVAILABLE || ru != android.speech.tts.TextToSpeech.LANG_AVAILABLE
+                    || ja != android.speech.tts.TextToSpeech.LANG_MISSING_DATA || eo != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED)
+                why.append(" available=").append(us).append(',').append(ru).append(',').append(ja).append(',').append(eo);
+            java.util.TreeSet<String> names = new java.util.TreeSet<>();
+            for (android.speech.tts.Voice v : tts.getVoices()) names.add(v.getName() + "/" + v.getLocale().toLanguageTag());
+            if (!"[Test Voice English/en-US, Test Voice Russian/ru-RU]".equals(names.toString())) why.append(" voices=").append(names);
+            // (Top Reader's: English of no country, LANG_AVAILABLE, after which it speaks; -1 or -2 and it says the speech module is not ready)
+            int english = tts.setLanguage(java.util.Locale.ENGLISH);
+            if (english != android.speech.tts.TextToSpeech.LANG_AVAILABLE) why.append(" english=").append(english);
+            int set = tts.setLanguage(java.util.Locale.US);
+            android.speech.tts.Voice voice = tts.getVoice();
+            if (set != android.speech.tts.TextToSpeech.LANG_COUNTRY_AVAILABLE || voice == null || !"Test Voice English".equals(voice.getName()))
+                why.append(" set=").append(set).append(' ').append(voice);
+            tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                @Override public void onStart(String id) {
+                    events.append("start:").append(id).append(';');
+                    if ("u1".equals(id)) at[0] = System.nanoTime();
+                    if ("u2".equals(id)) u2started.countDown();
+                }
+                @Override public void onDone(String id) {
+                    events.append("done:").append(id).append(';');
+                    if ("u1".equals(id)) { at[1] = System.nanoTime(); u1.countDown(); }
+                    if ("f1".equals(id)) f1.countDown();
+                }
+                @Override public void onError(String id) { events.append("error:").append(id).append(';'); }
+                @Override public void onError(String id, int code) {
+                    events.append("error:").append(id).append(':').append(code).append(';');
+                    u1.countDown();
+                    f1.countDown();
+                }
+                @Override public void onStop(String id, boolean interrupted) {
+                    events.append("stop:").append(id).append(':').append(interrupted).append(';');
+                    stopped.countDown();
+                }
+                @Override public void onBeginSynthesis(String id, int rate, int encoding, int channels) {
+                    if ("u1".equals(id)) { format[0] = rate; format[1] = encoding; format[2] = channels; }
+                }
+                @Override public void onRangeStart(String id, int start, int end, int frame) {
+                    if (!"u1".equals(id)) return;
+                    if (ranges[0]++ == 0) { firstRange[0] = start; firstRange[1] = end; }
+                    ranges[1] = end;
+                }
+            });
+            // An utterance, at 1.5 times the rate: the stand-in's 23 characters of 30 ms are 460 ms of sound.
+            tts.setSpeechRate(1.5f);
+            String text = "Hello, brave new world.";
+            if (tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "u1") != android.speech.tts.TextToSpeech.SUCCESS) why.append(" speak");
+            if (!u1.await(10, java.util.concurrent.TimeUnit.SECONDS)) why.append(" no-done");
+            long heardMs = (at[1] - at[0]) / 1000000;
+            if (heardMs < 350 || format[0] != 16000 || format[1] != android.media.AudioFormat.ENCODING_PCM_16BIT || format[2] != 1
+                    || ranges[0] != 4 || firstRange[0] != 0 || firstRange[1] != 5 || ranges[1] != text.length() - 1)
+                why.append(" heard=").append(heardMs).append("ms format=").append(format[0]).append('/').append(format[1]).append('/').append(format[2])
+                    .append(" ranges=").append(ranges[0]).append(' ').append(firstRange[0]).append('-').append(firstRange[1]).append("..").append(ranges[1]);
+            // A long one stopped as it plays, and the one queued behind it: both told onStop, neither onDone.
+            StringBuilder longText = new StringBuilder();
+            for (int i = 0; i < 12; i++) longText.append("This is sentence number ").append(i).append(" of a long text to be stopped. ");
+            tts.speak(longText, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "u2");
+            tts.speak("Never heard.", android.speech.tts.TextToSpeech.QUEUE_ADD, null, "u3");
+            boolean began = u2started.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            Thread.sleep(300);
+            boolean speaking = tts.isSpeaking();
+            tts.stop();
+            if (!began || !speaking || !stopped.await(5, java.util.concurrent.TimeUnit.SECONDS)) why.append(" not-stopped began=").append(began).append(" speaking=").append(speaking);
+            Thread.sleep(300);
+            // And a WAV of "Testing one two." at twice the pitch and the usual rate: 16 characters, 7680 frames of 16 kHz mono.
+            tts.setSpeechRate(1.0f);
+            tts.setPitch(2.0f);
+            java.io.File wav = new java.io.File(getCacheDir(), "tts.wav");
+            if (tts.synthesizeToFile("Testing one two.", null, wav, "f1") != android.speech.tts.TextToSpeech.SUCCESS) why.append(" to-file");
+            if (!f1.await(10, java.util.concurrent.TimeUnit.SECONDS)) why.append(" no-file-done");
+            byte[] b = java.nio.file.Files.readAllBytes(wav.toPath());
+            java.nio.ByteBuffer h = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            boolean header = b.length == 44 + 7680 * 2 && new String(b, 0, 4, "US-ASCII").equals("RIFF") && new String(b, 8, 8, "US-ASCII").equals("WAVEfmt ")
+                && h.getShort(20) == 1 && h.getShort(22) == 1 && h.getInt(24) == 16000 && h.getShort(34) == 16 && new String(b, 36, 4, "US-ASCII").equals("data")
+                && h.getInt(40) == b.length - 44 && h.getInt(4) == b.length - 8;
+            if (!header) why.append(" wav=").append(b.length).append(" bytes");
+            String e = events.toString();
+            if (!e.startsWith("start:u1;done:u1;start:u2;") || !e.contains("stop:u2:true;") || !e.contains("stop:u3:false;") || e.contains("done:u2;")
+                    || e.contains("done:u3") || !e.endsWith("start:f1;done:f1;"))
+                why.append(" events=").append(e);
+            tts.shutdown();
+            Log.i("DataTest", "tts-done " + (why.length() == 0 ? "ok" : "FAILED" + why) + " heard=" + heardMs + "ms events=" + e);
+        } catch (Throwable t) {
+            Log.i("DataTest", "tts-done FAILED " + t + why + " events=" + events);
+        }
+    }
+
+    /**
      * A compressed stream as an extractor hands it to MediaCodec: tools/media-test-streams.py wrote it (the file's form is
      * said there). The records flagged as codec-specific data are `csd`; the rest are samples in decode order.
      */
@@ -6788,6 +6930,16 @@ public class Main extends Activity {
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         sActivityHeard = request;
+        // (the text-to-speech engine's check for voices, which the step "text-to-speech" started: the test's two, and Japanese
+        // among those Windows could add)
+        if (request == 93) {
+            java.util.ArrayList<String> available = data == null ? null : data.getStringArrayListExtra(android.speech.tts.TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES),
+                unavailable = data == null ? null : data.getStringArrayListExtra(android.speech.tts.TextToSpeech.Engine.EXTRA_UNAVAILABLE_VOICES);
+            boolean held = result == android.speech.tts.TextToSpeech.Engine.CHECK_VOICE_DATA_PASS && available != null
+                && available.equals(java.util.Arrays.asList("eng-USA", "rus-RUS")) && unavailable != null && unavailable.contains("jpn-JPN") && !unavailable.contains("rus-RUS");
+            Log.i("DataTest", "tts-check-data " + (held ? "ok" : "FAILED") + " result=" + result + " available=" + available + " unavailable=" + unavailable);
+            return;
+        }
         // (the sound picker's answers, which the step "ringtone-picker" reads)
         if (request == 91) {
             sPickedResult = result;

@@ -1029,6 +1029,142 @@ N(Native_biometricCancel)
     if (h->cancel) h->cancel(h->user);
 }
 
+/*
+ * The phone's voices (megler_speech_host), for megler.Speech, the engine every app's TextToSpeech binds.
+ *
+ * speechVoices(): the voices, a line each, its fields separated by tabs: id, name, language, gender (megler.h's
+ * MEGLER_SPEECH_*), 1 for Windows' default voice or 0. "" when there are none, null when the shell has no speech at all.
+ */
+N(Native_speechVoices)
+{
+    const megler_speech_host *h = &J.config->speech;
+    megler_speech_voice *v;
+    char *text, *p;
+    int n, i;
+    if (!h->voices) {
+        c->ret.l = NULL;
+        return;
+    }
+    v = (megler_speech_voice *)mg_alloc(sizeof(*v) * 64);
+    n = h->voices(h->user, v, 64);
+    if (n < 0) n = 0;
+    if (n > 64) n = 64;
+    text = (char *)mg_alloc((size_t)n * (sizeof(*v) + 16) + 1);
+    p = text;
+    for (i = 0; i < n; i++) {
+        char *field[3] = { v[i].id, v[i].name, v[i].language }, *s;
+        int f;
+        v[i].id[sizeof(v[i].id) - 1] = v[i].name[sizeof(v[i].name) - 1] = v[i].language[sizeof(v[i].language) - 1] = 0;
+        /* (a tab or a line's end in a field would split it: none is meant there) */
+        for (f = 0; f < 3; f++)
+            for (s = field[f]; *s; s++)
+                if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' ';
+        p += sprintf(p, "%s\t%s\t%s\t%d\t%d\n", v[i].id, v[i].name, v[i].language, v[i].gender, v[i].is_default ? 1 : 0);
+    }
+    c->ret.l = mg_dvm_new_string(text);
+    free(text);
+    free(v);
+}
+
+/* What speak hands over (megler_speech_sink), gathered for speechSynthesize: the samples, and each mark's number and frame. */
+typedef struct speech_made {
+    i16 *pcm;
+    size_t samples, cap;
+    int rate, channels;
+    i32 *marks;
+    int nmarks, capmarks;
+} speech_made;
+
+static MG_HOSTCB void speech_format(void *user, int sample_rate, int channels)
+{
+    speech_made *m = (speech_made *)user;
+    m->rate = sample_rate;
+    m->channels = channels;
+}
+
+static MG_HOSTCB void speech_audio(void *user, const int16_t *samples, int frames)
+{
+    speech_made *m = (speech_made *)user;
+    size_t n;
+    if (!samples || frames <= 0 || m->channels <= 0) return;
+    n = (size_t)frames * (size_t)m->channels;
+    if (m->samples + n > m->cap) {
+        m->cap = (m->samples + n) * 2;
+        m->pcm = (i16 *)mg_realloc(m->pcm, m->cap * sizeof(i16));
+    }
+    memcpy(m->pcm + m->samples, samples, n * sizeof(i16));
+    m->samples += n;
+}
+
+static MG_HOSTCB void speech_mark(void *user, const char *name, long long frame)
+{
+    speech_made *m = (speech_made *)user;
+    if (!name || !*name) return;
+    if (m->nmarks >= m->capmarks) {
+        m->capmarks = m->capmarks ? m->capmarks * 2 : 64;
+        m->marks = (i32 *)mg_realloc(m->marks, (size_t)m->capmarks * 2 * sizeof(i32));
+    }
+    m->marks[2 * m->nmarks] = (i32)strtol(name, NULL, 10);
+    m->marks[2 * m->nmarks + 1] = (i32)(frame < 0 ? 0 : frame > 0x7fffffff ? 0x7fffffff : frame);
+    m->nmarks++;
+}
+
+/*
+ * speechSynthesize(String voice, String ssml, int[] info): the SSML spoken by the voice of that id, blocking until it is all
+ * made: its samples, 16-bit and interleaved, or null when it was stopped or failed. `info` is told what happened (megler.h's
+ * MEGLER_SPEECH_*), the rate, the channels, how many marks came, then each mark's number and frame, as many as it holds.
+ */
+N(Native_speechSynthesize)
+{
+    const megler_speech_host *h = &J.config->speech;
+    mg_jobj *info = c->args[2].l;
+    speech_made m;
+    megler_speech_sink sink;
+    i32 *out = info && info->u.arr.len >= 4 ? (i32 *)info->u.arr.data : NULL;
+    int status, i;
+    c->ret.l = NULL;
+    memset(&m, 0, sizeof(m));
+    if (!h->speak) {
+        if (out) out[0] = MEGLER_SPEECH_FAILED;
+        return;
+    }
+    memset(&sink, 0, sizeof(sink));
+    sink.user = &m;
+    sink.format = speech_format;
+    sink.audio = speech_audio;
+    sink.mark = speech_mark;
+    status = h->speak(h->user, c->args[0].l ? text_of(c->args[0].l) : NULL, text_of(c->args[1].l), &sink);
+    if (status == MEGLER_SPEECH_DONE && (m.rate <= 0 || m.channels <= 0)) {
+        mg_warn("java: speech: the shell said the speech was made and gave no format");
+        status = MEGLER_SPEECH_FAILED;
+    }
+    if (out) {
+        out[0] = status;
+        out[1] = m.rate;
+        out[2] = m.channels;
+        out[3] = m.nmarks;
+        for (i = 0; i < m.nmarks && 4 + 2 * i + 1 < (int)info->u.arr.len; i++) {
+            out[4 + 2 * i] = m.marks[2 * i];
+            out[4 + 2 * i + 1] = m.marks[2 * i + 1];
+        }
+    }
+    if (status == MEGLER_SPEECH_DONE) {
+        mg_jobj *a = mg_dvm_new_array("[S", (i32)m.samples);
+        if (a && m.samples) memcpy(a->u.arr.data, m.pcm, m.samples * sizeof(i16));
+        c->ret.l = a;
+    }
+    free(m.pcm);
+    free(m.marks);
+}
+
+/* speechStop(): the synthesis that runs on another thread ends now (megler_speech_host.stop). */
+N(Native_speechStop)
+{
+    const megler_speech_host *h = &J.config->speech;
+    (void)c;
+    if (h->stop) h->stop(h->user);
+}
+
 /* cellular(): the SIM as the core has it (mg_cellular_read): "1" or "0" for a SIM ready, the operator's name, MCC and MNC,
    the network's type and "1" or "0" for roaming, separated by tabs. */
 N(Native_cellular)
@@ -1825,6 +1961,9 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "biometricAvailable", NULL, Native_biometricAvailable },
     { "megler/Native", "biometricVerify", NULL, Native_biometricVerify },
     { "megler/Native", "biometricCancel", NULL, Native_biometricCancel },
+    { "megler/Native", "speechVoices", NULL, Native_speechVoices },
+    { "megler/Native", "speechSynthesize", NULL, Native_speechSynthesize },
+    { "megler/Native", "speechStop", NULL, Native_speechStop },
     { "megler/Native", "audioRoute", NULL, Native_audioRoute },
     { "megler/Native", "packageName", NULL, Native_packageName },
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },

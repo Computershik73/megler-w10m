@@ -1847,6 +1847,43 @@ typedef struct megler_biometric_host {
 } megler_biometric_host;
 
 /*
+ * The phone's speech synthesis, for a Java app's TextToSpeech: Megler's own engine (megler.Speech), which every app's
+ * TextToSpeech finds and binds as an engine installed on Android, speaks with the voices Windows has
+ * (Windows.Media.SpeechSynthesis; a phone has those of its speech languages). Called on the app's threads, never its main
+ * thread; each may block:
+ *   voices  the voices there are, at most `max` of them into `out`; how many were written (0: none installed).
+ *   speak   SSML 1.0 (UTF-8: a <speak> with xml:lang, the text in it, <prosody> for its rate and pitch, and <mark name="N"/>
+ *           before each word, N a number) spoken by the voice whose id is `voice` (NULL or "": Windows' default voice), until
+ *           all of it is made: the sound handed to `sink` -- format once, before anything else; audio as often as there is
+ *           some, 16-bit samples of the channels format said, interleaved; mark for each mark of the SSML, its name and the
+ *           frame of the sound it falls at, counted from the start. The sink's calls may come on any thread, but all before
+ *           speak returns. MEGLER_SPEECH_DONE, STOPPED (stop was asked meanwhile: what came may be cut short) or FAILED.
+ *   stop    the speak that runs now, from another thread: it returns STOPPED as soon as it can.
+ * May be left zero: no voices; the engine says every language is missing.
+ */
+enum { MEGLER_SPEECH_UNKNOWN = 0, MEGLER_SPEECH_FEMALE = 1, MEGLER_SPEECH_MALE = 2 };
+enum { MEGLER_SPEECH_DONE = 0, MEGLER_SPEECH_STOPPED = 1, MEGLER_SPEECH_FAILED = -1 };
+typedef struct megler_speech_voice {
+    char id[256];        /* Windows' own (VoiceInformation.Id), UTF-8 */
+    char name[128];      /* what the user knows it by (DisplayName): "Microsoft Irina Mobile" */
+    char language[32];   /* BCP 47: "ru-RU" */
+    int gender;          /* MEGLER_SPEECH_* */
+    bool is_default;     /* Windows' default voice, the one its speech settings chose */
+} megler_speech_voice;
+typedef struct megler_speech_sink {
+    void *user;
+    void (MEGLER_CB *format)(void *user, int sample_rate, int channels);
+    void (MEGLER_CB *audio)(void *user, const int16_t *samples, int frames);
+    void (MEGLER_CB *mark)(void *user, const char *name, long long frame);
+} megler_speech_sink;
+typedef struct megler_speech_host {
+    void *user;
+    int (MEGLER_CB *voices)(void *user, megler_speech_voice *out, int max);
+    int (MEGLER_CB *speak)(void *user, const char *voice, const char *ssml, const megler_speech_sink *sink);
+    void (MEGLER_CB *stop)(void *user);
+} megler_speech_host;
+
+/*
  * The phone's sensors (Windows.Devices.Sensors), for an app's android.hardware.SensorManager and the NDK's ASensorManager.
  * The shell says what the device has and hands over what each sensor reads as Windows reads it; the core makes Android's
  * sensors of them -- Android's types, units, axes and times (core/src/ndk/mg_sensors.c) -- and keeps them stopped while the
@@ -2281,6 +2318,8 @@ typedef struct megler_run_config {
     megler_microphone_host microphone;
     /* The phone's check of its user for a Java app's BiometricPrompt (see megler_biometric_host). May be left zero: none. */
     megler_biometric_host biometric;
+    /* The phone's voices for a Java app's TextToSpeech (see megler_speech_host). May be left zero: none. */
+    megler_speech_host speech;
     /* The phone's sensors for an app's SensorManager and ASensorManager (see megler_sensor_host). May be left zero: none. */
     megler_sensor_host sensors;
     /* The phone's Bluetooth LE radio for an app's android.bluetooth (see megler_bluetooth_host). May be left zero: none. */
