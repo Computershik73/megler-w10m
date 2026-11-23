@@ -240,7 +240,12 @@ public class ActivityManager {
     public java.util.List<RunningTaskInfo> getRunningTasks(int max) { return new java.util.ArrayList<>(); }
     public java.util.List<AppTask> getAppTasks() { java.util.ArrayList<AppTask> l = new java.util.ArrayList<>(); l.add(new AppTask()); return l; }
     public java.util.List<RunningServiceInfo> getRunningServices(int max) { return new java.util.ArrayList<>(); }
-    public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) { android.os.Debug.MemoryInfo[] r = new android.os.Debug.MemoryInfo[pids.length]; for (int i = 0; i < r.length; i++) r[i] = new android.os.Debug.MemoryInfo(); return r; }
+    /* The app's own process measured as Debug.getMemoryInfo measures it; any other pid, nothing (it is not the app's to see). */
+    public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) {
+        android.os.Debug.MemoryInfo[] r = new android.os.Debug.MemoryInfo[pids.length];
+        for (int i = 0; i < r.length; i++) { r[i] = new android.os.Debug.MemoryInfo(); if (pids[i] == android.os.Process.myPid()) android.os.Debug.getMemoryInfo(r[i]); }
+        return r;
+    }
     public int getLauncherLargeIconSize() { return (int) (48 * megler.Native.density()); }
     public int getLauncherLargeIconDensity() { return (int) (megler.Native.density() * 160); }
     public void killBackgroundProcesses(String p) {}

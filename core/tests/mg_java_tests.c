@@ -4869,6 +4869,8 @@ static int run_data(void)
                                          "intent-members",
                                          /* And the time zone data's version (Google's libraries as they start). */
                                          "tzdata-version",
+                                         /* And the process's memory and getMemoryStat's summaries (Google's Primes). */
+                                         "memory-stats",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

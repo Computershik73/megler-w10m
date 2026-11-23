@@ -2648,6 +2648,7 @@ public class Main extends Activity {
         pendingActivities();
         intentMembers();
         tzdataVersion();
+        memoryStats();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14333,6 +14334,18 @@ public class Main extends Activity {
             Object v = Class.forName("android.util.TimeUtils").getMethod("getTimeZoneDatabaseVersion").invoke(null);
             detail = "version " + v;
             return v instanceof String && ((String) v).matches("\\d{4}[a-z]");
+        });
+    }
+
+    /* The process's memory (Debug.getMemoryInfo): its Java heap and total, and getMemoryStat's summaries, as Google's Primes reads them. */
+    private void memoryStats() {
+        step("memory-stats", () -> {
+            android.os.Debug.MemoryInfo m = new android.os.Debug.MemoryInfo();
+            android.os.Debug.getMemoryInfo(m);
+            String java = m.getMemoryStat("summary.java-heap"), total = m.getMemoryStat("summary.total-pss");
+            detail = "java heap " + java + ", total " + total + ", pss " + m.getTotalPss() + ", stats " + m.getMemoryStats();
+            return java != null && Integer.parseInt(java) > 0 && total != null && Integer.parseInt(total) == m.getTotalPss() && m.getTotalPss() >= Integer.parseInt(java) &&
+                   m.getMemoryStats().size() == 9 && m.getMemoryStat("summary.nonsense") == null;
         });
     }
 
