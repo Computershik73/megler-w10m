@@ -35,6 +35,10 @@ public final class ContextImpl extends Context {
     private final boolean mDeviceProtected;
     private Resources.Theme mTheme;
     private int mThemeId;
+    /** Its layout inflater (getSystemService), made at the first ask; on this context itself for one made by
+     *  createConfigurationContext (its resources are its own), else on the app's, as before. */
+    private android.view.LayoutInflater mInflater;
+    private boolean mInflaterOnSelf;
 
     private ContextImpl(Resources r) { this(r, false); }
     private ContextImpl(Resources r, boolean deviceProtected) {
@@ -175,7 +179,9 @@ public final class ContextImpl extends Context {
         Configuration base = new Configuration(getResources().getConfiguration());
         if (c != null) base.updateFrom(c);
         Resources r = new Resources(getAssets(), getResources().getDisplayMetrics(), base);
-        return withLoader(new ContextImpl(r, mDeviceProtected));
+        ContextImpl made = new ContextImpl(r, mDeviceProtected);
+        made.mInflaterOnSelf = true;
+        return withLoader(made);
     }
     private final java.util.ArrayList<ComponentCallbacks> mCallbacks = new java.util.ArrayList<>();
     @Override public void registerComponentCallbacks(ComponentCallbacks c) { mCallbacks.add(c); }
@@ -183,8 +189,17 @@ public final class ContextImpl extends Context {
 
     @Override public Object getSystemService(String name) {
         if (name == null) return null;
+        /*
+         * A layout inflater of this context's own, as Android's ContextImpl caches one for each context: one for the whole
+         * process gave a context made by createConfigurationContext the inflater others had set their factory on, and
+         * Yandex Maps, setting its factory on such a context's at a configuration change, ended on "A factory has already
+         * been set on this LayoutInflater" (Megler 750).
+         */
         if (LAYOUT_INFLATER_SERVICE.equals(name)) {
-            synchronized (sServices) { Object s = sServices.get(name); if (s == null) { s = new PhoneLayoutInflater(getApplicationContext() != null ? getApplicationContext() : this); sServices.put(name, s); } return s; }
+            synchronized (this) {
+                if (mInflater == null) mInflater = new PhoneLayoutInflater(mInflaterOnSelf || getApplicationContext() == null ? this : getApplicationContext());
+                return mInflater;
+            }
         }
         if (WINDOW_SERVICE.equals(name)) return new android.view.WindowManagerImpl(this);
         if (CREDENTIAL_SERVICE.equals(name) && credentialsOfPlayServices()) return null;
