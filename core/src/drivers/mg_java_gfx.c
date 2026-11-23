@@ -2997,6 +2997,46 @@ static float text_width(const u16 *text, i32 count, const gpaint *p, void *face)
 }
 
 /*
+ * The flag trace-text: each short run of text (eight units at most) the first time it is drawn at a size, or every time it
+ * is left out for a clip with nothing left in it -- its place on the canvas in pixels, the clip's box there, its size and
+ * colour, and whether it went to the shell -- 120 lines at most. Sberbank Online's PIN pad (0.1.0.782, an HP Elite x3)
+ * showed the small letters of its keys and none of their digits but the 1's until a key was pressed; under qemu and on a
+ * PC the same keyboard's digits are drawn, and this says on the phone whether the core hands a digit to the shell.
+ */
+static void trace_text(const gcanvas *v, const u16 *text, i32 count, float x, float y, const gpaint *p, bool drawn)
+{
+    static i32 lines, on = -1;
+    static u32 seen[256];
+    const gstate *s;
+    char run[8 * 6 + 1], *at = run;
+    u32 key = 2166136261u;
+    i32 i, slot;
+    if (on < 0) on = mg_flag("trace-text") ? 1 : 0;
+    if (!on || count > 8 || lines >= 120) return;
+    s = cv_state((gcanvas *)v);
+    for (i = 0; i < count; i++) key = (key ^ text[i]) * 16777619u;
+    key = (key ^ (u32)(p->p.text_size * 4)) * 16777619u;
+    if (!key) key = 1;
+    mg_lock_acquire(&g_lock);
+    for (slot = 0; slot < (i32)MG_COUNT(seen) && seen[slot] && seen[slot] != key; slot++) {}
+    if (drawn && slot < (i32)MG_COUNT(seen) && seen[slot] == key) {
+        mg_lock_release(&g_lock);
+        return;
+    }
+    if (slot < (i32)MG_COUNT(seen)) seen[slot] = key;
+    lines++;
+    mg_lock_release(&g_lock);
+    for (i = 0; i < count; i++) {
+        if (text[i] >= 0x20 && text[i] < 0x7F && text[i] != '"') *at++ = (char)text[i];
+        else at += snprintf(at, 7, "\\u%04x", text[i]);
+    }
+    *at = 0;
+    mg_info("gfx: text \"%s\" at %.0f,%.0f (pixels %.0f,%.0f), size %.1f, colour %08x: %s; the clip's box %.0f,%.0f to %.0f,%.0f%s", run, x, y,
+            s->m[0] * x + s->m[1] * y + s->m[2], s->m[3] * x + s->m[4] * y + s->m[5], p->p.text_size, p->p.color,
+            drawn ? "drawn" : "left out", s->clip[0], s->clip[1], s->clip[2], s->clip[3], s->empty ? " (nothing left)" : "");
+}
+
+/*
  * A run of text, its baseline at y and x by the paint's alignment. An
  * underline and a strike-through are bars drawn here, where the original
  * puts them: a ninth of the text's size below the baseline and three tenths
@@ -3006,8 +3046,11 @@ static void draw_text(gcanvas *v, const u16 *text, i32 count, float x, float y, 
 {
     gpaint p = *paint;
     float width, size, thick;
+    bool drawn;
     if (!v || !v->host || !text || count <= 0) return;
-    if (HAS(draw_text) && cv_draw(v, false)) GFX(G.draw_text(G.user, v->host, text, count, x, y, &p.p, face, shader));
+    drawn = HAS(draw_text) && cv_draw(v, false);
+    trace_text(v, text, count, x, y, &p, drawn);
+    if (drawn) GFX(G.draw_text(G.user, v->host, text, count, x, y, &p.p, face, shader));
     if (!p.underline && !p.strike) return;
     width = text_width(text, count, &p, face);
     size = p.p.text_size;

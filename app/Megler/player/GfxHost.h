@@ -183,6 +183,9 @@ public:
     /// The flag gfx-profile: every call timed, the drawing flushed after each one, and the calls by their time in the log
     /// every five seconds (GfxHost.cpp, "The calls profiled"). The drawing is slower meanwhile.
     void setProfiling(bool on);
+    /// The flag trace-text: the first drawing of each short run of text at each size said in the log as drawText found
+    /// it -- laid out or not, its glyph runs, its ink and the clip's box in the canvas's pixels, whether a layer clips it.
+    void setTraceText(bool on);
 
     /// Where the window's picture goes when the core has it shown from a
     /// canvas without the memory (megler_gfx_host.present): the window
