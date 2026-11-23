@@ -5536,11 +5536,26 @@ SurfaceFlinger shows; with no layer it had nothing to show and no
 transaction acknowledged. The layers of a window are composed into it now
 (`mg_ndk.c`, surface control): a layer made from a window is its root, each
 transaction applied draws the window again from its visible layers'
-hardware buffers -- read back and copied into the window's software buffer
-by their geometry, siblings by z, clipped -- and calls the transaction's
-callbacks with stats. Not done: transforms, blending of translucent layers,
-other formats than 32-bit RGBA; a frame costs a read-back of the whole
-buffer and a copy, where SurfaceFlinger costs none.
+hardware buffers by their geometry, siblings by z, clipped, and calls the
+transaction's callbacks with stats. On a SurfaceView's window, where the
+shell keeps pictures on the graphics processor, the buffers' textures are
+drawn into a pbuffer of the window's (`mg_egl.c`, `mg_egl_ahb_compose`, in
+the hardware buffers' context) and handed to the shell as the view's picture
+by its id, which the view draws in its place as it draws MediaCodec's
+(`mg_java_ndk.c`, `vw_compose`): nothing read back, as SurfaceFlinger
+composes them. Elsewhere, or where that cannot be, each buffer is read back
+and copied into the window's software buffer, which goes to the view as a
+Bitmap. That copy was Chrome's only way up to 0.1.0.779: for each frame a
+read-back of its 1440x2308 buffer, a copy, a conversion into a Bitmap and the
+Bitmap's upload, and 13 MB of memory for the CPU kept for every buffer of its
+queue besides the window's own and the two Bitmaps -- on the HP Elite x3
+(778) Chrome's window showed 17 pictures in 5.5 s while a page was scrolled,
+and then, its process's addresses short (three copies of libchrome.so at
+once, the largest free stretch 9 MB), Direct3D refused a texture, ANGLE lost
+Chrome's GPU context on that GL_OUT_OF_MEMORY and every new one as it was
+made, and the page stood still for the rest of the run. Not done:
+transforms, blending of translucent layers, other formats than 32-bit RGBA,
+a TextureView's window composed on the graphics processor, Mesa's.
 
 On 0.1.0.765 Chrome's browser ran with its renderers apart and drew its New
 Tab Page; a page it opened (m.youtube.com) stayed white, and Chrome ended a

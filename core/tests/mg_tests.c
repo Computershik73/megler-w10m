@@ -2674,7 +2674,29 @@ static int sc_win_lock(mg_nwindow *w, void *buffer, i32 *dirty)
     return 0;
 }
 static int sc_win_unlock(mg_nwindow *w) { (void)w; g_sc_posts++; return 0; }
-static const mg_nwindow_ops k_sc_window = { sc_win_size, sc_win_valid, sc_win_lock, sc_win_unlock, NULL, NULL, NULL, NULL, NULL };
+static const mg_nwindow_ops k_sc_window = { sc_win_size, sc_win_valid, sc_win_lock, sc_win_unlock, NULL, NULL, NULL, NULL, NULL, NULL };
+/* A window that composes its layers itself (a SurfaceView's, on the graphics processor): what it was given, and whether it takes it. */
+static int g_sc_composed, g_sc_compose_n, g_sc_compose_w, g_sc_compose_h;
+static bool g_sc_compose_takes;
+static mg_nwindow_layer g_sc_layers[4];
+static bool sc_win_compose(mg_nwindow *w, const mg_nwindow_layer *layers, int n, int width, int height)
+{
+    (void)w;
+    g_sc_composed++;
+    g_sc_compose_n = n;
+    g_sc_compose_w = width;
+    g_sc_compose_h = height;
+    memset(g_sc_layers, 0, sizeof(g_sc_layers));
+    if (n > 0) memcpy(g_sc_layers, layers, sizeof(*layers) * (size_t)(n < 4 ? n : 4));
+    return g_sc_compose_takes;
+}
+static const mg_nwindow_ops k_sc_gpu_window = { sc_win_size, sc_win_valid, sc_win_lock, sc_win_unlock, NULL, NULL, NULL, NULL, NULL, sc_win_compose };
+static bool sc_layer_is(int i, void *buffer, i32 l, i32 t, i32 r, i32 b, i32 dl, i32 dt, i32 dr, i32 db)
+{
+    const mg_nwindow_layer *x = &g_sc_layers[i];
+    return x->buffer == buffer && x->src[0] == l && x->src[1] == t && x->src[2] == r && x->src[3] == b && x->dst[0] == dl && x->dst[1] == dt &&
+           x->dst[2] == dr && x->dst[3] == db;
+}
 typedef struct sc_heard {
     int commits, completes, order, controls, fences;
     i64 latch;
@@ -2802,9 +2824,54 @@ static void test_surface_control(void)
     sc_release(over);
     sc_release(under);
     sc_release(root);
+    mg_nwindow_release(w);
+
+    /*
+     * A window that composes its layers itself, on the graphics processor (a SurfaceView's: drivers/mg_java_ndk.c): given the
+     * layers, the lowest first, each with the part of its buffer and its place in the window, and its software buffer never
+     * locked -- where every frame of Chrome's page went through it, read back and copied (Megler 778). Where it cannot take a
+     * frame, the frame is copied into its software buffer as before.
+     */
+    say("surface control: a window that composes its layers on the graphics processor is given them, its software buffer not locked");
+    w = mg_nwindow_create(8, 4);
+    w->ops = &k_sc_gpu_window;
+    memset(g_sc_pixels, 0x55, sizeof(g_sc_pixels));
+    g_sc_posts = g_sc_locks = g_sc_composed = 0;
+    g_sc_compose_takes = true;
+    root = from_window(w, "root");
+    under = create(root, "under");
+    over = create(root, "over");
+    t = tcreate();
+    set_buffer(t, under, red, -1);
+    set_geometry(t, under, &src, &dst, 0);
+    set_buffer(t, over, blue, -1);
+    set_position(t, over, 6, 3);
+    set_z(t, over, 1);
+    apply(t);
+    CHECK(g_sc_composed == 1 && g_sc_locks == 0 && g_sc_posts == 0 && g_sc_pixels[0] == 0x55555555u);
+    CHECK(g_sc_compose_n == 2 && g_sc_compose_w == 8 && g_sc_compose_h == 4);
+    CHECK(sc_layer_is(0, red, 0, 0, 4, 2, 0, 0, 8, 4) && sc_layer_is(1, blue, 0, 0, 4, 2, 6, 3, 10, 5));
+    /* Hidden, a layer is not given; reordered, the order is the new one. */
+    set_visible(t, under, 0);
+    apply(t);
+    CHECK(g_sc_composed == 2 && g_sc_compose_n == 1 && sc_layer_is(0, blue, 0, 0, 4, 2, 6, 3, 10, 5));
+    set_visible(t, under, 1);
+    set_z(t, over, -1);
+    apply(t);
+    CHECK(g_sc_composed == 3 && g_sc_compose_n == 2 && sc_layer_is(0, blue, 0, 0, 4, 2, 6, 3, 10, 5) && sc_layer_is(1, red, 0, 0, 4, 2, 0, 0, 8, 4));
+    /* Not taken: copied into the software buffer, the red layer now over the blue one. */
+    g_sc_compose_takes = false;
+    set_z(t, over, 1);
+    apply(t);
+    CHECK(g_sc_composed == 4 && g_sc_locks == 1 && g_sc_posts == 1);
+    CHECK(g_sc_pixels[0] == 0xFF0000FFu && g_sc_pixels[6 + 3 * 8] == 0xFFFF0000u && g_sc_pixels[5 + 3 * 8] == 0xFF0000FFu);
+    tdelete(t);
+    sc_release(over);
+    sc_release(under);
+    sc_release(root);
+    mg_nwindow_release(w);
     release(red);
     release(blue);
-    mg_nwindow_release(w);
 }
 
 static void test_libc_gaps(const char *scratch)

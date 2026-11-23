@@ -868,14 +868,20 @@ static gfloat g_font_axis_value(const g_font *f, u32 i) { (void)f; (void)i; retu
  * app gives buffers to directly. Android's SurfaceFlinger composes them into the display; here a window's pictures reach the
  * shell through the layer's own views (drivers/mg_java.c), so the layers of a window are composed here, into that window: a
  * layer made from a window (ASurfaceControl_createFromWindow) is its root, layers made under it are its children, and each
- * transaction applied draws the window again from the buffers its layers hold -- each AHardwareBuffer read back
- * (AHardwareBuffer_lock, ndk/mg_ahb.c) and copied into the window's software buffer (ANativeWindow_lock, unlockAndPost),
- * siblings in their z order, by their geometry (source and destination, or position, scale and crop), clipped to the window.
- * Buffers are copied as they are, not blended, and only without a transform; a layer whose buffer is of another format than
- * 32 bits a pixel is left out. Then the transaction's callbacks are called, on the thread that applied it, which the
- * platform allows (Chromium's post themselves to the thread that wants them): committed, then complete, with stats that name
- * each layer the transaction changed, no present fence and no release fences (a buffer that was copied is free as soon as
- * the next one replaces it), the latch time now.
+ * transaction applied draws the window again from the buffers its layers hold, siblings in their z order, by their geometry
+ * (source and destination, or position, scale and crop), clipped to the window. Where the window can take a frame on the
+ * graphics processor (its ops' compose: a SurfaceView's, drivers/mg_java_ndk.c), the buffers' textures are drawn into a
+ * texture of the window's, which the shell shows, nothing read back, as SurfaceFlinger composes them (ndk/mg_egl.c,
+ * mg_egl_ahb_compose). Else each AHardwareBuffer is read back (AHardwareBuffer_lock, ndk/mg_ahb.c) and copied into the
+ * window's software buffer (ANativeWindow_lock, unlockAndPost): for Chrome's page, every frame a read-back of a 1440x2308
+ * buffer, a copy, a conversion into a bitmap and that bitmap's upload, 13 MB each, and 13 MB of memory for the CPU kept for
+ * every buffer of its queue, the window's own and two bitmaps -- addresses Chrome ran short of while a page was scrolled,
+ * its GPU contexts lost on an allocation Direct3D refused (Megler 778, HP Elite x3). Buffers are drawn as they are, not
+ * blended, and only without a transform; a layer whose buffer is of another format than 32 bits a pixel is left out. Then
+ * the transaction's callbacks are called, on the thread that applied it, which the platform allows (Chromium's post
+ * themselves to the thread that wants them): committed, then complete, with stats that name each layer the transaction
+ * changed, no present fence and no release fences (a buffer that was drawn or copied is free as soon as the next one
+ * replaces it: what the app draws into it next comes after on the graphics processor), the latch time now.
  *
  * Chrome 158, which Megler tells it is on Android 14, draws its whole page so (gpu::ImageTransportSurface::CreatePresenter:
  * features::IsAndroidSurfaceControlEnabled is true from Android 10 on): its compositor gives its frames to a layer under its
@@ -1186,43 +1192,65 @@ static g_sc *root_of(g_sc *s)
     return s && s->window ? s : NULL;
 }
 
-/* Copy a layer's buffer into the window's buffer by its geometry: nearest pixel where the sizes differ, clipped to the window. */
-static void blit(const g_sc *s, i32 ox, i32 oy, u8 *win, i32 ww, i32 wh, i32 wstride)
+typedef struct g_ahb_desc {
+    u32 width, height, layers, format;
+    u64 usage;
+    u32 stride, rfu0;
+    u64 rfu1;
+} g_ahb_desc;
+
+/*
+ * Where a layer's buffer goes in the window, by its geometry (source and destination, or position, scale and crop): the part
+ * of the buffer and the place in the window, rows top first. False where nothing of it is drawn, and for a buffer of another
+ * format than 32 bits a pixel.
+ */
+static bool layer_rects(const g_sc *s, g_ahb_desc *d, g_arect *src, g_arect *dst)
 {
-    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc;
-    desc d;
-    g_arect src, dst;
-    u8 *pix = NULL;
-    i32 y, sw, sh, dw, dh;
-    if (!ahb_found()) return;
-    memset(&d, 0, sizeof(d));
-    A.describe(s->buffer, &d);
-    if (d.format != 1 && d.format != 2) {       /* R8G8B8A8, R8G8B8X8: the window's own layout */
-        mg_note_once("surface control: a layer's buffer of format %u is not composed (32-bit RGBA ones are)", d.format);
-        return;
+    if (!ahb_found()) return false;
+    memset(d, 0, sizeof(*d));
+    A.describe(s->buffer, d);
+    if (d->format != 1 && d->format != 2) {     /* R8G8B8A8, R8G8B8X8: the window's own layout */
+        mg_note_once("surface control: a layer's buffer of format %u is not composed (32-bit RGBA ones are)", d->format);
+        return false;
     }
     if (s->transform) mg_note_once("surface control: a layer's transform %d is not done; its buffer is copied as it is", s->transform);
-    src.left = 0, src.top = 0, src.right = (i32)d.width, src.bottom = (i32)d.height;
-    if (s->has_src) src = s->src;
-    else if (s->has_crop) src = s->crop;
-    if (s->has_dst) dst = s->dst;
+    src->left = 0, src->top = 0, src->right = (i32)d->width, src->bottom = (i32)d->height;
+    if (s->has_src) *src = s->src;
+    else if (s->has_crop) *src = s->crop;
+    if (s->has_dst) *dst = s->dst;
     else {
-        dst.left = s->x;
-        dst.top = s->y;
-        dst.right = s->x + (i32)((float)(src.right - src.left) * s->sx + 0.5f);
-        dst.bottom = s->y + (i32)((float)(src.bottom - src.top) * s->sy + 0.5f);
+        dst->left = s->x;
+        dst->top = s->y;
+        dst->right = s->x + (i32)((float)(src->right - src->left) * s->sx + 0.5f);
+        dst->bottom = s->y + (i32)((float)(src->bottom - src->top) * s->sy + 0.5f);
     }
-    dst.left += ox, dst.right += ox, dst.top += oy, dst.bottom += oy;
-    if (src.left < 0) src.left = 0;
-    if (src.top < 0) src.top = 0;
-    if (src.right > (i32)d.width) src.right = (i32)d.width;
-    if (src.bottom > (i32)d.height) src.bottom = (i32)d.height;
+    if (src->left < 0) src->left = 0;
+    if (src->top < 0) src->top = 0;
+    if (src->right > (i32)d->width) src->right = (i32)d->width;
+    if (src->bottom > (i32)d->height) src->bottom = (i32)d->height;
+    return src->right > src->left && src->bottom > src->top && dst->right > dst->left && dst->bottom > dst->top;
+}
+
+/* The window's software buffer being drawn into (compose_cpu). */
+typedef struct g_win {
+    u8 *bits;
+    i32 width, height, stride;
+} g_win;
+
+/* Copy a layer's buffer into the window's buffer by its geometry: nearest pixel where the sizes differ, clipped to the window. */
+static void blit(const g_sc *s, void *ctx)
+{
+    const g_win *win = (const g_win *)ctx;
+    g_ahb_desc d;
+    g_arect src, dst;
+    u8 *pix = NULL;
+    i32 y, sw, sh, dw, dh, ww = win->width, wh = win->height;
+    if (!layer_rects(s, &d, &src, &dst)) return;
     sw = src.right - src.left, sh = src.bottom - src.top, dw = dst.right - dst.left, dh = dst.bottom - dst.top;
-    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
     if (A.lock(s->buffer, 3 /* AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN */, -1, NULL, (void **)&pix) != 0 || !pix) return;
     for (y = dst.top < 0 ? 0 : dst.top; y < dst.bottom && y < wh; y++) {
         const u32 *from = (const u32 *)(const void *)(pix + ((size_t)(src.top + (i64)(y - dst.top) * sh / dh) * d.stride) * 4);
-        u32 *to = (u32 *)(void *)(win + (size_t)y * (size_t)wstride * 4);
+        u32 *to = (u32 *)(void *)(win->bits + (size_t)y * (size_t)win->stride * 4);
         i32 x0 = dst.left < 0 ? 0 : dst.left, x1 = dst.right < ww ? dst.right : ww, x;
         if (x0 >= x1) continue;
         if (sw == dw) {
@@ -1234,8 +1262,30 @@ static void blit(const g_sc *s, i32 ox, i32 oy, u8 *win, i32 ww, i32 wh, i32 wst
     A.unlock(s->buffer, NULL);
 }
 
-/* Under g_sc_lock: `s`'s layers under it drawn into the window, in z order, a layer's own buffer above those under it with z < 0. */
-static void draw_tree(g_sc *s, i32 ox, i32 oy, u8 *win, i32 ww, i32 wh, i32 wstride, int depth)
+/* A layer as the graphics processor draws it (compose_gpu): added to the list, the lowest first. */
+typedef struct g_layers {
+    mg_nwindow_layer *a;
+    int n, cap;
+} g_layers;
+
+static void collect(const g_sc *s, void *ctx)
+{
+    g_layers *l = (g_layers *)ctx;
+    g_ahb_desc d;
+    g_arect src, dst;
+    if (!layer_rects(s, &d, &src, &dst)) return;
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 8;
+        l->a = (mg_nwindow_layer *)mg_realloc(l->a, sizeof(*l->a) * (size_t)l->cap);
+    }
+    l->a[l->n].buffer = s->buffer;
+    l->a[l->n].src[0] = src.left, l->a[l->n].src[1] = src.top, l->a[l->n].src[2] = src.right, l->a[l->n].src[3] = src.bottom;
+    l->a[l->n].dst[0] = dst.left, l->a[l->n].dst[1] = dst.top, l->a[l->n].dst[2] = dst.right, l->a[l->n].dst[3] = dst.bottom;
+    l->n++;
+}
+
+/* Under g_sc_lock: `s`'s layers under it, each given to `fn` in z order, a layer's own buffer above those under it with z < 0. */
+static void walk_tree(g_sc *s, void (*fn)(const g_sc *s, void *ctx), void *ctx, int depth)
 {
     g_sc *kids[64], *k;
     int n = 0, i, j;
@@ -1255,10 +1305,10 @@ static void draw_tree(g_sc *s, i32 ox, i32 oy, u8 *win, i32 ww, i32 wh, i32 wstr
             kids[j - 1] = x;
         }
     for (i = 0; i < n; i++)
-        if (kids[i]->z < 0) draw_tree(kids[i], ox, oy, win, ww, wh, wstride, depth + 1);
-    if (s->buffer) blit(s, ox, oy, win, ww, wh, wstride);
+        if (kids[i]->z < 0) walk_tree(kids[i], fn, ctx, depth + 1);
+    if (s->buffer) fn(s, ctx);
     for (i = 0; i < n; i++)
-        if (kids[i]->z >= 0) draw_tree(kids[i], ox, oy, win, ww, wh, wstride, depth + 1);
+        if (kids[i]->z >= 0) walk_tree(kids[i], fn, ctx, depth + 1);
 }
 
 typedef struct g_anw_buffer {
@@ -1267,24 +1317,61 @@ typedef struct g_anw_buffer {
     u32 reserved[6];
 } g_anw_buffer;
 
-/* A window drawn again from its layers. Under g_sc_lock. */
-static void compose(g_sc *root)
+/*
+ * The window's frame drawn from its layers on the graphics processor, by the window (its ops' compose): false where it
+ * cannot be, and the frame is copied in memory (compose_cpu).
+ */
+static bool compose_gpu(g_sc *root)
+{
+    static volatile i32 said;
+    g_layers l;
+    int width = 0, height = 0;
+    bool ok;
+    const mg_nwindow_ops *ops = root->window->ops;
+    if (!ops || !ops->compose) return false;
+    memset(&l, 0, sizeof(l));
+    mg_nwindow_buffer_size(root->window, &width, &height);
+    if (width <= 0 || height <= 0) return false;
+    walk_tree(root, collect, &l, 0);
+    ok = ops->compose(root->window, l.a, l.n, width, height);
+    free(l.a);
+    if (ok && !mg_atomic_xchg(&said, 1))
+        mg_info("surface control: the layers of \"%s\" composed into its window on the graphics processor, %dx%d, the first time: "
+                "their buffers drawn into a texture the window shows, nothing read back", root->name, width, height);
+    if (!ok && said)
+        mg_note_once("surface control: a frame of a window composed on the graphics processor before could not be: copied in memory");
+    return ok;
+}
+
+/* The window's frame copied from its layers' buffers in memory: each read back, into the window's software buffer. */
+static void compose_cpu(g_sc *root)
 {
     g_anw_buffer b;
     i32 y;
     memset(&b, 0, sizeof(b));
-    if (!root->window || !mg_nwindow_valid(root->window)) return;
     if (g_nw_lock(root->window, &b, NULL) != 0 || !b.bits) return;
     if (b.format == 1 || b.format == 2) {
         static volatile i32 said;
+        g_win win;
+        win.bits = (u8 *)b.bits;
+        win.width = b.width;
+        win.height = b.height;
+        win.stride = b.stride;
         for (y = 0; y < b.height; y++) memset((u8 *)b.bits + (size_t)y * (size_t)b.stride * 4, 0, (size_t)b.width * 4);
-        draw_tree(root, 0, 0, (u8 *)b.bits, b.width, b.height, b.stride, 0);
+        walk_tree(root, blit, &win, 0);
         if (!mg_atomic_xchg(&said, 1))
             mg_info("surface control: the layers of \"%s\" composed into its window, %dx%d, the first time (each frame read back and copied)", root->name, b.width, b.height);
     } else {
         mg_note_once("surface control: a window of format %d is not composed into (32-bit RGBA ones are)", b.format);
     }
     g_nw_unlock(root->window);
+}
+
+/* A window drawn again from its layers. Under g_sc_lock. */
+static void compose(g_sc *root)
+{
+    if (!root->window || !mg_nwindow_valid(root->window)) return;
+    if (!compose_gpu(root)) compose_cpu(root);
 }
 
 static g_stats *stats_of(const g_stransaction *t)

@@ -39,6 +39,7 @@ static int g_no_config = -1;
 /* ANGLE's glGetString, under the layer's own (w_get_string); looked up again after this changes. */
 static const u8 *(*h_get_string)(u32 name);
 static void kept_forget(void);
+static void reset_status_forget(void);
 
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
@@ -46,6 +47,7 @@ void mg_egl_set_provider(void *(*resolve)(const char *name))
     g_no_config = -1;
     h_get_string = NULL;
     kept_forget();
+    reset_status_forget();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -1058,23 +1060,64 @@ static EGLSurface window_real(surface *s, int *width, int *height) { return (EGL
  * at a time, so 300 MB free in stretches of 18 are none): Age of History II's surface was refused as the app came back
  * with 1.2 GB in use, and its log could not say which it was.
  */
+static void state_text(char *text, size_t size)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, used = 0, budget = 0, gone;
+    size_t at;
+    gone = mg_egl_device_removed();
+    if (gone) at = (size_t)snprintf(text, size, "the Direct3D device has been removed (0x%x)", (unsigned)gone);
+    else at = (size_t)snprintf(text, size, "the Direct3D device %s", g_d3d_device ? "is there" : "is not known");
+    if (at < size)
+        at += (size_t)snprintf(text + at, size - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed) && at < size)
+        at += (size_t)snprintf(text + at, size - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
+                               (unsigned)committed);
+    if (mg_egl_gpu_memory(&used, &budget) && at < size) snprintf(text + at, size - at, ", graphics memory %u of %u MB", (unsigned)used, (unsigned)budget);
+}
+
 static void refused_state(EGLint e)
 {
     static volatile i32 said;
-    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, used = 0, budget = 0, gone;
     char text[320];
-    size_t at;
     if ((e != EGL_BAD_ALLOC && e != EGL_CONTEXT_LOST) || mg_atomic_add(&said, 1) > 5) return;
-    gone = mg_egl_device_removed();
-    if (gone) at = (size_t)snprintf(text, sizeof(text), "the Direct3D device has been removed (0x%x)", (unsigned)gone);
-    else at = (size_t)snprintf(text, sizeof(text), "the Direct3D device %s", g_d3d_device ? "is there" : "is not known");
-    at += (size_t)snprintf(text + at, sizeof(text) - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
-    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed) && at < sizeof(text))
-        at += (size_t)snprintf(text + at, sizeof(text) - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
-                               (unsigned)committed);
-    if (mg_egl_gpu_memory(&used, &budget) && at < sizeof(text)) snprintf(text + at, sizeof(text) - at, ", graphics memory %u of %u MB", (unsigned)used, (unsigned)budget);
+    state_text(text, sizeof(text));
     mg_warn("egl: as it was refused, %s", text);
 }
+
+/*
+ * glGetGraphicsResetStatus (and its EXT and KHR names): the first times a context of the app's says it was reset, with what
+ * there was then, as for a refused call above; and how many times it has been said, now and then. ANGLE says so for a
+ * Direct3D device removed, and -- for a context made to be lost on a reset, as Chromium's are -- after any GL_OUT_OF_MEMORY
+ * of the context's own (its frontend feature loseContextOnOutOfMemory), with the device there. Chrome 158's GPU contexts were
+ * lost on 0.1.0.778, and each new one as it was made, 8322 in 30 s, its page standing still, and nothing in the log said
+ * which it was (HP Elite x3: three copies of libchrome.so in the process then, its largest free stretch of addresses 9 MB).
+ */
+typedef u32 (*fn_gl_reset_status)(void);
+static fn_gl_reset_status h_reset_status[3];
+static const char *const k_reset_status[3] = { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusEXT", "glGetGraphicsResetStatusKHR" };
+
+static u32 reset_said(u32 status)
+{
+    static volatile i32 said;
+    char text[320];
+    i32 n;
+    if (!status) return status;
+    n = mg_atomic_add(&said, 1);
+    if (n <= 3) {
+        state_text(text, sizeof(text));
+        mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s", (unsigned)status,
+                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
+                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text);
+    } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
+        mg_warn("gl: contexts of the app's have said %d times that they were reset", (int)n);
+    }
+    return status;
+}
+static u32 w_reset_status0(void) { return reset_said(h_reset_status[0]()); }
+static u32 w_reset_status1(void) { return reset_said(h_reset_status[1]()); }
+static u32 w_reset_status2(void) { return reset_said(h_reset_status[2]()); }
+static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
+static void reset_status_forget(void) { memset((void *)h_reset_status, 0, sizeof(h_reset_status)); }
 
 /*
  * An EGL call of the app's that EGL refused: said in the log, the first ten of each kind, with the error -- which stays the
@@ -2960,8 +3003,11 @@ typedef struct buffers {
     service *thread;
     EGLContext ctx;
     u32 fbo;
+    EGLSurface surface;                /* what ctx is current on between jobs: nothing, or a pbuffer of 1x1 */
+    EGLConfig config;                  /* the configuration ctx was made with; NULL for none (EGL_KHR_no_config_context) */
+    u32 program;                       /* surface control's layers drawn with it (mg_egl_ahb_compose); 0 before, ~0 when it failed */
 } buffers;
-static buffers g_buffers[2] = { { &G_BUFFERS, NULL, 0 }, { &G_BUFFERS_WEBVIEW, NULL, 0 } };
+static buffers g_buffers[2] = { { &G_BUFFERS, NULL, 0, NULL, NULL, 0 }, { &G_BUFFERS_WEBVIEW, NULL, 0, NULL, NULL, 0 } };
 
 /* Whether an extension is named in a list of them. */
 static bool has_ext(const char *list, const char *name)
@@ -3035,8 +3081,10 @@ static bool buffer_context(int which)
             mg_err("egl: no context of the layer's own for hardware buffers' textures%s; no image of one can be made", which ? " on the WebView's display" : "");
             return false;
         }
+        g_buffers[which].config = config;
     }
     turn_bound(d, surface, surface, ctx);
+    g_buffers[which].surface = surface;
     g_buffers[which].ctx = ctx;
     return true;
 }
@@ -3200,6 +3248,248 @@ void *mg_egl_ahb_image(mg_ahb *b, void *d)
 bool mg_egl_ahb_read(mg_ahb *b) { return buffer_job_do(b, J_READ, NULL); }
 bool mg_egl_ahb_upload(mg_ahb *b) { return buffer_job_do(b, J_UPLOAD, NULL); }
 void mg_egl_ahb_forget(mg_ahb *b) { buffer_job_do(b, J_FORGET, NULL); }
+
+/* ------------------------------------------- surface control's layers on the graphics processor
+ *
+ * A window's layers of surface control (ndk/mg_ndk.c) composed as SurfaceFlinger composes them: each hardware buffer's
+ * texture drawn into a texture of the window's, nothing of it read back. The buffers' textures are this layer's own, in the
+ * hardware buffers' context on the app's display (above), which draws them here: into a pbuffer of the window's size, made
+ * through eglCreatePbufferSurface as an app's is, so ANGLE's device holds its keyed mutex, and handed on from there as a
+ * window surface's frame is (the caller's `hand`: drivers/mg_java_ndk.c gives it to the shell, mg_java_gl_share_frame, which
+ * copies it on the graphics processor). Cleared to opaque black, each layer drawn opaque over what is under it, as the copy
+ * through memory has them (a layer's alpha is not blended there either, and the window's frame is opaque). A buffer's rows are
+ * top first (row 0 its top, as Chromium draws a buffer for SurfaceFlinger and as the read-back takes it), the pbuffer's bottom
+ * first, as OpenGL's frames are: the place's top goes to the pbuffer's top. Nearest pixels where the copy scales, filtered here.
+ *
+ * The draw runs where the buffers' jobs run, in the display's turn; Chromium's drawing into the buffers, on its own threads in
+ * contexts of its own, came before on the display's one Direct3D device, so what is drawn here is what Chromium drew, and what
+ * it draws into a buffer next comes after.
+ */
+#define EGL_GREEN_SIZE_ 0x3023
+#define EGL_BLUE_SIZE_ 0x3022
+#define EGL_ALPHA_SIZE_ 0x3021
+
+typedef struct compose_job {
+    mg_egl_compose_target *target;
+    const mg_nwindow_layer *layers;
+    int n, width, height;
+    bool (*hand)(void *display, void *pbuffer, bool fresh, void *user);
+    void *user;
+    bool end, ok;
+    turn_thread *lender;
+} compose_job;
+
+/* The buffers' context's program for the layers: a quad's corners in clip space and their texture coordinates; made once. 0: none. */
+static u32 compose_program(buffers *own)
+{
+    enum { VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82 };
+    typedef u32 (*fn_create_shader)(u32);
+    typedef void (*fn_source)(u32, i32, const char *const *, const i32 *);
+    typedef void (*fn_name)(u32);
+    typedef void (*fn_get_iv)(u32, u32, i32 *);
+    typedef u32 (*fn_create_program)(void);
+    typedef void (*fn_attach)(u32, u32);
+    typedef void (*fn_bind_attrib)(u32, u32, const char *);
+    typedef i32 (*fn_uniform_location)(u32, const char *);
+    typedef void (*fn_uniform1i)(i32, i32);
+    static const char *const vs = "attribute vec2 p;\nattribute vec2 t;\nvarying vec2 v;\n"
+                                  "void main() {\n    v = t;\n    gl_Position = vec4(p, 0.0, 1.0);\n}\n";
+    static const char *const fs = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
+                                  "uniform sampler2D s;\nvarying vec2 v;\n"
+                                  "void main() {\n    gl_FragColor = vec4(texture2D(s, v).rgb, 1.0);\n}\n";
+    fn_create_shader create_shader = A(fn_create_shader, "glCreateShader");
+    fn_source source = A(fn_source, "glShaderSource");
+    fn_name compile = A(fn_name, "glCompileShader"), delete_shader = A(fn_name, "glDeleteShader"), link = A(fn_name, "glLinkProgram");
+    fn_name use = A(fn_name, "glUseProgram"), delete_program = A(fn_name, "glDeleteProgram");
+    fn_get_iv shader_iv = A(fn_get_iv, "glGetShaderiv"), program_iv = A(fn_get_iv, "glGetProgramiv");
+    fn_create_program create_program = A(fn_create_program, "glCreateProgram");
+    fn_attach attach = A(fn_attach, "glAttachShader");
+    fn_bind_attrib bind_attrib = A(fn_bind_attrib, "glBindAttribLocation");
+    fn_uniform_location location = A(fn_uniform_location, "glGetUniformLocation");
+    fn_uniform1i uniform1i = A(fn_uniform1i, "glUniform1i");
+    u32 shaders[2] = { 0, 0 }, program = 0;
+    i32 ok = 0, i;
+    if (own->program) return own->program == ~0u ? 0 : own->program;
+    own->program = ~0u;
+    if (!create_shader || !source || !compile || !delete_shader || !link || !use || !delete_program || !shader_iv || !program_iv ||
+        !create_program || !attach || !bind_attrib || !location || !uniform1i)
+        return 0;
+    for (i = 0; i < 2; i++) {
+        const char *text = i ? fs : vs;
+        shaders[i] = create_shader(i ? FRAGMENT_SHADER : VERTEX_SHADER);
+        source(shaders[i], 1, &text, NULL);
+        compile(shaders[i]);
+        ok = 0;
+        shader_iv(shaders[i], COMPILE_STATUS, &ok);
+        if (!ok) break;
+    }
+    if (ok) {
+        program = create_program();
+        attach(program, shaders[0]);
+        attach(program, shaders[1]);
+        bind_attrib(program, 0, "p");
+        bind_attrib(program, 1, "t");
+        link(program);
+        ok = 0;
+        program_iv(program, LINK_STATUS, &ok);
+    }
+    for (i = 0; i < 2; i++)
+        if (shaders[i]) delete_shader(shaders[i]);
+    if (!ok) {
+        if (program) delete_program(program);
+        mg_warn("egl: the program surface control's layers are drawn with did not compile or link: windows' layers are copied in memory");
+        return 0;
+    }
+    use(program);
+    uniform1i(location(program, "s"), 0);
+    own->program = program;
+    return program;
+}
+
+static void compose_work(compose_job *j)
+{
+    enum { TEXTURE_2D = 0x0DE1, COLOR_BUFFER_BIT = 0x4000, FLOAT = 0x1406, TRIANGLE_STRIP = 5 };
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_viewport)(i32, i32, i32, i32);
+    typedef void (*fn_clear_color)(float, float, float, float);
+    typedef void (*fn_clear)(u32);
+    typedef void (*fn_enable_array)(u32);
+    typedef void (*fn_attrib_pointer)(u32, i32, u32, u8, i32, const void *);
+    typedef void (*fn_draw)(u32, i32, i32);
+    typedef void (*fn_use)(u32);
+    static const EGLint want[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE_, 8,
+                                   EGL_BLUE_SIZE_, 8, EGL_ALPHA_SIZE_, 8, EGL_NONE };
+    buffers *own = &g_buffers[0];
+    mg_egl_compose_target *t = j->target;
+    EGLDisplay d = display();
+    fn_make_current make = A(fn_make_current, "eglMakeCurrent");
+    fn_destroy_surface destroy = A(fn_destroy_surface, "eglDestroySurface");
+    fn_choose_config choose = A(fn_choose_config, "eglChooseConfig");
+    fn_bind bind = A(fn_bind, "glBindTexture"), bind_buffer = A(fn_bind, "glBindBuffer");
+    fn_viewport viewport = A(fn_viewport, "glViewport");
+    fn_clear_color clear_color = A(fn_clear_color, "glClearColor");
+    fn_clear clear = A(fn_clear, "glClear");
+    fn_enable_array enable_array = A(fn_enable_array, "glEnableVertexAttribArray");
+    fn_attrib_pointer attrib_pointer = A(fn_attrib_pointer, "glVertexAttribPointer");
+    fn_draw draw = A(fn_draw, "glDrawArrays");
+    fn_use use = A(fn_use, "glUseProgram");
+    u32 program;
+    bool fresh = false;
+    int i;
+    if (j->end) {
+        if (t->pbuffer && d && destroy) destroy(d, t->pbuffer);
+        t->pbuffer = NULL;
+        t->width = t->height = 0;
+        j->ok = true;
+        return;
+    }
+    if (!d || !make || !destroy || !choose || !bind || !bind_buffer || !viewport || !clear_color || !clear || !enable_array || !attrib_pointer ||
+        !draw || !use || !buffer_context(0))
+        return;
+    /* Every buffer's texture made here, on the app's display, and as new as its pixels: else the frame is copied in memory. */
+    for (i = 0; i < j->n; i++) {
+        const mg_ahb *b = mg_ahb_of(j->layers[i].buffer);
+        if (!b || !b->texture || b->display != 0 || b->cpu_newer) return;
+    }
+    if (t->pbuffer && (t->width != j->width || t->height != j->height)) {
+        destroy(d, t->pbuffer);
+        t->pbuffer = NULL;
+    }
+    if (!t->pbuffer) {
+        const EGLint size[] = { EGL_WIDTH, j->width, EGL_HEIGHT, j->height, EGL_NONE };
+        EGLConfig config = own->config;
+        EGLint n = 0;
+        if (!config && (!choose(d, want, &config, 1, &n) || n < 1)) config = NULL;
+        t->pbuffer = config ? g_eglCreatePbufferSurface(d, config, size) : NULL;
+        if (!t->pbuffer) {
+            mg_note_once("egl: no %dx%d pbuffer to compose surface control's layers in on the graphics processor: they are copied in memory", j->width, j->height);
+            return;
+        }
+        t->width = j->width;
+        t->height = j->height;
+        fresh = true;
+    }
+    if (!make(d, t->pbuffer, t->pbuffer, own->ctx)) {
+        mg_note_once("egl: the hardware buffers' context could not be made current on the pbuffer of surface control's layers: they are copied in memory");
+        return;
+    }
+    turn_bound(d, t->pbuffer, t->pbuffer, own->ctx);
+    program = compose_program(own);
+    if (program) {
+        const float w = (float)j->width, h = (float)j->height;
+        use(program);
+        bind_buffer(0x8892 /* GL_ARRAY_BUFFER */, 0);
+        viewport(0, 0, j->width, j->height);
+        clear_color(0.0f, 0.0f, 0.0f, 1.0f);
+        clear(COLOR_BUFFER_BIT);
+        enable_array(0);
+        enable_array(1);
+        for (i = 0; i < j->n; i++) {
+            const mg_nwindow_layer *l = &j->layers[i];
+            const mg_ahb *b = mg_ahb_of(l->buffer);
+            const float bw = (float)b->width, bh = (float)b->height;
+            /* Clip space's y is up: the place's top row at 1 - 2 top / h. The texture's t is down its rows, row 0 the buffer's top. */
+            const float x0 = 2.0f * (float)l->dst[0] / w - 1.0f, x1 = 2.0f * (float)l->dst[2] / w - 1.0f;
+            const float y0 = 1.0f - 2.0f * (float)l->dst[1] / h, y1 = 1.0f - 2.0f * (float)l->dst[3] / h;
+            const float u0 = (float)l->src[0] / bw, u1 = (float)l->src[2] / bw, v0 = (float)l->src[1] / bh, v1 = (float)l->src[3] / bh;
+            const float quad[16] = { x0, y1, u0, v1, x1, y1, u1, v1, x0, y0, u0, v0, x1, y0, u1, v0 };
+            bind(TEXTURE_2D, b->texture);
+            attrib_pointer(0, 2, FLOAT, 0, 16, quad);
+            attrib_pointer(1, 2, FLOAT, 0, 16, quad + 2);
+            draw(TRIANGLE_STRIP, 0, 4);
+        }
+        bind(TEXTURE_2D, 0);
+        j->ok = j->hand ? j->hand(d, t->pbuffer, fresh, j->user) : true;
+    }
+    make(d, own->surface, own->surface, own->ctx);
+    turn_bound(d, own->surface, own->surface, own->ctx);
+}
+
+static void compose_job_run(void *p)
+{
+    compose_job *j = (compose_job *)p;
+    turn_thread *t = &t_turn;
+    EGLDisplay d = display();
+    if (!t->ctx) t->dpy = d;
+    t->lender = j->lender;
+    t->lent = j->lender && j->lender->held == turn_of(d) ? j->lender->held : NULL;
+    turn_begin();
+    compose_work(j);
+    turn_end();
+    t->lent = NULL;
+    t->lender = NULL;
+}
+
+bool mg_egl_ahb_compose(mg_egl_compose_target *target, int width, int height, const mg_nwindow_layer *layers, int n,
+                        bool (*hand)(void *display, void *pbuffer, bool fresh, void *user), void *user)
+{
+    compose_job j;
+    if (!target || width <= 0 || height <= 0 || n < 0 || (n && !layers) || mg_egl_is_mesa() || !display()) return false;
+    memset(&j, 0, sizeof(j));
+    j.target = target;
+    j.layers = layers;
+    j.n = n;
+    j.width = width;
+    j.height = height;
+    j.hand = hand;
+    j.user = user;
+    j.lender = &t_turn;
+    run_on(g_buffers[0].thread, compose_job_run, &j);
+    turn_back();
+    return j.ok;
+}
+
+void mg_egl_ahb_compose_end(mg_egl_compose_target *target)
+{
+    compose_job j;
+    if (!target || !target->pbuffer) return;
+    memset(&j, 0, sizeof(j));
+    j.target = target;
+    j.end = true;
+    j.lender = &t_turn;
+    run_on(g_buffers[0].thread, compose_job_run, &j);
+    turn_back();
+}
 
 /* ------------------------------------------------- whether ANGLE draws OpenGL ES 1
  *
@@ -3913,6 +4203,12 @@ static void *resolve(const char *name)
     }
     /* (What the WebView's Chromium is told of the extensions on a display of OpenGL ES 2: w_get_string.) */
     if (!strcmp(name, "glGetString")) return angle(name) ? (void *)w_get_string : NULL;
+    /* (A context that says it was reset is said in the log: reset_said.) */
+    for (i = 0; i < MG_COUNT(k_reset_status); i++) {
+        if (strcmp(name, k_reset_status[i])) continue;
+        if (!h_reset_status[i]) h_reset_status[i] = (fn_gl_reset_status)angle(name);
+        return h_reset_status[i] ? k_reset_status_wrappers[i] : NULL;
+    }
 #if MG_GUEST_SOFTFP
     for (i = 0; i < MG_COUNT(g_adapters); i++) {
         if (strcmp(g_adapters[i].name, name)) continue;

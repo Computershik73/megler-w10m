@@ -27,6 +27,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
+#include "../ndk/mg_egl.h"
 #include "../ndk/mg_ndk.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
@@ -149,6 +150,8 @@ typedef struct view_window {
     u32 posts;                         /* frames posted since the last line about them (texture_said) */
     u64 said_at;                       /* when that line was written, 0 before the first */
     bool failed_said;                  /* a post that threw has been said */
+    mg_egl_compose_target gpu;         /* surface control's frames composed on the graphics processor (vw_compose): its pbuffer */
+    mg_java_gl_share gpu_share;        /* and what was asked of that pbuffer for the shell */
 } view_window;
 
 /* An EGL window surface on such a window: mg_java_gl.c's, and the window it is on. */
@@ -587,9 +590,66 @@ static int vw_unlock(mg_nwindow *b)
     return vw_valid(b) ? 0 : NW_GONE;
 }
 
+/*
+ * Surface control's layers of a SurfaceView's window (ndk/mg_ndk.c) composed on the graphics processor: drawn into a pbuffer
+ * of the window's (ndk/mg_egl.c, mg_egl_ahb_compose), which goes to the shell as the picture of the view's id there
+ * (SurfaceView.meglerGpuId, mg_java_gl_share_frame), and the view, told (meglerGpuFrame), draws that picture in its place, as
+ * it draws MediaCodec's -- where a frame copied in memory went through the software buffer, a Bitmap and its upload (post).
+ * Paced as a post is. False where the shell keeps no pictures so, the view has no id, or the layers cannot be drawn so: the
+ * caller copies them in memory then.
+ */
+typedef struct vw_handed {
+    view_window *w;
+    int id, width, height;
+    bool taken;
+} vw_handed;
+
+static bool vw_hand(void *display, void *pbuffer, bool fresh, void *user)
+{
+    vw_handed *h = (vw_handed *)user;
+    if (fresh) memset(&h->w->gpu_share, 0, sizeof(h->w->gpu_share));
+    h->taken = mg_java_gl_share_frame(display, pbuffer, &h->w->gpu_share, h->id, h->width, h->height);
+    return h->taken;
+}
+
+static bool vw_compose(mg_nwindow *b, const mg_nwindow_layer *layers, int n, int width, int height)
+{
+    view_window *w = (view_window *)b;
+    vw_handed h;
+    mg_jvalue ret, args[4];
+    bool ok;
+    u64 wait;
+    if (!w->view || w->texture || w->egl || !vw_valid(b) || !mg_java_gl_shares_frames()) return false;
+    if (mg_atomic_xchg(&w->locked, 1)) return false;
+    memset(&ret, 0, sizeof(ret));
+    if (!mg_dvm_call_virtual(w->view, "meglerGpuId", "()I", NULL, &ret)) {
+        mg_dvm_clear_pending();
+        ret.i = 0;
+    }
+    memset(&h, 0, sizeof(h));
+    h.w = w;
+    h.id = ret.i;
+    h.width = width;
+    h.height = height;
+    ok = h.id > 0 && mg_egl_ahb_compose(&w->gpu, width, height, layers, n, vw_hand, &h) && h.taken;
+    if (ok) {
+        memset(args, 0, sizeof(args));
+        args[0].i = width;
+        args[1].i = height;
+        args[2].i = 1;                 /* MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT: the whole of it into the view */
+        args[3].z = 0;                 /* not under the views already: the view draws it */
+        if (!mg_dvm_call_virtual(w->view, "meglerGpuFrame", "(IIIZ)V", args, NULL)) mg_dvm_clear_pending();
+        wait = mg_java_gl_pace(&w->due, mg_time_monotonic_ns());
+        if (wait) mg_sleep_ns(wait);
+    }
+    mg_atomic_xchg(&w->locked, 0);
+    return ok;
+}
+
 static void vw_gone(mg_nwindow *b)
 {
     view_window *w = (view_window *)b;
+    mg_egl_ahb_compose_end(&w->gpu);
     mg_lock_acquire(&g_windows_lock);
     free(w->pixels);
     free(w->rgba);
@@ -598,7 +658,8 @@ static void vw_gone(mg_nwindow *b)
     mg_lock_release(&g_windows_lock);
 }
 
-static const mg_nwindow_ops k_view_window = { vw_size, vw_valid, vw_lock, vw_unlock, vw_egl_create, vw_egl_handle, vw_egl_swap, vw_egl_destroy, vw_gone };
+static const mg_nwindow_ops k_view_window = { vw_size, vw_valid, vw_lock, vw_unlock, vw_egl_create, vw_egl_handle, vw_egl_swap, vw_egl_destroy, vw_gone,
+                                               vw_compose };
 
 /*
  * The window of a SurfaceView's surface now, or of a SurfaceTexture (one of the two is given), a reference of the caller's; NULL

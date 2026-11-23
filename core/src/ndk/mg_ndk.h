@@ -16,6 +16,16 @@ extern "C" {
 
 typedef struct mg_nwindow_ops mg_nwindow_ops;
 
+/*
+ * A layer of surface control's (mg_ndk.c) as it is drawn into its window: its hardware buffer (an AHardwareBuffer *), the
+ * part of the buffer drawn, and where in the window -- left, top, right, bottom, in pixels, rows top first, as the buffer's
+ * and the window's are.
+ */
+typedef struct mg_nwindow_layer {
+    void *buffer;
+    i32 src[4], dst[4];
+} mg_nwindow_layer;
+
 typedef struct mg_nwindow {
     volatile i32 refs;
     int width, height;             /* the surface, in pixels */
@@ -49,6 +59,12 @@ struct mg_nwindow_ops {
     void (*egl_destroy)(void *surface);
     /* The last reference went. */
     void (*gone)(mg_nwindow *w);
+    /*
+     * Surface control's layers, the lowest first, drawn into the window's frame of width x height on the graphics processor
+     * and shown as its next frame, nothing read back; false where that cannot be done, and the layers are copied into its
+     * software buffer instead (lock, unlock). NULL: always so.
+     */
+    bool (*compose)(mg_nwindow *w, const mg_nwindow_layer *layers, int n, int width, int height);
 };
 
 mg_nwindow *mg_nwindow_create(int width, int height);

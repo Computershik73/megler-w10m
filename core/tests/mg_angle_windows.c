@@ -39,8 +39,11 @@
 
 #include "../include/megler.h"
 #include "../src/host/mg_host.h"
+#include "../src/bionic/mg_bionic.h"
 #include "../src/mg_core.h"
+#include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
 #include "mg_tests.h"
 
@@ -1542,6 +1545,281 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/*
+ * Surface control's layers composed on the graphics processor (ndk/mg_ndk.c, mg_egl.c's mg_egl_ahb_compose), as Chrome's
+ * page is shown: hardware buffers drawn into -- by the CPU (AHardwareBuffer_lock), and one as Chromium draws a buffer for
+ * SurfaceFlinger, cleared through an EGL image of it in a context of the app's (glEGLImageTargetTexture2DOES, a framebuffer)
+ * -- given to layers under a window of 8x4 whose frames are composed on the graphics processor: one buffer 1:1, red over
+ * green, its top row at the window's top; the GPU-drawn one, 2x1 of blue, scaled into a place of 4x2 above it; a third, 4x2
+ * of yellow, at (6, 3), clipped by the window. The window's pbuffer is read back as it is handed on, rows bottom first, and
+ * must be that picture; it has a shared texture with a keyed mutex for the shell; the window's software buffer is never
+ * locked and the GPU-drawn buffer never read back for the CPU (its memory for the CPU never made) -- where the copy in memory
+ * read every buffer back at each frame (Megler 778). The same layers copied in memory give the same picture. A second frame
+ * goes into the same pbuffer; mg_egl_ahb_compose_end lets go of it.
+ */
+typedef struct sc_gpu {
+    mg_egl_compose_target target;
+    u32 picture[8 * 4];                /* the pbuffer as handed on, rows top first, as 0xRRGGBBAA */
+    u32 software[8 * 4];               /* the software buffer, when the frame is copied in memory */
+    int handed, fresh, locks, posts;
+    bool shared, refuse;
+} sc_gpu;
+static sc_gpu g_scg;
+
+static void scg_size(const mg_nwindow *w, int *width, int *height)
+{
+    (void)w;
+    *width = 8;
+    *height = 4;
+}
+static bool scg_valid(const mg_nwindow *w)
+{
+    (void)w;
+    return true;
+}
+typedef struct scg_buffer {
+    i32 width, height, stride, format;
+    void *bits;
+    u32 reserved[6];
+} scg_buffer;
+static int scg_lock(mg_nwindow *w, void *buffer, i32 *dirty)
+{
+    scg_buffer *b = (scg_buffer *)buffer;
+    (void)w;
+    (void)dirty;
+    memset(b, 0, sizeof(*b));
+    b->width = 8, b->height = 4, b->stride = 8, b->format = 1;
+    b->bits = g_scg.software;
+    g_scg.locks++;
+    return 0;
+}
+static int scg_unlock(mg_nwindow *w)
+{
+    (void)w;
+    g_scg.posts++;
+    return 0;
+}
+/* The frame handed on: read back from the pbuffer, current here, rows bottom first; and whether the shell could open it. */
+static bool scg_hand(void *display, void *pbuffer, bool fresh, void *user)
+{
+    enum { EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_ = 0x3200, EGL_DXGI_KEYED_MUTEX_ANGLE_ = 0x33A2 };
+    typedef void (*fn_read)(i32, i32, i32, i32, u32, u32, void *);
+    typedef void (*fn_store)(u32, i32);
+    typedef unsigned (*fn_pointer)(void *, void *, int, void **);
+    fn_read read = (fn_read)mg_egl_host("glReadPixels");
+    fn_store store = (fn_store)mg_egl_host("glPixelStorei");
+    fn_pointer pointer = (fn_pointer)mg_egl_host("eglQuerySurfacePointerANGLE");
+    sc_gpu *g = (sc_gpu *)user;
+    u8 rgba[8 * 4 * 4];
+    void *handle = NULL, *mutex = NULL;
+    int x, y;
+    g->handed++;
+    if (fresh) g->fresh++;
+    memset(rgba, 0, sizeof(rgba));
+    if (read && store) {
+        store(GL_PACK_ALIGNMENT_, 1);
+        read(0, 0, 8, 4, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
+    }
+    for (y = 0; y < 4; y++)
+        for (x = 0; x < 8; x++) {
+            const u8 *p = rgba + ((3 - y) * 8 + x) * 4;
+            g->picture[y * 8 + x] = (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+        }
+    g->shared = pointer && pointer(display, pbuffer, EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_, &handle) && handle &&
+                pointer(display, pbuffer, EGL_DXGI_KEYED_MUTEX_ANGLE_, &mutex) && mutex;
+    return true;
+}
+static bool scg_compose(mg_nwindow *w, const mg_nwindow_layer *layers, int n, int width, int height)
+{
+    (void)w;
+    if (g_scg.refuse) return false;
+    return mg_egl_ahb_compose(&g_scg.target, width, height, layers, n, scg_hand, &g_scg);
+}
+static const mg_nwindow_ops k_scg_window = { scg_size, scg_valid, scg_lock, scg_unlock, NULL, NULL, NULL, NULL, NULL, scg_compose };
+
+static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_NATIVE_BUFFER_ANDROID_ = 0x3140, GL_FRAMEBUFFER_ = 0x8D40,
+           GL_COLOR_ATTACHMENT0_ = 0x8CE0, GL_FRAMEBUFFER_COMPLETE_ = 0x8CD5 };
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    typedef struct { i32 left, top, right, bottom; } rect_t;
+    typedef int (*alloc_fn)(const desc_t *, void **);
+    typedef void (*ref_fn)(void *);
+    typedef int (*lock_fn)(void *, u64, int, const void *, void **);
+    typedef int (*unlock_fn)(void *, int *);
+    typedef void *(*from_window_fn)(void *, const char *);
+    typedef void *(*create_fn)(void *, const char *);
+    typedef void *(*tcreate_fn)(void);
+    typedef void (*t1_fn)(void *);
+    typedef void (*buffer_fn)(void *, void *, void *, int);
+    typedef void (*geometry_fn)(void *, void *, const rect_t *, const rect_t *, i32);
+    typedef void (*pos_fn)(void *, void *, i32, i32);
+    typedef void (*int_fn)(void *, void *, i32);
+    typedef void *(*fn_client)(const void *);
+    typedef void *(*fn_create_image)(void *, void *, unsigned, void *, const int *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef void (*fn_target)(u32, void *);
+    typedef void (*fn_gen)(i32, u32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_status)(u32);
+    typedef void (*fn_finish)(void);
+    alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+    ref_fn release = (ref_fn)mg_bionic_find("AHardwareBuffer_release");
+    lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    unlock_fn unlock = (unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+    from_window_fn from_window = (from_window_fn)mg_bionic_find("ASurfaceControl_createFromWindow");
+    create_fn sc_create = (create_fn)mg_bionic_find("ASurfaceControl_create");
+    t1_fn sc_release = (t1_fn)mg_bionic_find("ASurfaceControl_release");
+    tcreate_fn tcreate = (tcreate_fn)mg_bionic_find("ASurfaceTransaction_create");
+    t1_fn apply = (t1_fn)mg_bionic_find("ASurfaceTransaction_apply"), tdelete = (t1_fn)mg_bionic_find("ASurfaceTransaction_delete");
+    buffer_fn set_buffer = (buffer_fn)mg_bionic_find("ASurfaceTransaction_setBuffer");
+    geometry_fn set_geometry = (geometry_fn)mg_bionic_find("ASurfaceTransaction_setGeometry");
+    pos_fn set_position = (pos_fn)mg_bionic_find("ASurfaceTransaction_setPosition");
+    int_fn set_z = (int_fn)mg_bionic_find("ASurfaceTransaction_setZOrder");
+    fn_client client = (fn_client)mg_egl_host("eglGetNativeClientBufferANDROID");
+    fn_create_image create_image = (fn_create_image)mg_egl_host("eglCreateImageKHR");
+    fn_destroy destroy_image = (fn_destroy)mg_egl_host("eglDestroyImageKHR");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_target target = (fn_target)mg_egl_host("glEGLImageTargetTexture2DOES");
+    fn_gen gen_fbo = (fn_gen)mg_egl_host("glGenFramebuffers"), del_fbo = (fn_gen)mg_egl_host("glDeleteFramebuffers");
+    fn_bind bind_fbo = (fn_bind)mg_egl_host("glBindFramebuffer");
+    fn_fbo_texture fbo_texture = (fn_fbo_texture)mg_egl_host("glFramebufferTexture2D");
+    fn_status status = (fn_status)mg_egl_host("glCheckFramebufferStatus");
+    fn_finish finish = (fn_finish)mg_egl_host("glFinish");
+    static const int es2[] = { EGL_CONTEXT_CLIENT_VERSION_, 2, EGL_NONE_ };
+#define R_ 0xFF0000FFu
+#define G_ 0x00FF00FFu
+#define B_ 0x0000FFFFu
+#define Y_ 0xFFFF00FFu
+    static const u32 want[8 * 4] = { R_, R_, R_, R_, R_, R_, R_, R_, R_, R_, B_, B_, B_, B_, R_, R_,
+                                     G_, G_, B_, B_, B_, B_, G_, G_, G_, G_, G_, G_, G_, G_, Y_, Y_ };
+#undef R_
+#undef G_
+#undef B_
+#undef Y_
+    const desc_t page_desc = { 8, 4, 1, 1, 0x333, 0, 0, 0 };    /* CPU read and write often, sampled and drawn into by the GPU */
+    const desc_t drawn_desc = { 2, 1, 1, 1, 0xb00, 0, 0, 0 };   /* Chrome's: sampled, drawn into, the composer's overlay */
+    const desc_t corner_desc = { 4, 2, 1, 1, 0x333, 0, 0, 0 };
+    const rect_t whole = { 0, 0, 8, 4 }, drawn_src = { 0, 0, 2, 1 }, drawn_dst = { 2, 1, 6, 3 };
+    const gl1 *f = r->f;
+    void *page = NULL, *drawn = NULL, *corner = NULL, *images[3] = { NULL, NULL, NULL }, *ctx = NULL, *root, *under, *mid, *over, *t;
+    u32 *px, tex = 0, fbo = 0;
+    mg_nwindow *w;
+    const mg_ahb *drawn_b;
+    int i, wrong = 0, wrong_cpu = 0;
+    char what[200];
+    snprintf(r->scene, sizeof(r->scene), "surface control on the GPU");
+    memset(&g_scg, 0, sizeof(g_scg));
+    if (!(allocate && release && lock && unlock && from_window && sc_create && sc_release && tcreate && apply && tdelete && set_buffer &&
+          set_geometry && set_position && set_z && client && create_image && destroy_image && create && make_current && destroy_context && target &&
+          gen_fbo && del_fbo && bind_fbo && fbo_texture && status && finish)) {
+        gl1_check(r, false, "a function of libandroid's, EGL's or OpenGL ES's is missing");
+        return;
+    }
+    gl1_check(r, allocate(&page_desc, &page) == 0 && allocate(&drawn_desc, &drawn) == 0 && allocate(&corner_desc, &corner) == 0,
+              "no hardware buffers");
+    if (!page || !drawn || !corner) goto done;
+    /* Each buffer an EGL image, as Chromium makes of every buffer it draws into or reads: its texture made (mg_egl_ahb_image). */
+    images[0] = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(page), NULL);
+    images[1] = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(drawn), NULL);
+    images[2] = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(corner), NULL);
+    gl1_check(r, images[0] && images[1] && images[2], "no EGL image of a hardware buffer");
+    if (!images[0] || !images[1] || !images[2]) goto done;
+    /* The CPU's: red over green; yellow. Their textures have them at the unlock. */
+    if (lock(page, 0x30, -1, NULL, (void **)&px) == 0) {
+        for (i = 0; i < 32; i++) px[i] = i < 16 ? 0xFF0000FFu : 0xFF00FF00u;   /* R, G, B, A bytes in memory */
+        unlock(page, NULL);
+    }
+    if (lock(corner, 0x30, -1, NULL, (void **)&px) == 0) {
+        for (i = 0; i < 8; i++) px[i] = 0xFF00FFFFu;
+        unlock(corner, NULL);
+    }
+    /* Chrome's way: blue drawn through an EGL image of the buffer, in a context of the app's. */
+    ctx = create(d, NULL, NULL, es2);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 2 with no surface made current");
+    if (!ctx) goto done;
+    f->GenTextures(1, &tex);
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    target(GL_TEXTURE_2D_, images[1]);
+    gen_fbo(1, &fbo);
+    bind_fbo(GL_FRAMEBUFFER_, fbo);
+    fbo_texture(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, tex, 0);
+    gl1_check(r, status(GL_FRAMEBUFFER_) == GL_FRAMEBUFFER_COMPLETE_, "the buffer's EGL image is not a complete framebuffer");
+    f->ClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    f->Clear(GL_COLOR_BUFFER_BIT_);
+    finish();
+    bind_fbo(GL_FRAMEBUFFER_, 0);
+    /* The layers under a window that composes on the graphics processor. */
+    w = mg_nwindow_create(8, 4);
+    w->ops = &k_scg_window;
+    root = from_window(w, "root");
+    under = sc_create(root, "page");
+    mid = sc_create(root, "drawn");
+    over = sc_create(root, "corner");
+    t = tcreate();
+    set_buffer(t, under, page, -1);
+    set_geometry(t, under, &whole, &whole, 0);
+    set_buffer(t, mid, drawn, -1);
+    set_geometry(t, mid, &drawn_src, &drawn_dst, 0);
+    set_z(t, mid, 1);
+    set_buffer(t, over, corner, -1);
+    set_position(t, over, 6, 3);
+    set_z(t, over, 2);
+    apply(t);
+    for (i = 0; i < 32; i++) wrong += g_scg.picture[i] != want[i];
+    drawn_b = mg_ahb_of(drawn);
+    gl1_say(r, "  surface control at %s: %d frame handed on (%d fresh), %d software locks; the window's rows: %08x %08x / %08x %08x / %08x %08x / %08x %08x",
+            r->level, g_scg.handed, g_scg.fresh, g_scg.locks, g_scg.picture[0], g_scg.picture[2], g_scg.picture[8], g_scg.picture[10],
+            g_scg.picture[16], g_scg.picture[18], g_scg.picture[24], g_scg.picture[31]);
+    gl1_check(r, g_scg.handed == 1 && g_scg.fresh == 1 && g_scg.locks == 0 && g_scg.posts == 0,
+              "the layers were not composed on the graphics processor, or the software buffer was locked");
+    snprintf(what, sizeof(what), "%d of the window's 32 pixels are not what the layers make (red over green, blue scaled, yellow clipped)", wrong);
+    gl1_check(r, wrong == 0, what);
+    gl1_check(r, g_scg.shared, "the window's pbuffer has no shared texture with a keyed mutex for the shell");
+    gl1_check(r, drawn_b && !drawn_b->pixels, "the GPU-drawn buffer was read back for the CPU");
+    /* Again: the same pbuffer, not fresh. */
+    set_z(t, over, 3);
+    apply(t);
+    gl1_check(r, g_scg.handed == 2 && g_scg.fresh == 1 && g_scg.locks == 0, "a second frame did not go into the same pbuffer");
+    /* The same layers copied in memory: the same picture. */
+    g_scg.refuse = true;
+    set_z(t, over, 2);
+    apply(t);
+    for (i = 0; i < 32; i++) {
+        const u8 *p = (const u8 *)&g_scg.software[i];
+        wrong_cpu += ((u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]) != want[i];
+    }
+    snprintf(what, sizeof(what), "copied in memory, %d of the window's 32 pixels differ from the composition on the graphics processor", wrong_cpu);
+    gl1_check(r, g_scg.locks == 1 && g_scg.posts == 1 && wrong_cpu == 0, what);
+    tdelete(t);
+    sc_release(over);
+    sc_release(mid);
+    sc_release(under);
+    sc_release(root);
+    mg_nwindow_release(w);
+    mg_egl_ahb_compose_end(&g_scg.target);
+    gl1_check(r, !g_scg.target.pbuffer, "the window's pbuffer was not let go of");
+done:
+    if (fbo) del_fbo(1, &fbo);
+    if (tex) f->DeleteTextures(1, &tex);
+    while (ctx && f->GetError()) {}
+    for (i = 0; i < 3; i++)
+        if (images[i]) destroy_image(d, images[i]);
+    if (ctx) {
+        make_current(d, NULL, NULL, NULL);
+        destroy_context(d, ctx);
+    }
+    if (page) release(page);
+    if (drawn) release(drawn);
+    if (corner) release(corner);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /* The core's line of a fallback from Mesa (mg_egl.c, angle), caught as it is said. */
 static char g_mesa_line[600];
 static mg_log_sink g_mesa_was;
@@ -1754,6 +2032,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_shared(&r, d, ctx, pb, level_9_3);
     gl1_taken_back(&r, d, pb);
     gl1_compressed_image(&r, d, ctx, pb, level_9_3);
+    gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
                 r.compared ? "" : " (there were none: run it without 9_3 first, into the same folder)");
