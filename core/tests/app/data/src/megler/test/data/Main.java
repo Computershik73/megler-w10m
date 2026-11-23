@@ -14144,6 +14144,10 @@ public class Main extends Activity {
             detail = "count " + count + ", x " + x0 + ".." + x2 + ", y " + y0 + ", advance " + advance + " (measured " + measured + "), ascent " +
                      ascent + ", descent " + descent + ", id " + id + ", font " + (font == null ? "null" : "there");
             return count == 3 && x0 == 10f && x2 > x0 && y0 == 20f && Math.abs(advance - measured) < 0.5f && ascent < 0 && descent > 0 && id != 0 && font != null;
+        });
+    }
+
+    /*
      * A context's attribution source (Android 12, by reflection) through the activity and its content resolver: the app's
      * package and uid, never null; a Builder keeps its uid; the preferences of a file are those of its name.
      */
@@ -14194,6 +14198,10 @@ public class Main extends Activity {
             detail = "curve " + a.length / 3 + " points, ordered " + ordered + ", ends " + ends + "; lines " + java.util.Arrays.toString(b) +
                      "; interpolation at 0.5 " + half;
             return ordered && ends && moved && half > 0f && half < 1f;
+        });
+    }
+
+    /*
      * Icons of bytes, of a file and of content URIs, with their types and getters, and the drawables of the first two: AndroidX's
      * IconCompat.toIcon makes them so. A bitmap's getter of an icon of bytes is an IllegalStateException, as Android's.
      */
