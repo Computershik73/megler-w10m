@@ -385,7 +385,8 @@ static bool by_allocation(void *p, size_t size, bool (*fn)(u8 *at, size_t n, DWO
         return false;
     while (at < end) {
         u8 *stop;
-        if (VirtualQuery(at, &a, sizeof(a)) != sizeof(a) || a.State == MEM_FREE) return false;
+        /* (Private memory alone, as the pieces are: never a DLL's image or a view the range runs into.) */
+        if (VirtualQuery(at, &a, sizeof(a)) != sizeof(a) || a.State == MEM_FREE || a.Type != MEM_PRIVATE) return false;
         stop = (u8 *)a.BaseAddress + a.RegionSize;
         /* (The allocation's regions that follow this one: its pages of other states.) */
         while (stop < end && VirtualQuery(stop, &b, sizeof(b)) == sizeof(b) && b.State != MEM_FREE && b.AllocationBase == a.AllocationBase)
