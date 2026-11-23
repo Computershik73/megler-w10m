@@ -5,7 +5,7 @@
 // its defaults, which have the phone set up (device_provisioned, in Global and Secure), as a phone is once its first-use
 // setup is done: Play Store ran no install without it (its DeviceProvisionedConstraint: "Waiting for download"). And in
 // the phone's own settings -- USB debugging and Developer options, airplane mode, the screen's timeout, auto-rotate, the
-// clock's settings and the like -- which are one for every app's process (kept in the store all of Megler's packages share,
+// clock's settings, text-to-speech output and the like -- which are one for every app's process (kept in the store all of Megler's packages share,
 // written by Android's own Settings alone; "the phone's own settings" below says why). The rest is the original's,
 // unchanged.
 //
@@ -2288,6 +2288,10 @@ public final class Settings {
         /* the streams' volumes, which AudioManager sets for every app (any app may, as on Android), the maximum until set */
         { "system", "volume_voice", "15" }, { "system", "volume_system", "15" }, { "system", "volume_ring", "15" },
         { "system", "volume_music", "15" }, { "system", "volume_alarm", "15" }, { "system", "volume_notification", "15" },
+        /* text-to-speech output: the engine, its speech rate and pitch, each engine's language (android.speech.tts.TtsEngines),
+           which every app's TextToSpeech speaks with unless it asks otherwise */
+        { "secure", "tts_default_synth", null }, { "secure", "tts_default_rate", "100" }, { "secure", "tts_default_pitch", "100" },
+        { "secure", "tts_default_locale", null },
     };
     /* What the watcher tells of besides: the settings kept in the store by their own classes (table, name, the store's key). */
     private static final String[][] WATCHED = {
