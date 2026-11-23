@@ -1255,6 +1255,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
     if (!parse_dynamic(lib)) goto bad;
     /* (A placed image is in the app's own mapping, a reservation of no access to it, which mg_mmap_usage does not count.) */
+    lib->committed = committed;
     mg_lock_acquire(&g_lock);
     g_image_bytes += committed;
     mg_lock_release(&g_lock);
@@ -1741,12 +1742,18 @@ bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a)
 
 /*
  * The address space of libraries mg_ld_unload_scope took out given back: a library's own reservation, all of it; a placed
- * one's island below (its image is in the app's range, which goes with the app's mappings). The bytes given back.
+ * one's island below (its image is in the app's range, which goes with the app's mappings). The bytes given back. Their
+ * segments leave what mg_ld_image_bytes counts, the "native libraries" of the memory line: an ended Chrome renderer's
+ * libchrome.so stayed in it, and four copies were said where two were left (0.1.0.782).
  */
 u64 mg_ld_release_unloaded(mg_lib **libs, int n)
 {
-    u64 bytes = 0;
+    u64 bytes = 0, images = 0;
     int i;
+    for (i = 0; i < n; i++) images += libs[i]->committed;
+    mg_lock_acquire(&g_lock);
+    g_image_bytes -= images < g_image_bytes ? images : g_image_bytes;
+    mg_lock_release(&g_lock);
     for (i = 0; i < n; i++) {
         mg_lib *l = libs[i];
         if (l->placed) {

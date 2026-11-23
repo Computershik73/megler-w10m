@@ -7354,7 +7354,7 @@ static void test_droidguard_syscall(const mg_lib *basic)
  * what its library takes stays the app's, to the megabyte (bionic/mg_libc_mem.c, "pieces"): the rest is the system's
  * again at once, there for another reservation. Then each process ends as megler.Processes ends one
  * (mg_bionic_end_process): its copies unloaded, what is left of its range unmapped, the libraries' own reservations given
- * back.
+ * back -- and the native libraries of the memory line are as they were before.
  */
 static void test_process_copies(const char *libdir, const char *scratch, mg_lib *app_dep)
 {
@@ -7373,7 +7373,7 @@ static void test_process_copies(const char *libdir, const char *scratch, mg_lib 
     u8 *range[SCOPES] = { NULL, NULL };
     mg_lib *copy[SCOPES] = { NULL, NULL };
     int app_count, s;
-    u64 given = mg_mmap_pieces_given();
+    u64 images = mg_ld_image_bytes(), given = mg_mmap_pieces_given();
     say("guest library: one library in two of the app's processes, each loaded into a range of its own and the rest of it given back");
     CHECK(mmap_ && munmap_ && dep_file && basic_file);
     data[0] = dep_file;
@@ -7441,6 +7441,7 @@ static void test_process_copies(const char *libdir, const char *scratch, mg_lib 
         CHECK(!range[s] || q == range[s]);
         if (q) mg_mem_release(q, RANGE);
     }
+    CHECK(mg_ld_image_bytes() == images);
 out:
     mg_path_remove(apk, NULL);
     free(dep_file);
