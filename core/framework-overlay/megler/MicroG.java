@@ -775,6 +775,17 @@ public final class MicroG {
      * in GoogleApiHandler -- so that Drive stood black for 16 s at every start and then asked for an account to be added
      * on a phone that was signed in (0.1.0.699; Google Docs and Vendora ended the same way). On Android their Application
      * is attached on GmsCore's own main thread, which no app's main thread keeps waiting.
+     *
+     * And a main thread busy with the app's own work -- an activity it starts, a long message -- for a quarter of a second
+     * after the asking takes nothing posted to it until that work and every message posted before is done: it has not begun
+     * attaching their Application by then, and it is attached here as well (Native.mainStands then tells the two apart, for
+     * the log alone). The asking thread waited for all of it, ten seconds at most. Google Maps' login controller asks their
+     * accounts provider on a thread of its own as the app starts, and then has GoogleAuthUtil bind their GetToken service,
+     * whose onServiceConnected comes on the main thread; the main thread, in the activity's onResume, posts the check of its
+     * first-run pages, which waits for that controller (LoginPromoTutorialController.isSignedOut, a FutureTask.get). The
+     * provider answered once the activity had started, the binding was posted behind the check, and the main thread waited
+     * for good: a white screen at every start (HP Elite x3, 0.1.0.727 to 785). Avito's GoogleApiHandler waited the ten
+     * seconds. On Android the provider answers while the app's main thread is busy, and the binding comes before the check.
      */
     private boolean saidMainWaits, saidAttachedHere;
     private void attachOnMain() {
@@ -789,12 +800,12 @@ public final class MicroG {
             finally { synchronized (attachEnded) { done[0] = true; attachEnded.notifyAll(); } }
         });
         final Object queue = Looper.getMainLooper().getQueue();
-        long until = SystemClock.uptimeMillis() + 10000, left;
-        long stands = 0, since = 0;     /* the wait the main thread was last seen in outside its queue, and when it was first seen in it */
+        final long asked = SystemClock.uptimeMillis();
+        long until = asked + 10000, left;
         String here = null;             /* why their Application is attached on this thread, when it is */
         synchronized (attachEnded) {
             while (attached == null && !done[0]) {
-                long now = SystemClock.uptimeMillis(), in;
+                long now = SystemClock.uptimeMillis();
                 if ((left = until - now) <= 0) {
                     here = "the main thread has not attached their Application in ten seconds";
                     break;
@@ -807,10 +818,10 @@ public final class MicroG {
                     }
                     break;
                 }
-                in = Native.mainStands(queue);
-                if (in == 0 || in != stands) { stands = in; since = now; }
-                else if (now - since >= 250) {
-                    here = "the main thread stands in a wait outside its message queue";
+                // (One attaching it already, the main thread or another, is waited for: it is attached once.)
+                if (attachingOn == null && now - asked >= 250) {
+                    here = Native.mainStands(queue) != 0 ? "the main thread stands in a wait outside its message queue"
+                                                         : "the main thread, busy with the app's own work, has not begun attaching it in a quarter of a second";
                     break;
                 }
                 try { attachEnded.wait(Math.min(left, 50)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -955,6 +966,10 @@ public final class MicroG {
         // serve the API asked of it) is to be read against
         if (intent.getComponent() == null && intent.getAction() != null && g.boundActions.add(intent.getAction()))
             android.util.Log.i("MicroG", "binding " + intent.getAction() + ": " + e.info.name);
+        // and a service bound by its name, once each, with the thread that asks: Google Maps' GoogleAuthUtil binds their
+        // GetToken so, on a thread of its own, and the binding's work then waits for the main thread (its "bound" line)
+        else if (intent.getComponent() != null && g.boundActions.add(e.info.name))
+            android.util.Log.i("MicroG", "binding " + e.info.name + " by its name, asked on " + Thread.currentThread().getName());
         synchronized (g.bindings) {
             if (g.bindings.containsKey(conn)) return true;
             g.bindings.put(conn, pending);

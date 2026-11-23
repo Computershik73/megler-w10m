@@ -2753,9 +2753,9 @@ N(Native_mainWaitsForMe)
  * megler.Native.mainStands(notIn): a number for the wait() the app's main thread stands in, or 0 when it is in none or in one
  * of `notIn` (its message queue: there it takes what is posted to it). The number is the time the thread has spent in the
  * waits it has left, which grows as each ends: the same number twice is the same wait, or two with none of any length
- * between them, and megler.MicroG, which asks, takes a quarter of a second of one number for a main thread that runs
- * nothing posted to it. The thread's fields alone are read, and the objects compared, not looked into. 0 on the main thread,
- * and before the app's main thread has started.
+ * between them. megler.MicroG asks it to say why the main thread has not attached Google Play services' Application in a
+ * quarter of a second: standing in a wait, or busy. The thread's fields alone are read, and the objects compared, not
+ * looked into. 0 on the main thread, and before the app's main thread has started.
  */
 N(Native_mainStands)
 {

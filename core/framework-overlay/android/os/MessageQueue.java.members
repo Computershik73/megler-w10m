@@ -4,3 +4,22 @@
     // Gecko's (Firefox 152) asks for it by JNI on the Gecko thread, and without it ended on a NoSuchMethodError
     // (MOZ_CRASH()) as it started. The original has only next(boolean main), which this calls as Looper.loop does.
     Message next() { return next(Looper.getMainLooper() != null && Looper.getMainLooper().getQueue() == this); }
+    // What waits in the queue, for the log of a main thread that does not answer (megler.ViewRoot's frame watch): how many
+    // messages, and the first `max` of them, each its callback's class (or its handler's class and its what) and how long it
+    // has been due. Only names of classes are read -- no code of the app's runs -- from whatever thread asks. Google Maps'
+    // binding of Google Play services' GetToken service (megler.MicroG's) waited there for good, behind a message of the
+    // app's that waited for that binding, and the log said only where the main thread stood.
+    public String meglerPending(int max) {
+        long now = SystemClock.uptimeMillis();
+        StringBuilder b = new StringBuilder();
+        int n = 0;
+        synchronized (this) {
+            for (Message p = head; p != null; p = p.next, n++) {
+                if (n >= max) continue;
+                b.append(n == 0 ? ": " : "; ").append(p.callback != null ? p.callback.getClass().getName()
+                    : (p.target != null ? p.target.getClass().getName() + " " : "") + "what 0x" + Integer.toHexString(p.what))
+                 .append(p.when <= now ? ", due " + (now - p.when) + " ms ago" : ", due in " + (p.when - now) + " ms");
+            }
+        }
+        return n + " message(s)" + b;
+    }

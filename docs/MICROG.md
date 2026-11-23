@@ -115,8 +115,18 @@ The client library asks which module to load of Google Play services'
 provider (`content://com.google.android.gms.chimera`), under the class lock
 of its `DynamiteModule`. A thread that asks the provider before their
 Application is attached waits for the app's main thread to attach it
-(`MicroG.attachOnMain`, ten seconds at most), and ends the wait when their
-Application is attached by anything the main thread runs. It does not wait
+(`MicroG.attachOnMain`), and ends the wait when their Application is attached
+by anything the main thread runs. A main thread that has not begun attaching
+it a quarter of a second after the asking -- standing in a wait outside its
+message queue, or busy with the app's own work, an activity it starts -- is not
+waited for: their Application is attached on the asking thread, and the log
+says which of the two it was ("I/MicroG: ... their Application is attached on
+the asking thread"). Google Maps' login controller asks their accounts
+provider on a thread of its own as the map's activity starts; answered only
+after that start, the GetToken binding it then made came on the main thread's
+queue behind a check that waits for the controller, and Maps stood white at
+every start (0.1.0.727 to 785). One attaching it already is waited for, ten
+seconds at most. It does not wait
 for a main thread that waits for it: one that stands waiting to enter a
 monitor the asking thread holds, or one whose holder waits for one of the
 asking thread's (`Native.mainWaitsForMe`, the runtime's `mg_dvm_waits_for`,

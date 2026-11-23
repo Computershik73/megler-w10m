@@ -68,8 +68,9 @@ public class Main extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        /* (One or the other: their Application is attached once, and each is about a provider asked before it is.) */
+        /* (One of the three: their Application is attached once, and each is about a provider asked before it is.) */
         if (System.getenv("MG_TEST_GMS_MAIN_STANDS") != null) askWhileMainStands();
+        else if (System.getenv("MG_TEST_GMS_MAIN_BUSY") != null) askWhileMainBusy();
         else askWhileMainWaits();
         TextView text = new TextView(this);
         text.setText("Starting a service of Google Play services' stand-in");
@@ -148,6 +149,34 @@ public class Main extends Activity {
         try { asked.await(); } catch (InterruptedException e) { }
         Log.i("GmsHostTest", "the main thread stood on the asking thread's latch for " + (android.os.SystemClock.uptimeMillis() - began)
               + " ms, their provider answered " + answered[0]);
+    }
+
+    /*
+     * Their provider asked, before their Application is attached, by a thread of the app's while the main thread is busy with
+     * work of the app's own -- not waiting, computing -- for four seconds: as Google Maps' login controller asks their accounts
+     * provider on a thread of its own while the main thread starts the map's activity. Their Application is to be attached on
+     * the asking thread a quarter of a second into the wait, and the provider to answer while the main thread is still busy
+     * (the stand-in's takes two seconds to attach) -- not once the main thread is done and has attached it itself. (Run with
+     * MG_TEST_GMS_MAIN_BUSY set, in place of askWhileMainWaits.)
+     */
+    private void askWhileMainBusy() {
+        final long began = android.os.SystemClock.uptimeMillis();
+        final long[] answeredAt = new long[1];
+        final java.util.concurrent.CountDownLatch asking = new java.util.concurrent.CountDownLatch(1);
+        new Thread(() -> {
+            asking.countDown();
+            android.database.Cursor c = getContentResolver().query(android.net.Uri.parse("content://com.google.settings/partner"), null, "name=?",
+                                                                   new String[] { "main_busy" }, null);
+            synchronized (answeredAt) { answeredAt[0] = c != null ? android.os.SystemClock.uptimeMillis() - began : -1; }
+            if (c != null) c.close();
+        }, "gms-host-main-busy").start();
+        try { asking.await(); } catch (InterruptedException e) { }
+        long spins = 0;
+        while (android.os.SystemClock.uptimeMillis() - began < 4000) spins++;
+        long busy = android.os.SystemClock.uptimeMillis() - began, answered;
+        synchronized (answeredAt) { answered = answeredAt[0]; }
+        Log.i("GmsHostTest", "the main thread was busy for " + busy + " ms (" + (spins > 0) + "), their provider answered "
+              + (answered > 0 ? "after " + answered + " ms" : answered < 0 ? "null" : "not yet"));
     }
 
     /* A cold GET_PERMISSIONS query of the hosted package: its own manifest, not the client's, including tags after application. */

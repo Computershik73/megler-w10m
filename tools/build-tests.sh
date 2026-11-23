@@ -162,7 +162,8 @@
 # Google's own) and starts a service of theirs: their code is told it runs in
 # its application's process; twice, the user allowing and then refusing their
 # own use of the location, which their package context's attribution tag
-# follows; and an activity of theirs, which reads their splits' resources.
+# follows; and an activity of theirs, which reads their splits' resources; and
+# a third time, short, their provider asked while the app's main thread is busy.
 # And `bluetooth`, Bluetooth LE's central side as MeshCore's app uses it, on a
 # stand-in for the shell's radio (core/tests/mg_bluetooth_standin.c). And
 # `nfc`, NFC's tags and card emulation on a stand-in for the shell's controller
@@ -342,11 +343,17 @@ EOF
       # it runs in its application's process, its main one; and their own location requests get an attribution tag once the
       # user allows them it, and none where the user refuses it (`deny`), the user asked once (mg_java_tests.c, run_gms_host).
       if [ -f "$ROOT/build/guest/java/gms-own.apks" ] && [ -f "$ROOT/build/guest/java/gms-host.apk" ]; then
-        for answer in allow deny; do
-          # (The second run asks their provider while the main thread stands on a latch, the first while it waits for a monitor:
-          # their Application is attached once a run, so one run cannot show both. Main.askWhileMainStands.)
+        for answer in allow deny busy; do
+          # (The second run asks their provider while the main thread stands on a latch, the first while it waits for a monitor,
+          # the third -- which ends there -- while it is busy: their Application is attached once a run, so one run cannot show
+          # two of them. Main.askWhileMainStands, Main.askWhileMainBusy.)
           stands=; [ "$answer" = deny ] && stands="MG_TEST_GMS_MAIN_STANDS=1 "
-          echo "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): their own location, the user's answer $answer"
+          [ "$answer" = busy ] && stands="MG_TEST_GMS_MAIN_BUSY=1 "
+          if [ "$answer" = busy ]; then
+            echo "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): their provider asked while the main thread is busy"
+          else
+            echo "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): their own location, the user's answer $answer"
+          fi
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/gms-host.apk' $WB/gms-host.apk && cp -u '$WROOT/build/guest/java/gms-own.apks' $WB/gms-own.apks && rm -rf $WB/java-data-gms-host && ${stands}MG_JAVA_GMS_APK=$WB/gms-own.apks qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java gms-host $WB/gms-host.apk $WB/java-data-gms-host $WB/android-root - 0 480x800@160 $answer 2>&1" || STATUS=1
         done
       fi
