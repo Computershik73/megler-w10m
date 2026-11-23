@@ -4849,6 +4849,36 @@ static int run_data(void)
                                          "text-run-shaper",
                                          /* And Path.approximate and PathInterpolator over it (Google's Calculator's arrow). */
                                          "path-approximate",
+                                         /* And a context's attribution source and its preferences by file (Google's libraries,
+                                            Chrome, Play Store). */
+                                         "attribution-source",
+                                         /* And icons of bytes, files and content URIs (AndroidX's IconCompat). */
+                                         "icon-kinds",
+                                         /* And a keyboard's committed content's URI and description (InputContentInfoCompat). */
+                                         "input-content-info",
+                                         /* And a RemoteAction's and a RemoteInput's values as built. */
+                                         "remote-action-input",
+                                         /* And font variation settings read into axes and back (TypefaceCompatApi26Impl). */
+                                         "font-variation-axes",
+                                         /* And a text view's action mode callbacks and variation settings given back (AppCompat). */
+                                         "text-view-callbacks",
+                                         /* And animations along a path and through a converter, keyframes without values, a
+                                            PathInterpolator of a path (androidx.transition). */
+                                         "path-animators",
+                                         /* And the drawable of the element a parser is on (Drawable.createFromXmlInner). */
+                                         "drawable-xml-inner",
+                                         /* And a PendingIntent of activities with options (AndroidX's TaskStackBuilder). */
+                                         "pending-activities",
+                                         /* And Intent.normalizeMimeType, toURI and the typed array extra. */
+                                         "intent-members",
+                                         /* And the time zone data's version (Google's libraries as they start). */
+                                         "tzdata-version",
+                                         /* And the process's memory and getMemoryStat's summaries (Google's Primes). */
+                                         "memory-stats",
+                                         /* And Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */
+                                         "small-values",
+                                         /* And FocusFinder's next focus by direction (RecyclerView's and NestedScrollView's keys). */
+                                         "focus-finder",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

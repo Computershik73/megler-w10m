@@ -51,6 +51,9 @@
 // And a paste, and an Enter of a field of lines, over a selection make the selection a cursor at its end first, as
 // Android's paste and its key listeners do: an edit keeps a cursor at the very start of the text it replaces where it is,
 // as Android's SpannableStringBuilder does, and the selection's start would stay before what went in.
+//
+// And the custom selection and insertion action mode callbacks are kept and given back, and getFontVariationSettings is the
+// paint's, as Android's: their getters answered null to AppCompat's and Material's text views.
 // Everything else is the original's, unchanged.
 package android.widget;
 
@@ -981,8 +984,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setImeHintLocales(android.os.LocaleList l) {}
     public void setShowSoftInputOnFocus(boolean s) {}
     public boolean getShowSoftInputOnFocus() { return true; }
-    public void setCustomSelectionActionModeCallback(ActionMode.Callback cb) {}
-    public void setCustomInsertionActionModeCallback(ActionMode.Callback cb) {}
+    /* The callbacks are kept and given back, as Android's: AppCompat's text views wrap the one given and unwrap the one they get
+       back (TextViewCompat), and their getters answered null in 98 of 205 apps (stubaudit, 2026-11-23). Megler's text views
+       start no selection or insertion action mode of their own, so neither is called. */
+    private ActionMode.Callback mCustomSelectionCallback, mCustomInsertionCallback;
+    public void setCustomSelectionActionModeCallback(ActionMode.Callback cb) { mCustomSelectionCallback = cb; }
+    public void setCustomInsertionActionModeCallback(ActionMode.Callback cb) { mCustomInsertionCallback = cb; }
+    public ActionMode.Callback getCustomSelectionActionModeCallback() { return mCustomSelectionCallback; }
+    public ActionMode.Callback getCustomInsertionActionModeCallback() { return mCustomInsertionCallback; }
+    /* The paint's, which setFontVariationSettings sets: Material's Chip and AppCompat's text helper read it back. */
+    public String getFontVariationSettings() { return mTextPaint.getFontVariationSettings(); }
     public boolean isInputMethodTarget() { return megler.InputMethods.focused() == this; }
     public boolean didTouchFocusSelect() { return false; }
     public void beginBatchEdit() {}
@@ -1134,14 +1145,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     protected int getBottomPaddingOffset() { return 0; }
     public android.graphics.BlendMode getCompoundDrawableTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "CompoundDrawableTintBlendMode"); }
     public android.view.inputmethod.CursorAnchorInfo getCursorAnchorInfo(int p0, android.view.inputmethod.CursorAnchorInfo.Builder p1, android.graphics.Matrix p2) { return null; }
-    public android.view.ActionMode.Callback getCustomInsertionActionModeCallback() { return null; }
-    public android.view.ActionMode.Callback getCustomSelectionActionModeCallback() { return null; }
     protected int getFadeHeight(boolean p0) { return 0; }
     protected int getFadeTop(boolean p0) { return 0; }
     public void getFocusedRect(android.graphics.Rect p0) {}
     public int getFocusedSearchResultHighlightColor() { return (megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") : 0); }
     public int getFocusedSearchResultIndex() { return (megler.Fill.get(meglerFill, "FocusedSearchResultIndex") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultIndex") : 0); }
-    public java.lang.String getFontVariationSettings() { return null; }
     public android.text.Highlights getHighlights() { return (android.text.Highlights) megler.Fill.get(meglerFill, "Highlights"); }
     public int getHorizontalOffsetForDrawables() { return 0; }
     public boolean getHorizontallyScrolling() { return false; }

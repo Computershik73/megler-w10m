@@ -2639,6 +2639,20 @@ public class Main extends Activity {
         deviceContext();
         textRunShaper();
         pathApproximate();
+        attributionSource();
+        iconKinds();
+        inputContentInfo();
+        remoteActionInput();
+        fontVariationAxes();
+        textViewCallbacks();
+        pathAnimators();
+        drawableXmlInner();
+        pendingActivities();
+        intentMembers();
+        tzdataVersion();
+        memoryStats();
+        smallValues();
+        focusFinder();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14130,6 +14144,27 @@ public class Main extends Activity {
             detail = "count " + count + ", x " + x0 + ".." + x2 + ", y " + y0 + ", advance " + advance + " (measured " + measured + "), ascent " +
                      ascent + ", descent " + descent + ", id " + id + ", font " + (font == null ? "null" : "there");
             return count == 3 && x0 == 10f && x2 > x0 && y0 == 20f && Math.abs(advance - measured) < 0.5f && ascent < 0 && descent > 0 && id != 0 && font != null;
+     * A context's attribution source (Android 12, by reflection) through the activity and its content resolver: the app's
+     * package and uid, never null; a Builder keeps its uid; the preferences of a file are those of its name.
+     */
+    private void attributionSource() {
+        step("attribution-source", () -> {
+            Object src = android.content.Context.class.getMethod("getAttributionSource").invoke(this);
+            Class<?> c = Class.forName("android.content.AttributionSource");
+            String pkg = src == null ? null : (String) c.getMethod("getPackageName").invoke(src);
+            int uid = src == null ? -1 : (Integer) c.getMethod("getUid").invoke(src);
+            Object resolver = android.content.ContentResolver.class.getMethod("getAttributionSource").invoke(getContentResolver());
+            Class<?> bc = Class.forName("android.content.AttributionSource$Builder");
+            Object b = bc.getConstructor(int.class).newInstance(1234);
+            bc.getMethod("setPackageName", String.class).invoke(b, "megler.test.other");
+            Object built = bc.getMethod("build").invoke(b);
+            int builtUid = (Integer) c.getMethod("getUid").invoke(built);
+            File path = (File) android.content.Context.class.getMethod("getSharedPreferencesPath", String.class).invoke(this, "attribution");
+            Object byFile = android.content.Context.class.getMethod("getSharedPreferences", File.class, int.class).invoke(this, path, 0);
+            Object byName = getSharedPreferences("attribution", 0);
+            detail = "source " + src + ", resolver's " + resolver + ", built uid " + builtUid + ", path " + path + ", same preferences " + (byFile == byName);
+            return src != null && getPackageName().equals(pkg) && uid == android.os.Process.myUid() && src.equals(resolver) && builtUid == 1234 &&
+                   path != null && path.getName().equals("attribution.xml") && byFile == byName;
         });
     }
 
@@ -14159,6 +14194,251 @@ public class Main extends Activity {
             detail = "curve " + a.length / 3 + " points, ordered " + ordered + ", ends " + ends + "; lines " + java.util.Arrays.toString(b) +
                      "; interpolation at 0.5 " + half;
             return ordered && ends && moved && half > 0f && half < 1f;
+     * Icons of bytes, of a file and of content URIs, with their types and getters, and the drawables of the first two: AndroidX's
+     * IconCompat.toIcon makes them so. A bitmap's getter of an icon of bytes is an IllegalStateException, as Android's.
+     */
+    private void iconKinds() {
+        step("icon-kinds", () -> {
+            android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(6, 4, android.graphics.Bitmap.Config.ARGB_8888);
+            bm.eraseColor(0xFFFF0000);
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+            byte[] bytes = png.toByteArray();
+            android.graphics.drawable.Icon data = android.graphics.drawable.Icon.createWithData(bytes, 0, bytes.length);
+            android.graphics.drawable.Drawable fromData = data == null ? null : data.loadDrawable(this);
+            File file = new File(getCacheDir(), "icon.png");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write(bytes); }
+            android.graphics.drawable.Icon path = android.graphics.drawable.Icon.createWithFilePath(file.getPath());
+            android.graphics.drawable.Drawable fromFile = path == null ? null : path.loadDrawable(this);
+            android.graphics.drawable.Icon uri = android.graphics.drawable.Icon.createWithContentUri("content://megler.test/icon");
+            // (Android 11's)
+            Object adaptive = android.graphics.drawable.Icon.class.getMethod("createWithAdaptiveBitmapContentUri", android.net.Uri.class)
+                    .invoke(null, android.net.Uri.parse("content://megler.test/adaptive"));
+            boolean refused = false;
+            try { android.graphics.drawable.Icon.class.getMethod("getBitmap").invoke(data); }
+            catch (java.lang.reflect.InvocationTargetException e) { refused = e.getCause() instanceof IllegalStateException; }
+            int dataWidth = fromData instanceof android.graphics.drawable.BitmapDrawable ? ((android.graphics.drawable.BitmapDrawable) fromData).getBitmap().getWidth() : -1;
+            int fileHeight = fromFile instanceof android.graphics.drawable.BitmapDrawable ? ((android.graphics.drawable.BitmapDrawable) fromFile).getBitmap().getHeight() : -1;
+            detail = "data " + data + " width " + dataWidth + ", file " + path + " height " + fileHeight + ", uri " + uri + ", adaptive " + adaptive +
+                     ", bitmap of data refused " + refused;
+            return data != null && data.getType() == android.graphics.drawable.Icon.TYPE_DATA && (Integer) android.graphics.drawable.Icon.class.getMethod("getDataLength").invoke(data) == bytes.length && dataWidth == 6 &&
+                   fileHeight == 4 && uri != null && uri.getType() == android.graphics.drawable.Icon.TYPE_URI &&
+                   "content://megler.test/icon".equals(uri.getUri().toString()) && adaptive != null && ((android.graphics.drawable.Icon) adaptive).getType() == 6 && refused;
+        });
+    }
+
+    /* A keyboard's committed content (InputContentInfo): its URI, description and link back, and a URI of another scheme refused. */
+    private void inputContentInfo() {
+        step("input-content-info", () -> {
+            android.net.Uri content = android.net.Uri.parse("content://megler.test/picture/1");
+            android.content.ClipDescription description = new android.content.ClipDescription("picture", new String[] { "image/png" });
+            android.view.inputmethod.InputContentInfo info = new android.view.inputmethod.InputContentInfo(content, description, android.net.Uri.parse("https://example.com/p"));
+            boolean refused = false;
+            try { new android.view.inputmethod.InputContentInfo(android.net.Uri.parse("file:///sdcard/p.png"), description); }
+            catch (java.security.InvalidParameterException e) { refused = true; }
+            // (validate is hidden in the SDK the app is built against)
+            boolean valid = (Boolean) android.view.inputmethod.InputContentInfo.class.getMethod("validate").invoke(info);
+            detail = "uri " + info.getContentUri() + ", description " + info.getDescription() + ", link " + info.getLinkUri() + ", valid " + valid + ", file refused " + refused;
+            return content.equals(info.getContentUri()) && info.getDescription() == description && "https://example.com/p".equals(String.valueOf(info.getLinkUri())) &&
+                   valid && refused;
+        });
+    }
+
+    /* A RemoteAction's icon, title, description and intent, and a RemoteInput's key, label, choices and extras, as they were built. */
+    private void remoteActionInput() {
+        step("remote-action-input", () -> {
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 3, new android.content.Intent(this, Main.class), android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.graphics.drawable.Icon icon = android.graphics.drawable.Icon.createWithBitmap(android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888));
+            android.app.RemoteAction action = new android.app.RemoteAction(icon, "Copy", "Copy the code", pi);
+            Bundle extras = new Bundle();
+            extras.putString("k", "v");
+            android.app.RemoteInput input = new android.app.RemoteInput.Builder("reply").setLabel("Reply").setChoices(new CharSequence[] { "Yes", "No" })
+                    .setAllowFreeFormInput(false).addExtras(extras).build();
+            detail = "action " + action.getTitle() + "/" + action.getContentDescription() + "/" + action.getIcon() + "/" + action.getActionIntent() +
+                     ", input " + input.getResultKey() + "/" + input.getLabel() + "/" + Arrays.toString(input.getChoices()) + "/" + input.getAllowFreeFormInput();
+            return action.getIcon() == icon && "Copy".equals(String.valueOf(action.getTitle())) && "Copy the code".equals(String.valueOf(action.getContentDescription())) &&
+                   action.getActionIntent() == pi && action.isEnabled() && "reply".equals(input.getResultKey()) && "Reply".equals(String.valueOf(input.getLabel())) &&
+                   input.getChoices() != null && input.getChoices().length == 2 && !input.getAllowFreeFormInput() && "v".equals(input.getExtras().getString("k"));
+        });
+    }
+
+    /* Font variation settings read into axes and written back, as AndroidX's TypefaceCompatApi26Impl reads a font's. */
+    private void fontVariationAxes() {
+        step("font-variation-axes", () -> {
+            android.graphics.fonts.FontVariationAxis[] axes = android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("'wght' 700, \"wdth\" 80.5");
+            String back = android.graphics.fonts.FontVariationAxis.toFontVariationSettings(axes);
+            boolean malformed = false;
+            try { android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("wght 700"); } catch (IllegalArgumentException e) { malformed = true; }
+            detail = "axes " + Arrays.toString(axes) + ", back " + back + ", malformed refused " + malformed;
+            return axes != null && axes.length == 2 && "wght".equals(axes[0].getTag()) && axes[0].getStyleValue() == 700f && axes[1].getStyleValue() == 80.5f &&
+                   (Integer) android.graphics.fonts.FontVariationAxis.class.getMethod("getOpenTypeTagValue").invoke(axes[0]) == 0x77676874 && "'wght' 700.0,'wdth' 80.5".equals(back) &&
+                   android.graphics.fonts.FontVariationAxis.fromFontVariationSettings("") == null && malformed;
+        });
+    }
+
+    /* A text view's custom action mode callbacks and font variation settings given back, as AppCompat's text views read them. */
+    private void textViewCallbacks() {
+        step("text-view-callbacks", () -> {
+            TextView t = new TextView(this);
+            android.view.ActionMode.Callback cb = new android.view.ActionMode.Callback() {
+                public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) { return true; }
+                public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu menu) { return false; }
+                public boolean onActionItemClicked(android.view.ActionMode m, android.view.MenuItem item) { return false; }
+                public void onDestroyActionMode(android.view.ActionMode m) {}
+            };
+            t.setCustomSelectionActionModeCallback(cb);
+            t.setCustomInsertionActionModeCallback(cb);
+            t.setFontVariationSettings("'wght' 700");
+            detail = "selection " + t.getCustomSelectionActionModeCallback() + ", insertion " + t.getCustomInsertionActionModeCallback() + ", variation " + t.getFontVariationSettings();
+            return t.getCustomSelectionActionModeCallback() == cb && t.getCustomInsertionActionModeCallback() == cb && "'wght' 700".equals(t.getFontVariationSettings());
+        });
+    }
+
+    /*
+     * A path's points (Path.approximate), an object animated along a path and a float through a converter of its points (as
+     * androidx.transition's ChangeBounds and ArcMotion animate a view), a keyframe of an object without a value, and a
+     * PathInterpolator that follows its path.
+     */
+    private void pathAnimators() {
+        step("path-animators", () -> {
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(0, 0);
+            path.lineTo(100, 0);
+            path.lineTo(100, 50);
+            float[] points = path.approximate(0.5f);
+            final android.graphics.PointF[] at = new android.graphics.PointF[1];
+            android.util.Property<Object, android.graphics.PointF> point = new android.util.Property<Object, android.graphics.PointF>(android.graphics.PointF.class, "point") {
+                public android.graphics.PointF get(Object o) { return at[0]; }
+                public void set(Object o, android.graphics.PointF p) { at[0] = p; }
+            };
+            android.animation.ObjectAnimator along = android.animation.ObjectAnimator.ofObject(new Object(), point, (android.animation.TypeConverter<android.graphics.PointF, android.graphics.PointF>) null, path);
+            along.setInterpolator(new android.view.animation.LinearInterpolator());
+            along.setDuration(1000);
+            along.setCurrentFraction(0.5f);
+            final float[] x = { -1 };
+            android.util.Property<Object, Float> xp = new android.util.Property<Object, Float>(Float.class, "x") {
+                public Float get(Object o) { return x[0]; }
+                public void set(Object o, Float v) { x[0] = v; }
+            };
+            android.animation.TypeConverter<android.graphics.PointF, Float> toX = new android.animation.TypeConverter<android.graphics.PointF, Float>(android.graphics.PointF.class, Float.class) {
+                public Float convert(android.graphics.PointF p) { return p.x; }
+            };
+            android.animation.ObjectAnimator converted = android.animation.ObjectAnimator.ofPropertyValuesHolder(new Object(),
+                    android.animation.PropertyValuesHolder.ofObject(xp, toX, path));
+            converted.setInterpolator(new android.view.animation.LinearInterpolator());
+            converted.setDuration(1000);
+            converted.setCurrentFraction(0.25f);
+            android.animation.Keyframe k = android.animation.Keyframe.ofObject(0.5f);
+            boolean hadValue = k.hasValue();
+            k.setValue("v");
+            android.graphics.Path ease = new android.graphics.Path();
+            ease.moveTo(0, 0);
+            ease.lineTo(0.5f, 0.8f);
+            ease.lineTo(1, 1);
+            float eased = new android.view.animation.PathInterpolator(ease).getInterpolation(0.5f);
+            detail = "points " + Arrays.toString(points) + ", along " + at[0] + ", converted x " + x[0] + ", keyframe " + hadValue + "/" + k.hasValue() + "/" + k.getType() +
+                     ", eased " + eased;
+            return points.length == 9 && Math.abs(points[3] - 2 / 3f) < 1e-4 && points[4] == 100 && points[5] == 0 && points[6] == 1 && points[8] == 50 &&
+                   along != null && at[0] != null && Math.abs(at[0].x - 75) < 0.01 && at[0].y == 0 && Math.abs(x[0] - 37.5f) < 0.01 && !hadValue && k.hasValue() &&
+                   k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4;
+        });
+    }
+
+    /* A drawable of the element a parser is on (Drawable.createFromXmlInner), as a drawable that holds others inflates each child. */
+    private void drawableXmlInner() {
+        step("drawable-xml-inner", () -> {
+            android.content.res.XmlResourceParser p = getResources().getXml(R.drawable.thumb_icon);
+            int t;
+            while ((t = p.next()) != org.xmlpull.v1.XmlPullParser.START_TAG && t != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {}
+            android.graphics.drawable.Drawable d = android.graphics.drawable.Drawable.createFromXmlInner(getResources(), p, android.util.Xml.asAttributeSet(p), getTheme());
+            android.graphics.drawable.Drawable same = getResources().getDrawable(R.drawable.thumb_icon, getTheme());
+            detail = "inner " + d + (d == null ? "" : " " + d.getIntrinsicWidth()) + ", resource's " + same + " " + same.getIntrinsicWidth();
+            return d != null && d.getClass() == same.getClass() && d.getIntrinsicWidth() == same.getIntrinsicWidth();
+        });
+    }
+
+    /* A PendingIntent of activities with options (AndroidX's TaskStackBuilder makes a notification's so), never null. */
+    private void pendingActivities() {
+        step("pending-activities", () -> {
+            android.content.Intent[] stack = { new android.content.Intent(this, Main.class), new android.content.Intent(this, Main.class).putExtra("top", true) };
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivities(this, 11, stack, android.app.PendingIntent.FLAG_IMMUTABLE, null);
+            detail = "pending intent " + pi;
+            return pi != null;
+        });
+    }
+
+    /* Intent.normalizeMimeType, toURI and the typed array extra of Android 13 (by reflection). */
+    private void intentMembers() {
+        step("intent-members", () -> {
+            android.content.Intent i = new android.content.Intent("megler.test.ACTION");
+            i.putExtra("rects", new android.graphics.Rect[] { new android.graphics.Rect(1, 2, 3, 4) });
+            Object[] rects = (Object[]) android.content.Intent.class.getMethod("getParcelableArrayExtra", String.class, Class.class).invoke(i, "rects", android.graphics.Rect.class);
+            String mime = android.content.Intent.normalizeMimeType(" Text/HTML; charset=UTF-8");
+            @SuppressWarnings("deprecation") String uri = i.toURI();
+            detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects);
+            return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0]);
+        });
+    }
+
+    /* The time zone data's version (hidden TimeUtils.getTimeZoneDatabaseVersion), as Android's: "2018e" and the like. */
+    private void tzdataVersion() {
+        step("tzdata-version", () -> {
+            Object v = Class.forName("android.util.TimeUtils").getMethod("getTimeZoneDatabaseVersion").invoke(null);
+            detail = "version " + v;
+            return v instanceof String && ((String) v).matches("\\d{4}[a-z]");
+        });
+    }
+
+    /* The process's memory (Debug.getMemoryInfo): its Java heap and total, and getMemoryStat's summaries, as Google's Primes reads them. */
+    private void memoryStats() {
+        step("memory-stats", () -> {
+            android.os.Debug.MemoryInfo m = new android.os.Debug.MemoryInfo();
+            android.os.Debug.getMemoryInfo(m);
+            String java = m.getMemoryStat("summary.java-heap"), total = m.getMemoryStat("summary.total-pss");
+            detail = "java heap " + java + ", total " + total + ", pss " + m.getTotalPss() + ", stats " + m.getMemoryStats();
+            return java != null && Integer.parseInt(java) > 0 && total != null && Integer.parseInt(total) == m.getTotalPss() && m.getTotalPss() >= Integer.parseInt(java) &&
+                   m.getMemoryStats().size() == 9 && m.getMemoryStat("summary.nonsense") == null;
+        });
+    }
+
+    /* Small values that answered null: Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */
+    private void smallValues() {
+        step("small-values", () -> {
+            android.graphics.Rect r = android.graphics.Rect.unflattenFromString("1 2 3 4");
+            android.content.pm.FeatureInfo f = new android.content.pm.FeatureInfo();
+            f.reqGlEsVersion = 0x30002;
+            android.graphics.BlendModeColorFilter filter = new android.graphics.BlendModeColorFilter(0xFF00FF00, android.graphics.BlendMode.MULTIPLY);
+            detail = "rect " + r + ", gles " + f.getGlEsVersion() + ", mode " + filter.getMode();
+            return new android.graphics.Rect(1, 2, 3, 4).equals(r) && android.graphics.Rect.unflattenFromString("1 2") == null && "3.2".equals(f.getGlEsVersion()) &&
+                   filter.getMode() == android.graphics.BlendMode.MULTIPLY;
+        });
+    }
+
+    /*
+     * FocusFinder over three buttons one under another: down from the first is the second, up from it nothing, forward from the
+     * last round to the first, and down from a rectangle above them the first -- what RecyclerView's and NestedScrollView's arrow
+     * keys ask.
+     */
+    private void focusFinder() {
+        step("focus-finder", () -> {
+            android.widget.LinearLayout root = new android.widget.LinearLayout(this);
+            root.setOrientation(android.widget.LinearLayout.VERTICAL);
+            android.widget.Button[] b = new android.widget.Button[3];
+            for (int i = 0; i < b.length; i++) {
+                b[i] = new android.widget.Button(this);
+                b[i].setFocusable(true);
+                root.addView(b[i], new android.widget.LinearLayout.LayoutParams(200, 50));
+            }
+            root.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+                         android.view.View.MeasureSpec.makeMeasureSpec(150, android.view.View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 200, 150);
+            android.view.FocusFinder ff = android.view.FocusFinder.getInstance();
+            android.view.View down = ff.findNextFocus(root, b[0], android.view.View.FOCUS_DOWN);
+            android.view.View up = ff.findNextFocus(root, b[0], android.view.View.FOCUS_UP);
+            android.view.View round = ff.findNextFocus(root, b[2], android.view.View.FOCUS_FORWARD);
+            android.view.View fromAbove = ff.findNextFocusFromRect(root, new android.graphics.Rect(0, -10, 200, -5), android.view.View.FOCUS_DOWN);
+            detail = "down " + Arrays.asList(b).indexOf(down) + ", up " + up + ", forward from the last " + Arrays.asList(b).indexOf(round) + ", from above " + Arrays.asList(b).indexOf(fromAbove);
+            return down == b[1] && up == null && round == b[0] && fromAbove == b[0];
         });
     }
 

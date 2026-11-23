@@ -195,82 +195,53 @@ public class Path {
             + (op == Op.INTERSECT ? "left as it was, answered false" : "the even-odd sum of the two, right where the one lies within the other"));
     }
     /*
-     * The path as line segments, as Android 8's: for each point its fraction of the length along the path, x and y; a
-     * move starts its point at the fraction the last one ended (two points of one fraction), a close goes back to its
-     * contour's start. Curves are cut where Wang's bound says the line stays within acceptableError. It answered an empty
-     * array, and AndroidX's PathInterpolatorCompat, which reads a[1] of it, ended Google's Calculator as its arrow
-     * indicator's animation was made (0.1.0.784, HP Elite x3).
+     * The path as points along it, each three floats: the fraction of its length at the point, x and y, as Android's: lines
+     * as they are, quads and cubics cut into lines within about acceptableError of the curve, a move a point at the same
+     * fraction as the one before it (a jump), an empty path [0, 0, 0, 1, 0, 0]. It answered no points: a path animation
+     * (ObjectAnimator.ofObject with a path, androidx.transition's ArcMotion and ChangeBounds) follows it.
      */
     public float[] approximate(float acceptableError) {
-        if (acceptableError < 0) throw new IllegalArgumentException("AcceptableError must be greater than or equal to 0");
-        float tol = Math.max(acceptableError, 1e-4f);
-        float[] xy = new float[64];
-        boolean[] jump = new boolean[32];
+        if (acceptableError < 0) throw new IllegalArgumentException("AcceptableError cannot be negative");
+        float err = Math.max(acceptableError, 0.01f);
+        float[] out = new float[3 * 16];
         int count = 0;
-        PathIterator it = getPathIterator();
+        float len = 0, cx = 0, cy = 0, sx = 0, sy = 0;
         float[] p = new float[8];
-        float sx = 0, sy = 0;
-        int verb;
-        while ((verb = it.next(p, 0)) != PathIterator.VERB_DONE) {
-            int segments = 1;
-            if (verb == PathIterator.VERB_QUAD) {
-                float dx = p[0] - 2 * p[2] + p[4], dy = p[1] - 2 * p[3] + p[5];
-                segments = (int) Math.ceil(Math.sqrt(Math.hypot(dx, dy) / (4 * tol)));
-            } else if (verb == PathIterator.VERB_CUBIC) {
-                float d1 = (float) Math.hypot(p[0] - 2 * p[2] + p[4], p[1] - 2 * p[3] + p[5]);
-                float d2 = (float) Math.hypot(p[2] - 2 * p[4] + p[6], p[3] - 2 * p[5] + p[7]);
-                segments = (int) Math.ceil(Math.sqrt(0.75 * Math.max(d1, d2) / tol));
+        PathIterator it = getPathIterator();
+        while (it.hasNext()) {
+            int verb = it.next(p, 0), steps;
+            float tx, ty;
+            if (verb == PathIterator.VERB_MOVE) { cx = sx = p[0]; cy = sy = p[1]; steps = 0; }
+            else if (verb == PathIterator.VERB_CLOSE) { if (cx == sx && cy == sy) continue; steps = 1; }
+            else {
+                if (count == 0) { out[0] = 0; out[1] = p[0]; out[2] = p[1]; count = 1; }
+                int k = verb == PathIterator.VERB_LINE ? 2 : verb == PathIterator.VERB_QUAD ? 4 : 6;
+                float poly = 0;
+                for (int i = 2; i <= k; i += 2) poly += (float) Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+                steps = verb == PathIterator.VERB_LINE ? 1 : Math.max(1, Math.min(256, (int) Math.ceil(Math.sqrt(poly / err))));
             }
-            segments = Math.max(1, Math.min(segments, 1000));
-            int add = verb == PathIterator.VERB_MOVE || verb == PathIterator.VERB_LINE || verb == PathIterator.VERB_CLOSE ? 1 : segments;
-            if (count + add > jump.length) {
-                int cap = Math.max(jump.length * 2, count + add);
-                jump = java.util.Arrays.copyOf(jump, cap);
-                xy = java.util.Arrays.copyOf(xy, cap * 2);
+            if (steps == 0) {
+                if (count > 0) { if (3 * (count + 1) > out.length) out = java.util.Arrays.copyOf(out, out.length * 2); out[3 * count] = len; out[3 * count + 1] = cx; out[3 * count + 2] = cy; count++; }
+                continue;
             }
-            switch (verb) {
-            case PathIterator.VERB_MOVE:
-                sx = p[0];
-                sy = p[1];
-                jump[count] = true;
-                xy[2 * count] = p[0];
-                xy[2 * count++ + 1] = p[1];
-                break;
-            case PathIterator.VERB_LINE:
-                xy[2 * count] = p[2];
-                xy[2 * count++ + 1] = p[3];
-                break;
-            case PathIterator.VERB_CLOSE:
-                xy[2 * count] = sx;
-                xy[2 * count++ + 1] = sy;
-                break;
-            default:
-                for (int s = 1; s <= segments; s++) {
-                    float t = (float) s / segments, u = 1 - t, x, y;
-                    if (verb == PathIterator.VERB_QUAD) {
-                        x = u * u * p[0] + 2 * u * t * p[2] + t * t * p[4];
-                        y = u * u * p[1] + 2 * u * t * p[3] + t * t * p[5];
-                    } else {
-                        x = u * u * u * p[0] + 3 * u * u * t * p[2] + 3 * u * t * t * p[4] + t * t * t * p[6];
-                        y = u * u * u * p[1] + 3 * u * u * t * p[3] + 3 * u * t * t * p[5] + t * t * t * p[7];
-                    }
-                    xy[2 * count] = x;
-                    xy[2 * count++ + 1] = y;
-                }
+            for (int s = 1; s <= steps; s++) {
+                float t = (float) s / steps, u = 1 - t;
+                if (verb == PathIterator.VERB_CLOSE) { tx = sx; ty = sy; }
+                else if (verb == PathIterator.VERB_LINE) { tx = p[2]; ty = p[3]; }
+                else if (verb == PathIterator.VERB_QUAD) { tx = u * u * p[0] + 2 * u * t * p[2] + t * t * p[4]; ty = u * u * p[1] + 2 * u * t * p[3] + t * t * p[5]; }
+                else { tx = u * u * u * p[0] + 3 * u * u * t * p[2] + 3 * u * t * t * p[4] + t * t * t * p[6]; ty = u * u * u * p[1] + 3 * u * u * t * p[3] + 3 * u * t * t * p[5] + t * t * t * p[7]; }
+                len += (float) Math.hypot(tx - cx, ty - cy);
+                cx = tx; cy = ty;
+                if (3 * (count + 1) > out.length) out = java.util.Arrays.copyOf(out, out.length * 2);
+                out[3 * count] = len; out[3 * count + 1] = cx; out[3 * count + 2] = cy; count++;
             }
+            if (verb == PathIterator.VERB_CLOSE) { cx = sx; cy = sy; }
         }
         if (count == 0) return new float[] { 0, 0, 0, 1, 0, 0 };
-        float[] length = new float[count];
-        for (int i = 1; i < count; i++)
-            length[i] = length[i - 1] + (jump[i] ? 0f : (float) Math.hypot(xy[2 * i] - xy[2 * i - 2], xy[2 * i + 1] - xy[2 * i - 1]));
-        float total = length[count - 1];
-        float[] out = new float[count * 3];
-        for (int i = 0; i < count; i++) {
-            out[3 * i] = total > 0 ? length[i] / total : (i == count - 1 ? 1f : 0f);
-            out[3 * i + 1] = xy[2 * i];
-            out[3 * i + 2] = xy[2 * i + 1];
-        }
-        return out;
+        if (count == 1) { out = java.util.Arrays.copyOf(out, 6); out[3] = 1; out[4] = out[1]; out[5] = out[2]; return out; }
+        float[] r = java.util.Arrays.copyOf(out, 3 * count);
+        for (int i = 0; i < count; i++) r[3 * i] = len > 0 ? r[3 * i] / len : (i == count - 1 ? 1 : 0);
+        return r;
     }
     /** Its segments as they are drawn (PathIterator). */
     public PathIterator getPathIterator() { return new PathIterator(this); }

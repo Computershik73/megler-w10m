@@ -140,12 +140,33 @@ public final class ContextImpl extends Context {
     }
     @Override public SharedPreferences getSharedPreferences(String name, int mode) {
         if (name == null) name = "null";
+        return getSharedPreferences(getSharedPreferencesPath(name), mode);
+    }
+    /* The preferences of a file, as Android's ContextImpl gives them: one object a file, whichever way it is asked for (by name
+       or by file). Some 7 apps' logs of 2026-11-23 (YouTube ReVanced, Aurora Store, Yandex Maps) asked by file and had null. */
+    @Override public SharedPreferences getSharedPreferences(File file, int mode) {
         synchronized (sPrefs) {
-            String key = getDataDir().getPath() + "/" + name;
+            String key = file.getAbsolutePath();
             SharedPreferences p = sPrefs.get(key);
-            if (p == null) { p = new android.content.MeglerSharedPreferences(new File(dir("shared_prefs"), name + ".xml")); sPrefs.put(key, p); }
+            if (p == null) {
+                File parent = file.getParentFile();
+                if (parent != null) parent.mkdirs();
+                p = new android.content.MeglerSharedPreferences(file);
+                sPrefs.put(key, p);
+            }
             return p;
         }
+    }
+    @Override public File getSharedPreferencesPath(String name) { return new File(dir("shared_prefs"), name + ".xml"); }
+    /* The app's attribution source, as Android's ContextImpl has one (never null): the app's uid and process, its package and
+       this context's attribution tag. Chrome, Play Store and Google's libraries in 47 other apps' logs asked for it as they
+       started and had null (2026-11-23). */
+    @Override public AttributionSource getAttributionSource() { return attributionOf(this); }
+    /** The attribution source of a context of the app's process: Megler's package contexts (MicroG's, Gsf's) are another
+     *  package's, with their own package and tag, as Android's ContextImpl for another package has its own. */
+    static AttributionSource attributionOf(Context c) {
+        return new AttributionSource.Builder(android.os.Process.myUid()).setPid(android.os.Process.myPid())
+                .setPackageName(c.getOpPackageName()).setAttributionTag(c.getAttributionTag()).build();
     }
     @Override public void startActivity(Intent i) { AppRunner.startActivity(this, i, -1, null); }
     @Override public void sendBroadcast(Intent i) { Broadcasts.send(this, i); }

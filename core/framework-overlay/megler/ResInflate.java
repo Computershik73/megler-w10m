@@ -164,6 +164,13 @@ public final class ResInflate {
             return element(r, p, t);
         } catch (RuntimeException e) { throw e; } catch (Exception e) { Resources.NotFoundException n = new Resources.NotFoundException(p.getPositionDescription() + ": " + e); n.initCause(e); throw n; }
     }
+    /** The drawable of the element the parser is already on, as Drawable.createFromXmlInner gives it (the inflater of a
+     *  drawable that holds others, AndroidX's AnimatedStateListDrawableCompat and Material's, call it for each child). */
+    public static Drawable inner(Resources r, XmlPullParser p, Resources.Theme t) {
+        try {
+            return element(r, p, t);
+        } catch (RuntimeException e) { throw e; } catch (Exception e) { Resources.NotFoundException n = new Resources.NotFoundException(p.getPositionDescription() + ": " + e); n.initCause(e); throw n; }
+    }
     /** The drawable of the element the parser is on (consumes it). */
     static Drawable element(Resources r, XmlPullParser p, Resources.Theme t) throws Exception {
         String name = p.getName();
