@@ -379,6 +379,7 @@ public class Main extends Activity {
         battery();
         phoneEvents();
         connectivity();
+        networkChanges();
         dnsServers();
         systemLibs();
         apacheHttpLegacy();
@@ -3416,6 +3417,133 @@ public class Main extends Activity {
             public void onCallStateChanged(int state, String number) { Log.i("DataTest", "call-listener " + state + " " + number); }
         }, android.telephony.PhoneStateListener.LISTEN_CALL_STATE);
         Log.i("DataTest", "phone-ready token=" + token);
+    }
+
+    /** A network's netId, from its handle (getNetId is hidden in the SDK's android.jar). */
+    private static int netId(android.net.Network n) { return (int) (n.getNetworkHandle() >>> 32); }
+
+    /** WifiManager.getCurrentNetwork, Android 12's, by reflection (the SDK's android.jar is Android 10's). */
+    private static Object currentNetwork(android.net.wifi.WifiManager wifi) {
+        try { return android.net.wifi.WifiManager.class.getMethod("getCurrentNetwork").invoke(wifi); } catch (Exception e) { return e; }
+    }
+
+    /** The network as a line: its netId, transport and the capabilities that change, or "none". */
+    private static String describe(android.net.Network n, android.net.NetworkCapabilities c) {
+        if (n == null) return "none";
+        if (c == null) return netId(n) + " no-capabilities";
+        String over = c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ? "wifi" : c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular"
+                    : c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ? "ethernet" : "other";
+        return netId(n) + " " + over + " internet=" + c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+               + " validated=" + c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+               + " portal=" + c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+               + " unmetered=" + c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+               + " roaming=" + !c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING);
+    }
+
+    /**
+     * The phone's network as ConnectivityManager tells it (megler.Connectivity). First as it is when the shell says nothing, which
+     * is how the tests run: the Internet over Wi-Fi, not metered, a network of each kind a phone has, NetworkRequests matched against
+     * it. Then callbacks and a receiver that stay, for what the test's C side does to the network once the steps are through
+     * (megler_set_network, after "net-ready"): the default network's callback, a callback of unmetered networks (an app that
+     * downloads on Wi-Fi alone), a request made when the network went with a timeout and one without, and CONNECTIVITY_ACTION.
+     * Each hears its news as a line, with what ConnectivityManager, WifiManager and TelephonyManager say at that moment; and
+     * whether it came where it should, a callback on the connectivity thread and a broadcast on the main thread.
+     */
+    private void networkChanges() {
+        final android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        final android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        final android.telephony.TelephonyManager phone = (android.telephony.TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+        step("network-state", () -> {
+            android.net.Network active = cm.getActiveNetwork();
+            android.net.NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;
+            android.net.NetworkInfo wifiInfo = cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_WIFI), mobile = cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_MOBILE);
+            android.net.Network stale = active != null ? android.net.Network.fromNetworkHandle(((long) (netId(active) + 7) << 32) | 0xcafed00dL) : null;
+            android.net.NetworkRequest cellular = new android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_CELLULAR).build();
+            android.net.NetworkCapabilities built = new android.net.NetworkCapabilities(caps);
+            detail = describe(active, caps) + " wifi=" + wifiInfo + " mobile=" + mobile + " metered=" + cm.isActiveNetworkMetered() + " all=" + cm.getAllNetworks().length
+                     + " supplicant=" + wifi.getConnectionInfo().getSupplicantState() + " current=" + currentNetwork(wifi) + " caps=" + caps;
+            return active != null && active.equals(cm.getAllNetworks()[0]) && caps != null && describe(active, caps).endsWith(" wifi internet=true validated=true portal=false unmetered=true roaming=false")
+                    && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    && !cm.isActiveNetworkMetered() && cm.getActiveNetworkInfo() != null && cm.getActiveNetworkInfo().isConnected()
+                    && wifiInfo != null && wifiInfo.isConnected() && mobile != null && !mobile.isConnected() && mobile.isAvailable()
+                    && cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_ETHERNET) == null && cm.getNetworkCapabilities(stale) == null && cm.getNetworkInfo(stale) == null
+                    && cm.getLinkProperties(stale) == null && cm.getLinkProperties(active) != null
+                    && cellular.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && built.equals(caps) && built.hashCode() == caps.hashCode() && caps.toString().contains("Transports: WIFI")
+                    && wifi.getConnectionInfo().getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED && active.equals(currentNetwork(wifi))
+                    && phone.getDataState() == android.telephony.TelephonyManager.DATA_DISCONNECTED;
+        });
+        /* A request this network cannot satisfy (the cellular network's) is unavailable at once: Megler brings up no other. */
+        final java.util.concurrent.CountDownLatch unavailable = new java.util.concurrent.CountDownLatch(1);
+        android.net.ConnectivityManager.NetworkCallback unsatisfied = new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onUnavailable() { unavailable.countDown(); }
+            @Override public void onAvailable(android.net.Network n) { Log.i("DataTest", "net-cellular-request available FAILED " + n); }
+        };
+        step("network-request-unsatisfied", () -> {
+            cm.requestNetwork(new android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_CELLULAR).build(), unsatisfied);
+            return unavailable.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        });
+        final String connectivityThread = "ConnectivityThread";
+        cm.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+            private boolean requested;
+
+            private String where() { return Thread.currentThread().getName().equals(connectivityThread) ? "" : " OFF THE CONNECTIVITY THREAD"; }
+
+            @Override public void onAvailable(android.net.Network n) {
+                android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+                Log.i("DataTest", "net-default available" + where() + " " + describe(n, cm.getNetworkCapabilities(n)) + " active=" + n.equals(cm.getActiveNetwork())
+                      + " info=" + (info == null ? "null" : info.getTypeName() + "/" + info.isConnected()) + " metered=" + cm.isActiveNetworkMetered()
+                      + " supplicant=" + wifi.getConnectionInfo().getSupplicantState() + " data=" + phone.getDataState());
+            }
+
+            @Override public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities c) {
+                Log.i("DataTest", "net-default caps" + where() + " " + describe(n, c));
+            }
+
+            @Override public void onLost(android.net.Network n) {
+                Log.i("DataTest", "net-default lost" + where() + " " + netId(n) + " active=" + cm.getActiveNetwork() + " info=" + cm.getActiveNetworkInfo()
+                      + " metered=" + cm.isActiveNetworkMetered() + " all=" + cm.getAllNetworks().length + " caps=" + cm.getNetworkCapabilities(n)
+                      + " wifi=" + cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_WIFI).isConnected() + " supplicant=" + wifi.getConnectionInfo().getSupplicantState()
+                      + "/" + wifi.getConnectionInfo().getNetworkId() + " current=" + currentNetwork(wifi));
+                if (requested) return;
+                requested = true;
+                /* With no network, a request waits for one: with a timeout it is unavailable when that passes, without one it is told the next network. */
+                android.net.NetworkRequest internet = new android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+                cm.requestNetwork(internet, new android.net.ConnectivityManager.NetworkCallback() {
+                    @Override public void onUnavailable() { Log.i("DataTest", "net-timed-request unavailable" + where()); }
+                    @Override public void onAvailable(android.net.Network n) { Log.i("DataTest", "net-timed-request available FAILED " + n); }
+                }, 1500);
+                cm.requestNetwork(internet, new android.net.ConnectivityManager.NetworkCallback() {
+                    @Override public void onUnavailable() { Log.i("DataTest", "net-waiting-request unavailable FAILED"); }
+                    @Override public void onAvailable(android.net.Network n) { Log.i("DataTest", "net-waiting-request available" + where() + " " + describe(n, cm.getNetworkCapabilities(n))); }
+                });
+            }
+        });
+        cm.registerNetworkCallback(new android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED).build(),
+                                   new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(android.net.Network n) { Log.i("DataTest", "net-unmetered available " + netId(n)); }
+            @Override public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities c) { Log.i("DataTest", "net-unmetered caps " + describe(n, c)); }
+            @Override public void onLost(android.net.Network n) { Log.i("DataTest", "net-unmetered lost " + netId(n)); }
+        });
+        registerReceiver(new android.content.BroadcastReceiver() {
+            private int heard;
+
+            @Override public void onReceive(Context context, android.content.Intent intent) {
+                android.net.NetworkInfo info = intent.getParcelableExtra(android.net.ConnectivityManager.EXTRA_NETWORK_INFO);
+                String where = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? "" : " OFF THE MAIN THREAD";
+                Log.i("DataTest", "net-broadcast " + (++heard) + where + " " + (info == null ? "null" : info.getTypeName() + "/" + info.isConnected())
+                      + " type=" + intent.getIntExtra(android.net.ConnectivityManager.EXTRA_NETWORK_TYPE, -2)
+                      + " noConnectivity=" + intent.getBooleanExtra(android.net.ConnectivityManager.EXTRA_NO_CONNECTIVITY, false)
+                      + " failover=" + intent.getBooleanExtra(android.net.ConnectivityManager.EXTRA_IS_FAILOVER, false));
+            }
+        }, new android.content.IntentFilter(android.net.ConnectivityManager.CONNECTIVITY_ACTION));
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context context, android.content.Intent intent) {
+                android.net.NetworkInfo info = intent.getParcelableExtra(android.net.wifi.WifiManager.EXTRA_NETWORK_INFO);
+                Log.i("DataTest", "net-wifi-broadcast " + (info == null ? "null" : info.getTypeName() + "/" + info.isConnected()));
+            }
+        }, new android.content.IntentFilter(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION));
+        Log.i("DataTest", "net-ready");
     }
 
     /**

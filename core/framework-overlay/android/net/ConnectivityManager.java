@@ -8,8 +8,12 @@
 // And setAirplaneMode, Android's ConnectivityService's (later Settings call it; Android 9's writes airplane_mode_on itself):
 // the phone's airplane mode as Megler can make it (megler.PhoneSettings: the switch every app's, the Wi-Fi and Bluetooth
 // radios off as it is written, the broadcast); it did nothing.
+// And above all in the network it tells of: the phone's own, as the shell watches it (megler.Connectivity, which says how
+// Android 9 and 14 tell it and why), where the original's was always connected over Wi-Fi -- an app learnt nothing of a phone
+// with no network, or one on cellular data. Its callbacks are told as the network changes, and its NetworkRequests matched
+// against the network there is; isNetworkTypeMobile, isNetworkTypeWifi and getNetworkTypeName are Android's.
 package android.net;
-/** The network as the app sees it: always connected, over Wi-Fi (the phone's network is not watched). */
+/** The network as the app sees it: the phone's, as the shell says it (megler.Connectivity). */
 public class ConnectivityManager {
     public static final int TYPE_NONE = -1, TYPE_MOBILE = 0, TYPE_WIFI = 1, TYPE_ETHERNET = 9, TYPE_VPN = 17, RESTRICT_BACKGROUND_STATUS_DISABLED = 1;
     public static final String CONNECTIVITY_ACTION = "android.net.conn.CONNECTIVITY_CHANGE", EXTRA_NO_CONNECTIVITY = "noConnectivity", EXTRA_NETWORK_INFO = "networkInfo";
@@ -31,41 +35,37 @@ public class ConnectivityManager {
         // ---- end of generated members (NetworkCallback)
     }
     public interface OnNetworkActiveListener { void onNetworkActive(); }
-    private static final Network sNet = new Network();
-    public NetworkInfo getActiveNetworkInfo() { return new NetworkInfo(); }
-    public NetworkInfo getNetworkInfo(int type) { return type == TYPE_WIFI ? new NetworkInfo() : null; }
-    public NetworkInfo getNetworkInfo(Network n) { return new NetworkInfo(); }
-    public NetworkInfo[] getAllNetworkInfo() { return new NetworkInfo[] { new NetworkInfo() }; }
-    public Network getActiveNetwork() { return sNet; }
-    public Network[] getAllNetworks() { return new Network[] { sNet }; }
-    public NetworkCapabilities getNetworkCapabilities(Network n) { return new NetworkCapabilities(); }
-    public LinkProperties getLinkProperties(Network n) { return new LinkProperties(); }
-    public boolean isActiveNetworkMetered() { return false; }
-    public boolean isDefaultNetworkActive() { return true; }
+    /* The network there is, or none: the core's, as the shell said it. */
+    private static megler.Connectivity.State now() { return megler.Connectivity.now(); }
+    public NetworkInfo getActiveNetworkInfo() { return now().info(); }
+    public NetworkInfo getNetworkInfo(int type) { return megler.Connectivity.infoOfType(type); }
+    public NetworkInfo getNetworkInfo(Network n) { megler.Connectivity.State s = now(); return s.is(n) ? s.info() : null; }
+    /* Android 9's: one for each type the phone has, connected or not (Wi-Fi and the mobile network; Ethernet while it is the network). */
+    public NetworkInfo[] getAllNetworkInfo() {
+        java.util.ArrayList<NetworkInfo> all = new java.util.ArrayList<>();
+        for (int type : new int[] { TYPE_MOBILE, TYPE_WIFI, TYPE_ETHERNET }) { NetworkInfo i = getNetworkInfo(type); if (i != null) all.add(i); }
+        return all.toArray(new NetworkInfo[0]);
+    }
+    public Network getActiveNetwork() { return now().network(); }
+    public Network[] getAllNetworks() { Network n = now().network(); return n != null ? new Network[] { n } : new Network[0]; }
+    /* Of a network that is there; null for one that went, as Android's. */
+    public NetworkCapabilities getNetworkCapabilities(Network n) { megler.Connectivity.State s = now(); return s.is(n) ? s.capabilities() : null; }
+    public LinkProperties getLinkProperties(Network n) { return now().is(n) ? new LinkProperties() : null; }
+    /* With no network, metered: Android's "most conservative value". */
+    public boolean isActiveNetworkMetered() { megler.Connectivity.State s = now(); return !s.connected() || s.metered; }
+    public boolean isDefaultNetworkActive() { return now().connected(); }
     public int getRestrictBackgroundStatus() { return RESTRICT_BACKGROUND_STATUS_DISABLED; }
     public boolean bindProcessToNetwork(Network n) { return true; }
     public Network getBoundNetworkForProcess() { return null; }
-    /* as Android: callbacks come on the connectivity thread unless the app gives a handler (the main thread may be busy for a
-       long while at start-up, and WorkManager gives up on a constraint whose callback is a second late) */
-    private static android.os.Handler sThread;
-    private static synchronized android.os.Handler connectivityThread() {
-        if (sThread == null) { android.os.HandlerThread t = new android.os.HandlerThread("ConnectivityThread"); t.start(); sThread = new android.os.Handler(t.getLooper()); }
-        return sThread;
-    }
-    private void announce(NetworkRequest r, NetworkCallback cb, android.os.Handler h) {
-        if (r != null && !r.canBeSatisfiedBy(new NetworkCapabilities())) { (h != null ? h : connectivityThread()).post(cb::onUnavailable); return; }
-        (h != null ? h : connectivityThread()).post(() -> { cb.onAvailable(sNet); cb.onCapabilitiesChanged(sNet, new NetworkCapabilities()); cb.onLinkPropertiesChanged(sNet, new LinkProperties()); cb.onBlockedStatusChanged(sNet, false); });
-    }
-    private void announce(NetworkCallback cb) { announce(null, cb, null); }
-    public void registerNetworkCallback(NetworkRequest r, NetworkCallback cb) { announce(r, cb, null); }
-    public void registerNetworkCallback(NetworkRequest r, NetworkCallback cb, android.os.Handler h) { announce(r, cb, h); }
-    public void registerDefaultNetworkCallback(NetworkCallback cb) { announce(null, cb, null); }
-    public void registerDefaultNetworkCallback(NetworkCallback cb, android.os.Handler h) { announce(null, cb, h); }
-    public void requestNetwork(NetworkRequest r, NetworkCallback cb) { announce(r, cb, null); }
-    public void requestNetwork(NetworkRequest r, NetworkCallback cb, int timeout) { announce(r, cb, null); }
-    /* Android 12's, which Google Play services' network location follows the network by (NetworkConnectionMonitor): as the others, where it did nothing. */
-    public void registerBestMatchingNetworkCallback(NetworkRequest r, NetworkCallback cb, android.os.Handler h) { announce(r, cb, h); }
-    public void unregisterNetworkCallback(NetworkCallback cb) {}
+    public void registerNetworkCallback(NetworkRequest r, NetworkCallback cb) { megler.Connectivity.register(r, cb, null, megler.Connectivity.LISTEN, 0); }
+    public void registerNetworkCallback(NetworkRequest r, NetworkCallback cb, android.os.Handler h) { megler.Connectivity.register(r, cb, h, megler.Connectivity.LISTEN, 0); }
+    public void registerDefaultNetworkCallback(NetworkCallback cb) { megler.Connectivity.register(null, cb, null, megler.Connectivity.TRACK_DEFAULT, 0); }
+    public void registerDefaultNetworkCallback(NetworkCallback cb, android.os.Handler h) { megler.Connectivity.register(null, cb, h, megler.Connectivity.TRACK_DEFAULT, 0); }
+    public void requestNetwork(NetworkRequest r, NetworkCallback cb) { megler.Connectivity.register(r, cb, null, megler.Connectivity.REQUEST, 0); }
+    public void requestNetwork(NetworkRequest r, NetworkCallback cb, int timeout) { megler.Connectivity.register(r, cb, null, megler.Connectivity.REQUEST, timeout); }
+    /* Android 12's, which Google Play services' network location follows the network by (NetworkConnectionMonitor). */
+    public void registerBestMatchingNetworkCallback(NetworkRequest r, NetworkCallback cb, android.os.Handler h) { megler.Connectivity.register(r, cb, h, megler.Connectivity.LISTEN_FOR_BEST, 0); }
+    public void unregisterNetworkCallback(NetworkCallback cb) { megler.Connectivity.unregister(cb); }
     public void addDefaultNetworkActiveListener(OnNetworkActiveListener l) {}
     public void removeDefaultNetworkActiveListener(OnNetworkActiveListener l) {}
     public static boolean isNetworkTypeValid(int t) { return t >= 0; }
@@ -206,10 +206,25 @@ public class ConnectivityManager {
     }
     public static java.lang.String getCallbackName(int p0) { return null; }
     public static android.util.Range getIpSecNetIdRange() { return null; }
-    public static java.lang.String getNetworkTypeName(int p0) { return null; }
+    /* Android's names of the legacy types. */
+    public static java.lang.String getNetworkTypeName(int p0) {
+        switch (p0) {
+            case TYPE_NONE: return "NONE"; case TYPE_MOBILE: return "MOBILE"; case TYPE_WIFI: return "WIFI"; case TYPE_MOBILE_MMS: return "MOBILE_MMS";
+            case TYPE_MOBILE_SUPL: return "MOBILE_SUPL"; case TYPE_MOBILE_DUN: return "MOBILE_DUN"; case TYPE_MOBILE_HIPRI: return "MOBILE_HIPRI"; case TYPE_WIMAX: return "WIMAX";
+            case TYPE_BLUETOOTH: return "BLUETOOTH"; case TYPE_DUMMY: return "DUMMY"; case TYPE_ETHERNET: return "ETHERNET"; case TYPE_MOBILE_FOTA: return "MOBILE_FOTA";
+            case TYPE_MOBILE_IMS: return "MOBILE_IMS"; case TYPE_MOBILE_CBS: return "MOBILE_CBS"; case TYPE_WIFI_P2P: return "WIFI_P2P"; case TYPE_MOBILE_IA: return "MOBILE_IA";
+            case TYPE_MOBILE_EMERGENCY: return "MOBILE_EMERGENCY"; case TYPE_PROXY: return "PROXY"; case TYPE_VPN: return "VPN"; default: return Integer.toString(p0);
+        }
+    }
     public static android.net.Network getProcessDefaultNetwork() { return null; }
-    public static boolean isNetworkTypeMobile(int p0) { return false; }
-    public static boolean isNetworkTypeWifi(int p0) { return false; }
+    public static boolean isNetworkTypeMobile(int p0) {
+        switch (p0) {
+            case TYPE_MOBILE: case TYPE_MOBILE_MMS: case TYPE_MOBILE_SUPL: case TYPE_MOBILE_DUN: case TYPE_MOBILE_HIPRI: case TYPE_MOBILE_FOTA: case TYPE_MOBILE_IMS:
+            case TYPE_MOBILE_CBS: case TYPE_MOBILE_IA: case TYPE_MOBILE_EMERGENCY: return true;
+            default: return false;
+        }
+    }
+    public static boolean isNetworkTypeWifi(int p0) { return p0 == TYPE_WIFI || p0 == TYPE_WIFI_P2P; }
     public static android.net.NetworkCapabilities networkCapabilitiesForType(int p0) { return null; }
     public static boolean setProcessDefaultNetwork(android.net.Network p0) { return false; }
     public static boolean setProcessDefaultNetworkForHostResolution(android.net.Network p0) { return false; }
@@ -277,10 +292,10 @@ public class ConnectivityManager {
     public boolean isNetworkSupported(int p0) { return false; }
     public boolean isTetheringSupported() { return false; }
     public boolean isUidNetworkingBlocked(int p0, boolean p1) { return false; }
-    public void registerDefaultNetworkCallbackForUid(int p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2) { announce(null, p1, p2); }
+    public void registerDefaultNetworkCallbackForUid(int p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2) { megler.Connectivity.register(null, p1, p2, megler.Connectivity.TRACK_DEFAULT, 0); }
     public void registerNetworkCallback(android.net.NetworkRequest p0, android.app.PendingIntent p1) {}
     public void registerQuicConnectionClosePayload(android.os.ParcelFileDescriptor p0, byte[] p1) {}
-    public void registerSystemDefaultNetworkCallback(android.net.ConnectivityManager.NetworkCallback p0, android.os.Handler p1) {}
+    public void registerSystemDefaultNetworkCallback(android.net.ConnectivityManager.NetworkCallback p0, android.os.Handler p1) { megler.Connectivity.register(null, p0, p1, megler.Connectivity.TRACK_DEFAULT, 0); }
     public void registerTetheringEventCallback(java.util.concurrent.Executor p0, android.net.ConnectivityManager.OnTetheringEventCallback p1) {}
     public void releaseNetworkRequest(android.app.PendingIntent p0) {}
     public void removeUidFromMeteredNetworkAllowList(int p0) {}
@@ -291,10 +306,10 @@ public class ConnectivityManager {
     public void reportNetworkConnectivity(android.net.Network p0, boolean p1) {}
     public void requestBackgroundNetwork(android.net.NetworkRequest p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2) {}
     public boolean requestBandwidthUpdate(android.net.Network p0) { return false; }
-    public void requestNetwork(android.net.NetworkRequest p0, int p1, int p2, android.os.Handler p3, android.net.ConnectivityManager.NetworkCallback p4) { announce(p0, p4, p3); }
+    public void requestNetwork(android.net.NetworkRequest p0, int p1, int p2, android.os.Handler p3, android.net.ConnectivityManager.NetworkCallback p4) { megler.Connectivity.register(p0, p4, p3, megler.Connectivity.REQUEST, p1); }
     public void requestNetwork(android.net.NetworkRequest p0, android.app.PendingIntent p1) {}
-    public void requestNetwork(android.net.NetworkRequest p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2) { announce(p0, p1, p2); }
-    public void requestNetwork(android.net.NetworkRequest p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2, int p3) { announce(p0, p1, p2); }
+    public void requestNetwork(android.net.NetworkRequest p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2) { megler.Connectivity.register(p0, p1, p2, megler.Connectivity.REQUEST, 0); }
+    public void requestNetwork(android.net.NetworkRequest p0, android.net.ConnectivityManager.NetworkCallback p1, android.os.Handler p2, int p3) { megler.Connectivity.register(p0, p1, p2, megler.Connectivity.REQUEST, p3); }
     public boolean requestRouteToHost(int p0, int p1) { return false; }
     public boolean requestRouteToHostAddress(int p0, java.net.InetAddress p1) { return false; }
     public void reserveNetwork(android.net.NetworkRequest p0, android.os.Handler p1, android.net.ConnectivityManager.NetworkCallback p2) {}

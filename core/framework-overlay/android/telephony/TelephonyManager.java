@@ -3,6 +3,8 @@
 // own Settings (AOSP 9, which Megler's package carries) asks it so: Network & internet and About phone ask it for the SIM, and ended on the null.
 // And in getDefault(), Android's hidden other way to it: the application's, where it said null. Android's Settings' SIM cards
 // (SimSettings, made with the screen) asked it the phone's SIM slots and ended there.
+// And in getDataState: DATA_CONNECTED while the phone's network is the cellular one (megler.Connectivity), where it said
+// DATA_DISCONNECTED always.
 // Everything else is the original's.
 package android.telephony;
 /**
@@ -47,7 +49,7 @@ public class TelephonyManager {
     public int getNetworkType() { try { return simReady() ? Integer.parseInt(sim()[3]) : NETWORK_TYPE_UNKNOWN; } catch (NumberFormatException e) { return NETWORK_TYPE_UNKNOWN; } }
     public int getDataNetworkType() { return getNetworkType(); }
     /* The call state megler.Phone last told (a call of the phone's history that came in rings, and is idle again). */
-    public int getCallState() { return megler.Phone.callState(); } public int getDataState() { return DATA_DISCONNECTED; } public boolean isNetworkRoaming() { return simReady() && "1".equals(sim()[4]); }
+    public int getCallState() { return megler.Phone.callState(); } public int getDataState() { megler.Connectivity.State s = megler.Connectivity.now(); return s.connected() && s.transport == megler.Connectivity.CELLULAR ? DATA_CONNECTED : DATA_DISCONNECTED; } public boolean isNetworkRoaming() { return simReady() && "1".equals(sim()[4]); }
     public String getLine1Number() { return null; } public String getDeviceId() { return null; } public String getImei() { return null; } public String getSubscriberId() { return null; }
     public boolean isVoiceCapable() { return true; } public boolean isSmsCapable() { return true; } public boolean hasCarrierPrivileges() { return false; }
     public int getPhoneCount() { return 1; } public int getActiveModemCount() { return 1; } public void listen(PhoneStateListener l, int events) { megler.Phone.listen(l, null, (events & PhoneStateListener.LISTEN_CALL_STATE) != 0); }
