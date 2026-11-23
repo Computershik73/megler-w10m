@@ -4848,6 +4848,8 @@ static int run_data(void)
                                          /* And a context's attribution source and its preferences by file (Google's libraries,
                                             Chrome, Play Store). */
                                          "attribution-source",
+                                         /* And icons of bytes, files and content URIs (AndroidX's IconCompat). */
+                                         "icon-kinds",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

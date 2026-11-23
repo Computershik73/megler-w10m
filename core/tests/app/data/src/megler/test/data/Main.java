@@ -2638,6 +2638,7 @@ public class Main extends Activity {
         regionMembers();
         deviceContext();
         attributionSource();
+        iconKinds();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14127,6 +14128,40 @@ public class Main extends Activity {
             detail = "source " + src + ", resolver's " + resolver + ", built uid " + builtUid + ", path " + path + ", same preferences " + (byFile == byName);
             return src != null && getPackageName().equals(pkg) && uid == android.os.Process.myUid() && src.equals(resolver) && builtUid == 1234 &&
                    path != null && path.getName().equals("attribution.xml") && byFile == byName;
+        });
+    }
+
+    /*
+     * Icons of bytes, of a file and of content URIs, with their types and getters, and the drawables of the first two: AndroidX's
+     * IconCompat.toIcon makes them so. A bitmap's getter of an icon of bytes is an IllegalStateException, as Android's.
+     */
+    private void iconKinds() {
+        step("icon-kinds", () -> {
+            android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(6, 4, android.graphics.Bitmap.Config.ARGB_8888);
+            bm.eraseColor(0xFFFF0000);
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+            byte[] bytes = png.toByteArray();
+            android.graphics.drawable.Icon data = android.graphics.drawable.Icon.createWithData(bytes, 0, bytes.length);
+            android.graphics.drawable.Drawable fromData = data == null ? null : data.loadDrawable(this);
+            File file = new File(getCacheDir(), "icon.png");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write(bytes); }
+            android.graphics.drawable.Icon path = android.graphics.drawable.Icon.createWithFilePath(file.getPath());
+            android.graphics.drawable.Drawable fromFile = path == null ? null : path.loadDrawable(this);
+            android.graphics.drawable.Icon uri = android.graphics.drawable.Icon.createWithContentUri("content://megler.test/icon");
+            // (Android 11's)
+            Object adaptive = android.graphics.drawable.Icon.class.getMethod("createWithAdaptiveBitmapContentUri", android.net.Uri.class)
+                    .invoke(null, android.net.Uri.parse("content://megler.test/adaptive"));
+            boolean refused = false;
+            try { android.graphics.drawable.Icon.class.getMethod("getBitmap").invoke(data); }
+            catch (java.lang.reflect.InvocationTargetException e) { refused = e.getCause() instanceof IllegalStateException; }
+            int dataWidth = fromData instanceof android.graphics.drawable.BitmapDrawable ? ((android.graphics.drawable.BitmapDrawable) fromData).getBitmap().getWidth() : -1;
+            int fileHeight = fromFile instanceof android.graphics.drawable.BitmapDrawable ? ((android.graphics.drawable.BitmapDrawable) fromFile).getBitmap().getHeight() : -1;
+            detail = "data " + data + " width " + dataWidth + ", file " + path + " height " + fileHeight + ", uri " + uri + ", adaptive " + adaptive +
+                     ", bitmap of data refused " + refused;
+            return data != null && data.getType() == android.graphics.drawable.Icon.TYPE_DATA && (Integer) android.graphics.drawable.Icon.class.getMethod("getDataLength").invoke(data) == bytes.length && dataWidth == 6 &&
+                   fileHeight == 4 && uri != null && uri.getType() == android.graphics.drawable.Icon.TYPE_URI &&
+                   "content://megler.test/icon".equals(uri.getUri().toString()) && adaptive != null && ((android.graphics.drawable.Icon) adaptive).getType() == 6 && refused;
         });
     }
 
