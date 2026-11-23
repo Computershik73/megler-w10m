@@ -2646,6 +2646,7 @@ public class Main extends Activity {
         pathAnimators();
         drawableXmlInner();
         pendingActivities();
+        intentMembers();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14309,6 +14310,19 @@ public class Main extends Activity {
             android.app.PendingIntent pi = android.app.PendingIntent.getActivities(this, 11, stack, android.app.PendingIntent.FLAG_IMMUTABLE, null);
             detail = "pending intent " + pi;
             return pi != null;
+        });
+    }
+
+    /* Intent.normalizeMimeType, toURI and the typed array extra of Android 13 (by reflection). */
+    private void intentMembers() {
+        step("intent-members", () -> {
+            android.content.Intent i = new android.content.Intent("megler.test.ACTION");
+            i.putExtra("rects", new android.graphics.Rect[] { new android.graphics.Rect(1, 2, 3, 4) });
+            Object[] rects = (Object[]) android.content.Intent.class.getMethod("getParcelableArrayExtra", String.class, Class.class).invoke(i, "rects", android.graphics.Rect.class);
+            String mime = android.content.Intent.normalizeMimeType(" Text/HTML; charset=UTF-8");
+            @SuppressWarnings("deprecation") String uri = i.toURI();
+            detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects);
+            return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0]);
         });
     }
 
