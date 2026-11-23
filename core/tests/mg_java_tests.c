@@ -4842,6 +4842,9 @@ static int run_data(void)
                                          /* And Region's outline path, obtain, two-operand op, quickReject and translate (Messenger's
                                             call screen). */
                                          "region-members",
+                                         /* And a device context through a wrapper, with the camera service (CameraX, Sberbank's QR
+                                            scanner). */
+                                         "device-context",
                                          /* And the window's system UI flags and bars' appearance given again as they are, from a
                                             view's insets listener: nothing changes (the line system-ui-same below). */
                                          "system-ui-same",

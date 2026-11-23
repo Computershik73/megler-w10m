@@ -2636,6 +2636,7 @@ public class Main extends Activity {
         fragmentResult();
         mathUtils();
         regionMembers();
+        deviceContext();
         systemUiSame();
         secondPass();
         visibleRectTransformed();
@@ -14085,6 +14086,21 @@ public class Main extends Activity {
                    obtained != null && obtained.getBounds().equals(new android.graphics.Rect(10, 20, 110, 70)) && overlap &&
                    both.getBounds().equals(new android.graphics.Rect(10, 20, 50, 50)) && region.quickReject(200, 200, 300, 300) &&
                    !region.quickReject(0, 0, 50, 50) && moved.getBounds().equals(new android.graphics.Rect(15, 25, 115, 75));
+        });
+    }
+
+    /*
+     * Context.createDeviceContext and getDeviceId through a ContextWrapper (an activity), as Android's: a context of the phone's
+     * own device with the camera service, never null -- CameraX takes its camera service so (Sberbank's QR scanner).
+     */
+    private void deviceContext() {
+        step("device-context", () -> {
+            Object device = android.content.Context.class.getMethod("createDeviceContext", int.class).invoke(this, 0);
+            int id = (Integer) android.content.Context.class.getMethod("getDeviceId").invoke(this);
+            Object camera = device == null ? null : ((android.content.Context) device).getSystemService(CAMERA_SERVICE);
+            detail = "device context " + (device == null ? "null" : device.getClass().getName()) + ", id " + id + ", camera service " +
+                     (camera == null ? "null" : camera.getClass().getName());
+            return device != null && id == 0 && camera != null;
         });
     }
 

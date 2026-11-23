@@ -67,6 +67,11 @@ public class ContextWrapper extends Context {
     @Override public int checkPermission(String p, int pid, int uid) { return b().checkPermission(p, pid, uid); }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException { return b().createPackageContext(pkg, flags); }
     @Override public Context createConfigurationContext(Configuration c) { return b().createConfigurationContext(c); }
+    /* As Android's, the base's: a context of the device (the phone's own, 0, here). The stub answered null, and CameraX (1.4),
+       which takes the camera service from a device context, said it could not connect to the camera: Sberbank's QR scanner,
+       its permission granted (Megler 782, HP Elite x3). */
+    @Override public Context createDeviceContext(int deviceId) { return b().createDeviceContext(deviceId); }
+    @Override public int getDeviceId() { return b().getDeviceId(); }
     @Override public void registerComponentCallbacks(ComponentCallbacks c) { b().registerComponentCallbacks(c); }
     @Override public void unregisterComponentCallbacks(ComponentCallbacks c) { b().unregisterComponentCallbacks(c); }
     @Override public File getDatabasePath(String name) { return b().getDatabasePath(name); }
@@ -104,7 +109,6 @@ public class ContextWrapper extends Context {
         return this;
     }
     public android.content.Context createContextForSdkInSandbox(android.content.pm.ApplicationInfo p0, int p1) { return null; }
-    public android.content.Context createDeviceContext(int p0) { return null; }
     public android.content.Context createPackageContextAsUser(java.lang.String p0, int p1, android.os.UserHandle p2) {
         try { return createPackageContext(p0, p1); } catch (android.content.pm.PackageManager.NameNotFoundException e) { return null; }
     }
@@ -120,7 +124,6 @@ public class ContextWrapper extends Context {
     public android.view.autofill.AutofillManager.AutofillClient getAutofillClient() { return (android.view.autofill.AutofillManager.AutofillClient) megler.Fill.get(meglerFill, "AutofillClient"); }
     public android.content.ContentCaptureOptions getContentCaptureOptions() { return (android.content.ContentCaptureOptions) megler.Fill.get(meglerFill, "ContentCaptureOptions"); }
     public java.io.File getCrateDir(java.lang.String p0) { return null; }
-    public int getDeviceId() { return 0; }
     public android.view.Display getDisplayNoVerify() { return null; }
     public android.os.Handler getMainThreadHandler() { return null; }
     public int getNextAutofillId() { return 0; }
