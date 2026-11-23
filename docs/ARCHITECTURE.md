@@ -332,6 +332,14 @@ library as it is linked, with its own dynamic section, under the path
 `/proc/self/maps` gives it. Made once, when the executable is first asked for
 (the first library's constructors). The block init functions get begins with
 argc, and `/proc/self/stat` has the kernel's 52 fields (docs/NFC.md, "Mir Pay").
+The code that protection unpacks finds `r_debug` again another way, from the
+executable's file: `readlink("/proc/self/exe")`, that file opened and its ELF
+header and program headers read, `PT_DYNAMIC`'s distance from the first
+`PT_LOAD` added to the start of the file's first line in `/proc/self/maps`,
+and `DT_DEBUG` there. So `/system/bin/app_process32` (and `/proc/self/exe`,
+followed) is a file of its own whose bytes are the image's (`-rwxr-xr-x`,
+`bionic/mg_libc_io.c`, `synthetic`), and maps lists it, `r-xp` at offset 0,
+where the image is; `t_exe_file_walk` finds the list so.
 
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
