@@ -1064,6 +1064,14 @@ static MG_GLAPI void g_GenFramebuffers(i32 n, u32 *names)
     for (i = 0; i < n; i++)
         if (!(names[i] = new_name(2))) names[i] = (u32)mg_atomic_add(&g_next_name, 1);
 }
+static MG_GLAPI void g_DeleteFramebuffers(i32 n, const u32 *names)
+{
+    i32 i;
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < n; i++)
+        if (names[i] && names[i] < MAX_OBJECTS) S.framebuffers[names[i]].alive = false;
+    mg_lock_release(&g_lock);
+}
 static MG_GLAPI void g_FramebufferTexture2D(u32 target, u32 attachment, u32 textarget, u32 texture, i32 level)
 {
     i32 fb = t_ctx ? (target == GL_READ_FRAMEBUFFER ? t_ctx->read_fb : t_ctx->fb) : 0;
@@ -1071,6 +1079,16 @@ static MG_GLAPI void g_FramebufferTexture2D(u32 target, u32 attachment, u32 text
     if (fb > 0 && fb < MAX_OBJECTS) S.framebuffers[fb].texture = texture;
 }
 static MG_GLAPI u32 g_CheckFramebufferStatus(u32 target) { (void)target; return 0x8CD5; }   /* GL_FRAMEBUFFER_COMPLETE */
+/* A framebuffer object's colour attachment, as glGetFramebufferAttachmentParameteriv says it: GL_TEXTURE and its name, or GL_NONE. */
+static MG_GLAPI void g_GetFramebufferAttachmentParameteriv(u32 target, u32 attachment, u32 pname, i32 *v)
+{
+    i32 fb = t_ctx ? (target == GL_READ_FRAMEBUFFER ? t_ctx->read_fb : t_ctx->fb) : 0;
+    u32 t = fb > 0 && fb < MAX_OBJECTS && attachment == 0x8CE0 ? S.framebuffers[fb].texture : 0;
+    if (!v) return;
+    if (pname == 0x8CD0) *v = t ? 0x1702 : 0;       /* GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE: GL_TEXTURE, GL_NONE */
+    else if (pname == 0x8CD1) *v = (i32)t;          /* GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME */
+    else *v = 0;
+}
 /* The store of the colour texture of a framebuffer object, or NULL (none, or the window's). */
 static sb_store *fb_store(i32 fb)
 {
@@ -1369,6 +1387,9 @@ static MG_GLAPI void g_GetIntegerv(u32 name, i32 *v)
     case GL_CURRENT_PROGRAM: *v = (i32)t_ctx->program; break;
     case GL_ARRAY_BUFFER_BINDING: *v = (i32)t_ctx->array_buffer; break;
     case GL_TEXTURE_BINDING_2D: *v = (i32)t_ctx->texture; break;
+    /* (One unit, whichever is asked for: the stand-in binds a context's textures in one place.) */
+    case 0x8B4D: *v = 8; break;                     /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS */
+    case 0x84E0: *v = 0x84C0; break;                /* GL_ACTIVE_TEXTURE: GL_TEXTURE0 */
     default:
         if (!(g_complete && complete_integer(name, v))) *v = 0;
     }
@@ -1574,6 +1595,8 @@ void *mg_gl_standin(const char *name)
         { "glCompressedTexImage2D", (void *)g_CompressedTexImage2D }, { "glGetTexLevelParameterivANGLE", (void *)g_GetTexLevelParameteriv },
         { "eglDestroyImageKHR", (void *)e_DestroyImage }, { "glEGLImageTargetTexture2DOES", (void *)g_EGLImageTargetTexture2DOES },
         { "glGenFramebuffers", (void *)g_GenFramebuffers }, { "glFramebufferTexture2D", (void *)g_FramebufferTexture2D },
+        { "glGetFramebufferAttachmentParameteriv", (void *)g_GetFramebufferAttachmentParameteriv },
+        { "glDeleteFramebuffers", (void *)g_DeleteFramebuffers },
         { "glCheckFramebufferStatus", (void *)g_CheckFramebufferStatus }, { "glGetGraphicsResetStatusKHR", (void *)g_GetGraphicsResetStatusKHR },
     };
     size_t i;

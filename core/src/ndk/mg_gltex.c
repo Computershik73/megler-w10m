@@ -1420,7 +1420,8 @@ static void w_delete_textures(i32 n, const u32 *names)
             if (T.array[u] == names[i]) T.array[u] = 0;
         }
     }
-    /* A block-compressed texture an EGL image is made of is deleted when the image is (mg_egl.c): ANGLE cannot copy it for the image. */
+    /* A texture an EGL image is made of is deleted when the image is (mg_egl.c): ANGLE would copy it for the image, which
+       fails for a block-compressed one, and for any where Direct3D has no room. */
     if (names && n > 0 && mg_egl_sources_kept()) {
         u32 some[16], *now = n <= 16 ? some : (u32 *)malloc(sizeof(u32) * (size_t)n);
         if (now) {
