@@ -1081,8 +1081,10 @@ public final class MicroG {
        (a service may stop itself in onStartCommand and go on with it): GmsCore's IndexWorkerChimeraService checks the thread in
        onDestroy, and Play Store's background stop of it ended Play Store. */
     static void onMain(Runnable r) { new Handler(Looper.getMainLooper()).post(r); }
+    /* (Only a GmsCore read already can have services running: an app's own stops never read it. Fennec's stopSelf of its child
+       service read GmsCore whole, 204 ms, issue #32.) */
     public static boolean stop(Intent intent) {
-        MicroG g = get(); Entry e = g == null ? null : g.find(intent, true);
+        MicroG g = loaded(); Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return false;
         synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
         onMain(() -> {
@@ -1094,7 +1096,7 @@ public final class MicroG {
     }
     /** Service.stopSelfResult for GmsCore's services: 1 when it stops, 0 when a later start keeps it, -1 when it is none of theirs running here. */
     public static int stopSelf(Service service, int id) {
-        MicroG g = get(); if (g == null) return -1;
+        MicroG g = loaded(); if (g == null) return -1;
         String name = null; Running found = null;
         synchronized (g.running) { for (Map.Entry<String, Running> x : g.running.entrySet()) if (x.getValue().service == service) { name = x.getKey(); found = x.getValue(); } }
         if (found == null) return -1;
