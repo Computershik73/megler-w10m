@@ -1719,6 +1719,288 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* --------------------------------------------------- a GL_OUT_OF_MEMORY */
+
+/* What gl1_out_of_memory draws with: OpenGL ES 2's, ANGLE's own (mg_egl_host), and the two the app is given (mg_egl_resolve). */
+typedef struct oom_gl {
+    u32 (*CreateShader)(u32);
+    void (*ShaderSource)(u32, i32, const char *const *, const i32 *);
+    void (*CompileShader)(u32);
+    u32 (*CreateProgram)(void);
+    void (*AttachShader)(u32, u32);
+    void (*BindAttribLocation)(u32, u32, const char *);
+    void (*LinkProgram)(u32);
+    void (*GetProgramiv)(u32, u32, i32 *);
+    void (*UseProgram)(u32);
+    void (*DeleteShader)(u32);
+    void (*DeleteProgram)(u32);
+    i32 (*GetUniformLocation)(u32, const char *);
+    void (*Uniform4f)(i32, float, float, float, float);
+    void (*VertexAttribPointer)(u32, i32, u32, u8, i32, const void *);
+    void (*EnableVertexAttribArray)(u32);
+    void (*DisableVertexAttribArray)(u32);
+    void (*GenFramebuffers)(i32, u32 *);
+    void (*DeleteFramebuffers)(i32, const u32 *);
+    void (*BindFramebuffer)(u32, u32);
+    void (*FramebufferTexture2D)(u32, u32, u32, u32, i32);
+    u32 (*CheckFramebufferStatus)(u32);
+    u32 (*AppGetError)(void);
+    u32 (*AppResetStatus)(void);
+} oom_gl;
+
+/* What a context of gl1_out_of_memory has made: its program and square (a context made sharing it uses them), its target. */
+typedef struct oom_ctx {
+    u32 program, square, texture, fbo;
+    i32 colour;
+} oom_ctx;
+
+/* The program and the square of two triangles over the whole target; false where the program does not link. */
+static bool oom_program(const gl1 *f, const oom_gl *g, oom_ctx *c)
+{
+    static const char *const vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }";
+    static const float square[12] = { -1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1 };
+    u32 v = g->CreateShader(0x8B31), fr = g->CreateShader(0x8B30);   /* GL_VERTEX_SHADER, GL_FRAGMENT_SHADER */
+    i32 linked = 0;
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(fr, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(fr);
+    c->program = g->CreateProgram();
+    g->AttachShader(c->program, v);
+    g->AttachShader(c->program, fr);
+    g->BindAttribLocation(c->program, 0, "p");
+    g->LinkProgram(c->program);
+    g->GetProgramiv(c->program, 0x8B82, &linked);                     /* GL_LINK_STATUS */
+    g->DeleteShader(v);
+    g->DeleteShader(fr);
+    c->colour = g->GetUniformLocation(c->program, "c");
+    f->GenBuffers(1, &c->square);
+    f->BindBuffer(GL_ARRAY_BUFFER_, c->square);
+    f->BufferData(GL_ARRAY_BUFFER_, (intptr_t)sizeof(square), square, GL_STATIC_DRAW_);
+    f->BindBuffer(GL_ARRAY_BUFFER_, 0);
+    return linked != 0;
+}
+
+/* The context's own target, 8x8 of RGBA8 (a framebuffer is no share group's): true where it is complete. */
+static bool oom_target(const gl1 *f, const oom_gl *g, oom_ctx *c)
+{
+    f->GenTextures(1, &c->texture);
+    f->BindTexture(GL_TEXTURE_2D_, c->texture);
+    f->TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA_, 8, 8, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
+    g->GenFramebuffers(1, &c->fbo);
+    g->BindFramebuffer(0x8D40, c->fbo);                                /* GL_FRAMEBUFFER */
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, GL_TEXTURE_2D_, c->texture, 0);
+    return g->CheckFramebufferStatus(0x8D40) == 0x8CD5;               /* GL_FRAMEBUFFER_COMPLETE */
+}
+
+/* The square drawn in a colour over black into the context's target, and its middle read back as 0xRRGGBBAA (0 where nothing came). */
+static u32 oom_draw(const gl1 *f, const oom_gl *g, const oom_ctx *c, float red, float green, float blue)
+{
+    u8 px[4] = { 0, 0, 0, 0 };
+    g->BindFramebuffer(0x8D40, c->fbo);
+    f->Viewport(0, 0, 8, 8);
+    f->ClearColor(0, 0, 0, 1);
+    f->Clear(GL_COLOR_BUFFER_BIT_);
+    g->UseProgram(c->program);
+    g->Uniform4f(c->colour, red, green, blue, 1);
+    f->BindBuffer(GL_ARRAY_BUFFER_, c->square);
+    g->VertexAttribPointer(0, 2, GL_FLOAT_, 0, 0, NULL);
+    g->EnableVertexAttribArray(0);
+    f->DrawArrays(GL_TRIANGLES_, 0, 6);
+    g->DisableVertexAttribArray(0);
+    f->BindBuffer(GL_ARRAY_BUFFER_, 0);
+    f->PixelStorei(GL_PACK_ALIGNMENT_, 1);
+    f->ReadPixels(4, 4, 1, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
+    return (u32)px[0] << 24 | (u32)px[1] << 16 | (u32)px[2] << 8 | px[3];
+}
+
+/*
+ * A draw that finds no room: a GL_LINE_LOOP of 2^30 vertices (none of them from an array), whose looping index buffer of 32
+ * bits ANGLE's Direct3D 11 renderer cannot have (Renderer11::drawLineLoop): GL_OUT_OF_MEMORY, the error a texture Direct3D
+ * has no room for gives (E_OUTOFMEMORY), on any machine.
+ */
+static void oom_no_room(const gl1 *f, const oom_gl *g, const oom_ctx *c)
+{
+    g->BindFramebuffer(0x8D40, c->fbo);
+    g->UseProgram(c->program);
+    f->DrawArrays(GL_LINE_LOOP_, 0, 1 << 30);
+}
+
+/* The core's log while gl1_out_of_memory listens: its line of GL_OUT_OF_MEMORY told to the app, kept. */
+static mg_log_sink g_oom_was;
+static void *g_oom_was_user;
+static char g_oom_line[700];
+static void oom_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "gl: the app is told GL_OUT_OF_MEMORY") && !g_oom_line[0]) snprintf(g_oom_line, sizeof(g_oom_line), "%s", line);
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+/*
+ * A context made to be lost on a reset, as Chrome's ANGLE makes each of ours that it runs its own contexts on
+ * (DisplayEGL::initializeContext), finds no room for a draw (oom_no_room). On 0.1.0.793 (HP Elite x3) Direct3D had no room
+ * for a texture of Chrome 158's as the keyboard came up; ANGLE lost that context of ours for good (loseContextOnOutOfMemory),
+ * and every SharedContextState Chrome made after, run on the same one of ours, said GL_UNKNOWN_CONTEXT_RESET at once, 31000
+ * times in 22 minutes. Contexts of OpenGL ES 3 (2 at 9_3), with no surface; each draws a square into a target of its own,
+ * read back.
+ *
+ * As ANGLE has it (the WebView's display of its own, mg_egl_webview_own_display, made as ANGLE would make it): the context,
+ * green before, is told GL_OUT_OF_MEMORY, says 0x8255 from then on and draws nothing; a new context made after it says no
+ * reset and draws -- ours are not born lost; the one that was lost stays lost. On the app's display, made without that
+ * feature (mg_egl.c, k_app_features_off), as Android's drivers have it: told GL_OUT_OF_MEMORY once, through the app's
+ * glGetError, which the log says with the memory and the context; no reset, then or after; the context draws red; and a new
+ * context sharing it, as a renderer of Chrome's ANGLE shares its display's, says no reset and draws blue with the first's
+ * program and square.
+ */
+static void gl1_out_of_memory(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_ = 0x31BD,
+           EGL_LOSE_CONTEXT_ON_RESET_ = 0x31BF, GL_OUT_OF_MEMORY_ = 0x0505, GL_UNKNOWN_CONTEXT_RESET_ = 0x8255 };
+    static const char *const names[] = {
+        "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram",
+        "glGetProgramiv", "glUseProgram", "glDeleteShader", "glDeleteProgram", "glGetUniformLocation", "glUniform4f", "glVertexAttribPointer",
+        "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer",
+        "glFramebufferTexture2D", "glCheckFramebufferStatus",
+    };
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    const int robust[] = { EGL_CONTEXT_CLIENT_VERSION_, level_9_3 ? 2 : 3, EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_,
+                           EGL_LOSE_CONTEXT_ON_RESET_, EGL_NONE_ };
+    const gl1 *f = r->f;
+    oom_gl g;
+    oom_ctx a, b, w1, w2;
+    void **slots = (void **)&g, *webview, *ctx_a = NULL, *ctx_b = NULL, *ctx_w1 = NULL, *ctx_w2 = NULL;
+    u32 e, again, reset, later, px;
+    size_t i;
+    char what[300];
+    bool all = create && make_current && destroy_context, ok;
+    memset(&g, 0, sizeof(g));
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&w1, 0, sizeof(w1));
+    memset(&w2, 0, sizeof(w2));
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!(slots[i] = mg_egl_host(names[i]))) all = false;
+    g.AppGetError = (u32 (*)(void))mg_egl_resolve("glGetError");
+    g.AppResetStatus = (u32 (*)(void))mg_egl_resolve("glGetGraphicsResetStatusEXT");
+    snprintf(r->scene, sizeof(r->scene), "out of memory");
+    if (!all || !g.AppGetError || !g.AppResetStatus) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        return;
+    }
+
+    /* As ANGLE has it: the WebView's display of its own, made with ANGLE's own features. */
+    mg_egl_webview_own_display(true);
+    webview = mg_egl_display_for_library("libwebviewchromium.so");
+    gl1_check(r, webview && webview != d, "no display of its own for the WebView (made as ANGLE would make it)");
+    if (webview && webview != d) {
+        ctx_w1 = create(webview, NULL, NULL, robust);
+        gl1_check(r, ctx_w1 && make_current(webview, NULL, NULL, ctx_w1), "no context made to be lost on a reset on the WebView's display");
+        if (ctx_w1) {
+            ok = oom_program(f, &g, &w1) && oom_target(f, &g, &w1);
+            px = oom_draw(f, &g, &w1, 0, 1, 0);
+            gl1_check(r, ok && gl1_near(px, GREEN, 3), "the WebView display's first context did not draw green before");
+            while (f->GetError()) {}
+            oom_no_room(f, &g, &w1);
+            e = g.AppGetError();
+            reset = g.AppResetStatus();
+            px = oom_draw(f, &g, &w1, 1, 0, 0);
+            later = g.AppResetStatus();
+            gl1_say(r, "  ANGLE as it is (the WebView's display): no room for a draw: glGetError 0x%x, then glGetGraphicsResetStatus 0x%x and 0x%x; "
+                    "the context draws red as %08x", (unsigned)e, (unsigned)reset, (unsigned)later, (unsigned)px);
+            snprintf(what, sizeof(what), "as ANGLE has it, a context made to be lost on a reset was not lost for good on a GL_OUT_OF_MEMORY "
+                     "(glGetError 0x%x, reset status 0x%x, then 0x%x, red drawn as %08x)", (unsigned)e, (unsigned)reset, (unsigned)later, (unsigned)px);
+            gl1_check(r, e == GL_OUT_OF_MEMORY_ && reset == GL_UNKNOWN_CONTEXT_RESET_ && later == GL_UNKNOWN_CONTEXT_RESET_ && !gl1_near(px, RED, 3), what);
+            /* A new context, made after: no reset, and it draws. */
+            ctx_w2 = create(webview, NULL, NULL, robust);
+            gl1_check(r, ctx_w2 && make_current(webview, NULL, NULL, ctx_w2), "no second context on the WebView's display after the loss");
+            if (ctx_w2) {
+                reset = g.AppResetStatus();
+                ok = oom_program(f, &g, &w2) && oom_target(f, &g, &w2);
+                px = oom_draw(f, &g, &w2, 0, 0, 1);
+                e = f->GetError();
+                gl1_say(r, "  a new context there, made after: glGetGraphicsResetStatus 0x%x; it draws blue as %08x (glGetError 0x%x)", (unsigned)reset,
+                        (unsigned)px, (unsigned)e);
+                snprintf(what, sizeof(what), "a new context made after the loss is not as new (reset status 0x%x, blue drawn as %08x, glGetError 0x%x)",
+                         (unsigned)reset, (unsigned)px, (unsigned)e);
+                gl1_check(r, ok && reset == 0 && gl1_near(px, BLUE, 3) && e == GL_NO_ERROR_, what);
+                g.DeleteFramebuffers(1, &w2.fbo);
+                f->DeleteTextures(1, &w2.texture);
+                f->DeleteBuffers(1, &w2.square);
+                g.DeleteProgram(w2.program);
+            }
+            while (f->GetError()) {}
+        }
+        make_current(webview, NULL, NULL, NULL);
+        if (ctx_w2) destroy_context(webview, ctx_w2);
+        if (ctx_w1) destroy_context(webview, ctx_w1);
+    }
+    mg_egl_webview_own_display(false);
+
+    /* On the app's display, as Megler makes it: as Android's drivers have it. */
+    ctx_a = create(d, NULL, NULL, robust);
+    gl1_check(r, ctx_a && make_current(d, NULL, NULL, ctx_a), "no context made to be lost on a reset on the app's display");
+    if (!ctx_a) goto back;
+    gl1_check(r, oom_program(f, &g, &a) && oom_target(f, &g, &a), "no program or no target in the app display's context");
+    px = oom_draw(f, &g, &a, 0, 1, 0);
+    gl1_check(r, gl1_near(px, GREEN, 3), "the app display's context did not draw green before");
+    while (f->GetError()) {}
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    g_oom_line[0] = 0;
+    mg_log_set_sink(oom_listen, NULL);
+    oom_no_room(f, &g, &a);
+    e = g.AppGetError();
+    again = g.AppGetError();
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    reset = g.AppResetStatus();
+    px = oom_draw(f, &g, &a, 1, 0, 0);
+    later = g.AppResetStatus();
+    gl1_say(r, "  the app's display: no room for a draw: glGetError 0x%x, then 0x%x; glGetGraphicsResetStatus 0x%x, and 0x%x after; "
+            "the context draws red as %08x", (unsigned)e, (unsigned)again, (unsigned)reset, (unsigned)later, (unsigned)px);
+    gl1_say(r, "  the log: %s", g_oom_line[0] ? g_oom_line : "(nothing said)");
+    snprintf(what, sizeof(what), "the app's glGetError said 0x%x, then 0x%x: not GL_OUT_OF_MEMORY once", (unsigned)e, (unsigned)again);
+    gl1_check(r, e == GL_OUT_OF_MEMORY_ && again == GL_NO_ERROR_, what);
+    snprintf(what, sizeof(what), "the context was lost on a GL_OUT_OF_MEMORY (reset status 0x%x, then 0x%x; red drawn as %08x), where Android's "
+             "drivers lose none", (unsigned)reset, (unsigned)later, (unsigned)px);
+    gl1_check(r, reset == 0 && later == 0 && gl1_near(px, RED, 3), what);
+    gl1_check(r, strstr(g_oom_line, "memory:") != NULL && strstr(g_oom_line, "; the context is the app's ") != NULL,
+              "the log did not say GL_OUT_OF_MEMORY with the memory and which context");
+    /* A new context sharing it, as Chrome's ANGLE's renderer of a group shares its display's: no reset, and it draws. */
+    ctx_b = create(d, NULL, ctx_a, robust);
+    gl1_check(r, ctx_b && make_current(d, NULL, NULL, ctx_b), "no context sharing the first");
+    if (ctx_b) {
+        b.program = a.program;
+        b.square = a.square;
+        b.colour = a.colour;
+        reset = g.AppResetStatus();
+        ok = oom_target(f, &g, &b);
+        px = oom_draw(f, &g, &b, 0, 0, 1);
+        e = f->GetError();
+        gl1_say(r, "  a new context sharing it: glGetGraphicsResetStatus 0x%x; it draws blue with the first's program as %08x (glGetError 0x%x)",
+                (unsigned)reset, (unsigned)px, (unsigned)e);
+        gl1_check(r, ok && reset == 0 && gl1_near(px, BLUE, 3) && e == GL_NO_ERROR_, "the new context sharing the first is not as new, or did not draw blue");
+        g.DeleteFramebuffers(1, &b.fbo);
+        f->DeleteTextures(1, &b.texture);
+        make_current(d, NULL, NULL, ctx_a);
+    }
+    g.DeleteFramebuffers(1, &a.fbo);
+    f->DeleteTextures(1, &a.texture);
+    f->DeleteBuffers(1, &a.square);
+    g.DeleteProgram(a.program);
+    while (f->GetError()) {}
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx_b) destroy_context(d, ctx_b);
+    if (ctx_a) destroy_context(d, ctx_a);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /*
  * Surface control's layers composed on the graphics processor (ndk/mg_ndk.c, mg_egl.c's mg_egl_ahb_compose), as Chrome's
  * page is shown: hardware buffers drawn into -- by the CPU (AHardwareBuffer_lock), and one as Chromium draws a buffer for
@@ -2207,6 +2489,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_taken_back(&r, d, pb);
     gl1_compressed_image(&r, d, ctx, pb, level_9_3);
     gl1_images_kept(&r, d, ctx, pb, level_9_3);
+    gl1_out_of_memory(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,

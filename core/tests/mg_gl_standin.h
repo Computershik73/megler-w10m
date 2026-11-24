@@ -97,6 +97,8 @@ void mg_gl_standin_displays(int *asked, int *warp);
 void mg_gl_standin_set_complete(bool on);
 /* What glGetGraphicsResetStatusKHR says from now on (0: no reset, as at first), as ANGLE says it after a context was lost. */
 void mg_gl_standin_set_reset_status(u32 status);
+/* An error for the calling thread's current context to give glGetError next, as if one of its calls had failed so. */
+void mg_gl_standin_set_error(u32 error);
 /* The colour of a pixel of the calling thread's current surface as 0xRRGGBBAA, (0, 0) its bottom left; 0 with none. */
 u32 mg_gl_standin_pixel(int x, int y);
 /*

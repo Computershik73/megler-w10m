@@ -441,9 +441,34 @@ typedef struct made_display {
  * into the kernel below it, at one or two frames a second, with the graphics processor idle. Without it a uniform block is
  * a constant buffer, and a bound range is that buffer at an offset (Direct3D 11.1's constant buffer offsets).
  *
+ * loseContextOnOutOfMemory -- ANGLE loses a context made to be lost on a reset (EGL_LOSE_CONTEXT_ON_RESET) for good at its
+ * first GL_OUT_OF_MEMORY, with the device there: a workaround of its front end's for Chromium drawing straight on ANGLE,
+ * which wants a lost context then. Android's drivers lose no context for it: the call fails with GL_OUT_OF_MEMORY and the
+ * context goes on. Chromium here draws on an ANGLE of its own over this EGL (its DisplayEGL), which loses its own contexts on
+ * that error itself, and runs them on one context of ours: its display's renderer, made as its display is initialized and kept
+ * as long as the display, for every context of Chrome's default virtualization group (EGL_DONT_CARE); another group has a
+ * renderer of its own, kept while a context of the group lives (DisplayEGL::createContext). A context of Chrome's asks ours
+ * for its reset status (ContextGL::getResetStatus). Lost, ours took every context Chrome made after with it: on 0.1.0.793 (HP
+ * Elite x3) Direct3D had no room for a texture of 1440x2476 as the keyboard came up, and every SharedContextState Chrome 158
+ * made after that said GL_UNKNOWN_CONTEXT_RESET at once (InitializeGL's "driver error : 33365"), 31000 times in 22 minutes;
+ * its GPU, in the browser's process (--in-process-gpu), where Chrome cannot start another and its display lives on, never
+ * drew again. Without it the app is told GL_OUT_OF_MEMORY, as on Android, the log says so (w_get_error), and the contexts
+ * Chrome makes after run on one of ours that works. A context still says it was reset when the Direct3D device is removed
+ * or reset (RendererD3D::getResetStatus), as before.
+ *
  * The WebView's display is made as ANGLE would make it: Chromium chooses for itself.
  */
-static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", NULL };
+static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", "loseContextOnOutOfMemory", NULL };
+
+/* Those features as words: "a, b and c". */
+static void features_off_text(char *out, size_t n)
+{
+    size_t at = 0, i, count = 0;
+    while (k_app_features_off[count]) count++;
+    out[0] = 0;
+    for (i = 0; i < count && at < n; i++)
+        at += (size_t)snprintf(out + at, n - at, "%s%s", i == 0 ? "" : i + 1 == count ? " and " : ", ", k_app_features_off[i]);
+}
 
 /*
  * The feature level of the graphics processor's own Direct3D where it is below the 9_3 ANGLE needs -- a Surface RT's and a
@@ -516,7 +541,9 @@ static void make_display(made_display *m)
     /* EGL 1.5's, whose attributes are as wide as a pointer: the features turned off are a list of names. */
     fn_platform_display_attrib get_attrib = m->whose ? NULL : A(fn_platform_display_attrib, "eglGetPlatformDisplay");
     fn_initialize init = A(fn_initialize, "eglInitialize");
+    char features[160];
     size_t i;
+    features_off_text(features, sizeof(features));
     if (!get) get = A(fn_platform_display, "eglGetPlatformDisplay");
     if (!init) return;
     /* Mesa's freedreno in ANGLE's place (the app's setting Graphics, mesa_load): it knows no ANGLE platform, and its display
@@ -552,8 +579,8 @@ static void make_display(made_display *m)
             }
         }
         /* Said before it is tried: this is the first thing ANGLE does on a device, and where a bad package would end the process. */
-        mg_info("egl: asking ANGLE for a display%s%s as %s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
-                get_attrib ? ", without its allowTranslateUniformBlockToStructuredBuffer" : "");
+        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
+                get_attrib ? ", without its " : "", get_attrib ? features : "");
         if (get_attrib) {
             intptr_t attribs[16];
             size_t k = 0, n;
@@ -1088,28 +1115,38 @@ static void refused_state(EGLint e)
  * glGetGraphicsResetStatus (and its EXT and KHR names): the first times a context of the app's says it was reset, with what
  * there was then, as for a refused call above; and how many times it has been said, now and then. ANGLE says so for a
  * Direct3D device removed, and -- for a context made to be lost on a reset, as Chromium's are -- after any GL_OUT_OF_MEMORY
- * of the context's own (its frontend feature loseContextOnOutOfMemory), with the device there. Chrome 158's GPU contexts were
+ * of the context's own (its frontend feature loseContextOnOutOfMemory), with the device there: on the app's display no more
+ * (k_app_features_off), where such an error is now said by w_get_error, below. Chrome 158's GPU contexts were
  * lost on 0.1.0.778, and each new one as it was made, 8322 in 30 s, its page standing still, and nothing in the log said
  * which it was (HP Elite x3: three copies of libchrome.so in the process then, its largest free stretch of addresses 9 MB).
+ *
+ * And which context it is: the app's how-manieth, how long ago it was made, and how many the app has made in all. Chrome's own
+ * ANGLE draws over this EGL and runs its contexts on one of ours (DisplayEGL's renderer: its display's, made as the display is
+ * initialized, for Chrome's default virtualization group), so a context of Chrome's made anew can be one of ours made long
+ * before: on 0.1.0.793 every SharedContextState Chrome made after a loss said 0x8255 at once, 31000 times in 22 minutes, and
+ * the log could not tell an old context of ours asked again from a new one born lost.
  */
 typedef u32 (*fn_gl_reset_status)(void);
 static fn_gl_reset_status h_reset_status[3];
 static const char *const k_reset_status[3] = { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusEXT", "glGetGraphicsResetStatusKHR" };
+static void live_said(char *out, size_t n);
 
 static u32 reset_said(u32 status)
 {
     static volatile i32 said;
-    char text[320];
+    char text[320], which[160];
     i32 n;
     if (!status) return status;
     n = mg_atomic_add(&said, 1);
     if (n <= 3) {
         state_text(text, sizeof(text));
-        mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s", (unsigned)status,
+        live_said(which, sizeof(which));
+        mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s; %s", (unsigned)status,
                 status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
-                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text);
+                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text, which);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
-        mg_warn("gl: contexts of the app's have said %d times that they were reset", (int)n);
+        live_said(which, sizeof(which));
+        mg_warn("gl: contexts of the app's have said %d times that they were reset (the last: %s)", (int)n, which);
     }
     return status;
 }
@@ -1117,7 +1154,38 @@ static u32 w_reset_status0(void) { return reset_said(h_reset_status[0]()); }
 static u32 w_reset_status1(void) { return reset_said(h_reset_status[1]()); }
 static u32 w_reset_status2(void) { return reset_said(h_reset_status[2]()); }
 static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
-static void reset_status_forget(void) { memset((void *)h_reset_status, 0, sizeof(h_reset_status)); }
+
+/*
+ * glGetError: the first times the app is told GL_OUT_OF_MEMORY, said in the log with what there was then (as for a reset
+ * above: the device, the memory, the addresses) and which context it was; and how many times, now and then. ANGLE lost a
+ * context made to be lost on a reset for it, and the app's display has that turned off (k_app_features_off): the context
+ * goes on, as on Android, and this is where the log shows that Direct3D had no room.
+ */
+typedef u32 (*fn_gl_get_error)(void);
+static fn_gl_get_error h_get_error;
+static u32 w_get_error(void)
+{
+    static volatile i32 said;
+    char text[320], which[160];
+    u32 e = h_get_error();
+    i32 n;
+    if (e != 0x0505) return e;           /* GL_OUT_OF_MEMORY */
+    n = mg_atomic_add(&said, 1);
+    if (n <= 3) {
+        state_text(text, sizeof(text));
+        live_said(which, sizeof(which));
+        mg_warn("gl: the app is told GL_OUT_OF_MEMORY: a call of its context found no room; the context goes on, as on Android; %s; %s", text, which);
+    } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
+        mg_warn("gl: the app has been told GL_OUT_OF_MEMORY %d times", (int)n);
+    }
+    return e;
+}
+
+static void reset_status_forget(void)
+{
+    memset((void *)h_reset_status, 0, sizeof(h_reset_status));
+    h_get_error = NULL;
+}
 
 /*
  * An EGL call of the app's that EGL refused: said in the log, the first ten of each kind, with the error -- which stays the
@@ -1453,11 +1521,11 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * group's buffers, textures and renderbuffers once, asked of any context in it. Sixteen at most; more go uncounted.
  * And by the textures they share (`textures`, for the images of textures ANGLE cannot copy, below): their share group's,
  * or, for a context made with EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, the display's, whose textures every such context of
- * it has -- as Chromium's command decoders' contexts are made.
+ * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; u32 group, textures; bool display_textures; } g_live[16];
-static u32 g_live_groups;
+static struct { EGLDisplay d; EGLContext ctx; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
+static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
 static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLint *attribs)
@@ -1477,6 +1545,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
         if (g_live[i].ctx && g_live[i].d == d && g_live[i].display_textures) textures = g_live[i].textures;
     if (!group) group = ++g_live_groups;
     if (!textures) textures = display_textures ? ++g_live_groups : group;
+    g_live_made++;
     for (i = 0; i < MG_COUNT(g_live); i++)
         if (!g_live[i].ctx) {
             g_live[i].d = d;
@@ -1484,9 +1553,35 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
+            g_live[i].serial = g_live_made;
+            g_live[i].made_ns = mg_time_monotonic_ns();
             break;
         }
     mg_lock_release(&g_live_lock);
+}
+
+/* Which of the app's contexts the calling thread's current one is, as words: its number, its age, how many were made after it. */
+static void live_said(char *out, size_t n)
+{
+    fn_current_ctx current = A(fn_current_ctx, "eglGetCurrentContext");
+    EGLContext ctx = current ? current() : NULL;
+    u32 serial = 0, made;
+    u64 at = 0;
+    size_t i;
+    mg_lock_acquire(&g_live_lock);
+    made = g_live_made;
+    for (i = 0; ctx && i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx == ctx) {
+            serial = g_live[i].serial;
+            at = g_live[i].made_ns;
+        }
+    mg_lock_release(&g_live_lock);
+    if (!ctx) snprintf(out, n, "no context is current on the thread");
+    else if (!serial) snprintf(out, n, "the context current on the thread is none the layer counted (%u made by the app)", (unsigned)made);
+    else
+        snprintf(out, n, "the context is the app's %u%s made, %.1f s ago; %u made after it", (unsigned)serial,
+                 serial % 10 == 1 && serial % 100 != 11 ? "st" : serial % 10 == 2 && serial % 100 != 12 ? "nd" : serial % 10 == 3 && serial % 100 != 13 ? "rd" : "th",
+                 (double)(mg_time_monotonic_ns() - at) / 1e9, (unsigned)(made - serial));
 }
 
 /* The textures a context of the app's shares (above): 0 for none known. */
@@ -4507,6 +4602,11 @@ static void *resolve(const char *name)
         if (strcmp(name, k_reset_status[i])) continue;
         if (!h_reset_status[i]) h_reset_status[i] = (fn_gl_reset_status)angle(name);
         return h_reset_status[i] ? k_reset_status_wrappers[i] : NULL;
+    }
+    /* (And a GL_OUT_OF_MEMORY the app is told: w_get_error.) */
+    if (!strcmp(name, "glGetError")) {
+        if (!h_get_error) h_get_error = (fn_gl_get_error)angle(name);
+        return h_get_error ? (void *)w_get_error : NULL;
     }
 #if MG_GUEST_SOFTFP
     for (i = 0; i < MG_COUNT(g_adapters); i++) {
