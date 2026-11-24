@@ -286,6 +286,13 @@ bool mg_thread_set_priority(mg_thread *t, int level)
     return false;
 }
 
+bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
+{
+    (void)t;
+    (void)on;
+    return false;
+}
+
 u64 mg_thread_cpu_ns(mg_thread *t)
 {
     clockid_t c = CLOCK_THREAD_CPUTIME_ID;

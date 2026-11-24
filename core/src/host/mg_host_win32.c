@@ -728,6 +728,68 @@ mg_thread *mg_thread_current(void)
     return t_current;
 }
 
+/*
+ * The fastest cores' CPU set ids (GetSystemCpuSetInformation, Windows 10: the sets of the highest EfficiencyClass), asked
+ * once. None where every core is of one class -- nothing to choose -- or the functions are not there.
+ */
+typedef BOOL(WINAPI *cpu_set_info_fn)(void *, ULONG, PULONG, HANDLE, ULONG);
+typedef BOOL(WINAPI *thread_cpu_sets_fn)(HANDLE, const ULONG *, ULONG);
+static ULONG g_fast_sets[64];
+static ULONG g_fast_count;
+static thread_cpu_sets_fn g_set_thread_sets;
+static volatile LONG g_fast_asked;
+
+static void fast_cores_ask(void)
+{
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    cpu_set_info_fn info = kernel ? (cpu_set_info_fn)(void *)GetProcAddress(kernel, "GetSystemCpuSetInformation") : NULL;
+    ULONG size = 0, at, n = 0;
+    BYTE best = 0, worst = 255;
+    BYTE *buf;
+    g_set_thread_sets = kernel ? (thread_cpu_sets_fn)(void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets") : NULL;
+    if (!info || !g_set_thread_sets) return;
+    info(NULL, 0, &size, GetCurrentProcess(), 0);
+    if (!size || !(buf = (BYTE *)malloc(size))) return;
+    if (info(buf, size, &size, GetCurrentProcess(), 0)) {
+        /* SYSTEM_CPU_SET_INFORMATION: Size (DWORD), Type (DWORD), then CpuSet: Id, Group (WORD), LogicalProcessorIndex,
+           CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass (BYTEs) ... */
+        for (at = 0; at + 24 <= size;) {
+            DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
+            if (!len) break;
+            if (type == 0) {
+                BYTE cls = buf[at + 8 + 4 + 2 + 5];
+                if (cls > best) best = cls;
+                if (cls < worst) worst = cls;
+            }
+            at += len;
+        }
+        if (best > worst) {
+            for (at = 0; at + 24 <= size && n < 64;) {
+                DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
+                if (!len) break;
+                if (type == 0 && buf[at + 8 + 4 + 2 + 5] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                at += len;
+            }
+        }
+    }
+    free(buf);
+    g_fast_count = n;
+}
+
+bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
+{
+    HANDLE h;
+    BOOL ok;
+    if (!InterlockedExchange(&g_fast_asked, 1)) fast_cores_ask();
+    if (!g_fast_count || !g_set_thread_sets) return false;
+    if (!t || t->id == GetCurrentThreadId()) return g_set_thread_sets(GetCurrentThread(), on ? g_fast_sets : NULL, on ? g_fast_count : 0) != 0;
+    h = self_take(t);
+    if (!h) return false;
+    ok = g_set_thread_sets(h, on ? g_fast_sets : NULL, on ? g_fast_count : 0);
+    self_give(t);
+    return ok != 0;
+}
+
 /* GetThreadTimes and GetProcessTimes count in 100 ns; Windows adds to them at each tick of its clock (some 15.6 ms). */
 static u64 filetime_100ns(const FILETIME *f) { return (u64)f->dwHighDateTime << 32 | f->dwLowDateTime; }
 

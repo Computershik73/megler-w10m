@@ -193,6 +193,12 @@ MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
 MG_HOSTAPI mg_thread *mg_thread_current(void);
 /* The processor time a thread has used, user and kernel, in nanoseconds; the calling thread's when `t` is NULL. 0 when unknown. */
 MG_HOSTAPI u64 mg_thread_cpu_ns(mg_thread *t);
+/*
+ * Windows asked to run `t` on the machine's fastest cores alone (its CPU sets of the highest efficiency class: a Snapdragon
+ * 820's two big Kryo cores at 2.15 GHz, not the two at 1.59), or with `on` false on any again. False where it cannot be
+ * asked (no CPU sets, or every core of one class) or on a host that has no such thing.
+ */
+MG_HOSTAPI bool mg_thread_prefer_fast_cores(mg_thread *t, bool on);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
