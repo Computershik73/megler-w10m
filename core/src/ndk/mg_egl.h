@@ -149,6 +149,8 @@ void *mg_egl_ahb_image(struct mg_ahb *b, void *display);
 bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);
+/* For the tests: the EGL images of buffers the app has made and not destroyed, each holding its buffer (mg_ahb_hold). */
+int mg_egl_buffer_images(void);
 
 /*
  * Surface control's layers (ndk/mg_ndk.c), the lowest first, drawn on the graphics processor into a pbuffer of width x height

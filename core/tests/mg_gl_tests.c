@@ -20,6 +20,7 @@
 #include "../src/dvm/mg_dvm_internal.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/host/mg_host.h"
+#include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
 #include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
@@ -752,6 +753,79 @@ static void test_hardware_buffers(void)
     if (again) release(again);
     release(b);
     CHECK(mg_bionic_find("AHardwareBuffer_getId") != NULL);
+}
+
+/*
+ * An EGL image of a hardware buffer holds the buffer (mg_egl.c, "hardware buffers"), as Android's EGL holds the GraphicBuffer:
+ * the app lets go of the buffer while an image of it lives, as Chrome 158 does, and the buffer and its texture stay until the
+ * image is destroyed. Over the stand-in playing ANGLE where Direct3D has no room for the copy of an image's source
+ * (mg_gl_standin_set_angle_images): the buffer's texture deleted while the image lived would fail that copy and leave the
+ * image's source freed (orphans_failed), where Chrome ended in eglDestroyImageKHR on the HP Elite x3 (0.1.0.792). And the
+ * other order, the image destroyed first, ends the buffer at its release as before.
+ */
+static void test_buffer_images_hold(void)
+{
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    typedef int (*alloc_fn)(const desc_t *, void **);
+    typedef void (*ref_fn)(void *);
+    typedef int (*lock_fn)(void *, u64, i32, const void *, void **);
+    typedef int (*unlock_fn)(void *, i32 *);
+    alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+    ref_fn release = (ref_fn)mg_bionic_find("AHardwareBuffer_release");
+    lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    unlock_fn unlock = (unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) =
+        (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    static const int preserved[] = { 0x30D2, 1, 0x3038 };
+    desc_t want = { 64, 32, 1, 1, 0x333, 0, 0, 0 };
+    mg_gl_standin_stats before, after;
+    void *b = NULL, *d, *image;
+    u8 *px = NULL;
+    int images;
+    bool held, gone;
+    say("An EGL image of a hardware buffer holds the buffer, as Android's: the buffer released while the image lives stays until it is destroyed");
+    CHECK(allocate && release && lock && unlock && get_display && client_of && create_image && destroy_image);
+    if (!allocate || !release || !lock || !unlock || !get_display || !client_of || !create_image || !destroy_image) return;
+    d = get_display(NULL);
+    mg_gl_standin_set_angle_images(true, false);
+    mg_gl_standin_stats_get(&before);
+    images = mg_egl_buffer_images();
+    /* Chrome's order: the buffer let go of while an image of it lives, the image destroyed after. */
+    CHECK(allocate(&want, &b) == 0 && b);
+    if (!b) goto out;
+    CHECK(lock(b, 0x30, -1, NULL, (void **)&px) == 0 && px);
+    if (px) memset(px, 0x5A, 64 * 32 * 4);
+    CHECK(unlock(b, NULL) == 0);
+    image = create_image(d, NULL, 0x3140, client_of(b), preserved);
+    CHECK(image != NULL && mg_egl_buffer_images() == images + 1);
+    release(b);
+    held = mg_ahb_of(b) != NULL;
+    mg_gl_standin_stats_get(&after);
+    CHECK(held);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    if (image) CHECK(destroy_image(d, image));
+    gone = mg_ahb_of(b) == NULL;
+    mg_gl_standin_stats_get(&after);
+    CHECK(gone && mg_egl_buffer_images() == images);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    say("  64x32: released while its image lived, the buffer %s; the image destroyed, the buffer %s; copies failed %d",
+        held ? "held by the image" : "NOT held by the image", gone ? "ended" : "NOT ended", after.orphans_failed - before.orphans_failed);
+    /* The other order: the image destroyed first, the buffer ended at its release. */
+    b = NULL;
+    CHECK(allocate(&want, &b) == 0 && b);
+    if (!b) goto out;
+    image = create_image(d, NULL, 0x3140, client_of(b), preserved);
+    CHECK(image && destroy_image(d, image));
+    CHECK(mg_ahb_of(b) != NULL);
+    release(b);
+    CHECK(mg_ahb_of(b) == NULL && mg_egl_buffer_images() == images);
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.orphans_failed == before.orphans_failed);
+out:
+    mg_gl_standin_set_angle_images(false, false);
 }
 
 /*
@@ -2190,6 +2264,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();
+    test_buffer_images_hold();
     test_compressed_images();
     test_texture_formats();
     test_webview_display();

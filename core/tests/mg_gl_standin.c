@@ -43,6 +43,8 @@ typedef struct sb_store {
     int w, h, refs;
     u8 *px;
     bool compressed;                   /* block-compressed (glCompressedTexImage2D): Direct3D cannot draw into it */
+    int images;                        /* the EGL images made of it that live */
+    u32 source;                        /* the texture they were made of */
 } sb_store;
 
 typedef struct sb_image {
@@ -72,6 +74,7 @@ typedef struct sb_context {
      */
     const struct sb_surface *bound;
     u32 bound_lets;
+    u32 group;                         /* its share group: its own, or that of the context it was made to share with */
 } sb_context;
 
 typedef struct sb_var {
@@ -98,8 +101,11 @@ static struct {
         float values[MAX_VARS][16];
     } programs[MAX_OBJECTS];
     struct { bool alive; u8 *data; size_t size; } buffers[MAX_OBJECTS];
-    struct { bool alive; int w, h; sb_store *store; } textures[MAX_OBJECTS];
+    struct { bool alive; int w, h; sb_store *store; u32 group; } textures[MAX_OBJECTS];
     struct { bool alive; u32 texture; } framebuffers[MAX_OBJECTS];   /* a framebuffer object's colour texture */
+    sb_context *live[64];              /* the contexts made and not destroyed */
+    u32 groups;                        /* the share groups made so far */
+    bool copies_fail, share_groups;    /* mg_gl_standin_set_angle_images */
 } S;
 
 static MG_THREAD_LOCAL sb_context *t_ctx;
@@ -271,7 +277,7 @@ static MG_GLAPI void *e_CreateContext(void *d, void *c, void *share, const int *
 {
     sb_context *x;
     int version = 1, minor = 0, i;
-    (void)d; (void)share;
+    (void)d;
     for (i = 0; attribs && attribs[i] != 0x3038; i += 2) {
         if (attribs[i] == 0x3098) version = attribs[i + 1];
         if (attribs[i] == 0x30FB) minor = attribs[i + 1];
@@ -299,18 +305,32 @@ static MG_GLAPI void *e_CreateContext(void *d, void *c, void *share, const int *
     x = (sb_context *)calloc(1, sizeof(*x));
     x->version = version;
     x->pack_align = x->unpack_align = 4;
+    x->group = share ? ((sb_context *)share)->group : ++S.groups;
+    for (i = 0; i < (int)MG_COUNT(S.live) && S.live[i]; i++) { }
+    if (i < (int)MG_COUNT(S.live)) S.live[i] = x;
     S.stats.contexts++;
     S.stats.contexts_alive++;
     if (version > S.stats.largest_es) S.stats.largest_es = version;
     mg_lock_release(&g_lock);
     return x;
 }
+static void texture_delete(u32 name);
 static MG_GLAPI unsigned e_DestroyContext(void *d, void *ctx)
 {
+    u32 group = ctx ? ((sb_context *)ctx)->group : 0, t;
+    int i;
+    bool last = true;
     (void)d;
     if (!ctx) return 0;
     mg_lock_acquire(&g_lock);
     S.stats.contexts_alive--;
+    for (i = 0; i < (int)MG_COUNT(S.live); i++) {
+        if (S.live[i] == ctx) S.live[i] = NULL;
+        else if (S.live[i] && S.live[i]->group == group) last = false;
+    }
+    /* As ANGLE's: the last context of a share group takes the group's textures with it (where share groups are played). */
+    for (t = 1; S.share_groups && last && t < MAX_OBJECTS; t++)
+        if (S.textures[t].alive && S.textures[t].group == group) texture_delete(t);
     mg_lock_release(&g_lock);
     if (t_ctx == ctx) t_ctx = NULL;
     /* As ANGLE's Display::destroyContext: the context made current to let go of its objects, then the calling thread's own
@@ -766,6 +786,7 @@ static u32 new_name(int kind)
             S.framebuffers[i].texture = 0;
         } else if (kind) {
             S.textures[i].alive = true;
+            S.textures[i].group = t_ctx ? t_ctx->group : 0;
         } else {
             S.buffers[i].alive = true;
         }
@@ -819,23 +840,27 @@ static void store_release(sb_store *s)
         free(s);
     }
 }
+/* A texture deleted, under the lock: by the app, or with the last context of its share group. */
+static void texture_delete(u32 name)
+{
+    sb_store *s = S.textures[name].store;
+    /* An EGL image of it lives: ANGLE over Direct3D copies the texture for the image, which it cannot do from a
+       block-compressed one, nor from any where Direct3D has no room for the copy (mg_gl_standin_set_angle_images); it says
+       so and deletes the texture all the same, the image's source left freed. */
+    if (s && s->images > 0 && s->source == name && (s->compressed || S.copies_fail)) {
+        g_error(GL_INVALID_OPERATION);
+        S.stats.orphans_failed++;
+    }
+    S.textures[name].alive = false;
+    store_release(S.textures[name].store);
+    S.textures[name].store = NULL;
+}
 static MG_GLAPI void g_DeleteTextures(i32 n, const u32 *names)
 {
     i32 i;
     mg_lock_acquire(&g_lock);
     for (i = 0; i < n; i++)
-        if (names[i] && names[i] < MAX_OBJECTS) {
-            sb_store *s = S.textures[names[i]].store;
-            /* An EGL image of it lives: ANGLE over Direct3D copies the texture for the image, which it cannot do from a
-               block-compressed one; it says so and deletes the texture all the same, the image's source left freed. */
-            if (s && s->compressed && s->refs > 1) {
-                g_error(GL_INVALID_OPERATION);
-                S.stats.orphans_failed++;
-            }
-            S.textures[names[i]].alive = false;
-            store_release(S.textures[names[i]].store);
-            S.textures[names[i]].store = NULL;
-        }
+        if (names[i] && names[i] < MAX_OBJECTS) texture_delete(names[i]);
     mg_lock_release(&g_lock);
 }
 static MG_GLAPI void g_BindTexture(u32 target, u32 name)
@@ -990,6 +1015,8 @@ static MG_GLAPI void *e_CreateImage(void *d, void *ctx, unsigned target, void *b
         im = (sb_image *)calloc(1, sizeof(*im));
         im->store = S.textures[t].store;
         im->store->refs++;
+        im->store->images++;
+        im->store->source = t;
     }
     mg_lock_release(&g_lock);
     return im;
@@ -1000,6 +1027,7 @@ static MG_GLAPI unsigned e_DestroyImage(void *d, void *image)
     (void)d;
     if (!im) return 0;
     mg_lock_acquire(&g_lock);
+    im->store->images--;
     store_release(im->store);
     mg_lock_release(&g_lock);
     free(im);
@@ -1581,6 +1609,15 @@ void mg_gl_standin_reset(bool bgra, bool es1)
     g_level = g_displays = g_displays_warp = 0;
     g_last_warp = false;
     g_refuse = 0;
+    S.copies_fail = S.share_groups = false;
+    mg_lock_release(&g_lock);
+}
+
+void mg_gl_standin_set_angle_images(bool copies_fail, bool share_groups)
+{
+    mg_lock_acquire(&g_lock);
+    S.copies_fail = copies_fail;
+    S.share_groups = share_groups;
     mg_lock_release(&g_lock);
 }
 

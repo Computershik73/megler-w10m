@@ -2987,6 +2987,14 @@ static void *g_eglGetProcAddress(const char *name) { return mg_egl_resolve(name)
  * made (a buffer's texture is on the display its first image was asked for on, and an image of it on the other is
  * refused). The extensions are named where ANGLE has images of textures; an image of a buffer is asked for with no context
  * (EGL_NO_CONTEXT), which is the spec's.
+ *
+ * An image of a buffer holds the buffer until the app destroys it (mg_ahb_hold), as Android's EGL holds the GraphicBuffer:
+ * the buffer's texture goes when the app has let go of the buffer and of every image of it, the images first. Deleted while
+ * an image of it lived, it was copied by ANGLE for the image (EGLImageD3D::copyToLocalRendertarget), which needs as much
+ * memory again and fails where Direct3D has no room; ANGLE frees the texture all the same and leaves the image's source
+ * pointing at it (Texture::onDestroy does not look at what the copy said), and destroying the image then reads freed
+ * memory. Chrome 158 ended so on the HP Elite x3 (0.1.0.792): egl::Image::onDestroy reading 0xe5e5e5e5 under
+ * eglDestroyImageKHR, a minute after Direct3D had refused a texture of 1440x2476 for want of addresses.
  */
 #define EGL_NATIVE_BUFFER_ANDROID 0x3140
 #define EGL_GL_TEXTURE_2D_KHR 0x30B1
@@ -3209,7 +3217,7 @@ static void buffer_job_work(buffer_job *j)
         j->ok = true;
         break;
     case J_FORGET:
-        /* Images made of it keep what they show: an EGL image outlives its texture. */
+        /* (No image of it the app has left: each held the buffer. A texture of the app's made of one keeps it alive in ANGLE, which copies it then.) */
         if (b->texture && del) del(1, &b->texture);
         b->texture = 0;
         flush();
@@ -3248,6 +3256,50 @@ void *mg_egl_ahb_image(mg_ahb *b, void *d)
 bool mg_egl_ahb_read(mg_ahb *b) { return buffer_job_do(b, J_READ, NULL); }
 bool mg_egl_ahb_upload(mg_ahb *b) { return buffer_job_do(b, J_UPLOAD, NULL); }
 void mg_egl_ahb_forget(mg_ahb *b) { buffer_job_do(b, J_FORGET, NULL); }
+
+/* The images of buffers the app has (above): each with the buffer it holds. */
+typedef struct buffer_image {
+    EGLDisplay d;
+    void *image;
+    mg_ahb *b;
+} buffer_image;
+static buffer_image *g_buffer_images;
+static u32 g_nbuffer_images, g_buffer_images_cap;
+static mg_lock g_buffer_images_lock = MG_LOCK_INIT;
+
+static void buffer_image_add(EGLDisplay d, void *image, mg_ahb *b)
+{
+    mg_ahb_hold(b);
+    mg_lock_acquire(&g_buffer_images_lock);
+    if (g_nbuffer_images == g_buffer_images_cap) {
+        g_buffer_images_cap = g_buffer_images_cap ? g_buffer_images_cap * 2 : 32;
+        g_buffer_images = (buffer_image *)mg_realloc(g_buffer_images, sizeof(*g_buffer_images) * g_buffer_images_cap);
+    }
+    g_buffer_images[g_nbuffer_images].d = d;
+    g_buffer_images[g_nbuffer_images].image = image;
+    g_buffer_images[g_nbuffer_images].b = b;
+    g_nbuffer_images++;
+    mg_lock_release(&g_buffer_images_lock);
+}
+
+/* The buffer an image of the app's held, its entry gone; NULL for an image of anything else. */
+static mg_ahb *buffer_image_take(EGLDisplay d, void *image)
+{
+    mg_ahb *b = NULL;
+    u32 i;
+    if (!g_nbuffer_images) return NULL;
+    mg_lock_acquire(&g_buffer_images_lock);
+    for (i = 0; i < g_nbuffer_images; i++)
+        if (g_buffer_images[i].image == image && g_buffer_images[i].d == d) {
+            b = g_buffer_images[i].b;
+            g_buffer_images[i] = g_buffer_images[--g_nbuffer_images];
+            break;
+        }
+    mg_lock_release(&g_buffer_images_lock);
+    return b;
+}
+
+int mg_egl_buffer_images(void) { return (int)g_nbuffer_images; }
 
 /* ------------------------------------------- surface control's layers on the graphics processor
  *
@@ -3913,6 +3965,8 @@ static EGLBoolean g_eglDestroyImageKHR(EGLDisplay d, void *image)
         kept_image_gone(d, image);
         kept_sweep();
     }
+    /* (An image of a hardware buffer lets go of the buffer once ANGLE has destroyed it: its texture may go now.) */
+    if (ok) mg_ahb_let_go(buffer_image_take(d, image));
     return ok;
 }
 
@@ -3932,6 +3986,7 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
         }
         image = mg_egl_ahb_image(b, d);
         if (!image) g_error = EGL_BAD_ALLOC;
+        else buffer_image_add(d, image, b);
         return image;
     }
     image = real ? real(d, ctx, target, buffer, attribs) : NULL;

@@ -70,6 +70,15 @@ void mg_gl_standin_set_dwell(u64 ns);
  * a surface's textures beside the app's refuses one (0: none are refused).
  */
 void mg_gl_standin_refuse_surfaces(int count, int width, int height);
+/*
+ * ANGLE's ways with EGL images and share groups, played where a test asks (mg_gl_standin_reset ends them). With `copies_fail`,
+ * any texture deleted while an EGL image of it lives fails ANGLE's copy of it for the image, as a block-compressed one always
+ * does, and as any does where Direct3D has no room for the copy (an error, and orphans_failed: the image's source left freed).
+ * With `share_groups`, a context belongs to the share group of the one it was made to share with, or to one of its own; a
+ * texture to the group of the context current when its name was made; and the last context of a group destroyed takes the
+ * group's textures with it, as ANGLE's does -- through the same copy, for an image's.
+ */
+void mg_gl_standin_set_angle_images(bool copies_fail, bool share_groups);
 /* Back to nothing made and nothing counted; whether GL_EXT_read_format_bgra is listed, and whether version 1 is made. */
 void mg_gl_standin_reset(bool bgra, bool es1);
 /*
