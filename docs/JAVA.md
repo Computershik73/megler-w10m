@@ -6757,8 +6757,9 @@ its ANGLE through the system's EGL whatever that EGL names: on the phone that
 was a call through nothing until the layer's EGL had fence syncs of its own
 (`EGL_KHR_fence_sync`, `EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`:
 making one flushes, waiting for one is `glFinish`, every context of a display
-being in order on its one Direct3D 11 device; no native fence descriptor is
-given out). Under qemu Chromium does not draw canvases on the stand-in, so the
+being in order on its one Direct3D 11 device; a native fence's descriptor is
+a sync file signalled already, as libsync reads it; up to 0.1.0.792 none was
+given out, and Chrome 158 said so twice a frame). Under qemu Chromium does not draw canvases on the stand-in, so the
 buffers are tried there only through the core's tests (`mg_gl_tests.c`,
 test_hardware_buffers and test_fence_syncs), the fences also by Chromium
 itself, which uses them once they are named.

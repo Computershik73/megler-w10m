@@ -1245,6 +1245,31 @@ static void test_webview_display(void)
  * prior commands; a wait for it satisfied, a server wait done; a native fence made over a descriptor of someone else's,
  * which is closed, signalled, and gives none out; both destroyed; one made with an attribute it does not take refused.
  */
+/* Linux's sync file structures (<linux/sync_file.h>), as libsync hands them to ioctl. */
+typedef struct t_sync_file_info {
+    char name[32];
+    i32 status;
+    u32 flags, num_fences, pad;
+    u64 sync_fence_info;
+} t_sync_file_info;
+typedef struct t_sync_fence_info {
+    char obj_name[32], driver_name[32];
+    i32 status;
+    u32 flags;
+    u64 timestamp_ns;
+} t_sync_fence_info;
+typedef struct t_sync_merge_data {
+    char name[32];
+    i32 fd2, fence;
+    u32 flags, pad;
+} t_sync_merge_data;
+
+/*
+ * EGL's fence syncs (mg_egl.c, "fence syncs"), and a native fence's file descriptor: a sync file, signalled, asked as
+ * Chrome's libsync asks it -- readable at once (sync_wait's poll), SYNC_IOC_FILE_INFO with no room for the fences and then
+ * with room for one (status 1, a time not after now), SYNC_IOC_MERGE with another (a third, itself a sync file), and with
+ * something else (EINVAL), the old interface's ioctl (ENOTTY), bad flags (EINVAL); a fence of the other kind has none.
+ */
 static void test_fence_syncs(void)
 {
     typedef void *(*create_fn)(void *, unsigned, const int *);
@@ -1255,6 +1280,10 @@ static void test_fence_syncs(void)
     typedef int (*dup_fn)(void *, void *);
     typedef int (*pipe_fn)(int *);
     typedef int (*close_fn)(int);
+    typedef int (*ioctl_fn)(int, unsigned, void *);
+    typedef int (*poll_fn)(void *, size_t, int);
+    ioctl_fn ioctl_ = (ioctl_fn)mg_bionic_find("ioctl");
+    poll_fn poll_ = (poll_fn)mg_bionic_find("poll");
     create_fn create = (create_fn)mg_egl_resolve("eglCreateSyncKHR");
     destroy_fn destroy = (destroy_fn)mg_egl_resolve("eglDestroySyncKHR");
     client_wait_fn client_wait = (client_wait_fn)mg_egl_resolve("eglClientWaitSyncKHR");
@@ -1269,12 +1298,19 @@ static void test_fence_syncs(void)
     unsigned (MG_GLAPI *make_current)(void *, void *, void *, void *) = (unsigned (MG_GLAPI *)(void *, void *, void *, void *))mg_gl_standin("eglMakeCurrent");
     unsigned (MG_GLAPI *destroy_ctx)(void *, void *) = (unsigned (MG_GLAPI *)(void *, void *))mg_gl_standin("eglDestroyContext");
     static const int es2[] = { 0x3098, 2, 0x3038 }, none[] = { 0x3038 }, bad[] = { 0x3145, 3, 0x3038 };
-    int fds[2] = { -1, -1 }, native_attribs[3], v = 0;
+    int fds[2] = { -1, -1 }, native_attribs[3], v = 0, fd, fd2, merged = -1;
+    struct { int fd; i16 events, revents; } pfd;
+    t_sync_file_info info;
+    t_sync_fence_info fi;
+    t_sync_merge_data m;
+    u8 legacy[64];
+    u64 before;
     void *d, *ctx, *f, *n;
     const char *ext;
+    bool signalled = false;
     say("Fence syncs (EGL_KHR_fence_sync, EGL_KHR_wait_sync, EGL_ANDROID_native_fence_sync)");
-    CHECK(create && destroy && client_wait && attrib && wait && dup_fd && pipe_ && close_);
-    if (!create || !destroy || !client_wait || !attrib || !wait || !dup_fd || !get_display || !query || !pipe_ || !close_) return;
+    CHECK(create && destroy && client_wait && attrib && wait && dup_fd && pipe_ && close_ && ioctl_ && poll_);
+    if (!create || !destroy || !client_wait || !attrib || !wait || !dup_fd || !get_display || !query || !pipe_ || !close_ || !ioctl_ || !poll_) return;
     d = get_display(NULL);
     ext = query(d, 0x3055);
     CHECK(ext && strstr(ext, "EGL_KHR_fence_sync") && strstr(ext, "EGL_KHR_wait_sync") && strstr(ext, "EGL_ANDROID_native_fence_sync"));
@@ -1298,7 +1334,48 @@ static void test_fence_syncs(void)
     CHECK(close_(fds[0]) == -1);
     close_(fds[1]);
     CHECK(attrib(d, n, 0x30F8, &v) && v == 0x3146);
-    CHECK(dup_fd(d, n) == -1);
+    /* Its sync file, and a fence of the other kind with none. */
+    CHECK(dup_fd(d, f) == -1);
+    CHECK(destroy(d, n));
+    before = mg_time_monotonic_ns();
+    n = create(d, 0x3144, none);
+    CHECK(n != NULL);
+    fd = n ? dup_fd(d, n) : -1;
+    fd2 = n ? dup_fd(d, n) : -1;
+    CHECK(fd >= 0 && fd2 >= 0 && fd != fd2);
+    if (fd >= 0 && fd2 >= 0) {
+        pfd.fd = fd;
+        pfd.events = 1;
+        pfd.revents = 0;
+        CHECK(poll_(&pfd, 1, 0) == 1 && (pfd.revents & 1));
+        memset(&info, 0, sizeof(info));
+        CHECK(ioctl_(fd, 0xC0383E04u, &info) == 0 && info.status == 1 && info.num_fences == 1);
+        memset(&info, 0, sizeof(info));
+        memset(&fi, 0, sizeof(fi));
+        info.num_fences = 1;
+        info.sync_fence_info = (u64)(mg_addr)&fi;
+        CHECK(ioctl_(fd, 0xC0383E04u, &info) == 0 && info.status == 1 && info.num_fences == 1);
+        signalled = fi.status == 1 && fi.timestamp_ns >= before && fi.timestamp_ns <= mg_time_monotonic_ns();
+        CHECK(signalled);
+        info.flags = 1;
+        CHECK(ioctl_(fd, 0xC0383E04u, &info) == -1 && *mg_errno_ptr() == 22);
+        memset(legacy, 0, sizeof(legacy));
+        CHECK(ioctl_(fd, 0xC0283E02u, legacy) == -1 && *mg_errno_ptr() == 25);
+        memset(&m, 0, sizeof(m));
+        m.fd2 = fd2;
+        CHECK(ioctl_(fd, 0xC0303E03u, &m) == 0 && m.fence >= 0);
+        merged = m.fence;
+        memset(&info, 0, sizeof(info));
+        CHECK(merged >= 0 && ioctl_(merged, 0xC0383E04u, &info) == 0 && info.status == 1);
+        CHECK(pipe_(fds) == 0);
+        m.fd2 = fds[0];
+        m.fence = -1;
+        CHECK(ioctl_(fd, 0xC0303E03u, &m) == -1 && *mg_errno_ptr() == 22);
+        close_(fds[0]);
+        close_(fds[1]);
+        CHECK(close_(fd) == 0 && close_(fd2) == 0 && (merged < 0 || close_(merged) == 0));
+    }
+    say("  a native fence's descriptor: %s", signalled ? "a sync file, signalled when the fence was made" : "NOT a signalled sync file");
     CHECK(destroy(d, f) && destroy(d, n));
     make_current(d, NULL, NULL, NULL);
     destroy_ctx(d, ctx);

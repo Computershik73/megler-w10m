@@ -4106,9 +4106,17 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
  * the graphics processor to wait on: making one flushes the current context's commands, and the CPU's wait for it
  * (eglClientWaitSyncKHR, or asking its status) is glFinish on the context current then -- which, on that one device,
  * waits for everything put there before. A wait of the graphics processor (eglWaitSyncKHR) is nothing.
- * A native fence's file descriptor given to make one is closed, its fence taken as signalled; one is never given out
- * (eglDupNativeFenceFDANDROID answers EGL_NO_NATIVE_FENCE_FD_ANDROID): Chromium then has no fence to pass on and waits on
- * none. Other kinds of sync (EGL_KHR_reusable_sync) are ANGLE's.
+ * A native fence's file descriptor given to make one is closed, its fence taken as signalled. One given out
+ * (eglDupNativeFenceFDANDROID) is a sync file, as Android's kernel makes one, signalled already: by the same reasoning there
+ * is nothing left on the graphics processor that whoever waits on it could see unfinished. It is readable at once (poll,
+ * sync_wait); SYNC_IOC_FILE_INFO says it signalled, with one fence and the time its EGL fence was made; SYNC_IOC_MERGE of it
+ * and another makes a third; the old interface's ioctls are not there (ENOTTY), as on a kernel since 4.9, and libsync goes
+ * to the new one. Until 0.1.0.792 none was given out (EGL_NO_NATIVE_FENCE_FD_ANDROID) while the extension was named, and
+ * Chrome 158, which ends each access to a hardware buffer and each frame it hands its SurfaceControl with a native fence,
+ * said "eglDupNativeFenceFDANDROID duplication failure" and "Gpu fence handle is null" 1242 times in two minutes. Not naming
+ * the extension would not have spared that: Chrome's SurfaceControl needs no more than the platform's say-so, and asks
+ * for a native fence all the same; and Android's EGL has it on every device that has SurfaceControl. Other kinds of sync
+ * (EGL_KHR_reusable_sync) are ANGLE's.
  */
 #define EGL_SYNC_PRIOR_COMMANDS_COMPLETE_KHR 0x30F0
 #define EGL_SYNC_STATUS_KHR 0x30F1
@@ -4125,6 +4133,7 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
 typedef struct fence {
     struct fence *next;
     EGLenum type;
+    u64 made_ns;                       /* when it was made (CLOCK_MONOTONIC): when its sync files say it signalled */
 } fence;
 
 typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
@@ -4176,6 +4185,7 @@ static void *g_eglCreateSyncKHR(EGLDisplay d, EGLenum type, const EGLint *attrib
     fence_gl("glFlush");
     f = (fence *)mg_alloc(sizeof(*f));
     f->type = type;
+    f->made_ns = mg_time_monotonic_ns();
     mg_lock_acquire(&g_fence_lock);
     f->next = g_fences;
     g_fences = f;
@@ -4239,12 +4249,144 @@ static EGLint g_eglWaitSyncKHR(EGLDisplay d, void *sync, EGLint flags)
     return 1;
 }
 
+/*
+ * A sync file signalled at `signalled_ns` (above): Linux's struct sync_file_info (56 bytes) and sync_fence_info (80), and
+ * the ioctls of <linux/sync_file.h>.
+ */
+#define SYNC_IOC_MERGE 0xC0303E03u
+#define SYNC_IOC_FILE_INFO 0xC0383E04u
+#define G_O_CLOEXEC 0x80000
+
+typedef struct sync_file {
+    u64 signalled_ns;
+} sync_file;
+
+typedef struct g_sync_file_info {
+    char name[32];
+    i32 status;
+    u32 flags, num_fences, pad;
+    u64 sync_fence_info;
+} g_sync_file_info;
+
+typedef struct g_sync_fence_info {
+    char obj_name[32], driver_name[32];
+    i32 status;
+    u32 flags;
+    u64 timestamp_ns;
+} g_sync_fence_info;
+
+typedef struct g_sync_merge_data {
+    char name[32];
+    i32 fd2, fence;
+    u32 flags, pad;
+} g_sync_merge_data;
+
+static int sync_file_make(u64 signalled_ns);
+
+static int sync_file_poll(void *obj, int events)
+{
+    (void)obj;
+    return events & MG_POLLIN;
+}
+
+static void sync_file_close(void *obj) { free(obj); }
+
+static int sync_file_ioctl(void *obj, unsigned request, void *arg);
+static const mg_fd_ops k_sync_file_ops = { NULL, NULL, sync_file_poll, NULL, NULL, sync_file_close, sync_file_ioctl, 0, false };
+
+static int sync_file_ioctl(void *obj, unsigned request, void *arg)
+{
+    const sync_file *f = (const sync_file *)obj;
+    if (request == SYNC_IOC_FILE_INFO) {
+        g_sync_file_info *info = (g_sync_file_info *)arg;
+        if (!info) {
+            mg_set_errno(GE_FAULT);
+            return -1;
+        }
+        if (info->flags || info->pad) {
+            mg_set_errno(GE_INVAL);
+            return -1;
+        }
+        /* (Asked with no room for the fences, it says how many there are; with room for fewer than there are, EINVAL.) */
+        if (info->num_fences) {
+            g_sync_fence_info *fi = (g_sync_fence_info *)(mg_addr)info->sync_fence_info;
+            if (!fi) {
+                mg_set_errno(GE_FAULT);
+                return -1;
+            }
+            memset(fi, 0, sizeof(*fi));
+            strcpy(fi->obj_name, "megler");
+            strcpy(fi->driver_name, "megler_egl");
+            fi->status = 1;
+            fi->timestamp_ns = f->signalled_ns;
+        }
+        memset(info->name, 0, sizeof(info->name));
+        strcpy(info->name, "egl_native_fence");
+        info->status = 1;
+        info->num_fences = 1;
+        return 0;
+    }
+    if (request == SYNC_IOC_MERGE) {
+        g_sync_merge_data *m = (g_sync_merge_data *)arg;
+        const sync_file *other;
+        int fd;
+        if (!m) {
+            mg_set_errno(GE_FAULT);
+            return -1;
+        }
+        other = (const sync_file *)mg_fd_ext(m->fd2, &k_sync_file_ops);
+        if (m->flags || m->pad || !other) {
+            mg_set_errno(GE_INVAL);
+            return -1;
+        }
+        fd = sync_file_make(other->signalled_ns > f->signalled_ns ? other->signalled_ns : f->signalled_ns);
+        if (fd < 0) return -1;
+        m->fence = fd;
+        return 0;
+    }
+    mg_set_errno(GE_NOTTY);
+    return -1;
+}
+
+static int sync_file_make(u64 signalled_ns)
+{
+    sync_file *f = (sync_file *)mg_alloc(sizeof(*f));
+    int fd;
+    f->signalled_ns = signalled_ns;
+    fd = mg_fd_register_with(&k_sync_file_ops, f, G_O_CLOEXEC);
+    if (fd < 0) free(f);
+    return fd;
+}
+
 static EGLint g_eglDupNativeFenceFDANDROID(EGLDisplay d, void *sync)
 {
+    fence *f;
+    EGLenum type = 0;
+    u64 made = 0;
+    int fd;
     (void)d;
-    if (!is_fence(sync)) g_error = EGL_BAD_PARAMETER;
-    return EGL_NO_NATIVE_FENCE_FD_ANDROID;
+    mg_lock_acquire(&g_fence_lock);
+    for (f = g_fences; f && (void *)f != sync; f = f->next) { }
+    if (f) {
+        type = f->type;
+        made = f->made_ns;
+    }
+    mg_lock_release(&g_fence_lock);
+    /* (Only a native fence has a file descriptor to give, EGL_ANDROID_native_fence_sync says.) */
+    if (!f || type != EGL_SYNC_NATIVE_FENCE_ANDROID) {
+        g_error = EGL_BAD_PARAMETER;
+        return EGL_NO_NATIVE_FENCE_FD_ANDROID;
+    }
+    fd = sync_file_make(made);
+    if (fd < 0) {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) < 3) mg_warn("egl: no descriptor left for a native fence's sync file");
+        g_error = EGL_BAD_ALLOC;
+        return EGL_NO_NATIVE_FENCE_FD_ANDROID;
+    }
+    return fd;
 }
+
 
 /* ----------------------------------------------- GLES functions with floats
  *
