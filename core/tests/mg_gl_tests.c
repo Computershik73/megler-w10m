@@ -520,6 +520,63 @@ static void test_reset_said(void)
     CHECK(strstr(t_reset_count_line, "(the last: the context is the app's ") != NULL && strstr(t_reset_count_line, "; 1 made after it)") != NULL);
 }
 
+/* The core's log while test_out_of_memory_said listens: its lines of GL_OUT_OF_MEMORY told, the first one kept. */
+static int t_oom_said;
+static char t_oom_line[600];
+static void listen_oom(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "gl: the app is told GL_OUT_OF_MEMORY")) {
+        t_oom_said++;
+        if (!t_oom_line[0]) mg_strlcpy(t_oom_line, line, sizeof(t_oom_line));
+    }
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
+/*
+ * GL_OUT_OF_MEMORY told to the app (glGetError, as the app is given it): what it was told is what ANGLE said, once, and the
+ * log says it the first times with the memory and the addresses and which context it was. The app's display has ANGLE's
+ * loseContextOnOutOfMemory off (mg_egl.c, k_app_features_off), so such a context is no longer lost, and this line is where
+ * the log shows that Direct3D had no room; on 0.1.0.793 Chrome's lost context was the first sign of it.
+ */
+static void test_out_of_memory_said(void)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make)(void *, void *, void *, void *);
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    fn_create create = (fn_create)mg_egl_resolve("eglCreateContext");
+    fn_make make = (fn_make)mg_egl_resolve("eglMakeCurrent");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    u32 (*get_error)(void) = (u32 (*)(void))mg_egl_resolve("glGetError");
+    static const int es3[] = { 0x3098, 3, 0x31BD, 0x31BF, 0x3038 };
+    void *d, *ctx;
+    u32 got[3];
+    say("OpenGL ES: GL_OUT_OF_MEMORY told to the app is said in the log, with the memory, the addresses and the context, the first times");
+    CHECK(get_display && create && make && destroy && get_error);
+    if (!get_display || !create || !make || !destroy || !get_error) return;
+    d = get_display(NULL);
+    ctx = create(d, NULL, NULL, es3);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    t_oom_said = 0;
+    t_oom_line[0] = 0;
+    mg_log_set_sink(listen_oom, NULL);
+    got[0] = get_error();
+    mg_gl_standin_set_error(0x0502);
+    got[1] = get_error();
+    mg_gl_standin_set_error(0x0505);
+    got[2] = get_error();
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    make(d, NULL, NULL, NULL);
+    if (ctx) destroy(d, ctx);
+    say("  told 0x%x, 0x%x, 0x%x; said %d times: %s", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], t_oom_said, t_oom_line[0] ? t_oom_line : "(nothing said)");
+    CHECK_HEX(got[0], 0);
+    CHECK_HEX(got[1], 0x502);
+    CHECK_HEX(got[2], 0x505);
+    CHECK(t_oom_said == 1);
+    CHECK(strstr(t_oom_line, "memory:") != NULL && strstr(t_oom_line, "; the context is the app's ") != NULL);
+}
+
 /*
  * OpenGL ES 1 as ANGLE makes it: only for a context made with a configuration, where every other version is made without one
  * here (EGL_KHR_no_config_context). The stand-in makes version 1 so when asked to. A version-1 context -- asked for with no
@@ -2513,6 +2570,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_version();
     test_context_versions();
     test_reset_said();
+    test_out_of_memory_said();
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();

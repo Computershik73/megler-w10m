@@ -1341,6 +1341,8 @@ static MG_GLAPI u32 g_GetError(void)
     if (t_ctx) t_ctx->error = 0;
     return e;
 }
+/* An error of the calling thread's current context, as if a call of it had failed so: GL_OUT_OF_MEMORY where Direct3D had no room. */
+void mg_gl_standin_set_error(u32 error) { g_error(error); }
 
 /* glGetGraphicsResetStatusKHR: what a test said the contexts are to say (mg_gl_standin_set_reset_status), 0 by default. */
 static volatile u32 g_reset_status;
