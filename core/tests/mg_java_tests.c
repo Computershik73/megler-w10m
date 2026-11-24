@@ -4946,6 +4946,13 @@ static int run_data(void)
     CHECK(brightness_heard(",25,-1"));
     /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended. */
     CHECK(window_awake_heard(",1,0"));
+    /* The pair asked for with an attestation challenge in the step keystore-certificates, refused: said once an alias, by whom
+       (keybox-attestation's are said too, under their own aliases). */
+    CHECK(count_lines(", alias megler-test-attested: refused, as by a phone whose keymaster cannot attest") == 1);
+    {
+        int said = find_line("I/Megler: keystore: an EC key pair with an attestation challenge (", 0);
+        CHECK(said >= 0 && strstr(line_at(said), " asked for by megler.test.data.Main.lambda$keystoreCertificates$"));
+    }
     /* Android's screens of the phone's lock (the step lock-screens: SET_NEW_PASSWORD, the security settings) opened Windows'
        sign-in options, where the phone's PIN and Windows Hello are set up. */
     CHECK(count_lines("-> Windows' sign-in options (ms-settings:signinoptions)") >= 2);

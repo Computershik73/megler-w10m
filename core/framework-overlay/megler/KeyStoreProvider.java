@@ -45,6 +45,30 @@ public final class KeyStoreProvider extends Provider {
         put("KeyPairGenerator.EC", PairGen.class.getName() + "$EC");
     }
 
+    /*
+     * A pair asked for with an attestation challenge and refused (PairGen.generateKeyPair), said in the log once an alias: by
+     * whom, for what. Apps wrap the refusal in errors of their own and log nothing: Sberbank Online's SberPay SDK makes its key
+     * with a challenge from its server and sends the certificate back; refused, it is the SDK's KEYSTORE_ERROR, and the app
+     * says only that the card could not be connected to SberPay.
+     */
+    private static final Set<String> sAttestationSaid = new HashSet<>();
+    static void saidAttestationRefused(String algorithm, String alias) {
+        synchronized (sAttestationSaid) {
+            if (!sAttestationSaid.add(String.valueOf(alias))) return;
+        }
+        // (the caller: the frame after KeyPairGenerator's own)
+        String by = "?";
+        boolean generator = false;
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            boolean jca = e.getClassName().startsWith("java.security.");
+            if (generator && !jca) { by = e.getClassName() + "." + e.getMethodName(); break; }
+            generator |= jca;
+        }
+        android.util.Log.i("Megler", "keystore: an " + algorithm + " key pair with an attestation challenge (Android's key attestation, a certificate"
+            + " chain from the phone's secure hardware to Google's root) asked for by " + by + ", alias " + alias + ": refused, as by a phone"
+            + " whose keymaster cannot attest (KM_ERROR_UNIMPLEMENTED); there is no such hardware here");
+    }
+
     private static boolean sInstalled;
     /** At start: the provider in the list, where KeyStore.getInstance("AndroidKeyStore") finds it. */
     public static synchronized void install() {
@@ -779,6 +803,7 @@ public final class KeyStoreProvider extends Provider {
                 // Keep any earlier key under this alias: a failed generation must not delete it.
                 // Keymaster's KM_ERROR_UNIMPLEMENTED (-100), also returned by Android devices without
                 // attestation. Callers distinguish this from a provider failure with no cause.
+                saidAttestationRefused(mAlgorithm, mAlias);
                 throw new ProviderException("Failed to generate key pair.",
                         new android.security.KeyStoreException(-100, "Not implemented"));
             }
