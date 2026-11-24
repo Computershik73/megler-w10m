@@ -449,9 +449,9 @@ static void test_context_versions(void)
     if (ctx) destroy(d, ctx);
 }
 
-/* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept. */
+/* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept, and of how many. */
 static int t_resets_said, t_reset_counts_said;
-static char t_reset_line[600];
+static char t_reset_line[600], t_reset_count_line[600];
 static void listen_reset(int level, const char *line, void *user)
 {
     (void)user;
@@ -459,7 +459,10 @@ static void listen_reset(int level, const char *line, void *user)
         t_resets_said++;
         if (!t_reset_line[0]) mg_strlcpy(t_reset_line, line, sizeof(t_reset_line));
     }
-    if (strstr(line, "gl: contexts of the app's have said")) t_reset_counts_said++;
+    if (strstr(line, "gl: contexts of the app's have said")) {
+        t_reset_counts_said++;
+        mg_strlcpy(t_reset_count_line, line, sizeof(t_reset_count_line));
+    }
     if (t_log_was) t_log_was(level, line, t_log_was_user);
 }
 
@@ -467,34 +470,54 @@ static void listen_reset(int level, const char *line, void *user)
  * A context that says it was reset (glGetGraphicsResetStatusKHR, as the app is given it): said in the log the first times
  * with what there was then -- the Direct3D device, the memory, the addresses -- and then only now and then, with how many
  * times; nothing while it says no reset. Chrome 158's contexts were lost so on 0.1.0.778, 8322 times in 30 s, ANGLE losing
- * each on a GL_OUT_OF_MEMORY, and nothing in the log said why. What the app is told is what EGL said.
+ * each on a GL_OUT_OF_MEMORY, and nothing in the log said why. What the app is told is what EGL said. And which context of
+ * the app's it is: the one current, by its number among those the app made, with how many were made after it -- the context
+ * a new one of Chrome's was run on (its ANGLE runs all of its own on one of ours) is told from a new one of ours so.
  */
 static void test_reset_said(void)
 {
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make)(void *, void *, void *, void *);
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    fn_create create = (fn_create)mg_egl_resolve("eglCreateContext");
+    fn_make make = (fn_make)mg_egl_resolve("eglMakeCurrent");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
     u32 (*reset)(void) = (u32 (*)(void))mg_egl_resolve("glGetGraphicsResetStatusKHR");
+    static const int es3[] = { 0x3098, 3, 0x31BD, 0x31BF, 0x3038 };
+    void *d, *ctx = NULL, *later = NULL;
     u32 got[3];
     int i;
-    say("OpenGL ES: a context that says it was reset is said in the log, with the memory and the addresses, the first times");
-    CHECK(reset != NULL);
-    if (!reset) return;
+    say("OpenGL ES: a context that says it was reset is said in the log, with the memory and the addresses, the first times, and which context it is");
+    CHECK(reset != NULL && get_display && create && make && destroy);
+    if (!reset || !get_display || !create || !make || !destroy) return;
+    d = get_display(NULL);
+    ctx = create(d, NULL, NULL, es3);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
     mg_log_get_sink(&t_log_was, &t_log_was_user);
     t_resets_said = t_reset_counts_said = 0;
-    t_reset_line[0] = 0;
+    t_reset_line[0] = t_reset_count_line[0] = 0;
     mg_log_set_sink(listen_reset, NULL);
     mg_gl_standin_set_reset_status(0);
     got[0] = reset();
     mg_gl_standin_set_reset_status(0x8255);
     got[1] = reset();
+    /* Another context made, and the first one still current: it is the one that says it, one made after it. */
+    later = create(d, NULL, NULL, es3);
     for (i = 0; i < 20; i++) got[2] = reset();
     mg_gl_standin_set_reset_status(0);
     mg_log_set_sink(t_log_was, t_log_was_user);
-    say("  told 0x%x, then 0x%x and 0x%x; said %d times, and %d lines of how many; %s", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2],
-        t_resets_said, t_reset_counts_said, t_reset_line[0] ? t_reset_line : "(nothing said)");
+    make(d, NULL, NULL, NULL);
+    if (later) destroy(d, later);
+    if (ctx) destroy(d, ctx);
+    say("  told 0x%x, then 0x%x and 0x%x; said %d times, and %d lines of how many; %s; %s", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2],
+        t_resets_said, t_reset_counts_said, t_reset_line[0] ? t_reset_line : "(nothing said)", t_reset_count_line[0] ? t_reset_count_line : "(no count)");
     CHECK_HEX(got[0], 0);
     CHECK_HEX(got[1], 0x8255);
     CHECK_HEX(got[2], 0x8255);
     CHECK(t_resets_said == 3 && t_reset_counts_said == 1);
     CHECK(strstr(t_reset_line, "unknown") != NULL && strstr(t_reset_line, "memory:") != NULL);
+    CHECK(strstr(t_reset_line, "; the context is the app's ") != NULL && strstr(t_reset_line, "; 0 made after it") != NULL);
+    CHECK(strstr(t_reset_count_line, "(the last: the context is the app's ") != NULL && strstr(t_reset_count_line, "; 1 made after it)") != NULL);
 }
 
 /*

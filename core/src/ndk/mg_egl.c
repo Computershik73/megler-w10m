@@ -1091,25 +1091,34 @@ static void refused_state(EGLint e)
  * of the context's own (its frontend feature loseContextOnOutOfMemory), with the device there. Chrome 158's GPU contexts were
  * lost on 0.1.0.778, and each new one as it was made, 8322 in 30 s, its page standing still, and nothing in the log said
  * which it was (HP Elite x3: three copies of libchrome.so in the process then, its largest free stretch of addresses 9 MB).
+ *
+ * And which context it is: the app's how-manieth, how long ago it was made, and how many the app has made in all. Chrome's own
+ * ANGLE draws over this EGL and runs every context of its own on one of ours (DisplayEGL's renderer for a virtualization group,
+ * kept while any context of the group lives), so a context of Chrome's made anew can still be one of ours made long before: on
+ * 0.1.0.793 every SharedContextState Chrome made after a loss said 0x8255 at once, 31000 times in 22 minutes, and the log could
+ * not tell an old context of ours asked again from a new one born lost.
  */
 typedef u32 (*fn_gl_reset_status)(void);
 static fn_gl_reset_status h_reset_status[3];
 static const char *const k_reset_status[3] = { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusEXT", "glGetGraphicsResetStatusKHR" };
+static void live_said(char *out, size_t n);
 
 static u32 reset_said(u32 status)
 {
     static volatile i32 said;
-    char text[320];
+    char text[320], which[160];
     i32 n;
     if (!status) return status;
     n = mg_atomic_add(&said, 1);
     if (n <= 3) {
         state_text(text, sizeof(text));
-        mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s", (unsigned)status,
+        live_said(which, sizeof(which));
+        mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s; %s", (unsigned)status,
                 status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
-                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text);
+                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text, which);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
-        mg_warn("gl: contexts of the app's have said %d times that they were reset", (int)n);
+        live_said(which, sizeof(which));
+        mg_warn("gl: contexts of the app's have said %d times that they were reset (the last: %s)", (int)n, which);
     }
     return status;
 }
@@ -1453,11 +1462,11 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * group's buffers, textures and renderbuffers once, asked of any context in it. Sixteen at most; more go uncounted.
  * And by the textures they share (`textures`, for the images of textures ANGLE cannot copy, below): their share group's,
  * or, for a context made with EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, the display's, whose textures every such context of
- * it has -- as Chromium's command decoders' contexts are made.
+ * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; u32 group, textures; bool display_textures; } g_live[16];
-static u32 g_live_groups;
+static struct { EGLDisplay d; EGLContext ctx; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
+static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
 static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLint *attribs)
@@ -1477,6 +1486,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
         if (g_live[i].ctx && g_live[i].d == d && g_live[i].display_textures) textures = g_live[i].textures;
     if (!group) group = ++g_live_groups;
     if (!textures) textures = display_textures ? ++g_live_groups : group;
+    g_live_made++;
     for (i = 0; i < MG_COUNT(g_live); i++)
         if (!g_live[i].ctx) {
             g_live[i].d = d;
@@ -1484,9 +1494,35 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
+            g_live[i].serial = g_live_made;
+            g_live[i].made_ns = mg_time_monotonic_ns();
             break;
         }
     mg_lock_release(&g_live_lock);
+}
+
+/* Which of the app's contexts the calling thread's current one is, as words: its number, its age, how many were made after it. */
+static void live_said(char *out, size_t n)
+{
+    fn_current_ctx current = A(fn_current_ctx, "eglGetCurrentContext");
+    EGLContext ctx = current ? current() : NULL;
+    u32 serial = 0, made;
+    u64 at = 0;
+    size_t i;
+    mg_lock_acquire(&g_live_lock);
+    made = g_live_made;
+    for (i = 0; ctx && i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx == ctx) {
+            serial = g_live[i].serial;
+            at = g_live[i].made_ns;
+        }
+    mg_lock_release(&g_live_lock);
+    if (!ctx) snprintf(out, n, "no context is current on the thread");
+    else if (!serial) snprintf(out, n, "the context current on the thread is none the layer counted (%u made by the app)", (unsigned)made);
+    else
+        snprintf(out, n, "the context is the app's %u%s made, %.1f s ago; %u made after it", (unsigned)serial,
+                 serial % 10 == 1 && serial % 100 != 11 ? "st" : serial % 10 == 2 && serial % 100 != 12 ? "nd" : serial % 10 == 3 && serial % 100 != 13 ? "rd" : "th",
+                 (double)(mg_time_monotonic_ns() - at) / 1e9, (unsigned)(made - serial));
 }
 
 /* The textures a context of the app's shares (above): 0 for none known. */
