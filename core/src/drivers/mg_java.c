@@ -1268,6 +1268,16 @@ N(Native_keepScreenAwake)
     mg_info("java: the screen %s", awake ? "stays on while the app runs" : "may turn off: no window keeps it on and the last touch is older than Sleep's timeout");
     if (d->keep_awake) d->keep_awake(d->user, awake);
 }
+
+/* windowKeepsScreenOn(on): whether a window of the app's keeps the screen on itself (megler.h, megler_display_host.window_awake:
+   the shell's screen saver does not come over it). */
+N(Native_windowKeepsScreenOn)
+{
+    const megler_display_host *d = &J.config->display;
+    bool on = c->args[0].z != 0;
+    mg_info("java: %s", on ? "a window keeps the screen on (FLAG_KEEP_SCREEN_ON)" : "no window keeps the screen on");
+    if (d->window_awake) d->window_awake(d->user, on);
+}
 /*
  * setBrightness(level): how bright the screen is to be while the app is in front, 0 to 1, or negative for the phone's own
  * (megler.h, megler_display_host.brightness): the window's screenBrightness or the level Android's Settings set, said by
@@ -2039,6 +2049,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "systemBars", NULL, Native_systemBars },
     { "megler/Native", "setBrightness", NULL, Native_setBrightness },
     { "megler/Native", "keepScreenAwake", NULL, Native_keepScreenAwake },
+    { "megler/Native", "windowKeepsScreenOn", NULL, Native_windowKeepsScreenOn },
     { "megler/Native", "mediaSessionState", NULL, Native_mediaSessionState },
     { "megler/Native", "installApk", NULL, Native_installApk },
     { "megler/Native", "launchApp", NULL, Native_launchApp },

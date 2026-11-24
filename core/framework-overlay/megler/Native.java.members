@@ -236,3 +236,6 @@
      *  Settings, an app's App info). False when it could not be asked. */
     public static native boolean askClearDataOf(String packageName);
     public static native boolean askClearCacheOf(String packageName);
+    /** Whether a window of the app's keeps the screen on itself, apart from Sleep's timeout and Stay awake (megler.h,
+     *  megler_display_host.window_awake: the shell's screen saver does not come over it; megler.PhoneSettings.awakeNow). */
+    public static native void windowKeepsScreenOn(boolean on);

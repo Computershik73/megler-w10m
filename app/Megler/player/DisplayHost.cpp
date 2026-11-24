@@ -19,6 +19,7 @@ megler_display_host DisplayHost::callbacks() {
     host.orientation = &orientationThunk;
     host.brightness = &brightnessThunk;
     host.keep_awake = &keepAwakeThunk;
+    host.window_awake = &windowAwakeThunk;
     return host;
 }
 
@@ -77,6 +78,11 @@ void DisplayHost::orientationThunk(void* user, int requested) {
 void DisplayHost::keepAwakeThunk(void* user, bool awake) {
     // (AppShell::updateDisplayRequest, on the UI thread, reads it at its next tick.)
     static_cast<DisplayHost*>(user)->awake_.store(awake);
+}
+
+void DisplayHost::windowAwakeThunk(void* user, bool on) {
+    // (AppShell::poll, on the UI thread, reads it for the screen saver at its next tick.)
+    static_cast<DisplayHost*>(user)->windowAwake_.store(on);
 }
 
 void DisplayHost::brightnessThunk(void* user, float level) {

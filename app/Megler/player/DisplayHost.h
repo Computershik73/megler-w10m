@@ -43,9 +43,13 @@ private:
     static void orientationThunk(void* user, int requested);
     static void brightnessThunk(void* user, float level);
     static void keepAwakeThunk(void* user, bool awake);
+    static void windowAwakeThunk(void* user, bool on);
 public:
     /// Whether the running app wants the screen on (megler_display_host.keep_awake; true until it says otherwise). Any thread.
     bool appKeepsAwake() const { return awake_.load(); }
+    /// Whether a window of the running app's keeps the screen on itself, a video's or a game's (megler_display_host.window_awake;
+    /// false until it says so): the screen saver does not come over it. Any thread.
+    bool appWindowKeepsAwake() const { return windowAwake_.load(); }
 private:
     /// UI thread: the brightness held for the app's view, or the phone's own again (level < 0).
     static void applyBrightness(float level);
@@ -58,6 +62,7 @@ private:
     int last_ = MEGLER_ORIENTATION_UNSPECIFIED;
     float brightness_ = -1.0f; // the last brightness asked for, held again by the view of each attach
     std::atomic<bool> awake_{true}; // keep_awake's last word: the screen kept on while the app runs (ui/AppShell.cpp)
+    std::atomic<bool> windowAwake_{false}; // window_awake's: a window of the app's keeps the screen on (the screen saver's)
 };
 
 } // namespace megler::app

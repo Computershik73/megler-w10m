@@ -13613,7 +13613,8 @@ public class Main extends Activity {
      * The screen's brightness (megler.Brightness): Settings.System's SCREEN_BRIGHTNESS and _MODE as Android's Settings sets them
      * for every app -- not an app of its own, which is refused -- read by every app, and the range PowerManager gives
      * (Android's 10 to 255). And a window's own screenBrightness, told to the shell while it holds and as it ends (checked
-     * on the C side: ",25,-1").
+     * on the C side: ",25,-1"), and with it the window's FLAG_KEEP_SCREEN_ON, told apart from Sleep's timeout
+     * (megler_display_host.window_awake, the screen saver's: ",1,0").
      */
     private void screenBrightness() {
         step("screen-brightness", () -> {
@@ -13633,10 +13634,12 @@ public class Main extends Activity {
             int max = (Integer) android.os.PowerManager.class.getMethod("getMaximumScreenBrightnessSetting").invoke(pm);
             android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.screenBrightness = 0.25f;
+            lp.flags |= android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
             getWindow().setAttributes(lp);
             new android.os.Handler().postDelayed(() -> {
                 android.view.WindowManager.LayoutParams back = getWindow().getAttributes();
                 back.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                back.flags &= ~android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
                 getWindow().setAttributes(back);
             }, 400);
             detail = "before " + before + " mode " + modeBefore + " refused " + refused + ", set " + set51 + " mode " + manual + ", range " + min + "-" + max;

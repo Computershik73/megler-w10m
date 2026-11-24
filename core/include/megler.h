@@ -1600,6 +1600,11 @@ typedef struct megler_system_bars_host {
  *                 Called when it changes, on the app's main thread, and must return at once. The shell keeps the screen
  *                 on while an app runs until told false; the phone's own timeout then turns it off. Left NULL, the screen
  *                 stays on while the app runs.
+ *   window_awake(on)  whether one of the app's windows keeps the screen on itself (FLAG_KEEP_SCREEN_ON,
+ *                 View.setKeepScreenOn: a video, a game), the first of keep_awake's three alone: the shell's screen saver
+ *                 does not come over such a window, and does over any other once nothing touched it, whatever Sleep's
+ *                 timeout and Stay awake say. Called when it changes (false until first called), on the app's main
+ *                 thread, and must return at once.
  * The shell tells:
  *   megler_set_surface(width, height, density_dpi, rotation)  the app's surface is now `width` x `height` pixels at
  *                 `density_dpi`, drawn `rotation` quarter turns from the screen's natural way up (Android's
@@ -1629,6 +1634,7 @@ typedef struct megler_display_host {
     void (MEGLER_CB *orientation)(void *user, int requested);
     void (MEGLER_CB *brightness)(void *user, float level);
     void (MEGLER_CB *keep_awake)(void *user, bool awake);
+    void (MEGLER_CB *window_awake)(void *user, bool on);
 } megler_display_host;
 
 /*

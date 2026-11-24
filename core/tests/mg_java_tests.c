@@ -986,6 +986,20 @@ static MEGLER_CB void display_brightness(void *user, float level)
     mg_lock_release(&g_brightness_lock);
 }
 
+/* Whether a window of the app's keeps the screen on (megler_display_host.window_awake, on its main thread), in order: ",1,0". */
+static char g_window_awake_heard[64];
+static mg_lock g_window_awake_lock = MG_LOCK_INIT;
+
+static MEGLER_CB void display_window_awake(void *user, bool on)
+{
+    size_t n;
+    (void)user;
+    mg_lock_acquire(&g_window_awake_lock);
+    n = strlen(g_window_awake_heard);
+    if (n + 4 < sizeof(g_window_awake_heard)) snprintf(g_window_awake_heard + n, sizeof(g_window_awake_heard) - n, ",%d", on ? 1 : 0);
+    mg_lock_release(&g_window_awake_lock);
+}
+
 /* What the app's media session told (megler_media_session_host), in order: "state=3 actions=6;meta=Song/Band/Record 256x128 ff336699;". */
 static char g_media_heard[512];
 static mg_lock g_media_lock = MG_LOCK_INIT;
@@ -1940,6 +1954,8 @@ static bool start(const char *apk, const char *android_root)
     g_orientations_heard[0] = 0;
     cfg.display.brightness = display_brightness;
     g_brightness_heard[0] = 0;
+    cfg.display.window_awake = display_window_awake;
+    g_window_awake_heard[0] = 0;
     cfg.media_session.state = media_state;
     cfg.media_session.metadata = media_metadata;
     g_media_heard[0] = 0;
@@ -2221,6 +2237,22 @@ static bool brightness_heard(const char *want)
         mg_sleep_ns(20000000ull);
     }
     say("  the brightness the app asked for: \"%s\", not \"%s\"", heard, want);
+    return false;
+}
+
+/* Waits up to five seconds for what the app's windows said of keeping the screen on to be `want`; whether it is. */
+static bool window_awake_heard(const char *want)
+{
+    char heard[sizeof(g_window_awake_heard)];
+    int tries;
+    for (tries = 0; tries < 250; tries++) {
+        mg_lock_acquire(&g_window_awake_lock);
+        mg_strlcpy(heard, g_window_awake_heard, sizeof(heard));
+        mg_lock_release(&g_window_awake_lock);
+        if (!strcmp(heard, want)) return true;
+        mg_sleep_ns(20000000ull);
+    }
+    say("  what the app's windows said of keeping the screen on: \"%s\", not \"%s\"", heard, want);
     return false;
 }
 
@@ -4909,6 +4941,8 @@ static int run_data(void)
     expect_line(text, &at, 60);
     /* The window's own brightness (screen-brightness) told to the shell as it was set, and the phone's own as it ended. */
     CHECK(brightness_heard(",25,-1"));
+    /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended. */
+    CHECK(window_awake_heard(",1,0"));
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /* The TLS the app had is the one the Android root gives: conscrypt's where its library is there and this host runs ARM code (mg_dvm.c). */

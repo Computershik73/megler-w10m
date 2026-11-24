@@ -197,6 +197,7 @@ public final class PhoneSettings {
     private static long sLastInput = android.os.SystemClock.uptimeMillis();
     private static boolean sAwake = true;      /* what the shell was told last: it keeps the screen on until told otherwise */
     private static boolean sAwakePosted;
+    private static boolean sWindowAwake;       /* what the shell was told last of the windows alone (false until said) */
     private static final Runnable AWAKE = () -> { sAwakePosted = false; awakeNow(); };
 
     /** A touch or a key (AppRunner.deliver): the timeout starts again, and the screen is wanted on again if it was let go. */
@@ -239,6 +240,11 @@ public final class PhoneSettings {
         if (awake != sAwake) {
             sAwake = awake;
             Native.keepScreenAwake(awake);
+        }
+        // The window's own word apart: the shell's screen saver comes over the app unless a window keeps the screen on.
+        if (window != sWindowAwake) {
+            sWindowAwake = window;
+            Native.windowKeepsScreenOn(window);
         }
         if (touched && !window && !charging) h.postDelayed(AWAKE, sLastInput + timeout - now + 50);
         else if (charging && !window) h.postDelayed(AWAKE, 60000);

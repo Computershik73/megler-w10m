@@ -668,10 +668,13 @@ void AppShell::updateScreenSaver() {
     // Megler cannot read; where the phone's timeout comes first the screen simply goes off. Asked only while Megler kept the
     // display on and never over an app, the saver never came over an idle Library or an app left open on a phone set never
     // to time out (0.1.0.785, HP Elite x3). Not over an app that keeps the screen on itself (a video playing, a game's
-    // FLAG_KEEP_SCREEN_ON): what it shows is meant to be looked at without a touch. On a PC, only over Megler's own pages,
-    // while Megler keeps the display on and its window is the one in front: otherwise the PC's own screen saver comes.
-    const bool appAwake = appWindow && DisplayHost::shared().appKeepsAwake();
-    if (appAwake && saver_->shown()) saver_->dismiss("the app keeps the screen on");
+    // FLAG_KEEP_SCREEN_ON): what it shows is meant to be looked at without a touch. That is the window's own word alone
+    // (megler_display_host.window_awake), not keep_awake's, which holds too while Android's Sleep timeout runs (30 minutes
+    // until set) and while Stay awake and the charger do: with it the saver never came over an app on 0.1.0.788 (Sberbank
+    // Online left three minutes untouched on the HP Elite x3, plugged in). On a PC, only over Megler's own pages, while
+    // Megler keeps the display on and its window is the one in front: otherwise the PC's own screen saver comes.
+    const bool appAwake = appWindow && DisplayHost::shared().appWindowKeepsAwake();
+    if (appAwake && saver_->shown()) saver_->dismiss("a window of the app's keeps the screen on");
     const bool eligible = windowVisible_ && (platform::isMobile() ? !appAwake : displayRequestActive_ && windowActive_ && !appWindow);
     saver_->poll(eligible, page->title());
 }
