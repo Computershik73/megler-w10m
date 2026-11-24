@@ -372,6 +372,13 @@ struct State {
     /// The flag trace-text (GfxHost::setTraceText): short runs of text drawn, each the first time, as drawText found them.
     std::atomic<bool> traceText{false};
     std::atomic<int> textTraced{0};
+    /// The flag trace-text-gpu (GfxHost::setTraceTextGpu): each short run of big text drawn on the graphics processor and
+    /// what became of its pixels ("The flag trace-text-gpu").
+    std::atomic<bool> traceTextGpu{false};
+    std::atomic<int> textGpuLines{0};
+    /// The flag gfx-text-outline (GfxHost::setTextAsOutline): glyphs on the graphics processor filled as their outlines,
+    /// not drawn as glyph runs.
+    std::atomic<bool> textAsOutline{false};
     std::atomic<DWORD> presentThread{0};
     /// Clips found to be one rounded rectangle (clipPath), and the drawings under such clips: with the box alone, filled
     /// through the rectangle (fillThroughRound), with a layer.
@@ -1189,6 +1196,14 @@ struct Clip {
     }
 };
 
+struct Surface;
+struct Canvas;
+/// The flag trace-text-gpu ("The flag trace-text-gpu"): `box` of the surface's picture on the processor was just made the
+/// memory's (an upload); the canvas is presented now; whether another line may be said.
+void watchedUpload(Surface& s, const Box& box);
+void watchedPresent(Canvas& cv);
+bool textGpuLine();
+
 struct Surface {
     uint8_t* px = nullptr; // B, G, R, A premultiplied, top row first
     int w = 0, h = 0, stride = 0;
@@ -1329,6 +1344,7 @@ struct Surface {
         ++G().uploads;
         G().uploadPixels += uint64_t(box.width()) * uint64_t(box.height());
         if (FAILED(hr)) gpuFailed("ID2D1Bitmap::CopyFromMemory", hr);
+        else if (G().traceTextGpu.load(std::memory_order_relaxed)) watchedUpload(*this, box);
     }
 
     /// The memory has in `want` what the processor has drawn there: what it
@@ -2265,6 +2281,7 @@ struct Ink {
 };
 
 void drawGlyphs(Surface& s, const Ink& ink, const Matrix3x2F& world, ID2D1Brush* brush, bool ownColours, uint32_t alpha);
+Ref<ID2D1Geometry> glyphOutlines(const Shaped& shaped, const Matrix3x2F& textMatrix);
 
 /// The pixels of the canvas the ink can touch: for memory to draw it in.
 Box inkCover(const Ink& ink, const Matrix3x2F& m) {
@@ -2279,6 +2296,16 @@ Box inkCover(const Ink& ink, const Matrix3x2F& m) {
 void drawInk(Surface& s, const Ink& ink, const Matrix3x2F& m, ID2D1Brush* brush, bool ownColours, uint32_t alpha) {
     ID2D1RenderTarget* rt = s.rt.get();
     if (ink.kind == Ink::glyphs) {
+        // The flag gfx-text-outline: on the graphics processor the glyphs filled as their outlines (a colour glyph in the
+        // brush's colour), to tell Direct2D's glyph runs there apart from the rest.
+        if (s.gc && G().textAsOutline.load(std::memory_order_relaxed)) {
+            if (Ref<ID2D1Geometry> outlines = glyphOutlines(*ink.text, ink.textMatrix)) {
+                s.setMatrix(m);
+                rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
+                rt->FillGeometry(outlines.get(), brush);
+                return;
+            }
+        }
         rt->SetTextAntialiasMode(ink.smooth ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
         drawGlyphs(s, ink, m, brush, ownColours, alpha);
         return;
@@ -3809,6 +3836,9 @@ void touched(void*, void* canvas) {
     // core has flushed). On the graphics processor the memory is uploaded before the next drawing (Surface::beginGpu).
     Canvas* cv = canvasOf(canvas);
     if (!cv || !cv->base.gc) return;
+    if (G().traceTextGpu.load(std::memory_order_relaxed) && !cv->base.gpuAhead.empty() && textGpuLine())
+        say("canvas %llu touched: what the processor drew in %d,%d to %d,%d and nothing read back is given up for the memory",
+            static_cast<unsigned long long>(cv->serial), cv->base.gpuAhead.l, cv->base.gpuAhead.t, cv->base.gpuAhead.r, cv->base.gpuAhead.b);
     cv->base.gpuAhead = Box();
     cv->base.memAhead = cv->base.bounds();
 }
@@ -4655,6 +4685,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             base.upload(base.memAhead);
             base.memAhead = Box();
         }
+        if (s.traceTextGpu.load(std::memory_order_relaxed)) watchedPresent(*cv);
         Box part;
         part.l = x;
         part.t = y;
@@ -6793,6 +6824,152 @@ void traceText(Canvas& cv, const uint16_t* text, int count, const megler_gfx_pai
         cv.levels.size() - 1, layers, drawsDirect(paint, nullptr, paint.style) ? "drawn by Direct2D" : "drawn another way (a mode or a shader)");
 }
 
+// MARK: The flag trace-text-gpu
+
+/*
+ * Sberbank Online's PIN pad (0.1.0.787 on the HP Elite x3) shows none of its big digits but the 1's while its canvases
+ * are drawn on the graphics processor, and every one of them with gfx-software. With the flag trace-text-gpu each run of
+ * eight units at most, 60 px or larger, drawn on the processor is said: the surface it went to, the clip and how it was
+ * put on, the matrix, its ink's box, and how many pixels of that box are light (each colour above 200) on the
+ * processor's picture before the call and after it. The box is then watched: an upload of the memory over it, and each
+ * of the canvas's next three presents, say its light pixels again. 400 lines at most.
+ */
+struct TextWatch {
+    std::string run;
+    Box box;
+    const Surface* surface = nullptr;
+    uint64_t canvas = 0;
+    int presentsLeft = 0;
+};
+std::mutex gTextWatchMutex;
+std::vector<TextWatch> gTextWatches;
+
+bool textGpuLine() { return G().textGpuLines.fetch_add(1) < 400; }
+
+std::string runText(const uint16_t* text, int count) {
+    std::string run;
+    for (int i = 0; i < count; i++) {
+        char unit[8];
+        if (text[i] >= 0x20 && text[i] < 0x7F && text[i] != '"') snprintf(unit, sizeof(unit), "%c", char(text[i]));
+        else snprintf(unit, sizeof(unit), "\\u%04x", unsigned(text[i]));
+        run += unit;
+    }
+    return run;
+}
+
+/// How many pixels of `box` (the canvas's pixels) are light on the surface's picture on the processor, read back through
+/// a bitmap of the box's size; -1 when it cannot be read. What the surface was drawing is ended first, as a read-back does.
+int lightPixels(Surface& s, Box box) {
+    box.intersect(s.bounds());
+    if (box.empty()) return 0;
+    if (!s.gc || !s.gpu || gpuGone()) return -1;
+    s.gc->finish(State::endReadBack);
+    Ref<ID2D1Bitmap1> readable = takeBitmap(box.width(), box.height(), true);
+    if (!readable) return -1;
+    const D2D1_POINT_2U at = D2D1::Point2U(0, 0);
+    const D2D1_RECT_U part = D2D1::RectU(UINT32(box.l - s.ox), UINT32(box.t - s.oy), UINT32(box.r - s.ox), UINT32(box.b - s.oy));
+    int light = -1;
+    if (SUCCEEDED(readable->CopyFromBitmap(&at, s.gpu.get(), &part))) {
+        D2D1_MAPPED_RECT mapped = {};
+        if (SUCCEEDED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped)) && mapped.bits) {
+            light = 0;
+            for (int y = 0; y < box.height(); y++) {
+                const uint8_t* p = mapped.bits + size_t(y) * mapped.pitch;
+                for (int x = 0; x < box.width(); x++, p += 4)
+                    if (p[0] > 200 && p[1] > 200 && p[2] > 200) light++;
+            }
+            readable->Unmap();
+        }
+    }
+    giveBitmap(std::move(readable), true);
+    return light;
+}
+
+/// Whether this run is one the flag follows: short, big, and drawn now on the processor.
+bool watchesText(Canvas& cv, int count, const megler_gfx_paint& paint) {
+    State& s = G();
+    if (!s.traceTextGpu.load(std::memory_order_relaxed) || count > 8 || !(paint.text_size >= 60) || s.textGpuLines.load() >= 400) return false;
+    const Surface* target = cv.target();
+    return target && target->gc && target->gpu;
+}
+
+void traceTextGpu(Canvas& cv, const uint16_t* text, int count, const megler_gfx_paint& paint, const Box& box, int before) {
+    Surface* target = cv.target();
+    if (!target) return;
+    // (How the clip was put on, before the read-back takes it off.)
+    const int pushed = target->pushed;
+    const bool pushedLayer = target->pushedLayer;
+    const int after = lightPixels(*target, box);
+    const Clip& clip = cv.clip();
+    int layers = 0;
+    for (const Level& level : cv.levels)
+        if (level.isLayer) layers++;
+    const Matrix3x2F& m = cv.matrix;
+    const std::string run = runText(text, count);
+    char round[96] = "";
+    if (clip.round)
+        snprintf(round, sizeof(round), " (%.1f,%.1f to %.1f,%.1f, radii %.1f %.1f)", clip.rr.rect.left, clip.rr.rect.top, clip.rr.rect.right,
+                 clip.rr.rect.bottom, clip.rr.radiusX, clip.rr.radiusY);
+    if (textGpuLine())
+        say("text on the processor \"%s\" size %.1f colour %08x after %llu presents: into %s of canvas %llu (%d,%d %dx%d%s), %d layers open; clip "
+            "box %d,%d to %d,%d%s%s, serial %llu, pushed %d%s; matrix %.3f %.3f %.3f %.3f %.1f %.1f; ink %d,%d to %d,%d; light pixels %d before, %d after",
+            run.c_str(), paint.text_size, paint.color, static_cast<unsigned long long>(G().shown.load()), target == &cv.base ? "the picture" : "a layer",
+            static_cast<unsigned long long>(cv.serial), target->ox, target->oy, target->w, target->h, target->window ? ", the window's" : "", layers,
+            clip.box.l, clip.box.t, clip.box.r, clip.box.b, clip.g ? (clip.round ? ", a rounded rectangle" : ", a shape") : "", round,
+            static_cast<unsigned long long>(clip.serial), pushed, pushedLayer ? " with a layer" : "", m._11, m._12, m._21, m._22, m._31,
+            m._32, box.l, box.t, box.r, box.b, before, after);
+    std::lock_guard<std::mutex> lock(gTextWatchMutex);
+    for (TextWatch& w : gTextWatches)
+        if (w.run == run && w.canvas == cv.serial) {
+            w.box = box;
+            w.surface = target;
+            w.presentsLeft = 3;
+            return;
+        }
+    if (gTextWatches.size() >= 40) gTextWatches.erase(gTextWatches.begin());
+    TextWatch w;
+    w.run = run;
+    w.box = box;
+    w.surface = target;
+    w.canvas = cv.serial;
+    w.presentsLeft = 3;
+    gTextWatches.push_back(std::move(w));
+}
+
+void watchedUpload(Surface& s, const Box& box) {
+    std::vector<TextWatch> hit;
+    {
+        std::lock_guard<std::mutex> lock(gTextWatchMutex);
+        for (const TextWatch& w : gTextWatches) {
+            Box common = w.box;
+            common.intersect(box);
+            if (w.surface == &s && !common.empty()) hit.push_back(w);
+        }
+    }
+    for (const TextWatch& w : hit)
+        if (textGpuLine())
+            say("text on the processor \"%s\" of canvas %llu: the memory's %d,%d to %d,%d uploaded over its box %d,%d to %d,%d, light pixels now %d", w.run.c_str(),
+                static_cast<unsigned long long>(w.canvas), box.l, box.t, box.r, box.b, w.box.l, w.box.t, w.box.r, w.box.b, lightPixels(s, w.box));
+}
+
+/// The canvas is presented now (its picture as it goes to the window): its watched boxes said.
+void watchedPresent(Canvas& cv) {
+    std::vector<TextWatch> due;
+    {
+        std::lock_guard<std::mutex> lock(gTextWatchMutex);
+        for (TextWatch& w : gTextWatches)
+            if (w.canvas == cv.serial && w.presentsLeft > 0) {
+                w.presentsLeft--;
+                due.push_back(w);
+            }
+    }
+    for (const TextWatch& w : due)
+        if (textGpuLine())
+            say("text on the processor \"%s\" of canvas %llu at present %llu: its box %d,%d to %d,%d has %d light pixels", w.run.c_str(),
+                static_cast<unsigned long long>(w.canvas), static_cast<unsigned long long>(G().shown.load()), w.box.l, w.box.t, w.box.r, w.box.b,
+                lightPixels(cv.base, w.box));
+}
+
 void drawText(void*, void* canvas, const uint16_t* text, int count, float x, float y, const megler_gfx_paint* given, void* typeface, void* shader) {
     Canvas* cv = canvasOf(canvas);
     if (!cv || !given) return;
@@ -6850,7 +7027,16 @@ void drawText(void*, void* canvas, const uint16_t* text, int count, float x, flo
         }
         if (shaped->coloured && (brush || !drawsDirect(*paint, brush, MEGLER_GFX_FILL)))
             note("colour-glyph-mode", "a colour glyph drawn by a transfer mode other than SRC_OVER, or through a shader, is drawn in the paint's colour or the shader's (said once)");
+        // The flag trace-text-gpu: the run's box on the processor's picture before and after.
+        const bool watch = watchesText(*cv, count, *paint);
+        Box watched;
+        int before = 0;
+        if (watch) {
+            watched = inkCover(ink, cv->matrix);
+            before = lightPixels(*cv->target(), watched);
+        }
         paintInk(*cv, ink, *paint, brush);
+        if (watch) traceTextGpu(*cv, text, count, *paint, watched, before);
     });
 }
 
@@ -7910,6 +8096,18 @@ void GfxHost::releaseWindowBack() { releaseBack(); }
 void GfxHost::setTraceText(bool on) {
     G().traceText.store(on);
     if (on) say("the flag trace-text: the first drawing of each short run of text at each size is said, as drawText finds it");
+}
+
+void GfxHost::setTraceTextGpu(bool on) {
+    G().traceTextGpu.store(on);
+    if (on)
+        say("the flag trace-text-gpu: each short run of text 60 px or larger drawn on the graphics processor is said, with its box's light pixels "
+            "before and after, and again at uploads over it and the next presents");
+}
+
+void GfxHost::setTextAsOutline(bool on) {
+    G().textAsOutline.store(on);
+    if (on) say("the flag gfx-text-outline: glyphs on the graphics processor are filled as their outlines, not drawn as glyph runs");
 }
 
 void GfxHost::setProfiling(bool on) {
