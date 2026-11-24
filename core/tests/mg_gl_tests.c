@@ -20,6 +20,7 @@
 #include "../src/dvm/mg_dvm_internal.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/host/mg_host.h"
+#include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
 #include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
@@ -755,6 +756,79 @@ static void test_hardware_buffers(void)
 }
 
 /*
+ * An EGL image of a hardware buffer holds the buffer (mg_egl.c, "hardware buffers"), as Android's EGL holds the GraphicBuffer:
+ * the app lets go of the buffer while an image of it lives, as Chrome 158 does, and the buffer and its texture stay until the
+ * image is destroyed. Over the stand-in playing ANGLE where Direct3D has no room for the copy of an image's source
+ * (mg_gl_standin_set_angle_images): the buffer's texture deleted while the image lived would fail that copy and leave the
+ * image's source freed (orphans_failed), where Chrome ended in eglDestroyImageKHR on the HP Elite x3 (0.1.0.792). And the
+ * other order, the image destroyed first, ends the buffer at its release as before.
+ */
+static void test_buffer_images_hold(void)
+{
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    typedef int (*alloc_fn)(const desc_t *, void **);
+    typedef void (*ref_fn)(void *);
+    typedef int (*lock_fn)(void *, u64, i32, const void *, void **);
+    typedef int (*unlock_fn)(void *, i32 *);
+    alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+    ref_fn release = (ref_fn)mg_bionic_find("AHardwareBuffer_release");
+    lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    unlock_fn unlock = (unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) =
+        (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    static const int preserved[] = { 0x30D2, 1, 0x3038 };
+    desc_t want = { 64, 32, 1, 1, 0x333, 0, 0, 0 };
+    mg_gl_standin_stats before, after;
+    void *b = NULL, *d, *image;
+    u8 *px = NULL;
+    int images;
+    bool held, gone;
+    say("An EGL image of a hardware buffer holds the buffer, as Android's: the buffer released while the image lives stays until it is destroyed");
+    CHECK(allocate && release && lock && unlock && get_display && client_of && create_image && destroy_image);
+    if (!allocate || !release || !lock || !unlock || !get_display || !client_of || !create_image || !destroy_image) return;
+    d = get_display(NULL);
+    mg_gl_standin_set_angle_images(true, false);
+    mg_gl_standin_stats_get(&before);
+    images = mg_egl_buffer_images();
+    /* Chrome's order: the buffer let go of while an image of it lives, the image destroyed after. */
+    CHECK(allocate(&want, &b) == 0 && b);
+    if (!b) goto out;
+    CHECK(lock(b, 0x30, -1, NULL, (void **)&px) == 0 && px);
+    if (px) memset(px, 0x5A, 64 * 32 * 4);
+    CHECK(unlock(b, NULL) == 0);
+    image = create_image(d, NULL, 0x3140, client_of(b), preserved);
+    CHECK(image != NULL && mg_egl_buffer_images() == images + 1);
+    release(b);
+    held = mg_ahb_of(b) != NULL;
+    mg_gl_standin_stats_get(&after);
+    CHECK(held);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    if (image) CHECK(destroy_image(d, image));
+    gone = mg_ahb_of(b) == NULL;
+    mg_gl_standin_stats_get(&after);
+    CHECK(gone && mg_egl_buffer_images() == images);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    say("  64x32: released while its image lived, the buffer %s; the image destroyed, the buffer %s; copies failed %d",
+        held ? "held by the image" : "NOT held by the image", gone ? "ended" : "NOT ended", after.orphans_failed - before.orphans_failed);
+    /* The other order: the image destroyed first, the buffer ended at its release. */
+    b = NULL;
+    CHECK(allocate(&want, &b) == 0 && b);
+    if (!b) goto out;
+    image = create_image(d, NULL, 0x3140, client_of(b), preserved);
+    CHECK(image && destroy_image(d, image));
+    CHECK(mg_ahb_of(b) != NULL);
+    release(b);
+    CHECK(mg_ahb_of(b) == NULL && mg_egl_buffer_images() == images);
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.orphans_failed == before.orphans_failed);
+out:
+    mg_gl_standin_set_angle_images(false, false);
+}
+
+/*
  * EGL images of block-compressed textures (mg_egl.c, "images of textures ANGLE cannot copy"), as Chrome 158 makes one of a
  * tab's thumbnail, through the core's EGL and OpenGL ES, over the stand-in, which plays ANGLE over Direct3D there: deleting
  * such a texture while an image of it lives fails ANGLE's copy of it for the image (an error, and orphans_failed: the image
@@ -762,7 +836,8 @@ static void test_hardware_buffers(void)
  * and fails. In a context of no surface: an S3TC texture, an EGL image of it made with the context current, kept by the core;
  * a target of it refused (GL_INVALID_VALUE); the texture deleted with no error and nothing failed, still a texture to the
  * stand-in, as the core keeps it for the image; the image destroyed, and the texture deleted then. An image destroyed with
- * no context current: its texture deleted at the next make-current of its context. An RGBA8 texture's image is not kept.
+ * no context current: its texture deleted at the next make-current of its context. An RGBA8 texture's image is kept as well,
+ * and a target of it made (test_texture_images_kept has more of it).
  */
 static void test_compressed_images(void)
 {
@@ -855,20 +930,171 @@ static void test_compressed_images(void)
     CHECK(make(d, NULL, NULL, ctx));
     kept = mg_egl_sources_count(&later);
     CHECK(later == 0 && !is_texture(tex));
-    /* An RGBA8 texture's image: ANGLE's to copy as its texture goes. */
+    /* An RGBA8 texture's image: kept as well, and a target of it made; the texture deleted once the image is. */
     gen(1, &tex);
     bind(0x0DE1, tex);
     tex_image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, rgba);
     image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex, preserved);
     kept = mg_egl_sources_count(&later);
-    CHECK(image && kept == 0);
+    CHECK(image && kept == 1);
+    gen(1, &tex2);
+    bind(0x0DE1, tex2);
+    target(0x0DE1, image);
+    CHECK_HEX(get_error(), 0);
+    del(1, &tex2);
     del(1, &tex);
-    CHECK(!is_texture(tex) && get_error() == 0);
+    CHECK(is_texture(tex) && get_error() == 0);
     if (image) destroy_image(d, image);
+    CHECK(!is_texture(tex) && mg_egl_sources_count(&later) == 0 && later == 0);
     mg_gl_standin_stats_get(&after);
     CHECK(after.orphans_failed == before.orphans_failed);
     make(d, NULL, NULL, NULL);
     destroy_ctx(d, ctx);
+}
+
+/*
+ * Every texture an EGL image is made of is kept for the image (mg_egl.c, "images of textures ANGLE cannot copy"), over the
+ * stand-in playing ANGLE where Direct3D has no room for its copy of an image's source, and with share groups whose last
+ * context takes their textures (mg_gl_standin_set_angle_images): either way of the texture's going would fail that copy
+ * and leave the image's source freed (orphans_failed), as Chrome 158's did on the HP Elite x3 (0.1.0.792) before it ended in
+ * eglDestroyImageKHR. An RGBA8 texture's image, a target of it made in a context of another share group (Chrome's display
+ * compositor's), the texture deleted while the image lives -- kept, unbound from its unit and its framebuffer -- and then
+ * the image destroyed, the texture with it. And the last context of a texture's group destroyed while an image of it lives,
+ * as Chrome destroys a context it has lost: kept, and destroyed with the image, the texture then gone with it.
+ */
+static void test_texture_images_kept(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void *(*image_fn)(void *, void *, unsigned, void *, const int *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*tex_image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef u8 (*is_fn)(u32);
+    typedef u32 (*error_fn)(void);
+    typedef void (*target_fn)(u32, void *);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*get_fn)(u32, i32 *);
+    typedef void (*attachment_fn)(u32, u32, u32, i32 *);
+    attachment_fn attachment = (attachment_fn)mg_egl_resolve("glGetFramebufferAttachmentParameteriv");
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    image_fn create_image = (image_fn)mg_egl_resolve("eglCreateImageKHR");
+    destroy_fn destroy_image = (destroy_fn)mg_egl_resolve("eglDestroyImageKHR");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    del_fn del_fbos = (del_fn)mg_egl_resolve("glDeleteFramebuffers");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    get_fn get = (get_fn)mg_egl_resolve("glGetIntegerv");
+    tex_image_fn tex_image = (tex_image_fn)mg_egl_resolve("glTexImage2D");
+    is_fn is_texture = (is_fn)mg_egl_resolve("glIsTexture");
+    error_fn get_error = (error_fn)mg_egl_resolve("glGetError");
+    target_fn target = (target_fn)mg_egl_resolve("glEGLImageTargetTexture2DOES");
+    static const int es2[] = { 0x3098, 2, 0x3038 }, preserved[] = { 0x30D2, 1, 0x3038 };
+    static const u8 rgba[64] = { 9 };
+    mg_gl_standin_stats before, after;
+    void *d, *ctx, *other, *lost, *image;
+    u32 tex = 0, tex2 = 0, fbo = 0, e;
+    int major = 0, minor = 0, later = -1, kept, alive0;
+    i32 bound = -1, attached = -1;
+    bool alive, gone, held, ended;
+    say("EGL images of any texture: the texture kept for the image, and the last context of its textures with it (Chrome's lost contexts)");
+    CHECK(get_display && initialize && create && make && destroy_ctx && create_image && destroy_image && gen && gen_fbos && del && del_fbos &&
+          bind && bind_fbo && fbo_texture && get && tex_image && is_texture && get_error && target && attachment);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !create_image || !destroy_image || !gen || !gen_fbos || !del ||
+        !del_fbos || !bind || !bind_fbo || !fbo_texture || !get || !tex_image || !is_texture || !get_error || !target || !attachment)
+        return;
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    mg_gl_standin_set_angle_images(true, true);
+    ctx = create(d, NULL, NULL, es2);
+    other = create(d, NULL, NULL, es2);
+    CHECK(ctx && other && make(d, NULL, NULL, ctx));
+    if (!ctx || !other) goto out;
+    while (get_error()) {}
+    mg_gl_standin_stats_get(&before);
+    /* An RGBA8 texture, drawn into through a framebuffer of the app's, and an image of it. */
+    gen(1, &tex);
+    bind(0x0DE1, tex);
+    tex_image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, rgba);
+    gen_fbos(1, &fbo);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex, preserved);
+    kept = mg_egl_sources_count(&later);
+    CHECK(image && kept == 1 && later == 0);
+    if (!image) goto out;
+    /* A texture of the image's in a context of another share group: made, no error. */
+    CHECK(make(d, NULL, NULL, other));
+    gen(1, &tex2);
+    bind(0x0DE1, tex2);
+    target(0x0DE1, image);
+    e = get_error();
+    CHECK_HEX(e, 0);
+    CHECK(make(d, NULL, NULL, ctx));
+    /* The texture deleted while the image lives: kept, unbound, nothing copied. */
+    del(1, &tex);
+    e = get_error();
+    alive = is_texture(tex) != 0;
+    get(0x8069, &bound);
+    attachment(0x8D40, 0x8CE0, 0x8CD1, &attached);
+    mg_gl_standin_stats_get(&after);
+    CHECK_HEX(e, 0);
+    CHECK(alive && bound == 0 && attached == 0);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    /* The target's context lets go of it, and the image is destroyed: the texture goes then. */
+    CHECK(make(d, NULL, NULL, other));
+    del(1, &tex2);
+    CHECK(make(d, NULL, NULL, ctx));
+    CHECK(destroy_image(d, image));
+    gone = !is_texture(tex);
+    kept = mg_egl_sources_count(&later);
+    CHECK(gone && kept == 0 && later == 0);
+    bind_fbo(0x8D40, 0);
+    del_fbos(1, &fbo);
+    say("  an RGBA8 texture's image: a target of it in another share group 0x%x, the texture deleted while it lives %s (bound %d, attached %d), "
+        "the image destroyed: the texture %s", (unsigned)e, alive ? "kept for it" : "NOT kept for it", (int)bound, (int)attached,
+        gone ? "deleted" : "NOT deleted");
+    /* The last context of a texture's share group destroyed while an image of it lives, as Chrome destroys a lost one. */
+    lost = create(d, NULL, NULL, es2);
+    CHECK(lost && make(d, NULL, NULL, lost));
+    if (!lost) goto out;
+    gen(1, &tex);
+    bind(0x0DE1, tex);
+    tex_image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, rgba);
+    image = create_image(d, lost, 0x30B1, (void *)(mg_addr)tex, preserved);
+    CHECK(image != NULL);
+    CHECK(make(d, NULL, NULL, other));
+    mg_gl_standin_stats_get(&before);
+    alive0 = before.contexts_alive;
+    CHECK(destroy_ctx(d, lost));
+    mg_gl_standin_stats_get(&after);
+    held = mg_egl_contexts_held() == 1 && after.contexts_alive == alive0;
+    CHECK(held);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    if (image) CHECK(destroy_image(d, image));
+    mg_gl_standin_stats_get(&after);
+    ended = mg_egl_contexts_held() == 0 && after.contexts_alive == alive0 - 1;
+    CHECK(ended);
+    CHECK(after.orphans_failed == before.orphans_failed);
+    CHECK(mg_egl_sources_count(&later) == 0 && later == 0);
+    say("  the last context of a texture's share group destroyed while an image of it lives: %s; the image destroyed: the context %s; copies failed %d",
+        held ? "kept" : "NOT kept", ended ? "destroyed with it" : "NOT destroyed", after.orphans_failed - before.orphans_failed);
+out:
+    make(d, NULL, NULL, NULL);
+    if (ctx) destroy_ctx(d, ctx);
+    if (other) destroy_ctx(d, other);
+    mg_gl_standin_set_angle_images(false, false);
 }
 
 /*
@@ -1019,6 +1245,31 @@ static void test_webview_display(void)
  * prior commands; a wait for it satisfied, a server wait done; a native fence made over a descriptor of someone else's,
  * which is closed, signalled, and gives none out; both destroyed; one made with an attribute it does not take refused.
  */
+/* Linux's sync file structures (<linux/sync_file.h>), as libsync hands them to ioctl. */
+typedef struct t_sync_file_info {
+    char name[32];
+    i32 status;
+    u32 flags, num_fences, pad;
+    u64 sync_fence_info;
+} t_sync_file_info;
+typedef struct t_sync_fence_info {
+    char obj_name[32], driver_name[32];
+    i32 status;
+    u32 flags;
+    u64 timestamp_ns;
+} t_sync_fence_info;
+typedef struct t_sync_merge_data {
+    char name[32];
+    i32 fd2, fence;
+    u32 flags, pad;
+} t_sync_merge_data;
+
+/*
+ * EGL's fence syncs (mg_egl.c, "fence syncs"), and a native fence's file descriptor: a sync file, signalled, asked as
+ * Chrome's libsync asks it -- readable at once (sync_wait's poll), SYNC_IOC_FILE_INFO with no room for the fences and then
+ * with room for one (status 1, a time not after now), SYNC_IOC_MERGE with another (a third, itself a sync file), and with
+ * something else (EINVAL), the old interface's ioctl (ENOTTY), bad flags (EINVAL); a fence of the other kind has none.
+ */
 static void test_fence_syncs(void)
 {
     typedef void *(*create_fn)(void *, unsigned, const int *);
@@ -1029,6 +1280,10 @@ static void test_fence_syncs(void)
     typedef int (*dup_fn)(void *, void *);
     typedef int (*pipe_fn)(int *);
     typedef int (*close_fn)(int);
+    typedef int (*ioctl_fn)(int, unsigned, void *);
+    typedef int (*poll_fn)(void *, size_t, int);
+    ioctl_fn ioctl_ = (ioctl_fn)mg_bionic_find("ioctl");
+    poll_fn poll_ = (poll_fn)mg_bionic_find("poll");
     create_fn create = (create_fn)mg_egl_resolve("eglCreateSyncKHR");
     destroy_fn destroy = (destroy_fn)mg_egl_resolve("eglDestroySyncKHR");
     client_wait_fn client_wait = (client_wait_fn)mg_egl_resolve("eglClientWaitSyncKHR");
@@ -1043,12 +1298,19 @@ static void test_fence_syncs(void)
     unsigned (MG_GLAPI *make_current)(void *, void *, void *, void *) = (unsigned (MG_GLAPI *)(void *, void *, void *, void *))mg_gl_standin("eglMakeCurrent");
     unsigned (MG_GLAPI *destroy_ctx)(void *, void *) = (unsigned (MG_GLAPI *)(void *, void *))mg_gl_standin("eglDestroyContext");
     static const int es2[] = { 0x3098, 2, 0x3038 }, none[] = { 0x3038 }, bad[] = { 0x3145, 3, 0x3038 };
-    int fds[2] = { -1, -1 }, native_attribs[3], v = 0;
+    int fds[2] = { -1, -1 }, native_attribs[3], v = 0, fd, fd2, merged = -1;
+    struct { int fd; i16 events, revents; } pfd;
+    t_sync_file_info info;
+    t_sync_fence_info fi;
+    t_sync_merge_data m;
+    u8 legacy[64];
+    u64 before;
     void *d, *ctx, *f, *n;
     const char *ext;
+    bool signalled = false;
     say("Fence syncs (EGL_KHR_fence_sync, EGL_KHR_wait_sync, EGL_ANDROID_native_fence_sync)");
-    CHECK(create && destroy && client_wait && attrib && wait && dup_fd && pipe_ && close_);
-    if (!create || !destroy || !client_wait || !attrib || !wait || !dup_fd || !get_display || !query || !pipe_ || !close_) return;
+    CHECK(create && destroy && client_wait && attrib && wait && dup_fd && pipe_ && close_ && ioctl_ && poll_);
+    if (!create || !destroy || !client_wait || !attrib || !wait || !dup_fd || !get_display || !query || !pipe_ || !close_ || !ioctl_ || !poll_) return;
     d = get_display(NULL);
     ext = query(d, 0x3055);
     CHECK(ext && strstr(ext, "EGL_KHR_fence_sync") && strstr(ext, "EGL_KHR_wait_sync") && strstr(ext, "EGL_ANDROID_native_fence_sync"));
@@ -1072,7 +1334,48 @@ static void test_fence_syncs(void)
     CHECK(close_(fds[0]) == -1);
     close_(fds[1]);
     CHECK(attrib(d, n, 0x30F8, &v) && v == 0x3146);
-    CHECK(dup_fd(d, n) == -1);
+    /* Its sync file, and a fence of the other kind with none. */
+    CHECK(dup_fd(d, f) == -1);
+    CHECK(destroy(d, n));
+    before = mg_time_monotonic_ns();
+    n = create(d, 0x3144, none);
+    CHECK(n != NULL);
+    fd = n ? dup_fd(d, n) : -1;
+    fd2 = n ? dup_fd(d, n) : -1;
+    CHECK(fd >= 0 && fd2 >= 0 && fd != fd2);
+    if (fd >= 0 && fd2 >= 0) {
+        pfd.fd = fd;
+        pfd.events = 1;
+        pfd.revents = 0;
+        CHECK(poll_(&pfd, 1, 0) == 1 && (pfd.revents & 1));
+        memset(&info, 0, sizeof(info));
+        CHECK(ioctl_(fd, 0xC0383E04u, &info) == 0 && info.status == 1 && info.num_fences == 1);
+        memset(&info, 0, sizeof(info));
+        memset(&fi, 0, sizeof(fi));
+        info.num_fences = 1;
+        info.sync_fence_info = (u64)(mg_addr)&fi;
+        CHECK(ioctl_(fd, 0xC0383E04u, &info) == 0 && info.status == 1 && info.num_fences == 1);
+        signalled = fi.status == 1 && fi.timestamp_ns >= before && fi.timestamp_ns <= mg_time_monotonic_ns();
+        CHECK(signalled);
+        info.flags = 1;
+        CHECK(ioctl_(fd, 0xC0383E04u, &info) == -1 && *mg_errno_ptr() == 22);
+        memset(legacy, 0, sizeof(legacy));
+        CHECK(ioctl_(fd, 0xC0283E02u, legacy) == -1 && *mg_errno_ptr() == 25);
+        memset(&m, 0, sizeof(m));
+        m.fd2 = fd2;
+        CHECK(ioctl_(fd, 0xC0303E03u, &m) == 0 && m.fence >= 0);
+        merged = m.fence;
+        memset(&info, 0, sizeof(info));
+        CHECK(merged >= 0 && ioctl_(merged, 0xC0383E04u, &info) == 0 && info.status == 1);
+        CHECK(pipe_(fds) == 0);
+        m.fd2 = fds[0];
+        m.fence = -1;
+        CHECK(ioctl_(fd, 0xC0303E03u, &m) == -1 && *mg_errno_ptr() == 22);
+        close_(fds[0]);
+        close_(fds[1]);
+        CHECK(close_(fd) == 0 && close_(fd2) == 0 && (merged < 0 || close_(merged) == 0));
+    }
+    say("  a native fence's descriptor: %s", signalled ? "a sync file, signalled when the fence was made" : "NOT a signalled sync file");
     CHECK(destroy(d, f) && destroy(d, n));
     make_current(d, NULL, NULL, NULL);
     destroy_ctx(d, ctx);
@@ -2190,7 +2493,9 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();
+    test_buffer_images_hold();
     test_compressed_images();
+    test_texture_images_kept();
     test_texture_formats();
     test_webview_display();
     mg_egl_webview_own_display(false);

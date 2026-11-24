@@ -149,6 +149,8 @@ void *mg_egl_ahb_image(struct mg_ahb *b, void *display);
 bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);
+/* For the tests: the EGL images of buffers the app has made and not destroyed, each holding its buffer (mg_ahb_hold). */
+int mg_egl_buffer_images(void);
 
 /*
  * Surface control's layers (ndk/mg_ndk.c), the lowest first, drawn on the graphics processor into a pbuffer of width x height
@@ -171,16 +173,19 @@ bool mg_egl_ahb_compose(mg_egl_compose_target *target, int width, int height, co
 void mg_egl_ahb_compose_end(mg_egl_compose_target *target);
 
 /*
- * The block-compressed textures EGL images are made of, which ANGLE cannot copy for an image when the texture is deleted
- * (mg_egl.c, "images of textures ANGLE cannot copy"). mg_egl_sources_kept: whether there is any. mg_egl_sources_deleting,
- * for mg_gltex.c's glDeleteTextures, with the app's context current: of the `n` names, those that are such an image's
- * texture are kept until it is destroyed, and the others go into `out` -- how many, which are deleted now.
- * mg_egl_sources_count, for the tests: the images kept, and in `later` the textures whose images are gone that wait for a
- * context of their own to be deleted in.
+ * The textures EGL images are made of, kept for an image when the app deletes one while it lives, as Android's drivers keep
+ * them, where ANGLE would copy it for the image -- which a block-compressed one cannot be, nor any where Direct3D has no
+ * room for the copy (mg_egl.c, "images of textures ANGLE cannot copy"). mg_egl_sources_kept: whether there is any.
+ * mg_egl_sources_deleting, for mg_gltex.c's glDeleteTextures, with the app's context current: of the `n` names, those that
+ * are such an image's texture are kept until it is destroyed, and the others go into `out` -- how many, which are deleted
+ * now. mg_egl_sources_count, for the tests: the images kept, and in `later` the textures whose images are gone that wait for
+ * a context of their own to be deleted in. mg_egl_contexts_held, for the tests: the contexts the app has destroyed that
+ * are kept until the images of their textures are.
  */
 bool mg_egl_sources_kept(void);
 i32 mg_egl_sources_deleting(i32 n, const u32 *names, u32 *out);
 int mg_egl_sources_count(int *later);
+int mg_egl_contexts_held(void);
 /* mg_gltex.c: whether it gives ANGLE a texture's levels block-compressed (kept as DXT5 or BC1, or ETC sent so), by its name. */
 bool mg_gltex_block_compressed(u32 name);
 

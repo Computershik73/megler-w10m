@@ -58,6 +58,9 @@ void *mg_mem_reserve(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
+/* (Linux places a mapping downward from the top of what is free already.) */
+void *mg_mem_reserve_high(size_t size) { return mg_mem_reserve(size); }
+
 /* Sections: a memfd of that size, viewed with mmap(MAP_SHARED). */
 struct mg_section {
     int fd;

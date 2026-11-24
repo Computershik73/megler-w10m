@@ -5816,6 +5816,63 @@ asks for (`bindIsolatedService`) and Megler does not add to. Which is which
 is not in the log: the child's command line (`--type`) reaches it in a
 Bundle Megler does not see.
 
+On 0.1.0.792 (the HP Elite x3) Chrome showed a 4pda.to page it had open
+before, and a Google search typed into its address bar never came: the page
+stood still, the rest of Chrome went on, and a minute later Chrome ended.
+Two processes Chrome started 19 s in (utility ones, by how they ended: their
+code called exit) found no 192 MB for its linker ("ReserveAddressWithHint:
+mmap: Out of memory"), loaded their copies through System.loadLibrary (101 MB
+each) and ended 3 s later, giving them back; 30 s on, the process had 358 MB
+of addresses free in no stretch of more than 17 MB.
+Windows hands out addresses from the bottom up, the lowest free range that
+holds an allocation, and what comes and goes there -- threads' stacks, the
+heaps' segments, the Java heap's arenas, the Adreno driver's 32 MB at a time
+-- had taken the two ranges given back for the lowest holes they were. As
+the keyboard came up Chrome's surface became 1440x2476 and Direct3D found
+no room for its buffer's texture (a C++ exception in d3d11.dll under
+`TextureStorage11_2D::ensureTextureExists`, the largest stretch 29 MB at the
+last count, short of the driver's 32): ANGLE lost the context on that
+GL_OUT_OF_MEMORY, and Chrome's GPU never came back ("Failed to make current
+since context is marked as lost" 86 s later): on Android Chrome ends its GPU
+process after a lost context and starts another, and in the browser's process
+(`--in-process-gpu`) it cannot, and "just hope[s] for recovery"
+(`GpuServiceImpl::MaybeExitOnContextLost`). The renderer Chrome started for
+the search 10 s later found no 101 MB ("ld: libchrome.so: no address space
+for 101 MB"), and neither did the next.
+A library's image and a big reservation of the app's -- Chrome's linker's,
+of pieces -- are reserved at the top of what is free now (`mg_libc_mem.c`,
+"where what is big and lasts goes"): what comes and goes stays at the bottom
+and reaches them only once nothing below has room, and a process's copies
+that end leave their range at the top for the next one's. The core test
+"mmap: a big reservation lasts" checks it on this PC's Windows (forced on
+there, a 64-bit host; qemu places mappings its own way, and there it checks
+only that they are made).
+
+That search needed a process of its own because Chrome isolates sites on a
+phone with more than 1900 MB of memory (this one has 3.2 GB): sites where a
+password was typed or an OAuth login made, and those that send
+Cross-Origin-Opener-Policy, as Google's search does
+(`site_isolation_policy.cc`, the partial site isolation of
+crbug.com/849815). `--renderer-process-limit=1` says when a new page is to
+share a renderer, and shares it only with a renderer that suits the site: one
+locked to another site does not, and Chrome starts another past the limit.
+Android's Chrome does the same on such a phone; Megler starts no process
+Chrome does not ask for.
+
+Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
+0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
+source was freed while it lived. ANGLE copies an image's source for it as the
+source goes, the copy as big as the source, and frees the source even when
+the copy fails -- for want of room, or of a source Direct3D never had room
+for, as the buffer of 1440x2476 was (`mg_egl.c`, "images of textures ANGLE
+cannot copy"). The source goes no more while an image of it
+lives: a hardware buffer's texture stays while an image of the buffer lives,
+which holds the buffer as Android's EGL holds a GraphicBuffer ("hardware
+buffers"); a texture the app deletes is kept for its images, of any format
+now; and the last context of a share group, destroyed while an image of its
+textures lives (Chrome destroys the contexts it has lost), is kept and
+destroyed with the last such image.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
@@ -6757,8 +6814,9 @@ its ANGLE through the system's EGL whatever that EGL names: on the phone that
 was a call through nothing until the layer's EGL had fence syncs of its own
 (`EGL_KHR_fence_sync`, `EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`:
 making one flushes, waiting for one is `glFinish`, every context of a display
-being in order on its one Direct3D 11 device; no native fence descriptor is
-given out). Under qemu Chromium does not draw canvases on the stand-in, so the
+being in order on its one Direct3D 11 device; a native fence's descriptor is
+a sync file signalled already, as libsync reads it; up to 0.1.0.792 none was
+given out, and Chrome 158 said so twice a frame). Under qemu Chromium does not draw canvases on the stand-in, so the
 buffers are tried there only through the core's tests (`mg_gl_tests.c`,
 test_hardware_buffers and test_fence_syncs), the fences also by Chromium
 itself, which uses them once they are named.

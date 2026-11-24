@@ -1407,8 +1407,8 @@ static void gl1_taken_back(gl1_run *r, void *d, void *pb)
  * no error, where ANGLE's copy of it for the image failed and said so, and left the image's source in freed memory -- its name
  * not given again; and the image destroyed, where Chrome ended (package 775): the texture deleted then, its name given again.
  * The image destroyed with no context of its textures current: the texture deleted at the next make-current of one. The
- * other order, the image destroyed first: the texture deleted at once. And an image of an RGBA8 texture is left to ANGLE,
- * which copies that texture as it goes, with no error.
+ * other order, the image destroyed first: the texture deleted at once. And an image of an RGBA8 texture is kept as well (no
+ * copy of ANGLE's, which fails where Direct3D has no room: gl1_images_kept), its texture deleted with no error.
  */
 static void gl1_compressed_image(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
 {
@@ -1526,7 +1526,7 @@ static void gl1_compressed_image(gl1_run *r, void *d, void *scenes_ctx, void *sc
     f->GenTextures(1, &probe);
     gl1_check(r, e == GL_NO_ERROR_ && probe == tex && mg_egl_sources_count(&later) == 0, "a texture whose image was destroyed first was not deleted at once");
     f->DeleteTextures(1, &probe);
-    /* An image of an RGBA8 texture: ANGLE's to copy as the texture goes. */
+    /* An image of an RGBA8 texture: kept as well, its texture deleted while it lives with no error. */
     f->GenTextures(1, &tex);
     f->BindTexture(GL_TEXTURE_2D_, tex);
     f->TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA_, S, S, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
@@ -1535,12 +1535,186 @@ static void gl1_compressed_image(gl1_run *r, void *d, void *scenes_ctx, void *sc
     f->DeleteTextures(1, &tex);
     e = f->GetError();
     gl1_say(r, "  an image of an RGBA8 texture: %d kept by the core; its texture deleted while it lives: glGetError 0x%x", kept, (unsigned)e);
-    gl1_check(r, image && kept == 0 && e == GL_NO_ERROR_, "an image of an RGBA8 texture was kept by the core, or ANGLE could not copy that texture for it");
+    gl1_check(r, image && kept == 1 && e == GL_NO_ERROR_, "an image of an RGBA8 texture was not kept by the core, or deleting its texture gave an error");
     if (image) destroy_image(d, image);
+    gl1_check(r, mg_egl_sources_count(&later) == 0 && later == 0, "the RGBA8 texture was not deleted once its image was destroyed");
 done:
     while (f->GetError()) {}
     make_current(d, NULL, NULL, NULL);
     destroy_context(d, ctx);
+back:
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
+/*
+ * EGL images that outlive what they are made of, as Chrome 158's did on the HP Elite x3 (0.1.0.792), where ANGLE's copies of
+ * their sources for them found no room in Direct3D and it ended in eglDestroyImageKHR, on Megler's own ANGLE (mg_egl.c,
+ * "images of textures ANGLE cannot copy" and "hardware buffers"). An image of an RGBA8 texture of 8x8 of green, made in a
+ * context of its own (Chrome's GPU thread's), and a texture of the image in a context of another share group (its display
+ * compositor's), read through a framebuffer there. The source texture deleted while the image lives: kept, its name not given
+ * again, the image's texture still green. The source's context destroyed, the last of its share group, as Chrome destroys a
+ * context it has lost: kept, the image's texture still green -- ANGLE would have deleted the source with it, through the same
+ * copy. The image's texture deleted and the image destroyed: the context destroyed then. And an image of a hardware buffer
+ * of red, a texture of it, and the buffer released by the app: the buffer held by the image, the texture still red; the
+ * image destroyed: the buffer ended (ANGLE copies its texture for the image's texture then, which this PC has room for).
+ */
+static void gl1_images_kept(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_GL_TEXTURE_2D_KHR_ = 0x30B1, EGL_IMAGE_PRESERVED_KHR_ = 0x30D2,
+           EGL_NATIVE_BUFFER_ANDROID_ = 0x3140, GL_FRAMEBUFFER_ = 0x8D40, GL_COLOR_ATTACHMENT0_ = 0x8CE0, GL_FRAMEBUFFER_COMPLETE_ = 0x8CD5,
+           S = 8 };
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    typedef int (*alloc_fn)(const desc_t *, void **);
+    typedef void (*ref_fn)(void *);
+    typedef int (*lock_fn)(void *, u64, int, const void *, void **);
+    typedef int (*unlock_fn)(void *, int *);
+    typedef void *(*fn_client)(const void *);
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void *(*fn_create_image)(void *, void *, unsigned, void *, const int *);
+    typedef void (*fn_target)(u32, void *);
+    typedef void (*fn_gen)(i32, u32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_status)(u32);
+    alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+    ref_fn release = (ref_fn)mg_bionic_find("AHardwareBuffer_release");
+    lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    unlock_fn unlock = (unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+    fn_client client = (fn_client)mg_egl_host("eglGetNativeClientBufferANDROID");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_create_image create_image = (fn_create_image)mg_egl_host("eglCreateImageKHR");
+    fn_destroy destroy_image = (fn_destroy)mg_egl_host("eglDestroyImageKHR");
+    fn_target target = (fn_target)mg_egl_host("glEGLImageTargetTexture2DOES");
+    fn_gen gen_fbo = (fn_gen)mg_egl_host("glGenFramebuffers"), del_fbo = (fn_gen)mg_egl_host("glDeleteFramebuffers");
+    fn_bind bind_fbo = (fn_bind)mg_egl_host("glBindFramebuffer");
+    fn_fbo_texture fbo_texture = (fn_fbo_texture)mg_egl_host("glFramebufferTexture2D");
+    fn_status status = (fn_status)mg_egl_host("glCheckFramebufferStatus");
+    static const int preserved[] = { EGL_IMAGE_PRESERVED_KHR_, 1, EGL_NONE_ };
+    const int version[] = { EGL_CONTEXT_CLIENT_VERSION_, level_9_3 ? 2 : 3, EGL_NONE_ };
+    const gl1 *f = r->f;
+    desc_t want = { S, S, 1, 1, 0x333, 0, 0, 0 };
+    u8 green[S * S * 4], px[4];
+    u32 tex = 0, seen = 0, fbo = 0, probe = 0, e;
+    void *gpu = NULL, *compositor = NULL, *image = NULL, *b = NULL;
+    u8 *cpu = NULL;
+    int i, held = -1, kept, later = 0;
+    bool fine;
+    char what[200];
+    snprintf(r->scene, sizeof(r->scene), "images outliving their sources");
+    if (!(allocate && release && lock && unlock && client && create && make_current && destroy_context && create_image && destroy_image && target &&
+          gen_fbo && del_fbo && bind_fbo && fbo_texture && status)) {
+        gl1_check(r, false, "a function of EGL's, OpenGL ES's or the hardware buffers' is missing");
+        return;
+    }
+    for (i = 0; i < S * S; i++) {
+        green[i * 4] = 0;
+        green[i * 4 + 1] = 255;
+        green[i * 4 + 2] = 0;
+        green[i * 4 + 3] = 255;
+    }
+    gpu = create(d, NULL, NULL, version);
+    compositor = create(d, NULL, NULL, version);
+    fine = gpu && compositor && make_current(d, NULL, NULL, gpu);
+    gl1_check(r, fine, "no two contexts with no surface, or the first not made current");
+    if (!fine) goto back;
+    while (f->GetError()) {}
+    f->GenTextures(1, &tex);
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    f->TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA_, S, S, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, green);
+    image = create_image(d, gpu, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+    gl1_check(r, image != NULL, "no EGL image of the RGBA8 texture");
+    if (!image) goto done;
+    /* The compositor's texture of the image, read through a framebuffer of its own. */
+    make_current(d, NULL, NULL, compositor);
+    f->GenTextures(1, &seen);
+    f->BindTexture(GL_TEXTURE_2D_, seen);
+    target(GL_TEXTURE_2D_, image);
+    gen_fbo(1, &fbo);
+    bind_fbo(GL_FRAMEBUFFER_, fbo);
+    fbo_texture(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, seen, 0);
+    e = f->GetError();
+    snprintf(what, sizeof(what), "a texture of the image in another share group: glGetError 0x%x, framebuffer 0x%x", (unsigned)e, (unsigned)status(GL_FRAMEBUFFER_));
+    gl1_check(r, e == GL_NO_ERROR_ && status(GL_FRAMEBUFFER_) == GL_FRAMEBUFFER_COMPLETE_, what);
+    /* The source deleted while the image lives. */
+    make_current(d, NULL, NULL, gpu);
+    f->DeleteTextures(1, &tex);
+    e = f->GetError();
+    f->GenTextures(1, &probe);
+    kept = mg_egl_sources_count(&later);
+    gl1_say(r, "  an RGBA8 texture deleted while an image of it lives: glGetError 0x%x, %d images kept, the next name given %u (the texture's %u)",
+            (unsigned)e, kept, probe, tex);
+    gl1_check(r, e == GL_NO_ERROR_ && kept == 1 && probe != tex, "the texture was not kept for its image");
+    f->DeleteTextures(1, &probe);
+    make_current(d, NULL, NULL, compositor);
+    memset(px, 0, sizeof(px));
+    f->ReadPixels(1, 1, 1, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
+    gl1_check(r, px[0] == 0 && px[1] == 255 && px[2] == 0 && px[3] == 255, "the image's texture is not green after its source was deleted");
+    /* Its context destroyed, the last of its share group, while the image lives: kept. */
+    gl1_check(r, destroy_context(d, gpu) != 0, "the source's context was not destroyed");
+    held = mg_egl_contexts_held();
+    memset(px, 0, sizeof(px));
+    f->ReadPixels(1, 1, 1, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
+    e = f->GetError();
+    gl1_say(r, "  the source's context destroyed while the image lives: %d contexts kept; the image's texture %02x%02x%02x%02x, glGetError 0x%x", held,
+            px[0], px[1], px[2], px[3], (unsigned)e);
+    gl1_check(r, held == 1 && e == GL_NO_ERROR_ && px[1] == 255 && px[0] == 0, "the source's context was not kept for the image, or the image lost its picture");
+    bind_fbo(GL_FRAMEBUFFER_, 0);
+    del_fbo(1, &fbo);
+    f->DeleteTextures(1, &seen);
+    gl1_check(r, destroy_image(d, image) != 0, "the image was not destroyed");
+    image = NULL;
+    held = mg_egl_contexts_held();
+    gl1_check(r, held == 0 && mg_egl_sources_count(&later) == 0 && later == 0, "the kept context was not destroyed with the image");
+    gpu = NULL;
+    /* An image of a hardware buffer, a texture of it, and the buffer released by the app: held by the image. */
+    fine = allocate(&want, &b) == 0 && b && lock(b, 0x30, -1, NULL, (void **)&cpu) == 0 && cpu;
+    gl1_check(r, fine, "no hardware buffer of 8x8, or it could not be locked");
+    if (!fine) goto done;
+    for (i = 0; i < S * S; i++) {
+        cpu[i * 4] = 255;
+        cpu[i * 4 + 1] = 0;
+        cpu[i * 4 + 2] = 0;
+        cpu[i * 4 + 3] = 255;
+    }
+    unlock(b, NULL);
+    image = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(b), preserved);
+    gl1_check(r, image != NULL, "no EGL image of the hardware buffer");
+    if (!image) {
+        release(b);
+        goto done;
+    }
+    f->GenTextures(1, &seen);
+    f->BindTexture(GL_TEXTURE_2D_, seen);
+    target(GL_TEXTURE_2D_, image);
+    gen_fbo(1, &fbo);
+    bind_fbo(GL_FRAMEBUFFER_, fbo);
+    fbo_texture(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, seen, 0);
+    release(b);
+    fine = mg_ahb_of(b) != NULL;
+    memset(px, 0, sizeof(px));
+    f->ReadPixels(1, 1, 1, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
+    gl1_say(r, "  a hardware buffer released while an image of it lives: %s; a texture of the image %02x%02x%02x%02x", fine ? "held by the image" : "NOT held",
+            px[0], px[1], px[2], px[3]);
+    gl1_check(r, fine && px[0] == 255 && px[1] == 0, "the buffer was not held by its image, or the image's texture is not red");
+    gl1_check(r, destroy_image(d, image) != 0 && mg_ahb_of(b) == NULL, "the image was not destroyed, or the buffer did not end with it");
+    image = NULL;
+    memset(px, 0, sizeof(px));
+    f->ReadPixels(1, 1, 1, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
+    e = f->GetError();
+    gl1_check(r, e == GL_NO_ERROR_ && px[0] == 255 && px[1] == 0, "the image's texture is not red once the buffer ended");
+    bind_fbo(GL_FRAMEBUFFER_, 0);
+    del_fbo(1, &fbo);
+    f->DeleteTextures(1, &seen);
+done:
+    while (f->GetError()) {}
+    if (image) destroy_image(d, image);
+    make_current(d, NULL, NULL, NULL);
+    if (gpu) destroy_context(d, gpu);
+    if (compositor) destroy_context(d, compositor);
 back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
@@ -2032,6 +2206,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_shared(&r, d, ctx, pb, level_9_3);
     gl1_taken_back(&r, d, pb);
     gl1_compressed_image(&r, d, ctx, pb, level_9_3);
+    gl1_images_kept(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
