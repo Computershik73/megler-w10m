@@ -189,8 +189,10 @@ public:
     /// The flag trace-text-gpu: each short run of text 60 px or larger drawn on the graphics processor said, with how many
     /// pixels of its box are light there before and after, at an upload of the memory over it and at the next presents.
     void setTraceTextGpu(bool on);
-    /// The flag gfx-text-outline: glyphs on the graphics processor filled as their outlines, not drawn as glyph runs.
-    void setTextAsOutline(bool on);
+    /// Which glyphs on the graphics processor are filled as their outlines rather than drawn as glyph runs: 0 those of
+    /// 64 px or more (Direct2D on an Adreno 530 left big glyph runs out), 1 all (the flag gfx-text-outline), 2 none
+    /// (gfx-text-glyph-runs).
+    void setTextOutlines(int which);
 
     /// Where the window's picture goes when the core has it shown from a
     /// canvas without the memory (megler_gfx_host.present): the window

@@ -225,14 +225,18 @@ megler_gfx_host gfxCallbacks() {
         gfx.setTraceText(true);
     }
     // The flag "trace-text-gpu": big short runs of text on the graphics processor and what becomes of their pixels; the
-    // flag "gfx-text-outline": glyphs there filled as outlines (GfxHost::setTraceTextGpu, setTextAsOutline).
+    // flags "gfx-text-outline" and "gfx-text-glyph-runs": every glyph there filled as its outline, or none, where only
+    // the big ones are otherwise (GfxHost::setTraceTextGpu, setTextOutlines).
     if (files::exists(platform::localStateDirectory() + L"\\flags\\trace-text-gpu")) {
         shellLog::write("flag: trace-text-gpu is on");
         gfx.setTraceTextGpu(true);
     }
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-text-outline")) {
         shellLog::write("flag: gfx-text-outline is on");
-        gfx.setTextAsOutline(true);
+        gfx.setTextOutlines(1);
+    } else if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-text-glyph-runs")) {
+        shellLog::write("flag: gfx-text-glyph-runs is on");
+        gfx.setTextOutlines(2);
     }
     return gfx.callbacks();
 }

@@ -599,6 +599,7 @@ MG_HOSTAPI void mg_gfx_windows_lose_device(void);
 MG_HOSTAPI int mg_gfx_windows_check_present(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_gl(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_canvas(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
+MG_HOSTAPI int mg_gfx_windows_check_big_text(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_video(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_texture_9_3(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_host_fonts(void (MEGLER_CB *line)(const char *text, void *user), int *checks);
@@ -710,6 +711,7 @@ static int gfx_windows_mode(int argc, char **argv)
     if ((way == 0 || way == 3) && mg_gfx_windows_on_gpu()) {
         failed += mg_gfx_windows_check_present(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_canvas(config.host, print_line, &checks);
+        failed += mg_gfx_windows_check_big_text(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_gl(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_video(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_texture_9_3(config.host, print_line, &checks);

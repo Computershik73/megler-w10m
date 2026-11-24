@@ -376,9 +376,9 @@ struct State {
     /// what became of its pixels ("The flag trace-text-gpu").
     std::atomic<bool> traceTextGpu{false};
     std::atomic<int> textGpuLines{0};
-    /// The flag gfx-text-outline (GfxHost::setTextAsOutline): glyphs on the graphics processor filled as their outlines,
-    /// not drawn as glyph runs.
-    std::atomic<bool> textAsOutline{false};
+    /// Which glyphs on the graphics processor are filled as their outlines (GfxHost::setTextOutlines, drawGlyphs): 0 the
+    /// big ones, 1 all (the flag gfx-text-outline), 2 none (gfx-text-glyph-runs).
+    std::atomic<int> textOutlines{0};
     std::atomic<DWORD> presentThread{0};
     /// Clips found to be one rounded rectangle (clipPath), and the drawings under such clips: with the box alone, filled
     /// through the rectangle (fillThroughRound), with a layer.
@@ -2296,16 +2296,6 @@ Box inkCover(const Ink& ink, const Matrix3x2F& m) {
 void drawInk(Surface& s, const Ink& ink, const Matrix3x2F& m, ID2D1Brush* brush, bool ownColours, uint32_t alpha) {
     ID2D1RenderTarget* rt = s.rt.get();
     if (ink.kind == Ink::glyphs) {
-        // The flag gfx-text-outline: on the graphics processor the glyphs filled as their outlines (a colour glyph in the
-        // brush's colour), to tell Direct2D's glyph runs there apart from the rest.
-        if (s.gc && G().textAsOutline.load(std::memory_order_relaxed)) {
-            if (Ref<ID2D1Geometry> outlines = glyphOutlines(*ink.text, ink.textMatrix)) {
-                s.setMatrix(m);
-                rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
-                rt->FillGeometry(outlines.get(), brush);
-                return;
-            }
-        }
         rt->SetTextAntialiasMode(ink.smooth ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
         drawGlyphs(s, ink, m, brush, ownColours, alpha);
         return;
@@ -6453,6 +6443,11 @@ struct Shaped {
     std::vector<TextRun> runs;   // with a colour glyph's layers in place of the glyph
     std::vector<TextRun> plain;  // the same without them: for outlines, and for coverage
     bool coloured = false;
+    // The plain runs' outlines in the run's own coordinates (the baseline's start at 0, 0), made the first time its glyphs
+    // are filled as outlines on the graphics processor (drawGlyphs) and kept: a run is drawn again frame after frame.
+    mutable std::mutex outlineMutex;
+    mutable Ref<ID2D1Geometry> outline;
+    mutable bool outlineMade = false;
 };
 
 /// DirectWrite hands a layout's glyph runs to this, which keeps them.
@@ -6740,9 +6735,48 @@ void putShapedKey(const Shaped& shaped, std::vector<uint8_t>* key) {
     }
 }
 
+/*
+ * On the graphics processor glyphs of 64 px or more (the run's size through the matrix) are filled as their outlines, not
+ * drawn as glyph runs. Direct2D on the HP Elite x3's Adreno 530 (Windows 10 Mobile 15254) left such glyph runs out when
+ * other drawings shared their batch: Sberbank Online's PIN pad (0.1.0.787) showed none of its 105 px digits but the 1,
+ * and each digit was on the processor's picture as soon as its call ended in a batch of its own (the flag trace-text-gpu);
+ * a pressed key, scaled down, showed its own digit, and the user saw digits come on other keys now and then. Filled as
+ * outlines every digit is drawn, as Android draws text that big as paths. A run's outlines are made once
+ * (Shaped::outline). The flag gfx-text-outline fills every glyph on the processor so, gfx-text-glyph-runs none.
+ */
+constexpr float outlineFromPx = 64.0f;
+
+/// The run's outlines in its own coordinates, made the first time they are asked for and kept with it.
+Ref<ID2D1Geometry> outlineOf(const Shaped& shaped) {
+    std::lock_guard<std::mutex> lock(shaped.outlineMutex);
+    if (!shaped.outlineMade) {
+        shaped.outlineMade = true;
+        shaped.outline = glyphOutlines(shaped, Matrix3x2F::Identity());
+    }
+    return shaped.outline;
+}
+
+/// Whether the run's glyphs are filled as outlines onto `s` through `m` (the run's coordinates to the canvas's pixels).
+bool fillsOutline(const Surface& s, const Shaped& shaped, const Matrix3x2F& m, bool ownColours) {
+    if (!s.gc || (ownColours && shaped.coloured)) return false;
+    const int mode = G().textOutlines.load(std::memory_order_relaxed);
+    if (mode != 0) return mode == 1;
+    float em = 0;
+    for (const TextRun& run : shaped.plain) em = std::max(em, run.em);
+    return em * meanScale(m) >= outlineFromPx;
+}
+
 void drawGlyphs(Surface& s, const Ink& ink, const Matrix3x2F& world, ID2D1Brush* brush, bool ownColours, uint32_t alpha) {
     const Shaped& shaped = *ink.text;
-    s.setMatrix(ink.textMatrix * world);
+    const Matrix3x2F m = ink.textMatrix * world;
+    s.setMatrix(m);
+    if (fillsOutline(s, shaped, m, ownColours)) {
+        if (Ref<ID2D1Geometry> outline = outlineOf(shaped)) {
+            s.rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
+            s.rt->FillGeometry(outline.get(), brush);
+            return;
+        }
+    }
     const std::vector<TextRun>& runs = ownColours ? shaped.runs : shaped.plain;
     for (const TextRun& run : runs) {
         const DWRITE_GLYPH_RUN glyphRun = glyphRunOf(run);
@@ -8105,9 +8139,10 @@ void GfxHost::setTraceTextGpu(bool on) {
             "before and after, and again at uploads over it and the next presents");
 }
 
-void GfxHost::setTextAsOutline(bool on) {
-    G().textAsOutline.store(on);
-    if (on) say("the flag gfx-text-outline: glyphs on the graphics processor are filled as their outlines, not drawn as glyph runs");
+void GfxHost::setTextOutlines(int which) {
+    G().textOutlines.store(which);
+    if (which == 1) say("the flag gfx-text-outline: every glyph on the graphics processor is filled as its outline, not drawn as a glyph run");
+    if (which == 2) say("the flag gfx-text-glyph-runs: glyphs on the graphics processor are drawn as glyph runs, the big ones too");
 }
 
 void GfxHost::setProfiling(bool on) {

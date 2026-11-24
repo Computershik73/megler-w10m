@@ -516,6 +516,81 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     return failed;
 }
 
+/// Big glyphs on the graphics processor, filled as their outlines (drawGlyphs: Direct2D on an Adreno 530 left 105 px
+/// glyph runs out of a batch, Sberbank Online's PIN pad): a key of that pad -- a translucent rounded rectangle, the clip
+/// of its rounding, a 105 px digit and small letters -- drawn so and drawn with glyph runs (gfx-text-glyph-runs, which
+/// Direct2D on a PC draws) have the digit's light pixels in the same place, about as many. Lines to `line`; how many
+/// checks failed.
+int mg_gfx_windows_check_big_text(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
+    int failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (!ok) {
+            ++failed;
+            line(what, nullptr);
+        }
+    };
+    line("  big glyphs on the graphics processor filled as outlines, compared with glyph runs", nullptr);
+    auto& gfx = megler::app::GfxHost::shared();
+    constexpr int w = 200, h2 = 140;
+    auto key = [&](std::vector<uint32_t>& px, int outlines) {
+        gfx.setTextOutlines(outlines);
+        void* cv = h->canvas_new(h->user, px.data(), w, h2, w * 4);
+        if (!cv) return false;
+        h->draw_color(h->user, cv, 0xFF206080u, MEGLER_GFX_BLEND_SRC);
+        megler_gfx_paint paint = {};
+        paint.color = 0x40FFFFFFu; paint.miter_limit = 4; paint.text_size = 105; paint.text_scale_x = 1;
+        paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = MEGLER_GFX_ANTI_ALIAS;
+        h->draw_round_rect(h->user, cv, 10, 10, 190, 130, 24, 24, &paint, nullptr);
+        h->save(h->user, cv);
+        // The key's rounding as Compose clips to it: a path of one rounded rectangle.
+        const float r = 24;
+        const float path[] = {MEGLER_GFX_PATH_MOVE, 10 + r, 10, MEGLER_GFX_PATH_LINE, 190 - r, 10, MEGLER_GFX_PATH_QUAD, 190, 10, 190, 10 + r,
+                              MEGLER_GFX_PATH_LINE, 190, 130 - r, MEGLER_GFX_PATH_QUAD, 190, 130, 190 - r, 130, MEGLER_GFX_PATH_LINE, 10 + r, 130,
+                              MEGLER_GFX_PATH_QUAD, 10, 130, 10, 130 - r, MEGLER_GFX_PATH_LINE, 10, 10 + r, MEGLER_GFX_PATH_QUAD, 10, 10, 10 + r, 10,
+                              MEGLER_GFX_PATH_CLOSE};
+        h->clip_path(h->user, cv, path, int(sizeof(path) / sizeof(path[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+        h->save(h->user, cv);
+        h->clip_rect(h->user, cv, 20, 14, 180, 110, MEGLER_GFX_CLIP_INTERSECT);
+        paint.color = 0xFFFFFFFFu;
+        const uint16_t digit[] = {'2'};
+        h->draw_text(h->user, cv, digit, 1, 70, 96, &paint, nullptr, nullptr);
+        h->restore(h->user, cv);
+        paint.text_size = 30;
+        paint.color = 0x78FFFFFFu;
+        const uint16_t letters[] = {'a', ' ', 'b', ' ', 'c'};
+        h->draw_text(h->user, cv, letters, 5, 70, 124, &paint, nullptr, nullptr);
+        h->restore(h->user, cv);
+        h->flush(h->user, cv);
+        h->canvas_free(h->user, cv);
+        return true;
+    };
+    std::vector<uint32_t> outlined(size_t(w) * h2, 0), runs(size_t(w) * h2, 0);
+    const bool made = key(outlined, 0) && key(runs, 2);
+    gfx.setTextOutlines(0);
+    check(made, "  FAIL the key's canvases could not be made");
+    if (!made) return failed;
+    // The digit's light pixels (each colour above 200) over the letters' row, and where the two pictures differ by much.
+    int lightOutlined = 0, lightRuns = 0, apart = 0;
+    for (int y = 0; y < 100; y++)
+        for (int x = 0; x < w; x++) {
+            const uint32_t a = outlined[size_t(y) * w + x], b = runs[size_t(y) * w + x];
+            auto light = [](uint32_t p) { return (p & 255) > 200 && ((p >> 8) & 255) > 200 && ((p >> 16) & 255) > 200; };
+            lightOutlined += light(a);
+            lightRuns += light(b);
+            for (int shift = 0; shift < 24; shift += 8)
+                if (std::abs(int((a >> shift) & 255) - int((b >> shift) & 255)) > 96) {
+                    apart++;
+                    break;
+                }
+        }
+    char text[200];
+    snprintf(text, sizeof(text), "  FAIL the 105 px digit: %d light pixels filled as outlines, %d as glyph runs, %d pixels far apart", lightOutlined, lightRuns,
+             apart);
+    check(lightRuns > 1000 && lightOutlined > lightRuns * 9 / 10 && lightOutlined < lightRuns * 11 / 10 && apart < lightRuns / 20, text);
+    return failed;
+}
+
 int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
     megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
     int failed = 0;
