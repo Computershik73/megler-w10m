@@ -444,15 +444,17 @@ typedef struct made_display {
  * loseContextOnOutOfMemory -- ANGLE loses a context made to be lost on a reset (EGL_LOSE_CONTEXT_ON_RESET) for good at its
  * first GL_OUT_OF_MEMORY, with the device there: a workaround of its front end's for Chromium drawing straight on ANGLE,
  * which wants a lost context then. Android's drivers lose no context for it: the call fails with GL_OUT_OF_MEMORY and the
- * context goes on. Chromium here draws on an ANGLE of its own over this EGL (its DisplayEGL), which loses its own context on
- * that error itself, and runs every context of its own on one of ours: its renderer of a virtualization group, made once and
- * kept while any context of the group lives (DisplayEGL::createContext; ContextGL::getResetStatus asks ours). Lost, ours
- * took every context Chrome made after with it: on 0.1.0.793 (HP Elite x3) Direct3D had no room for a texture of 1440x2476
- * as the keyboard came up, and every SharedContextState Chrome 158 made after that said GL_UNKNOWN_CONTEXT_RESET at once
- * (InitializeGL's "driver error : 33365"), 31000 times in 22 minutes; its GPU, in the browser's process (--in-process-gpu),
- * where Chrome cannot start another, never drew again. Without it the app is told GL_OUT_OF_MEMORY, as on Android, and the
- * log says so (w_get_error); Chrome's ANGLE loses Chrome's context, and the next one Chrome makes, on ours, works. A context
- * still says it was reset when the Direct3D device is removed or reset (RendererD3D::getResetStatus), as before.
+ * context goes on. Chromium here draws on an ANGLE of its own over this EGL (its DisplayEGL), which loses its own contexts on
+ * that error itself, and runs them on one context of ours: its display's renderer, made as its display is initialized and kept
+ * as long as the display, for every context of Chrome's default virtualization group (EGL_DONT_CARE); another group has a
+ * renderer of its own, kept while a context of the group lives (DisplayEGL::createContext). A context of Chrome's asks ours
+ * for its reset status (ContextGL::getResetStatus). Lost, ours took every context Chrome made after with it: on 0.1.0.793 (HP
+ * Elite x3) Direct3D had no room for a texture of 1440x2476 as the keyboard came up, and every SharedContextState Chrome 158
+ * made after that said GL_UNKNOWN_CONTEXT_RESET at once (InitializeGL's "driver error : 33365"), 31000 times in 22 minutes;
+ * its GPU, in the browser's process (--in-process-gpu), where Chrome cannot start another and its display lives on, never
+ * drew again. Without it the app is told GL_OUT_OF_MEMORY, as on Android, the log says so (w_get_error), and the contexts
+ * Chrome makes after run on one of ours that works. A context still says it was reset when the Direct3D device is removed
+ * or reset (RendererD3D::getResetStatus), as before.
  *
  * The WebView's display is made as ANGLE would make it: Chromium chooses for itself.
  */
@@ -1119,10 +1121,10 @@ static void refused_state(EGLint e)
  * which it was (HP Elite x3: three copies of libchrome.so in the process then, its largest free stretch of addresses 9 MB).
  *
  * And which context it is: the app's how-manieth, how long ago it was made, and how many the app has made in all. Chrome's own
- * ANGLE draws over this EGL and runs every context of its own on one of ours (DisplayEGL's renderer for a virtualization group,
- * kept while any context of the group lives), so a context of Chrome's made anew can still be one of ours made long before: on
- * 0.1.0.793 every SharedContextState Chrome made after a loss said 0x8255 at once, 31000 times in 22 minutes, and the log could
- * not tell an old context of ours asked again from a new one born lost.
+ * ANGLE draws over this EGL and runs its contexts on one of ours (DisplayEGL's renderer: its display's, made as the display is
+ * initialized, for Chrome's default virtualization group), so a context of Chrome's made anew can be one of ours made long
+ * before: on 0.1.0.793 every SharedContextState Chrome made after a loss said 0x8255 at once, 31000 times in 22 minutes, and
+ * the log could not tell an old context of ours asked again from a new one born lost.
  */
 typedef u32 (*fn_gl_reset_status)(void);
 static fn_gl_reset_status h_reset_status[3];

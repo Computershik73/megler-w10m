@@ -5892,20 +5892,22 @@ Chrome made said `GL_UNKNOWN_CONTEXT_RESET` at once ("InitializeGL failure
 driver error : 33365"), about thirty a second, 31000 times in 22 minutes,
 with the Direct3D device there all along. No context of ours was born lost:
 Chrome draws on an ANGLE of its own over this EGL (its OpenGL ES back end,
-`DisplayEGL`), which makes one context of ours for each virtualization group
-of its contexts -- Chrome puts its contexts in group 0 unless told otherwise
-(`GLContextEGL::InitializeImpl`) -- made to be lost on a reset, runs every
-context of the group on it, asks it for their reset status
-(`ContextGL::getResetStatus`), and makes another only once every context of
-the group has gone (`DisplayEGL::createContext` keeps a weak pointer to it).
-Our ANGLE had lost that one for good on the `GL_OUT_OF_MEMORY` -- its front
-end's `loseContextOnOutOfMemory` marks a context made to be lost on a reset
-lost at its first such error and keeps it so (`ErrorSet::handleError`,
-`mContextLostForced`) -- and the group outlived the loss, so each context
+`DisplayEGL`), which runs its contexts on one context of ours: its display's
+renderer, made to be lost on a reset as the display is initialized and kept
+as long as the display, for every context of Chrome's default virtualization
+group (`kDefault`, -1, which is `EGL_DONT_CARE`: `GLContextEGL::InitializeImpl`,
+`DisplayEGL::createContext`; another group has a renderer of its own, kept
+while a context of the group lives); a context of Chrome's asks ours for its
+reset status (`ContextGL::getResetStatus`). Our ANGLE had lost that one for
+good on the `GL_OUT_OF_MEMORY` -- its front end's `loseContextOnOutOfMemory`
+marks a context made to be lost on a reset lost at its first such error and
+keeps it so (`ErrorSet::handleError`, `mContextLostForced`) -- and Chrome's
+display lives as long as its GPU, here the browser's process, so each context
 Chrome made after was run on the lost one. Android's drivers lose no context
-for `GL_OUT_OF_MEMORY`: the call fails, the error is told, Chrome's ANGLE
-loses Chrome's own context for it, and the next one Chrome makes works on the
-same context of the driver's. The app's display is made without that feature
+for `GL_OUT_OF_MEMORY`: the call fails, the error is told, and the contexts
+Chrome makes after work on the same context of the driver's (in its own GPU
+process Chrome would end the process on a loss and start another, with a
+display of its own). The app's display is made without that feature
 now (`mg_egl.c`, `k_app_features_off`), as Android's drivers have it: a
 `GL_OUT_OF_MEMORY` the app is told is said in the log, with the memory, the
 addresses and the context ("gl: the app is told GL_OUT_OF_MEMORY"), and a
