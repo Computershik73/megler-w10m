@@ -1037,6 +1037,19 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * that the process is a renderer's ("type") as it registered its URL schemes. Its GPU stays on a thread of the browser's,
  * and one renderer process serves every tab: each copy of libchrome.so is 100 MB of the 2 GB of addresses a process has on
  * the phone, which have room for two beside the rest and hardly for a third.
+ *
+ * And no site of its own process: --disable-site-isolation-trials, the partial site isolation Android's Chrome leaves out
+ * on a phone under 1900 MB. On the HP Elite x3 (3.2 GB) Chrome locked its renderer to a site that sent
+ * Cross-Origin-Opener-Policy (Google's search, DuckDuckGo's) or where a password was typed, and the limit of one renderer
+ * gives way to that lock: the next site had a process started for it past the limit, whose copy of libchrome.so found no
+ * 101 MB of addresses left in one piece (0.1.0.794: browserbench.org from DuckDuckGo's results, "no address space for 101
+ * MB", 395 MB free, the largest stretch 40) and never showed. Every app's processes share one 2 GB of addresses here, less
+ * than such a phone's Chrome counts on.
+ *
+ * And Chrome is told it runs on a low-end phone (--enable-low-end-device-mode: base's SysInfo::IsLowEndDevice and the Java
+ * SysUtils.isLowEndDevice say so): it keeps less memory, its GPU's too. Its GPU lost its context on 0.1.0.793-794 when a
+ * texture found no room at about 1 GB in use. Only Chrome is told: other apps hear what the phone is (the owner's choice,
+ * 2026-11-24).
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
 
@@ -1368,7 +1381,7 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
-        if (chrome_itself()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1\n");
+        if (chrome_itself()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode\n");
         else tb_add(&t, "chrome --single-process --in-process-gpu\n");
     } else {
         return NULL;

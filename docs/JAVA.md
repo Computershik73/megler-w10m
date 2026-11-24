@@ -5693,8 +5693,9 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    and canary) without `--single-process`, the GPU in the browser
    (`--in-process-gpu`) and one renderer process (`--renderer-process-limit=1`):
    each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
-   browser leaves room for one more. Other Chromium-based apps keep a single
-   process.
+   browser leaves room for one more. Since 0.1.0.795 also no partial site
+   isolation (`--disable-site-isolation-trials`, below). Other Chromium-based
+   apps keep a single process.
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in
@@ -5870,6 +5871,23 @@ share a renderer, and shares it only with a renderer that suits the site: one
 locked to another site does not, and Chrome starts another past the limit.
 Android's Chrome does the same on such a phone; Megler starts no process
 Chrome does not ask for.
+
+So since 0.1.0.795 Chrome's command line has `--disable-site-isolation-trials`:
+no site is locked to a process of its own, as Android's Chrome isolates none
+on a phone under 1900 MB, and every page shares the one renderer. Every
+process of an app shares one 2 GB of addresses here, less than such a
+phone's Chrome counts on: on 0.1.0.794 browserbench.org, opened from
+DuckDuckGo's results (DuckDuckGo sends Cross-Origin-Opener-Policy), had a
+renderer started for it past the limit, whose libchrome.so found no 101 MB in
+one piece ("no address space for 101 MB": 395 MB free, the largest stretch
+40 MB), and the page never showed. The price is Android's on a small phone:
+a site's pages may share a renderer with another site's.
+
+And Chrome is told it runs on a low-end phone (`--enable-low-end-device-mode`,
+which base's `SysInfo::IsLowEndDevice` and the Java `SysUtils.isLowEndDevice`
+read): it keeps less memory, its GPU's included. Its GPU context was lost on
+0.1.0.793-794 when a texture found no room at about 1 GB in use. Only Chrome
+is told so; other apps hear what the phone is.
 
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
