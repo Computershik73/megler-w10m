@@ -166,6 +166,24 @@ static int g_fail_nosys(void)
     return -1;
 }
 static int g_zero(void) { return 0; }
+/*
+ * getgroups: the process's supplementary groups -- here the app's own group alone, as getgid says it; with size 0 how many.
+ * .NET's runtime asks it as it starts (issue #45: missing, the loader's stub answered 0 groups).
+ */
+static int g_getgroups(int size, u32 *list)
+{
+    if (size < 0) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (size == 0) return 1;
+    if (!list) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
+    list[0] = (u32)g_getuid();
+    return 1;
+}
 
 /* ------------------------------------------------------------ environment */
 
@@ -2725,7 +2743,7 @@ const mg_sym mg_tab_misc[] = {
     M("__cxa_bad_cast", g_cxa_bad_cast), M("__cxa_guard_acquire", g_cxa_guard_acquire), M("__cxa_guard_release", g_cxa_guard_release),
     M("__cxa_guard_abort", g_cxa_guard_abort),
     M("getpid", g_getpid), M("getppid", g_getppid), M("getuid", g_getuid), M("geteuid", g_getuid), M("getgid", g_getuid),
-    M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("setgroups", g_zero), M("getpgrp", g_getpid), M("setsid", g_getpid),
+    M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpid), M("setsid", g_getpid),
     /* The exec family, all of bionic's, ENOSYS: no program is started here. WhatsApp's libessential.so imports execle, which
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
        and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's

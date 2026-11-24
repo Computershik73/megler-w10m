@@ -768,6 +768,23 @@ static int g_sched_cpucount(size_t size, const u8 *set)
     }
     return n;
 }
+/*
+ * CPU_ALLOC and CPU_FREE (bionic's __sched_cpualloc, __sched_cpufree): a cpu_set_t for `count` processors from the app's
+ * own malloc, whole words of bits as bionic's CPU_ALLOC_SIZE has it, and given back. .NET's runtime (NativeAOT) asks one
+ * for sched_getaffinity as it starts: missing, the loader's stub answered a null set and the runtime ended, "failed to
+ * initialize" (issue #45).
+ */
+static void *g_sched_cpualloc(size_t count)
+{
+    void *(*alloc)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    const size_t bits = 8 * sizeof(void *);
+    return alloc ? alloc((count + bits - 1) / bits * sizeof(void *)) : NULL;
+}
+static void g_sched_cpufree(void *set)
+{
+    void (*release)(void *) = (void (*)(void *))mg_bionic_find("free");
+    if (release) release(set);
+}
 static int g_sched_setscheduler(int pid, int policy, const void *param) { (void)pid; (void)policy; (void)param; return 0; }
 static int g_sched_setparam(int pid, const void *param) { (void)pid; (void)param; return 0; }
 static int g_sched_getscheduler(int pid) { (void)pid; return 0; }
@@ -847,6 +864,7 @@ const mg_sym mg_tab_pthread[] = {
     MG_WRAP("sched_yield", g_sched_yield), MG_WRAP("sched_get_priority_max", g_sched_get_priority),
     MG_WRAP("sched_get_priority_min", g_sched_get_priority), MG_WRAP("sched_getcpu", g_sched_getcpu),
     MG_WRAP("pthread_getcpuclockid", g_pthread_getcpuclockid), MG_WRAP("sched_setaffinity", g_sched_setaffinity), MG_WRAP("sched_getaffinity", g_sched_getaffinity), MG_WRAP("__sched_cpucount", g_sched_cpucount),
+    MG_WRAP("__sched_cpualloc", g_sched_cpualloc), MG_WRAP("__sched_cpufree", g_sched_cpufree),
     MG_WRAP("sched_setscheduler", g_sched_setscheduler), MG_WRAP("sched_getscheduler", g_sched_getscheduler),
     MG_WRAP("sched_getparam", g_sched_getparam), MG_WRAP("sched_setparam", g_sched_setparam),
     MG_END

@@ -4543,6 +4543,33 @@ static void test_libc_odds(void)
     CHECK(mg_bionic_find("setpgrp") != NULL && mg_bionic_find("ptrace") != NULL);
     /* What Go's syscall and net packages link (WhatsApp's libgojni.so): there, and a DNS query by res_search refused. */
     CHECK(mg_bionic_find("setresuid") && mg_bionic_find("setresgid") && mg_bionic_find("setgroups") && mg_bionic_find("res_search"));
+    /* What .NET's runtime asks as it starts (issue #45): getgroups, the app's own group; CPU_ALLOC's set, whole words of
+       bits, filled by sched_getaffinity and counted, and CPU_FREE. */
+    {
+        typedef int (*groups_fn)(int, u32 *);
+        typedef void *(*alloc_fn)(size_t);
+        typedef void (*free_fn)(void *);
+        typedef int (*affinity_fn)(int, size_t, void *);
+        typedef int (*count_fn)(size_t, const void *);
+        groups_fn groups = (groups_fn)mg_bionic_find("getgroups");
+        alloc_fn alloc = (alloc_fn)mg_bionic_find("__sched_cpualloc");
+        free_fn release = (free_fn)mg_bionic_find("__sched_cpufree");
+        affinity_fn affinity = (affinity_fn)mg_bionic_find("sched_getaffinity");
+        count_fn count = (count_fn)mg_bionic_find("__sched_cpucount");
+        u32 list[4] = { 0, 0, 0, 0 };
+        CHECK(groups && groups(0, NULL) == 1 && groups(4, list) == 1 && list[0] == 10100 && groups(-1, list) == -1);
+        CHECK(alloc && release && affinity && count);
+        if (alloc && release && affinity && count) {
+            const size_t bytes = (1024 + 8 * sizeof(void *) - 1) / (8 * sizeof(void *)) * sizeof(void *);
+            void *set = alloc(1024);
+            CHECK(set != NULL);
+            if (set) {
+                memset(set, 0, bytes);
+                CHECK(affinity(0, bytes, set) == 0 && count(bytes, set) >= 1);
+                release(set);
+            }
+        }
+    }
     if (mg_bionic_find("res_search")) {
         u8 answer[64];
         CHECK(MG_GFN(int (*)(const char *, int, int, u8 *, int), (mg_addr)mg_bionic_find("res_search"))("example.com", 1, 16, answer, 64) == -1);
