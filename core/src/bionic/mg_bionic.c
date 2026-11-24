@@ -1684,6 +1684,17 @@ static void default_props(void)
     };
     size_t i;
     for (i = 0; i < MG_COUNT(d); i++) mg_sysprop_set(d[i][0], d[i][1]);
+    if (mg_flag("device-midrange")) {
+        /* The flag device-midrange: Motorola's Moto G5 Plus, as Build says then (framework-overlay/android/os/Build.java). */
+        static const char *const m[][2] = {
+            { "ro.product.model", "Moto G (5) Plus" }, { "ro.product.brand", "motorola" }, { "ro.product.name", "potter" },
+            { "ro.product.device", "potter" }, { "ro.product.board", "msm8953" }, { "ro.product.manufacturer", "motorola" },
+            { "ro.hardware", "qcom" }, { "ro.board.platform", "msm8953" },
+            { "ro.build.fingerprint", "motorola/potter/potter:9/PQ3A.190801.002/1:user/release-keys" },
+        };
+        for (i = 0; i < MG_COUNT(m); i++) mg_sysprop_set(m[i][0], m[i][1]);
+        mg_info("device: told of a Moto G5 Plus (Snapdragon 625, Adreno 506): the flag device-midrange");
+    }
     /* A zone the shell named before this ran is not undone by the default. */
     if (g_timezone[0]) mg_sysprop_set("persist.sys.timezone", g_timezone);
     /* (Likewise the language and region.) */
