@@ -66,14 +66,23 @@ std::set<std::wstring> lines(const std::string& text) {
 }
 
 /// The flags the folder's "flags" names, in LocalState\flags; those put there so before and not named now, taken away. A flag
-/// that was there already (the portal's) is not written down as the folder's, and stays when the folder goes.
+/// that was there already (the portal's) is not written down as the folder's, and stays when the folder goes. Those its
+/// "flags-off" names are taken away whoever put them there, and not put there even where "flags" names them too.
 void placeFlags(StorageFolder const& folder) {
     const std::wstring local = platform::localStateDirectory();
     const std::wstring dir = local + L"\\flags", record = local + L"\\flags-from-pictures.txt";
-    std::set<std::wstring> wanted;
+    std::set<std::wstring> wanted, off;
     if (auto flags = child(folder, L"flags"))
         for (auto const& file : flags.GetFilesAsync().get())
             if (flagName(std::wstring(file.Name()))) wanted.insert(std::wstring(file.Name()));
+    if (auto flags = child(folder, L"flags-off"))
+        for (auto const& file : flags.GetFilesAsync().get())
+            if (flagName(std::wstring(file.Name()))) off.insert(std::wstring(file.Name()));
+    for (const auto& name : off) {
+        wanted.erase(name);
+        if (files::remove(dir + L"\\" + name))
+            shellLog::write("diag: the flag " + narrow(name) + " is off: Pictures\\Megler\\diag's flags-off names it");
+    }
     std::string text;
     const std::set<std::wstring> before = files::read(record, text) ? lines(text) : std::set<std::wstring>();
     for (const auto& name : before)

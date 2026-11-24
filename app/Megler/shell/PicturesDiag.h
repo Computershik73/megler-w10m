@@ -4,6 +4,9 @@
 //   - the names of the files in its "flags" folder are this package's flags (LocalState\flags, core: mg_flag), put there
 //     before the app runs, and taken away again once the folder no longer names them (LocalState\flags-from-pictures.txt
 //     says which were put there so; a flag set through the portal is left alone);
+//   - the names of the files in its "flags-off" folder are flags taken away before the app runs, whoever put them there --
+//     the portal too, where the phone went to a PC without it with a diagnosis's flag still set (Sberbank Online's
+//     gfx-text-outline, 0.1.0.792);
 //   - the package's log (LocalState\megler.log, and megler.prev.log once) is copied into the folder every 10 s and when
 //     the app is suspended, for the PC to copy off over MTP; and so are the pictures the flag trace-views saves in an app's
 //     files (screen-N.png, window-I-N.png), each new or changed one once, and Mesa's own logs the flag mesa-diag has its
