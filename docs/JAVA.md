@@ -5885,6 +5885,43 @@ now; and the last context of a share group, destroyed while an image of its
 textures lives (Chrome destroys the contexts it has lost), is kept and
 destroyed with the last such image.
 
+On 0.1.0.793 (the HP Elite x3) Chrome's GPU context was lost the same way
+0.6 s into a search on duckduckgo.com (962 MB in use, 504 MB of addresses
+free, the largest stretch 31 MB), and from then on every SharedContextState
+Chrome made said `GL_UNKNOWN_CONTEXT_RESET` at once ("InitializeGL failure
+driver error : 33365"), about thirty a second, 31000 times in 22 minutes,
+with the Direct3D device there all along. No context of ours was born lost:
+Chrome draws on an ANGLE of its own over this EGL (its OpenGL ES back end,
+`DisplayEGL`), which makes one context of ours for each virtualization group
+of its contexts -- Chrome puts its contexts in group 0 unless told otherwise
+(`GLContextEGL::InitializeImpl`) -- made to be lost on a reset, runs every
+context of the group on it, asks it for their reset status
+(`ContextGL::getResetStatus`), and makes another only once every context of
+the group has gone (`DisplayEGL::createContext` keeps a weak pointer to it).
+Our ANGLE had lost that one for good on the `GL_OUT_OF_MEMORY` -- its front
+end's `loseContextOnOutOfMemory` marks a context made to be lost on a reset
+lost at its first such error and keeps it so (`ErrorSet::handleError`,
+`mContextLostForced`) -- and the group outlived the loss, so each context
+Chrome made after was run on the lost one. Android's drivers lose no context
+for `GL_OUT_OF_MEMORY`: the call fails, the error is told, Chrome's ANGLE
+loses Chrome's own context for it, and the next one Chrome makes works on the
+same context of the driver's. The app's display is made without that feature
+now (`mg_egl.c`, `k_app_features_off`), as Android's drivers have it: a
+`GL_OUT_OF_MEMORY` the app is told is said in the log, with the memory, the
+addresses and the context ("gl: the app is told GL_OUT_OF_MEMORY"), and a
+device removed or reset is still a reset to every context. A context that
+says it was reset is named in the log (the app's how-manieth, how long ago it
+was made, how many were made after it), which tells one asked again from one
+made anew. The win suite's ANGLE test (`gl1_out_of_memory`) has a context
+made to be lost on a reset find no room for a draw on this PC's ANGLE: on a
+display made as ANGLE makes it, the context says 0x8255 from then on and
+draws nothing while a new one made after says no reset and draws; on the
+app's display the context is told `GL_OUT_OF_MEMORY` once, says no reset and
+draws, and a new context sharing it draws. Not seen on the phone yet; and the
+room Direct3D lacked is still lacking there: with the largest free stretch
+under the driver's 32 MB, Chrome's surface of 1440x2476 is refused again,
+and Chrome can only draw again once there is room.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
