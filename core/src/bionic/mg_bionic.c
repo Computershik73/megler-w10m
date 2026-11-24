@@ -650,7 +650,8 @@ static bool prof_kind_gl(const char *name)
     size_t i;
     for (i = 0; name[i] && i + 1 < sizeof(low); i++) low[i] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
     low[i] = 0;
-    return !strcmp(low, "libglesv2.dll");
+    /* ANGLE's, or Mesa's (MEGLER_GLES=mesa: the driver is libgallium_wgl.dll, libGLESv2.dll only its entry points). */
+    return !strcmp(low, "libglesv2.dll") || !strcmp(low, "libgallium_wgl.dll");
 }
 
 /* The module an address is in, by its 64 KB (no two modules share one: Windows maps them at that granularity, as the
