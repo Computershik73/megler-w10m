@@ -177,7 +177,19 @@ void poll(AppShell& shell) {
             // (The field being edited has it as the keyboard's text: a tap on the field first, and the keyboard up.)
             std::wstring text = flag.substr(8);
             std::replace(text.begin(), text.end(), L'_', L' ');
-            session::textCommit(narrow(text));
+            // And %XX a byte of the text's UTF-8, as in a URL, for what a file's name cannot hold (/ : ? * \ " < > |) and
+            // for '_' itself (%5F): Chrome's address was to be typed whole, browserbench.org%2FSpeedometer3.1.
+            std::string bytes = narrow(text), typed;
+            for (size_t i = 0; i < bytes.size(); ++i) {
+                const auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+                if (bytes[i] == '%' && i + 2 < bytes.size() && hex(bytes[i + 1]) >= 0 && hex(bytes[i + 2]) >= 0) {
+                    typed += char(hex(bytes[i + 1]) * 16 + hex(bytes[i + 2]));
+                    i += 2;
+                } else {
+                    typed += bytes[i];
+                }
+            }
+            session::textCommit(typed);
         } else if (flag.rfind(L"ui-enter-", 0) == 0) {
             session::textKey(MEGLER_TEXT_ENTER);
         } else if (flag.rfind(L"ui-dump-module-", 0) == 0) {

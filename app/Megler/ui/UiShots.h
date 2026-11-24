@@ -19,7 +19,9 @@
 //   ui-uninstall-<package>  that app's package uninstalled, as its page's Uninstall does once asked (its APK into the library first)
 //   ui-probe-breakpoints    whether the system stops a thread at a hardware breakpoint (megler_probe_breakpoints), in the log
 //   ui-type-<text>          the text typed into the running app's field being edited, each '_' a space (a flag's name has
-//                           none): ui-type-never_gonna (megler_text_commit, as the keyboard's text goes)
+//                           none) and %XX a byte of its UTF-8, as in a URL, for what a name cannot hold (/ : ? *) and '_'
+//                           (%5F): ui-type-never_gonna, ui-type-browserbench.org%2FSpeedometer3.1 (megler_text_commit,
+//                           as the keyboard's text goes)
 //   ui-enter-<n>            Enter in that field: its action, Search in a search box (megler_text_key)
 //   ui-saver, ui-saver-<n>  the screen saver at once, over whatever screen of Megler's is in front (ui/ScreenSaver.h), as
 //                           if its minutes without input had passed; ui-back-<n> takes it away, as Back does
