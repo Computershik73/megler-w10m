@@ -990,6 +990,31 @@ static void pieces_release(u8 *base, size_t size, size_t from, size_t to)
     for (; from < to; from++) mg_mem_release(base + from * PIECE, piece_size(size, from));
 }
 
+/*
+ * Where what is big and lasts goes. Windows hands out addresses from the bottom up, the lowest free range that holds an
+ * allocation, and there is everything of the process's that comes and goes: threads' stacks, the heaps' segments, the Java
+ * heap's arenas, the app's small mappings, Direct3D's own memory. A library's image and a big reservation of the app's went
+ * there too, among them, and when one of the app's processes ended, the range its libchrome.so (101 MB) had held was the
+ * lowest hole that held the next small allocation, and the next: on the HP Elite x3 (0.1.0.792) Chrome's two utility
+ * processes gave back two such ranges as they ended, and half a minute later the process had 358 MB of addresses free in
+ * no stretch of more than 17 MB. The renderer Chrome started for a Google search found no room for its copy of the
+ * library, and Direct3D none for a texture of 14 MB, on which ANGLE's GPU context was lost.
+ *
+ * So on a 32-bit host they are reserved at the top of what is free (mg_mem_reserve_high): a library's image (ld/mg_ld.c)
+ * and a big reservation of the app's, made of pieces (Chrome's linker's 192 MB for its library). What comes and goes fills
+ * the holes at the bottom first and reaches the top only once nothing below has room; a process's copies that end leave
+ * their range at the top, where the next process's copies go. Android gives each process addresses of its own; this keeps
+ * the processes' libraries apart from the rest of one. On a 64-bit host addresses are not short and nothing changes
+ * (mg_mmap_set_high has the tests try it there).
+ */
+static volatile i32 g_high = -1;           /* -1: as the host is (at the top on a 32-bit one); 0 or 1: as the tests set it */
+
+void mg_mmap_set_high(int on) { g_high = on < 0 ? -1 : on ? 1 : 0; }
+
+static bool lasting_high(void) { return g_high < 0 ? sizeof(void *) == 4 : g_high > 0; }
+
+void *mg_mem_reserve_lasting(size_t size) { return lasting_high() ? mg_mem_reserve_high(size) : mg_mem_reserve(size); }
+
 /* Marks the pages of [offset, offset + size) of a region as the app's or not; both are multiples of a page. */
 static void region_mark(region *r, size_t offset, size_t size, bool on)
 {
@@ -1638,12 +1663,15 @@ static bool go_lined_up(size_t len, int prot, int flags)
     return site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
 }
 
-/* `size` reserved at an address lined up on `align`: anywhere first, to see where there is room, given back and reserved again lined up there. */
-static u8 *reserve_lined_up(size_t size, size_t align)
+/*
+ * `size` reserved at an address lined up on `align`: anywhere first (at the top of what is free, for what lasts), to see where
+ * there is room, given back and reserved again lined up there.
+ */
+static u8 *reserve_lined_up(size_t size, size_t align, bool lasting)
 {
     int tries;
     for (tries = 0; tries < 8; tries++) {
-        u8 *q = (u8 *)mg_mem_reserve(size + align), *p;
+        u8 *q = (u8 *)(lasting ? mg_mem_reserve_lasting(size + align) : mg_mem_reserve(size + align)), *p;
         if (!q) return NULL;
         mg_mem_release(q, size + align);
         p = (u8 *)MG_ALIGN_UP((mg_addr)q, (mg_addr)align);
@@ -1890,6 +1918,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          * lined up.
          */
         const bool searching = t_answer_refused;
+        /* (A big reservation, of pieces, lasts: at the top of what is free on a 32-bit host, see mg_mem_reserve_lasting.) */
+        const bool lasting = pieces_wanted(reserve, prot, flags);
         size_t align = 0;
         bool pieced = false;
         t_answer_refused = false;
@@ -1900,15 +1930,15 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 if (p) mg_atomic_add(&g_hints_followed, 1);
             }
             if (!p) align = hint_alignment((const u8 *)addr, reserve);
-            if (!p && align > 65536 && (p = reserve_lined_up(reserve, align)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
+            if (!p && align > 65536 && (p = reserve_lined_up(reserve, align, lasting)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
             else if (!p) mg_atomic_add(&g_hints_passed, 1);
         }
-        if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA);
-        if (!p) p = (u8 *)mg_mem_reserve(reserve);
+        if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false);
+        if (!p) p = (u8 *)(lasting ? mg_mem_reserve_lasting(reserve) : mg_mem_reserve(reserve));
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
-        if (p && pieces_wanted(reserve, prot, flags)) {
+        if (p && lasting) {
             int tries, made = -1;
-            for (tries = 0; p && tries < 4 && (made = pieces_make(p, reserve)) < 0; tries++) p = (u8 *)mg_mem_reserve(reserve);
+            for (tries = 0; p && tries < 4 && (made = pieces_make(p, reserve)) < 0; tries++) p = (u8 *)mg_mem_reserve_lasting(reserve);
             pieced = made > 0;
         }
         /* (Anonymous and with no access, reserved alone: see the top.) */

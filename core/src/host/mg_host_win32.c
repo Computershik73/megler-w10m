@@ -282,6 +282,8 @@ void *mg_mem_reserve(size_t size)
 
 void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_RESERVE, PAGE_READWRITE) : NULL; }
 
+void *mg_mem_reserve_high(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE); }
+
 /*
  * Sections: pagefile-backed file mappings, viewed with MapViewOfFile(FromApp), whose offsets are on the 64 KB granularity.
  * A section is made with execute rights where the system grants them (the package's codeGeneration capability), so that a

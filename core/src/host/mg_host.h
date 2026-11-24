@@ -55,6 +55,12 @@ MG_HOSTAPI bool mg_mem_rwx(void);
 MG_HOSTAPI void *mg_mem_reserve(size_t size);
 /* The same at exactly `p` (64 KB aligned), or NULL when any of it is taken. */
 MG_HOSTAPI void *mg_mem_reserve_at(void *p, size_t size);
+/*
+ * The same at the highest free range that holds it: Windows otherwise takes the lowest (MEM_TOP_DOWN); POSIX's mmap places
+ * downward from the top as it is, and this is mg_mem_reserve there. For what is big and lasts, kept apart from the many small
+ * allocations that come and go at the bottom (bionic/mg_libc_mem.c, mg_mem_reserve_lasting).
+ */
+MG_HOSTAPI void *mg_mem_reserve_high(size_t size);
 /* Back reserved pages with zeroed memory: MG_PROT_R or MG_PROT_RW. */
 MG_HOSTAPI bool mg_mem_commit(void *p, size_t size, int prot);
 MG_HOSTAPI bool mg_mem_protect(void *p, size_t size, int prot);

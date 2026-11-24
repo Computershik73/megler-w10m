@@ -333,6 +333,14 @@ u64 mg_mmap_kept_unmapped(void);
  */
 u64 mg_mmap_pieces_given(void);
 void mg_mmap_set_pieces(int on);
+/*
+ * Address space for what is big and lasts -- a library's image, a big reservation of the app's -- at the top of what is free
+ * on a 32-bit host (mg_mem_reserve_high), apart from the small allocations that come and go at the bottom (mg_libc_mem.c,
+ * "where what is big and lasts goes"); where any other reservation goes elsewhere. mg_mmap_set_high(1) places them so on any
+ * host, 0 on none, -1 as the host is (the tests).
+ */
+void *mg_mem_reserve_lasting(size_t size);
+void mg_mmap_set_high(int on);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
 void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed);
 void *mg_g_calloc(size_t n, size_t m);

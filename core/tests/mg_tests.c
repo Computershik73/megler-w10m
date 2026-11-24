@@ -1957,6 +1957,70 @@ static void test_mmap_pieces(void)
 }
 
 /*
+ * What is big and lasts is reserved at the top of what is free on a 32-bit host (bionic/mg_libc_mem.c, "where what is big and
+ * lasts goes"), tried here on any host (mg_mmap_set_high, mg_mmap_set_pieces): a big reservation of pieces, as Chrome's
+ * linker makes one for each process's libchrome.so, lies above the small reservations made after it, and given back whole --
+ * as a process's copy is when the process ends -- its range is not where the small ones that follow go but where the next
+ * big one does. (Windows hands out every other reservation from the bottom up; Linux places every mapping downward from the
+ * top, and qemu's from the bottom, so there the small ones may take the range: that much is asked of Windows alone.)
+ */
+static void test_mmap_lasting(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, PRIVATE = 0x02, ANONYMOUS = 0x20, MB = 1 << 20, RANGE = 48 * MB, SMALL = 16 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *p, *q = NULL, *small[SMALL];
+    int i, inside = 0;
+    say("mmap: a big reservation lasts, at the top of what is free, and the next goes where one given back was");
+    CHECK(mmap_ && munmap_);
+    if (!mmap_ || !munmap_) return;
+    mg_mmap_set_pieces(1);
+    mg_mmap_set_high(1);
+    p = (u8 *)mmap_(NULL, RANGE, NONE, PRIVATE | ANONYMOUS, -1, 0);
+    mg_mmap_set_high(-1);
+    mg_mmap_set_pieces(-1);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    for (i = 0; i < SMALL; i++) small[i] = (u8 *)mg_mem_reserve(MB);
+    CHECK(small[0] != NULL);
+#if MG_HOST_WINDOWS
+    CHECK(small[0] < p);
+#endif
+    /* The process ends: its range unmapped whole, every piece back to the system; the small reservations made then go elsewhere. */
+    CHECK(munmap_(p, RANGE) == 0);
+    for (i = 0; i < SMALL; i++) {
+        if (small[i]) mg_mem_release(small[i], MB);
+        small[i] = (u8 *)mg_mem_reserve(MB);
+        if (small[i] && small[i] + MB > p && small[i] < p + RANGE) inside++;
+    }
+#if MG_HOST_WINDOWS
+    CHECK(inside == 0);
+#endif
+    mg_mmap_set_pieces(1);
+    mg_mmap_set_high(1);
+    q = (u8 *)mmap_(NULL, RANGE, NONE, PRIVATE | ANONYMOUS, -1, 0);
+    mg_mmap_set_high(-1);
+    mg_mmap_set_pieces(-1);
+    CHECK(q && q != (u8 *)(mg_addr)-1);
+#if MG_HOST_WINDOWS
+    CHECK(q == p);
+#endif
+    say("  48 MB at %p, above the small reservations; given back, %d of the next %d small ones in its range, and the next 48 MB at %p",
+        (void *)p, inside, SMALL, (void *)q);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, RANGE) == 0);
+    for (i = 0; i < SMALL; i++)
+        if (small[i]) mg_mem_release(small[i], MB);
+    /* Not asked for at the top: a reservation as any other. */
+    mg_mmap_set_high(0);
+    p = (u8 *)mg_mem_reserve_lasting(MB);
+    mg_mmap_set_high(-1);
+    CHECK(p != NULL);
+    if (p) mg_mem_release(p, MB);
+}
+
+/*
  * A file mapped read-only and shared is a view of the file (bionic/mg_libc_mem.c, mg_fd_file_map): its bytes from a
  * page's offset, none of it memory of the process's own (on Windows, where that is said); a mapping that reaches past the
  * file's end is a copy, zero past it, as before; unmapped like any other.
@@ -9062,6 +9126,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_syscall_fds(scratch);
     test_mmap_commit();
     test_mmap_pieces();
+    test_mmap_lasting();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
     test_host_font_names(scratch);
