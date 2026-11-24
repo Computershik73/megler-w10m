@@ -131,6 +131,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
            installs itself into a window it finds there, reading the theme before the base context is set -- Todoist) */
         mAttaching = true;
         try { attachBaseContext(base); } finally { mAttaching = false; }
+        mUiThread = Thread.currentThread();
         mApplication = app;
         mIntent = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
         mInfo = info;
@@ -715,7 +716,14 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public boolean shouldShowRequestPermissionRationale(String p) { return megler.Permissions.shouldShowRationale(p); }
     public SharedPreferences getPreferences(int mode) { return getSharedPreferences(getLocalClassName(), mode); }
-    public void runOnUiThread(Runnable r) { if (Looper.myLooper() == Looper.getMainLooper()) r.run(); else mHandler.post(r); }
+    /*
+     * As Android's: at once on the activity's UI thread, which attach makes the thread it runs on; before that, and on any
+     * other thread, posted to the main thread's queue. react-native-splash-screen's SplashScreen.show() is called from an
+     * activity's constructor and builds its dialog in the action: run at once there, the dialog was made with no context
+     * and the app ended (issue #53).
+     */
+    public void runOnUiThread(Runnable r) { if (Thread.currentThread() == mUiThread) r.run(); else mHandler.post(r); }
+    private Thread mUiThread; // set by meglerAttach, as Activity.attach sets it
     /*
      * A query through the activity, as Android's managedQuery (deprecated since Android 3.0, still there): the content
      * resolver's query. Android also deactivated and requeried such a cursor with the activity's stops and starts; here it is

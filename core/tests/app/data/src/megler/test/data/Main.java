@@ -2640,6 +2640,7 @@ public class Main extends Activity {
         textRunShaper();
         pathApproximate();
         notificationExtras();
+        runOnUiThreadBeforeAttach();
         attributionSource();
         iconKinds();
         inputContentInfo();
@@ -14472,6 +14473,22 @@ public class Main extends Activity {
             android.os.Bundle e = b.getExtras();
             detail = "extras " + (e == null ? "null" : e.keySet());
             return e != null && "1".equals(e.getString("megler.first")) && "2".equals(e.getString("megler.more"));
+        });
+    }
+
+    /*
+     * Activity.runOnUiThread as Android's: an activity not attached yet (made by its constructor, as
+     * react-native-splash-screen's SplashScreen.show() is called from one) posts the action to the main thread's queue even
+     * on that thread; an attached one runs it at once on its UI thread (issue #53).
+     */
+    private void runOnUiThreadBeforeAttach() {
+        step("run-on-ui-thread", () -> {
+            final boolean[] ran = new boolean[2];
+            new android.app.Activity().runOnUiThread(() -> ran[0] = true);
+            boolean posted = !ran[0];
+            runOnUiThread(() -> ran[1] = true);
+            detail = "before attach run at once " + !posted + ", attached run at once " + ran[1];
+            return posted && ran[1];
         });
     }
 

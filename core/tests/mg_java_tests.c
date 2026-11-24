@@ -4886,6 +4886,9 @@ static int run_data(void)
                                          "path-approximate",
                                          /* And Notification.Builder's extras past a null (issue #44, Media3's MediaStyle). */
                                          "notification-extras",
+                                         /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
+                                            react-native-splash-screen). */
+                                         "run-on-ui-thread",
                                          /* And a context's attribution source and its preferences by file (Google's libraries,
                                             Chrome, Play Store). */
                                          "attribution-source",
