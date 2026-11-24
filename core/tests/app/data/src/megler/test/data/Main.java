@@ -2593,6 +2593,7 @@ public class Main extends Activity {
         backgroundOffMainThread();
         singleLineSpans();
         ellipsisNarrower();
+        scrollingLines();
         markupRegex();
         audioAttributesEqual();
         notificationChannel();
@@ -10380,6 +10381,38 @@ public class Main extends Activity {
             detail = "at 500 px the ellipsis over " + wide + " characters; at 200 px a layout " + (l == null ? null : l.getWidth()) + " px wide, ellipsized at "
                     + at + " px over " + ellipsis + " characters";
             return wide == 0 && ellipsis > 0 && at == 200;
+        });
+    }
+
+    /**
+     * A field of several lines that scrolls horizontally, as Chrome 158 makes its address bar (setSingleLine(false),
+     * setMaxLines(5), horizontal scrolling while it shows the page's address, and an end ellipsis asked): its text is laid out
+     * as wide as it is, one line for an address, as Android's makeNewLayout lays out any view that scrolls horizontally
+     * (VERY_WIDE), and not ellipsized, as Android ellipsizes no text that has a key listener. Without the scrolling it wraps,
+     * up to its lines. Megler widened only a view of one line, and ellipsized an editable one: a long address took two lines
+     * of the address bar (0.1.0.794).
+     */
+    private void scrollingLines() {
+        step("scrolling-lines", () -> {
+            android.widget.EditText bar = new android.widget.EditText(this);
+            bar.setSingleLine(false);
+            bar.setMaxLines(5);
+            bar.setHorizontallyScrolling(true);
+            bar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            bar.setText("duckduckgo.com/?q=speedometer+3.1&ia=web&origin=funnel_home_website");
+            int width = android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY);
+            int height = android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED);
+            bar.measure(width, height);
+            bar.layout(0, 0, 200, Math.max(1, bar.getMeasuredHeight()));
+            android.text.Layout one = bar.getLayout();
+            int lines = one == null ? -1 : one.getLineCount(), cut = one == null ? -1 : one.getEllipsisCount(0), wide = one == null ? -1 : one.getWidth();
+            bar.setHorizontallyScrolling(false);
+            bar.measure(width, height);
+            bar.layout(0, 0, 200, Math.max(1, bar.getMeasuredHeight()));
+            android.text.Layout wrapped = bar.getLayout();
+            int lines2 = wrapped == null ? -1 : wrapped.getLineCount();
+            detail = "scrolling horizontally: " + lines + " line(s), " + wide + " px wide, " + cut + " characters ellipsized; not scrolling: " + lines2 + " lines";
+            return lines == 1 && wide > 200 && cut == 0 && lines2 > 1 && lines2 <= 5;
         });
     }
 

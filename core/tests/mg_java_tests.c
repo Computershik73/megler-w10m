@@ -4724,6 +4724,9 @@ static int run_data(void)
                                          /* And such a title measured wide and then narrower, as a weighted LinearLayout measures it: the
                                             ellipsis where the narrower width ends (the first, wider layout was kept, the line cut). */
                                          "ellipsis-narrower",
+                                         /* And a field of several lines that scrolls horizontally, as Chrome's address bar: one line as
+                                            wide as its text, not ellipsized (an editable text never is); wrapped once it no longer scrolls. */
+                                         "scrolling-lines",
                                          /* And the same markup as Transit's Compose screens read it: a regular expression of a tag and
                                             thirteen optional fields, found from where the last tag ended (ICU's matcher). */
                                          "markup-regex",

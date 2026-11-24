@@ -8904,6 +8904,16 @@ on a looper thread of its own and takes it back with `next()`.
   cut at the view's edge with no ellipsis (0.1.0.684). The data app's step
   "ellipsis-narrower" measures such a title at 500 pixels and then at 200:
   the ellipsis at 200.
+  And a view that scrolls horizontally is laid out as wide as its text
+  whatever its lines, as Android's `makeNewLayout` does (`VERY_WIDE`), and a
+  text with a key listener (editable) is never ellipsized (Android's
+  `shouldEllipsize`). Megler widened only a view of one line and ellipsized
+  an editable one too: Chrome 158's address bar is a field of up to 5 lines
+  (`setSingleLine(false)`, `setMaxLines`) that scrolls horizontally while it
+  shows the page's address and asks an end ellipsis, and a long address took
+  two lines of it (0.1.0.794). The data app's step "scrolling-lines": such a
+  field is one line wider than the view, not ellipsized, and wraps once it no
+  longer scrolls.
 
 - `android/text/BoringLayout.java` and `android/text/StaticLayout.java`: a
   BoringLayout is one line whatever its width, as Android's -- the width

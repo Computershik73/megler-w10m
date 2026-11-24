@@ -768,16 +768,25 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         mLayoutWidth = width;
         mLayoutDirty = mLayoutStale = mLayoutDirtyOther = false;
     }
+    /** How the layout is ellipsized: as Android's makeNewLayout (shouldEllipsize), never while the text is editable (it has a
+        key listener) -- Chrome's address bar asks END of an EditText -- and a marquee as an end ellipsis. */
+    private TextUtils.TruncateAt ellipsized() {
+        if (mEllipsize == null || mKeyListener != null) return null;
+        return mEllipsize == TextUtils.TruncateAt.MARQUEE ? TextUtils.TruncateAt.END : mEllipsize;
+    }
     private int desiredWidth(CharSequence t) { return t == null ? 0 : (int) Math.ceil(Layout.getDesiredWidth(t, mTextPaint)); }
     private Layout makeLayout(CharSequence text, int width, boolean hint) {
         if (width < 0) width = 0;
         int max = mMaxMode == LINES ? mMaxLines : Integer.MAX_VALUE;
-        TextUtils.TruncateAt ell = mEllipsize == TextUtils.TruncateAt.MARQUEE ? TextUtils.TruncateAt.END : mEllipsize;
+        TextUtils.TruncateAt ell = ellipsized();
         Layout.Alignment align = alignment();
         float add = mSpacingAdd, mult = mSpacingMult;
         if (mLineHeight > 0) { int fh = mTextPaint.getFontMetricsInt(null); add = mLineHeight - fh; mult = 1; }
         boolean single = mSingleLine || max == 1;
-        int w = mHorizontallyScrolling && single && ell == null ? Math.max(width, desiredWidth(text)) : width;
+        // A view that scrolls horizontally is laid out as wide as its text whether it has one line or more, as Android's
+        // makeNewLayout does (VERY_WIDE): Chrome 158's address bar is a field of up to 5 lines (setSingleLine(false),
+        // setMaxLines) that scrolls horizontally while it shows the page's address, and a long address took two lines here.
+        int w = mHorizontallyScrolling && ell == null ? Math.max(width, desiredWidth(text)) : width;
         StaticLayout.Builder b = StaticLayout.Builder.obtain(text, 0, text.length(), mTextPaint, Math.max(0, w)).setAlignment(align).setLineSpacing(add, mult).setIncludePad(mIncludePad);
         if (ell != null && (single || max < Integer.MAX_VALUE)) b.setEllipsize(ell).setEllipsizedWidth(width).setMaxLines(max);
         else if (max < Integer.MAX_VALUE) b.setMaxLines(max);
@@ -807,7 +816,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (wm == MeasureSpec.AT_MOST) width = Math.min(wsz, width);
         }
         int avail = width - padH;
-        if (mLayoutDirty || mLayout == null || mLayout.getWidth() != avail && !(mHorizontallyScrolling && mEllipsize == null && mLayout.getWidth() >= avail)) {
+        if (mLayoutDirty || mLayout == null || mLayout.getWidth() != avail && !(mHorizontallyScrolling && ellipsized() == null && mLayout.getWidth() >= avail)) {
             makeTextLayout(avail);
             mHintLayout = null;
         }
