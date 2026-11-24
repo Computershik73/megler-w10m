@@ -793,6 +793,14 @@ public class Main extends Activity {
             detail = "can=" + can + " first=" + (same ? "crypto" : got[0]) + " second=" + got[1];
             return can && answered && same && ("negative " + android.content.DialogInterface.BUTTON_NEGATIVE).equals(got[1]);
         });
+        // Android's screens where the phone's lock is set, as an app sends the user there to set one up (SberPay's "set up a screen
+        // lock" asks for SET_NEW_PASSWORD): Windows' sign-in options open (the test sees the core say so), no
+        // ActivityNotFoundException.
+        step("lock-screens", () -> {
+            startActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD));
+            startActivity(new android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));
+            return true;
+        });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
         // the receiver of the higher priority first, its result passed to the next, which goes asynchronous and adds to it
         // from another thread, then the result receiver, on its handler's thread, with the result as it ended.

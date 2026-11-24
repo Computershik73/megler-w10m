@@ -37,7 +37,8 @@
 // And Android's location settings (android.settings.LOCATION_SOURCE_SETTINGS: an app's "turn the location on", after it was
 // told the location is off) open Windows' page of them (ms-settings:privacy-location), where the phone's location is switched
 // on; a caller that asked for a result hears RESULT_CANCELED once it is in front again, as from Android's Settings' Back. They
-// had opened nothing.
+// had opened nothing. Android's screens of the phone's lock (SET_NEW_PASSWORD, the security settings, enrolling a fingerprint)
+// open Windows' sign-in options (ms-settings:signinoptions) so.
 //
 // And the app's network security configuration is put in place before its Application is made, where Android 9's
 // handleBindApplication does it (android.security.net.config.NetworkSecurityConfigProvider says why): the authorities its
@@ -127,6 +128,15 @@ public final class AppRunner {
     private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
         "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE"));
+    /*
+     * Android's screens where the phone's lock is set (DevicePolicyManager.ACTION_SET_NEW_PASSWORD, Settings' security page)
+     * and its fingerprints or face enrolled: Windows' sign-in options, where the phone's PIN and Windows Hello are set up --
+     * the lock KeyguardManager tells of (megler.Biometrics). Sberbank Online's "set up a screen lock" before SberPay asks for
+     * SET_NEW_PASSWORD, which ended on ActivityNotFoundException; its security settings opened nothing.
+     */
+    private static final java.util.Set<String> LOCK_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "android.app.action.SET_NEW_PASSWORD", "android.settings.SECURITY_SETTINGS", "android.settings.BIOMETRIC_ENROLL",
+        "android.settings.FINGERPRINT_ENROLL", "android.settings.FACE_ENROLL"));
     private static Application sApp;
     private static Handler sHandler;
     private static final int[] ids = new int[16];
@@ -836,6 +846,14 @@ public final class AppRunner {
         if ("android.settings.LOCATION_SOURCE_SETTINGS".equals(action)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Windows' location settings (ms-settings:privacy-location)");
             Native.openUrl("ms-settings:privacy-location");
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
+            return;
+        }
+        // Android's screens of the phone's lock (LOCK_SCREENS): Windows' sign-in options; a caller that asked for a result hears
+        // RESULT_CANCELED once it is in front again, as from Android's Settings' Back, and asks KeyguardManager again.
+        if (LOCK_SCREENS.contains(action)) {
+            android.util.Log.d("Megler", "startActivity " + i + " -> Windows' sign-in options (ms-settings:signinoptions)");
+            Native.openUrl("ms-settings:signinoptions");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }

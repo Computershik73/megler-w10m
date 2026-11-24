@@ -9268,6 +9268,14 @@ many tries; `BIOMETRIC_ERROR_HW_UNAVAILABLE` otherwise. One check at a time.
 Keys that need the user's check (`setUserAuthenticationRequired`) are not
 bound to it: Megler's keystore uses them whenever the app does.
 
+Android's screens where the phone's lock is set
+(`DevicePolicyManager.ACTION_SET_NEW_PASSWORD`, `ACTION_SECURITY_SETTINGS`,
+enrolling a fingerprint or a face) open Windows' sign-in options
+(`ms-settings:signinoptions`, `AppRunner`), a caller that asked for a result
+hearing `RESULT_CANCELED` once it is in front again (the data app's step
+`lock-screens`); Sberbank Online's "set up a screen lock" ended on an
+`ActivityNotFoundException` before.
+
 **A call's sound** goes where the app's `AudioManager` says, as on a phone:
 in `MODE_IN_COMMUNICATION` or `MODE_IN_CALL`, or with a communication device
 set, to the earpiece, or to the loudspeaker after `setSpeakerphoneOn(true)` or
