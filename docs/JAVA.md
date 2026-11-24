@@ -2666,9 +2666,15 @@ an attestation challenge is refused with a `ProviderException`, nothing kept
 under its alias, as on a device whose key store cannot attest
 (`AndroidKeyStoreKeyPairGeneratorSpi`): there is no keymaster to sign the chain
 up to Google's root, and the check-in goes on without attestation ("Failed to
-generate key attestation"), as it does on such a device. The data app's
-`keystore-certificates` step checks both kinds of certificate, a chain set
-with a key, the refusal, and, on the second run, the first run's certificate.
+generate key attestation"), as it does on such a device. Each refusal is said
+in the log once an alias, with the class and method that asked ("keystore: an
+RSA key pair with an attestation challenge ... asked for by ..."): an app
+wraps it in an error of its own and logs nothing -- Sberbank Online's SberPay
+SDK makes its key with a challenge from Sber's server and sends the
+certificate back, and the refusal ends the phone's enrolment as the SDK's
+`KEYSTORE_ERROR`. The data app's `keystore-certificates` step checks both kinds
+of certificate, a chain set with a key, the refusal and its line, and, on the
+second run, the first run's certificate.
 
 Google Play services' keys are one store, whichever process runs them: the file
 `.megler_keystore2` of their data folder, which every process that hosts them
@@ -9325,6 +9331,14 @@ user cancels; `BIOMETRIC_ERROR_CANCELED` when the app cancels (its
 many tries; `BIOMETRIC_ERROR_HW_UNAVAILABLE` otherwise. One check at a time.
 Keys that need the user's check (`setUserAuthenticationRequired`) are not
 bound to it: Megler's keystore uses them whenever the app does.
+
+Android's screens where the phone's lock is set
+(`DevicePolicyManager.ACTION_SET_NEW_PASSWORD`, `ACTION_SECURITY_SETTINGS`,
+enrolling a fingerprint or a face) open Windows' sign-in options
+(`ms-settings:signinoptions`, `AppRunner`), a caller that asked for a result
+hearing `RESULT_CANCELED` once it is in front again (the data app's step
+`lock-screens`); Sberbank Online's "set up a screen lock" ended on an
+`ActivityNotFoundException` before.
 
 **A call's sound** goes where the app's `AudioManager` says, as on a phone:
 in `MODE_IN_COMMUNICATION` or `MODE_IN_CALL`, or with a communication device
