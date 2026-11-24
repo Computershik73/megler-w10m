@@ -3770,7 +3770,7 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   directly, through a list and in a node, on the stand-in and, in the
   Windows build, on the shell: the same pixels every way.
 
-### Sberbank Online's PIN pad: the digits not drawn (0.1.0.782, open)
+### Sberbank Online's PIN pad: the digits not drawn (0.1.0.782 to 788)
 
 On the owner's HP Elite x3, Sberbank Online 17.15.0's sign-in screen showed
 its 3x4 PIN pad with each key's small letters and none of the big digits but
@@ -3808,9 +3808,23 @@ framework who is told by `getClipBounds` that nothing is left of the clip
 core each run the first time it is drawn at a size or whenever it is left out
 for an empty clip, with its place and the clip's box in pixels (`gfx: text`),
 and the shell how DirectWrite laid it out, where its ink lands, the clip's box
-and whether a layer clips it. What is left: a phone's run with the flag, and
-the flag `gfx-software` (canvases drawn in memory) to tell Direct2D on the
-phone's graphics processor apart.
+and whether a layer clips it.
+
+What it was (0.1.0.787 and 788 on the HP Elite x3): Direct2D on the phone's
+Adreno 530. On a fresh start, nothing pressed, the 1 alone showed; with
+`gfx-software` every digit did, and `no-node-damage`, `no-canvas-copy` and
+`no-render-thread` changed nothing. `trace-text` found every digit handed to
+Direct2D in the first frame, ink inside the clip. The flag `trace-text-gpu`
+(GfxHost.cpp) reads back, for each run of 60 px or more drawn on the
+processor, the light pixels of its box before and after the call: every digit
+was on the processor's picture after its call and still at the present -- and
+with the flag on, every digit showed on the screen, for each read-back ends
+Direct2D's batch. Drawn among the frame's other drawings in one batch, a
+105 px glyph run was left out; a pressed key, scaled down, drew its own. The
+flag `gfx-text-outline` (glyphs filled as their outlines) showed them all too.
+Glyphs of 64 px or more on the processor are filled as their outlines now
+(`drawGlyphs`, kept with the run laid out); `gfx-text-glyph-runs` draws them
+as glyph runs again.
 
 ### The screen resized and turned
 
