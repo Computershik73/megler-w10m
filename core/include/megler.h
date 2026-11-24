@@ -277,6 +277,21 @@ MEGLER_API char *megler_bundle_unpack(const char *bundle_path, const char *apk_p
  */
 MEGLER_API char *megler_data_zip_install(const char *zip_path, const char *storage_dir, const char *package,
                                          void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user);
+/*
+ * A ZIP written into the shared storage as it is (an app's page's Install ZIP to SD Card): `storage_dir`/sdcard, which every
+ * app sees as /sdcard and /storage/emulated/0, below `subdir` (relative to it; NULL or "" for its top), each file at the path
+ * the ZIP gives it ("sdcard/" or "storage/emulated/0/" before it taken off). For data a game looks for outside its own
+ * folders: a Gameloft game's in gameloft/games/<code>/main. Paths that would leave it are left out; files there already are
+ * written over. What it wrote into is kept for `package` (megler_sdcard_installed). The same JSON as megler_data_zip_install.
+ */
+MEGLER_API char *megler_sdcard_zip_install(const char *zip_path, const char *storage_dir, const char *package, const char *subdir,
+                                           void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user);
+/*
+ * The folders megler_sdcard_zip_install wrote into for `package`, with what they hold, and with `remove` taken away (and
+ * forgotten, when all of them went): { "ok": true, "folders": [ { "path": "gameloft/games/A9DM/main", "files": 10656,
+ * "bytes": 1894709709 } ], "files": ..., "bytes": ..., "failed": 0 }. Not on the UI thread: it walks the folders.
+ */
+MEGLER_API char *megler_sdcard_installed(const char *storage_dir, const char *package, bool remove);
 
 /* ---------------------------------------------------------------- running
  *

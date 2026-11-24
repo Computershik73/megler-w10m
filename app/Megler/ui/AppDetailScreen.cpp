@@ -76,7 +76,25 @@ struct DataZipProgress {
  * where). That is the shared folder's when the app is installed as an app of the phone's own and Megler's storage is not
  * the shared folder already, else Megler's own. The ZIP is read where it is (shell/PickedFile.h), off the UI thread.
  */
-winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std::string title) {
+/// toSdcard: Install ZIP to SD Card -- the ZIP as it is into /sdcard, the shared storage (megler_sdcard_zip_install).
+/// Where an app's data goes (its own part of the storage, or the shared /sdcard): the shared folder's when the app is installed
+/// apart or Megler's storage is there already, else Megler's LocalState.
+std::wstring dataRoot(const std::string& package) {
+    const bool separate = separateApps::status(package).installed == separateApps::Installed::yes;
+    const std::wstring shared = appPackage::sharedFolder();
+    return !shared.empty() && (separate || appPackage::meglersStorageShared()) ? shared : platform::localStateDirectory();
+}
+
+/// A Gameloft game's data folder on the SD card, where it looks for its files (com.gameloft.android.ANMP.Gloft<code>:
+/// gameloft/games/<code>/main); empty for any other app.
+std::string suggestedSdcardFolder(const std::string& package) {
+    static const std::string gameloft = "com.gameloft.android.ANMP.Gloft";
+    if (package.compare(0, gameloft.size(), gameloft) || package.size() == gameloft.size()) return {};
+    return "gameloft/games/" + package.substr(gameloft.size()) + "/main";
+}
+
+winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std::string title, bool toSdcard = false,
+                                      std::string subdir = {}) {
     using namespace winrt::Windows::Storage;
     using namespace winrt::Windows::Storage::Pickers;
     StorageFile file{nullptr};
@@ -93,9 +111,7 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
     // The separate app's storage is the shared folder's; so is Megler's own once it was moved there (shell/Platform.cpp gives the
     // core that folder then). Only a Megler whose storage is still its LocalState, for an app not installed apart, writes there.
     const bool separate = separateApps::status(package).installed == separateApps::Installed::yes;
-    const std::wstring shared = appPackage::sharedFolder();
-    const bool toShared = !shared.empty() && (separate || appPackage::meglersStorageShared());
-    const std::wstring root = toShared ? shared : platform::localStateDirectory();
+    const std::wstring root = dataRoot(package);
     const std::string name = narrow(file.Name());
     shellLog::write("app page: data zip " + name + " for " + package + ", into " + narrow(root) + (separate ? " (the separate app's)" : ""));
     // A dialog with a bar of how far it is, which closes itself when the files are written; the answer follows it
@@ -103,7 +119,7 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
     auto state = std::make_shared<DataZipProgress>();
     AppShell::DialogSpec spec;
     spec.title = "Installing Data";
-    spec.message = name + " is being written into " + title + "'s storage.";
+    spec.message = name + " is being written into " + (toSdcard ? "/sdcard/" + subdir : title + "'s storage") + ".";
     spec.buttons = {"Hide"};
     spec.live = [state](AppShell::DialogSpec::Live& live) {
         if (state->finished) return false;
@@ -130,8 +146,11 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
             error = "Windows didn't let Megler read the file where it is.";
         } else {
             std::string answer;
-            if (char* json = megler_data_zip_install(narrow(picked.path()).c_str(), narrow(root).c_str(), package.c_str(),
-                                                          &DataZipProgress::moved, state.get())) {
+            char* json = toSdcard ? megler_sdcard_zip_install(narrow(picked.path()).c_str(), narrow(root).c_str(), package.c_str(),
+                                                              subdir.c_str(), &DataZipProgress::moved, state.get())
+                                  : megler_data_zip_install(narrow(picked.path()).c_str(), narrow(root).c_str(), package.c_str(),
+                                                            &DataZipProgress::moved, state.get());
+            if (json) {
                 answer = json;
                 megler_free(json);
             }
@@ -140,6 +159,10 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
                 error = "The ZIP file could not be read.";
             else if (!o.GetNamedBoolean(L"ok", false))
                 error = narrow(o.GetNamedString(L"error", L"The ZIP file could not be read."));
+            else if (toSdcard)
+                done = format("%d files (%s) are in /sdcard/%s now. Remove from SD Card on this page takes them away again.",
+                              int(o.GetNamedNumber(L"files", 0)), formattedByteCount(uint64_t(o.GetNamedNumber(L"bytes", 0))).c_str(),
+                              subdir.c_str());
             else
                 done = format("%d files (%s), %d of them expansion files, are in %s's storage now.", int(o.GetNamedNumber(L"files", 0)),
                               formattedByteCount(uint64_t(o.GetNamedNumber(L"bytes", 0))).c_str(), int(o.GetNamedNumber(L"obbs", 0)),
@@ -156,6 +179,56 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
         answer.message = error.empty() ? done : error;
         answer.buttons = {"OK"};
         shell->dialogWhenFree(std::move(answer), [](int, std::string) {});
+    });
+}
+
+/// Remove from SD Card: the folders Install ZIP to SD Card wrote into for the app (megler_sdcard_installed), shown with what
+/// they hold, and taken away once the user says so. Off the UI thread both times: they are walked.
+void removeSdcardFolders(AppShell* shell, std::string package, std::string title) {
+    const std::string root = narrow(dataRoot(package));
+    shell->runInBackground([shell, root, package, title] {
+        std::string answer;
+        if (char* json = megler_sdcard_installed(root.c_str(), package.c_str(), false)) {
+            answer = json;
+            megler_free(json);
+        }
+        shell->runOnUiThread([shell, root, package, title, answer] {
+            winrt::Windows::Data::Json::JsonObject o{nullptr};
+            if (!winrt::Windows::Data::Json::JsonObject::TryParse(hs(answer), o) || !o || !o.HasKey(L"folders") ||
+                o.GetNamedArray(L"folders").Size() == 0) {
+                shell->alert("Nothing on the SD Card", "Install ZIP to SD Card has put nothing there for " + title + ".");
+                return;
+            }
+            std::string list;
+            for (auto const& v : o.GetNamedArray(L"folders")) {
+                const auto f = v.GetObject();
+                list += format("\n/sdcard/%s: %d files, %s", narrow(f.GetNamedString(L"path", L"")).c_str(), int(f.GetNamedNumber(L"files", 0)),
+                               formattedByteCount(uint64_t(f.GetNamedNumber(L"bytes", 0))).c_str());
+            }
+            shell->confirm("Remove " + title + "'s files from the SD card?",
+                           "What Install ZIP to SD Card put there for it is deleted, for every app:" + list +
+                               "\n\nIf " + title + " is open now, close it first.",
+                           "Remove", true, [shell, root, package, title] {
+                               shell->runInBackground([shell, root, package, title] {
+                                   std::string done;
+                                   if (char* json = megler_sdcard_installed(root.c_str(), package.c_str(), true)) {
+                                       done = json;
+                                       megler_free(json);
+                                   }
+                                   winrt::Windows::Data::Json::JsonObject r{nullptr};
+                                   const bool parsed = winrt::Windows::Data::Json::JsonObject::TryParse(hs(done), r) && r;
+                                   const int files = parsed ? int(r.GetNamedNumber(L"files", 0)) : 0, failed = parsed ? int(r.GetNamedNumber(L"failed", 0)) : 1;
+                                   const uint64_t bytes = parsed ? uint64_t(r.GetNamedNumber(L"bytes", 0)) : 0;
+                                   shellLog::write(format("app page: %s's files on the SD card removed: %d files, %d not", package.c_str(), files, failed));
+                                   shell->runOnUiThread([shell, files, failed, bytes] {
+                                       if (!failed)
+                                           shell->alert("Removed", format("%d files (%s) are gone from the SD card.", files, formattedByteCount(bytes).c_str()));
+                                       else
+                                           shell->alert("Partly Removed", format("%d files or folders could not be removed; the rest are gone.", failed));
+                                   });
+                               });
+                           });
+        });
     });
 }
 
@@ -380,7 +453,30 @@ private:
                                    "the app is open now, close it first.",
                                "Pick ZIP", false, [this, package, title] { installDataZip(&shell_, package, title); });
             }));
+            // A ZIP as it is into /sdcard: data a game looks for outside its own folders (gameloft/games/<code>/main/...).
             add(column, data);
+            // A ZIP into a folder of /sdcard (data a game looks for outside its own folders), and that folder taken away again.
+            auto sdcard = hstack(0);
+            sdcard.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
+            add(sdcard, textButton("Install ZIP to SD Card", [this, package, title] {
+                AppShell::DialogSpec spec;
+                spec.title = "Install a ZIP to the SD card?";
+                spec.message = "Its folders and files go into this folder of the SD card (/sdcard, shared by every app) as the ZIP has "
+                               "them; empty: the top of it. Megler keeps the folder for Remove from SD Card. If " + title +
+                               " is open now, close it first.";
+                spec.field = true;
+                spec.fieldText = suggestedSdcardFolder(package);
+                spec.fieldPlaceholder = "gameloft/games/A9DM/main";
+                spec.buttons = {"Cancel", "Pick ZIP"};
+                shell_.dialog(std::move(spec), [this, package, title](int button, std::string folder) {
+                    if (button != 1) return;
+                    while (!folder.empty() && (folder.back() == '/' || folder.back() == ' ')) folder.pop_back();
+                    while (!folder.empty() && (folder.front() == '/' || folder.front() == ' ')) folder.erase(0, 1);
+                    installDataZip(&shell_, package, title, true, folder);
+                });
+            }));
+            add(sdcard, textButton("Remove from SD Card", [this, package, title] { removeSdcardFolders(&shell_, package, title); }, p.error));
+            add(column, sdcard);
         }
         // What its files take, as its own package last measured them (Megler cannot read that package's files).
         if (!package.empty()) {

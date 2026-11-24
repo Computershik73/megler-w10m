@@ -950,10 +950,40 @@ static bool data_zip_target(const char *name, size_t strip, const char *package,
 
 typedef struct data_zip {
     const char *package;
+    bool sdcard;                       /* Install ZIP to SD Card: under /sdcard as the ZIP has it, below `subdir` */
+    const char *subdir;
     const mg_zip_entry **list;
     int n, cap;
     u64 total;
 } data_zip;
+
+/*
+ * Where a file of a ZIP for the shared storage goes (Install ZIP to SD Card): under /sdcard as the ZIP has it, a leading
+ * "sdcard/" or "storage/emulated/0/" taken off. False for a path that would leave it.
+ */
+static bool sdcard_zip_target(const char *name, char *out, size_t cap)
+{
+    static const char *const roots[] = { "sdcard/", "storage/emulated/0/", "/storage/emulated/0/", "/sdcard/" };
+    const char *rest = name;
+    size_t i;
+    for (i = 0; i < MG_COUNT(roots); i++)
+        if (!strncmp(rest, roots[i], strlen(roots[i]))) { rest += strlen(roots[i]); break; }
+    if (!safe_rest(rest)) return false;
+    return (size_t)snprintf(out, cap, "%s", rest) < cap;
+}
+
+/*
+ * The one or the other: the app's own folders (`strip` as data_zip_target takes it), or the shared storage's below `subdir`
+ * (relative to /sdcard; may be empty), every path as the ZIP has it.
+ */
+static bool zip_target(const struct data_zip *d, const char *name, size_t strip, char *out, size_t cap)
+{
+    char rel[400];
+    if (!d->sdcard) return data_zip_target(name, strip, d->package, out, cap);
+    if (!sdcard_zip_target(name, rel, sizeof(rel))) return false;
+    if (!d->subdir || !d->subdir[0]) return (size_t)snprintf(out, cap, "%s", rel) < cap;
+    return (size_t)snprintf(out, cap, "%s/%s", d->subdir, rel) < cap;
+}
 
 /* Every file of the ZIP (not its folders' own entries), into the list. */
 static void data_zip_seen(const mg_zip_entry *e, void *user)
@@ -1020,8 +1050,157 @@ static void data_zip_written(void *user, u64 written)
     if (p->progress) p->progress(p->user, p->before + written, p->total);
 }
 
-char *megler_data_zip_install(const char *zip_path, const char *storage_dir, const char *package,
-                              void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user)
+/* ------------------------------------------- what Install ZIP to SD Card put in the shared storage, for each app */
+
+/*
+ * `<storage>/sdcard-installs/<package>`: the folders (relative to /sdcard) a ZIP was written into for the app, one a line,
+ * so that its page's Remove from SD Card takes them away again with nothing to type -- Clear Data and an uninstall leave
+ * /sdcard alone, as Android's do, and a game's 2 GB in gameloft/games stayed.
+ */
+static char *sdcard_record_path(const char *storage_dir, const char *package)
+{
+    return mg_sprintf("%s/sdcard-installs/%s", storage_dir, package);
+}
+
+static bool record_has(const char *list, size_t size, const char *folder)
+{
+    size_t n = strlen(folder), at = 0;
+    while (at < size) {
+        size_t end = at;
+        while (end < size && list[end] != '\n') end++;
+        if (end - at == n && !memcmp(list + at, folder, n)) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+static void sdcard_record_add(const char *storage_dir, const char *package, const char *folder)
+{
+    char *path = sdcard_record_path(storage_dir, package), *dir = mg_sprintf("%s/sdcard-installs", storage_dir);
+    size_t size = 0;
+    u8 *have = mg_file_read_all(path, &size);
+    mg_path_mkdirs(dir);
+    if (!have || !record_has((const char *)have, size, folder)) {
+        mg_file *f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+        if (f) {
+            if (have && size) {
+                mg_file_write(f, have, size, NULL);
+                if (have[size - 1] != '\n') mg_file_write(f, "\n", 1, NULL);
+            }
+            mg_file_write(f, folder, strlen(folder), NULL);
+            mg_file_write(f, "\n", 1, NULL);
+            mg_file_close(f);
+        }
+    }
+    free(have);
+    free(dir);
+    free(path);
+}
+
+/* What a folder (or a file) under the shared storage holds, and, with `remove`, its going. */
+typedef struct tree_sum {
+    char *path;
+    u64 files, bytes, failed;
+    bool remove;
+} tree_sum;
+
+static void tree_walk(tree_sum *t);
+
+static MG_HOSTCB void tree_entry(const char *name, const mg_stat *st, void *user)
+{
+    tree_sum *t = (tree_sum *)user;
+    char *outer = t->path, *path = mg_sprintf("%s/%s", outer, name);
+    if (st->is_dir) {
+        t->path = path;
+        tree_walk(t);
+        t->path = outer;
+    } else {
+        t->files++;
+        t->bytes += st->size;
+        if (t->remove && !mg_path_remove(path, NULL)) t->failed++;
+    }
+    free(path);
+}
+
+static void tree_walk(tree_sum *t)
+{
+    mg_path_list_stat(t->path, tree_entry, t, NULL);
+    if (t->remove && !mg_path_rmdir(t->path, NULL)) t->failed++;
+}
+
+char *megler_sdcard_installed(const char *storage_dir, const char *package, bool remove)
+{
+    mg_jbuf j;
+    char *path, line[400];
+    size_t size = 0, at = 0;
+    u8 *list;
+    u64 files = 0, bytes = 0, failed = 0;
+    bool first = true;
+    memset(&j, 0, sizeof(j));
+    if (!storage_dir || !package || !*package || strchr(package, '/') || strchr(package, '\\')) {
+        mg_jraw(&j, "{\"ok\":false,\"error\":\"no app\"}");
+        return j.s;
+    }
+    path = sdcard_record_path(storage_dir, package);
+    list = mg_file_read_all(path, &size);
+    mg_jraw(&j, "{\"ok\":true,\"folders\":[");
+    while (list && at < size) {
+        size_t end = at, n;
+        mg_stat st;
+        tree_sum t;
+        while (end < size && list[end] != '\n') end++;
+        n = end - at;
+        at = end + 1;
+        if (!n || n >= sizeof(line)) continue;
+        memcpy(line, list + at - n - 1, n);
+        line[n] = 0;
+        if (!safe_rest(line)) continue;
+        memset(&t, 0, sizeof(t));
+        t.path = mg_sprintf("%s/sdcard/%s", storage_dir, line);
+        t.remove = remove;
+        if (mg_path_stat(t.path, &st, NULL)) {
+            if (st.is_dir) tree_walk(&t);
+            else {
+                t.files = 1;
+                t.bytes = st.size;
+                if (remove && !mg_path_remove(t.path, NULL)) t.failed++;
+            }
+        }
+        files += t.files;
+        bytes += t.bytes;
+        failed += t.failed;
+        mg_jraw(&j, first ? "{" : ",{");
+        first = false;
+        mg_jkey(&j, "path", true);
+        mg_jstr(&j, line);
+        mg_jkey(&j, "files", false);
+        mg_jint(&j, (long long)t.files);
+        mg_jkey(&j, "bytes", false);
+        mg_jint(&j, (long long)t.bytes);
+        mg_jraw(&j, "}");
+        free(t.path);
+    }
+    mg_jraw(&j, "]");
+    mg_jkey(&j, "files", false);
+    mg_jint(&j, (long long)files);
+    mg_jkey(&j, "bytes", false);
+    mg_jint(&j, (long long)bytes);
+    mg_jkey(&j, "failed", false);
+    mg_jint(&j, (long long)failed);
+    mg_jraw(&j, "}");
+    if (remove) {
+        mg_info("sdcard zip: %s's folders on the SD card removed: %llu files, %llu bytes%s", package, (unsigned long long)files,
+                (unsigned long long)bytes, failed ? " (some could not be)" : "");
+        if (!failed) mg_path_remove(path, NULL);
+    }
+    free(list);
+    free(path);
+    return j.s;
+}
+
+/* An app's data from a ZIP, or (sdcard) a ZIP for the shared storage, /sdcard, as it is below `subdir`. */
+static char *zip_install(const char *zip_path, const char *storage_dir, const char *package, bool sdcard, const char *subdir,
+                         void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user)
 {
     mg_zip z;
     data_zip d;
@@ -1034,34 +1213,43 @@ char *megler_data_zip_install(const char *zip_path, const char *storage_dir, con
     memset(&z, 0, sizeof(z));
     memset(&d, 0, sizeof(d));
     memset(&j, 0, sizeof(j));
+    if (subdir) {
+        while (*subdir == '/') subdir++;
+    }
     if (!zip_path || !storage_dir || !package || !*package || strchr(package, '/') || strchr(package, '\\')) {
+        mg_strlcpy(err, "nothing to install the data of", sizeof(err));
+    } else if (sdcard && subdir && subdir[0] && !safe_rest(subdir)) {
+        mg_strlcpy(err, "the folder on the SD card is not one there", sizeof(err));
         mg_strlcpy(err, "nothing to install the data of", sizeof(err));
     } else if (!mg_zip_open(&z, zip_path, err, sizeof(err))) {
         if (!err[0]) mg_strlcpy(err, "the file is not a ZIP file", sizeof(err));
     } else {
         int kept = 0;
         d.package = package;
+        d.sdcard = sdcard;
+        d.subdir = subdir;
         mg_zip_each(&z, "", data_zip_seen, &d);
-        strip = data_zip_folder(&d);
+        /* (A ZIP for the SD card goes as it is: no folder of it is left out.) */
+        strip = sdcard ? 0 : data_zip_folder(&d);
         if (strip) mg_info("data zip: %s: its files are all in the folder %.*s, which is left out", last_part(zip_path), (int)strip - 1, d.list[0]->name);
-        /* (The files with a place in the app's storage, kept in the list's order.) */
+        /* (The files with a place in the app's storage, or on the SD card, kept in the list's order.) */
         for (i = 0; i < d.n; i++) {
-            if (!data_zip_target(d.list[i]->name, strip, package, to, sizeof(to))) continue;
+            if (!zip_target(&d, d.list[i]->name, strip, to, sizeof(to))) continue;
             d.list[kept++] = d.list[i];
             d.total += d.list[i]->usize;
         }
         d.n = kept;
-        if (!d.n) mg_strlcpy(err, "there is no file in it for this app", sizeof(err));
+        if (!d.n) mg_strlcpy(err, sdcard ? "there is no file in it" : "there is no file in it for this app", sizeof(err));
     }
     if (!err[0]) {
-        own = mg_run_own_storage(storage_dir, package);
+        own = sdcard ? mg_sprintf("%s/sdcard", storage_dir) : mg_run_own_storage(storage_dir, package);
         p.progress = progress;
         p.user = user;
         p.before = 0;
         p.total = d.total;
         for (i = 0; i < d.n && !err[0]; i++) {
             char *path;
-            data_zip_target(d.list[i]->name, strip, package, to, sizeof(to));
+            zip_target(&d, d.list[i]->name, strip, to, sizeof(to));
             if (!strncmp(to, "Android/obb/", 12)) obbs++;
             path = mg_sprintf("%s/%s", own, to);
             if (!make_parent(path)) snprintf(err, sizeof(err), "a folder for %s could not be made", to);
@@ -1069,6 +1257,25 @@ char *megler_data_zip_install(const char *zip_path, const char *storage_dir, con
                 snprintf(err, sizeof(err), "%s could not be written", to);
             free(path);
             p.before += d.list[i]->usize;
+        }
+    }
+    if (sdcard && d.n) {
+        /* What it put there, kept for Remove from SD Card: the folder asked for, else each first folder of the ZIP's paths. */
+        if (subdir && subdir[0]) {
+            char folder[400];
+            size_t n;
+            mg_strlcpy(folder, subdir, sizeof(folder));
+            n = strlen(folder);
+            while (n > 0 && folder[n - 1] == '/') folder[--n] = 0;
+            if (n) sdcard_record_add(storage_dir, package, folder);
+        } else {
+            for (i = 0; i < d.n; i++) {
+                char *slash;
+                if (!zip_target(&d, d.list[i]->name, strip, to, sizeof(to))) continue;
+                slash = strchr(to, '/');
+                if (slash) *slash = 0;
+                sdcard_record_add(storage_dir, package, to);
+            }
         }
     }
     if (err[0]) {
@@ -1099,4 +1306,16 @@ char *megler_data_zip_install(const char *zip_path, const char *storage_dir, con
     free((void *)d.list);
     free(own);
     return j.s;
+}
+
+char *megler_data_zip_install(const char *zip_path, const char *storage_dir, const char *package,
+                              void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user)
+{
+    return zip_install(zip_path, storage_dir, package, false, NULL, progress, user);
+}
+
+char *megler_sdcard_zip_install(const char *zip_path, const char *storage_dir, const char *package, const char *subdir,
+                                void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user)
+{
+    return zip_install(zip_path, storage_dir, package, true, subdir, progress, user);
 }
