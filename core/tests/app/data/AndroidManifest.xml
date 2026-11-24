@@ -120,6 +120,8 @@
         </receiver>
         <!-- Started, then stopped from a thread of the app's (Main's step "service-stop-thread"). -->
         <service android:name=".Main$Stopped" android:exported="false" />
+        <!-- Bound, stopping itself in its onBind (Main's step "bound-service-lifetime"). -->
+        <service android:name=".Main$Bound" android:exported="false" />
         <!-- Started twice, and stopped by its starts' ids (Main's step "start-ids"). -->
         <service android:name=".Main$Twice" android:exported="false" />
         <service android:name=".Main$Again" android:exported="false" />

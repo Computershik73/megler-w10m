@@ -13,7 +13,9 @@
 // process, as Android kills an isolated process with no service left, and a process that ends tells its connections
 // onServiceDisconnected (died). And the services of a process that called exit go with it, their clients told
 // (ended). And Megler's text-to-speech engine, the service of a package of the system's that every app's TextToSpeech binds,
-// is bound first (megler.Speech). Everything else is the original's, unchanged.
+// is bound first (megler.Speech). And an app's service lives as on Android while it is started or bound: a stop (stopService,
+// stopSelf) ends only its started state, and it is destroyed once nothing is bound to it either; the last client's unbind
+// tells it onUnbind and destroys it when it is not started (destroyIfUnused). Everything else is the original's, unchanged.
 package megler;
 
 import android.app.Service;
@@ -27,6 +29,10 @@ import java.util.HashMap;
 public final class Services {
     private static final HashMap<String, Service> sRunning = new HashMap<>();
     private static final HashMap<ServiceConnection, String> sBound = new HashMap<>();
+    /* The intent each binding was made with, for the service's onUnbind; and the services started and not stopped since
+       (all three under sRunning's lock). */
+    private static final HashMap<ServiceConnection, Intent> sBoundWith = new HashMap<>();
+    private static final java.util.HashSet<String> sStarted = new java.util.HashSet<>();
     /* The id of the latest start of each of the app's services (postStart). */
     private static final HashMap<String, Integer> sLastStart = new HashMap<>();
     private Services() {}
@@ -70,7 +76,11 @@ public final class Services {
         Manifest.Component c = find(i);
         if (c == null) return HostedApps.start(from, i);
         postStart(sLastStart, c.name, id -> {
-            try { Service s = create(c); s.onStartCommand(Processes.forLoader(i, s.getClass().getClassLoader()), 0, id); }
+            try {
+                Service s = create(c);
+                synchronized (sRunning) { sStarted.add(c.name); }
+                s.onStartCommand(Processes.forLoader(i, s.getClass().getClassLoader()), 0, id);
+            }
             catch (Processes.Exited e) { throw e; }
             catch (Processes.Ended e) { android.util.Log.w("Megler", "service " + c.name + " not started: " + e.getMessage()); }
             catch (Throwable t) { android.util.Log.e("Megler", "service " + c.name + " failed", t); }
@@ -109,8 +119,25 @@ public final class Services {
         Manifest.Component c = find(i);
         if (c == null) return HostedApps.stop(i);
         if (!sRunning.containsKey(c.name)) return false;
-        MicroG.onMain(() -> { Service s; synchronized (sRunning) { s = sRunning.remove(c.name); } if (s != null) s.onDestroy(); });
+        MicroG.onMain(() -> { synchronized (sRunning) { sStarted.remove(c.name); } destroyIfUnused(c.name); });
         return true;
+    }
+    /*
+     * The service of that name destroyed when it is neither started nor bound, as Android's activity manager decides it (main
+     * thread). Fennec's Gecko child service calls stopSelf in its own onBind, to go as soon as the browser lets go of it:
+     * destroyed at once, it ended its process (System.exit in onDestroy) right after the browser had bound it (issue #32).
+     */
+    /* A binding that never connected: it keeps nothing alive. */
+    private static void forget(ServiceConnection conn) {
+        synchronized (sRunning) { sBound.remove(conn); sBoundWith.remove(conn); }
+    }
+    private static void destroyIfUnused(String name) {
+        Service s;
+        synchronized (sRunning) {
+            if (sStarted.contains(name) || sBound.containsValue(name)) return;
+            s = sRunning.remove(name);
+        }
+        if (s != null) s.onDestroy();
     }
     /** Service.stopSelfResult: true when the service stops, false when a later start keeps it or it is not running. */
     public static boolean stopSelf(Service s, int id) {
@@ -124,8 +151,8 @@ public final class Services {
         final String name = k;
         return postStop(sLastStart, name, id, () -> {
             boolean still;
-            synchronized (sRunning) { still = sRunning.get(name) == s; if (still) sRunning.remove(name); }
-            if (still) s.onDestroy();
+            synchronized (sRunning) { still = sRunning.get(name) == s; if (still) sStarted.remove(name); }
+            if (still) destroyIfUnused(name);
         });
     }
     public static boolean bind(Context from, Intent i, ServiceConnection conn) {
@@ -143,16 +170,17 @@ public final class Services {
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
                 Service s = create(c);
-                IBinder b = s.onBind(Processes.forLoader(i, s.getClass().getClassLoader()));
-                sBound.put(conn, c.name);
+                Intent with = Processes.forLoader(i, s.getClass().getClassLoader());
+                synchronized (sRunning) { sBound.put(conn, c.name); sBoundWith.put(conn, with); }
+                IBinder b = s.onBind(with);
                 ComponentName cn = new ComponentName(Native.packageName(), c.name);
                 if (b != null) conn.onServiceConnected(cn, b); else conn.onNullBinding(cn);
             }
             // (its process called exit: megler.Processes.exiting, which the main thread's Looper goes on past)
             catch (Processes.Exited e) { throw e; }
             // (its process ended as its Application was made, megler.Processes: on Android the binding never connects)
-            catch (Processes.Ended e) { android.util.Log.w("Megler", "binding " + c.name + " failed: " + e.getMessage()); }
-            catch (Throwable t) { android.util.Log.e("Megler", "binding " + c.name + " failed", t); }
+            catch (Processes.Ended e) { forget(conn); android.util.Log.w("Megler", "binding " + c.name + " failed: " + e.getMessage()); }
+            catch (Throwable t) { forget(conn); android.util.Log.e("Megler", "binding " + c.name + " failed", t); }
         });
         return true;
     }
@@ -167,7 +195,25 @@ public final class Services {
             if (last) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
             return;
         }
-        if (!Speech.unbind(conn) && !MicroG.unbind(conn) && !HostedApps.unbind(conn)) sBound.remove(conn);
+        if (Speech.unbind(conn) || MicroG.unbind(conn) || HostedApps.unbind(conn)) return;
+        final String name;
+        final Intent with;
+        final boolean last;
+        synchronized (sRunning) {
+            name = sBound.remove(conn);
+            with = sBoundWith.remove(conn);
+            last = name != null && !sBound.containsValue(name);
+        }
+        if (!last) return;
+        // (Its last client gone: onUnbind, and destroyed unless it is started -- later, on the main thread, as on Android.)
+        MicroG.onMain(() -> {
+            Service s;
+            synchronized (sRunning) { s = sBound.containsValue(name) ? null : sRunning.get(name); }
+            if (s == null) return;
+            try { s.onUnbind(with != null ? with : new Intent().setComponent(new ComponentName(Native.packageName(), name))); }
+            catch (Throwable t) { android.util.Log.e("Megler", "onUnbind of " + name + " failed", t); }
+            destroyIfUnused(name);
+        });
     }
 
     /* A binding of an isolated service's instance: its process, its service's name, and where its connection is told. */
@@ -247,14 +293,17 @@ public final class Services {
                 gone.add(e.getKey());
                 i.remove();
             }
+            sStarted.removeAll(gone);
         }
         if (gone.isEmpty()) return;
         android.util.Log.i("Megler", "services gone with their process: " + gone);
         MicroG.onMain(() -> {
             java.util.ArrayList<java.util.Map.Entry<ServiceConnection, String>> told = new java.util.ArrayList<>();
-            for (java.util.Map.Entry<ServiceConnection, String> e : sBound.entrySet()) if (gone.contains(e.getValue())) told.add(e);
+            synchronized (sRunning) {
+                for (java.util.Map.Entry<ServiceConnection, String> e : sBound.entrySet()) if (gone.contains(e.getValue())) told.add(new java.util.AbstractMap.SimpleEntry<>(e));
+                for (java.util.Map.Entry<ServiceConnection, String> e : told) { sBound.remove(e.getKey()); sBoundWith.remove(e.getKey()); }
+            }
             for (java.util.Map.Entry<ServiceConnection, String> e : told) {
-                sBound.remove(e.getKey());
                 if (Processes.isOf(e.getKey().getClass().getClassLoader(), scope)) continue;
                 try { e.getKey().onServiceDisconnected(new ComponentName(Native.packageName(), e.getValue())); }
                 catch (Throwable t) { android.util.Log.e("Megler", "onServiceDisconnected of " + e.getValue() + " failed", t); }

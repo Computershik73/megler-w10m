@@ -438,6 +438,7 @@ public class Main extends Activity {
         storageStats();
         broadcastExplicit();
         serviceStopThread();
+        boundServiceLifetime();
         // A stop by a start's id stops the service only when that was its latest start, as on Android (Twice says so).
         step("start-ids", () -> {
             startService(new android.content.Intent(this, Twice.class));
@@ -6251,6 +6252,42 @@ public class Main extends Activity {
             Log.i("DataTest", "sync-performed " + (held ? "ok" : "FAILED") + " thread=" + Thread.currentThread().getName() + " provider=" + (provider != null)
                   + " syncable=" + syncable + " active=" + active + " seen=" + syncSeen + " extras=" + extras.keySet());
         }
+    }
+
+    /** A service that stops itself in its own onBind, as Fennec's Gecko child service does (issue #32), and counts its ends. */
+    public static final class Bound extends android.app.Service {
+        static volatile int unbound, destroyed;
+        @Override public android.os.IBinder onBind(android.content.Intent i) {
+            stopSelf();
+            return new android.os.Binder();
+        }
+        @Override public boolean onUnbind(android.content.Intent i) { unbound++; return false; }
+        @Override public void onDestroy() { destroyed++; }
+    }
+
+    /**
+     * A bound service lives as on Android while something is bound to it: its stopSelf in onBind ends only its started state
+     * (it was never started), and it is told onUnbind and destroyed once its last client unbinds (issue #32: Fennec's child
+     * service ended its process right after the browser bound it). Looked at 300 ms after the connection and after the unbind.
+     */
+    private void boundServiceLifetime() {
+        step("bound-service-lifetime", () -> {
+            final android.os.Handler h = new android.os.Handler();
+            final int[] seen = new int[2];
+            android.content.ServiceConnection conn = new android.content.ServiceConnection() {
+                @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder b) {
+                    final android.content.ServiceConnection self = this;
+                    h.postDelayed(() -> {
+                        seen[0] = Bound.destroyed;
+                        unbindService(self);
+                        h.postDelayed(() -> Log.i("DataTest", "bound-service " + (seen[0] == 0 && Bound.unbound == 1 && Bound.destroyed == 1 ? "ok" : "FAILED")
+                                                            + " destroyed-while-bound=" + seen[0] + " unbound=" + Bound.unbound + " destroyed=" + Bound.destroyed), 300);
+                    }, 300);
+                }
+                @Override public void onServiceDisconnected(android.content.ComponentName name) {}
+            };
+            return bindService(new android.content.Intent(this, Bound.class), conn, BIND_AUTO_CREATE);
+        });
     }
 
     /** A service of the app's that says on which thread it is destroyed. */
