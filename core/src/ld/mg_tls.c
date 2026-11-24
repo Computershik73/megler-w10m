@@ -10,6 +10,15 @@
  * The block has room for MG_TLS_STATIC_MAX bytes of library data from the
  * start, so a library loaded later -- after threads exist -- still gets its
  * data in every thread without moving anything a thread may be using.
+ *
+ * A library unloaded with its process (mg_ld_unload_scope: the process's
+ * threads stopped for good, nothing runs its code any more) gives its place
+ * and its module number back, for a library loaded after it. They were never
+ * given back: Chrome 158 starts a process for each of its utility services,
+ * each with a copy of libchrome.so of 1816 bytes of thread-local data, and
+ * ends it a second later; nine copies filled the room, and the renderer that
+ * came after found none ("no room for 1816 bytes of thread-local data") and
+ * read its thread-local data at address 0 (HP Elite x3, 0.1.0.795).
  */
 #include "../host/mg_host.h"
 #include "mg_ld_internal.h"
@@ -22,33 +31,57 @@ typedef struct tls_block {
 
 static mg_lock g_tls_lock = MG_LOCK_INIT;
 static tls_block *g_blocks;
+/* The library of each module number (module i + 1), NULL where it was unloaded: that number and its place are free. */
 static mg_lib *g_tls_libs[64];
-static u32 g_ntls_libs;
-static u32 g_static_used;
+static u32 g_ntls_libs;              /* the module numbers given so far, the highest */
 
 static void init_lib_data(tls_block *b, const mg_lib *lib)
 {
-    u8 *at = (u8 *)b->tcb + lib->tls_offset;
-    if (!lib->tls_ready) return;
+    u8 *at;
+    if (!lib || !lib->tls_ready) return;
+    at = (u8 *)b->tcb + lib->tls_offset;
     memcpy(at, lib->tls_image, lib->tls_filesz);
     memset(at + lib->tls_filesz, 0, lib->tls_memsz - lib->tls_filesz);
 }
 
 bool mg_tls_register(mg_lib *lib)
 {
-    mg_addr align = lib->tls_align < 4 ? 4 : lib->tls_align, start;
+    const mg_addr first = (mg_addr)(MG_TCB_SLOTS * sizeof(void *)), end = first + MG_TLS_STATIC_MAX;
+    mg_addr align = lib->tls_align < 4 ? 4 : lib->tls_align, start = first;
+    u32 i, slot = MG_COUNT(g_tls_libs);
+    if (align > 64) {
+        lib->has_tls = false;
+        return false;
+    }
     mg_lock_acquire(&g_tls_lock);
-    /* Offsets are from the thread pointer, so that is what has to be aligned. */
-    start = MG_ALIGN_UP((mg_addr)(MG_TCB_SLOTS * sizeof(void *) + g_static_used), align);
-    if (start + lib->tls_memsz > MG_TCB_SLOTS * sizeof(void *) + MG_TLS_STATIC_MAX || g_ntls_libs >= MG_COUNT(g_tls_libs) || align > 64) {
+    /* The lowest place that fits beside the libraries' loaded now -- offsets are from the thread pointer, so that is what is
+       aligned --, so that what an unloaded library held is used again. */
+    for (;;) {
+        mg_addr at = MG_ALIGN_UP(start, align), past = 0;
+        for (i = 0; i < g_ntls_libs; i++) {
+            const mg_lib *o = g_tls_libs[i];
+            if (o && at < o->tls_offset + o->tls_memsz && o->tls_offset < at + lib->tls_memsz && o->tls_offset + o->tls_memsz > past)
+                past = o->tls_offset + o->tls_memsz;
+        }
+        if (!past) {
+            start = at;
+            break;
+        }
+        start = past;
+        if (start >= end) break;
+    }
+    /* A module number an unloaded library left, else the next. */
+    for (i = 0; i < g_ntls_libs && slot == MG_COUNT(g_tls_libs); i++)
+        if (!g_tls_libs[i]) slot = i;
+    if (start + lib->tls_memsz > end || (slot == MG_COUNT(g_tls_libs) && g_ntls_libs >= MG_COUNT(g_tls_libs))) {
         mg_lock_release(&g_tls_lock);
         lib->has_tls = false;
         return false;
     }
+    if (slot == MG_COUNT(g_tls_libs)) slot = g_ntls_libs++;
     lib->tls_offset = start;
-    g_static_used = (u32)(start + lib->tls_memsz - MG_TCB_SLOTS * sizeof(void *));
-    g_tls_libs[g_ntls_libs++] = lib;
-    lib->tls_module = g_ntls_libs;
+    g_tls_libs[slot] = lib;
+    lib->tls_module = slot + 1;
     mg_lock_release(&g_tls_lock);
     return true;
 }
@@ -80,6 +113,8 @@ void mg_tls_forget(mg_lib *lib)
     if (!lib->has_tls) return;
     mg_lock_acquire(&g_tls_lock);
     lib->tls_ready = false;
+    /* Its module number and its place free for a library loaded later (the header says why). */
+    if (lib->tls_module >= 1 && lib->tls_module <= g_ntls_libs && g_tls_libs[lib->tls_module - 1] == lib) g_tls_libs[lib->tls_module - 1] = NULL;
     mg_lock_release(&g_tls_lock);
 }
 
@@ -184,6 +219,7 @@ void mg_tls_thread_exit(void)
 void *mg_tls_get_addr(u32 module, mg_addr offset)
 {
     void **tp = mg_tls_thread_pointer();
-    if (!module || module > g_ntls_libs) return NULL;
-    return (u8 *)tp + g_tls_libs[module - 1]->tls_offset + offset;
+    const mg_lib *lib = module && module <= g_ntls_libs ? g_tls_libs[module - 1] : NULL;
+    if (!lib) return NULL;
+    return (u8 *)tp + lib->tls_offset + offset;
 }

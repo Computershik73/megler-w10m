@@ -7447,6 +7447,40 @@ static void test_droidguard_syscall(const mg_lib *basic)
  * (mg_bionic_end_process): its copies unloaded, what is left of its range unmapped, the libraries' own reservations given
  * back -- and the native libraries of the memory line are as they were before.
  */
+/*
+ * An unloaded library's place in the threads' blocks and its module number used again (ld/mg_tls.c): a library of 1816
+ * bytes of thread-local data, as Chrome 158's libchrome.so, loaded and unloaded twenty times -- a process of its own each
+ * time, as Chrome starts one for each of its utility services and ends it -- has a place every time, the same one, never
+ * where a library still loaded has its own, and its variables are found there (__tls_get_addr). Nine such copies filled the
+ * room before, and the renderer after them read its thread-local data at address 0 (HP Elite x3, 0.1.0.795).
+ */
+static void test_tls_places_again(void)
+{
+    mg_lib libs[20], keep;
+    u32 i, placed = 0;
+    memset(libs, 0, sizeof(libs));
+    memset(&keep, 0, sizeof(keep));
+    keep.has_tls = true;
+    keep.tls_memsz = 1816;
+    keep.tls_align = 8;
+    CHECK(mg_tls_register(&keep));
+    for (i = 0; i < MG_COUNT(libs); i++) {
+        libs[i].has_tls = true;
+        libs[i].tls_memsz = 1816;
+        libs[i].tls_align = 8;
+        if (!mg_tls_register(&libs[i])) break;
+        placed++;
+        CHECK(libs[i].tls_offset + 1816 <= keep.tls_offset || keep.tls_offset + 1816 <= libs[i].tls_offset);
+        CHECK(libs[i].tls_module != keep.tls_module);
+        CHECK(i == 0 || (libs[i].tls_offset == libs[0].tls_offset && libs[i].tls_module == libs[0].tls_module));
+        CHECK((u8 *)mg_tls_get_addr(libs[i].tls_module, 4) == (u8 *)mg_tls_thread_pointer() + libs[i].tls_offset + 4);
+        mg_tls_forget(&libs[i]);
+    }
+    say("  a library of 1816 bytes of thread-local data loaded and unloaded %u times: a place each time", placed);
+    CHECK_INT((int)placed, (int)MG_COUNT(libs));
+    mg_tls_forget(&keep);
+}
+
 static void test_process_copies(const char *libdir, const char *scratch, mg_lib *app_dep)
 {
     typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
@@ -7595,6 +7629,7 @@ static void test_guest(const char *libdir, const char *scratch)
         (void)before;
 #endif
         test_process_copies(libdir, scratch, dep);
+        test_tls_places_again();
     }
 
     CHECK(mg_ld_find_lib("libt_basic.so") == basic && mg_ld_lib_of(SYM(basic, "t_add")) == basic);

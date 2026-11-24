@@ -148,7 +148,8 @@ void mg_patch_syscall_stack_free(void *stack);
 bool mg_tls_register(mg_lib *lib);
 /* Its initial data, now relocated, copied into every thread's block, and into every block made from now on. */
 void mg_tls_ready(mg_lib *lib);
-/* An unloaded library's: no block made from now on is given its data (its place in the blocks is not used again). */
+/* An unloaded library's: no block made from now on is given its data, and its place in the blocks and its module number
+   are free for a library loaded later (its process's threads are stopped for good: mg_ld_unload_scope). */
 void mg_tls_forget(mg_lib *lib);
 /* The calling thread's guest thread pointer, made on first use. */
 void **mg_tls_thread_pointer(void);
