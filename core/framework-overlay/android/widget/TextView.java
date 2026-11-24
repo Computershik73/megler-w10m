@@ -943,9 +943,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             megler.InputMethods.hide();
             if (action != EditorInfo.IME_ACTION_DONE) {
                 long t = android.os.SystemClock.uptimeMillis();
-                // the enter key the action stands for, as Android sends it to a single-line field
-                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0));
-                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0));
+                // The Enter key the action stands for, as Android sends it: marked as an editor action's
+                // (FLAG_EDITOR_ACTION), which onKeyDown never types into the text.
+                int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
+                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
             }
         }
     }
@@ -1011,8 +1013,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         return false;
     }
     @Override public boolean onKeyDown(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_ENTER && onCheckIsTextEditor() && !isMultiline()) {
+        boolean editorAction = (e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0;
+        if (code == KeyEvent.KEYCODE_ENTER && onCheckIsTextEditor() && (!isMultiline() || editorAction)) {
             if (mEditorAction != null && mEditorAction.onEditorAction(this, EditorInfo.IME_NULL, e)) return true;
+            // The Enter an editor action stands for (onEditorAction) goes into no text, as on Android (TextView.doKeyDown),
+            // and is no click unless the view has a click listener: a field of several lines whose Enter is Search searches
+            // and takes no line end.
+            if (editorAction && !hasOnClickListeners()) return true;
             return super.onKeyDown(code, e);
         }
         if (mKeyListener != null && mText instanceof Editable && mKeyListener.onKeyDown(this, (Editable) mText, code, e)) return true;

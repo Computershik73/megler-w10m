@@ -3703,10 +3703,10 @@ void mg_java_text_key(int key)
     static const int codes[] = { 0, 0, 0, 112 /* FORWARD_DEL */, 21, 22, 19, 20 /* DPAD_LEFT, RIGHT, UP, DOWN */, 122, 123 /* MOVE_HOME, MOVE_END */ };
     if (key == MEGLER_TEXT_BACKSPACE) push_text("d", NULL);
     /*
-     * Enter is a new line where the field said so when the keyboard was shown for it, and typed as one. (The framework's
-     * own "e" would decide it again, and decides it the wrong way round: megler.InputMethods makes a new line only where
-     * IME_FLAG_NO_ENTER_ACTION is not set, which is never in a field of several lines.) Anywhere else it is the editor's
-     * action.
+     * Enter is a new line where the field said so when the keyboard was shown for it (IME_FLAG_NO_ENTER_ACTION), and typed
+     * as one. Anywhere else it is "e", which megler.InputMethods decides as Android's own keyboard does: the field's action,
+     * or a new line where the field has none (IME_ACTION_NONE). (Until 0.1.0.794 its "e" made a new line in any field of
+     * several lines without that flag, whatever its action: Google Play's search box took a line end instead of searching.)
      */
     else if (key == MEGLER_TEXT_ENTER) push_text(J.enter_newline ? "t\n" : "e", NULL);
     else if (key >= MEGLER_TEXT_DELETE && key <= MEGLER_TEXT_END && java_runs()) {

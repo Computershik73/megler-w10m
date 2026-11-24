@@ -176,14 +176,27 @@ public final class InputMethods {
             return true;
         }
         case 'e': {
-            int action = sInfo != null ? sInfo.imeOptions & EditorInfo.IME_MASK_ACTION : EditorInfo.IME_ACTION_DONE;
-            boolean multi = sInfo != null && (sInfo.inputType & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0 && (sInfo.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0;
-            if (multi) sConn.commitText("\n", 1);
-            else sConn.performEditorAction(action == EditorInfo.IME_ACTION_UNSPECIFIED ? EditorInfo.IME_ACTION_DONE : action);
+            int action = enterAction(sInfo);
+            if (action == EditorInfo.IME_ACTION_NONE) sConn.commitText("\n", 1);
+            else sConn.performEditorAction(action);
             return true;
         }
         }
         return true;
+    }
+    /**
+     * What Enter does in the field, as Android's own keyboard decides it (LatinIME's InputLogic, CODE_ENTER, with
+     * InputTypeUtils.getImeOptionsActionIdFromEditorInfo): IME_ACTION_NONE, a new line, where the field says Enter is no
+     * action there (IME_FLAG_NO_ENTER_ACTION, which a text view of several lines sets) or that it has none (IME_ACTION_NONE,
+     * a web page's text area); the id of the field's own label for the key, where it has one; else its action, an action
+     * not named being Done. Whether the field has lines does not decide it: Google Play's search box (54.3) has lines and
+     * Search as its action, and until 0.1.0.794 Enter typed a new line there instead of searching.
+     */
+    private static int enterAction(EditorInfo info) {
+        if (info == null) return EditorInfo.IME_ACTION_DONE;
+        if ((info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return EditorInfo.IME_ACTION_NONE;
+        int action = info.actionLabel != null && info.actionId != EditorInfo.IME_ACTION_NONE ? info.actionId : info.imeOptions & EditorInfo.IME_MASK_ACTION;
+        return action == EditorInfo.IME_ACTION_UNSPECIFIED ? EditorInfo.IME_ACTION_DONE : action;
     }
     /** A line in the log: where what the keyboard sent went, the first time and whenever that changes (see the header). */
     private static void tell(int state, char k, String it, View target, int before, boolean took) {

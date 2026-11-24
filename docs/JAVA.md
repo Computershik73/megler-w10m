@@ -4159,14 +4159,20 @@ focused view's `InputConnection`).
   `FORWARD_DEL`, `DPAD_*`, `MOVE_HOME`, `MOVE_END`, which the framework's
   `ArrowKeyMovementMethod` and key listener handle). The height is the fifth
   number of `Native.insets()`, the framework's keyboard inset.
-- **Enter in a field of several lines** is sent as the text "\n". The
-  framework's own `e` decides it the wrong way round: `InputMethods` makes a
-  new line only where `IME_FLAG_NO_ENTER_ACTION` is *not* set, and a
-  `TextView` of several lines always sets it, as Android's does (the flag
-  means "Enter is no action here"). The core knows from `showKeyboard` what
-  Enter is for the field and does not ask the framework twice. That fault is
-  the framework's own (`core/framework`); the iOS shell it was written for
-  sends line ends as text too.
+- **Enter** is decided as Android's own keyboard decides it (LatinIME's
+  `CODE_ENTER`), not by whether the field has lines. Where the field set
+  `IME_FLAG_NO_ENTER_ACTION` ("Enter is no action here", which a `TextView` of
+  several lines sets, as Android's does) the core sends the text "\n". Anywhere
+  else it sends `e`, and `InputMethods.enterAction` makes it the field's
+  action: the id of its own label for the key, or its `IME_MASK_ACTION`
+  (unnamed: Done), and a new line only for `IME_ACTION_NONE` (a web page's
+  text area). A field of several lines may keep an action: Google Play's search
+  box (54.3) has lines and Search, and until 0.1.0.794 `e` typed a new line
+  there, because `InputMethods` made one in any field of several lines without
+  the flag. The Enter key a `TextView` sends for its action carries
+  `FLAG_EDITOR_ACTION`, as Android's does, and `TextView.onKeyDown` never types
+  such a key into the text (nor takes it as a click, unless the view has a
+  click listener).
 - **Typed text goes where the field's own code leaves the cursor.** The
   framework's `BaseInputConnection` puts the cursor at the end of what is
   replaced before the text goes in, as Android's `replaceText` does, so that

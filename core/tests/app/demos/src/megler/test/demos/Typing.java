@@ -15,11 +15,12 @@ import android.widget.TextView;
 
 /**
  * Four text fields, one of each kind a keyboard is told apart by: a line of text whose Enter is "Done", a number, a password, and
- * a note of several lines; and a box of one digit, as Viber's activation code is made of. Every change of a field's text and
- * every editor action is a line of the log, with line ends written as "|" so that a line of the log stays one.
+ * a note of several lines; and a box of one digit, as Viber's activation code is made of; a field set back after each change;
+ * and a search box of several lines whose Enter is Search. Every change of a field's text and every editor action is a line of
+ * the log, with line ends written as "|" so that a line of the log stays one.
  */
 public class Typing extends Activity {
-    private EditText name, number, secret, note, code, echo;
+    private EditText name, number, secret, note, code, echo, query;
     private String echoed = "";
 
     /*
@@ -67,8 +68,29 @@ public class Typing extends Activity {
         return at[0] + "," + at[1] + "," + v.getWidth() + "x" + v.getHeight();
     }
 
+    /*
+     * A search box of several lines that keeps Enter its action, as apps make one: the IME_FLAG_NO_ENTER_ACTION a text view
+     * of several lines puts into its input connection's EditorInfo is taken off again. Google Play's search box (54.3) has
+     * lines and Search; Megler typed a line end there on Enter until 0.1.0.794.
+     */
+    static final class SearchBox extends EditText {
+        SearchBox(android.content.Context c) {
+            super(c);
+        }
+
+        @Override
+        public android.view.inputmethod.InputConnection onCreateInputConnection(EditorInfo out) {
+            android.view.inputmethod.InputConnection connection = super.onCreateInputConnection(out);
+            out.imeOptions &= ~EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+            return connection;
+        }
+    }
+
     private EditText field(LinearLayout root, final String tag, int inputType, int imeOptions, int heightPx) {
-        final EditText e = new EditText(this);
+        return field(root, new EditText(this), tag, inputType, imeOptions, heightPx);
+    }
+
+    private EditText field(LinearLayout root, final EditText e, final String tag, int inputType, int imeOptions, int heightPx) {
         e.setInputType(inputType);
         if (imeOptions != 0) e.setImeOptions(imeOptions);
         e.setTextColor(0xFF102030);
@@ -183,6 +205,7 @@ public class Typing extends Activity {
                 });
             }
         });
+        query = field(root, new SearchBox(this), "query", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, EditorInfo.IME_ACTION_SEARCH, 80);
         setContentView(root);
         // (Android 11's View.setWindowInsetsAnimationCallback, by reflection: the app is built against Android 10.)
         try {
@@ -197,7 +220,7 @@ public class Typing extends Activity {
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) Log.i("DemoTest", "typing: layout name=" + place(name) + " number=" + place(number) + " secret=" + place(secret) + " note=" + place(note) + " code=" + place(code) + " echo=" + place(echo));
+        if (focus) Log.i("DemoTest", "typing: layout name=" + place(name) + " number=" + place(number) + " secret=" + place(secret) + " note=" + place(note) + " code=" + place(code) + " echo=" + place(echo) + " query=" + place(query));
     }
 
     @Override
