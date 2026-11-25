@@ -85,15 +85,45 @@ int mg_bionic_process_pid(int ld_scope) { return ld_scope > 0 && ld_scope < MAX_
  * Android. Its exit handlers are not run: there is one list of them for the whole app, and the process's own are as
  * likely to tear down what the others still use. Returns only when the caller is no such process's.
  */
+/* The threads of each ended process that ended where they stopped, their stacks given back (process_thread_end). */
+static volatile i32 g_scope_threads_ended[MAX_PROCESS_SCOPES];
+
+/*
+ * A thread of an ended process, stopped for good (`t`, the calling thread, parked): one the process of `own` made (0: none)
+ * -- by its native code (pthread_create: `host`), or by its classes (a Java thread, java_home) -- ends here, as the kernel
+ * ends a dead process's threads: Windows gives its stack back, and the runtime forgets it (its end hook), so the collector
+ * neither stops nor scans it again. They only waited, each with its stack: Chrome 158 ends a utility process of its own a
+ * second after it starts, and each left four to six threads behind, stacks of 1 to 4 MB scattered among the copies of
+ * libchrome.so -- 100 MB in a minute -- till no 101 MB were left in one piece for the next renderer (HP Elite x3,
+ * 0.1.0.798). What else of it stays as it was: its record here (a joiner, which only the ended process would be, waits on),
+ * its guest thread block (whose stack for system calls the thread may be on now), its Java thread alive to Java, a monitor
+ * it holds held. Any other thread -- the app's own in a call of that code, or one the host made -- waits for good, as
+ * before; and so does every one under the flag park-ended-threads, to compare, and on a POSIX host, where the thread may be
+ * in a signal's handler over guest code (the interrupt) and pthread_exit would unwind through frames nothing describes.
+ * Never returns.
+ */
+static MG_NORETURN void process_thread_end(mg_gthread *t, int own)
+{
+    if (MG_HOST_WINDOWS && own > 0 && own < MAX_PROCESS_SCOPES && !mg_flag("park-ended-threads")) {
+        mg_signals_thread_gone(t);
+        t->sig_thread = NULL;
+        mg_atomic_add(&g_scope_threads_ended[own], 1);
+        mg_thread_exit();
+    }
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+}
+
 static void process_exit(int status, const char *how)
 {
     int scope = mg_ld_scope(), pid = mg_bionic_process_pid(scope);
+    mg_gthread *t;
     if (!pid) return;
-    mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread waits for good", how, status, scope, pid);
+    t = mg_gthread_self();
+    mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how, status, scope, pid);
     /* (The scope stays the process's: its other threads' exit, which follows, parks them too. Told once is enough for Java.) */
     if (mg_process_exit_hook) mg_process_exit_hook(scope, status);
-    mg_atomic_xchg(&mg_gthread_self()->parked, 1);
-    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+    mg_atomic_xchg(&t->parked, 1);
+    process_thread_end(t, t->java_home == scope || (t->host && t->ld_scope == scope) ? scope : 0);
 }
 
 static void g_exit(int status)
@@ -1875,18 +1905,30 @@ static bool process_stops(const mg_gthread *t)
 
 /*
  * The look of a thread asked to stop (park): one that process_stops says stops for good goes back to no guest code -- it
- * waits here, holding nothing, as a thread the kernel took out holds nothing. One that has left the process's code since it
+ * stops here, holding nothing, as a thread the kernel took out holds nothing. One that has left the process's code since it
  * was asked (a call of the framework's, its scope another) goes on, and is asked again where it runs that code.
+ *
+ * A thread the process made -- by its native code (pthread_create, g_create: `host`), or by its classes (a Java thread,
+ * java_home) -- then ends, as the kernel ends a dead process's threads: Windows gives its stack back, and the runtime forgets
+ * it (its end hook), so the collector neither stops nor scans it again. They only waited here, each with its stack: Chrome
+ * 158 ends a utility process of its own a second after it starts, and each left four to six threads behind, stacks of 1 to 4
+ * MB scattered among the copies of libchrome.so -- 100 MB in a minute -- until no 101 MB were left in one piece for the next
+ * renderer (HP Elite x3, 0.1.0.798). What else of it stays as it was: its record here (a joiner, which only the ended process
+ * would be, waits on), its guest thread block (whose stack for system calls the thread may be on now), its Java thread alive
+ * to Java, a monitor it holds held. Any other thread -- the app's own, or one the host made -- waits here, as before.
  */
 static void process_park(mg_gthread *t)
 {
+    int own;
     if (!process_stops(t)) {
         mg_atomic_xchg(&t->park, 0);
         return;
     }
+    own = t->java_home > 0 && mg_bionic_scope_ended(t->java_home) ? t->java_home
+        : t->host && t->ld_scope > 0 && mg_bionic_scope_ended(t->ld_scope) ? t->ld_scope : 0;
     mg_atomic_xchg(&t->parked, 1);
-    mg_trace("thread %d (%s) stops for good: its process has ended", (int)t->tid, t->name);
-    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+    mg_trace("thread %d (%s) stops for good: its process has ended%s", (int)t->tid, t->name, own ? "; it ends" : "");
+    process_thread_end(t, own);
 }
 
 typedef struct process_scan {
@@ -1985,10 +2027,11 @@ static MG_HOSTCB void process_end_main(void *arg)
     }
     mapped = mg_mem_unmap_made_by(libs, n);
     released = mg_ld_release_unloaded(libs, n);
-    mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good; its %d libraries (%u MB) unloaded, %u MB of its"
-            " mappings and %u MB of the libraries' own reservations given back, %d exit functions and signal handlers and %d"
-            " thread keys forgotten -- as Android's kernel gives back a process that ends", scope, mg_bionic_process_pid(scope), c.parked, n,
-            (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20), (unsigned)(released >> 20), calls, keys);
+    mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
+            " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
+            " and signal handlers and %d thread keys forgotten -- as Android's kernel gives back a process that ends", scope,
+            mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
+            (unsigned)(released >> 20), calls, keys);
 }
 
 void mg_bionic_end_process(int ld_scope)

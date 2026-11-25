@@ -5902,6 +5902,17 @@ any mapping does, and goes with its process (test: `mg_tests.c`,
 `test_process_copies`, a view the first process's copy of `libt_dep.so`
 maps).
 
+And its threads stayed: a thread of an ended process stopped for good by
+waiting forever (`mg_libc_misc.c`, `process_park`), and its stack with it --
+four to six threads a process, stacks of 1 to 4 MB, the core's threads from
+143 to 199 in that minute. A thread the process made itself (by its native
+code, or a Java thread its classes started) now ends where it stops, or where
+it called `exit`: the runtime's end hook forgets it, and Windows gives its
+stack back. Its record, its guest thread block and its Java `Thread` stay;
+any other thread waits as before, and so does every one on a POSIX host (the
+tests' under qemu), where the stop may be in a signal's handler over guest
+code. The flag `park-ended-threads` keeps them all waiting, to compare.
+
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
 source was freed while it lived. ANGLE copies an image's source for it as the

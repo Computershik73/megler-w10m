@@ -6482,15 +6482,19 @@ static int run_isoproc(void)
         int k, from = 0, given = 0;
         /* (Twenty-three end: "1" and "0", which held all that, "0" again and the chain's, which held nothing.) */
         for (k = 0; k < 30 && given < 2; k++) {
-            int at2 = wait_line(" ended: ", from, 60), stopped = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1, keys = -1;
+            int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
+                keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");
             if (at2 < 0 || !l) break;
             from = at2 + 1;
-            if (sscanf(l, " ended: %d of its threads stopped for good; its %d libraries (%d MB) unloaded, %d MB of its mappings and %d MB of"
-                          " the libraries' own reservations given back, %d exit functions and signal handlers and %d thread keys",
-                       &stopped, &libs, &lib_mb, &mapped_mb, &own_mb, &calls, &keys) == 7) {
-                say("  an ended process: %d threads stopped, %d libraries, %d MB of mappings, %d of reservations, %d calls and %d keys forgotten",
-                    stopped, libs, mapped_mb, own_mb, calls, keys);
+            /* (Its threads end on a Windows host, where their stacks go back; here, on POSIX's, they wait for good.) */
+            if (sscanf(l, " ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d libraries (%d MB)"
+                          " unloaded, %d MB of its mappings and %d MB of the libraries' own reservations given back, %d exit functions and"
+                          " signal handlers and %d thread keys",
+                       &stopped, &ended, &libs, &lib_mb, &mapped_mb, &own_mb, &calls, &keys) == 8) {
+                say("  an ended process: %d threads stopped (%d ended), %d libraries, %d MB of mappings, %d of reservations, %d calls and %d keys"
+                    " forgotten", stopped, ended, libs, mapped_mb, own_mb, calls, keys);
+                CHECK(ended == 0);
                 if (stopped >= 4 && libs == 1 && mapped_mb >= 4 && calls >= 1 && keys >= 1) given++;
             }
         }
