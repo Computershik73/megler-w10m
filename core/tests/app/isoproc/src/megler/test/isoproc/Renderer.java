@@ -11,7 +11,7 @@ import android.util.Log;
 
 /** The isolated service, a process of its own for each instance it is bound as; its binder answers what Main asks. */
 public class Renderer extends Service {
-    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7;
+    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7, THROW = 8;
 
     @Override
     public IBinder onBind(Intent i) {
@@ -27,6 +27,13 @@ public class Renderer extends Service {
                 case THREAD: reply.writeInt(Lib.threadOwn()); return true;
                 case EXIT: Lib.exitSoon(data.readInt()); reply.writeInt(0); return true;
                 case HOLD: reply.writeInt(Lib.hold()); return true;
+                case THROW:
+                    // A thread of this process that throws to its end: the process ends with it, as on Android.
+                    new Thread(new Runnable() {
+                        @Override public void run() { throw new IllegalStateException("isoproc: thrown to the thread's end"); }
+                    }, "Thrower").start();
+                    reply.writeInt(0);
+                    return true;
                 default: return false;
                 }
             }

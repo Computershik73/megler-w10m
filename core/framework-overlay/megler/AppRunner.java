@@ -343,8 +343,14 @@ public final class AppRunner {
     }
     static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
         android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
-    static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) ->
-        android.util.Log.e("Megler", Processes.threadsOf(Native.thrownInService(e)) + " thread " + t.getName() + " ended with an uncaught exception; on Android its process would, and the app goes on", e);
+    /* (And a process with a pid of its own, an isolated one, ends with it, as on Android: Processes.endForUncaught.) */
+    static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) -> {
+        int scope = Native.thrownInService(e);
+        boolean ends = Processes.ownPid(scope);
+        android.util.Log.e("Megler", Processes.threadsOf(scope) + " thread " + t.getName() + " ended with an uncaught exception; "
+            + (ends ? "its process ends with it, as on Android" : "on Android its process would, and the app goes on"), e);
+        if (ends) Processes.endForUncaught(scope, t.getName());
+    };
     static final class UncaughtLogger implements Thread.UncaughtExceptionHandler {
         final UncaughtLogging logging = new UncaughtLogging();
         public void uncaughtException(Thread t, Throwable e) {

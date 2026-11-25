@@ -99,13 +99,7 @@ public class Main extends Activity {
     private void chain(final int k) {
         if (k == CHAIN) {
             Log.i(T, "chain done " + CHAIN + " all-fresh=" + chainFresh);
-            // (The app goes on a while: the ended processes' memory is given back by a thread of the core's.)
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override public void run() {
-                    Log.i(T, "done");
-                    finish();
-                }
-            }, 4000);
+            thrower();
             return;
         }
         boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "s" + k, getMainExecutor(),
@@ -119,6 +113,35 @@ public class Main extends Activity {
             });
         if (!ok) {
             Log.e(T, "chain " + k + ": not bound");
+            finish();
+        }
+    }
+
+    /*
+     * One more, a thread of whose throws to its end: its process ends with it, as Android's runtime ends a process so, and
+     * its client is told (Chrome then shows the tab as crashed). It ran on without the thread, and nobody was told.
+     */
+    private void thrower() {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "t", getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.THROW, 0); }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "thrower disconnected");
+                    unbindService(this);
+                    // (The app goes on a while: the ended processes' memory is given back by a thread of the core's.)
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override public void run() {
+                            Log.i(T, "done");
+                            finish();
+                        }
+                    }, 4000);
+                }
+            });
+        if (!ok) {
+            Log.e(T, "thrower: not bound");
             finish();
         }
     }

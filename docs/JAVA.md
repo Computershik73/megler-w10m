@@ -5913,6 +5913,22 @@ any other thread waits as before, and so does every one on a POSIX host (the
 tests' under qemu), where the stop may be in a signal's handler over guest
 code. The flag `park-ended-threads` keeps them all waiting, to compare.
 
+With room enough (0.1.0.798, a run without the short processes) Speedometer
+3.1 opened and ran to its 36th step of 380, and its renderer ended there: a
+fault on a page another thread had repaired runs again, and the fourth at one
+address on a thread was taken for the app's own (`mg_libc_mem.c`,
+`now_accessible`). The count never started again, and PartitionAlloc writes
+the same word of a slot span each time its pages are given back and taken
+again, about once a second: four such races, seconds apart, ended the
+renderer. Only faults within 50 ms of each other count together now (test:
+`test_fault_races_apart`, Windows' host). And the page stayed as it was,
+Chrome never told: the renderer's main thread had ended with the fault's
+exception, and its process ran on without it. A process with a pid of its own
+(an isolated one) now ends when a thread of it ends with an uncaught
+exception, as Android's runtime ends it, and those who bound its services are
+told (`Processes.endForUncaught`; test: `isoproc`'s thrower); a thread of
+another of the app's processes still ends alone.
+
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
 source was freed while it lived. ANGLE copies an image's source for it as the

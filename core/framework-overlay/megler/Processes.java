@@ -185,6 +185,28 @@ public final class Processes {
         throw new Exited(s.name, status);
     }
 
+    /**
+     * Whether class scope `scope` (Native.thrownInService) is that of a process with a pid of its own -- an isolated one,
+     * Chrome's renderer -- which ends when a thread of it ends with an uncaught exception (endForUncaught).
+     */
+    static boolean ownPid(int scope) {
+        Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
+        return s != null && s.pid != 0;
+    }
+
+    /**
+     * A thread of a process with a pid of its own (ownPid) ended with an uncaught exception: the process ends, as Android's
+     * runtime ends a process whose thread throws to its end, and those who bound its services are told it died
+     * (Services.died): Chrome then shows the tab as crashed, and loads it again when asked. It ran on without that thread:
+     * Chrome's renderer for Speedometer faulted in its native code on its main thread (the fault contained, the native call's
+     * exception) and the page stayed as it was, Chrome never told (HP Elite x3, 0.1.0.798). Another process's thread ends
+     * alone, as before -- nothing stops that process's other threads from outside --: false then.
+     */
+    static boolean endForUncaught(int scope, String thread) {
+        Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
+        return s != null && s.pid != 0 && end(s, "its thread " + thread + " ended with an uncaught exception");
+    }
+
     /* The scope of class loader `l` (or one under it); null for the app's own process. (As nameOf.) */
     private static Scope scopeOf(ClassLoader l) {
         Scope[] named = sNamed;
