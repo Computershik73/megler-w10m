@@ -671,6 +671,50 @@ static void where_name(mg_addr a, char *out, size_t size)
         snprintf(out, size, "%0*llx", (int)(sizeof(mg_addr) * 2), (unsigned long long)a);
 }
 
+/*
+ * Where the current thread was asked to end, for abort(): its caller and what the stack holds from here up that looks like
+ * ways back into code, as a fault's report says them. 2GIS ended in abort() right after its updater had fetched a file
+ * (HP Elite x3, 0.1.0.803), and the log said "guest: abort()" and nothing of who had asked.
+ */
+void mg_core_stack_said(mg_addr caller, char *out, size_t size)
+{
+    void *lo = NULL, *hi = NULL;
+    volatile mg_addr here = 0;
+    const mg_addr sp = (mg_addr)&here & ~(mg_addr)(sizeof(mg_addr) - 1);
+    mg_addr at, last = 0;
+    char name[128];
+    size_t n;
+    int found = 0;
+    if (!size) return;
+    out[0] = 0;
+    if (caller) {
+        where_name(MG_CODE_ADDR(caller), name, sizeof(name));
+        snprintf(out, size, ", called from %s", name);
+    }
+    mg_thread_stack_bounds(&lo, &hi);
+    if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 65536 && found < 30; at += sizeof(mg_addr)) {
+        const mg_addr word = MG_CODE_ADDR(*(const mg_addr *)at);
+        const char *lib = NULL;
+        const void *sym = NULL, *lib_base = NULL;
+        char module[96];
+        mg_addr base = 0;
+        if (word < 0x10000 || word == last) continue;
+        if (mg_ld_is_guest_code(word)) {
+            mg_ld_symbol_at((const void *)word, &lib, &sym, &lib_base);
+            if (!lib || !lib_base) continue;
+        } else if (!mg_host_module_at(word, module, sizeof(module), &base) || word == base) {
+            continue;
+        }
+        where_name(word, name, sizeof(name));
+        n = strlen(out);
+        if (n + strlen(name) + 20 >= size) break;
+        snprintf(out + n, size - n, "%s%s", found ? ", " : "; on the stack: ", name);
+        last = word;
+        found++;
+    }
+}
+
 bool megler_dump_module(const char *module, const char *path)
 {
     mg_addr base = 0;

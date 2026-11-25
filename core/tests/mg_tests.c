@@ -2092,6 +2092,16 @@ static void test_mmap_two_ends(void)
     if (low) mg_mem_release(low, MB);
 }
 
+/* Where abort() was asked for (mg_core_stack_said): the caller named first, as the log says it before the process ends. */
+static void test_stack_said(void)
+{
+    char out[600];
+    say("abort: its caller and the stack are said");
+    mg_core_stack_said((mg_addr)(void *)test_stack_said + 8, out, sizeof(out));
+    CHECK(strstr(out, ", called from ") == out && strlen(out) > 16);
+    say("  %s", out);
+}
+
 /*
  * An address asked for with access, on a 32-bit host (bionic/mg_libc_mem.c, hint_followed): followed near the code that asks
  * (LuaJIT's machine code, which its jumps must reach), not far from it (V8's and Oilpan's pages at random addresses, which
@@ -7204,6 +7214,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_cpu_topology")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_cpu_freq")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_status")(), 1);
+    CHECK_INT(FN(lib, int (*)(void), "t_proc_statm")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_pid")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_smaps")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_props")(), 28);
@@ -7214,7 +7225,6 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* (Thumb's hooks on libc's hookable entries, and a Thumb or ARM udf as an app's trap: 32-bit ARM's alone.) */
     CHECK_INT(FN(lib, int (*)(void), "t_libc_inline_hook")(), 0);
 #endif
-    CHECK_INT(FN(lib, int (*)(void), "t_proc_statm")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_own_code_hook")(), 0);
 #if MG_ARCH_ARM32 || MG_ARCH_X86_64 || MG_ARCH_X86
     /* (An app's trap delivered to its handler: a udf's SIGILL on 32-bit ARM, sti's SIGSEGV and ud2's SIGILL on the x86s.) */
@@ -9536,6 +9546,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mmap_lasting();
     test_mmap_two_ends();
     test_mmap_hint_near();
+    test_stack_said();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
     test_host_font_names(scratch);

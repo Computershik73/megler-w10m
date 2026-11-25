@@ -143,9 +143,20 @@ static void g__exit(int status)
     _Exit(status);
 }
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
+#define ABORT_CALLER() ((mg_addr)_ReturnAddress())
+#else
+#define ABORT_CALLER() ((mg_addr)__builtin_return_address(0))
+#endif
+
 static void g_abort(void)
 {
-    mg_err("guest: abort()");
+    /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
+    char where[900];
+    mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
+    mg_err("guest: abort()%s", where);
     if (mg_guest_exit_hook) mg_guest_exit_hook(134);
     abort();
 }

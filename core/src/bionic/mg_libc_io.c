@@ -1312,11 +1312,6 @@ static char *synthetic(const char *g, size_t *size)
         tb_add(&t, "Cpus_allowed:\t%x\nCpus_allowed_list:\t", cpus >= 32 ? 0xFFFFFFFFu : (1u << cpus) - 1u);
         cpu_list(&t, cpus);
         tb_add(&t, "Mems_allowed:\t1\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t100\nnonvoluntary_ctxt_switches:\t10\n");
-    } else if (!strcmp(g, "/proc/self/stat")) {
-        /*
-         * The process's line, the kernel's 52 fields: its number, its name in parentheses (the main thread's, as status
-         * says it), state, parent, group and session as getppid, getpgrp and getsid answer them, its processor time in
-         * ticks of 100 a second (all of it user time: Windows' count is one), its start after the boot, its sizes as
     } else if (!strcmp(g, "/proc/self/statm")) {
         /*
          * The process's sizes in pages, the kernel's seven: size, resident, shared, text, lib (0 since Linux 2.6), data and
@@ -1325,6 +1320,11 @@ static char *synthetic(const char *g, size_t *size)
          */
         const u32 pages = (u32)(mg_mem_usage() >> 12);
         tb_add(&t, "%u %u 0 34 0 %u 0\n", pages, pages, pages);
+    } else if (!strcmp(g, "/proc/self/stat")) {
+        /*
+         * The process's line, the kernel's 52 fields: its number, its name in parentheses (the main thread's, as status
+         * says it), state, parent, group and session as getppid, getpgrp and getsid answer them, its processor time in
+         * ticks of 100 a second (all of it user time: Windows' count is one), its start after the boot, its sizes as
          * status says them, and the executable's and the first stack's places: the code's span (startcode, endcode, and
          * the data's and the heap's start after it), the first stack (startstack: argc, then argv, envp and the auxiliary
          * vector, bionic/mg_libc_misc.c), argv's strings and envp's (none).
