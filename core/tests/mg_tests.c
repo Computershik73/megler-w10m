@@ -6327,6 +6327,71 @@ static void test_looper_wake(void)
     CHECK_INT(G_LOOPER.woken_poll, -1);       /* ALOOPER_POLL_WAKE */
 }
 
+/*
+ * The thermal manager (AThermal_*, Android 11), which apps import weakly and call once the platform says Android 11 or
+ * later: 2GIS's start called AThermal_acquireManager, which nobody provided, at address 0 (0.1.0.799). A manager of its own
+ * for each acquire, the status NONE and no forecast of the headroom; a listener told the status once, on another thread;
+ * one added twice, or with no callback, or taken out twice, EINVAL, as Android's.
+ */
+static volatile i32 g_thermal_told;
+static volatile i32 g_thermal_told_status = -2;
+static void *g_thermal_told_data;
+static volatile i32 g_thermal_told_thread;
+
+static void thermal_told(void *data, int status)
+{
+    g_thermal_told_status = status;
+    g_thermal_told_data = data;
+    g_thermal_told_thread = (i32)mg_thread_self_id();
+    mg_atomic_add(&g_thermal_told, 1);
+}
+
+static void test_thermal(void)
+{
+    typedef void *(*acquire_fn)(void);
+    typedef void (*release_fn)(void *);
+    typedef int (*status_fn)(void *);
+    typedef gfloat (*headroom_fn)(void *, int);
+    typedef int (*listen_fn)(void *, void (*)(void *, int), void *);
+    acquire_fn acquire = (acquire_fn)mg_bionic_find("AThermal_acquireManager");
+    release_fn release = (release_fn)mg_bionic_find("AThermal_releaseManager");
+    status_fn status = (status_fn)mg_bionic_find("AThermal_getCurrentThermalStatus");
+    headroom_fn headroom = (headroom_fn)mg_bionic_find("AThermal_getThermalHeadroom");
+    listen_fn add = (listen_fn)mg_bionic_find("AThermal_registerThermalStatusListener");
+    listen_fn remove = (listen_fn)mg_bionic_find("AThermal_unregisterThermalStatusListener");
+    static int tag;
+    void *m, *other;
+    int waited;
+    say("AThermal: a manager for each acquire, the status NONE, a listener told it once on another thread");
+    if (!acquire || !release || !status || !headroom || !add || !remove) {
+        CHECK(!"AThermal's functions are registered");
+        return;
+    }
+    m = acquire();
+    other = acquire();
+    CHECK(m != NULL && other != NULL && m != other);
+    if (!m || !other) return;
+    CHECK_INT(status(m), 0);
+    CHECK(isnan(mg_gf(headroom(m, 10))));
+    CHECK_INT(add(m, thermal_told, &tag), 0);
+    CHECK_INT(add(m, thermal_told, &tag), 22);
+    CHECK_INT(add(m, NULL, &tag), 22);
+    for (waited = 0; waited < 500 && !g_thermal_told; waited++) mg_sleep_ns(10000000ull);
+    /* (A moment longer: a second telling would come now.) */
+    mg_sleep_ns(100000000ull);
+    say("  told %d time(s), the status %d, on thread %d (the test's %d)", (int)g_thermal_told, (int)g_thermal_told_status,
+        (int)g_thermal_told_thread, (int)mg_thread_self_id());
+    CHECK_INT(g_thermal_told, 1);
+    CHECK_INT(g_thermal_told_status, 0);
+    CHECK(g_thermal_told_data == &tag);
+    CHECK(g_thermal_told_thread != (i32)mg_thread_self_id());
+    CHECK_INT(remove(m, thermal_told, &tag), 0);
+    CHECK_INT(remove(m, thermal_told, &tag), 22);
+    CHECK_INT(remove(other, thermal_told, &tag), 22);
+    release(m);
+    release(other);
+}
+
 #if MG_GUEST_CODE
 
 /*
@@ -9238,6 +9303,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_free_stretches();
     test_input();
     test_looper_wake();
+    test_thermal();
     test_audio_callback_stack();
     test_audio_heard();
     {
