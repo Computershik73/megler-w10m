@@ -7322,7 +7322,7 @@ static void test_go_reserve(void)
  * said "1 imports are not provided", which one only at the loader's verbosity 2 (0.1.0.678). A function's import is a stub
  * that says so when called and gives 0; a variable's is NULL.
  */
-static char g_unres_line[600], g_unres_called[200];
+static char g_unres_line[600], g_unres_called[200], g_unres_weak_line[600];
 static mg_log_sink g_unres_before;
 static void *g_unres_before_user;
 
@@ -7330,6 +7330,7 @@ static void unres_sink(int level, const char *line, void *user)
 {
     (void)user;
     if (strstr(line, "imports are not provided")) mg_strlcpy(g_unres_line, line, sizeof(g_unres_line));
+    if (strstr(line, "weak imports nobody provides")) mg_strlcpy(g_unres_weak_line, line, sizeof(g_unres_weak_line));
     if (strstr(line, "which nothing provides")) mg_strlcpy(g_unres_called, line, sizeof(g_unres_called));
     if (g_unres_before) g_unres_before(level, line, g_unres_before_user);
 }
@@ -7354,11 +7355,28 @@ static void test_unresolved_imports(void)
     mg_log_get_sink(&g_unres_before, &g_unres_before_user);
     mg_log_set_sink(unres_sink, NULL);
     g_unres_line[0] = 0;
+    g_unres_weak_line[0] = 0;
     lib = mg_ld_load("libt_unres.so");
     say("  %s", g_unres_line[0] ? g_unres_line : "(no line)");
+    say("  %s", g_unres_weak_line[0] ? g_unres_weak_line : "(no line of weak imports)");
     CHECK(lib != NULL && mg_ld_init(lib));
     if (lib) {
+        void *thermal;
         mg_ld_get_stats(lib, &st);
+        /*
+         * Weak imports: the system's AThermal_acquireManager bound (a manager made), one nobody provides 0 and named in a line
+         * of its own -- 2GIS's call of AThermal_acquireManager went to 0 with nothing in the log (0.1.0.799) -- and a
+         * thread_local's initializer 0 and not named, as it is 0 by design.
+         */
+        CHECK_INT(st.weak_absent, 1);
+        CHECK(strstr(g_unres_weak_line, "ld: libt_unres.so: 1 weak imports nobody provides, 0 as on a phone without them: mg_absent_weak") != NULL);
+        CHECK(!strstr(g_unres_weak_line, "AThermal") && !strstr(g_unres_weak_line, "_ZTH"));
+        CHECK(!strstr(g_unres_line, "mg_absent_weak"));
+        thermal = FN(lib, void *(*)(void), "t_unres_thermal")();
+        CHECK(thermal != NULL);
+        if (thermal && mg_bionic_find("AThermal_releaseManager")) ((void (*)(void *))mg_bionic_find("AThermal_releaseManager"))(thermal);
+        CHECK_INT(FN(lib, int (*)(int), "t_unres_weak")(5), -1);
+        CHECK_INT(FN(lib, int (*)(void), "t_unres_tls_init")(), 0);
         CHECK_INT(st.unresolved, 3);
         CHECK_INT((int)(mg_ld_unresolved_count() - before), 3);
         CHECK(strstr(g_unres_line, "ld: libt_unres.so: 3 imports are not provided: ") != NULL);

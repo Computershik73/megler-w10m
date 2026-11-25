@@ -476,43 +476,58 @@ typedef struct reloc_ctx {
 
 /*
  * An import nothing provides, kept by its name in the library's string table the first time: several relocations may ask
- * for one name, and it is counted once. False when it was kept already.
+ * for one name, and it is counted once. False when it was kept already. The same for a weak import nothing provides.
  */
-static bool keep_unresolved(mg_lib *lib, const char *name)
+static bool keep_name(const char ***names, u32 *count, u32 *cap, const char *name)
 {
     u32 i;
-    for (i = 0; i < lib->stats.unresolved; i++)
-        if (!strcmp(lib->unresolved[i], name)) return false;
-    if (lib->stats.unresolved == lib->unresolved_cap) {
-        lib->unresolved_cap = lib->unresolved_cap ? lib->unresolved_cap * 2 : 8;
-        lib->unresolved = (const char **)mg_realloc((void *)lib->unresolved, lib->unresolved_cap * sizeof(*lib->unresolved));
+    for (i = 0; i < *count; i++)
+        if (!strcmp((*names)[i], name)) return false;
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *names = (const char **)mg_realloc((void *)*names, *cap * sizeof(**names));
     }
-    lib->unresolved[lib->stats.unresolved++] = name;
+    (*names)[(*count)++] = name;
     return true;
 }
 
+static bool keep_unresolved(mg_lib *lib, const char *name) { return keep_name(&lib->unresolved, &lib->stats.unresolved, &lib->unresolved_cap, name); }
+
 /*
- * The names of a library's imports nothing provides, for its lines in the log as it loads: as many as fit in `cap` (the
- * first at least in part), then how many more there are.
+ * A weak import nobody provides is 0, as bionic leaves it, and the library is meant to look before it calls -- but an app
+ * that imports a newer Android's functions weakly looks at the API level the platform says instead (Megler says 14), and
+ * calls 0: 2GIS called AThermal_acquireManager so (0.1.0.799), and the log said nothing of it. So such names are said in a
+ * line of their own as the library loads. Not those that are 0 on Android as well by design: C++'s initializers of
+ * thread_local variables (_ZTH...), the toolchain's hooks (__gmon_start__, __register_frame_info, _ITM_..., _Jv_...).
  */
-static void unresolved_names(const mg_lib *lib, char *out, size_t cap)
+static void keep_weak_absent(mg_lib *lib, const char *name)
+{
+    if (!strncmp(name, "_ZTH", 4) || !strncmp(name, "__", 2) || !strncmp(name, "_ITM_", 5) || !strncmp(name, "_Jv_", 4)) return;
+    keep_name(&lib->weak_absent, &lib->stats.weak_absent, &lib->weak_absent_cap, name);
+}
+
+/*
+ * Those names, for the library's lines in the log as it loads: as many as fit in `cap` (the first at least in part), then
+ * how many more there are.
+ */
+static void names_line(const char *const *names, u32 count, char *out, size_t cap)
 {
     enum { MORE = 24 };                                       /* room kept for ", and 4294967295 more" */
     size_t n = 0;
     u32 i, said = 0;
     out[0] = 0;
-    for (i = 0; i < lib->stats.unresolved; i++) {
-        size_t len = strlen(lib->unresolved[i]);
+    for (i = 0; i < count; i++) {
+        size_t len = strlen(names[i]);
         if (n + 2 + len + MORE >= cap) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s", i ? ", " : "", lib->unresolved[i]);
+        n += (size_t)snprintf(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
         said++;
     }
-    if (!said && lib->stats.unresolved) {
+    if (!said && count) {
         /* (A name too long for the line, a C++ one's: its start.) */
-        n = (size_t)snprintf(out, cap - MORE, "%.*s...", (int)(cap - MORE - 4), lib->unresolved[0]);
+        n = (size_t)snprintf(out, cap - MORE, "%.*s...", (int)(cap - MORE - 4), names[0]);
         said = 1;
     }
-    if (said < lib->stats.unresolved) snprintf(out + n, cap - n, ", and %u more", (unsigned)(lib->stats.unresolved - said));
+    if (said < count) snprintf(out + n, cap - n, ", and %u more", (unsigned)(count - said));
 }
 
 static bool reloc_symbol(reloc_ctx *c, u32 index, bool want_fn, mg_addr *addr, const ElfW(Sym) **sym, mg_lib **def)
@@ -537,6 +552,7 @@ static bool reloc_symbol(reloc_ctx *c, u32 index, bool want_fn, mg_addr *addr, c
         *def = NULL;
         if (ELF_ST_BIND(own->st_info) == STB_WEAK) {
             *addr = 0;
+            if (c->phase == 1) keep_weak_absent(lib, name);
         } else if (c->phase != 1) {
             /* Counted, said and given its stub on the first pass: the second applies only what resolvers give, which this is not. */
             *addr = 0;
@@ -1483,8 +1499,13 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
         if (lib->stats.unresolved) {
             /* Which, by name: the first ones, as many as the line has room for (DANA's libjabe.so had one, and said only "1"). */
             char names[320];
-            unresolved_names(lib, names, sizeof(names));
+            names_line(lib->unresolved, lib->stats.unresolved, names, sizeof(names));
             mg_warn("ld: %s: %u imports are not provided: %s", lib->name, lib->stats.unresolved, names);
+        }
+        if (lib->stats.weak_absent) {
+            char names[320];
+            names_line(lib->weak_absent, lib->stats.weak_absent, names, sizeof(names));
+            mg_info("ld: %s: %u weak imports nobody provides, 0 as on a phone without them: %s", lib->name, lib->stats.weak_absent, names);
         }
 #if MG_ARCH_ARM32
         if (lib->stats.tp_reads_failed) mg_err("ld: %s: %u thread-pointer reads are out of an island's reach", lib->name, lib->stats.tp_reads_failed);
