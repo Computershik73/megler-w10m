@@ -6480,7 +6480,12 @@ static int run_isoproc(void)
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: thrower disconnected", 0, 60) >= 0);
+    /* One more posts a message of its code to the main thread and _exits before it is due: the message is not run, the app goes on. */
+    CHECK(wait_line("I/IsoprocTest: poster disconnected", 0, 60) >= 0);
+    CHECK(wait_line(":p (pid ", 0, 60) >= 0);
+    CHECK(wait_line("has ended: a message of its code (megler.test.isoproc.Renderer$", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: done", 0, 60) >= 0);
+    CHECK(wait_line("an ended process's message ran", 0, 1) < 0);
     /*
      * Each ended process gave back what it held: its threads stopped (the four it made, and the one that _exited), its copy of
      * the library unloaded, the 4 MB it mapped unmapped, its exit function and thread key forgotten -- the app's own exit,

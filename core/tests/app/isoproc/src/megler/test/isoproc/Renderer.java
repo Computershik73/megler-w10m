@@ -11,7 +11,7 @@ import android.util.Log;
 
 /** The isolated service, a process of its own for each instance it is bound as; its binder answers what Main asks. */
 public class Renderer extends Service {
-    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7, THROW = 8;
+    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7, THROW = 8, POST_EXIT = 9;
 
     @Override
     public IBinder onBind(Intent i) {
@@ -32,6 +32,15 @@ public class Renderer extends Service {
                     new Thread(new Runnable() {
                         @Override public void run() { throw new IllegalStateException("isoproc: thrown to the thread's end"); }
                     }, "Thrower").start();
+                    reply.writeInt(0);
+                    return true;
+                case POST_EXIT:
+                    // A message of this process's code for the main thread, due after the process has ended: it is not run, as
+                    // on Android it was in this process's own queue (Chrome's sandboxed process posted one and exited).
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override public void run() { Log.e(Main.T, "an ended process's message ran: bump=" + Lib.bump()); }
+                    }, 1500);
+                    Lib.exitSoon(0);
                     reply.writeInt(0);
                     return true;
                 default: return false;

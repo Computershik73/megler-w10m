@@ -244,6 +244,35 @@ public final class Processes {
         return true;
     }
 
+    /**
+     * Whether `o` -- a message's callback, else its handler -- is code of an isolated process of the app's that has ended (its
+     * class's loader is that process's): then the main thread, every process's here, does not run that message
+     * (android.os.Looper.loop), as on Android it was in that process's own queue and went with it. Chrome's short sandboxed
+     * process called exit(0) ten seconds after Chrome started, a Runnable of its code it had posted ran 200 ms later and called
+     * its native code, which the call refused as the process had ended (IllegalStateException), and that ended the app (HP
+     * Elite x3, 0.1.0.804). Said once for each process.
+     */
+    public static boolean droppedForEnded(Object o) {
+        Scope s = o == null ? null : scopeOf(o.getClass().getClassLoader());
+        if (s == null || !s.dead || s.pid == 0) return false;
+        droppedSaid(s.name, "a message of its code (" + o.getClass().getName() + ")");
+        return true;
+    }
+
+    /** Whether `t` is the refusal of a call into an ended isolated process's native code (mg_dvm_interp.c), which the main thread drops with that process's work. */
+    public static boolean endedCodeRefused(Throwable t) {
+        String m = t instanceof IllegalStateException ? t.getMessage() : null;
+        if (m == null || !m.contains(": the process of its code (pid ") || !m.endsWith(") has ended")) return false;
+        droppedSaid(m.substring(m.indexOf("(pid ")), "a message whose code called into it (" + m + ")");
+        return true;
+    }
+
+    private static final java.util.Set<String> sDroppedSaid = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private static void droppedSaid(String process, String what) {
+        if (sDroppedSaid.add(process))
+            android.util.Log.i("Megler", "process " + process + " has ended: " + what + " is not run on the main thread, as its own queue went with it on Android");
+    }
+
     /** Whether class loader `l` is `scope`'s or under it. */
     static boolean isOf(ClassLoader l, ClassLoader scope) {
         for (ClassLoader at = l; at != null; at = at.getParent()) if (at == scope) return true;

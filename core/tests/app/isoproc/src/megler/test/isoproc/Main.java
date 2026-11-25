@@ -121,6 +121,36 @@ public class Main extends Activity {
      * One more, a thread of whose throws to its end: its process ends with it, as Android's runtime ends a process so, and
      * its client is told (Chrome then shows the tab as crashed). It ran on without the thread, and nobody was told.
      */
+    /*
+     * And one that posts a message of its code to the main thread, due after it has _exited: the message is not run (its
+     * code's native call would be refused, the process ended), and the app goes on.
+     */
+    private void poster() {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "p", getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.POST_EXIT, 0); }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "poster disconnected");
+                    unbindService(this);
+                    // (The app goes on a while: past the message's time, and the ended processes' memory is given back by a thread
+                    // of the core's.)
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override public void run() {
+                            Log.i(T, "done");
+                            finish();
+                        }
+                    }, 4000);
+                }
+            });
+        if (!ok) {
+            Log.e(T, "poster: not bound");
+            finish();
+        }
+    }
+
     private void thrower() {
         boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "t", getMainExecutor(),
             new ServiceConnection() {
@@ -131,13 +161,7 @@ public class Main extends Activity {
                     told = true;
                     Log.i(T, "thrower disconnected");
                     unbindService(this);
-                    // (The app goes on a while: the ended processes' memory is given back by a thread of the core's.)
-                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
-                        @Override public void run() {
-                            Log.i(T, "done");
-                            finish();
-                        }
-                    }, 4000);
+                    poster();
                 }
             });
         if (!ok) {
