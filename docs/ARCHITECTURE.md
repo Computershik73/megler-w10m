@@ -205,7 +205,7 @@ so, whose code makes about 240 Linux calls by `svc 0` itself (`readlinkat`,
 `openat`, `read`, `mmap2`, `prctl`, `ioctl`...). No library holds that code,
 so the loader never saw it: on Windows each `svc` went to Windows' own
 dispatcher, which answered with a status of its own, and under qemu to Linux.
-With the flag `written-svc`, when the app makes pages of its anonymous memory
+When the app makes pages of its anonymous memory
 executable (and not writable), `mprotect` has them walked as the loader walks
 a file's code while they are still writable (`arm/mg_patch.c`,
 `mg_patch_code_written`): a Thumb `svc 0` with `r7` set within the eight
@@ -213,20 +213,38 @@ halfwords before it and an ARM one with `r7` set within the six words before
 it (no section headers say what is code there, so a literal `0xEF000000` after
 a return is left) become the registered trap, kept by address rather than by
 library and let go when the app unmaps them; the fault handler answers them as
-a library's. 32-bit ARM only. It is not on by default because it changes the
-app's bytes, and that protection sums them: its `JNI_OnLoad` takes a SipHash
-of its unpacked code (T-Bank's +0x102f0 to +0x566ec, where 237 of its 238
-sites are) and compares it with the one it was built with. A library that
-sums itself is left as the file has it, its sites at hardware breakpoints
-("Libraries left as the file has them", below), and a phone has six of those
-for 238 sites; an `svc` of Windows cannot be made to fault instead. So without
-the flag such calls still go to Windows, and the protection's code ends as on
-0.1.0.778. Under qemu, with the flag, T-Bank 8.7.0's protection makes its calls
+a library's. 32-bit ARM only. This changes the app's bytes, and that
+protection sums them: its `JNI_OnLoad` takes a SipHash of its unpacked code
+(T-Bank's +0x102f0 to +0x566ec, where 237 of its 238 sites are) and compares
+it with the one it was built with. A library that sums itself is left as the
+file has it, its sites at hardware breakpoints ("Libraries left as the file
+has them", below), and a phone has six of those for 238 sites; an `svc` of
+Windows cannot be made to fault instead. So at first it was done only with the
+flag `written-svc`. But without it no such code gets past its first calls on
+Windows: T-Bank's and Mir Pay's read through the null they kept for `r_debug`
+(0.1.0.778), and Avito's -- DexProtector's code, which
+`libdexprotector.*.so` unpacks for Avito's fingerprint library -- took
+`0xC000001C` (`STATUS_INVALID_SYSTEM_SERVICE`, Windows' answer) for an address
+and wrote to it (0.1.0.799; on 0.1.0.735 that library stopped earlier, at a
+`/proc/self/exe` it could not read, and Avito went on without it). With the
+flag, T-Bank's code got as far as under qemu and the app to its sign-in screen
+on the phone, and under qemu Avito 238.0's makes its 11 calls through the core
+and the app goes on. So now, with no flag, a site is made a trap where it has
+a system call stub's shape: `r7` set by the instruction just before the `svc`
+and set again by the one just after it (`mov ip, r7; ldr r7, =NR; svc 0;
+mov r7, ip` and its kin), as each of T-Bank's 238 sites and Avito's 11 has;
+a JIT's code makes no system call (V8's, whose context register
+is `r7`, calls into its runtime), and data among it would need an `svc` with
+`r7` set on both sides. `written-svc` makes every site found one, and
+`no-written-svc` none. Under qemu T-Bank 8.7.0's protection makes its calls
 through the core and its Mir payment provider starts its checks (docs/NFC.md,
 "T-Bank"). `t_anon_code_svc` (with the flag) writes `getpid` by number in Thumb
 and in ARM into memory mapped with no access and made writable, makes it
 executable and calls both (the layer's pid, not the host's), and checks that
-an `svc` after a return and a literal are left.
+an `svc` after a return and a literal are left, with the flag and without;
+`t_anon_code_svc_shape` writes a stub, one with a `nop` before the `svc` and
+one with a `nop` after it, and finds each answered by the core or left to the
+host (Linux, under qemu) as each mode says.
 
 A trap's handler runs on the stack the `svc` was made on, below its `sp`: Windows
 has no other stack for an exception's records, and the core's fault handler has a

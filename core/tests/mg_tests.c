@@ -7070,9 +7070,24 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_exe_file_walk")(), 0);
     /* System calls by number of code written into anonymous memory and made executable: the core's (32-bit ARM), with the
        flag written-svc. */
-    mg_patch_set_written_svc(true);
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_ALWAYS);
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-    mg_patch_set_written_svc(false);
+#if MG_ARCH_ARM32
+    /* Every shape with written-svc; without a flag only a system call stub's (r7 set just before the svc and just after it),
+       which is what DexProtector's code in T-Bank and Avito has, both calls of t_anon_code_svc too; the others are left as
+       written, to the host (under qemu, Linux); none with no-written-svc. */
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 1);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 1);
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
+    CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 0);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 0);
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 0);
+#endif
+    mg_patch_set_written_svc(-1);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_calls")(buf), 0);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
