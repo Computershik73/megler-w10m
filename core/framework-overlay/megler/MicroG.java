@@ -517,6 +517,27 @@ public final class MicroG {
     }
     /* Whether an intent may be for GmsCore: it names no package, or GmsCore's. One for another package's component (the app's
        own services, every one of which PackageManager and Context ask of here first) is not worth reading GmsCore for. */
+    /**
+     * Google's on-device search index, icing (its IndexService, AppIndexingService and lightweight index), which Google Play
+     * services' own contacts indexer starts in every process that hosts them. It maps some 25 files of its index read-write,
+     * four or five megabytes each, whatever they hold: 116 MB of addresses and memory in Chrome's process for an index of 56
+     * KB (HP Elite x3, 0.1.0.802), half of what Chrome lacked in Speedometer. Only the Google app's search reads it, and there
+     * it is started; in every other app's process its services are not there (a binding fails, a start is not made), unless
+     * the app has the flag gms-icing (the owner's choice, 2026-11-25).
+     */
+    private static boolean icingRefused(Intent intent, String service) {
+        final String prefix = "com.google.android.gms.icing.";
+        String action = intent.getAction(), app;
+        if (!(action != null && action.startsWith(prefix)) && !(service != null && service.startsWith(prefix))) return false;
+        app = android.app.ActivityThread.currentPackageName();
+        if ("com.google.android.googlequicksearchbox".equals(app) || Native.flag("gms-icing")) return false;
+        if (icingSaid.compareAndSet(false, true))
+            android.util.Log.i("MicroG", "Google's on-device search index (icing) is not started in the process of " + app
+                + ": only the Google app's search reads it (the flag gms-icing starts it here)");
+        return true;
+    }
+    private static final java.util.concurrent.atomic.AtomicBoolean icingSaid = new java.util.concurrent.atomic.AtomicBoolean();
+
     private static boolean mayBeGms(Intent i) {
         if (i == null) return false;
         String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
@@ -960,6 +981,8 @@ public final class MicroG {
                     + (g.info.applicationInfo.enabled ? "" : ": the package is disabled"));
             return false;
         }
+        // (Google's on-device search index is not started in an app's process: icingRefused.)
+        if (icingRefused(intent, e.info.name)) return false;
         Intent copy = new Intent(intent);
         Binding pending = new Binding(null, copy);
         // which service an action is bound to, once each: what a client's "Unexpected service id" (a broker that does not
@@ -1068,7 +1091,7 @@ public final class MicroG {
     public static ComponentName start(Context from, Intent intent) {
         if (!mayBeGms(intent)) return null;
         MicroG g = get(); Entry e = g == null ? null : g.find(intent, GooglePackages.GMS.equals(from.getPackageName()));
-        if (e == null) return null;
+        if (e == null || icingRefused(intent, e.info.name)) return null;
         countStart(intent, e.info.name);
         Intent copy = new Intent(intent);
         Services.postStart(g.startIds, e.info.name, id -> {
