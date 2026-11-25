@@ -56,6 +56,7 @@ public final class PlatformInterfaces {
             case "android.hardware.usb.IUsbManager": return new Usb();
             case "android.debug.IAdbManager": return new Usb();
             case "android.security.IKeyChainService": return new KeyChains();
+            case "android.security.IKeystoreService": return new Keystore();
             case "com.android.internal.widget.ILockSettings": return new LockSettings();
             default: return null;
         }
@@ -340,6 +341,134 @@ public final class PlatformInterfaces {
             if (file(rootAlias) != null) out.add(rootAlias);
             return out;
         }
+    }
+
+    /**
+     * IKeystoreService ("android.security.keystore"): Android 9's keystore daemon for an app of the platform's own, which
+     * reaches it through android.security.KeyStore (the platform's class). Its state is UNLOCKED (NO_ERROR), as keystore
+     * answers once the phone's user has unlocked it: what it keeps here is in the app's own folder, which Windows keeps for
+     * that package alone and guards with the phone's own lock, never locked nor waiting for a password of Android's. The
+     * blobs an app keeps by name with KeyStore.put -- Android's Settings' VPN profiles (Credentials.VPN + the profile's key)
+     * and the lockdown VPN's name (LOCKDOWN_VPN) -- are kept as keystore keeps them, a file for each uid and name
+     * (/data/misc/keystore/user_0/<uid>_<name> there; here keystore/, the name written in hex, as Windows' file names do not
+     * tell capitals apart), and answered as keystore answers: a name not kept is KEY_NOT_FOUND, for get a
+     * ServiceSpecificException, which KeyStore.get turns into null; list gives the names after the prefix asked for. The keys
+     * of keymaster (generateKey, begin...) are not here: an app's AndroidKeyStore is megler.KeyStoreProvider's. Before,
+     * every call answered nothing, and getState's 0 is no state KeyStore knows: Settings' VPN dialog ended at its onResume
+     * (KeyStore.isUnlocked: "AssertionError: 1", 0.1.0.799), and a VPN profile saved would have been gone at once.
+     */
+    public static final class Keystore {
+        /* keystore's ResponseCode */
+        private static final int NO_ERROR = 1, SYSTEM_ERROR = 4, KEY_NOT_FOUND = 7;
+        private static final Object LOCK = new Object();
+        private static java.io.File dir() { return new java.io.File(Native.dataDir(), "keystore"); }
+        /* KeyStore.UID_SELF (-1): the caller's own */
+        private static int uid(long uid) { return uid == -1 ? android.os.Process.myUid() : (int) uid; }
+        private static String hex(String name) {
+            StringBuilder s = new StringBuilder();
+            for (byte b : name.getBytes(java.nio.charset.StandardCharsets.UTF_8)) s.append(String.format("%02x", b & 0xff));
+            return s.toString();
+        }
+        private static String unhex(String h) {
+            if (h.length() % 2 != 0) return null;
+            byte[] b = new byte[h.length() / 2];
+            try {
+                for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        }
+        private static java.io.File file(String name, int uid) { return new java.io.File(dir(), uid(uid) + "_" + hex(name == null ? "" : name)); }
+
+        public int getState(int user) { return NO_ERROR; }
+        public int isEmpty(int user) {
+            String[] names = dir().list();
+            return names == null || names.length == 0 ? 1 : 0;
+        }
+        public byte[] get(String name, int uid) {
+            synchronized (LOCK) {
+                java.io.File f = file(name, uid);
+                if (f.isFile()) {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        for (int n; (n = in.read(buf)) > 0; ) bytes.write(buf, 0, n);
+                        return bytes.toByteArray();
+                    } catch (java.io.IOException e) {
+                        android.util.Log.w("Megler", "keystore: " + name + " could not be read: " + e);
+                        throw new android.os.ServiceSpecificException(SYSTEM_ERROR);
+                    }
+                }
+            }
+            /* (With no frames: KeyStore.get logs it, and Settings' VPN screen asks for the lockdown VPN's name every second.) */
+            android.os.ServiceSpecificException none = new android.os.ServiceSpecificException(KEY_NOT_FOUND);
+            none.setStackTrace(new StackTraceElement[0]);
+            throw none;
+        }
+        public int insert(String name, byte[] item, int uid, int flags) {
+            synchronized (LOCK) {
+                java.io.File f = file(name, uid), part = new java.io.File(f.getPath() + ".new");
+                dir().mkdirs();
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
+                    out.write(item == null ? new byte[0] : item);
+                } catch (java.io.IOException e) {
+                    android.util.Log.w("Megler", "keystore: " + name + " could not be kept: " + e);
+                    part.delete();
+                    return SYSTEM_ERROR;
+                }
+                f.delete();
+                return part.renameTo(f) ? NO_ERROR : SYSTEM_ERROR;
+            }
+        }
+        public int del(String name, int uid) {
+            synchronized (LOCK) { return file(name, uid).delete() ? NO_ERROR : KEY_NOT_FOUND; }
+        }
+        public int exist(String name, int uid) {
+            synchronized (LOCK) { return file(name, uid).isFile() ? NO_ERROR : KEY_NOT_FOUND; }
+        }
+        public String[] list(String prefix, int uid) {
+            ArrayList<String> out = new ArrayList<>();
+            String own = uid(uid) + "_", p = prefix == null ? "" : prefix;
+            synchronized (LOCK) {
+                String[] names = dir().list();
+                if (names != null) {
+                    for (String n : names) {
+                        if (!n.startsWith(own) || n.endsWith(".new")) continue;
+                        String name = unhex(n.substring(own.length()));
+                        if (name != null && name.startsWith(p)) out.add(name.substring(p.length()));
+                    }
+                }
+            }
+            java.util.Collections.sort(out);
+            return out.toArray(new String[0]);
+        }
+        /* (In seconds, as keystore gives a file's st_mtime; -1 for none.) */
+        public long getmtime(String name, int uid) {
+            java.io.File f = file(name, uid);
+            return f.isFile() ? f.lastModified() / 1000 : -1;
+        }
+        public int clear_uid(long uid) {
+            String own = uid(uid) + "_";
+            synchronized (LOCK) {
+                String[] names = dir().list();
+                if (names != null) for (String n : names) if (n.startsWith(own)) new java.io.File(dir(), n).delete();
+            }
+            return NO_ERROR;
+        }
+        public int reset() {
+            synchronized (LOCK) {
+                String[] names = dir().list();
+                if (names != null) for (String n : names) new java.io.File(dir(), n).delete();
+            }
+            return NO_ERROR;
+        }
+        /* The user's password guards nothing here: each answered as keystore answers for a user it has. */
+        public int lock(int user) { return NO_ERROR; }
+        public int unlock(int user, String password) { return NO_ERROR; }
+        public int onUserPasswordChanged(int user, String password) { return NO_ERROR; }
+        public int onUserAdded(int user, int parent) { return NO_ERROR; }
+        public int onUserRemoved(int user) { return NO_ERROR; }
     }
 
     /**

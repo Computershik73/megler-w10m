@@ -2635,6 +2635,7 @@ public class Main extends Activity {
         phoneSettingsStore();
         streamVolumes();
         lockSettings();
+        keystore();
         densityStable();
         wifiJoin();
         locationSwitch();
@@ -13944,6 +13945,61 @@ public class Main extends Activity {
             set.invoke(null, "lock.lockscreen.password_type", null);
             detail = "quality " + quality + " other " + other + ", password " + password + " pattern " + pattern + " hash " + (hash == null ? null : ((String) hash).length() + " chars") + ", gone " + gone;
             return quality == 131072 && other == 7 && password && !pattern && hash instanceof String && ((String) hash).indexOf(':') > 0 && !((String) hash).contains("1234") && gone;
+        });
+    }
+
+    /*
+     * Android 9's keystore as an app of the platform's own reaches it (megler.PlatformInterfaces.Keystore, which Android's
+     * Settings reaches through android.security.KeyStore; asked here directly, as this app has no such class): unlocked, as
+     * KeyStore.isUnlocked asks before Settings' VPN dialog shows; blobs kept by name -- two whose names differ only in
+     * capitals as well -- listed by a prefix with the prefix taken off, found and taken out, one not kept KEY_NOT_FOUND (for
+     * get the ServiceSpecificException KeyStore.get turns into null), the uid's cleared, the store empty again.
+     */
+    private void keystore() {
+        step("keystore-platform", () -> {
+            Class<?> k = Class.forName("megler.PlatformInterfaces$Keystore");
+            Object ks = k.newInstance();
+            java.lang.reflect.Method insert = k.getMethod("insert", String.class, byte[].class, int.class, int.class),
+                                     get = k.getMethod("get", String.class, int.class), exist = k.getMethod("exist", String.class, int.class),
+                                     del = k.getMethod("del", String.class, int.class), list = k.getMethod("list", String.class, int.class),
+                                     empty = k.getMethod("isEmpty", int.class);
+            k.getMethod("clear_uid", long.class).invoke(ks, -1L);
+            int state = (Integer) k.getMethod("getState", int.class).invoke(ks, 0);
+            int emptyFirst = (Integer) empty.invoke(ks, 0);
+            java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+            int put = (Integer) insert.invoke(ks, "VPN_1a2b", "profile one".getBytes(utf8), -1, 0);
+            insert.invoke(ks, "VPN_Ab", "upper".getBytes(utf8), -1, 0);
+            insert.invoke(ks, "VPN_aB", "lower".getBytes(utf8), -1, 0);
+            insert.invoke(ks, "LOCKDOWN_VPN", "1a2b".getBytes(utf8), -1, 0);
+            int again = (Integer) insert.invoke(ks, "VPN_1a2b", "profile 1".getBytes(utf8), -1, 0);
+            String[] vpns = (String[]) list.invoke(ks, "VPN_", -1);
+            String one = new String((byte[]) get.invoke(ks, "VPN_1a2b", -1), utf8), upper = new String((byte[]) get.invoke(ks, "VPN_Ab", -1), utf8),
+                   lower = new String((byte[]) get.invoke(ks, "VPN_aB", -1), utf8);
+            int found = (Integer) exist.invoke(ks, "LOCKDOWN_VPN", -1), absent = (Integer) exist.invoke(ks, "VPN_none", -1);
+            String missing;
+            try {
+                get.invoke(ks, "VPN_none", -1);
+                missing = "answered";
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                /* (ServiceSpecificException is hidden from the SDK the app is built against.) */
+                Throwable c = e.getCause();
+                missing = c != null && c.getClass().getName().equals("android.os.ServiceSpecificException")
+                        ? "code " + c.getClass().getField("errorCode").getInt(c) : String.valueOf(c);
+            }
+            long mtime = (Long) k.getMethod("getmtime", String.class, int.class).invoke(ks, "VPN_1a2b", -1);
+            int deleted = (Integer) del.invoke(ks, "VPN_Ab", -1), deletedAgain = (Integer) del.invoke(ks, "VPN_Ab", -1);
+            String[] after = (String[]) list.invoke(ks, "VPN_", -1);
+            int emptyFull = (Integer) empty.invoke(ks, 0);
+            k.getMethod("clear_uid", long.class).invoke(ks, -1L);
+            int emptyLast = (Integer) empty.invoke(ks, 0);
+            long now = System.currentTimeMillis() / 1000;
+            detail = "state " + state + ", empty " + emptyFirst + "/" + emptyFull + "/" + emptyLast + ", put " + put + "/" + again + ", list " + java.util.Arrays.toString(vpns)
+                    + " then " + java.util.Arrays.toString(after) + ", got " + one + "|" + upper + "|" + lower + ", exist " + found + "/" + absent + ", missing "
+                    + missing + ", mtime " + (mtime - now) + " s from now, del " + deleted + "/" + deletedAgain;
+            return state == 1 && emptyFirst == 1 && put == 1 && again == 1 && java.util.Arrays.equals(vpns, new String[] { "1a2b", "Ab", "aB" })
+                    && "profile 1".equals(one) && "upper".equals(upper) && "lower".equals(lower) && found == 1 && absent == 7 && "code 7".equals(missing)
+                    && Math.abs(mtime - now) < 60 && deleted == 1 && deletedAgain == 7 && java.util.Arrays.equals(after, new String[] { "1a2b", "aB" })
+                    && emptyFull == 0 && emptyLast == 1;
         });
     }
 
