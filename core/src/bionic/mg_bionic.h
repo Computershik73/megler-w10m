@@ -110,6 +110,7 @@ const mg_sym *mg_sensors_table(void);  /* ndk/mg_sensors.c: ASensorManager and i
 /* The device's API level as native code is told it (the property ro.build.version.sdk, 28 unless a driver has said otherwise). */
 int mg_sdk_level(void);
 const mg_sym *mg_java_ndk_table(void); /* drivers/mg_java_ndk.c: libjnigraphics, on the Java framework's Bitmap; ANativeWindow_fromSurface */
+const mg_sym *mg_camera_ndk_table(void); /* drivers/mg_java_camera_ndk.c: libcamera2ndk's ACameraManager and its cameras' ACameraMetadata */
 
 /*
  * A long double as guest code passes it: a double's bits on 32-bit ARM, where it is a double (softfp); the value
