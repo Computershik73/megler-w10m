@@ -323,16 +323,54 @@ mg_section *mg_section_create(u64 size)
     return s;
 }
 
+/*
+ * Views at the top of what is free on a 32-bit host, where the app's own mappings go (bionic/mg_libc_mem.c, "the two
+ * ends"): Windows hands out a view, as any allocation, from the bottom up, among Direct3D's memory, the heaps and the
+ * threads' stacks, and Chrome's shared memory -- a few megabytes for each buffer between its processes, made and given
+ * back by the hundred -- cut up what they left between them. MapViewOfFile(FromApp) takes no such wish; the system call
+ * under it does (MEM_TOP_DOWN). NULL where it is not wished for or not had: the view is then made as before.
+ */
+typedef LONG(NTAPI *nt_map_view_fn)(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T, PLARGE_INTEGER, PSIZE_T, DWORD, ULONG, ULONG);
+static nt_map_view_fn g_nt_map_view;
+static volatile LONG g_nt_map_view_looked;
+static volatile i32 g_views_high = -1;   /* -1: as the host is (at the top on a 32-bit one); 0 or 1: as the core or the tests set it */
+static volatile i32 g_views_high_made;
+
+void mg_views_set_high(int on) { g_views_high = on < 0 ? -1 : on ? 1 : 0; }
+
+u32 mg_views_high_made(void) { return (u32)g_views_high_made; }
+
+static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
+{
+    PVOID base = NULL;
+    SIZE_T view_size = size;
+    LARGE_INTEGER at;
+    if (g_views_high < 0 ? sizeof(void *) != 4 : !g_views_high) return NULL;
+    if (!g_nt_map_view_looked) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_nt_map_view = ntdll ? (nt_map_view_fn)(void *)GetProcAddress(ntdll, "NtMapViewOfSection") : NULL;
+        InterlockedExchange(&g_nt_map_view_looked, 1);
+    }
+    if (!g_nt_map_view) return NULL;
+    at.QuadPart = (LONGLONG)aligned;
+    /* (2: ViewUnmap, the view not handed to a child process.) */
+    if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 2, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
+        return NULL;
+    mg_atomic_add(&g_views_high_made, 1);
+    return base;
+}
+
 void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base)
 {
     u64 aligned = offset & ~(u64)0xFFFF;
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!s || !size) return NULL;
+    v = view_high(s->handle, writable, aligned, size + delta);
 #if MG_UWP
-    v = MapViewOfFileFromApp(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, aligned, size + delta);
+    if (!v) v = MapViewOfFileFromApp(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, aligned, size + delta);
 #else
-    v = MapViewOfFile(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
+    if (!v) v = MapViewOfFile(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
 #endif
     if (!v) return NULL;
     views_count(size + delta, 1);
@@ -2418,10 +2456,12 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
 #endif
     if (!m) return NULL;
+    /* (At the top of what is free on a 32-bit host, as the app's other mappings: view_high.) */
+    v = view_high(m, false, aligned, size + delta);
 #if MG_UWP
-    v = MapViewOfFileFromApp(m, FILE_MAP_READ, aligned, size + delta);
+    if (!v) v = MapViewOfFileFromApp(m, FILE_MAP_READ, aligned, size + delta);
 #else
-    v = MapViewOfFile(m, FILE_MAP_READ, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
+    if (!v) v = MapViewOfFile(m, FILE_MAP_READ, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
 #endif
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;

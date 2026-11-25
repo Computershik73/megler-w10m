@@ -2021,6 +2021,61 @@ static void test_mmap_lasting(void)
 }
 
 /*
+ * The two ends (bionic/mg_libc_mem.c): the app's mappings -- one as V8 asks for its pages, lined up as its address says --
+ * and its views of shared memory go at the top of what is free, the core's and the system's reservations at the bottom,
+ * tried here on any host (mg_mmap_set_high, mg_mmap_set_app_high); and the address map is said (mg_host_address_map). Under
+ * the flag mmap-low (set_app_high(0)) an app's mapping goes where the host puts it, as before. That much is asked of
+ * Windows alone: Linux places every mapping from the top down, qemu from the bottom up.
+ */
+static void test_mmap_two_ends(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20, MB = 1 << 20, PAGE256 = 256 << 10 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *low, *p, *q, *v = NULL, *plain;
+    void *view_base = NULL;
+    mg_section *s;
+    u32 high_views;
+    say("mmap: the app's mappings and views at the top of what is free, the core's at the bottom; the address map");
+    CHECK(mmap_ && munmap_);
+    if (!mmap_ || !munmap_) return;
+    low = (u8 *)mg_mem_reserve(MB);
+    CHECK(low != NULL);
+    mg_mmap_set_high(1);
+    mg_mmap_set_app_high(1);
+    p = (u8 *)mmap_(NULL, MB, RW, PRIVATE | ANONYMOUS, -1, 0);
+    /* (As V8 asks for a page of its heap: no access, at an address of its own lined up on 256 KB, not followed but lined up.) */
+    q = (u8 *)mmap_((void *)(mg_addr)0x23440000u, PAGE256, NONE, PRIVATE | ANONYMOUS, -1, 0);
+    high_views = mg_views_high_made();
+    s = mg_section_create(MB);
+    if (s) v = (u8 *)mg_section_map(s, 0, MB, true, &view_base);
+    mg_mmap_set_app_high(0);
+    plain = (u8 *)mmap_(NULL, MB, RW, PRIVATE | ANONYMOUS, -1, 0);
+    mg_mmap_set_app_high(-1);
+    mg_mmap_set_high(-1);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1 && plain && plain != (u8 *)(mg_addr)-1);
+    CHECK(s != NULL && v != NULL);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(((mg_addr)q & (PAGE256 - 1)) == 0);
+#if MG_HOST_WINDOWS
+    /* (A 64-bit host follows every address asked for, where V8's page then is.) */
+    CHECK(low && p > low && (sizeof(void *) != 4 || q > low) && plain < p);
+    CHECK(v > low && mg_views_high_made() == high_views + 1);
+#endif
+    say("  the core's reservation at %p, the app's mapping at %p, a page of V8's at %p, a view at %p; under mmap-low at %p", (void *)low,
+        (void *)p, (void *)q, (void *)v, (void *)plain);
+    if (p) p[MB - 1] = 1;
+    mg_host_address_map("the test of the two ends", true);
+    if (p && p != (u8 *)(mg_addr)-1) CHECK(munmap_(p, MB) == 0);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGE256) == 0);
+    if (plain && plain != (u8 *)(mg_addr)-1) CHECK(munmap_(plain, MB) == 0);
+    if (v) mg_section_unmap(view_base, MB);
+    if (s) mg_section_close(s);
+    if (low) mg_mem_release(low, MB);
+}
+
+/*
  * A file mapped read-only and shared is a view of the file (bionic/mg_libc_mem.c, mg_fd_file_map): its bytes from a
  * page's offset, none of it memory of the process's own (on Windows, where that is said); a mapping that reaches past the
  * file's end is a copy, zero past it, as before; unmapped like any other.
@@ -9217,6 +9272,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mmap_commit();
     test_mmap_pieces();
     test_mmap_lasting();
+    test_mmap_two_ends();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
     test_host_font_names(scratch);

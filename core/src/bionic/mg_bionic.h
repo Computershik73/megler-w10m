@@ -341,6 +341,12 @@ void mg_mmap_set_pieces(int on);
  */
 void *mg_mem_reserve_lasting(size_t size);
 void mg_mmap_set_high(int on);
+/*
+ * The app's mappings and views at the top of what is free on a 32-bit host, the system's and the core's at the bottom
+ * (mg_libc_mem.c, "the two ends"; the flag mmap-low turns it off for an app). mg_mmap_set_app_high(1) asks for it with
+ * mg_mmap_set_high(1) on any host, 0 for none, -1 as the host and the flag say (the tests).
+ */
+void mg_mmap_set_app_high(int on);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
 void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed);
 void *mg_g_calloc(size_t n, size_t m);

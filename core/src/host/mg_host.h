@@ -131,6 +131,13 @@ MG_HOSTAPI void mg_section_close(mg_section *s);
  * given to mg_section_unmap (which unmaps both kinds). The crash report says it; the shared memory tests count by it.
  */
 MG_HOSTAPI u32 mg_views_kb(void);
+/*
+ * Views of sections and files at the top of what is free (-1: as the host is, at the top on a 32-bit Windows; 0 or 1: as the
+ * core's flag mmap-low or the tests set it), where the app's mappings go (bionic/mg_libc_mem.c, "the two ends"); how many
+ * views were made so.
+ */
+MG_HOSTAPI void mg_views_set_high(int on);
+MG_HOSTAPI u32 mg_views_high_made(void);
 
 /* What the app may use before the OS ends it, and what it uses now; 0 when unknown. */
 MG_HOSTAPI u64 mg_mem_limit(void);

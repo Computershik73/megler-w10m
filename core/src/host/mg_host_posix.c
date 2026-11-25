@@ -72,6 +72,10 @@ static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign
 
 u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
+void mg_views_set_high(int on) { (void)on; }
+
+u32 mg_views_high_made(void) { return 0; }
+
 mg_section *mg_section_create(u64 size)
 {
     mg_section *s;

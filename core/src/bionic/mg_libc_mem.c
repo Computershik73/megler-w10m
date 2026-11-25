@@ -1015,6 +1015,49 @@ static bool lasting_high(void) { return g_high < 0 ? sizeof(void *) == 4 : g_hig
 
 void *mg_mem_reserve_lasting(size_t size) { return lasting_high() ? mg_mem_reserve_high(size) : mg_mem_reserve(size); }
 
+/*
+ * The two ends. What the app maps -- its anonymous mappings of every size, and its views of shared memory and of files
+ * (host/mg_host_win32.c, view_high) -- goes at the top of what is free as well, on a 32-bit host, and the bottom is left to
+ * what the system and the core allocate there: Direct3D's memory, the heaps, the threads' stacks, the Java heap's arenas.
+ * Each end then packs itself, and what is free gathers between them in one stretch.
+ *
+ * At the bottom the two were mixed, and each one's coming and going cut up the other's room. Chrome running Speedometer
+ * (HP Elite x3, 0.1.0.799) took and gave back V8's 256 KB pages some 28000 times in eight minutes, and Chrome's shared
+ * memory between its processes by the hundred, among the textures Direct3D made and freed for its tiles: after four
+ * minutes the process had 280 MB of addresses free in no stretch of more than 12 MB, Direct3D found no room for a 14 MB
+ * buffer of the 1440x2560 screen, Skia lost its context on that and the page was never drawn again; the next renderer had
+ * found no 101 MB for its libchrome.so before that. A process's pages go where pages of its were, among their own kind.
+ *
+ * The images of libraries and the big reservations of pieces are at the top already (above); a process's copy that ends
+ * leaves its range among the app's mappings, which fill it from above, and the next copy goes into the free stretch
+ * between the ends. Under the flag mmap-low the app's mappings and views go where Windows puts them, as before, to
+ * compare. On a 64-bit host nothing changes.
+ */
+static volatile i32 g_app_high = -1;       /* -1: not known yet; 0 or 1 */
+
+void mg_mmap_set_app_high(int on)
+{
+    g_app_high = on < 0 ? -1 : on ? 1 : 0;
+    mg_views_set_high(on);
+}
+
+static bool app_high(void)
+{
+    i32 on = g_app_high;
+    if (on < 0) {
+        on = lasting_high() && !mg_flag("mmap-low") ? 1 : 0;
+        if (!on) mg_views_set_high(0);
+        g_app_high = on;
+    }
+    return on > 0;
+}
+
+/* A reservation of the app's (`app`; Go's runtime's arenas are not, which grow upward from where its hints say) or one that lasts. */
+static void *reserve_app(size_t size, bool lasting, bool app)
+{
+    return lasting || (app && app_high()) ? mg_mem_reserve_lasting(size) : mg_mem_reserve(size);
+}
+
 /* Marks the pages of [offset, offset + size) of a region as the app's or not; both are multiples of a page. */
 static void region_mark(region *r, size_t offset, size_t size, bool on)
 {
@@ -1667,14 +1710,16 @@ static bool go_lined_up(size_t len, int prot, int flags)
  * `size` reserved at an address lined up on `align`: anywhere first (at the top of what is free, for what lasts), to see where
  * there is room, given back and reserved again lined up there.
  */
-static u8 *reserve_lined_up(size_t size, size_t align, bool lasting)
+static u8 *reserve_lined_up(size_t size, size_t align, bool lasting, bool app)
 {
     int tries;
     for (tries = 0; tries < 8; tries++) {
-        u8 *q = (u8 *)(lasting ? mg_mem_reserve_lasting(size + align) : mg_mem_reserve(size + align)), *p;
+        u8 *q = (u8 *)reserve_app(size + align, lasting, app), *p;
         if (!q) return NULL;
         mg_mem_release(q, size + align);
-        p = (u8 *)MG_ALIGN_UP((mg_addr)q, (mg_addr)align);
+        /* (Found at the top of a free stretch, the mapping goes as high in it as it can, against what is above; else as low.) */
+        if (lasting_high() && (lasting || (app && app_high()))) p = (u8 *)MG_ALIGN_DOWN((mg_addr)q + align, (mg_addr)align);
+        else p = (u8 *)MG_ALIGN_UP((mg_addr)q, (mg_addr)align);
         /* (Another thread may have taken it meanwhile: then again.) */
         q = (u8 *)mg_mem_reserve_at(p, size);
         if (q == p) return p;
@@ -1937,6 +1982,9 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         const bool searching = t_answer_refused;
         /* (A big reservation, of pieces, lasts: at the top of what is free on a 32-bit host, see mg_mem_reserve_lasting.) */
         const bool lasting = pieces_wanted(reserve, prot, flags);
+        /* (Go's runtime's own, by the system call's place: they stay where Windows puts them, see reserve_app.) */
+        const mg_addr site = mg_bionic_syscall_site();
+        const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
         size_t align = 0;
         bool pieced = false;
         t_answer_refused = false;
@@ -1947,11 +1995,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 if (p) mg_atomic_add(&g_hints_followed, 1);
             }
             if (!p) align = hint_alignment((const u8 *)addr, reserve);
-            if (!p && align > 65536 && (p = reserve_lined_up(reserve, align, lasting)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
+            if (!p && align > 65536 && (p = reserve_lined_up(reserve, align, lasting, !go)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
             else if (!p) mg_atomic_add(&g_hints_passed, 1);
         }
-        if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false);
-        if (!p) p = (u8 *)(lasting ? mg_mem_reserve_lasting(reserve) : mg_mem_reserve(reserve));
+        if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
+        /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
+        if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;
