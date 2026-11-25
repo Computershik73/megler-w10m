@@ -6122,6 +6122,96 @@ static void test_camera(void)
     mg_java_camera_set_host(NULL);
 }
 
+/* libcamera2ndk's ACameraIdList and ACameraMetadata_const_entry as native code reads them. */
+typedef struct t_camera_ids {
+    int n;
+    const char **ids;
+} t_camera_ids;
+
+typedef struct t_camera_entry {
+    u32 tag;
+    u8 type;
+    u32 count;
+    const void *data;
+} t_camera_entry;
+
+/*
+ * libcamera2ndk's camera manager (drivers/mg_java_camera_ndk.c), called by the names native code binds against, over the
+ * stand-in for the shell's cameras: a list written, empty, with no cameras (it was not written at all when the loader's stub
+ * answered, and T-Bank's libi.so read through it); the ids; each camera's characteristics as libi.so reads them (which way
+ * it faces, the hardware level, not a logical multi-camera) and a few more of each type; what is not there and what is
+ * refused; a copy.
+ */
+static void test_camera_ndk(void)
+{
+    void *(*create)(void) = (void *(*)(void))mg_bionic_find("ACameraManager_create");
+    void (*destroy)(void *) = (void (*)(void *))mg_bionic_find("ACameraManager_delete");
+    int (*id_list)(void *, t_camera_ids **) = (int (*)(void *, t_camera_ids **))mg_bionic_find("ACameraManager_getCameraIdList");
+    void (*delete_list)(t_camera_ids *) = (void (*)(t_camera_ids *))mg_bionic_find("ACameraManager_deleteCameraIdList");
+    int (*chars)(void *, const char *, void **) = (int (*)(void *, const char *, void **))mg_bionic_find("ACameraManager_getCameraCharacteristics");
+    int (*get)(const void *, u32, t_camera_entry *) = (int (*)(const void *, u32, t_camera_entry *))mg_bionic_find("ACameraMetadata_getConstEntry");
+    int (*all_tags)(const void *, i32 *, const u32 **) = (int (*)(const void *, i32 *, const u32 **))mg_bionic_find("ACameraMetadata_getAllTags");
+    void *(*copy)(const void *) = (void *(*)(const void *))mg_bionic_find("ACameraMetadata_copy");
+    void (*md_free)(void *) = (void (*)(void *))mg_bionic_find("ACameraMetadata_free");
+    bool (*multi)(const void *, size_t *, const char *const **) = (bool (*)(const void *, size_t *, const char *const **))mg_bionic_find("ACameraMetadata_isLogicalMultiCamera");
+    t_camera_ids *ids = NULL;
+    t_camera_entry e;
+    void *m, *back = NULL, *front = NULL, *c = NULL;
+    const u32 *tags = NULL;
+    const char *const *phys = NULL;
+    size_t nphys = 7;
+    i32 ntags = 0;
+    say("libcamera2ndk's camera manager over a stand-in for the shell's cameras");
+    CHECK(create && destroy && id_list && delete_list && chars && get && all_tags && copy && md_free && multi);
+    if (!create || !destroy || !id_list || !delete_list || !chars || !get || !all_tags || !copy || !md_free || !multi) return;
+    /* No cameras: a list all the same, of none; no camera "0". */
+    mg_java_camera_set_host(NULL);
+    m = create();
+    CHECK(m != NULL);
+    CHECK(id_list(m, &ids) == 0 && ids && ids->n == 0 && ids->ids);
+    delete_list(ids);
+    CHECK(chars(m, "0", &c) == -10001 && c == NULL);
+    /* The stand-in's two: "0" at the back, "1" at the front. */
+    mg_java_camera_set_host(mg_camera_standin());
+    ids = NULL;
+    CHECK(id_list(m, &ids) == 0 && ids && ids->n == 2 && ids->ids && !strcmp(ids->ids[0], "0") && !strcmp(ids->ids[1], "1"));
+    CHECK(id_list(NULL, &ids) == -10001 && id_list(m, NULL) == -10001);
+    if (ids && ids->n == 2) {
+        CHECK(chars(m, ids->ids[0], &back) == 0 && back);
+        CHECK(chars(m, ids->ids[1], &front) == 0 && front);
+    }
+    delete_list(ids);
+    CHECK(chars(m, "2", &c) == -10001 && chars(m, "01", &c) == -10001 && chars(m, "x", &c) == -10001 && chars(m, NULL, &c) == -10001 && c == NULL);
+    if (back && front) {
+        /* ACAMERA_LENS_FACING (a byte: BACK 1, FRONT 0) and ACAMERA_INFO_SUPPORTED_HARDWARE_LEVEL (LEGACY 2), as libi.so asks. */
+        CHECK(get(back, 0x80005, &e) == 0 && e.tag == 0x80005 && e.type == 0 && e.count == 1 && ((const u8 *)e.data)[0] == 1);
+        CHECK(get(front, 0x80005, &e) == 0 && ((const u8 *)e.data)[0] == 0);
+        CHECK(get(back, 0x150000, &e) == 0 && e.type == 0 && e.count == 1 && ((const u8 *)e.data)[0] == 2);
+        CHECK(!multi(back, &nphys, &phys) && !multi(front, &nphys, &phys) && nphys == 7 && phys == NULL);
+        /* ACAMERA_SENSOR_ORIENTATION (int32), ACAMERA_FLASH_INFO_AVAILABLE, the focus modes, the sensor's size (floats), the
+           exposure step (a rational): the stand-in's back camera focuses and has a light, its front one neither. */
+        CHECK(get(back, 0xE000E, &e) == 0 && e.type == 1 && e.count == 1 && *(const i32 *)e.data == 90);
+        CHECK(get(front, 0xE000E, &e) == 0 && *(const i32 *)e.data == 270);
+        CHECK(get(back, 0x50000, &e) == 0 && ((const u8 *)e.data)[0] == 1 && get(front, 0x50000, &e) == 0 && ((const u8 *)e.data)[0] == 0);
+        CHECK(get(back, 0x10017, &e) == 0 && e.count == 4 && ((const u8 *)e.data)[3] == 4);
+        CHECK(get(front, 0x10017, &e) == 0 && e.count == 1 && ((const u8 *)e.data)[0] == 0);
+        CHECK(get(back, 0xF0005, &e) == 0 && e.type == 2 && e.count == 2 && ((const float *)e.data)[0] == 4.8f && ((const float *)e.data)[1] == 3.6f);
+        CHECK(get(back, 0x10016, &e) == 0 && e.type == 5 && e.count == 1 && ((const i32 *)e.data)[0] == 1 && ((const i32 *)e.data)[1] == 2);
+        /* Not there: a logical camera's physical ids, the stream configurations (an open camera's). Refused: no metadata, no entry. */
+        CHECK(get(back, 0x1A0000, &e) == -10004 && get(back, 0xD000A, &e) == -10004);
+        CHECK(get(NULL, 0x80005, &e) == -10001 && get(back, 0x80005, NULL) == -10001);
+        CHECK(all_tags(back, &ntags, &tags) == 0 && ntags > 20 && tags && tags[0] == 0x80005 && all_tags(back, NULL, &tags) == -10001);
+        c = copy(back);
+        CHECK(c && c != back && get(c, 0x80005, &e) == 0 && ((const u8 *)e.data)[0] == 1 && e.data != NULL);
+        md_free(c);
+        CHECK(copy(NULL) == NULL);
+    }
+    md_free(back);
+    md_free(front);
+    destroy(m);
+    mg_java_camera_set_host(NULL);
+}
+
 /* The battery the core answers for (run/mg_run.h): a full one on mains until one is set, then the one set, made safe to divide by and to read as text. */
 static void test_battery(void)
 {
@@ -7107,9 +7197,24 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_exe_file_walk")(), 0);
     /* System calls by number of code written into anonymous memory and made executable: the core's (32-bit ARM), with the
        flag written-svc. */
-    mg_patch_set_written_svc(true);
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_ALWAYS);
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-    mg_patch_set_written_svc(false);
+#if MG_ARCH_ARM32
+    /* Every shape with written-svc; without a flag only a system call stub's (r7 set just before the svc and just after it),
+       which is what DexProtector's code in T-Bank and Avito has, both calls of t_anon_code_svc too; the others are left as
+       written, to the host (under qemu, Linux); none with no-written-svc. */
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 1);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 1);
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
+    CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 0);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 0);
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
+    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 0);
+#endif
+    mg_patch_set_written_svc(-1);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_calls")(buf), 0);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
@@ -9331,6 +9436,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_media(scratch);
     test_codecs();
     test_camera();
+    test_camera_ndk();
     test_battery();
     test_network();
     test_libc_odds();

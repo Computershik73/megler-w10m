@@ -3028,6 +3028,46 @@ int t_anon_code_svc(void)
 #endif
 }
 
+/*
+ * A Thumb getpid by number written into anonymous memory, made executable and called, in one of three shapes: 0 a stub's,
+ * r7 set just before the svc and again just after it (push {r7, lr}; movs r7, #20; svc 0; pop {r7, pc}); 1 a nop between
+ * the movs and the svc; 2 a nop between the svc and the pop. 1 when the layer answered it (its pid, 4242: the svc was made
+ * a trap), 0 when the host did (under qemu, Linux: left as written), or the negated step that failed. With no flag the core
+ * makes only the first shape a trap, with written-svc all three (arm/mg_patch.c). The code is data here, not a constant: a
+ * small constant array is copied from a literal pool among the library's code, where the loader takes the svc after the
+ * movs for one of the library's own and makes it its trap. 32-bit ARM's alone (-100 elsewhere).
+ */
+static volatile unsigned short t_svc_shapes[3][6] = {
+    { 0xb580, 0x2714, 0xdf00, 0xbd80, 0xbf00, 0xbf00 },
+    { 0xb580, 0x2714, 0xbf00, 0xdf00, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xdf00, 0xbf00, 0xbd80, 0xbf00 },
+};
+
+int t_anon_code_svc_shape(int shape)
+{
+#if defined(__arm__)
+    unsigned short code[6];
+    unsigned char *p;
+    long (*call)(void);
+    long pid;
+    int i;
+    if (shape < 0 || shape > 2) return -1;
+    p = (unsigned char *)mmap(0, 4096, 0, 0x22, -1, 0);
+    if (p == (unsigned char *)-1) return -2;
+    if (mprotect(p, 4096, 3)) return -3;
+    for (i = 0; i < 6; i++) code[i] = t_svc_shapes[shape][i];
+    memcpy(p, code, sizeof(code));
+    if (mprotect(p, 4096, 5)) return -4;
+    call = (long (*)(void))((size_t)p | 1);
+    pid = call();
+    munmap(p, 4096);
+    return pid == getpid() ? 1 : 0;
+#else
+    (void)shape;
+    return -100;
+#endif
+}
+
 #if defined(__x86_64__)
 /*
  * System calls of the library's own: `syscall` with Linux's x86_64 numbers and registers, which the loader leads out of

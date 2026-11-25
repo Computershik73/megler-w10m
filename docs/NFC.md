@@ -271,9 +271,11 @@ of them in its code; none goes through the libc):
 
 Where Megler differed from Android, and what is done:
 - the `svc` of that code went to Windows' own dispatcher, which knows no Linux
-  number (under qemu, to Linux): only with the flag `written-svc` are they the
-  core's (they are rewritten into the core's traps, which the code's own sum
-  in step 5 would see: so not by default);
+  number (under qemu, to Linux): now they are the core's (rewritten into the
+  core's traps, by default where an `svc` has a system call stub's shape, as
+  all 238 of this code's do; the code's own sum in step 5 would see them, but
+  left as written the code ends at step 2 on Windows; the flag `written-svc`
+  was this before);
 - `/proc/self/exe` named `/system/bin/app_process32`, which was no file, and
   maps had no line of it: now the file is the executable's image and maps
   lists it where the image is;

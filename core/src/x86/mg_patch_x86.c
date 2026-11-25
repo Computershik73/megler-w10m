@@ -126,7 +126,7 @@ bool mg_patch_svc_target(mg_addr pc, mg_addr *target) { (void)pc; (void)target; 
 /* (Code an app writes into memory of its own is not walked here: int 0x80 and syscall are told from other bytes only by decoding.) */
 u32 mg_patch_code_written(u8 *p, size_t size) { (void)p; (void)size; return 0; }
 void mg_patch_code_forget(const u8 *p, size_t size) { (void)p; (void)size; }
-void mg_patch_set_written_svc(bool on) { (void)on; }
+void mg_patch_set_written_svc(int mode) { (void)mode; }
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target) { (void)pc; (void)reg; (void)target; return false; }
 
 /*

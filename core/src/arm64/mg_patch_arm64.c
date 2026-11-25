@@ -704,7 +704,7 @@ bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
 /* (Code an app writes into anonymous memory of its own is walked on 32-bit ARM alone, arm/mg_patch.c; not yet here.) */
 u32 mg_patch_code_written(u8 *p, size_t size) { (void)p; (void)size; return 0; }
 void mg_patch_code_forget(const u8 *p, size_t size) { (void)p; (void)size; }
-void mg_patch_set_written_svc(bool on) { (void)on; }
+void mg_patch_set_written_svc(int mode) { (void)mode; }
 
 /* (Every access is rewritten where it is: none is left behind a breakpoint, as some are on 32-bit ARM.) */
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)

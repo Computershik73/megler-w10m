@@ -638,18 +638,38 @@ bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
  * and let go as the app unmaps them (mg_patch_code_forget); a site whose trap the app has written over is no longer one
  * (its bytes are looked at, as a library's are).
  *
- * Only with the flag written-svc (mg_patch_set_written_svc for the tests): the code this changes is the app's, and that
- * protection sums it. Its JNI_OnLoad takes a SipHash of its unpacked code (+0x102f0 to +0x566ec of T-Bank's, where 237 of
- * the 238 sites are) and compares it with the one it was built with, as TikTok Lite's libmetasec_ov.so sums its own: with
- * the traps there the sums would differ, which the protection keeps (read in its code at +0x3abf8; under qemu it stops at
- * an earlier check of its own, so the comparison has not been seen made). A library that sums itself is left as the file
- * has it, its sites at hardware breakpoints (mg_patch_lib_pristine); a phone has six of those, this code 238 sites. So by
- * default such code is left as the app wrote it, and its system calls go where an svc goes on the host (on Windows,
- * Windows' own dispatcher; under qemu, Linux).
+ * The code this changes is the app's, and that protection sums it. Its JNI_OnLoad takes a SipHash of its unpacked code
+ * (+0x102f0 to +0x566ec of T-Bank's, where 237 of the 238 sites are) and compares it with the one it was built with, as
+ * TikTok Lite's libmetasec_ov.so sums its own: with the traps there the sums would differ, which the protection keeps
+ * (read in its code at +0x3abf8; under qemu it stops at an earlier check of its own, so the comparison has not been
+ * seen made). A library that sums itself is left as the file has it, its sites at hardware breakpoints
+ * (mg_patch_lib_pristine); a phone has six of those, this code 238 sites. So it was done only with the flag written-svc
+ * at first, and without it the calls went to Windows. But there no such code gets further than its first calls: Windows
+ * answers each with a status of its own, which the code takes for Linux's answer -- T-Bank's and Mir Pay's read through
+ * the null they then kept for r_debug (0.1.0.778), and Avito's (DexProtector's code, unpacked by libdexprotector.*.so
+ * for its fingerprint library com.avito.security.libfp) took 0xC000001C, STATUS_INVALID_SYSTEM_SERVICE, for an address
+ * and wrote to it (+0x4fdd6 of its 342 KB, a NEON store of its decompressor into what its mmap2 stub answered: the
+ * stub's `cmn r0, #4096` takes only -4095..-1 for an error; the HP Elite x3 on 0.1.0.799, Avito 238.0's code the same
+ * under qemu; on 0.1.0.735 the library had stopped before that, at a /proc/self/exe it could not read, and the app went
+ * on without it). With the flag T-Bank's got as far as under qemu, and the app to its sign-in screen (0.1.0.782 on, the
+ * HP Elite x3); Avito's makes its 11 calls through the core under qemu and goes on. Left as written, such code cannot
+ * work on Windows at all; with the traps it works as on Android, unless it gets to a sum of its own bytes and acts on
+ * it (T-Bank's does not get that far; Avito's library stops before, at a DexFile constructor of Android 10's this
+ * runtime does not have).
+ *
+ * So by default (MG_WRITTEN_SVC_DEFAULT) a site is made a trap where it has a system call stub's shape: r7 set by the
+ * instruction just before the svc and set again by the one just after it -- bionic's stubs (mov ip, r7; ldr r7, =NR;
+ * svc 0; mov r7, ip), a compiler's inline call where r7 is the frame pointer (mov r7, rN; svc 0; mov r7, rM), a stub
+ * that saved r7 with the registers of a six-argument call (mov r7, #NR; svc 0; pop {r4-r7}). Each of T-Bank's 238 sites
+ * (237 Thumb, one ARM) and Avito's 11 ARM ones has it. A JIT's code makes no system call (V8's, whose context register
+ * is r7, calls into the runtime), and data among it that looked like one would need an svc with r7 set on both sides of
+ * it. The flag written-svc makes every site found a trap (MG_WRITTEN_SVC_ALWAYS), and no-written-svc none
+ * (MG_WRITTEN_SVC_NEVER): the code as the app wrote it, its calls where an svc goes on the host (on Windows, Windows'
+ * own dispatcher; under qemu, Linux).
  */
 static volatile i32 g_written_svc = -1;
 
-void mg_patch_set_written_svc(bool on) { g_written_svc = on ? 1 : 0; }
+void mg_patch_set_written_svc(int mode) { g_written_svc = mode; }
 
 static mg_lock g_written_lock = MG_LOCK_INIT;
 static mg_addr *g_written;             /* the sites' addresses, ascending; bit 0 set for a Thumb one */
@@ -742,6 +762,37 @@ static bool a_svc_numbered(const u8 *seg, size_t i)
     return false;
 }
 
+/* What is at p + i: 1 a Thumb svc that makes a system call, 2 an ARM one, 0 neither. */
+static int written_site(const u8 *p, size_t size, size_t i)
+{
+    if (mg_rd16(p + i) == 0xDF00 && t_svc_numbered(p, i)) return 1;
+    if (!(((mg_addr)p + i) & 3) && i + 4 <= size && mg_rd32(p + i) == 0xEF000000u && a_svc_numbered(p, i)) return 2;
+    return 0;
+}
+
+/* ARM instructions that load r7 from memory with others (ldm/pop with r7 in the list). */
+static bool a_loads_r7(u32 w) { return (w & 0x0E100000u) == 0x08100000u && (w & 0x80u); }
+
+/*
+ * Whether the system call at p + i (`site`: 1 Thumb, 2 ARM) has a stub's shape: r7 set by the instruction just before it
+ * and by the one just after it (mg_patch_code_written says why). Thumb after: mov r7, rN; movs r7, #n; ldr r7, [pc]; ldr r7,
+ * [sp, #n]; pop with r7; and their 32-bit forms.
+ */
+static bool written_stub_shape(const u8 *p, size_t size, size_t i, int site)
+{
+    if (site == 1) {
+        u16 b1 = mg_rd16(p + i - 2), b2 = i >= 4 ? mg_rd16(p + i - 4) : 0, a1, a2;
+        bool before = (t16_sets_r7(b1) && !is_t32_first(b2)) || (i >= 4 && is_t32_first(b2) && t32_sets_r7(b2, b1));
+        if (!before || i + 4 > size) return false;
+        a1 = mg_rd16(p + i + 2);
+        a2 = i + 6 <= size ? mg_rd16(p + i + 4) : 0;
+        return t16_sets_r7(a1) || (a1 & 0xFF00) == 0x9F00 || (a1 & 0xFE80) == 0xBC80 || t32_sets_r7(a1, a2) ||
+               (a1 == 0xE8BD && (a2 & 0x80)) || (a1 == 0xF85D && (a2 & 0xF000) == 0x7000);
+    }
+    if (i < 4 || i + 8 > size || !a_sets_r7(mg_rd32(p + i - 4))) return false;
+    return a_sets_r7(mg_rd32(p + i + 4)) || a_loads_r7(mg_rd32(p + i + 4));
+}
+
 u32 mg_patch_code_written(u8 *p, size_t size)
 {
     static volatile i32 said;
@@ -749,18 +800,25 @@ u32 mg_patch_code_written(u8 *p, size_t size)
     u8 *writable = NULL;
     bool diag;
     size_t i;
-    if (g_written_svc < 0) g_written_svc = mg_flag("written-svc") ? 1 : 0;
-    if (g_written_svc <= 0 || !p || size < 4) return 0;
+    if (g_written_svc < 0)
+        g_written_svc = mg_flag("written-svc")      ? MG_WRITTEN_SVC_ALWAYS
+                        : mg_flag("no-written-svc") ? MG_WRITTEN_SVC_NEVER
+                                                    : MG_WRITTEN_SVC_DEFAULT;
+    if (g_written_svc == MG_WRITTEN_SVC_NEVER || !p || size < 4) return 0;
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
     diag = g_trap_svc > 0;
     mg_lock_acquire(&g_written_lock);
     written_drop(p, size, false);
     for (i = 2; i + 2 <= size; i += 2) {
-        bool thumb = mg_rd16(p + i) == 0xDF00 && t_svc_numbered(p, i);
-        bool arm = !thumb && !(((mg_addr)p + i) & 3) && i + 4 <= size && mg_rd32(p + i) == 0xEF000000u && a_svc_numbered(p, i);
+        int site = written_site(p, size, i);
+        bool thumb = site == 1, arm = site == 2;
         u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)(p + i), (mg_addr)MG_PAGE);
         bool kept;
-        if (!thumb && !arm) continue;
+        if (!site) continue;
+        if (g_written_svc == MG_WRITTEN_SVC_DEFAULT && !written_stub_shape(p, size, i, site)) {
+            if (arm) i += 2;
+            continue;
+        }
         /* (The caller makes the pages executable after this: until then they may be written.) */
         if (page != writable) {
             mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
@@ -777,7 +835,8 @@ u32 mg_patch_code_written(u8 *p, size_t size)
     mg_lock_release(&g_written_lock);
     if (svc && mg_atomic_add(&said, 1) <= 16)
         mg_info("mprotect: code the app wrote at %p (%u KB) made executable: %u system calls of its own by svc made traps the core "
-                "answers%s", (void *)p, (unsigned)(size >> 10), (unsigned)svc, diag ? " (trap-svc: not done)" : "");
+                "answers%s%s", (void *)p, (unsigned)(size >> 10), (unsigned)svc,
+                g_written_svc == MG_WRITTEN_SVC_ALWAYS ? " (the flag written-svc)" : "", diag ? " (trap-svc: not done)" : "");
     if (failed) mg_err("mprotect: %u system calls of code the app wrote could not be kept: they will fault", (unsigned)failed);
     return svc;
 }

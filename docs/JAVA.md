@@ -10603,6 +10603,27 @@ image to Huawei's ScanKit), is over the same natives:
   the red top left and white bottom right in YUV), the strides, and each
   image's timestamp among the results' `SENSOR_TIMESTAMP`s; closed.
 
+Native code's camera2, `libcamera2ndk.so` (`drivers/mg_java_camera_ndk.c`),
+has the camera manager and the cameras' characteristics over the same
+cameras: `ACameraManager_create` and `_delete`, `_getCameraIdList` (the same
+ids, an empty list where there is no camera) and `_deleteCameraIdList`,
+`_getCameraCharacteristics`, and `ACameraMetadata_getConstEntry`,
+`_getAllTags`, `_copy`, `_free` and `_isLogicalMultiCamera` (false). The
+characteristics are `MeglerCameras`' for what a camera says without being
+opened -- facing, orientation, hardware level LEGACY, BACKWARD_COMPATIBLE,
+the focus modes, the flash, and the fixed values beside them -- and leave out
+what only an open camera says (sizes, frame rates, the stream map): Android
+answers characteristics with no camera opened, and opening one here asks
+Windows for it. Before, none of these names was there and a call fell to
+the loader's stub, which answers 0: T-Bank's `libi.so` (8.7.0, its
+`+0x13ce5c` on a thread of its own) took that 0 for `ACAMERA_OK`, read the
+id list nothing had written, and ended the app reading through null at
+`+0x13cf98` (HP Elite x3, 0.1.0.799, twice on 2026-11-25). **Not done:** opening a
+camera from native code (`ACameraManager_openCamera`, `ACameraDevice_*`,
+capture sessions) and the availability callbacks; those names are still
+the loader's stub. Tested by the core's `test_camera_ndk` over the
+stand-in's two cameras.
+
 The shell's side is `player/CameraHost.cpp`, over Windows.Media.Capture
 (docs/ARCHITECTURE.md, "Cameras"): the cameras found as media frame source
 groups, opened on the UI thread where Windows asks the user the first time,
