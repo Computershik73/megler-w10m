@@ -1766,26 +1766,35 @@ void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed)
     if (passed) *passed = (u32)g_hints_passed;
 }
 
-static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, bool searching)
+static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, bool searching, mg_addr caller)
 {
     static int every = -1;
     region *r;
     bool next_to = false;
-    mg_addr site;
+    mg_addr site, from;
     if (sizeof(void *) != 4 || searching) return true;
-    /* (Only a reservation, anonymous and with no access, as Chromium makes them: LuaJIT maps its code readable and writable at
-       addresses it picks near its own, which its jumps reach, and gives up its compiler where it is answered elsewhere.) */
-    if ((prot & 7) || !(flags & G_MAP_ANONYMOUS) || (flags & G_MAP_SHARED)) return true;
+    if (!(flags & G_MAP_ANONYMOUS) || (flags & G_MAP_SHARED)) return true;
     if (every < 0) every = mg_flag("mmap-follow-hints") ? 1 : 0;
     if (every) return true;
-    /* (Go's runtime by number: its heap's next arena at the hint past what it has, as before; see go_lined_up.) */
     site = mg_bionic_syscall_site();
     if (site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)))) return true;
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r && !next_to; r = r->next) next_to = r->base + r->size == addr || addr + reserve == r->base;
     mg_lock_release(&g_region_lock);
     return next_to;
+    /* (Go's runtime by number: its heap's next arena at the hint past what it has, as before; see go_lined_up.) */
 }
+    /*
+     * A mapping with access, where it is near the code that asks for it: LuaJIT maps its code readable and writable at
+     * addresses it picks near its own, which its jumps reach (32 MB either way on ARM), and gives up its compiler where it
+     * is answered elsewhere. Chromium's V8 and Oilpan ask for their pages readable and writable at random addresses too,
+     * all over the gigabyte, and were followed there as LuaJIT was: at Chrome's start (HP Elite x3, 0.1.0.801) single
+     * pages of 256 KB stood every 10 to 70 MB over the 480 MB free in the middle, the next renderer found no 101 MB for its
+     * libchrome.so with 658 MB free, and Direct3D no 32 MB for its heap's next block, on which every allocation of the
+     * GPU's failed. Away from its caller's code such a mapping goes as a reservation does (next to the app's own, or lined up).
+     */
+    from = site ? (mg_addr)MG_CODE_ADDR(site) : caller;
+    if ((prot & 7) && from && ((mg_addr)addr > from ? (mg_addr)addr - from : from - (mg_addr)addr) < (32u << 20)) return true;
 
 /* How an address not followed asks for its mapping to be lined up: on its lowest bit set, from 64 KB up to `reserve` and 2 MB. */
 static size_t hint_alignment(const u8 *addr, size_t reserve)
@@ -1990,7 +1999,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         t_answer_refused = false;
         p = NULL;
         if (addr && !((mg_addr)addr & 0xFFFF)) {
-            if (hint_followed((const u8 *)addr, reserve, prot, flags, searching)) {
+            if (hint_followed((const u8 *)addr, reserve, prot, flags, searching, caller)) {
                 p = (u8 *)mg_mem_reserve_at(addr, reserve);
                 if (p) mg_atomic_add(&g_hints_followed, 1);
             }

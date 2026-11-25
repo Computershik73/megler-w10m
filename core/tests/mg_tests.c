@@ -2093,6 +2093,43 @@ static void test_mmap_two_ends(void)
 }
 
 /*
+ * An address asked for with access, on a 32-bit host (bionic/mg_libc_mem.c, hint_followed): followed near the code that asks
+ * (LuaJIT's machine code, which its jumps must reach), not far from it (V8's and Oilpan's pages at random addresses, which
+ * cut up the middle of Chrome's addresses). Where the range asked for is not free there is nothing to see, and nothing is
+ * checked. A 64-bit host follows every address.
+ */
+static void test_mmap_hint_near(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20, SIZE = 256 << 10, MB = 1 << 20 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    const mg_addr code = (mg_addr)(void *)test_mmap_hint_near & ~(mg_addr)(SIZE - 1);
+    u8 *near_hint = (u8 *)(code + 8 * MB), *far_hint = (u8 *)(code >= 0x40000000u ? code - 0x30000000u : code + 0x30000000u), *p, *q;
+    bool near_free, far_free;
+    say("mmap: an address asked for with access is followed near the caller's code, not far from it");
+    CHECK(mmap_ && munmap_);
+    if (!mmap_ || !munmap_) return;
+    q = (u8 *)mg_mem_reserve_at(near_hint, SIZE);
+    near_free = q == near_hint;
+    if (q) mg_mem_release(q, SIZE);
+    q = (u8 *)mg_mem_reserve_at(far_hint, SIZE);
+    far_free = q == far_hint;
+    if (q) mg_mem_release(q, SIZE);
+    p = (u8 *)mmap_(near_hint, SIZE, RW, PRIVATE | ANONYMOUS, -1, 0);
+    q = (u8 *)mmap_(far_hint, SIZE, RW, PRIVATE | ANONYMOUS, -1, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1);
+    if (near_free) CHECK(p == near_hint);
+    if (far_free && sizeof(void *) == 4) CHECK(q != far_hint);
+    if (far_free && sizeof(void *) != 4) CHECK(q == far_hint);
+    say("  near the code (%p, %s): at %p; far from it (%p, %s): at %p", (void *)near_hint, near_free ? "free" : "taken", (void *)p,
+        (void *)far_hint, far_free ? "free" : "taken", (void *)q);
+    if (p && p != (u8 *)(mg_addr)-1) CHECK(munmap_(p, SIZE) == 0);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, SIZE) == 0);
+}
+
+/*
  * A file mapped read-only and shared is a view of the file (bionic/mg_libc_mem.c, mg_fd_file_map): its bytes from a
  * page's offset, none of it memory of the process's own (on Windows, where that is said); a mapping that reaches past the
  * file's end is a copy, zero past it, as before; unmapped like any other.
@@ -9308,6 +9345,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_rename_dir_in_use(scratch);
     test_chromium_oom_report();
     test_shm_views();
+    test_mmap_hint_near();
     test_free_stretches();
     test_input();
     test_looper_wake();
