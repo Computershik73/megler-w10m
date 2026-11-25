@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <share.h>
 #include <string.h>
+#include <malloc.h>
 #include <d3dkmthk.h>
 
 #include "fd_kmt.h"
@@ -75,6 +76,7 @@
 
 #define KMT_DECL(name) static NTSTATUS(APIENTRY *p##name)(void *);
 KMT_FUNCS(KMT_DECL)
+static NTSTATUS(APIENTRY *pD3DKMTQueryVideoMemoryInfo)(void *);
 #undef KMT_DECL
 
 static int g_debug = -1;
@@ -147,6 +149,9 @@ load_kmt(void)
    }
    KMT_FUNCS(KMT_LOAD)
 #undef KMT_LOAD
+   /* Tuy chon (chi de ghi log khi cap phat loi). */
+   pD3DKMTQueryVideoMemoryInfo =
+      (NTSTATUS(APIENTRY *)(void *))GetProcAddress(gdi, "D3DKMTQueryVideoMemoryInfo");
    loaded = 1;
    return 0;
 }
@@ -175,6 +180,53 @@ static volatile LONG st_cnt[ST_N];
 static volatile LONG64 st_ticks[ST_N];
 static LONG64 st_last;
 static FILE *st_log;
+static CRITICAL_SECTION st_log_lock;
+/* Khoa rieng cho danh sach callback: callback cua Mesa lay khoa cua Mesa
+ * (ir3), con thread Mesa co the dang cho st_log_lock -> khong duoc giu
+ * st_log_lock khi goi callback.
+ */
+static CRITICAL_SECTION stats_cb_lock;
+static char st_log_path[MAX_PATH];
+static INIT_ONCE st_log_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK
+st_log_init(PINIT_ONCE o, void *p, void **c)
+{
+   (void)o; (void)p; (void)c;
+   InitializeCriticalSection(&st_log_lock);
+   InitializeCriticalSection(&stats_cb_lock);
+   return TRUE;
+}
+
+/* Goi khi giu st_log_lock. */
+static bool
+st_log_open(void)
+{
+   if (!st_log) {
+      char path[MAX_PATH];
+      DWORD n = GetTempPathA(MAX_PATH, path);
+      if (n && n < MAX_PATH - 16) {
+         strcat_s(path, MAX_PATH, "fdkmt.log");
+         strcpy_s(st_log_path, MAX_PATH, path);
+         /* Ghi noi: giu log cua lan chay truoc (vd tien trinh chet vi het
+          * bo nho); moi lan chay bat dau bang dong "--- pid N, <gio> ---".
+          */
+         st_log = _fsopen(path, "a", _SH_DENYNO);
+         /* Khong dem: moi fprintf xuong OS ngay, khong mat dong cuoi khi
+          * tien trinh chet vi het bo nho (fflush sau moi dong van giu).
+          */
+         if (st_log) {
+            setvbuf(st_log, NULL, _IONBF, 0);
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            fprintf(st_log, "--- pid %lu, %04u-%02u-%02u %02u:%02u:%02u ---\n",
+                    (unsigned long)GetCurrentProcessId(), t.wYear, t.wMonth,
+                    t.wDay, t.wHour, t.wMinute, t.wSecond);
+         }
+      }
+   }
+   return st_log != NULL;
+}
 
 /* Megler: the statistics are kept and written only where MESA_LOG_DIR names
  * a folder for them, as the driver's other log files are (Megler's patch
@@ -209,14 +261,12 @@ st_add(int i, LARGE_INTEGER t0)
    if (t1.QuadPart - st_last < 2 * f.QuadPart)
       return;
    st_last = t1.QuadPart;
-   if (!st_log) {
-      char path[MAX_PATH];
-      int n = snprintf(path, sizeof(path), "%s\\fdkmt.log", dir);
-      if (n > 0 && n < (int)sizeof(path))
-         st_log = _fsopen(path, "w", _SH_DENYNO);
-   }
-   if (!st_log)
+   InitOnceExecuteOnce(&st_log_once, st_log_init, NULL, NULL);
+   EnterCriticalSection(&st_log_lock);
+   if (!st_log_open()) {
+      LeaveCriticalSection(&st_log_lock);
       return;
+   }
    fprintf(st_log, "2s:");
    for (int k = 0; k < ST_N; k++) {
       LONG c = InterlockedExchange(&st_cnt[k], 0);
@@ -225,6 +275,19 @@ st_add(int i, LARGE_INTEGER t0)
    }
    fprintf(st_log, "\n");
    fflush(st_log);
+   LeaveCriticalSection(&st_log_lock);
+}
+
+static void
+st_log_line(const char *line)
+{
+   InitOnceExecuteOnce(&st_log_once, st_log_init, NULL, NULL);
+   EnterCriticalSection(&st_log_lock);
+   if (st_log_open()) {
+      fputs(line, st_log);
+      fflush(st_log);
+   }
+   LeaveCriticalSection(&st_log_lock);
 }
 
 struct kmt_bo {
@@ -274,6 +337,12 @@ struct fd_kmt {
     */
    struct { uint32_t handle; uint64_t iova, size; uint8_t *map; uint32_t fence; } one[4];
    unsigned one_next;
+
+   /* Thong ke bo nho dinh ky (FDKMT_MEMSTATS_S, mac dinh 10 s; 0 = tat). */
+   HANDLE mem_thread, mem_stop;
+   volatile LONG nr_unmaps;   /* so lan fd_kmt_bo_unmap thanh cong */
+   volatile LONG nr_alloc_fails;
+   volatile LONG last_fail_status;
 };
 
 static struct kmt_bo *
@@ -321,6 +390,7 @@ wait_paging(struct fd_kmt *k, UINT64 value)
 /* ------------------------------------------------------------------ */
 
 static void kmt_bo_destroy(struct fd_kmt *k, struct kmt_bo *b);
+static void mem_stats_start(struct fd_kmt *k);
 
 /* Lay so SoC tu ten UMD (vd "qcdx11um8996.dll" -> "8996"), tra gpu_table.c.
  * FDKMT_SOC=xxxx ep SoC (thu GPU chua co trong bang / debug).
@@ -497,6 +567,16 @@ fd_kmt_open(struct fd_kmt **out_kmt)
        k->paging_queue, k->fence, (unsigned long long)k->fence_gpu,
        k->priv_size);
 
+   {
+      char line[MAX_PATH + 160];
+      /* Ghi ngay luc mo: tao file log va cho biet ban build dang chay. */
+      st_log_line("");
+      snprintf(line, sizeof(line), "fdkmt open: build %s %s, soc %s, log %s\n",
+               __DATE__, __TIME__, k->soc, st_log_path);
+      OutputDebugStringA(line);
+      st_log_line(line);
+   }
+   mem_stats_start(k);
    *out_kmt = k;
    return 0;
 
@@ -510,6 +590,14 @@ fd_kmt_close(struct fd_kmt *k)
 {
    if (!k)
       return;
+
+   if (k->mem_thread) {
+      SetEvent(k->mem_stop);
+      WaitForSingleObject(k->mem_thread, INFINITE);
+      CloseHandle(k->mem_thread);
+   }
+   if (k->mem_stop)
+      CloseHandle(k->mem_stop);
 
    while (k->nr_bos)
       fd_kmt_bo_free(k, k->bos[k->nr_bos - 1].handle);
@@ -583,7 +671,6 @@ cache_max(void)
 }
 
 static int kmt_bo_map_i(struct fd_kmt *k, uint32_t handle, void **out_ptr);
-static void kmt_bo_unmap_i(struct fd_kmt *k, uint32_t handle);
 
 /* Lay BO cung kich thuoc/co tu cache; xoa 0 noi dung (Mesa co the gia dinh
  * BO moi = 0 nhu GEM). Tra true neu dung lai duoc.
@@ -613,11 +700,12 @@ kmt_bo_reuse(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
       LeaveCriticalSection(&k->lock);
 
       void *ptr = NULL;
-      if (kmt_bo_map_i(k, bo.handle, &ptr) == 0 && ptr) {
+      if (kmt_bo_map_i(k, bo.handle, &ptr) == 0 && ptr)
          memset(ptr, 0, (size_t)bo.size);
-         /* Megler: no view kept for it: Mesa maps it again if it needs to. */
-         kmt_bo_unmap_i(k, bo.handle);
-      }
+      /* Mesa tao fd_bo moi (map = NULL) va tu map khi can: khong giu Lock2
+       * ngam (ton khong gian dia chi, Mesa khong biet de unmap).
+       */
+      fd_kmt_bo_unmap(k, bo.handle);
       *out_handle = bo.handle;
       *out_iova = bo.iova;
       return true;
@@ -626,15 +714,20 @@ kmt_bo_reuse(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    return false;
 }
 
-static int
+/* Tao allocation moi: CreateAllocation2 + MakeResident + MapGpuVirtualAddress.
+ * Tra NTSTATUS (0 = OK); *stage = buoc bi loi.
+ */
+static NTSTATUS
 kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
-              uint32_t *out_handle, uint64_t *out_iova)
+              uint32_t *out_handle, uint64_t *out_iova, const char **stage)
 {
    NTSTATUS st;
    const struct fdkmt_kmd_ops *kmd = k->gpu->kmd;
+
    uint32_t priv[256];
+   *stage = "privdata";
    if (kmd->alloc_privdata_max > sizeof(priv))
-      return -EINVAL;
+      return (NTSTATUS)0xC000000D;
    unsigned priv_bytes = kmd->alloc_privdata(priv, bytes, kflags);
 
    D3DDDI_ALLOCATIONINFO2 ai = { 0 };
@@ -645,17 +738,19 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    ca.hDevice = k->device;
    ca.NumAllocations = 1;
    ca.pAllocationInfo2 = &ai;
+   *stage = "CreateAllocation2";
    st = pD3DKMTCreateAllocation2(&ca);
    if (st) {
       err("CreateAllocation2 of %llu bytes failed: 0x%08lx\n", (unsigned long long)bytes,
           (unsigned long)st);
-      return st_to_errno(st);
+      return st;
    }
 
    D3DDDI_MAKERESIDENT mr = { 0 };
    mr.hPagingQueue = k->paging_queue;
    mr.NumAllocations = 1;
    mr.AllocationList = &ai.hAllocation;
+   *stage = "MakeResident";
    st = pD3DKMTMakeResident(&mr);
    if (st == STATUS_PENDING)
       st = wait_paging(k, mr.PagingFenceValue) ? (NTSTATUS)0xC0000102 : 0;
@@ -670,6 +765,7 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    map.hAllocation = ai.hAllocation;
    map.SizeInPages = (D3DGPU_SIZE_T)(bytes / 4096);
    map.Protection.Write = 1;
+   *stage = "MapGpuVirtualAddress";
    st = pD3DKMTMapGpuVirtualAddress(&map);
    if (st == STATUS_PENDING)
       st = wait_paging(k, map.PagingFenceValue) ? (NTSTATUS)0xC0000102 : 0;
@@ -679,6 +775,7 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
       goto fail_alloc;
    }
 
+   *stage = "bo-table";
    EnterCriticalSection(&k->lock);
    if (k->nr_bos == k->max_bos) {
       unsigned n = k->max_bos ? k->max_bos * 2 : 64;
@@ -704,26 +801,27 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    *out_iova = map.VirtualAddress;
    return 0;
 
-fail_alloc: {
+fail_alloc:
+   if (!st)
+      st = (NTSTATUS)0xC0000017;   /* realloc bang BO loi */
+   {
       D3DKMT_DESTROYALLOCATION2 da = { 0 };
       da.hDevice = k->device;
       da.phAllocationList = &ai.hAllocation;
       da.AllocationCount = 1;
       pD3DKMTDestroyAllocation2(&da);
    }
-   return st ? st_to_errno(st) : -ENOMEM;
+   return st;
 }
 
-/* Megler: the cache's BOs given back to the kernel, their memory and their
- * GPU addresses with them: when an allocation fails. How many and their bytes.
- */
-static unsigned
-kmt_cache_trim(struct fd_kmt *k, uint64_t *bytes)
+/* Giai phong toan bo cache BO (con resident + map VA). Tra so byte. */
+static uint64_t
+kmt_bo_cache_purge(struct fd_kmt *k)
 {
    EnterCriticalSection(&k->lock);
    struct kmt_bo *list = k->free_bos;
    unsigned n = k->nr_free;
-   *bytes = k->free_bytes;
+   uint64_t bytes = k->free_bytes;
    k->free_bos = NULL;
    k->nr_free = k->max_free = 0;
    k->free_bytes = 0;
@@ -731,7 +829,74 @@ kmt_cache_trim(struct fd_kmt *k, uint64_t *bytes)
    for (unsigned i = 0; i < n; i++)
       kmt_bo_destroy(k, &list[i]);
    free(list);
-   return n;
+   return bytes;
+}
+
+/* Ghi vao fdkmt.log ly do cap phat that bai + ngan sach bo nho video. */
+static void
+log_alloc_failure(struct fd_kmt *k, uint64_t bytes, const char *stage,
+                  NTSTATUS st, const char *what)
+{
+   struct fd_kmt_mem_stats s;
+   char line[768];
+   const double M = 1.0 / (1024 * 1024);
+   int n;
+
+   /* Khong duyet heap (cham, khoa heap) o day: chi phan BO. */
+   memset(&s, 0, sizeof(s));
+   EnterCriticalSection(&k->lock);
+   for (unsigned i = 0; i < k->nr_bos; i++) {
+      s.live_count++;
+      s.live_bytes += k->bos[i].size;
+      if (k->bos[i].map)
+         s.mapped_bytes += k->bos[i].size;
+   }
+   s.cache_count = k->nr_free;
+   s.cache_bytes = k->free_bytes;
+   LeaveCriticalSection(&k->lock);
+
+   n = snprintf(line, sizeof(line),
+                "fdkmt alloc FAIL %s: %llu B (%.2fMB) %s NTSTATUS 0x%08lx | bo %u/%.2fMB "
+                "map %.2fMB cache %u/%.2fMB",
+                what, (unsigned long long)bytes, bytes * M, stage,
+                (unsigned long)st, s.live_count, s.live_bytes * M,
+                s.mapped_bytes * M, s.cache_count, s.cache_bytes * M);
+
+   if (pD3DKMTQueryVideoMemoryInfo) {
+      static const char *grp[2] = { "local", "nonlocal" };
+      for (int g = 0; g < 2 && n > 0 && n < (int)sizeof(line); g++) {
+         D3DKMT_QUERYVIDEOMEMORYINFO q = { 0 };
+         q.hProcess = NULL;   /* tien trinh hien tai */
+         q.hAdapter = k->adapter;
+         q.MemorySegmentGroup = (D3DKMT_MEMORY_SEGMENT_GROUP)g;
+         NTSTATUS qs = pD3DKMTQueryVideoMemoryInfo(&q);
+         if (qs)
+            n += snprintf(line + n, sizeof(line) - n, " | %s: query 0x%08lx",
+                          grp[g], (unsigned long)qs);
+         else
+            n += snprintf(line + n, sizeof(line) - n,
+                          " | %s budget %.1fMB usage %.1fMB reserve %.1fMB avail %.1fMB",
+                          grp[g], q.Budget * M, q.CurrentUsage * M,
+                          q.CurrentReservation * M, q.AvailableForReservation * M);
+      }
+   }
+
+   MEMORYSTATUSEX ms = { sizeof(ms) };
+   if (GlobalMemoryStatusEx(&ms) && n > 0 && n < (int)sizeof(line))
+      n += snprintf(line + n, sizeof(line) - n,
+                    " | phys avail %.1fMB commit avail %.1fMB/%.1fMB va avail %.1fMB",
+                    ms.ullAvailPhys * M, ms.ullAvailPageFile * M,
+                    ms.ullTotalPageFile * M, ms.ullAvailVirtual * M);
+
+   if (n > 0 && n < (int)sizeof(line) - 2) {
+      line[n] = '\n';
+      line[n + 1] = 0;
+   } else {
+      line[sizeof(line) - 2] = '\n';
+      line[sizeof(line) - 1] = 0;
+   }
+   OutputDebugStringA(line);
+   st_log_line(line);
 }
 
 static int
@@ -748,35 +913,31 @@ kmt_bo_alloc_i(struct fd_kmt *k, uint64_t size, uint32_t flags,
    if (kmt_bo_reuse(k, bytes, kflags, out_handle, out_iova))
       return 0;
 
-   int ret = kmt_bo_create(k, bytes, kflags, out_handle, out_iova);
-   if (ret) {
-      /* Megler: what the cache holds goes back, and once more. */
-      uint64_t freed = 0;
-      unsigned n = kmt_cache_trim(k, &freed);
-      if (n) {
-         err("%u cached BOs (%llu KB) given back to the kernel; asking once more\n", n,
-             (unsigned long long)(freed >> 10));
-         ret = kmt_bo_create(k, bytes, kflags, out_handle, out_iova);
+   const char *stage = "";
+   NTSTATUS st = kmt_bo_create(k, bytes, kflags, out_handle, out_iova, &stage);
+   if (!st)
+      return 0;
+
+   /* Het bo nho: tra cache BO (van resident) cho KMD roi thu lai mot lan. */
+   log_alloc_failure(k, bytes, stage, st, "first");
+   uint64_t freed = kmt_bo_cache_purge(k);
+   if (freed) {
+      st = kmt_bo_create(k, bytes, kflags, out_handle, out_iova, &stage);
+      if (!st) {
+         char line[128];
+         snprintf(line, sizeof(line),
+                  "fdkmt alloc retry OK sau khi xa cache %.2fMB\n",
+                  freed / (1024.0 * 1024.0));
+         st_log_line(line);
+         return 0;
       }
+      log_alloc_failure(k, bytes, stage, st, "retry");
    }
-   if (ret) {
-      /* What the device holds, for the reason: its memory, and the part of
-       * it the CPU has a view of (each view takes its size in addresses).
-       */
-      uint64_t held = 0, viewed = 0;
-      EnterCriticalSection(&k->lock);
-      unsigned live = k->nr_bos;
-      for (unsigned i = 0; i < live; i++) {
-         held += k->bos[i].size;
-         if (k->bos[i].map)
-            viewed += k->bos[i].size;
-      }
-      LeaveCriticalSection(&k->lock);
-      err("no BO of %llu bytes (%d): the device holds %u BOs of %llu MB, %llu MB of "
-          "them viewed by the CPU\n", (unsigned long long)bytes, ret, live,
-          (unsigned long long)(held >> 20), (unsigned long long)(viewed >> 20));
-   }
-   return ret;
+   InterlockedIncrement(&k->nr_alloc_fails);
+   InterlockedExchange(&k->last_fail_status, (LONG)st);
+   *out_handle = 0;
+   *out_iova = 0;
+   return st_to_errno(st);
 }
 
 static void
@@ -820,8 +981,8 @@ kmt_bo_free_i(struct fd_kmt *k, uint32_t handle)
             D3DKMT_UNLOCK2 ul = { 0 };
             ul.hDevice = k->device;
             ul.hAllocation = b.handle;
-            pD3DKMTUnlock2(&ul);
-            b.map = NULL;
+            if (pD3DKMTUnlock2(&ul) == 0)
+               b.map = NULL;
          }
          k->free_bos[k->nr_free++] = b;
          k->free_bytes += b.size;
@@ -1057,22 +1218,191 @@ kmt_bo_map_i(struct fd_kmt *k, uint32_t handle, void **out_ptr)
    return 0;
 }
 
-/* Megler: the CPU's view of a BO given up (Unlock2), for a BO no one maps
- * now: on a 32-bit process each view takes its size in addresses.
- */
+/* ------------------------------------------------------------------ */
+/* Thong ke bo nho dinh ky                                            */
+/* ------------------------------------------------------------------ */
+
+void
+fd_kmt_get_mem_stats(struct fd_kmt *k, struct fd_kmt_mem_stats *s)
+{
+   memset(s, 0, sizeof(*s));
+   EnterCriticalSection(&k->lock);
+   for (unsigned i = 0; i < k->nr_bos; i++) {
+      const struct kmt_bo *b = &k->bos[i];
+      s->live_count++;
+      s->live_bytes += b->size;
+      if (b->map) {
+         s->mapped_count++;
+         s->mapped_bytes += b->size;
+      }
+      if (b->resource) {
+         s->imported_count++;
+         s->imported_bytes += b->size;
+      }
+   }
+   for (unsigned i = 0; i < k->nr_free; i++) {
+      const struct kmt_bo *b = &k->free_bos[i];
+      s->cache_count++;
+      s->cache_bytes += b->size;
+      if (b->map)
+         s->cache_mapped_bytes += b->size;
+   }
+   s->cache_limit = cache_max();
+   s->unmaps = (uint32_t)k->nr_unmaps;
+   s->alloc_fails = (uint32_t)k->nr_alloc_fails;
+   s->last_fail_status = (uint32_t)k->last_fail_status;
+   LeaveCriticalSection(&k->lock);
+
+   /* Heap CRT cua module chua loi (libgallium_wgl.dll, /MT). UCRT dat heap
+    * CRT = heap process nen so nay gom ca cap phat cua module khac trong
+    * process. _heapwalk khoa heap luc duyet: chi goi tu thread thong ke.
+    */
+   static int walk = -1;
+   if (walk < 0) {
+      const char *e = getenv("FDKMT_HEAPWALK");
+      walk = !(e && *e == '0');
+   }
+   if (!walk)
+      return;
+
+   /* HeapWalk khong khoa thi co the hong/lap mai khi thread khac cap phat:
+    * khoa ca heap (moi malloc trong process cho) va do thoi gian.
+    */
+   LARGE_INTEGER t0, t1, f;
+   QueryPerformanceCounter(&t0);
+   HANDLE heap = GetProcessHeap();
+   if (HeapLock(heap)) {
+      PROCESS_HEAP_ENTRY e;
+      memset(&e, 0, sizeof(e));
+      while (HeapWalk(heap, &e)) {
+         if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) {
+            s->heap_used_count++;
+            s->heap_used_bytes += e.cbData;
+         } else if (!(e.wFlags & (PROCESS_HEAP_REGION |
+                                  PROCESS_HEAP_UNCOMMITTED_RANGE))) {
+            s->heap_free_bytes += e.cbData;
+         }
+      }
+      s->heap_ok = GetLastError() == ERROR_NO_MORE_ITEMS;
+      HeapUnlock(heap);
+   }
+   QueryPerformanceCounter(&t1);
+   QueryPerformanceFrequency(&f);
+   s->heap_walk_ms = (uint32_t)((t1.QuadPart - t0.QuadPart) * 1000 / f.QuadPart);
+}
+
+static struct { fd_kmt_stats_cb cb; void *data; } stats_cbs[4];
+
+void
+fd_kmt_add_stats_cb(fd_kmt_stats_cb cb, void *data)
+{
+   InitOnceExecuteOnce(&st_log_once, st_log_init, NULL, NULL);
+   EnterCriticalSection(&stats_cb_lock);
+   for (unsigned i = 0; i < 4; i++) {
+      if (!stats_cbs[i].cb) {
+         stats_cbs[i].cb = cb;
+         stats_cbs[i].data = data;
+         break;
+      }
+   }
+   LeaveCriticalSection(&stats_cb_lock);
+}
+
+void
+fd_kmt_remove_stats_cb(fd_kmt_stats_cb cb, void *data)
+{
+   InitOnceExecuteOnce(&st_log_once, st_log_init, NULL, NULL);
+   EnterCriticalSection(&stats_cb_lock);
+   for (unsigned i = 0; i < 4; i++)
+      if (stats_cbs[i].cb == cb && stats_cbs[i].data == data)
+         stats_cbs[i].cb = NULL;
+   LeaveCriticalSection(&stats_cb_lock);
+}
+
 static void
-kmt_bo_unmap_i(struct fd_kmt *k, uint32_t handle)
+mem_stats_log(struct fd_kmt *k)
+{
+   struct fd_kmt_mem_stats s;
+   fd_kmt_get_mem_stats(k, &s);
+   char line[2048];
+   const double M = 1.0 / (1024 * 1024);
+   snprintf(line, sizeof(line),
+            "fdkmt mem: bo %u/%.2fMB (import %u/%.2fMB) | map %u/%.2fMB "
+            "unmaps %u | cache %u/%.2fMB (map %.2fMB, limit %.0fMB) | "
+            "heap used %u/%.2fMB free %.2fMB walk %ums%s | alloc fail %u last 0x%08x\n",
+            s.live_count, s.live_bytes * M, s.imported_count,
+            s.imported_bytes * M, s.mapped_count, s.mapped_bytes * M, s.unmaps,
+            s.cache_count, s.cache_bytes * M, s.cache_mapped_bytes * M,
+            s.cache_limit * M, s.heap_used_count, s.heap_used_bytes * M,
+            s.heap_free_bytes * M, s.heap_walk_ms, s.heap_ok ? "" : " (heapwalk loi)",
+            s.alloc_fails, s.last_fail_status);
+   size_t n = strlen(line) - 1;   /* bo '\n', them phan cua Mesa */
+   InitOnceExecuteOnce(&st_log_once, st_log_init, NULL, NULL);
+   EnterCriticalSection(&stats_cb_lock);
+   for (unsigned i = 0; i < 4 && n + 4 < sizeof(line); i++) {
+      if (!stats_cbs[i].cb)
+         continue;
+      memcpy(line + n, " | ", 4);
+      n += 3;
+      stats_cbs[i].cb(line + n, sizeof(line) - n - 2, stats_cbs[i].data);
+      line[sizeof(line) - 3] = 0;
+      n = strlen(line);
+   }
+   LeaveCriticalSection(&stats_cb_lock);
+   line[n] = '\n';
+   line[n + 1] = 0;
+   OutputDebugStringA(line);
+   st_log_line(line);
+}
+
+static DWORD
+mem_stats_period_ms(void)
+{
+   const char *e = getenv("FDKMT_MEMSTATS_S");
+   return (e ? (DWORD)strtoul(e, NULL, 0) : 10) * 1000;
+}
+
+static DWORD WINAPI
+mem_stats_thread(void *arg)
+{
+   struct fd_kmt *k = arg;
+   DWORD period = mem_stats_period_ms();
+   while (WaitForSingleObject(k->mem_stop, period) == WAIT_TIMEOUT)
+      mem_stats_log(k);
+   mem_stats_log(k);   /* lan cuoi luc dong */
+   return 0;
+}
+
+static void
+mem_stats_start(struct fd_kmt *k)
+{
+   if (!mem_stats_period_ms())
+      return;
+   k->mem_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+   if (k->mem_stop)
+      k->mem_thread = CreateThread(NULL, 0, mem_stats_thread, k, 0, NULL);
+}
+
+/* Bo map CPU (Unlock2). Lan fd_kmt_bo_map sau se Lock2 lai. */
+int
+fd_kmt_bo_unmap(struct fd_kmt *k, uint32_t handle)
 {
    EnterCriticalSection(&k->lock);
    struct kmt_bo *bo = find_bo(k, handle);
-   if (bo && bo->map) {
-      D3DKMT_UNLOCK2 ul = { 0 };
-      ul.hDevice = k->device;
-      ul.hAllocation = handle;
-      pD3DKMTUnlock2(&ul);
+   if (!bo || !bo->map) {
+      LeaveCriticalSection(&k->lock);
+      return bo ? 0 : -EINVAL;
+   }
+   D3DKMT_UNLOCK2 ul = { 0 };
+   ul.hDevice = k->device;
+   ul.hAllocation = handle;
+   NTSTATUS st = pD3DKMTUnlock2(&ul);
+   if (!st) {
       bo->map = NULL;
+      InterlockedIncrement(&k->nr_unmaps);
    }
    LeaveCriticalSection(&k->lock);
+   return st ? st_to_errno(st) : 0;
 }
 
 /* Thu nghiem: Unlock2 + Lock2 lai (xem KMD co don cache CPU khong).
@@ -1200,7 +1530,8 @@ kmt_one_buffer(struct fd_kmt *k, const struct fd_kmt_cmd *cmds, uint32_t nr,
       uint32_t h = 0;
       uint64_t iova = 0;
       void *map = NULL;
-      if (kmt_bo_create(k, want, kflags, &h, &iova))
+      const char *stage = "";
+      if (kmt_bo_create(k, want, kflags, &h, &iova, &stage))
          return false;
       k->one[s].handle = h;
       k->one[s].iova = iova;
@@ -1552,6 +1883,12 @@ fd_kmt_submit(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
    int r;
    TIMED(ST_SUBMIT, r = kmt_submit_i(k, cmds, nr_cmds, bos, nr_bos, out_fence));
    return r;
+}
+
+bool
+fd_kmt_fence_signaled(struct fd_kmt *k, uint32_t fence)
+{
+   return *k->fence_cpu >= fence;
 }
 
 int
