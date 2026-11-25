@@ -2636,6 +2636,7 @@ public class Main extends Activity {
         streamVolumes();
         lockSettings();
         keystore();
+        spinnerEntries();
         densityStable();
         wifiJoin();
         locationSwitch();
@@ -14000,6 +14001,23 @@ public class Main extends Activity {
                     && "profile 1".equals(one) && "upper".equals(upper) && "lower".equals(lower) && found == 1 && absent == 7 && "code 7".equals(missing)
                     && Math.abs(mtime - now) < 60 && deleted == 1 && deletedAgain == 7 && java.util.Arrays.equals(after, new String[] { "1a2b", "aB" })
                     && emptyFull == 0 && emptyLast == 1;
+        });
+    }
+
+    /*
+     * A spinner a layout gives its items (android:entries), as Android's AbsSpinner reads them: an adapter of those texts, the
+     * first selected (Android's Settings' VPN dialog, whose Save asks its type's position).
+     */
+    private void spinnerEntries() {
+        step("spinner-entries", () -> {
+            android.widget.Spinner s = (android.widget.Spinner) android.view.LayoutInflater.from(this).inflate(R.layout.spinner_entries, null);
+            android.widget.SpinnerAdapter a = s.getAdapter();
+            int count = a == null ? -1 : a.getCount(), first = s.getSelectedItemPosition();
+            Object item = s.getSelectedItem();
+            s.setSelection(2);
+            detail = "count " + count + ", selected " + first + " " + item + ", then " + s.getSelectedItemPosition() + " " + s.getSelectedItem();
+            return count == 3 && first == 0 && "PPTP".equals(String.valueOf(item)) && s.getSelectedItemPosition() == 2
+                    && "IPSec Xauth PSK".equals(String.valueOf(s.getSelectedItem()));
         });
     }
 
