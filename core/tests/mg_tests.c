@@ -6544,6 +6544,71 @@ static void test_looper_wake(void)
     CHECK_INT(G_LOOPER.woken_poll, -1);       /* ALOOPER_POLL_WAKE */
 }
 
+/*
+ * The thermal manager (AThermal_*, Android 11), which apps import weakly and call once the platform says Android 11 or
+ * later: 2GIS's start called AThermal_acquireManager, which nobody provided, at address 0 (0.1.0.799). A manager of its own
+ * for each acquire, the status NONE and no forecast of the headroom; a listener told the status once, on another thread;
+ * one added twice, or with no callback, or taken out twice, EINVAL, as Android's.
+ */
+static volatile i32 g_thermal_told;
+static volatile i32 g_thermal_told_status = -2;
+static void *g_thermal_told_data;
+static volatile i32 g_thermal_told_thread;
+
+static void thermal_told(void *data, int status)
+{
+    g_thermal_told_status = status;
+    g_thermal_told_data = data;
+    g_thermal_told_thread = (i32)mg_thread_self_id();
+    mg_atomic_add(&g_thermal_told, 1);
+}
+
+static void test_thermal(void)
+{
+    typedef void *(*acquire_fn)(void);
+    typedef void (*release_fn)(void *);
+    typedef int (*status_fn)(void *);
+    typedef gfloat (*headroom_fn)(void *, int);
+    typedef int (*listen_fn)(void *, void (*)(void *, int), void *);
+    acquire_fn acquire = (acquire_fn)mg_bionic_find("AThermal_acquireManager");
+    release_fn release = (release_fn)mg_bionic_find("AThermal_releaseManager");
+    status_fn status = (status_fn)mg_bionic_find("AThermal_getCurrentThermalStatus");
+    headroom_fn headroom = (headroom_fn)mg_bionic_find("AThermal_getThermalHeadroom");
+    listen_fn add = (listen_fn)mg_bionic_find("AThermal_registerThermalStatusListener");
+    listen_fn remove = (listen_fn)mg_bionic_find("AThermal_unregisterThermalStatusListener");
+    static int tag;
+    void *m, *other;
+    int waited;
+    say("AThermal: a manager for each acquire, the status NONE, a listener told it once on another thread");
+    if (!acquire || !release || !status || !headroom || !add || !remove) {
+        CHECK(!"AThermal's functions are registered");
+        return;
+    }
+    m = acquire();
+    other = acquire();
+    CHECK(m != NULL && other != NULL && m != other);
+    if (!m || !other) return;
+    CHECK_INT(status(m), 0);
+    CHECK(isnan(mg_gf(headroom(m, 10))));
+    CHECK_INT(add(m, thermal_told, &tag), 0);
+    CHECK_INT(add(m, thermal_told, &tag), 22);
+    CHECK_INT(add(m, NULL, &tag), 22);
+    for (waited = 0; waited < 500 && !g_thermal_told; waited++) mg_sleep_ns(10000000ull);
+    /* (A moment longer: a second telling would come now.) */
+    mg_sleep_ns(100000000ull);
+    say("  told %d time(s), the status %d, on thread %d (the test's %d)", (int)g_thermal_told, (int)g_thermal_told_status,
+        (int)g_thermal_told_thread, (int)mg_thread_self_id());
+    CHECK_INT(g_thermal_told, 1);
+    CHECK_INT(g_thermal_told_status, 0);
+    CHECK(g_thermal_told_data == &tag);
+    CHECK(g_thermal_told_thread != (i32)mg_thread_self_id());
+    CHECK_INT(remove(m, thermal_told, &tag), 0);
+    CHECK_INT(remove(m, thermal_told, &tag), 22);
+    CHECK_INT(remove(other, thermal_told, &tag), 22);
+    release(m);
+    release(other);
+}
+
 #if MG_GUEST_CODE
 
 /*
@@ -7489,7 +7554,7 @@ static void test_go_reserve(void)
  * said "1 imports are not provided", which one only at the loader's verbosity 2 (0.1.0.678). A function's import is a stub
  * that says so when called and gives 0; a variable's is NULL.
  */
-static char g_unres_line[600], g_unres_called[200];
+static char g_unres_line[600], g_unres_called[200], g_unres_weak_line[600];
 static mg_log_sink g_unres_before;
 static void *g_unres_before_user;
 
@@ -7497,6 +7562,7 @@ static void unres_sink(int level, const char *line, void *user)
 {
     (void)user;
     if (strstr(line, "imports are not provided")) mg_strlcpy(g_unres_line, line, sizeof(g_unres_line));
+    if (strstr(line, "weak imports nobody provides")) mg_strlcpy(g_unres_weak_line, line, sizeof(g_unres_weak_line));
     if (strstr(line, "which nothing provides")) mg_strlcpy(g_unres_called, line, sizeof(g_unres_called));
     if (g_unres_before) g_unres_before(level, line, g_unres_before_user);
 }
@@ -7521,11 +7587,28 @@ static void test_unresolved_imports(void)
     mg_log_get_sink(&g_unres_before, &g_unres_before_user);
     mg_log_set_sink(unres_sink, NULL);
     g_unres_line[0] = 0;
+    g_unres_weak_line[0] = 0;
     lib = mg_ld_load("libt_unres.so");
     say("  %s", g_unres_line[0] ? g_unres_line : "(no line)");
+    say("  %s", g_unres_weak_line[0] ? g_unres_weak_line : "(no line of weak imports)");
     CHECK(lib != NULL && mg_ld_init(lib));
     if (lib) {
+        void *thermal;
         mg_ld_get_stats(lib, &st);
+        /*
+         * Weak imports: the system's AThermal_acquireManager bound (a manager made), one nobody provides 0 and named in a line
+         * of its own -- 2GIS's call of AThermal_acquireManager went to 0 with nothing in the log (0.1.0.799) -- and a
+         * thread_local's initializer 0 and not named, as it is 0 by design.
+         */
+        CHECK_INT(st.weak_absent, 1);
+        CHECK(strstr(g_unres_weak_line, "ld: libt_unres.so: 1 weak imports nobody provides, 0 as on a phone without them: mg_absent_weak") != NULL);
+        CHECK(!strstr(g_unres_weak_line, "AThermal") && !strstr(g_unres_weak_line, "_ZTH"));
+        CHECK(!strstr(g_unres_line, "mg_absent_weak"));
+        thermal = FN(lib, void *(*)(void), "t_unres_thermal")();
+        CHECK(thermal != NULL);
+        if (thermal && mg_bionic_find("AThermal_releaseManager")) ((void (*)(void *))mg_bionic_find("AThermal_releaseManager"))(thermal);
+        CHECK_INT(FN(lib, int (*)(int), "t_unres_weak")(5), -1);
+        CHECK_INT(FN(lib, int (*)(void), "t_unres_tls_init")(), 0);
         CHECK_INT(st.unresolved, 3);
         CHECK_INT((int)(mg_ld_unresolved_count() - before), 3);
         CHECK(strstr(g_unres_line, "ld: libt_unres.so: 3 imports are not provided: ") != NULL);
@@ -9473,6 +9556,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_free_stretches();
     test_input();
     test_looper_wake();
+    test_thermal();
     test_audio_callback_stack();
     test_audio_heard();
     {

@@ -80,6 +80,9 @@ struct mg_lib {
     /* Its imports nothing provides, each once (stats.unresolved of them): their names in its string table, for the log. */
     const char **unresolved;
     u32 unresolved_cap;
+    /* Its weak imports nothing provides, 0 (stats.weak_absent of them), likewise. */
+    const char **weak_absent;
+    u32 weak_absent_cap;
     mg_svc_site *svc_sites;    /* immutable once executable; only our registered traps may resume */
     /*
      * Its executable sections (.text, .plt...), [start, end) by address, from the file's section headers when they agree

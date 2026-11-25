@@ -4873,6 +4873,10 @@ static int run_data(void)
                                          "stream-volumes",
                                          /* And Android's screen lock as its lock settings service keeps it. */
                                          "lock-settings",
+                                         /* And Android 9's keystore as Settings' VPN screens reach it: unlocked, their profiles kept. */
+                                         "keystore-platform",
+                                         /* And a spinner's items from its layout (android:entries: the VPN dialog's type). */
+                                         "spinner-entries",
                                          /* And the screen's own density where Display size chose none. */
                                          "density-stable",
                                          /* And a network joined and the radio turned, as Settings' Wi-Fi does it (WifiNative over the

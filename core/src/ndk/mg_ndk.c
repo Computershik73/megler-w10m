@@ -1,5 +1,6 @@
 #include "mg_ndk.h"
 
+#include <math.h>
 #include <stdio.h>
 
 #include "../bionic/mg_bionic.h"
@@ -864,6 +865,106 @@ static u32 g_font_axis_tag(const g_font *f, u32 i) { (void)f; (void)i; return 0;
 static gfloat g_font_axis_value(const g_font *f, u32 i) { (void)f; (void)i; return mg_gfb(0.0f); }
 
 /*
+ * The thermal manager (<android/thermal.h>: AThermal_*, Android 11; the headroom Android 12's). Windows tells an app no
+ * temperature of the phone's, so the status is ATHERMAL_STATUS_NONE and never changes, as PowerManager's
+ * getCurrentThermalStatus answers Java (0); no forecast of the headroom: NaN, as Android answers where it has none. A
+ * manager is an object of its own for each acquire, as Android's is; a listener is told the status once, from a thread of
+ * its own, as Android's thermal service tells a new listener at once (ThermalManagerService.postStatusListener). Apps
+ * import these weakly and call them once the platform says Android 11 or later -- which Megler says (Android 14) -- and a
+ * weak import nobody provides is 0: 2GIS (libv4android.so: android_get_device_api_level() > 29 and
+ * __builtin_available(android 30), then AThermal_acquireManager) called address 0 at its start on 0.1.0.799.
+ */
+#define THERMAL_STATUS_NONE 0
+#define THERMAL_EINVAL 22
+#define THERMAL_ENOMEM 12
+
+typedef struct g_thermal_listener {
+    void *manager;
+    mg_addr callback;
+    void *data;
+} g_thermal_listener;
+
+static g_thermal_listener g_thermal[32];
+static mg_lock g_thermal_lock = MG_LOCK_INIT;
+
+static void *g_thermal_acquire(void) { return mg_alloc(sizeof(int)); }
+
+/* (Its listeners go with it, as Android's manager unregisters its own as it is deleted.) */
+static void g_thermal_release(void *m)
+{
+    size_t i;
+    if (!m) return;
+    mg_lock_acquire(&g_thermal_lock);
+    for (i = 0; i < MG_COUNT(g_thermal); i++)
+        if (g_thermal[i].manager == m) memset(&g_thermal[i], 0, sizeof(g_thermal[i]));
+    mg_lock_release(&g_thermal_lock);
+    free(m);
+}
+
+static int g_thermal_status(void *m) { return m ? THERMAL_STATUS_NONE : -1; /* ATHERMAL_STATUS_ERROR */ }
+static gfloat g_thermal_headroom(void *m, int forecast_seconds) { (void)m; (void)forecast_seconds; return mg_gfb(NAN); }
+
+static int thermal_find(void *m, mg_addr callback, void *data)
+{
+    size_t i;
+    for (i = 0; i < MG_COUNT(g_thermal); i++)
+        if (g_thermal[i].manager == m && g_thermal[i].callback == callback && g_thermal[i].data == data) return (int)i;
+    return -1;
+}
+
+/* The status told to a new listener, unless it was taken out (or its manager released) meanwhile. */
+static MG_HOSTCB void thermal_tell(void *arg)
+{
+    g_thermal_listener l = *(g_thermal_listener *)arg;
+    bool still;
+    free(arg);
+    mg_lock_acquire(&g_thermal_lock);
+    still = thermal_find(l.manager, l.callback, l.data) >= 0;
+    mg_lock_release(&g_thermal_lock);
+    if (still) MG_GFN(void (*)(void *, int), l.callback)(l.data, THERMAL_STATUS_NONE);
+}
+
+static int g_thermal_register(void *m, mg_addr callback, void *data)
+{
+    g_thermal_listener *told;
+    mg_thread *t;
+    int i;
+    if (!m || !callback) return THERMAL_EINVAL;
+    mg_lock_acquire(&g_thermal_lock);
+    if (thermal_find(m, callback, data) >= 0) {
+        mg_lock_release(&g_thermal_lock);
+        return THERMAL_EINVAL; /* (Android's: "Callback already added".) */
+    }
+    i = thermal_find(NULL, 0, NULL);
+    if (i < 0) {
+        mg_lock_release(&g_thermal_lock);
+        return THERMAL_ENOMEM;
+    }
+    g_thermal[i].manager = m;
+    g_thermal[i].callback = callback;
+    g_thermal[i].data = data;
+    mg_lock_release(&g_thermal_lock);
+    told = (g_thermal_listener *)mg_alloc(sizeof(*told));
+    told->manager = m;
+    told->callback = callback;
+    told->data = data;
+    t = mg_thread_start(thermal_tell, told, ((size_t)256 << 10) + MG_STACK_FAULT_ROOM, "thermal");
+    if (t) mg_thread_detach(t);
+    else free(told);
+    return 0;
+}
+
+static int g_thermal_unregister(void *m, mg_addr callback, void *data)
+{
+    int i;
+    mg_lock_acquire(&g_thermal_lock);
+    i = m && callback ? thermal_find(m, callback, data) : -1;
+    if (i >= 0) memset(&g_thermal[i], 0, sizeof(g_thermal[i]));
+    mg_lock_release(&g_thermal_lock);
+    return i >= 0 ? 0 : THERMAL_EINVAL; /* (Android's: "Thermal callback not found".) */
+}
+
+/*
  * Surface control (ASurfaceControl and ASurfaceTransaction, Android 10 and later): the system compositor's layers, which an
  * app gives buffers to directly. Android's SurfaceFlinger composes them into the display; here a window's pictures reach the
  * shell through the layer's own views (drivers/mg_java.c), so the layers of a window are composed here, into that window: a
@@ -1495,6 +1596,9 @@ const mg_sym mg_tab_ndk[] = {
     N("AFont_getWeight", g_font_weight), N("AFont_isItalic", g_font_italic), N("AFont_getLocale", g_font_locale),
     N("AFont_getCollectionIndex", g_font_zero), N("AFont_getAxisCount", g_font_zero), N("AFont_getAxisTag", g_font_axis_tag),
     N("AFont_getAxisValue", g_font_axis_value),
+    N("AThermal_acquireManager", g_thermal_acquire), N("AThermal_releaseManager", g_thermal_release),
+    N("AThermal_getCurrentThermalStatus", g_thermal_status), N("AThermal_getThermalHeadroom", g_thermal_headroom),
+    N("AThermal_registerThermalStatusListener", g_thermal_register), N("AThermal_unregisterThermalStatusListener", g_thermal_unregister),
     N("ASharedMemory_create", g_ashmem_create), N("ASharedMemory_getSize", g_ashmem_size), N("ASharedMemory_setProt", g_ashmem_set_prot),
     N("ASharedMemory_dupFromJava", g_ashmem_from_java),
     N("ASurfaceControl_createFromWindow", g_sc_from_window), N("ASurfaceControl_create", g_sc_create), N("ASurfaceControl_acquire", g_sc_acquire),

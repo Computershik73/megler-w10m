@@ -4109,12 +4109,21 @@ apps (`android/provider/Settings.java`, "the phone's own settings").
   salted PBKDF2 hash of it, never the credential, and Settings asks for it
   before it is changed. It locks nothing. Windows locks the phone with its own
   PIN, and the user is told so as a lock is set.
+- **The keystore** (`PlatformInterfaces.Keystore`, Android 9's keystore
+  daemon as `android.security.KeyStore` reaches it) is unlocked, as Android's
+  is once the phone's user has unlocked it. What it keeps is in Settings' own
+  folder, which Windows guards with the phone's lock. The VPN profiles Settings
+  saves and the lockdown VPN's name are kept there by uid and name, and
+  answered as keystore answers. Before, every call answered nothing, and the
+  VPN dialog ended at its `isUnlocked` ("AssertionError: 1", 0.1.0.799). A
+  profile is kept and listed, and Connect does nothing: Megler has no VPN of
+  its own (`startLegacyVpn` answers nothing).
 - **Data usage** has a statistics service with nothing counted
   (`PlatformInterfaces.NetStats`). Settings' Data usage, started by its
   intent, ended on the missing session before.
 
-The data app's `phone-settings-store`, `stream-volumes`, `lock-settings` and
-`density-stable`, the Bluetooth app's `alias-set` and the Wi-Fi app's `saved`
+The data app's `phone-settings-store`, `stream-volumes`, `lock-settings`,
+`keystore-platform` and `density-stable`, the Bluetooth app's `alias-set` and the Wi-Fi app's `saved`
 check them, beside `global-switches` (docs/ADB.md).
 
 ### The keyboard
