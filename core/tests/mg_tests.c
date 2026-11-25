@@ -2270,7 +2270,25 @@ static void test_host_fonts(const char *scratch)
             CHECK(c == -1 || c == 0);
             say("  a private read-only mapping of a font: %s; %lld bytes of the process's own (-1: the host does not say)",
                 same ? "its bytes" : "NOT its bytes", (long long)c);
-            CHECK(munmap_(p, LEN) == 0);
+            /*
+             * The same bytes mapped again, through another descriptor as another of Chrome's processes maps them: the view
+             * there is (bionic/mg_libc_mem.c, view_again), which stays while either mapping has it.
+             */
+            {
+                const u32 again = mg_mmap_views_again();
+                const int fd2 = open_("/fonts-test/fonts/host/0.ttc", 0, 0);
+                u8 *p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL, *p3;
+                CHECK(fd2 >= 0 && p2 == p && mg_mmap_views_again() == again + 1);
+                if (fd2 >= 0) close_(fd2);
+                CHECK(munmap_(p, LEN) == 0);
+                if (p2 == p) CHECK(p2[LEN - 1] == data[LEN - 1] && p2[7] == data[7]);
+                /* Another part of the file is a view of its own. */
+                p3 = (u8 *)mmap_(NULL, CHUNK, READ, PRIVATE, fd, 0);
+                CHECK(p3 && p3 != (u8 *)(mg_addr)-1 && p3 != p);
+                if (p3 && p3 != (u8 *)(mg_addr)-1) CHECK(munmap_(p3, CHUNK) == 0);
+                if (p2 == p) CHECK(munmap_(p2, LEN) == 0);
+                say("  mapped again: %s", p2 == p ? "the view there was" : "NOT the view there was");
+            }
         }
         /* From a page's offset. */
         p = (u8 *)mmap_(NULL, CHUNK, READ, PRIVATE, fd, 4096);
@@ -9327,6 +9345,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mmap_pieces();
     test_mmap_lasting();
     test_mmap_two_ends();
+    test_mmap_hint_near();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
     test_host_font_names(scratch);
@@ -9345,7 +9364,6 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_rename_dir_in_use(scratch);
     test_chromium_oom_report();
     test_shm_views();
-    test_mmap_hint_near();
     test_free_stretches();
     test_input();
     test_looper_wake();

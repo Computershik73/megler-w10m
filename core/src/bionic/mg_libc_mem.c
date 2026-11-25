@@ -891,6 +891,8 @@ typedef struct region {
     /* A view of shared memory (mg_fd_shm_map): unmapped, not released, when its last page goes; its pages stay till then. */
     void *view;
     size_t view_size;
+    /* A read-only view of a file that other mappings of the same bytes share (view_again): how many regions have it, NULL for one. */
+    volatile i32 *view_users;
     /* Anonymous memory, all of it (no file was mapped into it): what madvise may give back. */
     bool anon;
     /* Some page of it was mapped or made accessible (mmap's or mprotect's protection not PROT_NONE): see hint_followed. */
@@ -1758,6 +1760,9 @@ static u8 *reserve_lined_up(size_t size, size_t align, bool lasting, bool app)
 static MG_THREAD_LOCAL u8 *t_last_answer;   /* the last mapping mmap gave this thread without MAP_FIXED */
 static MG_THREAD_LOCAL bool t_answer_refused; /* that mapping given back whole and untouched since */
 static volatile i32 g_hints_followed, g_hints_lined_up, g_hints_passed;
+static volatile i32 g_views_again;           /* read-only mappings of a file given a view there was (view_again) */
+
+u32 mg_mmap_views_again(void) { return (u32)g_views_again; }
 
 void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed)
 {
@@ -1777,13 +1782,8 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
     if (every < 0) every = mg_flag("mmap-follow-hints") ? 1 : 0;
     if (every) return true;
     site = mg_bionic_syscall_site();
-    if (site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)))) return true;
-    mg_lock_acquire(&g_region_lock);
-    for (r = g_regions; r && !next_to; r = r->next) next_to = r->base + r->size == addr || addr + reserve == r->base;
-    mg_lock_release(&g_region_lock);
-    return next_to;
     /* (Go's runtime by number: its heap's next arena at the hint past what it has, as before; see go_lined_up.) */
-}
+    if (site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)))) return true;
     /*
      * A mapping with access, where it is near the code that asks for it: LuaJIT maps its code readable and writable at
      * addresses it picks near its own, which its jumps reach (32 MB either way on ARM), and gives up its compiler where it
@@ -1795,6 +1795,11 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
      */
     from = site ? (mg_addr)MG_CODE_ADDR(site) : caller;
     if ((prot & 7) && from && ((mg_addr)addr > from ? (mg_addr)addr - from : from - (mg_addr)addr) < (32u << 20)) return true;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !next_to; r = r->next) next_to = r->base + r->size == addr || addr + reserve == r->base;
+    mg_lock_release(&g_region_lock);
+    return next_to;
+}
 
 /* How an address not followed asks for its mapping to be lined up: on its lowest bit set, from 64 KB up to `reserve` and 2 MB. */
 static size_t hint_alignment(const u8 *addr, size_t reserve)
@@ -1841,6 +1846,65 @@ static void *over_image(u8 *p, size_t size, size_t len, int prot, int flags, int
  * MB of views behind -- 134 MB in a minute, after 13 of them -- and the addresses between its copies of libchrome.so were cut
  * up till no 101 MB were left in one piece for the renderer of the next site (HP Elite x3, 0.1.0.798).
  */
+static void region_maker(region *r, mg_addr caller);
+
+/*
+ * One view for the same bytes of a file mapped read-only again. On Android each of Chrome's processes maps the system's
+ * fonts, ICU's data and its own resources into an address space of its own; here the processes of one app share one, and
+ * each mapping was a view of its own: every renderer of Chrome took some 40 MB of addresses for the same font files of
+ * Windows and 11 MB for libchrome.so's resources again (HP Elite x3, 0.1.0.801), in a process that ran out of room. A
+ * mapping of a file read-only (PROT_READ, nothing else) whose bytes -- the file, its offset and length -- a view of the
+ * app's has already, all its pages still mapped, now gets that view's address; the view goes when the last mapping that
+ * has it does (region_release). Read-only, the view is the same for both whatever the file does, as two views of it would
+ * be; a view is never made writable (mprotect). NULL where there is none: a view of its own is made.
+ */
+static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_addr caller)
+{
+    region *r, *again;
+    u32 ino = 0;
+    char *path;
+    volatile i32 *users;
+    if ((prot & 7) != G_PROT_READ) return NULL;
+    path = mg_fd_file_path(fd, &ino);
+    if (!path) return NULL;
+    again = (region *)mg_alloc(sizeof(*again));
+    users = (volatile i32 *)mg_alloc(sizeof(*users));
+    region_maker(again, caller);
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next)
+        if (r->view && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
+            (size_t)r->live_pages * MG_PAGE == size && !strcmp(r->path, path))
+            break;
+    if (r) {
+        if (!r->view_users) {
+            *users = 1;
+            r->view_users = users;
+            users = NULL;
+        }
+        mg_atomic_add(r->view_users, 1);
+        again->base = r->base;
+        again->size = r->size;
+        again->view = r->view;
+        again->view_size = r->view_size;
+        again->view_users = r->view_users;
+        again->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+        region_mark(again, 0, size, true);
+        again->path = path;
+        again->path_ino = ino;
+        again->path_offset = offset;
+        again->path_prot = (u8)(prot & 7);
+        again->path_shared = (flags & G_MAP_SHARED) != 0;
+        region_link(again);
+        mg_atomic_add(&g_views_again, 1);
+    }
+    mg_lock_release(&g_region_lock);
+    free((void *)users);
+    if (r) return again->base;
+    free(path);
+    free(again);
+    return NULL;
+}
+
 static void region_maker(region *r, mg_addr caller)
 {
     const mg_addr site = mg_bionic_syscall_site();
@@ -1899,7 +1963,11 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         }
         if (*mg_errno_ptr() != GE_NODEV) return G_MAP_FAILED;
         if ((prot & 7) == G_PROT_READ) {
-            /* A file read-only: a view of the file (see the top), where it is a regular file opened read-only. */
+            /* A file read-only: a view of the file (see the top), where it is a regular file opened read-only -- the one there is, where one has its bytes. */
+            if ((p = view_again(fd, offset, size, prot, flags, caller)) != NULL) {
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, the view of the file there was", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+                return p;
+            }
             p = (u8 *)mg_fd_file_map(fd, offset, len, &base, &mapped);
             if (p) {
                 r = (region *)mg_alloc(sizeof(*r));
@@ -1920,9 +1988,13 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         }
     }
     if (!(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) == G_PROT_READ) {
-        /* Private and read-only, of a file of the host's own (a font of Windows's): a view of the file as well (see the top). */
+        /* Private and read-only, of a file of the host's own (a font of Windows's): a view of the file as well (see the top), the one there is where one has its bytes. */
         void *base = NULL;
         size_t mapped = 0;
+        if ((p = view_again(fd, offset, size, prot, flags, caller)) != NULL) {
+            mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, the view of the host's file there was", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+            return p;
+        }
         p = (u8 *)mg_fd_host_file_map(fd, offset, len, &base, &mapped);
         if (p) {
             r = (region *)mg_alloc(sizeof(*r));
@@ -2108,9 +2180,17 @@ static const char *owner_name(const mg_lib *lib, bool go);
 /* A region's addresses back to the host: its view, its pieces, or its reservation. */
 static void region_release(region *r)
 {
-    if (r->view) mg_section_unmap(r->view, r->view_size);
-    else if (r->pieced) pieces_release(r->base, r->size, 0, piece_count(r->size));
-    else mg_mem_release(r->base, r->size);
+    if (r->view) {
+        /* (A view shared with other mappings goes with the last of them: view_again.) */
+        if (!r->view_users || mg_atomic_add(r->view_users, -1) == 0) {
+            mg_section_unmap(r->view, r->view_size);
+            free((void *)r->view_users);
+        }
+    } else if (r->pieced) {
+        pieces_release(r->base, r->size, 0, piece_count(r->size));
+    } else {
+        mg_mem_release(r->base, r->size);
+    }
 }
 
 /* Whether the app has none of the pages of [offset, offset + size) of a region. */
@@ -2990,7 +3070,11 @@ mg_mmap_file *mg_mmap_files(u32 *count)
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
         size_t page = 0, pages = r->size / MG_PAGE;
+        const region *before;
         if (!r->path) continue;
+        /* (A view shared with mappings listed already is said once: view_again.) */
+        for (before = g_regions; before != r && !(r->view_users && before->view == r->view); before = before->next) {}
+        if (before != r) continue;
         /* (Each run of the pages it still has is a mapping of its own, as munmap splits one in two on Linux.) */
         while (page < pages) {
             size_t first;
