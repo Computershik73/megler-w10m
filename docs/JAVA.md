@@ -5889,6 +5889,19 @@ read): it keeps less memory, its GPU's included. Its GPU context was lost on
 0.1.0.793-794 when a texture found no room at about 1 GB in use. Only Chrome
 is told so; other apps hear what the phone is.
 
+What cut the addresses up was Chrome's short processes. At times (on
+0.1.0.798, a minute after it started; not in every run) Chrome 158 starts a
+sandboxed process every few seconds, which loads its copy of libchrome.so
+and is let go a second later -- thirteen in fifty seconds -- and each ended
+process left some of its own behind. Its views of shared memory
+and of files were nobody's (`mg_libc_mem.c`: only anonymous mappings knew the
+library whose code made them), so the end of the process, which unmaps what
+its copies of the libraries mapped (`mg_mem_unmap_made_by`), left them: the
+views grew from 393 to 527 MB in that minute. A view now knows its maker as
+any mapping does, and goes with its process (test: `mg_tests.c`,
+`test_process_copies`, a view the first process's copy of `libt_dep.so`
+maps).
+
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
 source was freed while it lived. ANGLE copies an image's source for it as the

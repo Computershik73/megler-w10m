@@ -25,3 +25,8 @@ int d_spin(int n)
     for (i = 0; i < n; i++) v = t_add(v, 1);
     return v;
 }
+
+/* A view of shared memory `fd` mapped by this library's code (PROT_READ | PROT_WRITE, MAP_SHARED): the process whose copy it
+   is takes it back when it ends, as the kernel unmaps a dead process's (mg_tests.c, test_process_copies). */
+void *mmap(void *, __SIZE_TYPE__, int, int, int, long);
+void *d_map_shared(int fd, int size) { return mmap(0, (__SIZE_TYPE__)size, 3, 1, fd, 0); }

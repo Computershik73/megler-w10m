@@ -1780,6 +1780,20 @@ static void *over_image(u8 *p, size_t size, size_t len, int prot, int flags, int
     return p;
 }
 
+/*
+ * Whose a new mapping is (region.maker): the library of the system call's place by number, or of libc's caller. A view of
+ * shared memory or of a file is somebody's as well: an ended process's views go with it (mg_mem_unmap_made_by), as the
+ * kernel unmaps a dead process's. They were nobody's, and stayed: each of Chrome 158's short utility processes left some 10
+ * MB of views behind -- 134 MB in a minute, after 13 of them -- and the addresses between its copies of libchrome.so were cut
+ * up till no 101 MB were left in one piece for the renderer of the next site (HP Elite x3, 0.1.0.798).
+ */
+static void region_maker(region *r, mg_addr caller)
+{
+    const mg_addr site = mg_bionic_syscall_site();
+    r->maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+    r->go = site && r->maker && mg_ld_lib_is_go(r->maker);
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -1819,6 +1833,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             r->size = size;
             r->view = base;
             r->view_size = mapped;
+            region_maker(r, caller);
             r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
             region_mark(r, 0, size, true);
             mg_lock_acquire(&g_region_lock);
@@ -1838,6 +1853,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->size = size;
                 r->view = base;
                 r->view_size = mapped;
+                region_maker(r, caller);
                 r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
                 region_mark(r, 0, size, true);
                 region_name(r, fd, offset, prot, flags);
@@ -1860,6 +1876,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             r->size = size;
             r->view = base;
             r->view_size = mapped;
+            region_maker(r, caller);
             r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
             region_mark(r, 0, size, true);
             region_name(r, fd, offset, prot, flags);
@@ -1952,12 +1969,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->size = reserve;
         r->pieced = pieced;
         r->anon = (flags & G_MAP_ANONYMOUS) != 0;
-        {
-            /* Whose (mg_mmap_whose): the library of the system call's place by number, or of libc's caller. */
-            const mg_addr site = mg_bionic_syscall_site();
-            r->maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-            r->go = site && r->maker && mg_ld_lib_is_go(r->maker);
-        }
+        region_maker(r, caller);
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
         region_mark(r, 0, size, true);
         if (!(prot & 7)) noaccess_mark(r, 0, size, true);

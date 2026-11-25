@@ -7497,8 +7497,10 @@ static void test_process_copies(const char *libdir, const char *scratch, mg_lib 
     u32 sizes[2];
     u8 *range[SCOPES] = { NULL, NULL };
     mg_lib *copy[SCOPES] = { NULL, NULL };
-    int app_count, s;
+    int app_count, s, shm = -1;
     u64 images = mg_ld_image_bytes(), given = mg_mmap_pieces_given();
+    u32 views = 0;
+    void *view = NULL;
     say("guest library: one library in two of the app's processes, each loaded into a range of its own and the rest of it given back");
     CHECK(mmap_ && munmap_ && dep_file && basic_file);
     data[0] = dep_file;
@@ -7550,11 +7552,23 @@ static void test_process_copies(const char *libdir, const char *scratch, mg_lib 
         CHECK_INT(FN(copy[1], int (*)(void), "d_bump")(), 6);
         CHECK_INT(*FN(mg_ld_find_lib("libt_basic.so"), int *(*)(void), "t_counter_ptr")(), app_count);
         CHECK(mg_mmap_pieces_given() - given >= 2 * (RANGE - 2 * MB));
+        /* A view of shared memory the first process's copy maps, which its end takes back (mg_mem_unmap_made_by): views
+           were nobody's, and each of Chrome's ended utility processes left its own behind. */
+        shm = mg_fd_shm_create("process-view", 65536);
+        CHECK(shm >= 0);
+        views = mg_views_kb();
+        view = shm >= 0 ? FN(copy[0], void *(*)(int, int), "d_map_shared")(shm, 65536) : NULL;
+        CHECK(view && view != (void *)(mg_addr)-1 && mg_views_kb() >= views + 64);
+        if (view == (void *)(mg_addr)-1) view = NULL;
     }
     /* Each process ends: its copies out of the linker, what is left of its range unmapped, their reservations given back. */
     for (s = 0; s < SCOPES; s++) {
         mg_lib *libs[8];
         int n = mg_ld_unload_scope(50 + s, libs, 8);
+        if (s == 0 && view) {
+            CHECK(mg_mem_unmap_made_by(libs, n) >= 65536);
+            CHECK_INT((int)mg_views_kb(), (int)views);
+        }
         if (!range[s]) continue;
         CHECK_INT(n, 2);
         CHECK(munmap_(range[s], RANGE) == 0);
@@ -7567,6 +7581,7 @@ static void test_process_copies(const char *libdir, const char *scratch, mg_lib 
         if (q) mg_mem_release(q, RANGE);
     }
     CHECK(mg_ld_image_bytes() == images);
+    if (shm >= 0) ((int (*)(int))mg_bionic_find("close"))(shm);
 out:
     mg_path_remove(apk, NULL);
     free(dep_file);
@@ -7610,7 +7625,7 @@ static void test_guest(const char *libdir, const char *scratch)
         CHECK(mg_ld_init(dep));
         mg_ld_get_stats(dep, &st);
 #if MG_ARCH_ARM32
-        CHECK_INT(st.plt_entries, 5);
+        CHECK_INT(st.plt_entries, 6);                  /* the five functions it calls, and mmap (d_map_shared) */
 #endif
         CHECK_INT(FN(dep, int (*)(int, int), "d_add_twice")(1, 2), 5);
         CHECK_INT(FN(dep, int (*)(void), "d_bump")(), 6);
