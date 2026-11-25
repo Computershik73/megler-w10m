@@ -1825,6 +1825,23 @@ public class Main extends Activity {
             detail = "reveal ended " + ended[0] + " at radius " + radius[0] + ", the set ended " + ended[1];
             return ended[0] == 1 && ended[1] == 1 && radius[0] == 112f;
         });
+        // A set one of whose children is null, as Chrome's WindowAndroid started one (the set ended the app with a
+        // NullPointerException): the null child is no child, and the set runs its others to their ends.
+        step("animatorset-null-child", () -> {
+            final int[] ended = new int[1];
+            android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0, 1);
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator x) { ended[0]++; }
+            });
+            android.animation.AnimatorSet set = new android.animation.AnimatorSet();
+            set.playSequentially(a, null);
+            set.play(null).with(android.animation.ValueAnimator.ofFloat(0, 1));
+            set.setDuration(50);
+            set.start();
+            set.end();
+            detail = "children " + set.getChildAnimations().size() + ", the first ended " + ended[0];
+            return ended[0] == 1 && set.getChildAnimations().size() == 2;
+        });
         // An animator's value as Android gives it: 0 before it first runs, and, run once and given new values, the new start
         // value already in its start listeners (it went on as initialised, and they read null).
         step("animator-values", () -> {
