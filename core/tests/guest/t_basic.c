@@ -834,6 +834,27 @@ int t_proc_status(void)
     return hwm >= 0 && rss >= 0 && hwm >= rss && peak >= size && size >= 0 && status_kb("VmSwap") == 0;
 }
 
+/* /proc/self/statm, the process's sizes in pages, as 2GIS's updater reads it: seven numbers on one line, the resident
+   size not above the size (0 on a host that does not say its memory, as status's are). 1 when so. */
+int t_proc_statm(void)
+{
+    char text[160];
+    unsigned long v[7];
+    int fd = open("/proc/self/statm", 0), got, n = 0, i = 0;
+    if (fd < 0) return 0;
+    got = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (got <= 0) return 0;
+    text[got] = 0;
+    while (n < 7 && text[i] >= '0' && text[i] <= '9') {
+        unsigned long x = 0;
+        while (text[i] >= '0' && text[i] <= '9') x = x * 10 + (unsigned long)(text[i++] - '0');
+        v[n++] = x;
+        if (text[i] == ' ') i++;
+    }
+    return n == 7 && text[i] == '\n' && v[1] <= v[0];
+}
+
 /* /proc/<its own pid>/status and /proc/thread-self/status, which are /proc/self's on Linux (Tuya's security library reads
    the first): 1 when both open and say the process's pid on their Pid line. */
 int getpid(void);

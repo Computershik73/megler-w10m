@@ -1312,6 +1312,14 @@ static char *synthetic(const char *g, size_t *size)
          * The process's line, the kernel's 52 fields: its number, its name in parentheses (the main thread's, as status
          * says it), state, parent, group and session as getppid, getpgrp and getsid answer them, its processor time in
          * ticks of 100 a second (all of it user time: Windows' count is one), its start after the boot, its sizes as
+    } else if (!strcmp(g, "/proc/self/statm")) {
+        /*
+         * The process's sizes in pages, the kernel's seven: size, resident, shared, text, lib (0 since Linux 2.6), data and
+         * dirty (0 likewise), as status says them in kilobytes. 2GIS's updater reads it (QtAppCoreUtil's SystemInformationCore)
+         * and logged it missing just before it aborted (HP Elite x3, 0.1.0.803).
+         */
+        const u32 pages = (u32)(mg_mem_usage() >> 12);
+        tb_add(&t, "%u %u 0 34 0 %u 0\n", pages, pages, pages);
          * status says them, and the executable's and the first stack's places: the code's span (startcode, endcode, and
          * the data's and the heap's start after it), the first stack (startstack: argc, then argv, envp and the auxiliary
          * vector, bionic/mg_libc_misc.c), argv's strings and envp's (none).
