@@ -3750,6 +3750,46 @@ done:
     free(path);
 }
 
+/*
+ * A fault on a page that is there, committed and writable, by the time the handler looks (mg_mmap_fix_fault): another
+ * thread repaired it, and the instruction runs again; three times running at one address on a thread, the fourth is the
+ * app's own. Faults at that address further apart than 50 ms are each a race of their own: Chrome's renderer met its
+ * fourth such race in Speedometer a second apart from the third, and ended (0.1.0.798). Windows' host only, which can say
+ * whether a page is committed.
+ */
+#if MG_HOST_WINDOWS
+bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+static void test_fault_races_apart(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *p;
+    mg_addr at;
+    int i, apart = 0;
+    say("mmap: a fault on a page another thread repaired runs again; the fourth running at one address is the app's, faults apart are not");
+    CHECK(mmap_ && munmap_);
+    if (!mmap_ || !munmap_) return;
+    p = (u8 *)mmap_(NULL, 65536, RW, PRIVATE | ANONYMOUS, -1, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    p[0x1bfc] = 1;
+    at = (mg_addr)(p + 0x1bfc);
+    CHECK(mg_mmap_fix_fault(at, true, false, 0) && mg_mmap_fix_fault(at, true, false, 0) && mg_mmap_fix_fault(at, true, false, 0));
+    CHECK(!mg_mmap_fix_fault(at, true, false, 0));
+    for (i = 0; i < 6; i++) {
+        mg_sleep_ns(60000000ull);
+        if (mg_mmap_fix_fault(at, true, false, 0)) apart++;
+    }
+    CHECK_INT(apart, 6);
+    /* (And at another address the count starts again.) */
+    CHECK(mg_mmap_fix_fault(at + 4, true, false, 0));
+    CHECK(munmap_(p, 65536) == 0);
+}
+#endif
+
 static MG_HOSTCB void count_entry(const char *name, bool is_dir, void *user)
 {
     (void)is_dir;
@@ -9187,6 +9227,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_libm_rounding();
     test_inotify(scratch);
     test_mmap_madvise(scratch);
+#if MG_HOST_WINDOWS
+    test_fault_races_apart();
+#endif
     test_pread_threads(scratch);
     test_rename_in_use(scratch);
     test_rename_dir_in_use(scratch);
