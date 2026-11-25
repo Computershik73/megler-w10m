@@ -1095,6 +1095,14 @@ static void tex_got(u32 internal, i32 level, i32 w, i32 h, i32 size, const void 
 }
 static void f_compressed_2d(u32 t, i32 level, u32 internal, i32 w, i32 h, i32 border, i32 size, const void *data) { (void)t; (void)border; tex_got(internal, level, w, h, size, data); }
 static void f_compressed_sub_2d(u32 t, i32 level, i32 x, i32 y, i32 w, i32 h, u32 format, i32 size, const void *data) { (void)t; (void)x; (void)y; tex_got(format, level, w, h, size, data); }
+static void f_rb_storage(u32 target, u32 internal, i32 w, i32 h)
+{
+    (void)target;
+    (void)internal;
+    (void)w;
+    (void)h;
+}
+
 static void f_storage_2d(u32 t, i32 levels, u32 internal, i32 w, i32 h) { (void)t; tex_got(internal, levels, w, h, 0, NULL); }
 static void f_bind_texture(u32 t, u32 name) { (void)t; (void)name; }
 static void f_delete_textures(i32 n, const u32 *names) { (void)n; (void)names; }
@@ -1201,6 +1209,15 @@ static void test_etc(void)
     del = (delete_fn)mg_gltex_wrap("glDeleteTextures", (void *)f_delete_textures);
     del(1, &eight);
     CHECK_INT((long)mg_gltex_held_bytes(), 432);
+    /* The last allocations, said with a GL_OUT_OF_MEMORY (mg_gltex_recent): a renderbuffer of the screen's size after the storage above, the newest first. */
+    {
+        typedef void (*rb_fn)(u32, u32, i32, i32);
+        rb_fn rb = (rb_fn)mg_gltex_wrap("glRenderbufferStorage", (void *)f_rb_storage);
+        CHECK(rb != (rb_fn)f_rb_storage);
+        rb(0x8D41, 0x8058, 1440, 2560);
+        mg_gltex_recent(report, sizeof(report));
+        CHECK(strstr(report, "a renderbuffer 1440x2560 of 0x8058, a texture 16x16 of 0x9279") == report);
+    }
 
     /* The RGB decoders against ANGLE's own over 65536 eight-byte blocks each: ETC2 RGB8 and its punch-through kind. */
     {

@@ -192,6 +192,8 @@ bool mg_gltex_block_compressed(u32 name);
 /* mg_gltex.c: the wrapper a texture-making function goes through (or `host` itself for any other), and what has been asked for so far. */
 void *mg_gltex_wrap(const char *name, void *host);
 void mg_gltex_report(char *out, size_t size);
+/* The app's last allocations of graphics memory (textures, renderbuffers, buffers of 1 MB or more), the newest first: said with a GL_OUT_OF_MEMORY. */
+void mg_gltex_recent(char *out, size_t size);
 /* What the app's textures held now come to as ANGLE keeps them (the levels made, less the textures deleted). */
 u64 mg_gltex_held_bytes(void);
 /* Where mg_gltex.c finds the OpenGL functions it calls for itself (ANGLE's own, by name). */

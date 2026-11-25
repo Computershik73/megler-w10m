@@ -1206,8 +1206,80 @@ static void needs_plain(u32 name, const char *what)
     if (mg_atomic_add(&said, 1) <= 6) mg_warn("textures: %s on texture %u, which is kept as %s and cannot take it", what, (unsigned)name, t->flags & TF_BC1 ? "BC1" : "DXT5");
 }
 
+/*
+ * The app's last allocations of graphics memory -- textures, renderbuffers, buffers -- what each asked for, the newest
+ * last, said with a GL_OUT_OF_MEMORY (mg_egl.c, w_get_error): which of them found no room. Chrome's GPU context was lost
+ * on a renderbuffer Direct3D had no room for with 27 MB of addresses free in one stretch (HP Elite x3, 0.1.0.800), more
+ * than the 1440x2560 screen's 14 MB, and the log said nothing of how big it was.
+ */
+typedef struct recent_alloc {
+    const char *what;
+    u32 w, h, format, samples;
+} recent_alloc;
+static recent_alloc g_recent[8];
+static volatile i32 g_recent_n;
+
+static void recent_note(const char *what, i32 w, i32 h, u32 format, i32 samples)
+{
+    recent_alloc *r = &g_recent[(u32)(mg_atomic_add(&g_recent_n, 1) - 1) % MG_COUNT(g_recent)];
+    r->what = what;
+    r->w = (u32)w;
+    r->h = (u32)h;
+    r->format = format;
+    r->samples = (u32)samples;
+}
+
+void mg_gltex_recent(char *out, size_t size)
+{
+    const i32 n = g_recent_n;
+    i32 i, first = n > (i32)MG_COUNT(g_recent) ? n - (i32)MG_COUNT(g_recent) : 0;
+    size_t used = 0;
+    if (size) out[0] = 0;
+    for (i = n - 1; i >= first && used + 80 < size; i--) {
+        const recent_alloc *r = &g_recent[(u32)i % MG_COUNT(g_recent)];
+        if (!r->what) continue;
+        if (r->h) used += (size_t)snprintf(out + used, size - used, "%s%s %ux%u of 0x%x", used ? ", " : "", r->what, (unsigned)r->w, (unsigned)r->h, (unsigned)r->format);
+        else used += (size_t)snprintf(out + used, size - used, "%s%s %u KB", used ? ", " : "", r->what, (unsigned)(r->w >> 10));
+        if (r->samples && used + 20 < size) used += (size_t)snprintf(out + used, size - used, " x%u samples", (unsigned)r->samples);
+    }
+}
+
+typedef void (*fn_rb_storage)(u32 target, u32 internal, i32 w, i32 h);
+typedef void (*fn_rb_storage_ms)(u32 target, i32 samples, u32 internal, i32 w, i32 h);
+typedef void (*fn_buffer_data)(u32 target, intptr_t size, const void *data, u32 usage);
+static fn_rb_storage h_rb_storage;
+static fn_rb_storage_ms h_rb_storage_ms, h_rb_storage_ms_ext, h_rb_storage_ms_angle;
+static fn_buffer_data h_buffer_data;
+
+static void w_rb_storage(u32 target, u32 internal, i32 w, i32 h)
+{
+    recent_note("a renderbuffer", w, h, internal, 0);
+    h_rb_storage(target, internal, w, h);
+}
+static void w_rb_storage_ms(u32 target, i32 samples, u32 internal, i32 w, i32 h)
+{
+    recent_note("a renderbuffer", w, h, internal, samples);
+    h_rb_storage_ms(target, samples, internal, w, h);
+}
+static void w_rb_storage_ms_ext(u32 target, i32 samples, u32 internal, i32 w, i32 h)
+{
+    recent_note("a renderbuffer", w, h, internal, samples);
+    h_rb_storage_ms_ext(target, samples, internal, w, h);
+}
+static void w_rb_storage_ms_angle(u32 target, i32 samples, u32 internal, i32 w, i32 h)
+{
+    recent_note("a renderbuffer", w, h, internal, samples);
+    h_rb_storage_ms_angle(target, samples, internal, w, h);
+}
+static void w_buffer_data(u32 target, intptr_t size, const void *data, u32 usage)
+{
+    if (size >= 1 << 20) recent_note("a buffer", (i32)size, 0, target, 0);
+    h_buffer_data(target, size, data, usage);
+}
+
 static void w_storage_2d(u32 target, i32 levels, u32 internal, i32 w, i32 h)
 {
+    recent_note("a texture", w, h, internal, 0);
     u32 name = bound_now();
     tex_info *t = target == GL_TEXTURE_2D ? info_of(name) : NULL;
     bool much, pressed, transcode;
@@ -1295,6 +1367,7 @@ static void w_storage_3d(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32
 
 static void w_image_2d(u32 target, i32 level, i32 internal, i32 w, i32 h, i32 border, u32 format, u32 type, const void *pixels)
 {
+    if (!level) recent_note("a texture", w, h, (u32)internal, 0);
     tex_info *t = target == GL_TEXTURE_2D ? info_of(bound_now()) : NULL;
     if (t && t->state == S_PACKED && (t->flags & TF_MUTABLE)) {
         i32 lw = t->w >> level ? t->w >> level : 1, lh = t->h >> level ? t->h >> level : 1;
@@ -1512,6 +1585,11 @@ void *mg_gltex_wrap(const char *name, void *host)
         { "glCopyTexSubImage2D", (void *)w_copy_sub_2d, (void **)&h_copy_sub_2d },
         { "glCopyImageSubData", (void *)w_copy_image, (void **)&h_copy_image },
         { "glCopyImageSubDataEXT", (void *)w_copy_image, (void **)&h_copy_image },
+        { "glRenderbufferStorage", (void *)w_rb_storage, (void **)&h_rb_storage },
+        { "glRenderbufferStorageMultisample", (void *)w_rb_storage_ms, (void **)&h_rb_storage_ms },
+        { "glRenderbufferStorageMultisampleEXT", (void *)w_rb_storage_ms_ext, (void **)&h_rb_storage_ms_ext },
+        { "glRenderbufferStorageMultisampleANGLE", (void *)w_rb_storage_ms_angle, (void **)&h_rb_storage_ms_angle },
+        { "glBufferData", (void *)w_buffer_data, (void **)&h_buffer_data },
     };
     size_t i;
     if (!host) return NULL;
