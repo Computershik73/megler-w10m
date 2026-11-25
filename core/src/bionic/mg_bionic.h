@@ -442,6 +442,8 @@ void mg_mmap_go_refused(u32 *count, u64 *bytes);
  * "<library>'s mappings", "the app's mappings"; NULL when no mapping of the app's starts there.
  */
 const char *mg_mmap_whose(const void *base);
+/* Whose a view of the app's at `base` is, named for the address map ("libchrome.so's views"), or NULL. */
+const char *mg_mmap_view_whose(const void *base);
 /* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */
 bool mg_mmap_holds(const void *p);
 /*

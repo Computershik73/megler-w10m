@@ -5696,6 +5696,138 @@ bool mg_host_free_stretches(u32 *mb, int n)
     return true;
 }
 
+/*
+ * The address space as a map, in the log: where the free stretches are and what lies between them. The counts alone
+ * ("the largest stretch 12 MB" of 280 free, Chrome in Speedometer, 0.1.0.799) do not say what cut the space up, nor so
+ * where what is made next should go; this does. Allocations side by side of one owner are one run ("+12.0 libchrome.so's
+ * mappings x48": 48 allocations, 12 MB in all), each run with the address it starts at, and the free stretches between.
+ * Said where an allocation found no room (ld's library, Direct3D's texture) at most once in 30 seconds and six times in a
+ * process, and under the flag address-map with the memory lines once a minute (drivers/mg_java.c). Owners as the census
+ * names them (mg_host_set_address_whose); a view or private memory no one of the core's made is "views" or "others".
+ */
+static mg_address_whose_fn g_map_whose;
+static volatile i32 g_maps_said;
+static volatile LONG64 g_map_said_at;
+
+void mg_host_set_address_whose(mg_address_whose_fn whose) { g_map_whose = whose; }
+
+typedef struct map_run {
+    mg_addr at;
+    u64 size;
+    const char *label;
+    u32 count;
+} map_run;
+
+static const char *map_label(DWORD type, void *base, u64 size, bool guarded)
+{
+    const char *owner = g_map_whose && type != MEM_IMAGE ? g_map_whose(base, (size_t)size) : NULL;
+    if (owner) return owner;
+    if (type == MEM_IMAGE) return "DLLs";
+    if (type == MEM_MAPPED) return "views";
+    return guarded ? "thread stacks" : "others";
+}
+
+void mg_host_address_map(const char *why, bool always)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    map_run *runs;
+    int nruns = 0, max = 4096, i, holes[6] = { 0, 0, 0, 0, 0, 0 };
+    u64 free_bytes = 0, current = 0;
+    void *base = NULL;
+    DWORD type = 0;
+    bool guarded = false;
+    mg_addr at, end;
+    char line[1100];
+    size_t used;
+    if (!always) {
+        const LONG64 now = (LONG64)GetTickCount64(), last = g_map_said_at;
+        if ((last && now - last < 30000) || mg_atomic_add(&g_maps_said, 1) > 6) return;
+        g_map_said_at = now;
+    }
+    runs = (map_run *)calloc((size_t)max, sizeof(*runs));
+    if (!runs) return;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    for (;;) {
+        bool more = at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize;
+        const char *label = NULL;
+        mg_addr start = 0;
+        u64 size = 0;
+        /* An allocation ends where the next region is not of it; a free region is a run of its own kind. */
+        if (base && (!more || info.State == MEM_FREE || info.AllocationBase != base)) {
+            label = map_label(type, base, current, guarded);
+            start = (mg_addr)base;
+            size = current;
+            base = NULL;
+            current = 0;
+            guarded = false;
+        }
+        if (label) {
+            if (nruns && runs[nruns - 1].label == label && runs[nruns - 1].at + runs[nruns - 1].size == start) {
+                runs[nruns - 1].size += size;
+                runs[nruns - 1].count++;
+            } else if (nruns < max) {
+                runs[nruns].at = start;
+                runs[nruns].size = size;
+                runs[nruns].label = label;
+                runs[nruns].count = 1;
+                nruns++;
+            }
+        }
+        if (!more) break;
+        if (info.State == MEM_FREE) {
+            const u64 mb = info.RegionSize >> 20;
+            free_bytes += info.RegionSize;
+            holes[mb < 1 ? 0 : mb < 4 ? 1 : mb < 16 ? 2 : mb < 64 ? 3 : mb < 256 ? 4 : 5]++;
+            if (info.RegionSize >= 65536 && nruns < max) {
+                runs[nruns].at = (mg_addr)info.BaseAddress;
+                runs[nruns].size = info.RegionSize;
+                runs[nruns].label = NULL;
+                runs[nruns].count = 1;
+                nruns++;
+            }
+        } else {
+            if (!base) {
+                base = info.AllocationBase;
+                type = info.Type;
+            }
+            current += info.RegionSize;
+            if (info.State == MEM_COMMIT && (info.Protect & PAGE_GUARD)) guarded = true;
+        }
+        at = (mg_addr)info.BaseAddress + info.RegionSize;
+    }
+    mg_info("addresses, %s: %u MB free in holes of <1 MB %d, 1-4 MB %d, 4-16 MB %d, 16-64 MB %d, 64-256 MB %d, more %d; the map, from "
+            "the bottom up (address, MB, whose; \"free\" a stretch no one has, xN allocations side by side):", why ? why : "asked for",
+            (unsigned)(free_bytes >> 20), holes[0], holes[1], holes[2], holes[3], holes[4], holes[5]);
+    line[0] = 0;
+    used = 0;
+    for (i = 0; i < nruns; i++) {
+        char item[160];
+        const double mb = (double)runs[i].size / 1048576.0;
+        if (runs[i].label)
+            snprintf(item, sizeof(item), "%s%08llx %.1f %s", used ? "; " : "", (unsigned long long)runs[i].at, mb, runs[i].label);
+        else
+            snprintf(item, sizeof(item), "%s%08llx %.1f free", used ? "; " : "", (unsigned long long)runs[i].at, mb);
+        if (runs[i].label && runs[i].count > 1) {
+            size_t n = strlen(item);
+            snprintf(item + n, sizeof(item) - n, " x%u", (unsigned)runs[i].count);
+        }
+        if (used + strlen(item) >= sizeof(line) - 1) {
+            mg_info("addresses:   %s", line);
+            line[0] = 0;
+            used = 0;
+            if (item[0] == ';') memmove(item, item + 2, strlen(item + 2) + 1);
+        }
+        memcpy(line + used, item, strlen(item) + 1);
+        used += strlen(item);
+    }
+    if (used) mg_info("addresses:   %s", line);
+    if (nruns == max) mg_info("addresses:   (the map ends here: more than %d runs)", max);
+    free(runs);
+}
+
 /* (Spelled out: the library that holds DXGI's interface ids is not among those the app links.) */
 static const GUID g_iid_dxgi_device = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
 static const GUID g_iid_dxgi_adapter3 = { 0x645967a4, 0x1392, 0x4310, { 0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd } };

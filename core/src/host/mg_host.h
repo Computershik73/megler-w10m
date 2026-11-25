@@ -937,6 +937,13 @@ MG_HOSTAPI u64 mg_host_reserved_in(const void *base, size_t size);
  * address space cannot be walked.
  */
 MG_HOSTAPI bool mg_host_free_stretches(u32 *mb, int n);
+/*
+ * The address space as a map in the log, why it is said first: each run of allocations of one owner with its address and
+ * size, and the free stretches between (host/mg_host_win32.c). Unless `always`, at most once in 30 seconds and six times in
+ * all. Owners named as `whose` names them (mg_host_set_address_whose; NULL: by kind alone).
+ */
+MG_HOSTAPI void mg_host_set_address_whose(mg_address_whose_fn whose);
+MG_HOSTAPI void mg_host_address_map(const char *why, bool always);
 
 /* Bytes from the OS's random source. */
 MG_HOSTAPI void mg_random(void *buf, size_t n);

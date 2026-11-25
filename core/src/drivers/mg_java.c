@@ -2357,6 +2357,13 @@ static MG_HOSTCB const char *address_whose(const void *base, size_t size)
     return NULL;
 }
 
+/* Whose an allocation is on the address map (mg_host_address_map): a view of the app's by the library that mapped it, or as the census has it. */
+static MG_HOSTCB const char *map_whose(const void *base, size_t size)
+{
+    const char *view = mg_mmap_view_whose(base);
+    return view ? view : address_whose(base, size);
+}
+
 /*
  * The memory's lines: what the process holds and what holds its addresses, and the JIT's work. They walk the whole address
  * space (VirtualQuery) and every thread: some 300 ms of the main thread every five seconds when the frames line said them,
@@ -2410,6 +2417,17 @@ static void meter_census(void)
     }
     /* Its own line, which the frames line had no room left for. */
     if (mem[0]) mg_info("java: memory: %s", mem);
+    /* And under the flag address-map, the whole map once a minute (host/mg_host_win32.c, mg_host_address_map). */
+    {
+        static int flagged = -1;
+        static u64 said_at;
+        const u64 now = mg_time_monotonic_ns();
+        if (flagged < 0) flagged = mg_flag("address-map") ? 1 : 0;
+        if (flagged && process && (!said_at || now - said_at >= 60000000000ull)) {
+            said_at = now;
+            mg_host_address_map("asked for by the flag address-map", true);
+        }
+    }
     /*
      * And what holds the addresses, by kind (mg_host_address_census): of the private memory, in allocations of which sizes
      * most of it is; the threads (each with its stack, 1 MB of addresses, and the runtime's with a frame stack besides); what
@@ -2638,6 +2656,8 @@ static MG_HOSTCB void hot_main(void *arg)
     const void *wait_on = NULL, *idle_on = NULL;
     bool wait_said = false;
     (void)arg;
+    /* (The address map, where an allocation finds no room, names owners as the memory lines do.) */
+    mg_host_set_address_whose(map_whose);
     for (;;) {
         const mg_dvm_thread *t;
         const mg_dvm_method *m, *from = NULL;

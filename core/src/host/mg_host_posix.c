@@ -2072,6 +2072,13 @@ bool mg_host_free_stretches(u32 *mb, int n)
     return false;
 }
 
+void mg_host_set_address_whose(mg_address_whose_fn whose) { (void)whose; }
+
+void mg_host_address_map(const char *why, bool always)
+{
+    (void)why; (void)always;
+}
+
 u32 mg_host_d3d11_removed_reason(void *device)
 {
     (void)device;

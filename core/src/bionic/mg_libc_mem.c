@@ -2983,6 +2983,33 @@ const char *mg_mmap_whose(const void *base)
     return name;
 }
 
+/* Whose a view of the app's is (its region's view, at `base`): the library that mapped it, "...'s views" (the address map). */
+const char *mg_mmap_view_whose(const void *base)
+{
+    static struct { const char *owner; char name[80]; } names[24];
+    static u32 nnames;
+    region *r;
+    const char *owner = NULL;
+    u32 i;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !owner; r = r->next)
+        if (r->view == base) owner = owner_name(r->maker, r->go);
+    mg_lock_release(&g_region_lock);
+    if (!owner) return NULL;
+    for (i = 0; i < nnames && names[i].owner != owner; i++) {}
+    if (i == nnames) {
+        size_t n;
+        if (i == MG_COUNT(names)) return "the app's views";
+        names[i].owner = owner;
+        snprintf(names[i].name, sizeof(names[i].name), "%s", owner);
+        /* ("libchrome.so's mappings" -> "libchrome.so's views") */
+        n = strlen(names[i].name);
+        if (n > 8 && !strcmp(names[i].name + n - 8, "mappings")) snprintf(names[i].name + n - 8, sizeof(names[i].name) - (n - 8), "views");
+        nnames++;
+    }
+    return names[i].name;
+}
+
 void mg_mmap_usage(u64 *anon, u64 *files)
 {
     region *r;

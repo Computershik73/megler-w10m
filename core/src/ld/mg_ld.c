@@ -1221,6 +1221,12 @@ static mg_lib *map_library(const char *name, const lib_source *src)
             if (mg_host_free_stretches(stretch, 4))
                 mg_err("ld:   the largest free stretches: %u, %u, %u and %u MB", (unsigned)stretch[0], (unsigned)stretch[1],
                        (unsigned)stretch[2], (unsigned)stretch[3]);
+            /* (And what lies between them: the map, at most twice a minute.) */
+            {
+                char why[120];
+                snprintf(why, sizeof(why), "no room for %s, %u MB", name, (unsigned)(lib->map_size >> 20));
+                mg_host_address_map(why, false);
+            }
             goto bad;
         }
         lib->base = lib->map + below - vmin;

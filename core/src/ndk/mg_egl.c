@@ -1175,6 +1175,8 @@ static u32 w_get_error(void)
         state_text(text, sizeof(text));
         live_said(which, sizeof(which));
         mg_warn("gl: the app is told GL_OUT_OF_MEMORY: a call of its context found no room; the context goes on, as on Android; %s; %s", text, which);
+        /* (And what holds the addresses, where it was for want of them: the map, at most twice a minute.) */
+        mg_host_address_map("the app told GL_OUT_OF_MEMORY", false);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
         mg_warn("gl: the app has been told GL_OUT_OF_MEMORY %d times", (int)n);
     }
