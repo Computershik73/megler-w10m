@@ -4779,6 +4779,32 @@ static void test_libc_odds(void)
     const u32 *size = (const u32 *)mg_bionic_find("__page_size"), *shift = (const u32 *)mg_bionic_find("__page_shift");
     say("libc's page size as data, setpgrp, ptrace, the ids' setters, res_search, and malloc's alignment");
     CHECK(size && *size == 4096 && shift && *shift == 12);
+    /* Android 11's pthread_cond_clockwait (Microsoft Word's libmso20android.so imports it, issue #47): a deadline on either
+       clock is waited for -- the stub came back at once -- and another clock is EINVAL. */
+    {
+        typedef int (*clockwait_fn)(volatile i32 *, volatile i32 *, int, const g_timespec *);
+        typedef int (*mutex_fn)(volatile i32 *);
+        clockwait_fn clockwait = (clockwait_fn)mg_bionic_find("pthread_cond_clockwait");
+        mutex_fn lock = (mutex_fn)mg_bionic_find("pthread_mutex_lock"), unlock = (mutex_fn)mg_bionic_find("pthread_mutex_unlock");
+        volatile i32 cond[12] = { 0 }, mutex[10] = { 0 };
+        g_timespec at;
+        u64 deadline = mg_time_monotonic_ns() + 30000000ull, t0;
+        CHECK(clockwait && lock && unlock);
+        if (clockwait && lock && unlock) {
+            at.tv_sec = (gtime)(deadline / 1000000000ull);
+            at.tv_nsec = (glong)(deadline % 1000000000ull);
+            lock(mutex);
+            t0 = mg_time_monotonic_ns();
+            CHECK_INT(clockwait(cond, mutex, 1, &at), 110);
+            CHECK(mg_time_monotonic_ns() - t0 >= 20000000ull);
+            CHECK_INT(clockwait(cond, mutex, 7, &at), 22);
+            deadline = mg_time_realtime_ns() - 1000000000ull;
+            at.tv_sec = (gtime)(deadline / 1000000000ull);
+            at.tv_nsec = (glong)(deadline % 1000000000ull);
+            CHECK_INT(clockwait(cond, mutex, 0, &at), 110);
+            CHECK_INT(unlock(mutex), 0);
+        }
+    }
     CHECK(mg_bionic_find("setpgrp") != NULL && mg_bionic_find("ptrace") != NULL);
     /* What Go's syscall and net packages link (WhatsApp's libgojni.so): there, and a DNS query by res_search refused. */
     CHECK(mg_bionic_find("setresuid") && mg_bionic_find("setresgid") && mg_bionic_find("setgroups") && mg_bionic_find("res_search"));

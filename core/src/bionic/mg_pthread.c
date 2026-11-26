@@ -203,6 +203,17 @@ static int g_cond_timedwait_monotonic(volatile i32 *c, volatile i32 *m, const g_
 {
     return cond_wait(c, m, until(abs, true), true);
 }
+/*
+ * Android 11's: the deadline on the clock named, CLOCK_REALTIME (0) or CLOCK_MONOTONIC (1), whatever the condition was made
+ * with; another clock is EINVAL, as bionic's. Microsoft Word's libmso20android.so imports it (issue #47), and its call came
+ * back from the stub at once, a wait that never waited.
+ */
+static int g_cond_clockwait(volatile i32 *c, volatile i32 *m, int clock, const g_timespec *abs)
+{
+    if (clock != 0 && clock != 1) return G_EINVAL;
+    if (!abs) return cond_wait(c, m, 0, false);
+    return cond_wait(c, m, until(abs, clock == 1), true);
+}
 static int g_cond_timedwait_relative(volatile i32 *c, volatile i32 *m, const g_timespec *rel)
 {
     return cond_wait(c, m, ns_of(rel), true);
@@ -831,7 +842,7 @@ const mg_sym mg_tab_pthread[] = {
     PT("mutexattr_setpshared", g_mutexattr_setpshared), PT("mutexattr_getpshared", g_mutexattr_getpshared),
     PT("mutexattr_setprotocol", g_attr_long_set), PT("mutexattr_getprotocol", g_attr_long_get),
     PT("cond_wait", g_cond_wait), PT("cond_timedwait", g_cond_timedwait), PT("cond_timedwait_monotonic_np", g_cond_timedwait_monotonic),
-    PT("cond_timedwait_monotonic", g_cond_timedwait_monotonic), PT("cond_timedwait_relative_np", g_cond_timedwait_relative),
+    PT("cond_timedwait_monotonic", g_cond_timedwait_monotonic), PT("cond_timedwait_relative_np", g_cond_timedwait_relative), PT("cond_clockwait", g_cond_clockwait),
     PT("cond_timeout_np", g_cond_timeout_np), PT("cond_signal", g_cond_signal), PT("cond_broadcast", g_cond_broadcast),
     PT("cond_init", g_cond_init), PT("cond_destroy", g_cond_destroy), PT("condattr_init", g_condattr_init),
     PT("condattr_destroy", g_condattr_destroy), PT("condattr_setclock", g_condattr_setclock), PT("condattr_getclock", g_condattr_getclock),
