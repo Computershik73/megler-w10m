@@ -50,6 +50,8 @@ typedef struct job {
 static mg_lock g_lock = MG_LOCK_INIT;
 static job g_jobs[MAX_JOBS];
 static bool g_thread, g_radio = true, g_bonded, g_pairing, g_said_paired;
+/* How long the first answer of what radio there is waits (mg_bluetooth_standin_slow). */
+static volatile int g_slow_ms;
 static int g_scan;
 static u64 g_next_ad;
 static struct {
@@ -179,6 +181,7 @@ static int conn_index_locked(int conn)
 static MEGLER_CB int state_fn(void *user, char *name, int size)
 {
     (void)user;
+    if (g_slow_ms > 0) mg_sleep_ns((u64)g_slow_ms * 1000000ull);
     if (name && size > 0) mg_strlcpy(name, "Test Radio", (size_t)size);
     mg_lock_acquire(&g_lock);
     /* The device paired before the app ran, as the shell says each it finds as it starts. */
@@ -435,8 +438,11 @@ void mg_bluetooth_standin_reset(void)
     g_radio = true;
     g_bonded = g_pairing = g_said_paired = false;
     g_scan = 0;
+    g_slow_ms = 0;
     mg_lock_release(&g_lock);
 }
+
+void mg_bluetooth_standin_slow(int ms) { g_slow_ms = ms; }
 
 void mg_bluetooth_standin_radio(bool on)
 {

@@ -215,6 +215,32 @@ public class Main extends Activity {
                 return true;
             }
         });
+        // The radio not yet said (the stand-in says it two seconds after it is asked, as a Windows whose Bluetooth is slow):
+        // the feature and the adapter's state answer at once all the same -- Bluetooth there, the adapter off -- and the radio,
+        // once it is said, comes as ACTION_STATE_CHANGED, through TURNING_ON. Every app that asked in onCreate stood still
+        // until Windows answered, 15 seconds where it did not (GitHub issue 61).
+        step("radio-unknown", () -> {
+            final CountDownLatch on = new CountDownLatch(1);
+            final String[] said = new String[1];
+            BroadcastReceiver r = new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent i) {
+                    int state = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+                    if (state != BluetoothAdapter.STATE_ON) return;
+                    said[0] = state + " " + i.getIntExtra(BluetoothAdapter.EXTRA_PREVIOUS_STATE, -1);
+                    on.countDown();
+                }
+            };
+            registerReceiver(r, filter(BluetoothAdapter.ACTION_STATE_CHANGED));
+            long t0 = android.os.SystemClock.uptimeMillis();
+            boolean feature = getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH);
+            BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+            int before = a.getState();
+            long took = android.os.SystemClock.uptimeMillis() - t0;
+            boolean got = on.await(15, TimeUnit.SECONDS);
+            unregisterReceiver(r);
+            detail = "feature=" + feature + " state=" + before + " in " + took + " ms, then heard=" + got + " " + said[0] + " enabled=" + a.isEnabled();
+            return feature && before == BluetoothAdapter.STATE_OFF && took < 1500 && got && "12 11".equals(said[0]) && a.isEnabled();
+        });
         step("adapter", () -> {
             manager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
             adapter = manager.getAdapter();

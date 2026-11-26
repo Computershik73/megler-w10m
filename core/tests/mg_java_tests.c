@@ -1988,6 +1988,8 @@ static bool start(const char *apk, const char *android_root)
     if (g_bluetooth_app || (g_any_app && getenv("MG_JAVA_BLUETOOTH") && *getenv("MG_JAVA_BLUETOOTH"))) {
         mg_bluetooth_standin_reset();
         cfg.bluetooth = *mg_bluetooth_standin();
+        /* (The Bluetooth app's radio says what it is two seconds after it is asked, as a slow Windows does: its step radio-unknown.) */
+        if (g_bluetooth_app) mg_bluetooth_standin_slow(2000);
     }
     /* An NFC controller that is on, reads tags and emulates cards, a tag and a reader at hand (mg_nfc_standin.c). */
     if (g_nfc_app) {
@@ -4818,6 +4820,13 @@ static int run_data(void)
                                          /* And the Bluetooth adapter's listen methods, each throwing IOException as Android's does with
                                             no Bluetooth service, none saying null (issue #19). */
                                          "bluetooth-listen",
+                                         /* And the display's one mode, equal however it is had, and its HDR arrays empty, never
+                                            null (issue #55, Moonlight V+). */
+                                         "display-modes",
+                                         /* And Android 9's hidden PackageParser.parsePackageLite (issue #59, the Lenovo App Store). */
+                                         "package-lite",
+                                         /* And a PackageInstaller session active only while it is open or committed (issue #59). */
+                                         "install-session-active",
                                          /* And views attached and detached in pairs, whatever adds or removes them (issue #22): the
                                             line attach-pairs below. */
                                          "attach-pairs",
@@ -5938,14 +5947,15 @@ static int run_camera(void)
 
 /*
  * The Bluetooth LE app (core/tests/app/bluetooth) on the stand-in for the shell's radio (mg_bluetooth_standin.c), as MeshCore's
- * app uses it: each step in order; the radio turned off when the app is ready for it, as a user would, and turned on again
- * by the app's request to enable it, which asks the radio itself (power), not the phone's settings; then what the stand-in
- * was asked, and what the core said.
+ * app uses it: each step in order, the radio said two seconds after it is asked (radio-unknown: the app is answered at once
+ * meanwhile, and hears of the radio by its broadcast); the radio turned off when the app is ready for it, as a user would,
+ * and turned on again by the app's request to enable it, which asks the radio itself (power), not the phone's settings;
+ * then what the stand-in was asked, and what the core said.
  */
 static int run_bluetooth(void)
 {
     /* (First, as an app made for Android 14 has it: no android.test.base, which it does not ask for -- JUnit 3's Assert not there.) */
-    static const char *const steps[] = { "no-test-base", "adapter", "permissions", "names", "alias-name", "alias-set", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
+    static const char *const steps[] = { "no-test-base", "radio-unknown", "adapter", "permissions", "names", "alias-name", "alias-set", "scan", "scan-legacy", "discovery", "connect", "discover", "mtu", "notify", "write",
                                          "write-no-response", "write-old", "read", "rssi", "bond-on-demand", "unbond", "bond-asked", "disconnect",
                                          "dropped", "unreachable" };
     mg_bluetooth_standin_counts n;

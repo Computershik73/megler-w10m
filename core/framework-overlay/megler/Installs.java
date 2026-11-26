@@ -126,11 +126,21 @@ public final class Installs {
         final java.util.LinkedHashMap<String, String> written = new java.util.LinkedHashMap<>();
         /** When it was made (System.currentTimeMillis), which a later run keeps it by. */
         long made;
+        /*
+         * How many of the app's Session objects have it open (openSession, not yet closed). A session is active, as Android's
+         * SessionInfo.isActive says it, while one has it open or once it is committed, until its outcome: not when it is just
+         * made. It said active for every session not committed, and the Lenovo App Store, which asks right after
+         * createSession and goes on only with a session nobody has open yet, went no further (issue #59).
+         */
+        private int open;
         Session(int id, File dir, String packageName, boolean inherit) { this.id = id; this.dir = dir; this.packageName = packageName; this.inherit = inherit; }
         public int id() { return id; }
         public boolean inherit() { return inherit; }
         public String packageName() { return packageName; }
         public boolean committed() { return committed; }
+        public synchronized boolean active() { return open > 0 || committed; }
+        public synchronized void opened() { open++; }
+        public synchronized void closed() { if (open > 0) open--; }
     }
 
     private static final java.util.HashMap<Integer, Session> sSessions = new java.util.HashMap<>();

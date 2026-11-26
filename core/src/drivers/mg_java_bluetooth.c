@@ -28,12 +28,16 @@ static mg_jobj *addresses_of(const u64 *v, int n)
     return a;
 }
 
-/* state(): megler.h's MEGLER_BT_RADIO_* */
-N(Bt_state) { c->ret.i = mg_bluetooth_state(NULL, 0); }
-/* name(): the radio's name, the phone's */
+/* state(): megler.h's MEGLER_BT_RADIO_*, or -1 while the shell has not said (mg_bluetooth_state_soon) */
+N(Bt_state) { c->ret.i = mg_bluetooth_state_soon(); }
+/* name(): the radio's name, the phone's; null while the shell has not said what radio there is */
 N(Bt_name)
 {
     char name[128];
+    if (mg_bluetooth_state_soon() < 0) {
+        c->ret.l = NULL;
+        return;
+    }
     mg_bluetooth_state(name, sizeof(name));
     c->ret.l = mg_dvm_new_string(name);
 }

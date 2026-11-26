@@ -2630,6 +2630,9 @@ public class Main extends Activity {
         links();
         preferenceImageView();
         bluetoothListen();
+        displayModes();
+        packageLite();
+        installSessionActive();
         attachPairs();
         lineHeight();
         ringtonePicker();
@@ -11502,7 +11505,8 @@ public class Main extends Activity {
             Log.i("DataTest", "install-kept found session " + id + " again");
             detail = "id=" + id + " listed=" + listed + " info=" + (info == null ? null : info.getAppPackageName() + " mode " + info.getMode() + " active " + info.isActive())
                      + " names=" + java.util.Arrays.toString(names) + " read=" + read + " gone=" + gone;
-            return listed && info != null && "com.example.kept".equals(info.getAppPackageName()) && info.getMode() == 2 && info.isActive()
+            // (Not active: nobody has it open, the first run having closed it, as Android says of such a session.)
+            return listed && info != null && "com.example.kept".equals(info.getAppPackageName()) && info.getMode() == 2 && !info.isActive()
                    && names.length == 1 && "config.xxhdpi".equals(names[0]) && read == 4 && back[0] == 'P' && back[3] == 4 && gone;
         });
     }
@@ -13300,6 +13304,105 @@ public class Main extends Activity {
             }
             detail = said.toString().trim();
             return all;
+        });
+    }
+
+    /**
+     * The display's modes and HDR as Android gives them for a screen without HDR: one mode, the screen's size at 60 frames a
+     * second, which getMode and getSupportedModes give equal; arrays empty, never null -- Mode.getSupportedHdrTypes (Android
+     * 14's), HdrCapabilities', the wide colour gamut's -- and a mode's matches, its vsync rate and its value as a key. Moonlight
+     * V+ turned getSupportedHdrTypes' null into a list as it chose a mode for its stream and ended (issue #55).
+     */
+    private void displayModes() {
+        step("display-modes", () -> {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode mode = d.getMode(), supported[] = d.getSupportedModes();
+            java.lang.reflect.Method hdrTypes = android.view.Display.Mode.class.getMethod("getSupportedHdrTypes");
+            java.lang.reflect.Method vsync = android.view.Display.Mode.class.getMethod("getVsyncRate");
+            java.lang.reflect.Method matches = android.view.Display.Mode.class.getMethod("matches", int.class, int.class, float.class);
+            int[] types = (int[]) hdrTypes.invoke(mode);
+            android.view.Display.HdrCapabilities caps = d.getHdrCapabilities();
+            Object[] wide = (Object[]) android.view.Display.class.getMethod("getSupportedWideColorGamut").invoke(d);
+            Object defaultMode = android.view.Display.class.getMethod("getDefaultMode").invoke(d);
+            java.util.HashSet<android.view.Display.Mode> set = new java.util.HashSet<>(Arrays.asList(supported));
+            int w = mode.getPhysicalWidth(), h = mode.getPhysicalHeight();
+            detail = "mode=" + mode + " supported=" + supported.length + " hdr=" + Arrays.toString(types) + " caps=" + caps + " wide=" + (wide == null ? null : wide.length)
+                    + " default=" + defaultMode;
+            return supported.length == 1 && mode.equals(supported[0]) && mode.hashCode() == supported[0].hashCode() && set.contains(d.getMode())
+                    && mode.getModeId() == supported[0].getModeId() && w > 0 && h > 0 && mode.getRefreshRate() == 60f
+                    && Float.valueOf(60f).equals(vsync.invoke(mode)) && Boolean.TRUE.equals(matches.invoke(mode, w, h, 60f))
+                    && Boolean.FALSE.equals(matches.invoke(mode, w + 1, h, 60f))
+                    && types != null && types.length == 0 && caps != null && caps.getSupportedHdrTypes().length == 0
+                    && caps.getDesiredMaxLuminance() == android.view.Display.HdrCapabilities.INVALID_LUMINANCE
+                    && wide != null && wide.length == 0 && mode.equals(defaultMode) && !d.isHdr();
+        });
+    }
+
+    /**
+     * Android 9's hidden PackageParser.parsePackageLite as an installer reads an APK before it installs it, and the lightly
+     * read ApkLite (parseApkLite): this app's APK, and a folder of it as base.apk -- the package, its version, where it would
+     * be installed, its code paths. The Lenovo App Store's install thread ended on NoSuchMethodError, and what it had
+     * downloaded stayed "installing" (issue #59).
+     */
+    private void packageLite() {
+        step("package-lite", () -> {
+            Class<?> parser = Class.forName("android.content.pm.PackageParser");
+            File apk = new File(getPackageCodePath());
+            Object lite = parser.getMethod("parsePackageLite", File.class, int.class).invoke(null, apk, 0);
+            Class<?> liteClass = lite.getClass();
+            Object apkLite = parser.getMethod("parseApkLite", File.class, int.class).invoke(null, apk, 0);
+            File dir = new File(getCacheDir(), "package-lite");
+            dir.mkdirs();
+            new File(dir, "base.apk").delete();
+            File base = new File(dir, "base.apk");
+            try (java.io.InputStream in = new java.io.FileInputStream(apk); java.io.OutputStream out = new java.io.FileOutputStream(base)) {
+                byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0;) out.write(b, 0, n);
+            }
+            Object cluster = parser.getMethod("parsePackageLite", File.class, int.class).invoke(null, dir, 0);
+            String notApk = null;
+            try {
+                parser.getMethod("parsePackageLite", File.class, int.class).invoke(null, new File(getCacheDir(), "no-such.apk"), 0);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                notApk = e.getCause().getClass().getName() + " " + e.getCause().getClass().getField("error").getInt(e.getCause());
+            }
+            base.delete();
+            dir.delete();
+            detail = "lite=" + liteClass.getField("packageName").get(lite) + " " + liteClass.getField("versionCode").get(lite) + " "
+                    + liteClass.getField("installLocation").get(lite) + " " + liteClass.getField("codePath").get(lite) + " cluster="
+                    + liteClass.getField("codePath").get(cluster) + " " + liteClass.getField("baseCodePath").get(cluster) + " notApk=" + notApk;
+            return "megler.test.data".equals(liteClass.getField("packageName").get(lite)) && Integer.valueOf(1).equals(liteClass.getField("versionCode").get(lite))
+                    && Integer.valueOf(-1).equals(liteClass.getField("installLocation").get(lite))
+                    && apk.getAbsolutePath().equals(liteClass.getField("codePath").get(lite)) && apk.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(lite))
+                    && liteClass.getField("splitNames").get(lite) == null && Long.valueOf(1).equals(liteClass.getMethod("getLongVersionCode").invoke(lite))
+                    && "megler.test.data".equals(apkLite.getClass().getField("packageName").get(apkLite)) && apkLite.getClass().getField("splitName").get(apkLite) == null
+                    && dir.getAbsolutePath().equals(liteClass.getField("codePath").get(cluster)) && base.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(cluster))
+                    && "megler.test.data".equals(liteClass.getField("packageName").get(cluster))
+                    && "android.content.pm.PackageParser$PackageParserException -100".equals(notApk) /* INSTALL_PARSE_FAILED_NOT_APK */;
+        });
+    }
+
+    /**
+     * A PackageInstaller session is active as Android's says it: not when it is just made, while a Session has it open, not
+     * after that is closed. Every session not committed said active, and the Lenovo App Store, which goes on only with a
+     * session nobody has open yet, went no further (issue #59).
+     */
+    private void installSessionActive() {
+        step("install-session-active", () -> {
+            android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams params = new android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName("megler.test.absent");
+            int id = installer.createSession(params);
+            boolean made = installer.getSessionInfo(id) != null && !installer.getSessionInfo(id).isActive();
+            android.content.pm.PackageInstaller.Session session = installer.openSession(id);
+            boolean open = installer.getSessionInfo(id).isActive();
+            session.close();
+            boolean closed = !installer.getSessionInfo(id).isActive();
+            installer.abandonSession(id);
+            boolean gone = installer.getSessionInfo(id) == null;
+            detail = "made=" + made + " open=" + open + " closed=" + closed + " gone=" + gone;
+            return made && open && closed && gone;
         });
     }
 

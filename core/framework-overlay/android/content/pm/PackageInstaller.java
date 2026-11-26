@@ -7,7 +7,8 @@
 // of as Android tells of it (getSessionInfo, getMySessions, getAllSessions): its id, the app it installs, its installer, its
 // mode, whether it is sealed; they were null and empty lists, and Play Store, which asks for the session's info as soon as
 // it has made it, took it for none ("PI: session not found", then "Can't open session ... because session is null") and
-// installed nothing it had downloaded. The rest is the original's, unchanged.
+// installed nothing it had downloaded. Whether it is active is Android's: while a Session object has it open, or once it is
+// committed (megler.Installs.Session.active). The rest is the original's, unchanged.
 package android.content.pm;
 public class PackageInstaller {
     /** The app's sessions (megler.Installs), as SessionInfo tells of them. */
@@ -17,19 +18,20 @@ public class PackageInstaller {
         return l;
     }
     public static class SessionInfo {
-    int meglerId, meglerMode = 1; String meglerPackage, meglerInstaller; boolean meglerSealed;
+    int meglerId, meglerMode = 1; String meglerPackage, meglerInstaller; boolean meglerSealed, meglerActive;
     static SessionInfo meglerOf(megler.Installs.Session s) {
         SessionInfo i = new SessionInfo();
         i.meglerId = s.id(); i.meglerPackage = s.packageName(); i.meglerInstaller = megler.Native.packageName(); i.meglerSealed = s.committed();
         i.meglerMode = s.inherit() ? 2 /* MODE_INHERIT_EXISTING */ : 1;
         i.isCommitted = s.committed();
+        i.active = i.meglerActive = s.active();
         return i;
     }
     public int getSessionId() { return meglerId; }
     public java.lang.String getAppPackageName() { return meglerPackage; }
     public java.lang.String getInstallerPackageName() { return meglerInstaller; }
     public int getMode() { return meglerMode; }
-    public boolean isActive() { return !meglerSealed; }
+    public boolean isActive() { return meglerActive; }
     public boolean isSealed() { return meglerSealed; }
     public boolean isCommitted() { return meglerSealed; }
     public float getProgress() { return meglerSealed ? 1f : 0f; }
@@ -259,7 +261,9 @@ public class PackageInstaller {
     public void installExistingPackage(java.lang.String p0, int p1, android.content.IntentSender p2) {}
     public void installPackageArchived(android.content.pm.ArchivedPackageInfo p0, android.content.pm.PackageInstaller.SessionParams p1, android.content.IntentSender p2) {}
     public android.content.pm.PackageInstaller.Session openSession(int p0) {
-        if (megler.Installs.session(p0) == null) throw new SecurityException("Session " + p0 + " is not there");
+        megler.Installs.Session s = megler.Installs.session(p0);
+        if (s == null) throw new SecurityException("Session " + p0 + " is not there");
+        s.opened();
         return new Session(p0, true);
     }
     public android.content.pm.PackageInstaller.InstallInfo readInstallInfo(android.os.ParcelFileDescriptor p0, java.lang.String p1, int p2) { return null; }
@@ -368,12 +372,17 @@ public class PackageInstaller {
         protected android.content.pm.IPackageInstallerSession mSession;
         private int meglerId = -1;
         public Session(android.content.pm.IPackageInstallerSession p0) {}
+        private boolean meglerClosed;
         Session(int id, boolean megler) { meglerId = id; }
         public void abandon() { megler.Installs.abandon(meglerId); }
         public void addChildSessionId(int p0) {}
         public void addFile(int p0, java.lang.String p1, long p2, byte[] p3, byte[] p4) {}
         public void addProgress(float p0) {}
-        public void close() {}
+        public void close() {
+            synchronized (this) { if (meglerClosed || meglerId < 0) return; meglerClosed = true; }
+            megler.Installs.Session s = megler.Installs.session(meglerId);
+            if (s != null) s.closed();
+        }
         public void commit(android.content.IntentSender p0) { megler.Installs.commit(meglerId, p0); }
         public void commitTransferred(android.content.IntentSender p0) {}
         public void fsync(java.io.OutputStream p0) {}
