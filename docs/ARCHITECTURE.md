@@ -755,6 +755,18 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   `MESA_LOG_DIR` the data folder: `mg_host_setenv`), the log saying so; the driver's `fdkmt.log` (its allocations,
   submits and waits, a line every 2 s) and `fd_egl_share.log` (the shared pbuffers it could not make) then sit beside
   `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`).
+- **What fits a 32-bit process, LV's patches 0025 to 0035.** A game the size of Asphalt 9 filled the 2 GB of the
+  app's process and the Qualcomm kernel driver's allocations on Mesa. LV's patches keep less of it: NIR released once a
+  shader is compiled and GLSL's kept serialized between links (some 370 MB of Asphalt 9's), small buffers, rings and
+  shader binaries suballocated from 4 MiB blocks (the kernel refused at some 3000 allocations a process), texture and
+  shader blocks mapped for the CPU only while used, no binning-pass work while rendering is in system memory, and
+  glthread (OpenGL's state and draws on a worker thread of Mesa's) with a5xx's program state emitted from a cache.
+  Their switches are the variables of drivers/mesa-arm32/README.md (`IR3_RELEASE_NIR=0`, `FD_D3DKMT_HEAP=0`,
+  `mesa_glthread=false` ...), set by `mesa-env-<NAME>=<value>` below. Under `mesa-diag`, `fdkmt.log` also has a
+  `fdkmt mem:` line every 10 seconds (`FDKMT_MEMSTATS_S`): the D3DKMT core's buffers, mapped, imported and cached, the
+  heap, Mesa's own malloc, shaders and programs. Not without the flag: it walks the process's heap, holding every
+  malloc of the app's while it goes. A buffer that cannot be allocated is said in the log in any case, with the kernel's
+  video memory budget (`mesa: fdkmt: alloc FAIL ...`).
 - **GMEM tiles, by the flag `mesa-gmem`.** The project's patch 0017 makes Mesa render every batch in system memory
   (bypass) on D3DKMT: in GMEM, the tiled rendering an Adreno is made for, the GPU hung in some 25-35 % of dEQP's
   `color_clear` runs, the KMD ending the packet after 2.5 s (a TDR), and GTA: Vice City within half a minute. The cause
