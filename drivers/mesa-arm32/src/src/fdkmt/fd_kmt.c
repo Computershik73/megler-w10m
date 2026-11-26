@@ -198,15 +198,33 @@ st_log_init(PINIT_ONCE o, void *p, void **c)
    return TRUE;
 }
 
+/* Megler: fdkmt.log -- the 2-second statistics, the memory line, what fails
+ * -- is kept only where MESA_LOG_DIR names a folder for it, as the driver's
+ * other log files are (Megler's patch megler-0025 to Mesa); else the core
+ * writes no file at all (what fails is said on stderr in any case: err).
+ */
+static const char *
+st_dir(void)
+{
+   static int known;
+   static const char *dir;
+   if (!known) {
+      const char *e = getenv("MESA_LOG_DIR");
+      dir = e && *e ? e : NULL;
+      known = 1;
+   }
+   return dir;
+}
+
 /* Goi khi giu st_log_lock. */
 static bool
 st_log_open(void)
 {
    if (!st_log) {
       char path[MAX_PATH];
-      DWORD n = GetTempPathA(MAX_PATH, path);
-      if (n && n < MAX_PATH - 16) {
-         strcat_s(path, MAX_PATH, "fdkmt.log");
+      const char *dir = st_dir();
+      int n = dir ? snprintf(path, sizeof(path), "%s\\fdkmt.log", dir) : -1;
+      if (n > 0 && n < (int)sizeof(path)) {
          strcpy_s(st_log_path, MAX_PATH, path);
          /* Ghi noi: giu log cua lan chay truoc (vd tien trinh chet vi het
           * bo nho); moi lan chay bat dau bang dong "--- pid N, <gio> ---".
@@ -226,23 +244,6 @@ st_log_open(void)
       }
    }
    return st_log != NULL;
-}
-
-/* Megler: the statistics are kept and written only where MESA_LOG_DIR names
- * a folder for them, as the driver's other log files are (Megler's patch
- * megler-0025 to Mesa); else the core writes no file at all.
- */
-static const char *
-st_dir(void)
-{
-   static int known;
-   static const char *dir;
-   if (!known) {
-      const char *e = getenv("MESA_LOG_DIR");
-      dir = e && *e ? e : NULL;
-      known = 1;
-   }
-   return dir;
 }
 
 static void
@@ -741,8 +742,6 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    *stage = "CreateAllocation2";
    st = pD3DKMTCreateAllocation2(&ca);
    if (st) {
-      err("CreateAllocation2 of %llu bytes failed: 0x%08lx\n", (unsigned long long)bytes,
-          (unsigned long)st);
       return st;
    }
 
@@ -755,8 +754,6 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    if (st == STATUS_PENDING)
       st = wait_paging(k, mr.PagingFenceValue) ? (NTSTATUS)0xC0000102 : 0;
    if (st) {
-      err("MakeResident of %llu bytes failed: 0x%08lx\n", (unsigned long long)bytes,
-          (unsigned long)st);
       goto fail_alloc;
    }
 
@@ -770,8 +767,6 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    if (st == STATUS_PENDING)
       st = wait_paging(k, map.PagingFenceValue) ? (NTSTATUS)0xC0000102 : 0;
    if (st) {
-      err("MapGpuVirtualAddress of %llu bytes failed: 0x%08lx\n", (unsigned long long)bytes,
-          (unsigned long)st);
       goto fail_alloc;
    }
 
@@ -897,6 +892,8 @@ log_alloc_failure(struct fd_kmt *k, uint64_t bytes, const char *stage,
    }
    OutputDebugStringA(line);
    st_log_line(line);
+   /* Megler: and on stderr, which Megler's log takes. */
+   err("%s", line + 6);
 }
 
 static int
@@ -926,9 +923,10 @@ kmt_bo_alloc_i(struct fd_kmt *k, uint64_t size, uint32_t flags,
       if (!st) {
          char line[128];
          snprintf(line, sizeof(line),
-                  "fdkmt alloc retry OK sau khi xa cache %.2fMB\n",
+                  "fdkmt alloc retry OK, the cache's %.2fMB given back\n",
                   freed / (1024.0 * 1024.0));
          st_log_line(line);
+         err("%s", line + 6);
          return 0;
       }
       log_alloc_failure(k, bytes, stage, st, "retry");
@@ -1355,10 +1353,17 @@ mem_stats_log(struct fd_kmt *k)
    st_log_line(line);
 }
 
+/* Megler: every 10 s by default only where MESA_LOG_DIR is (the flag
+ * mesa-diag): the line goes into fdkmt.log and to OutputDebugString alone, and
+ * walking the process's heap holds every malloc of the app's while it goes.
+ * FDKMT_MEMSTATS_S given asks for it in any case.
+ */
 static DWORD
 mem_stats_period_ms(void)
 {
    const char *e = getenv("FDKMT_MEMSTATS_S");
+   if (!e && !st_dir())
+      return 0;
    return (e ? (DWORD)strtoul(e, NULL, 0) : 10) * 1000;
 }
 
