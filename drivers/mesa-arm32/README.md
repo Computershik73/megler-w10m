@@ -27,7 +27,8 @@ them; nothing in them looks for their own names. An app's own package carries th
 Built here, from the source beside them in `src/`, by `tools\build-mesa-arm32.cmd` (`... install` puts them in this
 folder; its head lists the tools and the variables that name them). `src/` is the OpenGLES-For-Windows-Phone project of
 thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as its author published it
-(`OpenGLES_Snap820-WP.zip`), in its own layout, with Megler's changes (`megler-0025` to `megler-0027`, below):
+(`OpenGLES_Snap820-WP.zip`, 2026-11-21; its patches 0025 to 0035 and the core's changes with them in `mesa.zip`,
+2026-11-25), in its own layout, with Megler's changes (`megler-0025` to `megler-0027`, below):
 
 - `src/src/fdkmt`: the D3DKMT core, through which Mesa's freedreno does everything it would ask a Linux kernel driver
   for. It finds the first hardware adapter, takes the SoC from the name of its user-mode driver (`qcdx11um8996.dll`:
@@ -36,17 +37,28 @@ thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as 
   the GPU and locked for the CPU; command buffers are submitted by their GPU address and waited for on the fence. It
   calls the D3DKMT functions of `gdi32.dll`, which it loads. Its `probe/` and `tools/mkalloc.py` are for bringing it to
   another GPU, not part of the DLLs.
-- `src/tools/mesa-build`: 24 patches to Mesa 26.2.7 -- freedreno's `d3dkmt` backend over that core, a winsys and a
+- `src/tools/mesa-build`: 35 patches to Mesa 26.2.7 -- freedreno's `d3dkmt` backend over that core, a winsys and a
   WGL/EGL front end for a CoreWindow without GDI (`STW_COREWINDOW`), pbuffers drawn into Direct3D 11 shared textures
   with ANGLE's share-handle EGL extensions (what Megler draws through), fixes for the a5xx (guardband, stream-out,
   depth/stencil tiled in sysmem rendering, sysmem rendering by default), for `util_queue` and for EGL's display, and a
-  backtrace on a crash -- with the meson cross file and the project's own build script.
+  backtrace on a crash -- with the meson cross file and the project's own build script. Patches 0025 to 0035 (LV's of
+  2026-11-25) made Asphalt 9 fit a 32-bit process and the kernel driver's allocations: memory counted on a
+  `fdkmt mem:` line (0025, 0026, 0028); NIR released once compiled and GLSL shader objects' NIR kept serialized between
+  links (0027, 0029; `IR3_RELEASE_NIR=0`, `MESA_GLSL_RELEASE_NIR=0`); a BO that cannot be had is out of memory, not a
+  crash (0030); small BOs, rings and shader binaries suballocated from 4 MiB heap blocks, with a5xx's fences checked by
+  the kernel's monitored fence, and texture and shader blocks mapped only while used (0031, 0032, 0034;
+  `FD_D3DKMT_HEAP=0`, `FD_D3DKMT_IMAGE_HEAP=0`, `FD_D3DKMT_MAP_IDLE_MB`, `FD_D3DKMT_UNMAP_TEX=0`); no binning-pass work
+  while rendering is in sysmem (0033); glthread for WGL and EGL and a5xx's program state from a cache (0035;
+  `mesa_glthread=false`, `FD_D3DKMT_PROG_CACHE=0`). The core has what they ask of it: the memory statistics,
+  `fd_kmt_bo_unmap`, `fd_kmt_fence_signaled`, and its allocation as LV made it -- a failure logged with its stage and
+  the kernel's video memory budget, the cached buffers given back and asked once more, a cached or reused buffer kept
+  without a CPU view.
 - `src/tools/mesa-build/megler-*.patch`, Megler's own on top of them, and changes of Megler's to the core's `fd_kmt.c`:
-  `megler-0025` and the core: the crash handlers and the driver's log files only when asked for ("When they run",
-  below). `megler-0026`: a buffer freedreno cannot allocate is the caller's to handle -- a texture or buffer then fails
-  to be made, `GL_OUT_OF_MEMORY` to the app -- where `fd_bo_new` named it and crashed on its null; before it fails, Mesa
-  empties its buffer caches and asks once more. The core: its cached buffers keep no CPU view, a failed allocation gives
-  them back to the kernel and asks once more, and what of the kernel's fails is said on stderr always, with its status.
+  `megler-0025` and the core: the crash handlers and the driver's log files -- the core's `fdkmt.log` and its memory
+  line among them -- only when asked for ("When they run", below). `megler-0026`: a buffer the backend cannot allocate
+  is asked for once more with Mesa's buffer caches emptied (what else it did at 24 patches -- the failure the caller's
+  to handle, `GL_OUT_OF_MEMORY`, not a crash -- the project's 0030 does now). The core: what of the kernel's fails is
+  said on stderr always, with its status, a failed allocation with the video memory budget.
   `megler-0027`: a texture opened from another device by its share handle -- a window surface's Direct3D 11 texture --
   is one the kernel gives the CPU no view of (`Lock2`: 0xc000000d), so it is never asked for one: Mesa reads and writes
   it through a staging copy at once (`glReadPixels` of a window surface asked the kernel at every read back, and failed).
@@ -56,9 +68,10 @@ thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as 
   pass, which hung the GPU (`src/ISSUES.md`, 1); they are copied into one buffer of the core's and submitted together
   (`FDKMT_SPLIT_SUBMITS=1`: apart, as before). A refused submit says once what the kernel says of the device.
 - Mesa is not here: its tag `mesa-26.2.7` (commit `b69adc2a`), cloned by the script. The project's patches applied as
-  their author committed them make exactly its Mesa commit `e963b78bede1a54e3abed2c30c618b8113b5b80c` (tree `d31fe7a7`),
-  and Megler's on it the tree `e57a3ee3`, both of which the script checks; the DLLs name that last commit
-  ("Mesa 26.2.7 (git-b4a0045666)": committed by the script at the patches' own times, the same on every build).
+  their author committed them make exactly its Mesa commit `87a4da5ca40b7aa3977ee190ef126b42b129aa02` (tree `0e2c69af`;
+  the first 24 its commit of 2026-11-21, `e963b78b`), and Megler's on it the tree `853387e4`, both of which the script
+  checks; the DLLs name that last commit ("Mesa 26.2.7 (git-2a1274c432)": committed by the script at the patches' own
+  times, the same on every build).
 
 These were built with VS 2017 15.9's MSVC 14.16.27023 headers and C runtime, linked in (they import `KERNEL32.dll`,
 API sets and `d3d11.dll` alone), SDK 10.0.16299 (and `d3dkmthk.h`, `d3dkmdt.h`, `d3dukmdt.h` of 10.0.19041), LLVM
@@ -67,7 +80,11 @@ mako 1.4.3, PyYAML 6.0.3 and packaging 26.1, and win_flex_bison 2.5.25; ARM32 (T
 22.1.8 cannot build them, meson 1.12.0 cannot set the build up (the script says why). Built again (twice, in two work
 folders, from nothing), they differ in the link time and the PDB's path and identity alone.
 
-Pull request #34's DLLs, the project's own build, export and import the same. Every function of its `libEGL.dll` and
+LV's own DLLs of 2026-11-25, built from the project's 35 patches alone, have the same code as these but for Megler's
+three patches: `libEGL.dll`'s and `libGLESv2.dll`'s `.text` are of the same size, `libgallium_wgl.dll`'s 2208 bytes
+smaller (section sizes compared; the functions were not, as below at 24 patches).
+
+At 24 patches: pull request #34's DLLs, the project's own build, export and import the same. Every function of its `libEGL.dll` and
 `libGLESv2.dll` is the same byte for byte but for the addresses in it, and so is every one of `libgallium_wgl.dll`'s
 29110 but two in `freedreno_gmem.c`: #34's carried a test the published source does not have (`gmem_stateobj_init` read
 `FD_NBINS`, `<x>x<y>`, to raise the number of GMEM bins; GMEM rendering is off by default) and so an assertion's line
@@ -83,7 +100,7 @@ message names `MESA_LOG_DIR` for `%TEMP%`; of `libgallium_wgl.dll`'s 29110, `wgl
 `fd_wgl_timing` and the core's functions that kept statistics differ, `wgl_create_framebuffer` reads its static
 `use_freedreno` one byte further on (beside the new `crash_handlers`), and the rest only moved.
 
-`megler-0026` and the core's change with it, against the build with `megler-0025` alone: `libEGL.dll`'s and
+`megler-0026` (as it was at 24 patches) and the core's change with it, against the build with `megler-0025` alone: `libEGL.dll`'s and
 `libGLESv2.dll`'s functions are all the same; of `libgallium_wgl.dll`'s, `bo_new`, the `fd_bo_new` that every file
 including `freedreno_drmif.h` carries, `realloc_bo`, `fd_invalidate_resource`, `fd_resource_transfer_map`,
 `fd_resource_create_with_modifiers` and the core's allocation, freeing, import and map differ, two functions of the
@@ -103,7 +120,9 @@ DLLs load -- their C runtime, linked into each, reads it as it starts:
   and its C runtime's handlers for an invalid parameter and SIGABRT, and assertions told on stderr. Megler's own
   exception handler then runs after it, for every guest fault, hardware breakpoint and thread stop Megler takes so.
 - `MESA_LOG_DIR=<folder>`: the driver's own log files go there -- `fdkmt.log`, the core's counts and times of its
-  allocations, submits and waits, a line every 2 seconds; `fd_egl_share.log`, the shared pbuffers it could not make
+  allocations, submits and waits, a line every 2 seconds, and every 10 seconds (`FDKMT_MEMSTATS_S`) its `fdkmt mem:`
+  line of the memory its buffers, the heap (walked, `FDKMT_HEAPWALK=0` not), Mesa's malloc and its shaders and programs
+  hold, from a thread of the core's that runs only then; `fd_egl_share.log`, the shared pbuffers it could not make
   (told to `OutputDebugString` and stderr in any case); `fd_wgl.log`, the presents of the CoreWindow swap chain, which
   Megler does not use.
 
@@ -120,15 +139,16 @@ Megler's log in any case, each line as `mesa: <line>`: Megler gives the DLLs a p
 
 Other environment variables (`src/BUILD.md`, `src/src/fdkmt/README.md`, the patches) switch on more: `FDKMT_DEBUG`,
 `FDKMT_DUMP_HANG` and `FDKMT_DUMP_FAIL` (command buffers into `%TEMP%`), `FDKMT_SPLIT_SUBMITS`, `FD_D3DKMT_GMEM`,
-`FD_D3DKMT_CACHED`, `FD_MAX_BATCH_DRAWS`, Mesa's own `FD_MESA_DEBUG`, `IR3_SHADER_DEBUG`, ... (printing a shader as text
+`FD_D3DKMT_CACHED`, `FD_MAX_BATCH_DRAWS`, those of patches 0025 to 0035 (above), Mesa's own `FD_MESA_DEBUG`,
+`IR3_SHADER_DEBUG`, `mesa_glthread`, ... (printing a shader as text
 makes a temporary file in `%TEMP%`, Mesa's way on Windows, and removes it).
 
 SHA-256:
 
 ```
-065cf77b61124d27ae0ea0c93bfb3a0671b59ccd9d01ac91646e1541fd5f8c4a  libEGL.dll
-25e8dc1beb52457bef8cf3d7902bb0569f3d28632ab4368a8566e8eae5e64001  libGLESv2.dll
-f17bf33948207e0d59c7c1ebb6ad26e3e13ccff7daa7c985b06026762b82fa4f  libgallium_wgl.dll
+bd5242ea684ee2d8587b0eeb414525ffd42ec0b287aa0845ca2ffbbe43dba2a8  libEGL.dll
+7b490f6471566a44432aa186798e203937d1432e1e23b574604521282b1e624c  libGLESv2.dll
+5200418bc2707a38bbd57534a95125031cee6d19b73c325bd5c637a7106e1c42  libgallium_wgl.dll
 ```
 
 Licences: `LICENSES/`, whose `README.md` says which code in the DLLs is under which; the package carries it beside them,
