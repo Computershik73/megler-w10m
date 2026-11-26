@@ -218,7 +218,7 @@ own ("The security providers" below, and the getter of "The time zone"): 7624.
   runs: `7624 linked, 0 not`).
 - The program that uses `java.lang` alone (`d8t/Main.java`) gives the JVM's
   answers for 9 of its 10 tests, and the one that uses `java.util`, `java.io`
-  and `java.text` (`d8t/Lib.java`) for the 7 of its 19 that need no native
+  and `java.text` (`d8t/Lib.java`) for the 7 of its 20 that need no native
   library: `ArrayList`, `LinkedList`, `ArrayDeque`, `PriorityQueue`, sorting
   with comparators, `HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `BitSet`,
   iterators, `StringBuilder`, `String`'s own methods, boxes, `Optional`,
@@ -259,7 +259,7 @@ work: `libjavacore`, `libopenjdk`, `libicuuc`, `libicui18n`, `libnativehelper`,
   descriptor to a file for one line and reads back exactly those 19 bytes.
   (The descriptor is not 1: libcore's `FileDescriptor.out` is a duplicate of 1
   it makes when the class starts.)
-- **Both programs match the JVM**: all 10 tests of `Main` and all 19 of `Lib`,
+- **Both programs match the JVM**: all 10 tests of `Main` and all 20 of `Lib`,
   which add regular expressions, `String.format`, `DecimalFormat`,
   `SimpleDateFormat` in UTC and in `Europe/Moscow`, `BigInteger` and
   `BigDecimal`, case conversion and character classes outside ASCII, charsets
@@ -270,7 +270,10 @@ work: `libjavacore`, `libopenjdk`, `libicuuc`, `libicui18n`, `libnativehelper`,
   `notify`, exceptions the interpreter throws, and `System.currentTimeMillis`,
   `nanoTime`, `getProperty`, `arraycopy`, `identityHashCode`; and through
   conscrypt over BoringSSL, digests, HMAC, AES-CBC, AES-GCM (a known answer,
-  and a changed bit refused) and a TLS 1.2 handshake with a server of the
+  and a changed bit refused), RSA (`lib_rsa`: a key of 2048 bits from two
+  fixed primes whose PKCS#1 signature is the same bytes on every processor,
+  `modPow` through the key and back, a pair made there signing and encrypting
+  with PKCS#1 and OAEP padding; GitHub issue #56) and a TLS 1.2 handshake with a server of the
   test's own on loopback, ECDHE_ECDSA with AES-128-GCM and a line each way
   (`lib_tls`). The JVM's answers were made by JDK 1.8.0_202 from the same
   class files.
