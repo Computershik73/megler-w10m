@@ -2402,6 +2402,48 @@ u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n)
     return bytes;
 }
 
+/* A region's pages the app has and may touch: not unmapped, not made no-access by the app, not given back by madvise since. */
+static u32 open_pages(const region *r)
+{
+    size_t page, n = r->size / MG_PAGE;
+    u32 count = 0;
+    if (!r->noaccess && !r->gone_pages) return r->live_pages;
+    for (page = 0; page < n; page++)
+        if (live_has(r, page) && !noaccess_has(r, page) && !gone_has(r, page)) count++;
+    return count;
+}
+
+void mg_mem_scope_usage(int scope, u64 *own, u64 *views)
+{
+    struct span { u8 *base; size_t size; u32 open; } *spans = NULL;
+    int count = 0, cap = 0, i;
+    region *r;
+    *own = *views = 0;
+    if (scope <= 0) return;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        if (!r->maker || mg_ld_lib_scope(r->maker) != scope) continue;
+        if (r->view) {
+            *views += (u64)r->live_pages * MG_PAGE;
+            continue;
+        }
+        if (count == cap) {
+            cap = cap ? cap * 2 : 64;
+            spans = (struct span *)mg_realloc(spans, sizeof(*spans) * (size_t)cap);
+        }
+        spans[count].base = r->base;
+        spans[count].size = r->size;
+        spans[count++].open = open_pages(r);
+    }
+    mg_lock_release(&g_region_lock);
+    /* (Windows asked outside the lock: a region unmapped meanwhile is free memory, which counts nothing.) */
+    for (i = 0; i < count; i++) {
+        const i64 committed = mg_mem_committed(spans[i].base, spans[i].size);
+        *own += committed >= 0 ? (u64)committed : (u64)spans[i].open * MG_PAGE;
+    }
+    free(spans);
+}
+
 /*
  * mremap, as allocators use it to shrink or grow a block they mapped (NSS's arenas, Chromium's): shrinking unmaps the
  * tail; growing moves the block (MREMAP_MAYMOVE) to a new private anonymous mapping, readable and writable, with the old

@@ -1819,6 +1819,18 @@ mg_lib *mg_ld_lib_of(const void *addr)
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
 size_t mg_ld_lib_extent(const mg_lib *lib) { return lib->map_size + (lib->placed ? lib->island_size[0] : 0); }
 
+u64 mg_ld_scope_bytes(int scope)
+{
+    mg_lib *l;
+    u64 bytes = 0;
+    if (scope <= 0) return 0;
+    mg_lock_acquire(&g_lock);
+    for (l = g_libs; l; l = l->next)
+        if (!l->runtime && l->service_scope == scope) bytes += mg_ld_lib_extent(l);
+    mg_lock_release(&g_lock);
+    return bytes;
+}
+
 mg_lib *mg_ld_image_of(const void *p, size_t size)
 {
     const u8 *a = (const u8 *)p;

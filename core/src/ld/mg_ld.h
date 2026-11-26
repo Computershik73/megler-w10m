@@ -58,6 +58,8 @@ volatile int *mg_ld_scope_ptr(void);
  * them, their own reservations given back (the bytes).
  */
 int mg_ld_unload_scope(int scope, mg_lib **out, int max);
+/* The address space the libraries loaded in `scope` hold, as mg_ld_lib_extent says each (an isolated process's own copies). */
+u64 mg_ld_scope_bytes(int scope);
 bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a);
 u64 mg_ld_release_unloaded(mg_lib **libs, int n);
 /* The APKs added, for asset access; NULL past the last. */

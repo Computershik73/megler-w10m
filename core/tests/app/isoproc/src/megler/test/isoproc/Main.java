@@ -69,6 +69,10 @@ public class Main extends Activity {
                     Log.i(T, "pids-differ=" + (!pids.get("0").equals(pids.get("1"))));
                     // Each holds memory, an exit function, a thread key and four threads, which its end gives back.
                     Log.i(T, "held " + (call(firstZero, Renderer.HOLD, 0) != 0) + " " + (call(lastOne, Renderer.HOLD, 0) != 0));
+                    // Its /proc/self/statm is its own: the 4 MB it holds, not the whole app's memory, which is one process's here.
+                    int statm = call(firstZero, Renderer.STATM, 0);
+                    Log.i(T, "statm own=" + (statm >= 4096) + " apart=" + (statm < 65536) + " (" + statm + " KB, the app's process "
+                        + Lib.statmKb() + " KB)");
                     // Instance "1" _exits from a thread of its native code.
                     call(lastOne, Renderer.EXIT, 7);
                 }

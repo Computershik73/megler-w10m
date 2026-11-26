@@ -1220,6 +1220,48 @@ static void cpu_mask(textbuf *t, int from, int to, int cpus)
     }
 }
 
+/*
+ * The process's sizes in bytes as /proc/self/status, statm and stat say them to the process that reads them: what it has
+ * resident, and of that what is shared (files' pages and shared memory, which its private footprint leaves out). Every
+ * process of the app is one process here, whose memory Windows counts as one. An isolated process -- Chrome's renderer,
+ * whose native code has a scope of the linker's own -- has what its own copies of the libraries hold and what their code
+ * mapped (mg_mem_scope_usage); the app's own process the rest of Windows' count. Chrome's renderer had read the whole of it
+ * for its own from the statm 0.1.0.804 added, 850 MB, and paused its page as one that used too much memory: Speedometer's
+ * Start Test did nothing, and a page opened next stayed black (HP Elite x3, 0.1.0.806). The flag statm-whole gives every
+ * process the whole again. The scope the sizes are of, 0 for the app's own process.
+ */
+static int process_sizes(u64 *resident, u64 *shared)
+{
+    const int scope = mg_ld_scope();
+    const bool whole = mg_flag("statm-whole");
+    u64 own, views, others = 0;
+    int k;
+    if (!whole && scope > 0 && scope < MG_LD_MAX_SCOPES && mg_bionic_process_pid(scope)) {
+        mg_mem_scope_usage(scope, &own, &views);
+        *shared = views + mg_ld_scope_bytes(scope);
+        *resident = own + *shared;
+        return scope;
+    }
+    *resident = mg_mem_usage();
+    *shared = 0;
+    if (whole) return 0;
+    for (k = 1; k < MG_LD_MAX_SCOPES; k++) {
+        if (!mg_bionic_process_pid(k)) continue;
+        mg_mem_scope_usage(k, &own, &views);
+        others += own;
+    }
+    /* (A quarter of the count at least: what is counted for the others is Windows' too, but asked at another moment.) */
+    *resident = others < *resident - *resident / 4 ? *resident - others : *resident / 4;
+    return 0;
+}
+
+static u32 process_rss_kb(void)
+{
+    u64 resident, shared;
+    process_sizes(&resident, &shared);
+    return (u32)(resident >> 10);
+}
+
 static char *synthetic(const char *g, size_t *size)
 {
     textbuf t;
@@ -1289,11 +1331,14 @@ static char *synthetic(const char *g, size_t *size)
         /* The memory lines as the kernel writes them: what the process uses (Windows' count of it) is its resident and
            anonymous size, and its high-water mark the most it has been seen to use. Google Play services' memory metric
            reads VmHWM, and "failed to find: VmHWM" when it was not there (package 576). */
-        static volatile u32 hwm_kb;
-        u32 rss = (u32)(mg_mem_usage() >> 10), hwm;
+        static volatile u32 hwm_kb[MG_LD_MAX_SCOPES];
+        u64 resident, shared;
+        const int slot = process_sizes(&resident, &shared);
+        u32 rss = (u32)(resident >> 10), file = (u32)(shared >> 10), hwm;
         char *comm = comm_name();
-        if (rss > hwm_kb) hwm_kb = rss;
-        hwm = hwm_kb > rss ? hwm_kb : rss;
+        if (file > rss) file = rss;
+        if (rss > hwm_kb[slot]) hwm_kb[slot] = rss;
+        hwm = hwm_kb[slot] > rss ? hwm_kb[slot] : rss;
         /* Every line Android 9's kernel (4.4) writes, in its order: an app's groups (inet, everybody, its cache's and its
            shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
            later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
@@ -1305,7 +1350,7 @@ static char *synthetic(const char *g, size_t *size)
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
                    "VmLib:\t%8u kB\nVmPTE:\t%8u kB\nVmPMD:\t%8u kB\nVmSwap:\t%8u kB\nThreads:\t1\n",
-               hwm, rss, 0u, 0u, hwm, rss, rss, 0u, 0u, rss, 136u, 20u, 0u, 0u, 0u, 0u);
+               hwm, rss, 0u, 0u, hwm, rss, rss - file, file, 0u, rss - file, 136u, 20u, 0u, 0u, 0u, 0u);
         tb_add(&t, "SigQ:\t0/13342\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
                    "SigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n"
                    "CapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nSeccomp:\t2\n");
@@ -1316,10 +1361,15 @@ static char *synthetic(const char *g, size_t *size)
         /*
          * The process's sizes in pages, the kernel's seven: size, resident, shared, text, lib (0 since Linux 2.6), data and
          * dirty (0 likewise), as status says them in kilobytes. 2GIS's updater reads it (QtAppCoreUtil's SystemInformationCore)
-         * and logged it missing just before it aborted (HP Elite x3, 0.1.0.803).
+         * and logged it missing just before it aborted (HP Elite x3, 0.1.0.803). The process's own (process_sizes).
          */
-        const u32 pages = (u32)(mg_mem_usage() >> 12);
-        tb_add(&t, "%u %u 0 34 0 %u 0\n", pages, pages, pages);
+        u64 resident, shared;
+        u32 pages, shared_pages;
+        process_sizes(&resident, &shared);
+        pages = (u32)(resident >> 12);
+        shared_pages = (u32)(shared >> 12);
+        if (shared_pages > pages) shared_pages = pages;
+        tb_add(&t, "%u %u %u 34 0 %u 0\n", pages, pages, shared_pages, pages - shared_pages);
     } else if (!strcmp(g, "/proc/self/stat")) {
         /*
          * The process's line, the kernel's 52 fields: its number, its name in parentheses (the main thread's, as status
@@ -1336,7 +1386,7 @@ static char *synthetic(const char *g, size_t *size)
         const char *arg0 = ((char **)(void *)(stack + sizeof(mg_addr)))[0];
         mg_addr args_lo = (mg_addr)arg0, args_hi = args_lo + strlen(arg0) + 1;
         u64 cpu = mg_process_cpu_ns() / 10000000ull, start = mg_time_process_start_ns() / 10000000ull;
-        u32 rss = (u32)(mg_mem_usage() >> 10);
+        u32 rss = process_rss_kb();
         char *comm = comm_name();
         mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
         tb_add(&t, "4242 (%s) R 1 4242 4242 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 1 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "

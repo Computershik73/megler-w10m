@@ -527,6 +527,14 @@ void mg_bionic_process_code(int ld_scope, int delta);
 int mg_pthread_forget_keys(int ld_scope, mg_lib *const *libs, int n);
 /* The app's mappings that code of `libs` made, unmapped whole (an ended process's: mg_bionic_end_process); the bytes. */
 u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n);
+/*
+ * What the mappings that code of linker scope `scope` made hold now -- an isolated process's own memory, which its
+ * /proc/self/statm and status say (mg_libc_io.c): `own` its private memory committed (anonymous mappings and the layer's
+ * copies of files, as Windows counts them; their pages the app may touch where the host does not say), `views` its views of
+ * files and shared memory. Every process of the app is one process here, whose memory Windows counts as one: Chrome's renderer
+ * took the whole of it for its own (0.1.0.806).
+ */
+void mg_mem_scope_usage(int scope, u64 *own, u64 *views);
 /* Every live guest thread, under the threads' lock: fn must not take it, start or end a thread. */
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
 

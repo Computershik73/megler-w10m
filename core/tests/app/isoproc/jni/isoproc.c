@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -131,6 +132,22 @@ JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_hold(JNIEnv *env, jclass cls
         pthread_detach(t);
     }
     return (jint)(intptr_t)p;
+}
+
+/*
+ * The resident size /proc/self/statm says, in KB: this process's own, as Chrome's renderer reads it to judge its page's
+ * memory -- not the whole app's, which Windows counts as one process (bionic/mg_libc_io.c, process_sizes). -1 unread.
+ */
+JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_statmKb(JNIEnv *env, jclass cls)
+{
+    unsigned long size = 0, resident = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    (void)env;
+    (void)cls;
+    if (!f) return -1;
+    if (fscanf(f, "%lu %lu", &size, &resident) != 2) resident = 0;
+    fclose(f);
+    return (jint)(resident * 4);
 }
 
 JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_exitSoon(JNIEnv *env, jclass cls, jint status)

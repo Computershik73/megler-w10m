@@ -9,4 +9,5 @@ final class Lib {
     static native int threadOwn();
     static native void exitSoon(int status);
     static native int hold();
+    static native int statmKb();
 }
