@@ -1,10 +1,10 @@
-From 180144262d2b2c9433de70c3ebb975a0bdd2b648 Mon Sep 17 00:00:00 2001
+From 416f07a9db23feb6a243f6968b76de1a8a58ecc6 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sat, 21 Nov 2026 17:32:21 +0400
 Subject: [PATCH] wgl, freedreno/d3dkmt: crash handlers and log files only when
  asked
 
-Megler's patch on top of OpenGLES-For-Windows-Phone's 24. With neither
+Megler's patch on top of OpenGLES-For-Windows-Phone's 35. With neither
 variable below set, the DLLs touch no process-wide state and write no file
 of their own:
 
@@ -27,10 +27,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 35 insertions(+), 15 deletions(-)
 
 diff --git a/src/egl/drivers/wgl/egl_wgl.c b/src/egl/drivers/wgl/egl_wgl.c
-index d021ff5..9aec57a 100644
+index b1453f8..4befc84 100644
 --- a/src/egl/drivers/wgl/egl_wgl.c
 +++ b/src/egl/drivers/wgl/egl_wgl.c
-@@ -720,7 +720,7 @@ wgl_create_pbuffer_surface(_EGLDisplay *disp, _EGLConfig *conf,
+@@ -724,7 +724,7 @@ wgl_create_pbuffer_surface(_EGLDisplay *disp, _EGLConfig *conf,
        if (!wgl_surf->fb) {
           _eglLog(_EGL_WARNING,
                   "eglCreatePbufferSurface: khong cap duoc texture D3D11 dung "

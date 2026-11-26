@@ -1,6 +1,6 @@
 @echo off
 rem Mesa's freedreno for Windows 10 Mobile (ARM32) -- libEGL.dll, libGLESv2.dll and libgallium_wgl.dll -- built from
-rem drivers\mesa-arm32\src: OpenGLES-For-Windows-Phone's D3DKMT core (src\src\fdkmt) and its 24 patches to Mesa 26.2.7
+rem drivers\mesa-arm32\src: OpenGLES-For-Windows-Phone's D3DKMT core (src\src\fdkmt) and its 35 patches to Mesa 26.2.7
 rem (src\tools\mesa-build), the way that project's own scripts build them (src\tools\mesa-build\build.cmd, which calls
 rem src\src\fdkmt\build.cmd), with this PC's places for the tools.
 rem
@@ -8,10 +8,11 @@ rem   tools\build-mesa-arm32.cmd            the three DLLs into <work>\out
 rem   tools\build-mesa-arm32.cmd install    and into drivers\mesa-arm32, in place of the repository's
 rem
 rem 1. Mesa: its tag mesa-26.2.7 cloned into <work>\third_party\mesa once, and the patches applied with git am as their
-rem    author committed them: the result is that project's own commit e963b78b, checked by its tree (else no build) and
-rem    by its hash. Then Megler's own patches, megler-*.patch beside them (megler-0025: Mesa's crash handlers and its log
-rem    files only when asked for; megler-0026: a failed BO allocation is out of memory, not a crash), and the tree they
-rem    make checked. Mesa names the commit it is built from in its version
+rem    author committed them: the result is that project's own commit 87a4da5c (LV's of 2026-11-25), checked by its
+rem    tree (else no build) and by its hash. Then Megler's own patches, megler-*.patch beside them (megler-0025: Mesa's
+rem    crash handlers and its log files only when asked for; megler-0026: a BO the backend cannot allocate is asked for
+rem    once more with the BO caches emptied; megler-0027: a texture shared from another device is read through a staging
+rem    copy), and the tree they make checked. Mesa names the commit it is built from in its version
 rem    string: "Mesa 26.2.7 (git-<the last patch's commit>)".
 rem 2. The core: fd_kmt.c, gpu_table.c and kmd_qcom.c into <work>\build\fdkmt\fd_kmt.lib with clang-cl. Its D3DKMT
 rem    declarations are SDK 10.0.19041's d3dkmthk.h and the two headers that includes, copied out alone (SDK 10.0.16299,
@@ -52,9 +53,9 @@ set "PATCHES=%SRC%\tools\mesa-build"
 rem Mesa's tag and its commit; the commit and the tree the patches make of it (new patches: new values here).
 set MESA_TAG=mesa-26.2.7
 set MESA_BASE=b69adc2adfbfe3eb985bd66cd06c61ca719ae9ae
-set MESA_HEAD=e963b78bede1a54e3abed2c30c618b8113b5b80c
-set MESA_TREE=d31fe7a7cf4999b33097389b0b343cac20d48ac1
-set MEGLER_TREE=e57a3ee32392961c07527852507d130a26055849
+set MESA_HEAD=87a4da5ca40b7aa3977ee190ef126b42b129aa02
+set MESA_TREE=0e2c69af2563f20e0a302c7f36e6512dc5641e78
+set MEGLER_TREE=853387e43d26bea5393e297bc755feb3501bf0ee
 set FLEXBISON_URL=https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip
 set FLEXBISON_SHA256=8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135
 set PYTHON_MODULES=meson==1.12.1 ninja==1.13.2 mako==1.4.3 pyyaml==6.0.3 packaging==26.1
@@ -117,9 +118,10 @@ for %%f in (llvm-lib.exe llvm-rc.exe libLLVM-23.dll libclang-cpp.dll libc++.dll 
 if not exist "%MEGLER_LLVM%\clang-cl.exe" echo build-mesa-arm32: no clang-cl.exe in %MEGLER_LLVM% [MEGLER_LLVM] & exit /b 1
 
 rem Mesa, and the patches as their author committed them: the committer is the author, at the author's time, but for
-rem the last patch, which its author committed again 20 seconds after (its commit's date in e963b78b). Then Megler's own
-rem patches (megler-*.patch), each committed at its author's time by the same committer, so that the commit the DLLs'
-rem version string names is the same on every build.
+rem the 24th patch, which its author committed again 20 seconds after (its commit's date in e963b78b, the project's
+rem commit of 2026-11-21); the 25th to the 35th follow it, as LV committed them. Then Megler's own patches
+rem (megler-*.patch), each committed at its author's time by the same committer, so that the commit the DLLs' version
+rem string names is the same on every build.
 if exist "%MESA%\.git" goto have_mesa
 echo === Mesa %MESA_TAG% into %MESA%
 git clone -c core.autocrlf=false --depth 1 -b %MESA_TAG% https://gitlab.freedesktop.org/mesa/mesa.git "%MESA%" || exit /b 1
@@ -130,11 +132,14 @@ if "%TREE%"=="%MEGLER_TREE%" goto patched
 echo === The patches, onto %MESA_BASE%
 git -C "%MESA%" am --abort >nul 2>&1
 git -C "%MESA%" checkout -q -f -B wp-arm32 %MESA_BASE% || exit /b 1
-copy /b "%PATCHES%\0*.patch" "%WORK%\dl\patches.mbox" >nul || exit /b 1
+type nul > "%WORK%\dl\patches.mbox"
+type nul > "%WORK%\dl\patches-25.mbox"
+for %%p in ("%PATCHES%\0*.patch") do if "%%~np" LSS "0025" (copy /b "%WORK%\dl\patches.mbox"+"%%~fp" "%WORK%\dl\patches.mbox" >nul || exit /b 1) else (copy /b "%WORK%\dl\patches-25.mbox"+"%%~fp" "%WORK%\dl\patches-25.mbox" >nul || exit /b 1)
 git -C "%MESA%" -c user.name=anon -c user.email= am -q --committer-date-is-author-date "%WORK%\dl\patches.mbox" || exit /b 1
 set "GIT_COMMITTER_DATE=1795225589 +0700"
 git -C "%MESA%" -c user.name=anon -c user.email= commit -q --amend --no-edit --no-verify || exit /b 1
 set GIT_COMMITTER_DATE=
+git -C "%MESA%" -c user.name=anon -c user.email= am -q --committer-date-is-author-date "%WORK%\dl\patches-25.mbox" || exit /b 1
 for /f %%h in ('git -C "%MESA%" rev-parse HEAD:') do set "TREE=%%h"
 if not "%TREE%"=="%MESA_TREE%" echo build-mesa-arm32: Mesa's tree is %TREE% with the project's patches, not %MESA_TREE% & exit /b 1
 for /f %%h in ('git -C "%MESA%" rev-parse HEAD') do set "HEAD=%%h"

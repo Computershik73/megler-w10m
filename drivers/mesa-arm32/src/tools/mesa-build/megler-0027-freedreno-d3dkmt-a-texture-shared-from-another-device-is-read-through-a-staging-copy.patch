@@ -1,10 +1,10 @@
-From b4a00456669c6b5c0a778cf7989d41b84dab17c2 Mon Sep 17 00:00:00 2001
+From 07ee99fa3956d5926ac296a358c5d19d5e813028 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sat, 21 Nov 2026 20:40:54 +0400
 Subject: [PATCH] freedreno/d3dkmt: a texture shared from another device is
  read through a staging copy
 
-Megler's patch on top of OpenGLES-For-Windows-Phone's 24 and megler-0025, 0026.
+Megler's patch on top of OpenGLES-For-Windows-Phone's 35 and megler-0025, 0026.
 An allocation opened by its share handle (d3dkmt_bo_from_dmabuf: the
 Direct3D 11 texture of a window surface's pbuffer, which the shell
 composes) is one the kernel gives the CPU no view of: D3DKMTLock2 answers
@@ -43,10 +43,10 @@ index 10e5abe..ef26b84 100644
     simple_mtx_lock(&table_lock);
     _mesa_hash_table_insert(dev->handle_table, &bo->handle, bo);
 diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
-index deebb56..742d8d2 100644
+index e182a71..ed39452 100644
 --- a/src/gallium/drivers/freedreno/freedreno_resource.c
 +++ b/src/gallium/drivers/freedreno/freedreno_resource.c
-@@ -873,7 +873,10 @@ resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+@@ -893,7 +893,10 @@ resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
      * splitting a batch.. for ex, mid-frame texture uploads to a tiled
      * texture.
      */
