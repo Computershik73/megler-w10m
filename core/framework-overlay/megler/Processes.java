@@ -253,6 +253,9 @@ public final class Processes {
      * Elite x3, 0.1.0.804). Said once for each process.
      */
     public static boolean droppedForEnded(Object o) {
+        // (The flag keep-ended-messages runs them as before 0.1.0.806, to tell what dropping them does.)
+        if (sKeepEnded < 0) sKeepEnded = Native.flag("keep-ended-messages") ? 1 : 0;
+        if (sKeepEnded == 1) return false;
         Scope s = o == null ? null : scopeOf(o.getClass().getClassLoader());
         if (s == null || !s.dead || s.pid == 0) return false;
         droppedSaid(s.name, "a message of its code (" + o.getClass().getName() + ")");
@@ -267,6 +270,7 @@ public final class Processes {
         return true;
     }
 
+    private static int sKeepEnded = -1;
     private static final java.util.Set<String> sDroppedSaid = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private static void droppedSaid(String process, String what) {
         if (sDroppedSaid.add(process))

@@ -1054,7 +1054,8 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * And its GPU's rasterization draws no paths multisampled (--gpu-rasterization-msaa-sample-count=0: Skia's coverage
  * antialiasing instead, as Chrome has where the GPU does no MSAA). Speedometer's charts had it make renderbuffers of four
  * samples for every path and canvas -- 128x128, 512x16, a canvas of 1472x608 and its stencil, each four times its pixels --
- * and Direct3D's memory grew by 150 MB in four minutes, in the addresses Chrome ran out of (HP Elite x3, 0.1.0.802).
+ * and Direct3D's memory grew by 150 MB in four minutes, in the addresses Chrome ran out of (HP Elite x3, 0.1.0.802). The flag
+ * chrome-msaa leaves it to Chrome, as before 0.1.0.804.
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
 
@@ -1445,8 +1446,8 @@ static char *synthetic(const char *g, size_t *size)
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
         if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode "
-                       "--gpu-rasterization-msaa-sample-count=0\n");
+            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s\n",
+                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0");
         else tb_add(&t, "chrome --single-process --in-process-gpu\n");
     } else {
         return NULL;
