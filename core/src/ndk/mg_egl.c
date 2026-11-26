@@ -197,6 +197,19 @@ static bool mesa_load(char *why, size_t size)
      */
     if (!diag) mg_host_setenv("MESA_LOG_LEVEL", "warning");
     /*
+     * Mesa's shader cache (drivers/mesa-arm32, megler-0029: its database kind, ported to Windows, where Mesa had no cache at
+     * all): in the data folder's mesa-cache, 256 MB at most, its entries kept as they are (the build has no zlib). With it
+     * Mesa compiles a shader once, not at every start, and offers a program binary format, so a game's own cache of its
+     * programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start, 40 to 70 s of it. The
+     * flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after, change the rest.
+     */
+    {
+        char *cache = mg_sprintf("%s/mesa-cache", megler_data_dir());
+        if (cache && mg_host_setenv("MESA_SHADER_CACHE_DIR", cache) && mg_host_setenv("MESA_SHADER_CACHE_MAX_SIZE", "256M"))
+            mg_info("egl: Mesa's shader cache is %s (256 MB at most)", cache);
+        free(cache);
+    }
+    /*
      * The flags mesa-env-<NAME>=<value>: that variable of Mesa's set before its DLLs load, for trying its own switches on
      * the phone (FD_MESA_DEBUG, FD_D3DKMT_GMEM, FDKMT_DEBUG, FD_MAX_BATCH_DRAWS...; drivers/mesa-arm32/README.md).
      */
