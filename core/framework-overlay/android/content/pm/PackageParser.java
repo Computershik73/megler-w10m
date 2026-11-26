@@ -6,7 +6,8 @@
 // AssetManager natives (ApkAssets, the platform's styleables), which Megler's framework has not: this one reads the APK's
 // binary manifest itself, as megler.ArchiveInfo does, into the fields and classes Android's Package, Activity, Service,
 // Provider and IntentInfo have. What it does not read: the APK's resources (a label or a <data> that names a string
-// resource stays the resource's number), its signatures, its splits.
+// resource stays the resource's number), its signatures, its splits. And an APK read lightly, as installers read it before
+// they install it (parsePackageLite, parseApkLite: PackageLite and ApkLite), from the manifest alone.
 package android.content.pm;
 
 import android.content.ComponentName;
@@ -29,6 +30,7 @@ public class PackageParser {
     public static final String APK_FILE_EXTENSION = ".apk";
     public static final int PARSE_MUST_BE_APK = 1, PARSE_IGNORE_PROCESSES = 2, PARSE_FORWARD_LOCK = 4, PARSE_EXTERNAL_STORAGE = 8,
             PARSE_IS_SYSTEM_DIR = 16, PARSE_COLLECT_CERTIFICATES = 32, PARSE_ENFORCE_CODE = 64, PARSE_FORCE_SDK = 128, PARSE_CHATTY = 0x80000000;
+    public static final int PARSE_DEFAULT_INSTALL_LOCATION = PackageInfo.INSTALL_LOCATION_UNSPECIFIED;
     /*
      * The Android whose apps this parser takes: one asking for a later one (minSdkVersion) is refused, as Android refuses it.
      * Not final, unlike Android's: LibChecker sets it to Integer.MAX_VALUE by reflection at its start ("bypass [PackageParser
@@ -81,6 +83,113 @@ public class PackageParser {
         if (mOnlyCoreApps && !pkg.coreApp) throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED, "Not a coreApp: " + path);
         pkg.codePath = pkg.baseCodePath = path;
         return pkg;
+    }
+
+    /*
+     * An APK, or a folder of one app's APKs (a base.apk and its splits), read lightly, as Android 9's parsePackageLite: the
+     * package, its versions, where it would be installed and the splits, from the manifests alone. An installer reads it so
+     * before it makes a PackageInstaller session (the package's name and install location go into the SessionParams): the
+     * Lenovo App Store's install thread ended on NoSuchMethodError, and an app it had downloaded stayed "installing" for ever
+     * (issue #59).
+     */
+    public static PackageLite parsePackageLite(File packageFile, int flags) throws PackageParserException {
+        if (packageFile != null && packageFile.isDirectory()) return parseClusterPackageLite(packageFile, flags);
+        ApkLite base = parseApkLite(packageFile, flags);
+        return new PackageLite(packageFile.getAbsolutePath(), base, null, null, null, null, null, null);
+    }
+
+    /* A folder's APKs as one package, as Android 9's parseClusterPackageLite: one base, splits of the same package and version. */
+    private static PackageLite parseClusterPackageLite(File packageDir, int flags) throws PackageParserException {
+        File[] files = packageDir.listFiles();
+        if (files == null || files.length == 0) throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_NOT_APK, "No packages found in split");
+        String packageName = null;
+        int versionCode = 0;
+        ApkLite base = null;
+        java.util.TreeMap<String, ApkLite> splits = new java.util.TreeMap<>();
+        for (File file : files) {
+            if (!isApkFile(file)) continue;
+            ApkLite lite = parseApkLite(file, flags);
+            if (packageName == null) {
+                packageName = lite.packageName;
+                versionCode = lite.versionCode;
+            } else {
+                if (!packageName.equals(lite.packageName))
+                    throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_BAD_MANIFEST, "Inconsistent package " + lite.packageName + " in " + file + "; expected " + packageName);
+                if (versionCode != lite.versionCode)
+                    throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_BAD_MANIFEST, "Inconsistent version " + lite.versionCode + " in " + file + "; expected " + versionCode);
+            }
+            if (lite.splitName == null) {
+                if (base != null) throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_BAD_MANIFEST, "Split name null defined more than once; most recent was " + file);
+                base = lite;
+            } else if (splits.put(lite.splitName, lite) != null) {
+                throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_BAD_MANIFEST, "Split name " + lite.splitName + " defined more than once; most recent was " + file);
+            }
+        }
+        if (base == null) throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_BAD_MANIFEST, "Missing base APK in " + packageDir);
+        int n = splits.size();
+        String[] splitNames = null, usesSplitNames = null, configForSplit = null, splitCodePaths = null;
+        boolean[] isFeatureSplits = null;
+        int[] splitRevisionCodes = null;
+        if (n > 0) {
+            splitNames = new String[n]; usesSplitNames = new String[n]; configForSplit = new String[n]; splitCodePaths = new String[n];
+            isFeatureSplits = new boolean[n];
+            splitRevisionCodes = new int[n];
+            int i = 0;
+            for (ApkLite s : splits.values()) {
+                splitNames[i] = s.splitName; usesSplitNames[i] = s.usesSplitName; configForSplit[i] = s.configForSplit;
+                splitCodePaths[i] = s.codePath; isFeatureSplits[i] = s.isFeatureSplit; splitRevisionCodes[i] = s.revisionCode;
+                i++;
+            }
+        }
+        return new PackageLite(packageDir.getAbsolutePath(), base, splitNames, isFeatureSplits, usesSplitNames, configForSplit, splitCodePaths, splitRevisionCodes);
+    }
+
+    /* One APK read lightly, as Android 9's parseApkLite: its <manifest> and the <application> and <uses-split> in it. */
+    public static ApkLite parseApkLite(File apkFile, int flags) throws PackageParserException {
+        String path = apkFile == null ? null : apkFile.getAbsolutePath();
+        byte[] manifest = readManifest(apkFile);
+        try {
+            XmlBlock.Parser p = new XmlBlock(manifest, "AndroidManifest.xml").newParser();
+            int t;
+            while ((t = p.next()) != XmlPullParser.START_TAG && t != XmlPullParser.END_DOCUMENT) {}
+            if (t != XmlPullParser.START_TAG || !"manifest".equals(p.getName()))
+                throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED, "No start tag found in " + path);
+            String packageName = p.getAttributeValue(null, "package");
+            if (packageName == null || packageName.isEmpty())
+                throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_BAD_PACKAGE_NAME, "Invalid manifest package: must have at least one '.' separator");
+            String splitName = p.getAttributeValue(null, "split");
+            if (splitName != null && splitName.isEmpty()) splitName = null;
+            int versionCode = p.getAttributeIntValue(NS, "versionCode", 0), versionCodeMajor = p.getAttributeIntValue(NS, "versionCodeMajor", 0);
+            int revisionCode = p.getAttributeIntValue(NS, "revisionCode", 0);
+            int installLocation = p.getAttributeIntValue(NS, "installLocation", PARSE_DEFAULT_INSTALL_LOCATION);
+            boolean coreApp = p.getAttributeBooleanValue(null, "coreApp", false);
+            boolean isolatedSplits = p.getAttributeBooleanValue(NS, "isolatedSplits", false);
+            boolean isFeatureSplit = p.getAttributeBooleanValue(NS, "isFeatureSplit", false);
+            String configForSplit = p.getAttributeValue(null, "configForSplit");
+            boolean debuggable = false, multiArch = false, use32bitAbi = false, extractNativeLibs = true;
+            String usesSplitName = null;
+            int depth = p.getDepth();
+            while ((t = p.next()) != XmlPullParser.END_DOCUMENT && (t != XmlPullParser.END_TAG || p.getDepth() > depth)) {
+                if (t != XmlPullParser.START_TAG || p.getDepth() != depth + 1) continue;
+                if ("application".equals(p.getName())) {
+                    debuggable = p.getAttributeBooleanValue(NS, "debuggable", false);
+                    multiArch = p.getAttributeBooleanValue(NS, "multiArch", false);
+                    use32bitAbi = p.getAttributeBooleanValue(NS, "use32bitAbi", false);
+                    extractNativeLibs = p.getAttributeBooleanValue(NS, "extractNativeLibs", true);
+                } else if ("uses-split".equals(p.getName())) {
+                    if (usesSplitName != null) continue;  // (Android takes the first, and logs the others)
+                    usesSplitName = p.getAttributeValue(NS, "name");
+                    if (usesSplitName == null)
+                        throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED, "<uses-split> tag requires 'android:name' attribute");
+                }
+            }
+            return new ApkLite(path, packageName, splitName, isFeatureSplit, configForSplit, usesSplitName, versionCode, versionCodeMajor,
+                    revisionCode, installLocation, coreApp, debuggable, multiArch, use32bitAbi, extractNativeLibs, isolatedSplits);
+        } catch (PackageParserException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new PackageParserException(PackageManager.INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION, "Failed to parse " + path, e);
+        }
     }
 
     /* The APK's AndroidManifest.xml, its bytes; refused as Android refuses an APK it cannot open or that has none. */
@@ -461,6 +570,87 @@ public class PackageParser {
         public final int error;
         public PackageParserException(int error, String detailMessage) { super(detailMessage); this.error = error; }
         public PackageParserException(int error, String detailMessage, Throwable throwable) { super(detailMessage, throwable); this.error = error; }
+    }
+
+    /**
+     * A package read lightly (parsePackageLite), as Android 9's: its base APK and its splits. What it has not: verifiers and
+     * the signatures (Android's verifiers and ApkLite.signingDetails), which this parser does not read.
+     */
+    public static class PackageLite {
+        public final String packageName;
+        public final int versionCode, versionCodeMajor, installLocation;
+        public final String[] splitNames;
+        public final boolean[] isFeatureSplits;
+        public final String[] usesSplitNames, configForSplit;
+        public final String codePath, baseCodePath;
+        public final String[] splitCodePaths;
+        public final int baseRevisionCode;
+        public final int[] splitRevisionCodes;
+        public final boolean coreApp, debuggable, multiArch, use32bitAbi, extractNativeLibs, isolatedSplits;
+
+        public PackageLite(String codePath, ApkLite baseApk, String[] splitNames, boolean[] isFeatureSplits, String[] usesSplitNames,
+                String[] configForSplit, String[] splitCodePaths, int[] splitRevisionCodes) {
+            this.packageName = baseApk.packageName;
+            this.versionCode = baseApk.versionCode;
+            this.versionCodeMajor = baseApk.versionCodeMajor;
+            this.installLocation = baseApk.installLocation;
+            this.splitNames = splitNames;
+            this.isFeatureSplits = isFeatureSplits;
+            this.usesSplitNames = usesSplitNames;
+            this.configForSplit = configForSplit;
+            this.codePath = codePath;
+            this.baseCodePath = baseApk.codePath;
+            this.splitCodePaths = splitCodePaths;
+            this.baseRevisionCode = baseApk.revisionCode;
+            this.splitRevisionCodes = splitRevisionCodes;
+            this.coreApp = baseApk.coreApp;
+            this.debuggable = baseApk.debuggable;
+            this.multiArch = baseApk.multiArch;
+            this.use32bitAbi = baseApk.use32bitAbi;
+            this.extractNativeLibs = baseApk.extractNativeLibs;
+            this.isolatedSplits = baseApk.isolatedSplits;
+        }
+
+        public List<String> getAllCodePaths() {
+            ArrayList<String> paths = new ArrayList<>();
+            paths.add(baseCodePath);
+            if (splitCodePaths != null) Collections.addAll(paths, splitCodePaths);
+            return paths;
+        }
+
+        public long getLongVersionCode() { return ((long) versionCodeMajor << 32) | (versionCode & 0xffffffffL); }
+    }
+
+    /** One APK read lightly (parseApkLite), as Android 9's ApkLite, but for its verifiers and signatures (PackageLite says why). */
+    public static class ApkLite {
+        public final String codePath, packageName, splitName;
+        public boolean isFeatureSplit;
+        public final String configForSplit, usesSplitName;
+        public final int versionCode, versionCodeMajor, revisionCode, installLocation;
+        public final boolean coreApp, debuggable, multiArch, use32bitAbi, extractNativeLibs, isolatedSplits;
+
+        public ApkLite(String codePath, String packageName, String splitName, boolean isFeatureSplit, String configForSplit,
+                String usesSplitName, int versionCode, int versionCodeMajor, int revisionCode, int installLocation, boolean coreApp,
+                boolean debuggable, boolean multiArch, boolean use32bitAbi, boolean extractNativeLibs, boolean isolatedSplits) {
+            this.codePath = codePath;
+            this.packageName = packageName;
+            this.splitName = splitName;
+            this.isFeatureSplit = isFeatureSplit;
+            this.configForSplit = configForSplit;
+            this.usesSplitName = usesSplitName;
+            this.versionCode = versionCode;
+            this.versionCodeMajor = versionCodeMajor;
+            this.revisionCode = revisionCode;
+            this.installLocation = installLocation;
+            this.coreApp = coreApp;
+            this.debuggable = debuggable;
+            this.multiArch = multiArch;
+            this.use32bitAbi = use32bitAbi;
+            this.extractNativeLibs = extractNativeLibs;
+            this.isolatedSplits = isolatedSplits;
+        }
+
+        public long getLongVersionCode() { return ((long) versionCodeMajor << 32) | (versionCode & 0xffffffffL); }
     }
 
     /** An APK's package as Android 9's PackageParser gives it. */

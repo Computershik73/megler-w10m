@@ -2631,6 +2631,7 @@ public class Main extends Activity {
         preferenceImageView();
         bluetoothListen();
         displayModes();
+        packageLite();
         attachPairs();
         lineHeight();
         ringtonePicker();
@@ -13332,6 +13333,50 @@ public class Main extends Activity {
                     && types != null && types.length == 0 && caps != null && caps.getSupportedHdrTypes().length == 0
                     && caps.getDesiredMaxLuminance() == android.view.Display.HdrCapabilities.INVALID_LUMINANCE
                     && wide != null && wide.length == 0 && mode.equals(defaultMode) && !d.isHdr();
+        });
+    }
+
+    /**
+     * Android 9's hidden PackageParser.parsePackageLite as an installer reads an APK before it installs it, and the lightly
+     * read ApkLite (parseApkLite): this app's APK, and a folder of it as base.apk -- the package, its version, where it would
+     * be installed, its code paths. The Lenovo App Store's install thread ended on NoSuchMethodError, and what it had
+     * downloaded stayed "installing" (issue #59).
+     */
+    private void packageLite() {
+        step("package-lite", () -> {
+            Class<?> parser = Class.forName("android.content.pm.PackageParser");
+            File apk = new File(getPackageCodePath());
+            Object lite = parser.getMethod("parsePackageLite", File.class, int.class).invoke(null, apk, 0);
+            Class<?> liteClass = lite.getClass();
+            Object apkLite = parser.getMethod("parseApkLite", File.class, int.class).invoke(null, apk, 0);
+            File dir = new File(getCacheDir(), "package-lite");
+            dir.mkdirs();
+            new File(dir, "base.apk").delete();
+            File base = new File(dir, "base.apk");
+            try (java.io.InputStream in = new java.io.FileInputStream(apk); java.io.OutputStream out = new java.io.FileOutputStream(base)) {
+                byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0;) out.write(b, 0, n);
+            }
+            Object cluster = parser.getMethod("parsePackageLite", File.class, int.class).invoke(null, dir, 0);
+            String notApk = null;
+            try {
+                parser.getMethod("parsePackageLite", File.class, int.class).invoke(null, new File(getCacheDir(), "no-such.apk"), 0);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                notApk = e.getCause().getClass().getName() + " " + e.getCause().getClass().getField("error").getInt(e.getCause());
+            }
+            base.delete();
+            dir.delete();
+            detail = "lite=" + liteClass.getField("packageName").get(lite) + " " + liteClass.getField("versionCode").get(lite) + " "
+                    + liteClass.getField("installLocation").get(lite) + " " + liteClass.getField("codePath").get(lite) + " cluster="
+                    + liteClass.getField("codePath").get(cluster) + " " + liteClass.getField("baseCodePath").get(cluster) + " notApk=" + notApk;
+            return "megler.test.data".equals(liteClass.getField("packageName").get(lite)) && Integer.valueOf(1).equals(liteClass.getField("versionCode").get(lite))
+                    && Integer.valueOf(-1).equals(liteClass.getField("installLocation").get(lite))
+                    && apk.getAbsolutePath().equals(liteClass.getField("codePath").get(lite)) && apk.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(lite))
+                    && liteClass.getField("splitNames").get(lite) == null && Long.valueOf(1).equals(liteClass.getMethod("getLongVersionCode").invoke(lite))
+                    && "megler.test.data".equals(apkLite.getClass().getField("packageName").get(apkLite)) && apkLite.getClass().getField("splitName").get(apkLite) == null
+                    && dir.getAbsolutePath().equals(liteClass.getField("codePath").get(cluster)) && base.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(cluster))
+                    && "megler.test.data".equals(liteClass.getField("packageName").get(cluster))
+                    && "android.content.pm.PackageParser$PackageParserException -100".equals(notApk) /* INSTALL_PARSE_FAILED_NOT_APK */;
         });
     }
 
