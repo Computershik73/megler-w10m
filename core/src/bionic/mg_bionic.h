@@ -318,6 +318,8 @@ void mg_bionic_native_stacks_start(void);
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
 void mg_bionic_fast_cores_start(void);
+/* The flag trace-waits: each thread's sleeps and futex waits, asked and taken, every ten seconds. */
+void mg_bionic_waits_start(void);
 /* The thread is ending: nothing more is sent its way. */
 void mg_signals_thread_gone(mg_gthread *t);
 

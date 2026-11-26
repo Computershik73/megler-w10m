@@ -2115,9 +2115,82 @@ int mg_signal_send(mg_gthread *t, int sig)
     return 0;
 }
 
+/*
+ * The flag trace-waits: for each of the app's threads, how its sleeps (usleep, nanosleep) and its waits on a futex (a
+ * mutex's, a condition variable's, with or without a time) went -- how long asked for and how long they took -- said
+ * every ten seconds for the threads that waited half a second of them at least. Whether the host's timer makes a game's
+ * short sleeps longer than it meant, or a thread waits on another.
+ */
+#define WAITS_MAX 128
+typedef struct {
+    u64 sleep_n, sleep_req, sleep_got, sleep_short;      /* sleeps; those under 3 ms */
+    u64 timed_n, timed_req, timed_got, timed_out, late;  /* timed waits; those that ran out, by how much after */
+    u64 wait_n, wait_got;                                /* waits with no time */
+    char name[32];                                       /* the thread's, as it last waited */
+} waits_stat;
+static waits_stat g_waits[WAITS_MAX];
+static bool g_waits_on;
+
+static waits_stat *waits_of(mg_gthread *t)
+{
+    waits_stat *w;
+    if (!g_waits_on || !t || t->tid <= 0 || t->tid >= WAITS_MAX) return NULL;
+    w = &g_waits[t->tid];
+    if (strncmp(w->name, t->name, sizeof(w->name))) memcpy(w->name, t->name, sizeof(w->name));
+    return w;
+}
+
+static MG_HOSTCB void waits_observer(void *unused)
+{
+    static waits_stat last[WAITS_MAX];
+    int said = 0;
+    (void)unused;
+    for (;;) {
+        int i;
+        mg_sleep_ns(10000000000ull);
+        if (mg_run_over()) return;
+        for (i = 1; i < WAITS_MAX; i++) {
+            waits_stat now = g_waits[i], d;
+            d.sleep_n = now.sleep_n - last[i].sleep_n;
+            d.sleep_req = now.sleep_req - last[i].sleep_req;
+            d.sleep_got = now.sleep_got - last[i].sleep_got;
+            d.sleep_short = now.sleep_short - last[i].sleep_short;
+            d.timed_n = now.timed_n - last[i].timed_n;
+            d.timed_req = now.timed_req - last[i].timed_req;
+            d.timed_got = now.timed_got - last[i].timed_got;
+            d.timed_out = now.timed_out - last[i].timed_out;
+            d.late = now.late - last[i].late;
+            d.wait_n = now.wait_n - last[i].wait_n;
+            d.wait_got = now.wait_got - last[i].wait_got;
+            last[i] = now;
+            if (d.sleep_got + d.timed_got + d.wait_got < 500000000ull || said >= 600) continue;
+            said++;
+            mg_info("waits: thread %d (\"%s\") in 10 s: slept %llu times (%llu under 3 ms), %.1f ms asked, %.1f ms taken; "
+                    "timed waits %llu, %.1f ms at most asked, %.1f ms taken, %llu ran out, %.2f ms late each on average; "
+                    "waits with no time %llu, %.1f ms",
+                    i, now.name, (unsigned long long)d.sleep_n, (unsigned long long)d.sleep_short, d.sleep_req / 1e6,
+                    d.sleep_got / 1e6, (unsigned long long)d.timed_n, d.timed_req / 1e6, d.timed_got / 1e6,
+                    (unsigned long long)d.timed_out, d.timed_out ? d.late / 1e6 / (double)d.timed_out : 0.0,
+                    (unsigned long long)d.wait_n, d.wait_got / 1e6);
+        }
+    }
+}
+
+void mg_bionic_waits_start(void)
+{
+    mg_thread *t;
+    if (g_waits_on) return;
+    g_waits_on = true;
+    mg_info("waits: the app's sleeps and futex waits counted for each thread, said every 10 s (the flag trace-waits)");
+    t = mg_thread_start(waits_observer, NULL, 64u * 1024u, "trace-waits");
+    if (t) mg_thread_detach(t);
+}
+
 bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     mg_gthread *t = mg_gthread_self();
+    waits_stat *w = waits_of(t);
+    u64 start = w ? mg_time_monotonic_ns() : 0;
     bool ok = true;
     t->sig_wait_addr = addr;
     /* (Said before the look, and taken back by an exchange, a barrier, before the look after: process_end_scan.) */
@@ -2125,11 +2198,45 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     if (!mg_signals_ready(t)) ok = mg_futex_wait(addr, expect, timeout_ns);
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_addr = NULL;
+    if (w) {
+        u64 took = mg_time_monotonic_ns() - start;
+        if (timeout_ns) {
+            w->timed_n++;
+            w->timed_req += timeout_ns;
+            w->timed_got += took;
+            if (!ok) {
+                w->timed_out++;
+                if (took > timeout_ns) w->late += took - timeout_ns;
+            }
+        } else {
+            w->wait_n++;
+            w->wait_got += took;
+        }
+    }
     if (mg_signals_ready(t)) mg_signals_check();
     return ok;
 }
 
+static void gsleep(u64 ns);
+
 void mg_gsleep(u64 ns)
+{
+    mg_gthread *t = mg_gthread_self();
+    waits_stat *w = waits_of(t);
+    u64 start;
+    if (!w) {
+        gsleep(ns);
+        return;
+    }
+    start = mg_time_monotonic_ns();
+    gsleep(ns);
+    w->sleep_n++;
+    if (ns < 3000000ull) w->sleep_short++;
+    w->sleep_req += ns;
+    w->sleep_got += mg_time_monotonic_ns() - start;
+}
+
+static void gsleep(u64 ns)
 {
     mg_gthread *t = mg_gthread_self();
     u64 end;
