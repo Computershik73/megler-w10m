@@ -4399,3 +4399,57 @@ __asm__(".text\n"
         ".size t_swp_never, .-t_swp_never\n");
 #endif
 #endif
+
+/* The CPUs' folders as /sys/devices/system/cpu lists them, made up as their files are: a cpu<N> folder for every
+   processor and the lists beside them; a processor's folder has its cpufreq and topology folders and its cpu_capacity,
+   cpufreq its frequency files. With more than one processor the last one's highest frequency is above the first's: the
+   two clusters of a big.LITTLE phone, as a game that sorts its cores by them needs (Asphalt 9 takes the first of each
+   group). 1 when so. */
+int t_cpu_folders(void)
+{
+    char all[128], path[96];
+    int i, last = 0, cpus = 0, online = 0, freq = 0, topo = 0, cap = 0, leaves = 0;
+    void *d;
+    t_dirent *e;
+    first_line("/sys/devices/system/cpu/possible", all, sizeof(all));
+    for (i = 0; all[i] && all[i] != '-'; i++) {}
+    if (all[i] == '-') {
+        for (i++; all[i] >= '0' && all[i] <= '9'; i++) last = last * 10 + (all[i] - '0');
+    }
+    d = opendir("/sys/devices/system/cpu");
+    if (!d) return -1;
+    while ((e = readdir(d)) != 0) {
+        if (!strncmp(e->name, "cpu", 3) && e->name[3] >= '0' && e->name[3] <= '9' && e->type == 4) cpus++;     /* DT_DIR */
+        if (!strcmp(e->name, "online")) online = 1;
+    }
+    closedir(d);
+    if (cpus != last + 1 || !online) return -2;
+    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d", last);
+    d = opendir(path);
+    if (!d) return -3;
+    while ((e = readdir(d)) != 0) {
+        if (!strcmp(e->name, "cpufreq")) freq = 1;
+        if (!strcmp(e->name, "topology")) topo = 1;
+        if (!strcmp(e->name, "cpu_capacity")) cap = 1;
+    }
+    closedir(d);
+    if (!freq || !topo || !cap) return -4;
+    d = opendir("/sys/devices/system/cpu/cpu0/cpufreq");
+    if (!d) return -5;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->name, "cpuinfo_max_freq") || !strcmp(e->name, "scaling_governor")) leaves++;
+    closedir(d);
+    if (leaves != 2) return -6;
+    d = opendir("/sys/devices/system/cpu/cpu0/topology");
+    if (!d) return -7;
+    leaves = 0;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->name, "core_siblings_list") || !strcmp(e->name, "core_id")) leaves++;
+    closedir(d);
+    if (leaves != 2) return -8;
+    if (last > 0) {
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", last);
+        if (first_number(path) <= first_number("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")) return -9;
+    }
+    return 1;
+}
