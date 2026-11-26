@@ -6,6 +6,7 @@
 #include "../ld/mg_ld_internal.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ndk/mg_egl.h"
+#include "../run/mg_run.h"
 
 /* --------------------------------------------------------------- registry */
 
@@ -650,7 +651,8 @@ static bool prof_kind_gl(const char *name)
     size_t i;
     for (i = 0; name[i] && i + 1 < sizeof(low); i++) low[i] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
     low[i] = 0;
-    return !strcmp(low, "libglesv2.dll");
+    /* ANGLE's, or Mesa's (MEGLER_GLES=mesa: the driver is libgallium_wgl.dll, libGLESv2.dll only its entry points). */
+    return !strcmp(low, "libglesv2.dll") || !strcmp(low, "libgallium_wgl.dll");
 }
 
 /* The module an address is in, by its 64 KB (no two modules share one: Windows maps them at that granularity, as the
@@ -987,6 +989,122 @@ static MG_HOSTCB void prof_observer(void *unused)
             reported = now;
         }
     }
+}
+
+/*
+ * The flag fast-cores: every two seconds the app's busiest threads are put on the fastest cores (mg_thread_prefer_fast_cores)
+ * at normal priority -- an app's threads run below normal otherwise (mg_thread_runs_app_code) -- and a busy thread that runs
+ * a service's code (a library of another scope than the app's: Google Play services' DroidGuard, which took a fifth of a
+ * core while Asphalt 9 loaded) is let run at the lowest priority instead. A thread no longer busy goes back to any core at
+ * below normal. Only on Windows, where a running thread's pc is had by stopping it a moment (mg_thread_suspend).
+ */
+#define PLACE_MAX 128
+static struct {
+    mg_thread *h;
+    u64 cpu;
+    int state;                         /* 0 as made, 1 on the fast cores, 2 a service's, let run lowest */
+} g_place[PLACE_MAX];
+
+static MG_HOSTCB void place_observer(void *unused)
+{
+    int said = 0;
+    (void)unused;
+    for (;;) {
+        u64 used[PLACE_MAX] = { 0 };
+        int i, first = -1, second = -1, fast = 0, slow = 0;
+        mg_sleep_ns(2000000000ull);
+        if (mg_run_over()) return;
+        thread_lock("place_observer");
+        for (i = 1; i < (int)MG_COUNT(g_tid_thread) && i < PLACE_MAX; i++) {
+            mg_gthread *g = g_tid_thread[i];
+            mg_thread *h = g ? g->sig_thread : NULL;
+            u64 now;
+            if (!h) {
+                g_place[i].h = NULL;
+                continue;
+            }
+            if (g_place[i].h != h) {
+                g_place[i].h = h;
+                g_place[i].cpu = mg_thread_cpu_ns(h);
+                g_place[i].state = 0;
+                continue;
+            }
+            now = mg_thread_cpu_ns(h);
+            used[i] = now > g_place[i].cpu ? now - g_place[i].cpu : 0;
+            g_place[i].cpu = now;
+        }
+        /* Busy: a fifth of a core over the two seconds, at least. */
+        for (i = 1; i < PLACE_MAX; i++) {
+            mg_thread_regs regs;
+            const mg_lib *lib;
+            if (!g_place[i].h || used[i] < 400000000ull) {
+                if (g_place[i].h && g_place[i].state) {
+                    mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    mg_thread_set_priority(g_place[i].h, -1);
+                    g_place[i].state = 0;
+                }
+                continue;
+            }
+            /* Whose code it runs: a service's library (scope other than the app's) is not the app's work. */
+            lib = NULL;
+            if (g_place[i].h != mg_thread_current() && mg_thread_suspend(g_place[i].h, &regs)) {
+                mg_addr pc = MG_CODE_ADDR(regs.pc);
+                mg_thread_resume(g_place[i].h);
+                if (mg_ld_is_guest_code(pc)) lib = mg_ld_lib_of((const void *)pc);
+            }
+            if (lib && mg_ld_lib_scope(lib) != 0) {
+                if (g_place[i].state != 2) {
+                    mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    mg_thread_set_priority(g_place[i].h, -2);
+                    g_place[i].state = 2;
+                    if (said++ < 40) mg_info("cores: thread %d runs a service's %s, %.0f%% of a core: let run at the lowest priority", i,
+                                             mg_ld_lib_name(lib), (double)used[i] / 2e7);
+                }
+                slow++;
+                continue;
+            }
+            if (first < 0 || used[i] > used[first]) {
+                second = first;
+                first = i;
+            } else if (second < 0 || used[i] > used[second]) {
+                second = i;
+            }
+        }
+        for (i = 1; i < PLACE_MAX; i++) {
+            bool want = i == first || i == second;
+            if (!g_place[i].h || g_place[i].state == 2) continue;
+            if (want && g_place[i].state != 1) {
+                bool on = mg_thread_prefer_fast_cores(g_place[i].h, true);
+                mg_thread_set_priority(g_place[i].h, 0);
+                g_place[i].state = 1;
+                if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at normal priority", i,
+                                         g_tid_thread[i] ? g_tid_thread[i]->name : "", (double)used[i] / 2e7,
+                                         on ? "on the fastest cores" : "the cores cannot be chosen here");
+            } else if (!want && g_place[i].state == 1) {
+                mg_thread_prefer_fast_cores(g_place[i].h, false);
+                mg_thread_set_priority(g_place[i].h, -1);
+                g_place[i].state = 0;
+            }
+            if (g_place[i].state == 1) fast++;
+        }
+        thread_unlock();
+        (void)fast;
+        (void)slow;
+    }
+}
+
+void mg_bionic_fast_cores_start(void)
+{
+    static volatile i32 started;
+    mg_thread *t;
+    if (mg_atomic_xchg(&started, 1)) return;
+#if !MG_HOST_WINDOWS
+    mg_info("cores: the fastest cores are not chosen on this host");
+    return;
+#endif
+    mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (the flag fast-cores)");
+    t = mg_thread_start(place_observer, NULL, 64u * 1024u, "fast-cores");
+    if (t) mg_thread_detach(t);
 }
 
 void mg_bionic_profile_start(void)
@@ -1567,6 +1685,17 @@ static void default_props(void)
     };
     size_t i;
     for (i = 0; i < MG_COUNT(d); i++) mg_sysprop_set(d[i][0], d[i][1]);
+    if (mg_flag("device-midrange")) {
+        /* The flag device-midrange: Motorola's Moto G5 Plus, as Build says then (framework-overlay/android/os/Build.java). */
+        static const char *const m[][2] = {
+            { "ro.product.model", "Moto G (5) Plus" }, { "ro.product.brand", "motorola" }, { "ro.product.name", "potter" },
+            { "ro.product.device", "potter" }, { "ro.product.board", "msm8953" }, { "ro.product.manufacturer", "motorola" },
+            { "ro.hardware", "qcom" }, { "ro.board.platform", "msm8953" },
+            { "ro.build.fingerprint", "motorola/potter/potter:9/PQ3A.190801.002/1:user/release-keys" },
+        };
+        for (i = 0; i < MG_COUNT(m); i++) mg_sysprop_set(m[i][0], m[i][1]);
+        mg_info("device: told of a Moto G5 Plus (Snapdragon 625, Adreno 506): the flag device-midrange");
+    }
     /* A zone the shell named before this ran is not undone by the default. */
     if (g_timezone[0]) mg_sysprop_set("persist.sys.timezone", g_timezone);
     /* (Likewise the language and region.) */

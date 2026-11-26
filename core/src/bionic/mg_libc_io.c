@@ -1423,9 +1423,17 @@ static char *synthetic(const char *g, size_t *size)
         cpu_list(&t, cpus);
     } else if (!strncmp(g, "/sys/devices/system/cpu/cpu", 27) && strstr(g, "/cpufreq/")) {
         const char *leaf = strrchr(g, '/') + 1;
-        if (atoi(g + 27) >= cpus) return NULL;
-        if (!strcmp(leaf, "cpuinfo_max_freq") || !strcmp(leaf, "scaling_max_freq") || !strcmp(leaf, "scaling_cur_freq")) tb_add(&t, "1800000\n");
-        else if (!strcmp(leaf, "cpuinfo_min_freq") || !strcmp(leaf, "scaling_min_freq")) tb_add(&t, "300000\n");
+        const int n = atoi(g + 27);
+        /*
+         * A big.LITTLE phone's, as a Snapdragon 820 has them (the Elite x3's: two Kryo cores at 1.59 GHz, two at 2.15): the
+         * first half of the cores little, the rest big. One frequency for every core left games that sort their cores by it
+         * with an empty group: Asphalt 9 took the first of its (hw.cpuLittleMask/hw.cpuBigMask) and read address 0.
+         */
+        const bool big = cpus < 2 || n >= cpus / 2;
+        if (n >= cpus) return NULL;
+        if (!strcmp(leaf, "cpuinfo_max_freq") || !strcmp(leaf, "scaling_max_freq") || !strcmp(leaf, "scaling_cur_freq"))
+            tb_add(&t, big ? "2150400\n" : "1593600\n");
+        else if (!strcmp(leaf, "cpuinfo_min_freq") || !strcmp(leaf, "scaling_min_freq")) tb_add(&t, "307200\n");
         /* (The governor of a frequency that is the highest there is at every read, as these leaves say this one is: the
            kernel's "performance", which keeps it there. CPU-Z shows the governor, and logged FileNotFoundException for it.) */
         else if (!strcmp(leaf, "scaling_governor")) tb_add(&t, "performance\n");
@@ -4161,6 +4169,58 @@ static g_dir *g_opendir(const char *path)
     d->fd = -1;
     dir_add(".", true, d);
     dir_add("..", true, d);
+    if (!strncmp(g, "/sys/devices/system/cpu", 23) && (!g[23] || g[23] == '/')) {
+        /*
+         * The CPUs' folders, as the files in them are made up (sys_file): a game that counts its cores by the cpu<N> names
+         * in /sys/devices/system/cpu found none (no folder of the host's is there), and Asphalt 9 took the first of none.
+         */
+        const int cpus = mg_cpu_count();
+        const char *rest = g + 23;
+        int c;
+        char name[16];
+        if (!*rest || !strcmp(rest, "/")) {
+            for (c = 0; c < cpus; c++) {
+                snprintf(name, sizeof(name), "cpu%d", c);
+                dir_add(name, true, d);
+            }
+            dir_add("online", false, d);
+            dir_add("possible", false, d);
+            dir_add("present", false, d);
+            free(h);
+            free(g);
+            return d;
+        }
+        if (!strncmp(rest, "/cpu", 4) && rest[4] >= '0' && rest[4] <= '9' && atoi(rest + 4) < cpus) {
+            const char *after = rest + 4;
+            while (*after >= '0' && *after <= '9') after++;
+            if (!*after || !strcmp(after, "/")) {
+                dir_add("cpufreq", true, d);
+                /* (And the files of a core's place among the others, made up as well: sys_file's topology.) */
+                dir_add("topology", true, d);
+                dir_add("cpu_capacity", false, d);
+                free(h);
+                free(g);
+                return d;
+            }
+            if (!strcmp(after, "/topology") || !strcmp(after, "/topology/")) {
+                static const char *const leaves[] = { "core_id", "core_siblings", "core_siblings_list", "package_cpus", "package_cpus_list",
+                                                      "physical_package_id", "thread_siblings", "thread_siblings_list", "core_cpus",
+                                                      "core_cpus_list" };
+                for (c = 0; c < (int)MG_COUNT(leaves); c++) dir_add(leaves[c], false, d);
+                free(h);
+                free(g);
+                return d;
+            }
+            if (!strcmp(after, "/cpufreq") || !strcmp(after, "/cpufreq/")) {
+                static const char *const leaves[] = { "cpuinfo_max_freq", "cpuinfo_min_freq", "scaling_cur_freq", "scaling_max_freq",
+                                                      "scaling_min_freq", "scaling_governor" };
+                for (c = 0; c < (int)MG_COUNT(leaves); c++) dir_add(leaves[c], false, d);
+                free(h);
+                free(g);
+                return d;
+            }
+        }
+    }
     listed = h && mg_path_list(h, dir_add, d, &err);
     free(h);
     /* A directory that is only the way to a mount has no folder of the host's to list, and is one all the same. */

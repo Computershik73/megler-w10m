@@ -1047,6 +1047,104 @@ static void test_data_zip(const char *scratch)
     free(dir);
 }
 
+/* Whether the storage's /sdcard has the file `rel` with `name` as its bytes. */
+static bool sdcard_has(const char *storage, const char *rel, const char *name)
+{
+    char *path = mg_sprintf("%s/sdcard/%s", storage, rel);
+    size_t size = 0;
+    u8 *bytes = mg_file_read_all(path, &size);
+    bool same = bytes && size == strlen(name) && !memcmp(bytes, name, size);
+    if (!same) say("  not as written: %s", path);
+    free(bytes);
+    free(path);
+    return same;
+}
+
+/*
+ * megler_sdcard_zip_install and megler_sdcard_installed, the app page's Install ZIP to SD Card and Remove from SD Card: a
+ * ZIP below a folder asked for, as it is; one without a folder at the top of /sdcard, the folders every app shares kept
+ * out of what is taken away again (another app's files in Android/data and Download stay); paths that leave refused.
+ */
+static void test_sdcard_zip(const char *scratch)
+{
+    static const char *const game[] = { "data/a.bin", "data/sub/b.bin", "sdcard/c.bin", "../up.txt" };
+    static const char *const top[] = { "Android/obb/com.example.data/main.1.obb", "gameloft/x.bin", "Download/f.txt" };
+    static const char *const keep[] = { "Android/data/com.other/keep.txt", "Download/other.txt" };
+    char *dir = mg_sprintf("%s/sdzip", scratch), *storage = mg_sprintf("%s/storage", dir), *zip = mg_sprintf("%s/g.zip", dir), *json, *path;
+    int i;
+    say("a ZIP into the SD card, and taken away again");
+    mg_path_mkdirs(storage);
+    for (i = 0; i < (int)MG_COUNT(keep); i++) {
+        mg_file *f;
+        char *slash;
+        path = mg_sprintf("%s/sdcard/%s", storage, keep[i]);
+        slash = strrchr(path, '/');
+        *slash = 0;
+        mg_path_mkdirs(path);
+        *slash = '/';
+        f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+        CHECK(f != NULL);
+        if (f) {
+            mg_file_write(f, keep[i], strlen(keep[i]), NULL);
+            mg_file_close(f);
+        }
+        free(path);
+    }
+
+    CHECK(data_zip_make(zip, game, (int)MG_COUNT(game)));
+    json = megler_sdcard_zip_install(zip, storage, "com.example.data", "/gameloft/games/A9DM/main/", NULL, NULL);
+    say("  below a folder: %s", json ? json : "(nothing)");
+    CHECK(json && strstr(json, "\"ok\":true") && strstr(json, "\"files\":3"));
+    CHECK(sdcard_has(storage, "gameloft/games/A9DM/main/data/a.bin", game[0]));
+    CHECK(sdcard_has(storage, "gameloft/games/A9DM/main/data/sub/b.bin", game[1]));
+    CHECK(sdcard_has(storage, "gameloft/games/A9DM/main/c.bin", game[2]));
+    path = mg_sprintf("%s/sdcard/gameloft/games/A9DM/up.txt", storage);
+    CHECK(!exists(path));
+    free(path);
+    megler_free(json);
+
+    json = megler_sdcard_zip_install(zip, storage, "com.example.data", "../outside", NULL, NULL);
+    say("  a folder that leaves: %s", json ? json : "(nothing)");
+    CHECK(json && strstr(json, "\"ok\":false") && strstr(json, "not one there"));
+    megler_free(json);
+
+    CHECK(data_zip_make(zip, top, (int)MG_COUNT(top)));
+    json = megler_sdcard_zip_install(zip, storage, "com.example.data", "", NULL, NULL);
+    say("  at the top: %s", json ? json : "(nothing)");
+    CHECK(json && strstr(json, "\"ok\":true") && strstr(json, "\"files\":3"));
+    CHECK(sdcard_has(storage, top[0], top[0]));
+    CHECK(sdcard_has(storage, top[2], top[2]));
+    megler_free(json);
+
+    json = megler_sdcard_installed(storage, "com.example.data", false);
+    say("  kept: %s", json ? json : "(nothing)");
+    CHECK(json && strstr(json, "\"path\":\"gameloft/games/A9DM/main\"") && strstr(json, "\"path\":\"Android/obb/com.example.data\"") &&
+          strstr(json, "\"path\":\"gameloft\"") && strstr(json, "\"path\":\"Download/f.txt\"") && !strstr(json, "\"path\":\"Android\"") &&
+          !strstr(json, "\"path\":\"Download\"") && strstr(json, "\"failed\":0"));
+    megler_free(json);
+
+    json = megler_sdcard_installed(storage, "com.example.data", true);
+    say("  removed: %s", json ? json : "(nothing)");
+    CHECK(json && strstr(json, "\"ok\":true") && strstr(json, "\"failed\":0"));
+    megler_free(json);
+    for (i = 0; i < (int)MG_COUNT(top); i++) {
+        path = mg_sprintf("%s/sdcard/%s", storage, top[i]);
+        CHECK(!exists(path));
+        free(path);
+    }
+    path = mg_sprintf("%s/sdcard/gameloft", storage);
+    CHECK(!exists(path));
+    free(path);
+    for (i = 0; i < (int)MG_COUNT(keep); i++) CHECK(sdcard_has(storage, keep[i], keep[i]));
+    json = megler_sdcard_installed(storage, "com.example.data", false);
+    CHECK(json && strstr(json, "\"folders\":[]"));
+    megler_free(json);
+    remove_tree(dir);
+    free(zip);
+    free(storage);
+    free(dir);
+}
+
 int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *real_dir)
 {
     static const char *const bip_kept[] = { "config.armeabi_v7a", "config.xxhdpi", "config.xxxhdpi" };
@@ -1091,6 +1189,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
     }
     test_big_library(java_dir, scratch);
     test_data_zip(scratch);
+    test_sdcard_zip(scratch);
     if (real_dir)
         for (i = 0; i < (int)MG_COUNT(real); i++) test_real(real_dir, scratch, &real[i]);
     else

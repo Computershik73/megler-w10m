@@ -2880,9 +2880,14 @@ static const u8 *webview_extensions(const u8 *all)
 
 static const u8 *w_get_string(u32 name)
 {
+    static int midrange = -1;
     const u8 *s;
     if (!h_get_string) h_get_string = (const u8 *(*)(u32))angle("glGetString");
     if (!h_get_string) return NULL;
+    /* The flag device-midrange: the Moto G5 Plus's graphics processor, as Build and the system properties name its phone. */
+    if (midrange < 0) midrange = mg_flag("device-midrange") ? 1 : 0;
+    if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
+    if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
     if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && webview_code(guest_return(CALLER()))) return webview_extensions(s);
     return s;

@@ -247,7 +247,9 @@ another project (GPL-2.0-or-later) and is licensed here under the GPL-3.0, as
   Adreno of Windows 10 Mobile through D3DKMT, without ANGLE. Megler's Mesa DLLs
   ([drivers/mesa-arm32](drivers/mesa-arm32)) are built from their D3DKMT core and their patches to
   Mesa. Their [pull request #34](https://github.com/Computershik73/megler-w10m/pull/34) also brought
-  the build with Visual Studio 2017, sound fixes, Install Data from ZIP and app fixes found with Mesa.
+  the build with Visual Studio 2017, sound fixes, Install Data from ZIP and app fixes found with Mesa, and their
+  later work brought Asphalt 9 to run on Mesa: its shaders' and buffers' memory, glthread, Install ZIP to SD Card, and
+  the flags fast-cores and device-midrange.
 - **mayconus**: video and streaming apps on a Lumia 950 XL
   ([docs/LUMIA-950XL.md](docs/LUMIA-950XL.md)).
 - **zemonkamin**, WinArchive's developer: installing apps the Store's way, so Windows 10 Mobile's limit of 20
