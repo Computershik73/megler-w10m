@@ -75,6 +75,37 @@ void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user),
     mg_path_list(path, flags_each_one, &e, &err);
 }
 
+/*
+ * The flag memory-<MB>: the app is told the phone has that much memory, where it is told the process's limit otherwise (2 GB
+ * on the HP Elite x3) -- MemTotal of /proc/meminfo, sysinfo's totalram, sysconf's _SC_PHYS_PAGES and ActivityManager's
+ * totalMem, its free part what of it is not in use. For a game that chooses its textures by it: Asphalt 9's GameOptions.json
+ * gives under 1800 MB textures one mipmap level smaller (a quarter of their memory), from 1900 a texture streamer of 300 MB,
+ * from 2900 of 400. The process's own measures (the collector, the memory lines) keep its limit.
+ */
+static void mem_told_flag(const char *rest, void *user)
+{
+    long mb = strtol(rest, NULL, 10);
+    if (mb > 0 && mb <= 65536) *(u64 *)user = (u64)mb << 20;
+}
+
+u64 mg_mem_told(void)
+{
+    static volatile i32 asked, known;
+    static u64 told;
+    if (!known) {
+        /* (Asked once; a second thread meanwhile waits for the answer: a game reads it as it chooses its detail.) */
+        if (!mg_atomic_xchg(&asked, 1)) {
+            u64 n = 0;
+            mg_flags_each("memory-", mem_told_flag, &n);
+            told = n;
+            mg_atomic_xchg(&known, 1);
+        } else {
+            while (!known) mg_sleep_ns(100000ull);
+        }
+    }
+    return told ? told : mg_mem_limit();
+}
+
 const char *megler_package_dir(void) { return g_package_dir; }
 const char *megler_storage_dir(void) { return g_storage_dir[0] ? g_storage_dir : g_data_dir; }
 
