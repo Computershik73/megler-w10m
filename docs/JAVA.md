@@ -218,7 +218,7 @@ own ("The security providers" below, and the getter of "The time zone"): 7624.
   runs: `7624 linked, 0 not`).
 - The program that uses `java.lang` alone (`d8t/Main.java`) gives the JVM's
   answers for 9 of its 10 tests, and the one that uses `java.util`, `java.io`
-  and `java.text` (`d8t/Lib.java`) for the 7 of its 19 that need no native
+  and `java.text` (`d8t/Lib.java`) for the 7 of its 20 that need no native
   library: `ArrayList`, `LinkedList`, `ArrayDeque`, `PriorityQueue`, sorting
   with comparators, `HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `BitSet`,
   iterators, `StringBuilder`, `String`'s own methods, boxes, `Optional`,
@@ -259,7 +259,7 @@ work: `libjavacore`, `libopenjdk`, `libicuuc`, `libicui18n`, `libnativehelper`,
   descriptor to a file for one line and reads back exactly those 19 bytes.
   (The descriptor is not 1: libcore's `FileDescriptor.out` is a duplicate of 1
   it makes when the class starts.)
-- **Both programs match the JVM**: all 10 tests of `Main` and all 19 of `Lib`,
+- **Both programs match the JVM**: all 10 tests of `Main` and all 20 of `Lib`,
   which add regular expressions, `String.format`, `DecimalFormat`,
   `SimpleDateFormat` in UTC and in `Europe/Moscow`, `BigInteger` and
   `BigDecimal`, case conversion and character classes outside ASCII, charsets
@@ -270,7 +270,10 @@ work: `libjavacore`, `libopenjdk`, `libicuuc`, `libicui18n`, `libnativehelper`,
   `notify`, exceptions the interpreter throws, and `System.currentTimeMillis`,
   `nanoTime`, `getProperty`, `arraycopy`, `identityHashCode`; and through
   conscrypt over BoringSSL, digests, HMAC, AES-CBC, AES-GCM (a known answer,
-  and a changed bit refused) and a TLS 1.2 handshake with a server of the
+  and a changed bit refused), RSA (`lib_rsa`: a key of 2048 bits from two
+  fixed primes whose PKCS#1 signature is the same bytes on every processor,
+  `modPow` through the key and back, a pair made there signing and encrypting
+  with PKCS#1 and OAEP padding; GitHub issue #56) and a TLS 1.2 handshake with a server of the
   test's own on loopback, ECDHE_ECDSA with AES-128-GCM and a line each way
   (`lib_tls`). The JVM's answers were made by JDK 1.8.0_202 from the same
   class files.
@@ -2675,6 +2678,24 @@ certificate back, and the refusal ends the phone's enrolment as the SDK's
 `KEYSTORE_ERROR`. The data app's `keystore-certificates` step checks both kinds
 of certificate, a chain set with a key, the refusal and its line, and, on the
 second run, the first run's certificate.
+
+What the store says of its keys is asked through its `KeyFactory` ("RSA",
+"EC") and `SecretKeyFactory` (AES, DESede, the HMACs), as on Android:
+`getKeySpec(key, KeyInfo.class)` -- most often to learn whether the key is
+inside secure hardware (Microsoft's sign-in library in Outlook, Home
+Assistant). There were no such factories, and the question ended in "no such
+algorithm: RSA for provider AndroidKeyStore" (GitHub issues #46 and #56). The
+answer is a device's that keeps its keys in software: not inside secure
+hardware, security level `SOFTWARE`, the key's alias and size, every purpose,
+digest, padding and block mode of its algorithm, since nothing here holds a key
+to fewer. A public key gives its X.509 encoding and its RSA or EC parameters;
+no private or secret key gives its material, no key is made or imported
+through a factory, and a key in no entry of the store is refused, as Android's
+`AndroidKeyStoreKeyFactorySpi` and `AndroidKeyStoreSecretKeyFactorySpi` do.
+The data app's `keystore-key-info` step makes an RSA pair without an
+attestation challenge, signs and verifies (PKCS#1 and PSS, SHA-256 and
+SHA-512), encrypts and decrypts (PKCS#1 and OAEP) with it, and asks the
+KeyInfo of it, of the EC pair and of the AES key.
 
 Google Play services' keys are one store, whichever process runs them: the file
 `.megler_keystore2` of their data folder, which every process that hosts them

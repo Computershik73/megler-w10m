@@ -4520,7 +4520,9 @@ static int run_data(void)
                                             and an https URL through Android's HTTP client; or, where its library is not in the Android root, the
                                             stand-in that fails politely), the app's network security configuration (an authority of its own
                                             trusted for the names it gives it, the rest refused, pins), Android's key store's key pairs and their
-                                            X.509 certificates (and an attestation challenge refused, and a key no provider takes refused at once;
+                                            X.509 certificates (and an attestation challenge refused; an RSA pair without one signing and
+                                            encrypting every way, and what the store says of its keys, KeyInfo, issues #46 and #56;
+                                            and a key no provider takes refused at once;
                                             and Google Play services' keys in an app's process, one store in their shared data and not the app's;
                                             and Tink's master key and the key set it encrypts, in the app's store and in theirs, found again by
                                             the second run, and their key set whose key is in no store removed, issue #21),
@@ -4532,7 +4534,7 @@ static int run_data(void)
                                             the shell says nothing (the Internet over Wi-Fi, not metered; a request for a cellular
                                             network unavailable at once); what it does when the network changes is network_changes'. */
                                          "battery", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
-                                         "network-trust", "network-trust-domains", "network-trust-pins", "keystore", "keystore-strongbox-spec", "keystore-certificates", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs",
+                                         "network-trust", "network-trust-domains", "network-trust-pins", "keystore", "keystore-strongbox-spec", "keystore-certificates", "keystore-key-info", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs",
                                          /* And what Android's WebView asks of the platform before it shows a page, each answered as Android
                                             answers it: the app's id within its user (UserHandle.getAppId), whether cleartext HTTP is
                                             permitted (NetworkSecurityPolicy), a compatibility change's state for the app's target
@@ -4996,11 +4998,14 @@ static int run_data(void)
     CHECK(find_line("java: the app opens ms-settings:signinoptions", 0) >= 0);
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
-    /* The TLS the app had is the one the Android root gives: conscrypt's where its library is there and this host runs ARM code (mg_dvm.c). */
+    /*
+     * The TLS the app had is the one the Android root gives: conscrypt's where its library is there and this host runs guest code
+     * (mg_dvm.c: MG_GUEST_CODE) -- the phone's and qemu-arm's, and the desktop core's with its processor's root (root-x86_64).
+     */
     {
         char *crypto = mg_sprintf("%s/lib/libjavacrypto.so", g_android_root ? g_android_root : ".");
         mg_stat st;
-        bool there = mg_path_stat(crypto, &st, NULL) && !st.is_dir, with = MG_HOST_ARM32 && there;
+        bool there = mg_path_stat(crypto, &st, NULL) && !st.is_dir, with = MG_GUEST_CODE && there;
         free(crypto);
         say("  TLS: %s", with ? "conscrypt's (its library is in the Android root)" : "the runtime's stand-in, which has none");
         CHECK(find_line(with ? "I/DataTest: tls-is conscrypt provider=com.android.org.conscrypt.OpenSSLProvider" : "I/DataTest: tls-is none provider=megler.security.RuntimeProvider", 0) >= 0);

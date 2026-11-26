@@ -45,9 +45,7 @@
 #include "../src/jni/mg_jni.h"
 #include "../src/jni/mg_jni_loop.h"
 #include "../src/ld/mg_ld.h"
-#if MG_ARCH_ARM32
 #include "../src/ld/mg_ld_internal.h"
-#endif
 #include "../src/ndk/mg_egl.h"
 #include "../src/ndk/mg_audio.h"
 #include "../src/ndk/mg_media.h"
