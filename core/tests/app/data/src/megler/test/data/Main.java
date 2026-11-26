@@ -406,6 +406,7 @@ public class Main extends Activity {
             return unset && enabled && !b.build().isStrongBoxBacked() && requested.isStrongBoxBacked();
         });
         keystoreCertificates(run);
+        keystoreKeyInfo();
         integrityProfile();
         integrityCallbacks();
         step("keybox-attestation", () -> { detail = AttestationChecks.run(this, run); return true; });
@@ -5516,6 +5517,99 @@ public class Main extends Activity {
             detail = "ec=" + ecCert + " rsa-defaults=" + rsaDefaults + " set=" + set + " attested=" + attested + " error=" + attestationError + " kept=" + keptSubject + " run=" + run;
             Log.i("DataTest", "keystore-certificates " + detail);
             return ecCert && rsaDefaults && set && refused && (run > 1 ? "CN=Megler test,O=Megler".equals(keptSubject) : kept == null);
+        });
+    }
+
+    /**
+     * An RSA pair of Android's key store made without an attestation challenge, as apps make one to sign their requests and wrap
+     * their keys (GitHub issue #56, Steam on a PC; Microsoft's sign-in library): every purpose, SHA-256 and SHA-512, PKCS#1 and PSS
+     * signatures, PKCS#1 and OAEP encryption, each used through the store's keys and checked the other way, a changed message refused.
+     * And what the store says of its keys, as those apps ask it: KeyFactory.getInstance("RSA", "AndroidKeyStore").getKeySpec(key,
+     * KeyInfo.class) -- there was no such factory: "no such algorithm: RSA for provider AndroidKeyStore" (issue #46) -- a key of
+     * 2048 bits under its alias, kept in software (not inside secure hardware, security level SOFTWARE); its public key's X.509
+     * encoding through the same factory and its private key's material refused; the EC pair's KeyInfo, and the AES key's through
+     * SecretKeyFactory; and a key that is in no entry of the store refused.
+     */
+    private void keystoreKeyInfo() {
+        step("keystore-key-info", () -> {
+            java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            java.security.KeyPairGenerator generator = java.security.KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
+            generator.initialize(new android.security.keystore.KeyGenParameterSpec.Builder("megler-test-rsa-all",
+                    android.security.keystore.KeyProperties.PURPOSE_SIGN | android.security.keystore.KeyProperties.PURPOSE_VERIFY
+                    | android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setKeySize(2048)
+                    .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256, android.security.keystore.KeyProperties.DIGEST_SHA512)
+                    .setSignaturePaddings(android.security.keystore.KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, android.security.keystore.KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1, android.security.keystore.KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                    .build());
+            java.security.KeyPair pair = generator.generateKeyPair();
+            final java.security.PrivateKey key = (java.security.PrivateKey) store.getKey("megler-test-rsa-all", null);
+            final java.security.PublicKey pub = store.getCertificate("megler-test-rsa-all").getPublicKey();
+            byte[] message = "a request to sign, and a key to wrap".getBytes("UTF-8"), changed = message.clone(), secret = "sixteen byte key".getBytes("UTF-8");
+            changed[0] ^= 1;
+            StringBuilder wrong = new StringBuilder();
+            for (String algorithm : new String[] { "SHA256withRSA", "SHA512withRSA", "SHA256withRSA/PSS", "SHA512withRSA/PSS" }) {
+                java.security.Signature sign = java.security.Signature.getInstance(algorithm);
+                sign.initSign(key);
+                sign.update(message);
+                byte[] signature = sign.sign();
+                java.security.Signature verify = java.security.Signature.getInstance(algorithm);
+                verify.initVerify(pub);
+                verify.update(message);
+                boolean held = signature.length == 256 && verify.verify(signature);
+                verify.initVerify(pub);
+                verify.update(changed);
+                if (!held || verify.verify(signature)) wrong.append(' ').append(algorithm);
+            }
+            for (String transformation : new String[] { "RSA/ECB/PKCS1Padding", "RSA/ECB/OAEPWithSHA-1AndMGF1Padding", "RSA/ECB/OAEPWithSHA-256AndMGF1Padding" }) {
+                javax.crypto.Cipher seal = javax.crypto.Cipher.getInstance(transformation);
+                seal.init(javax.crypto.Cipher.ENCRYPT_MODE, pub);
+                byte[] sealed = seal.doFinal(secret);
+                javax.crypto.Cipher open = javax.crypto.Cipher.getInstance(transformation);
+                open.init(javax.crypto.Cipher.DECRYPT_MODE, key);
+                if (sealed.length != 256 || !Arrays.equals(secret, open.doFinal(sealed))) wrong.append(' ').append(transformation);
+            }
+
+            final java.security.KeyFactory factory = java.security.KeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
+            android.security.keystore.KeyInfo info = factory.getKeySpec(key, android.security.keystore.KeyInfo.class);
+            // (getSecurityLevel is Android 12's, after this app's android.jar.)
+            int level = ((Integer) android.security.keystore.KeyInfo.class.getMethod("getSecurityLevel").invoke(info)).intValue();
+            boolean described = "megler-test-rsa-all".equals(info.getKeystoreAlias()) && !info.isInsideSecureHardware() && level == 0
+                    && info.getKeySize() == 2048 && info.getOrigin() == android.security.keystore.KeyProperties.ORIGIN_GENERATED
+                    && (info.getPurposes() & android.security.keystore.KeyProperties.PURPOSE_SIGN) != 0
+                    && (info.getPurposes() & android.security.keystore.KeyProperties.PURPOSE_DECRYPT) != 0
+                    && Arrays.asList(info.getDigests()).contains("SHA-256") && Arrays.asList(info.getSignaturePaddings()).contains("PSS")
+                    && Arrays.asList(info.getEncryptionPaddings()).contains("OAEPPadding") && !info.isUserAuthenticationRequired();
+            boolean encoded = Arrays.equals(factory.getKeySpec(pub, java.security.spec.X509EncodedKeySpec.class).getEncoded(), pair.getPublic().getEncoded());
+            boolean noMaterial;
+            try {
+                factory.getKeySpec(key, java.security.spec.PKCS8EncodedKeySpec.class);
+                noMaterial = false;
+            } catch (java.security.spec.InvalidKeySpecException e) {
+                noMaterial = true;
+            }
+            android.security.keystore.KeyInfo ecInfo = java.security.KeyFactory.getInstance("EC", "AndroidKeyStore")
+                    .getKeySpec(store.getKey("megler-test-ec", null), android.security.keystore.KeyInfo.class);
+            javax.crypto.SecretKey aes = (javax.crypto.SecretKey) store.getKey("megler-test-aes", null);
+            android.security.keystore.KeyInfo aesInfo = (android.security.keystore.KeyInfo) javax.crypto.SecretKeyFactory.getInstance(aes.getAlgorithm(), "AndroidKeyStore")
+                    .getKeySpec(aes, android.security.keystore.KeyInfo.class);
+            boolean others = "megler-test-ec".equals(ecInfo.getKeystoreAlias()) && ecInfo.getKeySize() == 256 && !ecInfo.isInsideSecureHardware()
+                    && "megler-test-aes".equals(aesInfo.getKeystoreAlias()) && aesInfo.getKeySize() == 256
+                    && Arrays.asList(aesInfo.getBlockModes()).contains("GCM");
+            java.security.KeyPairGenerator plain = java.security.KeyPairGenerator.getInstance("RSA");
+            plain.initialize(1024);
+            boolean outsideRefused;
+            try {
+                factory.getKeySpec(plain.generateKeyPair().getPrivate(), android.security.keystore.KeyInfo.class);
+                outsideRefused = false;
+            } catch (java.security.spec.InvalidKeySpecException e) {
+                outsideRefused = true;
+            }
+            store.deleteEntry("megler-test-rsa-all");
+            detail = "wrong=[" + wrong.toString().trim() + "] described=" + described + " (" + info.getKeySize() + " bits, level " + level + ", purposes "
+                    + info.getPurposes() + ") x509=" + encoded + " no-material=" + noMaterial + " ec-and-aes=" + others + " outside-refused=" + outsideRefused;
+            Log.i("DataTest", "keystore-key-info " + detail);
+            return wrong.length() == 0 && described && encoded && noMaterial && others && outsideRefused;
         });
     }
 

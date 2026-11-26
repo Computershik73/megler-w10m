@@ -2676,6 +2676,24 @@ certificate back, and the refusal ends the phone's enrolment as the SDK's
 of certificate, a chain set with a key, the refusal and its line, and, on the
 second run, the first run's certificate.
 
+What the store says of its keys is asked through its `KeyFactory` ("RSA",
+"EC") and `SecretKeyFactory` (AES, DESede, the HMACs), as on Android:
+`getKeySpec(key, KeyInfo.class)` -- most often to learn whether the key is
+inside secure hardware (Microsoft's sign-in library in Outlook, Home
+Assistant). There were no such factories, and the question ended in "no such
+algorithm: RSA for provider AndroidKeyStore" (GitHub issues #46 and #56). The
+answer is a device's that keeps its keys in software: not inside secure
+hardware, security level `SOFTWARE`, the key's alias and size, every purpose,
+digest, padding and block mode of its algorithm, since nothing here holds a key
+to fewer. A public key gives its X.509 encoding and its RSA or EC parameters;
+no private or secret key gives its material, no key is made or imported
+through a factory, and a key in no entry of the store is refused, as Android's
+`AndroidKeyStoreKeyFactorySpi` and `AndroidKeyStoreSecretKeyFactorySpi` do.
+The data app's `keystore-key-info` step makes an RSA pair without an
+attestation challenge, signs and verifies (PKCS#1 and PSS, SHA-256 and
+SHA-512), encrypts and decrypts (PKCS#1 and OAEP) with it, and asks the
+KeyInfo of it, of the EC pair and of the AES key.
+
 Google Play services' keys are one store, whichever process runs them: the file
 `.megler_keystore2` of their data folder, which every process that hosts them
 has (`/data/megler-services/com.google.android.gms`; the Google Play services
