@@ -1198,6 +1198,33 @@ char *megler_sdcard_installed(const char *storage_dir, const char *package, bool
     return j.s;
 }
 
+/*
+ * What of a file's path on the SD card (`path`, cut short in place) Remove from SD Card is to take away again: its first
+ * folder -- gameloft for gameloft/games/A9DM/main/... -- but below the folders every app shares, which are not one app's
+ * to take whole: Android/data/<package> or Android/obb/<package> of Android, a folder of Download, Pictures, DCIM and the
+ * others; a file right in one of them, the file alone.
+ */
+static void sdcard_record_part(char *path)
+{
+    static const char *const shared[] = { "Android", "DCIM", "Download", "Pictures", "Music", "Movies", "Documents", "Alarms",
+                                          "Notifications", "Podcasts", "Ringtones", "Audiobooks", "Recordings" };
+    const size_t first = strcspn(path, "/");
+    size_t i;
+    int depth = 1;
+    char *p = path;
+    for (i = 0; i < MG_COUNT(shared); i++)
+        if (folder_is(path, first, shared[i])) {
+            depth = i == 0 ? 3 : 2;
+            break;
+        }
+    for (; depth > 0; depth--) {
+        p = strchr(p, '/');
+        if (!p) return;
+        if (depth > 1) p++;
+    }
+    *p = 0;
+}
+
 /* An app's data from a ZIP, or (sdcard) a ZIP for the shared storage, /sdcard, as it is below `subdir`. */
 static char *zip_install(const char *zip_path, const char *storage_dir, const char *package, bool sdcard, const char *subdir,
                          void (MEGLER_CB *progress)(void *user, uint64_t done, uint64_t total), void *user)
@@ -1220,7 +1247,6 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
         mg_strlcpy(err, "nothing to install the data of", sizeof(err));
     } else if (sdcard && subdir && subdir[0] && !safe_rest(subdir)) {
         mg_strlcpy(err, "the folder on the SD card is not one there", sizeof(err));
-        mg_strlcpy(err, "nothing to install the data of", sizeof(err));
     } else if (!mg_zip_open(&z, zip_path, err, sizeof(err))) {
         if (!err[0]) mg_strlcpy(err, "the file is not a ZIP file", sizeof(err));
     } else {
@@ -1260,7 +1286,8 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
         }
     }
     if (sdcard && d.n) {
-        /* What it put there, kept for Remove from SD Card: the folder asked for, else each first folder of the ZIP's paths. */
+        /* What it put there, kept for Remove from SD Card: the folder asked for, else each first folder of the ZIP's paths
+           (sdcard_record_part). */
         if (subdir && subdir[0]) {
             char folder[400];
             size_t n;
@@ -1269,11 +1296,13 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
             while (n > 0 && folder[n - 1] == '/') folder[--n] = 0;
             if (n) sdcard_record_add(storage_dir, package, folder);
         } else {
+            char last[400] = "";
             for (i = 0; i < d.n; i++) {
-                char *slash;
                 if (!zip_target(&d, d.list[i]->name, strip, to, sizeof(to))) continue;
-                slash = strchr(to, '/');
-                if (slash) *slash = 0;
+                sdcard_record_part(to);
+                /* (A ZIP's files come folder by folder: the record is read and written again for a new one alone.) */
+                if (!strcmp(to, last)) continue;
+                mg_strlcpy(last, to, sizeof(last));
                 sdcard_record_add(storage_dir, package, to);
             }
         }
