@@ -2509,6 +2509,7 @@ public class Main extends Activity {
         containerState();
         contextParams();
         themeAccent();
+        systemColorsV31();
         phoneApps();
         installs();
         bitmapBytes();
@@ -11529,6 +11530,69 @@ public class Main extends Activity {
             int mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
             detail = String.format("accent=%08x material=%08x night=%d", accent, material, mode);
             return accent == 0xFF0063B1 && Math.abs((material & 0xFF) - 0xAD) <= 1 && (material & 0xFFFFFF00) == 0xFF005F00 && mode == android.content.res.Configuration.UI_MODE_NIGHT_NO;
+        });
+    }
+
+    /**
+     * An app's colour and style whose choice at Android 12's level names its system colours are that choice, where the app's
+     * other resources are chosen at Android 9's: Compose's Material 3 reads its dynamic schemes' palettes from its style
+     * mc3_palette, @android:color/black every colour in values and system_neutral1_0 and the rest in values-v31, and Legado's
+     * screens were black on black (GitHub issue #60). The loader APK (assets/loader.apk) has loader_dynamic and loader_palette
+     * so -- black in values, holo_purple in values-v31, whose number the step changes to system_accent1_100's in a copy, the
+     * app's SDK not having the name -- read through a ResourcesLoader, as any app's own resources are chosen; loader_overlay,
+     * kept as Material Components keeps its DynamicColors overlays (its parent alone in values, in values-v31 a colour of its
+     * own, loader_ref, that names the system colour); and loader_plain, whose values-v31 names no system colour, keeps values'
+     * #111111.
+     */
+    private void systemColorsV31() {
+        step("system-colors-v31", () -> {
+            java.io.File apk = new java.io.File(getFilesDir(), "loader-v31.apk");
+            int changed = 0;
+            try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(getAssets().open("loader.apk"));
+                 java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(apk))) {
+                byte[] buf = new byte[8192];
+                for (java.util.zip.ZipEntry en; (en = in.getNextEntry()) != null; ) {
+                    java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                    for (int n; (n = in.read(buf)) > 0; ) bytes.write(buf, 0, n);
+                    byte[] data = bytes.toByteArray();
+                    if ("resources.arsc".equals(en.getName()))
+                        for (int i = 0; i + 3 < data.length; i++)
+                            if (data[i] == 0x1a && data[i + 1] == 0x00 && data[i + 2] == 0x06 && data[i + 3] == 0x01) { data[i] = 0x3a; changed++; }
+                    java.util.zip.ZipEntry copy = new java.util.zip.ZipEntry(en.getName());
+                    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                    crc.update(data);
+                    copy.setMethod(java.util.zip.ZipEntry.STORED);
+                    copy.setSize(data.length);
+                    copy.setCompressedSize(data.length);
+                    copy.setCrc(crc.getValue());
+                    out.putNextEntry(copy);
+                    out.write(data);
+                    out.closeEntry();
+                }
+            }
+            android.content.res.Resources platform = getPackageManager().getResourcesForApplication("android");
+            android.content.res.loader.ResourcesLoader loader = new android.content.res.loader.ResourcesLoader();
+            try (android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(apk, android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                loader.addProvider(android.content.res.loader.ResourcesProvider.loadFromApk(pfd));
+            }
+            android.content.res.Resources.class.getMethod("addLoaders", android.content.res.loader.ResourcesLoader[].class)
+                    .invoke(platform, (Object) new android.content.res.loader.ResourcesLoader[] { loader });
+            int dynamicId = platform.getIdentifier("loader_dynamic", "color", "megler.test.loader");
+            int plainId = platform.getIdentifier("loader_plain", "color", "megler.test.loader");
+            int paletteId = platform.getIdentifier("loader_palette", "style", "megler.test.loader");
+            int overlayId = platform.getIdentifier("loader_overlay", "style", "megler.test.loader");
+            int dynamic = dynamicId != 0 ? platform.getColor(dynamicId, null) : 0, plain = plainId != 0 ? platform.getColor(plainId, null) : 0, palette = 0, overlay = 0;
+            if (paletteId != 0 && overlayId != 0) {
+                android.content.res.TypedArray a = platform.newTheme().obtainStyledAttributes(paletteId, new int[] { android.R.attr.colorAccent });
+                palette = a.getColor(0, 0);
+                a.recycle();
+                a = platform.newTheme().obtainStyledAttributes(overlayId, new int[] { android.R.attr.colorAccent });
+                overlay = a.getColor(0, 0);
+                a.recycle();
+            }
+            int want = getResources().getColor(0x0106003a, null);
+            detail = String.format("changed=%d dynamic=%08x palette=%08x overlay=%08x plain=%08x system_accent1_100=%08x", changed, dynamic, palette, overlay, plain, want);
+            return changed == 3 && dynamic == want && palette == want && overlay == want && plain == 0xFF111111;
         });
     }
 

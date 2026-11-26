@@ -8281,7 +8281,16 @@ on a looper thread of its own and takes it back with `next()`.
   choice of 28 at all is taken from up to 34, whatever its type (it was done
   for fonts, styles and colours alone): such a layout names dimensions and
   drawables of `values-v31` and `drawable-v31` alone. The data app's step
-  "layout-api-level" inflates such a layout as `MainSwitchBar` does.
+  "layout-api-level" inflates such a layout as `MainSwitchBar` does. And a
+  colour or style of the app's whose choice at 34 names Android 12's system
+  colours, directly or through colours of its own, is that choice
+  (`ResTable.find`, `namesSystemColors`): those colours are Megler's
+  (`SystemColors`). Compose's Material 3 reads its dynamic schemes' palettes
+  from its style `mc3_palette`, black every colour in `values`: chosen at 28,
+  `dynamicDarkColorScheme` was black on black, and Legado showed its logo
+  alone (GitHub issue #60). Material Components' DynamicColors overlays are
+  their parent alone at 28. The data app's step "system-colors-v31" checks
+  both kinds and one whose `-v31` names no system colour.
 - `android/content/res/Resources.java`, besides: a theme attribute whose
   value names an attribute that names another with no end -- a style's item
   that names itself, as Android's `TextAppearance` does with
