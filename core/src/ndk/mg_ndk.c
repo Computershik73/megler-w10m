@@ -49,10 +49,11 @@ static int g_nw_format(mg_nwindow *w) { return !w ? -1 : !mg_nwindow_valid(w) ? 
 /*
  * The flag raise-buffers-<N>: a size the app's native code asks its window's buffers for whose longer side is under N pixels
  * is raised to N there, the same shape (its other side even), where the window is that large: what an engine that picks its
- * rendering size by the phone it is told of renders at. Asphalt 9 told of a Moto G5 Plus (the flag device-midrange, which
- * keeps it within the process's addresses) asks for 888x499 on the HP Elite x3's 2560x1440, where its frames take the
- * graphics processor a fraction of their time; raise-buffers-1280 gives it 1280x720. The size it is asked about after
- * (ANativeWindow_getWidth, the EGL surface's) is the raised one.
+ * rendering size by the phone it is told of renders at, if it draws at the size its window says. The size it is asked about
+ * after (ANativeWindow_getWidth, the EGL surface's) is the raised one. Asphalt 9 does not: told of a Moto G5 Plus (the flag
+ * device-midrange) it asks for 888x499 on the HP Elite x3's 2560x1440, and given 1280x720 it drew its 888x499 into the
+ * lower left two thirds of it (its resolution is its GPU profile's render_targetDpi; the flag memory-<MB> chooses its
+ * textures instead).
  */
 static void raise_buffers_flag(const char *rest, void *user)
 {
