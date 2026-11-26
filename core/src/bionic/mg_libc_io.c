@@ -4195,6 +4195,18 @@ static g_dir *g_opendir(const char *path)
             while (*after >= '0' && *after <= '9') after++;
             if (!*after || !strcmp(after, "/")) {
                 dir_add("cpufreq", true, d);
+                /* (And the files of a core's place among the others, made up as well: sys_file's topology.) */
+                dir_add("topology", true, d);
+                dir_add("cpu_capacity", false, d);
+                free(h);
+                free(g);
+                return d;
+            }
+            if (!strcmp(after, "/topology") || !strcmp(after, "/topology/")) {
+                static const char *const leaves[] = { "core_id", "core_siblings", "core_siblings_list", "package_cpus", "package_cpus_list",
+                                                      "physical_package_id", "thread_siblings", "thread_siblings_list", "core_cpus",
+                                                      "core_cpus_list" };
+                for (c = 0; c < (int)MG_COUNT(leaves); c++) dir_add(leaves[c], false, d);
                 free(h);
                 free(g);
                 return d;
