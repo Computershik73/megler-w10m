@@ -309,7 +309,8 @@ public class PackageManager {
         // The phone's check of its user (megler.Biometrics, Windows Hello: the iris, a fingerprint, the PIN) stands for a
         // fingerprint sensor, as FingerprintManager and BiometricPrompt use it.
         if (name.equals(FEATURE_FINGERPRINT)) return megler.Biometrics.available() != megler.Biometrics.NONE;
-        // Bluetooth, Low Energy's central side, where the shell has a radio for it (megler.Bluetooth): on or off, it is there.
+        // Bluetooth, Low Energy's central side, where the shell has a radio for it (megler.Bluetooth): on or off, it is there;
+        // and while Windows has not said yet what radio there is (RADIO_UNKNOWN), as Android answers at once from its list.
         if (name.equals(FEATURE_BLUETOOTH) || name.equals(FEATURE_BLUETOOTH_LE)) return megler.Bluetooth.state() != megler.Bluetooth.RADIO_NONE;
         // NFC where the phone has it (megler.Nfc: on or off, it is there), and host card emulation where the phone emulates
         // cards for apps (Windows' SmartCardEmulator, docs/NFC.md). Mir Pay names both in its manifest.

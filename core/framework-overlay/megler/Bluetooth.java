@@ -17,8 +17,8 @@ import android.util.Log;
 public final class Bluetooth {
     private static final String TAG = "Bluetooth";
 
-    /* megler.h's numbers. */
-    public static final int RADIO_NONE = 0, RADIO_OFF = 1, RADIO_ON = 2;
+    /* megler.h's numbers; RADIO_UNKNOWN is state()'s while the shell has not said what radio there is. */
+    public static final int RADIO_UNKNOWN = -1, RADIO_NONE = 0, RADIO_OFF = 1, RADIO_ON = 2;
     public static final int SCAN_OFF = 0, SCAN_PASSIVE = 1, SCAN_ACTIVE = 2;
     public static final int ADDRESS_PUBLIC = 0, ADDRESS_RANDOM = 1, ADDRESS_UNKNOWN = 2;
     public static final int WRITE_COMMAND = 0, WRITE_REQUEST = 1, WRITE_SIGNED = 2;
@@ -31,9 +31,16 @@ public final class Bluetooth {
 
     private Bluetooth() {}
 
-    /** The radio: RADIO_*. The shell is asked the first time; changes come as events. */
+    /**
+     * The radio: RADIO_*, at once. The shell is asked the first time, on a thread of the core's, and the first queries wait
+     * for its answer no more than half a second; while it has not answered (Windows' Bluetooth may take 15 seconds and more
+     * to say what radio there is) the radio is RADIO_UNKNOWN, and its answer comes as a STATE event, as its changes do
+     * (core/src/run/mg_bluetooth.c, mg_bluetooth_state_soon). An unknown radio is one that is there, off -- the
+     * phone's features have Bluetooth, BluetoothAdapter is off -- until the answer says otherwise: an app that asked in its
+     * onCreate stood still until Windows answered (GitHub issue 61).
+     */
     public static native int state();
-    /** The radio's name, the phone's. */
+    /** The radio's name, the phone's; null while state() is RADIO_UNKNOWN. */
     public static native String name();
     /** SCAN_*: the radio's scan, as the app's scans want it. */
     public static native boolean scan(int mode);

@@ -47,6 +47,8 @@ const megler_bluetooth_host *mg_bluetooth_standin(void);
 void mg_bluetooth_standin_reset(void);
 /* The radio turned on or off, as a user would; STATE is pushed. */
 void mg_bluetooth_standin_radio(bool on);
+/* What radio there is said `ms` after it is asked, as by a Windows whose Bluetooth is slow to answer; 0: at once (reset). */
+void mg_bluetooth_standin_slow(int ms);
 void mg_bluetooth_standin_get(mg_bluetooth_standin_counts *out);
 
 #endif
