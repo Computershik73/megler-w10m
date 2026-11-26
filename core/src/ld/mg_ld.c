@@ -1910,6 +1910,20 @@ const void *mg_ld_find_exidx(mg_addr pc, int *count)
     return l->exidx;
 }
 
+const void *mg_ld_find_eh_frame_hdr(mg_addr pc, const u8 **lo, const u8 **hi)
+{
+    mg_lib *l = mg_ld_lib_of((const void *)pc);
+    int i;
+    if (!l) return NULL;
+    for (i = 0; i < l->phnum; i++)
+        if (l->phdr[i].p_type == PT_GNU_EH_FRAME && l->phdr[i].p_memsz >= 4) {
+            if (lo) *lo = l->map;
+            if (hi) *hi = l->map + l->map_size;
+            return l->base + l->phdr[i].p_vaddr;
+        }
+    return NULL;
+}
+
 /* ------------------------------------------------------------- guest code */
 
 /*

@@ -1731,6 +1731,8 @@ void mg_bionic_init(void)
     mg_bionic_register(mg_tab_netdb);
     mg_bionic_register(mg_tab_zlib);
     mg_bionic_register(mg_tab_regex);
+    /* (The unwinder of the ABIs with DWARF unwind tables: empty for armeabi-v7a, mg_unwind.c.) */
+    mg_bionic_register(mg_tab_unwind);
     mg_bionic_register(mg_tab_ndk);
     mg_bionic_register(mg_tab_native_activity);
     mg_bionic_register(mg_opensles_table());
