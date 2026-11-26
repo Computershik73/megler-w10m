@@ -57,6 +57,12 @@ public final class XmlBlock {
         private final java.util.ArrayList<int[]> nsStack = new java.util.ArrayList<>();
         private boolean pendingEndAfterEmpty;
         public Resources mRes;
+        /**
+         * Megler: an XML of the platform's own resources (Android 9's framework-res), whose references to colours of
+         * Android 12's system colours' numbers name Android 9's resources under them; set by Resources.meglerXml. Any other
+         * XML is an app's or a library's, written against the platform an app is told of (Resources.obtainStyledAttributes).
+         */
+        public boolean meglerPlatform;
 
         private String str(int i) { return i < 0 ? null : strings.get(i); }
         public int next() throws XmlPullParserException {

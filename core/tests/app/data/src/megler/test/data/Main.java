@@ -2509,6 +2509,7 @@ public class Main extends Activity {
         containerState();
         contextParams();
         themeAccent();
+        systemColors();
         systemColorsV31();
         phoneApps();
         installs();
@@ -11530,6 +11531,75 @@ public class Main extends Activity {
             int mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
             detail = String.format("accent=%08x material=%08x night=%d", accent, material, mode);
             return accent == 0xFF0063B1 && Math.abs((material & 0xFF) - 0xAD) <= 1 && (material & 0xFFFFFF00) == 0xFF005F00 && mode == android.content.res.Configuration.UI_MODE_NIGHT_NO;
+        });
+    }
+
+    /**
+     * Android 12's system colours (android.R.color.system_*, 0x0106001d to 0x010600d1), which Android 9's framework-res has not,
+     * as an app reads them however it asks: real, opaque colours from getColor -- the palettes' white and black ends, the light
+     * and dark roles the same tones of the palettes (system_primary_light accent 1's 600, system_primary_dark its 200), as
+     * Compose's dynamicLightColorScheme and dynamicDarkColorScheme read them; and the same colour from getValue, getDrawable and
+     * getColorStateList, where Android 9 has a resource of its own under the number (background_holo_dark under
+     * system_accent1_500, the selector control_checkable_material under system_secondary_light), which AndroidX's
+     * ResourcesCompat got from getValue; and from a layout of the app's that names one (changed here to system_accent1_100 from
+     * holo_purple, which the app's SDK can name); and by name, from getIdentifier. The platform's own resources keep Android
+     * 9's meaning of the numbers: primary_text_dark's disabled colour, bright_foreground_dark_disabled, is half white, and
+     * Theme.Material's colorBackground, background_material_dark, #303030.
+     */
+    private void systemColors() {
+        step("system-colors", () -> {
+            android.content.res.Resources r = getResources();
+            StringBuilder bad = new StringBuilder();
+            for (int id = 0x0106001d; id <= 0x010600d1; id++) {
+                int c = r.getColor(id, getTheme());
+                boolean palette = id <= 0x0106005d || id >= 0x010600c5;
+                if (palette && (c >>> 24) != 0xFF || c == 0) bad.append(String.format(" %x=%08x", id, c));
+            }
+            int white = r.getColor(0x0106001d, null), black = r.getColor(0x01060029, null);
+            boolean roles = r.getColor(0x01060060, null) == r.getColor(0x0106003f, null) && r.getColor(0x0106008b, null) == r.getColor(0x0106003b, null)
+                    && r.getColor(0x01060096, null) == r.getColor(0x01060020, null);
+            int backgroundDark = r.getColor(0x01060095, null);
+            boolean dark = (backgroundDark >>> 24) == 0xFF && ((backgroundDark >> 16) & 0xFF) < 0x20 && ((backgroundDark >> 8) & 0xFF) < 0x20 && (backgroundDark & 0xFF) < 0x20;
+            android.util.TypedValue v500 = new android.util.TypedValue(), vSecondary = new android.util.TypedValue();
+            r.getValue(0x0106003e, v500, true);
+            r.getValue(0x01060064, vSecondary, true);
+            boolean values = v500.type == android.util.TypedValue.TYPE_INT_COLOR_ARGB8 && v500.data == r.getColor(0x0106003e, null)
+                    && vSecondary.type == android.util.TypedValue.TYPE_INT_COLOR_ARGB8 && vSecondary.data == r.getColor(0x01060064, null);
+            android.graphics.drawable.Drawable d = r.getDrawable(0x0106003e, null);
+            boolean drawable = d instanceof android.graphics.drawable.ColorDrawable && ((android.graphics.drawable.ColorDrawable) d).getColor() == r.getColor(0x0106003e, null);
+            boolean list = r.getColorStateList(0x01060064, null).getDefaultColor() == r.getColor(0x01060064, null);
+            // The layout's compiled XML with holo_purple's number (0x0106001a) changed to system_accent1_100's (0x0106003a).
+            android.util.TypedValue file = new android.util.TypedValue();
+            r.getValue(R.layout.system_color_ref, file, true);
+            byte[] xml;
+            try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(getPackageCodePath());
+                 java.io.InputStream in = z.getInputStream(z.getEntry(file.string.toString()))) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                xml = out.toByteArray();
+            }
+            int changed = 0;
+            for (int i = 0; i + 3 < xml.length; i++)
+                if (xml[i] == 0x1a && xml[i + 1] == 0x00 && xml[i + 2] == 0x06 && xml[i + 3] == 0x01) { xml[i] = 0x3a; changed++; }
+            Class<?> block = Class.forName("android.content.res.XmlBlock");
+            Object b = block.getConstructor(byte[].class).newInstance((Object) xml);
+            org.xmlpull.v1.XmlPullParser parser = (org.xmlpull.v1.XmlPullParser) block.getMethod("newParser").invoke(b);
+            android.view.View view = android.view.LayoutInflater.from(this).inflate(parser, null);
+            android.graphics.drawable.Drawable bg = view.getBackground();
+            int layout = bg instanceof android.graphics.drawable.ColorDrawable ? ((android.graphics.drawable.ColorDrawable) bg).getColor() : 0;
+            boolean names = r.getIdentifier("system_accent1_500", "color", "android") == 0x0106003e
+                    && r.getIdentifier("@android:color/system_on_surface_dark", null, null) == 0x01060098
+                    && "system_accent1_500".equals(r.getResourceEntryName(0x0106003e));
+            int disabled = r.getColorStateList(android.R.color.primary_text_dark, null).getColorForState(new int[0], 0);
+            android.content.res.TypedArray a = new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material).obtainStyledAttributes(new int[] { android.R.attr.colorBackground });
+            int materialBackground = a.getColor(0, 0);
+            a.recycle();
+            detail = String.format("bad:%s white=%08x black=%08x roles=%b background_dark=%08x values=%b drawable=%b list=%b changed=%d layout=%08x accent1_100=%08x names=%b"
+                    + " disabled=%08x material_background=%08x", bad, white, black, roles, backgroundDark, values, drawable, list, changed, layout,
+                    r.getColor(0x0106003a, null), names, disabled, materialBackground);
+            return bad.length() == 0 && white == 0xFFFFFFFF && black == 0xFF000000 && roles && dark && values && drawable && list && changed == 1
+                    && layout == r.getColor(0x0106003a, null) && names && disabled == 0x80FFFFFF && materialBackground == 0xFF303030;
         });
     }
 

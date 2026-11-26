@@ -4671,6 +4671,15 @@ Megler's own look.
   seed's hue with a chroma of at least 48, accent 2 at 16, accent 3 at the hue
   plus 60 at 24, neutrals at 4 and 8. A blue accent stays blue. A plain
   CIE LCh palette turned the phone's #0000FF lavender.
+- Android 9's framework-res has private resources of its own under nearly
+  every one of those numbers (0x0106001d to 0x010600d1), so which is meant
+  depends on who asks. The app's code gets the system colour however it asks
+  (`getColor`, `getColorStateList`, `getValue`, `getDrawable`; by name
+  `getIdentifier` and `getResourceEntryName`), and so do the app's styles,
+  values and XML that name one (a layout's attribute, a colour state list's
+  item: `XmlBlock.Parser.meglerPlatform` tells the platform's XML from
+  others). References inside the platform's own resources keep Android 9's
+  meaning. The data app's `system-colors` checks both.
 - The night bit of `Configuration.uiMode` is the theme. An app's DayNight
   theme follows it.
 - Unless Android's own night mode says otherwise, as Android's Settings sets it
