@@ -6,6 +6,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../jni/mg_jni.h"
+#include "../mg_core.h"
 #include "../zip/mg_zip.h"
 
 /* =========================================================== ANativeWindow */
@@ -45,10 +46,49 @@ static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwin
 static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return b; }
 static int g_nw_format(mg_nwindow *w) { return !w ? -1 : !mg_nwindow_valid(w) ? NW_GONE : w->format; }
 
+/*
+ * The flag raise-buffers-<N>: a size the app's native code asks its window's buffers for whose longer side is under N pixels
+ * is raised to N there, the same shape (its other side even), where the window is that large: what an engine that picks its
+ * rendering size by the phone it is told of renders at. Asphalt 9 told of a Moto G5 Plus (the flag device-midrange, which
+ * keeps it within the process's addresses) asks for 888x499 on the HP Elite x3's 2560x1440, where its frames take the
+ * graphics processor a fraction of their time; raise-buffers-1280 gives it 1280x720. The size it is asked about after
+ * (ANativeWindow_getWidth, the EGL surface's) is the raised one.
+ */
+static void raise_buffers_flag(const char *rest, void *user)
+{
+    long n = strtol(rest, NULL, 10);
+    if (n > 0 && n <= 8192) *(int *)user = (int)n;
+}
+
+static void raise_buffers(mg_nwindow *w, int *width, int *height)
+{
+    static int to = -1;
+    int sw = w->width, sh = w->height, longer = *width > *height ? *width : *height, nw, nh;
+    if (to < 0) {
+        int n = 0;
+        mg_flags_each("raise-buffers-", raise_buffers_flag, &n);
+        to = n;
+    }
+    if (to <= 0 || *width <= 0 || *height <= 0 || longer >= to) return;
+    if (*width >= *height) {
+        nw = to;
+        nh = (int)(((long long)*height * to / *width + 1) & ~1LL);
+    } else {
+        nh = to;
+        nw = (int)(((long long)*width * to / *height + 1) & ~1LL);
+    }
+    if (w->ops && w->ops->size) w->ops->size(w, &sw, &sh);
+    if (sw > 0 && sh > 0 && (nw > sw || nh > sh)) return;
+    mg_info("ndk: the flag raise-buffers-%d: the app's window buffers of %dx%d are %dx%d", to, *width, *height, nw, nh);
+    *width = nw;
+    *height = nh;
+}
+
 static int g_nw_set_geometry(mg_nwindow *w, int width, int height, int format)
 {
     if (!w) return -1;
     if (!mg_nwindow_valid(w)) return NW_GONE;
+    raise_buffers(w, &width, &height);
     /*
      * The size frames are rendered at from the next buffer on: an EGL surface made after this has it, and on a window of a
      * SurfaceView's one made before has it from its next swap on, as on Android.
