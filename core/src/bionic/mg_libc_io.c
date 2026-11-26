@@ -1299,7 +1299,7 @@ static char *synthetic(const char *g, size_t *size)
         tb_add(&t, "Hardware\t: Qualcomm Technologies, Inc MSM\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n");
 #endif
     } else if (!strcmp(g, "/proc/meminfo")) {
-        u64 limit = mg_mem_limit(), used = mg_mem_usage();
+        u64 limit = mg_mem_told(), used = mg_mem_usage(); /* (the flag memory-<MB>'s, else the process's limit) */
         if (!limit) limit = 1024ull * 1024 * 1024;
         tb_add(&t, "MemTotal:       %u kB\nMemFree:        %u kB\nMemAvailable:   %u kB\nBuffers:        0 kB\nCached:         0 kB\n"
                    "SwapTotal:      0 kB\nSwapFree:       0 kB\n",

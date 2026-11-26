@@ -423,7 +423,10 @@ a Snapdragon 625 with an Adreno 506, instead of the Pixel -- Build, the system p
 `framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`, `ndk/mg_egl.c`); and `raise-buffers-<N>` (a size
 the app's native code asks its window's buffers for, `ANativeWindow_setBuffersGeometry`, whose longer side is under N
 pixels is raised to N, the same shape, where the window is that large: Asphalt 9 told of a Moto G5 Plus asks for 888x499
-on the HP Elite x3, `raise-buffers-1280` gives it 1280x720; `ndk/mg_ndk.c`). Without any flag, on Windows, a
+on the HP Elite x3, `raise-buffers-1280` gives it 1280x720; `ndk/mg_ndk.c`); and `memory-<MB>` (the app is told the
+phone has that much memory -- /proc/meminfo's MemTotal, sysinfo, sysconf's _SC_PHYS_PAGES, ActivityManager's totalMem --
+where it is told the process's limit otherwise, 2 GB on the HP Elite x3: Asphalt 9 chooses its textures by it, under
+1800 MB a mipmap level smaller; `mg_api.c`, `mg_mem_told`). Without any flag, on Windows, a
 watchdog looks every two seconds at who holds the log's lock, the guest
 threads' lock and the mappings' lock: one held by the same thread for ten seconds is an app that stands
 still, whose core lines have stopped while the shell's go on (urent did, on the

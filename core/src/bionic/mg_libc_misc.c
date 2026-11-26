@@ -357,11 +357,11 @@ static long g_sysconf(int name)
     case 0x0027: case 0x0028: return MG_PAGE;      /* _SC_PAGESIZE, _SC_PAGE_SIZE */
     case 0x0060: case 0x0061: return mg_cpu_count();   /* _SC_NPROCESSORS_CONF, _ONLN */
     case 0x0062: {                                 /* _SC_PHYS_PAGES */
-        u64 limit = mg_mem_limit();
+        u64 limit = mg_mem_told();
         return (long)((limit ? limit : 1024ull * 1024 * 1024) / MG_PAGE);
     }
     case 0x0063: {                                 /* _SC_AVPHYS_PAGES */
-        u64 limit = mg_mem_limit(), used = mg_mem_usage();
+        u64 limit = mg_mem_told(), used = mg_mem_usage();
         if (!limit) limit = 1024ull * 1024 * 1024;
         return (long)((limit > used ? limit - used : 0) / MG_PAGE);
     }
@@ -2663,7 +2663,7 @@ static gulong sysinfo_bytes(u64 n)
 /* sysinfo: the uptime, the memory the app may use and what is free of it. */
 static int g_sysinfo(g_sysinfo_buf *out)
 {
-    u64 limit = mg_mem_limit(), used = mg_mem_usage();
+    u64 limit = mg_mem_told(), used = mg_mem_usage();
     if (!limit) limit = 2048ull << 20;
     memset(out, 0, sizeof(*out));
     out->uptime = (glong)(mg_time_monotonic_ns() / 1000000000ull);

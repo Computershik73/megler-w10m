@@ -1025,10 +1025,11 @@ N(Native_micRead)
     c->ret.i = mg_mic_read(g_mic, (i16 *)a->u.arr.data + off, want, blocking);
 }
 
-/* memoryLimit(), memoryInUse(): the process's limit (1 GB where the shell gives none, as sysconf has it) and its use, in bytes. */
+/* memoryLimit(), memoryInUse(): the process's limit (1 GB where the shell gives none, as sysconf has it) -- or the memory the
+   flag memory-<MB> tells of (mg_mem_told), which ActivityManager says too -- and its use, in bytes. */
 N(Native_memoryLimit)
 {
-    u64 limit = mg_mem_limit();
+    u64 limit = mg_mem_told();
     c->ret.j = (i64)(limit ? limit : 1024ull * 1024 * 1024);
 }
 N(Native_memoryInUse) { c->ret.j = (i64)mg_mem_usage(); }
