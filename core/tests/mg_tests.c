@@ -4779,6 +4779,32 @@ static void test_libc_odds(void)
     const u32 *size = (const u32 *)mg_bionic_find("__page_size"), *shift = (const u32 *)mg_bionic_find("__page_shift");
     say("libc's page size as data, setpgrp, ptrace, the ids' setters, res_search, and malloc's alignment");
     CHECK(size && *size == 4096 && shift && *shift == 12);
+    /* Android 11's pthread_cond_clockwait (Microsoft Word's libmso20android.so imports it, issue #47): a deadline on either
+       clock is waited for -- the stub came back at once -- and another clock is EINVAL. */
+    {
+        typedef int (*clockwait_fn)(volatile i32 *, volatile i32 *, int, const g_timespec *);
+        typedef int (*mutex_fn)(volatile i32 *);
+        clockwait_fn clockwait = (clockwait_fn)mg_bionic_find("pthread_cond_clockwait");
+        mutex_fn lock = (mutex_fn)mg_bionic_find("pthread_mutex_lock"), unlock = (mutex_fn)mg_bionic_find("pthread_mutex_unlock");
+        volatile i32 cond[12] = { 0 }, mutex[10] = { 0 };
+        g_timespec at;
+        u64 deadline = mg_time_monotonic_ns() + 30000000ull, t0;
+        CHECK(clockwait && lock && unlock);
+        if (clockwait && lock && unlock) {
+            at.tv_sec = (gtime)(deadline / 1000000000ull);
+            at.tv_nsec = (glong)(deadline % 1000000000ull);
+            lock(mutex);
+            t0 = mg_time_monotonic_ns();
+            CHECK_INT(clockwait(cond, mutex, 1, &at), 110);
+            CHECK(mg_time_monotonic_ns() - t0 >= 20000000ull);
+            CHECK_INT(clockwait(cond, mutex, 7, &at), 22);
+            deadline = mg_time_realtime_ns() - 1000000000ull;
+            at.tv_sec = (gtime)(deadline / 1000000000ull);
+            at.tv_nsec = (glong)(deadline % 1000000000ull);
+            CHECK_INT(clockwait(cond, mutex, 0, &at), 110);
+            CHECK_INT(unlock(mutex), 0);
+        }
+    }
     CHECK(mg_bionic_find("setpgrp") != NULL && mg_bionic_find("ptrace") != NULL);
     /* What Go's syscall and net packages link (WhatsApp's libgojni.so): there, and a DNS query by res_search refused. */
     CHECK(mg_bionic_find("setresuid") && mg_bionic_find("setresgid") && mg_bionic_find("setgroups") && mg_bionic_find("res_search"));
@@ -7648,6 +7674,47 @@ static void test_unresolved_imports(void)
     mg_log_set_sink(g_unres_before, g_unres_before_user);
 }
 
+#if !MG_ARCH_ARM32
+/*
+ * C++ exceptions thrown in one library and caught in another through libc.so's unwinder (bionic/mg_unwind.c): libt_cxx.so
+ * has the C++ runtime and no unwinder, libt_cxx_user.so catches, with a destructor in each frame between whose cleanup
+ * ends in _Unwind_Resume -- Microsoft Word's start ended there, the call coming back from a stub (issue #47) -- rethrows
+ * from a catch, and walks its stack with _Unwind_Backtrace. Left out with a line where the NDK did not build them.
+ */
+static void test_cxx_exceptions(const char *libdir)
+{
+    char *path = mg_sprintf("%s/libt_cxx_user.so", libdir);
+    mg_stat stat;
+    mg_lib *lib;
+    void *pcs[8];
+    int n;
+    bool there = mg_path_stat(path, &stat, NULL);
+    free(path);
+    if (!there) {
+        say("(C++ exceptions are not tried: libt_cxx_user.so is not there -- tools/build-guest.sh makes it with the NDK)");
+        return;
+    }
+    say("guest library: a C++ exception from one library caught in another, through libc's _Unwind_Resume");
+    lib = mg_ld_load("libt_cxx_user.so");
+    CHECK(lib != NULL && mg_ld_init(lib));
+    if (!lib) return;
+    CHECK(mg_bionic_find("_Unwind_Resume") != NULL && mg_bionic_find("_Unwind_RaiseException") != NULL);
+    CHECK_INT(FN(lib, int (*)(int), "t_cxx_catch")(0), 1100);
+    CHECK_INT(FN(lib, int (*)(int), "t_cxx_catch")(7), 711);
+    CHECK_INT(FN(lib, int (*)(int), "t_cxx_catch")(-1), -811);
+    CHECK_INT(FN(lib, int (*)(int), "t_cxx_rethrow")(3), 31001);
+    /* Many in a row: nothing left behind on the stack or in the runtime's exception state. */
+    for (n = 0; n < 200; n++) CHECK_INT(FN(lib, int (*)(int), "t_cxx_catch")(n % 5 + 1), (n % 5 + 1) * 100 + 11);
+    say("guest library: _Unwind_Backtrace over its frames");
+    memset(pcs, 0, sizeof(pcs));
+    n = FN(lib, int (*)(void **, int), "t_cxx_backtrace")(pcs, 8);
+    say("  %d frames: %p %p %p", n, pcs[0], pcs[1], pcs[2]);
+    CHECK(n >= 2 && n <= 8);
+    CHECK(mg_ld_lib_of(pcs[0]) == lib && mg_ld_lib_of(pcs[1]) == lib);
+    CHECK((u8 *)pcs[1] > (u8 *)SYM(lib, "t_cxx_backtrace") && (u8 *)pcs[1] < (u8 *)SYM(lib, "t_cxx_backtrace") + 64);
+}
+#endif
+
 #if MG_ARCH_ARM32
 /*
  * The crash report of a thread at a small pc (mg_core.c), each under a guard as the runtime calls a service's natives:
@@ -8016,6 +8083,9 @@ static void test_guest(const char *libdir, const char *scratch)
     CHECK(mg_ld_load("libc.so") == NULL && mg_ld_load("libnothere.so") == NULL);
     test_guest_kinds(libdir);
     test_unresolved_imports();
+#if !MG_ARCH_ARM32
+    test_cxx_exceptions(libdir);
+#endif
 #if MG_ARCH_ARM32
     test_small_pc_report(basic, "Thumb-2");
     test_refused_report(basic, true);

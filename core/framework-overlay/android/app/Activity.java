@@ -52,8 +52,9 @@
 // activity is or comes in front (updateOrientation), not when its window is first asked for.
 //
 // And getCallingActivity and getCallingPackage name who started the activity for a result -- none when it was started
-// without one, as on Android, where they named whoever started it; Android 14's getLaunchedFromUid and
-// getLaunchedFromPackage name that one, the app itself, whether for a result or not.
+// without one, as on Android, where they named whoever started it -- by the starting activity's own package (Google Play
+// services' activities hosted here have theirs); Android 14's getLaunchedFromUid and getLaunchedFromPackage name that one
+// where it has the activity's uid, whether for a result or not.
 //
 // And getReferrer says who started the activity, as Android's: the intent's EXTRA_REFERRER or EXTRA_REFERRER_NAME, else the
 // package that started it -- the app's own, or the system's for the activity the shell starts (AppRunner.SHELL_REFERRER) --
@@ -602,13 +603,27 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final Application getApplication() { return mApplication != null ? mApplication : Application.meglerGet(); }
     public ComponentName getComponentName() { return mComponent != null ? mComponent : new ComponentName(this, getClass()); }
     public String getLocalClassName() { String p = getPackageName(), c = getClass().getName(); return c.startsWith(p + ".") ? c.substring(p.length() + 1) : c; }
-    /* Who started it for a result, which setResult answers: none when it was started without one, as Android's are; who
-       launched it (Android 14's getLaunchedFromUid and getLaunchedFromPackage) whether or not, as Android tells an activity
-       launched by its own app. Both were the caller whenever there was one. */
-    public String getCallingPackage() { return mCaller != null && mRequestCode >= 0 ? getPackageName() : null; }
+    /*
+     * Who started it for a result, which setResult answers: none when it was started without one, as Android's are. It is
+     * the package of the activity that started it: the app's own, but Google Play services' for one of theirs hosted here,
+     * and the app's for an activity of theirs the app starts. It was the started activity's own package, and Google Play
+     * services' sign-in activity, which Microsoft Outlook starts for a result, was told it had started itself: the
+     * caller it named for the token was Google Play services, not Outlook, and Google refused the token ("This android
+     * application is not registered", issue #46).
+     * Who launched it (Android 14's getLaunchedFromUid and getLaunchedFromPackage), whether for a result or not: that
+     * package where it has this activity's uid, as Android tells an activity launched by its own app; none where another
+     * uid launched it (Google Play services' activities have theirs, GooglePackages.sharedUid), as Android answers when the
+     * launcher has not shared its identity (ActivityOptions.setShareIdentityEnabled).
+     */
+    private String callerPackage() { return mCaller != null ? mCaller.getPackageName() : null; }
+    private static int uidOf(String pkg) { return megler.GooglePackages.is(pkg) ? megler.GooglePackages.sharedUid() : android.os.Process.myUid(); }
+    public String getCallingPackage() { return mCaller != null && mRequestCode >= 0 ? callerPackage() : null; }
     public ComponentName getCallingActivity() { return mCaller != null && mRequestCode >= 0 ? mCaller.getComponentName() : null; }
-    public String getLaunchedFromPackage() { return mCaller != null ? getPackageName() : null; }
-    public int getLaunchedFromUid() { return mCaller != null ? android.os.Process.myUid() : android.os.Process.INVALID_UID; }
+    public String getLaunchedFromPackage() {
+        String p = callerPackage();
+        return p != null && uidOf(p) == uidOf(getPackageName()) ? p : null;
+    }
+    public int getLaunchedFromUid() { return getLaunchedFromPackage() != null ? uidOf(getPackageName()) : android.os.Process.INVALID_UID; }
     /*
      * Who started it, as Android's: the intent's Intent.EXTRA_REFERRER where it is a Uri (an activity's onProvideReferrer puts
      * it there as it starts another), else its EXTRA_REFERRER_NAME parsed, else android-app:// and the package that started it

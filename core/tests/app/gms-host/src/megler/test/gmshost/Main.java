@@ -332,9 +332,10 @@ public class Main extends Activity {
                     new Thread(Main.this::geocode, "gms-host-geocoder").start();
                     // And the app's own provider, which says who asks it: the app here (and Google Play services, when their Probe does).
                     new Thread(Main.this::askOwnProvider, "gms-host-own-provider").start();
-                    // Then an activity of Google Play services', which runs here (their stand-in's Lockup says what it read), and
-                    // one whose onCreate fails (Broken), which the app outlives, this one resumed after.
-                    startActivity(new Intent("megler.test.gmsown.LOCKUP").setPackage("com.google.android.gms"));
+                    // Then an activity of Google Play services', which runs here (their stand-in's Lockup says what it read and
+                    // who it is told started it: started for a result, as Outlook starts their sign-in activity), and one whose
+                    // onCreate fails (Broken), which the app outlives, this one resumed after.
+                    startActivityForResult(new Intent("megler.test.gmsown.LOCKUP").setPackage("com.google.android.gms"), 46);
                     startActivity(new Intent("megler.test.gmsown.BROKEN").setPackage("com.google.android.gms"));
                 }
 

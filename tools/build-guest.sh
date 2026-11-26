@@ -161,6 +161,25 @@ elif [ ! -f "$OUT/libt_sqlite.so" ] || [ "$SRC/t_sqlite.c" -nt "$OUT/libt_sqlite
   "$NDKCC" "${NDKT[@]}" -O2 -fPIC -shared -Wl,-soname,libt_sqlite.so -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DUSE_PREAD64 -DHAVE_USLEEP=1 -DHAVE_FDATASYNC=1 "-I$(w "$SQLITE")" -o "$(w "$OUT/libt_sqlite.so")" "$(w "$SRC/t_sqlite.c")" "$(w "$SQLITE/sqlite3.c")"
 fi
 
+# C++ exceptions from one library caught in another through libc.so's unwinder (t_cxx.cpp, bionic/mg_unwind.c): the NDK's
+# libc++abi and libc++ linked into libt_cxx.so and exported, as libc++_shared.so has them, with no unwinder of its own --
+# its _Unwind_* are imports, as Microsoft Office's libraries' are -- and libt_cxx_user.so, which needs it. Not armeabi-v7a,
+# whose exceptions go by ARM's own tables.
+NDKCXX="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
+if [ "$ABI" != armeabi-v7a ] && [ -f "$NDKCXX" ]; then
+  case "$ABI" in arm64-v8a) RT=aarch64; TRIPLE=aarch64-linux-android ;; x86_64) RT=x86_64; TRIPLE=x86_64-linux-android ;; *) RT=i686; TRIPLE=i686-linux-android ;; esac
+  CXXLIBS="$NDK/sources/cxx-stl/llvm-libc++/libs/$ABI"
+  CRT="$NDK/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/$TRIPLE/21"
+  RTLIB="$(ls "$NDK"/toolchains/llvm/prebuilt/windows-x86_64/lib64/clang/*/lib/linux/libclang_rt.builtins-$RT-android.a | head -1)"
+  CXXFLAGS=("${NDKT[@]}" -O2 -fPIC -shared -nostdlib -fuse-ld=lld -fexceptions -frtti -Wl,-z,max-page-size=4096)
+  "$NDKCXX" "${CXXFLAGS[@]}" -Wl,-soname,libt_cxx.so -o "$(w "$OUT/libt_cxx.so")" "$(w "$CRT/crtbegin_so.o")" "$(w "$SRC/t_cxx.cpp")" \
+    "$(w "$CXXLIBS/libc++_static.a")" "$(w "$CXXLIBS/libc++abi.a")" "$(w "$RTLIB")" "${SYS[@]}" "$(w "$CRT/crtend_so.o")"
+  "$NDKCXX" "${CXXFLAGS[@]}" -DUSER -Wl,-soname,libt_cxx_user.so -o "$(w "$OUT/libt_cxx_user.so")" "$(w "$CRT/crtbegin_so.o")" "$(w "$SRC/t_cxx.cpp")" \
+    "-L$(w "$OUT")" -lt_cxx "${SYS[@]}" "$(w "$CRT/crtend_so.o")"
+elif [ "$ABI" != armeabi-v7a ]; then
+  echo "(libt_cxx.so and libt_cxx_user.so are not built: they take the NDK's clang++ at $NDKCXX)"
+fi
+
 # One file name twice: the app's, and the one that stands for a library of the Android root's.
 mkdir -p "$OUT/runtime"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DWHICH=1 -Wl,-soname,libt_same.so -o "$(w "$OUT/libt_same.so")" "$(w "$SRC/t_same.c")" "${SYS[@]}"

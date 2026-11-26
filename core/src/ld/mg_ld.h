@@ -149,6 +149,11 @@ typedef int (*mg_ld_phdr_cb)(mg_addr bias, const char *name, const void *phdr, u
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user);
 /* __gnu_Unwind_Find_exidx / dl_unwind_find_exidx: the unwind index of the library holding `pc`. */
 const void *mg_ld_find_exidx(mg_addr pc, int *count);
+/*
+ * The .eh_frame_hdr (PT_GNU_EH_FRAME) of the library holding `pc`, which leads to its DWARF unwind tables (bionic/mg_unwind.c),
+ * and that library's image as [*lo, *hi); NULL where no library holds `pc` or the one that does has none.
+ */
+const void *mg_ld_find_eh_frame_hdr(mg_addr pc, const u8 **lo, const u8 **hi);
 
 /*
  * The runtime's libraries.

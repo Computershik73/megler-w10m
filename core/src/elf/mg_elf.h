@@ -86,6 +86,7 @@ typedef struct {
 #define PT_DYNAMIC 2
 #define PT_NOTE 4
 #define PT_TLS 7
+#define PT_GNU_EH_FRAME 0x6474e550u
 #define PT_GNU_RELRO 0x6474e552u
 #define PT_ARM_EXIDX 0x70000001u
 

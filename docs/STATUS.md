@@ -927,7 +927,13 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   thread, the memory it writes put back afterwards), which is fork in name only unless every page the child writes is
   tracked. Neither is done; the child's work is never done for it. The app's page says it is PairIP's
   (`core/src/apk/mg_apk.c`).
-- C++ exceptions thrown through guest frames are untested (no NDK here to build a
-  C++ test with); the unwinder's lookup (`dl_unwind_find_exidx`) is provided.
+- C++ exceptions: on x86_64, arm64-v8a and x86 libc has the unwinder Android 11's exports
+  (`_Unwind_RaiseException`, `_Unwind_Resume`, `_Unwind_Backtrace`...: `core/src/bionic/mg_unwind.c`, over
+  the libraries' DWARF tables, its frames LLVM cursors to an app's own copy of LLVM's unwinder), which
+  Microsoft Office's libraries import (issue #47); *proven* by `test_cxx_exceptions` (libt_cxx.so and
+  libt_cxx_user.so, the NDK's libc++abi, a throw caught across the two with destructors between) on x64,
+  x86 and arm64. On armeabi-v7a, whose tables are ARM's own, libc has only the lookup
+  (`dl_unwind_find_exidx`) and no unwinder: a library that imports `_Unwind_Resume` from libc there still
+  finds a stub.
 - **ARM-to-Thumb translation** is not needed on the phone tried. It stays designed
   ([ARM-TO-THUMB.md](ARM-TO-THUMB.md)) for a phone whose probe says otherwise.

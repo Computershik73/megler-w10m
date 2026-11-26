@@ -6750,6 +6750,10 @@ static int run_gms_host(void)
     CHECK(wait_line("-> Google Play services' megler.test.gmsown.Lockup, here", 0, 60) >= 0);
     CHECK(wait_line("I/GmsOwnTest: lockup 16x16 word=english wrapped 16x16 word=english label=Google Play services (a stand-in) "
                     "splits=[config.en, config.mdpi, pack] host theme attribute false theme 0x103013f", 0, 120) >= 0);
+    /* Started by the app for a result, it is told the app started it, by the app's own activity -- it was told its own
+       package, as Google Play services' sign-in activity was when Microsoft Outlook started it, and Google refused the token
+       asked for in Google Play services' name (issue #46) -- and, another uid's, not who launched it (Android 14's). */
+    CHECK(wait_line("I/GmsOwnTest: lockup started by megler.test.gmshost (megler.test.gmshost.Main), launched by null uid none", 0, 60) >= 0);
     /*
      * Their assets read by native code (the app's library, jni/gmshost.c; their bundle has a split of assets alone, pack):
      * the NDK's asset manager of their context's AssetManager reads their base's asset and their split's, lists the split's
