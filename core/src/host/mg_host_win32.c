@@ -776,11 +776,70 @@ static void fast_cores_ask(void)
     g_fast_count = n;
 }
 
+/*
+ * Where there are no CPU sets to choose by -- Windows 10 Mobile: on the HP Elite x3 the flag fast-cores found none, every
+ * thread "the cores cannot be chosen here" -- the fastest cores by their highest clock (NtPowerInformation's
+ * ProcessorInformation, each processor's MaxMhz), and a thread kept on them by SetThreadAffinityMask, which the phone's
+ * kernel32 has (not its kernelbase, which an app's imports name; reVC's Windows 10 Mobile port pinned its threads so). A
+ * Snapdragon 820: cores 2 and 3, its Kryo cores at 2.15 GHz, beside 0 and 1 at 1.59. Let go of, a thread may run on any.
+ */
+typedef DWORD_PTR(WINAPI *thread_affinity_fn)(HANDLE, DWORD_PTR);
+typedef LONG(NTAPI *power_information_fn)(int, void *, ULONG, void *, ULONG);
+static thread_affinity_fn g_set_affinity;
+static DWORD_PTR g_fast_mask, g_any_mask;
+
+static void fast_mask_ask(void)
+{
+    struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state; } cores[32];
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll"), nt = GetModuleHandleW(L"ntdll.dll");
+    power_information_fn power = nt ? (power_information_fn)(void *)GetProcAddress(nt, "NtPowerInformation") : NULL;
+    ULONG n, i, best = 0, worst = ~0u;
+    SYSTEM_INFO si;
+    char said[160]; /* 32 numbers of two digits and their commas at most */
+    size_t used = 0;
+    g_set_affinity = kernel ? (thread_affinity_fn)(void *)GetProcAddress(kernel, "SetThreadAffinityMask") : NULL;
+    if (!g_set_affinity || !power) return;
+    GetNativeSystemInfo(&si);
+    n = si.dwNumberOfProcessors;
+    if (n > sizeof(DWORD_PTR) * 8) n = sizeof(DWORD_PTR) * 8;
+    if (n > MG_COUNT(cores)) n = MG_COUNT(cores);
+    memset(cores, 0, sizeof(cores));
+    /* POWER_INFORMATION_LEVEL ProcessorInformation (11): a PROCESSOR_POWER_INFORMATION for each processor. */
+    if (power(11, NULL, 0, cores, (ULONG)(n * sizeof(cores[0]))) < 0) return;
+    for (i = 0; i < n; i++) {
+        if (cores[i].max_mhz > best) best = cores[i].max_mhz;
+        if (cores[i].max_mhz < worst) worst = cores[i].max_mhz;
+    }
+    if (!best || best <= worst) return;
+    said[0] = 0;
+    for (i = 0; i < n; i++)
+        if (cores[i].max_mhz == best && cores[i].number < n) {
+            g_fast_mask |= (DWORD_PTR)1 << cores[i].number;
+            used += (size_t)snprintf(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
+                                     (unsigned long)cores[i].number);
+        }
+    g_any_mask = n >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << n) - 1);
+    if (g_fast_mask)
+        mg_info("host: no CPU sets to choose by: the fastest cores are %s (%lu MHz at most, the others %lu), threads kept on "
+                "them with SetThreadAffinityMask", said, (unsigned long)best, (unsigned long)worst);
+}
+
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 {
     HANDLE h;
     BOOL ok;
-    if (!InterlockedExchange(&g_fast_asked, 1)) fast_cores_ask();
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if ((!g_fast_count || !g_set_thread_sets) && g_fast_mask && g_set_affinity) {
+        if (!t || t->id == GetCurrentThreadId()) return g_set_affinity(GetCurrentThread(), on ? g_fast_mask : g_any_mask) != 0;
+        h = self_take(t);
+        if (!h) return false;
+        ok = g_set_affinity(h, on ? g_fast_mask : g_any_mask) != 0;
+        self_give(t);
+        return ok != 0;
+    }
     if (!g_fast_count || !g_set_thread_sets) return false;
     if (!t || t->id == GetCurrentThreadId()) return g_set_thread_sets(GetCurrentThread(), on ? g_fast_sets : NULL, on ? g_fast_count : 0) != 0;
     h = self_take(t);

@@ -413,7 +413,8 @@ that Windows can suspend the app -- to compare the two on a phone; an app that
 Keeps Running, which is what an app does unless Rests is chosen, keeps it anyway;
 `player/AudioHost.cpp`, docs/JAVA.md, "Sound in the background"); and `fast-cores` (LV's: every two seconds the
 app's two busiest threads, a fifth of a core at least, are asked to run on the fastest cores alone -- Windows' CPU sets
-of the highest efficiency class, a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's
+of the highest efficiency class, or where there are none, as on Windows 10 Mobile, the cores of the highest clock
+(`NtPowerInformation`) by `SetThreadAffinityMask` from kernel32: a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's
 threads run below normal otherwise, and a busy thread in a service's library, of another scope than the app's
 (DroidGuard while Asphalt 9 loaded), at the lowest; a thread no longer busy goes back to any core; Windows only;
 `bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`); and `device-midrange` (LV's: the app is told of a Moto G5 Plus,
