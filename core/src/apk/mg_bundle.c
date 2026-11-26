@@ -1109,7 +1109,10 @@ static void tree_walk(tree_sum *t);
 static MG_HOSTCB void tree_entry(const char *name, const mg_stat *st, void *user)
 {
     tree_sum *t = (tree_sum *)user;
-    char *outer = t->path, *path = mg_sprintf("%s/%s", outer, name);
+    char *outer = t->path, *path;
+    /* (mg_path_list_stat gives the folder itself first, as "."; it is the one walked already.) */
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return;
+    path = mg_sprintf("%s/%s", outer, name);
     if (st->is_dir) {
         t->path = path;
         tree_walk(t);
