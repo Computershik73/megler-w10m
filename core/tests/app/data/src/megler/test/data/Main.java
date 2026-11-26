@@ -2632,6 +2632,7 @@ public class Main extends Activity {
         bluetoothListen();
         displayModes();
         packageLite();
+        installSessionActive();
         attachPairs();
         lineHeight();
         ringtonePicker();
@@ -11504,7 +11505,8 @@ public class Main extends Activity {
             Log.i("DataTest", "install-kept found session " + id + " again");
             detail = "id=" + id + " listed=" + listed + " info=" + (info == null ? null : info.getAppPackageName() + " mode " + info.getMode() + " active " + info.isActive())
                      + " names=" + java.util.Arrays.toString(names) + " read=" + read + " gone=" + gone;
-            return listed && info != null && "com.example.kept".equals(info.getAppPackageName()) && info.getMode() == 2 && info.isActive()
+            // (Not active: nobody has it open, the first run having closed it, as Android says of such a session.)
+            return listed && info != null && "com.example.kept".equals(info.getAppPackageName()) && info.getMode() == 2 && !info.isActive()
                    && names.length == 1 && "config.xxhdpi".equals(names[0]) && read == 4 && back[0] == 'P' && back[3] == 4 && gone;
         });
     }
@@ -13377,6 +13379,30 @@ public class Main extends Activity {
                     && dir.getAbsolutePath().equals(liteClass.getField("codePath").get(cluster)) && base.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(cluster))
                     && "megler.test.data".equals(liteClass.getField("packageName").get(cluster))
                     && "android.content.pm.PackageParser$PackageParserException -100".equals(notApk) /* INSTALL_PARSE_FAILED_NOT_APK */;
+        });
+    }
+
+    /**
+     * A PackageInstaller session is active as Android's says it: not when it is just made, while a Session has it open, not
+     * after that is closed. Every session not committed said active, and the Lenovo App Store, which goes on only with a
+     * session nobody has open yet, went no further (issue #59).
+     */
+    private void installSessionActive() {
+        step("install-session-active", () -> {
+            android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams params = new android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName("megler.test.absent");
+            int id = installer.createSession(params);
+            boolean made = installer.getSessionInfo(id) != null && !installer.getSessionInfo(id).isActive();
+            android.content.pm.PackageInstaller.Session session = installer.openSession(id);
+            boolean open = installer.getSessionInfo(id).isActive();
+            session.close();
+            boolean closed = !installer.getSessionInfo(id).isActive();
+            installer.abandonSession(id);
+            boolean gone = installer.getSessionInfo(id) == null;
+            detail = "made=" + made + " open=" + open + " closed=" + closed + " gone=" + gone;
+            return made && open && closed && gone;
         });
     }
 

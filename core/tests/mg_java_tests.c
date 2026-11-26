@@ -4823,6 +4823,8 @@ static int run_data(void)
                                          "display-modes",
                                          /* And Android 9's hidden PackageParser.parsePackageLite (issue #59, the Lenovo App Store). */
                                          "package-lite",
+                                         /* And a PackageInstaller session active only while it is open or committed (issue #59). */
+                                         "install-session-active",
                                          /* And views attached and detached in pairs, whatever adds or removes them (issue #22): the
                                             line attach-pairs below. */
                                          "attach-pairs",
