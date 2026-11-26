@@ -4040,6 +4040,19 @@ bool glFramesTopFirst() {
     return gles && strcmp(gles, "mesa") == 0;
 }
 
+/// The part of an OpenGL ES frame's copy that holds the frame of width x height the core said: the copy's first rows and
+/// columns where Mesa's texture is larger, NULL (the whole) where it is not. Mesa makes a shared pbuffer's texture with its
+/// height rounded up to 32, the rows past the pbuffer's left to the GPU (drivers/mesa-arm32, megler-0028: an exact one hung
+/// it at Asphalt 9's windows of 888x499 and 1142x642), and its rows come top first, so the frame is the texture's first rows.
+/// ANGLE's textures are the frame whole: one of another size is drawn whole, as ever (noteOtherSize).
+const D2D1_RECT_F* glFramePart(ID2D1Bitmap* bitmap, int width, int height, D2D1_RECT_F& part) {
+    if (!bitmap || width <= 0 || height <= 0 || !glFramesTopFirst()) return nullptr;
+    const D2D1_SIZE_U have = bitmap->GetPixelSize();
+    if (int(have.width) <= width && int(have.height) <= height) return nullptr;
+    part = D2D1::RectF(0.0f, 0.0f, float(std::min(width, int(have.width))), float(std::min(height, int(have.height))));
+    return &part;
+}
+
 /// The premultiplied picture of a translucent layer's last frame (the same
 /// copy, its alpha kept): made at its first use; NULL when it cannot be.
 ID2D1Bitmap1* translucentFrame(Composition::Layer& layer) {
@@ -4108,7 +4121,9 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
             dc->PushAxisAlignedClip(D2D1::RectF(float(b.l), h - float(b.b), float(b.r), h - float(b.t)), D2D1_ANTIALIAS_MODE_ALIASED);
             const D2D1_RECT_F at = D2D1::RectF(float(layer.rect.l), h - float(layer.rect.b), float(layer.rect.r), h - float(layer.rect.t));
             if (glFramesTopFirst()) dc->SetTransform(Matrix3x2F(1, 0, 0, -1, 0, at.top + at.bottom));
-            dc->DrawBitmap(layer.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr, nullptr);
+            D2D1_RECT_F framePart;
+            dc->DrawBitmap(layer.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                           glFramePart(layer.frame.get(), layer.width, layer.height, framePart), nullptr);
             dc->PopAxisAlignedClip();
             dc->SetTransform(turned);
             const D2D1_RECT_F over = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
@@ -4161,7 +4176,10 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         dc->PushAxisAlignedClip(D2D1::RectF(float(b.l), h - float(b.b), float(b.r), h - float(b.t)), D2D1_ANTIALIAS_MODE_ALIASED);
         const D2D1_RECT_F at = D2D1::RectF(float(layer.rect.l), h - float(layer.rect.b), float(layer.rect.r), h - float(layer.rect.t));
         if (glFramesTopFirst()) dc->SetTransform(Matrix3x2F(1, 0, 0, -1, 0, at.top + at.bottom));
-        dc->DrawBitmap(frame ? frame : layer.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr, nullptr);
+        ID2D1Bitmap1* const drawn = frame ? frame : layer.frame.get();
+        D2D1_RECT_F framePart;
+        dc->DrawBitmap(drawn, &at, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, glFramePart(drawn, layer.width, layer.height, framePart),
+                       nullptr);
         dc->PopAxisAlignedClip();
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
     }
@@ -4521,6 +4539,7 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
     guarded("draw_texture", [&] {
         Ref<ID2D1Bitmap1> frame;
         bool topFirst = false;
+        int frameWidth = 0, frameHeight = 0; // an OpenGL ES frame's size as the core said it (glFramePart), not a video's
         {
             KeptTextures& k = keptTextures();
             std::lock_guard<std::mutex> lock(k.mutex);
@@ -4528,6 +4547,10 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
             if (found != k.byId.end() && found->second.have) {
                 frame = found->second.frame;
                 topFirst = found->second.topFirst;
+                if (!topFirst) {
+                    frameWidth = found->second.width;
+                    frameHeight = found->second.height;
+                }
             }
         }
         if (!frame) return;
@@ -4605,7 +4628,9 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
         target->setMatrix(turned);
         target->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const D2D1_RECT_F onto = D2D1::RectF(l, t, r, b);
-        target->rt->DrawBitmap(frame.get(), &onto, float(std::max(0, std::min(255, alpha))) / 255.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        D2D1_RECT_F framePart;
+        target->rt->DrawBitmap(frame.get(), &onto, float(std::max(0, std::min(255, alpha))) / 255.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                               glFramePart(frame.get(), frameWidth, frameHeight, framePart));
         target->setMatrix(cv->matrix);
         Ink ink;
         ink.kind = Ink::rectangle;
