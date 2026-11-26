@@ -413,13 +413,17 @@ that Windows can suspend the app -- to compare the two on a phone; an app that
 Keeps Running, which is what an app does unless Rests is chosen, keeps it anyway;
 `player/AudioHost.cpp`, docs/JAVA.md, "Sound in the background"); and `fast-cores` (LV's: every two seconds the
 app's two busiest threads, a fifth of a core at least, are asked to run on the fastest cores alone -- Windows' CPU sets
-of the highest efficiency class, a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's
+of the highest efficiency class, or where there are none, as on Windows 10 Mobile, the cores of the highest clock
+(`NtPowerInformation`) by `SetThreadAffinityMask` from kernel32: a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's
 threads run below normal otherwise, and a busy thread in a service's library, of another scope than the app's
 (DroidGuard while Asphalt 9 loaded), at the lowest; a thread no longer busy goes back to any core; Windows only;
 `bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`); and `device-midrange` (LV's: the app is told of a Moto G5 Plus,
 a Snapdragon 625 with an Adreno 506, instead of the Pixel -- Build, the system properties and OpenGL's `GL_RENDERER`
 -- for a game that chooses its detail by the device and draws too much for the processor at the Pixel's, as Asphalt 9;
-`framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`, `ndk/mg_egl.c`). Without any flag, on Windows, a
+`framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`, `ndk/mg_egl.c`); and `raise-buffers-<N>` (a size
+the app's native code asks its window's buffers for, `ANativeWindow_setBuffersGeometry`, whose longer side is under N
+pixels is raised to N, the same shape, where the window is that large: Asphalt 9 told of a Moto G5 Plus asks for 888x499
+on the HP Elite x3, `raise-buffers-1280` gives it 1280x720; `ndk/mg_ndk.c`). Without any flag, on Windows, a
 watchdog looks every two seconds at who holds the log's lock, the guest
 threads' lock and the mappings' lock: one held by the same thread for ten seconds is an app that stands
 still, whose core lines have stopped while the shell's go on (urent did, on the
