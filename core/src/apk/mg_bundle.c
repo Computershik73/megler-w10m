@@ -1233,7 +1233,7 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
     data_zip d;
     data_zip_progress p;
     mg_jbuf j;
-    char err[300] = { 0 }, to[400];
+    char err[300] = { 0 }, to[400], sub[400] = "";
     char *own = NULL;
     int i, obbs = 0;
     size_t strip = 0;
@@ -1241,7 +1241,13 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
     memset(&d, 0, sizeof(d));
     memset(&j, 0, sizeof(j));
     if (subdir) {
+        /* (The folder without a '/' at either end: "/gameloft/games/A9DM/main/" is gameloft/games/A9DM/main.) */
+        size_t n;
         while (*subdir == '/') subdir++;
+        mg_strlcpy(sub, subdir, sizeof(sub));
+        n = strlen(sub);
+        while (n > 0 && sub[n - 1] == '/') sub[--n] = 0;
+        subdir = sub;
     }
     if (!zip_path || !storage_dir || !package || !*package || strchr(package, '/') || strchr(package, '\\')) {
         mg_strlcpy(err, "nothing to install the data of", sizeof(err));
