@@ -6,6 +6,7 @@
 #include "../ld/mg_ld_internal.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ndk/mg_egl.h"
+#include "../run/mg_run.h"
 
 /* --------------------------------------------------------------- registry */
 
