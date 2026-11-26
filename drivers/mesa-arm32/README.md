@@ -2,7 +2,7 @@
 
 Mesa's freedreno on Windows 10 Mobile is the work of LV (thaihoangduylinh, https://github.com/thaihoangduylinh): the
 D3DKMT core and the patches in `src/` are theirs; Megler builds them, with its own patches `megler-0025` to
-`megler-0028` on top.
+`megler-0029` on top.
 
 OpenGL ES and EGL for the phone's Adreno GPU, beside ANGLE. **Tested only on the Snapdragon 820 (the HP Elite x3's
 Adreno 530) so far; other processors will follow** -- Settings says so where Mesa is chosen. Windows 10 Mobile's
@@ -28,7 +28,7 @@ Built here, from the source beside them in `src/`, by `tools\build-mesa-arm32.cm
 folder; its head lists the tools and the variables that name them). `src/` is the OpenGLES-For-Windows-Phone project of
 thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as its author published it
 (`OpenGLES_Snap820-WP.zip`, 2026-11-21; its patches 0025 to 0035 and the core's changes with them in `mesa.zip`,
-2026-11-25), in its own layout, with Megler's changes (`megler-0025` to `megler-0028`, below):
+2026-11-25), in its own layout, with Megler's changes (`megler-0025` to `megler-0029`, below):
 
 - `src/src/fdkmt`: the D3DKMT core, through which Mesa's freedreno does everything it would ask a Linux kernel driver
   for. It finds the first hardware adapter, takes the SoC from the name of its user-mode driver (`qcdx11um8996.dll`:
@@ -67,6 +67,12 @@ thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as 
   `fd5_layout` gives Mesa's own rows to spare for it, an imported allocation had none, and Asphalt 9's windows of 888x499
   and 1142x642 hung the GPU at their first frame (the device lost, every frame after flickering). The shell takes the
   frame from the texture's first rows.
+  `megler-0029`: Mesa's shader cache on Windows, which it had none of -- the database kind (`mesa_cache_db`, its parts),
+  ported: the files through the C runtime in binary mode, `flock` as `LockFileEx` of one byte past the files' ends (a
+  lock of the data refused the compaction's second descriptor), entries kept uncompressed (no zlib in the build). With
+  it a shader is compiled once, not at every start, and Mesa offers a program binary format (a game's own cache of its
+  programs works). Megler puts it in the app's data folder, `mesa-cache`, 256 MB at most (`core/src/ndk/mg_egl.c`);
+  the flag `mesa-env-MESA_SHADER_CACHE_DISABLE=true` turns it off.
   The core says each kind of failure 20 times, then every 1000th with its count. And the core submits each submit's
   command buffers as one: freedreno's growable primary ring comes in pieces, which the core gave the kernel one
   `D3DKMTSubmitCommand` each, and the kernel's scheduler ran the compositor's work between them, in the middle of a GMEM
@@ -74,8 +80,8 @@ thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as 
   (`FDKMT_SPLIT_SUBMITS=1`: apart, as before). A refused submit says once what the kernel says of the device.
 - Mesa is not here: its tag `mesa-26.2.7` (commit `b69adc2a`), cloned by the script. The project's patches applied as
   their author committed them make exactly its Mesa commit `87a4da5ca40b7aa3977ee190ef126b42b129aa02` (tree `0e2c69af`;
-  the first 24 its commit of 2026-11-21, `e963b78b`), and Megler's on it the tree `d8ddf62a`, both of which the script
-  checks; the DLLs name that last commit ("Mesa 26.2.7 (git-4def55ff12)": committed by the script at the patches' own
+  the first 24 its commit of 2026-11-21, `e963b78b`), and Megler's on it the tree `8eafe421`, both of which the script
+  checks; the DLLs name that last commit ("Mesa 26.2.7 (git-07ce528e4f)": committed by the script at the patches' own
   times, the same on every build).
 
 These were built with VS 2017 15.9's MSVC 14.16.27023 headers and C runtime, linked in (they import `KERNEL32.dll`,
