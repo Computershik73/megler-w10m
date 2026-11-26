@@ -388,7 +388,16 @@ static bool run_cfa(const u8 *p, const u8 *end, const cie_info *cie, gulong loc,
 
 /* ----------------------------------------------------------- a frame */
 
+/*
+ * A frame as the personality routines and the callbacks are given it (struct _Unwind_Context). Its first word points at
+ * a table of functions laid out as LLVM's AbstractUnwindCursor's virtual functions (cursor_vtable, below), since that is
+ * what an app's own copy of LLVM's unwinder takes a context for: Office's libc++_shared.so has one inside it, and its
+ * __gxx_personality_v0 reads the frame through that copy's _Unwind_GetLanguageSpecificData, _Unwind_SetIP and the rest,
+ * which call the context's functions through that word. A frame of libc's on Android is an LLVM cursor, and so either
+ * copy reads the other's; and this one's _Unwind_* read a frame of an app's own LLVM copy through its word likewise.
+ */
 typedef struct unw_ctx {
+    const void *const *vptr;
     gulong r[NCOL];   /* the registers, and the pc last (PC_SLOT) */
     bool exact;       /* the pc is where the frame was stopped (it called no one: a signal's frame), not a return address */
     bool known;       /* fde and row are this frame's */
@@ -396,9 +405,13 @@ typedef struct unw_ctx {
     row row;
 } unw_ctx;
 
+#define CURSOR_SLOTS 17
+static const void *const cursor_vtable[CURSOR_SLOTS];
+
 static void ctx_init(unw_ctx *c, const gulong *regs)
 {
     memset(c, 0, sizeof(*c));
+    c->vptr = cursor_vtable + 2;
     memcpy(c->r, regs, sizeof(c->r));
 }
 
@@ -834,34 +847,114 @@ UNW_ASM int mg_unw_entry_rethrow(g_unwind_exception *ex);
 UNW_ASM int mg_unw_entry_forced(g_unwind_exception *ex, mg_addr stop, void *arg);
 UNW_ASM int mg_unw_entry_backtrace(mg_addr cb, void *arg);
 
-/* ----------------------------------------------------------- the rest of the interface */
+/* ----------------------------------------------------------- a frame as LLVM's cursor */
 
-static gulong g_get_gr(unw_ctx *c, int i)
+/* unw_proc_info_t of LLVM's libunwind, where the ABI's tables are DWARF's. */
+typedef struct g_proc_info {
+    gulong start_ip, end_ip, lsda, handler, gp, flags;
+    u32 format, unwind_info_size;
+    gulong unwind_info, extra;
+} g_proc_info;
+
+/* LLVM's register numbers are DWARF's on these ABIs; -1 the pc (UNW_REG_IP) and -2 the stack pointer (UNW_REG_SP). */
+static int slot_of(int reg) { return reg == -1 ? PC_SLOT : reg == -2 ? SP_SLOT : reg >= 0 ? col_of((gulong)reg) : -1; }
+
+static void cur_dtor(unw_ctx *c) { (void)c; }
+static bool cur_valid_reg(unw_ctx *c, int reg) { (void)c; return slot_of(reg) >= 0; }
+static gulong cur_get_reg(unw_ctx *c, int reg) { int k = slot_of(reg); return k >= 0 ? c->r[k] : 0; }
+/* (The pc set leaves the frame's tables as they were: setInfoBasedOnIPRegister moves them, after getInfo has read the old.) */
+static void cur_set_reg(unw_ctx *c, int reg, gulong v)
 {
-    int k = i < 0 ? -1 : col_of((gulong)i);
-    return k < 0 ? 0 : c->r[k];
-}
-static void g_set_gr(unw_ctx *c, int i, gulong v)
-{
-    int k = i < 0 ? -1 : col_of((gulong)i);
+    int k = slot_of(reg);
     if (k >= 0) c->r[k] = v;
 }
-static gulong g_get_ip(unw_ctx *c) { return c->r[PC_SLOT]; }
-static gulong g_get_ip_info(unw_ctx *c, int *before)
+static bool cur_valid_float_reg(unw_ctx *c, int reg) { (void)c; (void)reg; return false; }
+static double cur_get_float_reg(unw_ctx *c, int reg) { (void)c; (void)reg; return 0; }
+static void cur_set_float_reg(unw_ctx *c, int reg, double v) { (void)c; (void)reg; (void)v; }
+static int cur_step(unw_ctx *c, bool stage2) { (void)stage2; return step(c); }
+static void cur_get_info(unw_ctx *c, g_proc_info *info)
 {
-    if (before) *before = c->exact;
-    return c->r[PC_SLOT];
+    memset(info, 0, sizeof(*info));
+    if (!frame_info(c)) return;
+    info->start_ip = c->fde.pc_begin;
+    info->end_ip = c->fde.pc_end;
+    info->lsda = c->fde.lsda;
+    info->handler = c->fde.cie.personality;
+    info->gp = c->row.args_size;
+    info->unwind_info = (gulong)c->fde.insns;
 }
-/* (A call's pushed arguments, which the landing pad finds popped, as LLVM's moves the stack pointer.) */
-static void g_set_ip(unw_ctx *c, gulong v)
+static void cur_jumpto(unw_ctx *c) { install(c); }
+static bool cur_is_signal_frame(unw_ctx *c) { return c->exact; }
+static bool cur_function_name(unw_ctx *c, char *buf, size_t size, gulong *off) { (void)c; (void)buf; (void)size; (void)off; return false; }
+static void cur_set_info_ip(unw_ctx *c, bool is_return_address)
 {
-    if (frame_info(c)) c->r[SP_SLOT] += c->row.args_size;
-    c->r[PC_SLOT] = v;
+    c->exact = !is_return_address;
     c->known = false;
 }
-static gulong g_get_cfa(unw_ctx *c) { return c->r[SP_SLOT]; }
-static gulong g_get_lsda(unw_ctx *c) { return frame_info(c) ? c->fde.lsda : 0; }
-static gulong g_get_region_start(unw_ctx *c) { return frame_info(c) ? c->fde.pc_begin : 0; }
+static const char *cur_register_name(unw_ctx *c, int reg) { (void)c; (void)reg; return "unknown register"; }
+
+/* The Itanium ABI's table: the offset to the top and the type before the first function, which the word points at. */
+static const void *const cursor_vtable[CURSOR_SLOTS] = {
+    NULL, NULL,
+    (const void *)cur_dtor, (const void *)cur_dtor, (const void *)cur_valid_reg, (const void *)cur_get_reg,
+    (const void *)cur_set_reg, (const void *)cur_valid_float_reg, (const void *)cur_get_float_reg,
+    (const void *)cur_set_float_reg, (const void *)cur_step, (const void *)cur_get_info, (const void *)cur_jumpto,
+    (const void *)cur_is_signal_frame, (const void *)cur_function_name, (const void *)cur_set_info_ip,
+    (const void *)cur_register_name,
+};
+
+/* ----------------------------------------------------------- the rest of the interface */
+
+/* Each reads the frame through its first word, as LLVM's own do: one of this unwinder's or one of an app's copy of LLVM's. */
+enum { V_VALID_REG = 0, V_GET_REG = 1, V_SET_REG = 2, V_GET_INFO = 7, V_IS_SIGNAL = 9, V_SET_INFO_IP = 11 };
+typedef struct g_cursor {
+    const mg_addr *vptr;
+} g_cursor;
+#define VCALL(c, i, type) MG_GFN(type, ((const g_cursor *)(c))->vptr[2 + (i)])
+
+static gulong get_reg(void *c, int reg)
+{
+    if (!VCALL(c, V_VALID_REG, bool (*)(void *, int))(c, reg)) return 0;
+    return VCALL(c, V_GET_REG, gulong (*)(void *, int))(c, reg);
+}
+/* As LLVM's __unw_set_reg: a new pc moves the frame's tables, and a call's pushed arguments, which the landing pad finds
+   popped, move the stack pointer (DW_CFA_GNU_args_size). */
+static void set_reg(void *c, int reg, gulong v)
+{
+    g_proc_info info;
+    if (!VCALL(c, V_VALID_REG, bool (*)(void *, int))(c, reg)) return;
+    VCALL(c, V_SET_REG, void (*)(void *, int, gulong))(c, reg, v);
+    if (reg != -1) return;
+    VCALL(c, V_GET_INFO, void (*)(void *, g_proc_info *))(c, &info);
+    VCALL(c, V_SET_INFO_IP, void (*)(void *, bool))(c, false);
+    if (info.gp) VCALL(c, V_SET_REG, void (*)(void *, int, gulong))(c, -2, get_reg(c, -2) + info.gp);
+}
+static bool get_info(void *c, g_proc_info *info)
+{
+    VCALL(c, V_GET_INFO, void (*)(void *, g_proc_info *))(c, info);
+    return info->end_ip != 0;
+}
+
+static gulong g_get_gr(void *c, int i) { return get_reg(c, i); }
+static void g_set_gr(void *c, int i, gulong v) { set_reg(c, i, v); }
+static gulong g_get_ip(void *c) { return get_reg(c, -1); }
+static gulong g_get_ip_info(void *c, int *before)
+{
+    if (before) *before = VCALL(c, V_IS_SIGNAL, bool (*)(void *))(c) ? 1 : 0;
+    return get_reg(c, -1);
+}
+static void g_set_ip(void *c, gulong v) { set_reg(c, -1, v); }
+static gulong g_get_cfa(void *c) { return get_reg(c, -2); }
+static gulong g_get_lsda(void *c)
+{
+    g_proc_info info;
+    return get_info(c, &info) ? info.lsda : 0;
+}
+static gulong g_get_region_start(void *c)
+{
+    g_proc_info info;
+    return get_info(c, &info) ? info.start_ip : 0;
+}
 static gulong g_get_rel_base(unw_ctx *c) { (void)c; return 0; }
 static void *g_find_enclosing_function(void *pc)
 {
