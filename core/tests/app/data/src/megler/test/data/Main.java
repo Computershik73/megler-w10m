@@ -2630,6 +2630,7 @@ public class Main extends Activity {
         links();
         preferenceImageView();
         bluetoothListen();
+        displayModes();
         attachPairs();
         lineHeight();
         ringtonePicker();
@@ -13300,6 +13301,37 @@ public class Main extends Activity {
             }
             detail = said.toString().trim();
             return all;
+        });
+    }
+
+    /**
+     * The display's modes and HDR as Android gives them for a screen without HDR: one mode, the screen's size at 60 frames a
+     * second, which getMode and getSupportedModes give equal; arrays empty, never null -- Mode.getSupportedHdrTypes (Android
+     * 14's), HdrCapabilities', the wide colour gamut's -- and a mode's matches, its vsync rate and its value as a key. Moonlight
+     * V+ turned getSupportedHdrTypes' null into a list as it chose a mode for its stream and ended (issue #55).
+     */
+    private void displayModes() {
+        step("display-modes", () -> {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode mode = d.getMode(), supported[] = d.getSupportedModes();
+            java.lang.reflect.Method hdrTypes = android.view.Display.Mode.class.getMethod("getSupportedHdrTypes");
+            java.lang.reflect.Method vsync = android.view.Display.Mode.class.getMethod("getVsyncRate");
+            java.lang.reflect.Method matches = android.view.Display.Mode.class.getMethod("matches", int.class, int.class, float.class);
+            int[] types = (int[]) hdrTypes.invoke(mode);
+            android.view.Display.HdrCapabilities caps = d.getHdrCapabilities();
+            Object[] wide = (Object[]) android.view.Display.class.getMethod("getSupportedWideColorGamut").invoke(d);
+            Object defaultMode = android.view.Display.class.getMethod("getDefaultMode").invoke(d);
+            java.util.HashSet<android.view.Display.Mode> set = new java.util.HashSet<>(Arrays.asList(supported));
+            int w = mode.getPhysicalWidth(), h = mode.getPhysicalHeight();
+            detail = "mode=" + mode + " supported=" + supported.length + " hdr=" + Arrays.toString(types) + " caps=" + caps + " wide=" + (wide == null ? null : wide.length)
+                    + " default=" + defaultMode;
+            return supported.length == 1 && mode.equals(supported[0]) && mode.hashCode() == supported[0].hashCode() && set.contains(d.getMode())
+                    && mode.getModeId() == supported[0].getModeId() && w > 0 && h > 0 && mode.getRefreshRate() == 60f
+                    && Float.valueOf(60f).equals(vsync.invoke(mode)) && Boolean.TRUE.equals(matches.invoke(mode, w, h, 60f))
+                    && Boolean.FALSE.equals(matches.invoke(mode, w + 1, h, 60f))
+                    && types != null && types.length == 0 && caps != null && caps.getSupportedHdrTypes().length == 0
+                    && caps.getDesiredMaxLuminance() == android.view.Display.HdrCapabilities.INVALID_LUMINANCE
+                    && wide != null && wide.length == 0 && mode.equals(defaultMode) && !d.isHdr();
         });
     }
 

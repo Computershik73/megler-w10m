@@ -4818,6 +4818,9 @@ static int run_data(void)
                                          /* And the Bluetooth adapter's listen methods, each throwing IOException as Android's does with
                                             no Bluetooth service, none saying null (issue #19). */
                                          "bluetooth-listen",
+                                         /* And the display's one mode, equal however it is had, and its HDR arrays empty, never
+                                            null (issue #55, Moonlight V+). */
+                                         "display-modes",
                                          /* And views attached and detached in pairs, whatever adds or removes them (issue #22): the
                                             line attach-pairs below. */
                                          "attach-pairs",
