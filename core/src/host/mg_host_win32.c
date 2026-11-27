@@ -4094,8 +4094,10 @@ static int loopback_connect_finished(mg_sock *k, int error)
 {
     LONG state = InterlockedCompareExchange(&k->loopback_connect, 2, 1);
     if (state == 1) {
-        if (setsockopt(k->s, IPPROTO_TCP, TCP_MAXRT, (const char *)&k->saved_maxrt, sizeof(k->saved_maxrt)) != 0)
-            mg_note_once("network: could not restore the TCP retransmission timeout after loopback connect");
+        static volatile LONG said;
+        if (setsockopt(k->s, IPPROTO_TCP, TCP_MAXRT, (const char *)&k->saved_maxrt, sizeof(k->saved_maxrt)) != 0 &&
+            !InterlockedExchange(&said, 1))
+            mg_log(MG_LOG_WARN, "network: could not restore the TCP retransmission timeout after loopback connect");
     }
     if (state && error == WSAETIMEDOUT) return WSAECONNREFUSED;
     return error;
@@ -4533,13 +4535,15 @@ bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
          * poll. Restore the TCP setting when the attempt completes.
          */
         if (loopback_bounded()) {
+            /* (mg_log, not the core's mg_note_once: on an ARM64 Windows this layer is Megler.exe's, the core an ELF apart.) */
+            static volatile LONG said;
             DWORD timeout = 2;
             int size = sizeof(k->saved_maxrt);
             if (getsockopt(k->s, IPPROTO_TCP, TCP_MAXRT, (char *)&k->saved_maxrt, &size) == 0 &&
                 setsockopt(k->s, IPPROTO_TCP, TCP_MAXRT, (const char *)&timeout, sizeof(timeout)) == 0)
                 InterlockedExchange(&k->loopback_connect, 1);
-            else
-                mg_note_once("network: could not shorten the loopback TCP connect timeout");
+            else if (!InterlockedExchange(&said, 1))
+                mg_log(MG_LOG_WARN, "network: could not shorten the loopback TCP connect timeout");
         }
 #endif
     }
