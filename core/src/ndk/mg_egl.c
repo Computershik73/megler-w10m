@@ -2309,8 +2309,8 @@ static void w_link_program(u32 program)
  * pays the thunk alone. From then on every call of that display's threads holds the display's lock (a thread's calls inside
  * its own nest in its turn), and a call of a thread whose context is not the one ANGLE last had current first makes it
  * current again -- none, then its own --, which is what has ANGLE set its whole state again. The app's display and the
- * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa the turns never begin
- * (turn_before): its contexts need none.
+ * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa there are neither thunks
+ * (turn_thunk) nor turns (turn_before): its contexts need none; the flag gl-turns has them there too.
  *
  * The layer's own code that calls ANGLE on an app's thread takes the turn too (mg_egl_external_upload), and so does a job of
  * a hardware buffers' thread (buffer_job_run); a job for a thread that holds the display's turn and waits for it runs in
@@ -2466,10 +2466,10 @@ static void turn_before(EGLDisplay d, EGLContext ctx)
     /*
      * Not on Mesa. Its contexts are each the driver's own -- a Gallium context apiece, what their screen shares locked -- so
      * two threads drawing at once need no turns, and a turn's making current again had Mesa flush the context it left at
-     * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without (LV's advice; the flag
-     * no-gl-turns, which leaves the thunks out altogether, then).
+     * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without. (On Mesa the thunks are left
+     * out altogether as a rule, turn_thunk; the flag gl-turns has them, and the turns, there too.)
      */
-    if (others > 0 && mg_egl_is_mesa()) {
+    if (others > 0 && mg_egl_is_mesa() && !mg_flag("gl-turns")) {
         static volatile i32 said;
         if (!mg_atomic_xchg(&said, 1))
             mg_info("egl: two threads have contexts of %s display current at once; on Mesa their calls take no turns", g->whose);
@@ -2831,7 +2831,15 @@ static void *turn_thunk(void *target, bool host)
     static int off = -1;
     int base = host ? TURN_GUEST : 0, n = host ? TURN_HOST : TURN_GUEST, i;
     void *out = target;
-    if (off < 0) off = mg_flag("no-gl-turns") ? 1 : 0;
+    /*
+     * Mesa's contexts are its own each, not one device's state shared as ANGLE's are: its threads need no turns, and each
+     * turn cost Mesa a flush it waited for (stw_make_current), a third of Asphalt 9's GL thread. The flag gl-turns keeps
+     * them there too.
+     */
+    if (off < 0) {
+        off = mg_flag("no-gl-turns") || (mg_egl_is_mesa() && !mg_flag("gl-turns")) ? 1 : 0;
+        if (off && mg_egl_is_mesa()) mg_info("egl: Mesa's contexts take no turns (the flag gl-turns would have them)");
+    }
     if (!target || off) return target;
     mg_lock_acquire(&g_turn_slots_lock);
     if (!g_turn_tried) {
