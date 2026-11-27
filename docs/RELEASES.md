@@ -37,7 +37,7 @@ Megler takes neither. Its assets:
 | Asset | For |
 |---|---|
 | `Megler_X.Y.Z.N_ARM.appx` | Windows 10 Mobile, 32-bit ARM: the phones (1703 and later) |
-| `Megler_X.Y.Z.N_ARM64.appx` | desktop Windows 10 and 11 on 64-bit ARM |
+| `Megler_X.Y.Z.N_ARM64.appx` | desktop Windows 10 and 11 on 64-bit ARM, and Windows 10 Mobile's ARM64 builds (15254 on the Lumia 950 and 950 XL): one package, linked against SDK 15063's libraries |
 | `Megler_X.Y.Z.N_x64.appx` | desktop Windows 10 and 11 on x64 |
 | `Megler_X.Y.Z.N_x86.appx` | desktop Windows 10 and 11 on 32-bit x86 |
 | `Megler_X.Y.Z.N_Xbox_x64.appx` | an Xbox One or Xbox Series X\|S in Developer Mode (`tools/build-appx.sh x64 --xbox`, docs/XBOX.md) |
@@ -48,9 +48,10 @@ Megler takes neither. Its assets:
   `Megler_X.Y.Z.N_RT_ARM.appx` is desktop Windows 10 on 32-bit ARM, the build 15035 that Windows RT's tablets run (the
   phone's package with another manifest, which that Windows takes: `tools/build-appx.sh arm --rt` with the phone's
   options, on the release's number like every package of it -- app/Megler/build-number.txt at N-1 before the build --
-  [RT.md](RT.md)). Any further Windows likewise: `Megler_X.Y.Z.N_<Windows>_<processor>.<ext>`. A phone takes
-  `_ARM.appx` only, and never one of those.
-- Which one a Megler takes: on a phone, `_ARM`; on desktop Windows, its own processor's, `_ARM64`, `_x64` or `_x86`; a
+  [RT.md](RT.md)). Any further Windows likewise: `Megler_X.Y.Z.N_<Windows>_<processor>.<ext>`. A 32-bit ARM
+  phone takes `_ARM.appx` only, and never one of those.
+- Which one a Megler takes: on a phone, `_ARM` (`_ARM64` on Windows 10 Mobile's ARM64 builds, whose Megler is the ARM64
+  package); on desktop Windows, its own processor's, `_ARM64`, `_x64` or `_x86`; a
   32-bit ARM Megler on desktop Windows `_RT_ARM` where that Windows is a 32-bit ARM one (15035), `_ARM64` where it is an
   ARM64 one, which runs it (IsWow64Process2 says which; a Windows without it is older than 1709, the first on ARM64); on
   an Xbox (the device family `Windows.Xbox`), `_Xbox_x64`, which it installs through the console's Device Portal, and

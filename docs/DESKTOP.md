@@ -11,6 +11,13 @@ This document says how, and what of it is **proven**. The phone's build is
 not touched by any of it: its core is still MSVC's, for 32-bit ARM, as
 [ARCHITECTURE.md](ARCHITECTURE.md) describes.
 
+The ARM64 package is also Megler for Windows 10 Mobile's ARM64 builds (15254,
+`arm64fre.feature2`, on the Lumia 950 and 950 XL): its manifest has the
+phone's device family from 15063, and it is linked against SDK 15063's
+libraries (`tools/build-appx.sh`), so it imports nothing that Windows lacks.
+Its shell takes the phone's ways there by the device family, as the 32-bit
+one does; so does the core's network (`loopback_bounded`).
+
 ## The core as an ELF
 
 On the phone, guest code and the core share one convention but for how

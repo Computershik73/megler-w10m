@@ -3940,6 +3940,43 @@ void mg_map_close(mg_map *m)
 #define TCP_KEEPINTVL 17
 #endif
 
+/*
+ * Windows 10 Mobile's network can drop a connection's opening segment to a loopback port nobody listens on (mg_sock_connect
+ * bounds the attempt there): every phone's, the 32-bit ARM ones and the ARM64 builds (15254 on the Lumia 950 and 950 XL).
+ * An ARM64 Megler asks ntdll which Windows it is on, once: on a PC's it does nothing of the kind, as before.
+ */
+#if MG_UWP && (defined(_M_ARM) || defined(_M_ARM64))
+#define MG_LOOPBACK_BOUND 1
+#else
+#define MG_LOOPBACK_BOUND 0
+#endif
+
+#if MG_LOOPBACK_BOUND
+#ifndef DEVICEFAMILYINFOENUM_MOBILE
+#define DEVICEFAMILYINFOENUM_MOBILE 0x00000004
+#endif
+static bool loopback_bounded(void)
+{
+#if defined(_M_ARM)
+    return true;
+#else
+    static volatile LONG known; /* 0 not asked yet, 1 no, 2 yes */
+    LONG k = known;
+    if (!k) {
+        typedef VOID(WINAPI * device_family_fn)(ULONGLONG *, DWORD *, DWORD *);
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        device_family_fn fn = ntdll ? (device_family_fn)(void *)GetProcAddress(ntdll, "RtlGetDeviceFamilyInfoEnum") : NULL;
+        ULONGLONG version = 0;
+        DWORD family = 0, form = 0;
+        if (fn) fn(&version, &family, &form);
+        k = family == DEVICEFAMILYINFOENUM_MOBILE ? 2 : 1;
+        InterlockedExchange(&known, k);
+    }
+    return k == 2;
+#endif
+}
+#endif
+
 struct mg_sock {
     SOCKET s;
     WSAEVENT ev;
@@ -3952,7 +3989,7 @@ struct mg_sock {
     volatile LONG error_pending;       /* ... and its error has not been asked for yet */
     volatile LONG peer_closed;         /* FD_CLOSE: the other side sends no more */
     volatile LONG reset;               /* ... because the connection was reset or aborted */
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
     volatile LONG loopback_connect;    /* 1: shortened TCP_MAXRT, 2: restored after this attempt */
     DWORD saved_maxrt;
 #endif
@@ -4052,7 +4089,7 @@ static void addr_from_native(const struct sockaddr *sa, int len, mg_sockaddr *a)
     }
 }
 
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
 static int loopback_connect_finished(mg_sock *k, int error)
 {
     LONG state = InterlockedCompareExchange(&k->loopback_connect, 2, 1);
@@ -4078,7 +4115,7 @@ static VOID CALLBACK sock_event(PTP_CALLBACK_INSTANCE instance, PVOID context, P
     if (WSAEnumNetworkEvents(k->s, k->ev, &ne) == 0) {
         if (ne.lNetworkEvents & FD_CONNECT) {
             int e = ne.iErrorCode[FD_CONNECT_BIT];
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
             e = loopback_connect_finished(k, e);
 #endif
             if (e) {
@@ -4472,7 +4509,7 @@ bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
         *err = MG_NE_AFNOSUPPORT;
         return false;
     }
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
     InterlockedExchange(&k->loopback_connect, 0);
 #endif
     if (k->type == MG_SOCK_STREAM && a->family && is_loopback(a)) {
@@ -4489,13 +4526,13 @@ bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
         p.Rtt = TCP_INITIAL_RTO_UNSPECIFIED_RTT;
         p.MaxSynRetransmissions = TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS;
         WSAIoctl(k->s, SIO_TCP_INITIAL_RTO, &p, sizeof(p), NULL, 0, &got, NULL, NULL);
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
         /*
          * On Windows 10 Mobile a closed loopback port can silently drop the
          * SYN. Bound the attempt at the socket, even if the guest waits in
          * poll. Restore the TCP setting when the attempt completes.
          */
-        {
+        if (loopback_bounded()) {
             DWORD timeout = 2;
             int size = sizeof(k->saved_maxrt);
             if (getsockopt(k->s, IPPROTO_TCP, TCP_MAXRT, (char *)&k->saved_maxrt, &size) == 0 &&
@@ -4520,7 +4557,7 @@ bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
     InterlockedExchange(&k->connect_error, 0);
     InterlockedExchange(&k->connecting, 1);
     if (connect(k->s, (const struct sockaddr *)&ss, len) == 0) {
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
         loopback_connect_finished(k, 0);
 #endif
         InterlockedExchange(&k->connecting, 0);
@@ -4531,7 +4568,7 @@ bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
         *err = MG_NE_INPROGRESS;
         return false;
     }
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
     e = loopback_connect_finished(k, e);
 #endif
     InterlockedExchange(&k->connecting, 0);
@@ -4662,7 +4699,7 @@ int mg_sock_error(mg_sock *k)
     kept = InterlockedExchange(&k->connect_error, 0);
     if (getsockopt(k->s, SOL_SOCKET, SO_ERROR, (char *)&e, &len) != 0) e = 0;
     if (!e) e = (int)kept;
-#if MG_UWP && defined(_M_ARM)
+#if MG_LOOPBACK_BOUND
     if (e) e = loopback_connect_finished(k, e);
 #endif
     if (e) InterlockedExchange(&k->failed, 1);

@@ -17,7 +17,10 @@
 #              x86_64, arm64-v8a, x86. The core is an ELF of Android's ABI
 #              beside Megler.exe (tools/build-desktop.sh <arch> app makes it
 #              and Megler.exe's half of it); the Android root is that ABI's
-#              (tools/dvm-android-root.sh --abi). No ANGLE yet.
+#              (tools/dvm-android-root.sh --abi). arm64's is also the
+#              package for Windows 10 Mobile's ARM64 builds (15254 on the
+#              Lumia 950 and 950 XL): linked against SDK 15063's libraries,
+#              whose manifest's Windows.Mobile from 15063 that phone takes.
 #   --xbox     (tools/build-appx.sh x64 --xbox, and any other option x64's
 #              takes) the package for an Xbox in Developer Mode
 #              (docs/XBOX.md): x64's Megler, with the client of the console's
@@ -257,8 +260,10 @@ if [ -z "$VC" ] || [ ! -f "$VC/bin/Hostx64/arm/cl.exe" ]; then
 fi
 SDK="${MEGLER_SDK:-/c/Program Files (x86)/Windows Kits/10}"
 SDKV="${MEGLER_SDK_VERSION:-10.0.22621.0}"
-# (Desktop Windows: the SDK's own libraries, which every Windows 10 the package says it runs on has.)
-if [ "$ARCH" = arm ]; then SDKV_LIB="${MEGLER_SDK_LIB:-10.0.15063.0}"; else SDKV_LIB="${MEGLER_SDK_LIB:-$SDKV}"; fi
+# (Desktop Windows on x64 and x86: the SDK's own libraries, which every Windows 10 the package says it runs on has. ARM64:
+# 15063's, as the phone's, for the ARM64 builds of Windows 10 Mobile (15254, the Lumia 950 and 950 XL) take the package
+# too: what is linked against them is what 1703 has.)
+case "$ARCH" in arm|arm64) SDKV_LIB="${MEGLER_SDK_LIB:-10.0.15063.0}" ;; *) SDKV_LIB="${MEGLER_SDK_LIB:-$SDKV}" ;; esac
 SDKBIN="$SDK/bin/$SDKV/x64"
 CL="$VC/bin/Hostx64/$ARCH/cl.exe"
 LINK="$VC/bin/Hostx64/$ARCH/link.exe"
