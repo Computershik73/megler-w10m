@@ -4342,12 +4342,33 @@ static void fence_gl(const char *name)
     if (current && current() && gl) gl();
 }
 
+/*
+ * Whether the host's EGL has fences of its own (EGL_KHR_fence_sync: Mesa's has, ANGLE's as gecko-w10m builds it has not).
+ * Then a fence is its: waited for, it waits for the commands before it alone. Ours stands in where there are none, and a
+ * wait on it is a glFinish -- every command of the context, the frame just drawn with them: the window ring's swap
+ * (mg_java_gl.c) waiting for the frame before through it waited for its own, some 13 ms a frame of Asphalt 9's race.
+ */
+static bool host_fences(EGLDisplay d)
+{
+    static int has = -1;
+    if (has < 0) {
+        typedef const char *(*fn_query_string)(EGLDisplay, EGLint);
+        fn_query_string query = A(fn_query_string, "eglQueryString");
+        const char *ext = query ? query(d, 0x3055 /* EGL_EXTENSIONS */) : NULL;
+        has = ext && strstr(ext, "EGL_KHR_fence_sync") && A(fn_create_sync, "eglCreateSyncKHR") ? 1 : 0;
+        mg_info("egl: %s", has ? "the host's EGL has fences of its own (EGL_KHR_fence_sync): an app's are its"
+                               : "the host's EGL has no fences: an app's stand in, a wait on one finishing every command");
+    }
+    return has == 1;
+}
+
 static void *g_eglCreateSyncKHR(EGLDisplay d, EGLenum type, const EGLint *attribs)
 {
     fn_create_sync real = A(fn_create_sync, "eglCreateSyncKHR");
     fence *f;
     int i;
     if (type != EGL_SYNC_FENCE_KHR && type != EGL_SYNC_NATIVE_FENCE_ANDROID) return real ? real(d, type, attribs) : NULL;
+    if (type == EGL_SYNC_FENCE_KHR && ours(d) && host_fences(d)) return real(d, type, attribs);
     if (!ours(d)) {
         g_error = EGL_BAD_DISPLAY;
         return NULL;
