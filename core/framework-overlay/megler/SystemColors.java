@@ -6,7 +6,9 @@
 // of its own under most of those numbers (0x01060064 is the selector control_checkable_material) and nothing under some
 // (0x01060091, system_tertiary_container_dark, is a colour of a watch's there): Aurora Store's first screen ended on
 // "Resource ID #0x1060091" not found. Resources gives these colours in their stead when the app's code asks for one
-// (android.content.res.Resources: getColor, getColorStateList), and whenever Android 9 has nothing under the number.
+// (android.content.res.Resources: getColor, getColorStateList, getValue, getDrawable; by name too, getIdentifier and
+// getResourceEntryName) or an app's resource names one (its styles, values and XML), and whenever Android 9 has nothing
+// under the number.
 //
 // The palettes are made as Android makes them from a seed colour, roughly (the core's megler_palette_tone, which the
 // shell's own Material look is made with too: core/src/run/mg_palette.c); the roles are Material 3's tones of the
@@ -59,6 +61,36 @@ public final class SystemColors {
     private SystemColors() {}
 
     public static boolean has(int id) { return id >= FIRST && id <= LAST; }
+
+    /** The system colours' names by number, from android.R.color (the SDK's public ids), made once. */
+    private static String[] sNames;
+
+    private static synchronized String[] names() {
+        if (sNames == null) {
+            String[] n = new String[LAST - FIRST + 1];
+            for (java.lang.reflect.Field f : android.R.color.class.getFields()) {
+                try {
+                    int id = f.getInt(null);
+                    if (has(id) && f.getName().startsWith("system_")) n[id - FIRST] = f.getName();
+                } catch (Exception e) {
+                    // (not an int constant)
+                }
+            }
+            sNames = n;
+        }
+        return sNames;
+    }
+
+    /** The number of a system colour by its name (system_accent1_500), as Android 12's getIdentifier finds it; 0 for another name. */
+    public static int id(String name) {
+        if (name == null || !name.startsWith("system_")) return 0;
+        String[] n = names();
+        for (int i = 0; i < n.length; i++) if (name.equals(n[i])) return FIRST + i;
+        return 0;
+    }
+
+    /** The name of a system colour's number, or null. */
+    public static String name(int id) { return has(id) ? names()[id - FIRST] : null; }
 
     /** The colour of a system colour's number, ARGB. */
     public static synchronized int color(int id) {

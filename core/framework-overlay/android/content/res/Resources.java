@@ -42,10 +42,13 @@
 //
 // And Android 12's system colours (android.R.color.system_*, 0x0106001d to 0x010600d1: megler.SystemColors), which Android 9's
 // resources do not have: Material 3 asks for them by number once SDK_INT is 31 or more, and Android 9 has colours of its own
-// under most of those numbers and nothing under some. getColor and getColorStateList give Material You's colours when the
-// app's code asks (by Context.getColor, ContextCompat, Compose's colorResource); when a resource's reference is being
-// resolved (a theme's attribute, an XML of the platform's: TypedArray, megler.ResInflate), the number means what Android 9's
-// resources mean by it, as before. And getValue gives one where Android 9 has nothing under such a number at all: Aurora
+// under most of those numbers and nothing under some. getColor, getColorStateList, getValue and so getDrawable give Material
+// You's colours when the app's code asks (by Context.getColor, ContextCompat and AndroidX's ResourcesCompat, Compose's
+// colorResource and dynamic colour schemes), getResourceEntryName their names, and getIdentifier finds them by name; an
+// app's styles, values and XML that name one (a layout's attribute, a colour state list's item: XmlBlock.Parser's
+// meglerPlatform) mean that colour; when a reference of the platform's own resources is being resolved (a theme's
+// attribute, an XML of the platform's: TypedArray, megler.ResInflate), the number means what Android 9's resources mean by
+// it, as before. And a lookup of the platform's gets one where Android 9 has nothing under such a number at all: Aurora
 // Store's first screen ended on "Resource ID #0x1060091", which is a watch's colour in Android 9.
 //
 // And the platform's preloaded drawables, sPreloadedDrawables (one LongSparseArray per layout direction) and
@@ -519,6 +522,18 @@ public class Resources {
         return false;
     }
     public void getValue(int id, TypedValue out, boolean resolveRefs) throws NotFoundException {
+        /*
+         * One of Android 12's system colours asked for by the app's code is that colour, as getColor gives it. AndroidX's
+         * ResourcesCompat.getColorStateList (ContextCompat's, AppCompatResources') reads the value first, to know whether
+         * it is a colour or a file: it was Android 9's private resource under the number -- background_holo_dark for
+         * system_accent1_500, the selector control_checkable_material for system_secondary_light, which AndroidX then
+         * inflated itself -- and a getDrawable of the number was Android 9's too.
+         */
+        if (megler.SystemColors.has(id) && !fromResources()) { systemColor(id, out); return; }
+        resolvedValue(id, out, resolveRefs);
+    }
+    /** getValue where the caller has decided what a system colour's number means (getColor, getColorStateList). */
+    private void resolvedValue(int id, TypedValue out, boolean resolveRefs) {
         if (meglerValue(id, out, resolveRefs)) return;
         if (megler.SystemColors.has(id)) { systemColor(id, out); return; }
         throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id));
@@ -648,7 +663,13 @@ public class Resources {
         if (slash >= 0) { type = n.substring(0, slash); n = n.substring(slash + 1); }
         if (type == null) return 0;
         try { return Integer.parseInt(n); } catch (NumberFormatException e) {}
-        if ("android".equals(pkg)) return sFramework.identifier("android", type, n);
+        if ("android".equals(pkg)) {
+            int id = sFramework.identifier("android", type, n);
+            // (Android 12's system colours by name, which Android 9's table has not: React Native's
+            // PlatformColor("@android:color/system_accent1_500") and its like find them so.)
+            if (id == 0 && "color".equals(type)) id = megler.SystemColors.id(n);
+            return id;
+        }
         // Megler: a loader's package first (see the top of the file)
         if (mResourcesImpl.mLoaders.length != 0) {
             int fromLoader = loaderIdentifier(pkg, type, n);
@@ -676,7 +697,13 @@ public class Resources {
         return (id >>> 24) == 0x7f && (t == sApp || t == i.mPackageTable) ? i.mAssets.meglerPackageName() : p.name;
     }
     public String getResourceTypeName(int id) { String s = table(id).typeName(id); if (s == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id)); return s; }
-    public String getResourceEntryName(int id) { String s = table(id).keyName(id, mResourcesImpl.mCfg); if (s == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id)); return s; }
+    public String getResourceEntryName(int id) {
+        // (A system colour's number asked by the app's code is that colour's name, as its value is that colour: getValue.)
+        if (megler.SystemColors.has(id) && !fromResources()) { String n = megler.SystemColors.name(id); if (n != null) return n; }
+        String s = table(id).keyName(id, mResourcesImpl.mCfg);
+        if (s == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id));
+        return s;
+    }
 
     // ---- values
     private TypedValue value(int id) { TypedValue v = new TypedValue(); getValue(id, v, true); return v; }
@@ -745,7 +772,7 @@ public class Resources {
     public int getColor(int id, Theme theme) {
         if (megler.SystemColors.has(id) && !fromResources()) return megler.SystemColors.color(id);
         TypedValue v = new TypedValue();
-        getValue(id, v, true);
+        resolvedValue(id, v, true);
         if (v.type >= TypedValue.TYPE_FIRST_INT && v.type <= TypedValue.TYPE_LAST_INT) return v.data;
         if (v.type == TypedValue.TYPE_ATTRIBUTE && theme != null) { TypedValue r = new TypedValue(); if (theme.resolveAttribute(v.data, r, true)) return r.data; }
         if (v.type == TypedValue.TYPE_STRING) return loadColorStateList(v, id, theme).getDefaultColor();
@@ -755,7 +782,7 @@ public class Resources {
     public ColorStateList getColorStateList(int id, Theme theme) {
         if (megler.SystemColors.has(id) && !fromResources()) return ColorStateList.valueOf(megler.SystemColors.color(id));
         TypedValue v = new TypedValue();
-        getValue(id, v, true);
+        resolvedValue(id, v, true);
         if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) return ColorStateList.valueOf(v.data);
         if (v.type == TypedValue.TYPE_ATTRIBUTE && theme != null) { TypedValue r = new TypedValue(); if (theme.resolveAttribute(v.data, r, true)) return r.type == TypedValue.TYPE_STRING ? loadColorStateList(r, r.resourceId, theme) : ColorStateList.valueOf(r.data); }
         return loadColorStateList(v, id, theme);
@@ -864,6 +891,7 @@ public class Resources {
         try {
             XmlBlock.Parser p = new XmlBlock(meglerFile(path, id), path).newParser();
             p.mRes = this;
+            p.meglerPlatform = (id >>> 24) == 1;
             return p;
         } catch (org.xmlpull.v1.XmlPullParserException e) { throw new NotFoundException(e.getMessage()); }
     }
@@ -1032,6 +1060,11 @@ public class Resources {
                     int i = xmlIdx[k];
                     if (xp != null) xp.getAttributeTypedValue(i, v);
                     else { v.type = TypedValue.TYPE_STRING; v.string = set.getAttributeValue(i); }
+                    // (An app's XML that names one of Android 12's system colours -- a layout's
+                    // android:background="@android:color/system_accent1_100", a colour state list's item -- means that
+                    // colour, as its styles' and values' references do (meglerBag, meglerValue); the platform's own XML
+                    // means Android 9's resource under the number.)
+                    if (xp != null && !xp.meglerPlatform && v.type == TypedValue.TYPE_REFERENCE && megler.SystemColors.has(v.data)) systemColor(v.data, v);
                     found = true;
                 }
                 if (!found && xmlStyle != null) { int i = xmlStyle.indexOf(attr); if (i >= 0) { fromBag(xmlStyle, i, v); found = true; } }

@@ -4692,6 +4692,15 @@ Megler's own look.
   seed's hue with a chroma of at least 48, accent 2 at 16, accent 3 at the hue
   plus 60 at 24, neutrals at 4 and 8. A blue accent stays blue. A plain
   CIE LCh palette turned the phone's #0000FF lavender.
+- Android 9's framework-res has private resources of its own under nearly
+  every one of those numbers (0x0106001d to 0x010600d1), so which is meant
+  depends on who asks. The app's code gets the system colour however it asks
+  (`getColor`, `getColorStateList`, `getValue`, `getDrawable`; by name
+  `getIdentifier` and `getResourceEntryName`), and so do the app's styles,
+  values and XML that name one (a layout's attribute, a colour state list's
+  item: `XmlBlock.Parser.meglerPlatform` tells the platform's XML from
+  others). References inside the platform's own resources keep Android 9's
+  meaning. The data app's `system-colors` checks both.
 - The night bit of `Configuration.uiMode` is the theme. An app's DayNight
   theme follows it.
 - Unless Android's own night mode says otherwise, as Android's Settings sets it
@@ -8302,7 +8311,16 @@ on a looper thread of its own and takes it back with `next()`.
   choice of 28 at all is taken from up to 34, whatever its type (it was done
   for fonts, styles and colours alone): such a layout names dimensions and
   drawables of `values-v31` and `drawable-v31` alone. The data app's step
-  "layout-api-level" inflates such a layout as `MainSwitchBar` does.
+  "layout-api-level" inflates such a layout as `MainSwitchBar` does. And a
+  colour or style of the app's whose choice at 34 names Android 12's system
+  colours, directly or through colours of its own, is that choice
+  (`ResTable.find`, `namesSystemColors`): those colours are Megler's
+  (`SystemColors`). Compose's Material 3 reads its dynamic schemes' palettes
+  from its style `mc3_palette`, black every colour in `values`: chosen at 28,
+  `dynamicDarkColorScheme` was black on black, and Legado showed its logo
+  alone (GitHub issue #60). Material Components' DynamicColors overlays are
+  their parent alone at 28. The data app's step "system-colors-v31" checks
+  both kinds and one whose `-v31` names no system colour.
 - `android/content/res/Resources.java`, besides: a theme attribute whose
   value names an attribute that names another with no end -- a style's item
   that names itself, as Android's `TextAppearance` does with
