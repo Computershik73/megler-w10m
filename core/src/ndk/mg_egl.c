@@ -2952,8 +2952,11 @@ static const u8 *w_get_string(u32 name)
     const u8 *s;
     if (!h_get_string) h_get_string = (const u8 *(*)(u32))angle("glGetString");
     if (!h_get_string) return NULL;
-    /* The flag device-midrange: the Moto G5 Plus's graphics processor, as Build and the system properties name its phone. */
-    if (midrange < 0) midrange = mg_flag("device-midrange") ? 1 : 0;
+    /*
+     * The flag device-midrange-gpu (with device-midrange): the Moto G5 Plus's graphics processor too. Apart, for Asphalt 9 told
+     * of an Adreno 506 made some 900 MB of 4 MB buffers as a race loaded, and ran out of addresses.
+     */
+    if (midrange < 0) midrange = mg_flag("device-midrange") && mg_flag("device-midrange-gpu") ? 1 : 0;
     if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
     if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
