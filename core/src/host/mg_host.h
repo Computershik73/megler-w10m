@@ -171,6 +171,11 @@ MG_HOSTAPI void mg_mem_set_probe(u64 (MG_HOSTCB *limit)(void), u64 (MG_HOSTCB *u
  * and ended Play Store at 877 MB, when the phone's 927 MB were gone. A test may set what it says (mg_mem_set_available_probe).
  */
 MG_HOSTAPI u64 mg_mem_available(void);
+/*
+ * The machine's physical memory in bytes (GlobalMemoryStatusEx's ullTotalPhys), 0 where the host does not say (the POSIX
+ * test hosts). What an app is told the phone has goes no higher (mg_mem_told): an app's limit can be set above it.
+ */
+MG_HOSTAPI u64 mg_mem_physical(void);
 MG_HOSTAPI void mg_mem_set_available_probe(u64 (MG_HOSTCB *available)(void));
 /* The page faults the process has taken so far, the soft and the hard together; 0 where the host does not say. */
 MG_HOSTAPI u64 mg_mem_page_faults(void);

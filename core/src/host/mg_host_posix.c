@@ -263,6 +263,7 @@ u64 mg_mem_usage(void) { return g_usage ? g_usage() : 0; }
 static u64 (*g_available_probe)(void);
 void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = available; }
 u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : 0; }
+u64 mg_mem_physical(void) { return 0; }
 
 u64 mg_mem_page_faults(void)
 {
