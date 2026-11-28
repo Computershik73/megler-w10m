@@ -1951,6 +1951,8 @@ const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void 
     if (sym_addr) *sym_addr = NULL;
     if (lib_base) *lib_base = lib ? lib->base : NULL;
     if (!lib || (const u8 *)addr < lib->base + lib->vmin || (const u8 *)addr >= lib->base + lib->vmax) return NULL;
+    /* (Its symbol table in its text, filled as touched: filled first, so that a crash report reading it does not fault again.) */
+    if (lib->text && !mg_ld_text_page_in(lib->symtab, (size_t)lib->nsyms * sizeof(ElfW(Sym)))) return NULL;
     off = (mg_addr)((const u8 *)addr - lib->base);
     for (i = 1; i < lib->nsyms; i++) {
         const ElfW(Sym) *s = &lib->symtab[i];
@@ -1962,6 +1964,7 @@ const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void 
     if (!best) return NULL;
     /* A symbol with a size only names addresses inside it. */
     if (best->st_size && off >= MG_CODE_ADDR((mg_addr)best->st_value) + best->st_size) return NULL;
+    if (lib->text && !mg_ld_text_page_in(lib->strtab + best->st_name, 256)) return NULL;
     if (sym_addr) *sym_addr = lib->base + MG_CODE_ADDR((mg_addr)best->st_value);
     return lib->strtab + best->st_name;
 }
@@ -2052,6 +2055,8 @@ int mg_ld_after_call(mg_addr lr)
         const ElfW(Phdr) *p = &lib->phdr[i];
         mg_addr lo = (mg_addr)lib->base + p->p_vaddr;
         if (p->p_type != PT_LOAD || !(p->p_flags & PF_X) || at < lo + 4 || at > lo + p->p_filesz) continue;
+        /* (Code filled as touched, ld/mg_ld_text.c: filled before it is read here, in a crash report.) */
+        if (lib->text && !mg_ld_text_page_in((const void *)(at >= lo + 8 ? at - 8 : at - 4), at >= lo + 8 ? 8 : 4)) return -1;
         if (lr & 1) {
             /* Thumb: BL or BLX, 11110... then 11x1x... or 11x0x...; or the 16-bit BLX of a register, 010001111xxxx000. */
             u16 h1 = mg_rd16((const void *)(at - 4)), h2 = mg_rd16((const void *)(at - 2));

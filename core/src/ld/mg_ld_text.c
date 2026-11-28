@@ -584,6 +584,24 @@ static bool retry_once(mg_addr page)
     return true;
 }
 
+/*
+ * The last fault the loader's part did not take at an address of a span in its list, for the report that follows it
+ * (mg_ld_text_explain): the address, page_in's answer (0 not the loader's, 2 given already, -1 not read), what the host said
+ * of the page then, whether it was a second fault running there. Words a reader cannot see half written, but for the
+ * whole, which a report made at once does not mind.
+ */
+static volatile mg_addr g_declined_at;
+static volatile i32 g_declined_r, g_declined_prot, g_declined_twice;
+
+static bool declined(mg_addr address, int r, int prot, bool twice)
+{
+    g_declined_r = r;
+    g_declined_prot = prot;
+    g_declined_twice = twice;
+    g_declined_at = address;
+    return false;
+}
+
 bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
 {
     i32 from = 0;
@@ -598,21 +616,27 @@ bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
     page = (mg_addr)(lib->base + t->tlo) + (mg_addr)pi * MG_PAGE;
     r = page_in(lib, pi);
     if (r == 1) return true;
-    if (r != 2) return false;
+    if (r != 2) return declined(address, r, -2, false);
     /* Given its access already: a race, or an access the page's own does not allow. */
-    if (write || (exec && t->prot[pi] != MG_PROT_RX)) return false;
-    if (mg_mem_page_state((const void *)page, &committed, &prot) && prot >= 0)
-        return prot == MG_PROT_RX || prot == MG_PROT_RWX || (!exec && (prot == MG_PROT_R || prot == MG_PROT_RW));
-    return retry_once(page);
+    if (write || (exec && t->prot[pi] != MG_PROT_RX)) return declined(address, r, -2, false);
+    if (mg_mem_page_state((const void *)page, &committed, &prot) && prot >= 0) {
+        if (prot == MG_PROT_RX || prot == MG_PROT_RWX || (!exec && (prot == MG_PROT_R || prot == MG_PROT_RW))) return true;
+        return declined(address, r, prot, false);
+    }
+    return retry_once(page) || declined(address, r, prot, true);
 }
 
-/* Every page of [p, p + size) in a copy's span filled and given its access, as a fault there would have it. */
-static void pages_in(const void *p, size_t size, bool app)
+/*
+ * Every page of [p, p + size) in a copy's span filled and given its access, as a fault there would have it; false where one
+ * is not readable after all (a page of no segment's, one not read, one the app has made no-access).
+ */
+static bool pages_in(const void *p, size_t size, bool app)
 {
     mg_addr a = (mg_addr)p, b = a + size;
     i32 from = 0;
     mg_lib *lib;
-    if (!size || !g_nranges) return;
+    bool ok = true;
+    if (!size || !g_nranges) return true;
     while ((lib = range_next(a, b, &from)) != NULL) {
         mg_ld_text *t = lib->text;
         mg_addr lo, hi;
@@ -623,9 +647,13 @@ static void pages_in(const void *p, size_t size, bool app)
         first = (size_t)(((a > lo ? a : lo) - lo) / MG_PAGE);
         last = (size_t)(((b < hi ? b : hi) - lo + MG_PAGE - 1) / MG_PAGE);
         for (pi = first; pi < last; pi++) {
-            if (!t->prot[pi]) continue;
+            if (!t->prot[pi]) {
+                ok = false;
+                continue;
+            }
             if (!app) {
-                if (!bit(lib->text_seen, pi)) page_in(lib, pi);
+                if (bit(lib->text_app, pi)) continue;
+                if (!bit(lib->text_seen, pi) && page_in(lib, pi) < 0) ok = false;
                 continue;
             }
             /* The app takes the page's access over: its bytes are there for it first, and its faults are its own from now on. */
@@ -637,12 +665,15 @@ static void pages_in(const void *p, size_t size, bool app)
             mg_lock_release(&t->lock);
         }
     }
+    return ok;
 }
 
 /* A file's or a socket's write is about to read an app's buffer: what of it is in a span not filled yet is filled. */
 static MG_HOSTCB void before_system_read(const void *p, size_t size) { pages_in(p, size, false); }
 
 void mg_ld_text_settle(void *p, size_t size) { pages_in(p, size, true); }
+
+bool mg_ld_text_page_in(const void *p, size_t size) { return pages_in(p, size, false); }
 
 /* A copy's pages per page of its span, whether given their access and whether the app's (a copy of a text filled as touched). */
 static bool pages_new(mg_lib *lib, mg_ld_text *t)
@@ -1145,4 +1176,75 @@ bool mg_ld_text_describe(char *out, size_t cap)
     }
     mg_lock_release(&g_texts_lock);
     return n > 0;
+}
+
+/* ------------------------------------------------------------------ a fault not taken, said */
+
+/* The copy whose span holds `a`, as the loader's list of libraries has it (not the fault handler's): NULL where none's does. */
+static mg_lib *copy_at(mg_addr a)
+{
+    mg_lib *l;
+    for (l = mg_ld_first_lib(); l; l = l->next)
+        if (l->text && a >= (mg_addr)(l->base + l->tlo) && a < (mg_addr)(l->base + l->thi)) return l;
+    return NULL;
+}
+
+/* One address's part of mg_ld_text_explain: what the list and the copy say of its page. */
+static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
+{
+    mg_lib *l = copy_at(a), *listed;
+    i32 from = 0, i, n = g_nranges;
+    size_t used = 0;
+    mg_addr lo = 0, hi = 0;
+    listed = range_next(a, a + 1, &from);
+    for (i = 0; i < n && listed; i++)
+        if (g_ranges[i].lib == listed && g_ranges[i].hi) {
+            lo = g_ranges[i].lo;
+            hi = g_ranges[i].hi;
+        }
+    if (!l && !listed) return 0;
+#define SAY(...) (used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, __VA_ARGS__), used = used < cap ? used : cap)
+    if (l) {
+        const mg_ld_text *t = l->text;
+        size_t pi = (size_t)((a - (mg_addr)(l->base + t->tlo)) / MG_PAGE);
+        bool committed = false;
+        int prot = -2;
+        bool state = mg_mem_page_state((const void *)(l->base + t->tlo + (mg_addr)pi * MG_PAGE), &committed, &prot);
+        SAY("\n  ld: %s %llx is %s+0x%llx, in the code its copies share (scope %d's copy, base %p, its span %p..%p; the text %s, %d copies, "
+            "%u KB of %u KB filled, %d pages not read)", what, (unsigned long long)a, l->name, (unsigned long long)(a - (mg_addr)l->base),
+            l->service_scope, (void *)l->base, (void *)(l->base + t->tlo), (void *)(l->base + t->thi),
+            t->demand ? "filled as touched" : "filled whole", t->users, (unsigned)(((u64)t->nfilled * MG_PAGE) >> 10),
+            (unsigned)((t->thi - t->tlo) >> 10), (int)t->failures);
+        SAY("; its page %u: access %s, %s, %s in this copy, %s by the app", (unsigned)pi,
+            t->prot[pi] == MG_PROT_RX ? "RX" : t->prot[pi] == MG_PROT_R ? "R" : "none (no segment's)",
+            !t->demand || bit(t->own, (size_t)((mg_addr)pi * MG_PAGE / G)) || (t->filled && bit(t->filled, pi)) ? "filled" : "not filled",
+            l->text_seen ? (bit(l->text_seen, pi) ? "given it" : "not given it") : "given it when mapped",
+            l->text_app && bit(l->text_app, pi) ? "taken over" : "not taken over");
+        if (state) SAY("; the host says it is %s, access %d", committed ? "committed" : "not committed", prot);
+    }
+    if (listed == l && l) SAY("; the fault handler's list has this copy there");
+    else if (listed) SAY("; the fault handler's list has %s's copy of scope %d there (%p..%p), not this one", listed->name, listed->service_scope,
+                         (void *)lo, (void *)hi);
+    else SAY("; the fault handler's list has no copy there");
+    if (g_declined_at && MG_ALIGN_DOWN(g_declined_at, (mg_addr)MG_PAGE) == MG_ALIGN_DOWN(a, (mg_addr)MG_PAGE))
+        SAY("; its last fault there not taken: %s%s", g_declined_r == 0 ? "not the loader's (no segment's page, or the app's)"
+                                                    : g_declined_r < 0 ? "its bytes could not be read or given their access"
+                                                    : g_declined_prot >= -1 ? "given its access already, which does not allow the access"
+                                                                            : "given its access already, an access its segment does not allow",
+            g_declined_twice ? " (a second fault running at it)" : "");
+#undef SAY
+    return used;
+}
+
+size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, char *out, size_t cap)
+{
+    size_t n;
+    if (!cap) return 0;
+    out[0] = 0;
+    n = explain_one("the address", address, out, cap);
+    if (pc && MG_ALIGN_DOWN(pc, (mg_addr)MG_PAGE) != MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE)) n += explain_one("the pc", pc, out + n, cap - n);
+    if (n && n + 80 < cap)
+        n += (size_t)snprintf(out + n, cap - n, "; the host said a %s, the address %s the pc", write ? "write" : exec ? "fetch" : "read",
+                              address == pc ? "is" : "is not");
+    return n < cap ? n : cap - 1;
 }

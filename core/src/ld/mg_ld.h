@@ -291,6 +291,19 @@ bool mg_ld_text_fault(mg_addr address, bool write, bool exec);
  * an unpacker), filled first where they are in a text: from then on their access is the app's, and their faults its own.
  */
 void mg_ld_text_settle(void *p, size_t size);
+/*
+ * Pages of [p, p + size) in a copy's text filled and given their access now, as a fault there would have it, for code of
+ * the core's that reads them where a fault must not happen (the fault handler's report): false where one is not readable
+ * even so (a page of no segment's, one whose bytes could not be read). True where none is in a text.
+ */
+bool mg_ld_text_page_in(const void *p, size_t size);
+/*
+ * For a fault's report: what the loader's part knows of the page of `address` (and of `pc`'s, when it is another) where
+ * either is in a copy's span or in the fault handler's list -- the copy, its scope and base, the page's access, whether
+ * filled and given its access in this copy, whether the list holds this copy there, why the last fault there was not
+ * taken. The bytes written into `out` (each part on a line of its own, starting "\n  "), 0 where neither is in a span.
+ */
+size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, char *out, size_t cap);
 /* The bytes of the libraries' reservations reserved and not committed (the gaps between and after their segments). */
 u64 mg_ld_reserved_bytes(void);
 /* Whether a thread's stack for system calls (mg_tls.c, MG_TCB_SYSCALL) lies in [base, base + size): the census of the addresses asks. */
