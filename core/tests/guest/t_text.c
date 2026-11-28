@@ -69,6 +69,30 @@ PAGE_FN void *tx_tp(void)
     return tp;
 }
 
+/*
+ * The same read across a page's end: its first half the last two bytes of one page, the rest on the next (Thumb-2's
+ * 32-bit mrc; x86's 9-byte mov, after one-byte nops, which x86's patcher walks as the code they are). The patch is made over the two at once (a branch to the island, the segment's prefix
+ * and slot in place); each page, filled as it is touched, gets its half. ARM64's instructions never straddle: tx_tp.
+ */
+#if defined(__arm__)
+__attribute__((naked, aligned(4096))) void *tx_tp_straddle(void)
+{
+    __asm__ volatile("b.w 1f\n.space 4090\n1: mrc p15, 0, r0, c13, c0, 3\nbx lr\n");
+}
+#elif defined(__x86_64__)
+__attribute__((naked, aligned(4096))) void *tx_tp_straddle(void)
+{
+    __asm__ volatile("jmp 1f\n.space 4087, 0x90\n1: mov %fs:0, %rax\nret\n");
+}
+#elif defined(__i386__)
+__attribute__((naked, aligned(4096))) void *tx_tp_straddle(void)
+{
+    __asm__ volatile("jmp 1f\n.space 4087, 0x90\n1: mov %gs:0, %eax\nret\n");
+}
+#else
+void *tx_tp_straddle(void) { return tx_tp(); }
+#endif
+
 /* getpid by a system call of the library's own, on a page of its own. */
 #if defined(__arm__)
 __attribute__((naked, aligned(4096))) int tx_getpid_svc(void)

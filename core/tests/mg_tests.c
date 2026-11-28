@@ -8046,6 +8046,7 @@ static int text_calls(mg_lib *lib)
     if (FN(lib, int (*)(int), "tx_walk")(5) != text_walk_expected(5)) bad++;
     if (FN(lib, unsigned (*)(void), "tx_table_sum")() != text_table_expected()) bad++;
     if (FN(lib, void *(*)(void), "tx_tp")() != (void *)mg_tls_thread_pointer()) bad++;
+    if (FN(lib, void *(*)(void), "tx_tp_straddle")() != (void *)mg_tls_thread_pointer()) bad++;
     if (FN(lib, int (*)(void), "tx_svc")() != 0) bad++;
 #if MG_ARCH_ARM64
     if (FN(lib, unsigned long (*)(void), "tx_ctr")() != MG_ARM64_CTR_EL0) bad++;
