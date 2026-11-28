@@ -2375,7 +2375,7 @@ static void meter_census(void)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
-    char mem[1000];
+    char mem[1200];
     mg_dvm_get_stats(&s);
     mem[0] = 0;
     if (process) {
@@ -2383,7 +2383,8 @@ static void meter_census(void)
         mg_dvm_heap_info hi;
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
         u32 caches = 0;
-        char code[160];
+        char code[160], commit[120];
+        u64 commit_private = 0, commit_shared = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
         mg_ld_text_totals(&text, &text_filled, &text_shared);
@@ -2396,10 +2397,22 @@ static void meter_census(void)
         mg_mmap_usage(&anon, &files);
         /* (And what the threads that allocate fast keep of the blocks they freed, for their next: mg_libc_mem.c, "each thread's cache".) */
         mg_g_malloc_caches(&caches, &cached);
-        snprintf(mem, sizeof(mem), "the process %u MB (the heap's blocks %u MB in %u arenas of 1 MB, %u given back so far, and large objects "
+        /*
+         * (And its commit charge as Windows counts it, where the host says it: Windows 10 Mobile has no pagefile, and what an
+         * app commits -- its own, and the sections it made, which Windows charges to it -- is what it may use.)
+         */
+        commit[0] = 0;
+        if (mg_mem_commit_charge(&commit_private, &commit_shared)) {
+            if (commit_shared != (u64)-1)
+                snprintf(commit, sizeof(commit), "commit %u MB private and %u MB of the sections it made; ", (unsigned)(commit_private >> 20),
+                         (unsigned)(commit_shared >> 20));
+            else
+                snprintf(commit, sizeof(commit), "commit %u MB private; ", (unsigned)(commit_private >> 20));
+        }
+        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
-                 "of it touched again)", (unsigned)(process >> 20),
+                 "of it touched again)", (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),

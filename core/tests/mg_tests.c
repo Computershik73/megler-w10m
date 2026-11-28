@@ -8097,6 +8097,9 @@ static void test_shared_text(const char *libdir, const char *scratch)
     u64 images0 = mg_ld_image_bytes(), images1, bytes = 0, filled = 0, shared = 0, bytes0 = 0, filled0 = 0, shared0 = 0, loaded;
     int previous, n;
     const bool demand = !(MG_ARCH_X86_64 && MG_HOST_WINDOWS);
+    /* The commit charge as Windows counts it, where the host says it: private, and of the sections the process made. */
+    u64 commit[3][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
+    bool charged = mg_mem_commit_charge(&commit[0][0], &commit[0][1]);
     mg_ld_text_totals(&bytes0, &filled0, &shared0);
     say("guest library: libt_text.so's code shared by its copies in two scopes");
     if (!file) {
@@ -8118,6 +8121,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
     CHECK(!demand || loaded < ia.bytes / 4);
     views1 = mg_views_kb();
     images1 = mg_ld_image_bytes();
+    if (charged) mg_mem_commit_charge(&commit[1][0], &commit[1][1]);
     /* The second copy loaded at once, before the first has run: most of the text not filled yet. */
     previous = mg_ld_set_scope(61);
     b = mg_ld_load("libt_text.so");
@@ -8125,6 +8129,19 @@ static void test_shared_text(const char *libdir, const char *scratch)
     CHECK(b && b != a && mg_ld_init(b));
     if (!b) goto unload;
     CHECK(mg_ld_text_info_of(b, &ib) && ib.shared && ib.users == 2 && ib.bytes == ia.bytes);
+    if (charged) {
+        /*
+         * What each copy costs of the commit Windows counts: the first its private memory and its text's section (charged
+         * whole to the process that makes it); the second its private memory alone, its views read-execute (a copy-on-write
+         * view is charged its whole size as it is mapped).
+         */
+        mg_mem_commit_charge(&commit[2][0], &commit[2][1]);
+        say("  commit charged: the first copy %d KB private and %d KB of sections, the second %d KB private and %d KB of sections",
+            (int)((i64)(commit[1][0] - commit[0][0]) / 1024), (int)((i64)(commit[1][1] - commit[0][1]) / 1024),
+            (int)((i64)(commit[2][0] - commit[1][0]) / 1024), (int)((i64)(commit[2][1] - commit[1][1]) / 1024));
+        CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 4));
+        CHECK(commit[1][1] == (u64)-1 || (i64)(commit[2][1] - commit[1][1]) < (i64)(ib.bytes / 4));
+    }
     /* The second copy's code is views of the first's text: as much address space as views, none of it its own memory. */
     say("  the text %u KB, the second copy's own %u KB of it; views %u KB more, the copy's private memory %u KB", (unsigned)(ib.bytes >> 10),
         (unsigned)(ib.own >> 10), (unsigned)(mg_views_kb() - views1), (unsigned)((mg_ld_image_bytes() - images1) >> 10));

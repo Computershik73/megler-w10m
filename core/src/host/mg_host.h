@@ -174,6 +174,12 @@ MG_HOSTAPI u64 mg_mem_available(void);
 MG_HOSTAPI void mg_mem_set_available_probe(u64 (MG_HOSTCB *available)(void));
 /* The page faults the process has taken so far, the soft and the hard together; 0 where the host does not say. */
 MG_HOSTAPI u64 mg_mem_page_faults(void);
+/*
+ * The process's commit charge as Windows counts it: its private commit, and the commit of the pagefile-backed sections it
+ * made, which Windows charges to it ((u64)-1 where the host does not say that part). False where there is none to say
+ * (POSIX, which overcommits). Windows 10 Mobile has no pagefile: what the app may commit is what it may use.
+ */
+MG_HOSTAPI bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes);
 
 /* --------------------------------------------------------------- threads */
 

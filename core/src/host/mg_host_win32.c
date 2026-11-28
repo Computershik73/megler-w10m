@@ -770,6 +770,43 @@ u64 mg_mem_page_faults(void)
     return vm.page_faults;
 }
 
+/*
+ * The process's commit charge as Windows counts it (ProcessVmCounters again, VM_COUNTERS_EX2): its private commit
+ * (PrivateUsage), and the commit of the pagefile-backed sections it made, charged to it (SharedCommitUsage: a 200 MB
+ * section, +200 MB as it is made, on Windows 11). An older Windows that has no EX2 says the first alone: the second
+ * (u64)-1.
+ */
+bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
+{
+    struct {
+        SIZE_T peak_virtual, virtual_size;
+        ULONG page_faults;
+        SIZE_T peak_working_set, working_set, quota_peak_paged, quota_paged, quota_peak_nonpaged, quota_nonpaged, pagefile, peak_pagefile;
+        SIZE_T private_usage;
+        SIZE_T private_working_set;
+        ULONGLONG shared_commit;
+    } vm;
+    if (!g_query_process_tried) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_query_process = ntdll ? (query_process_fn)(void *)GetProcAddress(ntdll, "NtQueryInformationProcess") : NULL;
+        g_query_process_tried = 1;
+    }
+    if (!g_query_process) return false;
+    memset(&vm, 0, sizeof(vm));
+    if (g_query_process(GetCurrentProcess(), 3, &vm, (ULONG)sizeof(vm), NULL) >= 0) {
+        *private_bytes = vm.private_usage;
+        *shared_bytes = vm.shared_commit;
+        return true;
+    }
+    /* (VM_COUNTERS_EX: up to PrivateUsage.) */
+    if (g_query_process(GetCurrentProcess(), 3, &vm, (ULONG)((u8 *)&vm.private_working_set - (u8 *)&vm), NULL) >= 0) {
+        *private_bytes = vm.private_usage;
+        *shared_bytes = (u64)-1;
+        return true;
+    }
+    return false;
+}
+
 /* --------------------------------------------------------------- threads */
 
 struct mg_thread {
