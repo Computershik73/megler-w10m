@@ -1820,6 +1820,8 @@ static int g_mprotect(void *addr, size_t len, int prot);
 static void *over_image(u8 *p, size_t size, size_t len, int prot, int flags, int fd, u64 offset)
 {
     size_t got = 0;
+    /* (Pages of its code shared with its copies, or not filled yet, ld/mg_ld_text.c: the app's from now on, a copy of their own as written.) */
+    mg_ld_text_settle(p, size);
     if (!mg_mem_commit(p, size, MG_PROT_RW) || !mg_mem_protect(p, size, MG_PROT_RW)) {
         mg_set_errno(GE_NOMEM);
         return G_MAP_FAILED;
@@ -2765,7 +2767,14 @@ static int g_mprotect(void *addr, size_t len, int prot)
     mg_lock_acquire(&g_region_lock);
     owned = region_of(p) != NULL;
     mg_lock_release(&g_region_lock);
-    if (!owned) owned = mg_ld_is_guest_code((mg_addr)p);
+    if (!owned) {
+        owned = mg_ld_is_guest_code((mg_addr)p);
+        /*
+         * A library's own pages (an inline hook's, an unpacker's): what of them is in a text its copies share, or filled as
+         * touched (ld/mg_ld_text.c), is filled now and the app's from now on; written, a page becomes a copy of its own.
+         */
+        if (owned) mg_ld_text_settle(p, size);
+    }
     mg_trace("mprotect(%p, %u, prot %d)%s", addr, (unsigned)len, prot, owned ? "" : " -- not the app's memory, left alone");
     if (!owned) {
         /* An inline hook may target a bionic export implemented in the host

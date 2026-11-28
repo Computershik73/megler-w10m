@@ -8054,11 +8054,32 @@ static int text_calls(mg_lib *lib)
     return bad;
 }
 
+/* A thread of test_shared_text's that waits for the others and then runs a copy's code at once with them: its first touches. */
+typedef struct text_racer {
+    mg_lib *lib;
+    volatile i32 *ready, *go;
+    int k, bad;
+} text_racer;
+
+static MG_HOSTCB void text_race(void *arg)
+{
+    text_racer *r = (text_racer *)arg;
+    int i;
+    mg_atomic_add(r->ready, 1);
+    while (!mg_atomic_add(r->go, 0)) { }
+    for (i = 0; i < 3; i++) {
+        if (FN(r->lib, int (*)(int), "tx_walk")(r->k + i) != text_walk_expected(r->k + i)) r->bad++;
+        if (FN(r->lib, unsigned (*)(void), "tx_table_sum")() != text_table_expected()) r->bad++;
+    }
+}
+
 /*
  * A library's code shared between its copies in two scopes (ld/mg_ld_text.c): the first copy makes a text of its code and
- * read-only data; the second maps the text's views, its own committed memory only what is not in them, and runs (calls
- * across 96 pages, 128 KB of read-only data, its thread-pointer read, system call, CTR_EL0 read and PLT patched as the
- * first copy's); each copy's end gives back its views, and the text goes with the last.
+ * read-only data, filled as touched where the host allows it (not x86_64 Windows: the red zone); the second maps the
+ * text's views, its own committed memory only what is not in them, and runs (calls across 96 pages, 128 KB of read-only
+ * data, its thread-pointer read, system call, CTR_EL0 read and PLT patched as the first copy's) on the pages the first
+ * filled; each copy's end gives back its views, and the text goes with the last. Then a third copy, of a text of its own
+ * again, run by eight threads at once from its first touch.
  */
 static void test_shared_text(const char *libdir, const char *scratch)
 {
@@ -8071,8 +8092,10 @@ static void test_shared_text(const char *libdir, const char *scratch)
     mg_lib *a = NULL, *b = NULL, *libs[8];
     mg_ld_text_info ia, ib;
     u32 views0 = mg_views_kb(), views1;
-    u64 images0 = mg_ld_image_bytes(), images1, bytes = 0, filled = 0, shared = 0;
+    u64 images0 = mg_ld_image_bytes(), images1, bytes = 0, filled = 0, shared = 0, bytes0 = 0, filled0 = 0, shared0 = 0, loaded;
     int previous, n;
+    const bool demand = !(MG_ARCH_X86_64 && MG_HOST_WINDOWS);
+    mg_ld_text_totals(&bytes0, &filled0, &shared0);
     say("guest library: libt_text.so's code shared by its copies in two scopes");
     if (!file) {
         say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
@@ -8087,8 +8110,15 @@ static void test_shared_text(const char *libdir, const char *scratch)
     mg_ld_set_scope(previous);
     CHECK(a && mg_ld_init(a));
     if (!a) goto out;
-    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60);
+    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60 && ia.demand == demand);
+    /* Loaded and its constructors run: of its pages only what relocation and the symbol tables touched is filled. */
+    loaded = ia.filled;
+    CHECK(!demand || loaded < ia.bytes / 4);
     CHECK_INT(text_calls(a), 0);
+    CHECK(mg_ld_text_info_of(a, &ia));
+    say("  the first copy's text %u KB%s: %u KB of it filled as loaded, %u KB once run", (unsigned)(ia.bytes >> 10),
+        demand ? ", filled as touched" : ", filled whole", (unsigned)(loaded >> 10), (unsigned)(ia.filled >> 10));
+    CHECK(!demand || ia.filled >= loaded + 96 * MG_PAGE);
     views1 = mg_views_kb();
     images1 = mg_ld_image_bytes();
     previous = mg_ld_set_scope(61);
@@ -8107,6 +8137,8 @@ static void test_shared_text(const char *libdir, const char *scratch)
     CHECK(shared >= ib.bytes);
     CHECK_INT(text_calls(b), 0);
     CHECK_INT(text_calls(a), 0);
+    /* The second copy ran on what the first filled: nothing more was read. */
+    CHECK(mg_ld_text_info_of(b, &ib) && ib.filled == ia.filled);
     /* The second copy's end: its views and reservations given back, the text kept for the first. */
     n = mg_ld_unload_scope(61, libs, 8);
     CHECK_INT(n, 1);
@@ -8120,6 +8152,51 @@ unload:
     mg_ld_release_unloaded(libs, n);
     CHECK_INT((int)mg_views_kb(), (int)views0);
     CHECK(mg_ld_image_bytes() == images0);
+    /* The text went with its last copy: its section and its pages. */
+    mg_ld_text_totals(&bytes, &filled, &shared);
+    CHECK(bytes == bytes0 && filled == filled0 && shared == shared0);
+    /* A copy of a text of its own again, nothing of it filled, run by eight threads at once: their first touches meet. */
+    {
+        enum { RACERS = 8 };
+        text_racer r[RACERS];
+        mg_thread *th[RACERS];
+        volatile i32 ready = 0, go = 0;
+        mg_lib *c;
+        int i, bad = 0;
+        CHECK(mg_ld_add_service_apk(apk, 62));
+        previous = mg_ld_set_scope(62);
+        c = mg_ld_load("libt_text.so");
+        mg_ld_set_scope(previous);
+        CHECK(c && mg_ld_init(c) && mg_ld_text_info_of(c, &ia) && !ia.shared && ia.users == 1);
+        if (c) {
+            for (i = 0; i < RACERS; i++) {
+                r[i].lib = c;
+                r[i].ready = &ready;
+                r[i].go = &go;
+                r[i].k = i * 7;
+                r[i].bad = 0;
+                th[i] = mg_thread_start(text_race, &r[i], 256u * 1024u, "text-racer");
+                CHECK(th[i] != NULL);
+            }
+            while (mg_atomic_add(&ready, 0) < RACERS) mg_thread_yield();
+            mg_atomic_xchg(&go, 1);
+            for (i = 0; i < RACERS; i++) {
+                if (th[i]) mg_thread_join(th[i]);
+                bad += r[i].bad;
+            }
+            CHECK(mg_ld_text_info_of(c, &ia));
+            say("  a third copy, a text of its own run by %d threads at once from its first touch: %d wrong results, %u KB filled",
+                RACERS, bad, (unsigned)(ia.filled >> 10));
+            CHECK_INT(bad, 0);
+            CHECK_INT(text_calls(c), 0);
+            n = mg_ld_unload_scope(62, libs, 8);
+            CHECK_INT(n, 1);
+            mg_ld_release_unloaded(libs, n);
+        }
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+    }
 out:
     mg_path_remove(apk, NULL);
     free(file);

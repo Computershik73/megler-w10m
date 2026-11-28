@@ -87,6 +87,23 @@ struct mg_ld_text {
     u8 *prot, *own;
     mg_section *sec;
     int users, first_scope;
+    bool keyed;                 /* known by its file and CRC-32: another copy may find it */
+    /*
+     * Filled as touched: the file its pages are read from again (its own handle, from where the library's bytes begin in
+     * it), which of them the section holds, the lock a fill and a copy's page given its access are made under (never one
+     * of the loader's), the writable view fills go through (a granule kept mapped), what could not be read.
+     */
+    bool demand;
+    mg_file *file;
+    u64 file_at;
+    u8 *filled;
+    size_t nfilled;
+    mg_lock lock;
+    u8 *win;
+    void *win_base;
+    u64 win_off;
+    size_t win_size;
+    volatile i32 failures;
 };
 
 static mg_lock g_texts_lock = MG_LOCK_INIT;
@@ -101,6 +118,91 @@ static bool private_wanted(void)
 
 static bool bit(const u8 *bits, size_t i) { return (bits[i >> 3] >> (i & 7)) & 1; }
 static void bit_set(u8 *bits, size_t i) { bits[i >> 3] |= (u8)(1u << (i & 7)); }
+
+/*
+ * Whether a text may be filled as touched, beside its library's being one that can be read again: not under the flag
+ * ld-no-demand; not on x86_64 Windows, where a fault's records are laid right below rsp, over the 128 bytes of System V's
+ * red zone that a leaf function of the app's keeps its locals in (its fault on a page of code or data not filled yet would
+ * have overwritten them); not for a library of Go's, whose goroutines run on stacks of a few kilobytes that a fault's
+ * records do not fit below (Windows lays them there; host/mg_host_win32.c, mg_core.c). Those are filled whole when made.
+ */
+static volatile i32 g_no_demand = -1;
+static const char *demand_refused(const mg_lib *lib)
+{
+    if (g_no_demand < 0) g_no_demand = mg_flag("ld-no-demand") ? 1 : 0;
+    if (g_no_demand > 0) return "the flag ld-no-demand";
+    if (MG_ARCH_X86_64 && MG_HOST_WINDOWS) return "x86_64 Windows lays a fault's records over the red zone";
+    if (mg_ld_lib_is_go(lib)) return "a library of Go's, whose goroutines' stacks a fault's records do not fit below";
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ where the texts are */
+
+/*
+ * The spans of the copies of texts filled as touched, for the fault handler: read with no lock (a thread may fault anywhere,
+ * holding anything), written under g_ranges_lock -- an entry's library and low end before its high end, and taken out high
+ * end first, so that a reader never sees half of one.
+ */
+enum { RANGES = 1024 };
+static struct {
+    volatile mg_addr lo, hi;
+    mg_lib *volatile lib;
+} g_ranges[RANGES];
+static volatile i32 g_nranges;
+static mg_lock g_ranges_lock = MG_LOCK_INIT;
+
+static bool range_add(mg_lib *lib)
+{
+    i32 n, i;
+    bool ok = false;
+    mg_lock_acquire(&g_ranges_lock);
+    n = g_nranges;
+    for (i = 0; i < n && g_ranges[i].hi; i++) { }
+    if (i < RANGES) {
+        g_ranges[i].lib = lib;
+        g_ranges[i].lo = (mg_addr)(lib->base + lib->tlo);
+        mg_atomic_add(&g_nranges, 0);      /* (a full barrier) */
+        g_ranges[i].hi = (mg_addr)(lib->base + lib->thi);
+        if (i == n) mg_atomic_add(&g_nranges, 1);
+        ok = true;
+    }
+    mg_lock_release(&g_ranges_lock);
+    return ok;
+}
+
+static void range_remove(mg_lib *lib)
+{
+    i32 n, i;
+    mg_lock_acquire(&g_ranges_lock);
+    n = g_nranges;
+    for (i = 0; i < n; i++)
+        if (g_ranges[i].lib == lib && g_ranges[i].hi) {
+            g_ranges[i].hi = 0;
+            mg_atomic_add(&g_nranges, 0);  /* (a full barrier) */
+            g_ranges[i].lo = 0;
+            g_ranges[i].lib = NULL;
+        }
+    mg_lock_release(&g_ranges_lock);
+}
+
+/* The next copy from entry *from on whose span meets [a, b); NULL past the last. */
+static mg_lib *range_next(mg_addr a, mg_addr b, i32 *from)
+{
+    i32 n = g_nranges, i;
+    for (i = *from; i < n; i++) {
+        mg_addr lo = g_ranges[i].lo, hi = g_ranges[i].hi;
+        if (hi && a < hi && b > lo) {
+            mg_lib *lib = g_ranges[i].lib;
+            *from = i + 1;
+            if (lib && g_ranges[i].hi == hi) return lib;
+        }
+    }
+    *from = n;
+    return NULL;
+}
+
+static bool pages_new(mg_lib *lib, mg_ld_text *t);
+static void pages_drop(mg_lib *lib);
 
 /* ------------------------------------------------------------------ the span */
 
@@ -137,7 +239,7 @@ static mg_ld_text *text_find_locked(const char *name, const lib_source *src, u32
 {
     mg_ld_text *t;
     for (t = g_texts; t; t = t->next)
-        if (t->users > 0 && t->crc == src->crc && t->file_size == src->size && t->env == env && !strcmp(t->name, name) &&
+        if (t->users > 0 && t->keyed && t->crc == src->crc && t->file_size == src->size && t->env == env && !strcmp(t->name, name) &&
             !strcmp(t->path, src->path) && t->vmin == lib->vmin && t->vmax == lib->vmax && t->tlo == lib->tlo && t->thi == lib->thi &&
             t->map_size == map_size && t->below == below && t->isl == isl)
             return t;
@@ -158,14 +260,18 @@ mg_ld_text *mg_ld_text_find(mg_lib *lib, const lib_source *src, size_t map_size,
 bool mg_ld_text_wanted(mg_lib *lib, const lib_source *src)
 {
     (void)lib;
-    /* (Known by its file and CRC-32, so that another copy can find it; and where views of a section run code.) */
-    return src->keyed && src->path && !private_wanted() && mg_section_code_views();
+    /* (Known by its file and CRC-32, so that another copy can find it, or one that can be read again, to be filled as touched;
+       and where views of a section run code.) */
+    return (src->keyed || src->refill) && src->path && !private_wanted() && mg_section_code_views();
 }
 
 static void text_free(mg_ld_text *t)
 {
     if (!t) return;
+    if (t->win) mg_section_unmap(t->win_base, t->win_size);
+    if (t->file) mg_file_close(t->file);
     if (t->sec) mg_section_close(t->sec);
+    free(t->filled);
     free(t->name);
     free(t->path);
     free(t->segs);
@@ -245,23 +351,34 @@ undo:
 
 /*
  * Every page of the span its access, a run at a time: what the first copy's segments have (read-only data R, code RX) --
- * the views' pages and the copy's own granules alike. Pages of no segment stay no-access.
+ * the views' pages and the copy's own granules alike; of a text filled as touched, the pages the section has already
+ * and the copy's own granules (the rest are given theirs as they are touched). Pages of no segment stay no-access.
  */
+static bool ready(const mg_ld_text *t, size_t i) { return !t->demand || bit(t->own, (size_t)((mg_addr)i * MG_PAGE / G)) || bit(t->filled, i); }
+
 static bool protect_span(mg_lib *lib, mg_ld_text *t)
 {
     size_t i = 0;
     bool ok = true;
+    if (t->demand) mg_lock_acquire(&t->lock);
     while (i < t->pages) {
-        size_t e = i + 1;
+        size_t e = i + 1, k;
         u8 prot = t->prot[i];
-        while (e < t->pages && t->prot[e] == prot) e++;
-        if (prot) {
+        bool on = prot && ready(t, i);
+        while (e < t->pages && t->prot[e] == prot && (prot && ready(t, e)) == on) e++;
+        if (on) {
             u8 *p = lib->base + t->tlo + i * MG_PAGE;
-            if (!mg_mem_protect(p, (e - i) * MG_PAGE, prot)) ok = false;
-            else if (prot == MG_PROT_RX) mg_icache_flush(p, (e - i) * MG_PAGE);
+            if (!mg_mem_protect(p, (e - i) * MG_PAGE, prot)) {
+                ok = false;
+            } else {
+                if (prot == MG_PROT_RX) mg_icache_flush(p, (e - i) * MG_PAGE);
+                if (lib->text_seen)
+                    for (k = i; k < e; k++) bit_set(lib->text_seen, k);
+            }
         }
         i = e;
     }
+    if (t->demand) mg_lock_release(&t->lock);
     return ok;
 }
 
@@ -285,7 +402,14 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
         if (mg_mem_reserve_at(rest, (size_t)(map + map_size - rest)) != rest || !part_add(lib, rest, (size_t)(map + map_size - rest), false))
             goto again;
         /* (A copy of another's: its pages get their access once its granules of its own are filled, mg_ld_text_fill_own.) */
-        if (t) lib->text = t;
+        if (t) {
+            if (t->demand && (!pages_new(lib, t) || !range_add(lib))) {
+                pages_drop(lib);
+                parts_drop(lib, 0);
+                break;
+            }
+            lib->text = t;
+        }
         return map;
     again:
         parts_drop(lib, 0);
@@ -349,6 +473,177 @@ static bool read_span(const mg_ld_text *t, const lib_source *src, mg_addr va, u8
         if (b > a && !mg_ld_src_read(src, s->offset + (a - s->vaddr), dst + (a - va), (size_t)(b - a))) return false;
     }
     return true;
+}
+
+/* ------------------------------------------------------------------ filled as touched */
+
+enum { WINDOW = 64 * 1024 };
+
+/* The section's bytes at `off` of the span, through the writable view kept of the granule they are in (the text's lock held). */
+static u8 *window(mg_ld_text *t, u64 off)
+{
+    u64 at = off & ~(u64)(WINDOW - 1), span = t->thi - t->tlo;
+    if (!t->win || t->win_off != at) {
+        size_t size = span - at < WINDOW ? (size_t)(span - at) : WINDOW;
+        if (t->win) mg_section_unmap(t->win_base, t->win_size);
+        t->win = (u8 *)mg_section_map(t->sec, at, size, true, &t->win_base);
+        t->win_off = at;
+        t->win_size = size;
+        if (!t->win) return NULL;
+    }
+    return t->win + (off - at);
+}
+
+/*
+ * Page `pi` of the span into the section (the text's lock held): the file's bytes read again, zero where no segment has
+ * any (a page of the section no one has written is zero), the patch's over them. Nothing here touches the library's own
+ * pages, takes a lock of the loader's or says anything: a thread faults here holding whatever it holds.
+ */
+static bool fill_page(mg_ld_text *t, size_t pi)
+{
+    mg_addr va = t->tlo + (mg_addr)pi * MG_PAGE;
+    u8 *dst = window(t, (u64)pi * MG_PAGE);
+    int i;
+    if (!dst) return false;
+    for (i = 0; i < t->nsegs; i++) {
+        const text_seg *s = &t->segs[i];
+        mg_addr a = s->vaddr > va ? s->vaddr : va, b = s->vaddr + s->filesz < va + MG_PAGE ? s->vaddr + s->filesz : va + MG_PAGE;
+        int err = 0;
+        if (b > a && mg_file_pread(t->file, dst + (a - va), (size_t)(b - a), t->file_at + s->offset + (a - s->vaddr), &err) != (i64)(b - a))
+            return false;
+    }
+    apply_edits(t, va, dst, MG_PAGE, 0);
+    bit_set(t->filled, pi);
+    t->nfilled++;
+    return true;
+}
+
+/*
+ * Page `pi` of a copy's span given its access, filled first where the section has it not: 1 given now, 2 given already
+ * (by another thread, meanwhile), 0 not the loader's (a page of no segment's; one the app has taken over), -1 when its
+ * bytes could not be read.
+ */
+static int page_in(mg_lib *lib, size_t pi)
+{
+    mg_ld_text *t = lib->text;
+    u8 prot = t->prot[pi], *page = lib->base + t->tlo + (mg_addr)pi * MG_PAGE;
+    int r;
+    if (!prot) return 0;
+    mg_lock_acquire(&t->lock);
+    if (bit(lib->text_app, pi)) {
+        r = 0;
+    } else if (bit(lib->text_seen, pi)) {
+        r = 2;
+    } else if (!bit(t->filled, pi) && !fill_page(t, pi)) {
+        r = -1;
+    } else if (!mg_mem_protect(page, MG_PAGE, prot)) {
+        r = -1;
+    } else {
+        if (prot == MG_PROT_RX) mg_icache_flush(page, MG_PAGE);
+        bit_set(lib->text_seen, pi);
+        r = 1;
+    }
+    mg_lock_release(&t->lock);
+    if (r < 0) mg_atomic_add(&t->failures, 1);
+    return r;
+}
+
+/*
+ * A thread that faults again on a page another thread gave its access meanwhile goes on and tries again; one that faults
+ * twice running at the same page is not such a race (a write to code, a jump into data, where the host does not say a
+ * page's access): the fault is not the loader's. A word per thread, hashed by its number: a slot two threads share costs
+ * at most a try more.
+ */
+static volatile mg_addr g_retry[64][2];
+
+static bool retry_once(mg_addr page)
+{
+    u32 me = mg_thread_self_id();
+    volatile mg_addr *slot = g_retry[me & 63];
+    if (slot[0] == (mg_addr)me && slot[1] == page) {
+        slot[1] = 0;
+        return false;
+    }
+    slot[0] = (mg_addr)me;
+    slot[1] = page;
+    return true;
+}
+
+bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
+{
+    i32 from = 0;
+    mg_lib *lib = g_nranges ? range_next(address, address + 1, &from) : NULL;
+    mg_ld_text *t;
+    size_t pi;
+    mg_addr page;
+    bool committed = false;
+    int r, prot = -2;
+    if (!lib || !(t = lib->text)) return false;
+    pi = (size_t)((address - (mg_addr)(lib->base + t->tlo)) / MG_PAGE);
+    page = (mg_addr)(lib->base + t->tlo) + (mg_addr)pi * MG_PAGE;
+    r = page_in(lib, pi);
+    if (r == 1) return true;
+    if (r != 2) return false;
+    /* Given its access already: a race, or an access the page's own does not allow. */
+    if (write || (exec && t->prot[pi] != MG_PROT_RX)) return false;
+    if (mg_mem_page_state((const void *)page, &committed, &prot) && prot >= 0)
+        return prot == MG_PROT_RX || prot == MG_PROT_RWX || (!exec && (prot == MG_PROT_R || prot == MG_PROT_RW));
+    return retry_once(page);
+}
+
+/* Every page of [p, p + size) in a copy's span filled and given its access, as a fault there would have it. */
+static void pages_in(const void *p, size_t size, bool app)
+{
+    mg_addr a = (mg_addr)p, b = a + size;
+    i32 from = 0;
+    mg_lib *lib;
+    if (!size || !g_nranges) return;
+    while ((lib = range_next(a, b, &from)) != NULL) {
+        mg_ld_text *t = lib->text;
+        mg_addr lo, hi;
+        size_t first, last, pi;
+        if (!t) continue;
+        lo = (mg_addr)(lib->base + t->tlo);
+        hi = (mg_addr)(lib->base + t->thi);
+        first = (size_t)(((a > lo ? a : lo) - lo) / MG_PAGE);
+        last = (size_t)(((b < hi ? b : hi) - lo + MG_PAGE - 1) / MG_PAGE);
+        for (pi = first; pi < last; pi++) {
+            if (!t->prot[pi]) continue;
+            if (!app) {
+                if (!bit(lib->text_seen, pi)) page_in(lib, pi);
+                continue;
+            }
+            /* The app takes the page's access over: its bytes are there for it first, and its faults are its own from now on. */
+            mg_lock_acquire(&t->lock);
+            if (!bit(lib->text_seen, pi) && !bit(lib->text_app, pi) && (bit(t->filled, pi) || fill_page(t, pi)) &&
+                mg_mem_protect(lib->base + t->tlo + (mg_addr)pi * MG_PAGE, MG_PAGE, t->prot[pi]))
+                bit_set(lib->text_seen, pi);
+            bit_set(lib->text_app, pi);
+            mg_lock_release(&t->lock);
+        }
+    }
+}
+
+/* A file's or a socket's write is about to read an app's buffer: what of it is in a span not filled yet is filled. */
+static MG_HOSTCB void before_system_read(const void *p, size_t size) { pages_in(p, size, false); }
+
+void mg_ld_text_settle(void *p, size_t size) { pages_in(p, size, true); }
+
+/* A copy's pages per page of its span, whether given their access and whether the app's (a copy of a text filled as touched). */
+static bool pages_new(mg_lib *lib, mg_ld_text *t)
+{
+    lib->text_seen = (u8 *)calloc(t->pages / 8 + 1, 1);
+    lib->text_app = (u8 *)calloc(t->pages / 8 + 1, 1);
+    return lib->text_seen && lib->text_app;
+}
+
+/* And its place in the fault handler's list gone with them (before its views go). */
+static void pages_drop(mg_lib *lib)
+{
+    range_remove(lib);
+    free(lib->text_seen);
+    free(lib->text_app);
+    lib->text_seen = lib->text_app = NULL;
 }
 
 bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src)
@@ -488,6 +783,7 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
     t->name = mg_strdup(lib->name);
     t->path = mg_strdup(src->path);
     t->crc = src->crc;
+    t->keyed = src->keyed;
     t->file_size = src->size;
     t->env = mg_patch_env(lib);
     t->vmin = lib->vmin;
@@ -580,13 +876,23 @@ static bool section_write(mg_ld_text *t, u64 off, const u8 *from, size_t n)
     return true;
 }
 
+static void own_free(u8 **own_bytes, size_t n)
+{
+    size_t g;
+    if (!own_bytes) return;
+    for (g = 0; g < n; g++) free(own_bytes[g]);
+    free(own_bytes);
+}
+
 bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
 {
+    static volatile i32 hooked;
     mg_ld_text *t;
     u8 *span = lib->base + lib->tlo, **own_bytes = NULL;
     size_t size = (size_t)(lib->thi - lib->tlo), g;
     mg_svc_site *s;
-    int i;
+    const char *eager = NULL;
+    int i, err = 0;
     bool pristine = false;
     /* Patched where it is, before it is relocated (relocation writes nothing into its code, and the patch reads nothing relocation writes). */
     for (i = 0; i < lib->phnum; i++) {
@@ -601,11 +907,30 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     for (s = lib->svc_sites; s; s = s->next)
         if (s->watched) pristine = true;
     if (pristine || textrel(lib) || lib->abs_cap == (u32)-1) return true;
+    /* Filled as touched where it can be read again and nothing refuses it; else filled whole, and only worth it shared. */
+    eager = !src->refill ? "its library cannot be read again (deflated in its APK)" : demand_refused(lib);
+    if (eager && !src->keyed) return true;
     t = text_record(lib, src, map_size, below, isl);
     if (!t) return true;
     t->sec = mg_section_create(size);
-    if (!t->sec || !section_write(t, 0, span, size)) {
+    if (!eager) {
+        t->file = mg_file_open(src->path, MG_O_READ, &err);
+        t->file_at = src->file ? 0 : src->at;
+        t->filled = (u8 *)calloc(t->pages / 8 + 1, 1);
+        mg_lock_init(&t->lock);
+        if (!t->file || !t->filled || !pages_new(lib, t) || !range_add(lib)) eager = "its file could not be opened again";
+        else t->demand = true;
+        if (eager) {
+            pages_drop(lib);
+            if (!src->keyed) {
+                text_free(t);
+                return true;
+            }
+        }
+    }
+    if (!t->sec || (!t->demand && !section_write(t, 0, span, size))) {
         mg_warn("ld: %s: no section for its code (%u KB): a private copy of it", lib->name, (unsigned)(size >> 10));
+        if (t->demand) pages_drop(lib);
         text_free(t);
         return true;
     }
@@ -620,46 +945,49 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     }
     for (i = 0; i < lib->nparts && lib->parts[i].at != span; i++) { }
     if (i == lib->nparts) {
+        own_free(own_bytes, t->granules);
+        if (t->demand) pages_drop(lib);
         text_free(t);
-        free(own_bytes);
         return true;
     }
+    lib->text = t;
     mg_mem_release(span, size);
     lib->parts[i] = lib->parts[--lib->nparts];
     if (!map_span(lib, t, span)) {
         /* Taken meanwhile: its span again as its own, the patched bytes from the file and the edits, if it can still be had. */
+        lib->text = NULL;
+        if (t->demand) pages_drop(lib);
         mg_warn("ld: %s: the views of its code could not be put where its copy was: a private copy of it", lib->name);
         if (mg_mem_reserve_at(span, size) != span || !part_add(lib, span, size, false) || !mg_mem_commit(span, size, MG_PROT_RW) ||
             !read_span(t, src, t->tlo, span, size)) {
             mg_err("ld: %s: its code's addresses were taken by another allocation as it was being loaded", lib->name);
-            if (own_bytes)
-                for (g = 0; g < t->granules; g++) free(own_bytes[g]);
-            free(own_bytes);
+            own_free(own_bytes, t->granules);
             text_free(t);
             return false;
         }
         apply_edits(t, t->tlo, span, size, 0);
-        if (own_bytes)
-            for (g = 0; g < t->granules; g++) free(own_bytes[g]);
-        free(own_bytes);
+        own_free(own_bytes, t->granules);
         text_free(t);
         return true;
     }
-    for (g = 0; own_bytes && g < t->granules; g++) {
-        if (!own_bytes[g]) continue;
-        memcpy(span + g * G, own_bytes[g], G);
-        free(own_bytes[g]);
-    }
-    free(own_bytes);
+    for (g = 0; own_bytes && g < t->granules; g++)
+        if (own_bytes[g]) memcpy(span + g * G, own_bytes[g], G);
+    own_free(own_bytes, t->granules);
     t->users = 1;
-    lib->text = t;
+    lib->text_made = true;
     protect_span(lib, t);
     mg_lock_acquire(&g_texts_lock);
     t->next = g_texts;
     g_texts = t;
     mg_lock_release(&g_texts_lock);
-    mg_info("ld: %s: %u KB of its code and read-only data in a section its copies in other scopes share%s", lib->name, (unsigned)(size >> 10),
-            mg_ld_text_span_committed(lib) ? " (some granules with addresses of each copy's own are private)" : "");
+    if (t->demand && !hooked && !mg_atomic_xchg(&hooked, 1)) mg_mem_set_before_system_read(before_system_read);
+    if (t->demand)
+        mg_info("ld: %s: %u KB of its code and read-only data in a section%s, filled as it is touched%s", lib->name, (unsigned)(size >> 10),
+                t->keyed ? " its copies in other scopes share" : "",
+                mg_ld_text_span_committed(lib) ? " (granules with addresses of each copy's own are private)" : "");
+    else
+        mg_info("ld: %s: %u KB of its code and read-only data in a section its copies in other scopes share, filled whole (%s)%s", lib->name,
+                (unsigned)(size >> 10), eager, mg_ld_text_span_committed(lib) ? " (granules with addresses of each copy's own are private)" : "");
     return true;
 }
 
@@ -702,9 +1030,9 @@ void mg_ld_text_clone(mg_lib *lib)
     lib->stats = t->stats;
     lib->patch_stats = t->stats;
     lib->patched = true;
-    mg_info("ld: %s: %u KB of text shared with scope %d's copy, %u KB of it its own", lib->name,
+    mg_info("ld: %s: %u KB of text shared with scope %d's copy (%u KB of it filled so far), %u KB its own", lib->name,
             (unsigned)((t->thi - t->tlo - mg_ld_text_span_committed(lib)) >> 10), t->first_scope,
-            (unsigned)(mg_ld_text_span_committed(lib) >> 10));
+            (unsigned)((t->demand ? (u64)t->nfilled * MG_PAGE : (u64)(t->thi - t->tlo)) >> 10), (unsigned)(mg_ld_text_span_committed(lib) >> 10));
 }
 
 /* ------------------------------------------------------------------ the end */
@@ -712,6 +1040,7 @@ void mg_ld_text_clone(mg_lib *lib)
 void mg_ld_text_release(mg_lib *lib)
 {
     mg_ld_text *t = lib->text;
+    if (lib->text_seen) pages_drop(lib);
     parts_drop(lib, 0);
     free(lib->parts);
     lib->parts = NULL;
@@ -741,8 +1070,9 @@ bool mg_ld_text_info_of(const mg_lib *lib, mg_ld_text_info *out)
     out->own = mg_ld_text_span_committed(lib);
     out->users = t->users;
     out->first_scope = t->first_scope;
-    out->shared = t->base0 != (mg_addr)lib->base;
-    out->filled = out->bytes;
+    out->shared = !lib->text_made;
+    out->demand = t->demand;
+    out->filled = t->demand ? (u64)t->nfilled * MG_PAGE : out->bytes;
     return true;
 }
 
@@ -754,8 +1084,36 @@ void mg_ld_text_totals(u64 *bytes, u64 *filled, u64 *shared)
     for (t = g_texts; t; t = t->next) {
         u64 span = t->thi - t->tlo;
         *bytes += span;
-        *filled += span;
+        *filled += t->demand ? (u64)t->nfilled * MG_PAGE : span;
         if (t->users > 1) *shared += (u64)(t->users - 1) * span;
     }
     mg_lock_release(&g_texts_lock);
+}
+
+bool mg_ld_text_describe(char *out, size_t cap)
+{
+    enum { MOST = 8 };
+    const mg_ld_text *best[MOST];
+    mg_ld_text *t;
+    size_t n = 0, used = 0, i, k;
+    out[0] = 0;
+    mg_lock_acquire(&g_texts_lock);
+    for (t = g_texts; t; t = t->next) {
+        u64 span = t->thi - t->tlo;
+        for (i = 0; i < n && best[i]->thi - best[i]->tlo >= span; i++) { }
+        if (i >= MOST) continue;
+        if (n < MOST) n++;
+        for (k = n - 1; k > i; k--) best[k] = best[k - 1];
+        best[i] = t;
+    }
+    for (i = 0; i < n && used + 80 < cap; i++) {
+        const mg_ld_text *b = best[i];
+        u64 span = b->thi - b->tlo, filled = b->demand ? (u64)b->nfilled * MG_PAGE : span;
+        used += (size_t)snprintf(out + used, cap - used, "%s%s %u KB of %u KB filled%s, %d cop%s", i ? "; " : "", b->name,
+                                 (unsigned)(filled >> 10), (unsigned)(span >> 10), b->demand ? " as touched" : "", b->users,
+                                 b->users == 1 ? "y" : "ies");
+        if (b->failures) used += (size_t)snprintf(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
+    }
+    mg_lock_release(&g_texts_lock);
+    return n > 0;
 }

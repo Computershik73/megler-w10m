@@ -134,6 +134,7 @@ struct mg_lib {
      * copy (seen) and whether the app has taken that over (app: mprotect, an mmap over it).
      */
     mg_ld_text *text;
+    bool text_made;            /* the copy that made its text (the others map it) */
     mg_addr tlo, thi;
     mg_ld_part *parts;
     int nparts;

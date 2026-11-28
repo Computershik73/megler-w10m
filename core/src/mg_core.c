@@ -286,6 +286,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     const void *sym_addr = NULL, *base = NULL;
     char report[4000];
     mg_addr pc = f->regs ? MG_CODE_ADDR(f->regs[MG_REG_PC]) : 0;
+    /*
+     * A page of a library's code or read-only data not filled yet, or not given its access in this copy yet (ld/mg_ld_text.c):
+     * filled and given it, and the access made again -- whoever made it, guest code, the core or Windows' code in the process.
+     * First, before anything here that takes a lock or says something: the thread may hold anything.
+     */
+    if (f->kind == MG_FAULT_ACCESS && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
 #if MG_ARCH_ARM64 && MG_HOST_WINDOWS
     if (f->regs && pc && mg_ld_is_guest_code(pc)) stack_room_said(f, pc);
 #endif

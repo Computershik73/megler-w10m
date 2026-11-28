@@ -278,6 +278,19 @@ typedef struct mg_ld_text_info {
 bool mg_ld_text_info_of(const mg_lib *lib, mg_ld_text_info *out);
 /* Over every library's text: the bytes of their spans, of them filled, and what the copies beyond each text's first did not take. */
 void mg_ld_text_totals(u64 *bytes, u64 *filled, u64 *shared);
+/* The texts, the largest first, as many as `cap` has room for: "libchrome.so 61 of 217 MB filled, 3 copies; ...". False for none. */
+bool mg_ld_text_describe(char *out, size_t cap);
+/*
+ * The fault handler's part (mg_core.c): a fault at `address` in a page of a library's text not filled yet, or not given
+ * its access in this copy yet, filled and given it -- true, and the thread tries the access again. False for any other.
+ * Takes no lock of the loader's: the text's own, which nothing holds while it faults.
+ */
+bool mg_ld_text_fault(mg_addr address, bool write, bool exec);
+/*
+ * Pages of [p, p + size) that the app is about to give an access of its own (mprotect, an mmap over them: an inline hook,
+ * an unpacker), filled first where they are in a text: from then on their access is the app's, and their faults its own.
+ */
+void mg_ld_text_settle(void *p, size_t size);
 /* The bytes of the libraries' reservations reserved and not committed (the gaps between and after their segments). */
 u64 mg_ld_reserved_bytes(void);
 /* Whether a thread's stack for system calls (mg_tls.c, MG_TCB_SYSCALL) lies in [base, base + size): the census of the addresses asks. */
