@@ -1459,16 +1459,31 @@ static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int m
  * pbuffer is simply its own; so here ANGLE's device holds each pbuffer's mutex from the moment it is made, and lets go of it
  * only while the shell copies a frame out of it (drivers/mg_java_gl.c). With key 0 throughout: whoever has it next takes it.
  */
+static void turn_begin(void);
+static void turn_end(void);
+static void turn_forget(EGLDisplay d);
+static void turn_made_current(EGLDisplay d, EGLContext ctx);
+
+/*
+ * In the display's turn (turn_begin, below): a keyed mutex is one of ANGLE's device's textures', and the device may be
+ * drawing for another thread at that moment. The WebView's functor lets go of its pbuffer's mutex and takes it back from
+ * its own code, outside any call of EGL's or OpenGL ES's (drivers/mg_java_webview.c, wv_draw).
+ */
 bool mg_egl_keyed_mutex(void *mutex, bool acquire)
 {
     typedef unsigned (*fn_keyed)(void *, int);
+    bool ok;
     if (!mutex) return false;
+    turn_begin();
     /* (The tests' stand-in for ANGLE has mutexes of its own: the seam is its "function" by this name.) */
     if (g_provider) {
         fn_keyed f = (fn_keyed)g_provider("meglerKeyedMutexANGLE");
-        return f && f(mutex, acquire ? 1 : 0);
+        ok = f && f(mutex, acquire ? 1 : 0);
+    } else {
+        ok = mg_host_keyed_mutex(mutex, acquire, acquire ? 1000 : 0);
     }
-    return mg_host_keyed_mutex(mutex, acquire, acquire ? 1000 : 0);
+    turn_end();
+    return ok;
 }
 
 /*
@@ -1480,7 +1495,15 @@ bool mg_egl_keyed_mutex(void *mutex, bool acquire)
  * unbound between -- had its first frame, and after the shell's first copy only its clears, which name their target
  * (ClearRenderTargetView), while every draw went nowhere. Unciv showed its clear colour alone (issue #26), DevilutionX black
  * (#41), as soon as the shell composed their windows; composed here the mutex is never let go of, and they drew. The
- * thread's surfaces and turns as Megler keeps them are as they were: ANGLE alone is told, with its own eglMakeCurrent.
+ * thread's surfaces as Megler keeps them are as they were: ANGLE alone is told, with its own eglMakeCurrent.
+ *
+ * And all of it in the display's turn, the turns told that ANGLE last had this context current. A make-current resets
+ * the state manager that the display's contexts share (StateManager11::onMakeCurrent: its program, vertex array and
+ * framebuffer forgotten) and leaves only the context made current to set them again. The WebView's functor takes its
+ * pbuffer's mutex back from its own code, in no turn: on the Lumia 950 XL (0.1.0.815) its render thread made its context
+ * current so while Chromium's GPU thread drew in its own turn, the turns still took that thread's context for ANGLE's
+ * last, and its next glDrawRangeElements read the state manager's program through a null pointer
+ * (StateManager11::updateState), in Play Store's Google sign-in.
  */
 bool mg_egl_keyed_mutex_back(void *mutex)
 {
@@ -1492,16 +1515,24 @@ bool mg_egl_keyed_mutex_back(void *mutex)
     EGLDisplay d;
     EGLContext ctx;
     EGLSurface draw, read;
-    const bool held = mg_egl_keyed_mutex(mutex, true);
-    if (!make || !surface || !context || !display) return held;
-    ctx = context();
-    d = display();
-    if (!ctx || !d) return held;
-    draw = surface(EGL_DRAW);
-    read = surface(EGL_READ);
-    if (!make(d, NULL, NULL, NULL) || !make(d, draw, read, ctx))
-        mg_note_once("egl: the context could not be made current again after the shell's copy (EGL error 0x%x): its next frame may go nowhere",
-                     (unsigned)(A(fn_get_error, "eglGetError") ? A(fn_get_error, "eglGetError")() : 0));
+    bool held;
+    turn_begin();
+    held = mg_egl_keyed_mutex(mutex, true);
+    ctx = make && surface && context && display ? context() : NULL;
+    d = ctx ? display() : NULL;
+    if (ctx && d) {
+        draw = surface(EGL_DRAW);
+        read = surface(EGL_READ);
+        if (make(d, NULL, NULL, NULL) && make(d, draw, read, ctx)) {
+            turn_made_current(d, ctx);
+        } else {
+            /* (Whatever ANGLE has current now, the thread's next call makes its own current again.) */
+            turn_forget(d);
+            mg_note_once("egl: the context could not be made current again after the shell's copy (EGL error 0x%x): its next frame may go nowhere",
+                         (unsigned)(A(fn_get_error, "eglGetError") ? A(fn_get_error, "eglGetError")() : 0));
+        }
+    }
+    turn_end();
     return held;
 }
 
@@ -2508,6 +2539,9 @@ static void turn_bound(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContex
  * ANGLE's state manager through a null pointer (StateManager11::updateState, package 569; mg_gl_tests.c, test_turns_destroy).
  */
 static void turn_forget(EGLDisplay d) { turn_of(d)->last = NULL; }
+
+/* A make-current of the layer's own, in the calling thread's turn: ANGLE last had `ctx` current on that display. */
+static void turn_made_current(EGLDisplay d, EGLContext ctx) { turn_of(d)->last = ctx; }
 
 /* After a lent job: ANGLE last had the job's context current, and this thread goes on in its turn with its own. */
 static void turn_back(void)

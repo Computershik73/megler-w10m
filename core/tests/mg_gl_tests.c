@@ -2127,6 +2127,96 @@ static void test_turns_destroy(void)
 }
 
 /*
+ * A thread whose pbuffer's keyed mutex is let go of and taken back from the layer's own code, in no call of EGL's or OpenGL
+ * ES's -- as the WebView's functor hands its frames to the shell (drivers/mg_java_webview.c, wv_draw) -- while another
+ * thread draws: taking it back makes the thread's context current again inside ANGLE, and the turns are to know it
+ * (mg_egl.c, mg_egl_keyed_mutex_back), or the drawing thread draws on with the other's context ANGLE's last: Chromium's GPU
+ * thread's glDrawRangeElements read ANGLE's state manager through a null pointer (0.1.0.815, Play Store's sign-in on the
+ * Lumia 950 XL). None of the drawing thread's clears is of a context ANGLE did not have current.
+ */
+static MG_HOSTCB void turn_handing(void *p)
+{
+    typedef void *(*pbuffer_fn)(void *, void *, const int *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    static const int size[] = { 0x3057, 4, 0x3056, 4, 0x3038 };
+    turn_side *s = (turn_side *)p;
+    pbuffer_fn pbuffer = (pbuffer_fn)mg_egl_host("eglCreatePbufferSurface");
+    destroy_fn destroy_surface = (destroy_fn)mg_egl_host("eglDestroySurface");
+    make_fn make = (make_fn)mg_egl_host("eglMakeCurrent");
+    void *pb = pbuffer ? pbuffer(s->d, NULL, size) : NULL, *mutex = pb ? mg_egl_surface_mutex(s->d, pb) : NULL;
+    int i;
+    if (!mutex || !destroy_surface || !make || !make(s->d, pb, pb, s->ctx)) {
+        mg_atomic_xchg(&s->ready, -1);
+        mg_atomic_xchg(&s->done, 1);
+        return;
+    }
+    mg_atomic_xchg(&s->ready, 1);
+    while (!g_turn_go) mg_sleep_ns(100000ull);
+    for (i = 0; i < 40; i++) {
+        if (mg_egl_keyed_mutex(mutex, false) && mg_egl_keyed_mutex_back(mutex)) s->clears++;
+        mg_sleep_ns(300000ull);
+    }
+    make(s->d, NULL, NULL, NULL);
+    destroy_surface(s->d, pb);
+    mg_atomic_xchg(&s->done, 1);
+}
+
+static void test_turns_keyed_back(void)
+{
+#if MG_GUEST_CODE
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    destroy_fn destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    turn_side a, b;
+    mg_thread *ta, *tb;
+    mg_gl_standin_stats before, after;
+    int major = 0, minor = 0, tries;
+    void *d;
+    say("Turns: a pbuffer's keyed mutex taken back in no call while another thread draws");
+    CHECK(get_display && initialize && create && destroy);
+    if (!get_display || !initialize || !create || !destroy) return;
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    a.d = b.d = d;
+    a.ctx = create(d, NULL, NULL, es2);
+    b.ctx = create(d, NULL, NULL, es2);
+    CHECK(a.ctx && b.ctx);
+    if (!a.ctx || !b.ctx) return;
+    g_turn_go = 0;
+    mg_gl_standin_set_dwell(50000ull);
+    ta = mg_thread_start(turn_clearing, &a, 1u << 20, "turn-draw");
+    for (tries = 0; tries < 500 && !a.ready; tries++) mg_sleep_ns(2000000ull);
+    tb = mg_thread_start(turn_handing, &b, 1u << 20, "turn-hand");
+    CHECK(ta && tb);
+    for (tries = 0; tries < 500 && (!a.ready || !b.ready); tries++) mg_sleep_ns(2000000ull);
+    CHECK(a.ready == 1 && b.ready == 1);
+    mg_gl_standin_stats_get(&before);
+    mg_atomic_xchg(&g_turn_go, 1);
+    if (ta) mg_thread_join(ta);
+    if (tb) mg_thread_join(tb);
+    mg_gl_standin_set_dwell(0);
+    mg_gl_standin_stats_get(&after);
+    CHECK(a.done && b.done && a.clears == 200 && b.clears == 40);
+    CHECK(after.stale == before.stale && after.overlaps == before.overlaps);
+    say("  200 clears while a keyed mutex was let go of and taken back 40 times: %d of a context ANGLE did not have current, %d overlapping",
+        (int)(after.stale - before.stale), (int)(after.overlaps - before.overlaps));
+    destroy(d, a.ctx);
+    destroy(d, b.ctx);
+#else
+    say("(Turns: no thunks in a build whose convention is not Android's, nothing is checked here)");
+#endif
+}
+
+/*
  * The turns go round (mg_egl.c, turn_lock): one thread clears 600 times without a pause while another clears for as long as
  * the first does. The display's lock is no queue -- the first takes it again before the second, woken, runs -- and HERE
  * WeGo's map drew so while Flutter's raster thread waited with the app's whole interface (package 681). A thread whose
@@ -2586,6 +2676,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_doomed();
     test_turns();
     test_turns_destroy();
+    test_turns_keyed_back();
     test_turns_fair();
     test_calls();
     test_buffers();
