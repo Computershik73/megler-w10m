@@ -671,7 +671,13 @@ ANGLE's functions. This layer adds the display, the window, and the float adapte
   HERE WeGo's map's render thread and Flutter's raster thread (the app's whole
   interface) shared the display so. Tested under qemu (`mg_gl_tests.c`,
   `test_turns_fair`; the natives app's stack, a call of another thread's going on
-  while a frame is handed over).
+  while a frame is handed over). The layer's own calls of ANGLE take the turn
+  too, and a make-current of its own tells the turns whose context ANGLE has
+  current: every make-current resets the state manager the display's contexts
+  share. Up to package 815 the WebView's functor took its pbuffer's keyed mutex
+  back after the shell's copy (`mg_egl_keyed_mutex_back`) in no turn, and
+  Chromium's GPU thread drew on with no program in ANGLE's state manager (Play
+  Store's sign-in, Lumia 950 XL; `test_turns_keyed_back`).
 - The app's window is an `ANativeWindow`; its window surface is a pbuffer over a
   texture the shell provides, on ANGLE's own Direct3D device. `eglSwapBuffers` hands
   the finished frame to the shell, which copies it to its swap chain's back buffer
