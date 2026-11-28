@@ -648,12 +648,24 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   the app takes over (`mprotect` of its library's pages, an `mmap` over them:
   `mg_ld_text_settle`) is filled first, and from then on its access and its
   faults are the app's; written, it becomes a copy of its own.
-- **Commit.** A text's section is committed whole when it is made (one charge
-  for every copy); its pages take memory only as they are filled. A section
-  reserved instead (`SEC_RESERVE`) would show a page committed through the
-  writable view in every view at once, before it is filled -- and a view's
-  pages cannot be made no-access before they are committed (tried on Windows
-  11): another thread would read it half written.
+- **Commit.** Windows 10 Mobile has no pagefile, and what an app commits is
+  what it may use. A text's section is committed whole when it is made, and
+  charged to the process that makes it (its "shared commit": a 200 MB section,
+  +200 MB at once, on Windows 11) -- once for every copy; its pages take
+  memory only as they are filled. The copies' views are mapped read and
+  execute, which is charged nothing: a copy-on-write view
+  (`PAGE_EXECUTE_WRITECOPY`) is charged its whole size to the process as it is
+  mapped, and given back only as its pages are made no-access or read-only. A
+  page an app makes writable is made copy-on-write then, a page at a time
+  (the host keeps which views are texts': `copy_view`). A section reserved
+  instead (`SEC_RESERVE`) would charge only what is filled, but it is not safe
+  without placeholders, which Windows 10 Mobile 1703 does not have: a page
+  committed through the writable view shows in every view at once, before it
+  is filled, a view's pages cannot be made no-access before they are
+  committed, and a view mapped no-access cannot be given access later (all
+  three tried on Windows 11) -- another thread would read the page half
+  written. The memory line says the commit as Windows counts it: "commit N MB
+  private and M MB of the sections it made".
 - **What is said.** The first copy: "ld: libX.so: N KB of its code and read-only
   data in a section its copies in other scopes share, filled as it is
   touched"; another copy: "N KB of text shared with scope S's copy (M KB of it

@@ -406,6 +406,42 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
  * no-access at once: the loader's library code shared between copies (ld/mg_ld_text.c). A page the copy writes becomes its
  * own, as Linux's MAP_PRIVATE has it; the other views and the section keep theirs.
  */
+/*
+ * The views mg_section_map_private made, by their base: a page of one that is asked writable becomes a copy of its own
+ * (copy_view). Looked at only where a protection was refused; up to COPY_VIEWS of them, a lock of the host's own.
+ */
+enum { COPY_VIEWS = 4096 };
+static void *g_copy_views[COPY_VIEWS];
+static int g_ncopy_views;
+static SRWLOCK g_copy_views_lock = SRWLOCK_INIT;
+
+static bool copy_view_known(void *base)
+{
+    int i;
+    bool found = false;
+    AcquireSRWLockShared(&g_copy_views_lock);
+    for (i = 0; i < g_ncopy_views && !found; i++) found = g_copy_views[i] == base;
+    ReleaseSRWLockShared(&g_copy_views_lock);
+    return found;
+}
+
+static void copy_view_note(void *base, bool on)
+{
+    int i;
+    AcquireSRWLockExclusive(&g_copy_views_lock);
+    for (i = 0; i < g_ncopy_views && g_copy_views[i] != base; i++) { }
+    if (on && i == g_ncopy_views && g_ncopy_views < COPY_VIEWS) g_copy_views[g_ncopy_views++] = base;
+    else if (!on && i < g_ncopy_views) g_copy_views[i] = g_copy_views[--g_ncopy_views];
+    ReleaseSRWLockExclusive(&g_copy_views_lock);
+}
+
+/*
+ * Mapped read and execute, not copy-on-write: Windows charges a copy-on-write view's whole size to the process's commit
+ * as it is mapped (a 200 MB one, +200 MB at once on Windows 11), where read-execute is charged nothing -- its pages are the
+ * section's, whose commit was charged once, to whoever made it. A page asked writable later (an app's hook) is made
+ * copy-on-write then, a page at a time (copy_view): Windows takes PAGE_WRITECOPY on such a view's page, and a page so
+ * written is a copy of its own, the section's left as it was.
+ */
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     PVOID base = at;
@@ -414,11 +450,12 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     if (!s || !size || !at || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF) || !nt_map_view()) return NULL;
     off.QuadPart = (LONGLONG)offset;
     /* (2: ViewUnmap, the view not handed to a child process.) */
-    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, PAGE_EXECUTE_WRITECOPY) < 0) return NULL;
+    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, PAGE_EXECUTE_READ) < 0) return NULL;
     if (base != at || !vprotect(at, size, PAGE_NOACCESS)) {
         UnmapViewOfFile(base);
         return NULL;
     }
+    copy_view_note(at, true);
     views_count(size, 1);
     return at;
 }
@@ -489,6 +526,7 @@ bool mg_section_code_views(void)
 void mg_section_unmap(void *base, size_t size)
 {
     if (!base) return;
+    if (g_ncopy_views) copy_view_note(base, false);
     UnmapViewOfFile(base);
     views_count(size, -1);
 }
@@ -545,7 +583,7 @@ static bool copy_view(void *p, size_t size)
     if (!size || VirtualQuery(p, &a, sizeof(a)) != sizeof(a) || VirtualQuery((u8 *)p + size - 1, &b, sizeof(b)) != sizeof(b)) return false;
     kind = a.AllocationProtect & 0xFF;
     return a.Type == MEM_MAPPED && a.State == MEM_COMMIT && a.AllocationBase == b.AllocationBase &&
-           (kind == PAGE_WRITECOPY || kind == PAGE_EXECUTE_WRITECOPY);
+           (kind == PAGE_WRITECOPY || kind == PAGE_EXECUTE_WRITECOPY || copy_view_known(a.AllocationBase));
 }
 
 static DWORD copy_prot(int prot) { return prot == MG_PROT_RW ? PAGE_WRITECOPY : prot == MG_PROT_RWX ? PAGE_EXECUTE_WRITECOPY : prot_of(prot); }
