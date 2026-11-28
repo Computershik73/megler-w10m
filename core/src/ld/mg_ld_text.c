@@ -155,6 +155,8 @@ static bool range_add(mg_lib *lib)
 {
     i32 n, i;
     bool ok = false;
+    /* (Only at its own address: a span listed before the copy's base is known would be listed from 0.) */
+    if (!lib->base) return false;
     mg_lock_acquire(&g_ranges_lock);
     n = g_nranges;
     for (i = 0; i < n && g_ranges[i].hi; i++) { }
@@ -416,8 +418,15 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
             goto again;
         if (mg_mem_reserve_at(rest, (size_t)(map + map_size - rest)) != rest || !part_add(lib, rest, (size_t)(map + map_size - rest), false))
             goto again;
-        /* (A copy of another's: its pages get their access once its granules of its own are filled, mg_ld_text_fill_own.) */
+        /*
+         * (A copy of another's: its pages get their access once its granules of its own are filled, mg_ld_text_fill_own.)
+         * Its span goes into the fault handler's list at its own address: the base is set here, before range_add reads it
+         * -- map_library sets the same once this returns. It went in at the base's NULL before, [tlo, thi) from 0: a
+         * renderer's copy of Edge's libchrome.so (0.1.0.819) ended at its first touch of a page the browser's copy had not
+         * filled, a fault no copy's span in the list held, and the report's own read of that code faulted again.
+         */
         if (t) {
+            lib->base = base;
             if (t->demand && (!pages_new(lib, t) || !range_add(lib))) {
                 pages_drop(lib);
                 parts_drop(lib, 0);
