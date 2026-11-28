@@ -23,7 +23,14 @@ MSVC's ARM64 C runtime and C++ library have, so no C++ exception could be
 dispatched there (0.1.0.813 ended at its first). `tools/build-appx.sh arm64`
 rewrites the staged Megler.exe and ANGLE's DLLs with
 `tools/arm64-unwind-1703.py`: the Snapdragon 808 and 810 are ARMv8.0, where
-`pacibsp` and `autibsp` are NOPs, and the tool describes them as nops.
+`pacibsp` and `autibsp` are NOPs, and the tool describes them as nops. That
+kernel also does not emulate a user-mode read of `CurrentEL`, which MSVC's C
+runtime makes to check for the LSE atomics (`_InterlockedDetectSupport`), so
+the first outlined interlocked call ended the process (0.1.0.814: AIDA64 in
+ANGLE's `libGLESv2.dll`). The tool makes each such `mrs Xt, CurrentEL`
+`movz Xt, #0`, the value user mode (EL0) reads on every Windows, and stops
+the build at any other read of a register user mode may not read, unless it
+is in the code that test now skips (`ID_AA64ISAR0_EL1`).
 
 ## The core as an ELF
 
