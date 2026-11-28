@@ -264,6 +264,20 @@ typedef struct mg_ld_stats {
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */
 u64 mg_ld_image_bytes(void);
+/*
+ * A library's code and read-only data in a section its copies in other scopes share (ld/mg_ld_text.c): whether this copy
+ * is another's (shared) or the one that made it; how many copies map it and the scope of the first; the bytes of the span
+ * it holds, of them filled so far, and of the copy's span its own (granules with addresses of its own, 32-bit ARM's).
+ * False for a private copy, as every library had before.
+ */
+typedef struct mg_ld_text_info {
+    bool shared, demand;
+    int users, first_scope;
+    u64 bytes, filled, own;
+} mg_ld_text_info;
+bool mg_ld_text_info_of(const mg_lib *lib, mg_ld_text_info *out);
+/* Over every library's text: the bytes of their spans, of them filled, and what the copies beyond each text's first did not take. */
+void mg_ld_text_totals(u64 *bytes, u64 *filled, u64 *shared);
 /* The bytes of the libraries' reservations reserved and not committed (the gaps between and after their segments). */
 u64 mg_ld_reserved_bytes(void);
 /* Whether a thread's stack for system calls (mg_tls.c, MG_TCB_SYSCALL) lies in [base, base + size): the census of the addresses asks. */

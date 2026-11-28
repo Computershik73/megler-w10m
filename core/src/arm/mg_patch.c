@@ -243,6 +243,10 @@ static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
     mg_wr32(piece + 8 + n, 0xE51FF004u);        /* ldr pc, [pc, #-4] */
     mg_wr32(piece + 12 + n, (u32)(mg_addr)site + 8);
     a32_far_jump(site, piece);
+    /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
+    mg_patch_abs(lib, piece + 12 + n);
+    if (n == 8) mg_patch_abs(lib, piece + 24);
+    mg_patch_abs(lib, site + 4);
     lib->stats.far_sites++;
     return true;
 }
@@ -352,6 +356,9 @@ static void patch_plt(mg_lib *lib, u8 *seg, size_t size)
         mg_wr32(th + 8, (u32)slot);
         mg_wr32(p, 0xE51FF004u);       /* ldr pc, [pc, #-4] */
         mg_wr32(p + 4, (u32)(mg_addr)th | 1u);
+        /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
+        mg_patch_abs(lib, th + 8);
+        mg_patch_abs(lib, p + 4);
         lib->stats.plt_entries++;
         off += 8;
     }
@@ -467,6 +474,10 @@ static bool lead_out_svc_far(mg_lib *lib, u8 *at, void *entry)
     mg_wr32(piece + 44, (u32)(mg_addr)entry);
     if (!record_svc_site(lib, piece + 16, false)) return false;
     a32_far_jump(at, piece);
+    /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c. The entry is the core's, one for all.) */
+    mg_patch_abs(lib, piece + 28 + n);
+    if (n == 8) mg_patch_abs(lib, piece + 48);
+    mg_patch_abs(lib, at + 4);
     lib->stats.svc_sites++;
     lib->stats.svc_led_out++;
     lib->stats.far_sites++;
@@ -961,6 +972,15 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
                 "it ends the process", lib->name, (unsigned)patched);
     /* Every guest thread, this one first, which is about to run the library's init functions. */
     if (svc || tp) mg_gthreads_arm_breakpoints();
+}
+
+/* What the patch of a library depends on beside its bytes (ld/mg_ld_text.c: copies share it only where it is the same). */
+u32 mg_patch_env(const mg_lib *lib)
+{
+    char flag[96];
+    if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
+    snprintf(flag, sizeof(flag), "no-plt-rewrite-%s", lib->name);
+    return (g_trap_svc > 0 ? 1u : 0u) | (g_far_only ? 2u : 0u) | (mg_flag("no-plt-rewrite") || mg_flag(flag) ? 4u : 0u);
 }
 
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)

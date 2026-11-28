@@ -8023,6 +8023,110 @@ out:
     free(basic_path);
 }
 
+/* What libt_text.so's tx_walk(x) comes to (guest/t_text.c): 96 functions numbered 0..7, 10..17, ... 110..117, each the next's times 3 plus its number. */
+static int text_walk_expected(int x)
+{
+    unsigned r = (unsigned)(x + 95);
+    int k;
+    for (k = 94; k >= 0; k--) r = r * 3u + (unsigned)((k / 8) * 10 + k % 8);
+    return (int)r;
+}
+
+static unsigned text_table_expected(void)
+{
+    unsigned s = 0, i;
+    for (i = 0; i < 32768; i++) s += (i + 7u) * (i & 7u);
+    return s;
+}
+
+/* libt_text.so's functions in one copy, each what it must come to; how many came to something else. */
+static int text_calls(mg_lib *lib)
+{
+    int bad = 0;
+    if (FN(lib, int (*)(int), "tx_walk")(5) != text_walk_expected(5)) bad++;
+    if (FN(lib, unsigned (*)(void), "tx_table_sum")() != text_table_expected()) bad++;
+    if (FN(lib, void *(*)(void), "tx_tp")() != (void *)mg_tls_thread_pointer()) bad++;
+    if (FN(lib, int (*)(void), "tx_svc")() != 0) bad++;
+#if MG_ARCH_ARM64
+    if (FN(lib, unsigned long (*)(void), "tx_ctr")() != MG_ARM64_CTR_EL0) bad++;
+#endif
+    if (FN(lib, int (*)(const char *), "tx_strlen")("hello") != 6) bad++;
+    return bad;
+}
+
+/*
+ * A library's code shared between its copies in two scopes (ld/mg_ld_text.c): the first copy makes a text of its code and
+ * read-only data; the second maps the text's views, its own committed memory only what is not in them, and runs (calls
+ * across 96 pages, 128 KB of read-only data, its thread-pointer read, system call, CTR_EL0 read and PLT patched as the
+ * first copy's); each copy's end gives back its views, and the text goes with the last.
+ */
+static void test_shared_text(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/text.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    mg_lib *a = NULL, *b = NULL, *libs[8];
+    mg_ld_text_info ia, ib;
+    u32 views0 = mg_views_kb(), views1;
+    u64 images0 = mg_ld_image_bytes(), images1, bytes = 0, filled = 0, shared = 0;
+    int previous, n;
+    say("guest library: libt_text.so's code shared by its copies in two scopes");
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        goto out;
+    }
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(stored_apk(apk, names, data, sizes, 1));
+    CHECK(mg_ld_add_service_apk(apk, 60) && mg_ld_add_service_apk(apk, 61));
+    previous = mg_ld_set_scope(60);
+    a = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    CHECK(a && mg_ld_init(a));
+    if (!a) goto out;
+    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60);
+    CHECK_INT(text_calls(a), 0);
+    views1 = mg_views_kb();
+    images1 = mg_ld_image_bytes();
+    previous = mg_ld_set_scope(61);
+    b = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    CHECK(b && b != a && mg_ld_init(b));
+    if (!b) goto unload;
+    CHECK(mg_ld_text_info_of(b, &ib) && ib.shared && ib.users == 2 && ib.bytes == ia.bytes);
+    /* The second copy's code is views of the first's text: as much address space as views, none of it its own memory. */
+    say("  the text %u KB, the second copy's own %u KB of it; views %u KB more, the copy's private memory %u KB", (unsigned)(ib.bytes >> 10),
+        (unsigned)(ib.own >> 10), (unsigned)(mg_views_kb() - views1), (unsigned)((mg_ld_image_bytes() - images1) >> 10));
+    CHECK(ib.bytes >= 256 * 1024 && ib.own < ib.bytes / 2);
+    CHECK(mg_views_kb() - views1 >= (u32)((ib.bytes - ib.own) >> 10));
+    CHECK(mg_ld_image_bytes() - images1 < ib.bytes / 4);
+    mg_ld_text_totals(&bytes, &filled, &shared);
+    CHECK(shared >= ib.bytes);
+    CHECK_INT(text_calls(b), 0);
+    CHECK_INT(text_calls(a), 0);
+    /* The second copy's end: its views and reservations given back, the text kept for the first. */
+    n = mg_ld_unload_scope(61, libs, 8);
+    CHECK_INT(n, 1);
+    mg_ld_release_unloaded(libs, n);
+    CHECK_INT((int)mg_views_kb(), (int)views1);
+    CHECK(mg_ld_text_info_of(a, &ia) && ia.users == 1);
+    CHECK_INT(text_calls(a), 0);
+unload:
+    n = mg_ld_unload_scope(60, libs, 8);
+    CHECK_INT(n, 1);
+    mg_ld_release_unloaded(libs, n);
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    CHECK(mg_ld_image_bytes() == images0);
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -8076,6 +8180,7 @@ static void test_guest(const char *libdir, const char *scratch)
         (void)before;
 #endif
         test_process_copies(libdir, scratch, dep);
+        test_shared_text(libdir, scratch);
         test_tls_places_again();
     }
 

@@ -33,6 +33,8 @@
 #                      armeabi-v7a: direct ARM EABI system calls (t_svc.c), Thumb and ARM; arm64-v8a: libt_svc.so and
 #                      libt_svc_diag.so, svc 0 led out to the core, and left traps by the flag trap-svc
 #   libt_aaudio.so     AAudio looked up by name
+#   libt_text.so       code and read-only data of many pages, shared by its copies in two scopes and filled as they are
+#                      touched (t_text.c): 96 functions a page each, 128 KB of read-only data, patched sites far into it
 #   libt_go.so         one of Go's by its build ID note: a goroutine's stack in its heap given back with madvise by
 #                      number, and the reservations Go's runtime makes for its heap as it starts (t_go.c); on x86, whose
 #                      own system calls (int 0x80) are not led out to the core, only the reservations are tried
@@ -139,6 +141,9 @@ if [ "$ABI" = armeabi-v7a ]; then
   # library of Go's larger than a branch reaches.
   "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_go_far.so -o "$(w "$OUT/libt_go_far.so")" "$(w "$SRC/t_go.c")" "${SYS[@]}"
 fi
+# Code and read-only data of many pages, which copies in two scopes share and whose pages are filled as they are touched
+# (ld/mg_ld_text.c): a call through 96 functions a page each, 128 KB of read-only data, patched sites far into its code.
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_text.so -o "$(w "$OUT/libt_text.so")" "$(w "$SRC/t_text.c")" "${SYS[@]}"
 # Imports nothing provides, which the loader names as it loads them: a few, and more than its line has room for.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_unres.so -o "$(w "$OUT/libt_unres.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DMANY -Wl,-soname,libt_unres_many.so -o "$(w "$OUT/libt_unres_many.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"

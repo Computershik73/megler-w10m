@@ -643,6 +643,14 @@ static void patch_range(mg_lib *lib, u8 *lo, u8 *hi, bool have, u32 where, u32 o
     }
 }
 
+/* What the patch of a library depends on beside its bytes (ld/mg_ld_text.c: copies share it only where it is the same). */
+u32 mg_patch_env(const mg_lib *lib)
+{
+    (void)lib;
+    if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
+    return g_trap_svc > 0 ? 1u : 0u;
+}
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
     u32 where = 0, offset = 0, svc = 0, failed = 0, led = lib->stats.svc_led_out, x18 = lib->stats.x18_writes, ctr = lib->stats.ctr_reads,
