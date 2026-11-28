@@ -232,6 +232,8 @@ MG_HOSTAPI u64 mg_thread_cpu_ns(mg_thread *t);
  * asked (no CPU sets, or every core of one class) or on a host that has no such thing.
  */
 MG_HOSTAPI bool mg_thread_prefer_fast_cores(mg_thread *t, bool on);
+/* Whether some cores are faster than others and can be chosen (mg_thread_prefer_fast_cores does something). */
+MG_HOSTAPI bool mg_host_has_fast_cores(void);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*

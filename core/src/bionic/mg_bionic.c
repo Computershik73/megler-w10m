@@ -1056,7 +1056,8 @@ static MG_HOSTCB void prof_observer(void *unused)
 }
 
 /*
- * The flag fast-cores: every two seconds the app's busiest threads are put on the fastest cores (mg_thread_prefer_fast_cores)
+ * Fast cores (on by itself where some cores are faster than others, mg_host_has_fast_cores; the flag no-fast-cores keeps
+ * it off, the flag fast-cores starts it anyway): every two seconds the app's busiest threads are put on the fastest cores (mg_thread_prefer_fast_cores)
  * at normal priority -- an app's threads run below normal otherwise (mg_thread_runs_app_code) -- and a busy thread that runs
  * a service's code (a library of another scope than the app's: Google Play services' DroidGuard, which took a fifth of a
  * core while Asphalt 9 loaded) is let run at the lowest priority instead. A thread no longer busy goes back to any core at
@@ -1166,7 +1167,7 @@ void mg_bionic_fast_cores_start(void)
     mg_info("cores: the fastest cores are not chosen on this host");
     return;
 #endif
-    mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (the flag fast-cores)");
+    mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (some cores are faster here; the flag no-fast-cores keeps it off)");
     t = mg_thread_start(place_observer, NULL, 64u * 1024u, "fast-cores");
     if (t) mg_thread_detach(t);
 }

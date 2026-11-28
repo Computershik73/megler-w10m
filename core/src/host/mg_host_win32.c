@@ -1018,7 +1018,10 @@ static void fast_cores_ask(void)
     BYTE best = 0, worst = 255;
     BYTE *buf;
     g_set_thread_sets = kernel ? (thread_cpu_sets_fn)(void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets") : NULL;
-    if (!info || !g_set_thread_sets) return;
+    if (!info || !g_set_thread_sets) {
+        mg_info("host: the cores cannot be chosen: %s is not there", !info ? "GetSystemCpuSetInformation" : "SetThreadSelectedCpuSets");
+        return;
+    }
     info(NULL, 0, &size, GetCurrentProcess(), 0);
     if (!size || !(buf = (BYTE *)malloc(size))) return;
     if (info(buf, size, &size, GetCurrentProcess(), 0)) {
@@ -1041,7 +1044,50 @@ static void fast_cores_ask(void)
                 if (type == 0 && buf[at + 8 + 4 + 2 + 5] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                 at += len;
             }
+            mg_info("host: the fastest cores are the %lu of efficiency class %u (of classes %u to %u)", (unsigned long)n, (unsigned)best,
+                    (unsigned)worst, (unsigned)best);
+        } else {
+            /*
+             * Every core of one class, as Windows 10 Mobile says of a Snapdragon 820's two clusters (2.15 and 1.6 GHz): the
+             * fastest by their highest clock instead (NtPowerInformation's ProcessorInformation, MaxMhz), the cores whose
+             * clock is the highest of all, each CPU set by its logical processor's index.
+             */
+            typedef LONG(WINAPI * power_fn)(int, void *, ULONG, void *, ULONG);
+            typedef struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle, current_idle; } power_info;
+            HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            power_fn power = ntdll ? (power_fn)(void *)GetProcAddress(ntdll, "NtPowerInformation") : NULL;
+            power_info cores[64];
+            ULONG count = 0, i, top = 0, low = 0xFFFFFFFFu;
+            LONG status = -1;
+            SYSTEM_INFO system;
+            memset(cores, 0, sizeof(cores));
+            GetNativeSystemInfo(&system);
+            count = system.dwNumberOfProcessors < 64 ? system.dwNumberOfProcessors : 64;
+            if (power && count) status = power(11 /* ProcessorInformation */, NULL, 0, cores, (ULONG)(count * sizeof(power_info)));
+            if (status < 0) count = 0;
+            for (i = 0; i < count; i++) {
+                if (cores[i].max_mhz > top) top = cores[i].max_mhz;
+                if (cores[i].max_mhz < low) low = cores[i].max_mhz;
+            }
+            if (count && top > low) {
+                for (at = 0; at + 24 <= size && n < 64;) {
+                    DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
+                    BYTE logical;
+                    if (!len) break;
+                    logical = buf[at + 8 + 4 + 2];
+                    if (type == 0 && logical < count && cores[logical].max_mhz == top) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                    at += len;
+                }
+                mg_info("host: every core is of efficiency class %u: the fastest are the %lu at %lu MHz (of %lu cores, %lu to %lu MHz)",
+                        (unsigned)best, (unsigned long)n, (unsigned long)top, (unsigned long)count, (unsigned long)low, (unsigned long)top);
+            } else {
+                mg_info("host: every core is of efficiency class %u%s: no faster ones to choose (NtPowerInformation %s, status 0x%lx, %lu cores, "
+                        "%lu to %lu MHz)", (unsigned)best, count ? " and runs at the same highest clock" : "", power ? "there" : "not there",
+                        (unsigned long)status, (unsigned long)count, (unsigned long)(count ? low : 0), (unsigned long)top);
+            }
         }
+    } else {
+        mg_info("host: the CPU sets could not be read (error %lu): the cores cannot be chosen", (unsigned long)GetLastError());
     }
     free(buf);
     g_fast_count = n;
@@ -1167,6 +1213,15 @@ int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, si
     return 0;
 }
 #endif
+
+bool mg_host_has_fast_cores(void)
+{
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    return (g_fast_count > 0 && g_set_thread_sets != NULL) || (g_fast_mask && g_set_affinity);
+}
 
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 {

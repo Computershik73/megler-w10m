@@ -383,6 +383,8 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
     return false;
 }
 
+bool mg_host_has_fast_cores(void) { return false; }
+
 int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
 {
     (void)regs;

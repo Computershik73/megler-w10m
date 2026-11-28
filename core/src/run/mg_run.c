@@ -940,7 +940,9 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_flag("trace-cpu")) mg_bionic_cpu_trace_start();
     if (mg_flag("trace-native-stacks")) mg_bionic_native_stacks_start();
     if (mg_flag("trace-profile")) mg_bionic_profile_start();
-    if (mg_flag("fast-cores")) mg_bionic_fast_cores_start();
+    /* (On by itself where some cores are faster than others -- a phone's big and little clusters --, the flag no-fast-cores
+       keeping it off; the flag fast-cores starts it anyway.) */
+    if (mg_flag("fast-cores") || (!mg_flag("no-fast-cores") && mg_host_has_fast_cores())) mg_bionic_fast_cores_start();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);
