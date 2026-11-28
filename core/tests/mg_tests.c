@@ -9864,6 +9864,14 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     say("(this build runs no guest code -- MSVC's x64 build, Windows' convention: the guest-code tests are skipped)");
     test_dvm(libdir, scratch, false);
 #endif
+    /* What the libraries still loaded (Android's libcore's among them, with --dvm-android) have filled of their code (ld/mg_ld_text.c). */
+    {
+        char texts[600];
+        u64 bytes = 0, filled = 0, shared = 0;
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        if (mg_ld_text_describe(texts, sizeof(texts)))
+            say("libraries' code at the end: %u KB filled of %u KB; %s", (unsigned)(filled >> 10), (unsigned)(bytes >> 10), texts);
+    }
     say("%d checks, %d failed", g_checks, g_failed);
     return g_failed;
 }
