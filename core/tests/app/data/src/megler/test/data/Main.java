@@ -1977,6 +1977,27 @@ public class Main extends Activity {
             detail = "showing=" + showing + " root " + rw + "x" + rh;
             return showing && rw > 130 && rh > 90;
         });
+        // A drop-down that fills its parent, with clipping off, dropped from a point near the right edge (Microsoft Edge's menu
+        // from its "..." button): of the app's frame's size and moved onto it, at its top left corner, as Android puts it.
+        step("popup-dropdown-fill", () -> {
+            final android.view.View content = new android.view.View(this);
+            final android.widget.PopupWindow popup = new android.widget.PopupWindow(content, android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            popup.setClippingEnabled(false);
+            final android.graphics.Rect frame = new android.graphics.Rect();
+            text.getWindowVisibleDisplayFrame(frame);
+            popup.showAsDropDown(text, frame.width() - 20, 0);
+            boolean showing = popup.isShowing();
+            text.postDelayed(() -> {
+                int[] at = new int[2];
+                content.getLocationOnScreen(at);
+                boolean filled = at[0] == frame.left && at[1] == frame.top && content.getWidth() == frame.width() && content.getHeight() == frame.height();
+                Log.i("DataTest", "popup-dropdown-fill filled=" + filled + " at " + at[0] + "," + at[1] + " " + content.getWidth() + "x" + content.getHeight() + " of " + frame.toShortString());
+                popup.dismiss();
+            }, 500);
+            detail = "showing=" + showing + " frame " + frame.toShortString();
+            return showing && frame.width() > 0 && frame.height() > 0;
+        });
         // A change told as Android's ContentService tells it (ContentResolver.notifyChange): an observer at the changed URI or
         // below it hears it, one above it only if it takes descendants (and none that takes them when the change skips them),
         // ".../a/b" is not ".../a/bc", the observer that tells hears it only if it asks for its own, and a collection of URIs
