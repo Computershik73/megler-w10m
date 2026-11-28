@@ -1095,6 +1095,79 @@ static void fast_mask_ask(void)
                 "them with SetThreadAffinityMask", said, (unsigned long)best, (unsigned long)worst);
 }
 
+#if defined(_M_ARM)
+/*
+ * Unwinding on a copy of a stack: RtlVirtualUnwind reads the frames it restores from at sp and from the frame pointer, so
+ * both are moved into the copy before each step (and the registers a step brings back that point into the stack are the
+ * thread's own addresses again). RtlLookupFunctionEntry takes the loader's tables' lock: this runs after the thread was let
+ * go, never while it is stopped, so a thread stopped holding that lock cannot hold the profiler up.
+ */
+typedef PRUNTIME_FUNCTION(WINAPI *lookup_fn)(DWORD, PDWORD, void *);
+typedef PEXCEPTION_ROUTINE(WINAPI *unwind_fn)(DWORD, DWORD, DWORD, PRUNTIME_FUNCTION, PCONTEXT, PVOID *, PDWORD, void *);
+
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    static lookup_fn lookup;
+    static unwind_fn unwind;
+    static volatile LONG asked;
+    CONTEXT c;
+    const mg_addr lo = at, hi = at + (mg_addr)len, copy = (mg_addr)stack;
+    int found = 0, step;
+    if (!InterlockedExchange(&asked, 1)) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        lookup = ntdll ? (lookup_fn)(void *)GetProcAddress(ntdll, "RtlLookupFunctionEntry") : NULL;
+        unwind = ntdll ? (unwind_fn)(void *)GetProcAddress(ntdll, "RtlVirtualUnwind") : NULL;
+    }
+    if (!lookup || !unwind || !regs || !stack || regs->sp < lo || regs->sp >= hi) return 0;
+    memset(&c, 0, sizeof(c));
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    c.R0 = regs->r[0], c.R1 = regs->r[1], c.R2 = regs->r[2], c.R3 = regs->r[3], c.R4 = regs->r[4], c.R5 = regs->r[5];
+    c.R6 = regs->r[6], c.R7 = regs->r[7], c.R8 = regs->r[8], c.R9 = regs->r[9], c.R10 = regs->r[10], c.R11 = regs->r[11];
+    c.R12 = regs->r[12];
+    c.Lr = regs->r[13];
+    c.Sp = regs->sp;
+    c.Pc = regs->pc;
+    c.Cpsr = regs->flags;
+    for (step = 0; step <= max && found < max; step++) {
+        DWORD base = 0, pc = (DWORD)(c.Pc & ~1u), handler_frame = 0;
+        PVOID handler_data = NULL;
+        PRUNTIME_FUNCTION f;
+        /* (A caller's return address is just after its call: looked up a halfword before, inside the call.) */
+        f = lookup(step ? pc - 2 : pc, &base, NULL);
+        if (!f) {
+            /* A leaf with no unwinding of its own: its caller is in lr, the stack as it was. Only for the frame stopped in. */
+            if (step) break;
+            c.Pc = c.Lr;
+        } else {
+            DWORD sp = c.Sp, r11 = c.R11;
+            /* Into the copy. */
+            if (sp < lo || sp >= hi) break;
+            c.Sp = (DWORD)(copy + (sp - lo));
+            if (r11 >= lo && r11 < hi) c.R11 = (DWORD)(copy + (r11 - lo));
+            unwind(0 /* UNW_FLAG_NHANDLER */, base, step ? pc - 2 : pc, f, &c, &handler_data, &handler_frame, NULL);
+            /* And back: the thread's own addresses. */
+            if (c.Sp < copy || c.Sp > copy + len) break;
+            c.Sp = (DWORD)(lo + (c.Sp - copy));
+            if (c.R11 >= copy && c.R11 < copy + len) c.R11 = (DWORD)(lo + (c.R11 - copy));
+        }
+        if (!(c.Pc & ~1u) || (c.Pc & ~1u) == pc) break;
+        out[found++] = (mg_addr)c.Pc;
+    }
+    return found;
+}
+#else
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    (void)regs;
+    (void)stack;
+    (void)at;
+    (void)len;
+    (void)out;
+    (void)max;
+    return 0;
+}
+#endif
+
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 {
     HANDLE h;

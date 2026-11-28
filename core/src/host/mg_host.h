@@ -302,6 +302,13 @@ typedef struct mg_thread_regs {
 } mg_thread_regs;
 MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
+/*
+ * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
+ * return addresses into `out`, the frame's caller first; the number found. `stack` is a copy of the thread's stack taken
+ * while it was stopped -- `len` bytes from the address `at`, which its sp is in --, and only that copy is read (the thread
+ * may run meanwhile). 0 where there is no such unwinding (any other host or processor).
+ */
+MG_HOSTAPI int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max);
 /* For the tests' log: how many stops found a thread whose registers Windows would not give right and stopped it again. */
 MG_HOSTAPI void mg_thread_suspend_report(char *out, size_t size);
 /*

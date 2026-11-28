@@ -383,6 +383,17 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
     return false;
 }
 
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    (void)regs;
+    (void)stack;
+    (void)at;
+    (void)len;
+    (void)out;
+    (void)max;
+    return 0;
+}
+
 u64 mg_thread_cpu_ns(mg_thread *t)
 {
     clockid_t c = CLOCK_THREAD_CPUTIME_ID;
