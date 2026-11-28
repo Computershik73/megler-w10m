@@ -1023,10 +1023,9 @@ public final class ViewRoot implements ViewParent {
                 Gravity.apply(g, w, h, area, mLp.x, mLp.y, out);
                 /*
                  * And kept on the screen, as Android's window manager keeps a window that may not leave it (WindowState's
-                 * computeFrameLw, Gravity.applyDisplay): moved back inside, or cut to the screen where it is larger. A popup
-                 * shown at its anchor's corner otherwise went off the screen: Microsoft Edge's menu, a window of the screen's
-                 * size put at its "..." button (621,1208), showed only its top left corner there. PopupWindow's
-                 * setClippingEnabled(false) is FLAG_LAYOUT_NO_LIMITS, which leaves it where it was put.
+                 * computeFrameLw, Gravity.applyDisplay): moved back inside, or cut to the screen where it is larger -- a popup
+                 * shown at the screen's bottom right corner, say. PopupWindow's setClippingEnabled(false) is
+                 * FLAG_LAYOUT_NO_LIMITS, which leaves it where it was put (a drop-down is put on the screen by PopupWindow).
                  */
                 if ((mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) == 0 && mLp.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
                     int ow = out.width(), oh = out.height();
