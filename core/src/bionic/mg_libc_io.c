@@ -1051,6 +1051,15 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * texture found no room at about 1 GB in use. Only Chrome is told: other apps hear what the phone is (the owner's choice,
  * 2026-11-24).
  *
+ * On a 64-bit Megler (ARM64, x64: Windows 10 Mobile's ARM64 builds, a PC) every Chromium-based app has its renderer in a
+ * process of its own so (chromium_processes), with Chrome's --in-process-gpu, --renderer-process-limit=1 and
+ * --disable-site-isolation-trials but not its low-end mode: its addresses are no limit there, and a single process fails
+ * Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's, added an observer to a registry of the
+ * browser's as its first navigation committed (RenderFrameImpl::DidCommitNavigation, a function-local static's first use),
+ * and Chromium's ObserverList::AddObserver checked that it was the registry's own sequence: brk at libchrome.so+0x6d5b5f8
+ * (Lumia 950 XL, 0.1.0.817). The flag chromium-single-process keeps such an app in one process; a 32-bit Megler keeps
+ * every one but Chrome there, for its 2 GB of addresses.
+ *
  * And its GPU's rasterization draws no paths multisampled (--gpu-rasterization-msaa-sample-count=0: Skia's coverage
  * antialiasing instead, as Chrome has where the GPU does no MSAA). Speedometer's charts had it make renderbuffers of four
  * samples for every path and canvas -- 128x128, 512x16, a canvas of 1472x608 and its stencil, each four times its pixels --
@@ -1063,6 +1072,17 @@ static bool chrome_itself(void)
 {
     return !strcmp(g_package, "com.android.chrome") || !strcmp(g_package, "com.chrome.beta") || !strcmp(g_package, "com.chrome.dev")
         || !strcmp(g_package, "com.chrome.canary");
+}
+
+/* Whether the app's Chromium has its renderer in a process of its own (above): Chrome's always; on a 64-bit Megler every one's. */
+static bool chromium_processes(void)
+{
+    if (chrome_itself()) return true;
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    return !mg_flag("chromium-single-process");
+#else
+    return false;
+#endif
 }
 
 /*
@@ -1456,6 +1476,7 @@ static char *synthetic(const char *g, size_t *size)
         if (chrome_itself())
             tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s\n",
                    mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0");
+        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials\n");
         else tb_add(&t, "chrome --single-process --in-process-gpu\n");
     } else {
         return NULL;

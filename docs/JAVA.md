@@ -5734,7 +5734,13 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
    browser leaves room for one more. Since 0.1.0.795 also no partial site
    isolation (`--disable-site-isolation-trials`, below). Other Chromium-based
-   apps keep a single process.
+   apps keep a single process on a 32-bit Megler. On a 64-bit one (ARM64,
+   x64), whose addresses are no limit, every Chromium-based app gets the
+   same processes, without Chrome's low-end mode: in a single process
+   Microsoft Edge's renderer added an observer to a registry of the
+   browser's at its first navigation's commit and ended at Chromium's check
+   that it was the registry's own sequence (Lumia 950 XL, 0.1.0.817). The
+   flag `chromium-single-process` keeps such an app in one process.
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in
