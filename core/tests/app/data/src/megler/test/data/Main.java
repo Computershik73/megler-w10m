@@ -1958,24 +1958,26 @@ public class Main extends Activity {
         // A popup shown at the screen's bottom right corner, which it does not fit in there: the window manager moves it back
         // onto the screen, as Android's does a window that may not leave it (Microsoft Edge's menu went off the screen).
         step("popup-on-screen", () -> {
+            // (By the app's frame: the steps run before the activity's first layout, when its root is 0x0.)
             final android.view.View root = text.getRootView();
             final android.view.View content = new android.view.View(this) {
                 @Override protected void onMeasure(int w, int h) { setMeasuredDimension(120, 80); }
             };
             final android.widget.PopupWindow popup = new android.widget.PopupWindow(content, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-            final int rw = root.getWidth(), rh = root.getHeight();
-            popup.showAtLocation(root, android.view.Gravity.NO_GRAVITY, rw - 10, rh - 10);
+            final android.graphics.Rect frame = new android.graphics.Rect();
+            text.getWindowVisibleDisplayFrame(frame);
+            popup.showAtLocation(root, android.view.Gravity.NO_GRAVITY, frame.width() - 10, frame.height() - 10);
             boolean showing = popup.isShowing();
             text.postDelayed(() -> {
                 int[] at = new int[2];
                 content.getLocationOnScreen(at);
-                boolean within = at[0] >= 0 && at[1] >= 0 && at[0] + 120 <= rw && at[1] + 80 <= rh;
-                Log.i("DataTest", "popup-on-screen within=" + within + " at " + at[0] + "," + at[1] + " of " + rw + "x" + rh);
+                boolean within = at[0] >= frame.left && at[1] >= frame.top && at[0] + 120 <= frame.right && at[1] + 80 <= frame.bottom;
+                Log.i("DataTest", "popup-on-screen within=" + within + " at " + at[0] + "," + at[1] + " of " + frame.toShortString());
                 popup.dismiss();
             }, 500);
-            detail = "showing=" + showing + " root " + rw + "x" + rh;
-            return showing && rw > 130 && rh > 90;
+            detail = "showing=" + showing + " frame " + frame.toShortString();
+            return showing && frame.width() > 130 && frame.height() > 90;
         });
         // A drop-down that fills its parent, with clipping off, dropped from a point near the right edge (Microsoft Edge's menu
         // from its "..." button): of the app's frame's size and moved onto it, at its top left corner, as Android puts it.
