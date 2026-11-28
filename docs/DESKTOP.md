@@ -161,6 +161,14 @@ before the code is made executable:
   leads the call out to the core (below, "ARM64's system calls"). TLS
   descriptors (`R_AARCH64_TLSDESC`, ARM64's compilers' way to dynamic TLS)
   are given one resolver that returns the offset in the layer's static block.
+- **The patched code shared by a library's copies** in an app's processes,
+  and filled as touched (docs/ARCHITECTURE.md, "Code shared between copies,
+  and filled as it is touched"): what each processor's patcher writes is the
+  same in every copy (branches to the island at the same distance, the
+  core's addresses, x86's TEB slots in place), so a copy in another scope
+  maps the first copy's views and is not patched. Filled as touched on ARM64
+  and x86; on x86_64 filled whole when made, as Windows lays a fault's
+  records over System V's red zone, where a leaf function's locals are.
 - **System calls by number**: `syscall()` and ARM64's traps take the ABI's
   own numbers, made 32-bit ARM's (`bionic/mg_syscall_abi.c`, its table made
   by `tools/syscall-numbers.py` from the NDK's headers), with the arguments

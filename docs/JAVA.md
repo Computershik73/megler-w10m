@@ -5857,9 +5857,15 @@ of pieces of a megabyte now (`mg_libc_mem.c`, "pieces"), and what the app
 unmaps of one goes back to the system at once, but for the megabyte that holds
 the library's end: each copy of libchrome.so costs its 101 MB and no more.
 Sharing a copy's read-only pages with the others' (95 MB of libchrome.so's 101)
-would save memory and not addresses: each copy's code reaches its own data at
+saves memory and not addresses: each copy's code reaches its own data at
 fixed distances from itself, so every copy needs its own 101 MB of addresses
-wherever its pages come from. The core test "one library in two of the app's
+wherever its pages come from. A library the loader maps itself does share them
+now, and is filled as touched (docs/ARCHITECTURE.md, "Code shared between
+copies, and filled as it is touched"): Microsoft Edge's 222 MB libchrome.so on
+a 64-bit Megler, loaded by System.loadLibrary in each of its processes, is one
+text for the browser and its renderers. Chrome's own linker on 32-bit Android
+places its copies in reservations of its own (`android_dlopen_ext`), which keep
+their private pages. The core test "one library in two of the app's
 processes" loads libt_dep.so into two scopes' ranges as Chrome's linker does,
 and checks each copy's data its own and what is left of each range.
 Under qemu (Chrome 158 with this change, five minutes from its start) the

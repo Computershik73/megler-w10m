@@ -636,7 +636,42 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   are, every copy stays private, as before. A library placed in the app's own
   reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
   copy: that reservation is not the loader's to cut.
-- The flag `ld-private-copies` keeps every copy private, to compare.
+- The flag `ld-private-copies` keeps every copy private, to compare; the flag
+  `ld-no-demand` fills every text whole when it is made.
+- **What a page fault does here.** The fault handler asks the loader first
+  (`mg_ld_text_fault`, before anything that takes a lock or says something):
+  the copy's span is found in a list read with no lock, the page filled under
+  the text's lock, the faulting copy's page given its access, and the access
+  made again. A thread that faults on a page another thread gave its access
+  meanwhile tries again, unless the page's access does not allow what it did
+  (a write to code, a jump into data): that fault is not the loader's. A page
+  the app takes over (`mprotect` of its library's pages, an `mmap` over them:
+  `mg_ld_text_settle`) is filled first, and from then on its access and its
+  faults are the app's; written, it becomes a copy of its own.
+- **Commit.** A text's section is committed whole when it is made (one charge
+  for every copy); its pages take memory only as they are filled. A section
+  reserved instead (`SEC_RESERVE`) would show a page committed through the
+  writable view in every view at once, before it is filled -- and a view's
+  pages cannot be made no-access before they are committed (tried on Windows
+  11): another thread would read it half written.
+- **What is said.** The first copy: "ld: libX.so: N KB of its code and read-only
+  data in a section its copies in other scopes share, filled as it is
+  touched"; another copy: "N KB of text shared with scope S's copy (M KB of it
+  filled so far), K KB its own"; the memory line, "native libraries N MB, and
+  their code and read-only data X MB filled of Y MB, Z MB more mapped by their
+  copies in other scopes", and a line of its own of the largest texts ("java:
+  memory: libraries' code: libX.so N KB of M KB filled as touched, C copies").
+
+`mg_tests` checks it with `libt_text.so` (`guest/t_text.c`: 96 functions a
+page each, 128 KB of read-only data, a thread-pointer read on a page of its own
+and one across a page's end, a system call of its own, a read of `CTR_EL0`, a
+call through the PLT) loaded from a stored APK in two scopes
+(`test_shared_text`): the first copy has 8 KB of its 536 KB filled once loaded
+(qemu-aarch64; 4 KB pages), all of it once run; the second maps the same pages
+with 4 KB of private memory of its own (8 KB on 32-bit ARM: its PLT's
+granule), and runs on what the first filled, nothing more read; each copy's
+end gives its views back, and the text goes with the last; a third copy, of a
+text of its own again, is run by eight threads at once from its first touch.
 
 An island is the library's own bit of executable memory, within a branch's reach
 (16 MB) of its text: the thread-pointer trampolines, the PLT thunks, and a stub for
