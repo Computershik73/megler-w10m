@@ -265,6 +265,14 @@ void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = av
 u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : 0; }
 u64 mg_mem_physical(void) { return 0; }
 
+/* (Linux overcommits: no commit charge of the process's to say.) */
+bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
+{
+    (void)private_bytes;
+    (void)shared_bytes;
+    return false;
+}
+
 u64 mg_mem_page_faults(void)
 {
     struct rusage u;
