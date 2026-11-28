@@ -16,6 +16,10 @@
 //    browser app -- and every "Always" answer of "Open with", each to be forgotten (megler.Resolver, megler.Defaults).
 //  - Android's own Settings' search (com.android.settings.action.SETTINGS_SEARCH, Settings Intelligence's on Android 9), for
 //    Settings itself: megler.SettingsSearch, over Settings' own index.
+//  - a browser's request to be the default (android.app.role.action.REQUEST_ROLE for the browser's role, RoleManager's
+//    createRequestRoleIntent; Android 10's permission controller asks it): "Set as default" makes the app the browser web
+//    links open in (megler.Defaults), RESULT_OK; Cancel or Back, RESULT_CANCELED. Any other role's request is answered
+//    RESULT_CANCELED at once (megler.AppRunner: a screen of the system's that Megler has not got).
 // They are made from their classes, not by the app's component factory: on Android they are the Settings app's.
 package megler;
 
@@ -45,7 +49,8 @@ public final class SystemScreens {
     private SystemScreens() {}
 
     static final String ACCOUNTS = Accounts.class.getName(), APP_INFO = AppInfo.class.getName(), OPEN_BY_DEFAULT = OpenByDefault.class.getName(),
-                        DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName();
+                        DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName(),
+                        REQUEST_ROLE = RequestRole.class.getName();
 
     /** The screen of these that `i` asks for, by class, or null. */
     static String screenFor(Intent i) {
@@ -64,6 +69,8 @@ public final class SystemScreens {
                 return DEFAULT_APPS;
             case SettingsSearch.ACTION:
                 return SettingsSearch.asks(i) ? SETTINGS_SEARCH : null;
+            case android.app.role.RoleManager.ACTION_REQUEST_ROLE:
+                return RequestRole.asks(i) ? REQUEST_ROLE : null;
             default:
                 return null;
         }
@@ -76,7 +83,8 @@ public final class SystemScreens {
     }
 
     static boolean isScreen(String cls) {
-        return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls);
+        return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
+            || REQUEST_ROLE.equals(cls);
     }
 
     /** What the manifest would say of such an activity: the platform's theme (Settings' own for its search), no more. */
@@ -346,6 +354,43 @@ public final class SystemScreens {
     }
 
     // ---- the default apps
+
+    public static final class RequestRole extends Activity {
+        /** The browser's role asked for by an app that is a browser (one of Resolver.browsers). */
+        static boolean asks(Intent i) {
+            if (!android.app.role.RoleManager.ROLE_BROWSER.equals(i.getStringExtra(Intent.EXTRA_ROLE_NAME))) return false;
+            String pkg = Native.packageName();
+            for (Resolver.Target t : Resolver.browsers()) if (pkg.equals(t.pkg)) return true;
+            return false;
+        }
+
+        @Override
+        protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            final String pkg = getPackageName();
+            if (pkg.equals(Resolver.defaultBrowserPackage())) {
+                setResult(RESULT_OK);
+                finish();
+                return;
+            }
+            CharSequence label = pkg;
+            try { label = getPackageManager().getApplicationLabel(getApplicationInfo()); } catch (RuntimeException e) {}
+            final CharSequence name = label;
+            LinearLayout column = page(this, "Default browser app");
+            add(this, column, text(this, "Set " + name + " as your default browser app?", 20, true, 1f), 0);
+            add(this, column, text(this, "Web links open in it. Megler's Settings and Android's Default apps change it again.", 15, false, 0.7f), 8);
+            add(this, column, button(this, "Set as default", v -> {
+                boolean ok = Resolver.setDefaultBrowserPackage(pkg);
+                android.util.Log.i("Megler", "default apps: " + pkg + (ok ? " is the browser now, as it asked" : " asked to be the browser and could not be"));
+                setResult(ok ? RESULT_OK : RESULT_CANCELED);
+                finish();
+            }), 24);
+            add(this, column, button(this, "Cancel", v -> {
+                setResult(RESULT_CANCELED);
+                finish();
+            }), 8);
+        }
+    }
 
     public static final class DefaultApps extends Activity {
         private LinearLayout column;

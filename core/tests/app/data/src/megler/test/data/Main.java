@@ -716,6 +716,22 @@ public class Main extends Activity {
             detail = rollbacks.getClass().getName() + " available=" + available + " committed=" + committed;
             return available.isEmpty() && committed.isEmpty();
         });
+        // Android 10's roles (RoleManager, by reflection: this app is built against Android 9's): the browser's is the one
+        // there is, not held by this app, and asked for with Android's own intent -- Microsoft Edge asks for it as it starts,
+        // and a null intent ended it (0.1.0.816); the SMS app's is not there.
+        step("role-manager", () -> {
+            Object roles = getSystemService("role");
+            if (roles == null) { detail = "none"; return false; }
+            Class<?> c = roles.getClass();
+            Object browser = c.getMethod("isRoleAvailable", String.class).invoke(roles, "android.app.role.BROWSER");
+            Object sms = c.getMethod("isRoleAvailable", String.class).invoke(roles, "android.app.role.SMS");
+            Object held = c.getMethod("isRoleHeld", String.class).invoke(roles, "android.app.role.BROWSER");
+            android.content.Intent ask = (android.content.Intent) c.getMethod("createRequestRoleIntent", String.class).invoke(roles, "android.app.role.BROWSER");
+            detail = "browser=" + browser + " sms=" + sms + " held=" + held + " ask=" + ask + (ask != null ? " extras=" + ask.getExtras() : "");
+            return Boolean.TRUE.equals(browser) && Boolean.FALSE.equals(sms) && Boolean.FALSE.equals(held) && ask != null
+                && "android.app.role.action.REQUEST_ROLE".equals(ask.getAction())
+                && "android.app.role.BROWSER".equals(ask.getStringExtra("android.intent.extra.ROLE_NAME"));
+        });
         // The ART manager (PackageManager.getArtManager, a system API, so by reflection): there, with profiling off.
         step("art-manager", () -> {
             Object art = getPackageManager().getClass().getMethod("getArtManager").invoke(getPackageManager());
