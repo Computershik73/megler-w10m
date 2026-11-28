@@ -1026,8 +1026,11 @@ public final class ViewRoot implements ViewParent {
                  * computeFrameLw, Gravity.applyDisplay): moved back inside, or cut to the screen where it is larger -- a popup
                  * shown at the screen's bottom right corner, say. PopupWindow's setClippingEnabled(false) is
                  * FLAG_LAYOUT_NO_LIMITS, which leaves it where it was put (a drop-down is put on the screen by PopupWindow).
+                 * Sub-windows only (popups, panels): a dialog that fills the screen is measured at the screen's size and laid
+                 * from the insets' top, and is left as it was.
                  */
-                if ((mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) == 0 && mLp.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
+                if ((mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) == 0
+                    && mLp.type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW && mLp.type <= WindowManager.LayoutParams.LAST_SUB_WINDOW) {
                     int ow = out.width(), oh = out.height();
                     Gravity.applyDisplay(g, area, out);
                     /* (Cut: laid out again at the size the screen leaves it, as Android's relayout gives the window its frame.) */
