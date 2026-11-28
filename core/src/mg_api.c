@@ -81,6 +81,10 @@ void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user),
  * totalMem, its free part what of it is not in use. For a game that chooses its textures by it: Asphalt 9's GameOptions.json
  * gives under 1800 MB textures one mipmap level smaller (a quarter of their memory), from 1900 a texture streamer of 300 MB,
  * from 2900 of 400. The process's own measures (the collector, the memory lines) keep its limit.
+ *
+ * Without the flag, the limit, but never more than the machine has (mg_mem_physical): a phone's app limit can be set above
+ * its memory -- Chimera's 6 GB on the Lumia 950 XL's 3 GB -- and AIDA64 showed 6 GB, and Chromium's apps sized their caches
+ * for twice the memory there is.
  */
 static void mem_told_flag(const char *rest, void *user)
 {
@@ -103,7 +107,11 @@ u64 mg_mem_told(void)
             while (!known) mg_sleep_ns(100000ull);
         }
     }
-    return told ? told : mg_mem_limit();
+    if (told) return told;
+    {
+        const u64 limit = mg_mem_limit(), physical = mg_mem_physical();
+        return physical && (!limit || limit > physical) ? physical : limit;
+    }
 }
 
 const char *megler_package_dir(void) { return g_package_dir; }

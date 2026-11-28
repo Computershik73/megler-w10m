@@ -707,6 +707,21 @@ u64 mg_mem_available(void)
     return (u64)g_available_kb << 10;
 }
 
+u64 mg_mem_physical(void)
+{
+    static volatile LONG asked;
+    static u64 total;
+    if (!InterlockedCompareExchange(&asked, 1, 0)) {
+        MEMORYSTATUSEX m;
+        m.dwLength = sizeof(m);
+        total = GlobalMemoryStatusEx(&m) ? (u64)m.ullTotalPhys : 0;
+        MemoryBarrier();
+        InterlockedExchange(&asked, 2);
+    }
+    while (asked != 2) Sleep(0);
+    return total;
+}
+
 /*
  * NtQueryInformationProcess's VM counters (ProcessVmCounters, 3), looked up once: what kernel32's GetProcessMemoryInfo
  * reads, which an app's API set does not have. Nothing in it allocates or locks: the collector reads it with the world
