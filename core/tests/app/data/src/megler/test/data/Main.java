@@ -1955,6 +1955,28 @@ public class Main extends Activity {
             detail = "showing=" + showing + " measures=" + measures[0];
             return showing && measures[0] == 0 && !unattached[0];
         });
+        // A popup shown at the screen's bottom right corner, which it does not fit in there: the window manager moves it back
+        // onto the screen, as Android's does a window that may not leave it (Microsoft Edge's menu went off the screen).
+        step("popup-on-screen", () -> {
+            final android.view.View root = text.getRootView();
+            final android.view.View content = new android.view.View(this) {
+                @Override protected void onMeasure(int w, int h) { setMeasuredDimension(120, 80); }
+            };
+            final android.widget.PopupWindow popup = new android.widget.PopupWindow(content, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            final int rw = root.getWidth(), rh = root.getHeight();
+            popup.showAtLocation(root, android.view.Gravity.NO_GRAVITY, rw - 10, rh - 10);
+            boolean showing = popup.isShowing();
+            text.postDelayed(() -> {
+                int[] at = new int[2];
+                content.getLocationOnScreen(at);
+                boolean within = at[0] >= 0 && at[1] >= 0 && at[0] + 120 <= rw && at[1] + 80 <= rh;
+                Log.i("DataTest", "popup-on-screen within=" + within + " at " + at[0] + "," + at[1] + " of " + rw + "x" + rh);
+                popup.dismiss();
+            }, 500);
+            detail = "showing=" + showing + " root " + rw + "x" + rh;
+            return showing && rw > 130 && rh > 90;
+        });
         // A change told as Android's ContentService tells it (ContentResolver.notifyChange): an observer at the changed URI or
         // below it hears it, one above it only if it takes descendants (and none that takes them when the change skips them),
         // ".../a/b" is not ".../a/bc", the observer that tells hears it only if it asks for its own, and a collection of URIs
