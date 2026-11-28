@@ -132,6 +132,25 @@ static void registers_line(const mg_fault *f, char *out, size_t cap)
  * packed library, 0.1.0.695). The eight bytes before it and the twelve from it, in the order they lie in memory; of the
  * instruction's own page only, which was read to run it.
  */
+/*
+ * Whether the report may read [p, p + n) without faulting itself: pages of a library's code shared or filled as touched
+ * (ld/mg_ld_text.c) filled and given their access first, then what the host says of each page. A report that read a page
+ * of code no copy had been given faulted again inside the fault handler, and said only that second fault, in its own code
+ * (Edge's renderer, 0.1.0.819: mg_chromium_oom_global reading the pc's page). Where the host does not say, readable.
+ */
+static bool can_read(const void *p, size_t n)
+{
+    mg_addr page, end = (mg_addr)p + n;
+    if (!p || !n || end < (mg_addr)p) return false;
+    if (!mg_ld_text_page_in(p, n)) return false;
+    for (page = MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < end; page += MG_PAGE) {
+        bool committed = false;
+        int prot = -2;
+        if (mg_mem_page_state((const void *)page, &committed, &prot) && (!committed || prot == MG_PROT_NONE)) return false;
+    }
+    return true;
+}
+
 static void refused_code(const mg_fault *f, mg_addr pc, char *out, size_t cap)
 {
     mg_addr page = pc & ~(mg_addr)(MG_PAGE - 1), at = pc - page >= 8 ? pc - 8 : page, end = page + MG_PAGE - pc >= 12 ? pc + 12 : page + MG_PAGE;
@@ -142,6 +161,10 @@ static void refused_code(const mg_fault *f, mg_addr pc, char *out, size_t cap)
 #endif
     size_t n = (size_t)snprintf(out, cap, "\n  the code there%s, the refused instruction after the bar:", state);
     (void)f;
+    if (!can_read((const void *)at, (size_t)(end - at))) {
+        snprintf(out + n, cap - n, " (not readable)");
+        return;
+    }
     for (; at < end && n + 6 < cap; at++) n += (size_t)snprintf(out + n, cap - n, "%s %02x", at == pc ? " |" : "", (unsigned)*(const u8 *)at);
 }
 
@@ -396,7 +419,8 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * ebx, ecx, edx, esi, edi, ebp -- its result (-errno on failure) in eax, and the thread on after the two bytes, as the
      * kernel goes on. Asphalt 9's breakpad (libcrashlytics) asks so for its sigaltstack, and the game ended at its start.
      */
-    if (f->kind == MG_FAULT_ACCESS && f->regs && pc && mg_ld_is_guest_code(pc) && ((const u8 *)pc)[0] == 0xCD && ((const u8 *)pc)[1] == 0x80) {
+    if (f->kind == MG_FAULT_ACCESS && f->regs && pc && mg_ld_is_guest_code(pc) && can_read((const void *)pc, 2) && ((const u8 *)pc)[0] == 0xCD &&
+        ((const u8 *)pc)[1] == 0x80) {
         static volatile i32 said;
         long args[6];
         u32 nr = (u32)f->regs[0];
@@ -436,13 +460,18 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             size_t n = strlen(report);
             refused_code(f, pc, report + n, sizeof(report) - n);
         }
+        if (f->kind == MG_FAULT_ACCESS) {
+            /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
+            size_t n = strlen(report);
+            mg_ld_text_explain(f->address, pc, f->write, f->exec, report + n, sizeof(report) - n);
+        }
         if (f->kind == MG_FAULT_ACCESS && f->address < 0x100) {
             /*
              * A Gecko app's crash on purpose: MOZ_CRASH puts its reason in mozglue's gMozCrashReason and then writes to
              * address 0 (a Rust panic in Gecko ends so too, its message the reason).
              */
             const char *const *reason = (const char *const *)mg_ld_sym(NULL, "gMozCrashReason");
-            if (reason && *reason) {
+            if (reason && can_read(reason, sizeof(*reason)) && *reason && can_read(*reason, 1)) {
                 size_t n = strlen(report);
                 snprintf(report + n, sizeof(report) - n, "\n  MOZ_CRASH: %.300s", *reason);
             }
@@ -450,9 +479,9 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         if (lib && mg_ld_lib_of((const void *)(pc - 18)) == mg_ld_lib_of((const void *)pc)
             && mg_ld_lib_of((const void *)(pc + 16)) == mg_ld_lib_of((const void *)pc)) {
             /* Chromium's end out of memory: how much it was asked for, which its library's global keeps (see above). */
-            mg_addr global = mg_chromium_oom_global(pc);
+            mg_addr global = pc >= 18 && can_read((const void *)(pc - 18), 18 + 16) ? mg_chromium_oom_global(pc) : 0;
             if (global && mg_ld_lib_of((const void *)global) == mg_ld_lib_of((const void *)pc)
-                && mg_ld_lib_of((const void *)(global + 3)) == mg_ld_lib_of((const void *)pc)) {
+                && mg_ld_lib_of((const void *)(global + 3)) == mg_ld_lib_of((const void *)pc) && can_read((const void *)global, 4)) {
                 u32 asked;
                 size_t n = strlen(report);
                 memcpy(&asked, (const void *)global, 4);

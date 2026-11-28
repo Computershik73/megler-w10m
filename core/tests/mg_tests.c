@@ -8076,11 +8076,12 @@ static MG_HOSTCB void text_race(void *arg)
 
 /*
  * A library's code shared between its copies in two scopes (ld/mg_ld_text.c): the first copy makes a text of its code and
- * read-only data, filled as touched where the host allows it (not x86_64 Windows: the red zone); the second maps the
- * text's views, its own committed memory only what is not in them, and runs (calls across 96 pages, 128 KB of read-only
- * data, its thread-pointer read, system call, CTR_EL0 read and PLT patched as the first copy's) on the pages the first
- * filled; each copy's end gives back its views, and the text goes with the last. Then a third copy, of a text of its own
- * again, run by eight threads at once from its first touch.
+ * read-only data, filled as touched where the host allows it (not x86_64 Windows: the red zone); the second, loaded before
+ * the first has run, maps the text's views, its own committed memory only what is not in them, and runs first (calls
+ * across 96 pages, 128 KB of read-only data, its thread-pointer reads, system call, CTR_EL0 read and PLT patched as the
+ * first copy's), filling the pages at its own addresses; the first runs on what it filled; each copy's end gives back its
+ * views, and the text goes with the last. Then a third copy, of a text of its own again, run by eight threads at once from
+ * its first touch.
  */
 static void test_shared_text(const char *libdir, const char *scratch)
 {
@@ -8115,13 +8116,9 @@ static void test_shared_text(const char *libdir, const char *scratch)
     /* Loaded and its constructors run: of its pages only what relocation and the symbol tables touched is filled. */
     loaded = ia.filled;
     CHECK(!demand || loaded < ia.bytes / 4);
-    CHECK_INT(text_calls(a), 0);
-    CHECK(mg_ld_text_info_of(a, &ia));
-    say("  the first copy's text %u KB%s: %u KB of it filled as loaded, %u KB once run", (unsigned)(ia.bytes >> 10),
-        demand ? ", filled as touched" : ", filled whole", (unsigned)(loaded >> 10), (unsigned)(ia.filled >> 10));
-    CHECK(!demand || ia.filled >= loaded + 96 * MG_PAGE);
     views1 = mg_views_kb();
     images1 = mg_ld_image_bytes();
+    /* The second copy loaded at once, before the first has run: most of the text not filled yet. */
     previous = mg_ld_set_scope(61);
     b = mg_ld_load("libt_text.so");
     mg_ld_set_scope(previous);
@@ -8136,15 +8133,36 @@ static void test_shared_text(const char *libdir, const char *scratch)
     CHECK(mg_ld_image_bytes() - images1 < ib.bytes / 4);
     mg_ld_text_totals(&bytes, &filled, &shared);
     CHECK(shared >= ib.bytes);
+    /*
+     * The second copy's span in the fault handler's list at its own address: it went in at 0 once (a copy of another's text
+     * listed before its base was known), and Edge's renderer ended at its first touch of a page the browser had not filled
+     * (0.1.0.819). And what the report says of a page of it.
+     */
+    if (demand) {
+        char why[600];
+        const u8 *at = (const u8 *)FN(b, void *(*)(void), "tx_ctr");
+        CHECK(mg_ld_text_explain((mg_addr)at, (mg_addr)at, false, true, why, sizeof(why)) > 0);
+        say("  a page of the second copy's code, as a report would say it:%s", why);
+        CHECK(strstr(why, "libt_text.so") && strstr(why, "the fault handler's list has this copy there"));
+        CHECK(mg_ld_text_explain(0x1000, 0x1000, false, false, why, sizeof(why)) == 0);
+    }
+    /* The second copy runs first, on pages nobody has filled: its faults fill them, at its own addresses. */
     CHECK_INT(text_calls(b), 0);
+    CHECK(mg_ld_text_info_of(b, &ib));
+    say("  the second copy run first: %u KB of the text filled once loaded, %u KB once it ran", (unsigned)(loaded >> 10), (unsigned)(ib.filled >> 10));
+    CHECK(!demand || ib.filled >= loaded + 96 * MG_PAGE);
+    /* The first runs on what the second filled: nothing more read. */
     CHECK_INT(text_calls(a), 0);
-    /* The second copy ran on what the first filled: nothing more was read. */
-    CHECK(mg_ld_text_info_of(b, &ib) && ib.filled == ia.filled);
-    /* The second copy's end: its views and reservations given back, the text kept for the first. */
+    CHECK(mg_ld_text_info_of(a, &ia) && ia.filled == ib.filled);
+    /*
+     * The second copy's end: its views and reservations given back, the text kept for the first. (Its views to the kilobyte:
+     * the text's writable view that fills go through is a granule, or less at the span's end, wherever the last fill was.)
+     */
+    views1 = mg_views_kb();
     n = mg_ld_unload_scope(61, libs, 8);
     CHECK_INT(n, 1);
     mg_ld_release_unloaded(libs, n);
-    CHECK_INT((int)mg_views_kb(), (int)views1);
+    CHECK_INT((int)(views1 - mg_views_kb()), (int)((ib.bytes - ib.own) >> 10));
     CHECK(mg_ld_text_info_of(a, &ia) && ia.users == 1);
     CHECK_INT(text_calls(a), 0);
 unload:
