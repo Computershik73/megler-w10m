@@ -318,6 +318,10 @@ void mg_bionic_native_stacks_start(void);
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
 void mg_bionic_fast_cores_start(void);
+/* memcpy, memmove and memset as the app's code has them (mg_libc_str.c): small copies with NEON on the phone. */
+void *mg_guest_memcpy(void *d, const void *s, size_t n);
+void *mg_guest_memmove(void *d, const void *s, size_t n);
+void *mg_guest_memset(void *d, int c, size_t n);
 /* The flag trace-waits: each thread's sleeps and futex waits, asked and taken, every ten seconds. */
 void mg_bionic_waits_start(void);
 /* The thread is ending: nothing more is sent its way. */
