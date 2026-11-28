@@ -235,12 +235,27 @@ bool mg_ld_text_span(mg_lib *lib)
 
 /* ------------------------------------------------------------------ texts */
 
+/*
+ * Whether two paths name one file as the APKs' are spelled here: the app's own (mg_ld_add_apk) and a scope's service APK
+ * (mg_fs_host_path) may differ in their slashes, and on Windows in their letters' case.
+ */
+static bool same_path(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        char x = *a == '\\' ? '/' : *a, y = *b == '\\' ? '/' : *b;
+        if (MG_HOST_WINDOWS && x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (MG_HOST_WINDOWS && y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return false;
+        if (!x) return true;
+    }
+}
+
 static mg_ld_text *text_find_locked(const char *name, const lib_source *src, u32 env, const mg_lib *lib, size_t map_size, size_t below, size_t isl)
 {
     mg_ld_text *t;
     for (t = g_texts; t; t = t->next)
         if (t->users > 0 && t->keyed && t->crc == src->crc && t->file_size == src->size && t->env == env && !strcmp(t->name, name) &&
-            !strcmp(t->path, src->path) && t->vmin == lib->vmin && t->vmax == lib->vmax && t->tlo == lib->tlo && t->thi == lib->thi &&
+            same_path(t->path, src->path) && t->vmin == lib->vmin && t->vmax == lib->vmax && t->tlo == lib->tlo && t->thi == lib->thi &&
             t->map_size == map_size && t->below == below && t->isl == isl)
             return t;
     return NULL;
