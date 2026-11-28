@@ -118,6 +118,23 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
     return v;
 }
 
+/* A copy-on-write view (MAP_PRIVATE) at exactly `at`, no access until protected: the kernel's hint, followed where the range is free. */
+void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
+{
+    void *v;
+    if (!s || !size || !at) return NULL;
+    v = mmap(at, size, PROT_NONE, MAP_PRIVATE, s->fd, (off_t)offset);
+    if (v == MAP_FAILED) return NULL;
+    if (v != at) {
+        munmap(v, size);
+        return NULL;
+    }
+    views_count(size, 1);
+    return v;
+}
+
+bool mg_section_code_views(void) { return true; }
+
 void mg_section_unmap(void *base, size_t size)
 {
     if (!base || !size) return;
@@ -197,6 +214,9 @@ int mg_mem_writable(const void *p)
     return w;
 }
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
+static void (*g_before_system_read)(const void *p, size_t size);
+void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
+#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
 
 void mg_mem_release(void *p, size_t size) { munmap(p, size); }
 
@@ -1022,6 +1042,7 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     ssize_t r;
+    BEFORE_SYSTEM_READ(buf, n);
     do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
     return r;
@@ -1039,6 +1060,7 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
     ssize_t r;
+    BEFORE_SYSTEM_READ(buf, n);
     do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
     return r;
@@ -1602,6 +1624,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     struct sockaddr_storage ss;
     socklen_t len = 0;
     ssize_t r;
+    BEFORE_SYSTEM_READ(buf, n);
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
         return -1;

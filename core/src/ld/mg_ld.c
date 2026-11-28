@@ -249,21 +249,9 @@ bool mg_ld_apk_lib_entry(const char *name, u64 *size, u32 *crc, bool *stored)
 /*
  * A library's file: `*owned` says whether the bytes are ours to free. The
  * app's are in the APKs and then the folders named for them; the runtime's
- * only in the folders named for the runtime.
+ * only in the folders named for the runtime. (lib_source: mg_ld_internal.h.)
  */
-/*
- * Where a library's bytes are: a buffer of the whole file, or an APK's stored (not deflated) entry, read where it lies a piece
- * at a time. The WebView's library is 70 MB stored in its APK: read into a buffer first, it needed that much address space
- * again beside its image, and Play Store, with Google Play services hosted, had not both (its sign-in page had no WebView).
- */
-typedef struct lib_source {
-    const u8 *file;             /* the whole file, or NULL */
-    const mg_zip *zip;          /* else the APK, */
-    u64 at;                     /* and where the entry's bytes begin in it */
-    size_t size;
-} lib_source;
-
-static bool src_read(const lib_source *s, u64 off, void *dst, size_t n)
+bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n)
 {
     if (off > s->size || n > s->size - off) return false;
     if (!n) return true;
@@ -273,6 +261,7 @@ static bool src_read(const lib_source *s, u64 off, void *dst, size_t n)
     }
     return mg_zip_pread(s->zip, s->at + off, dst, n);
 }
+#define src_read mg_ld_src_read
 
 /* The library's source (lib_source): a stored entry of an APK as it lies, else the file's bytes read (*owned: to be freed). */
 static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool *owned)
@@ -286,10 +275,15 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
     memset(src, 0, sizeof(*src));
     *owned = false;
     if (e) {
+        /* (Known by its APK and its entry's CRC-32: a copy in another scope finds the same bytes; a stored one is read again.) */
+        src->path = z->path;
+        src->crc = e->crc;
+        src->keyed = z->path != NULL;
         if (e->method == 0 && e->usize < 0x40000000u && mg_zip_stored_at(z, e, &at)) {
             src->zip = z;
             src->at = at;
             src->size = (size_t)e->usize;
+            src->refill = src->keyed;
             return true;
         }
         src->file = mg_zip_read(z, e, 0x40000000u, &size);
@@ -300,13 +294,20 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
     for (i = 0; i < ndirs; i++) {
         char *p = mg_sprintf("%s/%s", dirs[i], name);
         u8 *b = mg_file_read_all(p, &size);
-        free(p);
         if (b) {
             src->file = b;
             src->size = size;
             *owned = true;
+            /* (A file of the Android root's, which nothing changes while the app runs, is read again for its pages as they are touched.) */
+            if (runtime) {
+                src->path = p;
+                src->refill = true;
+            } else {
+                free(p);
+            }
             return true;
         }
+        free(p);
     }
     return false;
 }
@@ -618,6 +619,12 @@ static void apply_reloc(reloc_ctx *c, mg_addr r_offset, mg_addr r_info, mg_addr 
         c->failed = true;
         return;
     }
+    if (lib->text && r_offset < lib->thi && r_offset + sizeof(mg_addr) > lib->tlo) {
+        /* (A text relocation in a library that does not say it has them, DT_TEXTREL: its code is shared, and not written.) */
+        mg_err("ld: %s: a relocation into its code (+0x%llx), which is shared: left out", lib->name, (unsigned long long)r_offset);
+        c->failed = true;
+        return;
+    }
     place = lib->base + r_offset;
     if (!has_addend) addend = rd_word(place);
     if (index && !reloc_symbol(c, index, type == MG_R_JUMP_SLOT, &s, &sym, &def)) {
@@ -734,7 +741,7 @@ static void apply_relr(mg_lib *lib, const mg_addr *relr, size_t size)
     for (i = 0; i < n; i++) {
         mg_addr e = relr[i];
         if (!(e & 1)) {
-            if (e < lib->vmin || e > lib->vmax - W) continue;
+            if (e < lib->vmin || e > lib->vmax - W || (lib->text && e < lib->thi)) continue;
             wr_word(lib->base + e, rd_word(lib->base + e) + (mg_addr)lib->base);
             where = e + W;
         } else {
@@ -742,7 +749,8 @@ static void apply_relr(mg_lib *lib, const mg_addr *relr, size_t size)
             for (bit = 0; bit < BITS; bit++) {
                 if ((e >> (bit + 1)) & 1) {
                     mg_addr at = where + bit * W;
-                    if (at >= lib->vmin && at <= lib->vmax - W) wr_word(lib->base + at, rd_word(lib->base + at) + (mg_addr)lib->base);
+                    if (at >= lib->vmin && at <= lib->vmax - W && !(lib->text && at < lib->thi))
+                        wr_word(lib->base + at, rd_word(lib->base + at) + (mg_addr)lib->base);
                 }
             }
             where += BITS * W;
@@ -1107,12 +1115,31 @@ static bool go_note(const mg_lib *lib)
 
 bool mg_ld_lib_is_go(const mg_lib *lib) { return lib && lib->go; }
 
+/* The bytes of the PT_LOADs' pages (as map_library commits them, a segment at a time) that lie in [a, b), by address from base. */
+static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
+{
+    u64 n = 0;
+    int i;
+    for (i = 0; i < lib->phnum; i++) {
+        const ElfW(Phdr) *p = &lib->phdr[i];
+        mg_addr lo, hi;
+        if (p->p_type != PT_LOAD) continue;
+        lo = MG_ALIGN_DOWN(p->p_vaddr, MG_PAGE);
+        hi = MG_ALIGN_UP(p->p_vaddr + p->p_memsz, MG_PAGE);
+        if (lo < a) lo = a;
+        if (hi > b) hi = b;
+        if (hi > lo) n += hi - lo;
+    }
+    return n;
+}
+
 static mg_lib *map_library(const char *name, const lib_source *src)
 {
     ElfW(Ehdr) ehdr;
     const ElfW(Ehdr) *eh = &ehdr;
     ElfW(Phdr) *ph;
     mg_lib *lib;
+    mg_ld_text *text = NULL;
     mg_addr vmin = (mg_addr)-1, vmax = 0;
     size_t isl, image, below, size = src->size;
     u64 committed = 0;
@@ -1226,8 +1253,18 @@ static mg_lib *map_library(const char *name, const lib_source *src)
     }
     if (!lib->placed) {
         lib->map_size = below + image + isl;
+        /*
+         * Its code shared with a copy of it in another scope, or filled as it is touched (mg_ld_text.c): its addresses in
+         * parts round the span its text holds -- the other copy's text's views, or a reservation of its own that the patch
+         * is made in, to be swapped for the views of a text of its own. Elsewhere one reservation, as before.
+         */
+        if (mg_ld_text_span(lib)) {
+            text = mg_ld_text_find(lib, src, lib->map_size, below, isl);
+            if (text || mg_ld_text_wanted(lib, src)) lib->map = mg_ld_text_reserve(lib, text, lib->map_size, below);
+            if (!lib->map) text = NULL;
+        }
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
-        lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
         if (!lib->map) {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, stretch[4] = { 0, 0, 0, 0 };
             mg_err("ld: %s: no address space for %u MB", name, (unsigned)(lib->map_size >> 20));
@@ -1265,6 +1302,26 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         if (p->p_type != PT_LOAD) continue;
         lo = MG_ALIGN_DOWN(p->p_vaddr, MG_PAGE);
         hi = MG_ALIGN_UP(p->p_vaddr + p->p_memsz, MG_PAGE);
+        if (text) {
+            /* A copy of another's text: only what lies outside it is its own to commit and read (mg_ld_text_fill_own the rest). */
+            mg_addr own[2][2];
+            int n = 0, k;
+            mg_ld_text_own_parts(lib, lo, hi, own, &n);
+            for (k = 0; k < n; k++) {
+                mg_addr a = own[k][0], b = own[k][1], from = a > p->p_vaddr ? a : p->p_vaddr, to = p->p_vaddr + p->p_filesz;
+                if (!mg_mem_commit(lib->base + a, b - a, MG_PROT_RW)) {
+                    mg_err("ld: %s: out of memory mapping a %u KB segment", name, (unsigned)((b - a) >> 10));
+                    goto bad;
+                }
+                if (to > b) to = b;
+                if (to > from && !src_read(src, p->p_offset + (from - p->p_vaddr), lib->base + from, to - from)) {
+                    mg_err("ld: %s: a %u KB segment cannot be read", name, (unsigned)(p->p_filesz >> 10));
+                    goto bad;
+                }
+                committed += b - a;
+            }
+            continue;
+        }
         if (!mg_mem_commit(lib->base + lo, hi - lo, MG_PROT_RW) || (lib->placed && !mg_mem_protect(lib->base + lo, hi - lo, MG_PROT_RW))) {
             mg_err("ld: %s: out of memory mapping a %u KB segment", name, (unsigned)((hi - lo) >> 10));
             goto bad;
@@ -1275,9 +1332,19 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         }
         committed += hi - lo;
     }
+    if (text && !mg_ld_text_fill_own(lib, src)) goto bad;
     lib->go = go_note(lib);
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
     if (!parse_dynamic(lib)) goto bad;
+    if (text) {
+        /* Patched already: its text is the first copy's, its islands and traps as that copy's patch made them. */
+        mg_ld_text_clone(lib);
+        committed += mg_ld_text_span_committed(lib);
+    } else if (lib->parts && lib->thi) {
+        /* The first copy: patched here, in the reservation of its span; the patch recorded and the span swapped for a text's views. */
+        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) goto bad;
+        if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
+    }
     /* (A placed image is in the app's own mapping, a reservation of no access to it, which mg_mmap_usage does not count.) */
     lib->committed = committed;
     mg_lock_acquire(&g_lock);
@@ -1289,6 +1356,8 @@ bad:
     if (lib->placed) {
         if (lib->island[0]) mg_mem_release(lib->island[0], lib->island_size[0]);
         mg_mem_protect(lib->map, lib->map_size, MG_PROT_NONE);
+    } else if (lib->parts) {
+        mg_ld_text_release(lib);
     } else if (lib->map) {
         mg_mem_release(lib->map, lib->map_size);
     }
@@ -1309,7 +1378,7 @@ bad:
 static bool seal_text(mg_lib *lib)
 {
     int i;
-    for (i = 0; i < lib->phnum; i++) {
+    for (i = 0; i < lib->phnum && !lib->patched; i++) {
         const ElfW(Phdr) *p = &lib->phdr[i];
         if (p->p_type == PT_LOAD && (p->p_flags & PF_X)) mg_patch_segment(lib, lib->base + p->p_vaddr, p->p_filesz);
     }
@@ -1320,6 +1389,9 @@ static bool seal_text(mg_lib *lib)
         if (p->p_type != PT_LOAD) continue;
         lo = MG_ALIGN_DOWN(p->p_vaddr, MG_PAGE);
         hi = MG_ALIGN_UP(p->p_vaddr + p->p_memsz, MG_PAGE);
+        /* (What its text holds has its access from the text: mg_ld_text.c. Only what follows the span is the copy's own here.) */
+        if (lib->text && lo < lib->thi) lo = lib->thi;
+        if (lo >= hi) continue;
         if ((p->p_flags & PF_X) && (p->p_flags & PF_W))
             mg_warn("ld: %s: a segment is both writable and executable; it becomes executable only, and code that rewrites itself will fault", lib->name);
         prot = (p->p_flags & PF_X) ? MG_PROT_RX : (p->p_flags & PF_W) ? MG_PROT_RW : MG_PROT_R;
@@ -1446,6 +1518,7 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     }
     lib = map_library(name, &src);
     if (owned) free((void *)src.file);
+    if (runtime && src.path) free((void *)src.path);
     if (!lib) {
         load_unlock();
         return NULL;
@@ -1790,6 +1863,10 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
                 mg_mem_release(l->island[0], l->island_size[0]);
                 bytes += l->island_size[0];
             }
+        } else if (l->parts) {
+            /* (Its addresses in parts round its text's views: mg_ld_text.c gives them back, and the text with its last copy.) */
+            mg_ld_text_release(l);
+            bytes += l->map_size;
         } else if (l->map) {
             mg_mem_release(l->map, l->map_size);
             bytes += l->map_size;

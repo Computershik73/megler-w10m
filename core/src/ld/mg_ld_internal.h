@@ -14,6 +14,34 @@ typedef struct mg_svc_site {
     i8 tp_reg;
 } mg_svc_site;
 
+/* One of the host allocations a library's addresses are made of, where they are more than its one reservation (mg_ld_text.c). */
+typedef struct mg_ld_part {
+    u8 *at;
+    size_t size;
+    bool view;                 /* a view of its text's section (mg_section_unmap), else a reservation (mg_mem_release) */
+} mg_ld_part;
+
+/*
+ * Where a library's bytes are: a buffer of the whole file, or an APK's stored (not deflated) entry, read where it lies a piece
+ * at a time. The WebView's library is 70 MB stored in its APK: read into a buffer first, it needed that much address space
+ * again beside its image, and Play Store, with Google Play services hosted, had not both (its sign-in page had no WebView).
+ * And what the shared code of libraries (mg_ld_text.c) knows it by: the file it is, or is in, which may be read again for
+ * the pages filled as they are touched (`refill`: an APK's stored entry, a file of the Android root's -- neither changes
+ * while the app runs); the entry's CRC-32 and size, by which a copy in another scope finds the same bytes (`keyed`).
+ */
+typedef struct lib_source {
+    const u8 *file;             /* the whole file, or NULL */
+    const struct mg_zip *zip;   /* else the APK, */
+    u64 at;                     /* and where the entry's bytes begin in it */
+    size_t size;
+    const char *path;           /* the APK's or the file's path; NULL where not known */
+    u32 crc;
+    bool keyed, refill;
+} lib_source;
+bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n);
+
+typedef struct mg_ld_text mg_ld_text;
+
 struct mg_lib {
     char *name, *soname;
     u8 *map;                   /* the whole reservation: island, image, island; or, placed, the image and what follows it */
@@ -99,8 +127,53 @@ struct mg_lib {
      */
     mg_addr (*data)[2];
     int ndata;
+    /*
+     * Its code and read-only data shared with its copies in other scopes, and filled as it is touched (mg_ld_text.c): the
+     * text it maps [tlo, thi) of its image from (by address from base), NULL for a private copy as before; the host
+     * allocations its addresses are then made of; per page of that span, whether the loader gave it its access in this
+     * copy (seen) and whether the app has taken that over (app: mprotect, an mmap over it).
+     */
+    mg_ld_text *text;
+    bool text_made;            /* the copy that made its text (the others map it) */
+    mg_addr tlo, thi;
+    mg_ld_part *parts;
+    int nparts;
+    u8 *text_seen, *text_app;
+    /* The patch made where its text was mapped (mg_ld_text_patch), not in seal_text; and what of it a copy takes over. */
+    bool patched;
+    u8 **abs;                  /* 32-bit ARM: the words the patcher wrote an address of the library's own into (mg_patch_abs) */
+    u32 nabs, abs_cap;
+    size_t island_patched[2];  /* island_used once patched, before relocation's stubs */
+    mg_ld_stats patch_stats;
     mg_lib *next;
 };
+
+/*
+ * The shared code (mg_ld_text.c), for map_library: the span [tlo, thi) of a library's image its text would hold, set in
+ * lib (false: none of a view's granule); the text of another copy with these very bytes and layout, NULL for none; whether
+ * this copy is to make one; its addresses reserved in parts round its text (a scratch reservation of the span for a copy
+ * that makes one, else the views of `t`): NULL where they could not be had, the caller reserves them whole as before.
+ */
+bool mg_ld_text_span(mg_lib *lib);
+mg_ld_text *mg_ld_text_find(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
+bool mg_ld_text_wanted(mg_lib *lib, const lib_source *src);
+u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below);
+/* A copy of `t`'s: whether the segment's pages [lo, hi) (by address from base) outside its text are its own to commit and read. */
+void mg_ld_text_own_parts(const mg_lib *lib, mg_addr lo, mg_addr hi, mg_addr out[2][2], int *n);
+/* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code past the text, as the text's are. */
+bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src);
+/* The first copy: patched where it is mapped, the patch recorded, its text made and its span swapped for its views. */
+bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
+/* A copy of a text's: its islands, traps and counts as the first copy's patch made them. */
+void mg_ld_text_clone(mg_lib *lib);
+/* Its addresses back: views unmapped, reservations released; its text let go with its last copy. */
+void mg_ld_text_release(mg_lib *lib);
+/* The private bytes a copy of a text has committed of its image (its granules of its own; the rest is the text's). */
+u64 mg_ld_text_span_committed(const mg_lib *lib);
+/* 32-bit ARM's patcher: a word at `at` written with an address of the library's own, which another copy's differs in. */
+void mg_patch_abs(mg_lib *lib, u8 *at);
+/* What makes a patcher's output differ beside the library's bytes: its flags (trap-svc and the like). */
+u32 mg_patch_env(const mg_lib *lib);
 
 /*
  * `size` bytes of island within `reach` bytes of `near` (0 reach: anywhere),

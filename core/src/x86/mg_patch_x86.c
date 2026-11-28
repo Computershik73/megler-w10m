@@ -887,6 +887,13 @@ static void lead_out_all(walk *w)
 }
 #endif /* PIECES */
 
+/* What the patch of a library depends on beside its bytes (ld/mg_ld_text.c: copies share it only where it is the same). */
+u32 mg_patch_env(const mg_lib *lib)
+{
+    (void)lib;
+    return g_trap_svc ? 1u : 0u;
+}
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
     walk w;
