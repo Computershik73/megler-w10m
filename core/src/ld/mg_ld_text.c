@@ -909,6 +909,14 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     const char *eager = NULL;
     int i, err = 0;
     bool pristine = false;
+    /*
+     * A library whose code its relocation writes (DT_TEXTREL), or one left as the file has it (32-bit ARM, its sites at
+     * hardware breakpoints of this copy's), keeps its private copy, and its patch where it always was: after relocation.
+     */
+    if (textrel(lib)) return true;
+#if MG_ARCH_ARM32
+    if (mg_breakpoints_available() && mg_patch_lib_pristine(lib)) return true;
+#endif
     /* Patched where it is, before it is relocated (relocation writes nothing into its code, and the patch reads nothing relocation writes). */
     for (i = 0; i < lib->phnum; i++) {
         const ElfW(Phdr) *p = &lib->phdr[i];
