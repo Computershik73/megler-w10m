@@ -581,6 +581,63 @@ That order is what the app container allows: with the `codeGeneration` capabilit
 `VirtualProtectFromApp` turns a committed read-write page into an executable one,
 and never both at once.
 
+### Code shared between copies, and filled as it is touched
+
+An app's processes are scopes of its one Windows process (`megler.Processes`), and
+each scope loads copies of its own of the app's libraries. Microsoft Edge's renderer
+runs in processes of its own; each copy of its `libchrome.so` (222 MB) was committed
+read-write, read from the APK, patched and protected: about 230 MB of private memory
+per copy, and the browser with two renderers came to 2.01 GB on a Lumia 950 XL,
+which Windows ended. The design (`ld/mg_ld_text.c`):
+
+- **What is shared.** A library's PT_LOADs that are not writable -- code and read-only
+  data, as the patcher leaves them -- from the image's first page up to the view
+  granule (`MG_VIEW_GRANULE`, Windows' 64 KB) below its first writable page. That span
+  is a section's (a pagefile-backed file mapping, a memfd under the tests), a "text",
+  and each copy maps it with copy-on-write views at its own address: a page an app
+  writes into becomes its own, as Linux's `MAP_PRIVATE` has it. What relocation and
+  the process write stays private: the writable segments, the pages past the span,
+  the islands.
+- **Why patched code can be shared.** The patcher writes nothing that depends on where
+  a copy is, but for 32-bit ARM's absolute words (a rewritten PLT entry's thunk
+  address, a far piece's way back): a branch to the island is relative, and the island
+  is at the same distance in every copy (the layout is the file's); a system call's
+  piece and a read of `CTR_EL0` likewise; the core's own addresses are the same for all
+  copies of one process. Those absolute words are told to the loader
+  (`mg_patch_abs`); the granules that hold them are private to every copy, filled with
+  the words moved by the distance between the copies.
+- **The first copy** is patched as before, in a reservation of the span of its own,
+  but right after it is read and before relocation (relocation writes nothing into the
+  span; a library with text relocations keeps its private copy). The patch is then
+  recorded against the file -- the bytes it changed, the absolute words, the islands'
+  code, its traps and counts -- the text is made, and the span's reservation is
+  swapped for the text's views. **Another copy** with the same bytes (its APK's path,
+  the entry's CRC-32 and size), the same layout and the patcher's same flags maps the
+  views and is not patched: its islands are the first copy's, its traps the first
+  copy's, moved.
+- **Filled as touched.** A text whose library can be read again (an APK's stored
+  entry, a file of the Android root's) is not filled at all at first: its views'
+  pages are no-access, and the first access to one -- an instruction's fetch, a read of
+  its data, by guest code, the core or Windows' own code in the process -- faults; the
+  fault handler reads the page from the file through a writable view of the section,
+  puts the patch's bytes over it, and gives that copy's page its access. Other threads
+  wait on the text's own lock (never one of the loader's); a page another copy filled
+  is only given its access. Before the system itself reads an app's buffer (a file's
+  or a socket's write) the pages of it not filled yet are filled
+  (`mg_mem_set_before_system_read`). Not on x86_64 Windows, whose exceptions are laid
+  over System V's red zone, and not for a library of Go's, whose goroutines' stacks are
+  a few kilobytes: their texts are filled whole when made.
+- **Windows 10 Mobile 1703** has no placeholders and no `MapViewOfFile3`: a view goes
+  only where nothing is reserved, and part of a reservation cannot be given back. So
+  such a library's addresses are found as one range, given back, and reserved again at
+  once in parts -- the island below, the span, the rest -- again elsewhere should
+  another thread take some of it meanwhile. Views of a section that run code may be
+  refused in an app container: probed once (`mg_section_code_views`), and where they
+  are, every copy stays private, as before. A library placed in the app's own
+  reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
+  copy: that reservation is not the loader's to cut.
+- The flag `ld-private-copies` keeps every copy private, to compare.
+
 An island is the library's own bit of executable memory, within a branch's reach
 (16 MB) of its text: the thread-pointer trampolines, the PLT thunks, and a stub for
 every import nothing provides (it logs the name when called and returns zero, so a

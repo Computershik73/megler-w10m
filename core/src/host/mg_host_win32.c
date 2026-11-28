@@ -95,7 +95,7 @@ static void *valloc(void *p, size_t size, DWORD type, DWORD prot)
 static BOOL vprotect(void *p, size_t size, DWORD prot)
 {
     DWORD old = 0;
-    if (prot == PAGE_EXECUTE_READWRITE) {
+    if (prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY) {
         fn_plain_protect fn = mg_mem_rwx() ? plain_protect() : NULL;
         return fn ? fn(p, size, prot, &old) : FALSE;
     }
@@ -340,18 +340,23 @@ void mg_views_set_high(int on) { g_views_high = on < 0 ? -1 : on ? 1 : 0; }
 
 u32 mg_views_high_made(void) { return (u32)g_views_high_made; }
 
+static nt_map_view_fn nt_map_view(void)
+{
+    if (!g_nt_map_view_looked) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_nt_map_view = ntdll ? (nt_map_view_fn)(void *)GetProcAddress(ntdll, "NtMapViewOfSection") : NULL;
+        InterlockedExchange(&g_nt_map_view_looked, 1);
+    }
+    return g_nt_map_view;
+}
+
 static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
 {
     PVOID base = NULL;
     SIZE_T view_size = size;
     LARGE_INTEGER at;
     if (g_views_high < 0 ? sizeof(void *) != 4 : !g_views_high) return NULL;
-    if (!g_nt_map_view_looked) {
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        g_nt_map_view = ntdll ? (nt_map_view_fn)(void *)GetProcAddress(ntdll, "NtMapViewOfSection") : NULL;
-        InterlockedExchange(&g_nt_map_view_looked, 1);
-    }
-    if (!g_nt_map_view) return NULL;
+    if (!nt_map_view()) return NULL;
     at.QuadPart = (LONGLONG)aligned;
     /* (2: ViewUnmap, the view not handed to a child process.) */
     if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 2, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
@@ -393,6 +398,92 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
     views_count(size + delta, 1);
     if (base) *base = v;
     return (u8 *)v + delta;
+}
+
+/*
+ * A copy-on-write view at exactly `at` (NtMapViewOfSection with a base: Windows 10 Mobile 1703 has no MapViewOfFile3 and no
+ * placeholders, so the range must be free), executable and writable as a copy (PAGE_EXECUTE_WRITECOPY), its pages made
+ * no-access at once: the loader's library code shared between copies (ld/mg_ld_text.c). A page the copy writes becomes its
+ * own, as Linux's MAP_PRIVATE has it; the other views and the section keep theirs.
+ */
+void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
+{
+    PVOID base = at;
+    SIZE_T view_size = size;
+    LARGE_INTEGER off;
+    if (!s || !size || !at || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF) || !nt_map_view()) return NULL;
+    off.QuadPart = (LONGLONG)offset;
+    /* (2: ViewUnmap, the view not handed to a child process.) */
+    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, PAGE_EXECUTE_WRITECOPY) < 0) return NULL;
+    if (base != at || !vprotect(at, size, PAGE_NOACCESS)) {
+        UnmapViewOfFile(base);
+        return NULL;
+    }
+    views_count(size, 1);
+    return at;
+}
+
+/*
+ * Whether such views can run code here: a section made, a view of it at an address of its own as mg_section_map_private
+ * makes it, `return 42` written through a writable view of the section, the page made executable and run, as the probe of
+ * mg_mem_rwx runs one (a fault there comes back as 0, through probe_fault); then a page of it made writable, written, and
+ * the section seen to keep its own byte. Once; said.
+ */
+static int probe_code_views(void)
+{
+    mg_section *s = mg_section_create(0x20000);
+    u8 *win = NULL, *at = NULL, *v = NULL;
+    void *win_base = NULL;
+    int result = 0, ran = 0;
+    PVOID guard;
+    if (!s) return 0;
+    win = (u8 *)mg_section_map(s, 0, 0x20000, true, &win_base);
+    at = (u8 *)valloc(NULL, 0x20000, MEM_RESERVE, PAGE_READWRITE);
+    if (at) VirtualFree(at, 0, MEM_RELEASE);
+    v = win && at ? (u8 *)mg_section_map_private(s, 0, 0x20000, at) : NULL;
+    if (v) {
+#if defined(_M_ARM)
+        ((volatile u16 *)win)[0] = 0x202a;     /* movs r0, #42 */
+        ((volatile u16 *)win)[1] = 0x4770;     /* bx lr */
+#elif defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64)
+        probe_code(win, 42);
+#endif
+        win[MG_PAGE] = 0x5a;
+        if (vprotect(v, MG_PAGE, PAGE_EXECUTE_READ) && mg_mem_protect(v + MG_PAGE, MG_PAGE, MG_PROT_RW)) {
+            g_probe_faulted = 0;
+            g_probe_page = (mg_addr)v;
+            guard = AddVectoredExceptionHandler(1, probe_fault);
+            if (guard) {
+                FlushInstructionCache(GetCurrentProcess(), v, MG_PAGE);
+#if defined(_M_ARM)
+                ran = ((int (*)(void))((mg_addr)v | 1))();
+#else
+                ran = ((int (*)(void))(void *)v)();
+#endif
+                RemoveVectoredExceptionHandler(guard);
+            }
+            g_probe_page = 0;
+            v[MG_PAGE + 1] = 0x77;
+            result = ran == 42 && !g_probe_faulted && v[MG_PAGE] == 0x5a && v[MG_PAGE + 1] == 0x77 && win[MG_PAGE + 1] == 0;
+        }
+        mg_section_unmap(v, 0x20000);
+    }
+    if (win) mg_section_unmap(win_base, 0x20000);
+    mg_section_close(s);
+    return result;
+}
+
+bool mg_section_code_views(void)
+{
+    static volatile LONG known = -1;
+    LONG k = known;
+    if (k < 0) {
+        k = probe_code_views() ? 1 : 0;
+        InterlockedExchange(&known, k);
+        if (k) mg_info("host: copy-on-write views of a section run code here: libraries' code is one copy for all their copies");
+        else mg_warn("host: views of a section cannot run code here (Windows refused one): every library's code is a private copy of its own");
+    }
+    return k > 0;
 }
 
 void mg_section_unmap(void *base, size_t size)
@@ -442,16 +533,36 @@ static bool commit_one(u8 *at, size_t n, DWORD how) { return valloc(at, n, MEM_C
 static bool protect_one(u8 *at, size_t n, DWORD how) { return vprotect(at, n, how) != 0; }
 static bool decommit_one(u8 *at, size_t n, DWORD how) { (void)how; return VirtualFree(at, n, MEM_DECOMMIT) != 0; }
 
+/*
+ * Whether [p, p + size) is all one copy-on-write view (mg_section_map_private): a library's code shared between its copies,
+ * whose pages are committed with the section, and which Windows makes writable only as copies (PAGE_WRITECOPY) -- asked
+ * PAGE_READWRITE, VirtualProtect refuses (87).
+ */
+static bool copy_view(void *p, size_t size)
+{
+    MEMORY_BASIC_INFORMATION a, b;
+    DWORD kind;
+    if (!size || VirtualQuery(p, &a, sizeof(a)) != sizeof(a) || VirtualQuery((u8 *)p + size - 1, &b, sizeof(b)) != sizeof(b)) return false;
+    kind = a.AllocationProtect & 0xFF;
+    return a.Type == MEM_MAPPED && a.State == MEM_COMMIT && a.AllocationBase == b.AllocationBase &&
+           (kind == PAGE_WRITECOPY || kind == PAGE_EXECUTE_WRITECOPY);
+}
+
+static DWORD copy_prot(int prot) { return prot == MG_PROT_RW ? PAGE_WRITECOPY : prot == MG_PROT_RWX ? PAGE_EXECUTE_WRITECOPY : prot_of(prot); }
+
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
     /* An executable commit is never allowed: commit writable, flip later. */
     if (prot == MG_PROT_RX) prot = MG_PROT_RW;
-    return valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL || by_allocation(p, size, commit_one, prot_of(prot));
+    if (valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL || by_allocation(p, size, commit_one, prot_of(prot))) return true;
+    /* (A copy-on-write view's pages are committed: given the access, as a commit would.) */
+    return copy_view(p, size) && vprotect(p, size, copy_prot(prot));
 }
 
 bool mg_mem_protect(void *p, size_t size, int prot)
 {
-    return vprotect(p, size, prot_of(prot)) != 0 || by_allocation(p, size, protect_one, prot_of(prot));
+    if (vprotect(p, size, prot_of(prot)) || by_allocation(p, size, protect_one, prot_of(prot))) return true;
+    return (prot == MG_PROT_RW || prot == MG_PROT_RWX) && copy_view(p, size) && vprotect(p, size, copy_prot(prot));
 }
 
 bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0); }
@@ -540,6 +651,9 @@ int mg_mem_writable(const void *p)
     return info.State == MEM_COMMIT && (info.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
+static void (*g_before_system_read)(const void *p, size_t size);
+void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
+#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
 void mg_mem_release(void *p, size_t size) { (void)size; VirtualFree(p, 0, MEM_RELEASE); }
 void mg_icache_flush(void *p, size_t size) { FlushInstructionCache(GetCurrentProcess(), p, size); }
 void *mg_mem_alloc(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
@@ -2895,6 +3009,7 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     DWORD put = 0;
+    BEFORE_SYSTEM_READ(buf, n);
     if (f->append) {
         LARGE_INTEGER zero;
         zero.QuadPart = 0;
@@ -2953,6 +3068,7 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
     DWORD put = 0;
     BOOL ok;
     DWORD e;
+    BEFORE_SYSTEM_READ(buf, n);
     if (!tell(f, &saved)) { SET_ERR(); return -1; }
     ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
     e = GetLastError();
@@ -4590,6 +4706,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     SOCKADDR_STORAGE ss;
     int len = 0, f = native_flags(flags);
     u32 done = 0;
+    BEFORE_SYSTEM_READ(buf, n);
     if (k->ping) return ping_send(k, buf, n, to, err);
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;

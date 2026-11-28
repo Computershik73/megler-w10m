@@ -82,6 +82,12 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.
  */
 MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, size_t size));
+/*
+ * And with memory the system is about to read from (a file's or a socket's bytes written from the app's buffer): the
+ * loader fills pages of a library's code and read-only data not filled yet (ld/mg_ld_text.c), which the system would
+ * otherwise find no-access -- the call failing -- where the app's own code faults and has them filled.
+ */
+MG_HOSTAPI void mg_mem_set_before_system_read(void (MG_HOSTCB *fn)(const void *p, size_t size));
 /* Whether the page at `p` is committed, and its access (MG_PROT_*, -1 for any other): false where the host cannot say (POSIX). */
 MG_HOSTAPI bool mg_mem_page_state(const void *p, bool *committed, int *prot);
 /*
@@ -124,6 +130,22 @@ MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool wri
  * descriptor) and run here, as a hook's or a JIT's two mappings of one memfd are. NULL where the host refuses it.
  */
 MG_HOSTAPI void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base);
+/*
+ * A view of [offset, offset + size) at exactly `at`, which nothing may hold (Windows 10 Mobile 1703 has no placeholders:
+ * a view goes only where nothing is reserved), its pages no-access until mg_mem_protect gives them R or RX; made writable
+ * (RW, RWX), a page becomes a copy of its own as it is written, as Linux's MAP_PRIVATE has it, and the section keeps its
+ * bytes. `offset`, `size` and `at` are multiples of MG_VIEW_GRANULE. NULL where the host refuses it or the range is taken.
+ * Unmapped by mg_section_unmap(at, size). A library's code that its copies share (ld/mg_ld_text.c).
+ */
+MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at);
+/* Whether such views run code here: probed once (Windows: an app container may refuse executable views), and said. */
+MG_HOSTAPI bool mg_section_code_views(void);
+/* What a view's address, offset and size are multiples of: Windows' allocation granularity, a page elsewhere. */
+#if MG_HOST_WINDOWS
+#define MG_VIEW_GRANULE 65536u
+#else
+#define MG_VIEW_GRANULE MG_PAGE
+#endif
 MG_HOSTAPI void mg_section_unmap(void *base, size_t size);
 MG_HOSTAPI void mg_section_close(mg_section *s);
 /*
