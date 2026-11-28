@@ -16,7 +16,14 @@ The ARM64 package is also Megler for Windows 10 Mobile's ARM64 builds (15254,
 phone's device family from 15063, and it is linked against SDK 15063's
 libraries (`tools/build-appx.sh`), so it imports nothing that Windows lacks.
 Its shell takes the phone's ways there by the device family, as the 32-bit
-one does; so does the core's network (`loopback_bounded`).
+one does; so does the core's network (`loopback_bounded`). That Windows'
+unwinder is the first ARM64 one: it refuses the unwind data of functions
+that sign their return address (packed CR 2, the code `pac_sign_lr`), which
+MSVC's ARM64 C runtime and C++ library have, so no C++ exception could be
+dispatched there (0.1.0.813 ended at its first). `tools/build-appx.sh arm64`
+rewrites the staged Megler.exe and ANGLE's DLLs with
+`tools/arm64-unwind-1703.py`: the Snapdragon 808 and 810 are ARMv8.0, where
+`pacibsp` and `autibsp` are NOPs, and the tool describes them as nops.
 
 ## The core as an ELF
 
