@@ -935,6 +935,12 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     if (eager && !src->keyed) return true;
     t = text_record(lib, src, map_size, below, isl);
     if (!t) return true;
+    /* (A span whose every granule holds addresses of a copy's own, a small library's PLT: nothing in it to share or fill as touched.) */
+    for (g = 0; g < t->granules && bit(t->own, g); g++) { }
+    if (g == t->granules) {
+        text_free(t);
+        return true;
+    }
     t->sec = mg_section_create(size);
     if (!eager) {
         t->file = mg_file_open(src->path, MG_O_READ, &err);
