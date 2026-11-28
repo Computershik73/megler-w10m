@@ -24,6 +24,21 @@ it for user code; on one that does, a signed return address would not be authent
 code still signs and checks its own returns. Codes this rewriting does not know (save_any_reg, the reserved ones) and
 packed entries it cannot expand (CR == 2 with homed parameters, or a fragment) stop it with an error and leave the file
 as it was. A file with nothing to change is left untouched.
+
+The same Windows ends a process that reads a system register user mode may not read; later ARM64 kernels emulate some
+of those reads. MSVC 14.44's static C runtime checks for the LSE atomics in _InterlockedDetectSupport (vcstartup's
+atomics.i) by reading CurrentEL: 0, i.e. user mode, sends it to KUSER_SHARED_DATA's
+PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE; otherwise it reads ID_AA64ISAR0_EL1. On 15254 the first read ends the process
+with STATUS_ILLEGAL_INSTRUCTION at the first outlined interlocked call (ANGLE's libGLESv2.dll in 0.1.0.814). User code
+always runs at EL0, so:
+
+- every `mrs Xt, CurrentEL` in executable code becomes `movz Xt, #0`, which is what the read gives on every Windows;
+- any other read of a register outside the EL0 group (op1 != 3) stops the tool with an error, unless it lies in the code
+  a CurrentEL test now never runs: after the read, only bitfield extracts and ANDs of Xt into Xt, then `cbz Xt` forward;
+  what it skips ends at the first instruction that code still running branches to (the tail both ways share), and a
+  direct branch into the test itself makes it no test. Words that a literal load (`ldr` literal) reads are data,
+  not instructions: MSVC puts 64-bit constants such as the FILETIME of 1970 (0x019DB1DED53E8000) in .text, and their
+  low word looks like an `mrs`.
 """
 import struct
 import sys
@@ -31,6 +46,10 @@ import sys
 PE_ARM64 = 0xAA64
 NOP, END, END_C, SET_FP, PAC = 0xE3, 0xE4, 0xE5, 0xE1, 0xFC
 SECTION = b".unw1703"
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+MRS, MRS_MASK = 0xD5300000, 0xFFF00000
+CURRENT_EL, CURRENT_EL_MASK = 0xD5384240, 0xFFFFFFE0  # mrs Xt, CurrentEL (S3_0_C4_C2_2)
+MOVZ_0 = 0xD2800000  # movz Xt, #0
 
 
 class Unsupported(Exception):
@@ -71,10 +90,13 @@ class Image:
         self.sect_align, self.file_align = struct.unpack_from("<II", self.data, self.opt + 32)
         self.size_of_headers = struct.unpack_from("<I", self.data, self.opt + 60)[0]
         self.sections = []
+        self.code = []  # (name, va, raw offset, bytes of raw data in the image) of each executable section
         for i in range(self.nsec):
             at = self.sec_table + 40 * i
             name, vsize, va, rawsize, rawptr = struct.unpack_from("<8sIIII", self.data, at)
             self.sections.append((name.rstrip(b"\0"), vsize, va, rawsize, rawptr))
+            if struct.unpack_from("<I", self.data, at + 36)[0] & IMAGE_SCN_MEM_EXECUTE:
+                self.code.append((name.rstrip(b"\0"), va, rawptr, min(vsize, rawsize) & ~3))
         self.pdata_rva, self.pdata_size = struct.unpack_from("<II", self.data, self.opt + 112 + 3 * 8)
 
     def off(self, rva):
@@ -260,11 +282,116 @@ def expand_packed(w, where):
     return codes, (1 if chained else 0)
 
 
+def sext(v, bits):
+    return v - (1 << bits) if v & (1 << (bits - 1)) else v
+
+
+def branch_target(w, rva):
+    """The target of a direct branch (b, bl, b.cond, cbz/cbnz, tbz/tbnz) at rva, or None."""
+    if (w & 0x7C000000) == 0x14000000:  # b, bl
+        return rva + 4 * sext(w & 0x3FFFFFF, 26)
+    if (w & 0xFF000010) == 0x54000000 or (w & 0x7E000000) == 0x34000000:  # b.cond, cbz, cbnz
+        return rva + 4 * sext((w >> 5) & 0x7FFFF, 19)
+    if (w & 0x7E000000) == 0x36000000:  # tbz, tbnz
+        return rva + 4 * sext((w >> 5) & 0x3FFF, 14)
+    return None
+
+
+def literal_words(img):
+    """RVAs of the 4-byte words a literal load (ldr, ldrsw, ldr s/d/q) in the code reads: data, not instructions."""
+    data = set()
+    for _, va, raw, size in img.code:
+        for i in range(0, size, 4):
+            w = struct.unpack_from("<I", img.data, raw + i)[0]
+            if (w & 0x3B000000) != 0x18000000:
+                continue
+            opc, simd = w >> 30, (w >> 26) & 1
+            n = ({0: 4, 1: 8, 2: 16} if simd else {0: 4, 1: 8, 2: 4}).get(opc, 0)
+            t = va + i + 4 * sext((w >> 5) & 0x7FFFF, 19)
+            data.update(range(t, t + n, 4))
+    return data
+
+
+def skipped_after(img, rva, rt):
+    """For `mrs Xt, CurrentEL` (made `movz Xt, #0`) or `movz Xt, #0` at rva, the RVAs [first, end) a following `cbz Xt`
+    forward skips, Xt being 0: only bitfield extracts (ubfx/lsr: UBFM) and ANDs (immediate) of Xt into Xt between, as
+    MSVC writes the test; else None. Returned as (rva + 4, first, end): no branch from elsewhere may enter [rva + 4, end)."""
+    q = rva + 4
+    for _ in range(4):
+        w = struct.unpack_from("<I", img.data, img.off(q))[0]
+        same = (w & 31) == rt and ((w >> 5) & 31) == rt
+        if same and ((w & 0x7F800000) == 0x53000000 or (w & 0x7F800000) == 0x12000000):  # ubfm, and (immediate)
+            q += 4
+            continue
+        if (w & 0x7F000000) == 0x34000000 and (w & 31) == rt:  # cbz Wt/Xt: Xt is 0, so it is taken
+            t = branch_target(w, q)
+            return (rva + 4, q + 4, t) if t > q + 4 else None
+        return None
+    return None
+
+
+def patch_system_reads(img, where):
+    """`mrs Xt, CurrentEL` -> `movz Xt, #0` in the code; refuses any other read of a register user mode may not read
+    that still runs afterwards. Returns how many reads were replaced."""
+    data = literal_words(img)
+    reads, zeros, el1 = [], [], []
+    for _, va, raw, size in img.code:
+        for i in range(0, size, 4):
+            w = struct.unpack_from("<I", img.data, raw + i)[0]
+            if va + i in data:
+                continue
+            if (w & 0x7FFFFFE0) == MOVZ_0 & 0x7FFFFFFF:  # movz Wt/Xt, #0: a test this tool already rewrote, or alike
+                zeros.append((va + i, w & 31))
+            if (w & MRS_MASK) != MRS:
+                continue
+            if (w & CURRENT_EL_MASK) == CURRENT_EL:
+                reads.append((va + i, raw + i, w & 31))
+            elif (w >> 16) & 7 != 3:  # op1 3 is the group EL0 may read (TPIDR_EL0, CNTVCT_EL0, FPCR, NZCV...)
+                el1.append((va + i, w))
+    if not reads and not el1:
+        return 0
+    heads = [(rva, rt) for rva, _, rt in reads] + zeros
+    tests = [r for r in (skipped_after(img, rva, rt) for rva, rt in heads) if r]
+    tests = [r for r in tests if any(r[1] <= rva < r[2] for rva, _ in el1)]  # only those before a read
+    branches = []  # (from, to) of the direct branches into those tests and what they skip
+    if tests:
+        for _, va, raw, size in img.code:
+            for i in range(0, size, 4):
+                t = branch_target(struct.unpack_from("<I", img.data, raw + i)[0], va + i)
+                if t is not None and any(entry <= t < end for entry, _, end in tests):
+                    branches.append((va + i, t))
+    skipped = []
+    for entry, first, end in tests:
+        # The skipped code ends where code that still runs branches in (the common tail the other way joins); a branch
+        # into the test itself makes it no test.
+        while True:
+            joins = [t for s, t in branches if entry <= t < end and not entry <= s < end]
+            if not joins or min(joins) < first:
+                break
+            end = min(joins)
+        if not joins and first < end:
+            skipped.append((first, end))
+    for rva, w in el1:
+        if not any(first <= rva < end for first, end in skipped):
+            op0 = 2 + ((w >> 19) & 1)
+            raise Unsupported("%s: mrs of S%d_%d_C%d_C%d_%d at RVA 0x%x, which user mode may not read on Windows 10 "
+                              "Mobile" % (where, op0, (w >> 16) & 7, (w >> 12) & 15, (w >> 8) & 15, (w >> 5) & 7, rva))
+    for _, at, rt in reads:
+        struct.pack_into("<I", img.data, at, MOVZ_0 | rt)
+    return len(reads)
+
+
 def rewrite(path):
     with open(path, "rb") as f:
         img = Image(f.read())
+    reads = patch_system_reads(img, path)
     if not img.pdata_size:
-        return "no .pdata"
+        if not reads:
+            return "no .pdata, no mrs CurrentEL"
+        img.fix_checksum()
+        with open(path, "wb") as f:
+            f.write(img.data)
+        return "no .pdata; %d mrs CurrentEL made movz #0" % reads
     pdata = img.off(img.pdata_rva)
     seen, codes_changed, expanded = set(), 0, []
     for n in range(img.pdata_size // 8):
@@ -278,7 +405,7 @@ def rewrite(path):
         elif flag in (1, 2) and (unwind >> 21) & 3 == 2:
             codes, epilog = expand_packed(unwind, where)
             expanded.append((n, (unwind >> 2) & 0x7FF, codes, epilog))
-    if not codes_changed and not expanded:
+    if not codes_changed and not expanded and not reads:
         return "nothing to change"
     if expanded:
         blob = bytearray()
@@ -297,7 +424,8 @@ def rewrite(path):
     img.fix_checksum()
     with open(path, "wb") as f:
         f.write(img.data)
-    return "%d pac_sign_lr made nop, %d packed CR 2 entries written out in %s" % (codes_changed, len(expanded), SECTION.decode())
+    return "%d pac_sign_lr made nop, %d packed CR 2 entries written out in %s, %d mrs CurrentEL made movz #0" % (
+        codes_changed, len(expanded), SECTION.decode() if expanded else "none", reads)
 
 
 def main(paths):

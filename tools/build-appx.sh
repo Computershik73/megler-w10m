@@ -1052,13 +1052,16 @@ fi
 # MSVC's C runtime and C++ library for ARM64 mark the functions that sign their return address (pac_sign_lr, packed CR 2),
 # which that Windows' unwinder refuses: no C++ exception there can be dispatched, and the first one Megler throws, caught
 # or not, ends it (0.1.0.813 on the Lumia 950 XL, while making its screens). tools/arm64-unwind-1703.py writes them as the
-# nops pacibsp and autibsp are on those processors; desktop ARM64 Windows unwinds the result the same.
+# nops pacibsp and autibsp are on those processors; desktop ARM64 Windows unwinds the result the same. It also makes the C
+# runtime's `mrs Xt, CurrentEL` (its LSE atomics check) `movz Xt, #0`: that Windows does not emulate the read for user mode
+# and ends the process (0.1.0.814: AIDA64 in libGLESv2.dll), and user mode is EL0 everywhere; any other read of a register
+# user mode may not read stops the build.
 if [ "$ARCH" = arm64 ]; then
   echo "=== unwind data for Windows 10 Mobile's ARM64 (tools/arm64-unwind-1703.py) ==="
   UNWIND_FILES=()
   for f in Megler.exe libEGL.dll libGLESv2.dll; do [ -f "$STAGE/$f" ] && UNWIND_FILES+=("$(w "$STAGE/$f")"); done
   UNWIND_SAID="$(python "$(w "$ROOT/tools/arm64-unwind-1703.py")" "${UNWIND_FILES[@]}")" ||
-    { echo "the unwind data could not be rewritten: the package would end at its first C++ exception on a phone" >&2; exit 1; }
+    { echo "the unwind data or a system register read could not be rewritten: the package would end on a Windows 10 Mobile ARM64 phone" >&2; exit 1; }
   printf '%s\n' "$UNWIND_SAID" | sed 's|^.*[\\/]||; s|^|    |'
 fi
 
