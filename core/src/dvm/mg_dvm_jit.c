@@ -948,8 +948,10 @@ static bool worth_entering(const mg_dvm_method *m, const u8 *dear, u32 from, u32
 }
 
 /*
- * The loop heads kept as entries: each target of a jump back whose loop, from the head to that jump, hands nothing back,
- * and is worth entering compiled (worth_entering).
+ * The loop heads kept as entries: each target of a jump back whose loop, from the head to that jump, hands nothing back
+ * but on a cold path -- a throw, a handler's move-exception (`handback` 2), which a turn reaches only with an exception,
+ * and goes on in the interpreter then: perf-1129 found Choreographer.doFrame, MessageQueue.enqueue and Hashtable.put
+ * interpreted for good for one of those -- and is worth entering compiled (worth_entering).
  */
 static void whole_loops(const mg_dvm_method *m, const u8 *handback, const u8 *dear, u8 *target)
 {
@@ -972,7 +974,7 @@ static void whole_loops(const mg_dvm_method *m, const u8 *handback, const u8 *de
         if (off <= 0 && (u32)((i32)pc + off) < m->ninsns) {
             u32 head = (u32)((i32)pc + off);
             bool ok = true;
-            for (k = head; k <= pc && ok; k++) ok = !handback[k];
+            for (k = head; k <= pc && ok; k++) ok = handback[k] != 1;
             if (ok && worth_entering(m, dear, head, pc)) whole[head] = 1;
         }
         pc += n;
@@ -1210,7 +1212,8 @@ static mg_dvm_jit_code *compile(mg_dvm_method *m)
             dear[pc] = e.dear;
         } else {
             exits++;
-            handback[pc] = 1;
+            /* (A throw, or a handler's move-exception, is reached only with an exception: a cold hand-back, 2.) */
+            handback[pc] = (m->insns[pc] & 0xFF) == 0x27 || (m->insns[pc] & 0xFF) == 0x0d ? 2 : 1;
             emit_exit(&e, pc);
         }
         pc += n;

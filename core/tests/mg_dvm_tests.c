@@ -606,6 +606,19 @@ static void test_jit(void)
         (void)late;
 #endif
     }
+    /* A loop with a throw no turn reaches and its handler inside it: entered compiled at its head all the same. */
+    {
+        mg_dvm_class *jc = mg_dvm_find_class("t/Jit");
+        mg_dvm_method *cold = jc ? mg_dvm_find_method(jc, "coldThrow", "(I)I", true) : NULL;
+        A[0].i = 40;
+        CHECK_INT(call("t/Jit", "coldThrow", "(I)I").i, 780);
+        CHECK_STR(thrown(), "");
+#if MG_DVM_JIT
+        CHECK(cold && cold->jit && mg_dvm_jit_entry(cold->jit, 2));
+#else
+        (void)cold;
+#endif
+    }
     /* A negative index, and a null object, met by compiled loops: thrown as interpreted. */
     A[0].l = ints;
     call("t/Jit", "readDown", "([I)I");

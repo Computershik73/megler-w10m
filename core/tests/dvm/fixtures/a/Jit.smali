@@ -1212,3 +1212,32 @@
     :done
     return v0
 .end method
+
+# A loop with a throw on a path no turn takes and its handler inside the loop: a throw and a handler's move-exception are
+# reached only with an exception, and the loop is compiled whole and entered all the same (mg_dvm_jit.c, whole_loops).
+.method public static coldThrow(I)I
+    .registers 5
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    :loop
+    if-ge v1, p0, :done
+    :try_start
+    if-gez v1, :fine
+    new-instance v2, Lt/MyExc;
+    const/4 v3, 0x0
+    invoke-direct {v2, v3, v1}, Lt/MyExc;-><init>(Ljava/lang/String;I)V
+    throw v2
+    :fine
+    add-int/2addr v0, v1
+    :try_end
+    .catch Lt/MyExc; {:try_start .. :try_end} :caught
+    goto :next
+    :caught
+    move-exception v2
+    add-int/lit8 v0, v0, 0x64
+    :next
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    return v0
+.end method
