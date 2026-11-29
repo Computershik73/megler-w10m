@@ -243,7 +243,7 @@ another project (GPL-2.0-or-later) and is licensed here under the GPL-3.0, as
 
 ## Thanks
 
-- **LV ([thaihoangduylinh](https://github.com/thaihoangduylinh))**: Mesa's freedreno on the
+- **LV**: Mesa's freedreno on the
   Adreno of Windows 10 Mobile through D3DKMT, without ANGLE. Megler's Mesa DLLs
   ([drivers/mesa-arm32](drivers/mesa-arm32)) are built from their D3DKMT core and their patches to
   Mesa. Their [pull request #34](https://github.com/Computershik73/megler-w10m/pull/34) also brought
