@@ -4922,3 +4922,54 @@ int t_fifo(const char *dir)
     if (syscall(FIFO_NR_mknodat, -100, moved, FIFO_S_IFIFO | 0600, 0) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -31;
     return 31;
 }
+
+/*
+ * Realm's reader view of a database (realm-core's SlabAlloc::update_reader_view): 64 MB reserved with no access, the file's
+ * first page mapped shared and read-only over its start (MAP_FIXED), the next page mapped on after it as the file grows;
+ * its commits are written through another shared mapping of the file, writable, and msync. The view sees each commit, and
+ * what pwrite writes, as a kernel's page cache shows every mapping of a file the same bytes; and a page mapped anonymous over
+ * the view's start is that alone, no longer the file's. 7, or the negated step that failed.
+ */
+int msync(void *, size_t, int);
+int t_realm_view(const char *dir)
+{
+    char path[256];
+    unsigned char page[4096];
+    unsigned char *view, *window, *anon;
+    int fd;
+    snprintf(path, sizeof(path), "%s/view.realm", dir);
+    unlink(path);
+    fd = open(path, 0102, 0600);                                  /* O_RDWR | O_CREAT */
+    memset(page, 0, sizeof(page));
+    memcpy(page, "T-DB", 4);
+    if (fd < 0 || write(fd, page, sizeof(page)) != (long)sizeof(page)) return -1;
+    view = (unsigned char *)mmap(0, 64 << 20, 0, 0x22, -1, 0);    /* PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS */
+    if (view == (unsigned char *)-1) return -2;
+    if (mmap(view, 4096, 1, 0x11, fd, 0) != view || view[0] != 'T' || view[2408] != 0) return -3;   /* PROT_READ, MAP_SHARED | MAP_FIXED */
+    /* A commit through a window of its own: the top array at 2408, synced. */
+    window = (unsigned char *)mmap(0, 4096, 3, 0x01, fd, 0);       /* PROT_READ | PROT_WRITE, MAP_SHARED */
+    if (window == (unsigned char *)-1) return -4;
+    window[2408] = 0x41;
+    window[2409] = 0x42;
+    if (msync(window, 4096, 4) != 0 || view[2408] != 0x41 || view[2409] != 0x42) return -4;          /* MS_SYNC */
+    /* Written through the descriptor. */
+    if (pwrite(fd, "Z", 1, 100) != 1 || view[100] != 'Z') return -5;
+    /* The file grown a page, mapped on after the first; a commit there. */
+    memset(page, 0, sizeof(page));
+    if (pwrite(fd, page, sizeof(page), 4096) != (long)sizeof(page)) return -6;
+    if (mmap(view + 4096, 4096, 1, 0x11, fd, 4096) != view + 4096) return -6;
+    munmap(window, 4096);
+    window = (unsigned char *)mmap(0, 8192, 3, 0x01, fd, 0);
+    if (window == (unsigned char *)-1) return -6;
+    window[4096 + 8] = 0x77;
+    if (msync(window, 8192, 4) != 0 || view[4096 + 8] != 0x77 || view[2408] != 0x41) return -6;
+    /* Anonymous memory mapped over the view's start: its own, zero, and what the file is written after does not reach it. */
+    anon = (unsigned char *)mmap(view, 8192, 3, 0x32, -1, 0);     /* MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS */
+    if (anon != view || view[0] != 0) return -7;
+    if (pwrite(fd, "Y", 1, 0) != 1 || view[0] != 0 || view[4096 + 8] != 0) return -7;
+    munmap(window, 8192);
+    munmap(view, 64 << 20);
+    close(fd);
+    unlink(path);
+    return 7;
+}
