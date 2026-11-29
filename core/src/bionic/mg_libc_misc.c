@@ -1863,14 +1863,17 @@ static int raise_now(int sig)
 
 /*
  * raise: the signal for the calling thread. One the thread blocks waits for it, as on Linux, whatever its handler -- until
- * the thread unblocks it, or a signalfd reads it; any other is handled at once.
+ * the thread unblocks it, or a signalfd reads it; any other is handled at once. But for an abort, a segmentation fault, an
+ * illegal instruction, a bus error or an arithmetic one with no handler, which ends the app at once as before: a crash
+ * reporter's handler gives the signal its default back and raises it again, to end the process -- where the signal, blocked
+ * while its handler runs, would end it on Linux as the handler returns, and here would only be let go of then.
  */
 static int g_raise(int sig)
 {
     mg_gthread *t;
     if (sig < 1 || sig > 64) return -1;
     t = mg_gthread_self();
-    if (sig_blocked_by(t, sig)) {
+    if (sig_blocked_by(t, sig) && !(g_sigs[sig].handler == 0 && (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8))) {
         sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
         mg_fd_signals_changed();
         return 0;
