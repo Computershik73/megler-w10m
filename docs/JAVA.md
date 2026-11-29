@@ -7952,7 +7952,8 @@ arena is chosen again.
 `compact-gc` and `no-compact-gc`).
 - 0: never. 1, where it pays: the arenas hold at least 4 MB more than their
   objects take, four or more of them are less than half in use, and the last
-  compaction was 10 s ago or more and twenty times its stop. Short of
+  compaction was 10 s ago or more and twenty times its stop; the arenas of one
+  stop hold 32 MB at the most. Short of
   addresses (under 256 MB free on a 32-bit host): one such arena is enough,
   three quarters in use, every 2 s. 2: after every collection, every arena
   below 95% in use (the tests).

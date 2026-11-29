@@ -2138,6 +2138,7 @@ void mg_dvm_gc_hash_gone(const mg_jobj *o)
 #define COMPACT_OCCUPANCY 50                 /* an arena is emptied below this share of its bytes in use */
 #define COMPACT_OCCUPANCY_SHORT 75
 #define COMPACT_MIN_ARENAS 4                 /* and not unless that many are */
+#define COMPACT_MOST_BYTES (32ull << 20)     /* the objects of the arenas one stop empties, at the most */
 static volatile i32 g_compact_mode = -1;
 static u64 g_compact_at, g_compact_tried, g_compact_stop_ns;
 static mg_dvm_gc_compaction g_compaction;
@@ -2357,6 +2358,8 @@ static void compact_after(const char *reason, char *said, size_t cap)
     memset(&mv, 0, sizeof(mv));
     plan.occupancy = mode >= 2 ? 95 : short_of_addresses ? COMPACT_OCCUPANCY_SHORT : COMPACT_OCCUPANCY;
     plan.min_arenas = mode >= 2 || short_of_addresses ? 1 : COMPACT_MIN_ARENAS;
+    /* (What one stop copies, where it pays: the arenas' objects of 32 MB at the most, a few tens of ms on a phone.) */
+    plan.max_bytes = mode >= 2 ? 0 : COMPACT_MOST_BYTES;
     plan.poison = g_poison;
     locks_take();
     mg_lock_acquire(&g_held_lock);
