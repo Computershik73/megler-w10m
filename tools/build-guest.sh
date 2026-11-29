@@ -47,7 +47,8 @@
 #                      of each kind that needs "libt_same.so" (t_same.c, t_user.c)
 # and an app: native-test.apk, a NativeActivity "game" (t_native.c) with a
 # manifest and an asset, put together by tools/make-test-apk.py, its library in
-# lib/<abi>/.
+# lib/<abi>/; and unity-test.apk, a Unity "game" of four libraries (t_unity.c)
+# for the Unity driver (mg_tests --unity).
 # And the demo, megler-demo.apk (t_demo.c): the app the package carries for a
 # first look at the picture, touch and sound on a phone.
 #
@@ -198,6 +199,16 @@ APKABI=()
 mkdir -p "$APKLIBS"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libnative-test.so -o "$(w "$APKLIBS/libnative-test.so")" "$(w "$SRC/t_native.c")" "${SYS[@]}" -landroid -lEGL -lGLESv2 -lOpenSLES
 python "$(w "$ROOT/tools/make-test-apk.py")" "$(w "$OUT/native-test.apk")" --package org.megler.test.native --label "Megler Native Test"   --lib-name native-test --lib "$(w "$APKLIBS/libnative-test.so")" --asset "hello.txt=hello asset" ${APKABI[@]+"${APKABI[@]}"}
+# A Unity "game" (t_unity.c) for the Unity driver: Unity's loader and engine, and a library that keeps its JavaVM as
+# Firebase's C++ App does and is loaded by System.load through the driver's JNI, and one whose JNI_OnLoad answers a bad version.
+UNITY="$APKLIBS/unity"
+mkdir -p "$UNITY"
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DMAIN -Wl,-soname,libmain.so -o "$(w "$UNITY/libmain.so")" "$(w "$SRC/t_unity.c")" "${SYS[@]}"
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DENGINE -Wl,-soname,libunity.so -o "$(w "$UNITY/libunity.so")" "$(w "$SRC/t_unity.c")" "${SYS[@]}"
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DFIREBASE -Wl,-soname,libt_unity_fb.so -o "$(w "$UNITY/libt_unity_fb.so")" "$(w "$SRC/t_unity.c")" "${SYS[@]}"
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DBAD -Wl,-soname,libt_unity_bad.so -o "$(w "$UNITY/libt_unity_bad.so")" "$(w "$SRC/t_unity.c")" "${SYS[@]}"
+python "$(w "$ROOT/tools/make-test-apk.py")" "$(w "$OUT/unity-test.apk")" --package org.megler.test.unity --label "Megler Unity Test" --lib-name main \
+  --lib "$(w "$UNITY/libmain.so")" --lib "$(w "$UNITY/libunity.so")" --lib "$(w "$UNITY/libt_unity_fb.so")" --lib "$(w "$UNITY/libt_unity_bad.so")" ${APKABI[@]+"${APKABI[@]}"}
 
 mkdir -p "$DEMO"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libmegler-demo.so -o "$(w "$APKLIBS/libmegler-demo.so")" "$(w "$SRC/t_demo.c")" "${SYS[@]}" -landroid -lEGL -lGLESv2 -lOpenSLES

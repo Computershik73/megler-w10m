@@ -385,6 +385,88 @@ static void test_app(const char *libdir)
     free(apk);
 }
 
+/* t_unity.c's record of what its engine saw. */
+struct t_unity_state {
+    int onload, init_jni, gfx, resumed, focused, paused, done, frames;
+    int found_path, loaded, fb_onload_calls, fb_env, fb_vm_same, loaded_again, fb_calls_after, by_name, fb_calls_by_name;
+    int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
+};
+
+/*
+ * unity-test.apk through megler_run, with the Unity driver (mg_tests --unity): Unity's loader's JNI_OnLoad, NativeLoader.load
+ * opening the engine, initJni, the surface, resume and focus, frames until the engine says to quit, then pause and done. And
+ * on its first frame what Firebase's C# side does in a Unity game: UnityPlayer's class loader's findLibrary for Firebase's
+ * library, System.load of that path through JNI -- whose JNI_OnLoad keeps the JavaVM -- and the library opened by dlopen
+ * and asked, through the JavaVM it kept, for the thread's JNIEnv. Temple Run 2 ended there (0.1.0.678): System.load did
+ * nothing, no JNI_OnLoad ran, and Firebase's GetThreadsafeJNIEnv read a null JavaVM. Then the rest of what Android does for
+ * System.load and System.loadLibrary: a library loaded already is not given its JNI_OnLoad again, by its path or its name;
+ * one the app does not have, a path that is not absolute and a JNI_OnLoad that answers a version there is none of are each
+ * an UnsatisfiedLinkError; UnityPlayer.loadLibrary answers false for one it cannot load and leaves no exception; a library
+ * of the system's is there already. Its own process: an app runs once in a process. 0 when every check passed.
+ */
+int mg_tests_unity_run(const char *apk)
+{
+    megler_run_config cfg;
+    volatile struct t_unity_state *s;
+    mg_lib *engine, *bad;
+    char *report;
+    g_checks = g_failed = 0;
+    g_sink = NULL;
+    say("a Unity game through the Unity driver, and Firebase's System.load through its JNI");
+    report = megler_apk_report(apk);
+    CHECK(report && strstr(report, "\"engine\":\"unity\"") && strstr(report, "\"runnable\":true"));
+    megler_free(report);
+    memset(&cfg, 0, sizeof(cfg));
+    mg_egl_set_provider(stand_in);
+    cfg.apk_path = apk;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.density_dpi = 240;
+    cfg.on_exit = app_exited;
+    g_app_exited = 0;
+    /* (It may have ended by the time this returns: three frames are soon drawn.) */
+    if (!megler_run(&cfg)) {
+        CHECK(!"megler_run");
+        say("  not running: %s", megler_last_error());
+        say("%d checks, %d failed", g_checks, g_failed);
+        return 1;
+    }
+    engine = mg_ld_find_lib("libunity.so");
+    s = engine ? (volatile struct t_unity_state *)mg_ld_sym(engine, "t_unity_state") : NULL;
+    CHECK(s != NULL);
+    if (s) {
+        WAIT_FOR(g_app_exited && s->done);
+        CHECK(g_app_exited && g_app_status == 0);
+        /* The driver's part, as UnityPlayer plays it. */
+        CHECK_INT(s->onload, 1);
+        CHECK_INT(s->init_jni, 1);
+        CHECK_INT(s->gfx, 1);
+        CHECK(s->resumed == 1 && s->focused == 1);
+        CHECK_INT(s->frames, 3);
+        CHECK(s->paused == 1 && s->done == 1);
+        /* Firebase's: found, loaded, its JNI_OnLoad run once with the driver's JavaVM, which gives the engine's thread its JNIEnv. */
+        CHECK_INT(s->steps_done, 1);
+        CHECK_INT(s->found_path, 1);
+        CHECK_INT(s->loaded, 1);
+        CHECK_INT(s->fb_onload_calls, 1);
+        CHECK_INT(s->fb_vm_same, 1);
+        CHECK_INT(s->fb_env, 1);
+        CHECK(s->loaded_again == 1 && s->fb_calls_after == 1);
+        CHECK(s->by_name == 1 && s->fb_calls_by_name == 1);
+        /* What Android throws, and does not. */
+        CHECK_INT(s->missing_threw, 1);
+        CHECK_INT(s->relative_threw, 1);
+        CHECK(s->player_false == 1 && s->player_clean == 1);
+        CHECK_INT(s->bad_threw, 1);
+        CHECK_INT(s->system_lib, 1);
+        bad = mg_ld_find_lib("libt_unity_bad.so");
+        CHECK(bad && mg_ld_sym(bad, "t_unity_bad_onload_calls") && *(volatile int *)mg_ld_sym(bad, "t_unity_bad_onload_calls") == 1);
+    }
+    mg_egl_set_provider(NULL);
+    say("%d checks, %d failed", g_checks, g_failed);
+    return g_failed || !g_checks ? 1 : 0;
+}
+
 /*
  * An APK run for a while with the stand-in for OpenGL ES, two fingers put down
  * and moved, then Back: enough to see that an app starts, draws, takes input,

@@ -2151,6 +2151,15 @@ int main(int argc, char **argv)
         megler_init(&config);
         return mg_tests_smoke_run(argv[2], argc >= 5 ? atoi(argv[4]) : 1500);
     }
+    /* The Unity "game" through the Unity driver: <unity-test.apk> <data folder>. */
+    if (argc >= 4 && !strcmp(argv[1], "--unity")) {
+        megler_config config;
+        memset(&config, 0, sizeof(config));
+        config.data_dir = argv[3];
+        config.package_dir = argv[3];
+        megler_init(&config);
+        return mg_tests_unity_run(argv[2]);
+    }
     /* SQLite as guest code with its process ended while it writes: <guest library dir> <scratch> [times] [seed]. */
     if (argc >= 4 && !strcmp(argv[1], "--guest-sqlite"))
         return mg_tests_guest_sqlite(argv[2], argv[3], argc >= 5 ? atoi(argv[4]) : 12, argc >= 6 ? (unsigned)strtoul(argv[5], NULL, 10) : 0) ? 1 : 0;
