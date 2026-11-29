@@ -174,19 +174,20 @@ static bool mesa_load(char *why, size_t size)
         else mg_warn("egl: the flag mesa-diag: Mesa's diagnosis could not be asked for (the process's environment refused it)");
     }
     /*
-     * The flag mesa-gmem: Mesa renders in GMEM tiles where its autotune finds it worth it, as freedreno does on Linux,
-     * instead of every batch in system memory (bypass), which the project's patch 0017 makes its default on D3DKMT:
-     * GMEM hung the GPU in some 25-35 % of dEQP's color_clear runs there, the KMD ending the packet after 2.5 s
-     * (drivers/mesa-arm32/src/ISSUES.md, 1). For trying it on a game the GPU keeps waiting on at a high resolution --
-     * GTA: Vice City at 2560x1440, 22-35 frames a second on Mesa where ANGLE has 30-44 -- whose bypass costs memory
-     * bandwidth. Read when Mesa's screen is made, from the environment its DLLs take as they load.
+     * GMEM or system memory. Mesa renders in GMEM tiles by default since LV's patch 0036 (always with hardware binning on
+     * Windows, whose lack had hung the GPU: dEQP's color_clear 7 runs of 16; a5xx's autotune sends a pass to system memory
+     * where that is worth more, 0045 to 0058); before it, patch 0017 had every batch in system memory (bypass). The flag
+     * mesa-sysmem has every batch in system memory again (FD_D3DKMT_GMEM=0), for telling a GMEM fault from another; the
+     * flag mesa-gmem, which asked for GMEM when it was not the default, sets FD_D3DKMT_GMEM=1 as before. Read when Mesa's
+     * screen is made, from the environment its DLLs take as they load.
      */
-    if (mg_flag("mesa-gmem")) {
-        if (mg_host_setenv("FD_D3DKMT_GMEM", "1"))
-            mg_info("egl: the flag mesa-gmem: Mesa renders in GMEM tiles (FD_D3DKMT_GMEM=1; may hang the GPU, see "
-                    "drivers/mesa-arm32/src/ISSUES.md)");
+    if (mg_flag("mesa-sysmem") || mg_flag("mesa-gmem")) {
+        const bool sysmem = mg_flag("mesa-sysmem");
+        if (mg_host_setenv("FD_D3DKMT_GMEM", sysmem ? "0" : "1"))
+            mg_info("egl: the flag %s: Mesa renders %s (FD_D3DKMT_GMEM=%s)", sysmem ? "mesa-sysmem" : "mesa-gmem",
+                    sysmem ? "every batch in system memory" : "in GMEM tiles, its default", sysmem ? "0" : "1");
         else
-            mg_warn("egl: the flag mesa-gmem: GMEM could not be asked for (the process's environment refused it)");
+            mg_warn("egl: the flag %s: it could not be asked for (the process's environment refused it)", sysmem ? "mesa-sysmem" : "mesa-gmem");
     }
     /*
      * What Mesa says of its errors -- on its C runtime's stderr (mesa_log, fd_kmt's failures with their NTSTATUS, EGL's
