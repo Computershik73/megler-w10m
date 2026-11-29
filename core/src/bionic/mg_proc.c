@@ -1169,6 +1169,29 @@ static MG_HOSTCB void agent_main(void *arg)
                 table_unlock();
             }
         }
+        /*
+         * The app's own process gone (it ended, or was ended from outside: Megler closed, the system's end of the app): every
+         * other process of the app's ends with it, as Android ends an app's whole process group (ActivityManager's
+         * killProcessGroup). A copy left on its own would run on with no app around it.
+         */
+        if (g_self > 0) {
+            static mg_hproc root;
+            static bool root_opened;
+            int st;
+            bool gone = T->p[0].state == P_ZOMBIE || T->p[0].state == P_FREE;
+            if (!gone) {
+                if (!root_opened) {
+                    root_opened = true;
+                    root = mg_hproc_open(T->p[0].host_id);
+                }
+                gone = root && mg_hproc_ended(root, 0, &st);
+            }
+            if (gone) {
+                mg_info("proc: the app's process (%d) has ended: process %d ends with it", (int)T->p[0].pid, (int)g_pid);
+                mg_proc_exit(SIG_KILL);
+                mg_host_exit_now(SIG_KILL);
+            }
+        }
         /* (A wait of the layer's, as far as anything that looks at the guest's threads can tell.) */
         mg_atomic_xchg(&g_agent_g->waiting, 1);
         mg_proc_event_wait(2 * g_self, seq, p->state == P_STOPPED ? 20000000ull : 100000000ull);
