@@ -1787,7 +1787,12 @@ static int exec_check(const char *path, const char *how, u8 *eh)
     }
     memset(eh, 0, 64);
     got = ((read_fn)mg_bionic_find("read"))(fd, eh, 64);
+    e = got < 0 ? *mg_errno_ptr() : 0;
     ((close_fn)mg_bionic_find("close"))(fd);
+    if (got < 0 && e == GE_ISDIR) {
+        mg_info("%s(\"%s\"): a folder: EACCES", how, path);
+        return GE_ACCES;
+    }
     if (got >= 2 && eh[0] == '#' && eh[1] == '!') {
         mg_info("%s(\"%s\"): a script, whose interpreter is no program here (/system/bin/sh): ENOENT", how, path);
         return GE_NOENT;
