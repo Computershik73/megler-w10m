@@ -3507,12 +3507,13 @@ static int run_demos(void)
         CHECK(find_line("java: frames ", 0) >= 0 && find_line("java: frames ", 0) < meter);
         if (meter >= 0) say("  %s", line_at(meter));
     }
-    {
+    if (!getenv("MEGLER_CPU") || strcmp(getenv("MEGLER_CPU"), "off") != 0) {
         /*
          * The processor's profile (run/mg_cpu.c): at the first frame the startup's lines, its steps from the runtime's start to
          * the first activity and the split of its time; at the end the whole run's, its shares of the process's time adding up
          * to all of it, bytecode's among them (under qemu the stand-in's drawing takes most), and a line of what bytecode was
-         * sampled most. Each line whole: the log holds 1024 bytes a line.
+         * sampled most. Each line whole: the log holds 1024 bytes a line. (Not with the profile turned off, MEGLER_CPU=off: the
+         * demos app run so to compare its times with the profile's.)
          */
         static const char *const parts[] = { "bytecode ", "runtime ", "collector ", "JIT ", "libraries ", "Megler ", "drawing ", "graphics ",
                                              "Windows ", "no module ", "not seen ", "not sampled ", "other threads ", "profile " };
