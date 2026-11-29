@@ -373,8 +373,18 @@ undo:
  * Every page of the span its access, a run at a time: what the first copy's segments have (read-only data R, code RX) --
  * the views' pages and the copy's own granules alike; of a text filled as touched, the pages the section has already
  * and the copy's own granules (the rest are given theirs as they are touched). Pages of no segment stay no-access.
+ *
+ * A run never goes from a view into a run of granules of the copy's own, nor back: they are allocations of their own
+ * (map_span), and Windows' VirtualProtect takes one allocation at a time -- a range over a view and private memory is
+ * refused whole (mg_mem_protect does not split one that runs into a view). A run of 32-bit ARM's code went on from the
+ * views into its PLT's granule: none of its pages was given its access, the views stayed no-access and the copy's own
+ * granule writable, and relocation's first read of the library's symbols ended the app -- Facebook Messenger and every app
+ * with a library deflated in its APK (filled whole) on Windows 10 Mobile, 0.1.0.825 (libbreakpad.so). Under the tests'
+ * Linux mprotect takes such a range, and nothing showed it.
  */
 static bool ready(const mg_ld_text *t, size_t i) { return !t->demand || bit(t->own, (size_t)((mg_addr)i * MG_PAGE / G)) || bit(t->filled, i); }
+
+static bool own_page(const mg_ld_text *t, size_t i) { return bit(t->own, (size_t)((mg_addr)i * MG_PAGE / G)); }
 
 static bool protect_span(mg_lib *lib, mg_ld_text *t)
 {
@@ -384,8 +394,8 @@ static bool protect_span(mg_lib *lib, mg_ld_text *t)
     while (i < t->pages) {
         size_t e = i + 1, k;
         u8 prot = t->prot[i];
-        bool on = prot && ready(t, i);
-        while (e < t->pages && t->prot[e] == prot && (prot && ready(t, e)) == on) e++;
+        bool on = prot && ready(t, i), own = own_page(t, i);
+        while (e < t->pages && t->prot[e] == prot && (prot && ready(t, e)) == on && own_page(t, e) == own) e++;
         if (on) {
             u8 *p = lib->base + t->tlo + i * MG_PAGE;
             if (!mg_mem_protect(p, (e - i) * MG_PAGE, prot)) {
@@ -831,6 +841,13 @@ fail:
     return false;
 }
 
+/*
+ * Tests: a text made while this is on has its second granule private to every copy, as 32-bit ARM's rewritten PLT makes
+ * one, on any processor (where the views and a copy's own granules meet: protect_span).
+ */
+static volatile i32 g_test_own;
+void mg_ld_text_test_own(bool on) { g_test_own = on ? 1 : 0; }
+
 /* The first copy's patch and islands as a text keeps them: its traps, counts, edits, the words of addresses of its own. */
 static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
 {
@@ -905,6 +922,7 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
             return NULL;
         }
     }
+    if (g_test_own && t->granules > 1) bit_set(t->own, 1);
     if (t->nabs) qsort(t->abs, t->nabs, sizeof(*t->abs), cmp_addr);
     for (k = 0; k < 2; k++) {
         t->island_len[k] = lib->island_patched[k];
@@ -1079,7 +1097,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     own_free(own_bytes, t->granules);
     t->users = 1;
     lib->text_made = true;
-    protect_span(lib, t);
+    if (!protect_span(lib, t)) mg_warn("ld: %s: a page of its code could not be given its access", lib->name);
     mg_lock_acquire(&g_texts_lock);
     t->next = g_texts;
     g_texts = t;

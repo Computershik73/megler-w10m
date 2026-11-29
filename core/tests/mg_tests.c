@@ -8657,7 +8657,10 @@ static void test_text_gap(const char *libdir, const char *scratch)
         CHECK(k ? deflated_apk(apk, names[0], file, (u32)size) : stored_apk(apk, names, data, sizes, 1));
         CHECK(mg_ld_add_service_apk(apk, 63 + k));
         previous = mg_ld_set_scope(63 + k);
+        /* (Its second granule each copy's own, as 32-bit ARM's PLT makes one: its run of read-only data goes from a view into it.) */
+        mg_ld_text_test_own(true);
         lib = mg_ld_load("libt_text16k.so");
+        mg_ld_text_test_own(false);
         mg_ld_set_scope(previous);
         CHECK(lib && mg_ld_init(lib));
         if (!lib) {
@@ -8678,6 +8681,37 @@ static void test_text_gap(const char *libdir, const char *scratch)
             k ? "deflated in its APK" : "stored in its APK", (unsigned long long)ro_end, (unsigned long long)code,
             (unsigned long long)lib->tlo, (unsigned long long)lib->thi, info.demand ? "as touched" : "whole");
         CHECK(!k || !info.demand);
+        CHECK(info.own >= 65536);
+        /*
+         * A text filled whole: every page of its segments in the span with its segment's access at once, the views' and the
+         * copy's own granule's alike, where the host says a page's access. (A run of them went from a view into the granule
+         * of the copy's own and Windows refused it whole: the views stayed no-access, and relocation's read of the symbols
+         * ended the app -- Messenger on Windows 10 Mobile, 0.1.0.825.)
+         */
+        if (!info.demand) {
+            int wrong = 0, seen = 0;
+            mg_addr a;
+            for (a = lib->tlo; a < lib->thi; a += MG_PAGE) {
+                int want = 0, got = -2;
+                bool c = false;
+                for (i = 0; i < lib->phnum; i++) {
+                    const ElfW(Phdr) *p = &lib->phdr[i];
+                    if (p->p_type != PT_LOAD || (p->p_flags & PF_W) || a < MG_ALIGN_DOWN(p->p_vaddr, (mg_addr)MG_PAGE) ||
+                        a >= MG_ALIGN_UP(p->p_vaddr + p->p_memsz, (mg_addr)MG_PAGE))
+                        continue;
+                    if (want != MG_PROT_RX) want = (p->p_flags & PF_X) ? MG_PROT_RX : MG_PROT_R;
+                }
+                if (!want || !mg_mem_page_state(lib->base + a, &c, &got)) continue;
+                seen++;
+                if (!c || got != want) {
+                    if (!wrong) say("  its page +0x%llx: %s, access %d, where its segment's is %d", (unsigned long long)a,
+                                    c ? "committed" : "not committed", got, want);
+                    wrong++;
+                }
+            }
+            say("  %d pages of its segments in the span with their access, %d not", seen - wrong, wrong);
+            CHECK_INT(wrong, 0);
+        }
         CHECK_INT(text_calls(lib), 0);
         /* (No access there, as bionic leaves what lies between two segments.) */
         if (code > ro_end && mg_mem_page_state((const u8 *)mg_ld_lib_base(lib) + gap, &committed, &prot))
