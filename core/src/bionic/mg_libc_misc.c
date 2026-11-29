@@ -977,6 +977,9 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 252: return ((epoll_wait_fn)mg_bionic_find("epoll_wait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d);       /* epoll_wait */
     case 351: return ((eventfd_fn)mg_bionic_find("eventfd"))((unsigned)a, 0);                                         /* eventfd */
     case 356: return ((eventfd_fn)mg_bionic_find("eventfd"))((unsigned)a, (int)b);                                    /* eventfd2 */
+    /* signalfd by number, as the libc's own (mg_libc_io.c): the kernel's set of 64 signals, and its size. */
+    case 349: return mg_fd_signalfd4((int)a, (const void *)(mg_addr)b, (size_t)c, 0);                                 /* signalfd */
+    case 355: return mg_fd_signalfd4((int)a, (const void *)(mg_addr)b, (size_t)c, (int)d);                            /* signalfd4 */
     /* inotify by number, as the libc's own (mg_libc_io.c). */
     case 316: return ((inotify_init1_fn)mg_bionic_find("inotify_init1"))(0);                                          /* inotify_init */
     case 360: return ((inotify_init1_fn)mg_bionic_find("inotify_init1"))((int)a);                                     /* inotify_init1 */
@@ -1769,7 +1772,82 @@ bool mg_signal_fault(int sig, mg_fault *f)
 #endif
 }
 
-static int g_raise(int sig)
+/*
+ * The signals that wait for the process rather than for a thread: one the app sent itself with kill while the sending thread
+ * blocked it and a signalfd's mask has it (g_kill), as Linux keeps a signal pending for the process that no thread takes.
+ * A signalfd reads them (mg_signal_take); a thread's handler runs one when the thread unblocks it (mg_signals_check);
+ * sigpending says them. Bit n-1 for signal n, the real-time ones in a word of their own. And how many open signalfds have
+ * each signal in their masks (mg_signalfd_watch).
+ */
+static volatile i32 g_sig_shared, g_sig_shared_rt;
+static volatile i32 g_sigfd_watch[65];
+
+static u64 sig_set64(i32 low, i32 rt) { return (u64)(u32)low | ((u64)(u32)rt << 32); }
+static bool sig_blocked_by(const mg_gthread *t, int sig)
+{
+    return sig <= 32 ? (t->sig_blocked & SIG_BIT(sig)) != 0 : (t->sig_blocked_rt & SIG_RT_BIT(sig)) != 0;
+}
+/* Signal `sig` added to a pair of words (a thread's waiting ones, or the process's). */
+static void sig_set(volatile i32 *low, volatile i32 *rt, int sig)
+{
+    volatile i32 *word = sig <= 32 ? low : rt;
+    u32 bit = sig <= 32 ? SIG_BIT(sig) : SIG_RT_BIT(sig);
+    for (;;) {
+        i32 seen = *word;
+        if (mg_atomic_cas(word, seen, (i32)((u32)seen | bit)) == seen) return;
+    }
+}
+/* Signal `sig` taken off a pair of words: whether it was there, so that two takers never both have it. */
+static bool sig_clear(volatile i32 *low, volatile i32 *rt, int sig)
+{
+    volatile i32 *word = sig <= 32 ? low : rt;
+    u32 bit = sig <= 32 ? SIG_BIT(sig) : SIG_RT_BIT(sig);
+    for (;;) {
+        i32 seen = *word;
+        if (!((u32)seen & bit)) return false;
+        if (mg_atomic_cas(word, seen, (i32)((u32)seen & ~bit)) == seen) return true;
+    }
+}
+
+void mg_signalfd_watch(u64 old_mask, u64 new_mask)
+{
+    int sig;
+    for (sig = 1; sig <= 64; sig++) {
+        u64 bit = 1ull << (sig - 1);
+        if ((old_mask & bit) && !(new_mask & bit)) mg_atomic_add(&g_sigfd_watch[sig], -1);
+        else if (!(old_mask & bit) && (new_mask & bit)) mg_atomic_add(&g_sigfd_watch[sig], 1);
+    }
+}
+
+bool mg_signal_waiting(u64 mask)
+{
+    mg_gthread *t = mg_gthread_self();
+    return ((sig_set64(t->sig_pending, t->sig_pending_rt) | sig_set64(g_sig_shared, g_sig_shared_rt)) & mask) != 0;
+}
+
+bool mg_signal_take(u64 mask, i32 info[4])
+{
+    mg_gthread *t = mg_gthread_self();
+    int round, sig;
+    for (round = 0; round < 2; round++) {
+        u64 waiting = (round == 0 ? sig_set64(t->sig_pending, t->sig_pending_rt) : sig_set64(g_sig_shared, g_sig_shared_rt)) & mask;
+        for (sig = 1; sig <= 64 && waiting; sig++) {
+            if (!(waiting & (1ull << (sig - 1)))) continue;
+            if (round == 0 ? sig_clear(&t->sig_pending, &t->sig_pending_rt, sig) : sig_clear(&g_sig_shared, &g_sig_shared_rt, sig)) {
+                info[0] = sig;
+                info[1] = round == 0 ? -6 : 0;                     /* SI_TKILL: sent to the thread; SI_USER: to the process */
+                info[2] = g_getpid();
+                info[3] = g_getuid();
+                mg_trace("signal %d read through a signalfd on thread %d", sig, (int)t->tid);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* What raise did before it looked at the mask, and kill still does where no signalfd waits: the handler, run at once. */
+static int raise_now(int sig)
 {
     g_sigaction a;
     if (sig < 1 || sig > 64) return -1;
@@ -1783,6 +1861,23 @@ static int g_raise(int sig)
     return 0;
 }
 
+/*
+ * raise: the signal for the calling thread. One the thread blocks waits for it, as on Linux, whatever its handler -- until
+ * the thread unblocks it, or a signalfd reads it; any other is handled at once.
+ */
+static int g_raise(int sig)
+{
+    mg_gthread *t;
+    if (sig < 1 || sig > 64) return -1;
+    t = mg_gthread_self();
+    if (sig_blocked_by(t, sig)) {
+        sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
+        mg_fd_signals_changed();
+        return 0;
+    }
+    return raise_now(sig);
+}
+
 static void process_park(mg_gthread *t);
 
 MG_HOSTCB void mg_signals_check(void)
@@ -1791,9 +1886,17 @@ MG_HOSTCB void mg_signals_check(void)
     if (t->park && !t->parked) process_park(t);
     for (;;) {
         u32 ready = (u32)t->sig_pending & ~t->sig_blocked, ready_rt = (u32)t->sig_pending_rt & ~t->sig_blocked_rt, bit, saved, saved_rt;
-        volatile i32 *word = &t->sig_pending;
+        /* (And the process's that this thread does not block: g_sig_shared, above.) */
+        u32 shared = (u32)g_sig_shared & ~t->sig_blocked, shared_rt = (u32)g_sig_shared_rt & ~t->sig_blocked_rt;
+        volatile i32 *low = &t->sig_pending, *rt = &t->sig_pending_rt;
         g_sigaction a;
         int sig = 1;
+        if (!ready && !ready_rt && (shared || shared_rt)) {
+            ready = shared;
+            ready_rt = shared_rt;
+            low = &g_sig_shared;
+            rt = &g_sig_shared_rt;
+        }
         if (ready) {
             while (!(ready & SIG_BIT(sig))) sig++;
             bit = SIG_BIT(sig);
@@ -1801,14 +1904,11 @@ MG_HOSTCB void mg_signals_check(void)
             sig = 33;
             while (!(ready_rt & SIG_RT_BIT(sig))) sig++;
             bit = SIG_RT_BIT(sig);
-            word = &t->sig_pending_rt;
         } else {
             return;
         }
-        for (;;) {
-            i32 seen = *word;
-            if (mg_atomic_cas(word, seen, (i32)((u32)seen & ~bit)) == seen) break;
-        }
+        /* (A signalfd's read, or another thread for the process's, may have taken it meanwhile.) */
+        if (!sig_clear(low, rt, sig)) continue;
         a = g_sigs[sig];
         if (a.handler <= 1) continue;
         /* While it runs, the signals its sigaction names are held back, and the signal itself unless it asked otherwise. */
@@ -2092,6 +2192,22 @@ int mg_signal_send(mg_gthread *t, int sig)
     if (!t) return 3;                              /* ESRCH */
     if (sig == 0) return 0;
     if (sig < 1 || sig > 64) return GE_INVAL;
+    /* One the thread blocks waits for it whatever its handler, as Linux keeps it, for when it unblocks it or for a signalfd
+       to read (above): nothing to interrupt it for now; a signalfd's waiters look again. */
+    if (sig_blocked_by(t, sig)) {
+        mg_trace("signal %d sent to thread %d, which blocks it: it waits", sig, (int)t->tid);
+        sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
+        mg_fd_signals_changed();
+        if (sig_blocked_by(t, sig) || g_sigs[sig].handler <= 1) return 0;
+        /* (Unblocked meanwhile, its handler to run: told as below.) */
+        if (t == mg_gthread_self()) {
+            mg_signals_check();
+            return 0;
+        }
+        sigpump_add(t);
+        sig_kick(t);
+        return 0;
+    }
     handler = g_sigs[sig].handler;
     if (handler == 1) return 0;
     if (handler == 0) {
@@ -2175,15 +2291,27 @@ int mg_signal_mask(int how, const gulong *set, gulong *old)
         } else {
             return GE_INVAL;
         }
-        if (mg_signals_ready(t)) mg_signals_check();
+        /* (The process's waiting signals too, which this thread may have just unblocked: g_sig_shared.) */
+        if (mg_signals_ready(t) || ((u32)g_sig_shared & ~t->sig_blocked) || ((u32)g_sig_shared_rt & ~t->sig_blocked_rt)) mg_signals_check();
     }
     return 0;
 }
 
+/*
+ * kill of the app's own process: a signal the sending thread blocks, which an open signalfd's mask has, waits for the process
+ * (g_sig_shared), where the signalfd reads it -- Apple's libdispatch blocks the signals of its signal sources and sends each
+ * on with kill(getpid(), signo) for its signalfd. Any other is handled at once on the sending thread, as before.
+ */
 static int g_kill(int pid, int sig)
 {
     mg_trace("kill(%d, %d)", pid, sig);
-    return (pid == g_getpid() || pid == 0) && sig ? g_raise(sig) : 0;
+    if (!(pid == g_getpid() || pid == 0) || !sig) return 0;
+    if (sig >= 1 && sig <= 64 && g_sigfd_watch[sig] > 0 && sig_blocked_by(mg_gthread_self(), sig)) {
+        sig_set(&g_sig_shared, &g_sig_shared_rt, sig);
+        mg_fd_signals_changed();
+        return 0;
+    }
+    return raise_now(sig);
 }
 static int g_tgkill(int tgid, int tid, int sig)
 {
@@ -2224,7 +2352,8 @@ static int g_sigismember(const gulong *set, int sig) { return sig >= 1 && sig <=
 static int g_sigpending(gulong *set)
 {
     mg_gthread *t = mg_gthread_self();
-    *set = (u32)t->sig_pending & t->sig_blocked;
+    u64 waiting = sig_set64(t->sig_pending, t->sig_pending_rt) | sig_set64(g_sig_shared, g_sig_shared_rt);
+    *set = (gulong)(waiting & ((u64)t->sig_blocked | ((u64)t->sig_blocked_rt << 32)));
     return 0;
 }
 

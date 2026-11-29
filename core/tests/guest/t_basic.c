@@ -1664,28 +1664,28 @@ enum { NR_sigaction = 67, NR_rt_sigaction = 174, NR_munmap = 91, NR_timerfd_crea
        NR_accept4 = 366, NR_sendto = 290, NR_recvfrom = 292, NR_send = 289, NR_recv = 291, NR_getpeername = 287, NR_getsockopt = 295,
        NR_shutdown = 293, NR_socketpair = 288, NR_sendmsg = 296, NR_recvmsg = 297, NR_splice = 340, NR_flock = 143, NR_ftruncate = 194,
        NR_pwrite64 = 181, NR_pread64 = 180, NR_fdatasync = 148, NR_getdents64 = 217, NR_prlimit64 = 369, NR_uname = 122, NR_getuid = 199,
-       NR_getppid = 64, NR_futex = 240 };
+       NR_getppid = 64, NR_futex = 240, NR_signalfd4 = 355 };
 #elif defined(__i386__)
 enum { NR_sigaction = 67, NR_rt_sigaction = 174, NR_munmap = 91, NR_timerfd_create = 322, NR_timerfd_settime = 325, NR_timerfd_gettime = 326,
        NR_nanosleep = 162, NR_rt_sigprocmask = 175, NR_madvise = 219, NR_mincore = 218, NR_epoll_pwait = 319, NR_fcntl = 55, NR_fallocate = 324,
        NR_socket = 359, NR_setsockopt = 366, NR_bind = 361, NR_listen = 363, NR_getsockname = 367, NR_connect = 362, NR_poll = 168,
        NR_accept4 = 364, NR_sendto = 369, NR_recvfrom = 371, NR_getpeername = 368, NR_getsockopt = 365, NR_shutdown = 373, NR_socketpair = 360,
        NR_sendmsg = 370, NR_recvmsg = 372, NR_splice = 313, NR_flock = 143, NR_ftruncate = 194, NR_pwrite64 = 181, NR_pread64 = 180,
-       NR_fdatasync = 148, NR_getdents64 = 220, NR_prlimit64 = 340, NR_uname = 122, NR_getuid = 199, NR_getppid = 64, NR_futex = 240 };
+       NR_fdatasync = 148, NR_getdents64 = 220, NR_prlimit64 = 340, NR_uname = 122, NR_getuid = 199, NR_getppid = 64, NR_futex = 240, NR_signalfd4 = 327 };
 #elif defined(__x86_64__)
 enum { NR_rt_sigaction = 13, NR_munmap = 11, NR_timerfd_create = 283, NR_timerfd_settime = 286, NR_timerfd_gettime = 287, NR_nanosleep = 35,
        NR_rt_sigprocmask = 14, NR_madvise = 28, NR_mincore = 27, NR_epoll_pwait = 281, NR_fcntl = 72, NR_fallocate = 285, NR_socket = 41,
        NR_setsockopt = 54, NR_bind = 49, NR_listen = 50, NR_getsockname = 51, NR_connect = 42, NR_poll = 7, NR_accept4 = 288, NR_sendto = 44,
        NR_recvfrom = 45, NR_getpeername = 52, NR_getsockopt = 55, NR_shutdown = 48, NR_socketpair = 53, NR_sendmsg = 46, NR_recvmsg = 47,
        NR_splice = 275, NR_flock = 73, NR_ftruncate = 77, NR_pwrite64 = 18, NR_pread64 = 17, NR_fdatasync = 75, NR_getdents64 = 217,
-       NR_prlimit64 = 302, NR_uname = 63, NR_getuid = 102, NR_getppid = 110, NR_futex = 202 };
+       NR_prlimit64 = 302, NR_uname = 63, NR_getuid = 102, NR_getppid = 110, NR_futex = 202, NR_signalfd4 = 289 };
 #else
 enum { NR_rt_sigaction = 134, NR_munmap = 215, NR_timerfd_create = 85, NR_timerfd_settime = 86, NR_timerfd_gettime = 87, NR_nanosleep = 101,
        NR_rt_sigprocmask = 135, NR_madvise = 233, NR_mincore = 232, NR_epoll_pwait = 22, NR_fcntl = 25, NR_fallocate = 47, NR_socket = 198,
        NR_setsockopt = 208, NR_bind = 200, NR_listen = 201, NR_getsockname = 204, NR_connect = 203, NR_ppoll = 73, NR_accept4 = 242,
        NR_sendto = 206, NR_recvfrom = 207, NR_getpeername = 205, NR_getsockopt = 209, NR_shutdown = 210, NR_socketpair = 199, NR_sendmsg = 211,
        NR_recvmsg = 212, NR_splice = 76, NR_flock = 32, NR_ftruncate = 46, NR_pwrite64 = 68, NR_pread64 = 67, NR_fdatasync = 83,
-       NR_getdents64 = 61, NR_prlimit64 = 261, NR_uname = 160, NR_getuid = 174, NR_getppid = 173, NR_futex = 98 };
+       NR_getdents64 = 61, NR_prlimit64 = 261, NR_uname = 160, NR_getuid = 174, NR_getppid = 173, NR_futex = 98, NR_signalfd4 = 74 };
 #endif
 
 static void ff_handler(int sig) { (void)sig; }
@@ -1970,6 +1970,129 @@ int t_timerfd_syscall(void)
     if (syscall(NR_timerfd_gettime, fd, &cur) != 0 || cur.value_sec || cur.value_nsec) { close(fd); return -4; }
     close(fd);
     return 4;
+}
+
+/*
+ * signalfd, as Apple's libdispatch reads its signal sources' signals (Apple Music's libdispatch.so imports it): a signal the
+ * thread blocks waits for it, and the signalfd of a mask that has it reads it as a struct signalfd_siginfo -- its number,
+ * SI_TKILL for raise's and SI_USER for kill's -- and is readable for poll and epoll while it waits. Nothing waits: EAGAIN.
+ * Changed by a second call, the mask reads the other signal and leaves the first waiting (sigpending says it). A thread
+ * blocked in a read is woken by a pthread_kill of the signal. The handler of one that waited runs when the thread unblocks
+ * it. Refused: a buffer shorter than a record, a flag of no signalfd's, a descriptor that is no signalfd. And signalfd4 by
+ * number. 12, or the negated step that failed.
+ */
+int signalfd(int, const t_word *, int);
+int raise(int);
+int kill(int, int);
+int sigpending(t_word *);
+pthread_t pthread_self(void);
+enum { SIG_USR1 = 10, SIG_USR2 = 12, SFD_NONBLOCK = 0x800, SFD_CLOEXEC = 0x80000 };
+typedef struct { unsigned signo; int err, code; unsigned pid, uid; int fd; unsigned tid, band, overrun, trapno; int status, value;
+                 unsigned long long ptr, utime, stime, addr; unsigned short addr_lsb; unsigned char pad[46]; } t_signalfd_siginfo;
+static volatile int g_sfd_reader_at, g_sfd_reader_signo, g_sfd_handled;
+static void *sfd_reader(void *arg)
+{
+    t_word usr1 = (t_word)1 << (SIG_USR1 - 1);
+    t_signalfd_siginfo si;
+    int fd;
+    (void)arg;
+    sigprocmask(0 /* SIG_BLOCK */, &usr1, 0);
+    fd = signalfd(-1, &usr1, 0);                     /* a blocking one */
+    g_sfd_reader_at = fd >= 0 ? 1 : -1;
+    if (fd < 0) return 0;
+    if (read(fd, &si, sizeof(si)) == (ssize_t)sizeof(si)) g_sfd_reader_signo = (int)si.signo;
+    close(fd);
+    g_sfd_reader_at = 2;
+    return 0;
+}
+static void on_sfd_usr2(int sig, void *info, void *context)
+{
+    (void)info;
+    (void)context;
+    g_sfd_handled += sig == SIG_USR2 ? 1 : 100;
+}
+
+int t_signalfd(void)
+{
+    t_word usr1 = (t_word)1 << (SIG_USR1 - 1), usr2 = (t_word)1 << (SIG_USR2 - 1), both = usr1 | usr2, old = 0, waiting = 0;
+    unsigned long long kset = usr1;
+    t_signalfd_siginfo si[2];
+    t_pollfd p;
+    t_epoll_event ev;
+    t_sigaction on = T_SIGACTION(on_sfd_usr2, 0, 4), was;      /* SA_SIGINFO */
+    pthread_t reader;
+    long until;
+    int fd, sfd, ep, r = 12;
+    g_sfd_reader_at = g_sfd_reader_signo = g_sfd_handled = 0;
+    if (sigprocmask(0 /* SIG_BLOCK */, &both, &old)) return -1;
+    fd = signalfd(-1, &usr1, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (read(fd, si, sizeof(si[0])) != -1 || *__errno() != 11) { r = -2; goto out; }                  /* EAGAIN */
+    p.fd = fd; p.events = 1; p.revents = 0;
+    if (poll(&p, 1, 0) != 0) { r = -3; goto out; }
+    raise(SIG_USR1);
+    if (poll(&p, 1, 0) != 1 || !(p.revents & 1)) { r = -3; goto out; }
+    memset(si, 0, sizeof(si));
+    if (read(fd, si, 100) != -1 || *__errno() != 22) { r = -4; goto out; }                          /* EINVAL: no record fits */
+    if (read(fd, si, sizeof(si)) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR1 || si[0].code != -6 || si[0].pid != (unsigned)getpid()) {
+        r = -5;
+        goto out;
+    }
+    if (read(fd, si, sizeof(si[0])) != -1 || *__errno() != 11) { r = -5; goto out; }
+    /* The process's: kill of the app's own pid, which the thread blocks, read through the signalfd as SI_USER; and by epoll. */
+    ep = epoll_create1(0);
+    memset(&ev, 0, sizeof(ev));
+    ev.events = 1;
+    ev.data = 55;
+    if (ep < 0 || epoll_ctl(ep, 1, fd, &ev) != 0) { r = -6; goto out; }
+    if (epoll_wait(ep, &ev, 1, 0) != 0) { close(ep); r = -6; goto out; }
+    kill(getpid(), SIG_USR1);
+    if (epoll_wait(ep, &ev, 1, 1000) != 1 || ev.data != 55 || read(fd, si, sizeof(si[0])) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR1
+        || si[0].code != 0) {
+        close(ep);
+        r = -6;
+        goto out;
+    }
+    close(ep);
+    /* The mask changed: USR2 read, USR1 left waiting. */
+    if (signalfd(fd, &usr2, 0) != fd) { r = -7; goto out; }
+    raise(SIG_USR1);
+    if (poll(&p, 1, 0) != 0) { r = -7; goto out; }
+    if (sigpending(&waiting) != 0 || !(waiting & usr1)) { r = -8; goto out; }
+    raise(SIG_USR2);
+    if (read(fd, si, sizeof(si[0])) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR2) { r = -8; goto out; }
+    /* Refused: a flag that is no signalfd's, a descriptor that is no signalfd. */
+    if (signalfd(-1, &usr1, 1) != -1 || *__errno() != 22) { r = -9; goto out; }
+    if (signalfd(1, &usr1, 0) != -1 || *__errno() != 22) { r = -9; goto out; }
+    /* A thread waiting in a read of one, woken by a signal sent to it. */
+    if (pthread_create(&reader, 0, sfd_reader, 0)) { r = -10; goto out; }
+    for (until = now_ms() + 3000; g_sfd_reader_at == 0 && now_ms() < until;) usleep(1000);
+    usleep(30000);                                   /* (in its read) */
+    if (g_sfd_reader_at != 1 || pthread_kill(reader, SIG_USR1)) { r = -10; goto out; }
+    for (until = now_ms() + 3000; g_sfd_reader_at != 2 && now_ms() < until;) usleep(1000);
+    if (g_sfd_reader_at != 2 || g_sfd_reader_signo != SIG_USR1) { r = -10; goto out; }
+    pthread_join(reader, 0);
+    /* signalfd4 by number, with the kernel's set of 64 signals. */
+    sfd = (int)syscall(NR_signalfd4, -1, &kset, 8, SFD_NONBLOCK);
+    if (sfd < 0 || read(sfd, si, sizeof(si[0])) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR1) {   /* the one left waiting */
+        r = -11;
+        if (sfd >= 0) close(sfd);
+        goto out;
+    }
+    if (syscall(NR_signalfd4, -1, &kset, 4, 0) != -1 || *__errno() != 22) r = -11;
+    close(sfd);
+    if (r < 0) goto out;
+    /* A blocked one whose thread unblocks it: its handler runs then, once. */
+    if (sigaction(SIG_USR2, &on, &was)) { r = -12; goto out; }
+    raise(SIG_USR2);
+    if (g_sfd_handled != 0) r = -12;
+    sigprocmask(1 /* SIG_UNBLOCK */, &usr2, 0);
+    if (g_sfd_handled != 1) r = -12;
+    sigaction(SIG_USR2, &was, 0);
+out:
+    close(fd);
+    sigprocmask(2 /* SIG_SETMASK */, &old, 0);
+    return r;
 }
 
 /*

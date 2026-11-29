@@ -7564,6 +7564,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK(FN(lib, int (*)(void), "t_fonts")() >= 0);
     CHECK_INT(FN(lib, int (*)(void), "t_timerfd")(), 8);
     CHECK_INT(FN(lib, int (*)(void), "t_timerfd_syscall")(), 4);
+    /* signalfd (Apple Music's libdispatch.so) and getopt_long (its libmediaplatform.so), bionic's/Linux's (t_basic.c). */
+    CHECK_INT(FN(lib, int (*)(void), "t_signalfd")(), 12);
     CHECK_INT(FN(lib, int (*)(void), "t_getopt")(), 10);
     CHECK_INT(FN(lib, int (*)(void), "t_fnmatch")(), 16);
     CHECK_INT(FN(lib, int (*)(const char *), "t_stack")("a string that fits"), 18);
