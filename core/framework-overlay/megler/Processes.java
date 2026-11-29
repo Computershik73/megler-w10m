@@ -171,7 +171,8 @@ public final class Processes {
      * of that process's scope -- it ends that process alone, as Android ends only the process that calls it (end), the
      * runtime is not left shutting down, and Exited is thrown, unwinding the thread that called it: the main thread, which is
      * every process's here, goes on (android.os.Looper). Called by the app's own process's code, it returns, and the app
-     * ends as before.
+     * ends as before -- to be started again, a new process, where it ends with activities still to come or with one of
+     * another of its processes on the stack (megler.Restarts: ProcessPhoenix's way).
      *
      * Why. Fennec (Firefox's Gecko) runs its GPU and content processes as services in processes of their own
      * (GeckoServiceChildProcess), and such a service calls System.exit(0) in its onDestroy, on the main thread: the whole
@@ -179,7 +180,11 @@ public final class Processes {
      */
     static void exiting(int status) {
         Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
-        if (s == null) return;
+        if (s == null) {
+            try { Restarts.atExit(status); }
+            catch (Throwable t) { android.util.Log.w("Megler", "the app ends; whether it is to be started again could not be told: " + t); }
+            return;
+        }
         end(s, "its code called exit(" + status + ")");
         runtimeGoesOn();
         throw new Exited(s.name, status);

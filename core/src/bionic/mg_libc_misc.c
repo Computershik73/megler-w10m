@@ -126,11 +126,22 @@ static void process_exit(int status, const char *how)
     process_thread_end(t, t->java_home == scope || (t->host && t->ld_scope == scope) ? scope : 0);
 }
 
+volatile i32 mg_guest_exit_stays;
+volatile i32 mg_guest_exit_now;
+
 static void g_exit(int status)
 {
     process_exit(status, "exit");
     mg_info("guest: exit(%d)", status);
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
+    if (mg_guest_exit_stays) {
+        mg_info("guest: the process stays, a test's (mg_guest_exit_stays): the thread that called exit stops here");
+        for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+    }
+    if (mg_guest_exit_now) {
+        mg_info("guest: the process ends at once, its exit handlers not run (mg_guest_exit_now: the app is to be started again)");
+        _Exit(status);
+    }
     run_exit_fns();
     exit(status);
 }

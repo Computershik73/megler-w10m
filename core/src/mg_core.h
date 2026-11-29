@@ -47,6 +47,13 @@ void mg_core_set_arm_state(int state);
 /* Called with a description of a fault in guest code that nothing could repair, before the process ends. */
 void mg_core_set_crash_hook(void (*hook)(const char *report));
 /*
+ * The app has ended by its own exit, with status 0 and no crash (mg_run_ended): a fault of a thread that still runs as the
+ * process ends -- a WebView's, tearing down under the exit handlers, as Viber's did at each of its restarts (0.1.0.758) -- is
+ * said in two lines at the warning's level, without the report's stack and trace, and the thread stops there, as one that
+ * faulted while the app ran is stopped: no crash of the app's.
+ */
+void mg_core_app_ended_cleanly(void);
+/*
  * What a fault's report adds of the thread that faulted, written into `out` (the Java runtime's: the thread's Java frames,
  * mg_dvm_object.c). Run in the fault's handler, on that thread: it may make nothing and take no lock.
  */

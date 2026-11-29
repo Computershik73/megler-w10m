@@ -9418,6 +9418,22 @@ static void test_guest_sqlite_said(mg_lib *lib, const char *libdir, const char *
     CHECK(strstr(g_sql_lines, "(linker scope 0) and ") != NULL && strstr(g_sql_lines, "(scope 9)") != NULL);
     if (b) CHECK_INT(SQL_CLOSE(other, b), 0);
     if (a) CHECK_INT(SQL_CLOSE(lib, a), 0);
+    /*
+     * And of a database whose name is no database's -- Viber's viber_messages, viber_data, viber_prefs, one of which its SQLite
+     * found malformed at every start (0.1.0.758) -- known by the locks SQLite takes at its lock bytes, 1 GB into the file: the
+     * same line, where nothing was said of it before.
+     */
+    sql_remove(dir, "said_messages");
+    sql_listen(true);
+    a = SQL_OPEN(lib, "/sql/said_messages");
+    b = a ? SQL_OPEN(other, "/sql-too/said_messages") : NULL;
+    CHECK(a != NULL && b != NULL);
+    if (a) CHECK_INT(SQL_EXEC(lib, a, "CREATE TABLE seen(n INTEGER)"), 0);
+    if (a && b) CHECK_INT(sql_turns(lib, a, other, b, 2), 0);
+    sql_listen(false);
+    CHECK_INT(count_in(g_sql_lines, "/sql-too/said_messages is locked by two libraries at once, "), 1);
+    if (b) CHECK_INT(SQL_CLOSE(other, b), 0);
+    if (a) CHECK_INT(SQL_CLOSE(lib, a), 0);
 }
 
 static void test_guest_sqlite(const char *libdir, const char *scratch)
