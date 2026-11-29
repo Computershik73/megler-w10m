@@ -208,6 +208,23 @@ mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bo
 bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi);
 mg_lib *mg_ld_find_runtime_lib(const char *name);
 bool mg_ld_lib_is_runtime(const mg_lib *lib);
+/*
+ * The system's libc.so (ld/mg_ld.c, "the system's libc.so"): the library, loaded now where a runtime folder has it and it
+ * was not yet; NULL where there is none (no Android root yet, none built, the flag libc-direct). Whether `lib` is it.
+ */
+mg_lib *mg_ld_system_libc(void);
+bool mg_ld_is_system_libc(const mg_lib *lib);
+/*
+ * A system function by name as an app's import of it is bound and dlsym answers for it: libc.so's export where libc.so
+ * has it and the core has the function, else the core's own (or ANGLE's); NULL where nothing has it.
+ */
+void *mg_ld_system_function(const char *name);
+/* A library's path as Android's linker has it for the runtime's (/system/lib64/libc.so), its name for the app's. */
+const char *mg_ld_lib_path(mg_lib *lib);
+/* How far a library's image reaches from its base: the end of its last segment. */
+size_t mg_ld_lib_span(const mg_lib *lib);
+/* mg_ld_symbol_at as dladdr answers: the symbol's address its value and the load bias, a Thumb function's with bit 0 set. */
+const char *mg_ld_dladdr(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base);
 /* A function exported by a loaded library of the one kind or the other, in the order they were loaded; never the shims'. */
 void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in);
 /*
@@ -256,7 +273,7 @@ void mg_ld_code_unpacked(void *p, size_t size);
  * x86_64, x86: a fault at `address`, under 64 KB, of the app's instruction at `pc` that reads a thread pointer's slot
  * through the segment as the file has it (code no walk saw): rewritten where it is, true, and the thread runs it again.
  */
-bool mg_patch_tp_fault(mg_addr pc, mg_addr address);
+mg_addr mg_patch_tp_fault(mg_addr pc, mg_addr address, mg_addr *regs);
 /*
  * ARM64: the cache's type that a read of CTR_EL0 gives an app's code (arm64/mg_patch_arm64.c), an ARMv8 core's: 64-byte
  * lines of the instruction cache (IminLine 4) and of the data cache (DminLine 4), PIPT (L1Ip 3), reservations and

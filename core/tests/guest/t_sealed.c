@@ -10,7 +10,7 @@
  * at load would take for a system call and two reads of the slots (decoys), which must be left as the file has them.
  *
  * And a read of the stack guard in code written into anonymous memory of the library's own (t_sealed_written), which no
- * walk sees: on Windows x64 it faults at the slot's offset and is rewritten there (mg_patch_tp_fault). (x86's under WOW64
+ * walk sees: on Windows x64 it faults at the slot's offset and is done there, its bytes left (mg_patch_tp_fault). (x86's under WOW64
  * reads what is at its %gs, which has a base of its own there, without a fault: the tests call it on x64 alone.)
  *
  * Built for x86_64 and x86 alone (tools/build-guest.sh), without a stack protector: its own C code reads no slot.

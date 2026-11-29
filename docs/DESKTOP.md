@@ -166,9 +166,14 @@ before the code is made executable:
   island writable for the while. What no walk saw -- code outside the
   sections, code written into memory of the app's own -- reads the slots as
   the file has them, and on Windows, whose `%fs` has base 0 for a 64-bit
-  thread, `mov %fs:0x28, %rax` faults at 0x28: the fault handler rewrites
-  that instruction where it is, as the walk would have, and the thread runs
-  it again (`mg_patch_tp_fault`). x86's `mov %gs:0x14, %eax` does not fault
+  thread, `mov %fs:0x28, %rax` faults at 0x28 (`mg_patch_tp_fault`): such a
+  mov is done by the fault handler -- the register given the value, the
+  thread sent on past it -- and its bytes stay as the file has them, at a
+  fault each time it runs, since Clash of Clans' protection keys the cipher
+  of its code with a sum of its own (its init function's three reads
+  rewritten, it deciphered noise and JNI_OnLoad ran into it); any other such
+  instruction is rewritten where it is, as the walk would have, and run
+  again. x86's `mov %gs:0x14, %eax` does not fault
   under WOW64 (its `%gs` has a base of its own there) and reads what is
   there: on x86 only the walks answer it.
 - **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` becomes
@@ -868,17 +873,20 @@ folder the package's access.
    same way (a .text section of noise, the init function past it), so the
    32-bit ARM and ARM64 patchers still read that noise at load and never see
    the deciphered code's thread-pointer reads.
-10. **What Clash of Clans' protection reads of the process** (its
+10. **What Clash of Clans' protection asks of the process** (its
    libsupercell_clashofclans.so, x86_64, under `mg_tests --load` with its APK
-   as base.apk): from its init function it looks up execl, syscall, prctl,
-   eventfd, dlopen, dl_iterate_phdr, fork, inotify_init, dladdr,
-   inotify_add_watch, __system_property_get and killpg by dlsym, reads
-   /proc/self/maps line by line (`%lx-%*x %*s %*x %*s %*d %255s`), and ends
-   itself with exit(101) when maps has no /system/lib64/libc.so: the system's
-   libraries are the core's shims here, in no mapping of that name. With a
-   libc.so line over the core's code (tried, not kept) it goes on to fopen
-   /system/lib64/libc.so -- not there under the test, a placeholder of text
-   in the Android root -- and ends with exit(102), still before it deciphers
-   its code. Android's answer would be a libc.so in maps whose file holds
-   what is mapped there; the shims, the system image the linker's list shows
-   (ld/mg_ld_debug.c) and such a file are not made to agree yet.
+   as base.apk, the system's libc.so and MG_TESTS_LOAD_JNI): its init function
+   looks up execl, syscall, prctl, eventfd, dlopen, dl_iterate_phdr, fork,
+   inotify_init, dladdr, inotify_add_watch, __system_property_get and killpg
+   by dlsym, reads /proc/self/maps line by line, ended itself with exit(101)
+   while maps had no /system/lib64/libc.so and exit(102) while that file was
+   no ELF; with the system's libc.so (docs/ARCHITECTURE.md, "The system's
+   libc.so") it opens the file, reads /proc/self/status, deciphers two regions
+   of its own (282 KB before its .text, 100 KB after it) and returns. Its
+   JNI_OnLoad then starts a thread, calls fork() -- which Megler answers
+   ENOSYS, where Android forks (the child of a protection like this one
+   attaches to its parent with ptrace) --, prctl(PR_SET_DUMPABLE, 1) and
+   prctl(PR_SET_PTRACER, -1), and goes on into its .text, which is still
+   enciphered: an illegal instruction at +0x584276. Not looked into further:
+   where .text is deciphered (the thread, the forked child that is not, or a
+   signal handler for its faults, which a guest does not get here).

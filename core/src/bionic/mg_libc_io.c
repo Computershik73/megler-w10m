@@ -858,23 +858,42 @@ static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned p
     const ElfW(Phdr) *ph = (const ElfW(Phdr) *)phdr;
     const mg_lib *lib = NULL;
     char *path;
+    mg_addr rlo = 0, rhi = 0;
     unsigned i;
     for (i = 0; i < phnum && !lib; i++)
         if (ph[i].p_type == PT_LOAD) lib = mg_ld_lib_of((const void *)(bias + (mg_addr)ph[i].p_vaddr));
     path = mg_fs_lib_path(name, lib && mg_ld_lib_is_runtime(lib));
+    /* Its RELRO, made read-only once relocated (ld/mg_ld.c, seal_protect: the whole pages inside it), [rlo, rhi). */
+    for (i = 0; i < phnum; i++)
+        if (ph[i].p_type == PT_GNU_RELRO) {
+            rlo = (mg_addr)MG_ALIGN_UP(ph[i].p_vaddr, MG_PAGE);
+            rhi = (mg_addr)MG_ALIGN_DOWN(ph[i].p_vaddr + ph[i].p_memsz, MG_PAGE);
+        }
     for (i = 0; i < phnum; i++) {
-        mg_addr lo, hi;
+        mg_addr lo, hi, off;
         char perms[5];
         if (ph[i].p_type != PT_LOAD) continue;
         lo = (mg_addr)MG_ALIGN_DOWN(ph[i].p_vaddr, MG_PAGE);
         hi = (mg_addr)MG_ALIGN_UP(ph[i].p_vaddr + ph[i].p_memsz, MG_PAGE);
+        off = (mg_addr)MG_ALIGN_DOWN(ph[i].p_offset, MG_PAGE);
         perms[0] = (ph[i].p_flags & PF_R) ? 'r' : '-';
         perms[1] = (ph[i].p_flags & PF_W) ? 'w' : '-';
         perms[2] = (ph[i].p_flags & PF_X) ? 'x' : '-';
         perms[3] = 'p';
         perms[4] = 0;
+        /*
+         * A writable segment's RELRO is its own line, r--p, as Android's maps shows it once the linker has protected it
+         * (the system's libc.so's whole data is RELRO: its GOT).
+         */
+        if ((ph[i].p_flags & PF_W) && rlo < rhi && rlo <= lo && rhi > lo) {
+            mg_addr end = rhi < hi ? rhi : hi;
+            map_add(l, (u64)(bias + lo), (u64)(bias + end), "r--p", (u64)off, path_hash(path), mg_strdup(path));
+            off += end - lo;
+            lo = end;
+            if (lo >= hi) continue;
+        }
         /* (The segments of one file are of one inode.) */
-        map_add(l, (u64)(bias + lo), (u64)(bias + hi), perms, (u64)MG_ALIGN_DOWN(ph[i].p_offset, MG_PAGE), path_hash(path), mg_strdup(path));
+        map_add(l, (u64)(bias + lo), (u64)(bias + hi), perms, (u64)off, path_hash(path), mg_strdup(path));
     }
     free(path);
     return 0;

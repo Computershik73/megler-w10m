@@ -7768,13 +7768,69 @@ static void test_unresolved_imports(void)
     mg_log_set_sink(g_unres_before, g_unres_before_user);
 }
 
+/*
+ * The system's libc.so (ld/mg_ld.c, "the system's libc.so"; tools/libc-so.py), from system/ beside the libraries
+ * (tools/build-guest.sh): loaded as the runtime's, its stubs' GOT entries bound to the core's functions and nothing of its
+ * code changed; dlsym of a function the core has gives its stub, of one it has not nothing. libt_libc.so's imports of the C
+ * library are bound into it, its versioned ones too, and every way of asking about it -- maps, the file read at the mapped
+ * offsets, dladdr, dl_iterate_phdr, dlopen, dlsym -- says the same (guest/t_libc.c). And what the stub costs a call: strlen
+ * through it against the core's own, both called through a pointer from guest code.
+ */
+static void test_system_libc(const char *libdir)
+{
+    char *path = mg_sprintf("%s/system/libc.so", libdir);
+    mg_stat stat;
+    mg_lib *libc, *lib;
+    mg_ld_stats st;
+    void *stub, *core;
+    bool there = mg_path_stat(path, &stat, NULL) && !stat.is_dir;
+    say("the system's libc.so, a library of its own");
+    if (!there) say("  (no system/libc.so in %s: tools/build-guest.sh builds it with the NDK)", libdir);
+    free(path);
+    if (!there) return;
+    libc = mg_ld_system_libc();
+    CHECK(libc != NULL && mg_ld_is_system_libc(libc) && mg_ld_lib_is_runtime(libc));
+    if (!libc) return;
+    mg_ld_get_stats(libc, &st);
+    CHECK_INT(st.tp_reads + st.svc_sites + st.plt_entries + st.tp_led_out, 0);
+    CHECK_INT(st.unresolved, 0);
+    stub = mg_ld_system_function("strlen");
+    core = mg_bionic_find("strlen");
+    CHECK(stub && core && stub != core && mg_ld_lib_of(stub) == libc);
+    CHECK(mg_ld_system_function("megler_no_such_function") == NULL);
+    CHECK(mg_ld_sym(NULL, "strlen") == stub);
+    lib = mg_ld_load("libt_libc.so");
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib) return;
+    CHECK_INT(FN(lib, int (*)(void), "t_libc_real")(), 0);
+    CHECK(FN(lib, void *(*)(void), "t_libc_strlen")() == stub);
+    {
+        size_t (*calls)(void *, long) = (size_t (*)(void *, long))mg_ld_sym(lib, "t_libc_calls");
+        long n = 2000000;
+        u64 t0, t1, t2;
+        int round;
+        double best_stub = 1e30, best_core = 1e30;
+        for (round = 0; calls && round < 5; round++) {
+            t0 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(size_t (*)(void *, long), calls)(stub, n), (size_t)n * 3);
+            t1 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(size_t (*)(void *, long), calls)(core, n), (size_t)n * 3);
+            t2 = mg_time_monotonic_ns();
+            if ((double)(t1 - t0) / n < best_stub) best_stub = (double)(t1 - t0) / n;
+            if ((double)(t2 - t1) / n < best_core) best_core = (double)(t2 - t1) / n;
+        }
+        say("  strlen(\"abc\") from guest code through a pointer: %.2f ns a call through libc.so's stub, %.2f ns to the core's own "
+            "(the best of 5 rounds of %ld)", best_stub, best_core, n);
+    }
+}
+
 #if MG_ARCH_X86_64 || MG_ARCH_X86
 /*
  * Code a library unpacks as it runs (x86/mg_patch_x86.c; libt_sealed.so, guest/t_sealed.c), as Clash of Clans' protection
  * does its game's: its two enciphered pages left as the file has them when it is loaded -- no site read out of their
  * noise, the decoys there whole -- and walked once the library has deciphered them in place and made them executable
  * again, so that the stack guard, the thread pointer and getpid by number come out as Android gives them. And a read of
- * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows x64
+ * the stack guard written into anonymous memory, which no walk sees: done at the fault it gives on Windows x64
  * (mg_patch_tp_fault); on Linux %fs is glibc's and under WOW64 x86's %gs has a base of its own, and it reads either without
  * a fault, so that part runs on Windows x64 alone.
  */
@@ -8580,9 +8636,16 @@ static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
     mg_ld_stats st;
-    u64 images = mg_ld_image_bytes();
+    u64 images;
+    char *system_dir = mg_sprintf("%s/system", libdir);
     mg_ld_add_search_dir(libdir);
     mg_fs_mount("/scratch", scratch);
+    /* The system's libc.so, where tools/build-guest.sh built it, as an app's Android root has it: loaded before the first
+       library, to which (and to every one after it) the C library's imports are bound (test_system_libc). */
+    mg_ld_add_runtime_dir(system_dir);
+    free(system_dir);
+    mg_ld_system_libc();
+    images = mg_ld_image_bytes();
 
     basic = mg_ld_load("libt_basic.so");
     CHECK(basic != NULL);
@@ -8644,6 +8707,7 @@ static void test_guest(const char *libdir, const char *scratch)
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     test_unpacked_code(libdir);
 #endif
+    test_system_libc(libdir);
 #if MG_ARCH_ARM32
     test_small_pc_report(basic, "Thumb-2");
     test_refused_report(basic, true);
