@@ -110,6 +110,10 @@ def main():
         f.write(HEAD[abi])
         for n in funcs:
             f.write(STUB[abi] % {"n": n})
+        # The code to the end of its last page: the linker pads an executable segment's last page with traps in the file,
+        # which the loader, reading a segment's own bytes and zeroing the rest of its pages, would not have in memory.
+        # Padded here, they are the segment's, and its pages in memory are the file's whole.
+        f.write("    .p2align 12\n")
         f.write('    .section .note.GNU-stack, "", %progbits\n')
     order = ["LIBC", "LIBC_N", "LIBC_O", "LIBC_P", "LIBC_DEPRECATED"]
     order += sorted(v for v in by_version if v not in order)
