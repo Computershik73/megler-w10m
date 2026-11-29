@@ -32,6 +32,8 @@
 #define MG_UWP 1
 /* Left out of the app partition by the SDK's headers, in every Windows 10's kernelbase. */
 WINBASEAPI HMODULE WINAPI GetModuleHandleW(LPCWSTR lpModuleName);
+WINBASEAPI DWORD WINAPI GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize);
+WINBASEAPI PVOID WINAPI AddVectoredExceptionHandler(ULONG First, PVECTORED_EXCEPTION_HANDLER Handler);
 #else
 #define MG_UWP 0
 #endif
@@ -259,6 +261,261 @@ static void probe_file(const WCHAR *dir, const char *what)
 
 static DWORD process_exit_code(HANDLE process);
 
+/* The child's steps after the exchange, each under an exception handler of its own: one that faults is said, and the next runs. */
+static void step_event(struct probe *p)
+{
+    HANDLE h;
+    (void)p;
+    put("child: a wait on an event of its own: ");
+    h = CreateEventExW(NULL, NULL, CREATE_EVENT_MANUAL_RESET | CREATE_EVENT_INITIAL_SET, EVENT_ALL_ACCESS);
+    if (h) {
+        put(WaitForSingleObjectEx(h, 1000, FALSE) == WAIT_OBJECT_0 ? "made and waited\n" : "made, the wait failed\n");
+        CloseHandle(h);
+    } else {
+        put("not made\n");
+    }
+}
+
+static void step_heap(struct probe *p)
+{
+    void *a;
+    (void)p;
+    put("child: the heap: ");
+    a = HeapAlloc(GetProcessHeap(), 0, 1000);
+    put(a ? "allocated" : "NOT allocated");
+    if (a) put(HeapFree(GetProcessHeap(), 0, a) ? ", freed" : ", not freed");
+    a = malloc(5000);
+    put(a ? ", malloc too\n" : ", malloc NOT\n");
+    free(a);
+}
+
+static void step_nt_thread(struct probe *p)
+{
+    HANDLE h = NULL;
+    mg_ntstatus st;
+    (void)p;
+    put("child: a thread (NtCreateThreadEx): ");
+    InterlockedExchange(&g_probe_thread_ran, 0);
+    st = nt.create_thread_ex ? nt.create_thread_ex(&h, 0x1FFFFF, NULL, GetCurrentProcess(), (PVOID)probe_thread, NULL, 0, 0, 0, 0, NULL) : -1;
+    put_hex((u32)st);
+    if (st >= 0 && h) {
+        DWORD w = WaitForSingleObjectEx(h, 3000, FALSE);
+        put(w == WAIT_OBJECT_0 && g_probe_thread_ran ? ", ran and ended\n" : ", did not end in 3 s\n");
+        CloseHandle(h);
+    } else {
+        put("\n");
+    }
+}
+
+static void step_thread(struct probe *p)
+{
+    HANDLE h;
+    (void)p;
+    put("child: a thread (CreateThread): ");
+    InterlockedExchange(&g_probe_thread_ran, 0);
+    h = CreateThread(NULL, 0, probe_thread, NULL, 0, NULL);
+    if (h) {
+        DWORD w = WaitForSingleObjectEx(h, 3000, FALSE);
+        put(w == WAIT_OBJECT_0 && g_probe_thread_ran ? "ran and ended\n" : "made, did not end in 3 s\n");
+        CloseHandle(h);
+    } else {
+        put("not made, error ");
+        put_dec(GetLastError());
+        put("\n");
+    }
+}
+
+static void step_pool(struct probe *p)
+{
+    PTP_WORK work;
+    (void)p;
+    put("child: the thread pool: ");
+    work = CreateThreadpoolWork(probe_work, NULL, NULL);
+    if (work) {
+        int i;
+        InterlockedExchange(&g_probe_thread_ran, 0);
+        SubmitThreadpoolWork(work);
+        for (i = 0; i < 300 && !g_probe_thread_ran; i++) probe_sleep_ms(10);
+        put(g_probe_thread_ran ? "work ran\n" : "work did not run in 3 s\n");
+    } else {
+        put("not made\n");
+    }
+}
+
+static void step_socket(struct probe *p)
+{
+    int round;
+    (void)p;
+    for (round = 0; round < 2; round++) {
+        WSADATA d;
+        SOCKET so;
+        put(round ? "child: a socket, Winsock started again: " : "child: a socket: ");
+        if (round) {
+            int k;
+            for (k = 0; k < 8 && WSACleanup() == 0; k++) { }
+            put("(started: ");
+            put_dec((u64)WSAStartup(MAKEWORD(2, 2), &d));
+            put(") ");
+        }
+        so = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (so != INVALID_SOCKET) {
+            struct sockaddr_in a;
+            memset(&a, 0, sizeof(a));
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            put(bind(so, (struct sockaddr *)&a, sizeof(a)) == 0 ? "made and bound\n" : "made, not bound\n");
+            closesocket(so);
+            break;
+        }
+        put("not made, error ");
+        put_dec((u64)WSAGetLastError());
+        put("\n");
+    }
+}
+
+static void step_inherited_socket(struct probe *p)
+{
+    DWORD done = 0;
+    int n;
+    if (!p->inherited_socket) return;
+    put("child: the parent's connected socket: send ");
+    n = send((SOCKET)p->inherited_socket, "fork", 4, 0);
+    put(n == 4 ? "sent 4 bytes" : "failed, error ");
+    if (n != 4) put_dec((u64)WSAGetLastError());
+    put(WriteFile(p->inherited_socket, "FORK", 4, &done, NULL) && done == 4 ? ", WriteFile on its handle sent 4\n" :
+                                                                           ", WriteFile on its handle failed\n");
+}
+
+static void step_open_parent(struct probe *p)
+{
+    HANDLE ph = NULL;
+    struct {
+        ULONG length;
+        HANDLE root;
+        PVOID name;
+        ULONG attributes;
+        PVOID sd, qos;
+    } oa;
+    mg_client_id cid;
+    mg_ntstatus st;
+    SIZE_T done = 0;
+    put("child: the parent opened by its id: ");
+    if (!nt.open_process) {
+        put("no NtOpenProcess\n");
+        return;
+    }
+    memset(&oa, 0, sizeof(oa));
+    oa.length = sizeof(oa);
+    cid.process = (HANDLE)(mg_addr)p->parent_pid;
+    cid.thread = NULL;
+    st = nt.open_process(&ph, PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION, &oa, &cid);
+    put_hex((u32)st);
+    if (st >= 0 && ph) {
+        LONG v = 0;
+        st = nt.read_vm(ph, (PVOID)&p->parent_word, &v, sizeof(v), &done);
+        put(", read ");
+        put_hex((u32)st);
+        CloseHandle(ph);
+    }
+    put("\n");
+}
+
+static void step_clone_again(struct probe *p)
+{
+    mg_rtl_process_info gi;
+    mg_ntstatus st;
+    (void)p;
+    put("child: a copy of the copy: ");
+    memset(&gi, 0, sizeof(gi));
+    gi.length = sizeof(gi);
+    st = nt.clone(MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &gi);
+    if (st == MG_STATUS_PROCESS_CLONED) {
+        if (nt.terminate) nt.terminate(GetCurrentProcess(), 7);
+        for (;;) probe_sleep_ms(1000);
+    }
+    put_hex((u32)st);
+    if (st >= 0) {
+        put(WaitForSingleObjectEx(gi.process, 5000, FALSE) == WAIT_OBJECT_0 ? ", it ended with " : ", it did not end: ");
+        put_dec(process_exit_code(gi.process));
+        CloseHandle(gi.process);
+        CloseHandle(gi.thread);
+    }
+    put("\n");
+}
+
+static void step_files(struct probe *p)
+{
+    probe_file(p->dirs[0], "the app's folder");
+    if (p->dirs[1][0]) probe_file(p->dirs[1], "the shared folder");
+}
+
+static void run_step(void (*fn)(struct probe *p), struct probe *p)
+{
+    __try {
+        fn(p);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        put(" -- an exception, ");
+        put_hex((u32)GetExceptionCode());
+        put("\n");
+    }
+}
+
+/* A module's name for an address, for the child's report of an exception: what of the system's raised it. */
+static void put_where(mg_addr a)
+{
+    MEMORY_BASIC_INFORMATION m;
+    WCHAR name[MAX_PATH];
+    char n8[MAX_PATH];
+    DWORD len;
+    put_hex(a);
+    if (VirtualQuery((LPCVOID)a, &m, sizeof(m)) != sizeof(m) || !m.AllocationBase) return;
+    len = GetModuleFileNameW((HMODULE)m.AllocationBase, name, MAX_PATH);
+    if (!len) return;
+    WideCharToMultiByte(CP_UTF8, 0, name, -1, n8, sizeof(n8), NULL, NULL);
+    put(" (");
+    put(strrchr(n8, '\\') ? strrchr(n8, '\\') + 1 : n8);
+    put("+");
+    put_hex(a - (mg_addr)m.AllocationBase);
+    put(")");
+}
+
+/* Every exception in the child, on any of its threads, said with where it was raised and the code addresses on its stack. */
+static LONG CALLBACK probe_child_exception(EXCEPTION_POINTERS *e)
+{
+    const CONTEXT *c = e->ContextRecord;
+    mg_addr sp, *w;
+    int i, said = 0;
+#if defined(_M_X64)
+    sp = (mg_addr)c->Rsp;
+#elif defined(_M_ARM64)
+    sp = (mg_addr)c->Sp;
+#elif defined(_M_ARM)
+    sp = (mg_addr)c->Sp;
+#else
+    sp = (mg_addr)c->Esp;
+#endif
+    put("child: exception ");
+    put_hex((u32)e->ExceptionRecord->ExceptionCode);
+    put(" on thread ");
+    put_dec(GetCurrentThreadId());
+    put(" at ");
+    put_where((mg_addr)e->ExceptionRecord->ExceptionAddress);
+    put("; on its stack:");
+    w = (mg_addr *)sp;
+    for (i = 0; i < 64 && said < 8; i++) {
+        MEMORY_BASIC_INFORMATION m;
+        mg_addr v = w[i];
+        if (v < 0x10000 || VirtualQuery((LPCVOID)v, &m, sizeof(m)) != sizeof(m) || m.Type != MEM_IMAGE ||
+            !(m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            continue;
+        put(" ");
+        put_where(v);
+        said++;
+    }
+    put("\n");
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void probe_child(void)
 {
     struct probe *p = &g_probe;
@@ -267,8 +524,9 @@ static void probe_child(void)
     SIZE_T done = 0;
     mg_ntstatus st;
     void *mem;
-    HANDLE h, s;
+    HANDLE s;
 
+    AddVectoredExceptionHandler(1, probe_child_exception);
     put("child: running, pid ");
     put_dec(GetCurrentProcessId());
     put(" (the parent's ");
@@ -380,154 +638,16 @@ static void probe_child(void)
     put_hex((u32)*p->private_word);
     put(*p->private_word == 0x7777 ? " (the parent wrote it)\n" : " (the parent did not write it)\n");
 
-    put("child: a wait on an event of its own: ");
-    h = CreateEventExW(NULL, NULL, CREATE_EVENT_MANUAL_RESET | CREATE_EVENT_INITIAL_SET, EVENT_ALL_ACCESS);
-    if (h) {
-        put(WaitForSingleObjectEx(h, 1000, FALSE) == WAIT_OBJECT_0 ? "made and waited\n" : "made, the wait failed\n");
-        CloseHandle(h);
-    } else {
-        put("not made\n");
-    }
-
-    put("child: the heap: ");
-    {
-        void *a = HeapAlloc(GetProcessHeap(), 0, 1000);
-        put(a ? "allocated" : "NOT allocated");
-        if (a) put(HeapFree(GetProcessHeap(), 0, a) ? ", freed" : ", not freed");
-        a = malloc(5000);
-        put(a ? ", malloc too\n" : ", malloc NOT\n");
-        free(a);
-    }
-
-    put("child: a thread (CreateThread): ");
-    h = CreateThread(NULL, 0, probe_thread, NULL, 0, NULL);
-    if (h) {
-        DWORD w = WaitForSingleObjectEx(h, 3000, FALSE);
-        put(w == WAIT_OBJECT_0 && g_probe_thread_ran ? "ran and ended\n" : "made, did not end in 3 s\n");
-        CloseHandle(h);
-    } else {
-        put("not made, error ");
-        put_dec(GetLastError());
-        put("\n");
-    }
-    put("child: a thread (NtCreateThreadEx): ");
-    InterlockedExchange(&g_probe_thread_ran, 0);
-    h = NULL;
-    st = nt.create_thread_ex ? nt.create_thread_ex(&h, 0x1FFFFF, NULL, GetCurrentProcess(), (PVOID)probe_thread, NULL, 0, 0, 0, 0, NULL) : -1;
-    put_hex((u32)st);
-    if (st >= 0 && h) {
-        DWORD w = WaitForSingleObjectEx(h, 3000, FALSE);
-        put(w == WAIT_OBJECT_0 && g_probe_thread_ran ? ", ran and ended\n" : ", did not end in 3 s\n");
-        CloseHandle(h);
-    } else {
-        put("\n");
-    }
-
-    put("child: the thread pool: ");
-    {
-        PTP_WORK work = CreateThreadpoolWork(probe_work, NULL, NULL);
-        if (work) {
-            InterlockedExchange(&g_probe_thread_ran, 0);
-            SubmitThreadpoolWork(work);
-            {
-                int i;
-                for (i = 0; i < 300 && !g_probe_thread_ran; i++) probe_sleep_ms(10);
-            }
-            put(g_probe_thread_ran ? "work ran\n" : "work did not run in 3 s\n");
-        } else {
-            put("not made\n");
-        }
-    }
-
-    {
-        int round;
-        for (round = 0; round < 2; round++) {
-            WSADATA d;
-            SOCKET so;
-            put(round ? "child: a socket, Winsock started again: " : "child: a socket: ");
-            if (round) {
-                int k;
-                for (k = 0; k < 8 && WSACleanup() == 0; k++) { }
-                put("(started: ");
-                put_dec((u64)WSAStartup(MAKEWORD(2, 2), &d));
-                put(") ");
-            }
-            so = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (so != INVALID_SOCKET) {
-                struct sockaddr_in a;
-                memset(&a, 0, sizeof(a));
-                a.sin_family = AF_INET;
-                a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-                put(bind(so, (struct sockaddr *)&a, sizeof(a)) == 0 ? "made and bound\n" : "made, not bound\n");
-                closesocket(so);
-                break;
-            }
-            put("not made, error ");
-            put_dec((u64)WSAGetLastError());
-            put("\n");
-        }
-    }
-    if (p->inherited_socket) {
-        DWORD done = 0;
-        int n = send((SOCKET)p->inherited_socket, "fork", 4, 0);
-        put("child: the parent's connected socket: send ");
-        put(n == 4 ? "sent 4 bytes" : "failed, error ");
-        if (n != 4) put_dec((u64)WSAGetLastError());
-        put(WriteFile(p->inherited_socket, "FORK", 4, &done, NULL) && done == 4 ? ", WriteFile on its handle sent 4\n" :
-                                                                               ", WriteFile on its handle failed\n");
-    }
-
-    put("child: the parent opened by its id: ");
-    if (nt.open_process) {
-        HANDLE ph = NULL;
-        struct {
-            ULONG length;
-            HANDLE root;
-            PVOID name;
-            ULONG attributes;
-            PVOID sd, qos;
-        } oa;
-        mg_client_id cid;
-        memset(&oa, 0, sizeof(oa));
-        oa.length = sizeof(oa);
-        cid.process = (HANDLE)(mg_addr)p->parent_pid;
-        cid.thread = NULL;
-        st = nt.open_process(&ph, PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION, &oa, &cid);
-        put_hex((u32)st);
-        if (st >= 0 && ph) {
-            LONG v = 0;
-            st = nt.read_vm(ph, (PVOID)&p->parent_word, &v, sizeof(v), &done);
-            put(", read ");
-            put_hex((u32)st);
-            CloseHandle(ph);
-        }
-        put("\n");
-    } else {
-        put("no NtOpenProcess\n");
-    }
-
-    put("child: a copy of the copy: ");
-    {
-        mg_rtl_process_info gi;
-        memset(&gi, 0, sizeof(gi));
-        gi.length = sizeof(gi);
-        st = nt.clone(MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &gi);
-        if (st == MG_STATUS_PROCESS_CLONED) {
-            if (nt.terminate) nt.terminate(GetCurrentProcess(), 7);
-            for (;;) probe_sleep_ms(1000);
-        }
-        put_hex((u32)st);
-        if (st >= 0) {
-            put(WaitForSingleObjectEx(gi.process, 5000, FALSE) == WAIT_OBJECT_0 ? ", it ended with " : ", it did not end: ");
-            put_dec(process_exit_code(gi.process));
-            CloseHandle(gi.process);
-            CloseHandle(gi.thread);
-        }
-        put("\n");
-    }
-
-    probe_file(p->dirs[0], "the app's folder");
-    if (p->dirs[1][0]) probe_file(p->dirs[1], "the shared folder");
+    run_step(step_event, p);
+    run_step(step_heap, p);
+    run_step(step_nt_thread, p);
+    run_step(step_thread, p);
+    run_step(step_pool, p);
+    run_step(step_socket, p);
+    run_step(step_inherited_socket, p);
+    run_step(step_open_parent, p);
+    run_step(step_clone_again, p);
+    run_step(step_files, p);
     put("child: ending with 42\n");
     if (nt.terminate) nt.terminate(GetCurrentProcess(), 42);
     for (;;) probe_sleep_ms(1000);
