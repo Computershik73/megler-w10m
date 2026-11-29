@@ -407,6 +407,9 @@ N(Native_readApkFile) { c->ret.l = apk_file(c->args[0].i, text_of(c->args[1].l))
  * heap on a Lumia 650, memory the phone did not have to spare, and the collector ran every second or two to keep the rest
  * within what was free (package 664). The view is kept for the process's life: Resources keeps its tables.
  */
+/* (Their addresses, in KB: the memory census's views by kind. Never given back.) */
+static volatile i32 g_apk_viewed_kb;
+
 static mg_jobj *apk_view(int apk, const char *path)
 {
     const mg_zip_entry *e;
@@ -427,6 +430,7 @@ static mg_jobj *apk_view(int apk, const char *path)
         mg_warn("java: %s of %s could not be viewed where it is (error %d): it is read instead", path, J.apk_path[apk], err);
         return NULL;
     }
+    mg_atomic_add(&g_apk_viewed_kb, (i32)(MG_ALIGN_UP(mapped, (size_t)65536) >> 10));
     mg_info("java: %s of %s viewed where it is in the APK, %.1f MB, not read into the heap", path, J.apk_path[apk], (double)e->usize / 1048576.0);
     return mg_jni_new_direct_buffer((void *)b, (i64)e->usize);
 }
@@ -2499,6 +2503,25 @@ static void meter_census(void)
                     (unsigned)(c_peak >> 10), (unsigned)(s.meta_bytes >> 20), (unsigned)(s.meta_classes >> 20), (unsigned)(s.meta_methods >> 20),
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
                     (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
+            {
+                /*
+                 * And the views, by whose they are, where the core can tell: X's 758 log had 467 MB of views at its end and
+                 * said only that 294 of them were its DEX files'. What is left is Windows' own (DirectWrite's fonts, the
+                 * graphics driver's, its locale tables) and the shell's.
+                 */
+                u64 dex_read = 0, dex_viewed = 0, boot = mg_dvm_boot_viewed(), apk_files = (u64)(u32)g_apk_viewed_kb << 10, shm = 0, files = 0;
+                u64 text = 0, text_filled = 0, text_shared = 0, known;
+                mg_dvm_dex_memory(&dex_read, &dex_viewed);
+                mg_mmap_view_usage(&shm, &files);
+                mg_ld_text_totals(&text, &text_filled, &text_shared);
+                known = dex_viewed + boot + apk_files + shm + files + text + text_shared;
+                mg_info("java: of the views: the DEX files of APKs %u MB, the boot class path's %u, files viewed where they lie in their APKs "
+                        "(resource tables) %u, the libraries' code shared or filled as touched %u, the app's shared memory %u and its files "
+                        "%u; the rest %u MB (Windows' own and the shell's: fonts, the graphics driver's)",
+                        (unsigned)(dex_viewed >> 20), (unsigned)(boot >> 20), (unsigned)(apk_files >> 20), (unsigned)((text + text_shared) >> 20),
+                        (unsigned)(shm >> 20), (unsigned)(files >> 20),
+                        (unsigned)(((u64)k.views_mb << 20) > known ? (((u64)k.views_mb << 20) - known) >> 20 : 0));
+            }
             {
                 /* And the reserved, by whose it is, where the core can tell: what is left is the stacks and the DLLs' own. */
                 u64 frames_reserved = 0, frames_committed = 0, deepest = 0, spanned = 0, mapped_reserved = 0, libs_reserved = mg_ld_reserved_bytes(), known;

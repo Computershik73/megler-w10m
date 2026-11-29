@@ -3223,6 +3223,28 @@ void mg_mmap_usage(u64 *anon, u64 *files)
     if (files) *files = f;
 }
 
+/*
+ * The addresses of the app's views: of shared memory, and of files mapped read-only (a font of Windows's, a resource file),
+ * each view once however many mappings share it (view_again: each of them counts its part). The memory census's views by kind.
+ */
+void mg_mmap_view_usage(u64 *shm, u64 *files)
+{
+    region *r;
+    u64 s = 0, f = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        u64 n;
+        if (!r->view) continue;
+        n = MG_ALIGN_UP((u64)r->view_size, (u64)65536);
+        if (r->view_users && *r->view_users > 1) n /= (u64)*r->view_users;
+        if (r->path) f += n;
+        else s += n;
+    }
+    mg_lock_release(&g_region_lock);
+    if (shm) *shm = s;
+    if (files) *files = f;
+}
+
 /* madvise: anonymous memory given back (see the top); any other advice is taken and nothing done. */
 #define G_MADV_DONTNEED 4
 #define G_MADV_FREE 8

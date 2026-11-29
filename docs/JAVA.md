@@ -7206,6 +7206,18 @@ runtime's own `malloc`, the shell, Direct2D and ANGLE. Play Store 53 with Google
 26 was 1100 MB in package 479, the heap's blocks and large objects 300 MB of
 it.
 
+**The views, by whose they are.** After the line of the addresses by kind, a
+line "java: of the views" splits the views of files and shared memory: the DEX
+files of APKs (`mg_dvm_dex_memory`), the boot class path's DEX files viewed
+whole (`mg_dvm_boot_viewed`), files viewed where they lie in their APKs (the
+resource tables, `Native.mapApkFile`), the libraries' code shared or filled as
+touched (`mg_ld_text_totals`: each copy's views), the app's views of shared
+memory and of files (`mg_mmap_view_usage`, a view that mappings share counted
+once), and the rest, which is Windows' own and the shell's (DirectWrite's
+fonts, the graphics driver's, the locale tables). X's log on 0.1.0.758 had 467
+MB of views at its end and could say only that 294 MB of them were its DEX
+files', those of X itself and of the Google Play services it hosts.
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks

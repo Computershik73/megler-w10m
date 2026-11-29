@@ -2285,8 +2285,16 @@ static void test_host_fonts(const char *scratch)
             {
                 const u32 again = mg_mmap_views_again();
                 const int fd2 = open_("/fonts-test/fonts/host/0.ttc", 0, 0);
-                u8 *p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL, *p3;
+                u64 shm0 = 0, files0 = 0, shm1 = 0, files1 = 0;
+                u8 *p2, *p3;
+                /* (The census's views by kind, mg_mmap_view_usage: one view, its addresses counted once however many mappings share it.) */
+                mg_mmap_view_usage(&shm0, &files0);
+                p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL;
                 CHECK(fd2 >= 0 && p2 == p && mg_mmap_views_again() == again + 1);
+                mg_mmap_view_usage(&shm1, &files1);
+                CHECK(files0 >= LEN && files1 == files0 && shm1 == shm0);
+                say("  the app's views of files: %llu KB with the font mapped once, %llu KB with it mapped twice", (unsigned long long)(files0 >> 10),
+                    (unsigned long long)(files1 >> 10));
                 if (fd2 >= 0) close_(fd2);
                 CHECK(munmap_(p, LEN) == 0);
                 if (p2 == p) CHECK(p2[LEN - 1] == data[LEN - 1] && p2[7] == data[7]);
