@@ -2130,8 +2130,13 @@ void mg_dvm_gc_hash_gone(const mg_jobj *o)
 }
 
 /* When it runs (mg_dvm_gc_set_compact), and what the last one did. */
+/*
+ * The default: 3, where it pays and only short of addresses -- a 32-bit process with less than 256 MB of them free, where
+ * an arena given back is what the next allocation of anyone's needs (the WebView's, the shell's). Elsewhere the phones'
+ * numbers are to say first (the flag compact-gc turns 1 on for an app).
+ */
 #ifndef MG_DVM_COMPACT_DEFAULT
-#define MG_DVM_COMPACT_DEFAULT 0
+#define MG_DVM_COMPACT_DEFAULT 3
 #endif
 #define COMPACT_EVERY_NS 10000000000ull      /* where it pays: no sooner after the last one than this */
 #define COMPACT_EVERY_SHORT_NS 2000000000ull /* ...and short of addresses */
@@ -2156,7 +2161,7 @@ int mg_dvm_gc_compact_mode(void)
 {
     if (g_compact_mode < 0) {
         const char *forced = getenv("MEGLER_GC_COMPACT");
-        int mode = forced && forced[0] >= '0' && forced[0] <= '2' ? forced[0] - '0'
+        int mode = forced && forced[0] >= '0' && forced[0] <= '3' ? forced[0] - '0'
                    : mg_flag("no-compact-gc")                    ? 0
                    : mg_flag("compact-gc")                       ? 1
                                                                  : MG_DVM_COMPACT_DEFAULT;
@@ -2333,8 +2338,9 @@ static u32 references_fixed(void)
 
 static void compact_after(const char *reason, char *said, size_t cap)
 {
-    const int mode = mg_dvm_gc_compact_mode();
     const bool short_of_addresses = g_addresses_free && g_addresses_free < 2 * ADDR_SHORT;
+    /* (3: as 1, short of addresses only.) */
+    const int asked = mg_dvm_gc_compact_mode(), mode = asked == 3 ? (short_of_addresses ? 1 : 0) : asked;
     mg_dvm_compact_plan plan;
     mg_dvm_compact_moved mv;
     mg_dvm_heap_info before, after;

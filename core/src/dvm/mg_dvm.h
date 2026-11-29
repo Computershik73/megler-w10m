@@ -292,8 +292,9 @@ void mg_dvm_gc_run_finalization(void);
 /*
  * The compaction after a collection's sweep (mg_dvm_gc.c, "the compaction"): 0 never; 1 where it pays (arenas less than
  * half in use, four or more of them, at most every 10 s; more readily short of addresses); 2 after every collection, every
- * arena below 95% in use (the tests). Until set, MEGLER_GC_COMPACT (0, 1, 2), else the flags compact-gc and no-compact-gc,
- * else the build's default. And what the last one did.
+ * arena below 95% in use (the tests); 3 as 1 but only short of addresses (a 32-bit process with under 256 MB of them free:
+ * the default). Until set, MEGLER_GC_COMPACT (0 to 3), else the flags compact-gc (1) and no-compact-gc (0), else the
+ * default. And what the last one did.
  */
 void mg_dvm_gc_set_compact(int mode);
 int mg_dvm_gc_compact_mode(void);

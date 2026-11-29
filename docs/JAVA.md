@@ -7950,17 +7950,20 @@ arena is chosen again.
 
 **When it runs** (`mg_dvm_gc_set_compact`, `MEGLER_GC_COMPACT`, the flags
 `compact-gc` and `no-compact-gc`).
-- 0: never. 1, where it pays: the arenas hold at least 4 MB more than their
-  objects take, four or more of them are less than half in use, and the last
+- 0: never. 3, the default: as 1, but only short of addresses -- a 32-bit
+  process with under 256 MB of them free, where an arena given back is what
+  the next allocation of anyone's needs; elsewhere the phones' numbers are to
+  say first (the flag `compact-gc` turns 1 on for an app, `no-compact-gc` 0).
+- 1, where it pays: the arenas hold at least 4 MB more than their objects
+  take, four or more of them are less than half in use, and the last
   compaction was 10 s ago or more and twenty times its stop; the arenas of one
   stop hold 32 MB at the most, and an arena that keeps an object that never
   moves (fixed, or pinned by its kind) is passed over: it would not be emptied.
   (The data app under qemu compacted three times so before, a few hundred
   objects each, 36 to 48 blocks of the arenas chosen fixed, nothing given back,
-  8 to 37 ms each.) Short of
-  addresses (under 256 MB free on a 32-bit host): one such arena is enough,
-  three quarters in use, every 2 s. 2: after every collection, every arena
-  below 95% in use (the tests).
+  8 to 37 ms each.) Short of addresses: one such arena is enough, three
+  quarters in use, every 2 s.
+- 2: after every collection, every arena below 95% in use (the tests).
 - The runtime's tests and the test apps run with 2 and the poison, so that a
   reference the compaction did not rewrite, or an object it moved that
   something held where nothing is rewritten, reads 0xDB.
