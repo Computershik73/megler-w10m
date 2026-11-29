@@ -580,6 +580,48 @@ static void test_fd_links(const char *scratch)
     free(dir);
 }
 
+/* Mesa's shader cache (LV's kind, a file a key in folders named by its first byte) is emptied once over its limit. */
+static void test_mesa_cache_bound(const char *scratch)
+{
+    static const char *const names[] = { "ab/0001.bin", "ab/0002.bin", "cd/0003.bin", "index" };
+    char *dir = mg_sprintf("%s/mesa-cache", scratch), *path;
+    char block[1000];
+    mg_stat st;
+    int i;
+    say("Mesa's shader cache is kept under its limit");
+    memset(block, 'k', sizeof(block));
+    for (i = 0; i < (int)MG_COUNT(names); i++) {
+        char *slash;
+        path = mg_sprintf("%s/%s", dir, names[i]);
+        slash = strrchr(path, '/');
+        *slash = 0;
+        mg_path_mkdirs(path);
+        *slash = '/';
+        CHECK(mg_file_write_all(path, block, sizeof(block)));
+        free(path);
+    }
+    /* 4000 bytes: under a limit of 5000 all kept, over one of 3000 all gone, the folder itself left. */
+    mg_egl_mesa_cache_bound(dir, 5000);
+    path = mg_sprintf("%s/cd/0003.bin", dir);
+    CHECK(mg_path_stat(path, &st, NULL) && st.size == sizeof(block));
+    free(path);
+    mg_egl_mesa_cache_bound(dir, 3000);
+    for (i = 0; i < (int)MG_COUNT(names); i++) {
+        path = mg_sprintf("%s/%s", dir, names[i]);
+        CHECK(!mg_path_stat(path, &st, NULL));
+        free(path);
+    }
+    path = mg_sprintf("%s/ab", dir);
+    CHECK(!mg_path_stat(path, &st, NULL));
+    free(path);
+    CHECK(mg_path_stat(dir, &st, NULL) && st.is_dir);
+    /* A folder that is not there: nothing to do. */
+    path = mg_sprintf("%s/none", dir);
+    mg_egl_mesa_cache_bound(path, 1);
+    free(path);
+    free(dir);
+}
+
 static void test_unlink_open(const char *scratch)
 {
     char *dir = mg_sprintf("%s/unlink-open/139141132--updating", scratch);
@@ -10504,6 +10546,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_thread_list();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
+    test_mesa_cache_bound(scratch);
     test_fd_links(scratch);
 #if defined(MG_DL_TESTS)
     test_dl_open_why();

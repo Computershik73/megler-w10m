@@ -101,6 +101,57 @@ static void mesa_env(const char *rest, void *user)
  * display, and a function of Mesa's bound then could not become ANGLE's after. False, with why in `why`, where it cannot
  * be: then the process draws with ANGLE. Under g_angle_lock, once.
  */
+/* Mesa's shader cache's files, counted (mg_egl_mesa_cache_bound): the folder's, and its folders' (one level, as the cache has them). */
+typedef struct cache_walk {
+    const char *dir;
+    u64 bytes;
+    unsigned files;
+    bool remove, top;
+} cache_walk;
+
+static MG_HOSTCB void cache_entry(const char *name, const mg_stat *st, void *user)
+{
+    cache_walk *w = (cache_walk *)user;
+    char *path;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return;
+    path = mg_sprintf("%s/%s", w->dir, name);
+    if (!path) return;
+    if (st->is_dir && w->top) {
+        cache_walk sub = *w;
+        sub.dir = path;
+        sub.top = false;
+        (void)mg_path_list_stat(path, cache_entry, &sub, NULL);
+        w->bytes = sub.bytes;
+        w->files = sub.files;
+        if (w->remove) (void)mg_path_rmdir(path, NULL);
+    } else if (!st->is_dir) {
+        w->bytes += st->size;
+        w->files++;
+        if (w->remove) (void)mg_path_remove(path, NULL);
+    }
+    free(path);
+}
+
+/*
+ * Mesa's shader cache in `dir` kept under `limit` bytes: where its files add up to more, they are all removed, and Mesa
+ * fills it again with the shaders the app compiles from then on. LV's kind of cache (0037) never evicts an entry.
+ */
+void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
+{
+    cache_walk w;
+    memset(&w, 0, sizeof(w));
+    w.dir = dir;
+    w.top = true;
+    if (!mg_path_list_stat(dir, cache_entry, &w, NULL) || w.bytes <= limit) return;
+    mg_info("egl: Mesa's shader cache holds %u files, %.1f MB, over %.0f MB: emptied", w.files, (double)w.bytes / 1048576.0,
+            (double)limit / 1048576.0);
+    memset(&w, 0, sizeof(w));
+    w.dir = dir;
+    w.top = true;
+    w.remove = true;
+    (void)mg_path_list_stat(dir, cache_entry, &w, NULL);
+}
+
 static bool mesa_load(char *why, size_t size)
 {
     static const char *const files[] = { "libgallium_wgl.dll", "libGLESv2_mesa.dll", "libEGL_mesa.dll" };
@@ -198,16 +249,21 @@ static bool mesa_load(char *why, size_t size)
      */
     if (!diag) mg_host_setenv("MESA_LOG_LEVEL", "warning");
     /*
-     * Mesa's shader cache (drivers/mesa-arm32, megler-0029: its database kind, ported to Windows, where Mesa had no cache at
-     * all): in the data folder's mesa-cache, 256 MB at most, its entries kept as they are (the build has no zlib). With it
-     * Mesa compiles a shader once, not at every start, and offers a program binary format, so a game's own cache of its
-     * programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start, 40 to 70 s of it. The
-     * flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after, change the rest.
+     * Mesa's shader cache (drivers/mesa-arm32, LV's patches 0037 and 0047: a file a key, keyed by a hash of the compiler's
+     * sources, where Mesa had no cache on Windows at all): in the data folder's mesa-cache, its entries kept as they are (the
+     * build has no zlib). With it Mesa compiles a shader once, not at every start, and offers a program binary format, so a
+     * game's own cache of its programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start,
+     * 40 to 70 s of it. That kind of cache never evicts (MESA_SHADER_CACHE_MAX_SIZE is not read), and a build of Mesa with
+     * another compiler leaves the old entries behind: so the folder is emptied here once it holds more than 256 MB
+     * (mg_egl_mesa_cache_bound). The flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after,
+     * change the rest.
      */
     {
         char *cache = mg_sprintf("%s/mesa-cache", megler_data_dir());
-        if (cache && mg_host_setenv("MESA_SHADER_CACHE_DIR", cache) && mg_host_setenv("MESA_SHADER_CACHE_MAX_SIZE", "256M"))
-            mg_info("egl: Mesa's shader cache is %s (256 MB at most)", cache);
+        if (cache) {
+            mg_egl_mesa_cache_bound(cache, 256ull << 20);
+            if (mg_host_setenv("MESA_SHADER_CACHE_DIR", cache)) mg_info("egl: Mesa's shader cache is %s (emptied when over 256 MB)", cache);
+        }
         free(cache);
     }
     /*

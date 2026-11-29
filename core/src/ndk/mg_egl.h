@@ -83,6 +83,11 @@ void mg_egl_choose(const char *gles);
 bool mg_egl_gpu_is_adreno(const char *name, u32 vendor);
 /* Whether the process's OpenGL ES is Mesa's freedreno rather than ANGLE: a NativeActivity's frames are read back, not shared. */
 bool mg_egl_is_mesa(void);
+/*
+ * Mesa's shader cache in `dir` (the data folder's mesa-cache) kept under `limit` bytes: its files, and its folders' one
+ * level down, all removed where they add up to more. LV's kind of cache (Mesa patch 0037) never evicts an entry.
+ */
+void mg_egl_mesa_cache_bound(const char *dir, u64 limit);
 /* megler_gles: "mesa" or "angle", which the process draws with; NULL before EGL is first used. */
 const char *mg_egl_gles(void);
 
