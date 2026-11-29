@@ -382,10 +382,11 @@ static u32 g_round_waiting, g_round_idle, g_round_stops;
 static u32 g_rounds, g_rounds_watched;
 static u64 g_round_stopped_ns;
 
-static void pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kernel)
+/* NULL when the round's list is full. */
+static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kernel)
 {
     pend *p;
-    if (g_npend == PENDING) return;
+    if (g_npend == PENDING) return NULL;
     p = &g_pend[g_npend++];
     p->r = r;
     p->cat = cat;
@@ -393,6 +394,7 @@ static void pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kerne
     p->pc = pc;
     p->kernel = (i8)kernel;
     p->coded = false;
+    return p;
 }
 
 #if !MG_HOST_WINDOWS
@@ -434,14 +436,29 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         return;
     }
     if (j) {
-        doing = j->doing;
+        /*
+         * What it does and in which method, read while it runs on: a thread calling small methods changes both many times a
+         * millisecond, and the method read before what it does and again after differs then -- read again, a few times, so
+         * that a call or a return between the two readings does not put one method's time on another (a method interpreted
+         * counted as compiled, or as interpreted beside code it never had).
+         */
+        mg_dvm_method *m = j->running, *again;
+        int tries = 0;
+        for (;;) {
+            doing = j->doing;
+            again = j->running;
+            if (again == m || ++tries == 4) break;
+            m = again;
+        }
+        m = again;
         switch (doing) {
-        case DVM_DOING_INTERP:
-            pend_add(r, CAT_INTERP, j->running, 0, -1);
+        case DVM_DOING_INTERP: {
+            pend *p = pend_add(r, CAT_INTERP, m, 0, -1);
             /* (Whether it was warming up or interpreted beside its code: an exit, a loop not entered, a call into it not.) */
-            if (g_npend && j->running && j->running->jit) g_pend[g_npend - 1].coded = true;
+            if (p && m && m->jit) p->coded = true;
             return;
-        case DVM_DOING_COMPILED: pend_add(r, CAT_COMPILED, j->running, 0, -1); return;
+        }
+        case DVM_DOING_COMPILED: pend_add(r, CAT_COMPILED, m, 0, -1); return;
         case DVM_DOING_CALL: pend_add(r, CAT_CALL, NULL, 0, -1); return;
         case DVM_DOING_CLASS: pend_add(r, CAT_CLASS, NULL, 0, -1); return;
         case DVM_DOING_DEX: pend_add(r, CAT_DEX, NULL, 0, -1); return;
