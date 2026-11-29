@@ -358,6 +358,27 @@ had. The interpreter does the instruction once; the next entries into the code h
 meets a string, a class, its constructor, fields of three widths and an object's, static fields, a static and a virtual
 method only after it is compiled, and is entered compiled at its loop's head.
 
+**Cold hand-backs inside loops.** A `throw`, or a handler's `move-exception`, is reached only with an exception, and a
+turn that reaches one goes on in the interpreter: such a hand-back no longer keeps its loop from being entered compiled
+(`whole_loops`; `handback` 2). perf found `Choreographer.doFrame`, `MessageQueue.enqueue`, `ManifestDigester.<init>`
+and `Hashtable.put` interpreted for good for one of those on a path no turn took. `t.Jit.coldThrow`.
+
+**A frame's compiled start from C.** A method called from C -- `mg_dvm_invoke` (JNI's Call*Method, reflection, the
+runtime's own calls), and compiled code's general call of a method with handlers, which runs it in an interpreter loop
+of its own so that its handlers are the interpreter's -- began interpreted at pc 0 and went into its code only at its
+first jump back: without a loop, never. The plain loop now tries a fresh entry frame's compiled start first, as a call
+made in the loop does (`JIT_BACK(0)`); what the code hands back with an exception pending is the loop's to catch. perf
+found `Choreographer.doFrame` (every frame of every app, 6.8 to 10.5% of Temple Run's bytecode while it played),
+`ConcurrentHashMap.get`, `HashMap.hash`, `DirectByteBuffer.get` so. `t.Jit.minusOne` called from C runs no instruction
+interpreted; `t.Jit.callsHandled`'s two hundred calls of a method with a handler from a compiled loop interpret fewer
+than two hundred.
+
+**new String in compiled code.** `mg_dvm_jit_invoke` left `new String(...)` to the interpreter (its result replaces
+the object new-instance made, in every register that holds it), and the method went on interpreted from there:
+`ResTable$StringPool.get`, 5% of TikTok Lite's bytecode. It now does that itself, and the code goes on, reading the
+registers again; and libcore's constructors' `StringFactory` methods are kept by signature (`mg_dvm_string_init`), not
+looked up by a name made anew each time. `t.Jit.newStrings`' hundred turns of `new String(char[])` run compiled.
+
 **Calls count four.** perf found most of what a start interprets to be methods without loops on their way to the
 threshold by calls (`BufferedInputStream.read` at 491 of 1000, `View.drawFromParent` at 493, `Choreographer.doFrame` at
 930). A call now counts four jumps back (`DVM_JIT_CALL_WEIGHT`): such a method is compiled after 250 calls, a loop as
