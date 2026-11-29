@@ -146,6 +146,7 @@
 #include "../src/mg_core.h"
 #include "../src/jni/mg_jni.h"
 #include "../src/ld/mg_ld.h"
+#include "../src/ld/mg_ld_internal.h"
 #include "../src/ndk/mg_sensors.h"
 #include "../src/run/mg_bluetooth.h"
 #include "mg_adbd_tests.h"
@@ -158,6 +159,62 @@
 #include "mg_tests.h"
 
 #if MG_GUEST_CODE
+#if MG_ARCH_ARM32
+/*
+ * A library left as the file has it on a phone (arm/mg_patch.c, mg_patch_lib_pristine), loaded here as any other where the
+ * host has no breakpoints: what the phone's loader would do with its sites, from the file's own bytes -- each one, in the
+ * order the breakpoints are given, and which of six a phone has are past them.
+ */
+static void say_pristine_plan(mg_lib *lib, const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    u8 *file = NULL;
+    long size = 0;
+    int i;
+    if (f && !fseek(f, 0, SEEK_END) && (size = ftell(f)) > 0 && !fseek(f, 0, SEEK_SET)) {
+        file = (u8 *)malloc((size_t)size);
+        if (file && fread(file, 1, (size_t)size, f) != (size_t)size) {
+            free(file);
+            file = NULL;
+        }
+    }
+    if (f) fclose(f);
+    if (!file) {
+        printf("  (left as the file has it on a phone; %s could not be read for its sites)\n", path);
+        return;
+    }
+    for (i = 0; i < lib->phnum; i++) {
+        const ElfW(Phdr) *p = &lib->phdr[i];
+        mg_lib as_file = *lib;
+        mg_pristine_site *s;
+        u32 n, k, slots = 6, svc = 0, tp = 0, at_use = 0, past = 0;
+        if (p->p_type != PT_LOAD || !(p->p_flags & PF_X) || p->p_offset + p->p_filesz > (u64)size) continue;
+        /* (Its code sections by address from a base that puts the segment's file bytes at its address.) */
+        as_file.base = (u8 *)((mg_addr)file + p->p_offset - p->p_vaddr);
+        n = mg_patch_pristine_sites(&as_file, file + p->p_offset, p->p_filesz, NULL, 0);
+        s = (mg_pristine_site *)calloc(n ? n : 1, sizeof(*s));
+        if (!s) break;
+        mg_patch_pristine_sites(&as_file, file + p->p_offset, p->p_filesz, s, n);
+        for (k = 0; k < n; k++) {
+            bool bp = !s[k].at_use && slots > 0;
+            if (bp) slots--;
+            if (s[k].at_use) at_use++;
+            else if (!bp) past++;
+            else if (s[k].svc) svc++;
+            else tp++;
+            printf("  +0x%x %s %s%s\n", (unsigned)(p->p_vaddr + s[k].at), s[k].thumb ? "Thumb" : "ARM",
+                   s[k].svc ? "svc" : "thread-pointer read",
+                   s[k].at_use ? ", answered at its use" : bp ? ", a hardware breakpoint" : ", PAST the six breakpoints: patched");
+        }
+        printf("  left as the file has it on a phone: %u system calls and %u thread-pointer reads at hardware breakpoints, %u reads "
+               "answered at their use, %u past six breakpoints (patched)\n",
+               (unsigned)svc, (unsigned)tp, (unsigned)at_use, (unsigned)past);
+        free(s);
+    }
+    free(file);
+}
+#endif
+
 static int load_mode(int argc, char **argv)
 {
     int i, bad = 0;
@@ -173,6 +230,17 @@ static int load_mode(int argc, char **argv)
             bad++;
             continue;
         }
+#if MG_ARCH_ARM32
+        /* (Before its constructors: such a library's checks may end the process here, where its code is patched.) */
+        if (mg_patch_lib_pristine(lib)) {
+            char *path = mg_sprintf("%s/%s", argv[2], argv[i]);
+            printf("%s, its sites on a phone:\n", argv[i]);
+            say_pristine_plan(lib, path);
+            free(path);
+            fflush(stdout);
+            if (getenv("MG_TESTS_LOAD_NO_INIT")) continue;
+        }
+#endif
         mg_ld_init(lib);
         last = lib;
         mg_ld_get_stats(lib, &st);

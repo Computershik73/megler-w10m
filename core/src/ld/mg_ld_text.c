@@ -968,7 +968,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     lib->patch_stats = lib->stats;
     /* (A library left as the file has it, its sites at hardware breakpoints of this copy's, keeps its private copy: 32-bit ARM.) */
     for (s = lib->svc_sites; s; s = s->next)
-        if (s->watched) pristine = true;
+        if (s->watched || s->use) pristine = true;
     if (pristine || textrel(lib) || lib->abs_cap == (u32)-1) return true;
     /* Filled as touched where it can be read again and nothing refuses it; else filled whole, and only worth it shared. */
     eager = !src->refill ? "its library cannot be read again (deflated in its APK)" : demand_refused(lib);
