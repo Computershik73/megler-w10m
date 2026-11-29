@@ -153,6 +153,11 @@ bool mg_ld_system_symbol_at(const void *addr, const char **lib_path, const char 
 /* dl_iterate_phdr: load bias, name, program headers and their count; a non-zero return stops the walk. */
 typedef int (*mg_ld_phdr_cb)(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user);
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user);
+/*
+ * The same as bionic's dl_iterate_phdr walks the process: the executable (app_process) and the system's libraries
+ * (/system/lib/libc.so and the others, the one image of the shims: mg_ld_debug.c) first, then the loaded libraries.
+ */
+int mg_ld_iterate_all(mg_ld_phdr_cb cb, void *user);
 /* __gnu_Unwind_Find_exidx / dl_unwind_find_exidx: the unwind index of the library holding `pc`. */
 const void *mg_ld_find_exidx(mg_addr pc, int *count);
 /*

@@ -336,7 +336,7 @@ static int g_dl_iterate_phdr(mg_addr cb, void *data)
     iterate_ctx c;
     c.cb = cb;
     c.data = data;
-    return mg_ld_iterate(iterate_one, &c);
+    return mg_ld_iterate_all(iterate_one, &c);
 }
 
 /* The ARM unwinder asks the C library which exception index covers a return address. */

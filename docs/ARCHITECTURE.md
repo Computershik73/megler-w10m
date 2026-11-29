@@ -388,7 +388,15 @@ header and program headers read, `PT_DYNAMIC`'s distance from the first
 and `DT_DEBUG` there. So `/system/bin/app_process32` (and `/proc/self/exe`,
 followed) is a file of its own whose bytes are the image's (`-rwxr-xr-x`,
 `bionic/mg_libc_io.c`, `synthetic`), and maps lists it, `r-xp` at offset 0,
-where the image is; `t_exe_file_walk` finds the list so.
+where the image is; `t_exe_file_walk` finds the list so. `dl_iterate_phdr` walks
+the process as bionic's does: the executable first, then the system's libraries
+(the one image, under each path), then every library loaded. It walked the app's
+alone, and ByteDance's xDL, which opens `libc.so` so -- the entry whose name ends
+in `libc.so`, its `PT_DYNAMIC`, hash table and symbols -- found none: shadowhook's
+init (Discord Phoenix's) failed with `SHADOWHOOK_ERRNO_INIT_SAFE` ("init-errno:
+11") looking for `pthread_getspecific`, `pthread_setspecific`,
+`pthread_mutex_lock`, `pthread_mutex_unlock` and `abort` (its `sh_safe_init`;
+`t_iterate_phdr_libc`).
 
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
