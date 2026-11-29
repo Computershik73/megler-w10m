@@ -294,6 +294,11 @@ typedef struct mg_thread_regs {
      */
     int n_was;
     mg_addr was[32];
+    /*
+     * Where Windows stopped it: 1 in the kernel (a system call under way, an exception's dispatch), 0 in user mode, -1 where
+     * the host does not say (Windows on ARM32, which is not asked: see mg_host_win32.c, ASK_WHERE_STOPPED; POSIX).
+     */
+    int kernel;
 } mg_thread_regs;
 MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
@@ -316,6 +321,27 @@ MG_HOSTAPI int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *word
 MG_HOSTAPI void mg_thread_set_x18_report(void (MG_HOSTCB *fn)(mg_addr pc, mg_addr x18, mg_addr teb, u32 thread, u32 stops));
 /* Called on a thread started by mg_thread_start as it ends (its function returned, or mg_thread_exit): the collector forgets it. */
 MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
+/*
+ * For the processor's profile (run/mg_cpu.c), which follows every thread the layer started:
+ *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now, with the list's lock held: it may stop
+ *                        the thread (mg_thread_suspend) and read it, and takes no other lock -- a thread that starts or ends
+ *                        meanwhile waits for the list. The calling thread among them.
+ *   mg_thread_name       the name mg_thread_start was given ("" for a thread it did not start)
+ *   mg_thread_waiting    whether the thread waits in one of the layer's waits now -- mg_futex_wait, mg_cond_wait and
+ *                        mg_cond_wait_ns, mg_sleep_ns, mg_thread_join, a lock another thread holds (mg_lock_acquire): what
+ *                        every wait of the core's and of an app's (bionic's) goes through. Read as it is, the thread running on.
+ *   mg_thread_note       a word of the profile's own on each thread, NULL until it sets it
+ *   mg_thread_cpu_parts  the processor time a thread has used in user mode and in the kernel, ns (t NULL: the caller's);
+ *                        false where the host cannot tell them apart, all of it then in *user
+ *   mg_thread_set_leave_hook  `fn` called on a thread mg_thread_start started as it ends, before it leaves the list: its
+ *                        last time is counted
+ */
+MG_HOSTAPI void mg_thread_each(void (MG_HOSTCB *fn)(mg_thread *t, void *user), void *user);
+MG_HOSTAPI const char *mg_thread_name(const mg_thread *t);
+MG_HOSTAPI bool mg_thread_waiting(const mg_thread *t);
+MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
+MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
+MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
 MG_HOSTAPI int mg_cpu_count(void);
