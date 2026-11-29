@@ -20,14 +20,16 @@ set PATH=%APPDATA%\Python\Python311\Scripts;%ProgramFiles%\LLVM\bin;%~dp0..\win_
 set BUILD=%ROOT%\build\mesa-arm32
 if not exist "%BUILD%\build.ninja" (
   meson setup "%BUILD%" "%ROOT%\third_party\mesa" --cross-file "%~dp0arm32-clang-cl.ini" ^
-    --buildtype=debugoptimized -Db_vscrt=mt --wrap-mode=nofallback ^
+    --buildtype=debugoptimized -Db_ndebug=true -Db_vscrt=mt --wrap-mode=nofallback ^
     -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= ^
     -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled ^
     -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled ^
     -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled ^
     -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false %FDKMT_OPTS% || exit /b 1
 ) else (
-  meson configure "%BUILD%" %FDKMT_OPTS% >nul || exit /b 1
+  rem NDEBUG: tat assert + validate GLSL IR/NIR sau moi pass (debug build lam
+  rem link shader cham han). Giu -O2 + symbol (PDB) de map backtrace.
+  meson configure "%BUILD%" -Db_ndebug=true %FDKMT_OPTS% >nul || exit /b 1
 )
 rem ninja khong theo doi .lib ngoai (link_args) -> ep link lai DLL driver
 del /q "%BUILD%\src\gallium\targets\wgl\libgallium_wgl.dll" 2>nul
