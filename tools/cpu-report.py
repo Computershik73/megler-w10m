@@ -115,6 +115,9 @@ class App:
         self.trace_cpu = []
 
     def add_line(self, line):
+        # (A phone's log puts the time and the level before the core's text; a test program's output has it alone.)
+        if not line.startswith(" "):
+            line = " " + line
         i = line.find(" cpu: ")
         if i >= 0:
             self.cpu_line(line[i + 1:])
@@ -211,7 +214,7 @@ class App:
         return seconds, total / seconds if seconds else 0.0, dict(out)
 
 
-RUN = re.compile(r" run: (\S+) \(.*\) with the \S+ driver")
+RUN = re.compile(r"(?:^| )run: (\S+) \(.*\) with the \S+ driver")
 
 
 def app_of(text, fallback):
