@@ -40,6 +40,7 @@
 #                      own system calls (int 0x80) are not led out to the core, only the reservations are tried
 #   libt_sealed.so     x86_64 and x86 only: code it unpacks as it runs, two pages of its .text enciphered in the file and
 #                      deciphered in place, as a protection's loader does (t_sealed.c)
+#   system/libc.so     the system's libc.so (tools/build-libc.sh), which the tests load as the Android root's
 #   libt_sqlite.so     SQLite as an app carries it (Signal's SQLCipher, Telegram's): the amalgamation of build/sqlite with
 #                      its own unix VFS over the layer's file calls, and a driver of it (t_sqlite.c). The one library
 #                      here the NDK builds, against bionic's own headers as an app's is: where there is no NDK it is not
@@ -155,6 +156,15 @@ fi
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_unres.so -o "$(w "$OUT/libt_unres.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DMANY -Wl,-soname,libt_unres_many.so -o "$(w "$OUT/libt_unres_many.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
 
+# The system's libc.so (tools/build-libc.sh), in system/ beside the libraries: the tests load it as the Android root's,
+# and every guest library's imports of the C library are bound to it as an app's are (ld/mg_ld.c, "the system's libc.so").
+mkdir -p "$OUT/system"
+if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
+  cmp -s "$LIBC" "$OUT/system/libc.so" || cp "$LIBC" "$OUT/system/libc.so"
+else
+  echo "(no libc.so of the system's own for $ABI: tools/build-libc.sh could not build it -- the tests bind the C library to the core)" >&2
+  rm -f "$OUT/system/libc.so"
+fi
 # SQLite itself with its unix VFS (os_unix.c: pread and pwrite, fsync, ftruncate, fcntl's locks, the mapped -shm file of
 # a write-ahead log), and what drives it in the tests (t_sqlite.c). The NDK's clang and sysroot build it, as they build
 # an app's; made again only when it is older than what it is made of -- the amalgamation takes the longest of all here.
