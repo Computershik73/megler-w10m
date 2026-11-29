@@ -150,6 +150,10 @@ fi
 # Code and read-only data of many pages, which copies in two scopes share and whose pages are filled as they are touched
 # (ld/mg_ld_text.c): a call through 96 functions a page each, 128 KB of read-only data, patched sites far into its code.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_text.so -o "$(w "$OUT/libt_text.so")" "$(w "$SRC/t_text.c")" "${SYS[@]}"
+# The same linked for 16 KB pages, as the NDK's libc++_shared.so has been since r27: its read-only data a segment of its own
+# first, its code 16 KB further on, pages of no segment's between them in the span its copies share (t_text16k.c).
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,-z,max-page-size=16384 -Wl,--rosegment -Wl,--hash-style=both \
+  -Wl,-soname,libt_text16k.so -o "$(w "$OUT/libt_text16k.so")" "$(w "$SRC/t_text16k.c")" "${SYS[@]}"
 if [ "$ABI" = x86_64 ] || [ "$ABI" = x86 ]; then
   # Code the library unpacks as it runs (x86/mg_patch_x86.c): two pages of its .text enciphered in the file, deciphered in
   # place between two mprotects, and a read of the stack guard written into anonymous memory (t_sealed.c).
