@@ -7866,6 +7866,121 @@ static void test_droidguard_syscall(const mg_lib *basic)
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_libc_pid")(), 4242);
 }
+
+/*
+ * A library left as the file has it (arm/mg_patch.c): which of its sites take hardware breakpoints, and which
+ * thread-pointer reads are answered where their value is first used. The sites of a piece of code made here, in the order
+ * the loader gives them breakpoints: the system calls, then the reads whose value goes elsewhere, then those answered at
+ * their use, which take none. TikTok Lite 47.8.2's libmetasec_ov.so had seven sites, the phones six breakpoints: its
+ * syscall() stub's svc was patched, and the library ended the process over its sum of that stub.
+ */
+static void test_pristine_sites(void)
+{
+    static const u16 thumb[] = {
+        0xEE1D, 0x0F70, 0x69C0, 0x4770,            /* 0x00 mrc r0; ldr r0, [r0, #28]; bx lr          at its use, 0x04 */
+        0xEE1D, 0x1F70, 0x6880, 0x69C9, 0x4770,    /* 0x08 mrc r1; ldr r0, [r0, #8]; ldr r1, [r1, #28]  at its use, 0x0e */
+        0xEE1D, 0x0F70, 0x4770,                    /* 0x12 mrc r0; bx lr                              returned: a breakpoint */
+        0xEE1D, 0x2F70, 0xF8D2, 0x3010, 0x4770,    /* 0x18 mrc r2; ldr.w r3, [r2, #16]                at its use, 0x1c */
+        0xEE1D, 0x0F70, 0x9000, 0x6800, 0x4770,    /* 0x22 mrc r0; str r0, [sp]; ...                  stored: a breakpoint */
+        0x2714, 0xDF00, 0x4770,                    /* 0x2c movs r7, #20; svc 0 at 0x2e */
+        0xBF08, 0xEE1D, 0x0F70, 0x6800, 0x4770,    /* 0x32 it eq; mrc r0 at 0x34; ldr r0, [r0]         in an IT block: a breakpoint */
+    };
+    static const u32 arm[] = {
+        0xEE1D3F70u, 0xE5933004u,                  /* 0x3c mrc r3; ldr r3, [r3, #4]                   at its use, 0x40 */
+        0xEE1D0F70u, 0xE12FFF1Eu,                  /* 0x44 mrc r0; bx lr                              a breakpoint */
+        0xE3A07014u, 0xEF000000u,                  /* 0x4c mov r7, #20; svc 0 at 0x50 */
+        0xEE1D0F70u, 0xE5B01004u, 0xE12FFF1Eu,     /* 0x54 mrc r0; ldr r1, [r0, #4]!                  written back: a breakpoint */
+    };
+    static const struct {
+        u32 at;
+        bool thumb, svc, at_use;
+        int reg;
+        u32 use;
+        i32 offset;
+    } want[] = {
+        { 0x2e, true, true, false, -1, 0, 0 },     { 0x50, false, true, false, -1, 0, 0 },
+        { 0x12, true, false, false, 0, 0, 0 },     { 0x22, true, false, false, 0, 0, 0 },
+        { 0x34, true, false, false, 0, 0, 0 },     { 0x44, false, false, false, 0, 0, 0 },
+        { 0x54, false, false, false, 0, 0, 0 },    { 0x00, true, false, true, 0, 0x04, 28 },
+        { 0x08, true, false, true, 1, 0x0e, 28 },  { 0x18, true, false, true, 2, 0x1c, 16 },
+        { 0x3c, false, false, true, 3, 0x40, 4 },
+    };
+    u32 code[(sizeof(thumb) + sizeof(arm)) / 4 + 1];
+    mg_pristine_site sites[16];
+    mg_lib anywhere;
+    u32 n, k;
+    say("guest library: a library left as the file has it, its sites in the order they take hardware breakpoints");
+    CHECK_INT(sizeof(thumb), 0x3c);
+    memset(code, 0, sizeof(code));
+    memcpy(code, thumb, sizeof(thumb));
+    memcpy((u8 *)code + sizeof(thumb), arm, sizeof(arm));
+    memset(&anywhere, 0, sizeof(anywhere));     /* no code sections known: all of it is code */
+    n = mg_patch_pristine_sites(&anywhere, (const u8 *)code, sizeof(thumb) + sizeof(arm), sites, MG_COUNT(sites));
+    CHECK_INT(n, MG_COUNT(want));
+    for (k = 0; k < n && k < MG_COUNT(want); k++) {
+        const mg_pristine_site *s = &sites[k];
+        bool same = s->at == want[k].at && s->thumb == want[k].thumb && s->svc == want[k].svc && s->at_use == want[k].at_use &&
+                    (s->svc || s->reg == want[k].reg) && (!s->at_use || (s->use == want[k].use && s->offset == want[k].offset));
+        if (!same)
+            say("  site %u: at 0x%x %s %s reg %d, at its use %d (0x%x, %d); expected at 0x%x", (unsigned)k, (unsigned)s->at,
+                s->thumb ? "Thumb" : "ARM", s->svc ? "svc" : "read", (int)s->reg, (int)s->at_use, (unsigned)s->use, (int)s->offset,
+                (unsigned)want[k].at);
+        CHECK(same);
+    }
+    /* A count alone, with no room given. */
+    CHECK_INT(mg_patch_pristine_sites(&anywhere, (const u8 *)code, sizeof(thumb) + sizeof(arm), NULL, 0), MG_COUNT(want));
+}
+
+/*
+ * A thread-pointer read answered at its use, end to end: the load through a processor's number faults, the fault handler
+ * (mg_core.c) puts the guest's thread pointer in the register and the thread makes the load again, in ARM and in Thumb
+ * code; any other fault at such a load is not that. And the library's own read, t_pristine_tp_self: left as the file has
+ * it where the host has breakpoints (and none taken for it), patched elsewhere, the thread pointer either way.
+ */
+static void test_pristine_tp_use(void)
+{
+    mg_lib *lib = mg_ld_load("libt_pristine.so");
+    mg_svc_site *was;
+    mg_addr arm, thumb, resume = 0, regs[16];
+    void *tp = mg_guest_tp_get();
+    bool watched = mg_breakpoints_available();
+    say("guest library: a thread-pointer read left as the file has it, answered where its value is first used");
+    CHECK(lib != NULL && tp != NULL);
+    if (!lib || !tp) return;
+    arm = (mg_addr)SYM(lib, "t_pristine_tp_use");
+    thumb = (mg_addr)SYM(lib, "t_pristine_tp_use_thumb");
+    CHECK(arm && !(arm & 3) && (thumb & 1));
+    if (!arm || (arm & 3) || !(thumb & 1)) return;
+    {
+        mg_addr self = (mg_addr)SYM(lib, "t_pristine_tp_self");
+        CHECK(self != 0);
+        if (self) {
+            if (watched) CHECK_INT(mg_rd32((const void *)self), 0xEE1D0F70u);
+            CHECK(FN(lib, void *(*)(void), "t_pristine_tp_self")() == tp);
+        }
+    }
+    was = lib->svc_sites;
+    /* (The site's own address is the function's: only its use matters to the fault.) */
+    mg_patch_record_tp_at_use(lib, (u8 *)arm, false, 0, arm + 4, 0);
+    mg_patch_record_tp_at_use(lib, (u8 *)(thumb & ~(mg_addr)1), true, 0, (thumb & ~(mg_addr)1) + 2 + 1, 0);
+    CHECK(FN(lib, void *(*)(void), "t_pristine_tp_use")() == tp);
+    CHECK(FN(lib, void *(*)(void), "t_pristine_tp_use_thumb")() == tp);
+    memset(regs, 0, sizeof(regs));
+    regs[0] = 2;
+    CHECK(mg_patch_tp_use_fault(arm + 4, false, 2, regs, &resume) && regs[0] == (mg_addr)tp && resume == arm + 4);
+    regs[0] = 2;
+    CHECK(!mg_patch_tp_use_fault(arm + 4, true, 2, regs, &resume) && regs[0] == 2);           /* the other state */
+    CHECK(!mg_patch_tp_use_fault(arm, false, 2, regs, &resume) && regs[0] == 2);              /* not the use */
+    CHECK(!mg_patch_tp_use_fault(arm + 4, false, 0x5000, regs, &resume) && regs[0] == 2);     /* elsewhere */
+    regs[0] = 0x20000;
+    CHECK(!mg_patch_tp_use_fault(arm + 4, false, 0x20000, regs, &resume) && regs[0] == 0x20000);  /* an address */
+    /* (The two records taken back: the list is the library's.) */
+    while (lib->svc_sites != was) {
+        mg_svc_site *s = lib->svc_sites;
+        lib->svc_sites = s->next;
+        free(s);
+    }
+}
 #endif
 
 /*
@@ -8311,6 +8426,8 @@ static void test_guest(const char *libdir, const char *scratch)
 
 #if MG_ARCH_ARM32
     test_droidguard_syscall(basic);
+    test_pristine_sites();
+    test_pristine_tp_use();
     /* Both ISAs must return the shim pid (4242), never the host kernel's pid.
      * Literal r7 loads and a 4-byte-aligned guest sp reproduce Chromium's stub. */
     {

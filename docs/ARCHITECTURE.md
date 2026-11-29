@@ -457,8 +457,38 @@ said. A sigreturn's `svc` is neither: a handler returns to this layer here,
 never through its restorer. Where the host has none (qemu's Linux), such a
 library is patched as any other. Which libraries: `mg_patch_lib_pristine`
 (`arm/mg_patch.c`); the flag `pristine-<library>` adds one, for trying. In
-`libmetasec_ov.so` that is four sites: its `syscall()` stub's `svc`, its
-`vfork`'s, and two thread-pointer reads.
+`libmetasec_ov.so` up to TikTok Lite 47.7 that was four sites: its `syscall()`
+stub's `svc`, its `vfork`'s, and two thread-pointer reads.
+
+**Six were too few.** TikTok Lite 47.8.2's `libmetasec_ov.so` (1291976 bytes,
+which the app's Zoin unpacks from `libtiktok.so`, a Komprese archive, into
+`files/zoin/`) has seven: the two `svc` and five thread-pointer reads. The reads
+were given breakpoints first, the vfork's `svc` the sixth, and the `syscall()`
+stub's `svc` (`+0xe9fdc`, in the 13 words from `+0xe9fbc`) was patched. Before
+ten of the stub's 66 callers, the function at `+0xe9ef4` sums those 13 words
+from 0x20210523 and wants 0x8106df74 -- the file's bytes give it, the trap gives
+0x8b03dd84 -- and else calls `+0xf0770`, which puts 0x2b in `sp` and jumps to
+0x8000 in ARM state. On a Lumia 930 with 0.1.0.758 the app's log said "1 more
+patched as in any other library", stood four seconds in that `System.load`, and
+stopped, with no report.
+
+So the system calls take the breakpoints first, then the thread-pointer reads
+whose value goes elsewhere, and a read whose value is only the base of a load or
+a store a few instructions on takes none: it is **answered at its use**. Windows
+keeps a processor's number in `TPIDRURO` (0 to 3), so the read left as it is
+gives that, and the load or store through it touches the first 64 KB, which
+Windows never maps. At that access fault the handler puts the guest's thread
+pointer in the register and has the thread make the access again: what the read
+and the access do on Android, no byte changed, no breakpoint used. The use must
+come within four instructions of straight-line code with nothing between
+reading or writing the register (only loads and stores of other registers: no
+branch, no IT block, no arithmetic); an unconditional ARM `LDR`/`STR`(`B`) with a
+12-bit offset not written back, or Thumb's 16-bit forms with a 5-bit offset and
+its 32-bit ones with a 12-bit offset. Three of 47.8.2's five reads are so
+(`+0xbc6d8` and `+0xbc9ec`, ART's `Thread*` where the API level is 30, and its
+vfork's `+0xe9b34`); its two `mrc r0; bx lr` helpers, whose callers compare the
+thread's slot with `pthread_self`, keep breakpoints. That is four of the six,
+and two left for DroidGuard, whose VM loads beside it in TikTok's process.
 
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an

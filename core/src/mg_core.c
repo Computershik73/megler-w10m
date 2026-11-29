@@ -334,6 +334,21 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         }
     }
 #endif
+#if MG_ARCH_ARM32
+    /*
+     * The first use of a thread-pointer read left as the file has it with no breakpoint (arm/mg_patch.c, "at its use"):
+     * the read gave the host's register, a processor's number, and the load or store through it touched the first 64 KB.
+     * The register is made the guest's thread pointer, and the access made again.
+     */
+    if (f->kind == MG_FAULT_ACCESS && f->regs && !f->exec) {
+        mg_addr resume = 0;
+        bool thumb = (f->regs[15] & 1u) || (f->cpsr && (*f->cpsr & 0x20u));
+        if (mg_patch_tp_use_fault(pc, thumb, f->address, f->regs, &resume)) {
+            mg_fault_resume_at(f, resume);
+            return true;
+        }
+    }
+#endif
     if ((f->kind == MG_FAULT_ILLEGAL || f->kind == MG_FAULT_BREAKPOINT) && f->regs) {
         mg_addr target = 0;
 #if MG_ARCH_ARM32
