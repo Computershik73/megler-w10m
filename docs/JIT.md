@@ -267,4 +267,8 @@ static method 51 to 53, within the runs' spread (621 to 698 interpreted against 
 synchronized static method's, Math.sin and System.arraycopy slower compiled too (27 to 30, 43 to 54, 83 to 97, 22 to 26
 ns): alternating runs do not.
 
-Next: what the phone's logs say is handed back most.
+Next: what the phone's logs say is handed back most. The processor's profile (docs/PERFORMANCE.md) says it: every 20 s
+the share of bytecode's time interpreted and compiled, the methods sampled most each way, and for those interpreted most
+why (`mg_dvm_jit_explain`: not hot yet, refused, compiled but entered at none of the loops it runs, and the instructions it
+hands back by opcode, from a walk of its bytecode as the JIT would compile it now); the JIT counts its compiles and their
+time in its census (`compiles`, `compile_ns`, `compile_longest_ns`), and a thread compiling says so (DVM_DOING_JIT).

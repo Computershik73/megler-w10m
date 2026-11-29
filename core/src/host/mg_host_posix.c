@@ -291,19 +291,80 @@ struct mg_thread {
      */
     mg_thread_regs regs;
     volatile i32 go_on, stopped;
+    /*
+     * For the processor's profile (mg_thread_each): its name, its place in the list of the threads mg_thread_start started,
+     * how deep it is in the layer's waits now (written by the thread alone), and the profile's word.
+     */
+    char name[24];
+    mg_thread *list_prev, *list_next;
+    bool listed;
+    volatile i32 waits;
+    void *volatile note;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
+/* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
+#define WAIT_BEGIN()                   \
+    mg_thread *const waiter_ = t_current; \
+    if (waiter_) waiter_->waits++
+#define WAIT_END()                     \
+    if (waiter_) waiter_->waits--
+
 static void (*volatile g_end_hook)(void);
 void mg_thread_set_end_hook(void (*fn)(void)) { g_end_hook = fn; }
+
+/* The threads mg_thread_start started that run now (mg_thread_each): joined as each starts, left as it ends. */
+static pthread_rwlock_t g_list_lock = PTHREAD_RWLOCK_INITIALIZER;
+static mg_thread *g_list;
+static void (*volatile g_leave_hook)(mg_thread *t);
+
+void mg_thread_set_leave_hook(void (*fn)(mg_thread *t)) { g_leave_hook = fn; }
+
+static void list_join(mg_thread *t)
+{
+    pthread_rwlock_wrlock(&g_list_lock);
+    t->list_prev = NULL;
+    t->list_next = g_list;
+    if (g_list) g_list->list_prev = t;
+    g_list = t;
+    t->listed = true;
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+static void list_leave(mg_thread *t)
+{
+    void (*hook)(mg_thread *) = g_leave_hook;
+    if (!t || !t->listed) return;
+    if (hook) hook(t);
+    pthread_rwlock_wrlock(&g_list_lock);
+    if (t->list_prev) t->list_prev->list_next = t->list_next;
+    else g_list = t->list_next;
+    if (t->list_next) t->list_next->list_prev = t->list_prev;
+    t->listed = false;
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
+{
+    mg_thread *t;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t; t = t->list_next) fn(t, user);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
+bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
 
 static void *thread_main(void *p)
 {
     mg_thread *t = (mg_thread *)p;
     t_current = t;
+    list_join(t);
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
+    list_leave(t);
     return NULL;
 }
 
@@ -336,6 +397,16 @@ u64 mg_process_cpu_ns(void)
     struct timespec ts;
     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return 0;
     return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+
+u64 mg_thread_cycles(mg_thread *t) { return mg_thread_cpu_ns(t); }
+
+/* (A thread's clock here is user and kernel time together.) */
+bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel)
+{
+    *user = mg_thread_cpu_ns(t);
+    *kernel = 0;
+    return false;
 }
 
 mg_thread *mg_thread_current(void)
@@ -497,6 +568,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     /* (An interlocked read: the registers were saved before the flag was set.) */
     while (mg_atomic_cas(&t->stopped, 1, 1) != 1) sched_yield();
     *out = t->regs;
+    out->kernel = -1;
     return true;
 }
 
@@ -541,7 +613,7 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 {
     mg_thread *t = (mg_thread *)mg_alloc(sizeof(*t));
     pthread_attr_t a;
-    (void)name;
+    if (name) snprintf(t->name, sizeof(t->name), "%s", name);
     t->fn = fn;
     t->arg = arg;
     pthread_attr_init(&a);
@@ -557,7 +629,9 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 
 void mg_thread_join(mg_thread *t)
 {
+    WAIT_BEGIN();
     pthread_join(t->t, NULL);
+    WAIT_END();
     free(t);
 }
 
@@ -570,6 +644,7 @@ void mg_thread_detach(mg_thread *t)
 void mg_thread_exit(void)
 {
     if (g_end_hook) g_end_hook();
+    list_leave(t_current);
     pthread_exit(NULL);
 }
 u32 mg_thread_self_id(void) { return (u32)syscall(SYS_gettid); }
@@ -588,9 +663,11 @@ void mg_thread_yield(void) { sched_yield(); }
 void mg_sleep_ns(u64 ns)
 {
     struct timespec ts;
+    WAIT_BEGIN();
     ts.tv_sec = (time_t)(ns / 1000000000ull);
     ts.tv_nsec = (long)(ns % 1000000000ull);
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+    WAIT_END();
 }
 
 int mg_cpu_count(void)
@@ -606,7 +683,16 @@ bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; 
 #endif
 
 void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }
-void mg_lock_acquire(mg_lock *l) { pthread_mutex_lock(&l->m); }
+
+/* (A lock another thread holds is a wait, mg_thread_waiting.) */
+void mg_lock_acquire(mg_lock *l)
+{
+    if (pthread_mutex_trylock(&l->m) != 0) {
+        WAIT_BEGIN();
+        pthread_mutex_lock(&l->m);
+        WAIT_END();
+    }
+}
 bool mg_lock_try(mg_lock *l) { return pthread_mutex_trylock(&l->m) == 0; }
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
 
@@ -620,17 +706,26 @@ void mg_cond_init(mg_cond *c)
     c->monotonic = true;
 }
 
-void mg_cond_wait(mg_cond *c, mg_lock *l) { pthread_cond_wait(&c->c, &l->m); }
+void mg_cond_wait(mg_cond *c, mg_lock *l)
+{
+    WAIT_BEGIN();
+    pthread_cond_wait(&c->c, &l->m);
+    WAIT_END();
+}
 
 bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
 {
     /* A statically initialised condition waits on the realtime clock; one made by mg_cond_init on the monotonic one. */
     struct timespec ts;
+    int r;
+    WAIT_BEGIN();
     clock_gettime(c->monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
     ts.tv_sec += (time_t)(ns / 1000000000ull);
     ts.tv_nsec += (long)(ns % 1000000000ull);
     if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
-    return pthread_cond_timedwait(&c->c, &l->m, &ts) == 0;
+    r = pthread_cond_timedwait(&c->c, &l->m, &ts);
+    WAIT_END();
+    return r == 0;
 }
 
 void mg_cond_signal(mg_cond *c) { pthread_cond_signal(&c->c); }
@@ -653,10 +748,14 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     struct { long tv_sec, tv_nsec; } ts;
     u64 sec = timeout_ns / 1000000000ull;
     long r;
+    int err;
+    WAIT_BEGIN();
     ts.tv_sec = (long)(sec > 0x7FFFFFFFull ? 0x7FFFFFFFull : sec);
     ts.tv_nsec = (long)(timeout_ns % 1000000000ull);
     r = syscall(SYS_futex, addr, 0 /* FUTEX_WAIT */, expect, timeout_ns ? &ts : NULL, NULL, 0);
-    return !(r < 0 && errno == ETIMEDOUT);
+    err = errno;
+    WAIT_END();
+    return !(r < 0 && err == ETIMEDOUT);
 }
 
 void mg_futex_wake(volatile i32 *addr, bool all)

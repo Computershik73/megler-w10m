@@ -37,6 +37,7 @@
 #include "../ndk/mg_mic.h"
 #include "../ndk/mg_ndk.h"
 #include "../run/mg_run.h"
+#include "../run/mg_cpu.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
@@ -804,6 +805,7 @@ N(Native_askClearData) { c->ret.z = megler_ask_clear_data(J.package); }
 N(Native_askClearCache) { c->ret.z = megler_ask_clear_cache(J.package); }
 static void Native_frameMark(mg_jcall *c);
 static void Native_mainStarted(mg_jcall *c);
+static void Native_startStep(mg_jcall *c);
 static void Native_mainWaitsForMe(mg_jcall *c);
 static void Native_mainStands(mg_jcall *c);
 static void Native_presentRect(mg_jcall *c);
@@ -2098,6 +2100,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "uptimeNanos", NULL, Native_uptimeNanos },
     { "megler/Native", "frameMark", NULL, Native_frameMark },
     { "megler/Native", "mainStarted", NULL, Native_mainStarted },
+    { "megler/Native", "startStep", NULL, Native_startStep },
     { "megler/Native", "mainWaitsForMe", NULL, Native_mainWaitsForMe },
     { "megler/Native", "mainStands", NULL, Native_mainStands },
     { "megler/Native", "presentRect", NULL, Native_presentRect },
@@ -2953,7 +2956,23 @@ static void hot_watch(const mg_dvm_thread *t)
 }
 
 /* megler.Native.mainStarted(), from megler.AppRunner.run on the app's main thread, before anything of the app runs. */
-N(Native_mainStarted) { hot_watch(mg_dvm_self()); }
+N(Native_mainStarted)
+{
+    mg_cpu_mark(MG_CPU_MAIN);
+    hot_watch(mg_dvm_self());
+}
+
+/*
+ * megler.Native.startStep(step), from megler.AppRunner on the app's main thread: 1 the Application begins to be made (and
+ * attached, its providers installed), 2 its onCreate begins, 3 it has returned, 4 the first activity is launched -- the
+ * steps of the startup's line (run/mg_cpu.c).
+ */
+N(Native_startStep)
+{
+    static const int steps[] = { -1, MG_CPU_APP_MADE, MG_CPU_ON_CREATE, MG_CPU_ON_CREATE_DONE, MG_CPU_ACTIVITY };
+    const i32 step = c->args[0].i;
+    if (step > 0 && step < (i32)MG_COUNT(steps)) mg_cpu_mark(steps[step]);
+}
 
 /*
  * megler.Native.mainWaitsForMe(): whether the app's main thread stands waiting to enter a monitor that the calling thread
@@ -2999,15 +3018,19 @@ N(Native_frameMark)
         M.run = M.window;
     }
     meter_advance(&now);
+    /* (The startup's line, run/mg_cpu.c: the first frame's layout and draw, and the first frame that drew; each said once.) */
     if (phase == 1) {
+        if (!M.run.drawn) mg_cpu_mark(MG_CPU_LAYOUT);
         M.frame_started = now.wall;
         M.part = PART_LAYOUT;
     } else if (phase == 2) {
+        if (!M.run.drawn) mg_cpu_mark(MG_CPU_DRAW);
         M.part = PART_DRAW;
     } else if (phase == 3 && M.part != PART_BETWEEN) {
         u64 took = now.wall - M.frame_started;
         meter_window *w[2];
         int i;
+        if (c->args[1].i > 0) mg_cpu_mark(MG_CPU_FIRST_FRAME);
         w[0] = &M.window;
         w[1] = &M.run;
         for (i = 0; i < 2; i++) {
@@ -3440,9 +3463,10 @@ static MG_HOSTCB void main_thread(void *arg)
     mg_gthread_self();
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
-    else if (stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
+    else if (mg_cpu_mark(MG_CPU_RUNTIME), stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
     else if (add_framework_parts(), add_platform_framework(), mg_dvm_app_follows(), add_shared_libraries(), mg_dvm_add_apk(J.config->apk_path) < 1)
         snprintf(why, sizeof(why), "the APK has no classes.dex that can be read");
+    if (!why[0]) mg_cpu_mark(MG_CPU_DEX);
     if (!why[0]) {
         mg_jvalue sdk;
         static const struct { const char *cls, *field, *prop; } build_props[] = {
@@ -3541,6 +3565,7 @@ static MG_HOSTCB void main_thread(void *arg)
         args[0].l = mg_dvm_new_string(J.activity);
         args[1].l = J.application[0] ? mg_dvm_new_string(J.application) : NULL;
         mg_info("java: starting %s%s%s", J.activity, J.application[0] ? " in " : "", J.application);
+        mg_cpu_mark(MG_CPU_NATIVES);
         if (!mg_dvm_call_static("megler/AppRunner", "run", "(Ljava/lang/String;Ljava/lang/String;)V", args, NULL)) {
             /*
              * An exception nothing caught came all the way up the main thread: thrown in an activity's onCreate, a

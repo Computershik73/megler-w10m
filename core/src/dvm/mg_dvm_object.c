@@ -7,6 +7,7 @@
  * collector's design, and everything here goes through alloc_raw.
  */
 #include "mg_dvm_internal.h"
+#include "../run/mg_cpu.h"
 
 #include <stdio.h>
 
@@ -20,6 +21,38 @@ static mg_dvm_thread *g_threads;
  * totals went hugely negative.
  */
 static u64 g_gone_objects, g_gone_bytes, g_gone_executed;
+
+/*
+ * The timed kinds of what threads do (DVM_DOING_TIMED: class loading, DEX files, the collector, the JIT), summed over every
+ * thread in the host's ticks: added to as a thread leaves one, an interlocked addition (a thread that is in one now has
+ * its time so far added only as it leaves).
+ */
+static volatile i64 g_doing_ticks[DVM_DOING_COUNT];
+
+void mg_dvm_doing_switch(mg_dvm_thread *t, u8 was, u8 now)
+{
+    const u64 at = mg_time_ticks();
+    (void)now;
+    if (DVM_DOING_TIMED(was) && at > t->doing_since) {
+        i64 d = (i64)(at - t->doing_since), old;
+        do old = g_doing_ticks[was];
+        while (mg_atomic_cas64(&g_doing_ticks[was], old, old + d) != old);
+    }
+    t->doing_since = at;
+}
+
+void mg_dvm_doing_totals(u64 ns[DVM_DOING_COUNT])
+{
+    int i;
+    for (i = 0; i < DVM_DOING_COUNT; i++) {
+        /* (Read whole: an interlocked compare that changes nothing.) */
+        i64 v = mg_atomic_cas64(&g_doing_ticks[i], 0, 0);
+        ns[i] = v > 0 ? mg_ticks_ns((u64)v) : 0;
+    }
+}
+
+int mg_dvm_drawing_begins(void) { return mg_dvm_doing_self(DVM_DOING_GFX); }
+void mg_dvm_drawing_ends(int was) { mg_dvm_done_self((u8)was); }
 
 void mg_dvm_thread_costs(mg_dvm_costs *out)
 {
@@ -151,6 +184,8 @@ static mg_dvm_thread *make_self(size_t words)
     g_threads = t;
     mg_dvm_unlock();
     t_self = t;
+    /* (The processor's profile reads what it does from here: run/mg_cpu.c.) */
+    mg_cpu_java_thread(t->host, t);
     return t;
 }
 
@@ -319,6 +354,8 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
      */
     bool bytecode = self->native_depth == 0, sampled = bytecode && (self->allocs & 31) == 0, due = false;
     u64 started = 0;
+    /* (What it does, for the processor's profile: put back at each return below.) */
+    const u8 was = mg_dvm_doing(self, DVM_DOING_ALLOC);
     self->allocs++;
     /* What the collector will follow in objects of the class, known before the first of them exists (it may allocate nothing). */
     if (kind != MG_J_PRIM_ARRAY && kind != MG_J_OBJ_ARRAY && kind != MG_J_STRING && !c->ref_slots_ready) mg_dvm_gc_class_ready(c);
@@ -349,6 +386,7 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
     }
     if (!o) {
         if (!g_out_of_memory) mg_fatal("dvm: out of memory (%u bytes for a %s)", (unsigned)body, c->name);
+        mg_dvm_doing(self, was);
         mg_dvm_throw_object(g_out_of_memory);
         return NULL;
     }
@@ -376,6 +414,7 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
         self->made_sample %= MADE_SAMPLE;
     }
     if (c->finalizable || c->gc_ref) mg_dvm_gc_born(&o->j);
+    mg_dvm_doing(self, was);
     return &o->j;
 }
 
@@ -1309,10 +1348,12 @@ void mg_dvm_monitor_enter(mg_jobj *o)
         u32 observed_owner = m->owner;
         /* (Published always, not for trace-monitors alone: a report of the main thread standing in a wait names the threads
            waiting to enter a monitor, mg_dvm_stuck_say.) */
+        const u8 was = mg_dvm_doing(self, DVM_DOING_MONITOR);
         self->monitor_wait_ns = mg_time_monotonic_ns();
         self->waiting_monitor = o;
         mg_lock_acquire(&m->mu);
         self->waiting_monitor = NULL;
+        mg_dvm_doing(self, was);
         if (g_monitor_trace && me == g_monitor_trace_main)
             monitor_count_wait(o, observed_owner, mg_time_monotonic_ns() - self->monitor_wait_ns, self);
         if (started) self->blocked_ticks += mg_time_ticks() - started;

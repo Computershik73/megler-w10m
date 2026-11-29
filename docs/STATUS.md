@@ -450,7 +450,12 @@ runs, whatever the callee's class, up to three frames below the nearest such
 method, and its return: what the method asks of the framework and is told,
 without tracing the framework's classes for the whole run; the same lines and
 the same 8000); and
-`trace-cpu` (every five seconds, the processor the app had in the phone's cores,
+`cpu-profile` (the processor's profile, which runs in every app -- every thread every 25 ms, a `cpu:` line every 20 s
+of where the process's time went, bytecode interpreted and compiled, the runtime, the collector, the JIT, native code by
+whose library, Megler's own, graphics, Windows, and a startup line at the first frame: docs/PERFORMANCE.md -- sampled
+every 5 ms instead, said every 10 s with more methods and modules, and every method and native address since the start in
+`LocalState\cpu-profile.txt` for `tools/profile-names.py`; `run/mg_cpu.c`); and `no-cpu` (that profile off, to compare);
+and `trace-cpu` (every five seconds, the processor the app had in the phone's cores,
 and its eight busiest threads that ran guest code, by id and name, each as a
 share of one core: whether a slow app is held by one thread; at most 2000 lines;
 `bionic/mg_bionic.c`); and `trace-profile` (every second the three busiest
