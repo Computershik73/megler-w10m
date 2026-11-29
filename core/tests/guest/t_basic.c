@@ -4740,3 +4740,260 @@ int t_cpu_folders(void)
     }
     return 1;
 }
+
+/*
+ * The app's processes (bionic/mg_proc.c): fork and the waits, as a test of each ABI's calls.
+ *
+ * t_fork: a child with a pid of its own and this process for its parent, this process's memory a copy (its write never seen
+ * here), its exit code waited for; one killed (SIGKILL's status); one ended by exit_group by number; one made by clone with
+ * no flags, waited for only with __WCLONE; pthread_atfork's handlers around a fork in bionic's order; then nothing left
+ * to wait for (ECHILD). -2 where the system makes no copy of a process (EAGAIN).
+ */
+int fork(void);
+int waitpid(int, int *, int);
+int wait4(int, int *, int, void *);
+void _exit(int) __attribute__((noreturn));
+int getppid(void);
+int kill(int, int);
+long ptrace(int, int, void *, void *);
+int prctl(int, unsigned long, unsigned long, unsigned long, unsigned long);
+int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *);
+
+#if defined(__arm__)
+enum { NRP_clone = 120, NRP_exit = 1, NRP_exit_group = 248, NRP_getppid = 64 };
+#elif defined(__i386__)
+enum { NRP_clone = 120, NRP_exit = 1, NRP_exit_group = 252, NRP_getppid = 64 };
+#elif defined(__x86_64__)
+enum { NRP_clone = 56, NRP_exit = 60, NRP_exit_group = 231, NRP_getppid = 110 };
+#else
+enum { NRP_clone = 220, NRP_exit = 93, NRP_exit_group = 94, NRP_getppid = 173 };
+#endif
+#define T_EXITED(s) (((s) & 0x7f) == 0)
+#define T_EXITCODE(s) (((s) >> 8) & 0xff)
+#define T_STOPPED(s) (((s) & 0xff) == 0x7f)
+
+static volatile int t_fork_word;
+static volatile int t_atfork_seen[8];
+static volatile int t_atfork_n;
+static void atfork_note(int what) { if (t_atfork_n < 8) t_atfork_seen[t_atfork_n++] = what; }
+static void atfork_prepare1(void) { atfork_note(1); }
+static void atfork_prepare2(void) { atfork_note(2); }
+static void atfork_parent1(void) { atfork_note(3); }
+static void atfork_parent2(void) { atfork_note(4); }
+static void atfork_child1(void) { atfork_note(5); }
+static void atfork_child2(void) { atfork_note(6); }
+
+int t_fork(void)
+{
+    int self = getpid(), status = -1, pid, r;
+    t_fork_word = 5;
+    pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        if (getpid() == self || getpid() <= 0) _exit(10);
+        if (getppid() != self) _exit(11);
+        if (t_fork_word != 5) _exit(12);
+        t_fork_word = 6;
+        _exit(42);
+    }
+    r = waitpid(pid, &status, 0);
+    if (r != pid) return 2;
+    if (!T_EXITED(status)) return 3;
+    if (T_EXITCODE(status) != 42) return 100 + T_EXITCODE(status);
+    if (t_fork_word != 5) return 4;
+    /* Killed while it sleeps. */
+    pid = fork();
+    if (pid < 0) return 5;
+    if (pid == 0) {
+        for (;;) usleep(1000);
+    }
+    usleep(20000);
+    if (kill(pid, 9) != 0) return 6;
+    status = -1;
+    if (waitpid(pid, &status, 0) != pid || (status & 0x7f) != 9) return 7;
+    /* exit_group by number. */
+    pid = fork();
+    if (pid < 0) return 8;
+    if (pid == 0) {
+        syscall(NRP_exit_group, 7);
+        _exit(99);
+    }
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 7) return 9;
+    /* clone with no flags: no SIGCHLD at its end, a __WCLONE child, which a plain wait does not see. */
+    pid = (int)syscall(NRP_clone, 0, 0, 0, 0, 0);
+    if (pid < 0) return 10;
+    if (pid == 0) syscall(NRP_exit, 3);
+    if (waitpid(pid, &status, 1 /* WNOHANG */) != -1 || *__errno() != 10 /* ECHILD */) return 11;
+    if (wait4(pid, &status, (int)0x80000000 /* __WCLONE */, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 3) return 12;
+    /* pthread_atfork: the prepare handlers last first, the parent's and the child's in their order. */
+    t_atfork_n = 0;
+    __register_atfork(atfork_prepare1, atfork_parent1, atfork_child1, 0);
+    __register_atfork(atfork_prepare2, atfork_parent2, atfork_child2, 0);
+    pid = fork();
+    if (pid < 0) return 13;
+    if (pid == 0) _exit(t_atfork_n == 4 && t_atfork_seen[0] == 2 && t_atfork_seen[1] == 1 && t_atfork_seen[2] == 5 && t_atfork_seen[3] == 6 ? 0 : 1);
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 0) return 14;
+    if (t_atfork_n != 4 || t_atfork_seen[0] != 2 || t_atfork_seen[1] != 1 || t_atfork_seen[2] != 3 || t_atfork_seen[3] != 4) return 15;
+    /* Nothing more to wait for. */
+    if (waitpid(-1, &status, 0) != -1 || *__errno() != 10) return 16;
+    return 0;
+}
+
+/*
+ * t_fork_ptrace: what Google Play's PairIP does as an app starts (docs/STATUS.md): the process made dumpable and traceable
+ * by anyone, a child by clone(0) that attaches to its parent, waits for its stop (passing any other signal on), reads a
+ * word of the parent's with PTRACE_PEEKDATA and writes another with PTRACE_POKEDATA, detaches and exits with 0, while the
+ * parent waits in wait4(__WCLONE). Then the same with the parent not dumpable: the attach refused (EPERM).
+ */
+static volatile unsigned long t_slot[2];
+
+/* Whether /proc/<pid>/status (pid 0: self) has the line `want` ("TracerPid:\t20001\n"). */
+static int status_has(int pid, const char *want)
+{
+    char path[64], buf[2048];
+    int fd, n;
+    if (pid) snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    else snprintf(path, sizeof(path), "/proc/self/status");
+    fd = open(path, 0);
+    if (fd < 0) return 0;
+    n = (int)read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return strstr(buf, want) != 0;
+}
+
+static int t_trace_parent(int expect_refused)
+{
+    int parent = getpid(), status = -1, pid;
+    const unsigned long value = 0x5A5A1234ul;
+    t_slot[0] = value;
+    t_slot[1] = 0;
+    pid = (int)syscall(NRP_clone, 0, 0, 0, 0, 0);
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        int pp = (int)syscall(NRP_getppid), st = 0;
+        long w;
+        if (pp != parent) syscall(NRP_exit, 20);
+        if (ptrace(16 /* ATTACH */, pp, 0, 0) != 0) syscall(NRP_exit, expect_refused && *__errno() == 1 ? 0 : 21);
+        if (expect_refused) syscall(NRP_exit, 26);
+        for (;;) {
+            if (waitpid(pp, &st, 0x40000000 /* __WALL */) != pp) syscall(NRP_exit, 22);
+            if (T_STOPPED(st) && ((st >> 8) & 0xff) == 19 /* SIGSTOP */) break;
+            ptrace(7 /* CONT */, pp, 0, (void *)(long)((st >> 8) & 0xff));
+        }
+        {
+            /* What /proc says of the two: the parent traced by this one, stopped for it; this one the parent's child. */
+            char line[64];
+            snprintf(line, sizeof(line), "TracerPid:\t%d\n", getpid());
+            if (!status_has(pp, line) || !status_has(pp, "State:\tt (tracing stop)")) syscall(NRP_exit, 27);
+            snprintf(line, sizeof(line), "PPid:\t%d\n", pp);
+            if (!status_has(0, line)) syscall(NRP_exit, 28);
+        }
+        *__errno() = 0;
+        w = ptrace(2 /* PEEKDATA */, pp, (void *)&t_slot[0], 0);
+        if ((unsigned long)w != value || *__errno()) syscall(NRP_exit, 23);
+        if (ptrace(5 /* POKEDATA */, pp, (void *)&t_slot[1], (void *)(w ^ 0xFFFF)) != 0) syscall(NRP_exit, 24);
+        if (ptrace(17 /* DETACH */, pp, 0, 0) != 0) syscall(NRP_exit, 25);
+        syscall(NRP_exit, 0);
+    }
+    if (wait4(pid, &status, (int)0x80000000 /* __WCLONE */, 0) != pid) return 2;
+    if (!T_EXITED(status) || T_EXITCODE(status) != 0) return 100 + T_EXITCODE(status);
+    if (!expect_refused && t_slot[1] != (value ^ 0xFFFF)) return 3;
+    return 0;
+}
+
+int t_fork_ptrace(void)
+{
+    int r;
+    prctl(4 /* PR_SET_DUMPABLE */, 1, 0, 0, 0);
+    prctl(0x59616d61 /* PR_SET_PTRACER */, (unsigned long)-1, 0, 0, 0);
+    r = t_trace_parent(0);
+    if (r) return r;
+    prctl(4, 0, 0, 0, 0);
+    r = t_trace_parent(1);
+    prctl(0x59616d61, 0, 0, 0, 0);
+    return r ? 1000 + r : 0;
+}
+
+/*
+ * t_fork_stop: a child stopped by SIGSTOP from its parent and seen so with WUNTRACED, gone on with SIGCONT and seen so with
+ * WCONTINUED, its memory read by the parent with process_vm_readv while it runs (the parent its ancestor, the child
+ * dumpable), then killed.
+ */
+static volatile int t_child_word;
+
+int t_fork_stop(void)
+{
+    int status = -1, pid, value = 0;
+    struct { void *base; size_t len; } local, remote;
+    prctl(4 /* PR_SET_DUMPABLE */, 1, 0, 0, 0);
+    t_child_word = 1;
+    pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        t_child_word = 0x7777;
+        for (;;) usleep(1000);
+    }
+    usleep(20000);
+    if (kill(pid, 19 /* SIGSTOP */) != 0) return 2;
+    if (waitpid(pid, &status, 2 /* WUNTRACED */) != pid || !T_STOPPED(status) || ((status >> 8) & 0xff) != 19) return 3;
+    if (waitpid(pid, &status, 1 /* WNOHANG */ | 2) != 0) return 4;
+    if (kill(pid, 18 /* SIGCONT */) != 0) return 5;
+    if (waitpid(pid, &status, 8 /* WCONTINUED */) != pid || status != 0xffff) return 6;
+    local.base = &value;
+    local.len = sizeof(value);
+    remote.base = (void *)&t_child_word;
+    remote.len = sizeof(value);
+    if (process_vm_readv(pid, &local, 1, &remote, 1, 0) != (ssize_t)sizeof(value) || value != 0x7777) return 7;
+    if (t_child_word != 1) return 8;
+    kill(pid, 9);
+    if (waitpid(pid, &status, 0) != pid || (status & 0x7f) != 9) return 9;
+    prctl(4, 0, 0, 0, 0);
+    return 0;
+}
+
+/*
+ * t_fork_traceme: a child that asks its parent to trace it (PTRACE_TRACEME) and raises SIGUSR1: it stops for the parent,
+ * which sees the signal in its wait and in GETSIGINFO, has registers from GETREGS (a stack pointer), lets it go on
+ * without the signal and waits for its exit code.
+ */
+int raise(int);
+
+int t_fork_traceme(void)
+{
+    int status = -1, pid, info[32];
+    unsigned long regs[34];
+    pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        if (ptrace(0 /* TRACEME */, 0, 0, 0) != 0) _exit(20);
+        raise(10 /* SIGUSR1 */);
+        _exit(5);
+    }
+    if (waitpid(pid, &status, 0) != pid || !T_STOPPED(status) || ((status >> 8) & 0xff) != 10) return 2;
+    memset(info, 0, sizeof(info));
+    if (ptrace(0x4202 /* GETSIGINFO */, pid, 0, info) != 0 || info[0] != 10) return 3;
+#if !defined(__aarch64__)
+    memset(regs, 0, sizeof(regs));
+    if (ptrace(12 /* GETREGS */, pid, 0, regs) != 0) return 4;
+#if defined(__arm__)
+    if (!regs[13]) return 5;
+#elif defined(__x86_64__)
+    if (!regs[19]) return 5;
+#else
+    if (!regs[15]) return 5;
+#endif
+#else
+    {
+        struct { void *base; size_t len; } iov;
+        memset(regs, 0, sizeof(regs));
+        iov.base = regs;
+        iov.len = sizeof(regs);
+        if (ptrace(0x4204 /* GETREGSET */, pid, (void *)1 /* NT_PRSTATUS */, &iov) != 0 || iov.len != 34 * 8 || !regs[31]) return 5;
+    }
+#endif
+    if (ptrace(7 /* CONT */, pid, 0, 0) != 0) return 6;
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 5) return 100 + T_EXITCODE(status);
+    return 0;
+}

@@ -7250,6 +7250,20 @@ static i64 round_sum_expected(int n)
     return sum;
 }
 
+/* The fork tests' watchdog: 1 once they are done; 2 when it had to end the children they were waiting for. */
+static volatile i32 g_fork_watch;
+
+static MG_HOSTCB void fork_watchdog(void *arg)
+{
+    int pid;
+    u64 end = mg_time_monotonic_ns() + 120000000000ull;
+    (void)arg;
+    while (!g_fork_watch && mg_time_monotonic_ns() < end) mg_futex_wait(&g_fork_watch, 0, 1000000000ull);
+    if (mg_atomic_cas(&g_fork_watch, 0, 2) != 0) return;
+    say("  FAIL the fork tests did not end in 120 s: their children are killed");
+    for (pid = 20000; pid < 20200; pid++) mg_proc_kill(pid, 9);
+}
+
 static void test_library(mg_lib *lib, const char *what, const char *scratch)
 {
     char buf[128], word[16];
@@ -7505,6 +7519,42 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
     CHECK_INT(FN(lib, int (*)(void), "t_cpuclock")(), 6);
     CHECK_INT(FN(lib, int (*)(const char *), "t_ffcalls")(buf), 7);
+    /*
+     * The app's processes (bionic/mg_proc.c): a real fork -- the host's copy of this very process (RtlCloneUserProcess on
+     * Windows, fork(2) under qemu) -- its pid and parent, its memory a copy, the waits, a child killed, exit_group by
+     * number, clone(0)'s __WCLONE child, pthread_atfork's order; then what PairIP does as an app starts, a child tracing its
+     * parent with PTRACE_ATTACH, PEEKDATA and POKEDATA, and the same refused when the parent is not dumpable. Once (the first
+     * build of the library); not in a package's Self-test, where a copy of the package's process would be made.
+     */
+    {
+        static bool forked_once;
+        if (megler_package_dir()[0]) {
+            say("  (fork is not tried in a package's Self-test)");
+        } else if (!forked_once) {
+            int r;
+            mg_thread *dog;
+            forked_once = true;
+            /* (A child that never ends would hold the suite for good: after 120 s every child is killed, and the waits end.) */
+            g_fork_watch = 0;
+            dog = mg_thread_start(fork_watchdog, NULL, 64 * 1024, "fork watchdog");
+            r = FN(lib, int (*)(void), "t_fork")();
+            say("  fork, the waits, kill, exit_group, clone(0), pthread_atfork: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_ptrace")();
+            say("  a child that traces its parent (PairIP's way): %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_stop")();
+            say("  a child stopped and gone on (SIGSTOP, SIGCONT), its memory read with process_vm_readv: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_traceme")();
+            say("  a child traced by its parent (PTRACE_TRACEME) stopped by its own signal, its siginfo and registers: %d", r);
+            CHECK_INT(r, 0);
+            mg_atomic_cas(&g_fork_watch, 0, 1);
+            mg_futex_wake(&g_fork_watch, true);
+            if (dog) mg_thread_join(dog);
+            CHECK_INT(g_fork_watch, 1);
+        }
+    }
     /* Go's runtime, as a library: its init function finds the auxiliary vector past envp, and its calls by number go. */
     CHECK_INT(FN(lib, int (*)(void), "t_init_auxv")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_vdso")(), 0);
