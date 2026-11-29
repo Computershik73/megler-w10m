@@ -8010,7 +8010,9 @@ it where it is.
 the collection without the move; with it 31,689 objects (3.4 MB) move in a
 stop of 14.0 ms -- to stop 0.1, the pins 2.1, the moves 6.2, the references
 5.3 by 4 threads -- and 15 arenas go back (18 remain); on libcore 28,464
-objects in 21.9 ms. In the whole arm suite, with a compaction after every
+objects in 21.9 ms; on this PC natively (x64, and the Windows build's tests),
+some 32,000 objects (4.5 MB) in stops of 1.5 to 2.7 ms, 19 or 20 arenas given
+back of 48. In the whole arm suite, with a compaction after every
 collection and the poison, every test app passes; 207 compactions in the
 test apps took 2.9 ms at the median, 5.9 at the 90th percentile, 12.7 at the
 most. What the move adds is a stop of its own, whose part that grows with the
