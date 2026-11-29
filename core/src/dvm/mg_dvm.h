@@ -100,6 +100,13 @@ bool mg_dvm_libcore_natives(void);
  * not be loaded, or on a host that cannot run it.
  */
 bool mg_dvm_load_library(const char *name_or_path);
+/*
+ * The same, with no runtime needed, and the reason it could not be loaded, in ART's words, in `why` (as
+ * Runtime.nativeLoad answers it, for the UnsatisfiedLinkError): what System.load and System.loadLibrary come to in the
+ * Unity driver's JNI (jni/mg_jni_android.c), whose Java is the layer's own. A library whose JNI_OnLoad has run for one of
+ * these is not given it again.
+ */
+bool mg_dvm_load_app_library(const char *name_or_path, char *why, size_t why_size);
 bool mg_dvm_running(void);
 
 /*
