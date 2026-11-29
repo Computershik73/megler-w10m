@@ -2233,6 +2233,28 @@ with `ENOSYS` Jetpack Joyride ended in `abort()` at every start (0.1.0.681).
 in `read` as Firebase's does while another writes the file and closes it, and
 each kind of event on a file and on its directory.
 
+**Named pipes (mkfifo).** `mkfifo`, `mkfifoat`, `mknod` and `mknodat` with
+`S_IFIFO` make a named pipe's node: a file on
+the host whose whole content says it is one (`bionic/mg_libc_io.c`, "Named
+pipes"), so that it is there after the process ends, goes with `unlink` and
+`rename` as any file, and `stat`, `lstat`, `fstat` and `readdir` say `S_IFIFO`
+and `DT_FIFO` of it with no size (`opendir` lists a folder with its entries'
+sizes, `mg_path_list_stat`, and reads only a file of the mark's size). Opened,
+it is an end of one pipe of the process's for that node, shared by every
+descriptor of it, as Linux's `fifo_open` gives it: `O_RDWR` never waits,
+`O_RDONLY` waits for a writer and `O_WRONLY` for a reader, `O_WRONLY |
+O_NONBLOCK` with no reader is `ENXIO`; then read, write, `poll`, `select`,
+`epoll` (edge-triggered too), `FIONREAD` and `fcntl` as on any pipe, a reader's
+hang-up only once a writer came, the bytes gone with the last end. An app is
+one process here, so no other process meets its pipe. Not on the shared
+storage or in a folder of the phone's own (`EPERM`, as Android's sdcardfs).
+Realm makes one beside each database for each of its interprocess condition
+variables and one for its notifier, and threw "Failed to create fifo" from
+`Realm.getDefaultInstance` while `mkfifo` was `EPERM`: Friendly For Twitter
+and every app on Realm ended at its first screen (0.1.0.825). *Proven:*
+`mg_tests`' guest library, `t_fifo` (Realm's calls in its order, then the rest
+of Linux's rules; under qemu and on the PC's x64 build).
+
 ## The network
 
 An app's sockets are the phone's own: Winsock 2, which an app container may

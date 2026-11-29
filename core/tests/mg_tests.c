@@ -7560,6 +7560,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_ifunc")(), 205);
     CHECK_INT(FN(lib, int (*)(void), "t_chrome_cmdline")(), 3);
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
+    /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 30);
     /* (No Android root here, so no /system/fonts: an empty iterator, opened and closed; the fonts themselves under the apps' runs.) */
     CHECK(FN(lib, int (*)(void), "t_fonts")() >= 0);
     CHECK_INT(FN(lib, int (*)(void), "t_timerfd")(), 8);

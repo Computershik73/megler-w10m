@@ -4740,3 +4740,174 @@ int t_cpu_folders(void)
     }
     return 1;
 }
+
+/*
+ * Named pipes, as Realm uses them (librealm-jni.so: its interprocess condition variables' <file>.<name>.cv and its notifier's
+ * <file>.note): mknod(S_IFIFO) beside the database, EEXIST the second time, opened O_RDWR and made non-blocking, a byte
+ * written to wake and read back, poll, and an edge-triggered epoll set. Then what Linux says of them besides: every
+ * descriptor of a name shares its pipe; stat, lstat, fstat and readdir say a FIFO of no size; a read-only open waits for a
+ * writer and a write-only one for a reader, but without blocking a write-only open with no reader is ENXIO; EOF once the
+ * writers are gone, and a hang-up only after a writer came; the bytes go with the last end; rename and unlink take the
+ * name along or away while an open end keeps its pipe; mkfifoat and mknodat by a directory's descriptor; no device made
+ * (EPERM); truncate EINVAL; a write-only end not read (EBADF). 30, or the negated step that failed.
+ */
+int mknod(const char *, unsigned, unsigned long);
+int mknodat(int, const char *, unsigned, unsigned long);
+int mkfifo(const char *, unsigned);
+int mkfifoat(int, const char *, unsigned);
+int rename(const char *, const char *);
+int truncate(const char *, long);
+/* (struct stat's inode number as a word, where t_ashmem's ST_* find the rest: the 32-bit ABIs' __st_ino, the 64-bit ones' st_ino.) */
+enum { ST_INO = sizeof(long) == 8 ? 2 : 3, FIFO_S_IFMT = 0170000, FIFO_S_IFIFO = 0010000, FIFO_S_IFREG = 0100000 };
+
+static char g_fifo_path[256];
+static volatile int g_fifo_opened;
+
+/* A read-only open that waits for a writer, then everything until EOF: 1 when that was "hi". */
+static void *fifo_reader(void *arg)
+{
+    char buf[8];
+    int fd, n, total = 0;
+    (void)arg;
+    fd = open(g_fifo_path, 0);
+    if (fd < 0) return (void *)-1L;
+    g_fifo_opened = 1;
+    while (total < (int)sizeof(buf) && (n = (int)read(fd, buf + total, sizeof(buf) - total)) > 0) total += n;
+    close(fd);
+    return (void *)(long)(total == 2 && buf[0] == 'h' && buf[1] == 'i' ? 1 : -2);
+}
+
+/* A write-only open that waits for a reader, then "w". */
+static void *fifo_writer(void *arg)
+{
+    int fd;
+    (void)arg;
+    fd = open(g_fifo_path, 1);
+    if (fd < 0) return (void *)-1L;
+    g_fifo_opened = 1;
+    if (write(fd, "w", 1) != 1) return (void *)-2L;
+    close(fd);
+    return (void *)1L;
+}
+
+static int fifo_mode(const char *path, int follow)
+{
+    unsigned st[40];
+    memset(st, 0, sizeof(st));
+    if ((follow ? stat(path, st) : lstat(path, st)) != 0) return -1;
+    return st[ST_SIZE] || st[ST_SIZE + 1] ? -2 : (int)(st[ST_MODE] & FIFO_S_IFMT);
+}
+
+int t_fifo(const char *dir)
+{
+    char path[256], moved[256], c = 0, buf[4];
+    unsigned st[40], fst[40];
+    int fd, fd2, w, r, ep, dfd, n = 0, found = 0;
+    t_pollfd p;
+    t_epoll_event ev[2];
+    void *d, *res = 0;
+    t_dirent *e;
+    pthread_t t;
+    snprintf(path, sizeof(path), "%s/default.realm.cv", dir);
+    snprintf(moved, sizeof(moved), "%s/moved.cv", dir);
+    unlink(path);
+    unlink(moved);
+    /* As Realm makes it, mkfifo being mknod in the NDK's headers before Android 5. */
+    if (mknod(path, FIFO_S_IFIFO | 0600, 0) != 0) return -1;
+    if (mknod(path, FIFO_S_IFIFO | 0600, 0) != -1 || *__errno() != 17 || mkfifo(path, 0600) != -1 || *__errno() != 17) return -2;   /* EEXIST */
+    if (fifo_mode(path, 1) != FIFO_S_IFIFO || fifo_mode(path, 0) != FIFO_S_IFIFO) return -3;
+    fd = open(path, 2);                                           /* O_RDWR: never waits */
+    if (fd < 0 || fcntl(fd, 4, 04000) != 0 || (fcntl(fd, 3) & 04003) != 04002) return -4;   /* F_SETFL O_NONBLOCK; F_GETFL */
+    memset(st, 0, sizeof(st));
+    memset(fst, 0, sizeof(fst));
+    if (stat(path, st) != 0 || fstat(fd, fst) != 0 || (fst[ST_MODE] & FIFO_S_IFMT) != FIFO_S_IFIFO || fst[ST_INO] != st[ST_INO]) return -5;
+    if (read(fd, &c, 1) != -1 || *__errno() != 11) return -6;   /* empty, a writer there (itself): EAGAIN */
+    /* A second descriptor of the name: the same pipe. */
+    fd2 = open(path, 2 | 04000);
+    if (fd2 < 0 || write(fd2, "x", 1) != 1) return -7;
+    p.fd = fd;
+    p.events = 1;
+    p.revents = 0;
+    if (poll(&p, 1, 0) != 1 || p.revents != 1 || ioctl(fd, 0x541B, &n) != 0 || n != 1) return -8;   /* POLLIN; FIONREAD */
+    if (read(fd, &c, 1) != 1 || c != 'x' || poll(&p, 1, 0) != 0) return -9;
+    /* Realm's notifier: EPOLLIN | EPOLLET, a report for each write. */
+    ep = epoll_create1(0);
+    memset(ev, 0, sizeof(ev));
+    ev[0].events = 0x80000001u;
+    ev[0].data = 5;
+    if (ep < 0 || epoll_ctl(ep, 1, fd, ev) != 0 || epoll_wait(ep, ev, 2, 0) != 0) return -10;
+    if (write(fd2, "y", 1) != 1 || epoll_wait(ep, ev, 2, 1000) != 1 || ev[0].data != 5 || epoll_wait(ep, ev, 2, 0) != 0) return -11;
+    if (write(fd, "z", 1) != 1 || epoll_wait(ep, ev, 2, 1000) != 1) return -12;
+    if (read(fd2, buf, sizeof(buf)) != 2 || buf[0] != 'y' || buf[1] != 'z') return -13;
+    close(ep);
+    /* Opens without blocking: for writing, a reader is there; for reading, always. */
+    w = open(path, 1 | 04000);
+    r = open(path, 0 | 04000);
+    if (w < 0 || r < 0 || read(w, &c, 1) != -1 || *__errno() != 9) return -14;   /* a write-only end: EBADF */
+    close(w);
+    close(r);
+    /* The bytes go with the last end. */
+    if (write(fd, "q", 1) != 1) return -15;
+    close(fd);
+    close(fd2);
+    fd = open(path, 2 | 04000);
+    if (fd < 0 || read(fd, &c, 1) != -1 || *__errno() != 11) return -16;
+    close(fd);
+    if (open(path, 1 | 04000) != -1 || *__errno() != 6) return -17;            /* nobody reads: ENXIO */
+    /* A hang-up only once a writer has come; then EOF. */
+    r = open(path, 0 | 04000);
+    p.fd = r;
+    p.events = 1;
+    p.revents = 0;
+    if (r < 0 || poll(&p, 1, 0) != 0 || read(r, &c, 1) != 0) return -18;
+    w = open(path, 1 | 04000);
+    if (w < 0) return -19;
+    close(w);
+    if (poll(&p, 1, 0) != 1 || !(p.revents & 0x10) || read(r, &c, 1) != 0) return -20;   /* POLLHUP, EOF */
+    close(r);
+    /* Blocking opens wait for the other side. */
+    snprintf(g_fifo_path, sizeof(g_fifo_path), "%s", path);
+    g_fifo_opened = 0;
+    if (pthread_create(&t, 0, fifo_reader, 0) != 0) return -21;
+    usleep(50000);
+    if (g_fifo_opened) return -21;
+    w = open(path, 1);
+    if (w < 0 || write(w, "hi", 2) != 2) return -21;
+    close(w);
+    if (pthread_join(t, &res) != 0 || (long)res != 1) return -21;
+    g_fifo_opened = 0;
+    if (pthread_create(&t, 0, fifo_writer, 0) != 0) return -22;
+    usleep(50000);
+    if (g_fifo_opened) return -22;
+    r = open(path, 0 | 04000);
+    if (r < 0 || pthread_join(t, &res) != 0 || (long)res != 1 || read(r, &c, 1) != 1 || c != 'w') return -22;
+    close(r);
+    /* readdir: DT_FIFO. */
+    d = opendir(dir);
+    if (!d) return -23;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->name, "default.realm.cv")) found = e->type;
+    closedir(d);
+    if (found != 1) return -23;
+    /* rename takes the name along, an open end keeps its pipe; unlink takes it away, and a node made anew there has another. */
+    fd = open(path, 2 | 04000);
+    if (fd < 0 || write(fd, "a", 1) != 1 || rename(path, moved) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || fifo_mode(path, 1) != -1) return -24;
+    fd2 = open(moved, 2 | 04000);
+    if (fd2 < 0 || read(fd2, &c, 1) != 1 || c != 'a' || write(fd, "b", 1) != 1) return -24;
+    close(fd2);
+    if (unlink(moved) != 0 || fifo_mode(moved, 1) != -1 || mkfifo(moved, 0600) != 0) return -25;
+    fd2 = open(moved, 2 | 04000);
+    if (fd2 < 0 || read(fd2, &c, 1) != -1 || read(fd, &c, 1) != 1 || c != 'b') return -25;
+    close(fd2);
+    close(fd);
+    /* By a directory's descriptor, and by AT_FDCWD; a FIFO is no file to cut; no device; a plain file by mknod. */
+    unlink(moved);
+    dfd = open(dir, 0);
+    if (dfd < 0 || mkfifoat(dfd, "moved.cv", 0600) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -26;
+    close(dfd);
+    if (mknodat(-100, moved, FIFO_S_IFIFO | 0600, 0) != 0 || fifo_mode(moved, 0) != FIFO_S_IFIFO) return -27;
+    if (truncate(moved, 0) != -1 || *__errno() != 22 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -28;   /* EINVAL */
+    if (mknod(moved, 0020000 | 0600, 0x0103) != -1 || *__errno() != 1) return -29;                     /* S_IFCHR: EPERM */
+    if (mknod(moved, FIFO_S_IFREG | 0600, 0) != 0 || fifo_mode(moved, 1) != FIFO_S_IFREG || unlink(moved) != 0) return -30;
+    return 30;
+}
