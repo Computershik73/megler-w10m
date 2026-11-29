@@ -311,16 +311,32 @@ on drawing (47,000 frames in 30 s on the stand-in) but loads nothing more: the
 textures stay at 107. A game whose code assumes Firebase starts, as this one
 does, gets no further in the Unity driver; Firebase's Java (FirebaseApp, its
 options, its components) runs only where the app's Java does, in the Java
-driver. Tried so by hand under qemu (the Java driver chosen for the game by a
-change not kept; Megler picks the Unity driver for it): the app's own
-UnityPlayer and Firebase's Java start ("FirebaseApp initialization successful",
-the C++ side's "analytics API Initialized", Remote Config asked), and
-the game loads on (191 textures) and runs its two minutes, Google Play
-services' measurement unreachable (API_UNAVAILABLE) as on a phone without them.
-It meets one gap of the Java driver's on the way: Unity's
-`ReflectionHelper.getMethodID` lists a class's methods (`getDeclaredMethods`)
-and one of them returns `android.app.IActivityManager`, which the framework does
-not have (`NoClassDefFoundError`, caught by the game's promotions, each time).
+driver.
+
+**So a Unity game that carries Firebase's C++ SDK runs in the Java driver**
+(`apk/mg_apk.c`): one with `libunity.so` and `libFirebaseCppApp-<version>.so`,
+`classes.dex` and an activity of its own is the engine `java`, its page says
+why ("A Unity game with Firebase: it runs as a Java app..."), and the log says so
+as the APK is read; every other Unity game keeps the Unity driver. There the
+game's own UnityPlayer (and Imangi's activity on top of it) starts the engine as
+on Android, and Firebase's Java starts with it. Temple Run 2 1.99.0 so under
+qemu (`mg_tests --java app`, its splits in `MG_JAVA_SPLITS`): "FirebaseApp
+initialization successful", the C++ side's "analytics API Initialized", the
+game's store initialized, its profile looked for (none on a first start),
+Adjust's SDK started, and Remote Config asked for what the title screen, the
+welcome screen, the store's items and the tutorial show -- the game going on to
+them -- for the three minutes it was run, at 11 to 30 frames a second on the
+stand-in; Google Play services' measurement unreachable (API_UNAVAILABLE), as
+on a phone without them. The stand-in draws nothing to look at, so whether its
+menu shows is for a phone to say. On the way it had met a gap of the
+framework's: Unity's `ReflectionHelper.getMethodID` lists a class's methods
+(`getDeclaredMethods`), one of them returning `android.app.IActivityManager`,
+which Megler's framework had only as a compile-time declaration
+(`NoClassDefFoundError`, caught by the game's promotions, each time); it is an
+interface with no method there now, as the platform's other hidden ones are
+(`core/framework-overlay/android/app/IActivityManager.java`; the data app's step
+`hidden-interface-types`). The bundle tests check the choice: the natives app
+with Unity's and Firebase's libraries is `java`, with Unity's alone `unity`.
 
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any
