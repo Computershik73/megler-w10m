@@ -239,6 +239,14 @@ static volatile bool g_parallel;       /* the mark shared with the helpers right
  */
 static volatile bool g_alongside;
 /*
+ * Soft references keep their referents this collection (it is not the one before an OutOfMemoryError): a soft reference's
+ * referent is then followed as it is marked, like a field, instead of after marking (process_references), which a
+ * collection alongside the app does at its second stop, with every thread stopped while what soft references keep is
+ * marked -- caches of pictures and parsed data. (X's second stops on a Lumia 930 spent 50 to 90 ms in "the references",
+ * 0.1.0.758: how much of it this was, the next logs say.) A census follows none.
+ */
+static volatile bool g_soft_kept;
+/*
  * A stop, from before its first thread is stopped until its last is let go ("the stop's watch", below): open; then either
  * committed by the collecting thread, which from there on does what cannot be left half done (the references' clearing,
  * the resume), or given up by the watch, which has let the threads go. Given up, their stacks and the JNI layer's by-name
@@ -376,8 +384,11 @@ static void follow(marker *k, void *p)
             reach(k, slots[o->cls->ref_slots[i]].l);
         }
         if (reference && slots[g_referent].l) {
-            /* One already waiting to be enqueued (pendingNext set) keeps its referent as it is; so does one the list has no room for. */
-            if (slots[g_pending_next].l || !found_add(j)) reach(k, slots[g_referent].l);
+            /*
+             * One already waiting to be enqueued (pendingNext set) keeps its referent as it is; so does one the list has no
+             * room for, and a soft one while soft references are kept (g_soft_kept).
+             */
+            if (slots[g_pending_next].l || (g_soft_kept && o->cls->gc_ref == 1) || !found_add(j)) reach(k, slots[g_referent].l);
         }
     }
     if (j->fields && !g_alongside)
@@ -1726,9 +1737,11 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
         if (sweep) makers_noted(&made);
         stop_step("clearing the marks");
         mg_dvm_heap_clear_marks();
+        g_soft_kept = sweep && !clear_soft;
         mark();
         /* A census decides nothing: what it found stays as it is. (Nor does a stop the watch gave up.) */
         if (sweep && g_referent >= 0 && stop_committed()) process_references(clear_soft);
+        g_soft_kept = false;
     }
     if (!resume_threads()) ok = false;
     t2 = mg_time_monotonic_ns();
@@ -2557,6 +2570,8 @@ static void collect_alongside(void)
         mg_dvm_heap_clear_marks();
         tm = mg_time_monotonic_ns() - tm;
         mg_dvm_heap_alloc_black(true);
+        /* (Soft references keep theirs: this collection is never the one before an OutOfMemoryError.) */
+        g_soft_kept = true;
         /* (What was made before it: what was made while it marks is the difference at its end.) */
         since0 = (u32)g_since;
         native0 = (u32)g_native_since;
@@ -2567,6 +2582,7 @@ static void collect_alongside(void)
     if (!resume_threads()) {
         ok = false;
         mg_dvm_heap_alloc_black(false);
+        g_soft_kept = false;
     }
     g_busy = 0;
     t2 = mg_time_monotonic_ns();
@@ -2642,6 +2658,7 @@ static void collect_alongside(void)
     locks_give(false);
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);
+    g_soft_kept = false;
     if (ok) {
         u64 t8;
         r.sweepers = mg_dvm_heap_sweep(mg_dvm_object_dying, g_poison, &r.freed_objects, &r.freed_bytes);

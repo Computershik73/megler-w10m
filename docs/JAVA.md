@@ -7661,7 +7661,13 @@ keeps a local reference in a local, which is what local references are for.
   - `WeakReference`: the referent is cleared if it is unmarked.
   - `SoftReference`: the same, but only in a collection that clears soft
     references (before an `OutOfMemoryError`, or when the heap is past three
-    quarters of its limit).
+    quarters of its limit). In every other collection its referent is
+    followed as it is marked, like a field (`g_soft_kept`): it was followed
+    after marking, which a collection alongside the app does at its second
+    stop, every thread stopped while what soft references keep -- caches of
+    pictures and parsed data -- was marked (X's second stops on a Lumia 930
+    spent 50 to 90 ms in "the references", 0.1.0.758; how much of it was
+    this, the next logs say).
   - `PhantomReference`, `sun.misc.Cleaner` among them: cleared and enqueued
     when the referent is unmarked. `NativeAllocationRegistry` frees native
     memory through `Cleaner`.
