@@ -781,7 +781,10 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   never commits them (no access, as bionic leaves them), and a text filled whole is
   written from its segments' pages alone, the rest of the section zero; reading the span
   whole ended HŽPP at every start on x86_64 Windows (0.1.0.825), where React Native's
-  `libfbjni.so` needs that `libc++_shared.so`.
+  `libfbjni.so` needs that `libc++_shared.so`. `mg_tests --load` with
+  `MG_TESTS_LOAD_LIBS=<apk>` takes the libraries from that APK's `lib/<abi>/`, as an
+  app's are, their texts made as the app has them (from a folder alone a library has
+  none on x86_64 Windows).
 - **Windows 10 Mobile 1703** has no placeholders and no `MapViewOfFile3`: a view goes
   only where nothing is reserved, and part of a reservation cannot be given back. So
   such a library's addresses are found as one range, given back, and reserved again at

@@ -131,7 +131,8 @@
  *       only the adb daemon's tests (mg_adbd_tests.c), which the first form runs with the rest
  *   mg_tests --load <dir> <library>...
  *       load real Android libraries from a folder, say what each needed and what was done to it,
- *       run their constructors, and try the few functions known by name (OpenSSL's)
+ *       run their constructors, and try the few functions known by name (OpenSSL's); with MG_TESTS_LOAD_LIBS=<apk>, from
+ *       that APK's lib/<abi>/ first, as an app's are (their code shared between copies, ld/mg_ld_text.c)
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -249,6 +250,13 @@ static int load_mode(int argc, char **argv)
     }
     /* MG_TESTS_LOAD_RUNTIME=DIR: a folder of the runtime's libraries, as the Android root's lib -- the system's libc.so there. */
     if (getenv("MG_TESTS_LOAD_RUNTIME")) mg_ld_add_runtime_dir(getenv("MG_TESTS_LOAD_RUNTIME"));
+    /*
+     * MG_TESTS_LOAD_LIBS=FILE: an APK whose lib/<abi>/ the libraries are taken from before the folder, as an app's are: known
+     * by the APK's path and the entry's CRC-32, their code and read-only data a text its copies share (ld/mg_ld_text.c) --
+     * filled whole on x86_64 Windows, as the app has them there. A library from the folder alone has no text there.
+     */
+    if (getenv("MG_TESTS_LOAD_LIBS") && !mg_ld_add_apk(getenv("MG_TESTS_LOAD_LIBS")))
+        printf("%s: not an APK the libraries can be taken from\n", getenv("MG_TESTS_LOAD_LIBS"));
     mg_ld_set_verbosity(2);
     mg_ld_add_search_dir(argv[2]);
     /* MG_TESTS_LOAD_JNI=1: a Dalvik runtime of the core's own classes alone started first, and each library's JNI_OnLoad run

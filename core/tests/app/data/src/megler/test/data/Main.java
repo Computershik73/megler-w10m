@@ -2824,6 +2824,7 @@ public class Main extends Activity {
         systemUiSame();
         secondPass();
         visibleRectTransformed();
+        listHeaderViews();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -15332,6 +15333,40 @@ public class Main extends Activity {
             });
             ((android.view.ViewGroup) findViewById(android.R.id.content)).addView(outer, new android.view.ViewGroup.LayoutParams(200, 200));
             return true;
+        });
+    }
+
+    /*
+     * Views of a list's header and footer found by their ids and tags, through the list and through the activity, before the
+     * list's first layout has made them its children, as Android's ListView looks in its headers and footers too
+     * (findViewTraversal): WhatsApp's contact info adds its layout to its list as a header and asks requireViewById for a
+     * ViewStub of it at once, and ended there when the list looked in its children alone. The line "list-header-views".
+     */
+    private void listHeaderViews() {
+        step("list-header-views", () -> {
+            android.widget.ListView list = new android.widget.ListView(this);
+            android.widget.LinearLayout header = new android.widget.LinearLayout(this);
+            android.view.ViewStub stub = new android.view.ViewStub(this);
+            android.widget.TextView footer = new android.widget.TextView(this);
+            int stubId = android.view.View.generateViewId(), footerId = android.view.View.generateViewId();
+            stub.setId(stubId);
+            header.addView(stub);
+            footer.setId(footerId);
+            footer.setTag("list-header-views-footer");
+            list.addHeaderView(header, null, false);
+            list.addFooterView(footer, null, false);
+            list.setAdapter(new android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new String[] { "one" }));
+            android.view.ViewGroup content = (android.view.ViewGroup) findViewById(android.R.id.content);
+            content.addView(list, new android.view.ViewGroup.LayoutParams(200, 200));
+            try {
+                boolean inList = list.findViewById(stubId) == stub && list.findViewById(footerId) == footer
+                                 && list.findViewWithTag("list-header-views-footer") == footer;
+                boolean inActivity = findViewById(stubId) == stub && findViewById(footerId) == footer;
+                detail = "in the list " + inList + ", in the activity " + inActivity + ", the list's children " + list.getChildCount();
+                return inList && inActivity;
+            } finally {
+                content.removeView(list);
+            }
         });
     }
 
