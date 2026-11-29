@@ -739,7 +739,9 @@ that ended -- by itself, closing nothing on its way out, or killed -- are let
 go with it (a wait for such a pipe looks again every 2 ms: another process's
 write wakes nothing). An eventfd open at the fork is moved the same way, its
 counter one for both (a parent and its child signal each other so), and a poll
-or an epoll_wait on a shared pipe or eventfd looks again every 5 ms. An epoll
+or an epoll_wait on a shared pipe or eventfd looks again every 5 ms while
+another process has it open (each keeps which do); once the others have closed
+it or ended, its waits wait as before. An epoll
 set or a socket is the child's copy, shared with nobody. On POSIX (qemu-user under Linux, the tests) it is the host's
 `fork(2)`.
 
