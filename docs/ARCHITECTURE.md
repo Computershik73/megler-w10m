@@ -2234,7 +2234,7 @@ in `read` as Firebase's does while another writes the file and closes it, and
 each kind of event on a file and on its directory.
 
 **Named pipes (mkfifo).** `mkfifo`, `mkfifoat`, `mknod` and `mknodat` with
-`S_IFIFO` make a named pipe's node: a file on
+`S_IFIFO` (in the C library and by number) make a named pipe's node: a file on
 the host whose whole content says it is one (`bionic/mg_libc_io.c`, "Named
 pipes"), so that it is there after the process ends, goes with `unlink` and
 `rename` as any file, and `stat`, `lstat`, `fstat` and `readdir` say `S_IFIFO`

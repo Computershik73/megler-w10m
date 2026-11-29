@@ -917,6 +917,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*ftruncate64_fn)(int, i64);
     typedef gssize (*getdents_fn)(int, void *, size_t);
     typedef long (*readlinkat_fn)(int, const char *, char *, size_t);
+    typedef int (*mknodat_fn)(int, const char *, unsigned, gulong);
     typedef int (*utimensat_fn)(int, const char *, const void *, int);
     typedef char *(*getcwd_fn)(char *, size_t);
     typedef int (*buf_fn)(void *);
@@ -1013,6 +1014,9 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 221: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, (int)b, (uintptr_t)c);                              /* fcntl64 */
     case 322: return ((openat_fn)mg_bionic_find("openat"))((int)a, (const char *)(mg_addr)b, (int)c, (unsigned)d);   /* openat */
     case 323: return ((at_fn)mg_bionic_find("mkdirat"))((int)a, (const char *)(mg_addr)b, (int)c);                   /* mkdirat */
+    /* (A named pipe, as the libc's mkfifo makes one: mg_libc_io.c, "Named pipes".) */
+    case 14: return ((mknodat_fn)mg_bionic_find("mknodat"))(-100, (const char *)(mg_addr)a, (unsigned)b, (gulong)c);          /* mknod */
+    case 324: return ((mknodat_fn)mg_bionic_find("mknodat"))((int)a, (const char *)(mg_addr)b, (unsigned)c, (gulong)d);     /* mknodat */
     case 327: return ((at_buf_fn)mg_bionic_find("fstatat64"))((int)a, (const char *)(mg_addr)b, (void *)(mg_addr)c, (int)d);  /* fstatat64 */
     case 328: return ((at_fn)mg_bionic_find("unlinkat"))((int)a, (const char *)(mg_addr)b, (int)c);                  /* unlinkat */
     case 329: return ((renameat_fn)mg_bionic_find("renameat"))((int)a, (const char *)(mg_addr)b, (int)c, (const char *)(mg_addr)d);  /* renameat */

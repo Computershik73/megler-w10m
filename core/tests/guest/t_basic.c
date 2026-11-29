@@ -4749,7 +4749,7 @@ int t_cpu_folders(void)
  * writer and a write-only one for a reader, but without blocking a write-only open with no reader is ENXIO; EOF once the
  * writers are gone, and a hang-up only after a writer came; the bytes go with the last end; rename and unlink take the
  * name along or away while an open end keeps its pipe; mkfifoat and mknodat by a directory's descriptor; no device made
- * (EPERM); truncate EINVAL; a write-only end not read (EBADF). 30, or the negated step that failed.
+ * (EPERM); truncate EINVAL; a write-only end not read (EBADF); mknodat by number. 31, or the negated step that failed.
  */
 int mknod(const char *, unsigned, unsigned long);
 int mknodat(int, const char *, unsigned, unsigned long);
@@ -4759,6 +4759,15 @@ int rename(const char *, const char *);
 int truncate(const char *, long);
 /* (struct stat's inode number as a word, where t_ashmem's ST_* find the rest: the 32-bit ABIs' __st_ino, the 64-bit ones' st_ino.) */
 enum { ST_INO = sizeof(long) == 8 ? 2 : 3, FIFO_S_IFMT = 0170000, FIFO_S_IFIFO = 0010000, FIFO_S_IFREG = 0100000 };
+#if defined(__arm__)
+enum { FIFO_NR_mknodat = 324 };
+#elif defined(__aarch64__)
+enum { FIFO_NR_mknodat = 33 };
+#elif defined(__x86_64__)
+enum { FIFO_NR_mknodat = 259 };
+#else
+enum { FIFO_NR_mknodat = 297 };
+#endif
 
 static char g_fifo_path[256];
 static volatile int g_fifo_opened;
@@ -4909,5 +4918,7 @@ int t_fifo(const char *dir)
     if (truncate(moved, 0) != -1 || *__errno() != 22 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -28;   /* EINVAL */
     if (mknod(moved, 0020000 | 0600, 0x0103) != -1 || *__errno() != 1) return -29;                     /* S_IFCHR: EPERM */
     if (mknod(moved, FIFO_S_IFREG | 0600, 0) != 0 || fifo_mode(moved, 1) != FIFO_S_IFREG || unlink(moved) != 0) return -30;
-    return 30;
+    /* And by number, as syscall(__NR_mknodat) makes one. */
+    if (syscall(FIFO_NR_mknodat, -100, moved, FIFO_S_IFIFO | 0600, 0) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -31;
+    return 31;
 }
