@@ -709,7 +709,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package)
 {
-    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[3];
+    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[4];
     struct tree t;
     mg_stat st;
     size_t i;
@@ -722,6 +722,8 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     dirs[0] = mg_sprintf("%s/cache", internal);
     dirs[1] = mg_sprintf("%s/code_cache", internal);
     dirs[2] = mg_sprintf("%s/Android/data/%s/cache", own, package);
+    /* And the code the JIT kept of its last runs (dvm/mg_dvm_jit_cache.c): Android's Clear cache takes its compiled code too. */
+    dirs[3] = mg_sprintf("%s/apps/%s/jit-cache", data_dir, package);
     memset(&t, 0, sizeof(t));
     for (i = 0; i < MG_COUNT(dirs); i++) {
         if (mg_path_stat(dirs[i], &st, NULL) && st.is_dir) {
@@ -732,7 +734,7 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     }
     mg_path_remove(ask, NULL);
     if (t.failed) mg_warn("run: the app's cache was cleared, as asked, but for %d file(s) or folder(s) that could not be removed (%d files removed)", t.failed, t.files);
-    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2]);
+    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2], dirs[3]);
     free(ask);
     free(internal);
     free(own);

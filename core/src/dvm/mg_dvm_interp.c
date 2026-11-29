@@ -1906,7 +1906,8 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     callee.pc = 0;
     callee.t = t;
     callee.f = nf;
-    callee.unused = 0;
+    callee.table = c->table;
+    if (c->unbound && ++c->entered >= c->rebind_at) mg_dvm_jit_rebind(c);
     r = c->run(&callee, c->fast);
     if (r == 0) {
         /* Handed back inside it: the interpreter goes on with it to its return (an entry frame, which it pops then). */

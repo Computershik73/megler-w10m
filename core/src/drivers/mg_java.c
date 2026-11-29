@@ -65,6 +65,9 @@
 /* Google Play services' splits an app that hosts them reads (mount_gms_splits): a bundle from Play Store has a few. */
 #define MAX_GMS_SPLITS 12
 
+/* When the app's main thread began (main_thread): its first frame's time is said from there (mg_dvm_jit_cache_first_frame). */
+static u64 g_java_started_ns;
+
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
        EV_PICKED = 12, EV_MEMORY = 13 };
@@ -2555,9 +2558,12 @@ static void meter_census(void)
         if (j.methods || j.refused)
             mg_info("java: the JIT: %u methods compiled (%u of them waiting for their page to be made executable), %u not worth it; "
                     "%u KB of code on %u KB of pages; calls compiled code made: %.2f M the quick way, %.2f M left by it to the general way, "
-                    "%.2f M the general way in all",
+                    "%.2f M the general way in all; of the methods, %u compiled in this run (%.0f ms), %u taken from its caches (%u of the "
+                    "framework's, %u of the app's; %.0f ms)",
                     (unsigned)j.methods, (unsigned)j.waiting, (unsigned)j.refused, (unsigned)(j.code_bytes >> 10), (unsigned)(j.page_bytes >> 10),
-                    (double)j.calls_fast / 1e6, (double)j.calls_declined / 1e6, (double)j.calls_general / 1e6);
+                    (double)j.calls_fast / 1e6, (double)j.calls_declined / 1e6, (double)j.calls_general / 1e6, (unsigned)j.compiled,
+                    (double)j.compile_ns / 1e6, (unsigned)(j.from_framework + j.from_app), (unsigned)j.from_framework, (unsigned)j.from_app,
+                    (double)j.take_ns / 1e6);
     }
 }
 
@@ -2898,6 +2904,8 @@ static MG_HOSTCB void hot_main(void *arg)
             hot_say(samples, outside, collecting);
             mg_dvm_made_say();
             meter_census();
+            /* The JIT's caches written when it is time to (dvm/mg_dvm_jit_cache.c). */
+            mg_dvm_jit_cache_tick();
             memset(g_hot, 0, sizeof(g_hot));
             samples = outside = collecting = 0;
             /*
@@ -2909,6 +2917,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 u32 seconds = 0;
                 mg_info("hot: the app is not on the screen and nothing of it is heard: the main thread is not sampled meanwhile, "
                         "and the memory's lines come once a minute");
+                mg_dvm_jit_cache_save_new("as the app went to the background");
                 while (hot_rests() && !mg_run_over()) {
                     mg_sleep_ns(1000000000ull);
                     ++seconds;
@@ -2992,6 +3001,8 @@ N(Native_frameMark)
     meter_read(&now);
     if (!M.thread) {
         M.thread = self;
+        /* The first frame: how long the start took, and what the JIT's caches gave it. */
+        if (g_java_started_ns) mg_dvm_jit_cache_first_frame(mg_time_monotonic_ns() - g_java_started_ns);
         hot_watch(self);
         M.last = now;
         M.part = PART_BETWEEN;
@@ -3429,6 +3440,18 @@ static void stubs_load(void)
     free(path);
 }
 
+/*
+ * The JIT's caches (dvm/mg_dvm_jit_cache.c, docs/JIT.md "Kept between runs"): the framework's code in the shared storage's
+ * folder, which every app's package shares on a phone; the app's beside its private folder, out of its sight.
+ */
+static void jit_cache_dirs(void)
+{
+    char *framework = mg_sprintf("%s/jit-cache", megler_storage_dir()), *app = mg_sprintf("%s/apps/%s/jit-cache", megler_data_dir(), mg_fs_package());
+    mg_dvm_jit_cache_dirs(framework, app);
+    free(framework);
+    free(app);
+}
+
 static MG_HOSTCB void main_thread(void *arg)
 {
     char *framework = mg_sprintf("%s/framework/megler-framework.dex", J.root), *res = mg_sprintf("%s/framework/framework-res.apk", J.root);
@@ -3436,8 +3459,10 @@ static MG_HOSTCB void main_thread(void *arg)
     mg_jvalue args[2];
     int i;
     (void)arg;
+    g_java_started_ns = mg_time_monotonic_ns();
     /* Android's main thread is one of the app's own: libcore's native libraries run on it. */
     mg_gthread_self();
+    jit_cache_dirs();
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
     else if (stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
@@ -3582,6 +3607,8 @@ static MG_HOSTCB void main_thread(void *arg)
         /* The last frame handed to the render thread shown before the app is said to have ended. */
         mg_java_gfx_frames_wait();
         meter_end();
+        /* What this run compiled kept for the next (dvm/mg_dvm_jit_cache.c): an app's end, by its own finish or an exception nothing caught. */
+        mg_dvm_jit_cache_save_new("as the app ended");
     }
     free(framework);
     free(res);
@@ -3595,6 +3622,8 @@ static MG_HOSTCB void main_thread(void *arg)
     if (why[0]) mg_run_ended(-1, why);
     else mg_run_ended(0, J.stop ? "stopped" : NULL);
 }
+
+void mg_java_suspending(void) { mg_dvm_jit_cache_save_new("as the app was suspended"); }
 
 bool mg_java_ended(int *status, const char **reason)
 {

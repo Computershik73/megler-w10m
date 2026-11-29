@@ -109,6 +109,13 @@ struct mg_dvm_dex {
      * under megler/libart/ names, and what the file names in that package resolves to them (mg_dvm_own_desc).
      */
     const char *own;
+    /*
+     * The JIT's caches (mg_dvm_jit_cache.c): the file's methods' code that an earlier run compiled, found by the file's
+     * header (its SHA-1, checksum and size) the first time one of its methods is linked; NULL when none has any. `jit_known`
+     * 1 once looked for.
+     */
+    const struct mg_dvm_jit_cached_dex *volatile jit_cached;
+    volatile i32 jit_known;
 };
 
 /*
@@ -172,8 +179,9 @@ struct mg_dvm_method {
     mg_dvm_method_prof *volatile prof; /* the profile's counts of it, NULL until it counts it (mg_dvm_prof) */
     /*
      * The JIT (mg_dvm_jit.c, docs/JIT.md): jumps back taken and calls of it made in the interpreter, until it is compiled;
-     * whether it was tried (1 compiled, 2 not to be, 3 compiled and its page not executable yet); and its code, NULL until
-     * it can run.
+     * whether it was tried (1 compiled, 2 not to be, 3 compiled and its page not executable yet, 4 an earlier run's code for
+     * it is in the JIT's caches, to be taken at its next call or jump back: mg_dvm_jit_cache.c); and its code, NULL until it
+     * can run.
      */
     u16 jit_backs;
     volatile u8 jit_state;
@@ -725,11 +733,28 @@ typedef struct mg_dvm_jit_ctx {
     u32 pc;
     mg_dvm_thread *t;
     mg_dvm_frame *f;
-    u32 unused;
+    const mg_addr *table;              /* the code's table (mg_dvm_jit_code's), which a register holds while it runs */
     mg_jvalue result;
 } mg_dvm_jit_ctx;
+/*
+ * What an entry of a method's code's table is (mg_dvm_jit.c, "the table"; docs/JIT.md, "Kept between runs"). The code
+ * holds no address of the process's: what it reaches that is not the frame's -- the runtime's functions it calls, a
+ * method, a class, a string, a static field's slot, a field's slot number -- it loads from its table, whose entries the
+ * JIT fills as it compiles and again, from these records, when a later run takes the code from its caches. Each is what
+ * an instruction of the method names (`idx`: a string's, a type's or a field's index in the method's DEX file, or the pc
+ * of an invoke, whose method and plan are worked out again from the bytecode), and what it must still be for the code
+ * to use it (`want`: a field's slot, a call's kind and registers, a hash of an in-place call's plan). An entry that cannot
+ * be had yet holds what makes the code hand the frame back there, or go the general way: 0, or ~0 for a slot.
+ */
+typedef struct mg_dvm_jit_ref {
+    u8 kind;                           /* JIT_REF_* (mg_dvm_jit.c) */
+    u8 use;                            /* an in-place call's: its method, its field's slot, or its static field's address */
+    u16 spare;
+    u32 idx;
+    u32 want;
+} mg_dvm_jit_ref;
 struct mg_dvm_jit_code {
-    u8 *pages;                         /* the code, read and run: on pages of its own, or among other methods' */
+    u8 *pages;                         /* the code, read and run: on pages of its own, or among other methods', or in a cache's view */
     size_t size;
     /* 0: handed back at ctx->pc; 1: an exception is pending, thrown at ctx->pc; 2: returned, its value in ctx->result */
     int (*run)(mg_dvm_jit_ctx *ctx, const void *entry);
@@ -742,6 +767,18 @@ struct mg_dvm_jit_code {
     /* Calls it does in place (inline_call): code forgotten once an app hooks methods, which such a call compiled before does not look at. */
     u32 in_place;
     /*
+     * Its table and what each entry is (nrefs of each); how many entries are still to be had (mg_dvm_jit_rebind: looked at
+     * again after `rebind_at` entries into the code, twice as many each time); where the code came from (MG_DVM_JIT_*).
+     */
+    mg_dvm_method *m;
+    mg_addr *table;
+    const mg_dvm_jit_ref *refs;
+    u16 nrefs;
+    volatile u16 unbound;
+    u32 entered, rebind_at;
+    u8 origin;
+    bool hook_checks;                  /* its calls done in place look at their method's hook first (compiled once an app hooked) */
+    /*
      * Where the code is entered, in the order of their pcs: the heads of the loops compiled whole and the method's start,
      * each with its unit in the code +1. (A table by pc took four bytes for every instruction of the method, for the
      * one to three entries most have.)
@@ -751,6 +788,10 @@ struct mg_dvm_jit_code {
         u32 pc, at;
     } entries[];
 };
+/* Where a method's code came from: compiled in this run, or taken from the framework's cache or the app's (mg_dvm_jit_cache.c). */
+enum { MG_DVM_JIT_COMPILED, MG_DVM_JIT_FROM_FRAMEWORK, MG_DVM_JIT_FROM_APP };
+/* The entries of c's table still to be had looked for again, as they may be by now (mg_dvm_jit.c); every so many entries into the code. */
+void mg_dvm_jit_rebind(mg_dvm_jit_code *c);
 /*
  * Where the code of an entry is (`at`: its unit in the code +1, mg_dvm_jit_entry): a Thumb-2 halfword's address, with bit 0
  * set (Thumb); an A64 word's; an x86 byte's.
@@ -785,12 +826,76 @@ void mg_dvm_jit_start(bool on, u32 threshold, bool trace);
  */
 u32 mg_dvm_jit_hooks_on(void);
 u32 mg_dvm_jit_forget_all(void);
-/* What the JIT has made so far, for the log: methods compiled (and of them waiting for their page), refused, its code and the pages it is on. */
+/*
+ * What the JIT has made so far, for the log: methods with code (and of them waiting for their page), refused, its code and
+ * the pages it is on; of the methods, those whose code came from the framework's cache and the app's, and those compiled,
+ * with the time compiling took and the time taking code from the caches took.
+ */
 typedef struct mg_dvm_jit_stats {
     u32 methods, waiting, refused;
     u64 code_bytes, page_bytes;
     u64 calls_fast, calls_declined, calls_general; /* calls compiled code made: g_dvm_calls_* */
+    u32 from_framework, from_app, compiled;
+    u64 compile_ns, take_ns;
 } mg_dvm_jit_stats;
+/*
+ * A method's code as a cache keeps it (mg_dvm_jit_cache.c), for mg_dvm_jit_install: its bytes, its entries, its table's
+ * records, its calls done in place and whether they look at hooks; `view`: the bytes are in an executable view of the cache
+ * file, run from there as they are (else copied to the JIT's own pages); `origin` MG_DVM_JIT_FROM_*.
+ */
+typedef struct mg_dvm_jit_image {
+    const u8 *code;
+    u32 size;
+    const struct mg_dvm_jit_entry *entries;
+    u32 nentries;
+    const mg_dvm_jit_ref *refs;
+    u32 nrefs;
+    u32 in_place;
+    bool hook_checks, view;
+    u8 origin;
+} mg_dvm_jit_image;
+/* mg_dvm_jit.c, under its lock (from mg_dvm_jit_cache_take): the code given to m, its table filled; false when refused. */
+bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img);
+/* mg_dvm_jit.c: every method that has code now, with it (a copy of the list, malloc'd; the codes are never freed). */
+u32 mg_dvm_jit_list(mg_dvm_method ***methods, mg_dvm_jit_code ***codes);
+/* mg_dvm_jit.c: what the code is made for -- its instruction set (1 Thumb-2, 2 A64, 3 x86-64, 4 x86; 0 none) and the
+   processor's features and the flags that change it -- which a cache must have been made for too. */
+u32 mg_dvm_jit_isa(void);
+u32 mg_dvm_jit_features(void);
+/*
+ * mg_dvm_jit_cache.c (docs/JIT.md, "Kept between runs"): the code compiled for the framework's DEX files -- the boot class
+ * path and Megler's framework, those added before mg_dvm_app_follows -- kept in a file in the folder `framework`, and the
+ * app's in one in `app`; NULL leaves one out. Set before mg_dvm_start; the files are read at mg_dvm_jit_start, unless the
+ * flag no-jit-cache says no.
+ */
+void mg_dvm_jit_cache_dirs(const char *framework, const char *app);
+/* Read now (the tests: after mg_dvm_jit_start); what was read before is let go of, its code staying where it runs. */
+void mg_dvm_jit_cache_load(void);
+/*
+ * The caches written now (`why` for the log): the code of every method that has some, compiled here or taken from them, and
+ * what of the files' other methods is still worth keeping. False when nothing could be written.
+ */
+bool mg_dvm_jit_cache_save(const char *why);
+/* The same where methods were compiled since the last write (as the app goes to the background, is suspended, ends). */
+bool mg_dvm_jit_cache_save_new(const char *why);
+/* From the app's watcher, every ten seconds or so: the caches written when it is time to (mg_dvm_jit_cache.c, "when"). */
+void mg_dvm_jit_cache_tick(void);
+/* The app has drawn its first frame, `ns` after its start: the log says what the caches gave by then. */
+void mg_dvm_jit_cache_first_frame(u64 ns);
+/* mg_dvm_class.c, as a method with code is linked: marked (jit_state 4) where the caches have code for it. */
+void mg_dvm_jit_cache_note(mg_dvm_method *m);
+/* mg_dvm_jit.c, under its lock: m's code taken from the caches and published; false where there is none, or it is refused. */
+bool mg_dvm_jit_cache_take(mg_dvm_method *m);
+/* For the tests: what the caches have done so far -- methods taken, refused (a damaged record, code not for this method), files refused. */
+typedef struct mg_dvm_jit_cache_stats {
+    u32 files, methods_read, taken, refused, files_refused, written;
+    char last_refusal[160];
+} mg_dvm_jit_cache_stats;
+void mg_dvm_jit_cache_stats_get(mg_dvm_jit_cache_stats *out);
+/* For the tests: the key of the build a cache is written for and must be read by (0: this build's own). */
+void mg_dvm_jit_cache_test_build(u64 key);
+/* For the tests: code taken from a cache copied into the JIT's pages instead of run in the file's view. */
+void mg_dvm_jit_cache_test_copy(bool copy);
 /* Calls compiled code made (mg_dvm_interp.c): the quick way, those the quick way left to the general way, and the general
    way's own; counted without a lock, near enough for the log. */
 extern volatile u64 g_dvm_calls_fast, g_dvm_calls_declined, g_dvm_calls_general;
@@ -827,6 +932,8 @@ static inline int mg_dvm_jit_run(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_jit_c
     ctx.pc = 0;
     ctx.t = t;
     ctx.f = f;
+    ctx.table = c->table;
+    if (c->unbound && ++c->entered >= c->rebind_at) mg_dvm_jit_rebind(c);
     r = c->run(&ctx, MG_DVM_JIT_AT(c, at));
     *next = ctx.pc;
     if (r == 2) {
@@ -842,8 +949,12 @@ static inline int mg_dvm_jit_back(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_meth
         u32 at = mg_dvm_jit_entry(c, pc);
         return at ? mg_dvm_jit_run(t, f, c, regs, at, next, res) : 0;
     }
-    if (!g_dvm_jit_threshold || (m->jit_state && m->jit_state != 3)) return 0;
-    if (++m->jit_backs < g_dvm_jit_threshold) return 0;
+    {
+        /* (Code an earlier run compiled, in the JIT's caches, is taken at once: 4.) */
+        const u8 state = m->jit_state;
+        if (!g_dvm_jit_threshold || state == 1 || state == 2) return 0;
+        if (state != 4 && ++m->jit_backs < g_dvm_jit_threshold) return 0;
+    }
     return mg_dvm_jit_enter(t, f, m, regs, pc, next, res);
 }
 /* For the collector, with the runtime's lock held: every thread there is, and every interned string. */

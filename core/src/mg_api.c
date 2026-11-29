@@ -177,7 +177,12 @@ void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 bool megler_settle_databases(int ms) { return mg_sqlite_settle(ms); }
 void megler_resume_databases(void) { mg_sqlite_resume(); }
 /* (A second at most for the lock: Windows gives the suspending app little time, and the UI thread is the one asking.) */
-void megler_settle_files(void) { mg_mem_write_back_all_until(mg_time_monotonic_ns() + 1000000000ull); }
+void megler_settle_files(void)
+{
+    mg_mem_write_back_all_until(mg_time_monotonic_ns() + 1000000000ull);
+    /* And the JIT's caches, where it compiled anything since they were written (dvm/mg_dvm_jit_cache.c). */
+    mg_java_suspending();
+}
 void megler_set_focused(bool focused) { mg_run_set_focused(focused); }
 void megler_stop(void) { mg_run_stop(); }
 void megler_start_activity(const char *activity_class) { mg_java_start_activity(activity_class); }
