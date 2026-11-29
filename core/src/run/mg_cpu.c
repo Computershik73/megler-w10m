@@ -5,13 +5,13 @@
  * core's own. Every PERIOD each is looked at, and one that is running is put to what it runs:
  *
  *   - a thread in one of the layer's waits (mg_thread_waiting: a futex, a condition, a sleep, a lock another thread holds)
- *     is waiting, and nothing more is asked of it;
+ *     is waiting, and nothing more is asked of it; one that did not run at all since it was last looked at
+ *     (mg_thread_cycles: Windows' cycle count, a system call) is stalled elsewhere, and not counted either;
  *   - a thread of the runtime's says what it does itself (mg_dvm_thread.doing, written at each change): bytecode interpreted
  *     or compiled -- and the method, mg_dvm_thread.running -- a call the general way, class loading, DEX files, allocating,
  *     JNI, the collector, the JIT, the shell's drawing; read as it is, the thread not stopped;
- *   - any other -- a Java thread in a native method or outside Java, a native thread of the app's -- is first asked whether
- *     it ran at all since it was last looked at (mg_thread_cycles: Windows' cycle count, a system call), and then, on
- *     Windows, stopped for as long as its pc takes to read (mg_thread_suspend, no lock taken meanwhile) and put to the code
+ *   - any other -- a Java thread in a native method or outside Java, a native thread of the app's -- is, on Windows,
+ *     stopped for as long as its pc takes to read (mg_thread_suspend, no lock taken meanwhile) and put to the code
  *     the pc is in: compiled code (mg_dvm_jit_holds), a library of the app's, of the platform's (libcore's, the WebView's)
  *     or of a service (Google Play services'), Megler's own code (the core, bionic, the host layer; on the phone the shell's
  *     too, Megler.exe being all of them), graphics (ANGLE, Mesa, Direct3D, Direct2D and DirectWrite, the driver), Windows'
@@ -29,7 +29,7 @@
  * end one for the whole run.
  *
  * What it costs: a store or two where a thread changes what it does (the runtime's), the waits' depth kept by the host, a
- * system call per thread found running outside Java at each round, and a stop of such a thread on Windows. The line says the
+ * system call per thread not waiting at each round, and a stop of one found outside Java on Windows. The line says the
  * sampler's own share of a core and how long threads were stopped. The flag cpu-profile (or MEGLER_CPU=dense) samples five
  * times as often, every 10 s says more methods and modules, and writes LocalState\cpu-profile.txt: every method sampled
  * and every native pc, in the form tools/profile-names.py reads; the flag no-cpu (MEGLER_CPU=off) leaves it all off.
@@ -414,6 +414,14 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         g_round_waiting++;
         return;
     }
+    /* (Not in a wait of the layer's, but stalled elsewhere since it was last looked at -- a page of a file read in, a
+       wait inside Windows' or the driver's code: not running.) */
+    cycles = mg_thread_cycles(h);
+    if (cycles && cycles == r->cycles_at) {
+        g_round_idle++;
+        return;
+    }
+    r->cycles_at = cycles;
     if (r->role == ROLE_GC) {
         pend_add(r, CAT_GC, NULL, 0, -1);
         return;
@@ -432,15 +440,9 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         case DVM_DOING_JIT: pend_add(r, CAT_JIT, NULL, 0, -1); return;
         /* (A monitor another thread holds is a wait.) */
         case DVM_DOING_MONITOR: g_round_waiting++; return;
-        default: break;                /* drawing, a native method, outside Java: did it run at all? */
+        default: break;                /* drawing, a native method, outside Java */
         }
     }
-    cycles = mg_thread_cycles(h);
-    if (cycles && cycles == r->cycles_at) {
-        g_round_idle++;
-        return;
-    }
-    r->cycles_at = cycles;
     if (doing == DVM_DOING_GFX) {
         pend_add(r, CAT_DRAWING, NULL, 0, -1);
         return;
