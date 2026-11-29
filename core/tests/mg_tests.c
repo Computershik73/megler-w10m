@@ -7549,6 +7549,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_traceme")();
             say("  a child traced by its parent (PTRACE_TRACEME) stopped by its own signal, its siginfo and registers: %d", r);
             CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_pipe")();
+            say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
+            CHECK_INT(r, 0);
             r = FN(lib, int (*)(void), "t_fork_mend")();
             say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
             CHECK_INT(r, 0);

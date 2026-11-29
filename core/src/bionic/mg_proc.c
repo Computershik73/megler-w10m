@@ -226,6 +226,7 @@ static bool table_ready(void)
 }
 
 int mg_proc_pid(void) { return g_pid; }
+int mg_proc_slot(void) { return g_self; }
 int mg_proc_ppid(void) { return T && g_self >= 0 ? T->p[g_self].ppid : 1; }
 
 int mg_proc_tracer(int pid)
@@ -448,6 +449,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         return -1;
     }
     mg_fd_fork_inherit(true);
+    mg_fd_fork_pipes(slot);
     held = fork_locks_take();
     /* (The table's own lock too, last: no other thread of this process holds it in the copy.) */
     table_lock();
@@ -484,6 +486,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     else if (held < 0) mg_warn("%s: the layer's locks were not all to be had in 2 s: the copy is made without them", how);
     mg_fd_fork_inherit(false);
     if (r < 0) {
+        mg_fd_pipes_forget(slot);
         table_lock();
         memset((void *)&T->p[slot], 0, sizeof(proc));
         table_unlock();
@@ -520,6 +523,8 @@ static void proc_ended(int slot, int status)
     proc *p = &T->p[slot];
     int i, parent = slot_of(p->ppid), tracer = p->tracer ? slot_of(p->tracer) : -1;
     if (p->state == P_ZOMBIE || p->state == P_FREE) return;
+    /* (Its ends of the pipes it shared with this process are closed: it ended, by itself or not.) */
+    mg_fd_pipes_forget(slot);
     p->status = status;
     p->state = P_ZOMBIE;
     p->stop_new = 0;

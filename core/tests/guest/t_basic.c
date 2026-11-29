@@ -5090,3 +5090,50 @@ int t_fork_mend(void)
     prctl(0x59616d61, 0, 0, 0, 0);
     return r == 42 ? 0 : 4;
 }
+
+/*
+ * t_fork_pipe: a pipe made before a fork is the child's too, as Linux's fork gives it: what the child writes the parent
+ * reads, and the parent reads the end once the child has ended (it closed nothing: its end is let go with it); one the
+ * other way, the child reading what the parent wrote and the parent's end; and a pipe whose writer is killed reads its end.
+ */
+int t_fork_pipe(void)
+{
+    int up[2], down[2], status = -1, pid, n;
+    char buf[16];
+    if (pipe(up) != 0 || pipe(down) != 0) return 1;
+    pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 2;
+    if (pid == 0) {
+        close(up[0]);
+        close(down[1]);
+        n = (int)read(down[0], buf, sizeof(buf));
+        if (n != 4 || memcmp(buf, "ping", 4)) _exit(10);
+        if (read(down[0], buf, sizeof(buf)) != 0) _exit(11);
+        if (write(up[1], "hello", 5) != 5) _exit(12);
+        _exit(0);
+    }
+    close(up[1]);
+    close(down[0]);
+    if (write(down[1], "ping", 4) != 4) return 3;
+    close(down[1]);
+    n = (int)read(up[0], buf, sizeof(buf));
+    if (n != 5 || memcmp(buf, "hello", 5)) return 4;
+    if (read(up[0], buf, sizeof(buf)) != 0) return 5;
+    close(up[0]);
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 0) return 100 + T_EXITCODE(status);
+    /* A writer killed: its end goes with it. */
+    if (pipe(up) != 0) return 6;
+    pid = fork();
+    if (pid < 0) return 7;
+    if (pid == 0) {
+        close(up[0]);
+        for (;;) usleep(1000);
+    }
+    close(up[1]);
+    usleep(20000);
+    kill(pid, 9);
+    if (read(up[0], buf, sizeof(buf)) != 0) return 8;
+    close(up[0]);
+    if (waitpid(pid, &status, 0) != pid) return 9;
+    return 0;
+}

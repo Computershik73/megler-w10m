@@ -600,6 +600,8 @@ int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const c
 /* The process ends with Linux's wait status: the table told; a fork's child ends there and then. */
 void mg_proc_exit(int status);
 int mg_proc_pid(void);
+/* This process's slot in the processes' table, -1 while there is none (mg_proc.c). */
+int mg_proc_slot(void);
 int mg_proc_ppid(void);
 int mg_proc_tracer(int pid);
 bool mg_proc_describe(int pid, char *state, int *ppid, int *tracer, char *comm, size_t comm_size);

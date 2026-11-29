@@ -1606,7 +1606,29 @@ typedef struct pipe_buf {
     u32 head, count;
     int readers, writers;
     i32 writes;                    /* writes that put something in it, under g_io_lock: each an edge for EPOLLET (epoll_check) */
+    /*
+     * A pipe open in the app's other processes too, since a fork (pipe_share): it lives in memory they share, `lock` keeps
+     * its changes one at a time across them (inside g_io_lock), readers and writers count every process's open ends, and
+     * refs_r and refs_w each process's own (by its slot in the processes' table, bionic/mg_proc.c), which a process that
+     * ended without closing them is taken off by. A wait for it looks again every 2 ms: another process's change wakes
+     * nothing here.
+     */
+    volatile i32 shared, lock;
+    u8 refs_r[64], refs_w[64];
 } pipe_buf;
+
+static void pipe_lock(pipe_buf *p)
+{
+    if (p->shared)
+        while (mg_atomic_cas(&p->lock, 0, 1) != 0) mg_thread_yield();
+}
+
+static void pipe_unlock(pipe_buf *p)
+{
+    if (p->shared) mg_atomic_xchg(&p->lock, 0);
+}
+
+#define PIPE_WAIT_NS(p) ((p)->shared ? 2000000ull : 0)
 
 typedef struct epoll_item {
     int fd;
@@ -1985,10 +2007,19 @@ static void fd_put(gobj *o)
     mg_lock_acquire(&g_io_lock);
     last = mg_atomic_add(&o->refs, -1) == 0;
     if (last && o->pipe) {
+        int slot = mg_proc_slot();
         p = o->pipe;
-        if (o->type == OBJ_PIPE_R) p->readers--;
-        else p->writers--;
-        if (p->readers || p->writers) p = NULL;
+        pipe_lock(p);
+        if (o->type == OBJ_PIPE_R) {
+            p->readers--;
+            if (p->shared && slot >= 0 && slot < 64 && p->refs_r[slot]) p->refs_r[slot]--;
+        } else {
+            p->writers--;
+            if (p->shared && slot >= 0 && slot < 64 && p->refs_w[slot]) p->refs_w[slot]--;
+        }
+        /* (A shared pipe's memory is never given back: another process may still look at it.) */
+        if (p->readers || p->writers || p->shared) p = NULL;
+        pipe_unlock(o->pipe);
         wake_for(o);
     }
     mg_lock_release(&g_io_lock);
@@ -2477,6 +2508,92 @@ void mg_fd_fork_inherit(bool on)
     mg_lock_release(&g_io_lock);
 }
 
+/* The distinct open descriptions of pipes the descriptors here name, `max` at most. With g_io_lock held. */
+static int pipe_descriptions(gobj **out, int max)
+{
+    int fd, i, n = 0;
+    for (fd = 0; fd < MAX_FDS && n < max; fd++) {
+        gobj *o = g_fds[fd];
+        if (!o || !o->pipe || (o->type != OBJ_PIPE_R && o->type != OBJ_PIPE_W)) continue;
+        for (i = 0; i < n && out[i] != o; i++) { }
+        if (i == n) out[n++] = o;
+    }
+    return n;
+}
+
+/*
+ * Before a fork, in the parent (bionic/mg_proc.c): the pipes open here made pipes the child shares, as Linux's fork gives
+ * the child the parent's open pipes -- what one writes the other reads, and a reader sees the end only when the writers of
+ * both have closed theirs. A pipe of this process's own moves into memory its copies are handed down (mg_shared_alloc),
+ * its bytes and its ends with it, and each end this process has open is counted once more, as the child's (`child`, its
+ * slot). The old pipe is not given back: a thread inside a call on it may still hold it.
+ */
+void mg_fd_fork_pipes(int child)
+{
+    gobj *seen[256];
+    int n, i, k, me = mg_proc_slot();
+    if (child < 0 || child >= 64 || me < 0 || me >= 64) return;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    n = pipe_descriptions(seen, (int)MG_COUNT(seen));
+    for (i = 0; i < n; i++) {
+        pipe_buf *p = seen[i]->pipe, *np;
+        if (p->shared) continue;
+        np = (pipe_buf *)mg_shared_alloc(sizeof(pipe_buf));
+        if (!np) continue;
+        memcpy(np->data, p->data, PIPE_CAP);
+        np->head = p->head;
+        np->count = p->count;
+        np->readers = p->readers;
+        np->writers = p->writers;
+        np->writes = p->writes;
+        np->refs_r[me] = (u8)p->readers;
+        np->refs_w[me] = (u8)p->writers;
+        np->shared = 1;
+        for (k = 0; k < n; k++)
+            if (seen[k]->pipe == p) seen[k]->pipe = np;
+    }
+    for (i = 0; i < n; i++) {
+        pipe_buf *p = seen[i]->pipe;
+        if (!p->shared) continue;
+        pipe_lock(p);
+        if (seen[i]->type == OBJ_PIPE_R) {
+            p->readers++;
+            p->refs_r[child]++;
+        } else {
+            p->writers++;
+            p->refs_w[child]++;
+        }
+        pipe_unlock(p);
+    }
+    mg_lock_release(&g_io_lock);
+}
+
+/*
+ * The ends of shared pipes that process `slot` had open, taken off (bionic/mg_proc.c): it has ended -- by itself, closing
+ * nothing on its way out, or killed -- or its fork was not made. Of the pipes this process has open; again, nothing.
+ */
+void mg_fd_pipes_forget(int slot)
+{
+    gobj *seen[256];
+    int n, i;
+    if (slot < 0 || slot >= 64) return;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    n = pipe_descriptions(seen, (int)MG_COUNT(seen));
+    for (i = 0; i < n; i++) {
+        pipe_buf *p = seen[i]->pipe;
+        if (!p->shared) continue;
+        pipe_lock(p);
+        p->readers -= p->refs_r[slot];
+        p->writers -= p->refs_w[slot];
+        p->refs_r[slot] = p->refs_w[slot] = 0;
+        pipe_unlock(p);
+        wake_for(seen[i]);
+    }
+    mg_lock_release(&g_io_lock);
+}
+
 /* The locks of this file a fork's child must not find held (mg_proc.c). */
 int mg_libc_io_fork_locks(mg_lock **out, int max)
 {
@@ -2539,23 +2656,29 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         pipe_buf *p = o->pipe;
         u32 got = 0;
         mg_lock_acquire(&g_io_lock);
+        pipe_lock(p);
         while (!p->count) {
             if (!p->writers) {
+                pipe_unlock(p);
                 mg_lock_release(&g_io_lock);
                 return 0;
             }
             if (o->flags & G_O_NONBLOCK) {
+                pipe_unlock(p);
                 mg_lock_release(&g_io_lock);
                 mg_set_errno(GE_AGAIN);
                 return -1;
             }
-            io_wait_for(o, 0);
+            pipe_unlock(p);
+            io_wait_for(o, PIPE_WAIT_NS(p));
+            pipe_lock(p);
         }
         while (got < n && p->count) {
             ((u8 *)buf)[got++] = p->data[p->head];
             p->head = (p->head + 1) % PIPE_CAP;
             p->count--;
         }
+        pipe_unlock(p);
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return (i32)got;
@@ -2685,27 +2808,33 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         pipe_buf *p = o->pipe;
         u32 put = 0;
         mg_lock_acquire(&g_io_lock);
+        pipe_lock(p);
         while (put < n) {
             if (!p->readers) {
+                pipe_unlock(p);
                 mg_lock_release(&g_io_lock);
                 mg_set_errno(GE_PIPE);
                 return put ? (i32)put : -1;
             }
             if (p->count == PIPE_CAP) {
                 if (o->flags & G_O_NONBLOCK) {
+                    pipe_unlock(p);
                     mg_lock_release(&g_io_lock);
                     if (put) return (i32)put;
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
+                pipe_unlock(p);
                 wake_for(o);
-                io_wait_for(o, 0);
+                io_wait_for(o, PIPE_WAIT_NS(p));
+                pipe_lock(p);
                 continue;
             }
             p->data[(p->head + p->count) % PIPE_CAP] = ((const u8 *)buf)[put++];
             p->count++;
         }
         if (put) p->writes++;
+        pipe_unlock(p);
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return (i32)put;

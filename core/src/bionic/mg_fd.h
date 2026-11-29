@@ -124,6 +124,10 @@ MG_HOSTCB void mg_fd_notify(void);
 void mg_fd_lock(void);
 /* The host handles of the descriptors handed down to a fork's child (on) or not (off): bionic/mg_proc.c. */
 void mg_fd_fork_inherit(bool on);
+/* Before a fork, the pipes open here made the child's too (`child`, its slot in bionic/mg_proc.c's table); the ends that
+   process `slot` had open taken off, it having ended or its fork not made. */
+void mg_fd_fork_pipes(int child);
+void mg_fd_pipes_forget(int slot);
 void mg_fd_unlock(void);
 void mg_fd_notify_locked(void);
 /*
