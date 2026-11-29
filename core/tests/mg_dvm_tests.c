@@ -758,6 +758,12 @@ int mg_dvm_tests_run(const mg_dvm_test_config *config, mg_test_sink sink, void *
      */
     mg_dvm_gc_set_poison(true);
     mg_dvm_gc_set_min_budget(1u << 20);
+    /*
+     * And it compacts after every collection (mg_dvm_gc.c, "the compaction"), every arena below 95% in use emptied where there
+     * is room: a reference it failed to rewrite, or an object it moved that something held where nothing is rewritten, would
+     * read the old place, which the poison fills with 0xDB. MEGLER_GC_COMPACT set says otherwise.
+     */
+    if (!getenv("MEGLER_GC_COMPACT")) mg_dvm_gc_set_compact(2);
     /* Much of what is tested is refusal, and each refusal is a warning in the log: only errors are shown unless tracing is asked for. */
     mg_log_set_level(config->trace ? MG_LOG_INFO : MG_LOG_ERROR);
     say("dalvik runtime (%s, %u-bit registers, %u bytes of header to an object, %u registers to a frame)", mg_host_name(), (unsigned)(sizeof(mg_dvm_reg) * 8),
