@@ -5092,6 +5092,48 @@ int t_fork_mend(void)
 }
 
 /*
+ * t_fork_eventfd: an eventfd made before a fork is the child's too, one counter for both, as Linux's fork gives it: the
+ * child's write wakes the parent's poll (POLLIN) and its read takes what the child wrote; the parent's write the child's
+ * blocking read; and a poll on a pipe made before the fork wakes for the child's write (a parent and its child signal each
+ * other so: another process's write wakes nothing here, and the waits look again).
+ */
+int t_fork_eventfd(void)
+{
+    int ev = eventfd(0, 0), up[2], status = -1, pid;
+    unsigned long long v = 0;
+    t_pollfd p;
+    if (ev < 0 || pipe(up) != 0) return 1;
+    pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 2;
+    if (pid == 0) {
+        unsigned long long w = 5, got = 0;
+        close(up[0]);
+        usleep(30000);
+        if (write(ev, &w, 8) != 8) _exit(10);
+        usleep(30000);
+        if (write(up[1], "x", 1) != 1) _exit(11);
+        /* The parent's write of 7, after it took the 5. */
+        if (read(ev, &got, 8) != 8 || got != 7) _exit(12);
+        _exit(0);
+    }
+    close(up[1]);
+    p.fd = ev;
+    p.events = 1;                     /* POLLIN */
+    p.revents = 0;
+    if (poll(&p, 1, 5000) != 1 || !(p.revents & 1)) return 3;
+    if (read(ev, &v, 8) != 8 || v != 5) return 4;
+    p.fd = up[0];
+    p.revents = 0;
+    if (poll(&p, 1, 5000) != 1 || !(p.revents & 1)) return 5;
+    v = 7;
+    if (write(ev, &v, 8) != 8) return 6;
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 0) return 100 + T_EXITCODE(status);
+    close(up[0]);
+    close(ev);
+    return 0;
+}
+
+/*
  * t_fork_pipe: a pipe made before a fork is the child's too, as Linux's fork gives it: what the child writes the parent
  * reads, and the parent reads the end once the child has ended (it closed nothing: its end is let go with it); one the
  * other way, the child reading what the parent wrote and the parent's end; and a pipe whose writer is killed reads its end.

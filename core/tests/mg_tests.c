@@ -7584,6 +7584,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_pipe")();
             say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
             CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_eventfd")();
+            say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
+            CHECK_INT(r, 0);
             /* exec: the test program copied into the scratch folder, which the guest knows as /scratch. */
             {
                 char *from = mg_sprintf("%s/libt_exec.so", g_tests_libdir), *to = mg_sprintf("%s/t_exec", scratch);

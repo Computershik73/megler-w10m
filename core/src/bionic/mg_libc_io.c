@@ -1630,6 +1630,23 @@ static void pipe_unlock(pipe_buf *p)
 
 #define PIPE_WAIT_NS(p) ((p)->shared ? 2000000ull : 0)
 
+/*
+ * An eventfd open at a fork, since then the counter of every process that has it (mg_fd_fork_pipes): in memory they share,
+ * `lock` keeping its changes one at a time across them, `writes` its writes (the edges EPOLLET reports). A wait for it looks
+ * again every 2 ms, as one for a shared pipe does.
+ */
+typedef struct event_cell {
+    volatile i32 lock, writes;
+    u64 counter;
+} event_cell;
+
+static void event_lock(event_cell *e)
+{
+    while (mg_atomic_cas(&e->lock, 0, 1) != 0) mg_thread_yield();
+}
+
+static void event_unlock(event_cell *e) { mg_atomic_xchg(&e->lock, 0); }
+
 typedef struct epoll_item {
     int fd;
     u32 events;
@@ -1655,6 +1672,7 @@ typedef struct gobj {
     u64 pos;
     pipe_buf *pipe;
     u64 counter;                   /* eventfd */
+    event_cell *ev;                /* eventfd: its counter shared with the app's other processes since a fork, or NULL */
     bool semaphore;
     /* timerfd: when it next expires, on the monotonic clock (0: disarmed); its interval; the expirations not read yet */
     u64 timer_next, timer_interval, timer_ticks;
@@ -1689,6 +1707,13 @@ typedef struct gobj {
     i32 ino_next_wd;
     struct gobj *ino_next;
 } gobj;
+
+/* An object another of the app's processes changes too (a pipe or an eventfd shared since a fork): nothing here tells of that. */
+static bool changed_elsewhere(const gobj *o)
+{
+    if ((o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W) && o->pipe) return o->pipe->shared != 0;
+    return o->type == OBJ_EVENT && o->ev;
+}
 
 #define G_O_ACCMODE 3
 #define G_O_CREAT 0100
@@ -2575,6 +2600,16 @@ void mg_fd_fork_pipes(int child)
         }
         pipe_unlock(p);
     }
+    /* And each eventfd: its counter moved into memory the copies share (a parent and its child signal each other so). */
+    for (k = 0; k < MAX_FDS; k++) {
+        gobj *o = g_fds[k];
+        if (!o || o->type != OBJ_EVENT || o->ev) continue;
+        o->ev = (event_cell *)mg_shared_alloc(sizeof(event_cell));
+        if (o->ev) {
+            o->ev->counter = o->counter;
+            o->ev->writes = o->io_seq;
+        }
+    }
     mg_lock_release(&g_io_lock);
 }
 
@@ -2699,6 +2734,29 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
             return -1;
         }
         mg_lock_acquire(&g_io_lock);
+        if (o->ev) {
+            /* Shared since a fork: taken under its own lock, and waited for by looking again every 2 ms. */
+            for (;;) {
+                event_lock(o->ev);
+                v = o->ev->counter;
+                if (v) {
+                    v = o->semaphore ? 1 : v;
+                    o->ev->counter -= v;
+                }
+                event_unlock(o->ev);
+                if (v) break;
+                if (o->flags & G_O_NONBLOCK) {
+                    mg_lock_release(&g_io_lock);
+                    mg_set_errno(GE_AGAIN);
+                    return -1;
+                }
+                io_wait_for(o, 2000000ull);
+            }
+            wake_for(o);
+            mg_lock_release(&g_io_lock);
+            memcpy(buf, &v, 8);
+            return 8;
+        }
         while (!o->counter) {
             if (o->flags & G_O_NONBLOCK) {
                 mg_lock_release(&g_io_lock);
@@ -2856,7 +2914,14 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         }
         memcpy(&v, buf, 8);
         mg_lock_acquire(&g_io_lock);
-        o->counter += v;
+        if (o->ev) {
+            event_lock(o->ev);
+            o->ev->counter += v;
+            o->ev->writes++;
+            event_unlock(o->ev);
+        } else {
+            o->counter += v;
+        }
         o->io_seq++;
         wake_for(o);
         mg_lock_release(&g_io_lock);
@@ -5666,7 +5731,7 @@ static int ready_locked(gobj *o, int events)
         if (!o->pipe->readers) r |= G_POLLERR;
         break;
     case OBJ_EVENT:
-        if (o->counter) r |= G_POLLIN;
+        if (o->ev ? o->ev->counter : o->counter) r |= G_POLLIN;
         r |= G_POLLOUT;
         break;
     case OBJ_TIMER:
@@ -5794,7 +5859,7 @@ static int poll_check(void *ctx, bool *looks_itself)
             p->revents = G_POLLNVAL;
         } else {
             p->revents = (i16)ready_locked(o, (u16)p->events);
-            if (o->type == OBJ_EXT && !o->ops->announces) *looks_itself = true;
+            if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
         }
         if (p->revents) hits++;
     }
@@ -6026,8 +6091,10 @@ typedef struct epoll_ctx {
 static i32 edge_seq(const gobj *o)
 {
     if (o->type == OBJ_PIPE_R) return o->pipe->writes;
+    if (o->type == OBJ_EVENT && o->ev) return o->ev->writes;
     return o->io_seq;
 }
+
 
 static int epoll_check(void *ctx, bool *looks_itself)
 {
@@ -6048,7 +6115,7 @@ static int epoll_check(void *ctx, bool *looks_itself)
         gobj *o = g_fds[it->fd];
         int now, fresh;
         if (it->disarmed) continue;
-        if (o->type == OBJ_EXT && !o->ops->announces) *looks_itself = true;
+        if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
         now = ready_locked(o, (int)(it->events & G_EPOLL_EVENTS));
         /* Read or written since its report: it may have been emptied and filled again between two looks, a new edge on
            Linux. Reported again -- an edge-triggered app takes one report too many, never one too few. */

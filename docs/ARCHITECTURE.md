@@ -737,8 +737,10 @@ ends counted by its slot: what one process writes the other reads, a reader
 sees the end once every process's writers are closed, and the ends of a process
 that ended -- by itself, closing nothing on its way out, or killed -- are let
 go with it (a wait for such a pipe looks again every 2 ms: another process's
-write wakes nothing). An eventfd, an epoll set or a socket is the child's copy,
-shared with nobody. On POSIX (qemu-user under Linux, the tests) it is the host's
+write wakes nothing). An eventfd open at the fork is moved the same way, its
+counter one for both (a parent and its child signal each other so), and a poll
+or an epoll_wait on a shared pipe or eventfd looks again every 5 ms. An epoll
+set or a socket is the child's copy, shared with nobody. On POSIX (qemu-user under Linux, the tests) it is the host's
 `fork(2)`.
 
 **What a copy has not.** What lives in another process or in the shell: the
@@ -899,7 +901,9 @@ and the attach refused (EPERM) once the parent is not dumpable;
 and registers; `t_fork_pipe` -- pipes both ways across the fork, their end at
 the child's exit and at its kill; `t_fork_mend` -- the parent, traced, runs an undefined
 instruction, stops with SIGILL, and the child moves its pc past it with the
-register sets; `t_fork_exec` -- `execve` of a missing file (ENOENT) and of one
+register sets; `t_fork_eventfd` -- an eventfd made before the fork, the
+child's write waking the parent's poll and the parent's its read, and a poll on
+a shared pipe woken by the child's write; `t_fork_exec` -- `execve` of a missing file (ENOENT) and of one
 that is no program (ENOEXEC), the caller going on, then a child that execs `t_exec`
 (`libt_exec.so`, an executable of `_start` and `__libc_init`, copied into the
 scratch folder) with an argv and an environment that its `main` checks, a pipe
