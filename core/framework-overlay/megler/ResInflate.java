@@ -13,6 +13,9 @@
 // AnimationSet read it: a <set> hands its animations only what it was given itself (AnimationSet), so its startOffset,
 // fillBefore, fillAfter and repeatMode are set only where the XML has them -- and its duration: the original gave every
 // animation of a <set> the longest one's duration, start offset included, whether the set had a duration or not.
+// And an <animated-rotate> is Android's AnimatedRotateDrawable (android/graphics/drawable/AnimatedRotateDrawable.java says
+// what it does), where the original knew no such element and made it a transparent ColorDrawable: an app that casts it to
+// Animatable to start it, as Apple Music does its download icon's, ended with a ClassCastException.
 // Everything else is the original's, unchanged.
 //
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
@@ -252,6 +255,24 @@ public final class ResInflate {
             rd.setDrawable(d);
             return rd;
         }
+        case "animated-rotate": {
+            // Megler: Android's AnimatedRotateDrawable (see the top of the file); frameDuration and framesCount are the
+            // platform's private attributes, the array's last two.
+            TypedArray a = attrs(r, t, set, android.R.styleable.AnimatedRotateDrawable);
+            Drawable d = a.getDrawable(android.R.styleable.AnimatedRotateDrawable_drawable);
+            AnimatedRotateDrawable ard = new AnimatedRotateDrawable();
+            TypedValue px = a.peekValue(android.R.styleable.AnimatedRotateDrawable_pivotX), py = a.peekValue(android.R.styleable.AnimatedRotateDrawable_pivotY);
+            boolean xRel = px != null && px.type == TypedValue.TYPE_FRACTION, yRel = py != null && py.type == TypedValue.TYPE_FRACTION;
+            ard.meglerSetPivot(xRel, px == null ? 0 : xRel ? px.getFraction(1f, 1f) : px.getFloat(), yRel, py == null ? 0 : yRel ? py.getFraction(1f, 1f) : py.getFloat());
+            ard.setFramesCount(a.getInt(ANIMATED_ROTATE_FRAMES_COUNT, 12));
+            ard.setFramesDuration(a.getInt(ANIMATED_ROTATE_FRAME_DURATION, 150));
+            boolean visible = a.getBoolean(android.R.styleable.AnimatedRotateDrawable_visible, true);
+            a.recycle();
+            if (d == null) d = child(r, p, t); else skip(p);
+            ard.setDrawable(d);
+            if (!visible) ard.setVisible(false, false);
+            return ard;
+        }
         case "com.android.internal.graphics.drawable.AnimationScaleListDrawable": {
             /* The framework's own (progress_medium_material, the Material ProgressBar's spinner): a static item and an animated one,
                Android drawing the animated one unless animations are off. There is no such class here: the animated item itself,
@@ -355,6 +376,8 @@ public final class ResInflate {
             return new ColorDrawable(0);
         }
     }
+    /** The private attributes frameDuration and framesCount in android.R.styleable.AnimatedRotateDrawable (megler.Styleables). */
+    private static final int ANIMATED_ROTATE_FRAME_DURATION = 4, ANIMATED_ROTATE_FRAMES_COUNT = 5;
     private static float pct(String s) { if (s == null) return -1; s = s.trim(); try { return s.endsWith("%") ? Float.parseFloat(s.substring(0, s.length() - 1)) / 100f : Float.parseFloat(s); } catch (NumberFormatException e) { return -1; } }
     /**
      * Megler: an <inset>'s inset at index i into side (0 left, 1 top, 2 right, 3 bottom; -1 all four), as Android's

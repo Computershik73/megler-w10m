@@ -4728,6 +4728,10 @@ static int run_data(void)
                                             through its constant state and sized as Material's Slider does (WhatsApp's chat theme
                                             preview). */
                                          "thumb-copy",
+                                         /* And an <animated-rotate> is Android's AnimatedRotateDrawable, which an app finds by its
+                                            layer's id and starts as an Animatable: it turns step by step round its pivot while it
+                                            runs (Apple Music's download icon). */
+                                         "animated-rotate",
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",

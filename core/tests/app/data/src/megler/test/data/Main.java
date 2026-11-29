@@ -9528,6 +9528,59 @@ public class Main extends Activity {
             Log.i("DataTest", "thumb-copy " + detail);
             return copied && w == 92 && h == 112 && drawn && "24x14, -1x-1".equals(sizes) && tinted;
         });
+        // An <animated-rotate> is Android's AnimatedRotateDrawable, an Animatable: Apple Music finds its download icon's layer
+        // by id and casts it to Animatable to start it in onPrepareOptionsMenu, and ended there with a ClassCastException
+        // when the element was a ColorDrawable (0.1.0.826). Checked, with res/drawable/spinner_layers.xml: the layer found by
+        // its id is the platform's class and Animatable; start() runs it and schedules its next step 150 ms on through its
+        // callback; drawn before a step, its red strip is along the top; three steps of Android's 12 a turn, each invalidating
+        // it, turn the strip by 90 degrees round the middle -- the fractions of the pivot -- to the right; stop() halts it and
+        // takes the step back; and its copy through the constant state is one of its kind.
+        step("animated-rotate", () -> {
+            android.graphics.drawable.Drawable d = getResources().getDrawable(R.drawable.spinner_layers, null);
+            android.graphics.drawable.Drawable spin = d instanceof android.graphics.drawable.LayerDrawable
+                ? ((android.graphics.drawable.LayerDrawable) d).findDrawableByLayerId(R.id.spinner) : null;
+            String kind = spin == null ? "none" : spin.getClass().getName();
+            if (!(spin instanceof android.graphics.drawable.Animatable)) {
+                detail = "the layer is " + kind;
+                return false;
+            }
+            android.graphics.drawable.Animatable a = (android.graphics.drawable.Animatable) spin;
+            final java.util.ArrayList<Runnable> scheduled = new java.util.ArrayList<>();
+            final long[] when = { 0 };
+            final int[] invalidated = { 0 };
+            // (Held here to the end: a drawable holds its callback weakly.)
+            android.graphics.drawable.Drawable.Callback cb = new android.graphics.drawable.Drawable.Callback() {
+                @Override public void invalidateDrawable(android.graphics.drawable.Drawable who) { invalidated[0]++; }
+                @Override public void scheduleDrawable(android.graphics.drawable.Drawable who, Runnable what, long at) { scheduled.add(what); when[0] = at; }
+                @Override public void unscheduleDrawable(android.graphics.drawable.Drawable who, Runnable what) { scheduled.remove(what); }
+            };
+            spin.setCallback(cb);
+            boolean idle = !a.isRunning();
+            long before = android.os.SystemClock.uptimeMillis();
+            a.start();
+            long after = android.os.SystemClock.uptimeMillis();
+            boolean running = a.isRunning() && scheduled.size() == 1 && when[0] >= before + 150 && when[0] <= after + 150;
+            spin.setBounds(0, 0, 40, 40);
+            android.graphics.Bitmap first = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888);
+            spin.draw(new android.graphics.Canvas(first));
+            int top0 = first.getPixel(20, 5), right0 = first.getPixel(35, 20);
+            for (int i = 0; i < 3 && scheduled.size() == 1; i++) scheduled.get(0).run();
+            android.graphics.Bitmap turned = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888);
+            spin.draw(new android.graphics.Canvas(turned));
+            int top1 = turned.getPixel(20, 5), right1 = turned.getPixel(35, 20);
+            boolean stepped = invalidated[0] >= 3 && scheduled.size() == 1;
+            boolean drawn = top0 == 0xffff0000 && right0 == 0 && top1 == 0 && right1 == 0xffff0000;
+            a.stop();
+            boolean stopped = !a.isRunning() && scheduled.isEmpty() && spin.getCallback() == cb;
+            android.graphics.drawable.Drawable.ConstantState s = spin.getConstantState();
+            android.graphics.drawable.Drawable copy = s != null ? s.newDrawable() : null;
+            boolean copied = copy != null && copy != spin && copy.getClass() == spin.getClass() && copy instanceof android.graphics.drawable.Animatable;
+            detail = kind + " idle=" + idle + " running=" + running + " (next step at +" + (when[0] - before) + " ms) stepped=" + stepped
+                + " drawn=" + drawn + " (top " + Integer.toHexString(top0) + " then " + Integer.toHexString(top1) + ", right "
+                + Integer.toHexString(right0) + " then " + Integer.toHexString(right1) + ") stopped=" + stopped + " copied=" + copied;
+            Log.i("DataTest", "animated-rotate " + detail);
+            return "android.graphics.drawable.AnimatedRotateDrawable".equals(kind) && idle && running && stepped && drawn && stopped && copied;
+        });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
         // getResourceId before it reads a colour list. Android's ApplyStyle turns a reference resolved to @null back into

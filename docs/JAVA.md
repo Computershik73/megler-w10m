@@ -8541,6 +8541,25 @@ on a looper thread of its own and takes it back with `next()`.
   so never paused, and on coming back it did not move on: the screen stayed
   until Back (0.1.0.673). The data app's step "animator-not-animation"
   inflates both kinds both ways.
+- `megler/ResInflate.java`, a case, and `android/graphics/drawable/AnimatedRotateDrawable.java`,
+  added: an `<animated-rotate>` is Android's `AnimatedRotateDrawable`, an
+  `Animatable` that turns the drawable it wraps a step at a time round its
+  pivot while it runs (a fraction of the bounds, or pixels; `framesCount`
+  steps a turn, one every `frameDuration` ms, through the drawable's
+  callback), from 0 when it is made visible, as Android's. The inflater knew
+  no such element and made it a transparent `ColorDrawable`: Apple Music
+  finds its download icon's layer by its id and casts it to `Animatable` to
+  start it in `onPrepareOptionsMenu`, and ended there with a
+  `ClassCastException` (0.1.0.826). The data app's step "animated-rotate"
+  inflates one in a layer list, starts it, steps it and draws it turned.
+  Every other element Android 9's `Drawable.createFromXmlInner` knows is
+  inflated (`selector`, `animated-selector`, `level-list`, `layer-list`,
+  `transition`, `ripple`, `adaptive-icon`, `color`, `shape`, `vector`,
+  `animated-vector`, `scale`, `clip`, `rotate`, `animation-list`, `inset`,
+  `bitmap`, `nine-patch`, `<drawable class="...">` and a class's name), but
+  `animated-image`, which needs an animated image's frames that Megler's
+  `ImageDecoder` does not decode: it is still the transparent drawable, said
+  in the log.
 
 - `android/app/Activity.java`, two methods: `initWindowDecorActionBar` makes
   the window's decor before it asks whether the window has an action bar, as
