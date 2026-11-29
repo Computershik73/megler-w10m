@@ -999,16 +999,6 @@ void mg_dvm_jit_cache_dirs(const char *framework, const char *app)
     (void)app;
 }
 void mg_dvm_jit_cache_load(void) { }
-/* A run that got this far (twenty seconds, a write, the background, its end): its starts with the files read count no more against them. */
-static void healthy(void)
-{
-    int k;
-    if (g_healthy) return;
-    g_healthy = true;
-    for (k = 0; k < 2; k++)
-        if (g_paths[k]) starts_write(g_paths[k], 0);
-}
-
 bool mg_dvm_jit_cache_save(const char *why)
 {
     (void)why;
