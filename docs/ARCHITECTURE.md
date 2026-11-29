@@ -720,8 +720,12 @@ and one thread, which returns from the call with `STATUS_PROCESS_CLONED`
 thread's TEB address, so its TLS slots and thread variables are as they were.
 Every view the host makes is `ViewShare` for that reason (the libraries' code
 shared between copies is such a view: `ViewUnmap` would leave a child without
-it). ntdll holds the loader's, the PEB's and every heap's lock across the clone
-itself where it has `RtlPrepareForProcessCloning`; the layer holds its own --
+it). `RtlCloneUserProcess` itself (Windows 11's, 64-bit and WOW64's 32-bit alike)
+lets the loader's work drain and holds the loader's, the PEB's, the TLS
+tables' and the heap manager's locks across the clone; taking any of those from
+outside deadlocks against it (a thread in the middle of a load waits for the
+heap; tried), and 300 copies made while two threads allocated, freed and loaded
+DLLs all along ended well, on x64 and x86. The layer holds its own --
 the log's, the threads', the descriptors', the mappings', the linker's, the
 exit handlers' -- taken by trying, all or none, so that no order among them
 need be known, and let go of in both. The descriptors' files and shared
