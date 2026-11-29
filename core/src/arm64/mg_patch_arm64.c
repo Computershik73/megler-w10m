@@ -636,6 +636,75 @@ static bool writes_x18(u32 w)
     return false;
 }
 
+#if defined(MG_CORE_ELF)
+/*
+ * Whether this Windows keeps a value user code puts in x18 across interrupts, tried once (on the thread that loads the
+ * first library writing it): x18 given a mark, then a loop of 40 million turns that calls nothing, makes no system call
+ * and touches no memory -- time enough for the clock's interrupts, 64 a second at the least -- watching for the mark to go.
+ * 1: it stayed (the kernel keeps the user's x18); 0: the TEB came back under the loop (15254's does at every return to
+ * user mode: host/mg_host_win32.c, tpidr_kept); -1: something else. The TEB is put back either way. *ms the time it took.
+ */
+static int x18_kept_by_kernel(u64 *ms, u64 *seen_out)
+{
+    u64 changed = 0, seen = 0, t0 = mg_time_monotonic_ns();
+    __asm__ volatile("mov x9, x18\n"
+                     "mov x18, #0x5a17\n"
+                     "movk x18, #0xc0de, lsl #16\n"
+                     "movk x18, #0x18, lsl #32\n"
+                     "mov x10, #0x5a00\n"
+                     "movk x10, #0x262, lsl #16\n"       /* 40,000,000 turns */
+                     "1:\n"
+                     "mov x11, #0x5a17\n"
+                     "movk x11, #0xc0de, lsl #16\n"
+                     "movk x11, #0x18, lsl #32\n"
+                     "cmp x18, x11\n"
+                     "b.ne 2f\n"
+                     "subs x10, x10, #1\n"
+                     "b.ne 1b\n"
+                     "mov %[changed], #0\n"
+                     "b 3f\n"
+                     "2:\n"
+                     "mov %[changed], #1\n"
+                     "3:\n"
+                     "mov %[seen], x18\n"
+                     "mov x18, x9\n"
+                     : [changed] "=&r"(changed), [seen] "=&r"(seen)
+                     :
+                     : "x9", "x10", "x11", "cc", "memory");
+    *ms = (mg_time_monotonic_ns() - t0) / 1000000ull;
+    *seen_out = seen;
+    if (!changed) return 1;
+    {
+        u64 teb;
+        __asm__ volatile("mov %0, x18" : "=r"(teb));
+        return seen == teb ? 0 : -1;
+    }
+}
+#endif
+
+/* What this Windows does with a library's own x18, for the loader's warning: tried once. */
+static const char *x18_kernel_said(void)
+{
+#if defined(MG_CORE_ELF)
+    static volatile i32 kept = -2;
+    static u64 ms, seen;
+    static char said[200];
+    if (kept == -2) {
+        kept = x18_kept_by_kernel(&ms, &seen);
+        snprintf(said, sizeof(said),
+                 kept > 0 ? "this Windows kept a value of user code's own in x18 across %llu ms of interrupts; a call into Windows "
+                            "or an exception with it there still ends the thread"
+                 : !kept ? "this Windows put the TEB back into x18 under a loop of user code's within %llu ms (at an interrupt): such "
+                           "code's own value there is replaced at any moment, and it goes wrong"
+                         : "x18 changed under a loop of user code's within %llu ms, to %016llx, neither its value nor the TEB",
+                 (unsigned long long)ms, (unsigned long long)seen);
+    }
+    return said;
+#else
+    return "on Windows the thread's TEB, which Windows' functions and the dispatch of an exception read";
+#endif
+}
+
 /* Whether `at` (from the library's base) is in one of the spans of data among its code that its mapping symbols mark. */
 static bool in_data(const mg_lib *lib, mg_addr at)
 {
@@ -732,8 +801,8 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
     if (x18)
         mg_log(MG_HOST_WINDOWS ? MG_LOG_WARN : MG_LOG_INFO,
                "ld: %s: %u instructions write x18, the first at +0x%x: on Windows the thread's TEB, which Windows' functions and the "
-               "dispatch of an exception read -- a thread that has run one ends at the next of them", lib->name, (unsigned)x18,
-               (unsigned)x18_first);
+               "dispatch of an exception read%s%s", lib->name, (unsigned)x18, (unsigned)x18_first, MG_HOST_WINDOWS ? " -- " : "",
+               MG_HOST_WINDOWS ? x18_kernel_said() : "");
     led = lib->stats.svc_led_out - led;
 #if MG_GUEST_CODE
     /* Every thread a stack for them from now on: those there already, and each one made later (ld/mg_tls.c). */
