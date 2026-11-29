@@ -280,8 +280,8 @@ whose entries are records of what they name (`mg_dvm_jit_ref`): a runtime functi
 field by its index in the method's DEX file; a call by its pc, whose method, kind and in-place plan are worked out again
 from the bytecode. The JIT fills the table as it compiles; a later run fills it again from the records (`bind_ref`), as
 its runtime has them. So the same bytes run in any process, wherever they are mapped, and nothing of the code is patched:
-the brief's "entry points, method and class structures, strings, the code cache's base" are all the table's, branches are
-relative, Thumb's bit is the entry's address's and x18 is never named. The table costs nothing on Thumb-2, whose `movw`
+the runtime's entry points, its method and class structures and its strings are all the table's, the code's branches are
+relative to it, Thumb's bit is the entry's address's, and x18 is never named. The table costs nothing on Thumb-2, whose `movw`
 and `movt` of a pointer became one load, and A64's four instructions of a pointer one load.
 
 **What cannot be had yet, the code steps around.** A string not made yet, a static field's class not initialised, a call's
