@@ -580,7 +580,7 @@ static void test_out_of_memory_said(void)
 /* The core's log while test_device_lost listens: the loss said, the app ended for it, the refused calls counted, contexts let go of. */
 static int t_lost_said, t_lost_counts, t_lost_taken;
 static volatile i32 t_lost_ended;
-static char t_lost_line[1100], t_lost_end_line[900];
+static char t_lost_line[1100], t_lost_end_line[900], t_lost_count_line[400];
 static void listen_lost(int level, const char *line, void *user)
 {
     (void)user;
@@ -592,7 +592,10 @@ static void listen_lost(int level, const char *line, void *user)
         mg_strlcpy(t_lost_end_line, line, sizeof(t_lost_end_line));
         mg_atomic_add(&t_lost_ended, 1);
     }
-    if (strstr(line, "of the app's refused since Mesa's device was lost")) t_lost_counts++;
+    if (strstr(line, "of the app's refused since Mesa's device was lost")) {
+        t_lost_counts++;
+        if (!t_lost_count_line[0]) mg_strlcpy(t_lost_count_line, line, sizeof(t_lost_count_line));
+    }
     if (strstr(line, "let go of, Mesa's device lost")) t_lost_taken++;
     if (t_log_was) t_log_was(level, line, t_log_was_user);
 }
@@ -656,7 +659,7 @@ static void test_device_lost(void)
     CHECK(jctx && jsurf);
     mg_log_get_sink(&t_log_was, &t_log_was_user);
     t_lost_said = t_lost_ended = t_lost_counts = t_lost_taken = 0;
-    t_lost_line[0] = t_lost_end_line[0] = 0;
+    t_lost_line[0] = t_lost_end_line[0] = t_lost_count_line[0] = 0;
     mg_log_set_sink(listen_lost, NULL);
     mg_egl_lost_grace_ns = 200000000ull;
     for (i = 0; i < MG_COUNT(lines_before); i++) mg_egl_mesa_said(lines_before[i]);
@@ -728,6 +731,7 @@ static void test_device_lost(void)
         (unsigned)je[0], (unsigned)je[1], (int)jmade, (unsigned)je[2], (long long)jfresh, (unsigned)je[3], t_lost_said,
         t_lost_counts, t_lost_taken, (int)t_lost_ended);
     say("  %s", t_lost_line[0] ? t_lost_line : "(the loss not said)");
+    say("  %s", t_lost_count_line[0] ? t_lost_count_line : "(no count said)");
     say("  %s", t_lost_end_line[0] ? t_lost_end_line : "(the end not said)");
     CHECK_HEX(lost[0], 0);
     CHECK_HEX(status[0], 0);
@@ -748,7 +752,9 @@ static void test_device_lost(void)
     CHECK_HEX((u32)je[1], 0);
     CHECK_HEX((u32)je[2], 0x300E);
     CHECK_HEX((u32)je[3], 0x3003);
-    CHECK(t_lost_counts >= 2);
+    /* (Six calls refused, and the count said at the 1st, 10th, 100th...: once here, at the first, the swap.) */
+    CHECK(t_lost_counts == 1);
+    CHECK(strstr(t_lost_count_line, "1 call of the app's refused since Mesa's device was lost (the last: eglSwapBuffers: EGL_CONTEXT_LOST)") != NULL);
     CHECK(t_lost_ended == 1 && strstr(t_lost_end_line, "is ended") != NULL && strstr(t_lost_end_line, "(no app runs here: nothing to end)") != NULL);
     CHECK_HEX(lost[2], 0);
     CHECK_HEX(lost[3], 0);
