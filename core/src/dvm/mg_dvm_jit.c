@@ -1134,6 +1134,7 @@ static mg_dvm_jit_code *compile(mg_dvm_method *m)
     size_t bytes;
     if (!m->insns || m->regs > 1000 || m->ninsns == 0 || m->ninsns > 65535) return NULL;
     memset(&e, 0, sizeof(e));
+    e.m = m;
     code_at = (u32 *)calloc(m->ninsns, sizeof(u32));
     exit_at = (u32 *)calloc(m->ninsns, sizeof(u32));
     back_at = (u32 *)calloc(m->ninsns, sizeof(u32));
