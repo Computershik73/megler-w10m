@@ -437,6 +437,11 @@ struct fd_kmt {
    struct { uint32_t handle; uint64_t iova, size; uint8_t *map; uint32_t fence; } one[4];
    unsigned one_next;
 
+   /* Megler: the device found lost (a submit refused, its execution state no
+    * longer active): every submit after is refused here (fd_kmt_faults).
+    */
+   volatile LONG lost;
+
    /* Thong ke bo nho dinh ky (FDKMT_MEMSTATS_S, mac dinh 10 s; 0 = tat). */
    HANDLE mem_thread, mem_stop;
    volatile LONG nr_unmaps;   /* so lan fd_kmt_bo_unmap thanh cong */
@@ -2253,6 +2258,18 @@ device_lost_report(struct fd_kmt *k, NTSTATUS why)
    dump_hang(k, k->seqno);
 }
 
+/* Megler: the device's execution state (D3DKMT_DEVICEEXECUTION_*), 0 where
+ * the kernel does not say it.
+ */
+static int
+device_execution_state(struct fd_kmt *k)
+{
+   D3DKMT_GETDEVICESTATE ds = { 0 };
+   ds.hDevice = k->device;
+   ds.StateType = D3DKMT_DEVICESTATE_EXECUTION;
+   return pD3DKMTGetDeviceState(&ds) ? 0 : (int)ds.ExecutionState;
+}
+
 static int
 kmt_submit_i(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
               uint32_t nr_cmds, const struct fd_kmt_bo_ref *bos,
@@ -2260,6 +2277,14 @@ kmt_submit_i(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
 {
    NTSTATUS st;
    *out_fence = 0;
+
+   /* Megler: a device the kernel has reset takes nothing more; every submit
+    * into it was refused (0xc01e0200) and said so, at 55 frames a second.
+    * Mesa writes the refused submit's fence itself and lets go of what it
+    * used (megler-0031), and tells the app (FD_GLOBAL_FAULTS: fd_kmt_faults).
+    */
+   if (k->lost)
+      return -EIO;
 
    /* Megler: one command for the submit, its pieces in one buffer
     * (kmt_one_buffer); FDKMT_SPLIT_SUBMITS=1 submits them one by one, as before.
@@ -2310,6 +2335,14 @@ kmt_submit_i(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
       st = pD3DKMTSubmitCommand(&sc);
       if (st) {
          device_lost_report(k, st);
+         /* (Hung, reset, a fault: lost for good, said once -- whatever the
+          * report above said, which is said once a process. Active: refused
+          * for something else, and the device goes on.)
+          */
+         int state = device_execution_state(k);
+         if (state != D3DKMT_DEVICEEXECUTION_ACTIVE && !InterlockedExchange(&k->lost, 1))
+            err("device lost for good (0x%08lx): execution state %d; every submit is refused from now on\n",
+                (unsigned long)st, state);
          LeaveCriticalSection(&k->lock);
          err("SubmitCommand(iova=0x%llx len=%u priv=%u) failed: 0x%08lx\n",
              (unsigned long long)cmds[i].iova, cmds[i].size_dw * 4,
@@ -2385,6 +2418,15 @@ hang_open(void)
 {
    static LONG n;
    char path[MAX_PATH];
+   /* Megler: beside fdkmt.log where MESA_LOG_DIR names a folder (the flag
+    * mesa-diag: the app's LocalState, whose log copies take the first two
+    * dumps, Save All Logs) -- an app's %TEMP% is nowhere a user can reach.
+    */
+   const char *dir = st_dir();
+   if (dir) {
+      int m = snprintf(path, sizeof(path), "%s\\fdkmt_hang_%ld.bin", dir, (long)InterlockedIncrement(&n));
+      return m > 0 && m < (int)sizeof(path) ? fopen(path, "wb") : NULL;
+   }
    DWORD len = GetTempPathA(MAX_PATH, path);
    if (!len || len > MAX_PATH - 32)
       return NULL;
@@ -3031,6 +3073,12 @@ stall_start(void)
    HANDLE t = CreateThread(NULL, 0, stall_thread, NULL, 0, NULL);
    if (t)
       CloseHandle(t);
+}
+
+uint32_t
+fd_kmt_faults(struct fd_kmt *k)
+{
+   return k && k->lost ? 1 : 0;
 }
 
 int

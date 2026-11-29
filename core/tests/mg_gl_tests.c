@@ -577,6 +577,186 @@ static void test_out_of_memory_said(void)
     CHECK(strstr(t_oom_line, "memory:") != NULL && strstr(t_oom_line, "; the context is the app's ") != NULL);
 }
 
+/* The core's log while test_device_lost listens: the loss said, the app ended for it, the refused calls counted, contexts let go of. */
+static int t_lost_said, t_lost_counts, t_lost_taken;
+static volatile i32 t_lost_ended;
+static char t_lost_line[1100], t_lost_end_line[900];
+static void listen_lost(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "egl: Mesa's graphics device is lost (")) {
+        t_lost_said++;
+        if (!t_lost_line[0]) mg_strlcpy(t_lost_line, line, sizeof(t_lost_line));
+    }
+    if (strstr(line, "after Mesa's device was lost, ")) {
+        mg_strlcpy(t_lost_end_line, line, sizeof(t_lost_end_line));
+        mg_atomic_add(&t_lost_ended, 1);
+    }
+    if (strstr(line, "of the app's refused since Mesa's device was lost")) t_lost_counts++;
+    if (strstr(line, "let go of, Mesa's device lost")) t_lost_taken++;
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
+/*
+ * Mesa's device lost (mg_egl.c, "a lost device"). Royal Revolt 2 on a Lumia 950 XL (0.1.0.826): the GPU hung on the game's
+ * first frame, the kernel reset Mesa's D3DKMT device, every submit after was refused (0xc01e0200) and kept what it used, and
+ * the game went on drawing into it at 55 frames a second, 100 MB more every 10 s, until the process had no addresses left;
+ * Mesa told it nothing. Here the lines Mesa wrote then are given as its standard error gives them: a refused submit of a
+ * device still active is no loss, nor are Mesa's own refused submits below three; the core's "device lost" line of a hung
+ * device is, said once. From then on the thread's next call lets its context go (the clear draws nothing), the app is told
+ * GL_UNKNOWN_CONTEXT_RESET, GL_CONTEXT_LOST once, EGL_CONTEXT_LOST at eglSwapBuffers and eglMakeCurrent -- the Java natives
+ * too, through EGLNative.error -- a new context is refused (EGL_BAD_ALLOC), and the app is ended a while later (no app runs
+ * here: it is said). Without the change the clear draws and every call goes on as before.
+ */
+static void test_device_lost(void)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef void *(*fn_pbuffer)(void *, void *, const int *);
+    typedef unsigned (*fn_make)(void *, void *, void *, void *);
+    typedef unsigned (*fn_two)(void *, void *);
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    fn_create create = (fn_create)mg_egl_resolve("eglCreateContext");
+    fn_pbuffer pbuffer = (fn_pbuffer)mg_egl_resolve("eglCreatePbufferSurface");
+    fn_make make = (fn_make)mg_egl_resolve("eglMakeCurrent");
+    fn_two destroy = (fn_two)mg_egl_resolve("eglDestroyContext"), destroy_surface = (fn_two)mg_egl_resolve("eglDestroySurface");
+    fn_two swap = (fn_two)mg_egl_resolve("eglSwapBuffers");
+    int (*egl_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    void *(*current)(void) = (void *(*)(void))mg_egl_resolve("eglGetCurrentContext");
+    u32 (*reset)(void) = (u32 (*)(void))mg_egl_resolve("glGetGraphicsResetStatusKHR");
+    u32 (*gl_error)(void) = (u32 (*)(void))mg_egl_resolve("glGetError");
+    void (*clear)(u32) = (void (*)(u32))mg_egl_resolve("glClear");
+    void (*clear_color)(float, float, float, float) = (void (*)(float, float, float, float))mg_egl_resolve("glClearColor");
+    static const int es3[] = { 0x3098, 3, 0x3038 }, size[] = { 0x3057, 8, 0x3056, 8, 0x3038 };
+    const char *lines_before[] = {
+        "fdkmt: device lost (0xc000000d): execution state 1 (GetDeviceState 0x00000000)",
+        "MESA: error: flush_submit_list:73: fd_kmt_submit failed: -5 (nr_cmds=1 nr_bos=6)",
+        "fdkmt: SubmitCommand(iova=0x23165000 len=552 priv=0) failed: 0xc000000d",
+    };
+    const char *eio = "MESA: error: flush_submit_list:73: fd_kmt_submit failed: -5 (nr_cmds=1 nr_bos=6)";
+    const u64 grace_was = mg_egl_lost_grace_ns;
+    mg_gl_standin_stats before, drawn, after;
+    void *d, *ctx, *pb, *cur = (void *)1, *fresh = (void *)1;
+    i64 jctx, jsurf, jfresh = 1;
+    u32 lost[7], status[2], gl_errors[2];
+    int e_swap = 0, e_make = 0, e_create = 0, je[4] = { 0, 0, 0, 0 }, tries;
+    unsigned swapped = 1, made = 1, released;
+    bool jswapped, jmade;
+    size_t i;
+    say("OpenGL ES: Mesa's device lost is found in what Mesa says, said once; the app's contexts are lost as on Android, nothing more is drawn, and the app is ended a while later");
+    CHECK(get_display && create && pbuffer && make && destroy && destroy_surface && swap && egl_error && current && reset && gl_error && clear && clear_color);
+    if (!get_display || !create || !pbuffer || !make || !destroy || !destroy_surface || !swap || !egl_error || !current || !reset || !gl_error || !clear
+        || !clear_color)
+        return;
+    d = get_display(NULL);
+    ctx = create(d, NULL, NULL, es3);
+    pb = pbuffer(d, NULL, size);
+    CHECK(ctx && pb && make(d, pb, pb, ctx));
+    jctx = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    jsurf = EGL("createSurface", "(II)J", 2, I(8), I(8)).j;
+    CHECK(jctx && jsurf);
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    t_lost_said = t_lost_ended = t_lost_counts = t_lost_taken = 0;
+    t_lost_line[0] = t_lost_end_line[0] = 0;
+    mg_log_set_sink(listen_lost, NULL);
+    mg_egl_lost_grace_ns = 200000000ull;
+    for (i = 0; i < MG_COUNT(lines_before); i++) mg_egl_mesa_said(lines_before[i]);
+    lost[0] = mg_egl_lost();
+    status[0] = reset();
+    clear_color(1, 0, 0, 1);
+    mg_gl_standin_stats_get(&before);
+    clear(0x4000);
+    mg_gl_standin_stats_get(&drawn);
+    /* The line the user's log of 0.1.0.826 has, twice. */
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0200): execution state 3 (GetDeviceState 0x00000000)");
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0200): execution state 3 (GetDeviceState 0x00000000)");
+    lost[1] = mg_egl_lost();
+    clear(0x4000);
+    mg_gl_standin_stats_get(&after);
+    cur = current();
+    status[1] = reset();
+    gl_errors[0] = gl_error();
+    gl_errors[1] = gl_error();
+    swapped = swap(d, pb);
+    e_swap = egl_error();
+    made = make(d, pb, pb, ctx);
+    e_make = egl_error();
+    fresh = create(d, NULL, NULL, es3);
+    e_create = egl_error();
+    released = make(d, NULL, NULL, NULL);
+    /* The app's Java (MeglerEGL over megler.EGLNative): the same answers, and why through EGLNative.error. */
+    jswapped = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
+    je[0] = EGL("error", "()I", 0).i;
+    je[1] = EGL("error", "()I", 0).i;
+    jmade = EGL("makeCurrent", "(JJ)Z", 2, J(jsurf), J(jctx)).z;
+    je[2] = EGL("error", "()I", 0).i;
+    jfresh = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    je[3] = EGL("error", "()I", 0).i;
+    for (tries = 0; tries < 300 && !t_lost_ended; tries++) mg_sleep_ns(10000000ull);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    mg_egl_lost_grace_ns = grace_was;
+    EGL("destroySurface", "(J)V", 1, J(jsurf));
+    EGL("destroyContext", "(J)V", 1, J(jctx));
+    if (fresh) destroy(d, fresh);
+    destroy(d, ctx);
+    destroy_surface(d, pb);
+    /* Forgotten as another OpenGL ES is given; then Mesa's own refused submits, the core saying nothing: the third is a loss. */
+    mg_egl_set_provider(mg_gl_standin);
+    lost[2] = mg_egl_lost();
+    mg_egl_mesa_said(eio);
+    mg_egl_mesa_said(eio);
+    lost[3] = mg_egl_lost();
+    mg_egl_mesa_said(eio);
+    lost[4] = mg_egl_lost();
+    mg_egl_set_provider(mg_gl_standin);
+    /* A core that found the device active through a refusal: Mesa's refused submits are no loss then; the core giving the
+       device up for good is. */
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0100): execution state 1 (GetDeviceState 0x00000000)");
+    for (i = 0; i < 3; i++) mg_egl_mesa_said(eio);
+    lost[5] = mg_egl_lost();
+    mg_egl_mesa_said("fdkmt: device lost for good (0xc01e0200): execution state 3; every submit is refused from now on");
+    lost[6] = mg_egl_lost();
+    mg_egl_set_provider(mg_gl_standin);
+    say("  lost 0x%x before, 0x%x after the line, 0x%x forgotten, 0x%x and 0x%x after Mesa's refused submits 2 and 3, 0x%x "
+        "and 0x%x where the core said the device was active and then lost for good; reset 0x%x, then 0x%x", (unsigned)lost[0],
+        (unsigned)lost[1], (unsigned)lost[2], (unsigned)lost[3], (unsigned)lost[4], (unsigned)lost[5], (unsigned)lost[6],
+        (unsigned)status[0], (unsigned)status[1]);
+    say("  clears (and dropped) %d -> %d -> %d; current %p; glGetError 0x%x 0x%x; swap %u (0x%x), make %u (0x%x), create %p "
+        "(0x%x), release %u", (int)(before.clears + before.dropped), (int)(drawn.clears + drawn.dropped),
+        (int)(after.clears + after.dropped), cur, (unsigned)gl_errors[0], (unsigned)gl_errors[1], swapped, (unsigned)e_swap, made,
+        (unsigned)e_make, fresh, (unsigned)e_create, released);
+    say("  Java: swap %d 0x%x 0x%x, make %d 0x%x, create %lld 0x%x; said %d, counts %d, let go %d, ended %d", (int)jswapped,
+        (unsigned)je[0], (unsigned)je[1], (int)jmade, (unsigned)je[2], (long long)jfresh, (unsigned)je[3], t_lost_said,
+        t_lost_counts, t_lost_taken, (int)t_lost_ended);
+    say("  %s", t_lost_line[0] ? t_lost_line : "(the loss not said)");
+    say("  %s", t_lost_end_line[0] ? t_lost_end_line : "(the end not said)");
+    CHECK_HEX(lost[0], 0);
+    CHECK_HEX(status[0], 0);
+    CHECK(drawn.clears + drawn.dropped == before.clears + before.dropped + 1);
+    CHECK_HEX(lost[1], 0xC01E0200u);
+    CHECK(t_lost_said == 1);
+    CHECK(strstr(t_lost_line, "(a submit of Mesa's refused: 0xc01e0200, the device hung)") != NULL && strstr(t_lost_line, "memory:") != NULL);
+    CHECK(after.clears + after.dropped == drawn.clears + drawn.dropped && cur == NULL && t_lost_taken >= 1);
+    CHECK_HEX(status[1], 0x8255);
+    CHECK_HEX(gl_errors[0], 0x0507);
+    CHECK_HEX(gl_errors[1], 0);
+    CHECK(swapped == 0 && made == 0 && fresh == NULL && released == 1);
+    CHECK_HEX((u32)e_swap, 0x300E);
+    CHECK_HEX((u32)e_make, 0x300E);
+    CHECK_HEX((u32)e_create, 0x3003);
+    CHECK(!jswapped && !jmade && jfresh == 0);
+    CHECK_HEX((u32)je[0], 0x300E);
+    CHECK_HEX((u32)je[1], 0);
+    CHECK_HEX((u32)je[2], 0x300E);
+    CHECK_HEX((u32)je[3], 0x3003);
+    CHECK(t_lost_counts >= 2);
+    CHECK(t_lost_ended == 1 && strstr(t_lost_end_line, "is ended") != NULL && strstr(t_lost_end_line, "(no app runs here: nothing to end)") != NULL);
+    CHECK_HEX(lost[2], 0);
+    CHECK_HEX(lost[3], 0);
+    CHECK_HEX(lost[4], 1);
+    CHECK_HEX(lost[5], 0);
+    CHECK_HEX(lost[6], 0xC01E0200u);
+}
+
 /*
  * OpenGL ES 1 as ANGLE makes it: only for a context made with a configuration, where every other version is made without one
  * here (EGL_KHR_no_config_context). The stand-in makes version 1 so when asked to. A version-1 context -- asked for with no
@@ -2661,6 +2841,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_context_versions();
     test_reset_said();
     test_out_of_memory_said();
+    test_device_lost();
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();

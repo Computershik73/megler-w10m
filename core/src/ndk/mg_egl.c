@@ -40,6 +40,7 @@ static int g_no_config = -1;
 static const u8 *(*h_get_string)(u32 name);
 static void kept_forget(void);
 static void reset_status_forget(void);
+static void lost_forget(void);
 
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
@@ -48,6 +49,7 @@ void mg_egl_set_provider(void *(*resolve)(const char *name))
     h_get_string = NULL;
     kept_forget();
     reset_status_forget();
+    lost_forget();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -220,8 +222,10 @@ static bool mesa_load(char *why, size_t size)
      */
     diag = mg_flag("mesa-diag");
     if (diag) {
-        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir());
-        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log) in %s", megler_data_dir());
+        /* (And a hung GPU's command buffers, the core's dump_hang, there too: fdkmt_hang_<n>.bin, which the log copies take.) */
+        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir())
+                   && mg_host_setenv("FDKMT_DUMP_HANG", "1");
+        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log, a hung GPU's fdkmt_hang_<n>.bin) in %s", megler_data_dir());
         else mg_warn("egl: the flag mesa-diag: Mesa's diagnosis could not be asked for (the process's environment refused it)");
     }
     /*
@@ -271,6 +275,8 @@ static bool mesa_load(char *why, size_t size)
      * the phone (FD_MESA_DEBUG, FD_D3DKMT_GMEM, FDKMT_DEBUG, FD_MAX_BATCH_DRAWS...; drivers/mesa-arm32/README.md).
      */
     mg_flags_each("mesa-env-", mesa_env, NULL);
+    /* (And each of those lines read for a device lost: "a lost device", below.) */
+    mg_host_stderr_watch(mg_egl_mesa_said);
     caught = mg_host_stderr_to_log_begin("mesa: ");
     if (local) {
         /* (The driver first, by its path: the other two import it by name, which is then the one loaded.) */
@@ -1209,6 +1215,149 @@ static void refused_state(EGLint e)
     mg_warn("egl: as it was refused, %s", text);
 }
 
+/* ------------------------------------------------------------ a lost device
+ *
+ * Mesa's freedreno (mesa_load) draws through one D3DKMT device a process, its D3DKMT core's (drivers/mesa-arm32/src/src/
+ * fdkmt). When the kernel resets it -- the GPU hung on a submit, or faulted -- every submit after is refused, and Mesa knows
+ * nothing of it: its GL goes on, its fences of the refused submits never pass, so nothing those submits used is ever free
+ * for use again, and each frame takes new memory. Royal Revolt 2 on a Lumia 950 XL's Adreno 430 (0.1.0.826): the GPU hung
+ * on the game's first frame, the kernel reset the device 2.6 s later, and the game went on at 55 frames a second into it,
+ * every submit refused, the process 100 MB larger every 10 s -- 4 MB heap blocks of Mesa's, 240 of them -- until it had no
+ * addresses left. Mesa says nothing to the app either: its d3dkmt backend counts no faults (glGetGraphicsResetStatus says
+ * none).
+ *
+ * So what Mesa writes on its standard error is watched (mesa_load, mg_host_stderr_watch): the core's line "device lost"
+ * (Megler's, at the first refused submit, with the device's execution state), a SubmitCommand it says the kernel refused with
+ * the device gone, or -- the core saying neither -- Mesa's own "fd_kmt_submit failed: -5" three times. From then on the app's
+ * contexts are lost, as Android's are after a reset of the graphics processor: eglSwapBuffers and eglMakeCurrent of a
+ * context say EGL_CONTEXT_LOST, glGetGraphicsResetStatus GL_UNKNOWN_CONTEXT_RESET, and a thread's context is let go of at
+ * its next call of EGL's or OpenGL ES's (turn_begin), so that its calls go nowhere -- Mesa's functions with no context do
+ * nothing -- and nothing more is submitted; glGetError says GL_CONTEXT_LOST once to such a thread. A new context would draw
+ * into the same device (Mesa has no other to make: its screen is the process's), so it is refused (EGL_BAD_ALLOC), and the
+ * app, which cannot draw again, is ended mg_egl_lost_grace_ns later with the reason, unless it has ended itself (a
+ * GLSurfaceView's thread throws as Android's does when its context cannot be made again: mg_java_gl.c).
+ */
+static volatile i32 g_lost;             /* the NTSTATUS that told of it, or 1; 0 while nothing is lost */
+static volatile i32 g_lost_state = -1;  /* the device's execution state then (D3DKMT_DEVICEEXECUTION_*), -1 not said */
+static volatile i32 g_lost_eio;         /* Mesa's refused submits seen, where the core said nothing more */
+static volatile i32 g_lost_core_said;   /* the core said what the kernel said of a refused submit: its word goes */
+static volatile i32 g_lost_refused;     /* calls of the app's refused since */
+static volatile i32 g_lost_gen;         /* counted up as a loss is forgotten (mg_egl_set_provider): an older end is not done */
+static char g_lost_why[200];
+static MG_THREAD_LOCAL bool t_lost_error; /* glGetError owes this thread GL_CONTEXT_LOST: its context was let go of for the loss */
+u64 mg_egl_lost_grace_ns = 10000000000ull;
+
+u32 mg_egl_lost(void) { return (u32)g_lost; }
+
+static const char *execution_state_text(int state)
+{
+    switch (state) {
+    case 1: return "active";
+    case 2: return "reset";
+    case 3: return "hung";
+    case 4: return "stopped";
+    case 5: return "out of memory";
+    case 6: return "a DMA fault";
+    case 7: return "a page fault in its DMA";
+    default: return "its state not said";
+    }
+}
+
+/* The number in hexadecimal after `key` in `line`; false where there is none. */
+static bool hex_after(const char *line, const char *key, u32 *out)
+{
+    const char *p = strstr(line, key);
+    char *end;
+    unsigned long v;
+    if (!p) return false;
+    p += strlen(key);
+    v = strtoul(p, &end, 16);
+    if (end == p) return false;
+    *out = (u32)v;
+    return true;
+}
+
+/* The app ended once the loss has been a while: whatever it does, nothing more is drawn in this process. */
+static MG_HOSTCB void lost_end_main(void *arg)
+{
+    const i32 gen = (i32)(mg_addr)arg;
+    char why[400];
+    mg_sleep_ns(mg_egl_lost_grace_ns);
+    if (g_lost_gen != gen || !g_lost) return;
+    snprintf(why, sizeof(why), "Mesa's graphics device was lost (%s) and nothing more can be drawn with it in this process: the app was told "
+             "(EGL_CONTEXT_LOST) and is ended. With its Graphics setting on ANGLE it draws through Direct3D instead.", g_lost_why);
+    mg_warn("egl: %.1f s after Mesa's device was lost, %d call%s of the app's refused since: %s%s", (double)mg_egl_lost_grace_ns / 1e9,
+            (int)g_lost_refused, g_lost_refused == 1 ? "" : "s", why, mg_run_active() ? "" : " (no app runs here: nothing to end)");
+    mg_run_stop_because(why);
+}
+
+static void lost_found(u32 status, int state, const char *how)
+{
+    char text[320];
+    if (mg_atomic_cas(&g_lost, 0, (i32)(status ? status : 1u)) != 0) return;
+    g_lost_state = state;
+    if (state >= 0) snprintf(g_lost_why, sizeof(g_lost_why), "%s: 0x%08x, the device %s", how, (unsigned)status, execution_state_text(state));
+    else if (status) snprintf(g_lost_why, sizeof(g_lost_why), "%s: 0x%08x", how, (unsigned)status);
+    else snprintf(g_lost_why, sizeof(g_lost_why), "%s", how);
+    state_text(text, sizeof(text));
+    mg_warn("egl: Mesa's graphics device is lost (%s): nothing it submits runs, and what a refused submit used is never free again. "
+            "The app's contexts are lost, as on Android after a GPU reset: EGL_CONTEXT_LOST at the next eglSwapBuffers or eglMakeCurrent, "
+            "GL_UNKNOWN_CONTEXT_RESET from glGetGraphicsResetStatus; a thread's context is let go of at its next call, a new one is "
+            "refused (Mesa has no other device in this process), and the app is ended in %.0f s unless it ends itself; %s", g_lost_why,
+            (double)mg_egl_lost_grace_ns / 1e9, text);
+    {
+        mg_thread *t = mg_thread_start(lost_end_main, (void *)(mg_addr)g_lost_gen, 256 * 1024, "graphics-lost");
+        if (t) mg_thread_detach(t);
+        else mg_warn("egl: no thread to end the app with Mesa's device lost: it runs on, drawing nothing");
+    }
+}
+
+void mg_egl_mesa_said(const char *line)
+{
+    const char *at;
+    u32 status = 0;
+    if (!line || g_lost) return;
+    /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
+       core (megler-0031's side) gives the device up. */
+    if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
+        const char *st = strstr(line, "execution state ");
+        const int state = st ? atoi(st + 16) : -1;
+        g_lost_core_said = 1;
+        /* (Active: the submit was refused for something else, and the device runs on.) */
+        if (state != 1) lost_found(status, state, "a submit of Mesa's refused");
+        return;
+    }
+    if (strstr(line, "fdkmt: ") && strstr(line, "SubmitCommand(") && hex_after(line, ") failed: ", &status)) {
+        g_lost_core_said = 1;
+        /* STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE, STATUS_DEVICE_REMOVED. */
+        if (status == 0xC01E0200u || status == 0xC00002B6u) lost_found(status, -1, "a submit of Mesa's refused");
+        return;
+    }
+    /* (Only where the core says nothing of its refused submits -- LV's own, without Megler's report: a refusal the core
+       found the device active through, out of memory say, is no loss.) */
+    if (strstr(line, "fd_kmt_submit failed: -5") && !g_lost_core_said && mg_atomic_add(&g_lost_eio, 1) == 3)
+        lost_found(0, -1, "Mesa's submits refused three times (EIO)");
+}
+
+void mg_egl_lost_refused(const char *what)
+{
+    const i32 n = mg_atomic_add(&g_lost_refused, 1);
+    if (n == 1 || n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000)
+        mg_warn("egl: %d call%s of the app's refused since Mesa's device was lost (the last: %s)", (int)n, n == 1 ? "" : "s", what);
+}
+
+static void lost_forget(void)
+{
+    mg_atomic_add(&g_lost_gen, 1);
+    g_lost_state = -1;
+    g_lost_eio = 0;
+    g_lost_core_said = 0;
+    g_lost_refused = 0;
+    g_lost_why[0] = 0;
+    t_lost_error = false;
+    mg_atomic_xchg(&g_lost, 0);
+}
+
 /*
  * glGetGraphicsResetStatus (and its EXT and KHR names): the first times a context of the app's says it was reset, with what
  * there was then, as for a refused call above; and how many times it has been said, now and then. ANGLE says so for a
@@ -1240,17 +1389,20 @@ static u32 reset_said(u32 status)
         state_text(text, sizeof(text));
         live_said(which, sizeof(which));
         mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s; %s", (unsigned)status,
-                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
-                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text, which);
+                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 && g_lost ? "unknown: Mesa's device was lost, which "
+                "its driver does not count" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or a GL_OUT_OF_MEMORY of a "
+                "context lost on a reset" : "?", text, which);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
         live_said(which, sizeof(which));
         mg_warn("gl: contexts of the app's have said %d times that they were reset (the last: %s)", (int)n, which);
     }
     return status;
 }
-static u32 w_reset_status0(void) { return reset_said(h_reset_status[0]()); }
-static u32 w_reset_status1(void) { return reset_said(h_reset_status[1]()); }
-static u32 w_reset_status2(void) { return reset_said(h_reset_status[2]()); }
+/* (With Mesa's device lost a reset is said where Mesa says none: its d3dkmt backend counts no faults. "a lost device", above.) */
+static u32 reset_or_lost(u32 status) { return !status && g_lost ? 0x8255u : status; }
+static u32 w_reset_status0(void) { return reset_said(reset_or_lost(h_reset_status[0]())); }
+static u32 w_reset_status1(void) { return reset_said(reset_or_lost(h_reset_status[1]())); }
+static u32 w_reset_status2(void) { return reset_said(reset_or_lost(h_reset_status[2]())); }
 static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
 
 /*
@@ -1267,6 +1419,11 @@ static u32 w_get_error(void)
     char text[320], which[160];
     u32 e = h_get_error();
     i32 n;
+    /* (A thread whose context was let go of for a lost device is told so once: "a lost device", above.) */
+    if (!e && t_lost_error) {
+        t_lost_error = false;
+        return 0x0507;                   /* GL_CONTEXT_LOST */
+    }
     if (e != 0x0505) return e;           /* GL_OUT_OF_MEMORY */
     n = mg_atomic_add(&said, 1);
     if (n <= 3) {
@@ -1858,6 +2015,12 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
     EGLint es2[32];
     mg_trace("eglCreateContext(share %p)", (void *)share);
     if (!real) return NULL;
+    if (g_lost) {
+        /* (It would draw into the same lost device: Mesa makes no other in this process. "a lost device".) */
+        g_error = EGL_BAD_ALLOC;
+        mg_egl_lost_refused("eglCreateContext: EGL_BAD_ALLOC, no device to draw into");
+        return NULL;
+    }
     if (g_no_config < 0) {
         fn_query_string qs = A(fn_query_string, "eglQueryString");
         const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
@@ -2520,11 +2683,24 @@ static void turn_lock(gl_turn *g, turn_thread *t)
     }
 }
 
+static void turn_take(turn_thread *t);
+static bool lost_take_current(EGLDisplay d);
+
+/*
+ * The outermost call of a thread's in its display's turn; with Mesa's device lost ("a lost device", above), the thread's
+ * context let go of first, so that the call goes nowhere and no thread goes on submitting into the device.
+ */
 static void turn_begin(void)
 {
     turn_thread *t = &t_turn;
-    gl_turn *g;
     if (t->depth++) return;
+    turn_take(t);
+    if (g_lost && t->ctx) lost_take_current(NULL);
+}
+
+static void turn_take(turn_thread *t)
+{
+    gl_turn *g;
     g = turn_of(t->dpy);
     if (t->lent == g) {
         /* A job for a thread that holds this display's turn and waits for the job: in that turn. */
@@ -3075,6 +3251,44 @@ static const u8 *w_get_string(u32 name)
 
 static void kept_sweep(void);
 
+/*
+ * The calling thread's context let go of for a lost device ("a lost device", above): Mesa's eglMakeCurrent of nothing, and
+ * the layer's own record of what the thread has current. Its calls go nowhere from then on. In the thread's turn.
+ */
+static bool lost_take_current(EGLDisplay d)
+{
+    static volatile i32 said;
+    fn_make_current real = A(fn_make_current, "eglMakeCurrent");
+    turn_thread *t = &t_turn;
+    surface *was_draw = t_draw, *was_read = t_read;
+    EGLContext ctx = t->ctx;
+    i32 n;
+    if (!ctx || !real) return false;
+    if (!d) d = t->dpy;
+    if (!real(d, NULL, NULL, NULL)) {
+        if (mg_atomic_add(&said, 1) <= 3) mg_warn("egl: a thread's context could not be let go of with Mesa's device lost: it goes on submitting");
+        return false;
+    }
+    t_draw = t_read = NULL;
+    surface_let_go(was_draw);
+    surface_let_go(was_read);
+    turn_bound(d, NULL, NULL, NULL);
+    t_lost_error = true;
+    n = mg_atomic_add(&said, 1);
+    if (n <= 5) mg_info("egl: thread %u's context %p let go of, Mesa's device lost: its calls go nowhere from now on", (unsigned)mg_thread_self_id(), ctx);
+    return true;
+}
+
+bool mg_egl_lost_take_current(void)
+{
+    if (!g_lost || !t_turn.ctx) return false;
+    /* (turn_begin lets go of it itself when this is the thread's outermost call.) */
+    turn_begin();
+    if (t_turn.ctx) lost_take_current(NULL);
+    turn_end();
+    return !t_turn.ctx;
+}
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
@@ -3083,6 +3297,13 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
     EGLSurface real_draw = wd ? window_real(wd, NULL, NULL) : draw, real_read = wr ? window_real(wr, NULL, NULL) : read;
     EGLBoolean ok;
     if (!real) return 0;
+    if (g_lost && ctx) {
+        /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */
+        mg_egl_lost_take_current();
+        g_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglMakeCurrent of a context: EGL_CONTEXT_LOST");
+        return 0;
+    }
     turn_begin();
     turn_before(d, ctx);
     ok = real(d, real_draw, real_read, ctx);
@@ -3369,6 +3590,13 @@ static EGLBoolean g_eglSwapBuffers(EGLDisplay d, EGLSurface handle)
 {
     surface *w = window_surface(handle), *s;
     mg_trace("eglSwapBuffers(%p)", (void *)handle);
+    if (g_lost) {
+        /* Nothing flushed or shown: the context is lost with Mesa's device, and let go of ("a lost device"). */
+        mg_egl_lost_take_current();
+        g_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglSwapBuffers: EGL_CONTEXT_LOST");
+        return 0;
+    }
     if (w) return window_swap(d, w);
     s = surface_of(handle);
     if (!s) {

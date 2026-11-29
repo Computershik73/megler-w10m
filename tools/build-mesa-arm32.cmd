@@ -12,9 +12,11 @@ rem    author committed them: the result is that project's own commit f15763f7 (
 rem    tree (else no build) and by its hash. Then Megler's own patches, megler-*.patch beside them (megler-0025: Mesa's
 rem    crash handlers and its log files only when asked for; megler-0026: a BO the backend cannot allocate is asked for
 rem    once more with the BO caches emptied; megler-0027: a texture shared from another device is read through a staging
-rem    copy; megler-0028: a shared pbuffer's texture has rows to spare, its height rounded up to 32), and the tree they
-rem    make checked. (megler-0029, the shader cache on Windows, gave way to the project's own, 0037 and 0047.) Mesa names
-rem    the commit it is built from in its version string: "Mesa 26.2.7 (git-<the last patch's commit>)".
+rem    copy; megler-0028: a shared pbuffer's texture has rows to spare, its height rounded up to 32; megler-0030: a4xx
+rem    takes a 64-byte pitch for imported linear resources; megler-0031: a lost device is a reset Mesa reports, and a
+rem    refused submit lets go of what it used), and the tree they make checked. (megler-0029, the shader cache on Windows,
+rem    gave way to the project's own, 0037 and 0047.) Mesa names the commit it is built from in its version string:
+rem    "Mesa 26.2.7 (git-<the last patch's commit>)".
 rem 2. The core: fd_kmt.c, gpu_table.c and kmd_qcom.c into <work>\build\fdkmt\fd_kmt.lib with clang-cl. Its D3DKMT
 rem    declarations are SDK 10.0.19041's d3dkmthk.h and the two headers that includes, copied out alone (SDK 10.0.16299,
 rem    which the rest is built with, has none for an app).
@@ -56,7 +58,7 @@ set MESA_TAG=mesa-26.2.7
 set MESA_BASE=b69adc2adfbfe3eb985bd66cd06c61ca719ae9ae
 set MESA_HEAD=f15763f75e8f73b50d98de59a7a63007b841e701
 set MESA_TREE=473c97e659c9865daadedbcbd1f03ee0a7a93a19
-set MEGLER_TREE=826e3436cfd7c67bd38dd400fa02cc0ccfbb3bec
+set MEGLER_TREE=f7483c225ca7c327e74b1e1051e24df638651d72
 set FLEXBISON_URL=https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip
 set FLEXBISON_SHA256=8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135
 set PYTHON_MODULES=meson==1.12.1 ninja==1.13.2 mako==1.4.3 pyyaml==6.0.3 packaging==26.1
