@@ -271,6 +271,135 @@ static void test_lock_holders(void)
 }
 
 /*
+ * The threads the host started, as the processor's profile sees them (run/mg_cpu.c): each in mg_thread_each by its name, a
+ * thread in one of the layer's waits said to wait (a condition, a sleep, a lock another thread holds) and one that spins not,
+ * a thread's time in user mode and in the kernel, its cycles growing only while it runs, and a thread gone from the list once
+ * it has ended, its last time said by the leave hook as it went.
+ */
+typedef struct tl_probe {
+    mg_lock lock;
+    mg_cond cond;
+    volatile i32 stop, phase;
+} tl_probe;
+
+static MG_HOSTCB void tl_waiter(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    mg_lock_acquire(&p->lock);
+    while (!p->stop) mg_cond_wait(&p->cond, &p->lock);
+    mg_lock_release(&p->lock);
+}
+
+static MG_HOSTCB void tl_spinner(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    volatile u32 n = 0;
+    while (!p->stop) n++;
+    (void)n;
+}
+
+static MG_HOSTCB void tl_sleeper(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    while (!p->stop) mg_sleep_ns(1000000ull);
+}
+
+/* Waits for the lock its maker holds: a wait too. */
+static MG_HOSTCB void tl_locker(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    mg_atomic_xchg(&p->phase, 1);
+    mg_lock_acquire(&p->lock);
+    mg_lock_release(&p->lock);
+}
+
+typedef struct tl_seen {
+    const char *names[4];
+    int found[4], waiting[4];
+} tl_seen;
+
+static MG_HOSTCB void tl_look(mg_thread *t, void *user)
+{
+    tl_seen *s = (tl_seen *)user;
+    int i;
+    for (i = 0; i < 4; i++)
+        if (!strcmp(mg_thread_name(t), s->names[i])) {
+            s->found[i]++;
+            s->waiting[i] += mg_thread_waiting(t) ? 1 : 0;
+        }
+}
+
+static volatile i32 g_tl_left;
+static MG_HOSTCB void tl_left(mg_thread *t)
+{
+    if (!strcmp(mg_thread_name(t), "list-spinner")) mg_atomic_add(&g_tl_left, 1);
+}
+
+static void test_thread_list(void)
+{
+    tl_probe p;
+    tl_seen s;
+    mg_thread *w, *sp, *sl, *lk;
+    u64 c0, c1, user = 0, kernel = 0;
+    int i;
+    say("the host's threads as the processor's profile sees them: listed, waiting or not, their cycles");
+    memset(&p, 0, sizeof(p));
+    mg_lock_init(&p.lock);
+    mg_cond_init(&p.cond);
+    mg_thread_set_leave_hook(tl_left);
+    w = mg_thread_start(tl_waiter, &p, 64u * 1024u, "list-waiter");
+    sp = mg_thread_start(tl_spinner, &p, 64u * 1024u, "list-spinner");
+    sl = mg_thread_start(tl_sleeper, &p, 64u * 1024u, "list-sleeper");
+    CHECK(w && sp && sl);
+    mg_sleep_ns(200000000ull);
+    /* The lock held here, a fourth thread waits for it. */
+    mg_lock_acquire(&p.lock);
+    lk = mg_thread_start(tl_locker, &p, 64u * 1024u, "list-locker");
+    while (lk && !p.phase) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(100000000ull);
+    memset(&s, 0, sizeof(s));
+    s.names[0] = "list-waiter";
+    s.names[1] = "list-spinner";
+    s.names[2] = "list-sleeper";
+    s.names[3] = "list-locker";
+    /* Looked at ten times: the waiters wait every time but at a moment's wake, the spinner never does. */
+    for (i = 0; i < 10; i++) {
+        mg_thread_each(tl_look, &s);
+        mg_sleep_ns(10000000ull);
+    }
+    mg_lock_release(&p.lock);
+    say("  ten looks: the waiter listed %d times and waiting %d, the spinner %d and %d, the sleeper %d and %d, the one waiting for a lock %d and %d",
+        s.found[0], s.waiting[0], s.found[1], s.waiting[1], s.found[2], s.waiting[2], s.found[3], s.waiting[3]);
+    CHECK(s.found[0] == 10 && s.found[1] == 10 && s.found[2] == 10 && s.found[3] == 10);
+    CHECK(s.waiting[0] >= 9 && s.waiting[1] == 0 && s.waiting[2] >= 8 && s.waiting[3] >= 9);
+    /* The spinner's cycles grow and its time is user time; the waiter's do not grow. */
+    c0 = sp ? mg_thread_cycles(sp) : 0;
+    mg_sleep_ns(50000000ull);
+    c1 = sp ? mg_thread_cycles(sp) : 0;
+    CHECK(c1 > c0);
+    c0 = w ? mg_thread_cycles(w) : 0;
+    mg_sleep_ns(50000000ull);
+    c1 = w ? mg_thread_cycles(w) : 0;
+    CHECK(c1 == c0);
+    if (sp) mg_thread_cpu_parts(sp, &user, &kernel);
+    say("  the spinner: %.2f s of user time, %.2f s in the kernel", (double)user / 1e9, (double)kernel / 1e9);
+    CHECK(user > 100000000ull);
+    /* Ended: gone from the list, its leave hook called once. */
+    mg_atomic_xchg(&p.stop, 1);
+    mg_lock_acquire(&p.lock);
+    mg_cond_broadcast(&p.cond);
+    mg_lock_release(&p.lock);
+    if (w) mg_thread_join(w);
+    if (sp) mg_thread_join(sp);
+    if (sl) mg_thread_join(sl);
+    if (lk) mg_thread_join(lk);
+    memset(&s.found, 0, sizeof(s.found));
+    mg_thread_each(tl_look, &s);
+    CHECK(s.found[0] == 0 && s.found[1] == 0 && s.found[2] == 0 && s.found[3] == 0 && g_tl_left == 1);
+    mg_thread_set_leave_hook(NULL);
+}
+
+/*
  * The log's sink is called past the log's lock (mg_base.c): a sink that stands -- the shell's, writing a fault's report to
  * its file line by line on a phone's busy flash -- holds up no other thread's line. Under the lock Tuya Smart's main
  * thread waited in mg_logv while a fault's report wrote its trace lines (0.1.0.671).
@@ -10220,6 +10349,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     mg_path_mkdirs(scratch);
     test_host(scratch);
     test_lock_holders();
+    test_thread_list();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
     test_fd_links(scratch);

@@ -3507,6 +3507,40 @@ static int run_demos(void)
         CHECK(find_line("java: frames ", 0) >= 0 && find_line("java: frames ", 0) < meter);
         if (meter >= 0) say("  %s", line_at(meter));
     }
+    if (!getenv("MEGLER_CPU") || strcmp(getenv("MEGLER_CPU"), "off") != 0) {
+        /*
+         * The processor's profile (run/mg_cpu.c): at the first frame the startup's lines, its steps from the runtime's start to
+         * the first activity and the split of its time; at the end the whole run's, its shares of the process's time adding up
+         * to all of it, bytecode's among them (under qemu the stand-in's drawing takes most), and a line of what bytecode was
+         * sampled most. Each line whole: the log holds 1024 bytes a line. (Not with the profile turned off, MEGLER_CPU=off: the
+         * demos app run so to compare its times with the profile's.)
+         */
+        static const char *const parts[] = { "bytecode ", "runtime ", "collector ", "JIT ", "libraries ", "Megler ", "drawing ", "graphics ",
+                                             "Windows ", "no module ", "not seen ", "not sampled ", "other threads ", "profile " };
+        int start = find_line("cpu: startup: the first frame ", 0), whole = find_line("cpu: the whole run, ", 0);
+        const char *s = line_at(start), *w = line_at(whole);
+        double sum = 0, bytecode = 0;
+        size_t i;
+        CHECK(start >= 0 && strstr(s, "the runtime ") && strstr(s, "AppRunner.run ") && strstr(s, "onCreate ") && strstr(s, "the first activity ") &&
+              strstr(s, "classes linked") && strlen(s) < 1000);
+        CHECK(find_line("cpu: startup's time, the process ", 0) >= 0);
+        CHECK(whole >= 0);
+        for (i = 0; i < MG_COUNT(parts) && whole >= 0; i++) {
+            /* (Each top-level part as "<name><share>%", after the line's colon.) */
+            const char *at = strstr(strchr(w + 5, ':'), parts[i]);
+            /* (The name as a whole word: "JIT " not inside another.) */
+            while (at && at[-1] != ' ' && at[-1] != '(') at = strstr(at + 1, parts[i]);
+            double v = -1;
+            if (at && sscanf(at + strlen(parts[i]), "%lf%%", &v) == 1) sum += v;
+            else CHECK(!"a part of the whole run's line");
+            if (i == 0) bytecode = v;
+        }
+        say("  the whole run's parts add up to %.1f%% of the process's time, bytecode %.1f%%", sum, bytecode);
+        CHECK(sum > 90.0 && sum < 115.0 && bytecode > 0.5 && strlen(w) < 1000);
+        CHECK(find_line("cpu: bytecode, ", 0) >= 0);
+        if (start >= 0) say("  %s", s);
+        if (whole >= 0) say("  %s", w);
+    }
     say_app_lines("/DemoTest: ");
     return g_failed;
 }
