@@ -2797,7 +2797,8 @@ static int run_hello(void)
         say("  the JIT: %u methods compiled, %u taken from its caches (%u of the framework's, %u of the app's)%s%s", (unsigned)compiled,
             (unsigned)(framework + app), (unsigned)framework, (unsigned)app, first >= 0 ? "; " : "", first >= 0 ? strstr(line_at(first), "jit: ") : "");
         CHECK(first >= 0);
-        if (compiled) CHECK(find_line("jit: its caches written (as the app ended)", 0) >= 0);
+        /* (Written as it ended, or before: as it went to the background, when nothing was compiled after that.) */
+        if (compiled) CHECK(find_line("jit: its caches written (", 0) >= 0);
         if (again) {
             CHECK(find_line("jit: the framework's cache ", 0) >= 0 && find_line(" DEX files, written ", 0) >= 0);
             CHECK(framework + app > 0);
