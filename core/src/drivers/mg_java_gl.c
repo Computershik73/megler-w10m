@@ -554,6 +554,7 @@ typedef struct gl_surf {
     EGLSurface handle;
     EGLConfig config;                  /* what it was made with */
     int width, height;
+    int content_w, content_h;          /* the part the app draws in, from the bottom left (ANativeWindow_setBuffersGeometry); 0: all */
     struct layer *layer;               /* the view it is shown at; NULL for a pbuffer of the app's own */
     u8 *pixels;                        /* where a frame is read back to, rows bottom first */
     size_t pixels_size;
@@ -1571,6 +1572,21 @@ static bool ring_make(gl_surf *s)
 }
 
 /*
+ * The part of the surface the app draws in (mg_java_gl_window_content: what ANativeWindow_setBuffersGeometry asked for, at
+ * the bottom left of a surface that keeps the view's size), told to the shell before each frame (megler_gfx_host.
+ * gl_content; 0, 0: the whole), which shows that part scaled to the view. gl_frame keeps saying the surface's own size:
+ * the shell finds the frame in Mesa's texture by it, which has rows to spare (drivers/mesa-arm32, megler-0028).
+ */
+static void tell_content(gl_surf *s, layer *l)
+{
+    int w = s->content_w > 0 && s->content_w <= s->width ? s->content_w : 0;
+    int h = s->content_h > 0 && s->content_h <= s->height ? s->content_h : 0;
+    if (!g_shell->gl_content) return;
+    if (!w || !h || (w == s->width && h == s->height)) w = h = 0;
+    g_shell->gl_content(g_shell->user, layer_index(l), w, h);
+}
+
+/*
  * A swap of a ring's surface: the frame just drawn fenced; the one before handed to the shell once its fence has passed (it
  * has, as a rule: a frame's time ago); the app's context made current on the next pbuffer. One frame later on the screen
  * than a swap that finishes, and none of the waiting.
@@ -1597,6 +1613,7 @@ static bool ring_frame(gl_surf *s, gl_ctx *x, layer *l, bool *shown, u64 *finish
         mg_lock_release(&g_window_lock);
         if (active) {
             paused = mg_egl_turn_pause();
+            tell_content(s, l);
             taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->ring_share[prev], s->width, s->height);
             mg_egl_turn_resume(paused);
         }
@@ -1641,6 +1658,7 @@ static bool shell_frame(gl_surf *s, layer *l, bool *shown, u64 *finished)
     if (s->mutex) mg_egl_keyed_mutex(s->mutex, false);
     /* (Not in the display's turn: the shell copies on its own device, and may wait for the screen meanwhile.) */
     paused = mg_egl_turn_pause();
+    tell_content(s, l);
     taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->share, s->width, s->height);
     mg_egl_turn_resume(paused);
     /* (And ANGLE made to bind the surface to its device again, which Direct3D unbound with the mutex: mg_egl_keyed_mutex_back.) */
@@ -2005,6 +2023,14 @@ static bool texture_frame(gl_surf *s, int id)
     s->share = share.handle;
     s->mutex = share.mutex;
     return taken;
+}
+
+void mg_java_gl_window_content(void *surface, int width, int height)
+{
+    native_surf *n = (native_surf *)surface;
+    if (!n || !n->s) return;
+    n->s->content_w = width;
+    n->s->content_h = height;
 }
 
 void mg_java_gl_window_swap(void *surface, int width, int height) { (void)mg_java_gl_window_swap_texture(surface, width, height, 0); }

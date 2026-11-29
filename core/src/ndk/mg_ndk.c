@@ -37,6 +37,14 @@ void mg_nwindow_buffer_size(const mg_nwindow *w, int *width, int *height)
     *height = w->buffer_height > 0 ? w->buffer_height : sh;
 }
 
+void mg_nwindow_surface_size(const mg_nwindow *w, int *width, int *height)
+{
+    int sw = w->width, sh = w->height;
+    if (w->ops && w->ops->size) w->ops->size(w, &sw, &sh);
+    *width = sw;
+    *height = sh;
+}
+
 bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->valid || w->ops->valid(w)); }
 
 /* What Android's window answers once its surface has gone (status_t NO_INIT, -ENODEV): every question and every change refused. */

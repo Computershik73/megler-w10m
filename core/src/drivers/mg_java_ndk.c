@@ -268,7 +268,20 @@ static void *vw_egl_create(mg_nwindow *b, void *const *configs, int count)
         mg_note_once("java: an EGL surface was asked for on a window locked for drawing in software: refused, as on Android");
         return NULL;
     }
-    mg_nwindow_buffer_size(b, &width, &height);
+    /*
+     * An EGL surface on a view's window renders at the view's own size, not at what ANativeWindow_setBuffersGeometry asked
+     * for: Asphalt 9 asks 1198x674 for a 1280x720 view, and Mesa's freedreno hangs the GPU drawing into a shared texture of
+     * a size like that (960x540 and 1088x612, where the view and the surface agree, run). Software buffers (ANativeWindow_lock)
+     * still have the asked size.
+     */
+    mg_nwindow_surface_size(b, &width, &height);
+    {
+        int bw, bh;
+        mg_nwindow_buffer_size(b, &bw, &bh);
+        if (bw != width || bh != height)
+            mg_info("java: an EGL surface on a %dx%d view's window: made %dx%d, the view's size, not the %dx%d the app asked for "
+                    "(ANativeWindow_setBuffersGeometry)", width, height, width, height, bw, bh);
+    }
     gl = mg_java_gl_window_surface(w->view, width, height, configs, count);
     if (!gl) return NULL;
     s = (view_surface *)mg_alloc(sizeof(*s));
@@ -289,7 +302,7 @@ static bool vw_egl_swap(void *p)
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
         return false;
     }
-    mg_nwindow_buffer_size(&s->w->base, &width, &height);
+    mg_nwindow_surface_size(&s->w->base, &width, &height);
     if (s->w->texture) {
         /*
          * A texture a TextureView shows has an id the shell keeps its frames under on the graphics processor
@@ -318,6 +331,12 @@ static bool vw_egl_swap(void *p)
         rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
         if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
         return true;
+    }
+    {
+        /* The shell shows the part the app asked to draw in (ANativeWindow_setBuffersGeometry), scaled to the view. */
+        int bw, bh;
+        mg_nwindow_buffer_size(&s->w->base, &bw, &bh);
+        mg_java_gl_window_content(s->gl, bw, bh);
     }
     mg_java_gl_window_swap(s->gl, width, height);
     return true;

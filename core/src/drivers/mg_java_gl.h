@@ -71,6 +71,8 @@ void mg_java_gl_window_swap(void *surface, int width, int height);
  * by mg_java_gl_window_swap (the shell does not keep pictures so, or refused this one).
  */
 bool mg_java_gl_window_swap_texture(void *surface, int width, int height, int texture_id);
+/* The part of a window surface the app draws in (the size it asked for, from the bottom left): what the shell shows of its frames. */
+void mg_java_gl_window_content(void *surface, int width, int height);
 /*
  * A pbuffer's frame handed to the shell as the picture of `id` (megler_gfx_host.texture_frame), on the thread that drew it, in
  * whatever context: finished (flushed, where a keyed mutex orders the two devices' work), the texture's keyed mutex let go of

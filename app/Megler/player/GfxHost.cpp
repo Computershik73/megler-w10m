@@ -3934,14 +3934,18 @@ struct Composition {
         Ref<ID3D11Query> turnCopied[2];
         int turnNext = 0;
         bool turnPending = false;
+        int srcW = 0, srcH = 0;      // the part of the frames the app draws in (gl_content), at their bottom left; 0: all
     };
     /// A layer started again for another texture: its place and flags kept, all else let go.
     static void reset(Layer& l) {
         const Box rect = l.rect;
         const int flags = l.flags;
+        const int srcW = l.srcW, srcH = l.srcH;
         l = Layer();
         l.rect = rect;
         l.flags = flags;
+        l.srcW = srcW;
+        l.srcH = srcH;
     }
     /// A TextureView's or a SurfaceView's video under the views (drawTexture on the window's canvas): its picture is the id's
     /// newest in KeptTextures, rows top first, scaled to `rect`, shown where the views left `clip` open for it.
@@ -4053,6 +4057,29 @@ const D2D1_RECT_F* glFramePart(ID2D1Bitmap* bitmap, int width, int height, D2D1_
     return &part;
 }
 
+/// The part of a layer's frame to draw, in its bitmap `bitmap`; NULL: the whole bitmap, which is the frame. Mesa's texture
+/// has rows to spare below the frame (glFramePart: the frame is its first rows and columns, layer.width x layer.height as
+/// the core said them). And where the app draws in less than its surface (gl_content: ANativeWindow_setBuffersGeometry
+/// asked for less than the view's size, which the surface keeps), the part shown is the app's, srcW x srcH at the bottom
+/// left of the frame as OpenGL has it: the frame's last rows where its rows are the top first (Mesa's), its first where
+/// they are the bottom first (ANGLE's). `smooth`: the app's part is scaled up, to be drawn smoothly.
+const D2D1_RECT_F* framePart(const Composition::Layer& layer, ID2D1Bitmap* bitmap, D2D1_RECT_F& part, bool* smooth = nullptr) {
+    if (smooth) *smooth = false;
+    if (!bitmap) return nullptr;
+    const D2D1_SIZE_U size = bitmap->GetPixelSize();
+    D2D1_RECT_F frame = D2D1::RectF(0.0f, 0.0f, float(size.width), float(size.height));
+    const D2D1_RECT_F* spare = glFramePart(bitmap, layer.width, layer.height, frame);
+    if (layer.srcW <= 0 || layer.srcH <= 0 || (float(layer.srcW) >= frame.right && float(layer.srcH) >= frame.bottom)) {
+        if (!spare) return nullptr;
+        part = frame;
+        return &part;
+    }
+    const float w = std::min(float(layer.srcW), frame.right), h = std::min(float(layer.srcH), frame.bottom);
+    part = glFramesTopFirst() ? D2D1::RectF(0.0f, frame.bottom - h, w, frame.bottom) : D2D1::RectF(0.0f, 0.0f, w, h);
+    if (smooth) *smooth = true;
+    return &part;
+}
+
 /// The premultiplied picture of a translucent layer's last frame (the same
 /// copy, its alpha kept): made at its first use; NULL when it cannot be.
 ID2D1Bitmap1* translucentFrame(Composition::Layer& layer) {
@@ -4121,9 +4148,10 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
             dc->PushAxisAlignedClip(D2D1::RectF(float(b.l), h - float(b.b), float(b.r), h - float(b.t)), D2D1_ANTIALIAS_MODE_ALIASED);
             const D2D1_RECT_F at = D2D1::RectF(float(layer.rect.l), h - float(layer.rect.b), float(layer.rect.r), h - float(layer.rect.t));
             if (glFramesTopFirst()) dc->SetTransform(Matrix3x2F(1, 0, 0, -1, 0, at.top + at.bottom));
-            D2D1_RECT_F framePart;
-            dc->DrawBitmap(layer.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                           glFramePart(layer.frame.get(), layer.width, layer.height, framePart), nullptr);
+            D2D1_RECT_F src;
+            bool smooth = false;
+            const D2D1_RECT_F* from = framePart(layer, layer.frame.get(), src, &smooth);
+            dc->DrawBitmap(layer.frame.get(), &at, 1.0f, smooth ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, from, nullptr);
             dc->PopAxisAlignedClip();
             dc->SetTransform(turned);
             const D2D1_RECT_F over = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
@@ -4177,9 +4205,10 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         const D2D1_RECT_F at = D2D1::RectF(float(layer.rect.l), h - float(layer.rect.b), float(layer.rect.r), h - float(layer.rect.t));
         if (glFramesTopFirst()) dc->SetTransform(Matrix3x2F(1, 0, 0, -1, 0, at.top + at.bottom));
         ID2D1Bitmap1* const drawn = frame ? frame : layer.frame.get();
-        D2D1_RECT_F framePart;
-        dc->DrawBitmap(drawn, &at, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, glFramePart(drawn, layer.width, layer.height, framePart),
-                       nullptr);
+        D2D1_RECT_F src;
+        bool smooth = false;
+        const D2D1_RECT_F* from = framePart(layer, drawn, src, &smooth);
+        dc->DrawBitmap(drawn, &at, 1.0f, smooth ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, from, nullptr);
         dc->PopAxisAlignedClip();
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
     }
@@ -4244,6 +4273,18 @@ void noteOtherSize(const char* what, const D3D11_TEXTURE2D_DESC& desc, int width
     if (int(desc.Width) != width || int(desc.Height) != height)
         note("gl-size", "%s's frames said to be %dx%d come in a texture of %ux%u: the copies are of the texture's size (said once)", what, width, height,
              unsigned(desc.Width), unsigned(desc.Height));
+}
+
+/// megler_gfx_host.gl_content: the part of a layer's frames the app draws in, from the next frame on (framePart).
+void glContent(void*, int layer, int width, int height) {
+    if (layer < 0 || layer >= 8) return;
+    guarded("gl_content", [&] {
+        Composition& c = composition();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        Composition::Layer& l = c.layers[layer];
+        l.srcW = width > 0 && height > 0 ? width : 0;
+        l.srcH = width > 0 && height > 0 ? height : 0;
+    });
 }
 
 /// megler_gfx_host.gl_frame: a GL view's new frame, in ANGLE's texture of its
@@ -8481,6 +8522,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.present = &present;
     host.gl_frame = &glFrame;
     host.gl_place = &glPlace;
+    host.gl_content = &glContent;
     host.texture_frame = &textureFrame;
     host.draw_texture = &drawTexture;
     host.draw_canvas = &drawCanvas;
