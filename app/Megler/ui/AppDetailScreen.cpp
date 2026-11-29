@@ -388,7 +388,8 @@ private:
         const std::string id = id_, package = r.package, title = entry.title();
         const bool installed = s.installed == separateApps::Installed::yes;
         // An APK that was the installed app's, which went (uninstalled elsewhere than here), is nowhere now.
-        const bool apkThere = files::exists(entry.path);
+        // (Gone from the library, deleted to make room, an installed app is still made again from its copy in the shared folder.)
+        const bool apkThere = files::exists(entry.path) || (installed && appPackage::hasKeptCopy(package));
         auto buttons = hstack(8);
         auto install = primaryButton(installed ? (s.outdated ? "Update" : "Install Again") : "Install", installed ? glyphs::refresh : glyphs::download,
                                      [this, id] { separateApps::install(shell_, id); });
