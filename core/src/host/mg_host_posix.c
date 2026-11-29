@@ -2166,6 +2166,13 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
     return false;
 }
 
+bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
+{
+    (void)dir; (void)shared_dir;
+    snprintf(out, size, "not probed on this host: fork(2) is the host's own here\n");
+    return false;
+}
+
 /* ------------------------------------------------------------------- misc */
 
 bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb)

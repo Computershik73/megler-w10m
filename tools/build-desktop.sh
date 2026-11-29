@@ -141,7 +141,7 @@ export LIB="$(w "$MEGLER_VC/lib/$VCARCH");$(w "$SDK/Lib/$SDKV/ucrt/$VCARCH");$(w
 export MSYS2_ARG_CONV_EXCL="*"
 # (mg_kmt_trace.c: the graphics kernel's trace is the phone's alone; on a desktop it is the stub that says so, which
 # mg_egl.c's flag kmt-trace calls: without it the desktop packages did not link once that flag came, 989b31c0.)
-HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_common.c core/src/host/win32/mg_core_loader.c
+HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core/src/host/mg_host_common.c core/src/host/win32/mg_core_loader.c
            core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c "$GLUE")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done

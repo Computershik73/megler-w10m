@@ -128,6 +128,28 @@ static void copy_dir(char *out, size_t cap, const char *in)
     while (n > 1 && out[n - 1] == '/') out[--n] = 0;
 }
 
+/*
+ * The flag fork-probe: what the system lets this process do about a copy of itself (mg_host_probe_fork), at the core's
+ * start, in the log line by line and in fork-probe.txt in the data folder.
+ */
+static void probe_fork(void)
+{
+    enum { CAP = 96 * 1024 };
+    char *out = (char *)malloc(CAP), *line, *next, path[700];
+    bool made;
+    if (!out) return;
+    made = mg_host_probe_fork(g_data_dir, g_storage_dir[0] ? g_storage_dir : NULL, out, CAP);
+    snprintf(path, sizeof(path), "%s/fork-probe.txt", g_data_dir);
+    mg_file_write_all(path, out, strlen(out));
+    for (line = out; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        mg_warn("fork-probe: %s", line);
+    }
+    mg_warn("fork-probe: %s", made ? "a copy of the process was made" : "no copy of the process was made");
+    free(out);
+}
+
 bool megler_init(const megler_config *config)
 {
     copy_dir(g_data_dir, sizeof(g_data_dir), config->data_dir);
@@ -144,7 +166,9 @@ bool megler_init(const megler_config *config)
     /* (Where a file still open is put as it is deleted: the app's data's disk, and the shared storage's, mg_path_remove.) */
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
-    return mg_core_init();
+    if (!mg_core_init()) return false;
+    if (mg_flag("fork-probe")) probe_fork();
+    return true;
 }
 
 bool megler_webp_size(const void *data, size_t size, int *width, int *height) { return mg_webp_size(data, size, width, height); }

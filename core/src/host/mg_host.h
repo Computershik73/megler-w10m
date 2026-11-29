@@ -941,6 +941,14 @@ MG_HOSTAPI bool mg_host_module_stamp(mg_addr address, u32 *stamp);
 MG_HOSTAPI bool mg_host_module_dump(const char *name, const char *path, mg_addr *base, size_t *size);
 /* Whether the system stops a thread at a hardware breakpoint set through its context: a probe, said in `out` (megler_probe_breakpoints). */
 MG_HOSTAPI bool mg_host_probe_breakpoints(char *out, size_t size);
+/*
+ * The probe of a copy of the process (the flag fork-probe, mg_api.c): whether the system lets this process be cloned
+ * (RtlCloneUserProcess, else what refused it and what the other ways say), and what works in the copy -- memory, a
+ * section, the parent's memory through a handle, threads, the thread pool, a wait, the heap, a socket, a file in `dir` and
+ * in `shared_dir` -- with the commit charge and the app's memory before and after. Said in `out`, line by line; true when a
+ * copy was made. Windows only (false elsewhere, saying so).
+ */
+MG_HOSTAPI bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size);
 
 /* ------------------------------------------------------------------- misc */
 

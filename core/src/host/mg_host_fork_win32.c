@@ -1,0 +1,782 @@
+/*
+ * A process of the app's copied, on Windows: what fork(2) is made of here (bionic/mg_proc.c), and the probe of what
+ * Windows lets an app's process do about a copy of itself (the flag fork-probe).
+ *
+ * Windows has no fork, but its kernel has always been able to copy a process: ntdll's RtlCloneUserProcess asks
+ * NtCreateUserProcess for a process with no program of its own, made from the caller's address space -- each private
+ * page shared copy-on-write, each view handed down as its inheritance says (ViewShare: the same section's pages, ViewUnmap:
+ * none) -- with one thread, which goes on from the call as the caller does, the call answering STATUS_PROCESS_CLONED
+ * (0x129) there and STATUS_SUCCESS in the parent. The probe finds out whether an app container lets it be done, and what
+ * then works in the copy.
+ */
+#if defined(_WIN32)
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include "mg_host.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(WINAPI_FAMILY) && (WINAPI_FAMILY == WINAPI_FAMILY_APP)
+#define MG_UWP 1
+/* Left out of the app partition by the SDK's headers, in every Windows 10's kernelbase. */
+WINBASEAPI HMODULE WINAPI GetModuleHandleW(LPCWSTR lpModuleName);
+#else
+#define MG_UWP 0
+#endif
+
+typedef LONG mg_ntstatus;
+
+/* ntdll's own, by name: none of them is in an app's import libraries. */
+typedef struct {
+    HANDLE process, thread;
+} mg_client_id;
+typedef struct {
+    ULONG length;
+    HANDLE process;
+    HANDLE thread;
+    mg_client_id client;
+    u8 image[0x80];           /* SECTION_IMAGE_INFORMATION, 0x30 or 0x40 bytes: room for either */
+} mg_rtl_process_info;
+typedef struct {
+    HANDLE process;
+    HANDLE thread;
+    mg_client_id client;
+} mg_reflection_info;
+
+typedef mg_ntstatus(NTAPI *rtl_clone_fn)(ULONG flags, PVOID process_sd, PVOID thread_sd, HANDLE debug_port, mg_rtl_process_info *info);
+typedef mg_ntstatus(NTAPI *rtl_reflect_fn)(HANDLE process, ULONG flags, PVOID start, PVOID context, HANDLE event, mg_reflection_info *info);
+typedef mg_ntstatus(NTAPI *nt_create_process_ex_fn)(PHANDLE process, ACCESS_MASK access, PVOID attributes, HANDLE parent, ULONG flags,
+                                                    HANDLE section, HANDLE debug_port, HANDLE token, ULONG reserved);
+typedef mg_ntstatus(NTAPI *nt_vm_fn)(HANDLE process, PVOID base, PVOID buffer, SIZE_T size, PSIZE_T done);
+typedef mg_ntstatus(NTAPI *nt_terminate_fn)(HANDLE process, mg_ntstatus status);
+typedef mg_ntstatus(NTAPI *nt_resume_fn)(HANDLE thread, PULONG count);
+typedef mg_ntstatus(NTAPI *nt_create_thread_ex_fn)(PHANDLE thread, ACCESS_MASK access, PVOID attributes, HANDLE process, PVOID start,
+                                                   PVOID arg, ULONG flags, SIZE_T zero_bits, SIZE_T stack, SIZE_T max_stack, PVOID list);
+typedef mg_ntstatus(NTAPI *nt_query_process_fn)(HANDLE process, ULONG what, PVOID out, ULONG size, PULONG got);
+typedef mg_ntstatus(NTAPI *nt_query_job_fn)(HANDLE job, ULONG what, PVOID out, ULONG size, PULONG got);
+typedef mg_ntstatus(NTAPI *nt_dup_fn)(HANDLE from_process, HANDLE from, HANDLE to_process, PHANDLE to, ACCESS_MASK access, ULONG attributes,
+                                      ULONG options);
+typedef mg_ntstatus(NTAPI *nt_map_view_fn)(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero_bits, SIZE_T commit,
+                                           PLARGE_INTEGER offset, PSIZE_T size, DWORD inherit, ULONG type, ULONG protect);
+typedef mg_ntstatus(NTAPI *nt_close_fn)(HANDLE h);
+typedef mg_ntstatus(NTAPI *nt_set_object_fn)(HANDLE h, ULONG what, PVOID info, ULONG size);
+typedef mg_ntstatus(NTAPI *nt_wait_fn)(HANDLE h, BOOLEAN alertable, PLARGE_INTEGER timeout);
+typedef mg_ntstatus(NTAPI *nt_delay_fn)(BOOLEAN alertable, PLARGE_INTEGER interval);
+typedef void(NTAPI *rtl_void_fn)(void);
+
+static struct {
+    HMODULE ntdll;
+    rtl_clone_fn clone;
+    rtl_reflect_fn reflect;
+    rtl_void_fn prepare, complete;
+    nt_create_process_ex_fn create_process_ex;
+    nt_vm_fn read_vm, write_vm;
+    nt_terminate_fn terminate;
+    nt_resume_fn resume;
+    nt_create_thread_ex_fn create_thread_ex;
+    nt_query_process_fn query_process;
+    nt_query_job_fn query_job;
+    nt_dup_fn dup;
+    nt_map_view_fn map_view;
+    nt_close_fn close;
+    nt_set_object_fn set_object;
+    nt_wait_fn wait;
+    nt_delay_fn delay;
+} nt;
+
+static void nt_find(void)
+{
+    static volatile LONG done;
+    HMODULE h;
+    if (done) return;
+    h = GetModuleHandleW(L"ntdll.dll");
+    nt.ntdll = h;
+    if (h) {
+        nt.clone = (rtl_clone_fn)(void *)GetProcAddress(h, "RtlCloneUserProcess");
+        nt.reflect = (rtl_reflect_fn)(void *)GetProcAddress(h, "RtlCreateProcessReflection");
+        nt.prepare = (rtl_void_fn)(void *)GetProcAddress(h, "RtlPrepareForProcessCloning");
+        nt.complete = (rtl_void_fn)(void *)GetProcAddress(h, "RtlCompleteProcessCloning");
+        nt.create_process_ex = (nt_create_process_ex_fn)(void *)GetProcAddress(h, "NtCreateProcessEx");
+        nt.read_vm = (nt_vm_fn)(void *)GetProcAddress(h, "NtReadVirtualMemory");
+        nt.write_vm = (nt_vm_fn)(void *)GetProcAddress(h, "NtWriteVirtualMemory");
+        nt.terminate = (nt_terminate_fn)(void *)GetProcAddress(h, "NtTerminateProcess");
+        nt.resume = (nt_resume_fn)(void *)GetProcAddress(h, "NtResumeThread");
+        nt.create_thread_ex = (nt_create_thread_ex_fn)(void *)GetProcAddress(h, "NtCreateThreadEx");
+        nt.query_process = (nt_query_process_fn)(void *)GetProcAddress(h, "NtQueryInformationProcess");
+        nt.query_job = (nt_query_job_fn)(void *)GetProcAddress(h, "NtQueryInformationJobObject");
+        nt.dup = (nt_dup_fn)(void *)GetProcAddress(h, "NtDuplicateObject");
+        nt.map_view = (nt_map_view_fn)(void *)GetProcAddress(h, "NtMapViewOfSection");
+        nt.close = (nt_close_fn)(void *)GetProcAddress(h, "NtClose");
+        nt.set_object = (nt_set_object_fn)(void *)GetProcAddress(h, "NtSetInformationObject");
+        nt.wait = (nt_wait_fn)(void *)GetProcAddress(h, "NtWaitForSingleObject");
+        nt.delay = (nt_delay_fn)(void *)GetProcAddress(h, "NtDelayExecution");
+    }
+    InterlockedExchange(&done, 1);
+}
+
+#define MG_STATUS_PROCESS_CLONED 0x00000129
+#define MG_CLONE_SUSPENDED 0x1
+#define MG_CLONE_INHERIT_HANDLES 0x2
+
+/* A handle made inheritable where it is, its value kept (ObjectHandleFlagInformation: SetHandleInformation is not an app's). */
+static bool handle_inherit(HANDLE h)
+{
+    struct {
+        BOOLEAN inherit, protect_from_close;
+    } flags = { TRUE, FALSE };
+    return nt.set_object && nt.set_object(h, 4, &flags, (ULONG)sizeof(flags)) >= 0;
+}
+
+/* --------------------------------------------------------------- the probe */
+
+/*
+ * What parent and child share, in a view of a section both have (ViewShare): the child's lines, and the steps of their
+ * exchange. Written with no help from the C library on the child's side: what of the C runtime still works in a copy is
+ * one of the questions.
+ */
+enum { PROBE_TEXT = 60000 };
+struct probe_shared {
+    volatile LONG phase;            /* 1 the child is waiting for the parent's look at its memory, 2 the parent has looked */
+    volatile LONG child_marker;     /* written by the child: the view shared */
+    volatile LONG len;
+    char text[PROBE_TEXT];
+};
+
+struct probe {
+    struct probe_shared *shared;
+    HANDLE parent;                  /* the parent's own process, an inheritable handle given before the clone */
+    void *unmap_view;               /* a view the child must not have (ViewUnmap) */
+    volatile LONG *private_word;    /* private memory: 0x1234 before the clone */
+    volatile LONG parent_word;      /* the child writes 0x600D through `parent` */
+    volatile LONG *copy_view;       /* a copy-on-write view the parent wrote before the clone */
+    void *parent_teb;
+    DWORD tls_slot;
+    WCHAR dirs[2][600];
+    DWORD parent_pid;
+    HANDLE inherited_socket;        /* a connected TCP socket of the parent's, made inheritable */
+};
+
+static struct probe g_probe;
+static volatile LONG g_probe_thread_ran;
+
+static void put(const char *s)
+{
+    struct probe_shared *sh = g_probe.shared;
+    LONG n = sh->len;
+    while (*s && n < PROBE_TEXT - 2) sh->text[n++] = *s++;
+    sh->text[n] = 0;
+    sh->len = n;
+}
+
+static void put_hex(u64 v)
+{
+    char b[20];
+    int i = 0, j;
+    char r[20];
+    do { b[i++] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v && i < 16);
+    for (j = 0; j < i; j++) r[j] = b[i - 1 - j];
+    r[i] = 0;
+    put("0x");
+    put(r);
+}
+
+static void put_dec(u64 v)
+{
+    char b[24];
+    int i = 23;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10); v /= 10; } while (v && i > 0);
+    put(b + i);
+}
+
+static DWORD WINAPI probe_thread(LPVOID arg)
+{
+    (void)arg;
+    InterlockedExchange(&g_probe_thread_ran, 1);
+    return 7;
+}
+
+static VOID CALLBACK probe_work(PTP_CALLBACK_INSTANCE instance, PVOID arg, PTP_WORK work)
+{
+    (void)instance;
+    (void)arg;
+    (void)work;
+    InterlockedExchange(&g_probe_thread_ran, 1);
+}
+
+static void probe_sleep_ms(u32 ms)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -(LONGLONG)ms * 10000;
+    if (nt.delay) nt.delay(FALSE, &t);
+}
+
+static void probe_file(const WCHAR *dir, const char *what)
+{
+    WCHAR path[700];
+    size_t n = wcslen(dir);
+    HANDLE h;
+    DWORD done = 0;
+    char buf[8] = { 0 };
+    if (n + 32 >= MG_COUNT(path)) return;
+    memcpy(path, dir, n * sizeof(WCHAR));
+    memcpy(path + n, L"\\fork-probe-child.txt", 22 * sizeof(WCHAR));
+    put("child: a file in ");
+    put(what);
+    put(": ");
+    h = CreateFile2(path, GENERIC_READ | GENERIC_WRITE, 0, CREATE_ALWAYS, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        put("not made, error ");
+        put_dec(GetLastError());
+        put("\n");
+        return;
+    }
+    put(WriteFile(h, "child", 5, &done, NULL) && done == 5 ? "written" : "not written");
+    {
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        SetFilePointerEx(h, zero, NULL, FILE_BEGIN);
+    }
+    put(ReadFile(h, buf, 5, &done, NULL) && done == 5 && !memcmp(buf, "child", 5) ? ", read back" : ", not read back");
+    CloseHandle(h);
+    put(DeleteFileW(path) ? ", deleted\n" : ", not deleted\n");
+}
+
+static void probe_child(void)
+{
+    struct probe *p = &g_probe;
+    void *teb = NtCurrentTeb();
+    LONG seen;
+    SIZE_T done = 0;
+    mg_ntstatus st;
+    void *mem;
+    HANDLE h, s;
+
+    put("child: running, pid ");
+    put_dec(GetCurrentProcessId());
+    put(" (the parent's ");
+    put_dec(p->parent_pid);
+    put("), thread ");
+    put_dec(GetCurrentThreadId());
+    put(", TEB ");
+    put_hex((u64)(mg_addr)teb);
+    put(teb == p->parent_teb ? " (the parent's thread's address)" : " (not the parent's thread's address)");
+    put(", TLS slot ");
+    put(TlsGetValue(p->tls_slot) == (void *)(mg_addr)0xABCD ? "kept\n" : "lost\n");
+
+    seen = *p->private_word;
+    put("child: private memory reads ");
+    put_hex((u32)seen);
+    put(seen == 0x1234 ? " (the parent's)" : " (NOT the parent's)");
+    *p->private_word = 0x5678;
+    put(", written 0x5678\n");
+    p->shared->child_marker = 0xC41D;
+    put("child: the shared view written\n");
+    if (p->unmap_view) {
+        MEMORY_BASIC_INFORMATION info;
+        put("child: the ViewUnmap view is ");
+        if (VirtualQuery(p->unmap_view, &info, sizeof(info)) == sizeof(info))
+            put(info.State == MEM_FREE ? "not there\n" : info.State == MEM_RESERVE ? "reserved only\n" : "there\n");
+        else
+            put("unknown\n");
+    }
+    if (p->copy_view) {
+        put("child: the copy-on-write view reads ");
+        put_hex((u32)*p->copy_view);
+        put(*p->copy_view == 0xC0DE ? " (the parent's copy)\n" : " (the section's)\n");
+    }
+
+    put("child: memory: ");
+#if MG_UWP
+    mem = VirtualAllocFromApp(NULL, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    mem = VirtualAlloc(NULL, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
+    if (mem) {
+        ULONG old = 0;
+        ((volatile u8 *)mem)[100] = 1;
+        put("allocated and written");
+#if MG_UWP
+        put(VirtualProtectFromApp(mem, 4096, PAGE_EXECUTE_READ, &old) ? ", made executable" : ", NOT made executable");
+#else
+        put(VirtualProtect(mem, 4096, PAGE_EXECUTE_READ, &old) ? ", made executable" : ", NOT made executable");
+#endif
+        put(VirtualFree(mem, 0, MEM_RELEASE) ? ", freed\n" : ", not freed\n");
+    } else {
+        put("not allocated, error ");
+        put_dec(GetLastError());
+        put("\n");
+    }
+
+    put("child: a section's view: ");
+#if MG_UWP
+    s = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 65536, NULL);
+#else
+    s = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 65536, NULL);
+#endif
+    if (s) {
+#if MG_UWP
+        void *v = MapViewOfFileFromApp(s, FILE_MAP_WRITE, 0, 65536);
+#else
+        void *v = MapViewOfFile(s, FILE_MAP_WRITE, 0, 0, 65536);
+#endif
+        if (v) {
+            ((volatile u8 *)v)[5] = 5;
+            UnmapViewOfFile(v);
+            put("made, mapped, written\n");
+        } else {
+            put("made, NOT mapped, error ");
+            put_dec(GetLastError());
+            put("\n");
+        }
+        CloseHandle(s);
+    } else {
+        put("not made, error ");
+        put_dec(GetLastError());
+        put("\n");
+    }
+
+    put("child: the parent's memory through the handle given before: ");
+    if (p->parent && nt.read_vm && nt.write_vm) {
+        LONG v = 0, w = 0x600D;
+        st = nt.read_vm(p->parent, (PVOID)&p->parent_word, &v, sizeof(v), &done);
+        put("read ");
+        put_hex((u32)st);
+        put(" (");
+        put_hex((u32)v);
+        put(")");
+        st = nt.write_vm(p->parent, (PVOID)&p->parent_word, &w, sizeof(w), &done);
+        put(", written ");
+        put_hex((u32)st);
+        put("\n");
+    } else {
+        put("no handle\n");
+    }
+
+    put("child: waiting for the parent to look at its memory\n");
+    p->shared->phase = 1;
+    {
+        int i;
+        for (i = 0; i < 1000 && p->shared->phase != 2; i++) probe_sleep_ms(10);
+    }
+    put("child: its private word reads ");
+    put_hex((u32)*p->private_word);
+    put(*p->private_word == 0x7777 ? " (the parent wrote it)\n" : " (the parent did not write it)\n");
+
+    put("child: a wait on an event of its own: ");
+    h = CreateEventExW(NULL, NULL, CREATE_EVENT_MANUAL_RESET | CREATE_EVENT_INITIAL_SET, EVENT_ALL_ACCESS);
+    if (h) {
+        put(WaitForSingleObjectEx(h, 1000, FALSE) == WAIT_OBJECT_0 ? "made and waited\n" : "made, the wait failed\n");
+        CloseHandle(h);
+    } else {
+        put("not made\n");
+    }
+
+    put("child: the heap: ");
+    {
+        void *a = HeapAlloc(GetProcessHeap(), 0, 1000);
+        put(a ? "allocated" : "NOT allocated");
+        if (a) put(HeapFree(GetProcessHeap(), 0, a) ? ", freed" : ", not freed");
+        a = malloc(5000);
+        put(a ? ", malloc too\n" : ", malloc NOT\n");
+        free(a);
+    }
+
+    put("child: a thread (CreateThread): ");
+    h = CreateThread(NULL, 0, probe_thread, NULL, 0, NULL);
+    if (h) {
+        DWORD w = WaitForSingleObjectEx(h, 3000, FALSE);
+        put(w == WAIT_OBJECT_0 && g_probe_thread_ran ? "ran and ended\n" : "made, did not end in 3 s\n");
+        CloseHandle(h);
+    } else {
+        put("not made, error ");
+        put_dec(GetLastError());
+        put("\n");
+    }
+    put("child: a thread (NtCreateThreadEx): ");
+    InterlockedExchange(&g_probe_thread_ran, 0);
+    h = NULL;
+    st = nt.create_thread_ex ? nt.create_thread_ex(&h, 0x1FFFFF, NULL, GetCurrentProcess(), (PVOID)probe_thread, NULL, 0, 0, 0, 0, NULL) : -1;
+    put_hex((u32)st);
+    if (st >= 0 && h) {
+        DWORD w = WaitForSingleObjectEx(h, 3000, FALSE);
+        put(w == WAIT_OBJECT_0 && g_probe_thread_ran ? ", ran and ended\n" : ", did not end in 3 s\n");
+        CloseHandle(h);
+    } else {
+        put("\n");
+    }
+
+    put("child: the thread pool: ");
+    {
+        PTP_WORK work = CreateThreadpoolWork(probe_work, NULL, NULL);
+        if (work) {
+            InterlockedExchange(&g_probe_thread_ran, 0);
+            SubmitThreadpoolWork(work);
+            {
+                int i;
+                for (i = 0; i < 300 && !g_probe_thread_ran; i++) probe_sleep_ms(10);
+            }
+            put(g_probe_thread_ran ? "work ran\n" : "work did not run in 3 s\n");
+        } else {
+            put("not made\n");
+        }
+    }
+
+    {
+        int round;
+        for (round = 0; round < 2; round++) {
+            WSADATA d;
+            SOCKET so;
+            put(round ? "child: a socket, Winsock started again: " : "child: a socket: ");
+            if (round) {
+                int k;
+                for (k = 0; k < 8 && WSACleanup() == 0; k++) { }
+                put("(started: ");
+                put_dec((u64)WSAStartup(MAKEWORD(2, 2), &d));
+                put(") ");
+            }
+            so = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (so != INVALID_SOCKET) {
+                struct sockaddr_in a;
+                memset(&a, 0, sizeof(a));
+                a.sin_family = AF_INET;
+                a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                put(bind(so, (struct sockaddr *)&a, sizeof(a)) == 0 ? "made and bound\n" : "made, not bound\n");
+                closesocket(so);
+                break;
+            }
+            put("not made, error ");
+            put_dec((u64)WSAGetLastError());
+            put("\n");
+        }
+    }
+    if (p->inherited_socket) {
+        DWORD done = 0;
+        int n = send((SOCKET)p->inherited_socket, "fork", 4, 0);
+        put("child: the parent's connected socket: send ");
+        put(n == 4 ? "sent 4 bytes" : "failed, error ");
+        if (n != 4) put_dec((u64)WSAGetLastError());
+        put(WriteFile(p->inherited_socket, "FORK", 4, &done, NULL) && done == 4 ? ", WriteFile on its handle sent 4\n" :
+                                                                               ", WriteFile on its handle failed\n");
+    }
+
+    probe_file(p->dirs[0], "the app's folder");
+    if (p->dirs[1][0]) probe_file(p->dirs[1], "the shared folder");
+    put("child: ending with 42\n");
+    if (nt.terminate) nt.terminate(GetCurrentProcess(), 42);
+    for (;;) probe_sleep_ms(1000);
+}
+
+struct probe_mem {
+    u64 private_usage, peak_private;
+    bool ok;
+};
+
+static struct probe_mem process_mem(HANDLE process)
+{
+    struct {
+        SIZE_T peak_virtual, virtual_size;
+        ULONG page_faults;
+        SIZE_T peak_working_set, working_set, quota_peak_paged, quota_paged, quota_peak_nonpaged, quota_nonpaged, pagefile, peak_pagefile;
+        SIZE_T private_usage;
+    } vm;
+    struct probe_mem m = { 0, 0, false };
+    memset(&vm, 0, sizeof(vm));
+    if (nt.query_process && nt.query_process(process, 3, &vm, (ULONG)sizeof(vm), NULL) >= 0) {
+        m.private_usage = vm.private_usage;
+        m.peak_private = vm.peak_pagefile;
+        m.ok = true;
+    }
+    return m;
+}
+
+/* A process's exit status (ProcessBasicInformation's first field): STILL_ACTIVE while it runs. */
+static DWORD process_exit_code(HANDLE process)
+{
+    struct {
+        mg_ntstatus exit_status;
+        PVOID peb;
+        ULONG_PTR affinity;
+        LONG priority;
+        ULONG_PTR pid, parent_pid;
+    } b;
+    memset(&b, 0, sizeof(b));
+    if (!nt.query_process || nt.query_process(process, 0, &b, (ULONG)sizeof(b), NULL) < 0) return (DWORD)-1;
+    return (DWORD)b.exit_status;
+}
+
+static int say(char *out, size_t size, int at, const char *fmt, ...)
+{
+    va_list a;
+    int n;
+    if (at < 0 || (size_t)at >= size) return at;
+    va_start(a, fmt);
+    n = vsnprintf(out + at, size - (size_t)at, fmt, a);
+    va_end(a);
+    if (n < 0) return at;
+    return (size_t)(at + n) < size ? at + n : (int)size - 1;
+}
+
+static int say_job(char *out, size_t size, int at, const char *when)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION b;
+    mg_ntstatus s1, s2;
+    if (!nt.query_job) return say(out, size, at, "job %s: no NtQueryInformationJobObject\n", when);
+    memset(&x, 0, sizeof(x));
+    memset(&b, 0, sizeof(b));
+    s1 = nt.query_job(NULL, JobObjectExtendedLimitInformation, &x, (ULONG)sizeof(x), NULL);
+    s2 = nt.query_job(NULL, JobObjectBasicAccountingInformation, &b, (ULONG)sizeof(b), NULL);
+    if (s1 < 0 && s2 < 0) return say(out, size, at, "job %s: not asked (0x%08lx, 0x%08lx): no job, or not to be read\n", when, (unsigned long)s1, (unsigned long)s2);
+    return say(out, size, at,
+               "job %s: %lu processes now, %lu in all; limits 0x%lx, process memory limit %llu MB, job memory limit %llu MB, "
+               "peak process %llu MB, peak job %llu MB\n", when, (unsigned long)b.ActiveProcesses, (unsigned long)b.TotalProcesses,
+               (unsigned long)x.BasicLimitInformation.LimitFlags, (unsigned long long)x.ProcessMemoryLimit >> 20,
+               (unsigned long long)x.JobMemoryLimit >> 20, (unsigned long long)x.PeakProcessMemoryUsed >> 20,
+               (unsigned long long)x.PeakJobMemoryUsed >> 20);
+}
+
+static DWORD WINAPI reflection_start(LPVOID arg)
+{
+    (void)arg;
+    if (nt.terminate) nt.terminate(GetCurrentProcess(), 44);
+    return 0;
+}
+
+bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
+{
+    struct probe *p = &g_probe;
+    HANDLE section = NULL;
+    mg_rtl_process_info info;
+    mg_ntstatus st;
+    int at = 0;
+    u64 t0, t1;
+    LARGE_INTEGER f, c;
+    struct probe_mem before, after, child;
+    u64 shared_before = 0, priv_before = 0;
+    bool cloned = false;
+    SOCKET accepted = INVALID_SOCKET;
+
+    nt_find();
+    out[0] = 0;
+    QueryPerformanceFrequency(&f);
+    at = say(out, size, at, "ntdll: RtlCloneUserProcess %s, RtlPrepareForProcessCloning %s, RtlCreateProcessReflection %s, "
+             "NtCreateProcessEx %s; this process %lu\n", nt.clone ? "there" : "NOT there", nt.prepare ? "there" : "not there",
+             nt.reflect ? "there" : "not there", nt.create_process_ex ? "there" : "not there", (unsigned long)GetCurrentProcessId());
+    if (!nt.clone) return false;
+
+    memset(p, 0, sizeof(*p));
+#if MG_UWP
+    section = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, sizeof(struct probe_shared), NULL);
+    p->shared = section ? (struct probe_shared *)MapViewOfFileFromApp(section, FILE_MAP_WRITE, 0, sizeof(struct probe_shared)) : NULL;
+#else
+    section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(struct probe_shared), NULL);
+    p->shared = section ? (struct probe_shared *)MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, sizeof(struct probe_shared)) : NULL;
+#endif
+    if (!p->shared) {
+        at = say(out, size, at, "no section for the child's report (error %lu)\n", GetLastError());
+        if (section) CloseHandle(section);
+        return false;
+    }
+    /* A second view of it, not to be handed down (ViewUnmap, as mg_host_win32.c maps the views above 4 GB). */
+    if (nt.map_view) {
+        PVOID base = NULL;
+        SIZE_T vs = 0;
+        if (nt.map_view(section, GetCurrentProcess(), &base, 0, 0, NULL, &vs, 2, 0, PAGE_READWRITE) >= 0) p->unmap_view = base;
+    }
+    /* A copy-on-write view, written by the parent before the clone: the page is the parent's own. */
+    {
+#if MG_UWP
+        HANDLE s2 = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 65536, NULL);
+        p->copy_view = s2 ? (volatile LONG *)MapViewOfFileFromApp(s2, FILE_MAP_COPY, 0, 65536) : NULL;
+#else
+        HANDLE s2 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 65536, NULL);
+        p->copy_view = s2 ? (volatile LONG *)MapViewOfFile(s2, FILE_MAP_COPY, 0, 0, 65536) : NULL;
+#endif
+        if (p->copy_view) *p->copy_view = 0xC0DE;
+        if (s2) CloseHandle(s2);
+    }
+#if MG_UWP
+    p->private_word = (volatile LONG *)VirtualAllocFromApp(NULL, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    p->private_word = (volatile LONG *)VirtualAlloc(NULL, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
+    if (p->private_word) *p->private_word = 0x1234;
+    p->parent_word = 0xBAD;
+    p->parent_pid = GetCurrentProcessId();
+    p->parent_teb = NtCurrentTeb();
+    p->tls_slot = TlsAlloc();
+    TlsSetValue(p->tls_slot, (void *)(mg_addr)0xABCD);
+    MultiByteToWideChar(CP_UTF8, 0, dir ? dir : "", -1, p->dirs[0], 600);
+    MultiByteToWideChar(CP_UTF8, 0, shared_dir ? shared_dir : "", -1, p->dirs[1], 600);
+    {
+        WCHAR *w;
+        int k;
+        for (k = 0; k < 2; k++)
+            for (w = p->dirs[k]; *w; w++)
+                if (*w == L'/') *w = L'\\';
+    }
+    if (nt.dup) {
+        st = nt.dup(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &p->parent,
+                    PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                    2 /* OBJ_INHERIT */, 0);
+        at = say(out, size, at, "an inheritable handle of this process for the child: 0x%08lx\n", (unsigned long)st);
+    }
+    {
+        WSADATA d;
+        WSAStartup(MAKEWORD(2, 2), &d);
+    }
+    /* A connected pair on the loopback: the client's handle inherited, the accepted end read after the child. */
+    {
+        SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), cl = INVALID_SOCKET;
+        struct sockaddr_in a;
+        int alen = sizeof(a);
+        memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (l != INVALID_SOCKET && !bind(l, (struct sockaddr *)&a, sizeof(a)) && !listen(l, 1) && !getsockname(l, (struct sockaddr *)&a, &alen)) {
+            cl = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (cl != INVALID_SOCKET && !connect(cl, (struct sockaddr *)&a, sizeof(a))) {
+                accepted = accept(l, NULL, NULL);
+                if (accepted != INVALID_SOCKET && handle_inherit((HANDLE)cl))
+                    p->inherited_socket = (HANDLE)cl;
+            }
+        }
+        if (!p->inherited_socket) {
+            at = say(out, size, at, "no loopback pair for the child (error %d)\n", WSAGetLastError());
+            if (cl != INVALID_SOCKET) closesocket(cl);
+        }
+        if (l != INVALID_SOCKET) closesocket(l);
+    }
+    before = process_mem(GetCurrentProcess());
+    mg_mem_commit_charge(&priv_before, &shared_before);
+    at = say(out, size, at, "before: private commit %llu KB, shared commit %lld KB, app memory %llu MB of %llu MB\n",
+             (unsigned long long)before.private_usage >> 10, (long long)(shared_before == (u64)-1 ? -1 : (i64)(shared_before >> 10)),
+             (unsigned long long)mg_mem_usage() >> 20, (unsigned long long)mg_mem_limit() >> 20);
+    at = say_job(out, size, at, "before");
+
+    memset(&info, 0, sizeof(info));
+    info.length = sizeof(info);
+    QueryPerformanceCounter(&c);
+    t0 = (u64)c.QuadPart;
+    st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
+    if (st == MG_STATUS_PROCESS_CLONED) {
+        probe_child();      /* does not come back */
+    }
+    QueryPerformanceCounter(&c);
+    t1 = (u64)c.QuadPart;
+    at = say(out, size, at, "RtlCloneUserProcess(suspended, inherit handles): 0x%08lx in %llu us", (unsigned long)st,
+             (unsigned long long)((t1 - t0) * 1000000ull / (u64)f.QuadPart));
+    if (st >= 0) {
+        DWORD pid = (DWORD)(mg_addr)info.client.process;
+        at = say(out, size, at, ", the child %lu\n", (unsigned long)pid);
+        cloned = true;
+    } else {
+        at = say(out, size, at, "\n");
+    }
+
+    if (!cloned) {
+        /* Refused: what RtlCreateProcessReflection (NtCreateUserProcess with this process as the parent, no program) and the
+           older NtCreateProcessEx (a parent's address space, no thread) say. Each child, if one is made, ends at once. */
+        if (nt.reflect) {
+            mg_reflection_info r;
+            memset(&r, 0, sizeof(r));
+            st = nt.reflect(GetCurrentProcess(), 0x2 /* inherit handles */, (PVOID)reflection_start, NULL, NULL, &r);
+            at = say(out, size, at, "RtlCreateProcessReflection: 0x%08lx\n", (unsigned long)st);
+            if (st >= 0) {
+                if (r.process && nt.terminate) nt.terminate(r.process, 45);
+                if (r.process) CloseHandle(r.process);
+                if (r.thread) CloseHandle(r.thread);
+            }
+        }
+        if (nt.create_process_ex) {
+            HANDLE ph = NULL;
+            st = nt.create_process_ex(&ph, PROCESS_ALL_ACCESS, NULL, GetCurrentProcess(), 0x4 /* inherit handles */, NULL, NULL, NULL, 0);
+            at = say(out, size, at, "NtCreateProcessEx(this process, no section): 0x%08lx\n", (unsigned long)st);
+            if (st >= 0 && ph) {
+                child = process_mem(ph);
+                at = say(out, size, at, "  its commit: private %llu MB\n", (unsigned long long)child.private_usage >> 10);
+                if (nt.terminate) nt.terminate(ph, 46);
+                CloseHandle(ph);
+            }
+        }
+    } else {
+        HANDLE ph = info.process, th = info.thread;
+        DWORD code = 0;
+        int i;
+        LONG v = 0, w = 0x7777;
+        SIZE_T done = 0;
+        child = process_mem(ph);
+        after = process_mem(GetCurrentProcess());
+        at = say(out, size, at, "the child, suspended: private commit %llu KB (the parent's %llu KB now, %llu KB before); "
+                 "app memory %llu MB of %llu MB\n", (unsigned long long)child.private_usage >> 10,
+                 (unsigned long long)after.private_usage >> 10, (unsigned long long)before.private_usage >> 10,
+                 (unsigned long long)mg_mem_usage() >> 20, (unsigned long long)mg_mem_limit() >> 20);
+        at = say_job(out, size, at, "with the child");
+        st = nt.resume ? nt.resume(th, NULL) : -1;
+        at = say(out, size, at, "the child resumed: 0x%08lx\n", (unsigned long)st);
+        for (i = 0; i < 1000 && p->shared->phase != 1; i++) {
+            if (WaitForSingleObjectEx(ph, 10, FALSE) == WAIT_OBJECT_0) break;
+        }
+        if (p->shared->phase == 1) {
+            mg_ntstatus r1 = nt.read_vm ? nt.read_vm(ph, (PVOID)p->private_word, &v, sizeof(v), &done) : -1;
+            mg_ntstatus w1 = nt.write_vm ? nt.write_vm(ph, (PVOID)p->private_word, &w, sizeof(w), &done) : -1;
+            at = say(out, size, at, "the child's memory from the parent: read 0x%08lx (0x%lx), written 0x%08lx\n", (unsigned long)r1,
+                     (unsigned long)v, (unsigned long)w1);
+            p->shared->phase = 2;
+        } else {
+            at = say(out, size, at, "the child never came to its wait\n");
+        }
+        if (WaitForSingleObjectEx(ph, 15000, FALSE) != WAIT_OBJECT_0) {
+            at = say(out, size, at, "the child did not end in 15 s: ended by the parent\n");
+            if (nt.terminate) nt.terminate(ph, 99);
+            WaitForSingleObjectEx(ph, 2000, FALSE);
+        }
+        code = process_exit_code(ph);
+        at = say(out, size, at, "the child ended with %lu\n", (unsigned long)code);
+        CloseHandle(th);
+        CloseHandle(ph);
+        if (accepted != INVALID_SOCKET) {
+            char got[16] = { 0 };
+            u_long nb = 1;
+            int n;
+            ioctlsocket(accepted, FIONBIO, &nb);
+            probe_sleep_ms(100);
+            n = recv(accepted, got, 15, 0);
+            at = say(out, size, at, "the parent's end of the pair the child sent on: %d bytes \"%s\"\n", n, n > 0 ? got : "");
+        }
+        at = say(out, size, at, "--- the child's lines:\n%s--- end of the child's lines\n", p->shared->text);
+        at = say(out, size, at, "the parent: its private memory reads 0x%lx (0x1234: not the child's write), the shared view 0x%lx "
+                 "(0xc41d: the child's), its word 0x%lx (0x600d: written by the child)\n",
+                 (unsigned long)(p->private_word ? *p->private_word : 0), (unsigned long)p->shared->child_marker, (unsigned long)p->parent_word);
+        after = process_mem(GetCurrentProcess());
+        at = say(out, size, at, "after: private commit %llu KB, app memory %llu MB of %llu MB\n", (unsigned long long)after.private_usage >> 10,
+                 (unsigned long long)mg_mem_usage() >> 20, (unsigned long long)mg_mem_limit() >> 20);
+        at = say_job(out, size, at, "after");
+    }
+    if (accepted != INVALID_SOCKET) closesocket(accepted);
+    if (p->inherited_socket) closesocket((SOCKET)p->inherited_socket);
+    if (p->parent) CloseHandle(p->parent);
+    if (p->unmap_view) UnmapViewOfFile(p->unmap_view);
+    if (p->copy_view) UnmapViewOfFile((void *)p->copy_view);
+    if (p->private_word) VirtualFree((void *)p->private_word, 0, MEM_RELEASE);
+    TlsFree(p->tls_slot);
+    UnmapViewOfFile(p->shared);
+    CloseHandle(section);
+    (void)at;
+    return cloned;
+}
+
+#endif /* _WIN32 */
