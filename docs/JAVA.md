@@ -6491,7 +6491,26 @@ options and `#include "sqlite3.c"`:
 - No write-ahead log. It needs memory shared between connections
   (`xShmMap`), which the VFS does not give; a database asked for WAL
   (`enableWriteAheadLogging`) keeps its rollback journal, which is what SQLite
-  does on any file system without shared memory.
+  does on any file system without shared memory. A file already in the log's
+  format (another SQLite's: Android's in a backup, or the app's own native
+  SQLite's) is made a rollback journal's when it is opened to be written
+  (`unwal`, the log written into it), and read as it is when it is opened
+  only to be read (`OPEN_READONLY`, `mg_sqlite_read_wal`): exclusive locking
+  mode, where SQLite keeps the log's index in the connection's own memory,
+  built from the `-wal` file as it first reads, so what was committed there
+  is read too; no lock taken, since exclusive mode would keep every other
+  connection out, readers too, for as long as it is open; and no checkpoint
+  at its close, the file and its log left as they were for their writer. It
+  sees the file as it was when it first read, where Android's connection,
+  sharing the index, sees each commit after. Apple Music 4.0.0 moves its
+  account, cookie and device stores out of the databases its native SQLite
+  keeps in that format (`mpl_db/accounts.sqlitedb`, `cookies.sqlitedb`,
+  `kvs.sqlitedb`), each opened `OPEN_READONLY`: every first statement failed
+  with `SQLITE_CANTOPEN`, the app took it for a failed migration and kept its
+  old stores for good, whose account has no status, and it ended at its main
+  screen on `AccountStatusNative.supportsITunesMatch()` (0.1.0.826). The data
+  app's step "wal-read-only" reads such a file through two read-only
+  connections while its writer keeps it open.
 - Not `SQLITE_DEFAULT_MEMSTATUS=0`, common as it is: with it, this version's
   full-text search corrupted the heap on 32-bit ARM the second time a
   connection used it (glibc: "double free or corruption"; x64 with the address

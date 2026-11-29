@@ -51,6 +51,12 @@ bool mg_sqlite_settle(int ms);
 void mg_sqlite_resume(void);
 /* How many threads wait to begin reading a database now, between the two. */
 int mg_sqlite_waiting(void);
+/*
+ * A connection (an sqlite3 *) just opened only to read a database in the write-ahead log's format, made able to read it
+ * without memory shared between connections: exclusive locking mode, the log's index in its own memory, no lock taken
+ * and no checkpoint at its close (mg_sqlite.c says why). Before any statement on it; false where that could not be done.
+ */
+bool mg_sqlite_read_wal(void *handle);
 
 #ifdef __cplusplus
 }

@@ -387,6 +387,44 @@ public class Main extends Activity {
             detail = "mode=" + mode + " header " + before + "->" + head[18] + " rows=" + rows + " last=" + last;
             return "wal".equals(mode) && before == 2 && head[18] == 1 && rows == 50 && "message 50".equals(last) && deleteDatabase("restored.db");
         });
+        step("wal-read-only", () -> {
+            /*
+             * A database in the write-ahead log's format that another SQLite keeps open, opened only to be read: Apple
+             * Music 4.0.0 moves its stores out of the databases its native SQLite keeps so (mpl_db/accounts.sqlitedb), each
+             * opened OPEN_READONLY and not closed, and every first statement failed with SQLITE_CANTOPEN -- a failed
+             * migration to the app, which then ended at its main screen (0.1.0.826). The writer here stays open in exclusive
+             * locking mode, its rows only in the -wal file; two connections opened only to read, one after the other with
+             * the first still open, read every row, the log's too, and leave the file in its format; the writer goes on.
+             */
+            deleteDatabase("kept-wal.db");
+            File file = getDatabasePath("kept-wal.db");
+            SQLiteDatabase w = SQLiteDatabase.openOrCreateDatabase(file, null);
+            w.execSQL("PRAGMA locking_mode=EXCLUSIVE");
+            String mode = DatabaseUtils.stringForQuery(w, "PRAGMA journal_mode=WAL", null);
+            w.execSQL("CREATE TABLE account (dsid INTEGER, name TEXT)");
+            for (int i = 1; i <= 20; i++) w.execSQL("INSERT INTO account VALUES (?, ?)", new Object[] { i, "user " + i });
+            long logged = new File(file.getPath() + "-wal").length();
+            SQLiteDatabase r1 = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            Cursor c1 = r1.rawQuery("SELECT * FROM account;", null);
+            int n1 = c1.getCount();
+            SQLiteDatabase r2 = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            long n2 = DatabaseUtils.longForQuery(r2, "SELECT count(*) FROM account", null);
+            String last = DatabaseUtils.stringForQuery(r2, "SELECT name FROM account WHERE dsid = 20", null);
+            c1.close();
+            r1.close();
+            r2.close();
+            byte[] head = new byte[20];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                if (in.read(head) != head.length) return false;
+            }
+            w.execSQL("INSERT INTO account VALUES (21, 'user 21')");
+            long n3 = DatabaseUtils.longForQuery(w, "SELECT count(*) FROM account", null);
+            w.close();
+            detail = "mode=" + mode + " log " + logged + " bytes, read " + n1 + " and " + n2 + " rows, last=" + last + ", header " + head[18]
+                + ", the writer then " + n3;
+            return "wal".equals(mode) && logged > 0 && n1 == 20 && n2 == 20 && "user 20".equals(last) && head[18] == 2 && n3 == 21
+                && deleteDatabase("kept-wal.db");
+        });
         step("left", () -> {
             /* What the next run must find. */
             db.delete("notes", null, null);
