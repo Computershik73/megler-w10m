@@ -987,7 +987,7 @@ static void test_gc_compact(void)
     mg_jobj *monitored, *weak = NULL, *got;
     mg_thread *holder;
     mg_jvalue v;
-    u32 i, moved = 0, kept = 0, same_hash = 0, hashed = 0;
+    u32 i, moved = 0, kept = 0, same_hash = 0, hashed = 0, empty0, empty1;
     say("the collector: the compaction empties the arenas least in use, and what lived there is as it was");
     if (!was || !hash) {
         free(was);
@@ -1040,22 +1040,36 @@ static void test_gc_compact(void)
         was[i / FRAG_KEEP] = (mg_addr)g_frag->u.oarr.v[i];
         if ((i / FRAG_KEEP) & 1) hash[i / FRAG_KEEP] = mg_dvm_identity_hash(g_frag->u.oarr.v[i]);
     }
-    /* Without the compaction: seven in eight freed, and every arena keeps an eighth of what it had. */
+    /*
+     * Without the compaction: seven in eight freed, and every arena keeps an eighth of what it had. Every arena left empty
+     * goes back here past the spare blocks kept committed (mg_dvm_heap_trim with nothing kept for a budget: what a
+     * collection gives back depends on its budget, which depends on what the earlier tests left), the earlier tests' too.
+     */
     CHECK(mg_dvm_gc("compaction test, the holes", &r));
+    mg_dvm_heap_lock();
+    empty0 = mg_dvm_heap_trim(0);
+    mg_dvm_heap_unlock();
     mg_dvm_heap_stats(&still);
     mg_dvm_gc_last_compaction(&c0);
-    /* With it: the arenas least in use emptied, given back past what the next collection's budget keeps. */
+    /* With it: the arenas least in use emptied, their blocks' memory back to the host, and the arenas too past the budget. */
     mg_dvm_gc_set_compact(2);
     CHECK(mg_dvm_gc("compaction test", &r));
     mg_dvm_heap_stats(&after);
     mg_dvm_gc_last_compaction(&c1);
-    say("  %u objects, an eighth of them kept: the arenas %u with them made, %u once the rest was collected (%u given back), %u once "
-        "compacted (%u more given back)", (unsigned)FRAG_N, (unsigned)made.arenas, (unsigned)still.arenas, (unsigned)(still.released - made.released),
-        (unsigned)after.arenas, (unsigned)(after.released - still.released));
+    mg_dvm_heap_lock();
+    empty1 = mg_dvm_heap_trim(0);
+    mg_dvm_heap_unlock();
+    say("  %u objects, an eighth of them kept: the arenas %u with them made, %u once the rest was collected (%u given back, %u more empty), "
+        "%u once compacted (%u more given back, %u more empty); the blocks' memory %u MB before, %u MB after",
+        (unsigned)FRAG_N, (unsigned)made.arenas, (unsigned)still.arenas, (unsigned)(still.released - made.released), (unsigned)empty0,
+        (unsigned)after.arenas, (unsigned)(after.released - still.released), (unsigned)empty1, (unsigned)(still.reserved >> 20),
+        (unsigned)(after.reserved >> 20));
     say("  %s", r.compacted[0] ? r.compacted : "(no compaction said)");
     CHECK(c1.count > c0.count);
     CHECK(c1.objects >= FRAG_N / FRAG_KEEP / 4);
-    CHECK(after.released > still.released && after.arenas + 8 <= still.arenas);
+    CHECK(after.reserved + (8u << 20) <= still.reserved);
+    /* (Arenas the earlier tests left empty went at the first trim: what is empty now the compaction emptied.) */
+    CHECK((after.released - still.released) + empty1 >= 3);
     CHECK_INT((i32)frag_damage(FRAG_KEEP), 0);
     for (i = 0; i < FRAG_N; i += FRAG_KEEP) {
         mg_jobj *o = g_frag->u.oarr.v[i];
