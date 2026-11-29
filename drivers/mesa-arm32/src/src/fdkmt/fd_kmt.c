@@ -1186,8 +1186,12 @@ gpu_busy_thread(void *arg)
 static void
 gpu_busy_start(struct fd_kmt *k)
 {
+   /* Megler: only where the 2-second line it feeds is written (MESA_LOG_DIR,
+    * the flag mesa-diag), as the statistics are; FDKMT_GPU_BUSY=1 asks for it
+    * in any case. Else no thread wakes at every fence for nothing.
+    */
    const char *e = getenv("FDKMT_GPU_BUSY");
-   if (e && !atoi(e))
+   if (e ? !atoi(e) : !st_dir())
       return;
    k->gq_event = CreateEventW(NULL, FALSE, FALSE, NULL);
    k->gq_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
