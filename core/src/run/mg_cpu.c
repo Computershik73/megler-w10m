@@ -324,6 +324,7 @@ static int mod_of(mg_addr pc)
 typedef struct meth_count {
     mg_dvm_method *m;
     u32 interp, compiled;
+    u32 interp_coded;                  /* of `interp`, samples taken while the method had compiled code: not warming up */
 } meth_count;
 static meth_count g_meth[METHODS];
 static meth_count *g_meth_all;         /* cpu-profile: DENSE_METHODS of them */
@@ -336,7 +337,7 @@ static struct dense_pc {
 } *g_pcs;
 static u32 g_pcs_lost;
 
-static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled)
+static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled, bool coded)
 {
     u32 i = (u32)(((mg_addr)m >> 4) * 2654435761u) & (slots - 1), k;
     for (k = 0; k < 64; k++, i = (i + 1) & (slots - 1)) {
@@ -344,6 +345,7 @@ static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled)
         if (t[i].m == m) {
             if (compiled) t[i].compiled++;
             else t[i].interp++;
+            if (!compiled && coded) t[i].interp_coded++;
             return;
         }
     }
@@ -369,6 +371,7 @@ typedef struct pend {
     mg_addr pc;                        /* a stopped thread's, else 0 */
     u8 cat;
     i8 kernel;
+    bool coded;                        /* interpreted, its method had compiled code then */
 } pend;
 #define PENDING 512
 static pend g_pend[PENDING];
@@ -386,6 +389,7 @@ static void pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kerne
     p->m = m;
     p->pc = pc;
     p->kernel = (i8)kernel;
+    p->coded = false;
 }
 
 #if !MG_HOST_WINDOWS
@@ -429,7 +433,11 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
     if (j) {
         doing = j->doing;
         switch (doing) {
-        case DVM_DOING_INTERP: pend_add(r, CAT_INTERP, j->running, 0, -1); return;
+        case DVM_DOING_INTERP:
+            pend_add(r, CAT_INTERP, j->running, 0, -1);
+            /* (Whether it was warming up or interpreted beside its code: an exit, a loop not entered, a call into it not.) */
+            if (g_npend && j->running && j->running->jit) g_pend[g_npend - 1].coded = true;
+            return;
         case DVM_DOING_COMPILED: pend_add(r, CAT_COMPILED, j->running, 0, -1); return;
         case DVM_DOING_CALL: pend_add(r, CAT_CALL, NULL, 0, -1); return;
         case DVM_DOING_CLASS: pend_add(r, CAT_CLASS, NULL, 0, -1); return;
@@ -493,8 +501,8 @@ static void sample_round(void)
             }
         }
         if (p->m && (p->cat == CAT_INTERP || p->cat == CAT_COMPILED)) {
-            meth_add(g_meth, METHODS, p->m, p->cat == CAT_COMPILED);
-            if (g_meth_all) meth_add(g_meth_all, DENSE_METHODS, p->m, p->cat == CAT_COMPILED);
+            meth_add(g_meth, METHODS, p->m, p->cat == CAT_COMPILED, p->coded);
+            if (g_meth_all) meth_add(g_meth_all, DENSE_METHODS, p->m, p->cat == CAT_COMPILED, p->coded);
         }
     }
     mg_lock_acquire(&g_lock);
@@ -589,12 +597,13 @@ static void methods_text(char *out, size_t cap, const meth_count *t, const u32 *
 static void say_methods(int top, int explain)
 {
     char text[900];
-    u32 i, all = 0, interp = 0, compiled = 0, slots[32];
+    u32 i, all = 0, interp = 0, compiled = 0, coded = 0, slots[32];
     mg_dvm_jit_stats j;
     int n, k;
     for (i = 0; i < METHODS; i++) {
         interp += g_meth[i].interp;
         compiled += g_meth[i].compiled;
+        coded += g_meth[i].interp_coded;
     }
     all = interp + compiled;
     mg_dvm_jit_census(&j);
@@ -602,17 +611,17 @@ static void say_methods(int top, int explain)
         if (top > 32) top = 32;
         n = methods_top(g_meth, METHODS, all, 0, top, slots);
         methods_text(text, sizeof(text) - 300, g_meth, slots, n, all, 0);
-        mg_info("cpu: bytecode, %u samples: interpreted %.0f%%, compiled %.0f%%; the JIT %u methods compiled, %u refused, compiling %.0f ms "
-                "(the longest %.1f); interpreted most: %s",
-                (unsigned)all, share(interp, all), share(compiled, all), (unsigned)j.methods, (unsigned)j.refused, (double)j.compile_ns / 1e6,
-                (double)j.compile_longest_ns / 1e6, text[0] ? text : "-");
+        mg_info("cpu: bytecode, %u samples: interpreted %.0f%% (%.0f with the method's code there), compiled %.0f%%; the JIT %u methods "
+                "compiled, %u refused, compiling %.0f ms (the longest %.1f); interpreted most: %s",
+                (unsigned)all, share(interp, all), share(coded, all), share(compiled, all), (unsigned)j.methods, (unsigned)j.refused,
+                (double)j.compile_ns / 1e6, (double)j.compile_longest_ns / 1e6, text[0] ? text : "-");
         /* Why the JIT leaves the first of them interpreted: a line each. */
         for (k = 0; k < n && k < explain; k++) {
             const meth_count *c = &g_meth[slots[k]];
             char why[600];
             mg_dvm_jit_explain(c->m, why, sizeof(why));
-            mg_info("cpu: interpreted %.1f%% %s.%s%s: %s", share(c->interp, all), c->m->cls->name, c->m->name,
-                    (c->m->flags & DVM_ACC_NATIVE) ? " (native)" : "", why);
+            mg_info("cpu: interpreted %.1f%% %s.%s%s, %u%% of it with its code there: %s", share(c->interp, all), c->m->cls->name, c->m->name,
+                    (c->m->flags & DVM_ACC_NATIVE) ? " (native)" : "", (unsigned)(c->interp ? c->interp_coded * 100 / c->interp : 0), why);
         }
         n = methods_top(g_meth, METHODS, all, 1, top > 4 ? top / 2 : top, slots);
         methods_text(text, sizeof(text), g_meth, slots, n, all, 1);
@@ -654,13 +663,13 @@ static void dense_file(double seconds)
     file = (char *)malloc(cap);
     if (!file) return;
     for (i = 0; i < DENSE_PCS; i++) pcs += g_pcs[i].n;
-    at += (size_t)snprintf(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted compiled "
-                                                "class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
+    at += (size_t)snprintf(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted "
+                                                "interpreted-with-its-code compiled class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
                                                 "reads them\n", seconds);
     for (i = 0; i < DENSE_METHODS && at + 400 < cap; i++)
         if (g_meth_all[i].m)
-            at += (size_t)snprintf(file + at, cap - at, "method %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].compiled,
-                                   g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
+            at += (size_t)snprintf(file + at, cap - at, "method %u %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].interp_coded,
+                                   (unsigned)g_meth_all[i].compiled, g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
     at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
     for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
         int mod;

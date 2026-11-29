@@ -40,9 +40,9 @@ SUBPARTS = [
     (r"Windows [\d.]+% \(user ([\d.]+), kernel ([\d.]+)\)", ("windows_user", "windows_kernel")),
 ]
 WINDOW = re.compile(r"cpu: (the whole run, )?([\d.]+) s, the process ([\d.]+) of (\d+) cores \((\d+)%\): (.*)")
-METHODS = re.compile(r"cpu: bytecode, (\d+) samples: interpreted (\d+)%, compiled (\d+)%; the JIT (\d+) methods compiled, (\d+) refused, "
-                     r"compiling ([\d.]+) ms \(the longest ([\d.]+)\); interpreted most: (.*)")
-WHY = re.compile(r"cpu: interpreted ([\d.]+)% (\S+?)(?: \(native\))?: (.*)")
+METHODS = re.compile(r"cpu: bytecode, (\d+) samples: interpreted (\d+)% \((\d+) with the method's code there\), compiled (\d+)%; the JIT (\d+) "
+                     r"methods compiled, (\d+) refused, compiling ([\d.]+) ms \(the longest ([\d.]+)\); interpreted most: (.*)")
+WHY = re.compile(r"cpu: interpreted ([\d.]+)% (\S+?)(?: \(native\))?, (\d+)% of it with its code there: (.*)")
 COMPILED = re.compile(r"cpu: compiled most: (.*)")
 MODULES = re.compile(r"cpu: code the threads were stopped in, (\d+) samples: (.*)")
 STARTUP = re.compile(r"cpu: startup: the first frame ([\d.]+) s after the session began, the steps at \(s\) (.*?); the main thread busy ([\d.]+) s "
@@ -99,6 +99,7 @@ class App:
         self.compiled = collections.Counter()
         self.why = {}
         self.bytecode_samples = 0
+        self.interp_coded_samples = 0.0
         self.last_bytecode = 0
         self.jit = None
         self.modules = collections.Counter()
@@ -158,13 +159,14 @@ class App:
             n = int(m.group(1))
             self.bytecode_samples += n
             self.last_bytecode = n
-            self.jit = dict(methods=int(m.group(4)), refused=int(m.group(5)), compile_ms=float(m.group(6)), longest_ms=float(m.group(7)))
-            for share, name, _ in method_items(m.group(8)):
+            self.interp_coded_samples += int(m.group(3)) * n / 100.0
+            self.jit = dict(methods=int(m.group(5)), refused=int(m.group(6)), compile_ms=float(m.group(7)), longest_ms=float(m.group(8)))
+            for share, name, _ in method_items(m.group(9)):
                 self.interp[name] += share * n / 100.0
             return
         m = WHY.match(text)
         if m:
-            self.why[m.group(2)] = m.group(3)
+            self.why[m.group(2)] = "%s%% of it with its code there; %s" % (m.group(3), m.group(4))
             return
         m = COMPILED.match(text)
         if m:
@@ -308,7 +310,8 @@ def report(apps, top):
             if app.jit:
                 out.append("  the JIT: %(methods)d methods compiled, %(refused)d refused, %(compile_ms).0f ms compiling (the longest %(longest_ms).1f)" % app.jit)
             if app.interp:
-                out.append("  bytecode interpreted most (%% of %d bytecode samples):" % app.bytecode_samples)
+                out.append("  bytecode interpreted most (%% of %d bytecode samples; %.0f%% of them interpreted with the method's code there):" % (
+                    app.bytecode_samples, 100.0 * app.interp_coded_samples / app.bytecode_samples if app.bytecode_samples else 0))
                 for name, n in app.interp.most_common(top):
                     out.append("    %5.1f%%  %s%s" % (100.0 * n / app.bytecode_samples, name, "  -- " + app.why[name] if name in app.why else ""))
             if app.compiled:
