@@ -1262,8 +1262,8 @@
     return v0
 .end method
 
-# A method with a handler and no loop: compiled with an entry at its start, which a compiled caller's call (the general
-# way, as for every method with handlers) goes into now, its handler the interpreter's should anything throw.
+# A method with a handler and no loop: compiled with an entry at its start, which a compiled caller's call (the quick
+# way, mg_dvm_jit_fast) goes into, its handler the interpreter's should anything throw.
 .method public static handled(I)I
     .registers 3
     :try_start
@@ -1277,6 +1277,60 @@
     :caught
     const/4 v1, -0x1
     return v1
+.end method
+
+# p0 / p1, for throwsHandled: a division by zero thrown in it, and out of it.
+.method public static quotient(II)I
+    .registers 3
+    div-int v0, p0, p1
+    return v0
+.end method
+
+# A method with handlers whose code throws -- by its calls, which compiled code passes on as thrown (FIX_THROW) --
+# called the quick way from a compiled loop (callsThrowing): an ArithmeticException it catches itself (p0 % 3 == 0, a
+# division by zero: -1), a NullPointerException it does not (else p0 % 5 == 0), which its caller catches.
+.method public static throwsHandled(I)I
+    .registers 5
+    rem-int/lit8 v0, p0, 0x3
+    rem-int/lit8 v1, p0, 0x5
+    :try_start
+    invoke-static {p0, v0}, Lt/Jit;->quotient(II)I
+    move-result v2
+    if-nez v1, :fine
+    const/4 v3, 0x0
+    invoke-virtual {v3}, Ljava/lang/Object;->hashCode()I
+    :fine
+    nop
+    :try_end
+    .catch Ljava/lang/ArithmeticException; {:try_start .. :try_end} :caught
+    return v2
+    :caught
+    const/4 v2, -0x1
+    return v2
+.end method
+
+# Calls of it from a compiled loop, its NullPointerExceptions caught here: its answers summed, and 1000 for each exception.
+.method public static callsThrowing(I)I
+    .registers 4
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    :loop
+    if-ge v1, p0, :done
+    :try_start
+    invoke-static {v1}, Lt/Jit;->throwsHandled(I)I
+    move-result v2
+    :try_end
+    .catch Ljava/lang/NullPointerException; {:try_start .. :try_end} :npe
+    add-int/2addr v0, v2
+    :next
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :npe
+    move-exception v2
+    add-int/lit16 v0, v0, 0x3e8
+    goto :next
+    :done
+    return v0
 .end method
 
 # Natives and intrinsics the call sites name, called from a compiled loop the direct way (mg_dvm_interp.c,

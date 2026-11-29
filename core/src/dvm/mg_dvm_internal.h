@@ -456,6 +456,11 @@ struct mg_dvm_thread {
      */
     volatile mg_addr outer_lo[DVM_C_STACKS], outer_hi[DVM_C_STACKS];
     volatile int nouter;
+    /*
+     * A frame handed to the interpreter with an exception pending at its pc (mg_dvm_jit_fast: a callee with handlers whose
+     * compiled code threw): the loop that takes it looks at its handlers first, as it does where code it entered threw.
+     */
+    mg_dvm_frame *throw_at;
 };
 
 /* mg_dvm_object.c: a change of what the thread does that begins or ends a timed kind (DVM_DOING_TIMED): the clock read once. */
@@ -807,7 +812,8 @@ struct mg_dvm_jit_code {
     /*
      * The method's start, entered as `run`'s entry, for the calls compiled code makes the quick way (mg_dvm_jit_fast): set
      * when the code has an entry there and a call of the method needs nothing of the general way's (mg_dvm_jit_invoke) --
-     * no handlers, not synchronized, no intrinsic. NULL: calls of it go the general way.
+     * not synchronized (the runtime's monitor: a native method's alone in DEX files), no intrinsic. A method with handlers
+     * has it too: what its code throws, the interpreter's loop then catches or passes on. NULL: calls of it go the general way.
      */
     const void *fast;
     /* Calls it does in place (inline_call): code forgotten once an app hooks methods, which such a call compiled before does not look at. */

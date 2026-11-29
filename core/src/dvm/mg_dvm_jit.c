@@ -718,11 +718,11 @@ static void fast_invoke(emitter *e, const mg_dvm_method *m, u32 pc)
     }
     /*
      * A method named here that is known by now never to go the quick way goes the general way at once (String.equals and
-     * hashCode, intrinsics, cost half as much again tried first): an intrinsic, a hooked one, a native method, one with
-     * handlers or synchronized, one compiled with no entry at its start.
+     * hashCode, intrinsics, cost half as much again tried first): an intrinsic, a hooked one, a native method, one
+     * synchronized, one compiled with no entry at its start.
      */
     known = kind == DVM_FAST_STATIC || kind == DVM_FAST_DIRECT;
-    if (known && (ref->intrinsic || ref->hooked || !ref->insns || ref->ntries || (ref->flags & DVM_ACC_SYNCHRONIZED) || (ref->jit && !ref->jit->fast))) {
+    if (known && (ref->intrinsic || ref->hooked || !ref->insns || (ref->flags & DVM_ACC_SYNCHRONIZED) || (ref->jit && !ref->jit->fast))) {
         emit_invoke(e, pc);
         return;
     }
@@ -1118,8 +1118,8 @@ static mg_dvm_jit_code *new_code(mg_dvm_method *m, u32 nentries, u32 nrefs)
 
 static void publish(mg_dvm_method *m, mg_dvm_jit_code *c)
 {
-    /* Its start for the calls that go the quick way (mg_dvm_jit_fast), where such a call needs nothing more. */
-    if (!m->ntries && !(m->flags & DVM_ACC_SYNCHRONIZED) && !m->intrinsic) {
+    /* Its start for the calls that go the quick way (mg_dvm_jit_fast), where such a call needs nothing more (handlers: the interpreter's, where it throws). */
+    if (!(m->flags & DVM_ACC_SYNCHRONIZED) && !m->intrinsic) {
         u32 at = mg_dvm_jit_entry(c, 0);
         if (at) c->fast = MG_DVM_JIT_AT(c, at);
     }

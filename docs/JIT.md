@@ -401,6 +401,17 @@ that a later run takes it again only where the call is still of such a method. A
 that leaves the call to the method, a null object, instructions watched, too little of the stack: the general way, as
 before. Counted with the quick way's calls (`calls_fast`). `t.Jit.directCalls`' 300 turns call all four that way.
 
+**Methods with handlers the quick way.** A DEX file has no synchronized bytecode method as such: a `synchronized` method
+or block is a monitor-enter, a monitor-exit and a catch-all handler that gives the monitor back, so every one has
+handlers -- `Hashtable.put`, `BufferedInputStream.read`, `MessageQueue.enqueue`, `Choreographer.doFrame` (perf-1129).
+Compiled code called them the general way only, which ran them in an interpreter loop of their own. Their code's start is
+now the quick way's too (`fast`), and where their code throws (a call that threw, a runtime operation's exception) it
+hands the frame to the interpreter's loop with the exception pending at that pc (`t->throw_at`), which catches it there
+by the method's handlers or passes it on out of the frame, as where code the loop entered threw. `t.Jit.callsThrowing`
+calls `throwsHandled` the quick way: an ArithmeticException it catches itself, a NullPointerException its caller's
+handler catches. (x86's measure of calls, `dear_call`, still counts a call of such a method as dear, as it was measured
+the general way.)
+
 Next: what the phone's logs say is handed back most. The processor's profile (docs/PERFORMANCE.md) says it: every 20 s
 the share of bytecode's time interpreted and compiled, the methods sampled most each way, and for those interpreted most
 why (`mg_dvm_jit_explain`: not hot yet, refused, compiled but entered at none of the loops it runs, and the instructions it

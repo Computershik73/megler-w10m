@@ -719,8 +719,8 @@ static void test_jit(void)
         }
     }
     /*
-     * A method with a handler called from a compiled loop, which calls every such method the general way: its frame goes into
-     * its compiled code at its start (it began interpreted at pc 0, every call, before).
+     * A method with a handler called from a compiled loop, the quick way (mg_dvm_jit_fast; the general way before, which
+     * began it interpreted at pc 0 every call): its frame goes into its compiled code at its start.
      */
     {
         mg_dvm_costs k0, k1;
@@ -731,6 +731,27 @@ static void test_jit(void)
         mg_dvm_thread_costs(&k1);
         CHECK(k1.executed - k0.executed < 200);
         if (k1.executed - k0.executed >= 200) say("  t.Jit.callsHandled: %u instructions interpreted", (unsigned)(k1.executed - k0.executed));
+    }
+    /*
+     * A method with handlers called the quick way from a compiled loop, whose code throws: what it catches itself caught by
+     * the interpreter from where its code threw (t->throw_at), what it does not passed on to its caller's handler.
+     */
+    {
+        const u64 general = g_dvm_calls_general, fast = g_dvm_calls_fast;
+        i32 expect = 0, k;
+        for (k = 0; k < 60; k++) expect += k % 3 == 0 ? -1 : k % 5 == 0 ? 1000 : k / (k % 3);
+        A[0].i = 60;
+        CHECK_INT(call("t/Jit", "callsThrowing", "(I)I").i, expect);
+        CHECK_STR(thrown(), "");
+#if MG_DVM_JIT
+        CHECK(g_dvm_calls_general - general < 8 && g_dvm_calls_fast - fast >= 50);
+        if (g_dvm_calls_general - general >= 8 || g_dvm_calls_fast - fast < 50)
+            say("  t.Jit.callsThrowing: %u calls the general way, %u the quick way", (unsigned)(g_dvm_calls_general - general),
+                (unsigned)(g_dvm_calls_fast - fast));
+#else
+        (void)general;
+        (void)fast;
+#endif
     }
     /*
      * Natives and intrinsics a compiled loop's call sites name, called the direct way (mg_dvm_jit_direct): its 300 turns'

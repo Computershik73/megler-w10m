@@ -1880,7 +1880,10 @@ static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
  * A call compiled code makes the quick way (mg_dvm_jit.c, fast_invoke; mg_dvm_internal.h): what mg_dvm_jit_invoke does for
  * a call into compiled code, less what the call site and the callee's publishing settled once for all -- the instruction
  * decoded and its method resolved (`m`, `desc`), the method's start entry looked up and whether a call of it needs anything
- * else (its code's `fast`: no handlers, not synchronized, no intrinsic). A call cost some 120 ns under qemu-arm, 25 turns of
+ * else (its code's `fast`: not synchronized, no intrinsic). A method with handlers too -- every synchronized method and
+ * block in a DEX file has one, its monitor given back in a catch-all: Hashtable.put, BufferedInputStream.read,
+ * MessageQueue.enqueue, Choreographer.doFrame (perf-1129) -- whose code, where it throws, hands the frame to the
+ * interpreter's loop to catch the exception there or pass it on. A call cost some 120 ns under qemu-arm, 25 turns of
  * an arithmetic loop, and Compose's code is mostly calls (Spotify's main thread, package 660). Whatever is not plain goes
  * the general way, nothing having happened: a null object (which throws there), a method not compiled at its start or of
  * another shape, a hooked one (mg_dvm_hook.c), instructions watched, the profile or the call trace on, too little left of
@@ -2000,10 +2003,15 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     callee.table = c->table;
     if (c->unbound && ++c->entered >= c->rebind_at) mg_dvm_jit_rebind(c);
     r = c->run(&callee, c->fast);
-    if (r == 0) {
-        /* Handed back inside it: the interpreter goes on with it to its return (an entry frame, which it pops then). */
+    if (r == 0 || (r == 1 && target->ntries)) {
+        /*
+         * Handed back inside it: the interpreter goes on with it to its return (an entry frame, which it pops then). Or it
+         * threw where it has handlers: the interpreter's loop catches it there, from the pc it threw at (t->throw_at), or
+         * passes it on out of the frame.
+         */
         bool ok;
         nf->pc = callee.pc;
+        if (r == 1) t->throw_at = nf;
         ok = interpret(t, nf, &ctx->result);
         t->c_depth--;
         t->running = f->m;

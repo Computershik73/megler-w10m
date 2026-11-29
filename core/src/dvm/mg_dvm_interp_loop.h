@@ -29,6 +29,11 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
     u32 executed = 0;
     result.j = 0;
     t->running = m;
+    /* A frame whose compiled code threw where it has handlers (mg_dvm_jit_fast, t->throw_at): caught here, or passed on. */
+    if (t->throw_at == f) {
+        t->throw_at = NULL;
+        goto exception;
+    }
 #if !DVM_WATCHED
     /*
      * A frame entered at its start from C -- mg_dvm_invoke, or compiled code's general call (mg_dvm_jit_invoke, which goes
