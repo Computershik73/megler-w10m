@@ -147,6 +147,29 @@ static void probe_fork(void)
         mg_warn("fork-probe: %s", line);
     }
     mg_warn("fork-probe: %s", made ? "a copy of the process was made" : "no copy of the process was made");
+    /*
+     * The flag fork-probe-big: the same with 256 MB more of private memory, committed and written, as a big app has it:
+     * what a copy of such a process costs in time and in commit, against the app's limit (fork-probe-big.txt).
+     */
+    if (mg_flag("fork-probe-big")) {
+        const size_t big = 256u << 20;
+        u8 *ballast = (u8 *)mg_mem_reserve(big);
+        size_t i;
+        if (ballast && mg_mem_commit(ballast, big, MG_PROT_RW)) {
+            for (i = 0; i < big; i += MG_PAGE) ballast[i] = (u8)i;
+            made = mg_host_probe_fork(g_data_dir, g_storage_dir[0] ? g_storage_dir : NULL, out, CAP);
+            snprintf(path, sizeof(path), "%s/fork-probe-big.txt", g_data_dir);
+            mg_file_write_all(path, out, strlen(out));
+            for (line = out; line && *line; line = next) {
+                next = strchr(line, '\n');
+                if (next) *next++ = 0;
+                mg_warn("fork-probe (256 MB more): %s", line);
+            }
+        } else {
+            mg_warn("fork-probe (256 MB more): the 256 MB were not to be had");
+        }
+        if (ballast) mg_mem_release(ballast, big);
+    }
     free(out);
 }
 
