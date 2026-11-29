@@ -1364,6 +1364,7 @@ bad:
     free(lib->phdr);
     free(lib->name);
     free(lib->data);
+    free(lib->packed);
     free(lib);
     return NULL;
 }
@@ -1881,6 +1882,17 @@ bool mg_ld_is_guest_code(mg_addr pc)
     for (i = 0; i < n; i++)
         if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
     return false;
+}
+
+void mg_ld_code_unpacked(void *p, size_t size)
+{
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+    mg_lib *lib = mg_ld_lib_of(p);
+    if (lib && lib->packed) mg_patch_unpacked(lib, (u8 *)p, size);
+#else
+    (void)p;
+    (void)size;
+#endif
 }
 
 mg_lib *mg_ld_lib_of(const void *addr)

@@ -81,6 +81,8 @@ struct mg_ld_text {
     u32 nisland_abs[2];
     mg_addr *svc;               /* traps the patch recorded, by address from base (bit 0: Thumb) */
     u32 nsvc;
+    u8 *packed;                 /* x86: the first copy's pages of code it unpacks as it runs (mg_lib's packed), as many bytes as npacked */
+    size_t npacked;
     mg_ld_stats stats;          /* what the patch did */
     /* per page of the span: its access (0: no segment's, MG_PROT_R, MG_PROT_RX); per granule: one with words of a copy's own */
     size_t pages, granules;
@@ -300,6 +302,7 @@ static void text_free(mg_ld_text *t)
     free(t->island_abs[0]);
     free(t->island_abs[1]);
     free(t->svc);
+    free(t->packed);
     free(t->prot);
     free(t->own);
     free(t);
@@ -851,6 +854,11 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
     t->base0 = (mg_addr)lib->base;
     t->stats = lib->patch_stats;
     t->first_scope = mg_ld_scope();
+    if (lib->packed) {
+        t->npacked = (size_t)(lib->vmax / MG_PAGE) / 8 + 1;
+        t->packed = (u8 *)mg_alloc(t->npacked);
+        memcpy(t->packed, lib->packed, t->npacked);
+    }
     t->pages = (size_t)((t->thi - t->tlo) / MG_PAGE);
     t->granules = (size_t)((t->thi - t->tlo) / G);
     t->prot = (u8 *)mg_alloc(t->pages);
@@ -1095,6 +1103,11 @@ void mg_ld_text_clone(mg_lib *lib)
         s->tp_reg = -1;
         s->next = lib->svc_sites;
         lib->svc_sites = s;
+    }
+    /* (Its pages of code it unpacks as it runs, which it walks when it has: x86/mg_patch_x86.c, mg_patch_unpacked.) */
+    if (t->packed) {
+        lib->packed = (u8 *)mg_alloc(t->npacked);
+        memcpy(lib->packed, t->packed, t->npacked);
     }
     lib->stats = t->stats;
     lib->patch_stats = t->stats;

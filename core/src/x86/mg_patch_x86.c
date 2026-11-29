@@ -94,6 +94,19 @@
  * x86's `int 0x80` is counted and said, not rewritten: Windows answers it with an access violation, which the core makes the
  * system call of in its place (mg_core.c); and its accesses of %gs through a register are left (Go's android/386 makes
  * them so).
+ *
+ * Code a library unpacks as it runs. A protection's loader may keep a library's code enciphered in its file and decipher
+ * it in place from an init function of its own that lies outside the sections the file names: Clash of Clans'
+ * libsupercell_clashofclans.so, whose one executable section, .text (4.6 MB), is enciphered whole, and whose one init
+ * function and JNI_OnLoad are in the 140 KB past it that no section names. Walked at load, such bytes are no
+ * instructions: 6605 accesses of the segment and 25 system calls were read out of noise there, and 20 of those "system
+ * calls" became jumps written into the enciphered bytes, which garbles what deciphering them gives. So a page of the code
+ * whose bytes are as even as enciphered ones -- their chi-square against 256 equally likely values under 512, where a
+ * random page's is about 255 and compiled code's above 1000 (the least in Android's libraries for x86_64, libcrypto's page
+ * of AES tables, 1110) -- is not walked when the library is loaded but marked (mg_lib's packed), and walked as the rest
+ * was once the app has written it and makes it executable again (mprotect, or a mapping over it made executable:
+ * mg_patch_unpacked) and its bytes read as code: each site found then is rewritten or led out as at load, the island
+ * writable for the while.
  */
 #include "../mg_core.h"
 #include "../bionic/mg_bionic.h"
@@ -123,8 +136,6 @@ static bool g_trap_svc;
 
 void mg_patch_set_trap_svc(bool on) { g_trap_svc = on; }
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target) { (void)pc; (void)target; return false; }
-/* (Code an app writes into memory of its own is not walked here: int 0x80 and syscall are told from other bytes only by decoding.) */
-u32 mg_patch_code_written(u8 *p, size_t size) { (void)p; (void)size; return 0; }
 void mg_patch_code_forget(const u8 *p, size_t size) { (void)p; (void)size; }
 void mg_patch_set_written_svc(int mode) { (void)mode; }
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target) { (void)pc; (void)reg; (void)target; return false; }
@@ -200,7 +211,54 @@ typedef struct walk {
     u32 odd, calls;
     site *sites;
     u32 nsites, cap;
+    bool late;                         /* code the library unpacked as it ran, walked then (mg_patch_unpacked) */
 } walk;
+
+/* ------------------------------------------------ code a library unpacks as it runs */
+
+/*
+ * Whether `n` bytes at `p` are as even as enciphered ones: their chi-square against 256 equally likely values,
+ * 256 * sum(count^2) / n - n, under 512 (about 255 for random bytes, above 1000 for compiled code). Too few to say, no.
+ */
+static bool bytes_even(const u8 *p, size_t n)
+{
+    u32 count[256];
+    u64 sum = 0;
+    size_t i;
+    if (n < 1024) return false;
+    memset(count, 0, sizeof(count));
+    for (i = 0; i < n; i++) count[p[i]]++;
+    for (i = 0; i < 256; i++) sum += (u64)count[i] * count[i];
+    return 256 * sum < (u64)n * (n + 512);
+}
+
+static size_t page_index(const mg_lib *lib, const u8 *p) { return (size_t)(p - lib->base) / MG_PAGE; }
+static bool packed_at(const mg_lib *lib, const u8 *p)
+{
+    size_t i = page_index(lib, p);
+    return lib->packed && (lib->packed[i >> 3] >> (i & 7)) & 1;
+}
+
+/* The bytes of the page `page` that lie in [lo, hi), as even as enciphered ones. */
+static bool page_even(const u8 *page, const u8 *lo, const u8 *hi)
+{
+    const u8 *a = page > lo ? page : lo, *b = page + MG_PAGE < hi ? page + MG_PAGE : hi;
+    return a < b && bytes_even(a, (size_t)(b - a));
+}
+
+/* The pages of [lo, hi) of the library's code that read as enciphered bytes, marked packed: how many. */
+static void mark_packed(walk *w, u8 *lo, u8 *hi)
+{
+    mg_lib *lib = w->lib;
+    u8 *page;
+    for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)lo, (mg_addr)MG_PAGE); page < hi; page += MG_PAGE) {
+        size_t i = page_index(lib, page);
+        if (packed_at(lib, page) || !page_even(page, lo, hi)) continue;
+        if (!lib->packed) lib->packed = (u8 *)mg_alloc((size_t)(lib->vmax / MG_PAGE) / 8 + 1);
+        lib->packed[i >> 3] |= (u8)(1u << (i & 7));
+        lib->stats.packed_pages++;
+    }
+}
 
 /* The segment-relative operand of `in` at `p` made `seg`:`offset` (two's complement where it is below the segment's base). */
 static void retarget(u8 *p, const mg_x86_insn *in, u32 seg, u32 offset)
@@ -323,22 +381,43 @@ static void patch_range(walk *w, u8 *lo, u8 *hi)
     }
 }
 
-/* Each stretch of the segment's code: its executable sections, or all of it where they are not known. */
-static void each_range(walk *w, void (*fn)(walk *, u8 *, u8 *))
+/* [lo, hi) a stretch at a time between its packed pages (none of which is walked). */
+static void each_unpacked(walk *w, u8 *lo, u8 *hi, void (*fn)(walk *, u8 *, u8 *))
+{
+    u8 *p = lo;
+    while (p < hi) {
+        u8 *start;
+        if (packed_at(w->lib, p)) {
+            p = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE) + MG_PAGE;
+            continue;
+        }
+        start = p;
+        while (p < hi && !packed_at(w->lib, p)) p = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE) + MG_PAGE;
+        fn(w, start, p < hi ? p : hi);
+    }
+}
+
+/*
+ * Each stretch of the segment's code within [from, to): its executable sections, or all of it where they are not known;
+ * whole (mark_packed), or between its packed pages.
+ */
+static void each_range_of(walk *w, u8 *from, u8 *to, bool whole, void (*fn)(walk *, u8 *, u8 *))
 {
     mg_lib *lib = w->lib;
     int k;
-    if (!lib->ncode) {
-        fn(w, w->seg, w->seg + w->size);
-        return;
-    }
-    for (k = 0; k < lib->ncode; k++) {
-        u8 *lo = lib->base + lib->code[k][0], *hi = lib->base + lib->code[k][1];
-        if (lo < w->seg) lo = w->seg;
-        if (hi > w->seg + w->size) hi = w->seg + w->size;
-        if (lo < hi) fn(w, lo, hi);
+    if (from < w->seg) from = w->seg;
+    if (to > w->seg + w->size) to = w->seg + w->size;
+    for (k = 0; k < (lib->ncode ? lib->ncode : 1); k++) {
+        u8 *lo = lib->ncode ? lib->base + lib->code[k][0] : w->seg, *hi = lib->ncode ? lib->base + lib->code[k][1] : w->seg + w->size;
+        if (lo < from) lo = from;
+        if (hi > to) hi = to;
+        if (lo >= hi) continue;
+        if (whole) fn(w, lo, hi);
+        else each_unpacked(w, lo, hi, fn);
     }
 }
+
+static void each_range(walk *w, void (*fn)(walk *, u8 *, u8 *)) { each_range_of(w, w->seg, w->seg + w->size, false, fn); }
 
 #if PIECES
 /* ------------------------------------------------ system calls of the library's own */
@@ -906,6 +985,17 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 #if PIECES
     w.through_registers = w.have_slots && reaches_through_registers(lib) && mg_guest_scratch_where(&w.scratch_seg, &w.scratch_at);
 #endif
+    {
+        u32 before = lib->stats.packed_pages;
+        each_range_of(&w, seg, seg + size, true, mark_packed);
+        if (lib->stats.packed_pages > before) {
+            u8 *first = seg;
+            while (!packed_at(lib, first)) first += MG_PAGE - ((mg_addr)first & (MG_PAGE - 1));
+            mg_info("ld: %s: %u KB of its code, from +0x%x, are as even as enciphered bytes: code it unpacks as it runs, left as "
+                    "they are and walked once it has written them and makes them executable again",
+                    lib->name, (unsigned)((lib->stats.packed_pages - before) * (MG_PAGE / 1024)), (unsigned)(first - lib->base));
+        }
+    }
     each_range(&w, patch_range);
 #if PIECES
     if (w.nsites) lead_out_all(&w);
@@ -919,6 +1009,142 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
             mg_info("ld: %s: %u system calls of its own (int 0x80), each made by the core at the fault it gives", lib->name, (unsigned)w.calls);
     }
 #endif
+}
+
+/* ------------------------------------------------ after the library is loaded */
+
+/* The late walks, one at a time. */
+static mg_lock g_late_lock = MG_LOCK_INIT;
+
+/* The library's executable segment that holds `p`, as [*seg, *seg + *size): false where none does. */
+static bool exec_segment_of(const mg_lib *lib, const u8 *p, u8 **seg, size_t *size)
+{
+    int i;
+    for (i = 0; i < lib->phnum; i++) {
+        const ElfW(Phdr) *ph = &lib->phdr[i];
+        if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_X)) continue;
+        if (p >= lib->base + ph->p_vaddr && p < lib->base + ph->p_vaddr + ph->p_filesz) {
+            *seg = lib->base + ph->p_vaddr;
+            *size = (size_t)ph->p_filesz;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Pages of [p, p + size) made writable (and executable, where pages may be both) where they are not: false where one cannot be. */
+static bool writable_now(u8 *p, size_t size)
+{
+    u8 *page;
+    for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < p + size; page += MG_PAGE) {
+        bool committed = false;
+        int prot = -1;
+        if (mg_mem_page_state(page, &committed, &prot) && committed && (prot == MG_PROT_RW || prot == MG_PROT_RWX)) continue;
+        if (!(mg_mem_rwx() && mg_mem_protect(page, MG_PAGE, MG_PROT_RWX)) && !mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) return false;
+    }
+    return true;
+}
+
+#if PIECES
+/* The islands writable (and executable: the library's threads may be in them) while a late walk adds pieces; and back. */
+static void islands_open(mg_lib *lib, bool open)
+{
+    int k;
+    for (k = 0; k < 2; k++) {
+        if (!lib->island_committed[k]) continue;
+        if (open) mg_mem_protect(lib->island[k], lib->island_committed[k], mg_mem_rwx() ? MG_PROT_RWX : MG_PROT_RW);
+        else {
+            mg_mem_protect(lib->island[k], lib->island_committed[k], MG_PROT_RX);
+            mg_icache_flush(lib->island[k], lib->island_committed[k]);
+        }
+    }
+}
+#endif
+
+/*
+ * The library's packed pages among [p, p + size), which the app has written and is making executable (mprotect, or a
+ * mapping over them: bionic/mg_libc_mem.c, while they are writable still): each that now reads as code walked as at load,
+ * and no longer packed. Pages still as even as enciphered bytes stay packed.
+ */
+void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size)
+{
+    static volatile i32 said;
+    walk w;
+    u8 *page, *lo = NULL, *hi = NULL, *seg = NULL;
+    size_t seg_size = 0;
+    u32 pages = 0;
+    mg_ld_stats was;
+    if (!lib->packed || !size) return;
+    mg_lock_acquire(&g_late_lock);
+    for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < p + size; page += MG_PAGE) {
+        size_t i;
+        u8 *s;
+        size_t n;
+        if (page < lib->base || page >= lib->base + lib->vmax || !packed_at(lib, page) || !exec_segment_of(lib, page < p ? p : page, &s, &n)) continue;
+        if (seg && s != seg) break;    /* (one segment a call: a library has one executable one) */
+        if (page_even(page, s, s + n)) continue;
+        seg = s;
+        seg_size = n;
+        i = page_index(lib, page);
+        lib->packed[i >> 3] &= (u8)~(1u << (i & 7));
+        if (!lo) lo = page;
+        hi = page + MG_PAGE;
+        pages++;
+    }
+    if (!pages) {
+        mg_lock_release(&g_late_lock);
+        return;
+    }
+    if (hi > seg + seg_size) hi = seg + seg_size;
+    if (lo < seg) lo = seg;
+    if (!writable_now(lo, (size_t)(hi - lo))) {
+        mg_err("ld: %s: %u pages of the code it unpacked (+0x%x) could not be made writable: they run as it wrote them", lib->name,
+               (unsigned)pages, (unsigned)(lo - lib->base));
+        mg_lock_release(&g_late_lock);
+        return;
+    }
+    was = lib->stats;
+    memset(&w, 0, sizeof(w));
+    w.lib = lib;
+    w.seg = seg;
+    w.size = seg_size;
+    w.late = true;
+    w.have_slots = mg_guest_tp_where(&w.tp_seg, &w.tp_at) && mg_guest_guard_where(&w.guard_seg, &w.guard_at);
+#if PIECES
+    w.through_registers = w.have_slots && reaches_through_registers(lib) && mg_guest_scratch_where(&w.scratch_seg, &w.scratch_at);
+#endif
+    /* (Pages between them that were never packed are walked again too: what the load rewrote there is no longer a site.) */
+    each_range_of(&w, lo, hi, false, patch_range);
+#if PIECES
+    if (w.nsites) {
+        bool sealed = lib->sealed;
+        islands_open(lib, true);
+        lib->sealed = false;
+        lead_out_all(&w);
+        lib->sealed = sealed;
+        islands_open(lib, false);
+    }
+    free(w.sites);
+#endif
+    mg_icache_flush(lo, (size_t)(hi - lo));
+    lib->stats.unpacked_pages += pages;
+    /* (Said for the first walks, and for the one that walks the last of its packed pages: an unpacker may go a page at a time.) */
+    if (mg_atomic_add(&said, 1) <= 6 || lib->stats.unpacked_pages == lib->stats.packed_pages)
+        mg_info("ld: %s: %u KB of the code it unpacked, from +0x%x, walked as it makes them executable (%u of its %u packed pages so "
+                "far): %u thread-pointer reads rewritten, %u system calls of its own led out to the core, %u accesses of the segment "
+                "through a register led out, %u left", lib->name, (unsigned)(pages * (MG_PAGE / 1024)), (unsigned)(lo - lib->base),
+                (unsigned)lib->stats.unpacked_pages, (unsigned)lib->stats.packed_pages, (unsigned)(lib->stats.tp_reads - was.tp_reads),
+                (unsigned)(lib->stats.svc_sites - was.svc_sites), (unsigned)(lib->stats.tp_led_out - was.tp_led_out),
+                (unsigned)(lib->stats.tp_reads_failed - was.tp_reads_failed));
+    mg_lock_release(&g_late_lock);
+}
+
+/* Code an app wrote into memory of its own, now made executable: where that is a library's packed pages (a mapping over them), those walked. */
+u32 mg_patch_code_written(u8 *p, size_t size)
+{
+    mg_lib *lib = mg_ld_lib_of(p);
+    if (lib && lib->packed) mg_patch_unpacked(lib, p, size);
+    return 0;
 }
 
 /* ------------------------------------------------------ unresolved imports */

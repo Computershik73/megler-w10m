@@ -151,6 +151,19 @@ before the code is made executable:
   to rip is given the displacement that reaches the same place from the
   piece. A syscall with no such place around it (a jump into it, a jump or a
   return on both sides) is left and said.
+- **Code a library unpacks as it runs** (x86_64 and x86): a protection's
+  loader may keep a library's code enciphered in its file and decipher it in
+  place from an init function of its own outside the sections the file names
+  -- Clash of Clans' libsupercell_clashofclans.so, whose .text (4.6 MB) is
+  enciphered whole, its one init function and JNI_OnLoad in the 140 KB past
+  it. Walked at load, that noise gave 6605 "accesses of the segment" and 25
+  "system calls", 20 of which became jumps written into the enciphered bytes.
+  A page of the code whose bytes are as even as enciphered ones (chi-square
+  against 256 equally likely values under 512: random pages about 255,
+  compiled code above 1000) is left at load and marked packed, and walked as
+  the rest was once the app has written it and makes it executable again
+  (mprotect; or an mmap over it), each site rewritten or led out then, the
+  island writable for the while.
 - **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` becomes
   `ldr xN, [x18, #0x1480+8*slot]` (x18 is the TEB, and Android's compilers
   leave it alone since Android 10 -- not Android 9's: below, "ARM64's system
@@ -842,3 +855,9 @@ folder the package's access.
    ARM64's keeps them on its frame. Go's runtime, whose signals' handlers do
    make such calls, has its preemption's signal dropped here (tgkill by
    number does nothing), which keeps it from happening there so far.
+9. **Code unpacked on ARM and ARM64**: only x86's patcher leaves enciphered
+   pages at load and walks them once they are unpacked. Clash of Clans'
+   armeabi-v7a and arm64-v8a libsupercell_clashofclans.so are packed the
+   same way (a .text section of noise, the init function past it), so the
+   32-bit ARM and ARM64 patchers still read that noise at load and never see
+   the deciphered code's thread-pointer reads.
