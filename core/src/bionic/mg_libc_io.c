@@ -1628,16 +1628,17 @@ static void pipe_unlock(pipe_buf *p)
     if (p->shared) mg_atomic_xchg(&p->lock, 0);
 }
 
-#define PIPE_WAIT_NS(p) ((p)->shared ? 2000000ull : 0)
+#define PIPE_WAIT_NS(p) (pipe_elsewhere(p) ? 2000000ull : 0)
 
 /*
  * An eventfd open at a fork, since then the counter of every process that has it (mg_fd_fork_pipes): in memory they share,
- * `lock` keeping its changes one at a time across them, `writes` its writes (the edges EPOLLET reports). A wait for it looks
- * again every 2 ms, as one for a shared pipe does.
+ * `lock` keeping its changes one at a time across them, `writes` its writes (the edges EPOLLET reports), `open` which
+ * processes have it. A wait for it looks again every 2 ms while another process has it, as one for a shared pipe does.
  */
 typedef struct event_cell {
     volatile i32 lock, writes;
     u64 counter;
+    volatile u8 open[64];          /* by slot (bionic/mg_proc.c): the processes that have it open */
 } event_cell;
 
 static void event_lock(event_cell *e)
@@ -1708,11 +1709,26 @@ typedef struct gobj {
     struct gobj *ino_next;
 } gobj;
 
-/* An object another of the app's processes changes too (a pipe or an eventfd shared since a fork): nothing here tells of that. */
+/*
+ * An object another of the app's processes changes too: a pipe or an eventfd shared since a fork, while a process other
+ * than this one still has it open. Nothing here tells of that process's changes, so the waits for it look again; once
+ * the others have closed it or ended (a fork's child that ran and ended), it is this process's alone again, and its
+ * waits wait as before -- the Loopers' eventfds of an app that forked once do not wake every 5 ms for ever.
+ */
+static bool shared_open_elsewhere(const volatile u8 *a, const volatile u8 *b)
+{
+    int i, me = mg_proc_slot();
+    for (i = 0; i < 64; i++)
+        if (i != me && (a[i] || (b && b[i]))) return true;
+    return false;
+}
+
+static bool pipe_elsewhere(const pipe_buf *p) { return p->shared && shared_open_elsewhere(p->refs_r, p->refs_w); }
+
 static bool changed_elsewhere(const gobj *o)
 {
-    if ((o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W) && o->pipe) return o->pipe->shared != 0;
-    return o->type == OBJ_EVENT && o->ev;
+    if ((o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W) && o->pipe) return pipe_elsewhere(o->pipe);
+    return o->type == OBJ_EVENT && o->ev && shared_open_elsewhere(o->ev->open, NULL);
 }
 
 #define G_O_ACCMODE 3
@@ -2046,6 +2062,10 @@ static void fd_put(gobj *o)
         if (p->readers || p->writers || p->shared) p = NULL;
         pipe_unlock(o->pipe);
         wake_for(o);
+    }
+    if (last && o->type == OBJ_EVENT && o->ev) {
+        int slot = mg_proc_slot();
+        if (slot >= 0 && slot < 64) o->ev->open[slot] = 0;
     }
     mg_lock_release(&g_io_lock);
     if (last) {
@@ -2603,12 +2623,15 @@ void mg_fd_fork_pipes(int child)
     /* And each eventfd: its counter moved into memory the copies share (a parent and its child signal each other so). */
     for (k = 0; k < MAX_FDS; k++) {
         gobj *o = g_fds[k];
-        if (!o || o->type != OBJ_EVENT || o->ev) continue;
-        o->ev = (event_cell *)mg_shared_alloc(sizeof(event_cell));
-        if (o->ev) {
+        if (!o || o->type != OBJ_EVENT) continue;
+        if (!o->ev) {
+            o->ev = (event_cell *)mg_shared_alloc(sizeof(event_cell));
+            if (!o->ev) continue;
             o->ev->counter = o->counter;
             o->ev->writes = o->io_seq;
         }
+        o->ev->open[me] = 1;
+        o->ev->open[child] = 1;
     }
     mg_lock_release(&g_io_lock);
 }
@@ -2635,6 +2658,8 @@ void mg_fd_pipes_forget(int slot)
         pipe_unlock(p);
         wake_for(seen[i]);
     }
+    for (i = 0; i < MAX_FDS; i++)
+        if (g_fds[i] && g_fds[i]->type == OBJ_EVENT && g_fds[i]->ev) g_fds[i]->ev->open[slot] = 0;
     mg_lock_release(&g_io_lock);
 }
 
@@ -2750,7 +2775,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
-                io_wait_for(o, 2000000ull);
+                io_wait_for(o, changed_elsewhere(o) ? 2000000ull : 0);
             }
             wake_for(o);
             mg_lock_release(&g_io_lock);
