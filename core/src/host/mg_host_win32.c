@@ -358,8 +358,8 @@ static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
     if (g_views_high < 0 ? sizeof(void *) != 4 : !g_views_high) return NULL;
     if (!nt_map_view()) return NULL;
     at.QuadPart = (LONGLONG)aligned;
-    /* (2: ViewUnmap, the view not handed to a child process.) */
-    if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 2, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
+    /* (1: ViewShare, the view handed down to a copy of the process, as MapViewOfFile hands it: fork, mg_host_fork_win32.c.) */
+    if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 1, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
         return NULL;
     mg_atomic_add(&g_views_high_made, 1);
     return base;
@@ -449,8 +449,8 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     LARGE_INTEGER off;
     if (!s || !size || !at || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF) || !nt_map_view()) return NULL;
     off.QuadPart = (LONGLONG)offset;
-    /* (2: ViewUnmap, the view not handed to a child process.) */
-    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, PAGE_EXECUTE_READ) < 0) return NULL;
+    /* (1: ViewShare, handed down to a copy of the process: a fork's child runs the same libraries' code, mg_host_fork_win32.c.) */
+    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, PAGE_EXECUTE_READ) < 0) return NULL;
     if (base != at || !vprotect(at, size, PAGE_NOACCESS)) {
         UnmapViewOfFile(base);
         return NULL;
@@ -1341,6 +1341,32 @@ void mg_thread_interrupt_report(char *out, size_t size)
 
 static void *scratch_word(void);
 static void scratch_word_set(void *value);
+
+/* The interrupted code's registers while the calling thread runs the function it was sent to (its `was`), in mg_fault's order. */
+bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
+{
+    mg_thread *t = t_current;
+    const CONTEXT *c;
+    if (!t || !t->interrupted) return false;
+    c = &t->was;
+#if defined(_M_ARM)
+    memcpy(regs, &c->R0, 16 * sizeof(mg_addr));
+    *flags = c->Cpsr;
+#elif defined(_M_X64)
+    memcpy(regs, &c->Rax, 17 * sizeof(mg_addr));
+    *flags = c->EFlags;
+#elif defined(_M_ARM64)
+    memcpy(regs, &c->X0, 33 * sizeof(mg_addr));
+    *flags = c->Cpsr;
+#elif defined(_M_IX86)
+    regs[0] = c->Eax; regs[1] = c->Ecx; regs[2] = c->Edx; regs[3] = c->Ebx; regs[4] = c->Esp; regs[5] = c->Ebp;
+    regs[6] = c->Esi; regs[7] = c->Edi; regs[8] = c->Eip;
+    *flags = c->EFlags;
+#else
+    return false;
+#endif
+    return true;
+}
 
 static void interrupt_landing(mg_thread *t)
 {
@@ -6608,6 +6634,72 @@ void mg_host_print(const char *line)
     fputs(line, stderr);
     fputc('\n', stderr);
 #endif
+}
+
+/* ------------------------------------------------- after a copy of the process */
+
+/* A handle handed down to a copy of the process, its value kept (ObjectHandleFlagInformation: SetHandleInformation is no app's). */
+typedef LONG(NTAPI *set_object_fn)(HANDLE h, ULONG what, PVOID info, ULONG size);
+
+void mg_host_handle_inherit(void *h, bool on)
+{
+    static set_object_fn set;
+    static volatile LONG looked;
+    struct {
+        BOOLEAN inherit, protect_from_close;
+    } flags;
+    if (!looked) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        set = ntdll ? (set_object_fn)(void *)GetProcAddress(ntdll, "NtSetInformationObject") : NULL;
+        InterlockedExchange(&looked, 1);
+    }
+    if (!set || !h || h == INVALID_HANDLE_VALUE) return;
+    flags.inherit = on ? TRUE : FALSE;
+    flags.protect_from_close = FALSE;
+    set((HANDLE)h, 4, &flags, (ULONG)sizeof(flags));
+}
+
+void mg_file_set_inherit(mg_file *f, bool on)
+{
+    if (f) mg_host_handle_inherit(f->h, on);
+}
+
+void mg_section_set_inherit(mg_section *s, bool on)
+{
+    if (s) mg_host_handle_inherit(s->handle, on);
+}
+
+/*
+ * In a copy of the process (mg_host_fork, on its one thread): the threads the layer knew are gone but this one, which is
+ * itself again -- its id and its own handle (the parent's thread's are not the copy's: a thread's handle is never handed
+ * down) -- and the list of them has it alone. Its TEB is at the address the parent's thread had (the copy's thread is made
+ * on the copied page), so its slots and the variables of each thread's own are as they were.
+ */
+void mg_host_threads_after_fork(void)
+{
+    mg_thread *t = t_current, *o;
+    /* (The others' handles are the parent's numbers, nothing here or something else: whatever asks for them gets none.) */
+    for (o = g_list; o; o = o->list_next)
+        if (o != t) {
+            o->self = NULL;
+            o->h = NULL;
+        }
+    InitializeSRWLock(&g_list_lock);
+    g_list = NULL;
+    g_live_threads = 1;
+    if (!t) return;
+    t->id = GetCurrentThreadId();
+    t->self = own_handle();
+    t->h = NULL;
+    t->users = 0;
+    t->interrupted = 0;
+#if defined(_M_ARM64)
+    t->teb = (DWORD64)(DWORD_PTR)NtCurrentTeb();
+#endif
+    if (t->listed) {
+        t->list_prev = t->list_next = NULL;
+        g_list = t;
+    }
 }
 
 const char *mg_host_name(void)

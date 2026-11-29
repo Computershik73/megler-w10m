@@ -247,6 +247,11 @@ MG_HOSTAPI u64 mg_process_cpu_ns(void);
  */
 MG_HOSTAPI void mg_thread_set_interrupt(void (MG_HOSTCB *fn)(void), bool (MG_HOSTCB *in_guest_code)(mg_addr pc));
 MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
+/*
+ * While the calling thread runs the function an interruption sent it to (from mg_signals_check down): the registers of the
+ * code it interrupted, MG_REG_COUNT of them in mg_fault's order, and its flags. False on a thread in no interruption.
+ */
+MG_HOSTAPI bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -949,6 +954,59 @@ MG_HOSTAPI bool mg_host_probe_breakpoints(char *out, size_t size);
  * copy was made. Windows only (false elsewhere, saying so).
  */
 MG_HOSTAPI bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size);
+
+/*
+ * The app's processes (bionic/mg_proc.c): copies of this one that fork(2) makes, each a process of the host's own.
+ *
+ * mg_hproc is the host's name for another of them: a process handle this process holds on Windows, the pid on POSIX; 0
+ * none. Handles are each process's own: one is never put where another process would read it.
+ */
+typedef u64 mg_hproc;
+/*
+ * Memory this process shares with every copy it makes from now on, and they with theirs: the same pages, not copies
+ * (Windows: a view of a pagefile-backed section, handed down as ViewShare; POSIX: MAP_SHARED | MAP_ANONYMOUS). Zeroed;
+ * NULL when not had. Never given back.
+ */
+MG_HOSTAPI void *mg_shared_alloc(size_t size);
+/*
+ * Waking another of the app's processes: `n` counters every copy made from now on has too (mg_proc_events_make, before
+ * the first fork; Windows: n inheritable events, POSIX: futex words in shared memory). mg_proc_event_seq is read before
+ * looking at what a wake would be about, and mg_proc_event_wait waits for a wake after it, up to timeout_ns (false: not
+ * woken). Any process may wake any of them.
+ */
+MG_HOSTAPI bool mg_proc_events_make(int n);
+MG_HOSTAPI u32 mg_proc_event_seq(int i);
+MG_HOSTAPI void mg_proc_event_set(int i);
+MG_HOSTAPI bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns);
+/*
+ * The calling process copied, as fork(2) copies it: the copy has this thread alone; each page of private memory is a copy
+ * (copy-on-write), each view of shared memory (mg_shared_alloc, sections, the views of files) the same pages; the handles
+ * the host was asked to hand down (mg_file_set_inherit, mg_section_set_inherit) are the copy's too, by the same values.
+ * The core's own locks are the caller's to hold across it. Returns 1 in the parent, the copy's handle in *child and its
+ * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said).
+ */
+MG_HOSTAPI int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size);
+/* The parent's handle as a copy has it, given it before the clone (0 in a process no fork made); this process's host id. */
+MG_HOSTAPI mg_hproc mg_host_parent(void);
+MG_HOSTAPI u32 mg_host_pid(void);
+/* Another process's memory read or written through its handle: false when not done (POSIX has no way under qemu). */
+MG_HOSTAPI bool mg_hproc_read(mg_hproc p, mg_addr at, void *buf, size_t n);
+MG_HOSTAPI bool mg_hproc_write(mg_hproc p, mg_addr at, const void *buf, size_t n);
+/*
+ * Whether a process has ended, waiting up to timeout_ns: true and *status as Linux's wait status says how (an exit's code,
+ * or the signal that ended it -- on Windows a fault's status read as SIGSEGV, SIGILL, SIGBUS...).
+ */
+MG_HOSTAPI bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status);
+/* Ended at once, with Linux's wait status `status` (a signal's: SIGKILL's 9) as near as the host can say it. */
+MG_HOSTAPI bool mg_hproc_kill(mg_hproc p, int status);
+MG_HOSTAPI void mg_hproc_close(mg_hproc p);
+/* Another process of the app's opened by its host id: 0 where it cannot be (refused, or not this host's way). */
+MG_HOSTAPI mg_hproc mg_hproc_open(u32 host_id);
+/* The process ends now, with Linux's exit code (or a signal's status), nothing more of it run: no DLL's end, no atexit. */
+MG_HOSTAPI MG_NORETURN void mg_host_exit_now(int status);
+/* An open file's or a section's handle handed down to the copies fork makes (on), or not (off). */
+MG_HOSTAPI void mg_file_set_inherit(mg_file *f, bool on);
+MG_HOSTAPI void mg_section_set_inherit(mg_section *s, bool on);
 
 /* ------------------------------------------------------------------- misc */
 

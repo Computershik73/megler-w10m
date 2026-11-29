@@ -953,4 +953,198 @@ bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size
     return cloned;
 }
 
+/* ------------------------------------------------------------- processes */
+
+/* (mg_host_win32.c's, where the structures are.) */
+void mg_host_handle_inherit(void *h, bool on);
+void mg_host_threads_after_fork(void);
+
+/* The parent's process as a copy has it: an inheritable handle of its own the parent made just before the clone. */
+static HANDLE g_parent;
+
+void *mg_shared_alloc(size_t size)
+{
+    HANDLE s;
+    void *v;
+#if MG_UWP
+    s = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (ULONG64)size, NULL);
+    v = s ? MapViewOfFileFromApp(s, FILE_MAP_WRITE, 0, size) : NULL;
+#else
+    s = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (DWORD)((u64)size >> 32), (DWORD)size, NULL);
+    v = s ? MapViewOfFile(s, FILE_MAP_WRITE, 0, 0, size) : NULL;
+#endif
+    /* (The view keeps the section; MapViewOfFile's view is ViewShare, the copies' as well.) */
+    if (s) CloseHandle(s);
+    return v;
+}
+
+static HANDLE *g_events;
+static int g_nevents;
+
+bool mg_proc_events_make(int n)
+{
+    SECURITY_ATTRIBUTES sa;
+    HANDLE *e;
+    int i;
+    if (g_events) return n <= g_nevents;
+    e = (HANDLE *)calloc((size_t)n, sizeof(HANDLE));
+    if (!e) return false;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    for (i = 0; i < n; i++) {
+        e[i] = CreateEventExW(&sa, NULL, 0, EVENT_ALL_ACCESS);
+        if (!e[i]) {
+            while (i--) CloseHandle(e[i]);
+            free(e);
+            return false;
+        }
+    }
+    g_events = e;
+    g_nevents = n;
+    return true;
+}
+
+/* (An event that stays set till a wait takes it loses no wake: no sequence is needed here.) */
+u32 mg_proc_event_seq(int i)
+{
+    (void)i;
+    return 0;
+}
+
+void mg_proc_event_set(int i)
+{
+    if (g_events && i >= 0 && i < g_nevents) SetEvent(g_events[i]);
+}
+
+bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
+{
+    DWORD ms = (DWORD)((timeout_ns + 999999ull) / 1000000ull);
+    (void)seq;
+    if (!g_events || i < 0 || i >= g_nevents) {
+        Sleep(ms);
+        return false;
+    }
+    return WaitForSingleObjectEx(g_events[i], ms, FALSE) == WAIT_OBJECT_0;
+}
+
+int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
+{
+    mg_rtl_process_info info;
+    HANDLE self = NULL;
+    mg_ntstatus st;
+    nt_find();
+    if (!nt.clone || !nt.dup || !nt.resume) {
+        snprintf(why, size, "ntdll has no RtlCloneUserProcess");
+        return -1;
+    }
+    st = nt.dup(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &self,
+                PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
+                    PROCESS_TERMINATE | PROCESS_DUP_HANDLE,
+                2 /* OBJ_INHERIT */, 0);
+    if (st < 0) self = NULL;
+    memset(&info, 0, sizeof(info));
+    info.length = sizeof(info);
+    st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
+    if (st == MG_STATUS_PROCESS_CLONED) {
+        /* The copy: its parent's handle, handed down by the same value, kept from any copy of its own. */
+        g_parent = self;
+        if (self) mg_host_handle_inherit(self, false);
+        mg_host_threads_after_fork();
+        return 0;
+    }
+    if (self) CloseHandle(self);
+    if (st < 0) {
+        snprintf(why, size, "RtlCloneUserProcess: 0x%08lx", (unsigned long)st);
+        return -1;
+    }
+    nt.resume(info.thread, NULL);
+    CloseHandle(info.thread);
+    *child = (mg_hproc)(mg_addr)info.process;
+    *host_id = (u32)(mg_addr)info.client.process;
+    return 1;
+}
+
+mg_hproc mg_host_parent(void) { return (mg_hproc)(mg_addr)g_parent; }
+u32 mg_host_pid(void) { return (u32)GetCurrentProcessId(); }
+
+bool mg_hproc_read(mg_hproc p, mg_addr at, void *buf, size_t n)
+{
+    SIZE_T done = 0;
+    nt_find();
+    return p && nt.read_vm && nt.read_vm((HANDLE)(mg_addr)p, (PVOID)at, buf, n, &done) >= 0 && done == n;
+}
+
+bool mg_hproc_write(mg_hproc p, mg_addr at, const void *buf, size_t n)
+{
+    SIZE_T done = 0;
+    nt_find();
+    return p && nt.write_vm && nt.write_vm((HANDLE)(mg_addr)p, (PVOID)at, (PVOID)buf, n, &done) >= 0 && done == n;
+}
+
+/* A signal's end as a copy's exit code says it (mg_hproc_kill, mg_host_exit_now): 'MG' and the signal. */
+#define MG_SIGNAL_CODE 0x4D470000u
+
+bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status)
+{
+    DWORD code;
+    if (!p) return false;
+    if (WaitForSingleObjectEx((HANDLE)(mg_addr)p, (DWORD)((timeout_ns + 999999ull) / 1000000ull), FALSE) != WAIT_OBJECT_0) return false;
+    code = process_exit_code((HANDLE)(mg_addr)p);
+    if ((code & 0xFFFF0000u) == MG_SIGNAL_CODE) *status = (int)(code & 0x7F);
+    else if (code < 0x100) *status = (int)(code << 8);
+    else if (code == 0xC0000005u || code == 0xC00000FDu) *status = 11;      /* an access violation, a stack overflow: SIGSEGV */
+    else if (code == 0xC000001Du || code == 0xC0000096u) *status = 4;       /* an illegal or privileged instruction: SIGILL */
+    else if (code == 0x80000002u) *status = 7;                              /* misaligned data: SIGBUS */
+    else if (code == 0xC0000094u || code == 0xC0000095u) *status = 8;       /* division by zero, overflow: SIGFPE */
+    else if (code == 0xC0000409u) *status = 6;                              /* a fast fail: SIGABRT */
+    else if (code == 0x80000003u) *status = 5;                              /* a breakpoint: SIGTRAP */
+    else *status = 9;                                                       /* ended from outside: as SIGKILL */
+    return true;
+}
+
+bool mg_hproc_kill(mg_hproc p, int status)
+{
+    int sig = (status & 0x7f) ? (status & 0x7f) : 9;
+    nt_find();
+    return p && nt.terminate && nt.terminate((HANDLE)(mg_addr)p, (mg_ntstatus)(MG_SIGNAL_CODE | (u32)sig)) >= 0;
+}
+
+void mg_hproc_close(mg_hproc p)
+{
+    if (p) CloseHandle((HANDLE)(mg_addr)p);
+}
+
+mg_hproc mg_hproc_open(u32 host_id)
+{
+    HANDLE h = NULL;
+    struct {
+        ULONG length;
+        HANDLE root;
+        PVOID name;
+        ULONG attributes;
+        PVOID sd, qos;
+    } oa;
+    mg_client_id cid;
+    nt_find();
+    if (!nt.open_process) return 0;
+    memset(&oa, 0, sizeof(oa));
+    oa.length = sizeof(oa);
+    cid.process = (HANDLE)(mg_addr)host_id;
+    cid.thread = NULL;
+    if (nt.open_process(&h, PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
+                                PROCESS_TERMINATE,
+                        &oa, &cid) < 0)
+        return 0;
+    return (mg_hproc)(mg_addr)h;
+}
+
+void mg_host_exit_now(int status)
+{
+    u32 code = (status & 0x7f) ? MG_SIGNAL_CODE | (u32)(status & 0x7f) : (u32)((status >> 8) & 0xff);
+    nt_find();
+    if (nt.terminate) nt.terminate(GetCurrentProcess(), (mg_ntstatus)code);
+    for (;;) Sleep(1000);
+}
+
 #endif /* _WIN32 */
