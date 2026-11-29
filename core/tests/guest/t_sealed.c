@@ -9,11 +9,16 @@
  * and getpid by number (x86_64's syscall, x86's int 0x80). And what they hold enciphered, at three places: bytes a walk
  * at load would take for a system call and two reads of the slots (decoys), which must be left as the file has them.
  *
+ * And a read of the stack guard in code written into anonymous memory of the library's own (t_sealed_written), which no
+ * walk sees: on Windows it faults at the slot's offset and is rewritten there (mg_patch_tp_fault).
+ *
  * Built for x86_64 and x86 alone (tools/build-guest.sh), without a stack protector: its own C code reads no slot.
  */
 #include "t_abi.h"
 
 extern int mprotect(void *addr, size_t len, int prot);
+extern void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
+extern int munmap(void *addr, size_t len);
 extern int getpid(void);
 
 #define T_PAGE 4096
@@ -93,9 +98,12 @@ extern unsigned char t_sealed_pages[], t_sealed_end[];
 #if defined(__x86_64__)
 static const unsigned char decoy_guard[] = { 0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0 };
 static const unsigned char decoy_self[] = { 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0 };
+/* The stack guard's read as code written at run time has it, and a return. */
+static const unsigned char written_guard[] = { 0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0xc3 };
 #else
 static const unsigned char decoy_guard[] = { 0x65, 0xa1, 0x14, 0, 0, 0 };
 static const unsigned char decoy_self[] = { 0x65, 0xa1, 0, 0, 0, 0 };
+static const unsigned char written_guard[] = { 0x65, 0xa1, 0x14, 0, 0, 0, 0xc3 };
 #endif
 
 static unsigned keystream_next(unsigned *seed)
@@ -151,3 +159,20 @@ int t_sealed_libc_pid(void) { return getpid(); }
 /* The first bytes of a deciphered function, as they are now: what the walk rewrote there. */
 unsigned t_sealed_byte(int at) { return t_sealed_pages[at]; }
 
+/*
+ * The stack guard's read written into an anonymous page of the library's own and made executable, then called twice:
+ * what each call gave in out[0] and out[1], the instruction's first byte after them in out[2]. 0, or the step that failed.
+ */
+int t_sealed_written(long out[3])
+{
+    unsigned char *page = (unsigned char *)mmap(0, T_PAGE, 1 | 2, 0x02 | 0x20, -1, 0);   /* MAP_PRIVATE | MAP_ANONYMOUS */
+    size_t i;
+    if (page == (unsigned char *)-1L) return 1;
+    for (i = 0; i < sizeof(written_guard); i++) page[i] = written_guard[i];
+    if (mprotect(page, T_PAGE, 1 | 4)) return 2;
+    out[0] = ((long (*)(void))(void *)page)();
+    out[1] = ((long (*)(void))(void *)page)();
+    out[2] = page[0];
+    munmap(page, T_PAGE);
+    return 0;
+}

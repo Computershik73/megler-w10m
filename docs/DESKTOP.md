@@ -163,7 +163,12 @@ before the code is made executable:
   compiled code above 1000) is left at load and marked packed, and walked as
   the rest was once the app has written it and makes it executable again
   (mprotect; or an mmap over it), each site rewritten or led out then, the
-  island writable for the while.
+  island writable for the while. What no walk saw -- code outside the
+  sections, code written into memory of the app's own -- reads the slots as
+  the file has them, and on Windows, whose `%fs` has base 0 for a 64-bit
+  thread (`%gs` for WOW64's 32-bit one), `mov %fs:0x28, %rax` faults at 0x28:
+  the fault handler rewrites that instruction where it is, as the walk would
+  have, and the thread runs it again (`mg_patch_tp_fault`).
 - **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` becomes
   `ldr xN, [x18, #0x1480+8*slot]` (x18 is the TEB, and Android's compilers
   leave it alone since Android 10 -- not Android 9's: below, "ARM64's system
@@ -861,3 +866,17 @@ folder the package's access.
    same way (a .text section of noise, the init function past it), so the
    32-bit ARM and ARM64 patchers still read that noise at load and never see
    the deciphered code's thread-pointer reads.
+10. **What Clash of Clans' protection reads of the process** (its
+   libsupercell_clashofclans.so, x86_64, under `mg_tests --load` with its APK
+   as base.apk): from its init function it looks up execl, syscall, prctl,
+   eventfd, dlopen, dl_iterate_phdr, fork, inotify_init, dladdr,
+   inotify_add_watch, __system_property_get and killpg by dlsym, reads
+   /proc/self/maps line by line (`%lx-%*x %*s %*x %*s %*d %255s`), and ends
+   itself with exit(101) when maps has no /system/lib64/libc.so: the system's
+   libraries are the core's shims here, in no mapping of that name. With a
+   libc.so line over the core's code (tried, not kept) it goes on to fopen
+   /system/lib64/libc.so -- not there under the test, a placeholder of text
+   in the Android root -- and ends with exit(102), still before it deciphers
+   its code. Android's answer would be a libc.so in maps whose file holds
+   what is mapped there; the shims, the system image the linker's list shows
+   (ld/mg_ld_debug.c) and such a file are not made to agree yet.

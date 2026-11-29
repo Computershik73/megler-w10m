@@ -235,6 +235,11 @@ bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target);
  */
 void mg_ld_code_unpacked(void *p, size_t size);
 /*
+ * x86_64, x86: a fault at `address`, under 64 KB, of the app's instruction at `pc` that reads a thread pointer's slot
+ * through the segment as the file has it (code no walk saw): rewritten where it is, true, and the thread runs it again.
+ */
+bool mg_patch_tp_fault(mg_addr pc, mg_addr address);
+/*
  * ARM64: the cache's type that a read of CTR_EL0 gives an app's code (arm64/mg_patch_arm64.c), an ARMv8 core's: 64-byte
  * lines of the instruction cache (IminLine 4) and of the data cache (DminLine 4), PIPT (L1Ip 3), reservations and
  * write-backs of 64 bytes (ERG, CWG 4), neither cache coherent of itself (IDC, DIC 0), bit 31 set as the architecture
@@ -268,6 +273,7 @@ typedef struct mg_ld_stats {
     u32 far_sites;         /* 32-bit ARM: of tp_reads and svc_led_out, those with no island in reach, made a jump by address (arm/mg_patch.c) */
     u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them */
     u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
+    u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
 } mg_ld_stats;
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */

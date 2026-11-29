@@ -107,6 +107,15 @@
  * was once the app has written it and makes it executable again (mprotect, or a mapping over it made executable:
  * mg_patch_unpacked) and its bytes read as code: each site found then is rewritten or led out as at load, the island
  * writable for the while.
+ *
+ * And what no walk saw -- code outside the sections, code an app writes into memory of its own, a page unpacked and run
+ * without being made executable again -- reads the thread pointer's slots as the file has them: on Windows, whose %fs
+ * has base 0 for a 64-bit thread (and %gs for WOW64's 32-bit one), `mov %fs:0x28, %rax` faults at address 0x28. That
+ * fault is answered here (mg_patch_tp_fault, from mg_core.c's handler): an instruction of the app's code with the
+ * segment's prefix and the absolute address of one of the two slots is rewritten where it is, as the walk would have
+ * done, and run again. Its displacement is written before its prefix, under a lock: a thread that runs it meanwhile
+ * faults (at the slot's place in the segment of base 0), finds it done once it has the lock, and runs it again. (Under
+ * the tests' Linux %fs is glibc's, and such a read gives glibc's words without a fault.)
  */
 #include "../mg_core.h"
 #include "../bionic/mg_bionic.h"
@@ -1013,7 +1022,7 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 
 /* ------------------------------------------------ after the library is loaded */
 
-/* The late walks, one at a time. */
+/* The late walks' and the faults' rewrites, one at a time. */
 static mg_lock g_late_lock = MG_LOCK_INIT;
 
 /* The library's executable segment that holds `p`, as [*seg, *seg + *size): false where none does. */
@@ -1145,6 +1154,78 @@ u32 mg_patch_code_written(u8 *p, size_t size)
     mg_lib *lib = mg_ld_lib_of(p);
     if (lib && lib->packed) mg_patch_unpacked(lib, p, size);
     return 0;
+}
+
+/*
+ * A fault at `address` (in the segment's first 64 KB, which nothing maps) of the instruction at `pc`, the app's code: one
+ * that reads a thread pointer's slot through the segment as the file has it, rewritten where it is as the walk rewrites
+ * one -- true, and the thread runs it again. False for any other.
+ */
+bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
+{
+    static volatile i32 said;
+    u8 *p = (u8 *)pc;
+    mg_x86_insn in;
+    i64 at;
+    u32 tp_seg, tp_at, guard_seg, guard_at;
+    bool done = false;
+    mg_lib *lib = NULL;
+    if (address >= 0x10000 || !mg_guest_tp_where(&tp_seg, &tp_at) || !mg_guest_guard_where(&guard_seg, &guard_at)) return false;
+    mg_lock_acquire(&g_late_lock);
+    /* (Decoded under the lock: another thread's rewrite of it, made under the lock, is whole by now.) */
+    if (!mg_x86_decode(p, 15, IS64, &in) || !in.seg || !mg_x86_absolute(&in, p, &at)) {
+        mg_lock_release(&g_late_lock);
+        return false;
+    }
+    if (in.seg != GUEST_SEG) {
+        /* Rewritten by a thread that faulted on it first, while this one ran it as it was. */
+        done = (in.seg == tp_seg && at == (i64)tp_at) || (in.seg == guard_seg && at == (i64)guard_at);
+        mg_lock_release(&g_late_lock);
+        return done;
+    }
+    if (at != 0 && at != GUARD_AT) {
+        mg_lock_release(&g_late_lock);
+        return false;
+    }
+    {
+        /* Its one or two pages writable for the while, and given back the access they had; the displacement first, then the prefix. */
+        u8 copy[16], *page[2];
+        size_t field = in.moffs ? in.imm_at : in.disp_at, n = in.moffs ? in.imm_size : 4, k, pages;
+        int prot[2];
+        page[0] = (u8 *)MG_ALIGN_DOWN(pc, (mg_addr)MG_PAGE);
+        page[1] = (u8 *)MG_ALIGN_DOWN(pc + in.len - 1, (mg_addr)MG_PAGE);
+        pages = page[1] != page[0] ? 2 : 1;
+        /* (A library's page in a text its copies share, or filled as touched, made this copy's own first, as mprotect makes it.) */
+        lib = mg_ld_lib_of(p);
+        if (lib) mg_ld_text_settle(page[0], pages * MG_PAGE);
+        for (k = 0; k < pages; k++) {
+            bool committed = false;
+            prot[k] = -1;
+            if (!mg_mem_page_state(page[k], &committed, &prot[k]) || !committed) prot[k] = -1;
+        }
+        if (prot[0] < 0 || (pages == 2 && prot[1] < 0) || !writable_now(p, in.len)) {
+            mg_lock_release(&g_late_lock);
+            return false;
+        }
+        memcpy(copy, p, in.len);
+        retarget(copy, &in, at == 0 ? tp_seg : guard_seg, at == 0 ? tp_at : guard_at);
+        memcpy(p + field, copy + field, n);
+        __asm__ volatile("" ::: "memory");
+        *(volatile u8 *)(p + in.seg_at) = copy[in.seg_at];
+        for (k = 0; k < pages; k++)
+            if (prot[k] != MG_PROT_RW && prot[k] != MG_PROT_RWX) mg_mem_protect(page[k], MG_PAGE, prot[k]);
+    }
+    mg_icache_flush(p, in.len);
+    if (lib) {
+        lib->stats.tp_reads++;
+        lib->stats.tp_late++;
+    }
+    if (mg_atomic_add(&said, 1) <= 8)
+        mg_info("ld: %s+0x%x: a read of the thread pointer's %s that no walk saw (code outside the library's sections, or written as it "
+                "runs) faulted at 0x%x: rewritten where it is, and run again", lib ? lib->name : "the app's memory",
+                (unsigned)(lib ? p - lib->base : (mg_addr)p), at == 0 ? "own address" : "stack guard", (unsigned)address);
+    mg_lock_release(&g_late_lock);
+    return true;
 }
 
 /* ------------------------------------------------------ unresolved imports */

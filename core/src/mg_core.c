@@ -315,6 +315,16 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
     if (f->kind == MG_FAULT_ACCESS && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+    /*
+     * A read of a thread pointer's slot through the segment as the file has it, in the app's code that no walk saw: code
+     * outside its library's sections, or written as it runs (x86/mg_patch_x86.c, mg_patch_tp_fault). The segment's base is
+     * 0 here, so it faults at the slot's offset. Rewritten where it is, and the thread runs it again.
+     */
+    if (f->kind == MG_FAULT_ACCESS && f->regs && !f->exec && pc >= 0x10000 && f->address < 0x10000 &&
+        (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && can_read((const void *)pc, 1) && mg_patch_tp_fault(pc, f->address))
+        return true;
+#endif
 #if MG_ARCH_ARM64 && MG_HOST_WINDOWS
     if (f->regs && pc && mg_ld_is_guest_code(pc)) stack_room_said(f, pc);
 #endif
