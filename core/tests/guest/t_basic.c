@@ -4889,6 +4889,18 @@ static int t_trace_parent(int expect_refused)
             if (!status_has(pp, line) || !status_has(pp, "State:\tt (tracing stop)")) syscall(NRP_exit, 27);
             snprintf(line, sizeof(line), "PPid:\t%d\n", pp);
             if (!status_has(0, line)) syscall(NRP_exit, 28);
+            /* And the parent's maps, as it says them of itself: code mapped there. */
+            {
+                char path[64], buf[4096];
+                int fd, n;
+                snprintf(path, sizeof(path), "/proc/%d/maps", pp);
+                fd = open(path, 0);
+                n = fd >= 0 ? (int)read(fd, buf, sizeof(buf) - 1) : -1;
+                if (fd >= 0) close(fd);
+                if (n <= 0) syscall(NRP_exit, 29);
+                buf[n] = 0;
+                if (!strstr(buf, "r-xp")) syscall(NRP_exit, 30);
+            }
         }
         *__errno() = 0;
         w = ptrace(2 /* PEEKDATA */, pp, (void *)&t_slot[0], 0);
