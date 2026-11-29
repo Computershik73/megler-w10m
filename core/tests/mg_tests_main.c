@@ -247,6 +247,8 @@ static int load_mode(int argc, char **argv)
         free(external);
         free(guest);
     }
+    /* MG_TESTS_LOAD_RUNTIME=DIR: a folder of the runtime's libraries, as the Android root's lib -- the system's libc.so there. */
+    if (getenv("MG_TESTS_LOAD_RUNTIME")) mg_ld_add_runtime_dir(getenv("MG_TESTS_LOAD_RUNTIME"));
     mg_ld_set_verbosity(2);
     mg_ld_add_search_dir(argv[2]);
     for (i = 3; i < argc; i++) {
