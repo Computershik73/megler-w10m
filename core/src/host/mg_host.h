@@ -566,6 +566,13 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  * granularity below `offset`).
  */
 MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+/*
+ * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
+ * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
+ * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
+ * file is empty. The view stays valid after the file is replaced or removed; mg_section_unmap(view, *size) unmaps it.
+ */
+MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
 
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);
