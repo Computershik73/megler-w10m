@@ -251,10 +251,19 @@ static int load_mode(int argc, char **argv)
     if (getenv("MG_TESTS_LOAD_RUNTIME")) mg_ld_add_runtime_dir(getenv("MG_TESTS_LOAD_RUNTIME"));
     mg_ld_set_verbosity(2);
     mg_ld_add_search_dir(argv[2]);
+    /* MG_TESTS_LOAD_JNI=1: a Dalvik runtime of the core's own classes alone started first, and each library loaded as
+       System.loadLibrary loads one, its JNI_OnLoad run with that runtime's JavaVM (a protection unpacks its code there). */
+    if (getenv("MG_TESTS_LOAD_JNI") && !mg_dvm_start(NULL, 0)) printf("the Dalvik runtime did not start: JNI_OnLoad is not run\n");
     for (i = 3; i < argc; i++) {
-        mg_lib *lib = mg_ld_load(argv[i]);
+        mg_lib *lib;
         mg_ld_stats st;
         void *fn;
+        if (getenv("MG_TESTS_LOAD_JNI") && mg_dvm_running()) {
+            bool loaded = mg_dvm_load_library(argv[i]);
+            printf("%s: System.loadLibrary %s\n", argv[i], loaded ? "loaded it and ran its JNI_OnLoad" : "failed (the log says why)");
+            fflush(stdout);
+        }
+        lib = mg_ld_load(argv[i]);
         if (!lib) {
             bad++;
             continue;
