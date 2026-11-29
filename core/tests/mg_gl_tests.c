@@ -449,6 +449,52 @@ static void test_context_versions(void)
     if (ctx) destroy(d, ctx);
 }
 
+/*
+ * An error is the app's until its next EGL call, as eglGetError says "the error of the last called EGL function": Unity 6 asks
+ * for a context of OpenGL ES 3.2, is refused (EGL_BAD_MATCH), gets its 3.0, and later asks eglGetError after an
+ * eglGetConfigAttrib that answered -- EGL_NATIVE_VISUAL_ID, which this layer answers itself -- and was told EGL_BAD_MATCH,
+ * which it logged as that call's ("[EGL] eglGetConfigAttrib(): EGL_BAD_MATCH", Muv-Luv Girls Garden X). After the refusal
+ * the error is EGL_BAD_MATCH; after a call that succeeded, whichever, EGL_SUCCESS.
+ */
+static void test_error_last_call(void)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    fn_create create = (fn_create)mg_egl_resolve("eglCreateContext");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    unsigned (*choose)(void *, const int *, void **, int, int *) = (unsigned (*)(void *, const int *, void **, int, int *))mg_egl_resolve("eglChooseConfig");
+    unsigned (*attrib)(void *, void *, int, int *) = (unsigned (*)(void *, void *, int, int *))mg_egl_resolve("eglGetConfigAttrib");
+    int (*get_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    static const int es32[] = { 0x3098, 3, 0x30FB, 2, 0x3038 };
+    static const int want[] = { 0x3033, 0x0004, 0x3040, 0x0004, 0x3038 };     /* a window, OpenGL ES 2 */
+    void *d, *ctx, *config = NULL;
+    int n = 0, visual = -1, after_refusal, after_answer, after_choose;
+    unsigned answered;
+    say("EGL: an error is the app's until its next call -- a refused context's EGL_BAD_MATCH, then eglGetConfigAttrib's EGL_SUCCESS");
+    CHECK(get_display && create && destroy && choose && attrib && get_error);
+    if (!get_display || !create || !destroy || !choose || !attrib || !get_error) return;
+    d = get_display(NULL);
+    CHECK(choose(d, want, &config, 1, &n) && n >= 1 && config);
+    ctx = create(d, NULL, NULL, es32);
+    if (ctx) destroy(d, ctx);
+    after_refusal = get_error();
+    ctx = create(d, NULL, NULL, es32);
+    if (ctx) destroy(d, ctx);
+    answered = attrib(d, config, 0x302E, &visual);              /* EGL_NATIVE_VISUAL_ID: the layer's own answer */
+    after_answer = get_error();
+    ctx = create(d, NULL, NULL, es32);
+    if (ctx) destroy(d, ctx);
+    choose(d, want, &config, 1, &n);
+    after_choose = get_error();
+    say("  after the refusal 0x%x; after eglGetConfigAttrib (%s, visual %d) 0x%x; after eglChooseConfig 0x%x", (unsigned)after_refusal,
+        answered ? "answered" : "refused", visual, (unsigned)after_answer, (unsigned)after_choose);
+    CHECK(ctx == NULL);
+    CHECK_HEX(after_refusal, 0x3009);
+    CHECK(answered && visual == 1);
+    CHECK_HEX(after_answer, 0x3000);
+    CHECK_HEX(after_choose, 0x3000);
+}
+
 /* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept, and of how many. */
 static int t_resets_said, t_reset_counts_said;
 static char t_reset_line[600], t_reset_count_line[600];
@@ -2659,6 +2705,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_java_gl_reset();
     test_version();
     test_context_versions();
+    test_error_last_call();
     test_reset_said();
     test_out_of_memory_said();
     test_context_es1();

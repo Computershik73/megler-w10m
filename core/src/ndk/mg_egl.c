@@ -4609,34 +4609,79 @@ static const adapter g_adapters[] = { GL_FLOAT_FUNCTIONS(X) };
 #undef X
 #endif
 
+/*
+ * The app's own EGL calls, each of which leaves its thread's error as it ends (EGL 1.4, 3.1: eglGetError says "the error
+ * of the last called EGL function in the current thread"; a call that succeeds leaves EGL_SUCCESS). An error this layer
+ * took from ANGLE as it refused a call (refused, context_refused: reading it is what clears it in ANGLE) or made itself
+ * was the app's until it next asked, however many calls later: Unity 6 asks for an OpenGL ES 3.2 context, is refused
+ * (EGL_BAD_MATCH: this display makes 3.0), asks for 3.0 and gets it, and later asks eglGetError after an eglGetConfigAttrib
+ * that answered -- and logged that call refused, "[EGL] eglGetConfigAttrib(): EGL_BAD_MATCH", twice (Muv-Luv Girls Garden
+ * X on the Lumia 950 XL). So each of these entries starts its call with EGL_SUCCESS, and an error of the call's own is the
+ * app's until its next one, as on Android. The layer's own calls of the g_ functions leave the error to the caller.
+ * (eglGetDisplay, which looks at whose code called it, starts its own; eglGetError and eglGetProcAddress are no calls that
+ * change it.)
+ */
+#define FRESH(ret, name, params, args)  \
+    static ret e_##name params            \
+    {                                     \
+        g_error = EGL_SUCCESS;            \
+        return g_##name args;             \
+    }
+FRESH(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
+FRESH(const char *, eglQueryString, (EGLDisplay d, EGLint name), (d, name))
+FRESH(void *, eglGetNativeClientBufferANDROID, (const void *buffer), (buffer))
+FRESH(void *, eglCreateImageKHR, (EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs), (d, ctx, target, buffer, attribs))
+FRESH(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, void *image), (d, image))
+FRESH(void *, eglCreateSyncKHR, (EGLDisplay d, EGLenum type, const EGLint *attribs), (d, type, attribs))
+FRESH(EGLBoolean, eglDestroySyncKHR, (EGLDisplay d, void *sync), (d, sync))
+FRESH(EGLint, eglClientWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags, u64 timeout), (d, sync, flags, timeout))
+FRESH(EGLBoolean, eglGetSyncAttribKHR, (EGLDisplay d, void *sync, EGLint attribute, EGLint *value), (d, sync, attribute, value))
+FRESH(EGLint, eglWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags), (d, sync, flags))
+FRESH(EGLint, eglDupNativeFenceFDANDROID, (EGLDisplay d, void *sync), (d, sync))
+FRESH(EGLBoolean, eglTerminate, (EGLDisplay d), (d))
+FRESH(EGLBoolean, eglChooseConfig, (EGLDisplay d, const EGLint *attribs, EGLConfig *configs, EGLint size, EGLint *num), (d, attribs, configs, size, num))
+FRESH(EGLBoolean, eglGetConfigAttrib, (EGLDisplay d, EGLConfig c, EGLint attrib, EGLint *value), (d, c, attrib, value))
+FRESH(EGLSurface, eglCreateWindowSurface, (EGLDisplay d, EGLConfig config, mg_nwindow *window, const EGLint *attribs), (d, config, window, attribs))
+FRESH(EGLSurface, eglCreatePbufferSurface, (EGLDisplay d, EGLConfig config, const EGLint *attribs), (d, config, attribs))
+FRESH(EGLContext, eglCreateContext, (EGLDisplay d, EGLConfig config, EGLContext share, const EGLint *attribs), (d, config, share, attribs))
+FRESH(EGLBoolean, eglDestroySurface, (EGLDisplay d, EGLSurface handle), (d, handle))
+FRESH(EGLBoolean, eglDestroyContext, (EGLDisplay d, EGLContext ctx), (d, ctx))
+FRESH(EGLBoolean, eglQuerySurface, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint *value), (d, handle, attrib, value))
+FRESH(EGLBoolean, eglSwapBuffers, (EGLDisplay d, EGLSurface handle), (d, handle))
+FRESH(EGLBoolean, eglMakeCurrent, (EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx), (d, draw, read, ctx))
+FRESH(EGLSurface, eglGetCurrentSurface, (EGLint which), (which))
+FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint value), (d, handle, attrib, value))
+FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
+#undef FRESH
+
 static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetError", g_eglGetError),
     MG_WRAP("eglGetDisplay", g_eglGetDisplay),
-    MG_WRAP("eglInitialize", g_eglInitialize),
-    MG_WRAP("eglQueryString", g_eglQueryString),
-    MG_WRAP("eglGetNativeClientBufferANDROID", g_eglGetNativeClientBufferANDROID),
-    MG_WRAP("eglCreateImageKHR", g_eglCreateImageKHR),
-    MG_WRAP("eglDestroyImageKHR", g_eglDestroyImageKHR),
-    MG_WRAP("eglCreateSyncKHR", g_eglCreateSyncKHR),
-    MG_WRAP("eglDestroySyncKHR", g_eglDestroySyncKHR),
-    MG_WRAP("eglClientWaitSyncKHR", g_eglClientWaitSyncKHR),
-    MG_WRAP("eglGetSyncAttribKHR", g_eglGetSyncAttribKHR),
-    MG_WRAP("eglWaitSyncKHR", g_eglWaitSyncKHR),
-    MG_WRAP("eglDupNativeFenceFDANDROID", g_eglDupNativeFenceFDANDROID),
-    MG_WRAP("eglTerminate", g_eglTerminate),
-    MG_WRAP("eglChooseConfig", g_eglChooseConfig),
-    MG_WRAP("eglGetConfigAttrib", g_eglGetConfigAttrib),
-    MG_WRAP("eglCreateWindowSurface", g_eglCreateWindowSurface),
-    MG_WRAP("eglCreatePbufferSurface", g_eglCreatePbufferSurface),
-    MG_WRAP("eglCreateContext", g_eglCreateContext),
-    MG_WRAP("eglDestroySurface", g_eglDestroySurface),
-    MG_WRAP("eglDestroyContext", g_eglDestroyContext),
-    MG_WRAP("eglQuerySurface", g_eglQuerySurface),
-    MG_WRAP("eglSwapBuffers", g_eglSwapBuffers),
-    MG_WRAP("eglMakeCurrent", g_eglMakeCurrent),
-    MG_WRAP("eglGetCurrentSurface", g_eglGetCurrentSurface),
-    MG_WRAP("eglSurfaceAttrib", g_eglSurfaceAttrib),
-    MG_WRAP("eglSwapInterval", g_eglSwapInterval),
+    MG_WRAP("eglInitialize", e_eglInitialize),
+    MG_WRAP("eglQueryString", e_eglQueryString),
+    MG_WRAP("eglGetNativeClientBufferANDROID", e_eglGetNativeClientBufferANDROID),
+    MG_WRAP("eglCreateImageKHR", e_eglCreateImageKHR),
+    MG_WRAP("eglDestroyImageKHR", e_eglDestroyImageKHR),
+    MG_WRAP("eglCreateSyncKHR", e_eglCreateSyncKHR),
+    MG_WRAP("eglDestroySyncKHR", e_eglDestroySyncKHR),
+    MG_WRAP("eglClientWaitSyncKHR", e_eglClientWaitSyncKHR),
+    MG_WRAP("eglGetSyncAttribKHR", e_eglGetSyncAttribKHR),
+    MG_WRAP("eglWaitSyncKHR", e_eglWaitSyncKHR),
+    MG_WRAP("eglDupNativeFenceFDANDROID", e_eglDupNativeFenceFDANDROID),
+    MG_WRAP("eglTerminate", e_eglTerminate),
+    MG_WRAP("eglChooseConfig", e_eglChooseConfig),
+    MG_WRAP("eglGetConfigAttrib", e_eglGetConfigAttrib),
+    MG_WRAP("eglCreateWindowSurface", e_eglCreateWindowSurface),
+    MG_WRAP("eglCreatePbufferSurface", e_eglCreatePbufferSurface),
+    MG_WRAP("eglCreateContext", e_eglCreateContext),
+    MG_WRAP("eglDestroySurface", e_eglDestroySurface),
+    MG_WRAP("eglDestroyContext", e_eglDestroyContext),
+    MG_WRAP("eglQuerySurface", e_eglQuerySurface),
+    MG_WRAP("eglSwapBuffers", e_eglSwapBuffers),
+    MG_WRAP("eglMakeCurrent", e_eglMakeCurrent),
+    MG_WRAP("eglGetCurrentSurface", e_eglGetCurrentSurface),
+    MG_WRAP("eglSurfaceAttrib", e_eglSurfaceAttrib),
+    MG_WRAP("eglSwapInterval", e_eglSwapInterval),
     MG_WRAP("eglGetProcAddress", g_eglGetProcAddress),
     MG_END
 };
