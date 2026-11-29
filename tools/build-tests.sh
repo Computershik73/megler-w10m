@@ -125,6 +125,11 @@
 # (BiP, MangaDex and Magnit: copied there from where they were downloaded;
 # those missing are said and left out).
 #
+# The arm and arm64 builds run a Unity "game" through the Unity driver in a
+# process of its own (mg_tests --unity, unity-test.apk of
+# tools/build-guest.sh): the loader, the engine and a library that System.load
+# loads through the driver's JNI, as Firebase's C++ SDK is loaded.
+#
 # The tests are run twice where Android 9's boot class path has been unpacked
 # (build/android9/boot): once with the Dalvik runtime on its built-in
 # java.lang, and once more, the whole of them, with the runtime on Android's
@@ -296,8 +301,12 @@ EOF
       # The folder is copied into WSL's own disk: the Windows drive is slow from there, and ICU maps 24 MB of it.
       MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "mkdir -p $WB/android-root && cp -ru '$WROOT/build/android9/root/.' $WB/android-root/ && rm -rf $WB/scratch && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests '$WROOT/build/guest/armeabi-v7a' $WB/scratch --dvm-android $WB/android-root \$([ -f $WB/mg.apk ] && echo --dvm-apk $WB/mg.apk) ${EXTRA[*]:-} 2>&1" || STATUS=1
     fi
-    # Bundles of split APKs, unpacked as the shell unpacks them.
-    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "rm -rf $WB/scratch-bundles && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles' 2>&1; STATUS=\$?; rm -rf $WB/scratch-bundles; exit \$STATUS" || STATUS=1
+    # Bundles of split APKs, unpacked as the shell unpacks them. (wsl.exe -e, as the Unity game's below: its exit status kept.)
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -e bash -c "rm -rf $WB/scratch-bundles && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles' 2>&1; STATUS=\$?; rm -rf $WB/scratch-bundles; exit \$STATUS" || STATUS=1
+    # The Unity "game" through the Unity driver (an app runs once in a process: a process of its own). (wsl.exe -e: with --
+    # WSL's own shell runs the line first and expands $? and $STATUS there, and the run's failure is lost.)
+    echo "the Unity test game (build/guest/armeabi-v7a/unity-test.apk), through megler_run"
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -e bash -c "rm -rf $WB/scratch-unity && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --unity '$WROOT/build/guest/armeabi-v7a/unity-test.apk' $WB/scratch-unity 2>&1; STATUS=\$?; rm -rf $WB/scratch-unity; exit \$STATUS" || STATUS=1
     if [ "$JAVA" = 1 ]; then
       for app in hello demos natives crash gc gl screen bluetooth nfc wifi pickers; do
         if [ ! -f "$ROOT/build/guest/java/$app.apk" ]; then
@@ -557,6 +566,8 @@ elif [ "$MODE" = arm64 ]; then
       || { echo "no qemu-aarch64 in WSL (sudo apt install qemu-user)" >&2; exit 1; }
     DVM="--dvm '$WROOT/build/guest/armeabi-v7a/dvm'"
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "mkdir -p $WB && cp '$WROOT/build/tests-arm64/mg_tests' $WB/mg_tests && rm -rf $WB/scratch && qemu-aarch64 $WB/mg_tests '$WROOT/build/guest/arm64-v8a' $WB/scratch $DVM ${EXTRA[*]:-} 2>&1" || STATUS=1
+    echo "the Unity test game (build/guest/arm64-v8a/unity-test.apk), through megler_run"
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -e bash -c "rm -rf $WB/scratch-unity && qemu-aarch64 $WB/mg_tests --unity '$WROOT/build/guest/arm64-v8a/unity-test.apk' $WB/scratch-unity 2>&1; STATUS=\$?; rm -rf $WB/scratch-unity; exit \$STATUS" || STATUS=1
     if [ "$LIBCORE" = 1 ]; then
       bash "$ROOT/tools/dvm-android-root.sh" --abi arm64-v8a
       echo "$AGAIN, with arm64-v8a's natives (build/android9/root-arm64-v8a)"

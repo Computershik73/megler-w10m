@@ -490,10 +490,11 @@ static void name_seen(const mg_zip_entry *e, void *user)
  */
 /*
  * A Java app (the natives test app) with libraries of an engine's added, each a few bytes of an ELF header: its report
- * says "java", runnable, and carries the engine's note, and `note2` too when it is not NULL.
+ * says `engine` ("java" but for test_engine_app_as), runnable, and carries the engine's note, and `note2` too when it is
+ * not NULL.
  */
-static void test_engine_app(const char *java_dir, const char *scratch, const char *what, const char *const *libs, int nlibs, const char *note,
-                            const char *note2)
+static void test_engine_app_as(const char *java_dir, const char *scratch, const char *what, const char *const *libs, int nlibs, const char *engine,
+                               const char *note, const char *note2)
 {
     char *from = mg_sprintf("%s/natives.apk", java_dir), *dir = mg_sprintf("%s/%s", scratch, what), *apk = mg_sprintf("%s/%s.apk", dir, what), *report;
     static entry_names names;
@@ -533,12 +534,22 @@ static void test_engine_app(const char *java_dir, const char *scratch, const cha
     mg_zip_close(&src);
     report = megler_apk_report(apk);
     say("  %s", report ? report : "(no report)");
-    CHECK(report && strstr(report, "\"engine\":\"java\"") && strstr(report, "\"runnable\":true") && strstr(report, note) && (!note2 || strstr(report, note2)));
+    {
+        char want[64];
+        snprintf(want, sizeof(want), "\"engine\":\"%s\"", engine);
+        CHECK(report && strstr(report, want) && strstr(report, "\"runnable\":true") && strstr(report, note) && (!note2 || strstr(report, note2)));
+    }
     megler_free(report);
 done:
     free(apk);
     free(dir);
     free(from);
+}
+
+static void test_engine_app(const char *java_dir, const char *scratch, const char *what, const char *const *libs, int nlibs, const char *note,
+                            const char *note2)
+{
+    test_engine_app_as(java_dir, scratch, what, libs, nlibs, "java", note, note2);
 }
 
 /* ------------------------------------- a large library's NativeActivity entry */
@@ -1181,6 +1192,17 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
         test_engine_app(java_dir, scratch, "cocos2d-x", cocos, (int)MG_COUNT(cocos), "With cocos2d-x", NULL);
         /* (Minecraft: Story Mode's: it was refused as an app built on sdl.) */
         test_engine_app(java_dir, scratch, "SDL", sdl, (int)MG_COUNT(sdl), "Built with SDL", NULL);
+        /*
+         * A Unity game with Firebase's C++ SDK (libFirebaseCppApp-<version>.so), bytecode and an activity: the Java driver runs it,
+         * Firebase's Java with it, and its page says why (Temple Run 2's Firebase could not start in the Unity driver). One
+         * without Firebase keeps the Unity driver.
+         */
+        {
+            static const char *const firebase[] = { "libmain.so", "libunity.so", "libil2cpp.so", "libFirebaseCppApp-9_1_0.so" };
+            static const char *const unity[] = { "libmain.so", "libunity.so", "libil2cpp.so" };
+            test_engine_app_as(java_dir, scratch, "Unity-Firebase", firebase, (int)MG_COUNT(firebase), "java", "A Unity game with Firebase", NULL);
+            test_engine_app_as(java_dir, scratch, "Unity", unity, (int)MG_COUNT(unity), "unity", "The Unity driver", NULL);
+        }
         /* (Google Play's PairIP, said: its checks fork a process that traces the app, as Earn to Die Rogue's do.) */
         {
             static const char *const pairip[] = { "libgdx.so", "libpairipcore.so" };

@@ -18,6 +18,7 @@
  */
 #include "mg_camera_standin.h"
 #include "mg_codec_standin.h"
+#include "mg_gl_standin.h"
 #include "mg_gfx_tests.h"
 #include "mg_net_tests.h"
 #include "mg_adbd_tests.h"

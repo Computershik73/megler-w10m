@@ -3112,7 +3112,11 @@ APKs the libraries are in its split for the processor
 app, and the linker takes them from whichever has them ("Split APKs and
 bundles" below). The engines that are
 recognised by their libraries (Unity, a NativeActivity and the rest) are looked
-for first and keep their drivers.
+for first and keep their drivers -- but for a Unity game that carries Firebase's
+C++ SDK (`libFirebaseCppApp-<version>.so`) with its bytecode and an activity of
+its own: Firebase's C++ asks Firebase's own Java for everything, so the Java
+driver runs it, the game's own UnityPlayer starting the engine (docs/STATUS.md,
+"Unity": Temple Run 2).
 
 **Two kinds of library** (`ld/mg_ld.h`, "The runtime's libraries"). The
 runtime's own -- Android's `libjavacore.so`, `libopenjdk.so` and what they

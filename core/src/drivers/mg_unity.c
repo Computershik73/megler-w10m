@@ -409,6 +409,17 @@ static void player_forName(mg_jcall *c)
     free(jni);
 }
 
+/* UnityPlayer.loadLibrary(name), its loadLibraryStatic: System.loadLibrary and true, or false where that throws, said as its Java says it. */
+static void player_loadLibrary(mg_jcall *c)
+{
+    const char *name = mg_jni_string(c->args[0].l);
+    c->ret.z = mg_jni_android_load_library(name);
+    if (!c->ret.z) {
+        mg_jni_exception_clear();
+        mg_warn("unity: Unable to find %s", name ? name : "null");
+    }
+}
+
 /* The engine's own way of saying it cannot go on is a dialog; here it is a line in the log. */
 static void dialog_text(mg_jcall *c)
 {
@@ -447,7 +458,7 @@ static const mg_jhle g_unity[] = {
     { PLAYER, "initializeGoogleVr", NULL, ret_false },
     /* Android 13's game state hints (GameManager): none on the Android 9 the engine is told it runs on. */
     { PLAYER, "shouldSetGameState", NULL, ret_false },
-    { PLAYER, "loadLibrary", NULL, ret_true },
+    { PLAYER, "loadLibrary", NULL, player_loadLibrary },
     { PLAYER, "getLaunchURL", NULL, ret_null },
     { PLAYER, "getClipboardText", NULL, ret_null },
     { PLAYER, "setClipboardText", NULL, ret_void },
@@ -1262,6 +1273,17 @@ static bool un_start(const megler_run_config *config, const mg_apk_info *info)
 
     U.player = mg_jni_new_object(PLAYER);
     U.player->permanent = true;
+    {
+        /*
+         * UnityPlayer's constructor keeps the activity it is made for in its public static field currentActivity, where the
+         * game's plugins find it, and Firebase's C++ App (UnityGetActivity) before it asks Java anything: with null there it
+         * has no activity to ask through ("Failed to get a reference to the activity from ...UnityPlayer.currentActivity").
+         */
+        mg_jvalue v;
+        v.j = 0;
+        v.l = U.activity;
+        mg_jni_set_static(PLAYER, "currentActivity", 'L', v);
+    }
     /* The Surface is the window: ANativeWindow_fromSurface gives the engine the one inside. */
     U.window = mg_nwindow_create(config->width, config->height);
     U.surface = mg_jni_new_object("android/view/Surface");
