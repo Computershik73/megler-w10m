@@ -729,6 +729,89 @@ static DWORD WINAPI reflection_start(LPVOID arg)
     return 0;
 }
 
+/*
+ * Copies under load: 40 clones made while two threads allocate and free memory of every size and start and join threads
+ * (each new thread's DLL_THREAD_ATTACH takes the loader lock) all along, each copy allocating, starting a thread of its
+ * own and ending with 7. A copy made while another thread held a lock of ntdll's that RtlCloneUserProcess does not hold
+ * across the clone (Windows 11's holds the loader's, the PEB's and the heap manager's) would wait for it for ever: such a
+ * copy is counted after 5 s and ended.
+ */
+static volatile LONG g_stress_stop;
+
+static DWORD WINAPI stress_nothing(void *arg) { (void)arg; return 0; }
+
+static DWORD WINAPI stress_churn(void *arg)
+{
+    unsigned n = 0;
+    while (!g_stress_stop) {
+        void *b[16];
+        int i;
+        for (i = 0; i < 16; i++) b[i] = malloc(16 + (n++ * 7919u) % (arg ? 300000u : 4096u));
+        for (i = 0; i < 16; i++) free(b[i]);
+        if (arg && (n & 63) == 0) {
+            HANDLE t = CreateThread(NULL, 0, stress_nothing, NULL, 0, NULL);
+            if (t) {
+                WaitForSingleObject(t, INFINITE);
+                CloseHandle(t);
+            }
+        }
+    }
+    return 0;
+}
+
+static int probe_stress(char *out, size_t size, int at)
+{
+    HANDLE churn[2];
+    int i, made = 0, hung = 0, other = 0, refused = 0;
+    LARGE_INTEGER f, c0, c1;
+    g_stress_stop = 0;
+    churn[0] = CreateThread(NULL, 0, stress_churn, NULL, 0, NULL);
+    churn[1] = CreateThread(NULL, 0, stress_churn, (void *)1, 0, NULL);
+    Sleep(50);
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c0);
+    for (i = 0; i < 40; i++) {
+        mg_rtl_process_info info;
+        mg_ntstatus st;
+        DWORD code = 0;
+        memset(&info, 0, sizeof(info));
+        info.length = sizeof(info);
+        st = nt.clone(MG_CLONE_SUSPENDED, NULL, NULL, NULL, &info);
+        if (st == MG_STATUS_PROCESS_CLONED) {
+            void *b = malloc(1000);
+            HANDLE t = CreateThread(NULL, 0, stress_nothing, NULL, 0, NULL);
+            if (t) WaitForSingleObject(t, INFINITE);
+            free(b);
+            nt.terminate(GetCurrentProcess(), t ? 7 : 8);
+        }
+        if (st < 0) {
+            refused++;
+            continue;
+        }
+        made++;
+        nt.resume(info.thread, NULL);
+        if (WaitForSingleObjectEx(info.process, 5000, FALSE) != WAIT_OBJECT_0) {
+            hung++;
+            nt.terminate(info.process, 9);
+            WaitForSingleObjectEx(info.process, 5000, FALSE);
+        } else if (!GetExitCodeProcess(info.process, &code) || code != 7) {
+            other++;
+        }
+        CloseHandle(info.thread);
+        CloseHandle(info.process);
+    }
+    QueryPerformanceCounter(&c1);
+    g_stress_stop = 1;
+    for (i = 0; i < 2; i++)
+        if (churn[i]) {
+            WaitForSingleObject(churn[i], INFINITE);
+            CloseHandle(churn[i]);
+        }
+    return say(out, size, at, "copies under load (two threads allocating, freeing, starting threads): %d made in %llu ms, %d hung "
+               "(waited 5 s), %d ended otherwise, %d refused\n", made,
+               (unsigned long long)((c1.QuadPart - c0.QuadPart) * 1000 / f.QuadPart), hung, other, refused);
+}
+
 bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
 {
     struct probe *p = &g_probe;
@@ -939,6 +1022,7 @@ bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size
         at = say(out, size, at, "after: private commit %llu KB, app memory %llu MB of %llu MB\n", (unsigned long long)after.private_usage >> 10,
                  (unsigned long long)mg_mem_usage() >> 20, (unsigned long long)mg_mem_limit() >> 20);
         at = say_job(out, size, at, "after");
+        at = probe_stress(out, size, at);
     }
     if (accepted != INVALID_SOCKET) closesocket(accepted);
     if (p->inherited_socket) closesocket((SOCKET)p->inherited_socket);
