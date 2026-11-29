@@ -2783,6 +2783,26 @@ static int run_hello(void)
         CHECK(g_exited && g_status == 0 && !g_reason[0]);
         if (g_exited) say("  Back that the app ends with: the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
     }
+    {
+        /*
+         * The JIT's caches (dvm/mg_dvm_jit_cache.c, docs/JIT.md "Kept between runs"): what this run compiled written as the
+         * app ended; and in the second run on the same data folder (the script's `again`, tools/build-tests.sh), the code the
+         * first compiled taken from them in another process -- every address it reaches its table's, filled again here --
+         * and the same checks above passed with it.
+         */
+        u32 compiled = 0, framework = 0, app = 0;
+        const bool again = g_script_count && !strcmp(g_script[0], "again");
+        int first = find_line("jit: the app's first frame came ", 0);
+        mg_dvm_jit_counts(&compiled, &framework, &app);
+        say("  the JIT: %u methods compiled, %u taken from its caches (%u of the framework's, %u of the app's)%s%s", (unsigned)compiled,
+            (unsigned)(framework + app), (unsigned)framework, (unsigned)app, first >= 0 ? "; " : "", first >= 0 ? strstr(line_at(first), "jit: ") : "");
+        CHECK(first >= 0);
+        if (compiled) CHECK(find_line("jit: its caches written (as the app ended)", 0) >= 0);
+        if (again) {
+            CHECK(find_line("jit: the framework's cache ", 0) >= 0 && find_line(" DEX files, written ", 0) >= 0);
+            CHECK(framework + app > 0);
+        }
+    }
     say_app_lines("/HelloTest: ");
     return g_failed;
 }

@@ -23,6 +23,7 @@
 #include "../src/ld/mg_ld.h"
 #include "mg_dvm_ops_cases.h"
 #include "mg_dvm_tests.h"
+#include "zlib.h"
 
 int g_checks, g_failed;
 bool g_libcore;
@@ -671,6 +672,279 @@ static void test_jit(void)
     g_dvm_jit_call_work = MG_DVM_JIT_CALL_WORK;
 }
 
+/* ------------------------------------------------------------ the JIT's caches */
+
+#if MG_DVM_JIT
+/* The calls test_jit_cache makes of t.Jit's compiled loops, as test_jit makes them: fields, statics, objects, casts, calls of every kind, in place and by intrinsics. */
+static void jit_cache_calls(void)
+{
+    i32 n = 300, k, ii = 0, total = 0, want, i;
+    i8 b = 0;
+    u16 ch = 0;
+    i16 sh = 0;
+    u8 z = 0;
+    A[0].i = 300;
+    A[1].i = 12345;
+    CHECK_INT(call("t/Jit", "mix", "(II)I").i, jit_mix(300, 12345));
+    for (k = 0; k < n; k++) {
+        ii += k;
+        b = (i8)(b + 7);
+        ch = (u16)(ch + 1000);
+        sh = (i16)(sh + 1000);
+        z ^= 1;
+        total += k;
+    }
+    A[0].i = n;
+    CHECK_INT(call("t/Jit", "fields", "(I)I").i, ii + b + ch + sh + z + total);
+    A[0].i = 200;
+    CHECK_INT(call("t/Jit", "callKinds", "(I)I").i, jit_call_kinds(200));
+    A[0].i = 3000;
+    CHECK_INT(call("t/Jit", "deepCalls", "(I)I").i, 3000);
+    A[0].i = 500;
+    A[1].j = (i64)0x0123456789abcdefll;
+    CHECK(call("t/Jit", "longs", "(IJ)J").j == jit_longs(500, (i64)0x0123456789abcdefll));
+    A[0].i = 777;
+    CHECK_INT(call("t/Jit", "switches", "(I)I").i, jit_switches(777));
+    for (want = 0, i = 0; i < 100; i++) want += 3 + i + (i & 7);
+    A[0].i = 100;
+    CHECK_INT(call("t/Jit", "objects", "(I)I").i, want);
+    A[0].i = 10;
+    CHECK_INT(call("t/Jit", "castFails", "(I)I").i, 2005);
+    A[0].i = 300;
+    CHECK(call("t/Jit", "floats", "(I)D").d == jit_floats(300));
+    A[0].i = 40;
+    A[1].j = (i64)0x0123456789abcdefll;
+    CHECK(call("t/Jit", "byCalls", "(IJ)J").j == jit_by_calls(40, (i64)0x0123456789abcdefll));
+    A[0].l = mg_dvm_new_string("compiled code reads this string");
+    CHECK_INT(call("t/Jit", "intrinsics", "(Ljava/lang/String;)I").i, jit_intrinsics("compiled code reads this string"));
+    A[0].i = 120;
+    CHECK_INT(call("t/Jit", "inlined", "(I)I").i, jit_inlined(120));
+    A[0].i = 50;
+    A[1].j = (i64)0x0123456789abcdefll;
+    CHECK(call("t/Jit", "bigFrame", "(IJ)J").j == jit_big_frame(50, (i64)0x0123456789abcdefll));
+    CHECK_STR(thrown(), "");
+}
+
+/* How many of jit_cache_calls' methods have code from where (MG_DVM_JIT_*), and how many have none. */
+static void jit_cache_origins(u32 *compiled, u32 *cached, u32 *none)
+{
+    static const struct { const char *name, *sig; } ms[] = {
+        { "mix", "(II)I" }, { "fields", "(I)I" }, { "callKinds", "(I)I" }, { "deepCalls", "(I)I" }, { "longs", "(IJ)J" }, { "switches", "(I)I" },
+        { "objects", "(I)I" }, { "castFails", "(I)I" }, { "floats", "(I)D" }, { "byCalls", "(IJ)J" }, { "intrinsics", "(Ljava/lang/String;)I" },
+        { "inlined", "(I)I" }, { "bigFrame", "(IJ)J" },
+    };
+    mg_dvm_class *c = mg_dvm_find_class("t/Jit");
+    size_t k;
+    *compiled = *cached = *none = 0;
+    for (k = 0; k < MG_COUNT(ms); k++) {
+        mg_dvm_method *m = c ? mg_dvm_find_method(c, ms[k].name, ms[k].sig, true) : NULL;
+        if (!m || !m->jit) ++*none;
+        else if (m->jit->origin == MG_DVM_JIT_COMPILED) ++*compiled;
+        else ++*cached;
+    }
+}
+
+/* The name of the framework's cache file in `dir` (framework-<isa>-<build>.jit), malloc'd; NULL when there is none. */
+static MG_HOSTCB void jit_cache_name(const char *name, bool is_dir, void *user)
+{
+    char **found = (char **)user;
+    size_t n = strlen(name);
+    if (!is_dir && !strncmp(name, "framework-", 10) && n > 4 && !strcmp(name + n - 4, ".jit") && !*found) *found = mg_strdup(name);
+}
+
+/* The file's header as mg_dvm_jit_cache.c writes it: where its tables are, and its sum (a CRC-32 of the header with it 0 and of both tables). */
+enum { JC_NDEX = 28, JC_NMETH = 32, JC_DEX_OFF = 40, JC_METH_OFF = 44, JC_CODE_OFF = 56, JC_CODE_SIZE = 60, JC_SUM = 68, JC_HEADER = 72, JC_DEX = 28, JC_METHOD = 48 };
+
+static u32 jc_rd(const u8 *b, u32 at) { return mg_dvm_rd32(b + at); }
+static void jc_wr(u8 *b, u32 at, u32 v)
+{
+    b[at] = (u8)v;
+    b[at + 1] = (u8)(v >> 8);
+    b[at + 2] = (u8)(v >> 16);
+    b[at + 3] = (u8)(v >> 24);
+}
+
+/* The header's sum made again after the tables were changed. */
+static void jc_resum(u8 *b)
+{
+    u32 sum;
+    jc_wr(b, JC_SUM, 0);
+    sum = (u32)crc32(0, b, JC_HEADER);
+    sum = (u32)crc32(sum, b + jc_rd(b, JC_DEX_OFF), jc_rd(b, JC_NDEX) * JC_DEX);
+    sum = (u32)crc32(sum, b + jc_rd(b, JC_METH_OFF), jc_rd(b, JC_NMETH) * JC_METHOD);
+    jc_wr(b, JC_SUM, sum);
+}
+
+/* The file's bytes put in its place as the cache writes it, beside it and renamed over it: the file may be mapped still (Windows refuses to write one so). */
+static bool jc_replace(const char *path, const u8 *b, size_t size)
+{
+    char *next = mg_sprintf("%s.next", path);
+    bool ok = mg_file_write_all(next, b, size) && mg_path_rename(next, path, NULL);
+    free(next);
+    return ok;
+}
+
+/*
+ * All compiled code forgotten, and the caches read again: the next run, as far as one process can be one. (Each reading
+ * counts a start that has not got far yet, `starts`: removed first, so that only the step that means to finds three.)
+ */
+static void jit_cache_next_run(const char *starts)
+{
+    if (starts) mg_path_remove(starts, NULL);
+    mg_dvm_jit_forget_all();
+    mg_dvm_jit_start(true, 1, false);
+}
+#endif
+
+/*
+ * The JIT's caches (mg_dvm_jit_cache.c, docs/JIT.md "Kept between runs"): what test_jit compiled written to a cache, all
+ * compiled code forgotten, and the cache read again -- the next run -- whose code then runs the same calls to the same
+ * answers with nothing compiled anew, from the file's view and copied to the JIT's pages; then refused whole where the
+ * file is damaged, another build's or the last three starts with it did not get far, and method by method where a
+ * method's code is damaged or its DEX file is another.
+ */
+static void test_jit_cache(const char *scratch)
+{
+#if MG_DVM_JIT
+    char *dir = mg_sprintf("%s/jit-cache", scratch), *name = NULL, *path = NULL, *starts;
+    u32 was = g_dvm_jit_threshold, compiled, cached, none, c0, f0, a0, c1, f1, a1, i;
+    mg_dvm_jit_cache_stats s0, s1;
+    u8 *b;
+    size_t size = 0;
+    say("the JIT's caches: code kept between runs");
+    g_dvm_jit_call_work = 0;
+    mg_dvm_jit_cache_dirs(dir, NULL);
+    mg_dvm_jit_start(true, 1, false);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    CHECK_INT(compiled, 13);
+    /* Written: the framework's file (the fixtures are added before anything is the app's). */
+    CHECK(mg_dvm_jit_cache_save("the tests"));
+    mg_path_list(dir, jit_cache_name, &name, NULL);
+    CHECK(name != NULL);
+    if (!name) goto out;
+    path = mg_sprintf("%s/%s", dir, name);
+    starts = mg_sprintf("%s.starts", path);
+
+    /* The next run: every one of those methods' code from the cache, run where the file's view has it, the same answers, nothing compiled. */
+    mg_dvm_jit_cache_stats_get(&s0);
+    mg_dvm_jit_counts(&c0, &f0, &a0);
+    jit_cache_next_run(starts);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    mg_dvm_jit_counts(&c1, &f1, &a1);
+    mg_dvm_jit_cache_stats_get(&s1);
+    say("  the next run: %u of the methods' code from the cache, %u compiled; %u methods taken in all, %u compiled", (unsigned)cached, (unsigned)compiled,
+        (unsigned)(f1 - f0), (unsigned)(c1 - c0));
+    CHECK_INT(cached, 13);
+    CHECK_INT(c1 - c0, 0);
+    CHECK(f1 - f0 >= 13 && a1 == a0);
+    CHECK_INT(s1.files - s0.files, 1);
+    CHECK_INT(s1.refused - s0.refused, 0);
+
+    /* And copied to the JIT's pages, as where a file's view may not run. */
+    mg_dvm_jit_cache_test_copy(true);
+    jit_cache_next_run(starts);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    CHECK_INT(cached, 13);
+    mg_dvm_jit_cache_test_copy(false);
+
+    /* Written again from code taken from it: the same methods, still good for a run after. */
+    CHECK(mg_dvm_jit_cache_save("the tests, again"));
+    jit_cache_next_run(starts);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    CHECK_INT(cached, 13);
+
+    /* Another build's: refused whole, and the methods compiled. */
+    mg_dvm_jit_cache_stats_get(&s0);
+    mg_dvm_jit_cache_test_build(0x1234567890abcdefull);
+    jit_cache_next_run(starts);
+    mg_dvm_jit_cache_test_build(0);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    mg_dvm_jit_cache_stats_get(&s1);
+    CHECK_INT(s1.files_refused - s0.files_refused, 1);
+    CHECK_STR(s1.last_refusal, "another build of Megler wrote it");
+    CHECK_INT(compiled, 13);
+
+    /* Its tables damaged: refused whole. */
+    b = mg_file_read_all(path, &size);
+    CHECK(b && size > JC_HEADER);
+    if (!b) goto out;
+    b[jc_rd(b, JC_METH_OFF) + 4] ^= 0x40;
+    CHECK(jc_replace(path, b, size));
+    mg_dvm_jit_cache_stats_get(&s0);
+    jit_cache_next_run(starts);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    mg_dvm_jit_cache_stats_get(&s1);
+    CHECK_INT(s1.files_refused - s0.files_refused, 1);
+    CHECK(!strncmp(s1.last_refusal, "it is damaged", 13));
+    CHECK_INT(compiled, 13);
+
+    /* Its code damaged, the tables whole: each method refused as it is taken, and compiled. */
+    b[jc_rd(b, JC_METH_OFF) + 4] ^= 0x40;
+    for (i = 0; i < jc_rd(b, JC_CODE_SIZE); i++) b[jc_rd(b, JC_CODE_OFF) + i] ^= 0x5A;
+    CHECK(jc_replace(path, b, size));
+    mg_dvm_jit_cache_stats_get(&s0);
+    jit_cache_next_run(starts);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    mg_dvm_jit_cache_stats_get(&s1);
+    CHECK_INT(s1.files_refused - s0.files_refused, 0);
+    CHECK(s1.refused - s0.refused >= 13);
+    CHECK_STR(s1.taken == s0.taken ? "none taken" : "some taken", "none taken");
+    CHECK_INT(compiled, 13);
+
+    /* Its DEX files another version of them (their checksums changed, the file's sum made again): nothing of it is any DEX file's here. */
+    for (i = 0; i < jc_rd(b, JC_CODE_SIZE); i++) b[jc_rd(b, JC_CODE_OFF) + i] ^= 0x5A;
+    for (i = 0; i < jc_rd(b, JC_NDEX); i++) b[jc_rd(b, JC_DEX_OFF) + i * JC_DEX + 20] ^= 1;
+    jc_resum(b);
+    CHECK(jc_replace(path, b, size));
+    mg_dvm_jit_cache_stats_get(&s0);
+    mg_dvm_jit_counts(&c0, &f0, &a0);
+    jit_cache_next_run(starts);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    mg_dvm_jit_cache_stats_get(&s1);
+    mg_dvm_jit_counts(&c1, &f1, &a1);
+    CHECK_INT(s1.files - s0.files, 1);
+    CHECK_INT(f1 - f0, 0);
+    CHECK_INT(compiled, 13);
+
+    /* Whole again, but the last three starts with it did not get far: not taken, and removed. */
+    for (i = 0; i < jc_rd(b, JC_NDEX); i++) b[jc_rd(b, JC_DEX_OFF) + i * JC_DEX + 20] ^= 1;
+    jc_resum(b);
+    CHECK(jc_replace(path, b, size));
+    CHECK(mg_file_write_all(starts, "3", 1));
+    mg_dvm_jit_cache_stats_get(&s0);
+    jit_cache_next_run(NULL);
+    jit_cache_calls();
+    jit_cache_origins(&compiled, &cached, &none);
+    mg_dvm_jit_cache_stats_get(&s1);
+    {
+        mg_stat st;
+        CHECK_INT(s1.files_refused - s0.files_refused, 1);
+        CHECK(!mg_path_stat(path, &st, NULL));
+        CHECK_INT(compiled, 13);
+    }
+    free(b);
+    free(starts);
+out:
+    mg_dvm_jit_cache_dirs(NULL, NULL);
+    mg_dvm_jit_start(true, 1, false);
+    g_dvm_jit_threshold = was;
+    g_dvm_jit_call_work = MG_DVM_JIT_CALL_WORK;
+    free(path);
+    free(name);
+    free(dir);
+#else
+    (void)scratch;
+#endif
+}
+
 /* ------------------------------------------------------------- two files */
 
 static void test_two_files(void)
@@ -791,6 +1065,7 @@ int mg_dvm_tests_run(const mg_dvm_test_config *config, mg_test_sink sink, void *
         test_arith();
         test_jit();
         test_ops_jit();
+        if (config->scratch) test_jit_cache(config->scratch);
         test_two_files();
         test_language();
         test_runtime(config->fixtures);
