@@ -385,7 +385,10 @@ looked up by a name made anew each time. `t.Jit.newStrings`' hundred turns of `n
 **Calls count four.** perf found most of what a start interprets to be methods without loops on their way to the
 threshold by calls (`BufferedInputStream.read` at 491 of 1000, `View.drawFromParent` at 493, `Choreographer.doFrame` at
 930). A call now counts four jumps back (`DVM_JIT_CALL_WEIGHT`): such a method is compiled after 250 calls, a loop as
-before.
+before. Never at its very first call, though, however low the threshold (`MEGLER_JIT_THRESHOLD=1`, the tests): compiled
+before it had run once, none of its calls was resolved, so none was done in place and every one went the general way
+until the table had it (`t.Jit.inlined`, called from C, lost its nine in-place calls so); it is compiled at its first
+jump back or its next call.
 
 Next: what the phone's logs say is handed back most. The processor's profile (docs/PERFORMANCE.md) says it: every 20 s
 the share of bytecode's time interpreted and compiled, the methods sampled most each way, and for those interpreted most
