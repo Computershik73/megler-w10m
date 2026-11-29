@@ -139,7 +139,7 @@ Of the bytecode sampled interpreted, a third ran with its method's compiled code
 TikTok Lite 15 of 45, Temple Run 15 of 46 in its first window and 8 of 19 over its 157 s): the rest is warming up -- methods
 short of their 1000 jumps back and calls (`Manifest.parseName` 836, `Hashtable.containsKey` 926, `MessageQueue.next` 955),
 and static initialisers, run once (`BufferedInputStream.read()` stayed at 478 of its 1000 for all of Temple Run's 157 s
-while sampled interpreted: see below). What runs interpreted beside its code, and why the JIT says it does:
+while sampled interpreted, and at 485 in a second run: see "What would pay most"). What runs interpreted beside its code, and why the JIT says it does:
 
 | method | interpreted, % of the app's bytecode | with its code there | why |
 |---|---|---|---|
@@ -154,7 +154,11 @@ while sampled interpreted: see below). What runs interpreted beside its code, an
 These runs were before abdde45f, when the sampler read a thread's method and what it was doing at two moments: a short
 method called many times a millisecond could be counted as compiled, or as interpreted beside code, when the thread had
 just left it (`BufferedInputStream.read`: 13 samples interpreted "with its code there" and 9 compiled, though it never had
-any). The methods in the table run long enough for that to matter little; the shares of small ones are less sure.
+any). Temple Run again with abdde45f (156.5 s; the game went its own way, its Java a smaller part: bytecode 6.0% of the
+process, the app's libraries 83.2%): `BufferedInputStream.read()` 63 samples interpreted, none beside code, none compiled;
+`Choreographer.doFrame` 20 interpreted, all 20 beside its code, 35 compiled; `FMODAudioDevice.run` 21 interpreted, 15
+beside its code; `MessageQueue.next` 5 to 7% of the windows while it played, all beside its code; `MessageQueue.enqueue` 5
+to 12.5%, likewise. Over the whole run 114 of the 395 interpreted samples were beside code (231 of 570 before).
 
 ## Numbers on desktop x64 (this PC's own processor)
 
@@ -232,11 +236,13 @@ each is there.
    the factory method per signature, and let compiled code call it.
 6. **Warming up**: two thirds of the bytecode sampled interpreted in these runs had no code yet -- methods short of their
    1000 jumps back and calls (`Manifest.parseName` 836 and `Hashtable.containsKey` 926 in Temple Run's start,
-   `MessageQueue.next` 955 in Settings'), and static initialisers, run once. `BufferedInputStream.read()` stayed at 478 for
-   all 157 s of Temple Run, 8% of the bytecode in a window late in it: either calls of it that are not counted (it is
-   synchronized; a call compiled code makes of it goes the general way) or the old sampler's mistake -- to be seen again
-   with abdde45f. Code kept between runs (step 2) and a lower threshold for the framework's methods without loops answer
-   the rest.
+   `MessageQueue.next` 955 in Settings'), and static initialisers, run once. Code kept between runs (step 2) and a lower
+   threshold for the framework's methods without loops answer it. One not understood: `BufferedInputStream.read()`
+   (synchronized, a few instructions) stayed at 478 and 485 counted calls of its 1000 for all of two Temple Run runs, yet
+   was sampled interpreted 63 times at 5 ms with abdde45f (24% of the bytecode of one window) -- more time than 485 calls
+   of it can take. Either its calls go uncounted somewhere (the interpreter's own call counts each, `JIT_BACK(0)`;
+   the general way counts one without handlers), or time is spent in its frame where neither `running` nor `doing` is
+   changed. Worth a look with the flag `trace-calls-java.io.BufferedInputStream` (docs/STATUS.md).
 7. **Calls the general way**: 1 to 7% of the process's time in these runs (Settings on x64 7.3%), and on the users' phones a
    quarter of all the calls compiled code made (above). Inline caches for virtual and interface calls, and the general way's
    own cost.
