@@ -279,8 +279,10 @@ static DWORD process_exit_code(HANDLE process);
  * packaged process a DLL's thread attach did so at every new thread of a copy), and others. So in the copy every mapped
  * view of the parent's whose addresses are free here is made again as private memory at the same place, its committed
  * pages the parent's bytes (read through the parent's handle) with their protection: a snapshot, which is what the
- * system's read-only views need. Views of the app's own are ViewShare and are there already. Up to `cap` bytes; the
- * number of views made again is returned, their size in *bytes.
+ * system's read-only views need. Views of the app's own are ViewShare and are there already. A view with a writable page
+ * is left out (a graphics driver's, the compositor's: shared with another process, which a snapshot would only pretend to
+ * be; the copy has no use for them), and it is said in `names` as w:<address>+<size>. Up to `cap` bytes; the number of
+ * views made again is returned, their size in *bytes.
  */
 static int clone_views_mend(HANDLE parent, size_t cap, u64 *bytes, char *names, size_t names_size)
 {
@@ -306,6 +308,22 @@ static int clone_views_mend(HANDLE parent, size_t cap, u64 *bytes, char *names, 
                    rm.State != MEM_FREE)
                 view_end = (mg_addr)rm.BaseAddress + rm.RegionSize;
             size = (SIZE_T)(view_end - alloc);
+            {
+                /* Any writable page: left out. */
+                bool writable = false;
+                for (r = alloc; r < view_end && !writable && nt.query_vm(parent, (PVOID)r, 0, &rm, sizeof(rm), &got) >= 0;
+                     r = (mg_addr)rm.BaseAddress + rm.RegionSize)
+                    writable = rm.State == MEM_COMMIT && ((rm.Protect & 0xFF) == PAGE_READWRITE || (rm.Protect & 0xFF) == PAGE_EXECUTE_READWRITE);
+                if (writable) {
+                    if (names_size) {
+                        size_t l = strlen(names);
+                        snprintf(names + l, names_size - l, "%sw:%llx+%lluK", l ? " " : "", (unsigned long long)alloc,
+                                 (unsigned long long)(size >> 10));
+                    }
+                    a = view_end > end ? view_end : end;
+                    continue;
+                }
+            }
             if ((mg_addr)cm.BaseAddress + cm.RegionSize >= view_end && used + size <= cap &&
                 nt.alloc_vm(self, &at, 0, &size, MEM_RESERVE, PAGE_NOACCESS) >= 0 && at == (PVOID)alloc) {
                 for (r = alloc; r < view_end && nt.query_vm(parent, (PVOID)r, 0, &rm, sizeof(rm), &got) >= 0;
@@ -1265,7 +1283,7 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         u64 bytes = 0;
         int views;
         g_parent = self;
-        views = clone_views_mend(self, 512u << 20, &bytes, NULL, 0);
+        views = clone_views_mend(self, 64u << 20, &bytes, NULL, 0);
         snprintf(why, size, "%d of the parent's views made again (%llu KB)", views, (unsigned long long)(bytes >> 10));
         if (self) mg_host_handle_inherit(self, false);
         mg_host_threads_after_fork();
