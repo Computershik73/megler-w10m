@@ -2006,7 +2006,13 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     t->sp += FRAME_WORDS + words;
     t->top = nf;
     t->depth++;
-    t->c_depth++;
+    /*
+     * (Not counted in c_depth, the bound of calls from C into the interpreter, which mg_dvm_invoke holds at 200 -- a quick
+     * call is a few dozen bytes of the host's stack, which the check above bounds. Counted, three a level of Meta's
+     * FlexLayout -- JNI's call into Java, then two quick calls -- once its methods were compiled: the natives app's 150 levels of
+     * native code and Java ended in StackOverflowError at about 70 with every method compiled. Its interpreter's loop is
+     * counted, below.)
+     */
     t->running = target;
     callee.regs = nf->regs;
     callee.slow = ctx->slow;
@@ -2025,6 +2031,7 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
         bool ok;
         nf->pc = callee.pc;
         if (r == 1) t->throw_at = nf;
+        t->c_depth++;
         ok = interpret(t, nf, &ctx->result);
         t->c_depth--;
         t->running = f->m;
@@ -2032,7 +2039,6 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     }
     if (r == 2) ctx->result = callee.result;
     pop_frame(t);
-    t->c_depth--;
     t->running = f->m;
     return r == 2 ? 0 : 1;
 }
