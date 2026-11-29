@@ -74,6 +74,7 @@ typedef mg_ntstatus(NTAPI *nt_close_fn)(HANDLE h);
 typedef mg_ntstatus(NTAPI *nt_set_object_fn)(HANDLE h, ULONG what, PVOID info, ULONG size);
 typedef mg_ntstatus(NTAPI *nt_wait_fn)(HANDLE h, BOOLEAN alertable, PLARGE_INTEGER timeout);
 typedef mg_ntstatus(NTAPI *nt_delay_fn)(BOOLEAN alertable, PLARGE_INTEGER interval);
+typedef mg_ntstatus(NTAPI *nt_open_process_fn)(PHANDLE process, ACCESS_MASK access, PVOID attributes, mg_client_id *client);
 typedef void(NTAPI *rtl_void_fn)(void);
 
 static struct {
@@ -94,6 +95,7 @@ static struct {
     nt_set_object_fn set_object;
     nt_wait_fn wait;
     nt_delay_fn delay;
+    nt_open_process_fn open_process;
 } nt;
 
 static void nt_find(void)
@@ -122,6 +124,7 @@ static void nt_find(void)
         nt.set_object = (nt_set_object_fn)(void *)GetProcAddress(h, "NtSetInformationObject");
         nt.wait = (nt_wait_fn)(void *)GetProcAddress(h, "NtWaitForSingleObject");
         nt.delay = (nt_delay_fn)(void *)GetProcAddress(h, "NtDelayExecution");
+        nt.open_process = (nt_open_process_fn)(void *)GetProcAddress(h, "NtOpenProcess");
     }
     InterlockedExchange(&done, 1);
 }
@@ -253,6 +256,8 @@ static void probe_file(const WCHAR *dir, const char *what)
     CloseHandle(h);
     put(DeleteFileW(path) ? ", deleted\n" : ", not deleted\n");
 }
+
+static DWORD process_exit_code(HANDLE process);
 
 static void probe_child(void)
 {
@@ -470,6 +475,55 @@ static void probe_child(void)
         if (n != 4) put_dec((u64)WSAGetLastError());
         put(WriteFile(p->inherited_socket, "FORK", 4, &done, NULL) && done == 4 ? ", WriteFile on its handle sent 4\n" :
                                                                                ", WriteFile on its handle failed\n");
+    }
+
+    put("child: the parent opened by its id: ");
+    if (nt.open_process) {
+        HANDLE ph = NULL;
+        struct {
+            ULONG length;
+            HANDLE root;
+            PVOID name;
+            ULONG attributes;
+            PVOID sd, qos;
+        } oa;
+        mg_client_id cid;
+        memset(&oa, 0, sizeof(oa));
+        oa.length = sizeof(oa);
+        cid.process = (HANDLE)(mg_addr)p->parent_pid;
+        cid.thread = NULL;
+        st = nt.open_process(&ph, PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION, &oa, &cid);
+        put_hex((u32)st);
+        if (st >= 0 && ph) {
+            LONG v = 0;
+            st = nt.read_vm(ph, (PVOID)&p->parent_word, &v, sizeof(v), &done);
+            put(", read ");
+            put_hex((u32)st);
+            CloseHandle(ph);
+        }
+        put("\n");
+    } else {
+        put("no NtOpenProcess\n");
+    }
+
+    put("child: a copy of the copy: ");
+    {
+        mg_rtl_process_info gi;
+        memset(&gi, 0, sizeof(gi));
+        gi.length = sizeof(gi);
+        st = nt.clone(MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &gi);
+        if (st == MG_STATUS_PROCESS_CLONED) {
+            if (nt.terminate) nt.terminate(GetCurrentProcess(), 7);
+            for (;;) probe_sleep_ms(1000);
+        }
+        put_hex((u32)st);
+        if (st >= 0) {
+            put(WaitForSingleObjectEx(gi.process, 5000, FALSE) == WAIT_OBJECT_0 ? ", it ended with " : ", it did not end: ");
+            put_dec(process_exit_code(gi.process));
+            CloseHandle(gi.process);
+            CloseHandle(gi.thread);
+        }
+        put("\n");
     }
 
     probe_file(p->dirs[0], "the app's folder");
