@@ -5139,6 +5139,31 @@ int t_fork_pipe(void)
 }
 
 /*
+ * t_popen: popen and pclose as bionic's where /system/bin/sh cannot be run (none here): the stream is there and reads
+ * nothing, pclose says the shell's 127; a write stream likewise; pclose of a stream popen did not make is -1 ECHILD.
+ */
+void *popen(const char *, const char *);
+int pclose(void *);
+
+int t_popen(void)
+{
+    char buf[16];
+    void *fp = popen("getprop ro.build.fingerprint", "r"), *other;
+    if (!fp) return 1;
+    if (fread(buf, 1, sizeof(buf), fp) != 0) return 2;
+    if (pclose(fp) != 127 << 8) return 3;
+    fp = popen("cat > /dev/null", "we");
+    if (!fp) return 4;
+    if (pclose(fp) != 127 << 8) return 5;
+    if (popen("true", "x") || *__errno() != 22) return 6;
+    other = fopen("/proc/self/status", "r");
+    if (!other) return 7;
+    if (pclose(other) != -1 || *__errno() != 10) return 8;
+    fclose(other);
+    return 0;
+}
+
+/*
  * t_fork_exec: a fork's child execs a program (libt_exec.so, t_exec.c, at `path`) with its own argv and environment, which
  * checks them and ends with 0; a pipe without close-on-exec stays open in the new image and one with it is closed (the
  * parent reads the end of both once the child has ended); execve of a file that is no program says ENOEXEC and goes on, of
