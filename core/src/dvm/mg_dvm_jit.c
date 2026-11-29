@@ -1409,6 +1409,10 @@ void mg_dvm_jit_census(mg_dvm_jit_stats *out)
     mg_lock_release(&g_jit_lock);
     out->calls_fast = g_dvm_calls_fast;
     out->calls_declined = g_dvm_calls_declined;
+    {
+        u32 k;
+        for (k = 0; k < DVM_DECLINES; k++) out->declined_why[k] = g_dvm_calls_declined_why[k];
+    }
     out->calls_general = g_dvm_calls_general;
 }
 

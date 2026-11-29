@@ -1890,12 +1890,15 @@ static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
  * the host's stack or of the frame stack's segment.
  */
 volatile u64 g_dvm_calls_fast, g_dvm_calls_declined, g_dvm_calls_general;
+volatile u64 g_dvm_calls_declined_why[DVM_DECLINES];
 
-#define FAST_DECLINE                                                                 \
+#define FAST_DECLINE_(why)                                                           \
     {                                                                                \
         g_dvm_calls_declined++;                                                      \
+        g_dvm_calls_declined_why[why]++;                                             \
         return 3;                                                                    \
     }
+#define FAST_DECLINE FAST_DECLINE_(DVM_DECLINE_OTHER)
 
 /*
  * A call compiled code makes of a native method or an intrinsic the call site names (static, private, or one nothing
@@ -1927,7 +1930,7 @@ int mg_dvm_jit_direct(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     }
     if (kind != DVM_FAST_STATIC) {
         self = count ? (mg_jobj *)argv[0] : NULL;
-        if (!self) FAST_DECLINE
+        if (!self) FAST_DECLINE_(DVM_DECLINE_NULL)
     }
     ctx->f->pc = pc;
     ctx->result.j = 0;
@@ -1956,19 +1959,20 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     int r;
     if (kind != DVM_FAST_STATIC) {
         mg_jobj *self = (mg_jobj *)regs[range ? (desc & 0xFFFFu) : (desc & 0xFu)];
-        if (!self) FAST_DECLINE
+        if (!self) FAST_DECLINE_(DVM_DECLINE_NULL)
         if (kind == DVM_FAST_VIRTUAL) {
             mg_dvm_class *rc = mg_dvm_class_of(self);
-            if ((u32)m->vidx >= (u32)rc->nvtab) FAST_DECLINE
+            if ((u32)m->vidx >= (u32)rc->nvtab) FAST_DECLINE_(DVM_DECLINE_LOOKUP)
             target = rc->vtab[m->vidx];
         } else if (kind == DVM_FAST_INTERFACE) {
             mg_dvm_class *rc = mg_dvm_class_of(self);
             target = rc->icache[(u32)(((mg_addr)m->name >> 3) ^ ((mg_addr)m->sig >> 5)) % DVM_ICACHE];
-            if (!target || target->name != m->name || target->sig != m->sig) FAST_DECLINE
+            if (!target || target->name != m->name || target->sig != m->sig) FAST_DECLINE_(DVM_DECLINE_LOOKUP)
         }
     }
     c = target->jit;
-    if (!c || !c->fast || target->stub || target->hooked || target->shape != SHAPE_REGULAR || count != target->ins) FAST_DECLINE
+    if (!c || !c->fast) FAST_DECLINE_(DVM_DECLINE_NO_CODE)
+    if (target->stub || target->hooked || target->shape != SHAPE_REGULAR || count != target->ins) FAST_DECLINE
     if (g_dvm.slow || g_dvm.profiling || g_call_trace || t->c_depth >= DVM_MAX_C_DEPTH - 8) FAST_DECLINE
     words = target->regs;
     if ((t->c_stack_low && (mg_addr)&callee < t->c_stack_low + 32u * 1024u) || words + FRAME_WORDS > (size_t)(t->stack_end - t->sp)) FAST_DECLINE

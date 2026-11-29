@@ -2560,11 +2560,14 @@ static void meter_census(void)
         mg_dvm_jit_census(&j);
         if (j.methods || j.refused)
             mg_info("java: the JIT: %u methods compiled (%u of them waiting for their page to be made executable), %u not worth it; "
-                    "%u KB of code on %u KB of pages; calls compiled code made: %.2f M the quick way, %.2f M left by it to the general way, "
+                    "%u KB of code on %u KB of pages; calls compiled code made: %.2f M the quick way, %.2f M left by it to the general way "
+                    "(%.2f M a null object, %.2f M a callee not compiled at its start, %.2f M its look-up, %.2f M other), "
                     "%.2f M the general way in all; of the methods, %u compiled in this run (%.0f ms), %u taken from its caches (%u of the "
                     "framework's, %u of the app's; %.0f ms; %u entries of their tables not had as they were taken, %u had since)",
                     (unsigned)j.methods, (unsigned)j.waiting, (unsigned)j.refused, (unsigned)(j.code_bytes >> 10), (unsigned)(j.page_bytes >> 10),
-                    (double)j.calls_fast / 1e6, (double)j.calls_declined / 1e6, (double)j.calls_general / 1e6, (unsigned)j.compiled,
+                    (double)j.calls_fast / 1e6, (double)j.calls_declined / 1e6, (double)j.declined_why[DVM_DECLINE_NULL] / 1e6,
+                    (double)j.declined_why[DVM_DECLINE_NO_CODE] / 1e6, (double)j.declined_why[DVM_DECLINE_LOOKUP] / 1e6,
+                    (double)j.declined_why[DVM_DECLINE_OTHER] / 1e6, (double)j.calls_general / 1e6, (unsigned)j.compiled,
                     (double)j.compile_ns / 1e6, (unsigned)(j.from_framework + j.from_app), (unsigned)j.from_framework, (unsigned)j.from_app,
                     (double)j.take_ns / 1e6, (unsigned)j.unbound_taken, (unsigned)j.rebound);
     }

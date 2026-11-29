@@ -888,6 +888,7 @@ typedef struct mg_dvm_jit_stats {
     u32 methods, waiting, refused;
     u64 code_bytes, page_bytes;
     u64 calls_fast, calls_declined, calls_general; /* calls compiled code made: g_dvm_calls_* */
+    u64 declined_why[4];                           /* the declined by why (DVM_DECLINE_*): g_dvm_calls_declined_why */
     u32 from_framework, from_app, compiled; /* methods whose code came from the framework's cache, the app's, compiled here */
     u32 compiles;                           /* methods compiled or refused so far, and what that took, ns: in all and the longest */
     u64 compile_ns, compile_longest_ns;
@@ -962,6 +963,14 @@ void mg_dvm_jit_cache_test_copy(bool copy);
 /* Calls compiled code made (mg_dvm_interp.c): the quick way, those the quick way left to the general way, and the general
    way's own; counted without a lock, near enough for the log. */
 extern volatile u64 g_dvm_calls_fast, g_dvm_calls_declined, g_dvm_calls_general;
+/*
+ * Why the quick way (or the direct way) left a call to the general way: a null object (which throws there); a callee not
+ * compiled at its start (not hot yet, refused, no entry there, an intrinsic); its look-up by the object's class (a vtable's
+ * range, an interface's method not in the class's cache); anything else (a hooked method or a stub, another shape,
+ * instructions watched, the profile or the call trace, too little stack, an intrinsic that leaves the call to the method).
+ */
+enum { DVM_DECLINE_NULL, DVM_DECLINE_NO_CODE, DVM_DECLINE_LOOKUP, DVM_DECLINE_OTHER, DVM_DECLINES };
+extern volatile u64 g_dvm_calls_declined_why[DVM_DECLINES];
 void mg_dvm_jit_census(mg_dvm_jit_stats *out);
 /* mg_dvm_interp.c: an invoke done for compiled code; 0 done, 1 thrown, 2 the interpreter's to do (nothing done). */
 int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res);

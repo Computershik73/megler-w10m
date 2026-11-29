@@ -412,6 +412,12 @@ calls `throwsHandled` the quick way: an ArithmeticException it catches itself, a
 handler catches. (x86's measure of calls, `dear_call`, still counts a call of such a method as dear, as it was measured
 the general way.)
 
+**Why a call went the general way.** The JIT's line in the log (`java: the JIT: ...`, every ten seconds) splits the calls
+the quick way left to the general way by why (`g_dvm_calls_declined_why`): a null object, a callee not compiled at its
+start (not hot yet, refused, no entry there), its look-up by the object's class (an interface's method not in the class's
+cache of sixteen, a vtable's range), other. A phone's log says so which of the rest of perf's seventh item -- inline caches,
+or the callees' warming up -- would pay.
+
 Next: what the phone's logs say is handed back most. The processor's profile (docs/PERFORMANCE.md) says it: every 20 s
 the share of bytecode's time interpreted and compiled, the methods sampled most each way, and for those interpreted most
 why (`mg_dvm_jit_explain`: not hot yet, refused, compiled but entered at none of the loops it runs, and the instructions it
