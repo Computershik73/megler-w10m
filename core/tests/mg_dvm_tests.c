@@ -700,6 +700,20 @@ static void test_jit(void)
         }
     }
     /*
+     * A method with a handler called from a compiled loop, which calls every such method the general way: its frame goes into
+     * its compiled code at its start (it began interpreted at pc 0, every call, before).
+     */
+    {
+        mg_dvm_costs k0, k1;
+        mg_dvm_thread_costs(&k0);
+        A[0].i = 200;
+        CHECK_INT(call("t/Jit", "callsHandled", "(I)I").i, 19900);
+        CHECK_STR(thrown(), "");
+        mg_dvm_thread_costs(&k1);
+        CHECK(k1.executed - k0.executed < 200);
+        if (k1.executed - k0.executed >= 200) say("  t.Jit.callsHandled: %u instructions interpreted", (unsigned)(k1.executed - k0.executed));
+    }
+    /*
      * The measure of calls as the JIT has it (mg_dvm_jit.c, worth_entering): a loop whose turns are mostly a call of a
      * synchronized method with its handler, whose body runs in an interpreter loop of its own when compiled code calls it,
      * entered compiled where such a call costs no more than the interpreter's, and left to the interpreter where it does

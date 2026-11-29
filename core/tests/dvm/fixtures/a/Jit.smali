@@ -1261,3 +1261,36 @@
     :done
     return v0
 .end method
+
+# A method with a handler and no loop: compiled with an entry at its start, which a compiled caller's call (the general
+# way, as for every method with handlers) goes into now, its handler the interpreter's should anything throw.
+.method public static handled(I)I
+    .registers 3
+    :try_start
+    add-int/lit8 v0, p0, 0x1
+    mul-int/lit8 v0, v0, 0x2
+    add-int/lit8 v0, v0, -0x2
+    div-int/lit8 v1, v0, 0x2
+    :try_end
+    .catch Ljava/lang/ArithmeticException; {:try_start .. :try_end} :caught
+    return v1
+    :caught
+    const/4 v1, -0x1
+    return v1
+.end method
+
+# Calls of it from a compiled loop.
+.method public static callsHandled(I)I
+    .registers 4
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    :loop
+    if-ge v1, p0, :done
+    invoke-static {v1}, Lt/Jit;->handled(I)I
+    move-result v2
+    add-int/2addr v0, v2
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    return v0
+.end method
