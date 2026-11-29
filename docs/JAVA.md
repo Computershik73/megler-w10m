@@ -8560,6 +8560,13 @@ on a looper thread of its own and takes it back with `next()`.
   `animated-image`, which needs an animated image's frames that Megler's
   `ImageDecoder` does not decode: it is still the transparent drawable, said
   in the log.
+- `android/text/TextLine.java`, added: Android's hidden `TextLine`, its cache
+  of three lines (`private static final TextLine[] sCached`) and the
+  `obtain` and `recycle` that keep lines there, for the apps that reach into
+  it by reflection -- the common workaround for the cache leaking the last
+  texts drawn empties it. Megler's layouts do not use it. Apple Music's
+  `com.apple.android.music.k.e` logged a `ClassNotFoundException` for it at
+  every start (0.1.0.826). The data app's step "text-line".
 
 - `android/app/Activity.java`, two methods: `initWindowDecorActionBar` makes
   the window's decor before it asks whether the window has an action bar, as

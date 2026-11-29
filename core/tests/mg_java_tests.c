@@ -4732,6 +4732,9 @@ static int run_data(void)
                                             layer's id and starts as an Animatable: it turns step by step round its pivot while it
                                             runs (Apple Music's download icon). */
                                          "animated-rotate",
+                                         /* And android.text.TextLine has Android's cache of lines, sCached, which apps empty by
+                                            reflection (Apple Music's workaround for the cache's leak). */
+                                         "text-line",
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",

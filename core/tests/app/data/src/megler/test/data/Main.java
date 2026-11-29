@@ -9581,6 +9581,34 @@ public class Main extends Activity {
             Log.i("DataTest", "animated-rotate " + detail);
             return "android.graphics.drawable.AnimatedRotateDrawable".equals(kind) && idle && running && stepped && drawn && stopped && copied;
         });
+        // Android's android.text.TextLine is there for apps that reach into it by reflection, as the workaround for its cache
+        // leaking texts does: Class.forName("android.text.TextLine").getDeclaredField("sCached"), an array of three that it
+        // empties (Apple Music's com.apple.android.music.k.e, which logged ClassNotFoundException at each start). Checked: the
+        // field is a private static final TextLine[3]; obtain() gives a line and recycle() puts it into the array, which the
+        // workaround's emptying leaves without it, so the next obtain() is a new line.
+        step("text-line", () -> {
+            Class<?> c = Class.forName("android.text.TextLine");
+            java.lang.reflect.Field f = c.getDeclaredField("sCached");
+            int mods = f.getModifiers();
+            f.setAccessible(true);
+            Object cached = f.get(null);
+            boolean shaped = cached != null && cached.getClass().isArray() && cached.getClass().getComponentType() == c && java.lang.reflect.Array.getLength(cached) == 3
+                && java.lang.reflect.Modifier.isPrivate(mods) && java.lang.reflect.Modifier.isStatic(mods) && java.lang.reflect.Modifier.isFinal(mods);
+            java.lang.reflect.Method obtain = c.getDeclaredMethod("obtain"), recycle = c.getDeclaredMethod("recycle", c);
+            obtain.setAccessible(true);
+            recycle.setAccessible(true);
+            Object line = obtain.invoke(null);
+            recycle.invoke(null, line);
+            boolean kept = false;
+            synchronized (cached) {
+                for (int i = 0; i < 3; i++) if (java.lang.reflect.Array.get(cached, i) == line) kept = true;
+                for (int i = 0; i < 3; i++) java.lang.reflect.Array.set(cached, i, null);
+            }
+            Object next = obtain.invoke(null);
+            boolean fresh = next != null && next != line;
+            detail = "shaped=" + shaped + " kept=" + kept + " fresh=" + fresh;
+            return shaped && kept && fresh;
+        });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
         // getResourceId before it reads a colour list. Android's ApplyStyle turns a reference resolved to @null back into
