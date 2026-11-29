@@ -1972,6 +1972,107 @@ int t_timerfd_syscall(void)
     return 4;
 }
 
+/*
+ * getopt, getopt_long and getopt_long_only, bionic's (OpenBSD's), as Apple Music's libmediaplatform.so parses an argument
+ * vector of its own: short options with and without arguments, joined or apart, an optional one; long ones by name, by
+ * abbreviation, with "=value" and with the value apart, one that sets a flag; the arguments that are not options moved
+ * after the options (optind left on the first of them), "--" ending them, '-' in front returning each as option 1, getopt
+ * stopping at the first; '?' for what is unknown, ':' for a missing argument where the string begins with ':' (optopt
+ * the letter); getopt_long_only's "-name"; optind 0 starting over. 10, or the negated step that failed.
+ */
+typedef struct { const char *name; int has_arg; int *flag; int val; } t_option;
+int getopt(int, char *const *, const char *);
+int getopt_long(int, char *const *, const char *, const t_option *, int *);
+int getopt_long_only(int, char *const *, const char *, const t_option *, int *);
+extern char *optarg;
+extern int opterr, optopt, optreset;
+
+int t_getopt(void)
+{
+    static int verbose;
+    const t_option longs[] = { { "output", 1, 0, 'o' }, { "level", 2, 0, 'l' }, { "verbose", 0, &verbose, 7 }, { "version", 0, 0, 'V' },
+                               { 0, 0, 0, 0 } };
+    char a1[] = "prog", a2[] = "-ab", a3[] = "file1", a4[] = "-o", a5[] = "out.txt", a6[] = "--outp=x.bin", a7[] = "--level",
+         a8[] = "file2", a9[] = "--verbose", a10[] = "--level=3", a11[] = "--", a12[] = "-a", a13[] = "-cfoo";
+    char *v1[] = { a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, 0 };
+    char seen[64];
+    int n = 0, c, index = -1;
+    opterr = 0;
+    optind = 0;                                      /* (starts the parse over, whatever an earlier one left) */
+    verbose = 0;
+    while ((c = getopt_long(12, v1, "abo:l::c:", longs, &index)) != -1 && n < 60) {
+        seen[n++] = (char)c;
+        if (c == 'o' && !(optarg && (!strcmp(optarg, "out.txt") || !strcmp(optarg, "x.bin")))) return -1;
+        if (c == 'l' && optarg && strcmp(optarg, "3")) return -1;
+    }
+    /* a, b, o out.txt, o x.bin (abbreviated), l with none, the flag's 0, l 3; then "--": the rest are not options. */
+    if (n != 7 || seen[0] != 'a' || seen[1] != 'b' || seen[2] != 'o' || seen[3] != 'o' || seen[4] != 'l' || seen[5] != 0 || seen[6] != 'l') return -2;
+    if (verbose != 7 || index != 1) return -2;
+    /* The non-options moved after the options, past "--": optind on the first of them. */
+    if (optind != 9 || strcmp(v1[9], "file1") || strcmp(v1[10], "file2") || strcmp(v1[11], "-a")) return -3;
+    /* getopt stops at the first non-option, and leaves the vector as it was. */
+    {
+        char *v2[] = { a1, a12, a3, a13, 0 };
+        optind = 0;
+        if (getopt(4, v2, "ac:") != 'a' || getopt(4, v2, "ac:") != -1 || optind != 2 || v2[2] != a3) return -4;
+    }
+    /* '-' in front: each non-option as option 1, in its place. */
+    {
+        char b2[] = "x", b3[] = "-a", b4[] = "y";
+        char *v3[] = { a1, b2, b3, b4, 0 };
+        optind = 0;
+        if (getopt_long(4, v3, "-a", longs, 0) != 1 || strcmp(optarg, "x") || getopt_long(4, v3, "-a", longs, 0) != 'a'
+            || getopt_long(4, v3, "-a", longs, 0) != 1 || strcmp(optarg, "y") || getopt_long(4, v3, "-a", longs, 0) != -1)
+            return -5;
+    }
+    /* Unknown options and missing arguments: '?', or ':' where the string begins with ':', optopt the letter. */
+    {
+        char b2[] = "-z", b3[] = "-c";
+        char *v4[] = { a1, b2, b3, 0 };
+        optind = 0;
+        if (getopt_long(3, v4, ":c:", longs, 0) != '?' || optopt != 'z' || getopt_long(3, v4, ":c:", longs, 0) != ':' || optopt != 'c') return -6;
+        optind = 0;
+        if (getopt_long(3, v4, "c:", longs, 0) != '?' || getopt_long(3, v4, "c:", longs, 0) != '?' || optopt != 'c') return -6;
+    }
+    /* An ambiguous abbreviation ("--ver": verbose or version) and an unknown long option are '?'; --output with no value ':'. */
+    {
+        char b2[] = "--ver", b3[] = "--nothing", b4[] = "--output";
+        char *v5[] = { a1, b2, b3, b4, 0 };
+        optind = 0;
+        if (getopt_long(4, v5, ":", longs, 0) != '?' || getopt_long(4, v5, ":", longs, 0) != '?' || getopt_long(4, v5, ":", longs, 0) != ':'
+            || optopt != 'o')
+            return -7;
+    }
+    /* getopt_long_only: "-output name" is the long option, "-a" a short one where no long name begins so. */
+    {
+        char b2[] = "-output", b3[] = "name", b4[] = "-a";
+        char *v6[] = { a1, b2, b3, b4, 0 };
+        optind = 0;
+        if (getopt_long_only(4, v6, "a", longs, &index) != 'o' || strcmp(optarg, "name") || index != 0 || getopt_long_only(4, v6, "a", longs, 0) != 'a'
+            || getopt_long_only(4, v6, "a", longs, 0) != -1)
+            return -8;
+    }
+    /* A value apart for a long option, and a joined short one ("-cfoo"). */
+    {
+        char b2[] = "--output", b3[] = "f.txt";
+        char *v7[] = { a1, b2, b3, a13, 0 };
+        optind = 0;
+        if (getopt_long(4, v7, "c:", longs, 0) != 'o' || strcmp(optarg, "f.txt") || getopt_long(4, v7, "c:", longs, 0) != 'c' || strcmp(optarg, "foo")
+            || getopt_long(4, v7, "c:", longs, 0) != -1 || optind != 4)
+            return -9;
+    }
+    /* optreset starts over too. */
+    {
+        char *v8[] = { a1, a12, 0 };
+        optind = 1;
+        optreset = 1;
+        if (getopt(2, v8, "a") != 'a' || getopt(2, v8, "a") != -1) return -10;
+    }
+    opterr = 1;
+    optind = 1;
+    return 10;
+}
+
 /* A deep enough frame to need the stack protector's cookie, when built with it. */
 int t_stack(const char *s)
 {

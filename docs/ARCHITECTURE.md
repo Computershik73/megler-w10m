@@ -2233,6 +2233,16 @@ with `ENOSYS` Jetpack Joyride ended in `abort()` at every start (0.1.0.681).
 in `read` as Firebase's does while another writes the file and closes it, and
 each kind of event on a file and on its directory.
 
+**Arguments (getopt).** `getopt`, `getopt_long` and `getopt_long_only`, with
+`optarg`, `optind`, `opterr`, `optopt` and `optreset`, are bionic's -- OpenBSD's
+`getopt_long.c` -- written over (`bionic/mg_libc_misc.c`): GNU's permutation
+of the arguments that are not options (unless the option string begins with
+`+` or `POSIXLY_CORRECT` is set), `-` in front returning them as option 1,
+long options by abbreviation and with `=`, `:` in front for a missing
+argument, `optind` 0 or `optreset` to start over. Libraries parse argument
+vectors of their own with them: Apple Music's `libmediaplatform.so` imports
+`getopt_long` (0.1.0.826). *Proven:* `mg_tests`' `t_getopt`.
+
 ## The network
 
 An app's sockets are the phone's own: Winsock 2, which an app container may
