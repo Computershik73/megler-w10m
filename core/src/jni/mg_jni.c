@@ -1611,15 +1611,46 @@ void mg_jni_gc_roots(void (*fn)(mg_jobj *o, void *user), void *user)
 }
 
 /*
+ * An object handed to native code, as an answer or new: kept where it is by the collector's compaction while the native
+ * method that has it runs (mg_dvm_thread.jni_held), since native code may keep the local reference in its own memory.
+ */
+static mg_jobj *handed(mg_jobj *o)
+{
+    mg_dvm_thread *t;
+    if (!o || !o->dvm || !g_dvm.running || (t = mg_dvm_self_existing()) == NULL) return o;
+    if (!t->jni_held) t->jni_held = (mg_jobj **)calloc(DVM_JNI_HELD, sizeof(mg_jobj *));
+    if (t->jni_held) {
+        t->jni_held[t->jni_held_at % DVM_JNI_HELD] = o;
+        t->jni_held_at++;
+    }
+    return o;
+}
+
+/* DeleteLocalRef: the newest of what the thread was handed that is `o`, of the last 32, forgotten. */
+static void handed_forget(const mg_jobj *o)
+{
+    mg_dvm_thread *t = o && g_dvm.running ? mg_dvm_self_existing() : NULL;
+    u32 k, n;
+    if (!t || !t->jni_held) return;
+    n = t->jni_held_at < 32 ? t->jni_held_at : 32;
+    for (k = 1; k <= n; k++) {
+        mg_jobj **slot = &t->jni_held[(t->jni_held_at - k) % DVM_JNI_HELD];
+        if (*slot != o) continue;
+        *slot = NULL;
+        return;
+    }
+}
+
+/*
  * A local reference to an object that was there before, given to native code as an answer: remembered for the thread
  * (the last sixteen), for GetObjectRefType -- the reference is the object's address, and the object may be held globally
- * too. Nothing is remembered while nothing is held globally or weakly: every answer is local then.
+ * too. Nothing is remembered while nothing is held globally or weakly: every answer is local then. Handed (above) always.
  */
 static mg_jobj *given_local(mg_jobj *o)
 {
     mg_dvm_thread *t;
     if (o && g_refs_live && g_dvm.running && (t = mg_dvm_self_existing()) != NULL) t->jni_locals[t->jni_local_at++ & 15] = o;
-    return o;
+    return handed(o);
 }
 /* Whether the thread has such a reference to `o`; with `forget`, DeleteLocalRef's: the newest one is no more. */
 static bool local_given(const mg_jobj *o, bool forget)
@@ -1644,7 +1675,13 @@ static void j_DeleteWeakGlobalRef(JNIEnvP e, mg_jobj *o) { (void)e; ref_counted(
 static i32 j_PushLocalFrame(JNIEnvP e, i32 cap) { (void)e; (void)cap; return 0; }
 static mg_jobj *j_PopLocalFrame(JNIEnvP e, mg_jobj *result) { (void)e; return given_local(result); }
 static mg_jobj *j_NewRef(JNIEnvP e, mg_jobj *o) { (void)e; return given_local(mg_jni_ref(o)); }
-static void j_DeleteRef(JNIEnvP e, mg_jobj *o) { (void)e; if (g_refs_live) local_given(o, true); mg_jni_unref(o); }
+static void j_DeleteRef(JNIEnvP e, mg_jobj *o)
+{
+    (void)e;
+    if (g_refs_live) local_given(o, true);
+    handed_forget(o);
+    mg_jni_unref(o);
+}
 static u8 j_IsSameObject(JNIEnvP e, mg_jobj *a, mg_jobj *b) { (void)e; return a == b; }
 static i32 j_EnsureLocalCapacity(JNIEnvP e, i32 cap) { (void)e; (void)cap; return 0; }
 /* AllocObject: an object of the class, its constructor not run. A String is an empty string of its own, as ART gives one
@@ -1653,8 +1690,8 @@ static mg_jobj *j_AllocObject(JNIEnvP e, mg_jobj *cls)
 {
     mg_jclass *c = class_of(cls);
     (void)e;
-    if (is_real(c) && c->dvm == g_dvm.c_string) return mg_dvm_alloc_string(NULL, 0);
-    return new_obj(MG_J_OBJECT, c);
+    if (is_real(c) && c->dvm == g_dvm.c_string) return handed(mg_dvm_alloc_string(NULL, 0));
+    return handed(new_obj(MG_J_OBJECT, c));
 }
 static mg_jobj *j_GetObjectClass(JNIEnvP e, mg_jobj *o)
 {
@@ -1699,13 +1736,13 @@ static mg_jobj *construct(mg_jobj *cls, jmeth *m, const mg_jvalue *args)
     return o;
 }
 
-static mg_jobj *j_NewObjectA(JNIEnvP e, mg_jobj *cls, jmeth *m, const mg_jvalue *args) { (void)e; return construct(cls, m, args); }
+static mg_jobj *j_NewObjectA(JNIEnvP e, mg_jobj *cls, jmeth *m, const mg_jvalue *args) { (void)e; return handed(construct(cls, m, args)); }
 static mg_jobj *j_NewObjectV(JNIEnvP e, mg_jobj *cls, jmeth *m, va_list ap)
 {
     mg_jvalue args[JARGS];
     (void)e;
     args_from_va(m, ap, args);
-    return construct(cls, m, args);
+    return handed(construct(cls, m, args));
 }
 static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
 {
@@ -1715,7 +1752,7 @@ static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
     va_start(ap, m);
     args_from_va(m, ap, args);
     va_end(ap);
-    return construct(cls, m, args);
+    return handed(construct(cls, m, args));
 }
 
 /*
@@ -1886,7 +1923,7 @@ static mg_jobj *j_NewString(JNIEnvP e, const u16 *chars, i32 len)
     char *utf8;
     mg_jobj *s;
     (void)e;
-    if (g_dvm.running) return mg_dvm_new_string_utf16(chars, len);
+    if (g_dvm.running) return handed(mg_dvm_new_string_utf16(chars, len));
     utf8 = from_utf16(chars, len);
     s = mg_jni_new_string(utf8);
     free(utf8);
@@ -1899,16 +1936,26 @@ static i32 j_GetStringLength(JNIEnvP e, mg_jobj *s)
     need_utf16(s);
     return s->u.str.len16;
 }
+/*
+ * The string's own characters, and for GetStringCritical too: held by native code until it lets go of them, the string is
+ * not moved by the collector's compaction meanwhile (mg_dvm_gc_pin).
+ */
 static const u16 *j_GetStringChars(JNIEnvP e, mg_jobj *s, u8 *is_copy)
 {
     (void)e;
     if (is_copy) *is_copy = 0;
     if (!s || s->kind != MG_J_STRING) return NULL;
     need_utf16(s);
+    mg_dvm_gc_pin(s);
     return s->u.str.u16;
 }
-static void j_ReleaseStringChars(JNIEnvP e, mg_jobj *s, const u16 *chars) { (void)e; (void)s; (void)chars; }
-static mg_jobj *j_NewStringUTF(JNIEnvP e, const char *utf8) { (void)e; return mg_jni_new_string(utf8); }
+static void j_ReleaseStringChars(JNIEnvP e, mg_jobj *s, const u16 *chars)
+{
+    (void)e;
+    (void)chars;
+    if (s && s->kind == MG_J_STRING) mg_dvm_gc_unpin(s);
+}
+static mg_jobj *j_NewStringUTF(JNIEnvP e, const char *utf8) { (void)e; return handed(mg_jni_new_string(utf8)); }
 static i32 j_GetStringUTFLength(JNIEnvP e, mg_jobj *s) { (void)e; return mg_jni_string(s) ? (i32)strlen(mg_jni_string(s)) : 0; }
 static const char *j_GetStringUTFChars(JNIEnvP e, mg_jobj *s, u8 *is_copy)
 {
@@ -1972,7 +2019,7 @@ static mg_jobj *j_NewObjectArray(JNIEnvP e, i32 len, mg_jobj *cls, mg_jobj *init
             a = ac ? mg_dvm_alloc_array(ac, len) : NULL;
         } else a = mg_dvm_new_array(name, len);
         for (i = 0; a && i < len; i++) a->u.oarr.v[i] = init && init->dvm ? init : NULL;
-        return a;
+        return handed(a);
     }
     a = new_obj(MG_J_OBJ_ARRAY, mg_jni_class(name, NULL));
     a->u.oarr.len = (u32)(len < 0 ? 0 : len);
@@ -2009,20 +2056,32 @@ static void j_SetObjectArrayElement(JNIEnvP e, mg_jobj *a, i32 i, mg_jobj *v)
     static mg_jobj *j_New##Name##Array(JNIEnvP e, i32 len)                                                  \
     {                                                                                                       \
         (void)e;                                                                                            \
-        return mg_jni_new_prim_array(letter, (u32)(len < 0 ? 0 : len));                                     \
+        return handed(mg_jni_new_prim_array(letter, (u32)(len < 0 ? 0 : len)));                             \
     }
 
 PRIM_ARRAY(Boolean, 'Z') PRIM_ARRAY(Byte, 'B') PRIM_ARRAY(Char, 'C') PRIM_ARRAY(Short, 'S')
 PRIM_ARRAY(Int, 'I') PRIM_ARRAY(Long, 'J') PRIM_ARRAY(Float, 'F') PRIM_ARRAY(Double, 'D')
 
-/* The elements are handed out in place, for every element type alike. */
+/*
+ * The elements are handed out in place, for every element type alike, and for GetPrimitiveArrayCritical too: held by native
+ * code until it lets go of them -- JNI_COMMIT (1) keeps them held -- the array is not moved by the collector's compaction
+ * meanwhile (mg_dvm_gc_pin). ART copies a movable array's elements for Get<Type>ArrayElements, which native code is
+ * written for, and pins it for the critical ones.
+ */
 static void *j_GetArrayElements(JNIEnvP e, mg_jobj *a, u8 *is_copy)
 {
     (void)e;
     if (is_copy) *is_copy = 0;
-    return a && a->kind == MG_J_PRIM_ARRAY ? a->u.arr.data : NULL;
+    if (!a || a->kind != MG_J_PRIM_ARRAY) return NULL;
+    mg_dvm_gc_pin(a);
+    return a->u.arr.data;
 }
-static void j_ReleaseArrayElements(JNIEnvP e, mg_jobj *a, void *elems, i32 mode) { (void)e; (void)a; (void)elems; (void)mode; }
+static void j_ReleaseArrayElements(JNIEnvP e, mg_jobj *a, void *elems, i32 mode)
+{
+    (void)e;
+    (void)elems;
+    if (a && a->kind == MG_J_PRIM_ARRAY && mode != 1) mg_dvm_gc_unpin(a);
+}
 /* A region that is not inside the array: nothing is copied, and with the runtime up it is the exception Android throws for it. */
 static bool array_region(mg_jobj *a, i32 start, i32 len)
 {
@@ -2118,7 +2177,7 @@ static mg_jobj *j_NewDirectByteBuffer(JNIEnvP e, void *address, i64 capacity)
         args[0].j = (i64)(mg_addr)address;
         args[1].j = 0;
         args[1].i = (i32)capacity;
-        return mg_dvm_new("java/nio/DirectByteBuffer", "(JI)V", args);
+        return handed(mg_dvm_new("java/nio/DirectByteBuffer", "(JI)V", args));
     }
     o = mg_jni_new_object("java/nio/DirectByteBuffer");
     b = (direct_buffer *)mg_alloc(sizeof(*b));

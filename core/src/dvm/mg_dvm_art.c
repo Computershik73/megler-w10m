@@ -1742,7 +1742,10 @@ N(VMRuntime_properties)
 }
 N(VMRuntime_getTargetHeapUtilization) { c->ret.f = 0.75f; }
 
-/* newNonMovableArray and newUnpaddedArray: an array of the class's elements. No array moves here, and none is padded. */
+/*
+ * newNonMovableArray and newUnpaddedArray: an array of the class's elements, none padded. A non-movable one is fixed: the
+ * collector's compaction never moves it (DirectByteBuffer's memory is one, its address taken with addressOf).
+ */
 N(VMRuntime_newArray)
 {
     mg_dvm_class *e = c->args[0].l ? mg_dvm_mirror_class(c->args[0].l) : NULL;
@@ -1757,12 +1760,23 @@ N(VMRuntime_newArray)
     free(name);
     if (a) c->ret.l = mg_dvm_alloc_array(a, c->args[1].i);
 }
+N(VMRuntime_newNonMovableArray)
+{
+    c->ret.l = NULL;
+    VMRuntime_newArray(c);
+    mg_dvm_obj_fix(c->ret.l);
+}
 
+/* The elements' address, which Java keeps as a number (MemoryRef, Buffer.address): the array never moves from now on. */
 N(VMRuntime_addressOf)
 {
     mg_jobj *a = c->args[0].l;
-    if (!a || a->kind != MG_J_PRIM_ARRAY) mg_dvm_throw("java/lang/IllegalArgumentException", "not a primitive array");
-    else c->ret.j = (i64)(mg_addr)a->u.arr.data;
+    if (!a || a->kind != MG_J_PRIM_ARRAY) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "not a primitive array");
+    } else {
+        mg_dvm_obj_fix(a);
+        c->ret.j = (i64)(mg_addr)a->u.arr.data;
+    }
 }
 
 /* A native method that is about something this runtime does not have -- a collector, a JIT, a debugger, a zygote: nothing, and zero. */
@@ -2171,7 +2185,7 @@ static const mg_jhle k_art[] = {
     { "dalvik/system/VMRuntime", "getCurrentInstructionSet", NULL, VMRuntime_instructionSet },
     { "dalvik/system/VMRuntime", "properties", NULL, VMRuntime_properties },
     { "dalvik/system/VMRuntime", "getTargetHeapUtilization", NULL, VMRuntime_getTargetHeapUtilization },
-    { "dalvik/system/VMRuntime", "newNonMovableArray", NULL, VMRuntime_newArray },
+    { "dalvik/system/VMRuntime", "newNonMovableArray", NULL, VMRuntime_newNonMovableArray },
     { "dalvik/system/VMRuntime", "newUnpaddedArray", NULL, VMRuntime_newArray },
     { "dalvik/system/VMRuntime", "addressOf", NULL, VMRuntime_addressOf },
 

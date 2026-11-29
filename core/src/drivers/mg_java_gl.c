@@ -117,8 +117,13 @@ static bool buffer_at(mg_jobj *b, void **out, size_t *left)
         *out = (void *)(mg_addr)(address + ((i64)position << shift));
         return true;
     }
-    /* A buffer over an array (HeapIntBuffer and its kind): the array from arrayOffset + position, as NIOAccess gives it. */
+    /*
+     * A buffer over an array (HeapIntBuffer and its kind): the array from arrayOffset + position, as NIOAccess gives it. GL
+     * may keep the pointer past the call (glVertexAttribPointer's, until a draw): the array never moves from now on (the
+     * collector's compaction).
+     */
     if (mg_dvm_get_field(b, "hb", &hb) && hb.l && mg_dvm_get_field(b, "offset", &offset)) {
+        mg_dvm_obj_fix(hb.l);
         *out = (u8 *)hb.l->u.arr.data + ((size_t)(offset.i + position) << shift);
         return true;
     }

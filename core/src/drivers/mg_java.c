@@ -2393,9 +2393,9 @@ static void meter_census(void)
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
-        u32 caches = 0;
-        char code[160], commit[120];
-        u64 commit_private = 0, commit_shared = 0;
+        u32 caches = 0, compactions = 0;
+        char code[160], commit[120], compacted[64];
+        u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
         mg_ld_text_totals(&text, &text_filled, &text_shared);
@@ -2420,11 +2420,16 @@ static void meter_census(void)
             else
                 snprintf(commit, sizeof(commit), "commit %u MB private; ", (unsigned)(commit_private >> 20));
         }
-        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far, and large objects "
+        /* (And what the collector's compactions moved so far to empty arenas: mg_dvm_gc.c, "the compaction".) */
+        compacted[0] = 0;
+        mg_dvm_gc_compacted(&compactions, &compacted_bytes);
+        if (compactions)
+            snprintf(compacted, sizeof(compacted), ", %u compactions so far moving %.1f MB", (unsigned)compactions, (double)compacted_bytes / 1048576.0);
+        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far%s, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
                  "of it touched again)", (unsigned)(process >> 20), commit,
-                 (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released,
+                 (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released, compacted,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
                  (unsigned)(given >> 20), (unsigned)(again >> 20));

@@ -7362,7 +7362,8 @@ keeps a local reference in a local, which is what local references are for.
 - *Non-moving*: objects stay at their addresses. Every `jobject` is an address,
   `Get<Type>ArrayElements` and `GetPrimitiveArrayCritical` hand out the array's
   own storage, the identity hash is the address, and `Unsafe` works on offsets
-  from it.
+  from it. (Since round 8 a compaction after the sweep moves what it can of
+  the arenas least in use and pins the rest: "The compaction", below.)
 - *Mark*: the world stopped, from the roots below, with an explicit mark stack.
   The mark stack is the collector's own, kept from one collection to the next
   and grown before a stop to as many entries as the heap has objects (half
@@ -7405,7 +7406,8 @@ keeps a local reference in a local, which is what local references are for.
   now also waited for where they are made, before anything is stopped, until
   each runs its own code (`helpers_start`, 300 ms at the most; the log says
   when one has not come). "marked by N threads" is how many took part.
-- No generations and no compaction. Fragmentation is limited by size classes.
+- No generations. Fragmentation is limited by size classes, and by the
+  compaction ("The compaction", below).
 
 **The heap.** It is no longer the C heap.
 - *Small objects*, up to 2 KB, live in blocks of 64 KB, each of one size class
@@ -7571,7 +7573,13 @@ keeps a local reference in a local, which is what local references are for.
   services had 350 MB of heap at each collection for 200 MB that lived). The
   bytes of bitmaps made since then count too
   (`mg_java_gfx_stats`), since that memory is freed only through the objects.
-- `System.gc()` and `Runtime.gc()` (today they do nothing).
+- `System.gc()` and `Runtime.gc()`. Where collections mark alongside the app,
+  so does this one, of its own and begun after the call, the caller waiting
+  for its end (as ART's explicit collection is concurrent): it stopped the
+  app throughout before, and Play Store's stood still 660 ms on a Lumia 930,
+  502 of them marking 48,704 classes, 52,388 strings and what they hold
+  (0.1.0.758). A thread that holds the runtime's lock, or a process short of
+  addresses, still has one that stops the app.
 - Before an `OutOfMemoryError`. If an allocation would pass the heap's limit,
   a collection runs that also clears soft references, and only if that is not
   enough is `OutOfMemoryError` thrown. The limit is 512 MB, or half of
@@ -7605,6 +7613,18 @@ keeps a local reference in a local, which is what local references are for.
   it traced, what the heap holds and what was made while it marked, the
   budget, the arenas and how many were given back, the mark stack's most, and
   when it was behind.
+- *What a stop is timed from.* A stop's time starts once the collection has
+  the runtime's locks; the wait for them is said apart ("the runtime's locks
+  waited for N before"), since the app's threads run meanwhile but for one
+  that asks for a lock (a thread linking classes holds the runtime's). The
+  first stop of a collection alongside the app counted the wait in "to
+  stop" before, and the longest stops of the users' 0.1.0.758 logs were all
+  there -- Viber's 588 ms ("to stop 582.8", 6,959 page faults meanwhile), 270
+  to 450 ms in four apps on a Lumia 930 -- so the next logs say whether the
+  locks or stopping the threads took it. And the time Windows kept the app
+  suspended during a stop (from the shell's `megler_settle_databases` to its
+  `megler_resume_databases`) is said apart and not counted: one of X's second
+  stops said 303,752 ms, the app minimized and frozen all but 150 of them.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
@@ -7641,7 +7661,13 @@ keeps a local reference in a local, which is what local references are for.
   - `WeakReference`: the referent is cleared if it is unmarked.
   - `SoftReference`: the same, but only in a collection that clears soft
     references (before an `OutOfMemoryError`, or when the heap is past three
-    quarters of its limit).
+    quarters of its limit). In every other collection its referent is
+    followed as it is marked, like a field (`g_soft_kept`): it was followed
+    after marking, which a collection alongside the app does at its second
+    stop, every thread stopped while what soft references keep -- caches of
+    pictures and parsed data -- was marked (X's second stops on a Lumia 930
+    spent 50 to 90 ms in "the references", 0.1.0.758; how much of it was
+    this, the next logs say).
   - `PhantomReference`, `sun.misc.Cleaner` among them: cleared and enqueued
     when the referent is unmarked. `NativeAllocationRegistry` frees native
     memory through `Cleaner`.
@@ -7796,6 +7822,205 @@ cached UTF-8, the `fields` array of a stand-in object.
      after its start (240 MB before), 43 MB after its licence, scrolling and
      waiting, 30 MB live after each collection; a collection of 200,000
      objects takes 60 to 100 ms there (mark nearly all of it).
+
+### The compaction (round 8)
+
+Why: nothing moved, so an arena that kept a few objects stayed, and a heap
+that had held much kept its arenas. X on a 32-bit phone had 152 MB of arenas
+for 107 MB that lived, in a process whose 2 GB of addresses the WebView needs
+as well, and the "gc:" lines said "0 given back" app after app. In the
+collector's own test (`test_gc_heap_near_live`), once the live set was let
+go, a row of it that a stray word kept had its arrays in every arena, and not
+one arena was given back ("5.5 MB live (5.3 before it), the arenas' addresses
+47 MB, 0 more given back", qemu-arm, twice on 2026-11-29). (That word was a
+thread of the test's that had said it was done and had not yet ended, still
+stopped and scanned: the test now joins its threads first.)
+
+**What it is** (`compact_after` in `mg_dvm_gc.c`, the heap's half at the end
+of `mg_dvm_heap.c`). A mostly-copying step, as Bartlett's collector moves:
+exact references are rewritten, and whatever something holds where a
+reference cannot be rewritten stays where it is, its block pinned. It runs
+after a collection's sweep, at a stop of its own (a third one after a
+collection alongside the app), with the runtime's locks held:
+1. *The plan*, the world going on: the arenas less than a share of their
+   bytes in use, the least first, as many as the other arenas and their spare
+   blocks have room for what they hold, class by class. Their blocks come off
+   the lists; the spare blocks the copies will need are committed now. And the
+   collector's table of identity hashes is grown to have room for every object
+   of theirs whose hash was asked for. Nothing of this is done with the world
+   stopped, which allocates nothing.
+2. *The stop*: every thread of the runtime's stopped, as for a collection.
+3. *The pins* (below): a block of the arenas chosen that holds an object
+   something keeps where no reference is rewritten stays whole.
+4. *The moves*: every object of the other blocks copied into a cell of the
+   same size of the arenas not chosen, lowest first; the copy's pointers into
+   itself (an array's elements, a string's characters) moved with it; the old
+   cell's first word the new address and its mark bit set -- the marks are
+   clear from a sweep until the next marking, and nothing is handed out of an
+   arena being emptied. From here the stop is not given up.
+5. *The references*: every object in use walked, a block at a time, shared
+   among the collector's threads (the copies too, and the large objects): its
+   reference slots (a reference's referent among them), an object array's
+   elements, the JNI layer's fields by name; then the classes' statics, a part
+   of the class table at a time, the collector's own lists (finalizable
+   objects, those waiting for `finalize()`, the references waiting for the
+   reference thread, the objects with fields by name) and each thread's
+   answers (its pending exception, its last JNI local answers). A reference
+   into an arena being emptied whose cell has its mark set takes the new
+   address.
+6. The threads go on; the old cells are freed (under the poison, filled with
+   0xDB and never handed out again), the blocks left empty become spare ones,
+   and `mg_dvm_heap_trim` gives back whole arenas past what the next budget
+   wants, as after a sweep.
+
+**Roots, and what is pinned.** What the collector reads, and whether it can
+rewrite it:
+- *Interpreter frames*: words of the frame stack, scanned conservatively (a
+  register is untyped) -- pinned. So is the frame's `sync`.
+- *Compiled code's frames and registers*: compiled code keeps the Dalvik
+  registers in the same frames and its values in machine registers, both
+  scanned conservatively -- pinned. The JIT puts no object's address in its
+  code but a string constant's (`const-string`), and interned strings are
+  fixed (below); its inline caches hold methods and classes, C memory.
+- *C stacks and registers* of the runtime's threads, the stacks they went on
+  from: conservative -- pinned. That covers the runtime's own C code, the
+  drivers, and native code's local references while they are in its locals.
+- *Native code's local references*: on ART a handle the collector rewrites,
+  here the object's address, which native code may keep in its own memory
+  until its method returns. Every object JNI hands a thread's native code --
+  an answer, a new object -- is remembered for the thread (the last 1024,
+  `mg_dvm_thread.jni_held`; twice what ART lets a frame hold) and pinned; a
+  native method's go when it returns, and `DeleteLocalRef` forgets the newest
+  of an object. A native method's own arguments are in the frames of the call
+  that made it.
+- *JNI global and weak global references*: the object's address, which native
+  code keeps itself -- pinned (the JNI layer's table, `mg_jni_gc_roots`). So
+  are reflected methods, the stand-in classes' statics, the slots C registered
+  (`mg_dvm_add_root`), the hooks', the proxies', and the class loaders the
+  runtime keeps in C (`mg_dvm_object_roots`, `mg_dvm_loader_roots`).
+- *Thread fields*: the pending exception, the `Thread`, the monitor a thread
+  waits to enter, the object it waits on, its native call's receiver, its
+  scratch word -- pinned.
+- *`Get<Type>ArrayElements`, `GetPrimitiveArrayCritical`, `GetStringChars`,
+  `GetStringCritical`*: the object's own storage, which native code may keep
+  until it calls Release -- pinned while held (`mg_dvm_gc_pin`, a count by
+  address, taken at Get and given back at Release; `JNI_COMMIT` keeps it).
+  ART copies a movable array for `Get<Type>ArrayElements` and pins it for the
+  critical ones; native code is written for either. `GetStringUTFChars` is a
+  copy of C's. If the table of holds cannot grow, nothing is moved from then
+  on.
+- *Direct buffers*: `NewDirectByteBuffer`'s memory is native code's.
+  `ByteBuffer.allocateDirect`'s is an array from
+  `VMRuntime.newNonMovableArray`, whose address `VMRuntime.addressOf` hands
+  to Java as a number: both fix the array (`MG_JOBJ_FIXED`), as does the GL
+  driver for a heap buffer's array it hands GL as a pointer
+  (`glVertexAttribPointer` keeps it until a draw).
+- *The framework's native side* (`core/src/drivers/mg_java*.c`): the objects
+  its C structures keep are registered roots (pinned); every other use of an
+  array's elements is within the call, or copied. A `Thread` that
+  `Thread.start` hands the new thread in C memory before that thread is one of
+  the runtime's is fixed by its class (`mg_dvm_class.gc_fixed`).
+- *By kind*: a `Class` object, an object with C state of its own (`native`) or
+  with fields by name, and an object a stopped thread is still making
+  (`fixed_why`).
+- *The fixed space.* What never moves and is known to as it is made is made
+  apart, in arenas of its own (`mg_dvm_heap_alloc_fixed`): string constants
+  (`const-string`, interned and in the JIT's code), `Class` objects, and the
+  objects of the classes that never move (`mg_dvm_class.gc_fixed`: `Thread`,
+  reflection's members, class loaders). Those arenas are never chosen and
+  never given back. Made among the others, a string constant or a `Class`
+  object, made whenever code first asks for one, kept an arena from being
+  emptied wherever it was: the data app's compactions found 36 to 48 blocks
+  of the arenas they chose fixed so. An arena that still keeps an object that
+  never moves (one `String.intern` fixed, an array whose address went out) is
+  passed over by the plan where it pays.
+- *Monitors*: an object's monitor is C memory its header points to, and it
+  moves with the header. A thread that holds one holds the object in its
+  frames; one waiting to enter it or in `wait()` is a thread field: both
+  pinned.
+- *Weak references*: a `Reference`'s referent is an ordinary slot, rewritten;
+  the collector's lists of references are rewritten. JNI weak globals are
+  pinned, as strong as before.
+- *Exact and rewritten*: other objects' fields and elements, the classes'
+  statics and initialisation errors, the collector's lists.
+
+**Identity hashes.** The hash is the address's
+(`mg_dvm_identity_hash`). The first time an object's hash is asked for, a flag
+of it says so (`MG_JOBJ_HASHED`, in what was padding of `mg_jobj`, set with an
+interlocked OR on the word it shares with three fields that never change).
+When the compaction moves such an object, the hash of its old address is kept
+in a table of the collector's under the new one, and the object is flagged
+`MG_JOBJ_HASH_KEPT`: its hash is read from the table from then on, under the
+table's lock, and moved with it if it moves again; the sweep takes the entry
+out when the object goes. A thread in the middle of asking holds the object,
+which is then pinned. An object the table has no room for when it would move
+stays (the room is had before the stop, so that does not happen).
+
+**What is left.** A native method that keeps more than 1024 local references
+at once, which ART refuses at 512, has its oldest unpinned. Native code that
+keeps an object's address with no reference at all (no global reference, past
+its method's return) is wrong on Android too, where the object moves. A
+derived pointer that compiled code or C keeps past an object's end, with
+nothing pointing into it, would not pin it (nothing is known to). And an
+object's place is not chosen by age: what lives long is moved again when its
+arena is chosen again.
+
+**When it runs** (`mg_dvm_gc_set_compact`, `MEGLER_GC_COMPACT`, the flags
+`compact-gc` and `no-compact-gc`).
+- 0: never. 3, the default: as 1, but only short of addresses -- a 32-bit
+  process with under 256 MB of them free, where an arena given back is what
+  the next allocation of anyone's needs; elsewhere the phones' numbers are to
+  say first (the flag `compact-gc` turns 1 on for an app, `no-compact-gc` 0).
+- 1, where it pays: the arenas hold at least 4 MB more than their objects
+  take, four or more of them are less than half in use, and the last
+  compaction was 10 s ago or more and twenty times its stop; the arenas of one
+  stop hold 32 MB at the most, and an arena that keeps an object that never
+  moves (fixed, or pinned by its kind) is passed over: it would not be emptied.
+  (The data app under qemu compacted three times so before, a few hundred
+  objects each, 36 to 48 blocks of the arenas chosen fixed, nothing given back,
+  8 to 37 ms each.) Short of addresses: one such arena is enough, three
+  quarters in use, every 2 s.
+- 2: after every collection, every arena below 95% in use (the tests).
+- The runtime's tests and the test apps run with 2 and the poison, so that a
+  reference the compaction did not rewrite, or an object it moved that
+  something held where nothing is rewritten, reads 0xDB.
+- The line: "gc: compacted after the collection (...): moved N objects (M MB)
+  out of B blocks of A arenas below P% in use (and E empty ones); stayed K
+  blocks (the stacks .., the runtime's roots .., native code's holds ..,
+  fixed .., their kind .., being made ..), .. objects for want of room for
+  their hashes; H identity hashes kept for moved objects; stopped T ms (to stop
+  .., the pins .., the moves .., the references .. by W threads); the heap's
+  blocks X MB in Y arenas before, X' MB in Y' after, R given back". The memory
+  line says after the arenas given back ", N compactions so far moving M MB".
+
+**Tests** (`core/tests/mg_dvm_tests_gc.c`, `test_gc_compact`): 200,000
+objects of four kinds (int arrays, strings, two-element object arrays holding
+an int array and a string of their own, byte arrays), seven in eight let go.
+A collection without the compaction gives no arena back; with it the arenas
+least in use go, every object reads as it was made, the identity hashes asked
+for before are the same after one move and after a second, and an object a C
+local holds, one with a JNI global reference, an array whose elements native
+code holds critically, a string whose characters it holds, one whose monitor
+another thread holds each stay where they were, the held storage still the
+object's; an object whose monitor was made and let go of moves with the same
+monitor; with libcore, a `WeakReference`'s referent moves and `get()` gives
+it where it is.
+
+**Numbers** (qemu-arm, 2026-11-29). `test_gc_compact`: 33 arenas stay after
+the collection without the move; with it 31,689 objects (3.4 MB) move in a
+stop of 14.0 ms -- to stop 0.1, the pins 2.1, the moves 6.2, the references
+5.3 by 4 threads -- and 15 arenas go back (18 remain); on libcore 28,464
+objects in 21.9 ms; on this PC natively (x64, and the Windows build's tests),
+some 32,000 objects (4.5 MB) in stops of 1.5 to 2.7 ms, 19 or 20 arenas given
+back of 48. In the whole arm suite, with a compaction after every
+collection and the poison, every test app passes; 207 compactions in the
+test apps took 2.9 ms at the median, 5.9 at the 90th percentile, 12.7 at the
+most. What the move adds is a stop of its own, whose part that grows with the
+heap is the references' walk: some 5 ms for 250,000 objects there, so a few
+tens of ms for a heap of a million objects such as X's, at most every 10 s,
+where it pays. The data app, its heap under 30 MB, compacted three times
+where it pays, a few hundred objects each and nothing given back: what led to
+the plan's passing over arenas fixed objects keep, and to the fixed space.
 
 ### What is not checked
 
