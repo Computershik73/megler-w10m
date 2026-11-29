@@ -72,6 +72,13 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
 int mg_fd_open_host(const char *host_path, int host_flags);
 int mg_fd_eventfd(unsigned initial, int flags);
 /*
+ * A timer descriptor on the monotonic clock (timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)), and its time
+ * set to `when_ns` of mg_time_monotonic_ns (0 disarms it; a time past expires at once): readable from then on, the count of
+ * its expirations read as 8 bytes.
+ */
+int mg_fd_timer(void);
+int mg_fd_timer_at(int fd, u64 when_ns);
+/*
  * Shared memory as a descriptor (ASharedMemory_create, memfd_create): `size` zeroed bytes of a section of the host's, read
  * and written like a file and mapped by mmap (mg_fd_shm_map), every mapping a view of the same pages. The descriptor holds
  * no view of its own: read and write map what they copy for the copy. -1 with errno on failure.

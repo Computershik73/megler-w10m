@@ -4814,6 +4814,17 @@ static int g_timerfd_gettime(int fd, g_itimerspec *cur)
     return 0;
 }
 
+int mg_fd_timer(void) { return g_timerfd_create(1, G_O_NONBLOCK | 0x80000); }
+
+int mg_fd_timer_at(int fd, u64 when_ns)
+{
+    g_itimerspec t;
+    memset(&t, 0, sizeof(t));
+    t.value_sec = (gtime)(when_ns / 1000000000ull);
+    t.value_nsec = (glong)(when_ns % 1000000000ull);
+    return g_timerfd_settime(fd, 1, &t, NULL);       /* TFD_TIMER_ABSTIME; 0 disarms */
+}
+
 int mg_fd_eventfd(unsigned initial, int flags)
 {
     gobj *o = (gobj *)mg_alloc(sizeof(*o));
