@@ -424,7 +424,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     int exit_signal = (int)(flags & 0xff), slot = -1, pid = 0, held, r, i;
     mg_hproc child = 0;
     u32 host_id = 0;
-    char why[200];
+    char why[200] = "";
     proc *me, *c;
     bool traced_event;
     u64 t0;
@@ -505,7 +505,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         mg_bionic_after_fork_child(pid);
         mg_fd_fork_inherit(false);
         if (ctid && (flags & CL_CHILD_SETTID)) *(volatile i32 *)ctid = pid;
-        mg_info("%s: this is the child, pid %d (host %u), of %d", how, pid, (unsigned)mg_host_pid(), (int)T->p[slot].ppid);
+        mg_info("%s: this is the child, pid %d (host %u), of %d%s%s", how, pid, (unsigned)mg_host_pid(), (int)T->p[slot].ppid,
+                why[0] ? "; " : "", why);
         agent_start();
         /* (Stopped at its start for a tracer that follows forks: the agent stops it; it waits here till then.) */
         if (T->p[slot].want_stop) proc_stop_self(T->p[slot].want_stop, 0);

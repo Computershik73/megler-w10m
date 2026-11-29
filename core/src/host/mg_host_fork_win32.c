@@ -78,6 +78,9 @@ typedef mg_ntstatus(NTAPI *nt_wait_fn)(HANDLE h, BOOLEAN alertable, PLARGE_INTEG
 typedef mg_ntstatus(NTAPI *nt_delay_fn)(BOOLEAN alertable, PLARGE_INTEGER interval);
 typedef mg_ntstatus(NTAPI *nt_open_process_fn)(PHANDLE process, ACCESS_MASK access, PVOID attributes, mg_client_id *client);
 typedef void(NTAPI *rtl_void_fn)(void);
+typedef mg_ntstatus(NTAPI *nt_query_vm_fn)(HANDLE process, PVOID base, int what, PVOID out, SIZE_T size, PSIZE_T got);
+typedef mg_ntstatus(NTAPI *nt_alloc_vm_fn)(HANDLE process, PVOID *base, ULONG_PTR zero_bits, PSIZE_T size, ULONG type, ULONG protect);
+typedef mg_ntstatus(NTAPI *nt_protect_vm_fn)(HANDLE process, PVOID *base, PSIZE_T size, ULONG protect, PULONG old);
 
 static struct {
     HMODULE ntdll;
@@ -98,6 +101,9 @@ static struct {
     nt_wait_fn wait;
     nt_delay_fn delay;
     nt_open_process_fn open_process;
+    nt_query_vm_fn query_vm;
+    nt_alloc_vm_fn alloc_vm;
+    nt_protect_vm_fn protect_vm;
 } nt;
 
 static void nt_find(void)
@@ -127,6 +133,9 @@ static void nt_find(void)
         nt.wait = (nt_wait_fn)(void *)GetProcAddress(h, "NtWaitForSingleObject");
         nt.delay = (nt_delay_fn)(void *)GetProcAddress(h, "NtDelayExecution");
         nt.open_process = (nt_open_process_fn)(void *)GetProcAddress(h, "NtOpenProcess");
+        nt.query_vm = (nt_query_vm_fn)(void *)GetProcAddress(h, "NtQueryVirtualMemory");
+        nt.alloc_vm = (nt_alloc_vm_fn)(void *)GetProcAddress(h, "NtAllocateVirtualMemory");
+        nt.protect_vm = (nt_protect_vm_fn)(void *)GetProcAddress(h, "NtProtectVirtualMemory");
     }
     InterlockedExchange(&done, 1);
 }
@@ -156,6 +165,7 @@ struct probe_shared {
     volatile LONG phase;            /* 1 the child is waiting for the parent's look at its memory, 2 the parent has looked */
     volatile LONG child_marker;     /* written by the child: the view shared */
     volatile LONG len;
+    volatile LONG stress_said;      /* copies under load that said their exception (the first two) */
     char text[PROBE_TEXT];
 };
 
@@ -262,6 +272,107 @@ static void probe_file(const WCHAR *dir, const char *what)
 static DWORD process_exit_code(HANDLE process);
 
 /* The child's steps after the exchange, each under an exception handler of its own: one that faults is said, and the next runs. */
+/*
+ * A clone is given no view whose inheritance is ViewUnmap, and the system maps such views into every process: the CSR's
+ * shared section (PEB.ReadOnlySharedMemoryBase; KernelBase's BaseStaticServerData points into it, and GetLocalTime,
+ * GetTimeZoneInformation, GetWindowsDirectory and GetSystemDirectory read it -- in a copy each one faults, and in Megler's
+ * packaged process a DLL's thread attach did so at every new thread of a copy), and others. So in the copy every mapped
+ * view of the parent's whose addresses are free here is made again as private memory at the same place, its committed
+ * pages the parent's bytes (read through the parent's handle) with their protection: a snapshot, which is what the
+ * system's read-only views need. Views of the app's own are ViewShare and are there already. Up to `cap` bytes; the
+ * number of views made again is returned, their size in *bytes.
+ */
+static int clone_views_mend(HANDLE parent, size_t cap, u64 *bytes, char *names, size_t names_size)
+{
+    MEMORY_BASIC_INFORMATION pm, cm, rm;
+    HANDLE self = GetCurrentProcess();
+    mg_addr a = 0;
+    SIZE_T got;
+    int n = 0;
+    size_t used = 0;
+    *bytes = 0;
+    if (names_size) names[0] = 0;
+    if (!parent || !nt.query_vm || !nt.alloc_vm || !nt.protect_vm || !nt.read_vm) return -1;
+    while (nt.query_vm(parent, (PVOID)a, 0, &pm, sizeof(pm), &got) >= 0) {
+        mg_addr alloc = (mg_addr)pm.AllocationBase, end = (mg_addr)pm.BaseAddress + pm.RegionSize, r;
+        if (end <= a) break;
+        if (pm.State != MEM_FREE && pm.Type == MEM_MAPPED && (mg_addr)pm.BaseAddress == alloc &&
+            nt.query_vm(self, (PVOID)alloc, 0, &cm, sizeof(cm), &got) >= 0 && cm.State == MEM_FREE) {
+            /* The whole view: every region of the parent's that has this allocation base. */
+            mg_addr view_end = end;
+            PVOID at = (PVOID)alloc;
+            SIZE_T size;
+            while (nt.query_vm(parent, (PVOID)view_end, 0, &rm, sizeof(rm), &got) >= 0 && (mg_addr)rm.AllocationBase == alloc &&
+                   rm.State != MEM_FREE)
+                view_end = (mg_addr)rm.BaseAddress + rm.RegionSize;
+            size = (SIZE_T)(view_end - alloc);
+            if ((mg_addr)cm.BaseAddress + cm.RegionSize >= view_end && used + size <= cap &&
+                nt.alloc_vm(self, &at, 0, &size, MEM_RESERVE, PAGE_NOACCESS) >= 0 && at == (PVOID)alloc) {
+                for (r = alloc; r < view_end && nt.query_vm(parent, (PVOID)r, 0, &rm, sizeof(rm), &got) >= 0;
+                     r = (mg_addr)rm.BaseAddress + rm.RegionSize) {
+                    ULONG prot = rm.Protect & 0xFF, old;
+                    PVOID ra = rm.BaseAddress;
+                    SIZE_T rs = rm.RegionSize, done = 0;
+                    if (rm.State != MEM_COMMIT || prot == PAGE_NOACCESS || !prot || (rm.Protect & PAGE_GUARD)) continue;
+                    if (nt.alloc_vm(self, &ra, 0, &rs, MEM_COMMIT, PAGE_READWRITE) < 0) continue;
+                    nt.read_vm(parent, rm.BaseAddress, rm.BaseAddress, rm.RegionSize, &done);
+                    if (prot == PAGE_WRITECOPY) prot = PAGE_READONLY;
+                    if (prot == PAGE_EXECUTE_WRITECOPY) prot = PAGE_EXECUTE_READ;
+                    if (prot != PAGE_READWRITE) nt.protect_vm(self, &ra, &rs, prot, &old);
+                }
+                if (names_size) {
+                    size_t l = strlen(names);
+                    snprintf(names + l, names_size - l, "%s%llx+%lluK", l ? " " : "", (unsigned long long)alloc,
+                             (unsigned long long)(size >> 10));
+                }
+                used += size;
+                *bytes += size;
+                n++;
+            }
+            end = view_end > end ? view_end : end;
+        }
+        a = end;
+    }
+    return n;
+}
+
+static int system_view_calls(void)
+{
+    int mask = 0, i;
+    for (i = 0; i < 3; i++) {
+        __try {
+            SYSTEMTIME st;
+            TIME_ZONE_INFORMATION tz;
+            WCHAR b[MAX_PATH];
+            if (i == 0) GetLocalTime(&st);
+            else if (i == 1) GetTimeZoneInformation(&tz);
+            else GetSystemDirectoryW(b, MAX_PATH);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            mask |= 1 << i;
+        }
+    }
+    return mask;
+}
+
+static void step_views(struct probe *p)
+{
+    static char names[2048];
+    u64 bytes = 0;
+    int n, before = system_view_calls();
+    put("child: GetLocalTime, GetTimeZoneInformation, GetSystemDirectory fault (bits): ");
+    put_hex((u32)before);
+    n = clone_views_mend(p->parent, 256u << 20, &bytes, names, sizeof(names));
+    put("; the parent's mapped views not here, made again: ");
+    put_dec(n < 0 ? 0 : (u32)n);
+    put(" (");
+    put_dec((u32)(bytes >> 10));
+    put(" KB: ");
+    put(names);
+    put("); then they fault: ");
+    put_hex((u32)system_view_calls());
+    put("\n");
+}
+
 static void step_event(struct probe *p)
 {
     HANDLE h;
@@ -638,6 +749,7 @@ static void probe_child(void)
     put_hex((u32)*p->private_word);
     put(*p->private_word == 0x7777 ? " (the parent wrote it)\n" : " (the parent did not write it)\n");
 
+    run_step(step_views, p);
     run_step(step_event, p);
     run_step(step_heap, p);
     run_step(step_nt_thread, p);
@@ -730,15 +842,29 @@ static DWORD WINAPI reflection_start(LPVOID arg)
 }
 
 /*
- * Copies under load: 40 clones made while two threads allocate and free memory of every size and start and join threads
+ * Copies under load: 20 clones made while two threads allocate and free memory of every size and start and join threads
  * (each new thread's DLL_THREAD_ATTACH takes the loader lock) all along, each copy allocating, starting a thread of its
  * own and ending with 7. A copy made while another thread held a lock of ntdll's that RtlCloneUserProcess does not hold
  * across the clone (Windows 11's holds the loader's, the PEB's and the heap manager's) would wait for it for ever: such a
- * copy is counted after 5 s and ended.
+ * copy is counted after 3 s and ended. A copy that meets an exception ends with its code, and the first two say it with
+ * the code on their stack: in Megler's packaged process on this PC (0.1.0.828) every copy crashed in GetLocalTime, which
+ * reads the CSR's shared section (BaseStaticServerData), a view no clone is given.
  */
 static volatile LONG g_stress_stop;
 
 static DWORD WINAPI stress_nothing(void *arg) { (void)arg; return 0; }
+
+/* A copy under load that meets an exception: the first two say it as the probe's child does, and it ends with its code. */
+static LONG CALLBACK stress_child_exception(EXCEPTION_POINTERS *e)
+{
+    struct probe_shared *sh = g_probe.shared;
+    if (sh && InterlockedIncrement(&sh->stress_said) <= 2) {
+        put("copy under load: ");
+        probe_child_exception(e);
+    }
+    nt.terminate(GetCurrentProcess(), (mg_ntstatus)e->ExceptionRecord->ExceptionCode);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 static DWORD WINAPI stress_churn(void *arg)
 {
@@ -763,6 +889,7 @@ static int probe_stress(char *out, size_t size, int at)
 {
     HANDLE churn[2];
     int i, made = 0, hung = 0, other = 0, refused = 0;
+    DWORD first_other = 0;
     LARGE_INTEGER f, c0, c1;
     g_stress_stop = 0;
     churn[0] = CreateThread(NULL, 0, stress_churn, NULL, 0, NULL);
@@ -770,7 +897,7 @@ static int probe_stress(char *out, size_t size, int at)
     Sleep(50);
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&c0);
-    for (i = 0; i < 40; i++) {
+    for (i = 0; i < 20; i++) {
         mg_rtl_process_info info;
         mg_ntstatus st;
         DWORD code = 0;
@@ -778,7 +905,9 @@ static int probe_stress(char *out, size_t size, int at)
         info.length = sizeof(info);
         st = nt.clone(MG_CLONE_SUSPENDED, NULL, NULL, NULL, &info);
         if (st == MG_STATUS_PROCESS_CLONED) {
-            void *b = malloc(1000);
+            void *b;
+            AddVectoredExceptionHandler(1, stress_child_exception);
+            b = malloc(1000);
             HANDLE t = CreateThread(NULL, 0, stress_nothing, NULL, 0, NULL);
             if (t) WaitForSingleObject(t, INFINITE);
             free(b);
@@ -790,12 +919,12 @@ static int probe_stress(char *out, size_t size, int at)
         }
         made++;
         nt.resume(info.thread, NULL);
-        if (WaitForSingleObjectEx(info.process, 5000, FALSE) != WAIT_OBJECT_0) {
+        if (WaitForSingleObjectEx(info.process, 3000, FALSE) != WAIT_OBJECT_0) {
             hung++;
             nt.terminate(info.process, 9);
             WaitForSingleObjectEx(info.process, 5000, FALSE);
         } else if (!GetExitCodeProcess(info.process, &code) || code != 7) {
-            other++;
+            if (!other++) first_other = code;
         }
         CloseHandle(info.thread);
         CloseHandle(info.process);
@@ -808,8 +937,9 @@ static int probe_stress(char *out, size_t size, int at)
             CloseHandle(churn[i]);
         }
     return say(out, size, at, "copies under load (two threads allocating, freeing, starting threads): %d made in %llu ms, %d hung "
-               "(waited 5 s), %d ended otherwise, %d refused\n", made,
-               (unsigned long long)((c1.QuadPart - c0.QuadPart) * 1000 / f.QuadPart), hung, other, refused);
+               "(waited 3 s), %d ended otherwise (the first with 0x%08lx), %d refused\n", made,
+               (unsigned long long)((c1.QuadPart - c0.QuadPart) * 1000 / f.QuadPart), hung, other, (unsigned long)first_other,
+               refused);
 }
 
 bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
@@ -887,7 +1017,7 @@ bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size
     }
     if (nt.dup) {
         st = nt.dup(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &p->parent,
-                    PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                    PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
                     2 /* OBJ_INHERIT */, 0);
         at = say(out, size, at, "an inheritable handle of this process for the child: 0x%08lx\n", (unsigned long)st);
     }
@@ -1123,7 +1253,7 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         return -1;
     }
     st = nt.dup(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &self,
-                PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
+                PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
                     PROCESS_TERMINATE | PROCESS_DUP_HANDLE,
                 2 /* OBJ_INHERIT */, 0);
     if (st < 0) self = NULL;
@@ -1131,8 +1261,12 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
     info.length = sizeof(info);
     st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
     if (st == MG_STATUS_PROCESS_CLONED) {
-        /* The copy: its parent's handle, handed down by the same value, kept from any copy of its own. */
+        /* The copy: its parent's handle, handed down by the same value, kept from any copy of its own; the system's views. */
+        u64 bytes = 0;
+        int views;
         g_parent = self;
+        views = clone_views_mend(self, 512u << 20, &bytes, NULL, 0);
+        snprintf(why, size, "%d of the parent's views made again (%llu KB)", views, (unsigned long long)(bytes >> 10));
         if (self) mg_host_handle_inherit(self, false);
         mg_host_threads_after_fork();
         return 0;
@@ -1216,7 +1350,7 @@ mg_hproc mg_hproc_open(u32 host_id)
     oa.length = sizeof(oa);
     cid.process = (HANDLE)(mg_addr)host_id;
     cid.thread = NULL;
-    if (nt.open_process(&h, PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
+    if (nt.open_process(&h, PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
                                 PROCESS_TERMINATE,
                         &oa, &cid) < 0)
         return 0;
