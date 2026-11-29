@@ -939,6 +939,28 @@ static bool section_write(mg_ld_text *t, u64 off, const u8 *from, size_t n)
     return true;
 }
 
+/*
+ * The first copy's span into the section, a run of its segments' pages at a time. A page of no segment's is not committed in
+ * the copy (no access, as bionic leaves what lies between two segments) and stays zero in the section. A library linked for
+ * 16 KB pages has three such pages between its read-only segment and its code: the NDK's libc++_shared.so since r27 has its
+ * read-only data first, its code 16 KB further on. Its span read whole ended HŽPP at every start on x86_64 Windows (0.1.0.825),
+ * where every text is filled whole: React Native's libfbjni.so needs it.
+ */
+static bool span_write(mg_ld_text *t, const u8 *span)
+{
+    size_t i = 0, e;
+    while (i < t->pages) {
+        if (!t->prot[i]) {
+            i++;
+            continue;
+        }
+        for (e = i + 1; e < t->pages && t->prot[e]; e++) { }
+        if (!section_write(t, (u64)i * MG_PAGE, span + i * MG_PAGE, (e - i) * MG_PAGE)) return false;
+        i = e;
+    }
+    return true;
+}
+
 static void own_free(u8 **own_bytes, size_t n)
 {
     size_t g;
@@ -1005,19 +1027,24 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
             }
         }
     }
-    if (!t->sec || (!t->demand && !section_write(t, 0, span, size))) {
+    if (!t->sec || (!t->demand && !span_write(t, span))) {
         mg_warn("ld: %s: no section for its code (%u KB): a private copy of it", lib->name, (unsigned)(size >> 10));
         if (t->demand) pages_drop(lib);
         text_free(t);
         return true;
     }
-    /* Its granules of its own kept while the span is swapped: the views go where the span's reservation was, at once. */
+    /*
+     * Its granules of its own kept while the span is swapped: the views go where the span's reservation was, at once. (Their
+     * segments' pages: one of none is not committed, and zero where the granule is committed again.)
+     */
     if (lib->nabs) {
         own_bytes = (u8 **)mg_alloc(t->granules * sizeof(*own_bytes));
         for (g = 0; g < t->granules; g++) {
+            size_t k;
             if (!bit(t->own, g)) continue;
             own_bytes[g] = (u8 *)mg_alloc(G);
-            memcpy(own_bytes[g], span + g * G, G);
+            for (k = 0; k < G / MG_PAGE; k++)
+                if (t->prot[g * (G / MG_PAGE) + k]) memcpy(own_bytes[g] + k * MG_PAGE, span + g * G + k * MG_PAGE, MG_PAGE);
         }
     }
     for (i = 0; i < lib->nparts && lib->parts[i].at != span; i++) { }
