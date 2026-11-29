@@ -183,7 +183,9 @@
 # started for it and reads it. And `procs`, an app's activities, services and
 # receivers in two processes, twice: from its launcher, and started for another
 # app's request for its activity in the other process, which it then runs as
-# (megler.Processes). And `isoproc`, an isolated service bound as two
+# (megler.Processes). And `phoenix`, an app that restarts its own process as
+# ProcessPhoenix does (Viber), three runs over one data folder as the shell
+# starts it again (megler.Restarts). And `isoproc`, an isolated service bound as two
 # instances, each a process of its own with its own copy of the app's native
 # library, as Chrome's renderers are. Their pictures are written to
 # build/java-pictures as BMP files. Each is then run
@@ -325,6 +327,17 @@ EOF
         for how in launcher alias; do
           echo "the Java test app procs (build/guest/java/procs.apk), through megler_run: started $([ "$how" = alias ] && echo "for another app's request, its intent reaching FarAlias" || echo "from its launcher")"
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/procs.apk' $WB/procs.apk && rm -rf $WB/java-data-procs && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java procs $WB/procs.apk $WB/java-data-procs $WB/android-root - 0 480x800@160 $how 2>&1" || STATUS=1
+        done
+      fi
+      # An app that restarts its own process as ProcessPhoenix does (`phoenix`, as Viber does), three runs over one data
+      # folder as the shell starts the app again: from its launcher, for its activity of ":phoenix" its main process ended
+      # with, and for the main activity that one started as it ended; then from the launcher past a record too old to take
+      # (mg_java_tests.c: run_phoenix).
+      if [ -f "$ROOT/build/guest/java/phoenix.apk" ]; then
+        for run in first second third stale; do
+          echo "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app restarting its process as ProcessPhoenix does"
+          clean=""; [ "$run" = first ] && clean="rm -rf $WB/java-data-phoenix && "
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/phoenix.apk' $WB/phoenix.apk && ${clean}qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java phoenix $WB/phoenix.apk $WB/java-data-phoenix $WB/android-root - 0 480x800@160 $run 2>&1" || STATUS=1
         done
       fi
       # Isolated processes (`isoproc`), as Chrome's renderers: an isolated service bound as two instances, each a process with

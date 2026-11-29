@@ -231,6 +231,22 @@ void mg_network_set(const mg_network *now)
 
 u32 mg_network_changes(void) { return (u32)g_network_changes; }
 
+/* ------------------------------------------------- started again (mg_run.h) */
+
+static volatile i32 g_restart;
+static char g_restart_for[200];
+
+void mg_run_restart_asked(const char *activity)
+{
+    mg_strlcpy(g_restart_for, activity ? activity : "", sizeof(g_restart_for));
+    mg_atomic_xchg(&g_restart, 1);
+    /* (And the process ends at once after the shell's on_exit: the next one waits for it to be gone. mg_bionic.h.) */
+    mg_atomic_xchg(&mg_guest_exit_now, 1);
+    mg_info("run: the app ends to be started again, a new process, for %s (megler_restart_asked)", g_restart_for[0] ? g_restart_for : "its activities");
+}
+
+bool mg_run_restart_wanted(void) { return g_restart != 0; }
+
 static void on_guest_exit(int status) { mg_run_ended(status, NULL); }
 static void on_crash(const char *report) { mg_run_ended(-1, report); }
 

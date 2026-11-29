@@ -5607,6 +5607,50 @@ call `System.exit(0)` in their service's `onDestroy`, and the whole app ended
 with them (issue #32). The test app `procs` has such a service (`Exiting`, in
 `:exiting`). The threads the process started go on, as above.
 
+An app that restarts its own process does it Android's way: it starts an
+activity and ends the process, and Android starts a process anew for the
+activities its task still has. Jake Wharton's ProcessPhoenix 1.x
+(`triggerRebirth`) starts its activity `ProcessPhoenix`, declared in
+`:phoenix`, with the intents to start again among its extras, and calls
+`Runtime.exit(0)` before that activity is made; Android starts `:phoenix` for
+it, whose `onCreate` starts those intents, finishes and exits too, and Android
+starts a fresh main process for them. Here the own scope's exit ended the
+whole app: Viber did that about twenty seconds after every start and closed
+on the user each time (0.1.0.758, a Lumia 950 XL).
+Now the activity starts posted to the main thread and not made yet are
+remembered (`AppRunner.startOwn`, `megler.Restarts.posted`), and when the
+app's own process ends -- the core's `JVM_Exit`: `Runtime.exit`,
+`System.exit`, `Runtime.halt` and so `Process.killProcess` of the app's pid --
+with any of them still to come, or with an activity of another of its
+processes on the stack, whose process Android keeps, their intents are
+written out whole (`megler.Flat`) into the services' shared folder,
+`intents/<package>/restart`, the core is told (`Native.restartAsked`), and
+the shell asks for the app to be started again (`megler_restart_asked`,
+player/Session.cpp: Windows' own restart of the package on a PC,
+`CoreApplication.RequestRestartAsync`; on Windows 10 Mobile, whose API has
+none, Megler's own package, `megler:relaunch`, which starts the app's package
+again once the ending process has let go of a file of the shared folder it
+holds, shell/Relaunch.h). The new process takes the record
+(`Restarts.take`, in `AppRunner.run` before any of the app's code), runs as
+the process of its first activity (`Processes.started`) and starts those
+intents, in order, in place of its launcher activity; another app's request
+that came meanwhile comes after them. ProcessPhoenix's two steps are two such
+starts: the main process ends with `ProcessPhoenix` to come, the app runs as
+`:phoenix` for it, and `:phoenix` ends with the main intent to come, which
+the next start runs as the main process. An exit with nothing to come ends
+the app as before. A record older than a minute is not taken (the user's
+next start is then the launcher's), and an app that has asked so ten times
+in a row, each within a minute of its start, ends the eleventh time. The test
+app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
+folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
+there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
+`:phoenix` calls `Process.killProcess` of the main process's pid before it
+starts the intents -- here every process but an isolated one has the app's pid,
+4242, and that call ends `:phoenix` itself (as the idiom
+`killProcess(myPid())` of another process should), so its intents are never
+started; that needs a pid of its own for each process.
+
+
 Each such process has a list of security providers of its own, as on Android,
 where `java.security.Security`'s list is the process's: what `insertProviderAt`,
 `addProvider` and `removeProvider` change, and what `getProviders`,

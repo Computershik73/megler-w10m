@@ -212,8 +212,11 @@ public final class AppRunner {
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
         // graph of the process it is told it runs in.
-        String request = Native.requestedActivity();
-        Manifest.Component first = request != null && !request.startsWith(PlaySplits.MARKER) ? askedFor(request) : null;
+        // Or, started again because its process ended with activities still to come (megler.Restarts: ProcessPhoenix's way), the
+        // process of the first of them, which it starts in place of its launcher activity.
+        Restarts.Again again = Restarts.take();
+        String request = again != null ? null : Native.requestedActivity();
+        Manifest.Component first = again != null ? again.first : request != null && !request.startsWith(PlaySplits.MARKER) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         installClassLoader();
         ClassLoader pathLoader = classLoader();
@@ -270,6 +273,27 @@ public final class AppRunner {
         String startedAs = entry != null && "activity-alias".equals(entry.kind) && activityClass.equals(entry.parentActivity) ? entry.name : activityClass;
         main.setComponent(new ComponentName(Native.packageName(), startedAs));
         main.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // Started again for the activities its process ended with (megler.Restarts): those, with the intents they had, in the
+        // order they were asked for, the last on top; the launcher's only should none of them be made. Another app's request
+        // that came meanwhile comes after them.
+        if (again != null) {
+            final int launched = sLaunched;
+            for (Intent i : again.intents(classLoader())) {
+                try { startActivity(app, i, -1, null); }
+                catch (RuntimeException e) { android.util.Log.w("Megler", "an activity the app is started again for was not started: " + i, e); }
+            }
+            sHandler.post(() -> {
+                if (sLaunched != launched) return;
+                android.util.Log.w("Megler", "none of the activities the app was started again for was made: it starts as from its launcher");
+                try { launch(activityClass, main, null, -1, launcher, null, SHELL_REFERRER); }
+                catch (RuntimeException e) { throw e; }
+                catch (Exception e) { throw new RuntimeException(e); }
+            });
+            final String later = Native.requestedActivity();
+            if (later != null) sHandler.post(() -> startRequested(later));
+            Looper.loop();
+            return;
+        }
         // Started because another app asked for one of its activities (megler_start_activity before the app ran): that activity
         // is the app's first, with the intent the other app wrote, as Android starts the process for it -- not the launcher
         // activity and then it. Total Commander wakes its plug-ins by their LoadingActivity, and each opened with its main screen
@@ -902,7 +926,12 @@ public final class AppRunner {
         }
         final Intent intent = new Intent(i);
         if (intent.getComponent() == null) intent.setComponent(new ComponentName(Native.packageName(), c.name));
+        // Still to come until the main loop gets to it: a process of the app's that ends meanwhile has the app started again for
+        // it, as Android starts a process for an activity its task has (megler.Restarts: ProcessPhoenix starts its activity of
+        // ":phoenix" and ends the main process).
+        final Restarts.Pending pending = Restarts.posted(intent, c);
         sHandler.post(() -> {
+            Restarts.taken(pending);
             try {
                 // the activity itself, as Android compares realActivity: one started through an <activity-alias> is its target's,
                 // whose launch mode is the one that counts
