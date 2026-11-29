@@ -171,8 +171,10 @@ static bool mesa_load(char *why, size_t size)
      */
     diag = mg_flag("mesa-diag");
     if (diag) {
-        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir());
-        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log) in %s", megler_data_dir());
+        /* (And a hung GPU's command buffers, the core's dump_hang, there too: fdkmt_hang_<n>.bin, which the log copies take.) */
+        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir())
+                   && mg_host_setenv("FDKMT_DUMP_HANG", "1");
+        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log, a hung GPU's fdkmt_hang_<n>.bin) in %s", megler_data_dir());
         else mg_warn("egl: the flag mesa-diag: Mesa's diagnosis could not be asked for (the process's environment refused it)");
     }
     /*

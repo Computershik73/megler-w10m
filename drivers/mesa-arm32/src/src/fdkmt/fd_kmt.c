@@ -1739,6 +1739,15 @@ hang_open(void)
 {
    static LONG n;
    char path[MAX_PATH];
+   /* Megler: beside fdkmt.log where MESA_LOG_DIR names a folder (the flag
+    * mesa-diag: the app's LocalState, whose log copies take the first two
+    * dumps, Save All Logs) -- an app's %TEMP% is nowhere a user can reach.
+    */
+   const char *dir = st_dir();
+   if (dir) {
+      int m = snprintf(path, sizeof(path), "%s\\fdkmt_hang_%ld.bin", dir, (long)InterlockedIncrement(&n));
+      return m > 0 && m < (int)sizeof(path) ? fopen(path, "wb") : NULL;
+   }
    DWORD len = GetTempPathA(MAX_PATH, path);
    if (!len || len > MAX_PATH - 32)
       return NULL;

@@ -1022,7 +1022,9 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   asks for both as `mesa_load` loads Mesa, in the process's environment before its DLLs load (`MESA_CRASH_HANDLERS=1`,
   `MESA_LOG_DIR` the data folder: `mg_host_setenv`), the log saying so; the driver's `fdkmt.log` (its allocations,
   submits and waits, a line every 2 s) and `fd_egl_share.log` (the shared pbuffers it could not make) then sit beside
-  `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`).
+  `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`);
+  so do the first two dumps of a hung GPU's command buffers (`FDKMT_DUMP_HANG=1`, which the flag sets too:
+  `fdkmt_hang_1.bin`, `fdkmt_hang_2.bin`, the core's `dump_hang`, written where `MESA_LOG_DIR` is), for whoever reads PM4.
 - **What fits a 32-bit process, LV's patches 0025 to 0035.** A game the size of Asphalt 9 filled the 2 GB of the
   app's process and the Qualcomm kernel driver's allocations on Mesa. LV's patches keep less of it: NIR released once a
   shader is compiled and GLSL's kept serialized between links (some 370 MB of Asphalt 9's), small buffers, rings and

@@ -155,7 +155,9 @@ D3DKMT core's failures with their NTSTATUS (said always since Megler's change to
 Megler's log in any case, each line as `mesa: <line>`: Megler gives the DLLs a pipe as their stderr as they load.
 
 Other environment variables (`src/BUILD.md`, `src/src/fdkmt/README.md`, the patches) switch on more: `FDKMT_DEBUG`,
-`FDKMT_DUMP_HANG` and `FDKMT_DUMP_FAIL` (command buffers into `%TEMP%`), `FDKMT_SPLIT_SUBMITS`, `FD_D3DKMT_GMEM`,
+`FDKMT_DUMP_HANG` and `FDKMT_DUMP_FAIL` (command buffers into `%TEMP%`; a hang's into `MESA_LOG_DIR` where it is set:
+the flag `mesa-diag` asks for both, and its log copies take `fdkmt_hang_1.bin` and `fdkmt_hang_2.bin`),
+`FDKMT_SPLIT_SUBMITS`, `FD_D3DKMT_GMEM`,
 `FD_D3DKMT_CACHED`, `FD_MAX_BATCH_DRAWS`, those of patches 0025 to 0035 (above), Mesa's own `FD_MESA_DEBUG`,
 `IR3_SHADER_DEBUG`, `mesa_glthread`, ... (printing a shader as text
 makes a temporary file in `%TEMP%`, Mesa's way on Windows, and removes it).
@@ -213,8 +215,9 @@ KMD ABI, `kmd_qcom.c`, was checked on `qcdxkm8996.sys` alone; `src/ISSUES.md`, 3
    handles `EGL_CONTEXT_LOST` would then do; not done.
 
 What a 950 XL can tell more, Graphics = Mesa for the game: the flag `mesa-diag` (the core's `fdkmt.log`,
-`fd_egl_share.log`, in the log copies) and, through the Device Portal, `mesa-env-FDKMT_DEBUG=1` (each shared texture's
-KMD private data, `import privdata`, whose dword 4 gives the 8994 KMD's real pitch: `([4] - 0x40) / height` on 8996).
-The test app `core/tests/app/gmem` on Mesa says whether any frame at all draws on the Adreno 430. LV's own checks of a
-new GPU (`src/src/fdkmt/README.md`: kmtquery, kmtctx, kmtalloc, fdkmt_probe, fdtest, egltest) are console programs:
-on a phone with a shell (interop unlocked).
+`fd_egl_share.log` and a hung GPU's command buffers, `fdkmt_hang_1.bin` -- the core's `IBDP` blocks of `dump_hang`, for
+LV's PM4 tools -- in the log copies, Save All Logs) and, through the Device Portal, `mesa-env-FDKMT_DEBUG=1` (each
+shared texture's KMD private data, `import privdata`, whose dword 4 gives the 8994 KMD's real pitch: `([4] - 0x40) /
+height` on 8996). The test app `core/tests/app/gmem` on Mesa says whether any frame at all draws on the Adreno 430. LV's
+own checks of a new GPU (`src/src/fdkmt/README.md`: kmtquery, kmtctx, kmtalloc, fdkmt_probe, fdtest, egltest) are
+console programs: on a phone with a shell (interop unlocked).
