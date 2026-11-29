@@ -561,8 +561,17 @@ static void test_jit(void)
         CHECK_INT(call("t/Jit", "inlined", "(I)I").i, jit_inlined(120));
         CHECK_STR(thrown(), "");
 #if MG_DVM_JIT
-        /* setI, getI, seven, total, setC, getC, touch, getJ, getO */
-        CHECK_INT((i32)(g_dvm_jit_in_place - in_place), 9);
+        {
+            /*
+             * setI, getI, seven, total, setC, getC, touch, getJ, getO: inlined's own (the methods it calls are compiled as
+             * well, and since a name not resolved yet is no hand-back one of them has a call done in place too).
+             */
+            mg_dvm_class *jc = mg_dvm_find_class("t/Jit");
+            mg_dvm_method *inl = jc ? mg_dvm_find_method(jc, "inlined", "(I)I", true) : NULL;
+            CHECK(g_dvm_jit_in_place - in_place >= 9);
+            CHECK(inl && inl->jit);
+            if (inl && inl->jit) CHECK_INT(inl->jit->in_place, 9);
+        }
 #else
         (void)in_place;
 #endif
@@ -895,8 +904,20 @@ static void test_jit_cache(const char *scratch)
     jit_cache_origins(&compiled, &cached, &none);
     CHECK_INT(cached, 13);
 
-    /* Another build's: refused whole, and the methods compiled. */
+    /*
+     * Another build's: refused whole, and the methods compiled. (A framework's file is named by its build's key: the file is
+     * put where the other build would look for it, framework-<isa>-<its key>.jit.)
+     */
     mg_dvm_jit_cache_stats_get(&s0);
+    {
+        const char *dash = strrchr(path, '-');
+        char *other = dash ? mg_sprintf("%.*s-%016llx.jit", (int)(dash - path), path, 0x1234567890abcdefull) : NULL;
+        size_t n = 0;
+        u8 *bytes = mg_file_read_all(path, &n);
+        CHECK(other && bytes && mg_file_write_all(other, bytes, n));
+        free(bytes);
+        free(other);
+    }
     mg_dvm_jit_cache_test_build(0x1234567890abcdefull);
     jit_cache_next_run(starts);
     mg_dvm_jit_cache_test_build(0);
