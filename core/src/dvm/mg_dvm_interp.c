@@ -1971,7 +1971,14 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
         }
     }
     c = target->jit;
-    if (!c || !c->fast) FAST_DECLINE_(DVM_DECLINE_NO_CODE)
+    if (!c || !c->fast) {
+        /*
+         * A native method or an intrinsic the object's class has for the call (Throwable.fillInStackTrace on the built-in
+         * java.lang, every exception made): the direct way, as for one the call site names (mg_dvm_jit_direct).
+         */
+        if (target->intrinsic || (!target->insns && (target->flags & DVM_ACC_NATIVE))) return mg_dvm_jit_direct(ctx, target, desc, pc);
+        FAST_DECLINE_(DVM_DECLINE_NO_CODE)
+    }
     if (target->stub || target->hooked || target->shape != SHAPE_REGULAR || count != target->ins) FAST_DECLINE
     if (g_dvm.slow || g_dvm.profiling || g_call_trace || t->c_depth >= DVM_MAX_C_DEPTH - 8) FAST_DECLINE
     words = target->regs;

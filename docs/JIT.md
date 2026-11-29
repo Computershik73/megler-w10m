@@ -397,7 +397,9 @@ weighing its kind again at every call. A call site that names such a method itse
 private, or one nothing overrides (final, or of a final class such as String) -- now calls `mg_dvm_jit_direct`, which
 takes the arguments from the registers the call site packed and does the intrinsic or calls the native at once
 (`invoke_native`, as the general way does). Its table entry is the method (`JIT_REF_FAST` with `JIT_FAST_NATIVE`), so
-that a later run takes it again only where the call is still of such a method. A hooked method or a stub, an intrinsic
+that a later run takes it again only where the call is still of such a method. A virtual or interface call the quick way
+whose object's class has a native method or an intrinsic for it (`Throwable.fillInStackTrace` on the built-in java.lang)
+goes the same way once it is looked up. A hooked method or a stub, an intrinsic
 that leaves the call to the method, a null object, instructions watched, too little of the stack: the general way, as
 before. Counted with the quick way's calls (`calls_fast`). `t.Jit.directCalls`' 300 turns call all four that way.
 
