@@ -775,6 +775,13 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   (`mg_mem_set_before_system_read`). Not on x86_64 Windows, whose exceptions are laid
   over System V's red zone, and not for a library of Go's, whose goroutines' stacks are
   a few kilobytes: their texts are filled whole when made.
+- **Pages of no segment's.** A library linked for 16 KB pages (the NDK's
+  `libc++_shared.so` since r27, `-z max-page-size=16384`) has its code 16 KB past its
+  read-only data: three pages between them in the span belong to no segment. A copy
+  never commits them (no access, as bionic leaves them), and a text filled whole is
+  written from its segments' pages alone, the rest of the section zero; reading the span
+  whole ended HŽPP at every start on x86_64 Windows (0.1.0.825), where React Native's
+  `libfbjni.so` needs that `libc++_shared.so`.
 - **Windows 10 Mobile 1703** has no placeholders and no `MapViewOfFile3`: a view goes
   only where nothing is reserved, and part of a reservation cannot be given back. So
   such a library's addresses are found as one range, given back, and reserved again at

@@ -8761,6 +8761,157 @@ out:
     free(path);
 }
 
+/* An APK of one entry deflated, as an app's carries a library it has compressed (extractNativeLibs). False when it cannot be written. */
+static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size)
+{
+    z_stream s;
+    u16 nl = (u16)strlen(name);
+    u32 crc = (u32)crc32(crc32(0L, Z_NULL, 0), data, (uInt)size), packed;
+    size_t cap, at = 0, cd;
+    u8 *z;
+    bool ok;
+    memset(&s, 0, sizeof(s));
+    if (deflateInit2(&s, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return false;
+    cap = 256 + 2 * (46 + (size_t)nl) + deflateBound(&s, size);
+    z = (u8 *)mg_alloc(cap);
+    s.next_in = (Bytef *)data;
+    s.avail_in = size;
+    s.next_out = z + 30 + nl;
+    s.avail_out = (uInt)(cap - 30 - nl - 2 * (46 + (size_t)nl) - 22);
+    ok = deflate(&s, Z_FINISH) == Z_STREAM_END;
+    packed = (u32)s.total_out;
+    deflateEnd(&s);
+    if (!ok) {
+        free(z);
+        return false;
+    }
+    mg_wr32(z, 0x04034b50u); mg_wr16(z + 4, 20); mg_wr16(z + 6, 0); mg_wr16(z + 8, 8);
+    mg_wr32(z + 10, 0); mg_wr32(z + 14, crc); mg_wr32(z + 18, packed); mg_wr32(z + 22, size);
+    mg_wr16(z + 26, nl); mg_wr16(z + 28, 0);
+    memcpy(z + 30, name, nl);
+    at = 30 + nl + packed;
+    cd = at;
+    memset(z + at, 0, 46);
+    mg_wr32(z + at, 0x02014b50u); mg_wr16(z + at + 4, 20); mg_wr16(z + at + 6, 20); mg_wr16(z + at + 10, 8);
+    mg_wr32(z + at + 16, crc); mg_wr32(z + at + 20, packed); mg_wr32(z + at + 24, size); mg_wr16(z + at + 28, nl);
+    memcpy(z + at + 46, name, nl);
+    at += 46 + nl;
+    memset(z + at, 0, 22);
+    mg_wr32(z + at, 0x06054b50u); mg_wr16(z + at + 8, 1); mg_wr16(z + at + 10, 1); mg_wr32(z + at + 12, (u32)(at - cd)); mg_wr32(z + at + 16, (u32)cd);
+    at += 22;
+    ok = mg_file_write_all(path, z, at);
+    free(z);
+    return ok;
+}
+
+/*
+ * A library linked for 16 KB pages (libt_text16k.so: libt_text.so's code, -z max-page-size=16384, its read-only data a
+ * segment of its own) as the NDK's libc++_shared.so has been since r27: its code 16 KB past its read-only data, so that
+ * three pages of no segment's lie between them in the span its copies share (ld/mg_ld_text.c). They are not committed. A
+ * text filled whole -- every one on x86_64 Windows, a library deflated in its APK on every host -- read the first copy's
+ * span whole, those pages too: HŽPP ended at every start in Megler.exe's memcpy as React Native's libfbjni.so brought in
+ * libc++_shared.so (0.1.0.825). Stored, as an app's are, and deflated: each copy loaded, its text made, its code run, the
+ * pages between no-access as bionic leaves them.
+ */
+static void test_text_gap(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text16k.so" };
+    char *path = mg_sprintf("%s/libt_text16k.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    int k;
+    say("guest library: libt_text16k.so, linked for 16 KB pages, pages of no segment's in the code its copies share");
+    if (!file) {
+        say("  (no libt_text16k.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    for (k = 0; k < 2; k++) {
+        const u8 *data[1];
+        u32 sizes[1];
+        mg_lib *lib, *libs[4];
+        mg_ld_text_info info;
+        mg_addr ro_end = 0, code = (mg_addr)-1, gap;
+        int previous, i, n;
+        bool committed = false;
+        int prot = -2;
+        /* (An APK of its own each: the first stays open as its scope's.) */
+        char *apk = mg_sprintf("%s/text16k-%s.apk", scratch, k ? "deflated" : "stored");
+        data[0] = file;
+        sizes[0] = (u32)size;
+        CHECK(k ? deflated_apk(apk, names[0], file, (u32)size) : stored_apk(apk, names, data, sizes, 1));
+        CHECK(mg_ld_add_service_apk(apk, 63 + k));
+        previous = mg_ld_set_scope(63 + k);
+        /* (Its second granule each copy's own, as 32-bit ARM's PLT makes one: its run of read-only data goes from a view into it.) */
+        mg_ld_text_test_own(true);
+        lib = mg_ld_load("libt_text16k.so");
+        mg_ld_text_test_own(false);
+        mg_ld_set_scope(previous);
+        CHECK(lib && mg_ld_init(lib));
+        if (!lib) {
+            free(apk);
+            break;
+        }
+        /* The pages between its read-only segment and its code, which lie in the span the text holds. */
+        for (i = 0; i < lib->phnum; i++) {
+            const ElfW(Phdr) *p = &lib->phdr[i];
+            if (p->p_type != PT_LOAD || (p->p_flags & PF_W)) continue;
+            if (!(p->p_flags & PF_X) && p->p_vaddr == lib->vmin) ro_end = MG_ALIGN_UP(p->p_vaddr + p->p_memsz, (mg_addr)MG_PAGE);
+            if ((p->p_flags & PF_X) && MG_ALIGN_DOWN(p->p_vaddr, (mg_addr)MG_PAGE) < code) code = MG_ALIGN_DOWN(p->p_vaddr, (mg_addr)MG_PAGE);
+        }
+        gap = ro_end;
+        CHECK(ro_end && code != (mg_addr)-1 && code > ro_end);
+        CHECK(mg_ld_text_info_of(lib, &info) && lib->tlo <= gap && code < lib->thi);
+        say("  %s: its read-only data to +0x%llx, its code from +0x%llx, the span its text holds +0x%llx..0x%llx, filled %s",
+            k ? "deflated in its APK" : "stored in its APK", (unsigned long long)ro_end, (unsigned long long)code,
+            (unsigned long long)lib->tlo, (unsigned long long)lib->thi, info.demand ? "as touched" : "whole");
+        CHECK(!k || !info.demand);
+        CHECK(info.own > 0);
+        /*
+         * A text filled whole: every page of its segments in the span with its segment's access at once, the views' and the
+         * copy's own granule's alike, where the host says a page's access. (A run of them went from a view into the granule
+         * of the copy's own and Windows refused it whole: the views stayed no-access, and relocation's read of the symbols
+         * ended the app -- Messenger on Windows 10 Mobile, 0.1.0.825.)
+         */
+        if (!info.demand) {
+            int wrong = 0, seen = 0;
+            mg_addr a;
+            for (a = lib->tlo; a < lib->thi; a += MG_PAGE) {
+                int want = 0, got = -2;
+                bool c = false;
+                for (i = 0; i < lib->phnum; i++) {
+                    const ElfW(Phdr) *p = &lib->phdr[i];
+                    if (p->p_type != PT_LOAD || (p->p_flags & PF_W) || a < MG_ALIGN_DOWN(p->p_vaddr, (mg_addr)MG_PAGE) ||
+                        a >= MG_ALIGN_UP(p->p_vaddr + p->p_memsz, (mg_addr)MG_PAGE))
+                        continue;
+                    if (want != MG_PROT_RX) want = (p->p_flags & PF_X) ? MG_PROT_RX : MG_PROT_R;
+                }
+                if (!want || !mg_mem_page_state(lib->base + a, &c, &got)) continue;
+                seen++;
+                if (!c || got != want) {
+                    if (!wrong) say("  its page +0x%llx: %s, access %d, where its segment's is %d", (unsigned long long)a,
+                                    c ? "committed" : "not committed", got, want);
+                    wrong++;
+                }
+            }
+            say("  %d pages of its segments in the span with their access, %d not", seen - wrong, wrong);
+            CHECK_INT(wrong, 0);
+        }
+        CHECK_INT(text_calls(lib), 0);
+        /* (No access there, as bionic leaves what lies between two segments.) */
+        if (code > ro_end && mg_mem_page_state((const u8 *)mg_ld_lib_base(lib) + gap, &committed, &prot))
+            CHECK(!committed || prot == MG_PROT_NONE);
+        n = mg_ld_unload_scope(63 + k, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+        mg_path_remove(apk, NULL);
+        free(apk);
+    }
+out:
+    free(file);
+    free(path);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -8822,6 +8973,7 @@ static void test_guest(const char *libdir, const char *scratch)
 #endif
         test_process_copies(libdir, scratch, dep);
         test_shared_text(libdir, scratch);
+        test_text_gap(libdir, scratch);
         test_tls_places_again();
     }
 
