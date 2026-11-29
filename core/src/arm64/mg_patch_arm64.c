@@ -237,6 +237,8 @@ static mg_svc_site *record_svc_site(mg_lib *lib, u8 *at)
     site->pc = (mg_addr)at;
     site->watched = false;
     site->tp_reg = -1;
+    site->use = 0;
+    site->use_offset = 0;
     site->next = lib->svc_sites;
     lib->svc_sites = site;
     return site;

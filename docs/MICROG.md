@@ -644,9 +644,10 @@ fault there does; the app goes on. On a Lumia 930 with 0.1.0.758 the svc went
 to Windows' own dispatcher instead of stopping at its breakpoint (`r1` to `r3`
 and `r12` came back cleared, as Windows' system calls leave them), the call
 came back, and the thread ran the data after it. The host now tries once
-whether a breakpoint stops a thread at all before it leaves such a library as
-the file has it, and says which in the log; where none stops, the library is
-patched as any other.
+which of its breakpoint slots stop a thread before it leaves such a library as
+the file has it, and says which in the log; where none stops, the library's
+`svc` sites are patched (the core's traps) and the rest stays as the file has
+it (ARCHITECTURE.md, "Breakpoints that do not stop").
 
 A fresh GmsCore 26.43.30 exchange fetched VM `276FB66A...`,
 `libd4B1BB84DDE6C.so`. Its ARM syscall stub still has `svc #0` at

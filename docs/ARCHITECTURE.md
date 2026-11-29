@@ -463,19 +463,67 @@ one's UDF: the system call by number, or the guest's thread pointer into the
 register. A site past the breakpoints is patched as in any other library, and
 said. A sigreturn's `svc` is neither: a handler returns to this layer here,
 never through its restorer. Where the host has none (qemu's Linux), such a
-library is patched as any other. The kernel takes the registers from any
-context and reads them back as given, whatever the processor does with them, so
-before the first such library is left so, the host tries once whether a
-breakpoint stops a thread at all (`bp_check` in `host/mg_host_win32.c`: a
-function of its own given one through an exception's context, called) and says
-which in the log ("host: a hardware breakpoint stops a thread here" or "does not
-stop"); where it does not, such libraries are patched as any other, their system
-calls the core's traps. On a Lumia 930 (Snapdragon 800, 0.1.0.758) DroidGuard's
-one svc went to Windows' dispatcher instead, which answered its `exit_group`
-and cleared `r1` to `r3` and `r12` as Windows' system calls do. Which libraries: `mg_patch_lib_pristine`
+library is patched as any other. Which libraries: `mg_patch_lib_pristine`
 (`arm/mg_patch.c`); the flag `pristine-<library>` adds one, for trying. In
-`libmetasec_ov.so` that is four sites: its `syscall()` stub's `svc`, its
-`vfork`'s, and two thread-pointer reads.
+`libmetasec_ov.so` up to TikTok Lite 47.7 that was four sites: its `syscall()`
+stub's `svc`, its `vfork`'s, and two thread-pointer reads.
+
+**Six were too few.** TikTok Lite 47.8.2's `libmetasec_ov.so` (1291976 bytes,
+which the app's Zoin unpacks from `libtiktok.so`, a Komprese archive, into
+`files/zoin/`) has seven: the two `svc` and five thread-pointer reads. The reads
+were given breakpoints first, the vfork's `svc` the sixth, and the `syscall()`
+stub's `svc` (`+0xe9fdc`, in the 13 words from `+0xe9fbc`) was patched. Before
+ten of the stub's 66 callers, the function at `+0xe9ef4` sums those 13 words
+from 0x20210523 and wants 0x8106df74 -- the file's bytes give it, the trap gives
+0x8b03dd84 -- and else calls `+0xf0770`, which puts 0x2b in `sp` and jumps to
+0x8000 in ARM state. On a Lumia 930 with 0.1.0.758 the app's log said "1 more
+patched as in any other library", stood four seconds in that `System.load`, and
+stopped, with no report.
+
+So the system calls take the breakpoints first, then the thread-pointer reads
+whose value goes elsewhere, and a read whose value is only the base of a load or
+a store a few instructions on takes none: it is **answered at its use**. Windows
+keeps a processor's number in `TPIDRURO` (0 to 3), so the read left as it is
+gives that, and the load or store through it touches the first 64 KB, which
+Windows never maps. At that access fault the handler puts the guest's thread
+pointer in the register and has the thread make the access again: what the read
+and the access do on Android, no byte changed, no breakpoint used. The use must
+come within four instructions of straight-line code with nothing between
+reading or writing the register (only loads and stores of other registers: no
+branch, no IT block, no arithmetic); an unconditional ARM `LDR`/`STR`(`B`) with a
+12-bit offset not written back, or Thumb's 16-bit forms with a 5-bit offset and
+its 32-bit ones with a 12-bit offset. Three of 47.8.2's five reads are so
+(`+0xbc6d8` and `+0xbc9ec`, ART's `Thread*` where the API level is 30, and its
+vfork's `+0xe9b34`); its two `mrc r0; bx lr` helpers, whose callers compare the
+thread's slot with `pthread_self`, keep breakpoints. That is four of the six,
+and two left for DroidGuard, whose VM loads beside it in TikTok's process.
+
+`mg_tests --load <dir> libmetasec_ov.so` (with its `libnpth_dl.so` and
+`libc++_shared.so` beside it; `MG_TESTS_LOAD_NO_INIT=1` leaves its constructors
+alone, which under qemu meet the patched stub) lists, for such a library, each
+site and what a phone's loader gives it, from the file's bytes. A load of an
+app's library that takes a second or more is said in the log ("dvm: ... took N
+ms to load"), with how many system calls and thread-pointer reads the fault
+handler answered meanwhile. And `ui-probe-breakpoints` now tries each of the
+context's eight slots alone and says which stop a thread: the loader takes six
+to be there.
+
+**Breakpoints that do not stop.** The kernel takes the registers from any
+context and reads them back as given, whatever the processor does with them. So
+the first time such a library loads, the host tries each of the six slots alone
+on the calling thread (`bp_check` in `host/mg_host_win32.c`: a function of its
+own given a breakpoint in that slot through an exception's context, called) and
+says in the log which stop it ("host: a hardware breakpoint stops a thread here
+... in slots 0 1 2 3 4 5" or "does not stop"); the loader gives sites only the
+slots from the first that do (the list fills them in order). On a Lumia 930
+(Snapdragon 800, 0.1.0.758) DroidGuard's one `svc`, in the first slot, went to
+Windows' dispatcher instead, which answered its `exit_group` and cleared `r1` to
+`r3` and `r12` as Windows' system calls do. Where no slot stops, the sites that
+would take one -- the system calls, the reads whose value goes elsewhere -- are
+patched as in any other library, which the core answers, and what needs none
+stays as the file has it: the reads answered at their use and the PLT. A library
+that sums the patched bytes then ends itself as before; one that sums only what
+is left gets past.
 
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an

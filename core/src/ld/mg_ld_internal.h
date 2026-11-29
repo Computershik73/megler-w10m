@@ -12,6 +12,10 @@ typedef struct mg_svc_site {
        thread-pointer read into tp_reg (-1 for an svc, patched or not). */
     bool watched;
     i8 tp_reg;
+    /* A thread-pointer read left as the file has it with no breakpoint, answered where its value is first used (mg_patch.c,
+       "at its use"): that load's or store's address (bit 0: Thumb) and its offset from the register; 0 for any other site. */
+    i32 use_offset;
+    mg_addr use;
 } mg_svc_site;
 
 /* One of the host allocations a library's addresses are made of, where they are more than its one reservation (mg_ld_text.c). */
@@ -194,8 +198,28 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size);
 /* A defined function of this ELF alone. Does not run an IFUNC resolver. */
 bool mg_ld_exports_function(const mg_lib *lib, const char *name);
 bool mg_patch_lib_pristine(const mg_lib *lib);
-/* One to be so where the host's hardware breakpoints stop threads: its sites at breakpoints, nothing of it written. */
+/*
+ * One to be so on a host with hardware breakpoints: its sites at breakpoints where one stops a thread, patched where none
+ * does, and what needs none (reads answered at their use, its PLT) as the file has it.
+ */
 bool mg_patch_lib_watched(const mg_lib *lib);
+/*
+ * The sites of a segment of a library left as the file has it (`seg`, `size` bytes, inside lib's image; lib's code
+ * sections say what is code, all of it when it knows none), in the order they are given hardware breakpoints: system
+ * calls first, then thread-pointer reads whose value goes elsewhere, then those answered at the fault of their value's
+ * first use, which take none. How many there are; the first `cap` of them in `out`.
+ */
+typedef struct mg_pristine_site {
+    u32 at;            /* the site's offset in the segment */
+    bool thumb, svc;   /* an svc, else a thread-pointer read */
+    i8 reg;            /* a read's register */
+    bool at_use;       /* a read answered at its use (no breakpoint): the load or store at `use` faults */
+    u32 use;           /* that load's or store's offset in the segment */
+    i32 offset;        /* its offset from the register */
+} mg_pristine_site;
+u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pristine_site *out, u32 cap);
+/* A site answered at its use, recorded as the loader records it (for the tests): `use` with bit 0 set for Thumb. */
+void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr use, i32 offset);
 #endif
 /* How many thread-pointer reads a file's executable bytes hold, to size the islands before mapping. */
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);

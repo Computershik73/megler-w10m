@@ -89,6 +89,10 @@
  * `isoproc` binds an isolated service as two instances, each a process of its own with its own copy of the app's native
  * library, as Chrome's renderers are (run_isoproc).
  *
+ * `phoenix` restarts its own process as ProcessPhoenix does (Viber): run three times over one data folder (the script's
+ * `first`, `second`, `third`), each run a process of its own, as the shell starts the app again for the activities its
+ * process ended with (run_phoenix).
+ *
  * `first` is hello started as the player starts an app on a PC's window or on an Xbox's television (`pc`, `xbox`): the
  * player's busy overlay must go at the app's first picture, whichever way it came and at whatever size, the surface changed
  * and the bars' insets told as the app starts (an Xbox's), and the pictures after the change come at the new size.
@@ -4565,7 +4569,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-parcel",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -5277,6 +5281,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: popup-on-screen within=true", 0, 30) >= 0);
     /* The drop-down of the step "popup-dropdown-fill", filling its parent with clipping off: the app's frame, from its corner. */
     CHECK(wait_line("I/DataTest: popup-dropdown-fill filled=true", 0, 30) >= 0);
+    /* The DialogFragment of the step "dialog-fragment-view": its onCreateView found its dialog made, with a window. */
+    CHECK(wait_line("I/DataTest: dialog-fragment-view created=true dialog=true", 0, 30) >= 0);
     /* The PendingIntent the step "pending-intent-flags" sent: the one it asked for first, with the extras FLAG_UPDATE_CURRENT gave. */
     CHECK(wait_line("I/DataTest: pending-intent-sent ok v=3", 0, 30) >= 0);
     /* The alarms of the step "alarm-replace-cancel": the one set twice went off once, the cancelled one never, the repeating one
@@ -6463,6 +6469,135 @@ static int run_procs(void)
     return g_failed;
 }
 
+/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), or 4 (`stale`). */
+static int g_phoenix_run;
+
+/* Whether the record the app is started again from is in the shared folder (megler.Restarts). */
+static bool phoenix_record(void)
+{
+    char *path = mg_sprintf("%s/services/data/intents/megler.test.phoenix/restart", megler_storage_dir());
+    mg_stat st;
+    bool there = mg_path_stat(path, &st, NULL);
+    free(path);
+    return there;
+}
+
+/* Big-endian, as Java's DataOutputStream writes. */
+static size_t be_put(u8 *b, u64 v, int bytes)
+{
+    int k;
+    for (k = 0; k < bytes; k++) b[k] = (u8)(v >> (8 * (bytes - 1 - k)));
+    return (size_t)bytes;
+}
+
+/*
+ * The fourth run's record (the script's `stale`): one that asks for Rebirth, written two minutes ago, as by a process whose
+ * restart the shell could not make -- in megler.Restarts' form: its magic and version, the time, the count in a row, the
+ * process that ended, and its one activity (with no intent: the age is looked at first).
+ */
+static void phoenix_stale_record(void)
+{
+    static const char ended[] = "megler.test.phoenix", cls[] = "megler.test.phoenix.Rebirth";
+    char *dir = mg_sprintf("%s/services/data/intents/megler.test.phoenix", megler_storage_dir()), *path = mg_sprintf("%s/restart", dir);
+    u8 b[160];
+    size_t n = 0;
+    FILE *f;
+    n += be_put(b + n, 0x4D675273, 4);
+    n += be_put(b + n, 1, 4);
+    n += be_put(b + n, (u64)time(NULL) * 1000ull - 120000ull, 8);
+    n += be_put(b + n, 1, 4);
+    n += be_put(b + n, sizeof(ended) - 1, 2);
+    memcpy(b + n, ended, sizeof(ended) - 1);
+    n += sizeof(ended) - 1;
+    n += be_put(b + n, 1, 4);
+    n += be_put(b + n, sizeof(cls) - 1, 2);
+    memcpy(b + n, cls, sizeof(cls) - 1);
+    n += sizeof(cls) - 1;
+    n += be_put(b + n, 0, 4);
+    mg_path_mkdirs(dir);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        CHECK(fwrite(b, 1, n, f) == n);
+        fclose(f);
+    }
+    free(dir);
+    free(path);
+}
+
+/*
+ * `phoenix` (core/tests/app/phoenix): an app that restarts its own process as ProcessPhoenix 1.x does, as Viber does
+ * (0.1.0.758) -- three runs over one data folder, each a process of its own, as the shell starts the app again (the core
+ * stays past the app's exit here: mg_guest_exit_stays). First, from the launcher: Main starts Rebirth, of ":phoenix", from
+ * the Application's context and calls Runtime.exit(0) before Rebirth is made; the app ends with status 0, asks to be
+ * started again (megler_restart_asked), Rebirth's intent written in the shared folder, and Rebirth was not made. Second:
+ * the app runs as ":phoenix" for Rebirth, with Rebirth's intent whole -- its extras' list of intents, the one to start
+ * again marked as reborn -- in place of the launcher activity; Rebirth starts that intent, finishes, exits, and the app
+ * asks again, for Main. Third: the app runs as its main process for Main, given the intent Rebirth started (its extras and
+ * its flags), which ends the process with nothing to come: the app ends, not to be started again, the record taken. Fourth
+ * (`stale`): a record of two minutes ago, as from a process the shell could not start again, is not taken -- the app starts
+ * from its launcher, and restarts itself anew.
+ */
+static int run_phoenix(void)
+{
+    int at = -1, tries;
+    const int run = g_phoenix_run;
+    say("  run %d: %s", run, run == 1 ? "from the launcher" : run == 2 ? "started again for Rebirth, of :phoenix" : run == 3 ? "started again for Main, by Rebirth"
+                                       : "from the launcher, a record of two minutes ago in the shared folder");
+    if (run == 4) {
+        /* A record older than a minute is not taken: the app starts as from its launcher, and restarts itself anew. */
+        expect_line("s ago to be started again for megler.test.phoenix.Rebirth: too long ago, the app starts as it would", &at, 120);
+        CHECK(find_line("I/Megler: the app's process megler.test.phoenix asked 12", 0) >= 0);
+        CHECK(!phoenix_record());
+        expect_line("I/PhoenixTest: application made in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 60);
+        expect_line("I/Megler: the app's process megler.test.phoenix ends (exit 0) with megler.test.phoenix.Rebirth to come: the app is started again for it", &at, 60);
+    } else if (run == 1) {
+        CHECK(!phoenix_record());
+        expect_line("I/PhoenixTest: application made in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 60);
+        expect_line("I/EventLog: sqlite_db_corrupt: /data/data/megler.test.phoenix/databases/viber_messages", &at, 60);
+        expect_line("D/Megler: startActivity Intent { flg=0x10000000 cmp=megler.test.phoenix/.Rebirth (has extras) } -> megler.test.phoenix.Rebirth", &at, 60);
+        expect_line("java: Runtime.exit(0)", &at, 60);
+        expect_line("I/Megler: the app's process megler.test.phoenix ends (exit 0) with megler.test.phoenix.Rebirth to come: the app is started again for it", &at, 60);
+        expect_line("run: the app ends to be started again, a new process, for megler.test.phoenix.Rebirth (megler_restart_asked)", &at, 60);
+    } else if (run == 2) {
+        expect_line("I/Megler: the app is started again for megler.test.phoenix.Rebirth, which its process megler.test.phoenix started as it ended", &at, 120);
+        expect_line("I/Megler: the app runs as the process megler.test.phoenix:phoenix, its first activity's (megler.test.phoenix.Rebirth);", &at, 60);
+        expect_line("I/PhoenixTest: application made in megler.test.phoenix:phoenix", &at, 120);
+        expect_line("I/PhoenixTest: rebirth in megler.test.phoenix:phoenix intents=1 next=megler.test.phoenix.Main reborn=1 note=carried flags=0x10000000", &at, 120);
+        expect_line("I/Megler: the app's process megler.test.phoenix:phoenix ends (exit 0) with megler.test.phoenix.Main to come: the app is started again for it", &at, 60);
+        expect_line("run: the app ends to be started again, a new process, for megler.test.phoenix.Main (megler_restart_asked)", &at, 60);
+    } else {
+        expect_line("I/Megler: the app is started again for megler.test.phoenix.Main, which its process megler.test.phoenix:phoenix started as it ended (2 starts in a row)", &at, 120);
+        expect_line("I/PhoenixTest: application made in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main reborn=1 in megler.test.phoenix flags=0x8000 word=again task-root=true", &at, 120);
+        expect_line("I/PhoenixTest: main ends with nothing to come", &at, 60);
+        expect_line("java: Runtime.exit(0)", &at, 60);
+    }
+    for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(g_exited && g_status == 0 && !g_reason[0]);
+    if (g_exited) say("  the app ended with status %d%s%s%s", g_status, g_reason[0] ? ": " : "", g_reason, megler_restart_asked() ? ", to be started again" : "");
+    else say("  the app did not end");
+    /* Started again after the first two, for what they left in the shared folder; not after the third, which took it. */
+    CHECK(megler_restart_asked() == (run != 3));
+    CHECK(phoenix_record() == (run != 3));
+    /* The activity to come was never made in the process that ended: Rebirth in the first run, Main in the second. */
+    if (run == 1) CHECK(find_line("I/PhoenixTest: rebirth", 0) < 0 && find_line("D/Megler: launch megler.test.phoenix.Rebirth", 0) < 0);
+    if (run == 2) CHECK(find_line("D/Megler: launch megler.test.phoenix.Main", 0) < 0 && find_line("I/PhoenixTest: main", 0) < 0);
+    /* Started again, the app's first activity is the one it came back for, never its launcher's before it. */
+    if (run == 2) CHECK(find_line("D/Megler: launch megler.test.phoenix.Rebirth", 0) >= 0);
+    if (run == 3) CHECK(find_line("I/PhoenixTest: main first", 0) < 0 && count_lines("D/Megler: launch megler.test.phoenix.Main") == 1);
+    if (run == 3) CHECK(find_line("the app's process megler.test.phoenix ends", 0) < 0);
+    CHECK(count_lines("I/PhoenixTest: application made in ") == 1);
+    CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+    if (g_failed) {
+        say_app_lines("/PhoenixTest: ");
+        say_app_lines("/Megler: ");
+    }
+    return g_failed;
+}
+
 /*
  * `isoproc` (core/tests/app/isoproc): isolated processes, as Chrome's renderers are -- an isolated service bound by
  * Context.bindIsolatedService as the instances "0" and "1", each a process of its own (megler.Processes.instance) with its
@@ -7201,6 +7336,12 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_play_no_store = g_play_client && g_script_count && !strcmp(g_script[0], "no-store");
     g_play_lost = g_play_client && g_script_count && !strcmp(g_script[0], "lost");
     g_procs_alias = !strcmp(which, "procs") && g_script_count && !strcmp(g_script[0], "alias");
+    /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */
+    if (!strcmp(which, "phoenix")) {
+        g_phoenix_run = !g_script_count ? 1 : !strcmp(g_script[0], "stale") ? 4 : !strcmp(g_script[0], "third") ? 3 : !strcmp(g_script[0], "second") ? 2 : 1;
+        mg_atomic_xchg(&mg_guest_exit_stays, 1);
+        if (g_phoenix_run == 4) phoenix_stale_record();
+    }
     if (g_play_client) apk = play_client_before(apk);
     /* `first`: the player's start on a PC (the script's `pc`) or an Xbox (`xbox`), what it tells the core before megler_run. */
     g_first_xbox = !strcmp(which, "first") && g_script_count && !strcmp(g_script[0], "xbox");
@@ -7230,6 +7371,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "crossapp")) run_crossapp();
         else if (!strcmp(which, "plugin")) run_plugin();
         else if (!strcmp(which, "procs")) run_procs();
+        else if (!strcmp(which, "phoenix")) run_phoenix();
         else if (!strcmp(which, "isoproc")) run_isoproc();
         else if (g_any_app) run_app();
         else run_hello();

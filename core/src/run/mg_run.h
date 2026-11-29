@@ -158,6 +158,12 @@ void mg_run_orientation_requested(int requested);
 void mg_run_count_frame(void);
 /* The app has ended; tells the shell once. */
 void mg_run_ended(int status, const char *reason);
+/*
+ * The app's own process is ending with activities still to come (megler.Restarts, from the Java exit): the shell is to start
+ * the app again for them (megler_restart_asked), `activity` the first, for the log. Before the exit's mg_run_ended.
+ */
+void mg_run_restart_asked(const char *activity);
+bool mg_run_restart_wanted(void);
 
 const char *megler_data_dir(void);
 const char *megler_package_dir(void);

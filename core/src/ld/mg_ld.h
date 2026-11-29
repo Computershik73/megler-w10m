@@ -240,6 +240,13 @@ void mg_patch_set_written_svc(int mode);
 /* A thread-pointer read left as the file has it, at a hardware breakpoint: the register it sets, and where to go on. */
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target);
 /*
+ * 32-bit ARM: an access fault at `pc` (`thumb` its state) that is the first use of a thread-pointer read left as the file
+ * has it with no breakpoint (arm/mg_patch.c, "at its use"): the read gave the host's register, a processor's number, and
+ * the load or store through it touched `address`, near zero. The register made the guest's thread pointer in `regs`, and
+ * where the thread makes that access again in `resume`. False for any other fault.
+ */
+bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *regs, mg_addr *resume);
+/*
  * ARM64: the cache's type that a read of CTR_EL0 gives an app's code (arm64/mg_patch_arm64.c), an ARMv8 core's: 64-byte
  * lines of the instruction cache (IminLine 4) and of the data cache (DminLine 4), PIPT (L1Ip 3), reservations and
  * write-backs of 64 bytes (ERG, CWG 4), neither cache coherent of itself (IDC, DIC 0), bit 31 set as the architecture

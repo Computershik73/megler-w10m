@@ -510,6 +510,18 @@ void mg_locale_parts(char *language, size_t language_size, char *region, size_t 
 
 /* exit() from guest code: the driver decides what it means (the default ends the process). */
 extern void (*mg_guest_exit_hook)(int status);
+/*
+ * The tests' runs of an app that ends itself (core/tests/mg_java_tests.c): exit() from guest code tells the hook and then
+ * stops the calling thread there for good, where it would end the process, so that the test goes on to read what the end
+ * left -- megler_restart_asked, the files. Never set in a shell.
+ */
+extern volatile i32 mg_guest_exit_stays;
+/*
+ * exit() from guest code ends the process at once once the hook has been through, its exit handlers not run, as a killed
+ * process runs none: an app that ends to be started again (mg_run_restart_asked), whose next process waits for this one
+ * to be gone, and whose handlers took seconds and faulted in the WebView's library tearing it down (Viber, 0.1.0.758).
+ */
+extern volatile i32 mg_guest_exit_now;
 
 /*
  * The app's other processes whose native code has a scope of the linker's own (mg_ld_set_scope: megler.Processes makes one

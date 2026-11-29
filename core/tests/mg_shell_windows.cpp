@@ -49,6 +49,9 @@
 //     them -- the Internet, a captive portal, a Wi-Fi network without the Internet, none; Wi-Fi, cellular, Ethernet; metered by
 //     cost, roaming or a data limit --, the log's words, and this PC's own network told to the core (megler_set_network, stood
 //     in for below) once, and at no second watch.
+//   - an app's own package that ends to be started again where Windows restarts no package (shell/Relaunch.h): the file its
+//     process holds while it ends, unshared, and Megler's wait for its end -- not over while the file is held, over at once
+//     when it is let go of (as at the process's end), the file removed then -- and names that are no package's refused.
 //
 // A Lumia 630's Megler 0.1.0.671 was ended at every start while it made those copies on its UI thread before its window
 // was shown (library/Library.cpp); what is tested here is the way they are made since.
@@ -70,6 +73,7 @@
 #include "shell/PackageVersions.h"
 #include "shell/Placement.h"
 #include "shell/Platform.h"
+#include "shell/Relaunch.h"
 #include "shell/ScreenSaver.h"
 #include "shell/Settings.h"
 #include "shell/SharedApks.h"
@@ -1751,6 +1755,40 @@ void testAfterUpdate() {
 }
 
 /// The phone's network as the core is told of it (player/NetworkState.cpp), from Windows' profiles; then this PC's.
+/*
+ * An app's own package that ends to be started again where Windows restarts no package (shell/Relaunch.h): its process holds
+ * relaunch\<package> of the shared folder, shared with no one, until it ends, and Megler waits for that before it starts the
+ * app again. Viber restarted its process at every start (0.1.0.758), on a Windows 10 Mobile whose API has no
+ * RequestRestartAsync.
+ */
+void testRelaunch(const std::wstring& root) {
+    const std::wstring shared = root + L"\\relaunch-shared";
+    files::makeDirectories(shared);
+    check(relaunch::holdFile(shared, "com.viber.voip") == shared + L"\\relaunch\\com.viber.voip", "relaunch: the file of a package is the shared folder's relaunch\\<package>");
+    check(relaunch::holdFile(shared, "..\\x").empty() && relaunch::holdFile(shared, "a/b").empty() && relaunch::holdFile(shared, "").empty() &&
+              relaunch::holdFile(L"", "com.viber.voip").empty(),
+          "relaunch: a name that is no package's, or no shared folder, has no file");
+    check(relaunch::waitForEnd(shared, "com.example.none", 100), "relaunch: a package that holds no file has ended");
+    void* held = relaunch::hold(shared, "com.viber.voip");
+    check(held != nullptr && files::exists(shared + L"\\relaunch\\com.viber.voip"), "relaunch: the ending process holds its file");
+    check(relaunch::hold(shared, "com.viber.voip") == nullptr, "relaunch: held, the file is shared with no one");
+    const ULONGLONG before = GetTickCount64();
+    check(!relaunch::waitForEnd(shared, "com.viber.voip", 300) && GetTickCount64() - before >= 280,
+          "relaunch: while the file is held, the wait is not over (at its end, 300 ms)");
+    // Let go of (as at the process's end) while Megler waits: the wait is over within its next look.
+    std::thread ending([held] {
+        Sleep(200);
+        relaunch::release(held);
+    });
+    const ULONGLONG waited = GetTickCount64();
+    const bool over = relaunch::waitForEnd(shared, "com.viber.voip", 5000);
+    const ULONGLONG took = GetTickCount64() - waited;
+    ending.join();
+    check(over && took >= 150 && took < 2000, format("relaunch: let go of, the wait is over (in %llu ms)", took));
+    check(!files::exists(shared + L"\\relaunch\\com.viber.voip"), "relaunch: the file is removed once the wait is over");
+    check(relaunch::hold(L"", "com.viber.voip") == nullptr && relaunch::hold(shared, "a\\b") == nullptr, "relaunch: no file is held for no shared folder or no package");
+}
+
 void testNetwork() {
     using networkState::Profile;
     auto profile = [](int level, bool wlan, bool wwan, int cost) {
@@ -1853,6 +1891,7 @@ int wmain(int argc, wchar_t** argv) {
     testScreenSaver();
     testAfterUpdate();
     testNetwork();
+    testRelaunch(root);
     shellLog::flush();
     printf("shell: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;

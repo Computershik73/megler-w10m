@@ -1496,15 +1496,15 @@ static bool bp_listed(DWORD at)
 }
 
 /*
- * Whether a breakpoint stops a thread on this phone at all (mg_breakpoints_stop), tried once (bp_check, with the probe below),
- * the first time a library to be left as the file has it loads: -1 not yet, 0 no,
- * 1 yes. The kernel takes the registers from any context it is given and reads them back as given, whatever the processor
- * then does with them, so only a stop says they work. On a Lumia 930 (a Snapdragon 800's Krait, 0.1.0.758) DroidGuard's
- * one svc, put at a breakpoint, went to Windows' own dispatcher instead: its exit_group came back, r1 to r3 and r12
+ * How many of the slots, from the first, a breakpoint stops a thread in on this phone (mg_breakpoints_stop), tried once
+ * (bp_check, with the probe below) the first time a library to be left as the file has it loads: -1 not yet. The kernel
+ * takes the registers from any context it is given and reads them back as given, whatever the processor then does with
+ * them, so only a stop says they work. On a Lumia 930 (a Snapdragon 800's Krait, 0.1.0.758) DroidGuard's one svc, put at a
+ * breakpoint in the first slot, went to Windows' own dispatcher instead: its exit_group came back, r1 to r3 and r12
  * cleared as Windows' system calls leave them, and the thread ran the data after its call.
  */
 static volatile LONG g_bp_works = -1;
-static bool bp_check(void);
+static LONG bp_check(void);
 
 bool mg_breakpoints_available(void) { return true; }
 
@@ -1513,7 +1513,7 @@ bool mg_breakpoints_stop(void)
     LONG w = g_bp_works;
     if (w < 0) {
         mg_lock_acquire(&g_bp_lock);
-        if (g_bp_works < 0) InterlockedExchange(&g_bp_works, bp_check() ? 1 : 0);
+        if (g_bp_works < 0) InterlockedExchange(&g_bp_works, bp_check());
         w = g_bp_works;
         mg_lock_release(&g_bp_lock);
     }
@@ -1524,10 +1524,14 @@ int mg_breakpoint_count(void) { return (int)g_bp_n; }
 bool mg_breakpoint_add(mg_addr at)
 {
     DWORD a = (DWORD)(at & ~(mg_addr)1);
+    LONG slots;
     bool ok;
+    /* (As many as stop a thread here, the first time asked: before the lock, which the check takes.) */
+    mg_breakpoints_stop();
+    slots = g_bp_works < 0 ? BP_MAX : g_bp_works;
     mg_lock_acquire(&g_bp_lock);
     ok = bp_listed(a);
-    if (!ok && g_bp_n < BP_MAX) {
+    if (!ok && g_bp_n < slots && g_bp_n < BP_MAX) {
         g_bp_bvr[g_bp_n] = a;
         g_bp_bcr[g_bp_n] = bp_control(a, (at & 1) != 0);
         InterlockedIncrement(&g_bp_n);
@@ -5779,15 +5783,16 @@ static LONG CALLBACK bp_handler(EXCEPTION_POINTERS *info)
     CONTEXT *c = info->ContextRecord;
     EXCEPTION_RECORD *er = info->ExceptionRecord;
     mg_addr t = g_bp_target;
-    if (er->ExceptionCode == EXCEPTION_MEGLER_SET_BREAKPOINT && er->NumberParameters == 2) {
-        /* (Every other slot cleared, as bp_fill does: the context has the stack's leavings there.) */
+    if (er->ExceptionCode == EXCEPTION_MEGLER_SET_BREAKPOINT && er->NumberParameters >= 2) {
+        /* (Every other slot cleared, as bp_fill does: the context has the stack's leavings there.) In slot 0, or the one asked. */
+        DWORD slot = er->NumberParameters >= 3 ? (DWORD)er->ExceptionInformation[2] % ARM_MAX_BREAKPOINTS : 0;
         c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
         memset(c->Bvr, 0, sizeof(c->Bvr));
         memset(c->Bcr, 0, sizeof(c->Bcr));
         memset(c->Wvr, 0, sizeof(c->Wvr));
         memset(c->Wcr, 0, sizeof(c->Wcr));
-        c->Bvr[0] = (DWORD)er->ExceptionInformation[0];
-        c->Bcr[0] = (DWORD)er->ExceptionInformation[1];
+        c->Bvr[slot] = (DWORD)er->ExceptionInformation[0];
+        c->Bcr[slot] = (DWORD)er->ExceptionInformation[1];
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     if (!t || (c->Pc & ~(DWORD)1) != (DWORD)(t & ~(mg_addr)1)) return EXCEPTION_CONTINUE_SEARCH;
@@ -5923,8 +5928,40 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
             RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 2, args);
         }
         stops += g_bp_hits;
-        snprintf(out + n, size - n, "Thumb, this thread, through an exception's context: the call gave %d, %ld stops, exception %08lx.",
+        snprintf(out + n, size - n, "Thumb, this thread, through an exception's context: the call gave %d, %ld stops, exception %08lx. ",
                  result, (long)g_bp_hits, (unsigned long)g_bp_code);
+        n += strlen(out + n);
+    }
+    if (n < size) {
+        /*
+         * Which of the context's slots stop the thread, each one alone, as the last try: the processor has as many as it has
+         * (a Snapdragon 820's Kryo six; what a Snapdragon 800's Krait gives Windows is what this finds out),
+         * and the loader gives at most BP_MAX of them a library's sites (arm/mg_patch.c). One the processor lacks may still
+         * read back as it was set.
+         */
+        ULONG_PTR one[3];
+        char list[48];
+        size_t used = 0;
+        int k;
+        list[0] = 0;
+        for (k = 0; k < ARM_MAX_BREAKPOINTS; k++) {
+            g_bp_hits = 0;
+            g_bp_target = at;
+            one[0] = at;
+            one[1] = bp_control(at, true);
+            one[2] = (ULONG_PTR)k;
+            RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
+            result = thumb(1);
+            g_bp_target = 0;
+            if (!g_bp_hits) {
+                one[1] = 0;
+                RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
+            } else if (used + 4 < sizeof(list)) {
+                used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
+            }
+        }
+        snprintf(out + n, size - n, "The slots that stop a thread: %s (of %d in the context; the loader uses %d).", used ? list : "none",
+                 (int)ARM_MAX_BREAKPOINTS, (int)BP_MAX);
     }
     RemoveVectoredExceptionHandler(handler);
     /* (The page is kept: a thread that did not end may still be in it.) */
@@ -5932,48 +5969,61 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
 }
 
 /*
- * The check mg_breakpoints_stop makes once, the first time a library to be left as the file has it loads: the
- * probe's third try -- a Thumb function of this layer's given a breakpoint on the calling thread through an exception's
- * context, called, the breakpoint taken off -- and said in the log. Where the thread is not stopped, such a library is
- * patched as any other (arm/mg_patch.c): its system calls the core's traps, which the core answers, where at a
- * breakpoint that does not stop them they went to Windows.
+ * The check mg_breakpoints_stop makes once, the first time a library to be left as the file has it loads, said in the log:
+ * each of the slots the loader gives sites (BP_MAX) tried alone, as the probe's last try does -- a Thumb function of this
+ * layer's given a breakpoint in that slot on the calling thread through an exception's context, called, the breakpoint
+ * taken off. How many slots, from the first, stop the thread: the loader gives sites those alone (mg_breakpoint_add; the
+ * list fills the slots in order, bp_fill). None: such a library's sites that would take one are patched (arm/mg_patch.c,
+ * watch_segment), which the core answers, where at a breakpoint that does not stop them a system call went to Windows.
  */
-static bool bp_check(void)
+static LONG bp_check(void)
 {
     int (*volatile thumb)(int) = bp_thumb;
     mg_addr at = (mg_addr)(DWORD_PTR)bp_thumb & ~(mg_addr)1;
-    ULONG_PTR args[2];
+    ULONG_PTR args[3];
     PVOID handler = AddVectoredExceptionHandler(1, bp_handler);
-    LONG hits;
-    DWORD code;
-    int result;
+    LONG lead = 0, k;
+    DWORD code = 0;
+    char list[48];
+    size_t used = 0;
+    bool gap = false;
     if (!handler) {
         mg_warn("host: hardware breakpoints not tried (no exception handler): taken to work");
-        return true;
+        return BP_MAX;
     }
-    g_bp_hits = 0;
-    g_bp_code = 0;
-    g_bp_target = at;
-    args[0] = at;
-    args[1] = bp_control(at, true);
-    RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 2, args);
-    result = thumb(1);
-    g_bp_target = 0;
-    hits = g_bp_hits;
-    code = g_bp_code;
-    if (!hits) {
-        args[1] = 0;
-        RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 2, args);
+    list[0] = 0;
+    for (k = 0; k < BP_MAX; k++) {
+        int result;
+        g_bp_hits = 0;
+        g_bp_code = 0;
+        g_bp_target = at;
+        args[0] = at;
+        args[1] = bp_control(at, true);
+        args[2] = (ULONG_PTR)k;
+        RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, args);
+        result = thumb(1);
+        g_bp_target = 0;
+        if (!g_bp_hits || result != 4242) {
+            args[1] = 0;
+            RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, args);
+            gap = true;
+            continue;
+        }
+        if (!code) code = g_bp_code;
+        if (!gap) lead++;
+        if (used + 4 < sizeof(list)) used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
     }
     RemoveVectoredExceptionHandler(handler);
-    if (hits && result == 4242) {
-        mg_info("host: a hardware breakpoint stops a thread here (exception %08lx): libraries that sum their own code are left as "
-                "the file has them", (unsigned long)code);
-        return true;
+    if (lead) {
+        mg_info("host: a hardware breakpoint stops a thread here (exception %08lx) in slots %s of %d: libraries that sum their own "
+                "code are left as the file has them, %ld sites given breakpoints at most", (unsigned long)code, list, (int)BP_MAX,
+                (long)lead);
+        return lead;
     }
-    mg_warn("host: a hardware breakpoint does not stop a thread here (the call gave %d, %ld stops): libraries that sum their own "
-            "code are patched as any other, their system calls the core's traps", result, (long)hits);
-    return false;
+    mg_warn("host: a hardware breakpoint does not stop a thread here (in none of the first %d slots%s%s): libraries that sum "
+            "their own code have their system calls and the thread-pointer reads that would take one patched as in any other "
+            "library", (int)BP_MAX, used ? "; it does in " : "", list);
+    return 0;
 }
 #else
 bool mg_host_probe_breakpoints(char *out, size_t size)

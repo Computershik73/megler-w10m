@@ -9,6 +9,7 @@
 
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
+#include "shell/Relaunch.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
@@ -293,6 +294,95 @@ int askUser(const std::string& title, const std::string& message, const std::vec
 std::wstring meglerFamilyName() { return appPackage::meglerFamilyName(); }
 
 void openMegler(const std::wstring& what) { openIn(meglerFamilyName(), appPackage::linkScheme() + L":" + what, nullptr); }
+
+namespace {
+
+/// What startAgain waits for: the UI thread's answer.
+struct Again {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    std::string why;
+};
+
+void againDone(const std::shared_ptr<Again>& a, std::string why) {
+    std::lock_guard<std::mutex> lock(a->mutex);
+    a->why = std::move(why);
+    a->done = true;
+    a->cv.notify_all();
+}
+
+fire_and_forget againOnUi(std::shared_ptr<Again> a, std::string package) {
+    using winrt::Windows::ApplicationModel::Core::AppRestartFailureReason;
+    using winrt::Windows::ApplicationModel::Core::CoreApplication;
+    std::string why;
+    // Windows' own restart of the package, a PC's (Windows 10 1709 on): the process ends, and Windows starts the package anew,
+    // with these arguments for its launch (App.cpp, OnLaunched).
+    bool can = false;
+    try {
+        can = winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(L"Windows.ApplicationModel.Core.CoreApplication", L"RequestRestartAsync");
+    } catch (const hresult_error&) {
+    }
+    if (can) {
+        try {
+            const std::wstring arguments = appPackage::isSingleApp() ? std::wstring(L"megler-restart") : L"megler-restart:" + widen(package);
+            const AppRestartFailureReason r = co_await CoreApplication::RequestRestartAsync(arguments);
+            if (r == AppRestartFailureReason::RestartPending) {
+                shellLog::write("system: Windows restarts the package once this process has ended (RequestRestartAsync)");
+                againDone(a, std::string());
+                co_return;
+            }
+            why = format("Windows refused to restart the package (RequestRestartAsync: %s)", r == AppRestartFailureReason::NotInForeground ? "not in the foreground"
+                                                                                        : r == AppRestartFailureReason::InvalidUser ? "an invalid user"
+                                                                                                                                    : "another reason");
+        } catch (const hresult_error& e) {
+            why = format("Windows could not restart the package (RequestRestartAsync, 0x%08X)", unsigned(e.code().value));
+        }
+    } else {
+        why = "this Windows restarts no package (RequestRestartAsync came with Windows 10 1709)";
+    }
+    shellLog::write("system: " + why);
+    // Megler's own package, for an app's own: it starts the app again once this process has let go of its file.
+    if (!appPackage::isSingleApp()) {
+        againDone(a, why + "; Megler runs one app each time it is opened, and has nothing to start it again with");
+        co_return;
+    }
+    if (!relaunch::hold(appPackage::sharedFolder(), package)) {
+        againDone(a, why + format("; the file that tells Megler when this process has ended could not be made (error %lu)", GetLastError()));
+        co_return;
+    }
+    bool ok = false;
+    try {
+        LauncherOptions options;
+        options.TargetApplicationPackageFamilyName(meglerFamilyName());
+        ok = co_await Launcher::LaunchUriAsync(Uri(appPackage::linkScheme() + L":relaunch?package=" + escaped(package)), options);
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: Megler could not be opened to start the app again (0x%08X)", unsigned(e.code().value)));
+    }
+    if (ok) shellLog::write("system: Megler starts the app again once this process has ended (megler:relaunch)");
+    againDone(a, ok ? std::string() : why + "; and Megler could not be opened to start it again");
+}
+
+} // namespace
+
+std::string startAgain(const std::string& package) {
+    CoreDispatcher d{nullptr};
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        d = gDispatcher;
+    }
+    if (!d) return "there is no window to ask Windows from";
+    auto a = std::make_shared<Again>();
+    if (d.HasThreadAccess()) {
+        // (On the UI thread nothing can be waited for: asked, and the process may end before the answer.)
+        againOnUi(a, package);
+        return std::string();
+    }
+    d.RunAsync(CoreDispatcherPriority::High, [a, package] { againOnUi(a, package); });
+    std::unique_lock<std::mutex> lock(a->mutex);
+    if (!a->cv.wait_for(lock, std::chrono::seconds(5), [&a] { return a->done; })) return "no answer within five seconds";
+    return a->why;
+}
 
 std::wstring appFamilyName(const std::string& package) {
     char identity[64];

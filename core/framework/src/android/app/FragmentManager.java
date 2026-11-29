@@ -217,7 +217,7 @@ public class FragmentManager {
         int containerId = f.mContainerId;
         ViewGroup container = containerId != 0 ? (ViewGroup) mActivity.findViewById(containerId) : null;
         f.mContainer = container;
-        View v = f.onCreateView(mActivity.getLayoutInflater(), container, saved);
+        View v = f.onCreateView(f.performGetLayoutInflater(saved), container, saved);
         f.mView = v;
         if (v != null) {
             if (container != null && v.getParent() == null) container.addView(v);
@@ -254,7 +254,7 @@ public class FragmentManager {
         mAdded.add(f);
         f.onAttach((Context) mActivity); f.onAttach(mActivity);
         f.onCreate(null);
-        View v = f.onCreateView(mActivity.getLayoutInflater(), parent instanceof ViewGroup ? (ViewGroup) parent : null, null);
+        View v = f.onCreateView(f.performGetLayoutInflater(null), parent instanceof ViewGroup ? (ViewGroup) parent : null, null);
         if (v == null) throw new IllegalStateException("Fragment " + cls + " did not create a view.");
         if (id != 0) v.setId(id);
         if (tag != null && v.getTag() == null) v.setTag(tag);

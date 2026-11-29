@@ -350,6 +350,27 @@ shared folder as its storage, as an app's own package does. What it copied
 stays in LocalState. From then on the handover of an app's data (below) takes
 the private files alone: its part of the storage is the app's already.
 
+**An app that restarts its own process** (ProcessPhoenix's way: Viber at every
+start of 0.1.0.758; docs/JAVA.md, "Jobs, and an app's other processes"). Its
+process ends with an activity still to come, and the core asks for the app to be
+started again (`megler_restart_asked`). A process cannot start its own package
+again while it is alive -- Windows hands the activation to the running one -- so
+the ending process asks (`player/SystemHost.cpp`, `startAgain`, from the
+session's on_exit): Windows' own restart of the package
+(`CoreApplication.RequestRestartAsync`, Windows 10 1709 on: a PC's, the launch's
+arguments `megler-restart`, or `megler-restart:<package>` for an app of Megler's
+own library), else, on Windows 10 Mobile, Megler's own package with
+`megler:relaunch?package=` (`ui/AppShell.cpp`, `openLink`): Megler waits until the
+ending process has let go of a file of the shared folder it holds unshared,
+`relaunch\<package>` (`shell/Relaunch.h`; Windows closes it as the process goes,
+20 s at most), and starts the app's package again (`megler:run`), which takes
+what the core wrote and starts those activities. The ending process keeps its
+extended execution session and ends at once once on_exit has returned, its exit
+handlers not run, so that it is not suspended in the background holding that
+file. Megler's own screen is in front for that moment. Where neither can be
+had (Megler running a library app itself on a phone), the end panel says the
+app could not be started again.
+
 ### What has to be there first
 
 Two things are asked for before anything else (the owner's wish, 2026-11-02):

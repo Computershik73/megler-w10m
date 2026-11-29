@@ -225,6 +225,14 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         copySystemDlls();
         ensureContent();
         activate();
+        /*
+         * Restarted by Windows for an app that ended to be started again (megler_restart_asked; player/SystemHost.h, startAgain):
+         * an app's own package opens its app as at any start; Megler's own is told which app of its library it ran.
+         */
+        const std::wstring arguments = std::wstring(args.Arguments());
+        if (arguments.rfind(L"megler-restart", 0) == 0) shellLog::write("app: restarted by Windows for the app that ended to be started again");
+        if (arguments.rfind(L"megler-restart:", 0) == 0 && shell_ && !appPackage::isSingleApp())
+            shell_->openLink(winrt::Windows::Foundation::Uri(appPackage::linkScheme() + L":run?package=" + arguments.substr(15)));
         // A newer Megler copied to the phone's Pictures\Megler: installed by Windows's deployment engine.
         appPackage::installCopiedUpdate();
     }

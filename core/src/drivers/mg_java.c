@@ -1477,6 +1477,9 @@ N(Native_requestedActivity)
     c->ret.l = mg_dvm_new_string(name);
 }
 
+/* restartAsked(activity): the app's own process ends with activities still to come (megler.Restarts): megler_restart_asked. */
+N(Native_restartAsked) { mg_run_restart_asked(c->args[0].l ? text_of(c->args[0].l) : NULL); }
+
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
 {
@@ -2055,6 +2058,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "installApk", NULL, Native_installApk },
     { "megler/Native", "launchApp", NULL, Native_launchApp },
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
+    { "megler/Native", "restartAsked", NULL, Native_restartAsked },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },

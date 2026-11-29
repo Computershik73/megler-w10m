@@ -411,6 +411,8 @@ static mg_svc_site *record_svc_site(mg_lib *lib, u8 *at, bool thumb)
     site->pc = (mg_addr)at | (thumb ? 1u : 0u);
     site->watched = false;
     site->tp_reg = -1;
+    site->use = 0;
+    site->use_offset = 0;
     site->next = lib->svc_sites;
     lib->svc_sites = site;
     return site;
@@ -618,9 +620,42 @@ bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
     mg_svc_site *site;
     if (!lib) return false;
     for (site = lib->svc_sites; site; site = site->next) {
-        if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg < 0) continue;
+        if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg < 0 || !site->watched) continue;
         *reg = site->tp_reg;
         *target = (pc + 4) | (site->pc & 1);
+        return true;
+    }
+    return false;
+}
+
+static volatile i32 g_tp_at_use;       /* sites answered at their use, in any library (none: no fault is looked at) */
+static volatile i32 g_tp_use_faults;
+
+bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *regs, mg_addr *resume)
+{
+    mg_lib *lib;
+    mg_svc_site *site;
+    if (!g_tp_at_use || !regs) return false;
+    /* (Cheap first, as every access fault comes here once such a site is known: a number under 64 KB plus or minus 4 KB.) */
+    if ((u32)address >= 0x11000u && (u32)address < 0xFFFFF000u) return false;
+    lib = mg_ld_lib_of((const void *)pc);
+    if (!lib) return false;
+    for (site = lib->svc_sites; site; site = site->next) {
+        u32 v, near;
+        if (!site->use || (site->use & ~(mg_addr)1) != pc || ((site->use & 1) != 0) != thumb) continue;
+        /* What the host's register gave, a processor's number, is no address of anything: the access touched it plus the
+           offset (or within a few bytes, an unaligned one's page said), in the first 64 KB, which Windows never maps. */
+        v = (u32)regs[site->tp_reg];
+        near = (u32)address - (v + (u32)site->use_offset) + 8u;
+        if (v >= 0x10000u || near >= 16u) return false;
+        regs[site->tp_reg] = (mg_addr)mg_guest_tp_get();
+        *resume = site->use;
+        if (mg_atomic_add(&g_tp_use_faults, 1) == 1) {
+            /* (mg_atomic_add gives the new value.) */
+            mg_info("ld: %s: a thread-pointer read left as the file has it was answered at its value's first use, +0x%x (each such use "
+                    "is a fault, the access made again with the guest's thread pointer)",
+                    lib->name, (unsigned)(pc - (mg_addr)lib->base));
+        }
         return true;
     }
     return false;
@@ -873,6 +908,16 @@ void mg_patch_code_forget(const u8 *p, size_t size)
  * them is patched as in any other library, and said. A sigreturn's svc is neither: a handler returns to this layer here,
  * never through its restorer. Where the host has no breakpoints (qemu's Linux), such a library is patched as any other.
  * The flag pristine-<library> makes another library so.
+ *
+ * Six were too few for TikTok Lite 47.8.2's libmetasec_ov.so (1291976 bytes, unpacked by Zoin from libtiktok.so): five
+ * thread-pointer reads, its vfork's svc and its syscall() stub's (+0xe9fbc, 13 words, the svc at +0xe9fdc). The reads
+ * took the first five and the vfork the sixth, and the stub's svc was patched; the function at +0xe9ef4, called before
+ * ten of the stub's 66 callers, sums those 13 words from 0x20210523 and wants 0x8106df74 (the file's bytes give it, the
+ * trap 0x8b03dd84), else calls +0xf0770, which puts 0x2b in sp and jumps to 0x8000 in ARM state: the app's log stopped
+ * in its System.load, with no report (0.1.0.758 on a Lumia 930). So the system calls are given breakpoints first, and a
+ * read whose value is only the base of a load or a store a few instructions on takes none (mg_patch_pristine_sites, "at
+ * its use", below): three of metasec's five, which leaves it four breakpoints, and the process two for another such
+ * library (DroidGuard's, which loads beside it).
  */
 bool mg_patch_lib_pristine(const mg_lib *lib)
 {
@@ -924,49 +969,215 @@ static bool a_svc_sigreturn(const u8 *seg, size_t i)
     return a == 0xE3A07077u || a == 0xE3A070ADu;
 }
 
-static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
+/*
+ * A thread-pointer read "at its use". Windows keeps a processor's number in TPIDRURO (0 to 3 on the phones; docs/STATUS.md),
+ * so a read left as it is gives that, and code that then takes the register as the base of a load or a store, with an
+ * immediate offset, touches the first 64 KB, which Windows never maps: an access fault, at that instruction, before
+ * anything has used the value. There the fault handler (mg_core.c) puts the guest's thread pointer in the register and has
+ * the thread make the access again (mg_patch_tp_use_fault) -- what the read and the access would have done on Android,
+ * with no breakpoint and no byte changed. A read qualifies when that use comes within four instructions in straight-line
+ * code and nothing between reads the register or writes it: what is between may be loads and stores of other registers
+ * only, any other instruction (a branch, an IT, arithmetic, a move) and a read whose value goes elsewhere (returned, as
+ * `mrc; bx lr` does, compared, stored) needs a breakpoint. ARM: an unconditional LDR, STR, LDRB or STRB with a 12-bit
+ * offset, not written back. Thumb: the 16-bit forms with a 5-bit offset (the SP- and PC-relative ones and those with a
+ * register offset between, when they leave it alone), the 32-bit ones with a 12-bit offset; none in an IT block.
+ * metasec 47.8.2's three: +0xbc6d8 (Thumb, mrc r0; ldr r0, [r0, #28]), +0xbc9ec (Thumb, mrc r1; ldr r0, [r0, #8];
+ * ldr r1, [r1, #28]), both ART's Thread* where the API level is 30, and its vfork's +0xe9b34 (ARM, mrc r3; ldr r3,
+ * [r3, #4]); its two `mrc r0; bx lr` helpers (+0x83674, +0xeb374), whose callers compare the thread's slot with
+ * pthread_self, keep breakpoints.
+ */
+enum { TP_USE_LOOK = 4 };
+
+/* What the Thumb instruction at seg + j (n its size) does with `reg`: 1 a load or a store with it as its base and the
+   immediate *offset, 0 a load or a store of other registers, -1 anything else. */
+static int t_tp_step(const u8 *seg, size_t size, size_t j, int reg, size_t *n, i32 *offset)
 {
-    u32 svc = 0, tp = 0, patched = 0;
-    bool trap;
+    u16 h = mg_rd16(seg + j), s;
+    int rn, rt;
+    *n = 2;
+    if ((h & 0xFF00) == 0xBF00 && (h & 0xF)) return -1;            /* IT */
+    if (is_t32_first(h)) {
+        if (j + 4 > size) return -1;
+        s = mg_rd16(seg + j + 2);
+        *n = 4;
+        /* STRB/LDRB/STRH/LDRH/STR/LDR.W and LDRSB/LDRSH with a 12-bit offset (Rn 15: a literal's, added) */
+        if (!(((h & 0xFF80) == 0xF880 && ((h >> 4) & 7) <= 5) || (h & 0xFFD0) == 0xF990)) return -1;
+        rn = h & 15;
+        rt = s >> 12;
+        if (rt == 15) return -1;
+        if (rn == reg) {
+            *offset = (i32)(s & 0xFFF);
+            return 1;
+        }
+        return rt == reg ? -1 : 0;
+    }
+    if (h >= 0x6000 && h < 0x9000) {
+        /* STR/LDR, STRB/LDRB, STRH/LDRH with a 5-bit offset: in words, bytes, halfwords */
+        u32 imm = (h >> 6) & 31;
+        rn = (h >> 3) & 7;
+        rt = h & 7;
+        if (rn == reg) {
+            *offset = (i32)(h < 0x7000 ? imm * 4 : h < 0x8000 ? imm : imm * 2);
+            return 1;
+        }
+        return rt == reg ? -1 : 0;
+    }
+    if ((h & 0xF000) == 0x9000 || (h & 0xF800) == 0x4800) return ((h >> 8) & 7) == reg ? -1 : 0;     /* SP-relative; literal */
+    if ((h & 0xF000) == 0x5000) return ((h >> 6) & 7) == reg || ((h >> 3) & 7) == reg || (h & 7) == reg ? -1 : 0;
+    return -1;
+}
+
+/* The same for an ARM word. */
+static int a_tp_step(u32 w, int reg, i32 *offset)
+{
+    int rn = (int)((w >> 16) & 15), rt = (int)((w >> 12) & 15);
+    if ((w >> 28) != 0xEu || (w & 0x0E000000u) != 0x04000000u || rt == 15) return -1;
+    if (rn == 15) return rt == reg ? -1 : 0;
+    if (!(w & (1u << 24)) || (w & (1u << 21))) return rn == reg || rt == reg ? -1 : 0;      /* post-indexed, written back */
+    if (rn == reg) {
+        *offset = (w & (1u << 23)) ? (i32)(w & 0xFFF) : -(i32)(w & 0xFFF);
+        return 1;
+    }
+    return rt == reg ? -1 : 0;
+}
+
+/* Whether the read at seg + i (Thumb or ARM) is answered at its use: where that is, in *use, and its offset. */
+static bool tp_use(const u8 *seg, size_t size, size_t i, bool thumb, int reg, size_t *use, i32 *offset)
+{
+    size_t j = i + 4, n = 4;
+    int k;
+    if (thumb) {
+        /* An IT up to three instructions before could make the read conditional, and its use another condition's: any
+           halfword like an IT's in the 14 bytes before it says no (the second half of an instruction too, to be safe). */
+        for (k = 2; k <= 14 && (size_t)k <= i; k += 2) {
+            u16 h = mg_rd16(seg + i - k);
+            if ((h & 0xFF00) == 0xBF00 && (h & 0xF)) return false;
+        }
+    }
+    for (k = 0; k < TP_USE_LOOK && j + (thumb ? 2 : 4) <= size; k++, j += n) {
+        int r = thumb ? t_tp_step(seg, size, j, reg, &n, offset) : a_tp_step(mg_rd32(seg + j), reg, offset);
+        if (r < 0) return false;
+        if (r > 0) {
+            *use = j;
+            return true;
+        }
+    }
+    return false;
+}
+
+u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pristine_site *out, u32 cap)
+{
+    u32 n = 0;
     size_t i;
-    int reg;
+    int pass, reg;
+    for (i = 2; i + 2 <= size; i += 2) {
+        if (mg_rd16(seg + i) != 0xDF00 || !t_svc_numbered(seg, i) || !in_code(lib, seg + i, 2) || t_svc_sigreturn(seg, i)) continue;
+        if (n < cap) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].at = (u32)i;
+            out[n].thumb = out[n].svc = true;
+            out[n].reg = -1;
+        }
+        n++;
+    }
+    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+        if (mg_rd32(seg + i) != 0xEF000000u || !in_code(lib, seg + i, 4) || a_svc_sigreturn(seg, i)) continue;
+        if (n < cap) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].at = (u32)i;
+            out[n].svc = true;
+            out[n].reg = -1;
+        }
+        n++;
+    }
+    /* The reads whose value goes elsewhere, then those answered at their use. */
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i + 4 <= size; i += 2) {
+            const u8 *at = seg + i;
+            bool thumb = is_t32_tp_read(at, &reg), at_use;
+            size_t use = 0;
+            i32 offset = 0;
+            if (!thumb && ((i & 3) || !is_a32_tp_read(at, &reg))) continue;
+            if (!in_code(lib, at, 4)) continue;
+            at_use = tp_use(seg, size, i, thumb, reg, &use, &offset);
+            if (at_use == (pass == 1)) {
+                if (n < cap) {
+                    memset(&out[n], 0, sizeof(out[n]));
+                    out[n].at = (u32)i;
+                    out[n].thumb = thumb;
+                    out[n].reg = (i8)reg;
+                    out[n].at_use = at_use;
+                    out[n].use = (u32)use;
+                    out[n].offset = offset;
+                }
+                n++;
+            }
+            i += 2;
+        }
+    }
+    return n;
+}
+
+void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr use, i32 offset)
+{
+    mg_svc_site *s = (mg_svc_site *)mg_alloc(sizeof(*s));
+    s->pc = (mg_addr)site | (thumb ? 1u : 0u);
+    s->watched = false;
+    s->tp_reg = (i8)reg;
+    s->use = use;
+    s->use_offset = offset;
+    s->next = lib->svc_sites;
+    lib->svc_sites = s;
+    mg_atomic_add(&g_tp_at_use, 1);
+}
+
+/*
+ * `stops`: whether a hardware breakpoint stops a thread on this host (mg_breakpoints_stop). Where none does, the sites that
+ * would take one -- system calls, reads whose value goes elsewhere -- are patched as in any other library, for at a
+ * breakpoint that does not stop them a system call goes to Windows' own dispatcher and a read gives the processor's
+ * number; what needs none stays as the file has it: the reads answered at their use, the PLT.
+ */
+static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
+{
+    u32 svc = 0, tp = 0, at_use = 0, patched = 0, n, k;
+    mg_pristine_site *sites;
+    bool trap;
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
     trap = g_trap_svc > 0;
-    for (i = 0; i + 4 <= size; i += 2) {
-        u8 *at = seg + i;
-        bool thumb = is_t32_tp_read(at, &reg);
-        if (!thumb && ((i & 3) || !is_a32_tp_read(at, &reg))) continue;
-        if (!in_code(lib, at, 4)) continue;
-        if (watch_site(lib, at, thumb, reg)) {
-            tp++;
-        } else if (patch_tp_read(lib, at, thumb, reg)) {
+    n = mg_patch_pristine_sites(lib, seg, size, NULL, 0);
+    sites = (mg_pristine_site *)mg_alloc((n ? n : 1) * sizeof(*sites));
+    mg_patch_pristine_sites(lib, seg, size, sites, n);
+    /* System calls first, then the reads that need breakpoints; those answered at their use take none. */
+    for (k = 0; k < n; k++) {
+        const mg_pristine_site *s = &sites[k];
+        u8 *at = seg + s->at;
+        if (s->at_use) {
+            mg_patch_record_tp_at_use(lib, at, s->thumb, s->reg, (mg_addr)(seg + s->use) | (s->thumb ? 1u : 0u), s->offset);
+            at_use++;
+        } else if (stops && watch_site(lib, at, s->thumb, s->svc ? -1 : s->reg)) {
+            if (s->svc) svc++;
+            else tp++;
+        } else if (s->svc) {
+            patch_svc_site(lib, at, s->thumb, trap);
+            patched++;
+        } else if (patch_tp_read(lib, at, s->thumb, s->reg)) {
             lib->stats.tp_reads++;
             patched++;
         } else {
             lib->stats.tp_reads_failed++;
         }
-        i += 2;
     }
-    for (i = 2; i + 2 <= size; i += 2) {
-        if (mg_rd16(seg + i) != 0xDF00 || !t_svc_numbered(seg, i) || !in_code(lib, seg + i, 2) || t_svc_sigreturn(seg, i)) continue;
-        if (watch_site(lib, seg + i, true, -1)) {
-            svc++;
-        } else {
-            patch_svc_site(lib, seg + i, true, trap);
-            patched++;
-        }
-    }
-    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
-        if (mg_rd32(seg + i) != 0xEF000000u || !in_code(lib, seg + i, 4) || a_svc_sigreturn(seg, i)) continue;
-        if (watch_site(lib, seg + i, false, -1)) {
-            svc++;
-        } else {
-            patch_svc_site(lib, seg + i, false, trap);
-            patched++;
-        }
+    free(sites);
+    if (!stops) {
+        mg_warn("ld: %s sums its own code, but no hardware breakpoint stops a thread here: its %u system calls and thread-pointer "
+                "reads that would take one are patched as in any other library (if it sums them, it ends the process), %u "
+                "thread-pointer reads are answered at their value's first use, and the rest, its PLT too, is as the file has it",
+                lib->name, (unsigned)patched, (unsigned)at_use);
+        return;
     }
     mg_info("ld: %s is left as the file has it, as it sums its own code: %u system calls and %u thread-pointer reads stop at "
-            "hardware breakpoints (%d of the process's)", lib->name, (unsigned)svc, (unsigned)tp, mg_breakpoint_count());
+            "hardware breakpoints (%d of the process's), %u thread-pointer reads are answered at their value's first use",
+            lib->name, (unsigned)svc, (unsigned)tp, mg_breakpoint_count(), (unsigned)at_use);
     if (patched)
         mg_warn("ld: %s: %u more patched as in any other library, past the hardware breakpoints the phone has: if it sums them, "
                 "it ends the process", lib->name, (unsigned)patched);
@@ -984,20 +1195,22 @@ u32 mg_patch_env(const mg_lib *lib)
 }
 
 /*
- * Whether `lib` is left as the file has it, its sites at hardware breakpoints: one to be (mg_patch_lib_pristine), where
- * the host has them and one has been seen to stop a thread (mg_breakpoints_stop, tried the first time). Where none
- * stops, its system calls went to Windows' dispatcher, which answered them with a status of its own (DroidGuard's
- * exit_group came back on a Lumia 930): such a library is patched as any other then.
+ * Whether `lib` is left as the file has it where it can be: one to be (mg_patch_lib_pristine) on a host with hardware
+ * breakpoints. Its sites take breakpoints there where one has been seen to stop a thread (mg_breakpoints_stop, tried the
+ * first time such a library loads); where none stops -- its system calls went to Windows' dispatcher, which answered them
+ * with a status of its own, and DroidGuard's exit_group came back on a Lumia 930 -- those sites are patched, and what
+ * needs no breakpoint stays as the file has it (watch_segment). Either way its private copy is patched after relocation
+ * (ld/mg_ld_text.c).
  */
 bool mg_patch_lib_watched(const mg_lib *lib)
 {
-    return mg_breakpoints_available() && mg_patch_lib_pristine(lib) && mg_breakpoints_stop();
+    return mg_breakpoints_available() && mg_patch_lib_pristine(lib);
 }
 
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
     if (mg_patch_lib_watched(lib)) {
-        watch_segment(lib, seg, size);
+        watch_segment(lib, seg, size, mg_breakpoints_stop());
         return;
     }
     patch_plt(lib, seg, size);

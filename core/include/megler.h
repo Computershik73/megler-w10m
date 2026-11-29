@@ -2518,6 +2518,18 @@ MEGLER_API void megler_stop(void);
  */
 MEGLER_API void megler_start_activity(const char *activity_class);
 /*
+ * Whether the app that has ended asked to be started again: its own process ended (Runtime.exit, System.exit,
+ * Process.killProcess of its pid) with activities still to come, or with one of another of its processes on the screen --
+ * ProcessPhoenix's way of restarting an app, its activity of ":phoenix" started and the main process ended. On Android that
+ * activity's process is started anew; here the shell starts the app again, a new process of its own (Megler runs one app
+ * in a process), and the core starts it with those activities and their intents, which it has written into the shared
+ * folder (megler.Restarts), in place of its launcher activity. Ask it in on_exit, before the process ends: the core ends
+ * the process when on_exit returns from an app's exit -- at once for such an app, its exit handlers not run, as a killed
+ * process runs none, the next process waiting for this one to be gone. An app's next start more than a minute later starts
+ * as from its launcher. Any thread.
+ */
+MEGLER_API bool megler_restart_asked(void);
+/*
  * Clears an app's data, as Android's "Clear storage" does, when the app next starts: before anything of it is open, its
  * private folder (/data/data/<package>) and its own Android/data folder in the shared storage go; its Android/obb stays, as
  * on Android. Asking is a file named after the package in the folder clear-data of the shared storage (megler_init's

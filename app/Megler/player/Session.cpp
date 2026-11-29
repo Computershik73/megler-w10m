@@ -245,6 +245,19 @@ megler_gfx_host gfxCallbacks() {
 void onExit(void*, int status, const char* reason) {
     const std::string why = reason ? reason : "";
     shellLog::write(format("session: the app has ended, status %d%s%s", status, why.empty() ? "" : ": ", why.c_str()));
+    /*
+     * To be started again: its process ended with activities still to come (megler_restart_asked; ProcessPhoenix's way, Viber's
+     * at every start of 0.1.0.758), which the core has written down for its next start. This process is about to end -- the
+     * core ends it as this returns -- and cannot start its own package again: Windows, or Megler's own package, is asked to
+     * (systemHost::startAgain, which waits for its answer).
+     */
+    const bool again = megler_restart_asked();
+    std::string notAgain;
+    if (again) {
+        shellLog::write("session: the app ends to be started again, a new process, for the activities its process ended with");
+        notAgain = systemHost::startAgain(systemHost::runningPackage());
+        shellLog::write(notAgain.empty() ? std::string("session: the app is to be started again") : "session: the app cannot be started again: " + notAgain);
+    }
     NfcHost::shared().sessionRunning(false);
     // Out to the file now: an app that ends itself with exit() (System.exit) ends the process right after this, sooner
     // than the log's 200 ms, and its last lines were lost -- ACBridge's log stopped at "EXPORT ICONS START", and its
@@ -258,10 +271,14 @@ void onExit(void*, int status, const char* reason) {
         gSnapshot.state = State::exited;
         gSnapshot.exitStatus = status;
         gSnapshot.reason = why;
+        gSnapshot.restart = again;
+        gSnapshot.restartFailed = notAgain;
         audio = gAudio;
     }
-    // (Nothing to run on minimized any more: Keeps Running's session goes, keepRunning.)
-    keepRunningEnd("the app has ended");
+    // (Nothing to run on minimized any more: Keeps Running's session goes, keepRunning. Not for an app that is to be started
+    // again: this process, in the background now, ends at once, and suspended first it would hold on to what tells Megler it
+    // has ended: shell/Relaunch.h.)
+    if (!again) keepRunningEnd("the app has ended");
     // The app's sound output is let go of at once: an app that has ended plays nothing, and an output Windows takes for
     // playing kept Megler from being suspended. YouTube, ended, on an Elite x3: the player was given silence for five
     // hours, and the battery went from 90% to 1% (0.1.0.695).
