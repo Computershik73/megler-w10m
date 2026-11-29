@@ -377,6 +377,9 @@ typedef struct pend {
 static pend g_pend[PENDING];
 static int g_npend;
 static u32 g_round_waiting, g_round_idle, g_round_stops;
+/* Rounds this window, and of them those while instructions were watched (g_dvm.slow: a trace, a step limit, the runtime's
+   profile or its count of instructions -- nothing compiled runs then, and bytecode is all interpreted). */
+static u32 g_rounds, g_rounds_watched;
 static u64 g_round_stopped_ns;
 
 static void pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kernel)
@@ -482,6 +485,8 @@ static void sample_round(void)
     g_npend = 0;
     g_round_waiting = g_round_idle = g_round_stops = 0;
     g_round_stopped_ns = 0;
+    g_rounds++;
+    if (g_dvm.slow) g_rounds_watched++;
     mg_thread_each(round_one, NULL);
     for (i = 0; i < g_npend; i++) {
         pend *p = &g_pend[i];
@@ -612,9 +617,10 @@ static void say_methods(int top, int explain)
         n = methods_top(g_meth, METHODS, all, 0, top, slots);
         methods_text(text, sizeof(text) - 300, g_meth, slots, n, all, 0);
         mg_info("cpu: bytecode, %u samples: interpreted %.0f%% (%.0f with the method's code there), compiled %.0f%%; the JIT %u methods "
-                "compiled, %u refused, compiling %.0f ms (the longest %.1f); interpreted most: %s",
+                "compiled, %u refused, compiling %.0f ms (the longest %.1f); instructions watched %.0f%% of the time (nothing compiled runs "
+                "then); interpreted most: %s",
                 (unsigned)all, share(interp, all), share(coded, all), share(compiled, all), (unsigned)j.methods, (unsigned)j.refused,
-                (double)j.compile_ns / 1e6, (double)j.compile_longest_ns / 1e6, text[0] ? text : "-");
+                (double)j.compile_ns / 1e6, (double)j.compile_longest_ns / 1e6, share(g_rounds_watched, g_rounds), text[0] ? text : "-");
         /* Why the JIT leaves the first of them interpreted: a line each. */
         for (k = 0; k < n && k < explain; k++) {
             const meth_count *c = &g_meth[slots[k]];
@@ -628,6 +634,7 @@ static void say_methods(int top, int explain)
         if (n) mg_info("cpu: compiled most: %s", text);
     }
     memset(g_meth, 0, sizeof(g_meth));
+    g_rounds = g_rounds_watched = 0;
 }
 
 static void say_modules(void)
