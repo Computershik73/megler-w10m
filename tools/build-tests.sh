@@ -299,8 +299,8 @@ EOF
       # The folder is copied into WSL's own disk: the Windows drive is slow from there, and ICU maps 24 MB of it.
       MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "mkdir -p $WB/android-root && cp -ru '$WROOT/build/android9/root/.' $WB/android-root/ && rm -rf $WB/scratch && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests '$WROOT/build/guest/armeabi-v7a' $WB/scratch --dvm-android $WB/android-root \$([ -f $WB/mg.apk ] && echo --dvm-apk $WB/mg.apk) ${EXTRA[*]:-} 2>&1" || STATUS=1
     fi
-    # Bundles of split APKs, unpacked as the shell unpacks them.
-    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "rm -rf $WB/scratch-bundles && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles' 2>&1; STATUS=\$?; rm -rf $WB/scratch-bundles; exit \$STATUS" || STATUS=1
+    # Bundles of split APKs, unpacked as the shell unpacks them. (wsl.exe -e, as the Unity game's below: its exit status kept.)
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -e bash -c "rm -rf $WB/scratch-bundles && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles' 2>&1; STATUS=\$?; rm -rf $WB/scratch-bundles; exit \$STATUS" || STATUS=1
     # The Unity "game" through the Unity driver (an app runs once in a process: a process of its own). (wsl.exe -e: with --
     # WSL's own shell runs the line first and expands $? and $STATUS there, and the run's failure is lost.)
     echo "the Unity test game (build/guest/armeabi-v7a/unity-test.apk), through megler_run"
