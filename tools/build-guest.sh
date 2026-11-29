@@ -38,6 +38,8 @@
 #   libt_go.so         one of Go's by its build ID note: a goroutine's stack in its heap given back with madvise by
 #                      number, and the reservations Go's runtime makes for its heap as it starts (t_go.c); on x86, whose
 #                      own system calls (int 0x80) are not led out to the core, only the reservations are tried
+#   libt_sealed.so     x86_64 and x86 only: code it unpacks as it runs, two pages of its .text enciphered in the file and
+#                      deciphered in place, as a protection's loader does (t_sealed.c)
 #   libt_sqlite.so     SQLite as an app carries it (Signal's SQLCipher, Telegram's): the amalgamation of build/sqlite with
 #                      its own unix VFS over the layer's file calls, and a driver of it (t_sqlite.c). The one library
 #                      here the NDK builds, against bionic's own headers as an app's is: where there is no NDK it is not
@@ -144,6 +146,11 @@ fi
 # Code and read-only data of many pages, which copies in two scopes share and whose pages are filled as they are touched
 # (ld/mg_ld_text.c): a call through 96 functions a page each, 128 KB of read-only data, patched sites far into its code.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_text.so -o "$(w "$OUT/libt_text.so")" "$(w "$SRC/t_text.c")" "${SYS[@]}"
+if [ "$ABI" = x86_64 ] || [ "$ABI" = x86 ]; then
+  # Code the library unpacks as it runs (x86/mg_patch_x86.c): two pages of its .text enciphered in the file, deciphered in
+  # place between two mprotects, and a read of the stack guard written into anonymous memory (t_sealed.c).
+  "$CLANG" "${COMMON[@]}" -fno-stack-protector -Wl,--hash-style=both -Wl,-soname,libt_sealed.so -o "$(w "$OUT/libt_sealed.so")" "$(w "$SRC/t_sealed.c")" "${SYS[@]}"
+fi
 # Imports nothing provides, which the loader names as it loads them: a few, and more than its line has room for.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_unres.so -o "$(w "$OUT/libt_unres.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DMANY -Wl,-soname,libt_unres_many.so -o "$(w "$OUT/libt_unres_many.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"

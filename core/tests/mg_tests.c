@@ -7762,6 +7762,65 @@ static void test_unresolved_imports(void)
     mg_log_set_sink(g_unres_before, g_unres_before_user);
 }
 
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+/*
+ * Code a library unpacks as it runs (x86/mg_patch_x86.c; libt_sealed.so, guest/t_sealed.c), as Clash of Clans' protection
+ * does its game's: its two enciphered pages left as the file has them when it is loaded -- no site read out of their
+ * noise, the decoys there whole -- and walked once the library has deciphered them in place and made them executable
+ * again, so that the stack guard, the thread pointer and getpid by number come out as Android gives them. And a read of
+ * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows x64
+ * (mg_patch_tp_fault); on Linux %fs is glibc's and under WOW64 x86's %gs has a base of its own, and it reads either without
+ * a fault, so that part runs on Windows x64 alone.
+ */
+static void test_unpacked_code(const char *libdir)
+{
+    char *path = mg_sprintf("%s/libt_sealed.so", libdir);
+    mg_stat stat;
+    mg_lib *lib;
+    mg_ld_stats st, was;
+    void **tp;
+    long out[3] = { 0, 0, 0 };
+    say("guest library: libt_sealed.so's code, enciphered in its file and unpacked as it runs");
+    if (!mg_path_stat(path, &stat, NULL)) {
+        say("  (no libt_sealed.so in %s: tools/build-guest.sh makes it)", libdir);
+        free(path);
+        return;
+    }
+    free(path);
+    lib = mg_ld_load("libt_sealed.so");
+    CHECK(lib != NULL);
+    if (!lib) return;
+    CHECK(mg_ld_init(lib));
+    mg_ld_get_stats(lib, &st);
+    CHECK_INT(st.packed_pages, 2);
+    CHECK_INT(st.unpacked_pages, 0);
+    CHECK_INT(st.svc_sites, 0);
+    CHECK_INT(st.tp_reads_failed, 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_sealed_intact")(), 0);
+    was = st;
+    CHECK_INT(FN(lib, int (*)(void), "t_sealed_open")(), 0);
+    mg_ld_get_stats(lib, &st);
+    CHECK_INT(st.unpacked_pages, 2);
+    CHECK_INT(st.tp_reads - was.tp_reads, 2);
+    CHECK_INT(st.tp_late, 0);
+#if MG_ARCH_X86_64
+    CHECK_INT(st.svc_sites - was.svc_sites, 1);
+#endif
+    tp = (void **)mg_guest_tp_get();
+    CHECK(FN(lib, long (*)(void), "t_sealed_guard")() == (long)tp[5]);
+    CHECK(FN(lib, void *(*)(void), "t_sealed_self")() == (void *)tp);
+    CHECK_INT(FN(lib, int (*)(void), "t_sealed_pid")(), FN(lib, int (*)(void), "t_sealed_libc_pid")());
+#if MG_HOST_WINDOWS && MG_ARCH_X86_64
+    CHECK_INT(FN(lib, int (*)(long *), "t_sealed_written")(out), 0);
+    CHECK(out[0] == (long)tp[5] && out[1] == (long)tp[5]);
+#else
+    (void)out;
+    say("  (the stack guard's read written into anonymous memory is Windows x64's alone: it reads glibc's %%fs on Linux, and"
+        " WOW64's %%gs on x86, without a fault)");
+#endif
+}
+#endif
+
 #if !MG_ARCH_ARM32
 /*
  * C++ exceptions thrown in one library and caught in another through libc.so's unwinder (bionic/mg_unwind.c): libt_cxx.so
@@ -8506,6 +8565,9 @@ static void test_guest(const char *libdir, const char *scratch)
     test_unresolved_imports();
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
+#endif
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+    test_unpacked_code(libdir);
 #endif
 #if MG_ARCH_ARM32
     test_small_pc_report(basic, "Thumb-2");

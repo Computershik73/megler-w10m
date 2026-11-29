@@ -132,6 +132,12 @@ struct mg_lib {
     mg_addr (*data)[2];
     int ndata;
     /*
+     * x86_64, x86: its code's pages, a bit each by address from base, whose bytes were as even as enciphered ones when it
+     * was loaded (x86/mg_patch_x86.c: code it unpacks as it runs, not walked then); a bit is cleared as the page is walked
+     * once the app has written it and made it executable again (mg_patch_unpacked). NULL where it has none.
+     */
+    u8 *packed;
+    /*
      * Its code and read-only data shared with its copies in other scopes, and filled as it is touched (mg_ld_text.c): the
      * text it maps [tlo, thi) of its image from (by address from base), NULL for a private copy as before; the host
      * allocations its addresses are then made of; per page of that span, whether the loader gave it its access in this
@@ -188,6 +194,10 @@ u8 *mg_island_alloc(mg_lib *lib, mg_addr near_addr, size_t size, size_t reach);
 
 /* arm/mg_patch.c: everything done to one executable segment before it is made executable. */
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size);
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+/* x86/mg_patch_x86.c: the library's packed pages among [p, p + size), written by the app and being made executable, walked now. */
+void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
+#endif
 #if MG_ARCH_ARM32
 /* A defined function of this ELF alone. Does not run an IFUNC resolver. */
 bool mg_ld_exports_function(const mg_lib *lib, const char *name);

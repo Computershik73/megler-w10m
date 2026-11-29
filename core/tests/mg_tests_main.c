@@ -140,6 +140,8 @@
 
 #include "../include/megler.h"
 #include "../src/apk/mg_apk.h"
+#include "../src/bionic/mg_bionic.h"
+#include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_java.h"
 #include "../src/dvm/mg_dvm_internal.h"
 #include "../src/host/mg_host.h"
@@ -219,7 +221,32 @@ static int load_mode(int argc, char **argv)
 {
     int i, bad = 0;
     mg_lib *last = NULL;
-    if (!mg_core_init()) return 1;
+    /* MG_TESTS_LOAD_DATA=DIR: the data folder, whose flags/ the core reads (trace-live, trace-syscalls...). */
+    if (getenv("MG_TESTS_LOAD_DATA")) {
+        megler_config config;
+        memset(&config, 0, sizeof(config));
+        config.data_dir = getenv("MG_TESTS_LOAD_DATA");
+        config.package_dir = config.data_dir;
+        if (!megler_init(&config)) return 1;
+    } else if (!mg_core_init()) {
+        return 1;
+    }
+    /*
+     * MG_TESTS_LOAD_APK=FILE (with MG_TESTS_LOAD_DATA): the app's APK, /data/app/<package>-1/base.apk, as maps shows it --
+     * what a protection's loader reads of its own app (its signature, its code) as it unpacks the library; the package
+     * MG_TESTS_LOAD_PACKAGE's, its data folder and shared storage in the data folder's app/ and storage/.
+     */
+    if (getenv("MG_TESTS_LOAD_APK") && getenv("MG_TESTS_LOAD_DATA")) {
+        const char *package = getenv("MG_TESTS_LOAD_PACKAGE") ? getenv("MG_TESTS_LOAD_PACKAGE") : "com.example.app";
+        char *internal = mg_sprintf("%s/app", getenv("MG_TESTS_LOAD_DATA")), *external = mg_sprintf("%s/storage", getenv("MG_TESTS_LOAD_DATA"));
+        char *guest = mg_sprintf("/data/app/%s-1/base.apk", package);
+        mg_path_mkdirs(external);
+        mg_fs_configure(package, internal, external);
+        mg_fs_mount(guest, getenv("MG_TESTS_LOAD_APK"));
+        free(internal);
+        free(external);
+        free(guest);
+    }
     mg_ld_set_verbosity(2);
     mg_ld_add_search_dir(argv[2]);
     for (i = 3; i < argc; i++) {

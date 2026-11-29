@@ -151,6 +151,26 @@ before the code is made executable:
   to rip is given the displacement that reaches the same place from the
   piece. A syscall with no such place around it (a jump into it, a jump or a
   return on both sides) is left and said.
+- **Code a library unpacks as it runs** (x86_64 and x86): a protection's
+  loader may keep a library's code enciphered in its file and decipher it in
+  place from an init function of its own outside the sections the file names
+  -- Clash of Clans' libsupercell_clashofclans.so, whose .text (4.6 MB) is
+  enciphered whole, its one init function and JNI_OnLoad in the 140 KB past
+  it. Walked at load, that noise gave 6605 "accesses of the segment" and 25
+  "system calls", 20 of which became jumps written into the enciphered bytes.
+  A page of the code whose bytes are as even as enciphered ones (chi-square
+  against 256 equally likely values under 512: random pages about 255,
+  compiled code above 1000) is left at load and marked packed, and walked as
+  the rest was once the app has written it and makes it executable again
+  (mprotect; or an mmap over it), each site rewritten or led out then, the
+  island writable for the while. What no walk saw -- code outside the
+  sections, code written into memory of the app's own -- reads the slots as
+  the file has them, and on Windows, whose `%fs` has base 0 for a 64-bit
+  thread, `mov %fs:0x28, %rax` faults at 0x28: the fault handler rewrites
+  that instruction where it is, as the walk would have, and the thread runs
+  it again (`mg_patch_tp_fault`). x86's `mov %gs:0x14, %eax` does not fault
+  under WOW64 (its `%gs` has a base of its own there) and reads what is
+  there: on x86 only the walks answer it.
 - **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` becomes
   `ldr xN, [x18, #0x1480+8*slot]` (x18 is the TEB, and Android's compilers
   leave it alone since Android 10 -- not Android 9's: below, "ARM64's system
@@ -842,3 +862,23 @@ folder the package's access.
    ARM64's keeps them on its frame. Go's runtime, whose signals' handlers do
    make such calls, has its preemption's signal dropped here (tgkill by
    number does nothing), which keeps it from happening there so far.
+9. **Code unpacked on ARM and ARM64**: only x86's patcher leaves enciphered
+   pages at load and walks them once they are unpacked. Clash of Clans'
+   armeabi-v7a and arm64-v8a libsupercell_clashofclans.so are packed the
+   same way (a .text section of noise, the init function past it), so the
+   32-bit ARM and ARM64 patchers still read that noise at load and never see
+   the deciphered code's thread-pointer reads.
+10. **What Clash of Clans' protection reads of the process** (its
+   libsupercell_clashofclans.so, x86_64, under `mg_tests --load` with its APK
+   as base.apk): from its init function it looks up execl, syscall, prctl,
+   eventfd, dlopen, dl_iterate_phdr, fork, inotify_init, dladdr,
+   inotify_add_watch, __system_property_get and killpg by dlsym, reads
+   /proc/self/maps line by line (`%lx-%*x %*s %*x %*s %*d %255s`), and ends
+   itself with exit(101) when maps has no /system/lib64/libc.so: the system's
+   libraries are the core's shims here, in no mapping of that name. With a
+   libc.so line over the core's code (tried, not kept) it goes on to fopen
+   /system/lib64/libc.so -- not there under the test, a placeholder of text
+   in the Android root -- and ends with exit(102), still before it deciphers
+   its code. Android's answer would be a libc.so in maps whose file holds
+   what is mapped there; the shims, the system image the linker's list shows
+   (ld/mg_ld_debug.c) and such a file are not made to agree yet.
