@@ -16,6 +16,9 @@
 // And an <animated-rotate> is Android's AnimatedRotateDrawable (android/graphics/drawable/AnimatedRotateDrawable.java says
 // what it does), where the original knew no such element and made it a transparent ColorDrawable: an app that casts it to
 // Animatable to start it, as Apple Music does its download icon's, ended with a ClassCastException.
+// And a <drawable class="..."> is inflated by the class's own inflate, with the element's attributes, as Android's
+// DrawableInflater makes it; the original made the class's object and skipped the element, so a custom drawable named so
+// never saw its attributes (one named by its tag was inflated already), and one without the attribute was null.
 // Everything else is the original's, unchanged.
 //
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
@@ -359,11 +362,13 @@ public final class ResInflate {
             return new AdaptiveIconDrawable(background, foreground, monochrome);
         }
         case "drawable": {
-            // <drawable class="..."> or a custom tag
+            // Megler: <drawable class="...">, the class's drawable inflated by its own inflate, as Android's DrawableInflater
+            // makes it (see the top of the file)
             String cls = set.getAttributeValue(null, "class");
-            skip(p);
-            if (cls != null) return (Drawable) Class.forName(cls).newInstance();
-            return null;
+            if (cls == null) throw new android.view.InflateException("<drawable> tag must specify class attribute");
+            Drawable d = (Drawable) Class.forName(cls).newInstance();
+            d.inflate(r, p, set, t);
+            return d;
         }
         default:
             if (name.indexOf('.') > 0) {

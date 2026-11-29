@@ -8560,6 +8560,13 @@ on a looper thread of its own and takes it back with `next()`.
   `animated-image`, which needs an animated image's frames that Megler's
   `ImageDecoder` does not decode: it is still the transparent drawable, said
   in the log.
+- `megler/ResInflate.java`, a case: a `<drawable class="...">` is the class's
+  drawable inflated by its own `inflate` with the element's attributes, as
+  Android's `DrawableInflater` makes it (and one without the attribute is
+  `InflateException`). The inflater made the object and skipped the element,
+  so a drawable named so never saw its attributes; one named by its tag (a
+  class's name as the element) was inflated already. The data app's step
+  "drawable-class".
 - `android/text/TextLine.java`, added: Android's hidden `TextLine`, its cache
   of three lines (`private static final TextLine[] sCached`) and the
   `obtain` and `recycle` that keep lines there, for the apps that reach into

@@ -51,6 +51,26 @@ public class Main extends Activity {
         text.setText(lines);
     }
 
+    /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
+    public static class XmlDot extends android.graphics.drawable.Drawable {
+        int color, inflated;
+        @Override public void inflate(android.content.res.Resources r, org.xmlpull.v1.XmlPullParser p, android.util.AttributeSet attrs,
+                                      android.content.res.Resources.Theme t) {
+            android.content.res.TypedArray a = r.obtainAttributes(attrs, new int[] { android.R.attr.color });
+            color = a.getColor(0, 0);
+            a.recycle();
+            inflated++;
+        }
+        @Override public void draw(android.graphics.Canvas c) {
+            android.graphics.Paint paint = new android.graphics.Paint();
+            paint.setColor(color);
+            c.drawRect(getBounds(), paint);
+        }
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(android.graphics.ColorFilter f) {}
+        @Override public int getOpacity() { return android.graphics.PixelFormat.OPAQUE; }
+    }
+
     static class Notes extends SQLiteOpenHelper {
         int created, upgraded;
 
@@ -9608,6 +9628,26 @@ public class Main extends Activity {
             boolean fresh = next != null && next != line;
             detail = "shaped=" + shaped + " kept=" + kept + " fresh=" + fresh;
             return shaped && kept && fresh;
+        });
+        // A <drawable class="..."> is the class's drawable inflated by its own inflate with the element's attributes, as
+        // Android's DrawableInflater makes it: the inflater made the object and skipped the element, so the drawable never
+        // saw its attributes. Checked, with res/drawable/class_layers.xml: the first layer is the app's XmlDot, inflated
+        // once with the element's colour, which it draws; and the layer after it is read too.
+        step("drawable-class", () -> {
+            android.graphics.drawable.Drawable d = getResources().getDrawable(R.drawable.class_layers, null);
+            android.graphics.drawable.LayerDrawable l = d instanceof android.graphics.drawable.LayerDrawable ? (android.graphics.drawable.LayerDrawable) d : null;
+            android.graphics.drawable.Drawable dot = l != null ? l.findDrawableByLayerId(R.id.class_dot) : null;
+            int layers = l != null ? l.getNumberOfLayers() : -1, pixel = 0;
+            boolean inflated = dot instanceof XmlDot && ((XmlDot) dot).inflated == 1 && ((XmlDot) dot).color == 0xff0080ff;
+            if (dot != null) {
+                android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888);
+                dot.setBounds(0, 0, 8, 8);
+                dot.draw(new android.graphics.Canvas(bm));
+                pixel = bm.getPixel(4, 4);
+            }
+            detail = "the layer " + (dot == null ? "none" : dot.getClass().getName()) + ", inflated=" + inflated + " (drawn "
+                + Integer.toHexString(pixel) + "), " + layers + " layers";
+            return inflated && pixel == 0xff0080ff && layers == 2;
         });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
