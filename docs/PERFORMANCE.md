@@ -1,0 +1,299 @@
+# Where an app's processor time goes
+
+The first of four steps the owner chose for the Java side's speed: measure where the CPU goes; then keep compiled code
+between runs, improve the JIT, and give the heap a compacting collector. This file is the first step: how Megler measures
+an app's processor time (`core/src/run/mg_cpu.c`), what the numbers are for the apps that run here, and a ranked list of
+what would pay most, for the JIT's and the collector's work. No comparison with a real Android device: Megler alone.
+
+## How it is measured
+
+**The processor's profile** runs in every app (`mg_cpu_start`, from `mg_run.c`), every thread of the process the layer
+started (`mg_thread_each`: the app's Java threads, its native threads, the runtime's and the core's own). Every 25 ms each
+thread is looked at:
+
+- A thread in one of the layer's waits -- `mg_futex_wait`, `mg_cond_wait`, `mg_sleep_ns`, `mg_thread_join`, a lock
+  another thread holds -- is waiting (`mg_thread_waiting`: the host keeps the depth of the waits a thread is in, a store at
+  each). Every wait of the core's and of an app's (bionic's futexes, conditions, sleeps, the descriptors' waits, Object.wait,
+  the main loop's) goes through those.
+- A thread that has not run at all since it was last looked at (`mg_thread_cycles`: QueryThreadCycleTime on Windows, the
+  thread's clock on POSIX) is stalled somewhere else -- a wait inside Windows' or a driver's code, a page read in -- and not
+  counted either.
+- A thread of the runtime's says what it does itself, in a byte of its own (`mg_dvm_thread.doing`), which it writes at each
+  change and the profile reads without stopping it: bytecode interpreted (`interpret`) or compiled (`mg_dvm_jit_run`), and
+  then which method (`mg_dvm_thread.running`, read before and after the byte, again until the two agree: a thread calling
+  small methods changes both all the time); a call compiled code makes the general way (`mg_dvm_jit_invoke`); class
+  loading (finding, loading, linking, resolving, initialising: the C of it -- a static initialiser's bytecode is bytecode);
+  DEX files opened and viewed; allocating; JNI (a native method's call made); the collector; the JIT compiling; the shell's
+  drawing (every call of `megler_gfx_host`).
+- Any other thread -- a Java thread in a native method or outside Java, a native thread -- is stopped on Windows for as long
+  as reading its pc takes (`mg_thread_suspend`, no lock taken meanwhile) and put to the code that pc is in: compiled code
+  (the JIT's pages, `mg_dvm_jit_holds`); a library of the app's, of the platform's (libcore's, the WebView's Chromium) or of a
+  service (Google Play services'); Megler's own code (the core, bionic, the host layer -- on the phone also the shell, all
+  of them `Megler.exe`); graphics (ANGLE, Mesa, Direct3D, DXGI, Direct2D, DirectWrite, the GPU drivers' user-mode parts);
+  Windows' other DLLs; no module (code a library makes, V8's); or, where Windows says the thread was stopped in a system
+  call (x64 and ARM64; not asked on ARM32), the kernel. On the POSIX test hosts (qemu) a thread is stopped by a signal it may
+  hold back, so none is: a native method is put to its binding (the core's C or a library's), any other native code is
+  "not seen here".
+
+Every 20 s each thread's times are read (`mg_thread_cpu_parts`: GetThreadTimes' user and kernel): its user time is shared
+among what its samples found, in their proportions; its kernel time is Windows'; a thread whose time no sample caught is
+"not sampled"; a thread that ended says its last time as it goes (the host's leave hook); the process's time beyond the
+threads followed is "other threads" -- the shell's UI thread and compositor, the graphics driver's and the system pool's
+threads, and the few threads the layer did not start. Everything is said as a share of the process's time.
+
+**The JIT's coverage.** For the bytecode sampled most, interpreted and compiled, the line says why the JIT leaves the
+first interpreted methods (`mg_dvm_jit_explain`): not compiled yet (its jumps back and calls so far, of 1000); refused
+(too large, or no loop compiled whole and its start handing back within four instructions); compiled but entered at none
+of the loops it runs, or not at its start; and the instructions it hands back, by opcode, from a walk of its bytecode as
+the JIT would compile it now. The JIT also counts its compiles and their time.
+
+**The start.** At the first frame drawn, the steps of the start and when each came: the runtime started on libcore, the
+framework's and the app's DEX files registered, the framework's natives registered, `AppRunner.run`, the Application's
+making, its `onCreate` and its return, the first activity launched, the first frame's layout and draw
+(`megler.Native.startStep`, the frame meter); the main thread's processor time from `AppRunner.run`; the same split of the
+process's time to the first frame; and class loading, DEX files, the collector and the JIT timed exactly on the runtime's
+threads (`mg_dvm_doing_totals`: two readings of the clock at each change into or out of those).
+
+### The lines
+
+Each well under the log's 1024 bytes a line. From Temple Run 2 under qemu-arm with the flag cpu-profile (its threads are not
+stopped there, so it has no line of the code they were stopped in; that one is from desktop x64):
+
+```
+cpu: 10.0 s, the process 1.74 of 16 cores (11%): bytecode 12.4% (interpreted 5.9, compiled 6.5), runtime 8.6% (general
+calls 0.5, classes 3.5, DEX 2.7, allocating 1.4, JNI 0.5), collector 1.7%, JIT 0.4%, libraries 57.1% (app 32.3, platform
+24.8, services 0.0), Megler 10.7%, drawing 0.0%, graphics 0.0%, Windows 0.0% (user 0.0, kernel 0.0), no module 0.0%, not
+seen 8.2%, not sampled 0.4%, other threads 0.2%, profile 0.4%; 3704 samples, 0 in the kernel, 77759 waiting, 173 stalled;
+the profile's thread 0.76% of a core, threads stopped 0.000% of the time (0 stops)
+cpu: bytecode, 517 samples: interpreted 46% (15 with the method's code there), compiled 54%; the JIT 327 methods compiled, 0
+refused, compiling 76 ms (the longest 3.1); instructions watched 0% of the time (nothing compiled runs then); interpreted
+most: 3.3% java/util/jar/Attributes.read, 2.1% java/util/jar/Manifest.parseName, ...
+cpu: interpreted 3.3% java/util/jar/Attributes.read, 94% of it with its code there: compiled, entered at 2 of its 2 loops and
+at its start; 14 instructions handed back: const-string x8, throw x5, move-exception x1
+cpu: interpreted 2.1% java/util/jar/Manifest.parseName, 9% of it with its code there: not compiled yet: 836 of 1000 jumps
+back and calls
+cpu: compiled most: 1.4% java/util/HashMap.putVal, 1.4% java/io/ByteArrayOutputStream.write, ...
+cpu: code the threads were stopped in, 38 samples: megler-core.so 74%, ntdll.dll 21%, mg_tests.exe 5%  (Settings, desktop x64)
+cpu: startup: the first frame 6.12 s after the session began, the steps at (s) the runtime 0.28, DEX files 0.74, natives
+1.27, AppRunner.run 1.27, the Application 1.71, onCreate 3.92, onCreate returned 3.92, the first activity 3.92, layout 6.09,
+draw 6.10; the main thread busy 4.55 s from AppRunner.run; timed on the runtime's threads: class loading 1.40 s, DEX files
+0.50 s, the collector 0.17 s, the JIT 0.08 s; 4052 classes linked, 3166 initialised, 325 methods compiled
+cpu: startup's time, the process 11.47 s of processor time to the first frame: <the same split as a window's>
+cpu: the whole run, 157.4 s, the process 1.21 of 16 cores (8%): <the same split>; ...
+```
+
+What each part is. **bytecode**: a thread of the runtime's in the interpreter or in compiled code. **runtime**: the
+runtime's own C -- **general calls** (calls compiled code makes through `mg_dvm_jit_invoke`), **classes** (finding, loading,
+linking, resolving, initialising), **DEX** (DEX files read, viewed, checked), **allocating**, **JNI** (a native method's call
+made, around the method itself). **collector**: a thread of the runtime's collecting, and the collector's own threads.
+**JIT**: compiling. **libraries**: guest code -- the **app**'s own, the **platform**'s (libcore's natives, the WebView's
+Chromium), **services**' (Google Play services', a service's scope). **Megler**: the core, bionic and the host layer (on the
+phone also the shell, all one `Megler.exe`; the test program `mg_tests.exe`). **drawing**: the shell's drawing called by a
+Java thread. **graphics**: ANGLE, Mesa, Direct3D, DXGI, Direct2D, DirectWrite and the GPU drivers' own code. **Windows**:
+its other DLLs' **user** code, and the followed threads' **kernel** time. **no module**: code in no module and not compiled
+by Megler's JIT (V8's). **not seen**: native code outside Java where no thread is stopped (the POSIX test hosts). **not
+sampled**: a thread's time no sample caught. **other threads**: the process's time beyond the threads followed. **profile**:
+the sampler's own thread. "waiting" and "stalled" count the looks that found a thread in a wait of the layer's and one that
+had not run since the last look.
+
+`tools/cpu-report.py` turns logs (a `megler.log`, a folder of them, a Save All Logs ZIP, a test suite's output) into a
+table per app: the shares, the startup, the methods interpreted most with why, the native modules; `--json` for the
+numbers. A log from before the profile gets what its older lines say (the collector's pauses, the JIT's count, `hot:`, the
+frame meter).
+
+**The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
+methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
+<interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
+<count>"), which `tools/profile-names.py` names by function. **The flag `no-cpu`** (`MEGLER_CPU=off`) leaves the profile off.
+
+## Numbers under qemu-arm (relative only)
+
+qemu-arm runs the phone's own Thumb-2 build of the core and the JIT's Thumb-2 code, but at its own speed (some ten to
+twenty times slower than an Elite x3, and unevenly: guest native code, the interpreter and compiled code are not slowed
+alike), and no thread is stopped there, so native code is put to its JNI binding's library and code outside Java to "not
+seen". The shares are what to read, not the seconds. The dense profile (`MEGLER_CPU=dense`), `mg_tests --java app`, 720 x
+1280 at 320 dpi, Megler's own stand-in for the shell's drawing:
+
+| | AOSP Settings 9, start | TikTok Lite 47.8.2, start (4.5 s, then a fault of its own) | Temple Run 2 1.99.0, 157 s |
+|---|---|---|---|
+| the process | 1.62 s to the first frame | 1.41 cores | 1.21 cores |
+| bytecode | 29.9% (interpreted 14.3, compiled 15.6) | 15.8% (7.1, 8.7) | 7.2% (1.4, 5.8) |
+| the runtime | 29.1% (classes 15.4, DEX 5.8, general calls 4.2, allocating 3.1, JNI 0.6) | 30.6% (DEX 17.5, classes 8.7, general calls 1.8, allocating 1.8, JNI 0.8) | 2.7% |
+| the collector | 3.6% | 1.2% | 0.4% |
+| the JIT compiling | 0.6% | 0.6% | 0.1% |
+| libraries | 6.4% (the platform's) | 36.6% (the app's 22.3, the platform's 14.3) | 82.9% (the app's 80.3: Unity, IL2CPP, FMOD) |
+| Megler's own | 7.1% | 3.2% | 3.9% |
+| not seen (native code outside Java) | 20.8% | 10.4% | 1.7% |
+
+Settings' start: the first frame 1.89 s after the session began; the runtime on libcore at 0.32 s, the DEX files
+registered at 0.75, `AppRunner.run` at 0.82, the Application at 1.53, the first activity at 1.56, its first layout at 1.83;
+class loading 0.28 s and DEX files 0.30 s as timed, 1481 classes linked, 1048 initialised. Temple Run 2's: the first frame
+at 6.12 s, its Application's making 1.71 to 3.92 (Firebase's providers among it), 4052 classes linked, class loading
+1.40 s; libcore's own libraries are 37.7% of its 11.5 s of processor time to the first frame, and its bytecode then is
+`java.util.jar`'s -- `Attributes.read`, `Manifest.parseName`, `ManifestDigester.<init>`, `SignatureFileVerifier` -- the
+APK's signature files parsed and its entries digested as a `JarFile` that verifies reads them (who opens the 116 MB APK so,
+and whether Android's runtime would, is not looked at here). Once it plays, its Java is mostly compiled: `StringBuilder.
+append`, `Character.isWhitespace` and `Base64.decode` are 40% of the bytecode's samples, all compiled.
+
+Of the bytecode sampled interpreted, a third ran with its method's compiled code there (Settings 10 of the 49% interpreted,
+TikTok Lite 15 of 45, Temple Run 15 of 46 in its first window and 8 of 19 over its 157 s): the rest is warming up -- methods
+short of their 1000 jumps back and calls (`Manifest.parseName` 836, `Hashtable.containsKey` 926, `MessageQueue.next` 955),
+and static initialisers, run once (`BufferedInputStream.read()` stayed at 478 of its 1000 for all of Temple Run's 157 s
+while sampled interpreted: see below). What runs interpreted beside its code, and why the JIT says it does:
+
+| method | interpreted, % of the app's bytecode | with its code there | why |
+|---|---|---|---|
+| `android/view/Choreographer.doFrame` | 1.0% over the run, 6.8 to 10.5% of the windows while Temple Run plays | 100% | has handlers (throw x5, move-exception x5): no call enters it at its start, though all 6 loops are |
+| `java/nio/DirectByteBuffer.get([BII)` | 5.3 to 11.1% of those windows | 100% | no loops, entered at its start: called from native code |
+| `org/fmod/FMODAudioDevice.run` (Temple Run's audio thread) | 0.9%, 4.5 to 14.3% of the windows | 75-100% | entered at 0 of its 1 loops: const-string x2 handed back |
+| `android/os/MessageQueue.next` | 0.6% | 100% | entered at 2 of its 3 loops: move-exception x3, const-string x2, throw x2 |
+| `java/util/jar/Attributes.read` | 0.6% | 94% | handlers; const-string x8, throw x5, move-exception x1 |
+| `android/content/res/ResTable$StringPool.get` (TikTok Lite) | 5.2% | 91% | entered at its start and both loops, nothing handed back by the walk: its `new String` |
+| `java/util/concurrent/ConcurrentHashMap.get`, `java/lang/CaseMapper.toLowerCase`, `java/util/HashMap.hash` | 1-2% each | 75-100% | likewise |
+
+These runs were before abdde45f, when the sampler read a thread's method and what it was doing at two moments: a short
+method called many times a millisecond could be counted as compiled, or as interpreted beside code, when the thread had
+just left it (`BufferedInputStream.read`: 13 samples interpreted "with its code there" and 9 compiled, though it never had
+any). The methods in the table run long enough for that to matter little; the shares of small ones are less sure.
+
+## Numbers on desktop x64 (this PC's own processor)
+
+The core's ELF and Windows' host as the desktop package has them (`tools/build-desktop.sh x64 tests`), Android's libcore
+with its x86_64 natives, on a 16-thread Ryzen. The test apps and Settings are light here: their whole runs used 0.01 to
+0.11 of a core, and the first frames came 0.12 to 0.20 s after the session began. AOSP Settings, started and three of its
+pages opened and closed by taps, 92 s, the flag cpu-profile:
+
+- **The start**, 0.20 s to the first frame: the runtime on libcore at 0.05 s, the DEX files at 0.08, `AppRunner.run` at
+  0.09, the Application at 0.15, the first activity at 0.16, its layout at 0.19; 1578 classes linked, 1109 initialised,
+  146 methods compiled; class loading 0.04 s as timed. Of the process's 0.20 s of processor time to it, the kernel was
+  54% (files mapped and read, pages touched), bytecode 19% (half interpreted), class loading 8%, DEX files 3%.
+- **The whole run**: bytecode 13.4% (interpreted 4.5, compiled 8.9), general calls 7.3%, JNI 5.7%, Megler's own code 32.9%,
+  Windows 18.5% (the kernel 17.4), the profile's own thread 10.5% -- of a process that used 1% of one core. Once it is up,
+  Settings' Java is its main loop: `MessageQueue.next` 51% of the bytecode's samples compiled and 16.5% interpreted (2 of
+  its 3 loops entered: const-string x2, throw x2, move-exception x3 handed back), `Looper.deliverInput`, `Object.wait`.
+- The data app (684 checks, 42 s): the platform's libraries 17.4% (conscrypt's and libcore's), the collector 6.1%, the
+  kernel 29.1%.
+
+The hello and demos tests turn the runtime's count of instructions on while they measure a press or a scroll
+(`mg_dvm_count_instructions`): every thread then runs in the watched loop, nothing compiled, and those windows' bytecode is
+interpreted whatever the JIT made. The bytecode line says it ("instructions watched 41% of the time" for hello).
+
+## What the profile costs
+
+| | its thread | threads stopped |
+|---|---|---|
+| qemu-arm, every 25 ms | 0.11 to 0.25% of a core (emulated, so above a phone's) | none: no thread is stopped there |
+| qemu-arm, every 5 ms (cpu-profile) | 0.44 to 0.83% of a core | none |
+| desktop x64, every 25 ms | 0.00 to 0.11% of a core (GetThreadTimes counts by the clock's tick) | 0.010 to 0.035% of the time: 74 to 229 stops in 28 to 92 s, some 40 us each |
+| desktop x64, every 5 ms | 0.15% of a core | 0.094% (1936 stops in 92 s, 45 us each) |
+
+And the demos app on desktop x64 three times with the profile off and three with it on, alternating: the frames' work 9.2,
+8.8 and 9.6 ms off against 8.8, 10.2 and 10.0 on; the first dialog up 472, 453 and 489 ms after the finger off against 463,
+489 and 478 on -- the difference inside the spread of either. Beside the sampler, what every thread pays all the time is a
+byte stored where the runtime's thread changes what it does (into and out of the interpreter, compiled code, a native
+method, an allocation: two stores), two readings of the clock only where class loading, a DEX file, the collector or the
+JIT begin or end, and the host's count of the waits a thread is in (an increment and a decrement around each wait, and a
+lock tried before it is waited for). None of it was measured against the code before it with the benchmark (its own spread
+is 5 to 10%, docs/JIT.md). A phone's figures come with its logs: the window lines say the sampler's share of a core and
+the stops each time.
+
+## What would pay most
+
+For **the JIT** (`jit`'s step 3), the most first. Each is from the bytecode lines above; the phone's logs will say how much
+each is there.
+
+1. **A method with handlers never enters its compiled code at its start.** The interpreter's call tries the start entry
+   only for a method without handlers (mg_dvm_interp.c, `if (!target->ntries)`), so does the general way, and compiled
+   code calls such a method the general way always (`compile_insn`'s `known && ... ref->ntries`): it runs interpreted from
+   its start to its first loop's jump back, and all of it when it has no loop or returns before one. `Choreographer.doFrame`
+   -- every frame of every app -- was 7 to 10% of Temple Run's bytecode while it played, all interpreted though compiled
+   with all 6 of its loops entered; `MessageQueue.enqueue` (a `synchronized` block's handler), `Hashtable.put`,
+   `Attributes.read`, `ManifestDigester.<init>` likewise. Enter at the start and hand the frame back where an exception
+   is to be caught (the interpreter's loop decides about the handler from that pc).
+2. **const-string is an exit when the string was not resolved by the time the method was compiled** (`compile_insn`:
+   `d->scache[idx]` NULL), and a loop holding one is never compiled whole, so never entered. Temple Run's audio thread
+   (`org/fmod/FMODAudioDevice.run`: entered at 0 of its 1 loops) runs interpreted for as long as the game runs, 5 to 14%
+   of the bytecode in its windows; `java.util.jar.Attributes.read` hands back 8, `megler.Manifest.parse` 7. Resolve the
+   string at compile time, or make it a call of the runtime's, not an exit.
+3. **An exit on a cold path keeps a loop from being entered at all.** `whole_loops` wants no hand-back between a loop's head
+   and its jump back; a throw or a catch's move-exception inside it is enough: `MessageQueue.next` -- every app's main loop
+   -- enters 2 of its 3 loops (move-exception x3, const-string x2, throw x2), `ManifestDigester.<init>` 2 of 3. Enter such
+   loops; the exit is taken only when the cold path is.
+4. **A call from C never enters compiled code at the callee's start.** `mg_dvm_invoke` -> `interpret` begins at pc 0 in the
+   interpreter's loop, which enters code only at the next jump back. JNI's Call*Method from an app's native code,
+   reflection, the framework's natives calling back and `new String` all go so: `java/nio/DirectByteBuffer.get([BII)`, no
+   loops, compiled and entered at its start, was 5 to 11% of Temple Run's bytecode while it played and all of it
+   interpreted; `StringFactory.newStringFromBytes`, `Arrays.copyOf` likewise. Try the start entry for a fresh frame, as
+   the interpreter's own call does.
+5. **`new String(...)` costs a format, a lookup by name and a call from C each time** (`mg_dvm_string_init`, mg_dvm.c:
+   `mg_sprintf` of the factory's signature, `mg_dvm_find_method` on StringFactory, `mg_dvm_invoke`), and compiled code hands
+   the frame back at `String.<init>` (`mg_dvm_jit_invoke` returns 2), so its caller ends interpreted:
+   `ResTable$StringPool.get`, 5.2% of TikTok Lite's bytecode at its start, was 91% interpreted beside its own code. Keep
+   the factory method per signature, and let compiled code call it.
+6. **Warming up**: two thirds of the bytecode sampled interpreted in these runs had no code yet -- methods short of their
+   1000 jumps back and calls (`Manifest.parseName` 836 and `Hashtable.containsKey` 926 in Temple Run's start,
+   `MessageQueue.next` 955 in Settings'), and static initialisers, run once. `BufferedInputStream.read()` stayed at 478 for
+   all 157 s of Temple Run, 8% of the bytecode in a window late in it: either calls of it that are not counted (it is
+   synchronized; a call compiled code makes of it goes the general way) or the old sampler's mistake -- to be seen again
+   with abdde45f. Code kept between runs (step 2) and a lower threshold for the framework's methods without loops answer
+   the rest.
+7. **Calls the general way**: 1 to 7% of the process's time in these runs (Settings on x64 7.3%), and on the users' phones a
+   quarter of all the calls compiled code made (above). Inline caches for virtual and interface calls, and the general way's
+   own cost.
+
+For **the collector** (`gc`): its share of the process's time was 0.4 to 6% in these runs (6.1% in the data app on x64,
+3.6% of Settings' start under qemu), allocating 0.1 to 3%; the phones' logs have the stops that hurt -- Play Store's 660 ms,
+Viber's 588 -- and a stop's clock that counts a suspension of the app's by Windows (X's 303 s). The heap's size and its
+arenas given back are the "gc:" lines', not this profile's.
+
+For **the start**: class loading and DEX files are the runtime's largest parts of the time to the first frame (Settings
+under qemu 15% and 6%, TikTok Lite's DEX files 17.5%), larger than the JIT (0.1 to 0.6%) and the collector there; on
+desktop x64 the kernel's part of the start (files mapped and read) is the largest. And Temple Run 2 spends a third of its
+start's processor time in libcore's libraries while `java.util.jar` parses and digests its 116 MB APK's signature files
+through a verifying `JarFile` -- worth finding who opens it so.
+
+## What the users' logs of 0.1.0.758 already say
+
+Before the profile, a phone's log had the JIT's count of the calls compiled code makes, the collector's stops and the main
+thread's busiest methods (`tools/cpu-report.py` reads them too). Fifteen apps' logs of 0.1.0.758 from users' phones (a Lumia
+930's Save All Logs among them; `Husk/build/logs-758-1129`):
+
+- **A quarter of compiled code's calls go the general way.** Of the calls compiled code made, 26 to 31% went through
+  `mg_dvm_jit_invoke` (Play Store 26.6 M of 107 M, Reddit 13.0 of 52.7, X 24.6 of 86.9, Google Play services 12.4 of 54.4,
+  Viber 19.1 of 66.7, MyBible 18.3 of 81.0), a third of them first tried the quick way and declined (a null object, a
+  callee not compiled at its start, an interface call the class's cache did not have). Settings and Apple Music, lighter,
+  8 to 13%.
+- **The collector's stops.** Play Store 69 collections and 5.7 s stopped in all, the longest 660 ms (a Lumia 930); Viber
+  52 and 2.5 s, the longest 588 ms; Google Play services' process 2.0 s, 200 ms; TikTok Lite 0.9 s, 327 ms; Reddit 2.0 s in
+  58, never over 63 ms; MyBible 137 ms in 20. One of X's second stops says 303.7 s: the app was suspended by Windows
+  in the middle of it (17:27:16 to 17:32:19, "app: resuming"), and the stop's clock counts that time -- worth telling
+  apart in the "gc:" line.
+- **The main thread** waits most of the time once an app is up (Object.wait 50 to 92% of its samples); what it does
+  besides is spread thin (ResTable$StringPool.get, Class.forName, DexFile.openDexFileNative, the shell's drawing at 1 to
+  5% each). At a start it is the libraries' loading (Apple Music's `Runtime.nativeLoad` 22%, the WebView's
+  `nativeLoadWithRelroFile` 11 to 18%).
+
+## The same table on a phone
+
+The profile is in every package from this one on, nothing to turn on: an app's `megler.log` (and Save All Logs) has its
+lines. For each phone -- the Lumia 950 XL (ARM64, Windows 10 Mobile 15254) now, the HP Elite x3 and the Lumia 650 later:
+
+1. Install the package. For the denser profile set the flag in the app's own package (`python tools/phone-flags.py --app
+   <android package> set cpu-profile`, or over USB a file `cpu-profile` in `Pictures\Megler\diag\<android package>\flags`).
+   Leave it off for a first pass: the normal lines are the cheap ones, and their overhead is what users run with.
+2. Each app from a cold start (Megler's process ended), then used as a user would for **three minutes**: the startup line
+   comes at the first frame, a `cpu:` line every 20 s (every 10 s with the flag), the whole run's when it ends -- end it
+   with Back or the task switcher, not by killing it, so that the last line is said.
+3. The apps, one of each kind: a list-and-text app (Reddit, or Settings for a light one), one built with Compose (X, or
+   Spotify), Play Store (Google Play services' threads beside the app's), a WebView app (Viber's or Apple Music's sign-in
+   screens), and a game (Temple Run 2 in the Java driver, Asphalt 9 or Hollow Knight in the native ones).
+4. Save All Logs, and `python tools/cpu-report.py <the ZIP or its folder>`: the table, the startup table, the methods the
+   JIT leaves interpreted with why, the native modules.
+5. With the flag, `LocalState\cpu-profile.txt` (`tools/phone-get.py`) and `python tools/profile-names.py cpu-profile.txt
+   --lib <the app's library.so>` name the native addresses by function.
+6. For the overhead on that phone, one app twice with the same steps: once with the flag `no-cpu`, once without, and the
+   frame meter's lines (`java: frames`) and the time to the first frame compared; the profile's own lines say its thread's
+   share of a core and how long threads were stopped.
+
+On ARM32 Windows is not asked whether a stopped thread was in the kernel (mg_host_win32.c, ASK_WHERE_STOPPED): a thread
+stopped in a system call there counts as Windows' user time, and the kernel's own share is GetThreadTimes' kernel time.
