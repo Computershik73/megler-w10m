@@ -128,6 +128,8 @@ void mg_fd_fork_inherit(bool on);
    process `slot` had open taken off, it having ended or its fork not made. */
 void mg_fd_fork_pipes(int child);
 void mg_fd_pipes_forget(int slot);
+/* At an exec: the descriptors marked close-on-exec closed. */
+void mg_fd_close_cloexec(void);
 void mg_fd_unlock(void);
 void mg_fd_notify_locked(void);
 /*

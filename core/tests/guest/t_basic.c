@@ -5137,3 +5137,42 @@ int t_fork_pipe(void)
     if (waitpid(pid, &status, 0) != pid) return 9;
     return 0;
 }
+
+/*
+ * t_fork_exec: a fork's child execs a program (libt_exec.so, t_exec.c, at `path`) with its own argv and environment, which
+ * checks them and ends with 0; a pipe without close-on-exec stays open in the new image and one with it is closed (the
+ * parent reads the end of both once the child has ended); execve of a file that is no program says ENOEXEC and goes on, of
+ * none ENOENT; posix_spawn of the program gives the child's pid, which ends with 0.
+ */
+int execve(const char *, char *const *, char *const *);
+int posix_spawn(int *, const char *, const void *, const void *, char *const *, char *const *);
+int pipe2(int[2], int);
+
+int t_fork_exec(const char *path)
+{
+    char *argv[] = { (char *)"t_exec", (char *)"hello", (char *)"exec", 0 };
+    char *envp[] = { (char *)"MG_EXEC=1", 0 };
+    int status = -1, pid, kept[2], closed[2];
+    char buf[8];
+    if (execve("/scratch/no-such-program", argv, envp) != -1 || *__errno() != 2) return 1;
+    if (execve("/proc/self/status", argv, envp) != -1 || *__errno() != 8) return 2;
+    if (pipe(kept) != 0 || pipe2(closed, 02000000 /* O_CLOEXEC */) != 0) return 3;
+    pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 4;
+    if (pid == 0) {
+        close(kept[0]);
+        close(closed[0]);
+        execve(path, argv, envp);
+        _exit(99);
+    }
+    close(kept[1]);
+    close(closed[1]);
+    if (read(kept[0], buf, sizeof(buf)) != 0 || read(closed[0], buf, sizeof(buf)) != 0) return 5;
+    close(kept[0]);
+    close(closed[0]);
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status)) return 6;
+    if (T_EXITCODE(status) != 0) return 100 + T_EXITCODE(status);
+    if (posix_spawn(&pid, path, 0, 0, argv, envp) != 0) return 7;
+    if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 0) return 200 + T_EXITCODE(status);
+    return 0;
+}

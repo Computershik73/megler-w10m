@@ -1629,30 +1629,231 @@ int mg_proc_prctl(int option, unsigned long a, bool *answered)
 
 /* ------------------------------------------------------------ exec */
 
+static u64 exec_rd64(const void *p)
+{
+    u64 v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+#if MG_ARCH_ARM32
+#define EXEC_EM 40
+#elif MG_ARCH_ARM64
+#define EXEC_EM 183
+#elif MG_ARCH_X86_64
+#define EXEC_EM 62
+#else
+#define EXEC_EM 3
+#endif
+
 /*
- * execve: the process's image replaced. Megler runs no program of Linux's as a program, and none of Android's /system/bin
- * is here: what exists is said to be no executable this system can run (ENOEXEC for a file that is there, ENOENT for one
- * that is not, EACCES for a folder), as Linux says it of a file of a format it has no handler for. The process goes on as
- * it was, as after a failed exec.
+ * A jump to `entry` with the stack pointer at `sp`, made as code (the guest's processor's own): the way a new image starts,
+ * which no C call can make. Never returns.
  */
+static MG_NORETURN void exec_jump(mg_addr sp, mg_addr entry)
+{
+    u8 *code = (u8 *)mg_mem_reserve(MG_PAGE);
+    size_t n = 0;
+    if (!code || !mg_mem_commit(code, MG_PAGE, MG_PROT_RW)) mg_fatal("exec: no page for the jump to the new image");
+#if MG_ARCH_X86_64
+    /* mov rsp, imm64; xor ebp, ebp; mov rax, imm64; jmp rax */
+    code[n++] = 0x48; code[n++] = 0xBC; memcpy(code + n, &sp, 8); n += 8;
+    code[n++] = 0x31; code[n++] = 0xED;
+    code[n++] = 0x48; code[n++] = 0xB8; memcpy(code + n, &entry, 8); n += 8;
+    code[n++] = 0xFF; code[n++] = 0xE0;
+#elif MG_ARCH_X86
+    {
+        u32 s = (u32)sp, e = (u32)entry;
+        code[n++] = 0xBC; memcpy(code + n, &s, 4); n += 4;          /* mov esp, imm32 */
+        code[n++] = 0x31; code[n++] = 0xED;                          /* xor ebp, ebp */
+        code[n++] = 0xB8; memcpy(code + n, &e, 4); n += 4;          /* mov eax, imm32 */
+        code[n++] = 0xFF; code[n++] = 0xE0;                          /* jmp eax */
+    }
+#elif MG_ARCH_ARM64
+    {
+        /* ldr x16, #16; ldr x17, #20; mov sp, x16; br x17; then the two words (x18 left alone: Windows' TEB) */
+        static const u32 ins[4] = { 0x58000090u, 0x580000B1u, 0x9100021Fu, 0xD61F0220u };
+        u64 s = (u64)sp, e = (u64)entry;
+        memcpy(code, ins, sizeof(ins));
+        memcpy(code + 16, &s, 8);
+        memcpy(code + 24, &e, 8);
+        n = 32;
+    }
+#else
+    {
+        /* ARM state: ldr sp, [pc, #4]; ldr pc, [pc, #4]; a pad; then the two words (the entry's Thumb bit kept: interworking) */
+        static const u32 ins[3] = { 0xE59FD004u, 0xE59FF004u, 0xE320F000u };
+        u32 s = (u32)sp, e = (u32)entry;
+        memcpy(code, ins, sizeof(ins));
+        memcpy(code + 12, &s, 4);
+        memcpy(code + 16, &e, 4);
+        n = 20;
+    }
+#endif
+    (void)n;
+    if (!mg_mem_protect(code, MG_PAGE, MG_PROT_RX)) mg_fatal("exec: the jump to the new image could not be made executable");
+    mg_icache_flush(code, MG_PAGE);
+    ((void (*)(void))(mg_addr)code)();
+    for (;;) mg_sleep_ns(1000000000ull);
+}
+
+/* The words of the first stack Linux lays out for a new image: argc, argv, envp, the auxiliary vector, and their strings. */
+static mg_addr exec_stack(const char *path, char *const *argv, char *const *envp, mg_addr phdr, u32 phnum, u32 phent, mg_addr entry,
+                          void **lo, void **hi)
+{
+    const size_t size = 1u << 20;
+    u8 *stack = (u8 *)mg_mem_alloc(size), *top, *str;
+    int argc = 0, envc = 0, i, k;
+    gulong own[64], *w, *at;
+    size_t nown = mg_bionic_auxv_words(own, MG_COUNT(own)), words;
+    if (!stack) return 0;
+    while (argv && argv[argc]) argc++;
+    while (envp && envp[envc]) envc++;
+    top = stack + size;
+    str = top;
+    /* The strings, at the top: the path, argv's, envp's, and 16 random bytes for AT_RANDOM. */
+#define PUT_STR(s) (str -= strlen(s) + 1, memcpy(str, (s), strlen(s) + 1), (gulong)(mg_addr)str)
+    {
+        gulong pathp = PUT_STR(path), rnd;
+        gulong *av = (gulong *)malloc(sizeof(gulong) * (size_t)(argc + envc + 2));
+        for (i = 0; i < argc; i++) av[i] = PUT_STR(argv[i]);
+        for (i = 0; i < envc; i++) av[argc + i] = PUT_STR(envp[i]);
+        str -= 16;
+        mg_random(str, 16);
+        rnd = (gulong)(mg_addr)str;
+        words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + nown + 20;
+        w = (gulong *)(((mg_addr)str - words * sizeof(gulong)) & ~(mg_addr)15);
+        at = w;
+        *at++ = (gulong)argc;
+        for (i = 0; i < argc; i++) *at++ = av[i];
+        *at++ = 0;
+        for (i = 0; i < envc; i++) *at++ = av[argc + i];
+        *at++ = 0;
+        free(av);
+        /* The auxiliary vector: the image's own entries, then the layer's others (its hardware's, its page size...). */
+        *at++ = 3; *at++ = (gulong)phdr;              /* AT_PHDR */
+        *at++ = 4; *at++ = (gulong)phent;             /* AT_PHENT */
+        *at++ = 5; *at++ = (gulong)phnum;             /* AT_PHNUM */
+        *at++ = 9; *at++ = (gulong)entry;             /* AT_ENTRY */
+        *at++ = 25; *at++ = rnd;                      /* AT_RANDOM */
+        *at++ = 31; *at++ = pathp;                    /* AT_EXECFN */
+        for (k = 0; k + 1 < (int)nown; k += 2) {
+            gulong key = own[k];
+            if (key == 0) break;
+            if (key == 3 || key == 4 || key == 5 || key == 9 || key == 25 || key == 31) continue;
+            *at++ = key;
+            *at++ = own[k + 1];
+        }
+        *at++ = 0;
+        *at++ = 0;
+    }
+#undef PUT_STR
+    *lo = stack;
+    *hi = top;
+    return (mg_addr)w;
+}
+
+/*
+ * execve: the process's image replaced, in this very process (a fork's child, mostly), as the kernel replaces it: an ELF
+ * executable of the guest's processor -- an app's own, in its library or files folder -- loaded by the layer's loader (its
+ * libraries the app's and the system's), the descriptors marked close-on-exec closed, the signals' handlers back to their
+ * defaults, the pid kept, and the new image started at its entry on a first stack of argc, argv, envp and the auxiliary
+ * vector, whose bionic _start finds main through __libc_init (mg_libc_misc.c). The old image's memory stays mapped,
+ * unused. What cannot be run is said as Linux says it: ENOENT for no such file (and a script, whose interpreter --
+ * /system/bin/sh -- is not here), EACCES for a folder, ENOEXEC for any other file (another processor's, not an ELF, a
+ * program not built position-independent).
+ */
+/* Whether `path` is a program this system runs (its first bytes in eh): 0, or the errno exec gives, said in the log. */
+static int exec_check(const char *path, const char *how, u8 *eh)
+{
+    typedef int (*open_fn)(const char *, int, unsigned);
+    typedef int (*close_fn)(int);
+    typedef long (*read_fn)(int, void *, size_t);
+    int fd, e;
+    long got;
+    bool is64 = sizeof(mg_addr) == 8;
+    if (!path) return GE_FAULT;
+    fd = ((open_fn)mg_bionic_find("open"))(path, 0, 0);
+    if (fd < 0) {
+        e = *mg_errno_ptr();
+        if (e == GE_ISDIR) e = GE_ACCES;
+        mg_info("%s(\"%s\"): %s", how, path, e == GE_NOENT ? "no such file: ENOENT" : "not to be opened");
+        return e;
+    }
+    memset(eh, 0, 64);
+    got = ((read_fn)mg_bionic_find("read"))(fd, eh, 64);
+    ((close_fn)mg_bionic_find("close"))(fd);
+    if (got >= 2 && eh[0] == '#' && eh[1] == '!') {
+        mg_info("%s(\"%s\"): a script, whose interpreter is no program here (/system/bin/sh): ENOENT", how, path);
+        return GE_NOENT;
+    }
+    if (got < (is64 ? 64 : 52) || memcmp(eh, "\177ELF", 4) || eh[4] != (is64 ? 2 : 1) || mg_rd16(eh + 18) != EXEC_EM ||
+        mg_rd16(eh + 16) != 3 /* ET_DYN */) {
+        mg_info("%s(\"%s\"): %s: ENOEXEC", how, path,
+                got < 4 || memcmp(eh, "\177ELF", 4) ? "not an ELF file" : mg_rd16(eh + 18) != EXEC_EM ? "another processor's program"
+                : mg_rd16(eh + 16) == 2 ? "a program not built position-independent, which is not placed here" : "no program");
+        return GE_NOEXEC;
+    }
+    return 0;
+}
+
+int mg_proc_exec_check(const char *path, const char *how)
+{
+    u8 eh[64];
+    return exec_check(path, how, eh);
+}
+
 int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const char *how)
 {
-    int fd = -1, e;
-    (void)envp;
-    if (!path) {
-        mg_set_errno(GE_FAULT);
+    u8 eh[64];
+    int e;
+    char *host;
+    mg_lib *lib;
+    mg_addr base, entry, sp;
+    void *lo, *hi, *was_lo, *was_hi;
+    u32 phnum, phent;
+    u64 phoff;
+    bool is64 = sizeof(mg_addr) == 8;
+    e = exec_check(path, how, eh);
+    if (e) {
+        mg_set_errno(e);
         return -1;
     }
-    {
-        typedef int (*open_fn)(const char *, int, unsigned);
-        typedef int (*close_fn)(int);
-        fd = ((open_fn)mg_bionic_find("open"))(path, 0, 0);
-        e = fd < 0 ? *mg_errno_ptr() : GE_NOEXEC;
-        if (fd >= 0) ((close_fn)mg_bionic_find("close"))(fd);
+    entry = is64 ? (mg_addr)exec_rd64(eh + 24) : (mg_addr)mg_rd32(eh + 24);
+    phoff = is64 ? exec_rd64(eh + 32) : mg_rd32(eh + 28);
+    phent = mg_rd16(eh + (is64 ? 54 : 42));
+    phnum = mg_rd16(eh + (is64 ? 56 : 44));
+    host = mg_fs_host_path(path);
+    if (!host) {
+        mg_set_errno(GE_NOENT);
+        return -1;
     }
-    mg_info("%s(\"%s\"%s%s): %s", how, path, argv && argv[0] ? ", argv[0] \"" : "", argv && argv[0] ? argv[0] : "",
-            e == GE_NOEXEC ? "no program of this system's: ENOEXEC" : e == GE_NOENT ? "no such file: ENOENT" : "not to be opened");
-    if (e == GE_ISDIR) e = GE_ACCES;
-    mg_set_errno(e);
-    return -1;
+    /* From here on there is no way back: what the image was is given up as the new one is set up. */
+    mg_fd_close_cloexec();
+    mg_signals_reset_for_exec();
+    mg_bionic_exit_fns_clear();
+    mg_bionic_env_replace(envp);
+    lib = mg_ld_load_file(host);
+    if (!lib || !mg_ld_init(lib)) {
+        mg_warn("%s(\"%s\"): the program could not be loaded (%s): the process ends with 127", how, path, host);
+        free(host);
+        mg_proc_exit(127 << 8);
+        mg_host_exit_now(127 << 8);
+    }
+    free(host);
+    base = (mg_addr)mg_ld_lib_base(lib);
+    sp = exec_stack(path, argv, envp, base + (mg_addr)phoff, phnum, phent, base + entry, &lo, &hi);
+    if (!sp) mg_fatal("%s: no first stack for the new image", how);
+    if (T && g_self >= 0) {
+        const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+        mg_strlcpy(T->p[g_self].comm, name, sizeof(T->p[g_self].comm));
+    }
+    mg_info("%s(\"%s\"): process %d is that program now, its entry %llx", how, path, (int)g_pid, (unsigned long long)(base + entry));
+    /* (A traced process stops at its exec for a tracer that asked, PTRACE_O_TRACEEXEC.) */
+    if (T && g_self >= 0 && T->p[g_self].tracer && (T->p[g_self].trace_opts & PO_TRACEEXEC)) {
+        T->p[g_self].event_msg = g_pid;
+        proc_stop_self(SIG_TRAP, PE_EXEC);
+    }
+    mg_thread_stack_limits(lo, hi, &was_lo, &was_hi);
+    exec_jump(sp, MG_GFN(mg_addr, base + entry));
 }

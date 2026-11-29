@@ -302,6 +302,21 @@ static int g_setenv(const char *name, const char *value, int overwrite)
     return 0;
 }
 
+/* The environment an exec'd image is given, in place of the process's (mg_proc.c, execve). NULL: none. */
+void mg_bionic_env_replace(char *const *envp)
+{
+    int i;
+    mg_lock_acquire(&g_env_lock);
+    g_nenv = 0;
+    env_reserve();
+    for (i = 0; envp && envp[i]; i++) {
+        env_reserve();
+        g_environ[g_nenv++] = mg_strdup(envp[i]);
+    }
+    g_environ[g_nenv] = NULL;
+    mg_lock_release(&g_env_lock);
+}
+
 static char *g_getenv(const char *name)
 {
     int i;
@@ -1681,6 +1696,40 @@ typedef struct g_sigaction {
 #endif
 static g_sigaction g_sigs[65];
 
+/* At an exec (mg_proc.c): the old image's exit handlers gone with it; the new one's own register themselves. */
+void mg_bionic_exit_fns_clear(void)
+{
+    mg_lock_acquire(&g_exit_lock);
+    g_nexit = 0;
+    mg_lock_release(&g_exit_lock);
+}
+
+/* At an exec (mg_proc.c): every signal's handler back to its default, as the kernel makes them for a new image; one ignored stays so. */
+void mg_signals_reset_for_exec(void)
+{
+    int i;
+    for (i = 1; i < 65; i++)
+        if (g_sigs[i].handler > 1) memset(&g_sigs[i], 0, sizeof(g_sigs[i]));
+}
+
+/*
+ * bionic's __libc_init, which an executable's _start (crtbegin_dynamic) calls with its first stack, its main and its
+ * constructors' lists: here an image an exec started (mg_proc.c). argc, argv and envp from the stack, the environment
+ * envp, main called, and exit with what it returns. (The image's constructors the loader has run, as Android's linker
+ * runs them before _start.)
+ */
+static void g_exit(int status);
+static void g_libc_init(void *raw_args, void (*onexit)(void), int (*slingshot)(int, char **, char **), const void *structors)
+{
+    gulong *raw = (gulong *)raw_args;
+    int argc = (int)raw[0];
+    char **argv = (char **)(raw + 1), **envp = argv + argc + 1;
+    (void)onexit;
+    (void)structors;
+    mg_bionic_env_replace(envp);
+    g_exit(MG_GFN(int (*)(int, char **, char **), slingshot)(argc, argv, envp));
+}
+
 #define SIG_BIT(sig) (1u << ((sig) - 1))
 /* A sigset_t's real-time half: none in 32-bit Android. */
 static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
@@ -2403,20 +2452,33 @@ static int g_fexecve(int fd, char *const *argv, char *const *envp)
 /*
  * posix_spawn and posix_spawnp start a program as fork and exec would: the exec's failure is posix_spawn's result, as
  * bionic's says it (its child reports the exec's errno through a pipe and is reaped), errno left alone, no child's pid
- * written -- here the exec's answer, found before any fork (mg_proc_exec: ENOENT, ENOEXEC, EACCES). Chrome 158's crashpad
+ * written. Here the program is looked at first (mg_proc_exec_check): one this system cannot run is that answer at once,
+ * with no fork (ENOENT, ENOEXEC, EACCES); one it can (an ELF executable of the app's, mg_proc.c) is a fork whose child
+ * execs it, and posix_spawn gives the child's pid. Its file actions and attributes are not applied. Chrome 158's crashpad
  * starts its handler with them (spawn_subprocess.cc); they were missing, and the loader's stub answered 0, a child
  * started, whose pid was never written.
  */
 static int g_posix_spawn(int *pid, const char *path, const void *actions, const void *attr, char *const *argv, char *const *envp)
 {
-    int saved = *mg_errno_ptr(), e;
-    (void)pid;
+    int saved = *mg_errno_ptr(), e, child;
     (void)actions;
     (void)attr;
-    mg_proc_exec(path, argv, envp, "posix_spawn");
-    e = *mg_errno_ptr();
+    e = mg_proc_exec_check(path, "posix_spawn");
+    if (e) return e;
+    if (actions || attr) mg_note_once("posix_spawn: its file actions and attributes are not applied here");
+    child = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "posix_spawn");
+    if (child < 0) {
+        e = *mg_errno_ptr();
+        *mg_errno_ptr() = saved;
+        return e;
+    }
+    if (child == 0) {
+        mg_proc_exec(path, argv, envp, "posix_spawn");
+        exit_now(127, "_exit");
+    }
+    if (pid) *pid = child;
     *mg_errno_ptr() = saved;
-    return e;
+    return 0;
 }
 static int g_sigprocmask(int how, const gulong *set, gulong *old)
 {
@@ -3015,6 +3077,7 @@ const mg_sym mg_tab_misc[] = {
     M("execvp", g_execvp), M("execl", g_execl), M("execlp", g_execlp), M("execle", g_execle), M("execvpe", g_execvpe),
     M("fexecve", g_fexecve), M("wait", g_wait), M("waitpid", g_waitpid), M("wait4", g_wait4), M("waitid", g_waitid), M("system", g_system),
     M("clone", g_clone), M("process_vm_readv", g_process_vm_readv), M("process_vm_writev", g_process_vm_writev),
+    M("__libc_init", g_libc_init),
     M("posix_spawn", g_posix_spawn), M("posix_spawnp", g_posix_spawn),
     M("getenv", g_getenv), M("setenv", g_setenv), M("unsetenv", g_unsetenv), M("putenv", g_putenv), M("clearenv", g_clearenv),
     M("secure_getenv", g_getenv), MG_DATA("environ", &g_environ),

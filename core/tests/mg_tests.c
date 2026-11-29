@@ -7252,6 +7252,8 @@ static i64 round_sum_expected(int n)
 
 /* The fork tests' watchdog: 1 once they are done; 2 when it had to end the children they were waiting for. */
 static volatile i32 g_fork_watch;
+/* The guest test libraries' folder, for the program exec's test runs (mg_tests_run). */
+static const char *g_tests_libdir = "";
 
 static MG_HOSTCB void fork_watchdog(void *arg)
 {
@@ -7552,6 +7554,19 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_pipe")();
             say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
             CHECK_INT(r, 0);
+            /* exec: the test program copied into the scratch folder, which the guest knows as /scratch. */
+            {
+                char *from = mg_sprintf("%s/libt_exec.so", g_tests_libdir), *to = mg_sprintf("%s/t_exec", scratch);
+                size_t n = 0;
+                u8 *bytes = mg_file_read_all(from, &n);
+                CHECK(bytes && mg_file_write_all(to, bytes, n));
+                free(bytes);
+                free(from);
+                free(to);
+                r = FN(lib, int (*)(const char *), "t_fork_exec")("/scratch/t_exec");
+                say("  exec in a fork's child of a program of the app's (its argv, environment, descriptors), ENOENT, ENOEXEC, posix_spawn: %d", r);
+                CHECK_INT(r, 0);
+            }
             r = FN(lib, int (*)(void), "t_fork_mend")();
             say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
             CHECK_INT(r, 0);
@@ -10598,6 +10613,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 {
     bool can_run;
     g_checks = g_failed = 0;
+#if MG_GUEST_CODE
+    g_tests_libdir = libdir;
+#endif
     g_sink = sink;
     g_sink_user = user;
     can_run = mg_core_init();

@@ -597,11 +597,17 @@ long mg_proc_vm(int pid, const gulong *local, unsigned long nl, const gulong *re
 int mg_proc_prctl(int option, unsigned long a, bool *answered);
 int mg_proc_register_atfork(void *prepare, void *parent, void *child);
 int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const char *how);
+/* Whether `path` is a program exec can run here: 0, or the errno it would give (said in the log). */
+int mg_proc_exec_check(const char *path, const char *how);
 /* The process ends with Linux's wait status: the table told; a fork's child ends there and then. */
 void mg_proc_exit(int status);
 int mg_proc_pid(void);
 /* This process's slot in the processes' table, -1 while there is none (mg_proc.c). */
 int mg_proc_slot(void);
+/* At an exec (mg_proc.c): the signals' handlers back to their defaults; the environment the new image is given. */
+void mg_signals_reset_for_exec(void);
+void mg_bionic_exit_fns_clear(void);
+void mg_bionic_env_replace(char *const *envp);
 int mg_proc_ppid(void);
 int mg_proc_tracer(int pid);
 /* Process groups and sessions of the app's processes (mg_proc.c): -1, false where none of the table's. */

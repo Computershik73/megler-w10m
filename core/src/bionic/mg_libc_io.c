@@ -2508,6 +2508,15 @@ void mg_fd_fork_inherit(bool on)
     mg_lock_release(&g_io_lock);
 }
 
+/* At an exec (bionic/mg_proc.c): the descriptors marked close-on-exec closed, the others kept, as the kernel does. */
+void mg_fd_close_cloexec(void)
+{
+    int fd;
+    io_init();
+    for (fd = 0; fd < MAX_FDS; fd++)
+        if (g_fds[fd] && g_cloexec[fd]) g_close(fd);
+}
+
 /* The distinct open descriptions of pipes the descriptors here name, `max` at most. With g_io_lock held. */
 static int pipe_descriptions(gobj **out, int max)
 {
