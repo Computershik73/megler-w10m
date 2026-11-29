@@ -1771,6 +1771,10 @@ void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed)
     if (passed) *passed = (u32)g_hints_passed;
 }
 
+static volatile i32 g_follow_every = -1;   /* -1: as the flag mmap-follow-hints says; 0 or 1: as the tests set it */
+
+void mg_mmap_set_follow_hints(int on) { g_follow_every = on < 0 ? -1 : on ? 1 : 0; }
+
 static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, bool searching, mg_addr caller)
 {
     static int every = -1;
@@ -1779,8 +1783,9 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
     mg_addr site, from;
     if (sizeof(void *) != 4 || searching) return true;
     if (!(flags & G_MAP_ANONYMOUS) || (flags & G_MAP_SHARED)) return true;
+    if (g_follow_every > 0) return true;
     if (every < 0) every = mg_flag("mmap-follow-hints") ? 1 : 0;
-    if (every) return true;
+    if (every && g_follow_every < 0) return true;
     site = mg_bionic_syscall_site();
     /* (Go's runtime by number: its heap's next arena at the hint past what it has, as before; see go_lined_up.) */
     if (site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)))) return true;
@@ -2081,7 +2086,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 p = (u8 *)mg_mem_reserve_at(addr, reserve);
                 if (p) mg_atomic_add(&g_hints_followed, 1);
             }
-            if (!p) align = hint_alignment((const u8 *)addr, reserve);
+            /* (Not under mg_mmap_set_follow_hints(2), 0.1.0.758's way, to compare: where the address is not free, anywhere.) */
+            if (!p && g_follow_every != 2) align = hint_alignment((const u8 *)addr, reserve);
             if (!p && align > 65536 && (p = reserve_lined_up(reserve, align, lasting, !go)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
             else if (!p) mg_atomic_add(&g_hints_passed, 1);
         }

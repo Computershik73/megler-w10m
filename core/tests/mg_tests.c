@@ -7324,6 +7324,52 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
            placement decides the rest, 141 MB to 259 there.) */
         if (sizeof(void *) == 4) CHECK(sc[0] < 512);
     }
+    {
+        /*
+         * A WebView's mappings as X's on a 32-bit phone (0.1.0.758), scaled down (t_chromium_maps): what the app holds, the
+         * addresses its mappings span, what of them it unmapped and is kept until the rest goes, its views of shared memory,
+         * and how far apart they lie -- placed as 0.1.0.758 placed them (an address followed where free and otherwise the
+         * mapping anywhere, not lined up; nothing at the top, no pieces: mg_mmap_set_follow_hints(2)) and as now. The same
+         * mappings either way, every one lined up as Chromium wants it in the end.
+         */
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            unsigned long ch[4] = { 0, 0, 0, 0 };
+            u64 spanned0 = 0, reserved0 = 0, spanned1 = 0, reserved1 = 0, kept0, kept1, shm0 = 0, shm1 = 0, files = 0;
+            int made;
+            if (pass == 0) {
+                mg_mmap_set_follow_hints(2);
+                mg_mmap_set_pieces(0);
+                mg_mmap_set_high(0);
+                mg_mmap_set_app_high(0);
+            }
+            mg_g_mapped_addresses(&spanned0, &reserved0);
+            kept0 = mg_mmap_kept_unmapped();
+            mg_mmap_view_usage(&shm0, &files);
+            made = FN(lib, int (*)(unsigned long *), "t_chromium_maps")(ch);
+            mg_g_mapped_addresses(&spanned1, &reserved1);
+            kept1 = mg_mmap_kept_unmapped();
+            mg_mmap_view_usage(&shm1, &files);
+            CHECK(made > 0);
+            if (made > 0) CHECK_INT(FN(lib, int (*)(void), "t_chromium_maps_free")(), made);
+            mg_mmap_set_follow_hints(-1);
+            mg_mmap_set_pieces(-1);
+            mg_mmap_set_high(-1);
+            mg_mmap_set_app_high(-1);
+            say("  a WebView's mappings %s: %d, %lu KB the app's; they span %llu KB of addresses (%llu KB of it unmapped by the app and kept), "
+                "its views of shared memory %llu KB; over %lu MB; %lu cut from larger ones, %lu not lined up",
+                pass ? "now" : "placed as 0.1.0.758 placed them", made, ch[0] >> 10, (unsigned long long)((spanned1 - spanned0) >> 10),
+                (unsigned long long)((kept1 - kept0) >> 10), (unsigned long long)((shm1 - shm0) >> 10), ch[1], ch[2], ch[3]);
+            CHECK_INT(ch[3], 0);
+            /*
+             * (Now none cut from a larger mapping: each lined up as it was asked for. How far apart they lie, and whether the
+             * old way had to cut, is the host's placement's: under qemu 932 MB and 273 to 575, nothing cut either way, as the
+             * lined-up address after the one given back is free there. On the phone 758 kept a cut 4 MB for each of 16 super
+             * pages and 512 KB for each of some 180 pages of V8's, 77 MB of X's 2 GB: the WebView's mappings in its log.)
+             */
+            if (pass == 1 && sizeof(void *) == 4) CHECK_INT(ch[2], 0);
+        }
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_surface_control")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_hardware_buffer")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
