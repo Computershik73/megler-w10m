@@ -1087,7 +1087,7 @@ private:
                                     "ANGLE is what turns an app's OpenGL ES into Direct3D 11."));
             // Who helped make Megler, as README.md's "Thanks" names them.
             add(column, listSection("Thanks",
-                                    {listItem("LV (thaihoangduylinh)",
+                                    {listItem("LV",
                                               "Mesa's freedreno on the phone's Adreno through D3DKMT, the fixes of pull request #34, and Asphalt 9 on Mesa"),
                                      listItem("mayconus", "Video and streaming apps on a Lumia 950 XL"),
                                      listItem("zemonkamin (WinArchive)",

@@ -1,6 +1,6 @@
 # Mesa (freedreno over D3DKMT) for Windows 10 Mobile, ARM32
 
-Mesa's freedreno on Windows 10 Mobile is the work of LV (thaihoangduylinh, https://github.com/thaihoangduylinh): the
+Mesa's freedreno on Windows 10 Mobile is the work of LV: the
 D3DKMT core and the patches in `src/` are theirs; Megler builds them, with its own patches `megler-0025` to
 `megler-0029` on top.
 
@@ -26,7 +26,7 @@ them; nothing in them looks for their own names. An app's own package carries th
 
 Built here, from the source beside them in `src/`, by `tools\build-mesa-arm32.cmd` (`... install` puts them in this
 folder; its head lists the tools and the variables that name them). `src/` is the OpenGLES-For-Windows-Phone project of
-thaihoangduylinh, who sent the first build of these DLLs (pull request #34), as its author published it
+LV, who sent the first build of these DLLs (pull request #34), as its author published it
 (`OpenGLES_Snap820-WP.zip`, 2026-11-21; its patches 0025 to 0035 and the core's changes with them in `mesa.zip`,
 2026-11-25), in its own layout, with Megler's changes (`megler-0025` to `megler-0029`, below):
 
