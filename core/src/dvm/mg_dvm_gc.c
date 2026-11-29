@@ -2360,6 +2360,8 @@ static void compact_after(const char *reason, char *said, size_t cap)
     plan.min_arenas = mode >= 2 || short_of_addresses ? 1 : COMPACT_MIN_ARENAS;
     /* (What one stop copies, where it pays: the arenas' objects of 32 MB at the most, a few tens of ms on a phone.) */
     plan.max_bytes = mode >= 2 ? 0 : COMPACT_MOST_BYTES;
+    /* (And only arenas it can empty: none that an object which never moves keeps. The tests' mode moves what it can.) */
+    plan.fixed = mode >= 2 ? NULL : fixed_why;
     plan.poison = g_poison;
     locks_take();
     mg_lock_acquire(&g_held_lock);
@@ -2445,9 +2447,9 @@ static void compact_after(const char *reason, char *said, size_t cap)
     g_compaction.references_ns = tr - t4;
     n = (size_t)snprintf(said, cap,
                          "gc: compacted after the collection (%s): moved %u objects (%.1f MB) out of %u blocks of %u arenas below %u%% in use "
-                         "(and %u empty ones); stayed %u blocks (", reason, (unsigned)mv.objects, (double)mv.bytes / 1048576.0,
-                         (unsigned)mv.blocks, (unsigned)plan.arenas, (unsigned)plan.occupancy, (unsigned)plan.arenas_empty,
-                         (unsigned)mv.pinned_blocks);
+                         "(and %u empty ones; %u passed over for objects that never move); stayed %u blocks (", reason, (unsigned)mv.objects,
+                         (double)mv.bytes / 1048576.0, (unsigned)mv.blocks, (unsigned)plan.arenas, (unsigned)plan.occupancy,
+                         (unsigned)plan.arenas_empty, (unsigned)plan.arenas_fixed, (unsigned)mv.pinned_blocks);
     for (k = 1; k < MG_COUNT(k_pinned_by) && n < cap; k++)
         n += (size_t)snprintf(said + n, cap - n, "%s%s %u", k > 1 ? ", " : "", k_pinned_by[k], (unsigned)mv.pinned_by[k]);
     if (n < cap)

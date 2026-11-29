@@ -7953,7 +7953,11 @@ arena is chosen again.
 - 0: never. 1, where it pays: the arenas hold at least 4 MB more than their
   objects take, four or more of them are less than half in use, and the last
   compaction was 10 s ago or more and twenty times its stop; the arenas of one
-  stop hold 32 MB at the most. Short of
+  stop hold 32 MB at the most, and an arena that keeps an object that never
+  moves (fixed, or pinned by its kind) is passed over: it would not be emptied.
+  (The data app under qemu compacted three times so before, a few hundred
+  objects each, 36 to 48 blocks of the arenas chosen fixed, nothing given back,
+  8 to 37 ms each.) Short of
   addresses (under 256 MB free on a 32-bit host): one such arena is enough,
   three quarters in use, every 2 s. 2: after every collection, every arena
   below 95% in use (the tests).

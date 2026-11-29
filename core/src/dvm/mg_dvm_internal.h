@@ -1043,7 +1043,9 @@ typedef struct mg_dvm_compact_plan {
     u32 occupancy, min_arenas;          /* in */
     u64 max_bytes;                      /* in */
     bool poison;                        /* in: freed cells are never handed out again (mg_dvm_heap_sweep) */
+    int (*fixed)(void *o);              /* in, or NULL: an arena with an object it says never moves is passed over */
     u32 arenas, arenas_empty, blocks;   /* out: arenas chosen with objects and without; their blocks with objects */
+    u32 arenas_fixed;                   /* out: arenas passed over for an object that never moves */
     u64 objects, bytes, hashed;         /* out: their objects, the bytes of their cells, those with an identity hash */
 } mg_dvm_compact_plan;
 typedef struct mg_dvm_compact_moved {

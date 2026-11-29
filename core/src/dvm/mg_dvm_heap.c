@@ -1028,6 +1028,19 @@ static u32 block_room(const block *b, bool poison)
 
 static u32 class_cells(int c) { return (BLOCK_SIZE - (u32)MG_ALIGN_UP(sizeof(block), (size_t)16)) / k_classes[c]; }
 
+/* Whether arena `a` holds an object `fixed` says never moves (it cannot be emptied, whatever else moves out of it). */
+static bool arena_fixed(u8 *a, int (*fixed)(void *o))
+{
+    u32 k, n;
+    for (k = 0; k < ARENA_BLOCKS; k++) {
+        const block *b = (const block *)(const void *)(a + (size_t)k * BLOCK_SIZE);
+        if (b->cls < 0) continue;
+        for (n = 0; n < b->bump; n++)
+            if ((b->inuse[n >> 5] & (1u << (n & 31))) && fixed(b->first + (size_t)n * b->cell)) return true;
+    }
+    return false;
+}
+
 static block *arena_block(u8 *a, u32 k) { return (block *)(void *)(a + (size_t)k * BLOCK_SIZE); }
 
 /* The spare blocks needed beyond what the other arenas' blocks of each class have room for. */
@@ -1047,7 +1060,7 @@ u32 mg_dvm_heap_compact_plan(mg_dvm_compact_plan *p)
     u32 i, k, n, spare = 0, blocks = 0, commit;
     block *b;
     int c;
-    p->arenas = p->arenas_empty = p->blocks = 0;
+    p->arenas = p->arenas_empty = p->blocks = p->arenas_fixed = 0;
     p->objects = p->bytes = p->hashed = 0;
     if (!g_narenas || !g_classes_ready) return 0;
     load = (arena_load *)malloc(sizeof(*load) * g_narenas);
@@ -1076,6 +1089,15 @@ u32 mg_dvm_heap_compact_plan(mg_dvm_compact_plan *p)
         u8 *a = g_arenas[load[n].i];
         if (load[n].bytes * 100 >= (u64)p->occupancy * ARENA_SIZE) break;
         if (p->max_bytes && p->bytes + load[n].bytes > p->max_bytes) break;
+        /*
+         * (An arena an interned string, a Class object or another object that never moves keeps is not emptied by moving
+         * the rest: passed over where that is asked. The data app's compactions moved some hundred objects each and gave
+         * nothing back, 36 to 48 of their blocks fixed so.)
+         */
+        if (p->fixed && load[n].bytes && arena_fixed(a, p->fixed)) {
+            p->arenas_fixed++;
+            continue;
+        }
         memset(add_need, 0, sizeof(add_need));
         memset(add_room, 0, sizeof(add_room));
         for (k = 0; k < ARENA_BLOCKS; k++) {
