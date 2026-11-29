@@ -2859,6 +2859,25 @@ bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
         if (made > times * g_budget) mg_dvm_gc_alongside_wait();
         return true;
     }
+    /*
+     * System.gc (Runtime.gc) likewise, where collections mark alongside the app, the caller waiting for it to end: one of its
+     * own, begun after the call, as ART's explicit collection is concurrent. It stopped the app throughout before: Play
+     * Store's on a Lumia 930 stood still 660 ms, 502 of them marking 48,704 classes and 52,388 strings and what they hold
+     * (0.1.0.758). Not for a thread that holds the runtime's lock (the collection's stops take it), nor short of addresses.
+     */
+    if (!out && !strcmp(reason, "System.gc") && alongside_on() && !addresses_short() && !mg_dvm_lock_mine() && !t_collecting) {
+        u64 seen;
+        mg_lock_acquire(&g_cycle_lock);
+        while (g_cycle_running || g_cycle_asked) mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+        seen = g_cycles;
+        mg_lock_release(&g_cycle_lock);
+        if (cycle_ask()) {
+            mg_lock_acquire(&g_cycle_lock);
+            while (g_cycles == seen) mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+            mg_lock_release(&g_cycle_lock);
+            return true;
+        }
+    }
     mg_dvm_gc_alongside_wait();
     ok = collect(reason, true, &r);
     if (out) *out = r;

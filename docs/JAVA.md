@@ -7573,7 +7573,13 @@ keeps a local reference in a local, which is what local references are for.
   services had 350 MB of heap at each collection for 200 MB that lived). The
   bytes of bitmaps made since then count too
   (`mg_java_gfx_stats`), since that memory is freed only through the objects.
-- `System.gc()` and `Runtime.gc()`.
+- `System.gc()` and `Runtime.gc()`. Where collections mark alongside the app,
+  so does this one, of its own and begun after the call, the caller waiting
+  for its end (as ART's explicit collection is concurrent): it stopped the
+  app throughout before, and Play Store's stood still 660 ms on a Lumia 930,
+  502 of them marking 48,704 classes, 52,388 strings and what they hold
+  (0.1.0.758). A thread that holds the runtime's lock, or a process short of
+  addresses, still has one that stops the app.
 - Before an `OutOfMemoryError`. If an allocation would pass the heap's limit,
   a collection runs that also clears soft references, and only if that is not
   enough is `OutOfMemoryError` thrown. The limit is 512 MB, or half of
