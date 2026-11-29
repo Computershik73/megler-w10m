@@ -71,6 +71,9 @@ static const char *const k_system_libs[] = { "libc.so", "libm.so", "libdl.so", "
                                              "libjnigraphics.so", "libOpenSLES.so", "libnativewindow.so", "libmediandk.so", "libaaudio.so",
                                              "libcamera2ndk.so", "libsync.so" };
 
+/* Their paths, as the list and dl_iterate_phdr name them (/system/lib/libc.so...): made with the list, never freed. */
+static char *g_system_path[MG_COUNT(k_system_libs)];
+
 /* Where a debugger puts its breakpoint, called before and after each change of the list, as bionic's rtld_db_dlactivity. */
 static MG_NOINLINE void rtld_db_dlactivity(void) {}
 
@@ -287,7 +290,10 @@ static void make(void)
     add_entry((mg_addr)g_exe.base, G_EXE_NAME, g_exe.dyn);
     mg_bionic_each(collect, &syms);
     if (make_image(&g_system, false, "libc.so", &syms)) {
-        for (i = 0; i < MG_COUNT(k_system_libs); i++) add_entry((mg_addr)g_system.base, mg_fs_lib_path(k_system_libs[i], true), g_system.dyn);
+        for (i = 0; i < MG_COUNT(k_system_libs); i++) {
+            g_system_path[i] = mg_fs_lib_path(k_system_libs[i], true);
+            add_entry((mg_addr)g_system.base, g_system_path[i], g_system.dyn);
+        }
         mg_info("ld: the system's libraries are an image of %u symbols, %u KB, listed for the code that reads the linker's list (r_debug)",
                 (unsigned)syms.n, (unsigned)(g_system.size >> 10));
     } else {
@@ -356,6 +362,25 @@ const void *mg_ld_r_debug(void)
 {
     ensure();
     return &g_debug;
+}
+
+/*
+ * dl_iterate_phdr as bionic's walks the process: the executable first, then the system's libraries, then every library the
+ * app loaded. It walked the app's libraries alone, and code that finds a system library so found none: ByteDance's
+ * shadowhook (Discord Phoenix's) opens libc.so with its xDL -- the entry of dl_iterate_phdr whose name ends in libc.so,
+ * its PT_DYNAMIC, its hash table and symbols -- for pthread_getspecific, pthread_setspecific, pthread_mutex_lock,
+ * pthread_mutex_unlock and abort (sh_safe_init), and its init ended with SHADOWHOOK_ERRNO_INIT_SAFE ("shadowhook init ... init-errno: 11", 0.1.0.758). The system's are the image the list
+ * has (above), under each of their names, its symbols' values their distance from it.
+ */
+int mg_ld_iterate_all(mg_ld_phdr_cb cb, void *user)
+{
+    size_t i;
+    int r = 0;
+    ensure();
+    if (g_exe.base) r = cb((mg_addr)g_exe.base, G_EXE_NAME, g_exe.phdr, (unsigned)g_exe.phnum, user);
+    for (i = 0; !r && g_system.base && i < MG_COUNT(k_system_libs); i++)
+        if (g_system_path[i]) r = cb((mg_addr)g_system.base, g_system_path[i], g_system.phdr, (unsigned)g_system.phnum, user);
+    return r ? r : mg_ld_iterate(cb, user);
 }
 
 /*

@@ -2795,6 +2795,42 @@ static int maps_has(const char *start, const char *path)
     return found;
 }
 
+/*
+ * The JNI function table in /proc/self/maps, as Discord Phoenix's runtime looks for it before it patches the table: the
+ * page *env points into lies in a line of libart.so's, read-only (r--p), as ART's RELRO is; and the JavaVM's table too.
+ * 0, or the step that failed.
+ */
+static int maps_line_of(t_word at, char *out, size_t size)
+{
+    char line[512];
+    void *f = fopen("/proc/self/maps", "r");
+    int found = 0;
+    if (!f) return 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        unsigned long lo = 0, hi = 0;
+        if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && lo <= (unsigned long)at && (unsigned long)at < hi) {
+            snprintf(out, size, "%s", line);
+            found = 1;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+int t_jni_table_in_maps(void *const *env, void *const *vm)
+{
+    char line[512];
+    size_t n;
+    if (!env || !*env || !vm || !*vm) return 1;
+    if (!maps_line_of((t_word)(size_t)*env, line, sizeof(line))) return 2;
+    n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (n < 10 || strcmp(line + n - 10, "/libart.so") || !strstr(line, " r--p ")) return 3;
+    if (!maps_line_of((t_word)(size_t)*env + 239 * sizeof(void *), line, sizeof(line))) return 4;
+    if (!maps_line_of((t_word)(size_t)*vm, line, sizeof(line)) || !strstr(line, "/libart.so")) return 5;
+    return 0;
+}
+
 int t_map_files(const char *dir)
 {
     static char page[4096];
@@ -3087,6 +3123,99 @@ int t_link_map_walk(void)
         if (!dladdr((const void *)fn, &info) || !info.fname || !strrchr(info.fname, '/') || strcmp(strrchr(info.fname, '/'), "/libc.so") ||
             !info.sname || strcmp(info.sname, "getpid") || info.saddr != (void *)fn || (t_word)(size_t)info.fbase != libc->addr)
             return 14;
+    }
+    return 0;
+}
+
+/*
+ * libc.so found as ByteDance's xDL finds it (shadowhook's init: Discord Phoenix's), importing nothing for it but
+ * dl_iterate_phdr: the walk begins with the executable, app_process; libc.so is the entry whose name ends in "/libc.so"
+ * and whose load bias is not 0; its PT_DYNAMIC by that bias, its hash table, symbols and names lead to
+ * pthread_getspecific, pthread_setspecific, pthread_mutex_lock, pthread_mutex_unlock and abort (shadowhook's sh_safe_init
+ * asks for those five), which are libc.so's own (dlsym says the same addresses); and this
+ * library is listed after them. 0, or the step that failed.
+ */
+typedef struct t_phdr_info {
+    t_word addr;
+    const char *name;
+    const void *phdr;
+    unsigned short phnum;
+} t_phdr_info;
+int dl_iterate_phdr(int (*cb)(t_phdr_info *, size_t, void *), void *data);
+
+typedef struct t_iterate_seen {
+    int n, libc_at, self_at;
+    const char *first;
+    t_phdr_info libc;
+    t_word self_base;
+} t_iterate_seen;
+
+static int iterate_seen(t_phdr_info *info, size_t size, void *data)
+{
+    t_iterate_seen *s = (t_iterate_seen *)data;
+    const char *slash = info->name ? strrchr(info->name, '/') : 0;
+    (void)size;
+    if (!s->n++) s->first = info->name;
+    if (info->addr && slash && !strcmp(slash, "/libc.so") && !s->libc_at) {
+        s->libc = *info;
+        s->libc_at = s->n;
+    }
+    if (info->addr == s->self_base && info->name && strstr(info->name, "libt_basic")) s->self_at = s->n;
+    return 0;
+}
+
+int t_iterate_phdr_libc(void)
+{
+#if defined(__LP64__)
+    typedef struct { unsigned type, flags; unsigned long offset, vaddr, paddr, filesz, memsz, align; } t_phdr;
+    typedef struct { long tag; unsigned long val; } t_dyn;
+    typedef struct { unsigned name; unsigned char info, other; unsigned short shndx; unsigned long value, size; } t_sym;
+#else
+    typedef struct { unsigned type, offset, vaddr, paddr, filesz, memsz, flags, align; } t_phdr;
+    typedef struct { int tag; unsigned val; } t_dyn;
+    typedef struct { unsigned name, value, size; unsigned char info, other; unsigned short shndx; } t_sym;
+#endif
+    static const char *const names[] = { "pthread_getspecific", "pthread_setspecific", "pthread_mutex_lock", "pthread_mutex_unlock", "abort" };
+    t_iterate_seen seen;
+    t_dl_info info;
+    const t_phdr *ph;
+    const t_dyn *d = 0;
+    const unsigned *hash = 0;
+    const t_sym *syms = 0;
+    const char *strs = 0;
+    void *libc = dlopen("libc.so", 0);
+    int i;
+    memset(&seen, 0, sizeof(seen));
+    if (!dladdr((const void *)t_iterate_phdr_libc, &info) || !info.fbase) return 1;
+    seen.self_base = (t_word)(size_t)info.fbase;
+    dl_iterate_phdr(iterate_seen, &seen);
+    if (!seen.first || !strstr(seen.first, "/system/bin/app_process")) return 2;
+    if (!seen.libc_at) return 3;
+    if (!seen.self_at || seen.self_at < seen.libc_at) return 4;
+    ph = (const t_phdr *)seen.libc.phdr;
+    for (i = 0; i < seen.libc.phnum; i++)
+        if (ph[i].type == 2) d = (const t_dyn *)(size_t)(seen.libc.addr + ph[i].vaddr);
+    if (!d) return 5;
+    for (; d->tag; d++) {
+        if (d->tag == 4) hash = (const unsigned *)(size_t)(seen.libc.addr + d->val);
+        if (d->tag == 5) strs = (const char *)(size_t)(seen.libc.addr + d->val);
+        if (d->tag == 6) syms = (const t_sym *)(size_t)(seen.libc.addr + d->val);
+    }
+    if (!hash || !syms || !strs) return 6;
+    for (i = 0; i < 5; i++) {
+        const char *p;
+        unsigned h = 0, g, chain;
+        void *fn = 0;
+        for (p = names[i]; *p; p++) {
+            h = (h << 4) + (unsigned char)*p;
+            g = h & 0xf0000000u;
+            if (g) h ^= g >> 24;
+            h &= ~g;
+        }
+        for (chain = hash[2 + h % hash[0]]; chain; chain = hash[2 + hash[0] + chain])
+            if (syms[chain].shndx && !strcmp(strs + syms[chain].name, names[i])) fn = (void *)(size_t)(seen.libc.addr + syms[chain].value);
+        if (!fn) return 10 + i;
+        if (!libc || fn != dlsym(libc, names[i])) return 20 + i;
     }
     return 0;
 }

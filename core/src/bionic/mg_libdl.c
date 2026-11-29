@@ -18,6 +18,8 @@ static int g_system_handle;
 #define G_RTLD_DEFAULT ((void *)(mg_addr)0xFFFFFFFFu)
 #define G_RTLD_NEXT ((void *)(mg_addr)0xFFFFFFFEu)
 #define G_RTLD_NEXT64 ((void *)~(mg_addr)0)
+/* bionic's RTLD_GLOBAL: 2 on the 32-bit ABIs, 0x100 on the 64-bit ones. */
+#define G_RTLD_GLOBAL (sizeof(mg_addr) == 8 ? 0x100 : 2)
 
 static MG_THREAD_LOCAL char g_dlerror[200];
 static MG_THREAD_LOCAL bool g_dlerror_set;
@@ -102,7 +104,6 @@ static void *g_dlopen(const char *name, int flags)
     const char *base;
     mg_lib *lib;
     char *own;
-    (void)flags;
     mg_trace("dlopen(%s)", name ? name : "(null)");
     if (!name) return G_RTLD_DEFAULT;
     base = strrchr(name, '/');
@@ -139,6 +140,7 @@ static void *g_dlopen(const char *name, int flags)
         set_error("dlopen failed: \"%s\" could not be loaded", name);
         return NULL;
     }
+    if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
     mg_ld_init(lib);
     return lib;
 }
@@ -238,6 +240,7 @@ static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
             }
         }
     }
+    if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
     mg_ld_init(lib);
     return lib;
 }
@@ -333,7 +336,7 @@ static int g_dl_iterate_phdr(mg_addr cb, void *data)
     iterate_ctx c;
     c.cb = cb;
     c.data = data;
-    return mg_ld_iterate(iterate_one, &c);
+    return mg_ld_iterate_all(iterate_one, &c);
 }
 
 /* The ARM unwinder asks the C library which exception index covers a return address. */

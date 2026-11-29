@@ -515,6 +515,7 @@ void mg_thread_set_x18_report(void (*fn)(mg_addr pc, mg_addr x18, mg_addr teb, u
 
 /* No hardware breakpoints here (ptrace's, another process's, are no use from inside): see mg_host.h. */
 bool mg_breakpoints_available(void) { return false; }
+bool mg_breakpoints_stop(void) { return false; }
 bool mg_breakpoint_add(mg_addr at)
 {
     (void)at;

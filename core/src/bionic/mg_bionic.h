@@ -219,6 +219,10 @@ typedef struct mg_gthread {
     /* While a guarded call of guest code runs on the thread (mg_jni_call_native_guarded): the stub setjmp's buffer it goes
        back to when that code faults beyond repair (mg_core.c), instead of the app ending. */
     mg_addr *volatile fault_guard;
+    /* That call was ended by exit, _exit or exit_group under it, with this status (jni/mg_jni.c, mg_jni_exit_guard), and
+       the runtime's top frame as it began, which an exit to be the call's leaves as it was. */
+    volatile i32 guard_exited, guard_exit_status;
+    void *volatile guard_frame;
     /* How many of the host's hardware breakpoints the thread has been given (mg_gthread_take_breakpoints). */
     volatile i32 breakpoints;
     /* Its Android nice value, -20 (most urgent) to 19, as setpriority or Process.setThreadPriority set it (mg_gthread_set_nice). */
@@ -426,6 +430,12 @@ const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
 /* A library's path as Android has it: the system's (/system/lib/<name>) or the app's APK's (/data/app/...); malloc'd. */
 char *mg_fs_lib_path(const char *name, bool system);
+/*
+ * Memory of the runtime's that Android has in one of its own libraries' mappings, listed in /proc/self/maps as part of
+ * that system library (`name`, "libart.so"), read-only as its RELRO is: the JNI function table (jni/mg_jni.c). [lo, hi)
+ * page by page; a span that overlaps a mapping listed already is left out.
+ */
+void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
 
@@ -534,6 +544,12 @@ extern volatile i32 mg_guest_exit_now;
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
+/*
+ * exit, _exit and exit_group (`how`) from code of no such process, before they end the app: the JNI layer's
+ * (jni/mg_jni.c, mg_jni_exit_guard), which ends instead the native method's call they were made under where it is
+ * guarded -- code Android runs in a process of its own, Google Play services' DroidGuard -- and never returns then.
+ */
+extern void (*mg_guarded_exit_hook)(int status, const char *how);
 /*
  * The process of linker scope `ld_scope` has ended (megler.Processes.end, for an isolated one): what it held is given back
  * as Android's kernel gives back a dead process's. Its threads -- those running its code -- stop for good at their next

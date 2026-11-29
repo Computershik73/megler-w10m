@@ -108,6 +108,12 @@ struct mg_lib {
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
+    /*
+     * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
+     * loaded with it), or marked DF_1_GLOBAL. Every import of a library of its kind is looked up there first (mg_ld.c,
+     * resolve).
+     */
+    bool global;
     mg_ld_stats stats;
     /* Its imports nothing provides, each once (stats.unresolved of them): their names in its string table, for the log. */
     const char **unresolved;
@@ -202,6 +208,11 @@ void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
 /* A defined function of this ELF alone. Does not run an IFUNC resolver. */
 bool mg_ld_exports_function(const mg_lib *lib, const char *name);
 bool mg_patch_lib_pristine(const mg_lib *lib);
+/*
+ * One to be so on a host with hardware breakpoints: its sites at breakpoints where one stops a thread, patched where none
+ * does, and what needs none (reads answered at their use, its PLT) as the file has it.
+ */
+bool mg_patch_lib_watched(const mg_lib *lib);
 /*
  * The sites of a segment of a library left as the file has it (`seg`, `size` bytes, inside lib's image; lib's code
  * sections say what is code, all of it when it knows none), in the order they are given hardware breakpoints: system

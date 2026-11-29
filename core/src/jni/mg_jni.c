@@ -1168,6 +1168,7 @@ typedef int (*setjmp_stub_fn)(mg_addr *jb);
 #if !MG_ARCH_ARM32 && MG_GUEST_CODE
 /* core/src/crt/mg_crt_setjmp.c: the core's own, of the guest's convention (docs/DESKTOP.md). */
 int mg_setjmp(mg_addr *jb) __attribute__((returns_twice));
+MG_NORETURN void mg_longjmp(mg_addr *jb, int value);
 #endif
 
 static MG_NOINLINE int guarded(void *fn, mg_jobj *self_or_class, const char *sig, const mg_jvalue *args, mg_jvalue *out)
@@ -1177,10 +1178,15 @@ static MG_NOINLINE int guarded(void *fn, mg_jobj *self_or_class, const char *sig
     /* (A comparison, unless a library left as the file has it was loaded since this thread last called native code.) */
     mg_gthread_take_breakpoints(t);
     mg_addr *volatile outer = t->fault_guard;
+    /* The runtime's top frame as the call begins: an exit under the guard is the call's while it is still the top. */
+    mg_dvm_thread *dt = g_dvm.running ? mg_dvm_self_existing() : NULL;
+    void *volatile outer_frame = t->guard_frame;
+    t->guard_exited = 0;
 #if !MG_ARCH_ARM32 && MG_GUEST_CODE
     /* (Called by its own name, which the compiler knows returns twice: through a pointer it would not.) */
     if (mg_setjmp(jb) != 0) {
         t->fault_guard = outer;
+        t->guard_frame = outer_frame;
         return 1;
     }
 #else
@@ -1191,12 +1197,15 @@ static MG_NOINLINE int guarded(void *fn, mg_jobj *self_or_class, const char *sig
     }
     if (MG_GFN(setjmp_stub_fn, setjmp_stub)(jb) != 0) {
         t->fault_guard = outer;
+        t->guard_frame = outer_frame;
         return 1;
     }
 #endif
+    t->guard_frame = dt ? (void *)dt->top : NULL;
     t->fault_guard = jb;
     *out = call_native(fn, self_or_class, sig, args, false);
     t->fault_guard = outer;
+    t->guard_frame = outer_frame;
     return 0;
 }
 
@@ -1207,6 +1216,59 @@ mg_jvalue mg_jni_call_native_guarded(void *fn, mg_jobj *self_or_class, const cha
     *faulted = guarded(fn, self_or_class, sig, args, &ret) != 0;
     if (*faulted) ret.j = 0;
     return ret;
+}
+
+/*
+ * exit, _exit or exit_group (`how`) made by code under a guard: a native method of code Android runs in a process of its
+ * own, Google Play services' DroidGuard, whose VM ends its process so (exit_group by its syscall() stub, an svc the core
+ * answers at a hardware breakpoint, the library being left as the file has it). On Android that ends the process the code
+ * runs in -- com.google.android.gms.unstable, DroidGuard's -- and nothing else: the app that asked hears its service died.
+ * Here it ended the app, every hosted service with it; or, where the svc went to Windows, the call came back from
+ * exit_group into the data after it (a Lumia 930 on 0.1.0.758, DroidGuard.initNative in Google Play Store). It ends the
+ * call instead, as a fault there does: the guard's buffer, the thread told so (mg_jni_guard_exited), for the caller to
+ * go back to. NULL where no call is guarded, and in one of the app's isolated processes (pid of its own), which ends
+ * alone (bionic/mg_libc_misc.c, process_exit), and where Java has been called again under the guard. The caller makes
+ * the jump: from a call, exit_guarded; from a fault's handler, the context resumed at the stub longjmp (mg_core.c).
+ */
+mg_addr *mg_jni_exit_guard(int status, const char *how)
+{
+    mg_gthread *t = mg_guest_tp_get() ? mg_gthread_self() : NULL;
+    mg_addr *jb = t ? t->fault_guard : NULL;
+    mg_dvm_thread *dt;
+    if (!jb || mg_bionic_process_pid(mg_ld_scope())) return NULL;
+    /*
+     * Only from the guarded call's own native code: not where Java was called again under it (the runtime's top frame is
+     * another), whose frames a jump back would leave behind -- the runtime's Runtime.exit, or a method of the app's.
+     */
+    dt = g_dvm.running ? mg_dvm_self_existing() : NULL;
+    if (dt && (void *)dt->top != t->guard_frame) return NULL;
+    t->fault_guard = NULL;
+    t->guard_exit_status = status;
+    mg_atomic_xchg(&t->guard_exited, 1);
+    mg_warn("guest: %s(%d) by code run in a process of its own on Android (a service's native method, under a guard): that "
+            "process's end is this call's, which ends with an exception; the app runs on", how, status);
+    return jb;
+}
+
+bool mg_jni_guard_exited(int *status)
+{
+    mg_gthread *t = mg_guest_tp_get() ? mg_gthread_self() : NULL;
+    if (!t || !t->guard_exited) return false;
+    t->guard_exited = 0;
+    if (status) *status = t->guard_exit_status;
+    return true;
+}
+
+/* bionic's exit, _exit and exit_group (mg_guarded_exit_hook): back to the guarded call's setjmp, or on where there is none. */
+static void exit_guarded(int status, const char *how)
+{
+    mg_addr *jb = mg_jni_exit_guard(status, how);
+    if (!jb) return;
+#if MG_ARCH_ARM32
+    MG_GFN(void (*)(mg_addr *, int), mg_stub(MG_STUB_LONGJMP))(jb, 1);
+#elif MG_GUEST_CODE
+    mg_longjmp(jb, 1);
+#endif
 }
 
 static mg_jvalue call_native_bare(void *fn, const char *sig, const mg_jvalue *args) { return call_native(fn, NULL, sig, args, true); }
@@ -2256,6 +2318,10 @@ void mg_jni_init(void)
     if (done) return;
     done = true;
     mg_bionic_register(g_tab_jni);
+    mg_guarded_exit_hook = exit_guarded;
+    /* The tables, where /proc/self/maps lists them on Android: in libart.so's mapping (bionic/mg_libc_io.c, maps_collect). */
+    mg_fs_maps_add_system(g_env_table, g_env_table + MG_COUNT(g_env_table), "libart.so");
+    mg_fs_maps_add_system(g_vm_table, g_vm_table + MG_COUNT(g_vm_table), "libart.so");
     mg_jni_class("java/lang/Object", NULL);
     mg_jni_class("java/lang/Class", "java/lang/Object");
     mg_jni_class("java/lang/String", "java/lang/Object");

@@ -1131,7 +1131,13 @@ void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_ad
     mg_atomic_add(&g_tp_at_use, 1);
 }
 
-static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
+/*
+ * `stops`: whether a hardware breakpoint stops a thread on this host (mg_breakpoints_stop). Where none does, the sites that
+ * would take one -- system calls, reads whose value goes elsewhere -- are patched as in any other library, for at a
+ * breakpoint that does not stop them a system call goes to Windows' own dispatcher and a read gives the processor's
+ * number; what needs none stays as the file has it: the reads answered at their use, the PLT.
+ */
+static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
 {
     u32 svc = 0, tp = 0, at_use = 0, patched = 0, n, k;
     mg_pristine_site *sites;
@@ -1148,7 +1154,7 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
         if (s->at_use) {
             mg_patch_record_tp_at_use(lib, at, s->thumb, s->reg, (mg_addr)(seg + s->use) | (s->thumb ? 1u : 0u), s->offset);
             at_use++;
-        } else if (watch_site(lib, at, s->thumb, s->svc ? -1 : s->reg)) {
+        } else if (stops && watch_site(lib, at, s->thumb, s->svc ? -1 : s->reg)) {
             if (s->svc) svc++;
             else tp++;
         } else if (s->svc) {
@@ -1162,6 +1168,13 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
         }
     }
     free(sites);
+    if (!stops) {
+        mg_warn("ld: %s sums its own code, but no hardware breakpoint stops a thread here: its %u system calls and thread-pointer "
+                "reads that would take one are patched as in any other library (if it sums them, it ends the process), %u "
+                "thread-pointer reads are answered at their value's first use, and the rest, its PLT too, is as the file has it",
+                lib->name, (unsigned)patched, (unsigned)at_use);
+        return;
+    }
     mg_info("ld: %s is left as the file has it, as it sums its own code: %u system calls and %u thread-pointer reads stop at "
             "hardware breakpoints (%d of the process's), %u thread-pointer reads are answered at their value's first use",
             lib->name, (unsigned)svc, (unsigned)tp, mg_breakpoint_count(), (unsigned)at_use);
@@ -1181,10 +1194,23 @@ u32 mg_patch_env(const mg_lib *lib)
     return (g_trap_svc > 0 ? 1u : 0u) | (g_far_only ? 2u : 0u) | (mg_flag("no-plt-rewrite") || mg_flag(flag) ? 4u : 0u);
 }
 
+/*
+ * Whether `lib` is left as the file has it where it can be: one to be (mg_patch_lib_pristine) on a host with hardware
+ * breakpoints. Its sites take breakpoints there where one has been seen to stop a thread (mg_breakpoints_stop, tried the
+ * first time such a library loads); where none stops -- its system calls went to Windows' dispatcher, which answered them
+ * with a status of its own, and DroidGuard's exit_group came back on a Lumia 930 -- those sites are patched, and what
+ * needs no breakpoint stays as the file has it (watch_segment). Either way its private copy is patched after relocation
+ * (ld/mg_ld_text.c).
+ */
+bool mg_patch_lib_watched(const mg_lib *lib)
+{
+    return mg_breakpoints_available() && mg_patch_lib_pristine(lib);
+}
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
-    if (mg_breakpoints_available() && mg_patch_lib_pristine(lib)) {
-        watch_segment(lib, seg, size);
+    if (mg_patch_lib_watched(lib)) {
+        watch_segment(lib, seg, size, mg_breakpoints_stop());
         return;
     }
     patch_plt(lib, seg, size);
