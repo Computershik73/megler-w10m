@@ -113,6 +113,12 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public void onRequestPermissionsResult(int r, String[] p, int[] g) {}
     public boolean shouldShowRequestPermissionRationale(String p) { return mActivity != null && mActivity.shouldShowRequestPermissionRationale(p); }
     public LayoutInflater onGetLayoutInflater(Bundle s) { return mActivity.getLayoutInflater(); }
+    /* The inflater its view is made with, asked of onGetLayoutInflater before onCreateView as Android's FragmentManager
+       asks it (performGetLayoutInflater), and kept for getLayoutInflater: a DialogFragment makes its dialog there, so its
+       onCreateView finds getDialog() made -- Apple Music's onboarding fragment called getDialog().getWindow() in it. */
+    LayoutInflater mLayoutInflater;
+    LayoutInflater performGetLayoutInflater(Bundle s) { mLayoutInflater = onGetLayoutInflater(s); return mLayoutInflater; }
+    public final LayoutInflater getLayoutInflater() { return mLayoutInflater != null ? mLayoutInflater : performGetLayoutInflater(null); }
     public void onInflate(Context c, android.util.AttributeSet a, Bundle s) { mCalled = true; }
     public void onInflate(Activity a, android.util.AttributeSet at, Bundle s) { mCalled = true; }
     public void onAttachFragment(Fragment f) {}
@@ -159,7 +165,6 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public boolean getAllowReturnTransitionOverlap() { return false; }
     public android.transition.Transition getEnterTransition() { return null; }
     public android.transition.Transition getExitTransition() { return null; }
-    public android.view.LayoutInflater getLayoutInflater() { return null; }
     public android.transition.Transition getReenterTransition() { return null; }
     public android.transition.Transition getReturnTransition() { return null; }
     public android.transition.Transition getSharedElementEnterTransition() { return null; }
