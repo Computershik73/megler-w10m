@@ -748,7 +748,17 @@ strictly: a call on a handle the copy does not have raises
 `STATUS_INVALID_HANDLE` (0xC0000008) through `KiRaiseUserExceptionDispatcher`.
 The thread pool does so at once (its worker factory's handle), and so does
 Winsock (`socket`, `send`): a fork's child has no sockets and no thread pool
-(the probe below). Threads, memory, sections, files, events and waits, the heap
+(the probe below). Nor does a clone have the views the system mapped with
+`ViewUnmap`: the CSR's shared section first (`PEB.ReadOnlySharedMemoryBase`,
+where KernelBase's `BaseStaticServerData` points), without which
+`GetLocalTime`, `GetTimeZoneInformation` and `GetSystemDirectory` fault in any
+copy -- and in Megler's packaged process some DLL's thread attach calls
+`GetLocalTime`, so a copy's every new thread did. So the copy, first thing,
+makes each mapped view of the parent's that it lacks again as private memory
+at the same addresses, the parent's bytes read through its handle, with their
+protection (`clone_views_mend`: a snapshot, which those read-only views need;
+on this PC one view of 1 MB in a WOW64 process, two of 1084 KB in an x64 one),
+and says so in its first log line. Threads, memory, sections, files, events and waits, the heap
 and `malloc` work. So in a copy the layer forgets the parent's other threads
 (their records stay, ended, with no host thread: nothing stops, signals or waits
 for one) and its log goes into the processes' table, which the app's first
