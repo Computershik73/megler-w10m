@@ -1266,9 +1266,13 @@ mg_addr mg_patch_tp_fault(mg_addr pc, mg_addr address, mg_addr *regs)
         }
         memcpy(copy, p, in.len);
         retarget(copy, &in, at == 0 ? tp_seg : guard_seg, at == 0 ? tp_at : guard_at);
-        memcpy(p + field, copy + field, n);
-        __asm__ volatile("" ::: "memory");
-        *(volatile u8 *)(p + in.seg_at) = copy[in.seg_at];
+        {
+            /* (Stores through a volatile pointer, which no compiler puts out of their order, and x86 keeps in it.) */
+            volatile u8 *v = (volatile u8 *)p;
+            size_t b;
+            for (b = 0; b < n; b++) v[field + b] = copy[field + b];
+            v[in.seg_at] = copy[in.seg_at];
+        }
         for (k = 0; k < pages; k++)
             if (prot[k] != MG_PROT_RW && prot[k] != MG_PROT_RWX) mg_mem_protect(page[k], MG_PAGE, prot[k]);
     }
