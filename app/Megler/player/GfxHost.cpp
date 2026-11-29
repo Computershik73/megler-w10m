@@ -300,6 +300,7 @@ struct State {
     std::string gpuName;                 // the adapter's, for the log
     bool videoSupport = false;           // made with D3D11_CREATE_DEVICE_VIDEO_SUPPORT (decoders and the video processor on it)
     bool videoUnder = true;              // a TextureView's video drawn on the window's canvas goes under the views (setVideoUnder)
+    bool copyFrames = false;             // every OpenGL ES frame copied, none drawn from its texture as it is (setCopyFrames)
     // The videos under the views, for the line about them every 5 s (sayStats), each counted as it happens and said as the
     // last line had it (videoSaid, statsMutex): what a flicker of a video comes from shows there, without a line a picture.
     enum VideoCount {
@@ -4088,12 +4089,10 @@ void takePlaces(Composition& c, const Box& part) {
     c.placing.clear();
 }
 
-/// The flag gl-copy-frames: every OpenGL ES frame copied out of its texture (no drawing from Mesa's as it is, directFrame) and
-/// the copy waited for, a ring's too -- to tell a frame the shell read too early from one the driver drew wrong.
-bool glCopyFrames() {
-    static const bool on = files::exists(platform::localStateDirectory() + L"\\flags\\gl-copy-frames");
-    return on;
-}
+/// The flag gl-copy-frames (GfxHost::setCopyFrames): every OpenGL ES frame copied out of its texture (no drawing from Mesa's
+/// as it is, directFrame) and the copy waited for, a ring's too -- to tell a frame the shell read too early from one the
+/// driver drew wrong.
+bool glCopyFrames() { return G().copyFrames; }
 
 /// Whether the OpenGL ES frames' shared textures hold their rows top first: Mesa's (freedreno over D3DKMT), which renders into
 /// the D3D11 texture as Direct3D lays it out, where ANGLE's keep OpenGL's order, the bottom row first, which the composing
@@ -8634,6 +8633,12 @@ void GfxHost::setVideoUnder(bool under) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.startMutex);
     s.videoUnder = under;
+}
+
+void GfxHost::setCopyFrames(bool copy) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.startMutex);
+    s.copyFrames = copy;
 }
 
 int GfxHost::showVideoFrame(int id, ID3D11Texture2D* picture, int width, int height) {
