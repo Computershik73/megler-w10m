@@ -194,7 +194,8 @@ It is never freed, as a thread may be inside it, and goes on there until it hand
 under the code that does it: built without the look or without the forgetting, six of its checks fail (a loop of 2000
 calls saw its hook once, at its turn in the interpreter).
 
-A method is compiled when the jumps back it takes and the calls of it made by then reach 1000. Its code is entered at the
+A method is compiled when the jumps back it takes and four times the calls of it made by then reach 1000 (a method without
+loops after 250 calls, since 2026-11-29: below, "Better code"). Its code is entered at the
 head of a loop compiled whole -- a loop that hands back at every turn costs more than it saves -- and at its start, for
 its calls, when the code there does some work before it hands anything back (four instructions in a row, or a return):
 the interpreter's call (do_invoke) and the compiled one (`mg_dvm_jit_invoke`) go in there, and a compiled return ends the
@@ -339,5 +340,27 @@ damaged, and after three starts that did not get far (and removed); method by me
 of it taken where its DEX files are another version. Across processes, under qemu-arm: the Java test app `hello` runs a
 second time on the data folder its first run left (`again`, tools/build-tests.sh), takes what the first compiled from the
 caches, and passes the same checks with it.
+
+## Better code
+
+Chosen by what perf-1129 measured on the users' 0.1.0.758 logs and the test apps under qemu (2026-11-29).
+
+**Loops kept whole where something is not had yet.** A compiled method was entered only at the heads of loops compiled
+whole, and a const-string of a string not made when the loop was compiled, an iget or iput of a field not resolved then,
+an sget or sput of a field not resolved or of a class not initialised then, were each a hand-back: the loop stayed
+interpreted for good (perf found such loops in `Trie2_16.get` and `StringFactory.newStringFromBytes`, among others). With
+the table they are compiled: the string's, the static field's and the call's entries are 0 until had, and the code hands
+the frame back there, or goes the general way; an iget or iput of a field not resolved reads the field's slot from the
+table as well (`JIT_SLOT_ANY`: ~0 until had, so that the slot check hands back), and its offset is worked out from it in
+the code. A call of a method not resolved, or of a static method of a class not initialised, is compiled the quick way
+for the kind its opcode says (`late_kind`), going the general way -- which resolves and initialises -- until the entry is
+had. The interpreter does the instruction once; the next entries into the code have it (`mg_dvm_jit_rebind`). `t.Jit.lateNames`
+meets a string, a class, its constructor, fields of three widths and an object's, static fields, a static and a virtual
+method only after it is compiled, and is entered compiled at its loop's head.
+
+**Calls count four.** perf found most of what a start interprets to be methods without loops on their way to the
+threshold by calls (`BufferedInputStream.read` at 491 of 1000, `View.drawFromParent` at 493, `Choreographer.doFrame` at
+930). A call now counts four jumps back (`DVM_JIT_CALL_WEIGHT`): such a method is compiled after 250 calls, a loop as
+before.
 
 Next: what the phone's logs say is handed back most.
