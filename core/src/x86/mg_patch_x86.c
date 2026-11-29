@@ -111,10 +111,14 @@
  * And what no walk saw -- code outside the sections, code an app writes into memory of its own, a page unpacked and run
  * without being made executable again -- reads the thread pointer's slots as the file has them: on Windows, whose %fs
  * has base 0 for a 64-bit thread, `mov %fs:0x28, %rax` faults at address 0x28. That fault is answered here
- * (mg_patch_tp_fault, from mg_core.c's handler): an instruction of the app's code with the segment's prefix and the
- * absolute address of one of the two slots is rewritten where it is, as the walk would have done, and run again. Its
- * displacement is written before its prefix, under a lock: a thread that runs it meanwhile faults (at the slot's place in
- * the segment of base 0), finds it done once it has the lock, and runs it again. x86's `mov %gs:0x14, %eax` does not
+ * (mg_patch_tp_fault, from mg_core.c's handler) for an instruction of the app's code with the segment's prefix and the
+ * absolute address of one of the two slots. A mov of the slot into a register, as compiled code reads the guard in every
+ * prologue and epilogue, is done there -- the register given the value, the thread sent on past it -- and its bytes are
+ * left as the file has them, at a fault each time it runs: Clash of Clans' protection keys the cipher of its code with a
+ * sum of its own, and with its init function's three reads rewritten deciphered noise, which JNI_OnLoad then ran into (an
+ * access violation at 0x53). Any other such instruction is rewritten where it is, as the walk would have done, and run
+ * again: its displacement written before its prefix, under a lock, so that a thread that runs it meanwhile faults (at the
+ * slot's place in the segment of base 0), finds it done once it has the lock, and runs it again. x86's `mov %gs:0x14, %eax` does not
  * fault under WOW64, whose %gs has a base of its own for 32-bit code, and reads what is there: on x86 only the walks
  * answer it. (Nor does a read of %fs under the tests' Linux, where it is glibc's.)
  */
@@ -1073,6 +1077,23 @@ static void islands_open(mg_lib *lib, bool open)
 }
 #endif
 
+/* The start and the end of the code range (an executable section's, or the segment where they are not known) that holds `page`. */
+static u8 *code_lo(const mg_lib *lib, const u8 *page, u8 *seg_lo)
+{
+    int k;
+    for (k = 0; k < lib->ncode; k++)
+        if (page + MG_PAGE > lib->base + lib->code[k][0] && page < lib->base + lib->code[k][1]) return lib->base + lib->code[k][0];
+    return seg_lo;
+}
+
+static u8 *code_hi(const mg_lib *lib, const u8 *page, u8 *seg_hi)
+{
+    int k;
+    for (k = 0; k < lib->ncode; k++)
+        if (page + MG_PAGE > lib->base + lib->code[k][0] && page < lib->base + lib->code[k][1]) return lib->base + lib->code[k][1];
+    return seg_hi;
+}
+
 /*
  * The library's packed pages among [p, p + size), which the app has written and is making executable (mprotect, or a
  * mapping over them: bionic/mg_libc_mem.c, while they are writable still): each that now reads as code walked as at load,
@@ -1094,7 +1115,9 @@ void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size)
         size_t n;
         if (page < lib->base || page >= lib->base + lib->vmax || !packed_at(lib, page) || !exec_segment_of(lib, page < p ? p : page, &s, &n)) continue;
         if (seg && s != seg) break;    /* (one segment a call: a library has one executable one) */
-        if (page_even(page, s, s + n)) continue;
+        /* (Its bytes in the code range it is in, as mark_packed judged them: enciphered code beside what an unpacker wrote past
+           the range's end is still enciphered.) */
+        if (page_even(page, code_lo(lib, page, s), code_hi(lib, page, s + n))) continue;
         seg = s;
         seg_size = n;
         i = page_index(lib, page);
@@ -1159,12 +1182,33 @@ u32 mg_patch_code_written(u8 *p, size_t size)
     return 0;
 }
 
+#if MG_ARCH_X86_64
+/*
+ * `mov %fs:<slot>, %reg` (8B, a REX's W for 64 bits, its R for the upper eight registers) or `mov %fs:<moffs>, %rax`
+ * (A1): the register given what the read would have given -- the guest's thread pointer, or its stack guard, slot 5 of
+ * its block -- in `regs` (rax, rcx ... r15, ModRM's order). False for any other instruction.
+ */
+static bool slot_mov_done(const mg_x86_insn *in, i64 at, mg_addr *regs)
+{
+    void **tp = (void **)mg_guest_tp_get();
+    mg_addr v;
+    int r;
+    if (in->vex || in->map != 0 || in->opsize || !tp) return false;
+    if (in->op == 0x8B && in->has_modrm) r = ((in->modrm >> 3) & 7) | ((in->rex & 4) ? 8 : 0);
+    else if (in->op == 0xA1 && in->moffs) r = 0;
+    else return false;
+    v = at == 0 ? (mg_addr)tp : (mg_addr)tp[5];
+    regs[r] = (in->rex & 8) ? v : (mg_addr)(u32)v;
+    return true;
+}
+#endif
+
 /*
  * A fault at `address` (in the segment's first 64 KB, which nothing maps) of the instruction at `pc`, the app's code: one
  * that reads a thread pointer's slot through the segment as the file has it, rewritten where it is as the walk rewrites
  * one -- true, and the thread runs it again. False for any other.
  */
-bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
+mg_addr mg_patch_tp_fault(mg_addr pc, mg_addr address, mg_addr *regs)
 {
     static volatile i32 said;
     u8 *p = (u8 *)pc;
@@ -1173,23 +1217,35 @@ bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
     u32 tp_seg, tp_at, guard_seg, guard_at;
     bool done = false;
     mg_lib *lib = NULL;
-    if (address >= 0x10000 || !mg_guest_tp_where(&tp_seg, &tp_at) || !mg_guest_guard_where(&guard_seg, &guard_at)) return false;
+    if (address >= 0x10000 || !mg_guest_tp_where(&tp_seg, &tp_at) || !mg_guest_guard_where(&guard_seg, &guard_at)) return 0;
     mg_lock_acquire(&g_late_lock);
     /* (Decoded under the lock: another thread's rewrite of it, made under the lock, is whole by now.) */
     if (!mg_x86_decode(p, 15, IS64, &in) || !in.seg || !mg_x86_absolute(&in, p, &at)) {
         mg_lock_release(&g_late_lock);
-        return false;
+        return 0;
     }
     if (in.seg != GUEST_SEG) {
         /* Rewritten by a thread that faulted on it first, while this one ran it as it was. */
         done = (in.seg == tp_seg && at == (i64)tp_at) || (in.seg == guard_seg && at == (i64)guard_at);
         mg_lock_release(&g_late_lock);
-        return done;
+        return done ? pc : 0;
     }
     if (at != 0 && at != GUARD_AT) {
         mg_lock_release(&g_late_lock);
-        return false;
+        return 0;
     }
+#if MG_ARCH_X86_64
+    /* A mov of the slot into a register, compiled code's every read of the guard: done here, its bytes as the file has them. */
+    if (regs && slot_mov_done(&in, at, regs)) {
+        lib = mg_ld_lib_of(p);
+        if (mg_atomic_add(&said, 1) <= 8)
+            mg_info("ld: %s+0x%x: a read of the thread pointer's %s that no walk saw faulted at 0x%x: done in its place, its bytes left as the "
+                    "file has them", lib ? lib->name : "memory of the app's", (unsigned)(lib ? p - lib->base : (mg_addr)p),
+                    at == 0 ? "own address" : "stack guard", (unsigned)address);
+        mg_lock_release(&g_late_lock);
+        return pc + in.len;
+    }
+#endif
     {
         /* Its one or two pages writable for the while, and given back the access they had; the displacement first, then the prefix. */
         u8 copy[16], *page[2];
@@ -1208,7 +1264,7 @@ bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
         }
         if (prot[0] < 0 || (pages == 2 && prot[1] < 0) || !writable_now(p, in.len)) {
             mg_lock_release(&g_late_lock);
-            return false;
+            return 0;
         }
         memcpy(copy, p, in.len);
         retarget(copy, &in, at == 0 ? tp_seg : guard_seg, at == 0 ? tp_at : guard_at);
@@ -1235,7 +1291,7 @@ bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
                 "it is, and run again", (void *)p, at == 0 ? "own address" : "stack guard", (unsigned)address);
     }
     mg_lock_release(&g_late_lock);
-    return true;
+    return pc;
 }
 
 /* ------------------------------------------------------ unresolved imports */

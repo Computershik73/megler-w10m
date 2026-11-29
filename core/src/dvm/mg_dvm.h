@@ -337,6 +337,12 @@ typedef struct mg_dvm_costs {
     u64 executed, waited_ns, native_ns, natives, alloc_ns, allocs, blocked_ns;
 } mg_dvm_costs;
 void mg_dvm_thread_costs(mg_dvm_costs *out);
+/*
+ * For the processor's profile (run/mg_cpu.c): the calling thread, where it is one of the runtime's, is in the shell's drawing
+ * from mg_dvm_drawing_begins to mg_dvm_drawing_ends (drivers/mg_java_gfx.c), which puts back what it did before.
+ */
+int mg_dvm_drawing_begins(void);
+void mg_dvm_drawing_ends(int was);
 
 /* 0: quiet. 1: classes linked and initialised, natives bound, exceptions thrown. 2: every call. 3: every instruction. */
 void mg_dvm_set_trace(int level);

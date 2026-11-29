@@ -3,7 +3,8 @@
 // (Bitmap.meglerTraceRead): the core reads back what other canvases drew there first (bm_settle); and with the flag
 // trace-colors, who fills with a translucent colour or with opaque black (meglerTraceColor); with the flag trace-text, who
 // is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
-// BlendMode), which draws, where the original's was a signature alone. Everything else is the original's.
+// BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
+// original lacked (it draws nothing and says so). Everything else is the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -272,6 +273,15 @@ public class Canvas {
     public void clipShader(android.graphics.Shader p0) {}
     public void concat(android.graphics.Matrix44 p0) {}
     public void drawDoubleRoundRect(android.graphics.RectF p0, float[] p1, android.graphics.RectF p2, float[] p3, android.graphics.Paint p4) {}
+    /* Android 14's custom mesh, drawn by its AGSL program, which is not run here (as a RuntimeShader's): nothing is drawn, and
+       the log says so once. Cobo called it through Canvas and ended on a NoSuchMethodError (issue #63). */
+    private static boolean sMeshSaid;
+    public void drawMesh(android.graphics.Mesh mesh, android.graphics.BlendMode mode, android.graphics.Paint paint) {
+        if (!sMeshSaid) {
+            sMeshSaid = true;
+            android.util.Log.w("Canvas", "a android.graphics.Mesh is not drawn here (its AGSL program is not run): what it covers is left out (said once)");
+        }
+    }
     public void drawPatch(android.graphics.NinePatch p0, android.graphics.Rect p1, android.graphics.Paint p2) {}
     public void drawPatch(android.graphics.NinePatch p0, android.graphics.RectF p1, android.graphics.Paint p2) {}
     public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {}

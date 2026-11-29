@@ -259,7 +259,18 @@ static bool names_keep(const char *dir, const char *path, const char *apk_base, 
     return kept;
 }
 
+static int add_apk_here(const char *path, int scope);
+
+/* (An APK's DEX files read or viewed and registered: DEX files' time, for the processor's profile.) */
 int mg_dvm_add_apk_scope(const char *path, int scope)
+{
+    const u8 was = mg_dvm_doing_self(DVM_DOING_DEX);
+    const int n = add_apk_here(path, scope);
+    mg_dvm_done_self(was);
+    return n;
+}
+
+static int add_apk_here(const char *path, int scope)
 {
     const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\'), *base;
     mg_zip z;

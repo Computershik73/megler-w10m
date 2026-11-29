@@ -254,10 +254,16 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
         // only when it asks (the player: when its app does).
         auto view = ApplicationView::GetForCurrentView();
         view.SetDesiredBoundsMode(fullScreen ? ApplicationViewBoundsMode::UseCoreWindow : ApplicationViewBoundsMode::UseVisible);
-        if (hideNavigation)
+        // Off a phone there are no bars to hide, and Windows' full-screen mode is the window's own size: an app's bars
+        // hidden or shown leave the window as it is, as on Android, where hiding the system bars changes the insets and never
+        // the window's size. Entering and leaving it at each request resized YouTube's window between 1280x720 and 1280x800
+        // every two seconds as its full-screen player hid and showed the bars in turn (issue #62).
+        if (!platform::isMobile()) {
+        } else if (hideNavigation) {
             entered = view.TryEnterFullScreenMode();
-        else
+        } else {
             view.ExitFullScreenMode();
+        }
     } catch (const hresult_error& e) {
         shellLog::write("ui: full-screen mode failed: " + narrow(e.message()));
     }
@@ -288,7 +294,9 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
                            : "turned as the phone is";
     shellLog::write(!fullScreen ? std::string("ui: back to portrait")
                                 : std::string("ui: ") + held + format(" (DisplayOrientations %u), full screen", orientations) +
-                                      (hideNavigation ? (entered ? ", the phone's bars hidden" : ", the phone's bars hidden (full-screen mode refused)")
+                                      (hideNavigation ? (!platform::isMobile() ? ", the app's bars hidden (the window keeps its size off a phone)"
+                                                         : entered           ? ", the phone's bars hidden"
+                                                                             : ", the phone's bars hidden (full-screen mode refused)")
                                        : hideStatus   ? ", the status bar hidden, the navigation bar shown"
                                                       : ", the phone's bars shown"));
     applyVisibleBounds();

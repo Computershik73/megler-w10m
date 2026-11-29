@@ -107,6 +107,7 @@ struct mg_lib {
     bool debug_listed;         /* in the linker's list of libraries (mg_ld_debug.c) */
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
+    char *android_path;        /* the runtime's: its path as Android's has it, /system/lib64/<name> (mg_ld_lib_path), made once */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
     /*
      * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
@@ -186,6 +187,8 @@ void mg_ld_text_clone(mg_lib *lib);
 void mg_ld_text_release(mg_lib *lib);
 /* The private bytes a copy of a text has committed of its image (its granules of its own; the rest is the text's). */
 u64 mg_ld_text_span_committed(const mg_lib *lib);
+/* Tests: texts made from now on with their second granule each copy's own, as 32-bit ARM's PLT makes one (any processor). */
+void mg_ld_text_test_own(bool on);
 /* 32-bit ARM's patcher: a word at `at` written with an address of the library's own, which another copy's differs in. */
 void mg_patch_abs(mg_lib *lib, u8 *at);
 /* What makes a patcher's output differ beside the library's bytes: its flags (trap-svc and the like). */

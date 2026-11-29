@@ -384,8 +384,13 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * 0 here, so it faults at the slot's offset. Rewritten where it is, and the thread runs it again.
      */
     if (f->kind == MG_FAULT_ACCESS && f->regs && !f->exec && pc >= 0x10000 && f->address < 0x10000 &&
-        (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && can_read((const void *)pc, 1) && mg_patch_tp_fault(pc, f->address))
-        return true;
+        (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && can_read((const void *)pc, 1)) {
+        mg_addr go = mg_patch_tp_fault(pc, f->address, f->regs);
+        if (go) {
+            if (go != pc) mg_fault_resume_at(f, go);
+            return true;
+        }
+    }
 #endif
 #if MG_ARCH_ARM64 && MG_HOST_WINDOWS
     if (f->regs && pc && mg_ld_is_guest_code(pc)) stack_room_said(f, pc);

@@ -353,12 +353,31 @@ typedef struct mg_dvm_stack_seg {
     mg_dvm_reg *sp;                    /* a segment below the current one: where its frames end */
 } mg_dvm_stack_seg;
 
+/*
+ * What a thread of the runtime's is doing, as it writes it itself (mg_dvm_thread.doing), for the processor's profile
+ * (run/mg_cpu.c), which reads it without stopping the thread: bytecode interpreted (interpret) or compiled (mg_dvm_jit_run);
+ * a call compiled code makes the general way (mg_dvm_jit_invoke); classes found, loaded, linked and initialised (the C of
+ * it: a static initialiser's bytecode is bytecode); DEX files opened and viewed; an object made; a monitor another thread
+ * holds waited for; a native method's call made (JNI) and the native method itself, the core's or a library's; the
+ * collector; the JIT compiling; the shell's drawing (mg_java_gfx.c). NONE outside Java -- an attached thread in its own
+ * native code. Each sets it and puts back what was, so nested work says the innermost. Class loading, DEX files, compiling
+ * and the collector are rare enough to be timed exactly at each change (mg_dvm_doing_totals).
+ */
+enum {
+    DVM_DOING_NONE, DVM_DOING_INTERP, DVM_DOING_COMPILED, DVM_DOING_CALL, DVM_DOING_CLASS, DVM_DOING_DEX, DVM_DOING_ALLOC,
+    DVM_DOING_MONITOR, DVM_DOING_JNI, DVM_DOING_NATIVE, DVM_DOING_GC, DVM_DOING_JIT, DVM_DOING_GFX, DVM_DOING_COUNT
+};
+#define DVM_DOING_TIMED(s) ((s) == DVM_DOING_CLASS || (s) == DVM_DOING_DEX || (s) == DVM_DOING_GC || (s) == DVM_DOING_JIT)
+
 struct mg_dvm_thread {
     /*
      * The method the thread runs now, as it writes it itself at each call, return and native call: always a method, or
      * NULL outside Java. What the profile of the main thread samples (mg_java.c, "hot").
      */
     mg_dvm_method *volatile running;
+    /* What it does now (DVM_DOING_*), and when it began the timed kind it is in, in the host's ticks. */
+    volatile u8 doing;
+    u64 doing_since;
     /* The method that made the thread's latest native call, written before `running` is: whose wait a wait is (the same). */
     mg_dvm_method *volatile running_from;
     mg_dvm_reg *stack, *stack_end;     /* the current segment of frames and registers; grows up */
@@ -463,6 +482,19 @@ struct mg_dvm_thread {
     volatile mg_addr outer_lo[DVM_C_STACKS], outer_hi[DVM_C_STACKS];
     volatile int nouter;
 };
+
+/* mg_dvm_object.c: a change of what the thread does that begins or ends a timed kind (DVM_DOING_TIMED): the clock read once. */
+void mg_dvm_doing_switch(mg_dvm_thread *t, u8 was, u8 now);
+/* The thread does `now` from here (DVM_DOING_*); what it did before, for it to put back when it is done. */
+static inline u8 mg_dvm_doing(mg_dvm_thread *t, u8 now)
+{
+    u8 was = t->doing;
+    if (was != now && (DVM_DOING_TIMED(was) || DVM_DOING_TIMED(now))) mg_dvm_doing_switch(t, was, now);
+    t->doing = now;
+    return was;
+}
+/* The time every thread has spent in each timed kind so far, ns (the others 0). */
+void mg_dvm_doing_totals(u64 ns[DVM_DOING_COUNT]);
 
 /*
  * How much of a thread's stack only the making of a StackOverflowError may use, in registers; and, while the stack is not
@@ -700,6 +732,20 @@ void mg_dvm_dex_viewed(u64 bytes);
 mg_dvm_thread *mg_dvm_self(void);
 /* The calling thread's record where it has one already, else NULL: nothing is made. */
 mg_dvm_thread *mg_dvm_self_existing(void);
+/*
+ * mg_dvm_doing for the calling thread, where it is one of the runtime's (a thread that is not has nothing done): what it
+ * did, or 0xFF for none; mg_dvm_done_self puts that back.
+ */
+static inline u8 mg_dvm_doing_self(u8 now)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    return t ? mg_dvm_doing(t, now) : (u8)0xFF;
+}
+static inline void mg_dvm_done_self(u8 was)
+{
+    mg_dvm_thread *t;
+    if (was != 0xFF && (t = mg_dvm_self_existing()) != NULL) mg_dvm_doing(t, was);
+}
 /* The same for a thread of the app's own that attaches: made, if it is not yet, with the smaller frame stack. */
 mg_dvm_thread *mg_dvm_self_attached(void);
 /* The same for a thread Java starts, with a frame stack of `words` (DVM_STACK_JAVA_WORDS, or more for a stack asked for). */
@@ -825,7 +871,16 @@ typedef struct mg_dvm_jit_stats {
     u32 methods, waiting, refused;
     u64 code_bytes, page_bytes;
     u64 calls_fast, calls_declined, calls_general; /* calls compiled code made: g_dvm_calls_* */
+    u32 compiles;                                  /* methods compiled or refused so far, and what that took, ns: in all and the longest */
+    u64 compile_ns, compile_longest_ns;
 } mg_dvm_jit_stats;
+/*
+ * For the processor's profile (run/mg_cpu.c): whether `pc` is in compiled code; and why a method that runs interpreted does --
+ * not hot yet, refused (too large, or what it hands back, and that no loop is compiled whole), compiled but entered at none
+ * of the loops it runs, waiting for its page -- in words, into `out`. No lock held by the caller; the JIT's is taken.
+ */
+bool mg_dvm_jit_holds(mg_addr pc);
+void mg_dvm_jit_explain(mg_dvm_method *m, char *out, size_t size);
 /* Calls compiled code made (mg_dvm_interp.c): the quick way, those the quick way left to the general way, and the general
    way's own; counted without a lock, near enough for the log. */
 extern volatile u64 g_dvm_calls_fast, g_dvm_calls_declined, g_dvm_calls_general;
@@ -857,12 +912,15 @@ static inline int mg_dvm_jit_run(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_jit_c
 {
     mg_dvm_jit_ctx ctx;
     int r;
+    u8 was;
     ctx.regs = regs;
     ctx.slow = &g_dvm.slow;
     ctx.pc = 0;
     ctx.t = t;
     ctx.f = f;
+    was = mg_dvm_doing(t, DVM_DOING_COMPILED);
     r = c->run(&ctx, MG_DVM_JIT_AT(c, at));
+    mg_dvm_doing(t, was);
     *next = ctx.pc;
     if (r == 2) {
         *res = ctx.result;
