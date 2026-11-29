@@ -2129,6 +2129,7 @@ bool mg_host_setenv(const char *name, const char *value) { return setenv(name, v
 /* (No DLL of the host's own here has a C runtime of its own to give a standard error to.) */
 bool mg_host_stderr_to_log_begin(const char *prefix) { (void)prefix; return false; }
 void mg_host_stderr_to_log_end(void) {}
+void mg_host_stderr_watch(void (*fn)(const char *line)) { (void)fn; }
 
 bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
 {

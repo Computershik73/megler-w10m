@@ -5672,12 +5672,17 @@ bool mg_host_setenv(const char *name, const char *value)
 /* The pipe the DLLs loaded meanwhile take as their standard error, its reading end, and what it was before. */
 static HANDLE g_stderr_read = INVALID_HANDLE_VALUE, g_stderr_write = INVALID_HANDLE_VALUE, g_stderr_was;
 static char g_stderr_prefix[32];
+static void (*volatile g_stderr_watch)(const char *line);
+
+void mg_host_stderr_watch(void (*fn)(const char *line)) { g_stderr_watch = fn; }
 
 /* One line of theirs into the log: the first 2000 of a process, then a count every 1000 more (a DLL that says the same
-   every frame does not fill the log). */
+   every frame does not fill the log). Each one to the watcher first, said or not. */
 static void stderr_line(const char *line, unsigned *said, unsigned *left_out)
 {
+    void (*watch)(const char *) = g_stderr_watch;
     if (!line[0]) return;
+    if (watch) watch(line);
     if (*said < 2000) {
         (*said)++;
         mg_warn("%s%s", g_stderr_prefix, line);

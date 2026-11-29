@@ -1052,6 +1052,26 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   (`mg_host_stderr_to_log_begin`, `_end`), whose lines the log takes as `mesa: <line>` (2000 a process at most, then
   counted); warnings and errors (`MESA_LOG_LEVEL=warning`; Mesa's default, information too, under `mesa-diag`). A
   texture GTA: Vice City's map could not be given memory for ended the game, its reason lost (package 745).
+- **A lost device ends the drawing, as on Android, and then the app.** Mesa has one D3DKMT device a process (its WGL
+  screen is the process's), and once the kernel has reset it -- the GPU hung, a fault -- every submit is refused
+  (`0xc01e0200`) and keeps what it used: the refused submits' fences never pass, so their buffers are never free again,
+  and Mesa's d3dkmt backend counts no faults, so the app was told nothing. Royal Revolt 2 on a Lumia 950 XL's Adreno 430
+  (0.1.0.826) hung the GPU at its first frame and went on at 55 frames a second into the lost device, 100 MB more every
+  10 s (4 MiB heap blocks of Mesa's), until the process had no addresses left. Every line Mesa writes on its stderr
+  also goes to `mg_egl_mesa_said` (`mg_host_stderr_watch`): the core's `fdkmt: device lost (...): execution state <n>`
+  (hung, reset, a fault: not 1, active), a `SubmitCommand` refused with `0xc01e0200` or `0xc00002b6`, or Mesa's
+  `fd_kmt_submit failed: -5` three times. From then on (`ndk/mg_egl.c`, "a lost device") the app's contexts are lost as
+  Android's after a GPU reset: `eglSwapBuffers` and `eglMakeCurrent` of a context say `EGL_CONTEXT_LOST`,
+  `glGetGraphicsResetStatus` `GL_UNKNOWN_CONTEXT_RESET`, `glGetError` `GL_CONTEXT_LOST` once to a thread whose context
+  went; a thread's context is let go of at its next call of EGL's or OpenGL ES's (`turn_begin`), so that its calls go
+  nowhere (Mesa's functions with no context do nothing) and nothing more is submitted; a new context is refused
+  (`EGL_BAD_ALLOC`: it could only draw into the same device). The app's Java says the same (MeglerEGL, through
+  `EGLNative.error`), and a GLSurfaceView's thread lets its surface and context go and throws, as Android's GLThread
+  does when it cannot make a context again. The log says it once (`egl: Mesa's graphics device is lost (...)`, with the
+  memory), then the refused calls at 1, 10, 100...; 10 s later (`mg_egl_lost_grace_ns`) the app is ended with the
+  reason, unless it ended itself (`mg_run_stop_because`: on_exit's reason and `megler_last_error`). What Mesa itself
+  should do -- report the loss (`FD_CTX_FAULTS`), let the refused submits' buffers go, stop submitting --
+  drivers/mesa-arm32/README.md, "A lost device, and the Adreno 430".
 - **Mesa's own switches, by flags `mesa-env-<NAME>=<value>`.** Each sets that variable in the process's environment
   before Mesa's DLLs load (`FD_MESA_DEBUG=gmem`, `FDKMT_DEBUG=1`, `FD_MAX_BATCH_DRAWS=...`: the switches the project's
   patches and Mesa read, drivers/mesa-arm32/README.md), the log saying `egl: Mesa's environment: NAME=value`. Set through

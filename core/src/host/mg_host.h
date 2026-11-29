@@ -923,6 +923,12 @@ MG_HOSTAPI bool mg_host_setenv(const char *name, const char *value);
  */
 MG_HOSTAPI bool mg_host_stderr_to_log_begin(const char *prefix);
 MG_HOSTAPI void mg_host_stderr_to_log_end(void);
+/*
+ * Every line of that pipe also given to `fn` (NULL: none), on the thread that reads it, as it comes -- the lines the log
+ * leaves out past its 2000 too -- without the prefix. Mesa's lines that say its device is lost (ndk/mg_egl.c,
+ * mg_egl_mesa_said). Set before the DLLs load; where nothing reads the pipe, fn is never called.
+ */
+MG_HOSTAPI void mg_host_stderr_watch(void (*fn)(const char *line));
 /* Which of the host's own modules (the app, a DLL of the package or of the system) an address is in: its file name and where it is loaded. For a crash report. */
 MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base);
 /*
