@@ -5092,6 +5092,30 @@ int t_fork_mend(void)
 }
 
 /*
+ * t_fork_killpg: signals to a process group. A child in its parent's group is in kill(0, 0)'s and killpg(getpgrp(), 0)'s
+ * reach; moved into a group of its own (setpgid), killpg of that group ends it with SIGKILL; a group no process is in is
+ * ESRCH.
+ */
+int setpgid(int, int);
+int getpgrp(void);
+int killpg(int, int);
+
+int t_fork_killpg(void)
+{
+    int status = -1, pid = fork();
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        for (;;) usleep(1000);
+    }
+    if (kill(0, 0) != 0 || killpg(getpgrp(), 0) != 0) return 2;
+    if (setpgid(pid, pid) != 0) return 3;
+    if (killpg(pid, 9) != 0) return 4;
+    if (waitpid(pid, &status, 0) != pid || (status & 0x7f) != 9) return 5;
+    if (killpg(29876, 0) != -1 || *__errno() != 3) return 6;
+    return 0;
+}
+
+/*
  * t_fork_eventfd: an eventfd made before a fork is the child's too, one counter for both, as Linux's fork gives it: the
  * child's write wakes the parent's poll (POLLIN) and its read takes what the child wrote; the parent's write the child's
  * blocking read; and a poll on a pipe made before the fork wakes for the child's write (a parent and its child signal each

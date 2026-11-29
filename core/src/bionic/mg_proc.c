@@ -779,6 +779,36 @@ int mg_proc_kill(int pid, int sig)
 }
 
 /*
+ * kill of a group (kill(0, sig), kill(-pgid, sig), killpg) or of every process (kill(-1, sig): all but the caller): the
+ * signal to each of the app's other processes in it; *self whether the caller is in it. The number of other processes
+ * signalled; 0 with *self false is ESRCH for the caller.
+ */
+int mg_proc_kill_group(int pgid, int sig, bool *self)
+{
+    int i, n = 0, pids[PROC_MAX];
+    *self = false;
+    if (!T) {
+        /* No fork yet: the one process, its own group (its pid). */
+        *self = pgid == -1 ? false : (pgid == 0 || pgid == g_pid);
+        return 0;
+    }
+    if (pgid == 0) pgid = g_self >= 0 ? T->p[g_self].pgid : g_pid;
+    table_lock();
+    for (i = 0; i < PROC_MAX; i++) {
+        proc *p = &T->p[i];
+        if (p->state == P_FREE || p->state == P_ZOMBIE || (pgid != -1 && p->pgid != pgid)) continue;
+        if (i == g_self) {
+            if (pgid != -1) *self = true;
+            continue;
+        }
+        pids[n++] = p->pid;
+    }
+    table_unlock();
+    for (i = 0; i < n; i++) mg_proc_kill(pids[i], sig);
+    return n;
+}
+
+/*
  * A signal a traced process sends itself (raise, kill of its own pid): a signal-delivery stop for its tracer first, as
  * every signal of a traced process's is; delivered when the tracer passes it on with CONT. True when it is so (the caller
  * delivers nothing itself); false for a process no one traces.

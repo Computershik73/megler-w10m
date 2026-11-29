@@ -2320,7 +2320,18 @@ static int g_kill(int pid, int sig)
         r = mg_proc_kill(pid, sig);
         if (r != 0) return r < 0 ? -1 : 0;
     }
-    return (pid == g_getpid() || pid == 0) && sig ? g_raise(sig) : 0;
+    if (pid <= 0) {
+        /* A group -- its own (0), another (-pgid) -- or every process but this one (-1): the app's other processes in it
+           (bionic/mg_proc.c), and this one's own last when it is in it. */
+        bool self = false;
+        int others = mg_proc_kill_group(pid == 0 ? 0 : pid == -1 ? -1 : -pid, sig, &self);
+        if (!others && !self) {
+            mg_set_errno(GE_SRCH);
+            return -1;
+        }
+        return self && sig ? g_raise(sig) : 0;
+    }
+    return pid == g_getpid() && sig ? g_raise(sig) : 0;
 }
 static int g_tgkill(int tgid, int tid, int sig)
 {
@@ -2968,20 +2979,16 @@ static long g_ptrace(int request, int pid, void *addr, void *data)
 static int g_setpgrp(void) { return g_setpgid(0, 0); }
 /*
  * killpg: a signal to a process group, which bionic sends as kill(-group, signal) after refusing a negative group
- * (EINVAL). The one group here is the process's own (getpgid), named by its number or by 0: the signal is the process's,
- * as kill(0, signal) is; any other group is not there (ESRCH). Discord's libappmodules.so imports it.
+ * (EINVAL): every process of the app's in it (g_kill), the caller's own named by its number or by 0; a group none is in is
+ * ESRCH. Discord's libappmodules.so imports it; Clash of Clans' protection looks it up beside fork.
  */
 static int g_killpg(int group, int sig)
 {
-    if (group < 0) {
+    if (group < 0 || group == 1) {
         mg_set_errno(GE_INVAL);
         return -1;
     }
-    if (group != 0 && group != g_getpid()) {
-        mg_set_errno(GE_SRCH);
-        return -1;
-    }
-    return g_kill(0, sig);
+    return g_kill(group ? -group : 0, sig);
 }
 
 /*

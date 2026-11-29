@@ -591,6 +591,8 @@ int mg_proc_fork(u32 clone_flags, void *ptid, void *ctid, const char *how);
 int mg_proc_wait(int sel, int options, int *status, int *si_code);
 /* kill of another process of the app's: 1 done, 0 not one of the table's (the caller goes on as before), -1 with errno. */
 int mg_proc_kill(int pid, int sig);
+/* kill of a group (0: the caller's; -1: every process but the caller): the others signalled; *self whether the caller is in it. */
+int mg_proc_kill_group(int pgid, int sig, bool *self);
 long mg_proc_ptrace(int req, int pid, mg_addr addr, mg_addr data);
 long mg_proc_vm(int pid, const gulong *local, unsigned long nl, const gulong *remote, unsigned long nr, bool write);
 /* prctl's options of the process (dumpable, ptracer, pdeathsig): *answered false for any other. */
