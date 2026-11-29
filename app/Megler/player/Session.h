@@ -33,6 +33,10 @@ struct Snapshot {
     /// start that failed.
     std::string reason;
     bool stopRequested = false;
+    /// The app ended to be started again (megler_restart_asked), and why that could not be done (empty: it is being done,
+    /// systemHost::startAgain).
+    bool restart = false;
+    std::string restartFailed;
 };
 
 Snapshot snapshot();
