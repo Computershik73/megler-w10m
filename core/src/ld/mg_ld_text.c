@@ -373,8 +373,18 @@ undo:
  * Every page of the span its access, a run at a time: what the first copy's segments have (read-only data R, code RX) --
  * the views' pages and the copy's own granules alike; of a text filled as touched, the pages the section has already
  * and the copy's own granules (the rest are given theirs as they are touched). Pages of no segment stay no-access.
+ *
+ * A run never goes from a view into a run of granules of the copy's own, nor back: they are allocations of their own
+ * (map_span), and Windows' VirtualProtect takes one allocation at a time -- a range over a view and private memory is
+ * refused whole (mg_mem_protect does not split one that runs into a view). A run of 32-bit ARM's code went on from the
+ * views into its PLT's granule: none of its pages was given its access, the views stayed no-access and the copy's own
+ * granule writable, and relocation's first read of the library's symbols ended the app -- Facebook Messenger and every app
+ * with a library deflated in its APK (filled whole) on Windows 10 Mobile, 0.1.0.825 (libbreakpad.so). Under the tests'
+ * Linux mprotect takes such a range, and nothing showed it.
  */
 static bool ready(const mg_ld_text *t, size_t i) { return !t->demand || bit(t->own, (size_t)((mg_addr)i * MG_PAGE / G)) || bit(t->filled, i); }
+
+static bool own_page(const mg_ld_text *t, size_t i) { return bit(t->own, (size_t)((mg_addr)i * MG_PAGE / G)); }
 
 static bool protect_span(mg_lib *lib, mg_ld_text *t)
 {
@@ -384,8 +394,8 @@ static bool protect_span(mg_lib *lib, mg_ld_text *t)
     while (i < t->pages) {
         size_t e = i + 1, k;
         u8 prot = t->prot[i];
-        bool on = prot && ready(t, i);
-        while (e < t->pages && t->prot[e] == prot && (prot && ready(t, e)) == on) e++;
+        bool on = prot && ready(t, i), own = own_page(t, i);
+        while (e < t->pages && t->prot[e] == prot && (prot && ready(t, e)) == on && own_page(t, e) == own) e++;
         if (on) {
             u8 *p = lib->base + t->tlo + i * MG_PAGE;
             if (!mg_mem_protect(p, (e - i) * MG_PAGE, prot)) {
@@ -831,6 +841,13 @@ fail:
     return false;
 }
 
+/*
+ * Tests: a text made while this is on has its second granule private to every copy, as 32-bit ARM's rewritten PLT makes
+ * one, on any processor (where the views and a copy's own granules meet: protect_span).
+ */
+static volatile i32 g_test_own;
+void mg_ld_text_test_own(bool on) { g_test_own = on ? 1 : 0; }
+
 /* The first copy's patch and islands as a text keeps them: its traps, counts, edits, the words of addresses of its own. */
 static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
 {
@@ -905,6 +922,7 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
             return NULL;
         }
     }
+    if (g_test_own && t->granules > 1) bit_set(t->own, 1);
     if (t->nabs) qsort(t->abs, t->nabs, sizeof(*t->abs), cmp_addr);
     for (k = 0; k < 2; k++) {
         t->island_len[k] = lib->island_patched[k];
@@ -935,6 +953,28 @@ static bool section_write(mg_ld_text *t, u64 off, const u8 *from, size_t n)
         off += take;
         from += take;
         n -= take;
+    }
+    return true;
+}
+
+/*
+ * The first copy's span into the section, a run of its segments' pages at a time. A page of no segment's is not committed in
+ * the copy (no access, as bionic leaves what lies between two segments) and stays zero in the section. A library linked for
+ * 16 KB pages has three such pages between its read-only segment and its code: the NDK's libc++_shared.so since r27 has its
+ * read-only data first, its code 16 KB further on. Its span read whole ended HŽPP at every start on x86_64 Windows (0.1.0.825),
+ * where every text is filled whole: React Native's libfbjni.so needs it.
+ */
+static bool span_write(mg_ld_text *t, const u8 *span)
+{
+    size_t i = 0, e;
+    while (i < t->pages) {
+        if (!t->prot[i]) {
+            i++;
+            continue;
+        }
+        for (e = i + 1; e < t->pages && t->prot[e]; e++) { }
+        if (!section_write(t, (u64)i * MG_PAGE, span + i * MG_PAGE, (e - i) * MG_PAGE)) return false;
+        i = e;
     }
     return true;
 }
@@ -1005,19 +1045,26 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
             }
         }
     }
-    if (!t->sec || (!t->demand && !section_write(t, 0, span, size))) {
+    if (!t->sec || (!t->demand && !span_write(t, span))) {
         mg_warn("ld: %s: no section for its code (%u KB): a private copy of it", lib->name, (unsigned)(size >> 10));
         if (t->demand) pages_drop(lib);
         text_free(t);
         return true;
     }
-    /* Its granules of its own kept while the span is swapped: the views go where the span's reservation was, at once. */
-    if (lib->nabs) {
+    /*
+     * Its granules of its own kept while the span is swapped: the views go where the span's reservation was, at once. (Their
+     * segments' pages: one of none is not committed, and zero where the granule is committed again. Whatever made them its
+     * own: 32-bit ARM's words of its own addresses, or the tests' mg_ld_text_test_own on a processor that has none.)
+     */
+    for (g = 0; g < t->granules && !bit(t->own, g); g++) { }
+    if (g < t->granules) {
         own_bytes = (u8 **)mg_alloc(t->granules * sizeof(*own_bytes));
         for (g = 0; g < t->granules; g++) {
+            size_t k;
             if (!bit(t->own, g)) continue;
             own_bytes[g] = (u8 *)mg_alloc(G);
-            memcpy(own_bytes[g], span + g * G, G);
+            for (k = 0; k < G / MG_PAGE; k++)
+                if (t->prot[g * (G / MG_PAGE) + k]) memcpy(own_bytes[g] + k * MG_PAGE, span + g * G + k * MG_PAGE, MG_PAGE);
         }
     }
     for (i = 0; i < lib->nparts && lib->parts[i].at != span; i++) { }
@@ -1052,7 +1099,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     own_free(own_bytes, t->granules);
     t->users = 1;
     lib->text_made = true;
-    protect_span(lib, t);
+    if (!protect_span(lib, t)) mg_warn("ld: %s: a page of its code could not be given its access", lib->name);
     mg_lock_acquire(&g_texts_lock);
     t->next = g_texts;
     g_texts = t;
