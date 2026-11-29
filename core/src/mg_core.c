@@ -7,6 +7,7 @@
 #include "arm/mg_stubs.h"
 #include "bionic/mg_bionic.h"
 #include "host/mg_host.h"
+#include "jni/mg_jni.h"
 #include "ld/mg_ld.h"
 
 void mg_ctype_init(void);
@@ -303,6 +304,61 @@ static MG_HOSTCB void x18_said(mg_addr pc, mg_addr x18, mg_addr teb, u32 thread,
 }
 #endif
 
+/*
+ * The thread of fault `f` sent to longjmp(jb, 1), its arguments as the processor's convention passes them -- in registers,
+ * or on x86 on the stack -- with the stub longjmp (32-bit ARM) or the core's own of the guest's convention: back to a
+ * guarded native call's setjmp (jni/mg_jni.c). False where there is no such longjmp.
+ */
+static bool resume_at_guard(mg_fault *f, mg_addr *jb)
+{
+#if MG_ARCH_ARM32
+    void *longjmp_stub = mg_stub(MG_STUB_LONGJMP);
+#elif MG_GUEST_CODE
+    void *longjmp_stub = (void *)mg_longjmp;
+#else
+    void *longjmp_stub = NULL;
+#endif
+    if (!longjmp_stub || !f->regs) return false;
+#if MG_ARCH_X86_64
+    f->regs[7] = (mg_addr)jb;                /* rdi */
+    f->regs[6] = 1;                          /* rsi */
+    f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
+    f->regs[MG_REG_SP] -= 8;                 /* as if called */
+#elif MG_ARCH_X86
+    {
+        mg_addr *at = (mg_addr *)((f->regs[MG_REG_SP] - 256) & ~(mg_addr)15);
+        at[-3] = 0;                          /* the return address it never uses */
+        at[-2] = (mg_addr)jb;
+        at[-1] = 1;
+        f->regs[MG_REG_SP] = (mg_addr)(at - 3);
+    }
+#else
+    f->regs[0] = (mg_addr)jb;
+    f->regs[1] = 1;
+#endif
+    mg_fault_resume_at(f, (mg_addr)longjmp_stub);
+    return true;
+}
+
+/*
+ * exit_group by number, at a patched svc's trap, an svc stopped at its hardware breakpoint or x86's int 0x80, from code
+ * under a guard -- DroidGuard's VM, ending its process by its own syscall() stub: that call ends, as a fault there ends it
+ * (mg_jni_exit_guard), the thread sent back to its setjmp from the fault's context, not from within this handler (as
+ * the hook of bionic's exit_group would). False where no call is guarded: the system call is made as any other, and
+ * ends the app (or the app's isolated process whose code it is).
+ */
+#if MG_ARCH_ARM32 || MG_ARCH_ARM64 || MG_ARCH_X86
+static bool exit_contained(mg_fault *f, int status, const char *how)
+{
+    mg_addr *jb = mg_jni_exit_guard(status, how);
+    if (!jb) return false;
+    if (resume_at_guard(f, jb)) return true;
+    mg_gthread_self()->fault_guard = jb;
+    mg_jni_guard_exited(NULL);
+    return false;
+}
+#endif
+
 static MG_HOSTCB bool on_fault(mg_fault *f)
 {
     const char *lib = NULL, *sym;
@@ -341,6 +397,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint. */
         if (mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
+            if (nr == 248 && exit_contained(f, (int)f->regs[0], "exit_group")) return true;
             args[0] = f->regs[0];
             args[1] = f->regs[1];
             args[2] = f->regs[2];
@@ -365,6 +422,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         if (mg_patch_svc_target(pc, &target)) {
             long args[6];
             int i;
+            if (f->regs[8] == 94 && exit_contained(f, (int)f->regs[0], "exit_group")) return true;
             for (i = 0; i < 6; i++) args[i] = (long)f->regs[i];
             f->regs[0] = (mg_addr)mg_bionic_syscall((long)f->regs[8], args, pc);
             mg_fault_resume_at(f, target);
@@ -430,6 +488,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         args[3] = (long)f->regs[6];
         args[4] = (long)f->regs[7];
         args[5] = (long)f->regs[5];
+        if (nr == 252 && exit_contained(f, (int)args[0], "exit_group")) return true;
         f->regs[0] = (mg_addr)mg_bionic_syscall((long)nr, args, pc);
         if (!mg_atomic_xchg(&said, 1)) mg_info("int 0x80 in an app's code: each one is a fault, made a system call in its place (the first, %u)", (unsigned)nr);
         mg_fault_resume_at(f, pc + 2);
@@ -638,37 +697,14 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_gthread *gt = mg_guest_tp_get() ? mg_gthread_self() : NULL;
             char module[96];
             mg_addr module_base = 0;
-#if MG_ARCH_ARM32
-            void *longjmp_stub = mg_stub(MG_STUB_LONGJMP);
-#elif MG_GUEST_CODE
-            void *longjmp_stub = (void *)mg_longjmp;
-#else
-            void *longjmp_stub = NULL;
-#endif
-            if (gt && gt->fault_guard && longjmp_stub && !mg_host_module_at(pc, module, sizeof(module), &module_base)) {
+            if (gt && gt->fault_guard && !mg_host_module_at(pc, module, sizeof(module), &module_base)) {
                 mg_addr *jb = gt->fault_guard;
                 gt->fault_guard = NULL;
-                mg_warn("fault: contained: the thread goes back to the native method's call, which ends with an exception; the app runs on");
-                /* longjmp(jb, 1), as the processor's convention passes them: in registers, or on x86 on the stack. */
-#if MG_ARCH_X86_64
-                f->regs[7] = (mg_addr)jb;                /* rdi */
-                f->regs[6] = 1;                          /* rsi */
-                f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
-                f->regs[MG_REG_SP] -= 8;                 /* as if called */
-#elif MG_ARCH_X86
-                {
-                    mg_addr *at = (mg_addr *)((f->regs[MG_REG_SP] - 256) & ~(mg_addr)15);
-                    at[-3] = 0;                          /* the return address it never uses */
-                    at[-2] = (mg_addr)jb;
-                    at[-1] = 1;
-                    f->regs[MG_REG_SP] = (mg_addr)(at - 3);
+                if (resume_at_guard(f, jb)) {
+                    mg_warn("fault: contained: the thread goes back to the native method's call, which ends with an exception; the app runs on");
+                    return true;
                 }
-#else
-                f->regs[0] = (mg_addr)jb;
-                f->regs[1] = 1;
-#endif
-                mg_fault_resume_at(f, (mg_addr)longjmp_stub);
-                return true;
+                gt->fault_guard = jb;
             }
         }
         if (g_crash_hook) {

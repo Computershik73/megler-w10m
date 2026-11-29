@@ -7903,9 +7903,38 @@ static void test_droidguard_syscall(const mg_lib *basic)
     CHECK_INT(mg_breakpoint_count(), before + (watched ? 1 : 0));
     CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
     mg_ld_get_stats(lib, &stats);
-    CHECK_INT(stats.plt_entries, watched ? 0 : 1);
+    CHECK_INT(stats.plt_entries, watched ? 0 : 3);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_libc_pid")(), 4242);
+    /*
+     * exit_group from DroidGuard's VM, which runs under the guard its native methods are called with: by its syscall()
+     * stub (the svc a patched one's trap here, stopped at its hardware breakpoint on a phone), by libc's syscall() and by
+     * _exit. On Android each ends DroidGuard's process (com.google.android.gms.unstable) and nothing else: here each ends
+     * that call -- the thread back at its setjmp, the call said to have been ended so, with its status -- and the app goes
+     * on. Before, each ended the app (and on the Lumia 930, where the svc went to Windows, the call came back into the
+     * data after it).
+     */
+    mg_jni_init();
+    {
+        static const char *const fns[] = { "t_pristine_exit_group", "t_pristine_syscall_exit", "t_pristine_libc_exit" };
+        int i;
+        for (i = 0; i < 3; i++) {
+            mg_jvalue arg;
+            bool faulted = false;
+            int status = -1;
+            void *fn = SYM(lib, fns[i]);
+            CHECK(fn != NULL);
+            if (!fn) continue;
+            arg.j = 0;
+            arg.i = 40 + i;
+            mg_jni_call_native_guarded(fn, NULL, "(I)V", &arg, &faulted);
+            CHECK(faulted);
+            CHECK(mg_jni_guard_exited(&status));
+            CHECK_INT(status, 40 + i);
+            CHECK(!mg_jni_guard_exited(NULL));
+        }
+    }
+    CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
 }
 #endif
 

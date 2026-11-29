@@ -669,9 +669,18 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
                 bool faulted = false;
                 *result = g_dvm.jni.call_guarded(nat->jni, target, m->sig, params, &faulted);
                 if (faulted) {
-                    mg_warn("dvm: %s.%s%s faulted in its native code; the call ends with an exception, as the process of the code would end on Android", m->cls->name, m->name, m->sig);
-                    mg_dvm_throw("java/lang/RuntimeException", "%s.%s%s faulted in its native code: the process it runs in on Android would have ended",
-                                 m->cls->name, m->name, m->sig);
+                    int status = 0;
+                    /* (Its native code ended its process, as DroidGuard's VM does by exit_group, or faulted.) */
+                    if (mg_jni_guard_exited(&status)) {
+                        mg_warn("dvm: %s.%s%s ended its process in its native code (status %d); the call ends with an exception, as that process "
+                                "would end on Android", m->cls->name, m->name, m->sig, status);
+                        mg_dvm_throw("java/lang/RuntimeException", "%s.%s%s ended its process in its native code (status %d): the process it runs in "
+                                     "on Android has ended", m->cls->name, m->name, m->sig, status);
+                    } else {
+                        mg_warn("dvm: %s.%s%s faulted in its native code; the call ends with an exception, as the process of the code would end on Android", m->cls->name, m->name, m->sig);
+                        mg_dvm_throw("java/lang/RuntimeException", "%s.%s%s faulted in its native code: the process it runs in on Android would have ended",
+                                     m->cls->name, m->name, m->sig);
+                    }
                 }
             } else {
                 *result = g_dvm.jni.call(nat->jni, target, m->sig, params);

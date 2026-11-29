@@ -543,6 +543,23 @@ native library leaves behind when it is cut short stays: its own locks and its
 globals. A thread a native library started itself has no guard, and a fault on
 it still ends the app.
 
+The same for the process's end such code asks for: `exit`, `_exit`, or
+`exit_group` by number (an svc's trap, an svc at its hardware breakpoint, libc's
+`syscall`, a Go library's led-out call) under a guard ends that call, not the app
+(`mg_jni_exit_guard`): the thread goes back to the guard's `setjmp` -- from a fault's
+handler by resuming its context at the stub `longjmp`, as a contained fault does --
+and the call ends with a `RuntimeException` that says the code ended its process,
+with its status. DroidGuard's VM ends its process so when it decides to: `mov r0,
+#248; blx` its `syscall()` stub, with data after the call. On Android that ends
+`com.google.android.gms.unstable` alone, and the app it served is told its service
+died; here it ended the app (and every service hosted with it). Only from the
+guarded call's own native code: where Java has been called again under the guard
+(the runtime's top frame is another than as the call began), a jump back would
+leave its frames behind, and the exit is made as before. An isolated process of
+the app's (a pid of its own) ends alone as before (`process_exit`), and code
+under no guard still ends the app. `test_droidguard_syscall` ends a guarded call
+the three ways, by a stub of DroidGuard's shape, libc's `syscall` and `_exit`.
+
 ### Everything else that differs
 
 Some apps overwrite libc entry points to install inline hooks. On ARM, `abort`,

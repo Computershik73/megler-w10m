@@ -479,6 +479,8 @@ typedef struct mg_dvm_jni {
     mg_jclass *(*class_for)(const char *name, const char *super, mg_dvm_class *c);
 } mg_dvm_jni;
 void mg_jni_dvm_join(mg_dvm_jni *out);
+/* Whether the thread's last guarded call (call_guarded) was ended by exit, _exit or exit_group, and its status (jni/mg_jni.c). */
+bool mg_jni_guard_exited(int *status);
 /* jni/mg_jni.c, for the collector: its lock of the references' table, and the JNI layer's objects that are roots. */
 void mg_jni_gc_lock(bool take);
 void mg_jni_gc_roots(void (*fn)(mg_jobj *o, void *user), void *user);
