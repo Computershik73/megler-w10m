@@ -300,7 +300,10 @@ struct mg_dvm_class {
     volatile i32 ref_slots_ready;
     u8 gc_ref;                         /* a java.lang.ref class: 1 soft, 2 weak, 3 phantom (their referent is not followed); 0 none */
     bool finalizable;                  /* it overrides finalize() with a body: its objects are finalized before they are freed */
-    /* Its objects never move (the collector's compaction, mg_dvm_gc.c): java.lang.Thread's, which C code hands about. */
+    /*
+     * Its objects never move (the collector's compaction, mg_dvm_gc.c), and are made in the space of those that never do
+     * (mg_dvm_heap_alloc_fixed): java.lang.Thread's, which C code hands about; reflection's members; class loaders.
+     */
     bool gc_fixed;
     /*
      * The class of arrays of it, once asked for by Array.newInstance (Array_createObjectArray, mg_dvm_art.c): found by name
@@ -962,6 +965,8 @@ void mg_dvm_gc_unpin(mg_jobj *o);
 
 /* Where objects live (mg_dvm_heap.c says how). Memory zeroed, or NULL when the host has none. */
 void *mg_dvm_heap_alloc(size_t size);
+/* The same in the space of objects that never move (the compaction's): arenas of their own. */
+void *mg_dvm_heap_alloc_fixed(size_t size);
 /* The start of the object an address points into, or NULL: what the collector's conservative scan asks. With the heap's lock held. */
 void *mg_dvm_heap_find(mg_addr p);
 void mg_dvm_heap_lock(void);

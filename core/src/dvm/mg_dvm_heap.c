@@ -18,6 +18,9 @@
  * (mg_dvm_heap_trim). The addresses stayed taken before, at the most the heap had ever had: 565 MB of WhatsApp's 2 GB for
  * some 95 MB that lived, until its process could not get a megabyte more (HP Elite x3, 0.1.0.671).
  *
+ * What never moves (string constants, Class objects, the objects of classes that never move: mg_dvm_heap_alloc_fixed) is
+ * made in arenas of its own, the fixed space, which the compaction never empties and mg_dvm_heap_trim never gives back.
+ *
  * One lock covers it all. The collector takes it before it stops the other threads, so no thread can be stopped halfway
  * through the lists.
  */
@@ -53,6 +56,8 @@ typedef struct block {
     bool unwatched;                    /* its arena's pages are not watched for writes: every page counts as written (add_arena) */
     /* The compaction's (below): its arena is to be emptied; something holds an object of it where no reference is rewritten. */
     bool evac, pinned;
+    /* Of an arena of the space for objects that never move (mg_dvm_heap_alloc_fixed): nothing else is made there. */
+    bool fixed;
     u8 pin_why;
     struct block *next;                /* the next block of the same class that has room */
     u32 inuse[BITMAP_WORDS];
@@ -84,6 +89,14 @@ static u8 **g_arenas;                  /* sorted by address */
 static u32 g_narenas, g_arenas_cap;
 static block *g_spare;                 /* blocks of arenas not yet given a class */
 static block *g_room[NCLASSES];        /* per class: blocks that may have room, the one in use first */
+/*
+ * The same for the space of objects that never move (mg_dvm_heap_alloc_fixed): arenas of their own, so that what never moves
+ * -- string constants, Class objects, reflection's members, Threads -- keeps no arena of the others from being emptied by
+ * the compaction. Those were everywhere: a string constant is made when code first runs it, a Class object when first asked
+ * for, all through an app's life, and the data app's compactions found 36 to 48 blocks of the arenas they chose fixed so.
+ */
+static block *g_spare_fixed;
+static block *g_room_fixed[NCLASSES];
 static large *g_large;                 /* sorted by start */
 static u32 g_nlarge, g_large_cap;
 static u8 g_class_of[MAX_SMALL / 16 + 1];
@@ -131,8 +144,8 @@ static void classes_init(void)
     mg_atomic_xchg(&g_classes_ready, 1);
 }
 
-/* A new arena: its blocks to the spare list, its address into the sorted list. False when the host had no memory. */
-static bool add_arena(void)
+/* A new arena: its blocks to the spare list (the fixed space's), its address into the sorted list. False when the host had no memory. */
+static bool add_arena(bool fixed)
 {
     u8 *a = NULL;
     u32 *marks, error = 0;
@@ -191,9 +204,15 @@ static bool add_arena(void)
         b->magic = BLOCK_MAGIC;
         b->cls = -1;
         b->unwatched = unwatched;
+        b->fixed = fixed;
         b->mark = marks + (size_t)(i - 1) * BITMAP_WORDS;
-        b->next = g_spare;
-        g_spare = b;
+        if (fixed) {
+            b->next = g_spare_fixed;
+            g_spare_fixed = b;
+        } else {
+            b->next = g_spare;
+            g_spare = b;
+        }
     }
     return true;
 }
@@ -226,18 +245,26 @@ static void arena_release(u32 i)
     mg_mem_release(a, ARENA_SIZE);
 }
 
-/* The spare list made again, every spare block on it lowest first, but those of arenas the compaction empties (evac). */
+/*
+ * The spare lists made again, every spare block on them lowest first, but those of arenas the compaction empties (evac):
+ * the fixed space's to its own.
+ */
 static void spare_list_listed(void)
 {
     block *b;
     u32 i, k;
-    g_spare = NULL;
+    g_spare = g_spare_fixed = NULL;
     for (i = g_narenas; i-- > 0;)
         for (k = ARENA_BLOCKS; k-- > 0;) {
             b = (block *)(void *)(g_arenas[i] + (size_t)k * BLOCK_SIZE);
             if (b->cls >= 0 || b->evac) continue;
-            b->next = g_spare;
-            g_spare = b;
+            if (b->fixed) {
+                b->next = g_spare_fixed;
+                g_spare_fixed = b;
+            } else {
+                b->next = g_spare;
+                g_spare = b;
+            }
         }
 }
 
@@ -265,7 +292,8 @@ u32 mg_dvm_heap_trim(u64 keep)
     for (b = g_spare; b; b = b->next) spare++;
     /* The highest first: blocks are handed out lowest first, and what lives gathers low. */
     for (i = g_narenas; i-- > 0 && spare >= keep_blocks + ARENA_BLOCKS;) {
-        if (!arena_empty(g_arenas[i])) continue;
+        /* (The fixed space's arenas stay: what is made there lives long, and they are not counted in `spare`.) */
+        if (((block *)(void *)g_arenas[i])->fixed || !arena_empty(g_arenas[i])) continue;
         arena_release(i);
         spare -= ARENA_BLOCKS;
         released++;
@@ -281,17 +309,17 @@ u32 mg_dvm_heap_trim(u64 keep)
  */
 static inline u32 cell_index(const block *b, size_t off) { return (u32)(((u64)(u32)off * b->recip) >> 32); }
 
-/* The first spare block, committed whole now, off the spare list and given class `c`, first on the class's list. */
-static block *spare_taken(int c)
+/* The first spare block of a list, committed whole now, off the list and given class `c`, first on the class's list of `room`. */
+static block *spare_taken_from(block **spare, block **room, int c)
 {
-    block *b = g_spare;
+    block *b = *spare;
     u32 header;
     if (b->bare) {
         if (!mg_mem_commit((u8 *)b + MG_PAGE, BLOCK_SIZE - MG_PAGE, MG_PROT_RW)) return NULL;
         b->bare = false;
         g_bare -= BLOCK_SIZE - MG_PAGE;
     }
-    g_spare = b->next;
+    *spare = b->next;
     header = (u32)MG_ALIGN_UP(sizeof(block), (size_t)16);
     b->cls = c;
     b->cell = k_classes[c];
@@ -303,30 +331,36 @@ static block *spare_taken(int c)
     b->nfree = 0;
     memset(b->inuse, 0, sizeof(b->inuse));
     memset(b->mark, 0, MARK_BYTES);
-    b->next = g_room[c];
-    g_room[c] = b;
+    b->next = room[c];
+    room[c] = b;
     return b;
 }
 
-/* A spare block made into one of class `c`; a new arena when there is none. */
-static block *new_block(int c)
+static block *spare_taken(int c) { return spare_taken_from(&g_spare, g_room, c); }
+
+/* A spare block made into one of class `c`, of the fixed space or not; a new arena when there is none. */
+static block *new_block(int c, bool fixed)
 {
-    if (!g_spare && !add_arena()) return NULL;
+    if (fixed) {
+        if (!g_spare_fixed && !add_arena(true)) return NULL;
+        return spare_taken_from(&g_spare_fixed, g_room_fixed, c);
+    }
+    if (!g_spare && !add_arena(false)) return NULL;
     return spare_taken(c);
 }
 
-static void *small_alloc(size_t size)
+static void *small_alloc(size_t size, bool fixed)
 {
     int c;
-    block *b;
+    block *b, **room = fixed ? g_room_fixed : g_room;
     u8 *cell = NULL;
     u32 index;
     if (!g_classes_ready) classes_init();
     c = g_class_of[(size + 15) / 16];
     mg_lock_acquire(&g_heap_lock);
     for (;;) {
-        b = g_room[c];
-        if (!b) b = new_block(c);
+        b = room[c];
+        if (!b) b = new_block(c, fixed);
         if (!b) break;
         if (b->free) {
             cell = (u8 *)b->free;
@@ -340,7 +374,7 @@ static void *small_alloc(size_t size)
             break;
         }
         /* Full: off the list of blocks with room, until a sweep gives it some. */
-        g_room[c] = b->next;
+        room[c] = b->next;
         b->next = NULL;
     }
     if (cell) {
@@ -412,7 +446,13 @@ static void *large_alloc(size_t size)
 
 void *mg_dvm_heap_alloc(size_t size)
 {
-    return size <= MAX_SMALL ? small_alloc(size) : large_alloc(size);
+    return size <= MAX_SMALL ? small_alloc(size, false) : large_alloc(size);
+}
+
+/* (A large object never moves: one is the C heap's, wherever it is made.) */
+void *mg_dvm_heap_alloc_fixed(size_t size)
+{
+    return size <= MAX_SMALL ? small_alloc(size, true) : large_alloc(size);
 }
 
 /* The block an address is in, or NULL. With the heap's lock held. */
@@ -774,7 +814,7 @@ static void room_lists_made(bool poison)
 {
     u32 i, k;
     int cl;
-    for (cl = 0; cl < NCLASSES; cl++) g_room[cl] = NULL;
+    for (cl = 0; cl < NCLASSES; cl++) g_room[cl] = g_room_fixed[cl] = NULL;
     for (i = g_narenas; i-- > 0;)
         for (k = ARENA_BLOCKS; k-- > 0;) {
             block *b = (block *)(void *)(g_arenas[i] + (size_t)k * BLOCK_SIZE);
@@ -782,8 +822,9 @@ static void room_lists_made(bool poison)
             if (b->used == 0 && !poison && !b->evac) {
                 b->cls = -1;
             } else if (!b->evac && (b->free || b->bump < b->ncells)) {
-                b->next = g_room[b->cls];
-                g_room[b->cls] = b;
+                block **room = b->fixed ? g_room_fixed : g_room;
+                b->next = room[b->cls];
+                room[b->cls] = b;
             } else {
                 b->next = NULL;
             }
@@ -1069,6 +1110,12 @@ u32 mg_dvm_heap_compact_plan(mg_dvm_compact_plan *p)
     memset(room, 0, sizeof(room));
     for (i = 0; i < g_narenas; i++) {
         u64 bytes = 0;
+        load[i].i = i;
+        /* (The fixed space's: never chosen -- as if full -- and no room for copies.) */
+        if (arena_block(g_arenas[i], 0)->fixed) {
+            load[i].bytes = ARENA_SIZE;
+            continue;
+        }
         for (k = 0; k < ARENA_BLOCKS; k++) {
             b = arena_block(g_arenas[i], k);
             if (b->cls < 0) {
@@ -1079,7 +1126,6 @@ u32 mg_dvm_heap_compact_plan(mg_dvm_compact_plan *p)
             room[b->cls] += block_room(b, p->poison);
         }
         load[i].bytes = bytes;
-        load[i].i = i;
     }
     qsort(load, g_narenas, sizeof(*load), load_order);
     /* Arenas below the share asked for, the least in use first, each while the others have room for what they hold. */

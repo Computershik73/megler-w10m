@@ -79,11 +79,14 @@ void mg_dvm_gc_class_ready(mg_dvm_class *c)
         /* Finalizable, as ART has it: a finalize() other than Object's, and not one that only returns. */
         c->finalizable = fin && fin->cls != g_dvm.c_object && fin->insns && fin->ninsns > 1;
         /*
-         * Not moved by the compaction: a java.lang.Thread, which Thread.start hands to the new thread in memory of C's before
-         * that thread is one of the runtime's (mg_dvm_art.c, started_thread), where no scan finds it.
+         * Not moved by the compaction, and made where what never moves is (mg_dvm_heap_alloc_fixed): a java.lang.Thread,
+         * which Thread.start hands to the new thread in memory of C's before that thread is one of the runtime's
+         * (mg_dvm_art.c, started_thread), where no scan finds it; reflection's members, whose C state (`native`) pins
+         * them anyway; class loaders, which the runtime keeps in tables of C's.
          */
         for (k = c; k && !c->gc_fixed; k = k->super)
-            if (!strcmp(k->name, "java/lang/Thread")) c->gc_fixed = true;
+            if (!strcmp(k->name, "java/lang/Thread") || !strcmp(k->name, "java/lang/reflect/AccessibleObject") || !strcmp(k->name, "java/lang/ClassLoader"))
+                c->gc_fixed = true;
         mg_atomic_xchg(&c->ref_slots_ready, 1);
         slots = NULL;
     }

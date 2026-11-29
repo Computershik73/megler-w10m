@@ -7923,6 +7923,17 @@ rewrite it:
 - *By kind*: a `Class` object, an object with C state of its own (`native`) or
   with fields by name, and an object a stopped thread is still making
   (`fixed_why`).
+- *The fixed space.* What never moves and is known to as it is made is made
+  apart, in arenas of its own (`mg_dvm_heap_alloc_fixed`): string constants
+  (`const-string`, interned and in the JIT's code), `Class` objects, and the
+  objects of the classes that never move (`mg_dvm_class.gc_fixed`: `Thread`,
+  reflection's members, class loaders). Those arenas are never chosen and
+  never given back. Made among the others, a string constant or a `Class`
+  object, made whenever code first asks for one, kept an arena from being
+  emptied wherever it was: the data app's compactions found 36 to 48 blocks
+  of the arenas they chose fixed so. An arena that still keeps an object that
+  never moves (one `String.intern` fixed, an array whose address went out) is
+  passed over by the plan where it pays.
 - *Monitors*: an object's monitor is C memory its header points to, and it
   moves with the header. A thread that holds one holds the object in its
   frames; one waiting to enter it or in `wait()` is a thread field: both

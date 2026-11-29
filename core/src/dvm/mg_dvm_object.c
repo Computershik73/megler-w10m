@@ -311,7 +311,8 @@ void mg_dvm_made_say(void)
     if (all) mg_info("%s", line);
 }
 
-static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
+/* `fixed`: in the space of objects that never move (mg_dvm_heap_alloc_fixed), as a Class object, a string constant, and the objects of a class that never moves (gc_fixed) are. */
+static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body, bool fixed)
 {
     mg_dvm_obj *o = NULL;
     size_t size = MG_DVM_HEADER + (size_t)body;
@@ -342,13 +343,14 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
         if (started) self->alloc_ticks += mg_time_ticks() - started;
     }
     if (sampled) started = mg_time_ticks();
-    if (body <= 0x7FFF0000u) o = (mg_dvm_obj *)mg_dvm_heap_alloc(size);
+    fixed = fixed || c->gc_fixed;
+    if (body <= 0x7FFF0000u) o = (mg_dvm_obj *)(fixed ? mg_dvm_heap_alloc_fixed(size) : mg_dvm_heap_alloc(size));
     if (sampled) self->alloc_ticks += (mg_time_ticks() - started) * 32;
     if (!o && body <= 0x7FFF0000u) {
         /* Nothing more to be had: a collection that clears soft references, and once more. */
         started = bytecode ? mg_time_ticks() : 0;
         mg_dvm_gc("out of memory", NULL);
-        o = (mg_dvm_obj *)mg_dvm_heap_alloc(size);
+        o = (mg_dvm_obj *)(fixed ? mg_dvm_heap_alloc_fixed(size) : mg_dvm_heap_alloc(size));
         if (started) self->alloc_ticks += mg_time_ticks() - started;
     }
     if (!o) {
@@ -423,7 +425,7 @@ mg_jobj *mg_dvm_alloc_object(mg_dvm_class *c)
         return NULL;
     }
     if (c == g_dvm.c_string) return mg_dvm_alloc_string(NULL, 0);
-    o = alloc_raw(c, MG_J_OBJECT, (u64)c->nslots * sizeof(mg_jvalue));
+    o = alloc_raw(c, MG_J_OBJECT, (u64)c->nslots * sizeof(mg_jvalue), false);
     return o;
 }
 
@@ -446,7 +448,7 @@ mg_jobj *mg_dvm_alloc_array(mg_dvm_class *array_class, i32 len)
         mg_dvm_throw("java/lang/NegativeArraySizeException", "%d", (int)len);
         return NULL;
     }
-    a = alloc_raw(array_class, array_class->elem == 'L' ? MG_J_OBJ_ARRAY : MG_J_PRIM_ARRAY, (u64)(u32)len * esz);
+    a = alloc_raw(array_class, array_class->elem == 'L' ? MG_J_OBJ_ARRAY : MG_J_PRIM_ARRAY, (u64)(u32)len * esz, false);
     if (!a) return NULL;
     if (array_class->elem == 'L') {
         a->u.oarr.v = (mg_jobj **)(void *)mg_dvm_slots(a);
@@ -472,7 +474,8 @@ mg_jobj *mg_dvm_new_array(const char *array_class, i32 len)
 
 /* ------------------------------------------------------------------ strings */
 
-mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len)
+/* A string; `fixed`: in the space of objects that never move (a string constant, which is interned and so fixed). */
+static mg_jobj *alloc_string_in(const u16 *chars, i32 len, bool fixed)
 {
     mg_dvm_class *c = g_dvm.c_string ? g_dvm.c_string : mg_dvm_find_class("java/lang/String");
     mg_jobj *s;
@@ -482,13 +485,15 @@ mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len)
      * The class's slots first (libcore's String has one, its hash), then the text. One unit more than the text, zero:
      * nothing here needs it, and a debugger or a careless reader is the better for it.
      */
-    s = alloc_raw(c, MG_J_STRING, (u64)c->nslots * sizeof(mg_jvalue) + ((u64)(u32)len + 1) * 2);
+    s = alloc_raw(c, MG_J_STRING, (u64)c->nslots * sizeof(mg_jvalue) + ((u64)(u32)len + 1) * 2, fixed);
     if (!s) return NULL;
     s->u.str.u16 = (u16 *)(void *)(mg_dvm_slots(s) + c->nslots);
     s->u.str.len16 = len;
     if (chars && len) memcpy(s->u.str.u16, chars, (size_t)len * 2);
     return s;
 }
+
+mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len) { return alloc_string_in(chars, len, false); }
 
 mg_jobj *mg_dvm_new_string_utf16(const u16 *chars, i32 len) { return mg_dvm_alloc_string(chars, len); }
 
@@ -689,7 +694,8 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = d->scache[idx];
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
-    s = mg_dvm_alloc_string(NULL, (i32)len16);
+    /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
+    s = alloc_string_in(NULL, (i32)len16, true);
     if (!s) return NULL;
     out = s->u.str.u16;
     /* A DEX file's strings are modified UTF-8: one to three bytes a UTF-16 unit, surrogates each on their own, U+0000 as two bytes. */
@@ -754,7 +760,7 @@ mg_jobj *mg_dvm_mirror(mg_dvm_class *c)
     if (m) return m;
     cc = g_dvm.c_class ? g_dvm.c_class : mg_dvm_find_class("java/lang/Class");
     if (!cc) return NULL;
-    m = alloc_raw(cc, MG_J_CLASS, (u64)cc->nslots * sizeof(mg_jvalue));
+    m = alloc_raw(cc, MG_J_CLASS, (u64)cc->nslots * sizeof(mg_jvalue), true);
     if (!m) return NULL;
     m->native = c;
     m->u.klass.jc = c->jc;
