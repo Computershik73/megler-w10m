@@ -490,6 +490,11 @@ vfork's `+0xe9b34`); its two `mrc r0; bx lr` helpers, whose callers compare the
 thread's slot with `pthread_self`, keep breakpoints. That is four of the six,
 and two left for DroidGuard, whose VM loads beside it in TikTok's process.
 
+`mg_tests --load <dir> libmetasec_ov.so` (with its `libnpth_dl.so` and
+`libc++_shared.so` beside it; `MG_TESTS_LOAD_NO_INIT=1` leaves its constructors
+alone, which under qemu meet the patched stub) lists, for such a library, each
+site and what a phone's loader gives it, from the file's bytes.
+
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an
 exception made holds whatever was on the stack there, and `NtContinue` sets
