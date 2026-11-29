@@ -825,13 +825,32 @@ as a thread suspended for a moment shows them; the floating-point sets are
 zeros. Setting registers outside a fault's stop, `SYSCALL` and `SINGLESTEP` are
 EIO (said once in the log).
 
-**exec** cannot run anything: Megler runs no Linux program as a program, and
-the Android root has no `/system/bin`. `execve` and its family say ENOENT for a
-file that is not there, EACCES for a folder and ENOEXEC (no format this system
-runs) for one that is, as Linux says it of a binary it has no handler for, and
-the caller goes on as after a failed exec; `posix_spawn` gives that answer as
-its result, as bionic's does, with no child; `system` -1 ENOENT (bionic's
-spawns `/system/bin/sh`); `Runtime.exec` ENOENT (`IOException: error=2`).
+**exec** runs a program of the app's own (`mg_proc_exec`): an ELF executable
+of the app's processor built position-independent (`ET_DYN`, as Android has
+built every executable since 5.0), in its library or files folder. The image is
+replaced in the process that calls it -- a fork's child, mostly -- as the kernel
+replaces it: the descriptors marked close-on-exec closed, the signals' handlers
+back to their defaults (ignored ones stay ignored), `atexit`'s handlers
+forgotten, the environment the one given, the pid kept; the program loaded by
+the layer's linker as a library is (its libraries the app's and the system's)
+and entered at its `e_entry` on a first stack laid out as Linux lays it out --
+argc, argv, envp and the auxiliary vector (`AT_PHDR`, `AT_PHENT`, `AT_PHNUM`,
+`AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, the others the process's) -- by a jump
+written as the processor's own code (`exec_jump`). Its `_start` hands that stack
+to bionic's `__libc_init` with `main`, as crtbegin's does, and the program's
+`exit` ends the process. A traced process stops with `PTRACE_EVENT_EXEC` for a
+tracer that asked. The old image's memory stays mapped, unused. What cannot be
+run is said as Linux says it, before anything is given up, and the caller goes
+on as after a failed exec: ENOENT for no such file and for a script (its
+interpreter, `/system/bin/sh`, is not here: the Android root has no
+`/system/bin`), EACCES for a folder, ENOEXEC for any other file (another
+processor's, not an ELF, a program not built position-independent).
+`posix_spawn` checks first and gives that answer as its result, as bionic's
+does, with no child; a program it can run, it forks and execs (its file
+actions and attributes not applied: said once in the log). `system` is -1 ENOENT (bionic's spawns
+`/system/bin/sh`). `Runtime.exec` (`UNIXProcess.forkAndExec`) forks and execs
+as libcore's own native does, with pipes for the streams, and says
+`IOException: error=2` (8, 13) for what cannot be run.
 
 **Memory.** Windows charges a clone the parent's whole private commit at once
 (copy-on-write pages are committed for both), against the same limit: a fork
@@ -866,7 +885,11 @@ and the attach refused (EPERM) once the parent is not dumpable;
 and registers; `t_fork_pipe` -- pipes both ways across the fork, their end at
 the child's exit and at its kill; `t_fork_mend` -- the parent, traced, runs an undefined
 instruction, stops with SIGILL, and the child moves its pc past it with the
-register sets.
+register sets; `t_fork_exec` -- `execve` of a missing file (ENOENT) and of one
+that is no program (ENOEXEC), the caller going on, then a child that execs `t_exec`
+(`libt_exec.so`, an executable of `_start` and `__libc_init`, copied into the
+scratch folder) with an argv and an environment that its `main` checks, a pipe
+kept across the exec and one closed by it, and `posix_spawn` of the same.
 
 ## Loading a library
 
