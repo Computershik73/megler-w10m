@@ -206,13 +206,17 @@ def app_of(text, fallback):
     return m.group(1) if m else fallback
 
 
+# ("megler.log", "megler.prev2.log", and a user's "<app> <date> megler.log"; not megler-probe.log)
+LOGNAME = re.compile(r"megler(\.prev\d*)?\.log$")
+
+
 def read_logs(paths):
     """(name, text) of every megler*.log the arguments give."""
     for path in paths:
         if os.path.isdir(path):
             for root, _, files in os.walk(path):
                 for f in sorted(files):
-                    if f.startswith("megler") and f.endswith(".log") and "probe" not in f:
+                    if LOGNAME.search(f):
                         p = os.path.join(root, f)
                         with open(p, encoding="utf-8", errors="replace") as fh:
                             yield p, fh.read()
@@ -220,7 +224,7 @@ def read_logs(paths):
             with zipfile.ZipFile(path) as z:
                 for info in z.infolist():
                     base = os.path.basename(info.filename)
-                    if base.startswith("megler") and base.endswith(".log") and "probe" not in base:
+                    if LOGNAME.search(base):
                         yield path + "!" + info.filename, z.read(info).decode("utf-8", "replace")
         else:
             with open(path, encoding="utf-8", errors="replace") as fh:
