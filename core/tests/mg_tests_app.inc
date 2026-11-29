@@ -473,18 +473,33 @@ int mg_tests_unity_run(const char *apk)
 /*
  * An APK run for a while with the stand-in for OpenGL ES, two fingers put down
  * and moved, then Back: enough to see that an app starts, draws, takes input,
- * makes sound and ends, before it is tried on a phone (mg_tests --run).
+ * makes sound and ends, before it is tried on a phone (mg_tests --run). `gl`
+ * "drawing" or "complete": the stand-in that draws (mg_gl_standin.c, OpenGL ES
+ * 3 contexts; "complete" its driver of every OpenGL ES 2.0 function) in place
+ * of the one that records, for an engine that asks more of OpenGL ES before it
+ * goes on (Unity's hardware check).
  */
-int mg_tests_smoke_run(const char *apk, int milliseconds)
+int mg_tests_smoke_run(const char *apk, int milliseconds, const char *gl)
 {
     megler_run_config cfg;
     int i;
+    char *splits = mg_sprintf("%s.splits", apk);
+    mg_stat st;
     g_sink = NULL;
     memset(&M, 0, sizeof(M));
     memset(&G_AUDIO, 0, sizeof(G_AUDIO));
     memset(&cfg, 0, sizeof(cfg));
-    mg_egl_set_provider(stand_in);
+    if (gl && (!strcmp(gl, "drawing") || !strcmp(gl, "complete"))) {
+        mg_gl_standin_reset(true, false);
+        mg_gl_standin_set_complete(!strcmp(gl, "complete"));
+        mg_egl_set_provider(mg_gl_standin);
+        say("OpenGL ES: the stand-in that draws%s", !strcmp(gl, "complete") ? ", complete (OpenGL ES 2.0)" : "");
+    } else {
+        mg_egl_set_provider(stand_in);
+    }
     cfg.apk_path = apk;
+    /* An app of several APKs, as the shell keeps one: its splits in the folder beside the base, <base>.splits/split_<name>.apk. */
+    if (mg_path_stat(splits, &st, NULL) && st.is_dir) cfg.splits_dir = splits;
     cfg.width = 1280;
     cfg.height = 720;
     cfg.density_dpi = 320;

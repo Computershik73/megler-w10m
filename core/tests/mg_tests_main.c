@@ -2149,7 +2149,7 @@ int main(int argc, char **argv)
         config.data_dir = argv[3];
         config.package_dir = argv[3];
         megler_init(&config);
-        return mg_tests_smoke_run(argv[2], argc >= 5 ? atoi(argv[4]) : 1500);
+        return mg_tests_smoke_run(argv[2], argc >= 5 ? atoi(argv[4]) : 1500, argc >= 6 ? argv[5] : NULL);
     }
     /* The Unity "game" through the Unity driver: <unity-test.apk> <data folder>. */
     if (argc >= 4 && !strcmp(argv[1], "--unity")) {
