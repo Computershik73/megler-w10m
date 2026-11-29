@@ -1108,7 +1108,10 @@ static MG_HOSTCB void agent_main(void *arg)
                 table_unlock();
             }
         }
+        /* (A wait of the layer's, as far as anything that looks at the guest's threads can tell.) */
+        mg_atomic_xchg(&g_agent_g->waiting, 1);
         mg_proc_event_wait(2 * g_self, seq, p->state == P_STOPPED ? 20000000ull : 100000000ull);
+        mg_atomic_xchg(&g_agent_g->waiting, 0);
     }
 }
 
