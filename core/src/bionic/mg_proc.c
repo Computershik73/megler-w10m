@@ -102,6 +102,13 @@ typedef struct proc_table {
     volatile i32 log_lock;
     volatile u32 log_put, log_got;
     char log[65536];
+    /* A file of /proc that another process asks of one (its maps, its status): the one it is asked of makes it, as its own. */
+    volatile i32 file_lock;
+    volatile i32 file_state;        /* 1 asked, 2 made, 3 not to be made */
+    volatile i32 file_of, file_from;
+    char file_leaf[32];
+    volatile u32 file_len;
+    char file_text[256 * 1024];
 } proc_table;
 
 static proc_table *T;
@@ -1077,6 +1084,59 @@ static void signals_deliver(proc *p)
     }
 }
 
+/* A file of /proc/self another process asked for this one's (mg_proc_file), made here as this process's own. */
+static void file_make(void)
+{
+    size_t n = 0;
+    char *text = mg_proc_self_file(T->file_leaf, &n);
+    if (text) {
+        if (n > sizeof(T->file_text)) n = sizeof(T->file_text);
+        memcpy(T->file_text, text, n);
+        free(text);
+        T->file_len = (u32)n;
+    }
+    MG_BARRIER();
+    T->file_state = text ? 2 : 3;
+    wake_waiters(T->file_from);
+}
+
+/*
+ * /proc/<pid>/<leaf> of another of the app's processes, as that process says it of itself (/proc/self/<leaf>), malloc'd
+ * with its size; NULL when pid is none of them, or it has no agent to ask, or it cannot say it in 2 s.
+ */
+char *mg_proc_file(int pid, const char *leaf, size_t *size)
+{
+    int s = slot_of(pid);
+    char *out = NULL;
+    u64 until;
+    if (s < 0 || s == g_self || !T->p[s].agent || g_self < 0 || strlen(leaf) >= sizeof(T->file_leaf)) return NULL;
+    while (mg_atomic_cas(&T->file_lock, 0, 1) != 0) mg_sleep_ns(200000ull);
+    mg_strlcpy(T->file_leaf, leaf, sizeof(T->file_leaf));
+    T->file_of = s;
+    T->file_from = g_self;
+    T->file_len = 0;
+    MG_BARRIER();
+    T->file_state = 1;
+    wake_agent(s);
+    until = mg_time_monotonic_ns() + 2000000000ull;
+    while (T->file_state == 1 && mg_time_monotonic_ns() < until) {
+        u32 seq = mg_proc_event_seq(2 * g_self + 1);
+        if (T->file_state != 1) break;
+        mg_proc_event_wait(2 * g_self + 1, seq, 5000000ull);
+    }
+    if (T->file_state == 2) {
+        out = (char *)malloc(T->file_len + 1);
+        if (out) {
+            memcpy(out, T->file_text, T->file_len);
+            out[T->file_len] = 0;
+            *size = T->file_len;
+        }
+    }
+    T->file_state = 0;
+    mg_atomic_xchg(&T->file_lock, 0);
+    return out;
+}
+
 static MG_HOSTCB void agent_main(void *arg)
 {
     proc *p;
@@ -1096,6 +1156,7 @@ static MG_HOSTCB void agent_main(void *arg)
         if (p->pending[0] || p->pending[1]) signals_deliver(p);
         kids_look();
         if (g_self == 0) log_drain();
+        if (T->file_state == 1 && T->file_of == g_self) file_make();
         /* Its parent gone: the signal it asked for at that (PR_SET_PDEATHSIG), and init is its parent. */
         if (p->ppid != 1 && g_self > 0 && mg_host_parent()) {
             int st;

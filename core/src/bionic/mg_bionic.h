@@ -609,6 +609,10 @@ void mg_proc_thread_stop(mg_gthread *t);
 bool mg_proc_fault(mg_fault *f);
 /* A signal a traced process sends itself: a stop for its tracer, the signal delivered on its CONT; false when not traced. */
 bool mg_proc_raise_traced(int sig);
+/* /proc/<pid>/<leaf> of another of the app's processes, as it says it of itself; NULL when not had (mg_proc.c). */
+char *mg_proc_file(int pid, const char *leaf, size_t *size);
+/* /proc/self/<leaf> of this process, malloc'd (mg_libc_io.c): what another process is told of this one. */
+char *mg_proc_self_file(const char *leaf, size_t *size);
 /* The live guest thread of id `tid`, else the first live one with a host thread; NULL when none. */
 mg_gthread *mg_gthread_of_tid_or_first(i32 tid);
 /* In a fork's child (mg_proc.c): the parent's other threads gone, the caller's id the child's pid, the signals' pump anew. */

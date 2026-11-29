@@ -1427,9 +1427,14 @@ static char *synthetic(const char *g, size_t *size)
            starts, with its maps and map_files. */
         /* (The process's ids as getpid and getppid say them, and its tracer's: a fork's child's, its parent's, mg_proc.c.) */
         const int pid = own_pid(), ppid = ((int (*)(void))mg_bionic_find("getppid"))(), tracer = mg_proc_tracer(pid);
-        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
+        /* (Its state: running as it reads, or stopped for its tracer while another of the app's processes asks.) */
+        char state = 'R';
+        int unused_ppid = 0, unused_tracer = 0;
+        if (!mg_proc_describe(pid, &state, &unused_ppid, &unused_tracer, NULL, 0) || state == 'S') state = 'R';
+        tb_add(&t, "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
                    "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\nNSpgid:\t%d\n"
-                   "NSsid:\t%d\n", comm, pid, pid, ppid, tracer, pid, pid, pid, pid);
+                   "NSsid:\t%d\n", comm, state, state == 't' ? "tracing stop" : state == 'T' ? "stopped" : "running", pid, pid, ppid, tracer, pid,
+                   pid, pid, pid);
         free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
@@ -1503,12 +1508,24 @@ static char *synthetic(const char *g, size_t *size)
     } else if (!strcmp(g, "/proc/version")) {
         tb_add(&t, "Linux version 4.4.0-megler (megler@w10m) #1 SMP PREEMPT\n");
     } else if (!strncmp(g, "/proc/", 6) && g[6] >= '1' && g[6] <= '9') {
-        /* Another of the app's processes (bionic/mg_proc.c): a fork's child or its parent, its state, parent and tracer. */
-        char state = 'S', comm[16];
+        /*
+         * Another of the app's processes (bionic/mg_proc.c): a fork's child or its parent. Its maps, smaps, statm, auxv and
+         * environ as it says them of itself (its agent makes them); its status, stat and cmdline too, and when it cannot say
+         * them (no agent, ended), its state, parent and tracer from the processes' table.
+         */
+        char state = 'S', comm[16], *text;
         int pid = atoi(g + 6), ppid = 0, tracer = 0;
+        size_t n = 0;
         const char *leaf = strchr(g + 6, '/');
         if (!leaf || !mg_proc_describe(pid, &state, &ppid, &tracer, comm, sizeof(comm))) return NULL;
         leaf++;
+        if (state != 'Z' && (!strcmp(leaf, "maps") || !strcmp(leaf, "smaps") || !strcmp(leaf, "statm") || !strcmp(leaf, "status") ||
+                             !strcmp(leaf, "stat") || !strcmp(leaf, "cmdline") || !strcmp(leaf, "auxv")) &&
+            (text = mg_proc_file(pid, leaf, &n)) != NULL) {
+            free(t.s);
+            *size = n;
+            return text;
+        }
         if (!strcmp(leaf, "status")) {
             tb_add(&t, "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
                        "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\n",
@@ -1568,6 +1585,14 @@ static char *synthetic(const char *g, size_t *size)
     }
     *size = t.n;
     return t.s;
+}
+
+/* /proc/self/<leaf> of this process, for another of the app's that asks (bionic/mg_proc.c, mg_proc_file). */
+char *mg_proc_self_file(const char *leaf, size_t *size)
+{
+    char g[64];
+    snprintf(g, sizeof(g), "/proc/self/%s", leaf);
+    return synthetic(g, size);
 }
 
 /* ----------------------------------------------------- open descriptions */
