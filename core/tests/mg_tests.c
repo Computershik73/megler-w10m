@@ -8687,7 +8687,7 @@ static bool deflated_apk(const char *path, const char *name, const u8 *data, u32
 static void test_text_gap(const char *libdir, const char *scratch)
 {
     static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text16k.so" };
-    char *apk = mg_sprintf("%s/text16k.apk", scratch), *path = mg_sprintf("%s/libt_text16k.so", libdir);
+    char *path = mg_sprintf("%s/libt_text16k.so", libdir);
     size_t size = 0;
     u8 *file = mg_file_read_all(path, &size);
     int k;
@@ -8706,6 +8706,8 @@ static void test_text_gap(const char *libdir, const char *scratch)
         int previous, i, n;
         bool committed = false;
         int prot = -2;
+        /* (An APK of its own each: the first stays open as its scope's.) */
+        char *apk = mg_sprintf("%s/text16k-%s.apk", scratch, k ? "deflated" : "stored");
         data[0] = file;
         sizes[0] = (u32)size;
         CHECK(k ? deflated_apk(apk, names[0], file, (u32)size) : stored_apk(apk, names, data, sizes, 1));
@@ -8714,7 +8716,10 @@ static void test_text_gap(const char *libdir, const char *scratch)
         lib = mg_ld_load("libt_text16k.so");
         mg_ld_set_scope(previous);
         CHECK(lib && mg_ld_init(lib));
-        if (!lib) break;
+        if (!lib) {
+            free(apk);
+            break;
+        }
         /* The pages between its read-only segment and its code, which lie in the span the text holds. */
         for (i = 0; i < lib->phnum; i++) {
             const ElfW(Phdr) *p = &lib->phdr[i];
@@ -8737,10 +8742,10 @@ static void test_text_gap(const char *libdir, const char *scratch)
         CHECK_INT(n, 1);
         mg_ld_release_unloaded(libs, n);
         mg_path_remove(apk, NULL);
+        free(apk);
     }
 out:
     free(file);
-    free(apk);
     free(path);
 }
 
