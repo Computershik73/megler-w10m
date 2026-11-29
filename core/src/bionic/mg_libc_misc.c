@@ -302,10 +302,11 @@ static int g_setenv(const char *name, const char *value, int overwrite)
     return 0;
 }
 
-/* The environment an exec'd image is given, in place of the process's (mg_proc.c, execve). NULL: none. */
+/* The environment an exec'd image is given, in place of the process's (mg_proc.c, execve). NULL: none; its own: kept. */
 void mg_bionic_env_replace(char *const *envp)
 {
     int i;
+    if (envp && envp == (char *const *)g_environ) return;
     mg_lock_acquire(&g_env_lock);
     g_nenv = 0;
     env_reserve();
@@ -2437,19 +2438,92 @@ static int g_register_atfork(void *prepare, void *parent, void *child, void *dso
     (void)dso;
     return mg_proc_register_atfork(prepare, parent, child);
 }
-/* The exec family: the image replaced by a program this system has, which none is here (mg_proc_exec says why). */
+/*
+ * The exec family (mg_proc_exec: the image replaced by an app's own program; what is not one is said as Linux says it, and
+ * the caller goes on). Those without an environment pass the process's; the p ones look for a name without a slash in
+ * PATH's folders, bionic's default PATH where it is not set, as bionic's execvpe does: ENOENT when none has it (there is
+ * no /system/bin here), EACCES when one had it and could not run it. The l ones take their arguments as the call made
+ * them, up to the null pointer -- as named parameters, which every ABI here passes as it passes variadic ones of a
+ * pointer's size -- and execle the environment after it.
+ */
+static int exec_p(const char *file, char *const *argv, char *const *envp, const char *how)
+{
+    const char *path, *at;
+    char full[512];
+    int e, seen = GE_NOENT;
+    if (!file || !*file) {
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
+    if (strchr(file, '/')) return mg_proc_exec(file, argv, envp, how);
+    path = g_getenv("PATH");
+    if (!path) path = "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin";
+    for (at = path; *at;) {
+        const char *end = strchr(at, ':');
+        size_t n = end ? (size_t)(end - at) : strlen(at);
+        if (n && n + 1 + strlen(file) < sizeof(full)) {
+            memcpy(full, at, n);
+            full[n] = '/';
+            strcpy(full + n + 1, file);
+            e = mg_proc_exec_check(full, how);
+            if (!e) return mg_proc_exec(full, argv, envp, how);
+            if (e == GE_ACCES || e == GE_NOEXEC) seen = e;
+        }
+        at = end ? end + 1 : at + n;
+    }
+    mg_set_errno(seen);
+    return -1;
+}
+
+#define EXEC_L_MAX 15
+#define EXEC_L_PARAMS const char *a0, const char *a1, const char *a2, const char *a3, const char *a4, const char *a5, \
+    const char *a6, const char *a7, const char *a8, const char *a9, const char *a10, const char *a11, const char *a12, \
+    const char *a13, const char *a14
+#define EXEC_L_ARGS { a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14 }
+
+/* An l call's arguments as an argv (*envp: what follows its null pointer); false when there are more than this takes. */
+static bool exec_l_argv(const char *const *in, char **argv, char *const **envp, const char *how)
+{
+    int i;
+    for (i = 0; i < EXEC_L_MAX - 1 && in[i]; i++) argv[i] = (char *)in[i];
+    if (i == EXEC_L_MAX - 1) {
+        mg_note_once("%s: more than %d arguments: E2BIG", how, EXEC_L_MAX - 2);
+        mg_set_errno(GE_2BIG);
+        return false;
+    }
+    argv[i] = NULL;
+    if (envp) *envp = (char *const *)in[i + 1];
+    return true;
+}
+
 static int g_execve(const char *path, char *const *argv, char *const *envp) { return mg_proc_exec(path, argv, envp, "execve"); }
-static int g_execv(const char *path, char *const *argv) { return mg_proc_exec(path, argv, NULL, "execv"); }
-static int g_execvp(const char *file, char *const *argv) { return mg_proc_exec(file, argv, NULL, "execvp"); }
-static int g_execvpe(const char *file, char *const *argv, char *const *envp) { return mg_proc_exec(file, argv, envp, "execvpe"); }
-static int g_execl(const char *path, const char *arg0) { (void)arg0; return mg_proc_exec(path, NULL, NULL, "execl"); }
-static int g_execlp(const char *file, const char *arg0) { (void)arg0; return mg_proc_exec(file, NULL, NULL, "execlp"); }
-static int g_execle(const char *path, const char *arg0) { (void)arg0; return mg_proc_exec(path, NULL, NULL, "execle"); }
+static int g_execv(const char *path, char *const *argv) { return mg_proc_exec(path, argv, g_environ, "execv"); }
+static int g_execvp(const char *file, char *const *argv) { return exec_p(file, argv, g_environ, "execvp"); }
+static int g_execvpe(const char *file, char *const *argv, char *const *envp) { return exec_p(file, argv, envp, "execvpe"); }
+static int g_execl(const char *path, EXEC_L_PARAMS)
+{
+    const char *in[EXEC_L_MAX] = EXEC_L_ARGS;
+    char *argv[EXEC_L_MAX];
+    return exec_l_argv(in, argv, NULL, "execl") ? mg_proc_exec(path, argv, g_environ, "execl") : -1;
+}
+static int g_execlp(const char *file, EXEC_L_PARAMS)
+{
+    const char *in[EXEC_L_MAX] = EXEC_L_ARGS;
+    char *argv[EXEC_L_MAX];
+    return exec_l_argv(in, argv, NULL, "execlp") ? exec_p(file, argv, g_environ, "execlp") : -1;
+}
+static int g_execle(const char *path, EXEC_L_PARAMS)
+{
+    const char *in[EXEC_L_MAX] = EXEC_L_ARGS;
+    char *argv[EXEC_L_MAX];
+    char *const *envp = NULL;
+    return exec_l_argv(in, argv, &envp, "execle") ? mg_proc_exec(path, argv, envp, "execle") : -1;
+}
 static int g_fexecve(int fd, char *const *argv, char *const *envp)
 {
     (void)argv;
     (void)envp;
-    mg_info("fexecve(%d): no program of this system's: ENOEXEC", fd);
+    mg_info("fexecve(%d): %s", fd, fd < 0 ? "no descriptor: EBADF" : "a program by its descriptor is not run here: ENOEXEC");
     mg_set_errno(fd < 0 ? GE_BADF : GE_NOEXEC);
     return -1;
 }
