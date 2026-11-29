@@ -1821,11 +1821,12 @@ int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
     }
     if (g_call_trace) call_trace_enter(t, target, " (compiled)", argv, count);
     /*
-     * Its own compiled code from its start, when it has some there (its calls counted toward compiling it): a return there
-     * is the call's end, with no loop of the interpreter's. Not for a method with handlers, whose exceptions the
-     * interpreter's loop decides about; one without simply passes them to its caller, as the loop would.
+     * Its own compiled code from its start, when it has some there: a return there is the call's end, with no loop of the
+     * interpreter's. Not for a method with handlers, whose exceptions the interpreter's loop decides about; one without
+     * simply passes them to its caller, as the loop would. (Without code, the loop's start counts the call toward
+     * compiling it, and goes into what the caches have: mg_dvm_interp_loop.h.)
      */
-    if (!target->ntries) {
+    if (!target->ntries && (target->jit || target->jit_state == 4)) {
         u32 next;
         int ran;
         t->running = target;

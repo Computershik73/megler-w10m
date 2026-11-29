@@ -31,13 +31,13 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
     t->running = m;
 #if !DVM_WATCHED
     /*
-     * A frame entered at its start from C -- mg_dvm_invoke, or compiled code's call of a method with handlers -- goes into
-     * its compiled code from there, as a call made in this loop does (JIT_BACK at the invoke). It began interpreted, and a
-     * method without a loop, called so, ran interpreted to its end every time: perf-1129 saw ConcurrentHashMap.get,
-     * CaseMapper.toLowerCase and HashMap.hash so. Only where it has code (or the caches have, 4): calls from C count toward
-     * nothing, as before.
+     * A frame entered at its start from C -- mg_dvm_invoke, or compiled code's general call (mg_dvm_jit_invoke, which goes
+     * into the code itself only where there is some) -- goes into its compiled code from there, and its call counts toward
+     * compiling it, as a call made in this loop does (JIT_BACK at the invoke). It began interpreted, and a method without a
+     * loop called so ran interpreted to its end every time and was never compiled: perf-1129 saw ConcurrentHashMap.get,
+     * CaseMapper.toLowerCase, HashMap.hash and StringFactory's methods (every new String) so.
      */
-    if (!pc && f->entry && (m->jit || m->jit_state == 4)) {
+    if (!pc && f->entry) {
         u32 next_;
         int ran_ = mg_dvm_jit_back(t, f, m, regs, 0, &next_, &result);
         if (ran_ == 3) goto do_return;
