@@ -4,6 +4,7 @@
 #include "../mg_core.h"
 #include "../elf/mg_elf.h"
 #include "../ld/mg_ld.h"
+#include "../run/mg_run.h"
 
 #include <stdio.h>
 
