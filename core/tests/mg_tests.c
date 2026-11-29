@@ -10544,6 +10544,53 @@ static void test_arsc(const char *libdir)
     free(apk);
 }
 
+/*
+ * The host's copy of the process (mg_host_fork, bionic/mg_proc.c's fork): RtlCloneUserProcess on Windows -- the win suite's
+ * own check of it, where no guest code runs -- fork(2) on POSIX. The copy finds its private memory a copy of the parent's,
+ * writes into memory both share (mg_shared_alloc), reads the parent's memory through the handle it was handed (Windows),
+ * and ends with a status the parent's look at its handle gives back; its write to its own copy is not the parent's. Not in
+ * a package's Self-test, which would copy the package's process.
+ */
+static volatile i32 g_fork_private;
+
+static void test_host_fork(void)
+{
+    volatile i32 *shared;
+    mg_hproc child = 0;
+    u32 host_id = 0;
+    char why[200];
+    int r, st = -1;
+    if (megler_package_dir()[0]) {
+        say("(the host's copy of the process is not tried in a package's Self-test)");
+        return;
+    }
+    say("the host's copy of the process: its private memory a copy, memory shared, the parent's memory, its exit status");
+    shared = (volatile i32 *)mg_shared_alloc(4096);
+    CHECK(shared != NULL);
+    if (!shared) return;
+    g_fork_private = 5;
+    r = mg_host_fork(&child, &host_id, why, sizeof(why));
+    if (r == 0) {
+        i32 seen = 0;
+        int code = g_fork_private == 5 ? 7 : 9;
+        g_fork_private = 6;
+        shared[0] = (i32)mg_host_pid();
+        if (mg_host_parent() && mg_hproc_read(mg_host_parent(), (mg_addr)&g_fork_private, &seen, sizeof(seen))) shared[1] = seen;
+        mg_host_exit_now(code << 8);
+    }
+    CHECK_INT(r, 1);
+    if (r != 1) {
+        say("  not made: %s", why);
+        return;
+    }
+    CHECK(mg_hproc_ended(child, 20000000000ull, &st));
+    CHECK_INT(st, 7 << 8);
+    CHECK_INT(g_fork_private, 5);
+    CHECK(shared[0] == (i32)host_id && host_id != mg_host_pid());
+    if (MG_HOST_WINDOWS) CHECK_INT(shared[1], 5);
+    mg_hproc_close(child);
+}
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
@@ -10553,6 +10600,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     can_run = mg_core_init();
     mg_path_mkdirs(scratch);
     test_host(scratch);
+    test_host_fork();
     test_lock_holders();
     test_thread_list();
     test_log_sink_past_lock();
