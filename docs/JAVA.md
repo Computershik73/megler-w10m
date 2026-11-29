@@ -7270,6 +7270,47 @@ runtime's own `malloc`, the shell, Direct2D and ANGLE. Play Store 53 with Google
 26 was 1100 MB in package 479, the heap's blocks and large objects 300 MB of
 it.
 
+**The views, by whose they are.** After the line of the addresses by kind, a
+line "java: of the views" splits the views of files and shared memory: the DEX
+files of APKs (`mg_dvm_dex_memory`), the boot class path's DEX files viewed
+whole (`mg_dvm_boot_viewed`), files viewed where they lie in their APKs (the
+resource tables, `Native.mapApkFile`), the libraries' code shared or filled as
+touched (`mg_ld_text_totals`: each copy's views), the app's views of shared
+memory and of files (`mg_mmap_view_usage`, a view that mappings share counted
+once), and the rest, which is Windows' own and the shell's (DirectWrite's
+fonts, the graphics driver's, the locale tables). X's log on 0.1.0.758 had 467
+MB of views at its end and could say only that 294 MB of them were its DEX
+files', those of X itself and of the Google Play services it hosts.
+
+**Memory running short is told as Android tells it** (`drivers/mg_java.c`,
+`memory_look`; `megler.AppRunner.memoryShort`). Android's ActivityManager tells
+a process whose memory runs low `onTrimMemory` -- `TRIM_MEMORY_RUNNING_MODERATE`
+(5), `_LOW` (10), `_CRITICAL` (15) as it gets worse, each once as the level
+rises -- and, once its low-memory killer has had to end other processes,
+`onLowMemory`, after which `ActivityThread` collects the heap. Megler told an
+app only `TRIM_MEMORY_UI_HIDDEN`, for a hidden window. The sampler's thread now
+looks every ten seconds, and every two while memory is short: on a 32-bit host
+the addresses free (under 384 MB moderate, 256 low, 160 -- or a largest free
+stretch under 24 MB -- critical), and the use against the app's limit where
+there is one (80%, 88%, 95%); the worse of the two. A mapping of the app's of
+32 MB or less that finds no room at all (`mg_mmap_refused`) is the critical
+level at once. Each level is told once as it rises, to the activities, the
+running services and the Applications (and through them every
+`ComponentCallbacks2` registered with them); at the critical level also
+`onLowMemory` and a collection, again at most once a minute while it stays;
+and the level is forgotten once memory is back (512 MB of addresses free and
+under 70% of the limit). The log says each ("memory: running short (... MB of
+addresses free, the largest stretch ... MB): the app is told onTrimMemory(15)
+and onLowMemory"; "memory: room again"). Chromium answers the critical ones with
+its memory pressure: V8 collects what it can and gives its free pages back,
+Blink's and Skia's caches go, PartitionAlloc gives back what is free. X's
+WebView (0.1.0.758, a Lumia 950) went from 433 MB of addresses free to 84 in
+seventy seconds and ended in V8's out-of-memory crash, never told; on a Lumia
+930 X was ended over its 900 MB limit, at 896 MB. The hello test app is told
+the levels and `onLowMemory` with the measures set by the test
+(`mg_java_memory_measures_test`), and `mg_tests` checks the levels on X's
+measures (`test_trim_level`).
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks

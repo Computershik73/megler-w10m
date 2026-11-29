@@ -937,6 +937,8 @@ bool mg_dvm_heap_large_report(char *out, size_t cap, int top);
 bool mg_dvm_heap_class_report(char *out, size_t cap, int top, u64 min_bytes);
 /* The bytes of the apps' DEX files (mg_dvm_apk.c): read into the process's memory, and views of the APKs that store them. */
 void mg_dvm_dex_memory(u64 *read, u64 *viewed);
+/* The addresses of the boot class path's DEX files viewed whole where they lie (mg_dvm.c, add_boot_file). */
+u64 mg_dvm_boot_viewed(void);
 /* The collector's, with the heap's lock held: objects in it; an object's mark set (true when it was not set before), read, all cleared. */
 u32 mg_dvm_heap_objects(void);
 bool mg_dvm_heap_set_mark(void *o);

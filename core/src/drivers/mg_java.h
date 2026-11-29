@@ -56,6 +56,14 @@ void mg_java_keyboard_height(int pixels);
 void mg_java_set_insets(int left, int top, int right, int bottom);
 /* The phone's accent colour and night (megler.h, megler_set_theme), for the next app to read as it starts. */
 void mg_java_set_theme(uint32_t accent_argb, bool night);
+/*
+ * Memory running short, told to the app as Android tells it (mg_java.c, memory_look): the onTrimMemory level for the
+ * addresses free and their largest stretch (where `addresses`: a 32-bit host) and the use against the limit (where there is
+ * one) -- 0, 5, 10 or 15 -- and whether memory is back, the level to be forgotten. And for the tests, the measures it goes
+ * by, in MB (-1: as measured; the limit's -1 leaves the use measured too).
+ */
+int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered);
+void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb);
 
 /* mg_java_sqlite.c: megler.Sqlite's native methods, on the SQLite compiled into the core -- or, in a build without it, their refusal. */
 const mg_jhle *mg_java_sqlite_natives(void);

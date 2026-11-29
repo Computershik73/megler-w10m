@@ -351,6 +351,11 @@ void mg_mmap_set_high(int on);
  * mg_mmap_set_high(1) on any host, 0 for none, -1 as the host and the flag say (the tests).
  */
 void mg_mmap_set_app_high(int on);
+/*
+ * Every address asked for followed where its range is free (the flag mmap-follow-hints): 1, 0, -1 as the flag says; 2 as
+ * 0.1.0.758 had it, where the range is not free the mapping going anywhere, not lined up (the tests).
+ */
+void mg_mmap_set_follow_hints(int on);
 /* How many read-only mappings of a file were given the view of the same bytes there was (mg_libc_mem.c, view_again). */
 u32 mg_mmap_views_again(void);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
@@ -447,6 +452,10 @@ void mg_mmap_given_back(u64 *given, u64 *again);
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);
+/* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
+void mg_mmap_view_usage(u64 *shm, u64 *files);
+/* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
+u32 mg_mmap_refused(void);
 /* Go's runtime's reservations up front refused on a 32-bit host (mg_libc_mem.c, go_up_front_refused): how many, and their bytes. */
 void mg_mmap_go_refused(u32 *count, u64 *bytes);
 /*

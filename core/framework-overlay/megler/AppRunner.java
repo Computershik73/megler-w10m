@@ -1111,7 +1111,7 @@ public final class AppRunner {
     }
 
     // ---- input from Megler
-    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers) */
+    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory) */
     private static void deliver(int[] ev) {
         int n = ev[0];
         for (int k = 0; k < n; k++) {
@@ -1128,6 +1128,7 @@ public final class AppRunner {
                 if (phase == 10) { Phone.deliver(); continue; }
                 if (phase == 11) { Screen.changed(); continue; }
                 if (phase == 12) { Pickers.answered(id); continue; }
+                if (phase == 13) { memoryShort(id, ev[3 + 4 * k] != 0); continue; }
                 if (phase == 4) {
                     long t = SystemClock.uptimeMillis();
                     KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0);
@@ -1251,13 +1252,9 @@ public final class AppRunner {
      * images there. It was never told, and a minimized app, which the shell keeps running (Settings, In the Background),
      * kept every cache it had. An exception of an app's there is logged, not the end of the app it would be on Android.
      */
-    private static void trimMemory(int level) {
-        ArrayList<ComponentCallbacks2> to = new ArrayList<>(sStack);
-        to.addAll(Services.running());
-        if (sApp != null) to.add(sApp);
-        // (and the Applications of the app's other processes, megler.Processes: theirs are hidden too)
-        to.addAll(Processes.applications());
-        android.util.Log.i("Megler", "the window is hidden: onTrimMemory(" + level + ") to " + to.size() + " component(s)");
+    private static void trimMemory(int level, String why) {
+        ArrayList<ComponentCallbacks2> to = memoryCallbacks();
+        android.util.Log.i("Megler", why + ": onTrimMemory(" + level + ") to " + to.size() + " component(s)");
         for (ComponentCallbacks2 c : to) {
             try {
                 c.onTrimMemory(level);
@@ -1265,6 +1262,36 @@ public final class AppRunner {
                 android.util.Log.w("Megler", "onTrimMemory of " + c.getClass().getName(), e);
             }
         }
+    }
+    /** The activities, the services that run and the Applications (the app's, and those of its other processes, megler.Processes). */
+    private static ArrayList<ComponentCallbacks2> memoryCallbacks() {
+        ArrayList<ComponentCallbacks2> to = new ArrayList<>(sStack);
+        to.addAll(Services.running());
+        if (sApp != null) to.add(sApp);
+        to.addAll(Processes.applications());
+        return to;
+    }
+    /*
+     * Memory running short, as the core measures it (drivers/mg_java.c, memory_look: the addresses free in a 32-bit process,
+     * the use against the phone's limit for the app): told as Android's ActivityManager tells a process whose memory runs low
+     * -- onTrimMemory(TRIM_MEMORY_RUNNING_MODERATE, _LOW, _CRITICAL) as the level rises (0: no new level) -- and, at the
+     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap. Chromium's WebView answers
+     * them with its memory pressure: V8 collects and gives its pages back, Blink's and Skia's caches go. An exception of an
+     * app's there is logged, not the end of the app it would be on Android.
+     */
+    private static void memoryShort(int level, boolean low) {
+        if (level > 0) trimMemory(level, "memory runs short");
+        if (!low) return;
+        ArrayList<ComponentCallbacks2> to = memoryCallbacks();
+        android.util.Log.i("Megler", "memory runs short: onLowMemory to " + to.size() + " component(s), then a collection");
+        for (ComponentCallbacks2 c : to) {
+            try {
+                c.onLowMemory();
+            } catch (RuntimeException e) {
+                android.util.Log.w("Megler", "onLowMemory of " + c.getClass().getName(), e);
+            }
+        }
+        Runtime.getRuntime().gc();
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
@@ -1297,7 +1324,7 @@ public final class AppRunner {
                 s.meglerStop(true);
                 sStoppedByHost.add(0, s);
             }
-            trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+            trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, "the window is hidden");
             return;
         }
         // Those it stopped start again, the lowest first, unless they went meanwhile or another covered them (a stop of the

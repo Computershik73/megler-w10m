@@ -2090,6 +2090,40 @@ static void test_mmap_two_ends(void)
     if (low) mg_mem_release(low, MB);
 }
 
+/*
+ * Memory running short, the level the app is told (drivers/mg_java.c, mg_java_trim_level: onTrimMemory's RUNNING levels), on
+ * the measures of X's 758 log on a Lumia 950 (the addresses free and their largest stretch every ten seconds, up to its end in
+ * V8's out-of-memory crash) and of its Lumia 930 log (896 MB in use of a 900 MB limit).
+ */
+static void test_trim_level(void)
+{
+    static const struct { u32 free_mb, largest; int want; } x758[] = {
+        { 808, 309, 0 }, { 593, 131, 0 }, { 433, 131, 0 }, { 301, 131, 5 }, { 231, 124, 10 }, { 212, 124, 10 },
+        { 176, 117, 10 }, { 139, 79, 15 }, { 108, 37, 15 }, { 84, 6, 15 }, { 350, 20, 15 }, { 450, 10, 0 },
+    };
+    bool back = false;
+    unsigned i;
+    say("memory: the onTrimMemory level the app is told as its addresses or its limit run short");
+    for (i = 0; i < MG_COUNT(x758); i++) {
+        const int got = mg_java_trim_level(true, x758[i].free_mb, x758[i].largest, 0, 0, &back);
+        if (got != x758[i].want) say("  %u MB free, the largest stretch %u: level %d, wanted %d", x758[i].free_mb, x758[i].largest, got, x758[i].want);
+        CHECK_INT(got, x758[i].want);
+    }
+    /* (Room again only from 512 MB free and under 70% of the limit: between, the level told stays.) */
+    CHECK_INT(mg_java_trim_level(true, 450, 300, 0, 0, &back), 0);
+    CHECK(!back);
+    CHECK_INT(mg_java_trim_level(true, 600, 300, 0, 0, &back), 0);
+    CHECK(back);
+    /* By the use against the limit: the Lumia 930's 896 of 900 MB critical, X's 768 of 1536 nothing; the worse of the two. */
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)896 << 20, (u64)900 << 20, &back), 15);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)768 << 20, (u64)1536 << 20, &back), 0);
+    CHECK(back);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
+    CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    CHECK(back);
+}
+
 /* Where abort() was asked for (mg_core_stack_said): the caller named first, as the log says it before the process ends. */
 static void test_stack_said(void)
 {
@@ -2285,8 +2319,16 @@ static void test_host_fonts(const char *scratch)
             {
                 const u32 again = mg_mmap_views_again();
                 const int fd2 = open_("/fonts-test/fonts/host/0.ttc", 0, 0);
-                u8 *p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL, *p3;
+                u64 shm0 = 0, files0 = 0, shm1 = 0, files1 = 0;
+                u8 *p2, *p3;
+                /* (The census's views by kind, mg_mmap_view_usage: one view, its addresses counted once however many mappings share it.) */
+                mg_mmap_view_usage(&shm0, &files0);
+                p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL;
                 CHECK(fd2 >= 0 && p2 == p && mg_mmap_views_again() == again + 1);
+                mg_mmap_view_usage(&shm1, &files1);
+                CHECK(files0 >= LEN && files1 == files0 && shm1 == shm0);
+                say("  the app's views of files: %llu KB with the font mapped once, %llu KB with it mapped twice", (unsigned long long)(files0 >> 10),
+                    (unsigned long long)(files1 >> 10));
                 if (fd2 >= 0) close_(fd2);
                 CHECK(munmap_(p, LEN) == 0);
                 if (p2 == p) CHECK(p2[LEN - 1] == data[LEN - 1] && p2[7] == data[7]);
@@ -7282,6 +7324,52 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
            placement decides the rest, 141 MB to 259 there.) */
         if (sizeof(void *) == 4) CHECK(sc[0] < 512);
     }
+    {
+        /*
+         * A WebView's mappings as X's on a 32-bit phone (0.1.0.758), scaled down (t_chromium_maps): what the app holds, the
+         * addresses its mappings span, what of them it unmapped and is kept until the rest goes, its views of shared memory,
+         * and how far apart they lie -- placed as 0.1.0.758 placed them (an address followed where free and otherwise the
+         * mapping anywhere, not lined up; nothing at the top, no pieces: mg_mmap_set_follow_hints(2)) and as now. The same
+         * mappings either way, every one lined up as Chromium wants it in the end.
+         */
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            unsigned long ch[4] = { 0, 0, 0, 0 };
+            u64 spanned0 = 0, reserved0 = 0, spanned1 = 0, reserved1 = 0, kept0, kept1, shm0 = 0, shm1 = 0, files = 0;
+            int made;
+            if (pass == 0) {
+                mg_mmap_set_follow_hints(2);
+                mg_mmap_set_pieces(0);
+                mg_mmap_set_high(0);
+                mg_mmap_set_app_high(0);
+            }
+            mg_g_mapped_addresses(&spanned0, &reserved0);
+            kept0 = mg_mmap_kept_unmapped();
+            mg_mmap_view_usage(&shm0, &files);
+            made = FN(lib, int (*)(unsigned long *), "t_chromium_maps")(ch);
+            mg_g_mapped_addresses(&spanned1, &reserved1);
+            kept1 = mg_mmap_kept_unmapped();
+            mg_mmap_view_usage(&shm1, &files);
+            CHECK(made > 0);
+            if (made > 0) CHECK_INT(FN(lib, int (*)(void), "t_chromium_maps_free")(), made);
+            mg_mmap_set_follow_hints(-1);
+            mg_mmap_set_pieces(-1);
+            mg_mmap_set_high(-1);
+            mg_mmap_set_app_high(-1);
+            say("  a WebView's mappings %s: %d, %lu KB the app's; they span %llu KB of addresses (%llu KB of it unmapped by the app and kept), "
+                "its views of shared memory %llu KB; over %lu MB; %lu cut from larger ones, %lu not lined up",
+                pass ? "now" : "placed as 0.1.0.758 placed them", made, ch[0] >> 10, (unsigned long long)((spanned1 - spanned0) >> 10),
+                (unsigned long long)((kept1 - kept0) >> 10), (unsigned long long)((shm1 - shm0) >> 10), ch[1], ch[2], ch[3]);
+            CHECK_INT(ch[3], 0);
+            /*
+             * (Now none cut from a larger mapping: each lined up as it was asked for. How far apart they lie, and whether the
+             * old way had to cut, is the host's placement's: under qemu 932 MB and 273 to 575, nothing cut either way, as the
+             * lined-up address after the one given back is free there. On the phone 758 kept a cut 4 MB for each of 16 super
+             * pages and 512 KB for each of some 180 pages of V8's, 77 MB of X's 2 GB: the WebView's mappings in its log.)
+             */
+            if (pass == 1 && sizeof(void *) == 4) CHECK_INT(ch[2], 0);
+        }
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_surface_control")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_hardware_buffer")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
@@ -9966,6 +10054,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mmap_lasting();
     test_mmap_two_ends();
     test_mmap_hint_near();
+    test_trim_level();
     test_stack_said();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
