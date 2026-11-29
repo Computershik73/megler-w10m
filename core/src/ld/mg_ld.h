@@ -309,6 +309,7 @@ typedef struct mg_ld_stats {
     u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them */
     u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
     u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
+    u32 tp_native;         /* ARM64 on Windows: accesses of TPIDR_EL0 left as they are, the register the guest's own (mg_guest_tp_native) */
 } mg_ld_stats;
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */

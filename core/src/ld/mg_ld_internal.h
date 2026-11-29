@@ -258,11 +258,17 @@ bool mg_bionic_is_system_lib(const char *soname);
  * Go's), once a library has one: every thread's block gets it then (mg_tls_syscall_stacks), the block of a thread made
  * later as it is made.
  * mg_patch_syscall_stack_new makes one (the thread's own stack's bounds where the host's thread block does not say them,
- * NULL where they are not known), _free gives it back.
+ * NULL where they are not known; the host's thread block, NULL where it is not known), _free gives it back.
  */
 #define MG_TCB_SYSCALL 15
+/*
+ * ARM64 on Windows: the slot before it holds the thread's own TEB, as the thread is given its block -- where the entry of a
+ * system call led out finds it to put back into x18 (arm64/mg_patch_arm64.c), which code of before Android 10 may have
+ * used as a register of its own. NULL elsewhere. No bionic has a slot 14 either.
+ */
+#define MG_TCB_HOST 14
 void mg_tls_syscall_stacks(void);
-void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi);
+void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block);
 void mg_patch_syscall_stack_free(void *stack);
 #define MG_TLS_STATIC_MAX 16384u
 /* A library's block given its place and module number, before relocation, which needs both. */

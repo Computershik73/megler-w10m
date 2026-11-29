@@ -1694,6 +1694,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
                     "(data among the code reads as such, too)", lib->name, lib->stats.tp_reads_failed);
 #else
         if (lib->stats.tp_reads_failed) mg_err("ld: %s: %u accesses of the thread pointer are left as they are", lib->name, lib->stats.tp_reads_failed);
+        if (lib->stats.tp_native)
+            mg_info("ld: %s: %u accesses of TPIDR_EL0 left as Android has them: the register holds the guest's thread pointer here", lib->name,
+                    lib->stats.tp_native);
 #endif
     }
     load_unlock();

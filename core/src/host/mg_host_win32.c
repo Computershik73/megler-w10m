@@ -2270,8 +2270,94 @@ __attribute__((used))
 __declspec(allocate(".CRT$XIU")) static int(__cdecl *const g_take_slots_early)(void) = take_slots_early;
 #endif
 
-void mg_guest_tp_set(void *tp) { TlsSetValue(tp_slot(), tp); }
+#if defined(_M_ARM64)
+/*
+ * TPIDR_EL0, Android's thread register on ARM64, on Windows ARM64. The kernel keeps it as a part of each thread: 15254's
+ * (Windows 10 Mobile on the Lumia 950 XL) saves it to KTHREAD+0x218 as it switches a thread out and loads the next one's
+ * from there, and nothing else of its or ntdll's reads or writes it. x18, where the thread pointer's slot was read from
+ * until then, is not kept at all: every entry into the kernel from user mode (a system call, an interrupt, an exception)
+ * loads x18 with the processor's KPCR before it saves anything, and every return loads it with the thread's TEB
+ * (KTHREAD+0xE8) -- so code that uses x18 as a register of its own, which Android's compilers before Android 10 do, leaves
+ * something else in it until the thread's next entry into the kernel, and a read of the slot through it in between reads
+ * whatever that points at: Unity 6's libunity.so (its PhysX, Enlighten, NvCloth and FMOD write x18 in 2485 instructions)
+ * left FMOD's own pointer there, and the stack guard read through the next function's patched `ldr x26, [x18, #0x14b0]`
+ * faulted at 0x2980000003d on the Lumia 950 XL. With the guest's thread pointer in TPIDR_EL0 itself, as on Android, its
+ * reads need neither x18 nor a rewrite. Whether this Windows keeps it so is tried once (tpidr_kept): a value written on
+ * this thread and another written on a second thread at once each stay what was written across waits that switch threads.
+ */
+#define MG_SYSREG_TPIDR_EL0 0x5E82       /* ARM64_SYSREG(3, 3, 13, 0, 2): MSVC's and clang's _ReadStatusReg/_WriteStatusReg */
+static volatile LONG g_tpidr_kept = -1;  /* -1 not tried yet */
+
+typedef struct tpidr_try {
+    unsigned __int64 value;
+    volatile LONG kept;
+} tpidr_try;
+
+static DWORD WINAPI tpidr_other(void *arg)
+{
+    tpidr_try *t = (tpidr_try *)arg;
+    int i;
+    _WriteStatusReg(MG_SYSREG_TPIDR_EL0, (__int64)t->value);
+    for (i = 0; i < 4; i++) {
+        Sleep(1);
+        SwitchToThread();
+    }
+    t->kept = (unsigned __int64)_ReadStatusReg(MG_SYSREG_TPIDR_EL0) == t->value;
+    _WriteStatusReg(MG_SYSREG_TPIDR_EL0, 0);
+    return 0;
+}
+
+static bool tpidr_kept(void)
+{
+    if (g_tpidr_kept < 0) {
+        const unsigned __int64 saved = (unsigned __int64)_ReadStatusReg(MG_SYSREG_TPIDR_EL0);
+        const unsigned __int64 mine = 0x5A17C0DE00000000ull | GetCurrentThreadId();
+        tpidr_try other;
+        HANDLE t;
+        bool here;
+        int i;
+        other.value = 0x0BADF00D00000000ull | (GetCurrentThreadId() + 1);
+        other.kept = 0;
+        _WriteStatusReg(MG_SYSREG_TPIDR_EL0, (__int64)mine);
+        t = CreateThread(NULL, 64 * 1024, tpidr_other, &other, 0, NULL);
+        for (i = 0; i < 4; i++) {
+            Sleep(1);
+            SwitchToThread();
+        }
+        if (t) {
+            WaitForSingleObject(t, 10000);
+            CloseHandle(t);
+        }
+        here = (unsigned __int64)_ReadStatusReg(MG_SYSREG_TPIDR_EL0) == mine;
+        _WriteStatusReg(MG_SYSREG_TPIDR_EL0, (__int64)saved);
+        InterlockedExchange(&g_tpidr_kept, t && here && other.kept ? 1 : 0);
+        if (g_tpidr_kept > 0)
+            mg_info("host: TPIDR_EL0 keeps each thread's own value here: it holds the guest's thread pointer, as on Android");
+        else
+            mg_warn("host: TPIDR_EL0 did not keep a thread's value (%s): the guest's thread pointer is read through x18's TEB",
+                    !t ? "no second thread" : !here ? "this thread's changed" : "the second thread's changed");
+    }
+    return g_tpidr_kept > 0;
+}
+#endif
+
+void mg_guest_tp_set(void *tp)
+{
+    TlsSetValue(tp_slot(), tp);
+#if defined(_M_ARM64)
+    if (tpidr_kept()) _WriteStatusReg(MG_SYSREG_TPIDR_EL0, (__int64)tp);
+#endif
+}
 void *mg_guest_tp_get(void) { return TlsGetValue(tp_slot()); }
+
+bool mg_guest_tp_native(void)
+{
+#if defined(_M_ARM64)
+    return tpidr_kept();
+#else
+    return false;
+#endif
+}
 
 #if !defined(_M_ARM)
 /* Whether a slot's value is where the patched code will read it: at TlsSlots + slot in the TEB, which is what gs/fs/x18 hold. */
@@ -2314,6 +2400,10 @@ bool mg_guest_tp_where(u32 *opc2, u32 *offset)
     return true;
 #else
     DWORD slot = tp_slot();
+#if defined(_M_ARM64)
+    /* (Tried here, as the core starts and before any thread runs guest code: mg_guest_tp_set goes by it.) */
+    tpidr_kept();
+#endif
     if (g_tp_slot_usable < 0) {
         g_tp_slot_usable = slot_in_teb(slot) && slot_in_teb(g_guard_slot) ? 1 : 0;
         if (!g_tp_slot_usable)
