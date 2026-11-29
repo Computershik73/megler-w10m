@@ -176,6 +176,12 @@ else
   echo "(no libc.so of the system's own for $ABI: tools/build-libc.sh could not build it -- the tests bind the C library to the core)" >&2
   rm -f "$OUT/system/libc.so"
 fi
+# What an app finds of that libc.so (t_libc.c), linked against it where it was built, so that its imports carry Android's
+# versions (LIBC, LIBC_N, LIBC_O, LIBC_P) as an NDK build's do.
+LIBC_DIR="$OUT/system"
+[ -f "$LIBC_DIR/libc.so" ] || LIBC_DIR="$STUBS"
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_libc.so -o "$(w "$OUT/libt_libc.so")" \
+  "$(w "$SRC/t_libc.c")" "-L$(w "$LIBC_DIR")" "${SYS[@]}"
 # SQLite itself with its unix VFS (os_unix.c: pread and pwrite, fsync, ftruncate, fcntl's locks, the mapped -shm file of
 # a write-ahead log), and what drives it in the tests (t_sqlite.c). The NDK's clang and sysroot build it, as they build
 # an app's; made again only when it is older than what it is made of -- the amalgamation takes the longest of all here.

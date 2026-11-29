@@ -398,6 +398,56 @@ init (Discord Phoenix's) failed with `SHADOWHOOK_ERRNO_INIT_SAFE` ("init-errno:
 `pthread_mutex_lock`, `pthread_mutex_unlock` and `abort` (its `sh_safe_init`;
 `t_iterate_phdr_libc`).
 
+**The system's libc.so.** Android's libc is a file, `/system/lib/libc.so`
+(`lib64` on the 64-bit ABIs), mapped from itself, named so in maps, in
+`dl_iterate_phdr` and in the linker's list; dladdr of any of its functions
+names it, and an app's GOT entries of the C library point into it. Protection
+code checks that these agree, and that libc's code in memory is the file's:
+Clash of Clans' (19.32.4, x86_64) reads maps as its init function starts and
+ends the process (`exit(101)`) where no `/system/lib64/libc.so` is there, and
+with one opens the file next (`exit(102)` when it is not an ELF). So Megler's
+libc is such a library too, for every ABI: `tools/libc-so.py` writes, from the
+NDK's `libc.so` of API level 28 (Android 9's exports and their versions, LIBC,
+LIBC_N, LIBC_O, LIBC_P and LIBC_DEPRECATED: 1300 functions on the 64-bit ABIs,
+1358 on x86, 1378 on 32-bit ARM), a stub for each function, and
+`tools/build-libc.sh` links them with the NDK's clang into a `libc.so` of
+about 300 KB (12 to 32 KB of code, padded to its last page so that the file's
+pages of code are memory's whole). A stub is a jump through its entry of the
+library's GOT, the import `__megler_<name>`, never a call: the caller's return
+address, stack and argument registers reach the core's function as they were,
+and only a register a call's veneer may change is used (`r12` on ARM, `x16` on
+ARM64, `ecx` on x86 -- through a thunk that reads its return address --, none
+on x86_64, whose jump is through memory). It is the Android root's
+`lib/libc.so` (`tools/dvm-android-root.sh`) and the guest tests'
+`system/libc.so`.
+
+The loader (`ld/mg_ld.c`, "the system's libc.so") loads it once, as the
+runtime's, from the first runtime folder that has it as an ELF, the first time
+a library loads after one is known, and mounts `/system/lib64/libc.so` on that
+file. Its imports `__megler_*` are bound to the core's functions by the rest
+of their names; one the core has not becomes a stub that says the function's
+name when it is called (the load says how many: some 300 of Android's). Nothing
+of its code is patched: the walks find nothing to change in the stubs, and the
+text in memory is the file's. From then on an import of a function of the C
+library that the core has is bound to libc.so's export, so the GOT entry
+points into libc.so, whose stub goes on to the core (`system_function`); the
+same for `dlsym(RTLD_DEFAULT)`, `dlsym` on a system library's handle, and
+`dlopen("libc.so")`, which gives the library itself. What stays as it was:
+the data objects (`environ`, `__sF`, `optind`...: the core's, bound to the
+core's objects as before), a function the core has not (an import nothing
+provides, said as before, and `dlsym` gives nothing), and the other system
+libraries (`libm.so`, `libdl.so`, `liblog.so`... still the one image of the
+shims in the list, in `dl_iterate_phdr` and in dladdr). `dl_iterate_phdr` and
+the linker's list give libc.so the image's place right after the executable
+(in place, where the list was made before it loaded), under
+`/system/lib64/libc.so`; dladdr names the runtime's libraries by their paths
+as Android does; maps shows libc.so's `r--p` headers and symbols, `r-xp` code
+and `r--p` RELRO (the GOT), each at its offset in the file -- every library's
+RELRO is a line of its own now, `r--p`, as Android's maps has it once the
+linker has protected it. The flag `libc-direct` binds every import to the
+core's function, as before. A call through the stub costs one indirect jump
+more (`test_system_libc` times strlen through it and to the core).
+
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
 `runtime/vdso_linux.go` parses one, the clock called), `t_go_calls`,

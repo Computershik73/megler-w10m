@@ -108,6 +108,8 @@ static void *g_dlopen(const char *name, int flags)
     if (!name) return G_RTLD_DEFAULT;
     base = strrchr(name, '/');
     base = base ? base + 1 : name;
+    /* The system's libc.so, a library of its own where there is one (ld/mg_ld.c): its handle, as bionic's dlopen gives it. */
+    if (!strcmp(base, "libc.so") && mg_ld_system_libc()) return mg_ld_system_libc();
     if (mg_bionic_is_system_lib(base)) {
         /*
          * Libraries of the system's that a library may name (it loads, its functions there unfound) but that are not here,
@@ -250,10 +252,11 @@ static void *g_dlsym(void *handle, const char *name)
     void *p;
     if (!name) return NULL;
     if (!handle || handle == G_RTLD_DEFAULT || handle == G_RTLD_NEXT || handle == G_RTLD_NEXT64) p = mg_ld_sym(NULL, name);
-    else if (handle == SYSTEM_HANDLE) p = mg_bionic_find(name) ? mg_bionic_find(name) : mg_egl_resolve(name);
+    /* A system library's handle, libc.so's among them: the function as an import of it is bound (libc.so's where it has it). */
+    else if (handle == SYSTEM_HANDLE || mg_ld_is_system_libc((mg_lib *)handle)) p = mg_ld_system_function(name);
     else {
         p = mg_ld_sym_deep((mg_lib *)handle, name, NULL);
-        if (!p) p = mg_bionic_find(name);
+        if (!p) p = mg_ld_system_function(name);
     }
     if (!p) {
         set_error("undefined symbol: %s", name);
@@ -294,6 +297,8 @@ static int g_dladdr(const void *addr, g_dl_info *info)
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
     sym = mg_ld_symbol_at(addr, &lib, &sym_addr, &base);
+    /* (One of the runtime's, the system's libc.so among them, by its path, as Android's realpath: /system/lib64/libc.so.) */
+    if (lib && mg_ld_lib_is_runtime(mg_ld_lib_of(addr))) lib = mg_ld_lib_path(mg_ld_lib_of(addr));
     /* (A system function: libc.so's, as Android's dladdr names it -- ld/mg_ld_debug.c.) */
     if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) return 0;
     info->dli_fname = lib;

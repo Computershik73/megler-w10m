@@ -208,6 +208,19 @@ mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bo
 bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi);
 mg_lib *mg_ld_find_runtime_lib(const char *name);
 bool mg_ld_lib_is_runtime(const mg_lib *lib);
+/*
+ * The system's libc.so (ld/mg_ld.c, "the system's libc.so"): the library, loaded now where a runtime folder has it and it
+ * was not yet; NULL where there is none (no Android root yet, none built, the flag libc-direct). Whether `lib` is it.
+ */
+mg_lib *mg_ld_system_libc(void);
+bool mg_ld_is_system_libc(const mg_lib *lib);
+/*
+ * A system function by name as an app's import of it is bound and dlsym answers for it: libc.so's export where libc.so
+ * has it and the core has the function, else the core's own (or ANGLE's); NULL where nothing has it.
+ */
+void *mg_ld_system_function(const char *name);
+/* A library's path as Android's linker has it for the runtime's (/system/lib64/libc.so), its name for the app's. */
+const char *mg_ld_lib_path(mg_lib *lib);
 /* A function exported by a loaded library of the one kind or the other, in the order they were loaded; never the shims'. */
 void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in);
 /*

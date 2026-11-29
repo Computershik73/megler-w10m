@@ -3,6 +3,8 @@
 #include <stdio.h>
 
 #include "../bionic/mg_bionic.h"
+#include "../bionic/mg_fd.h"
+#include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
 #include "../zip/mg_zip.h"
@@ -453,6 +455,8 @@ static bool local_group_lookup(const mg_lib *lib, const char *name, u32 gh, u32 
     return false;
 }
 
+static void *system_function(const char *name, bool load);
+
 /*
  * Who defines `name` for an import of `lib`, as bionic's linker looks: the global group (libraries opened RTLD_GLOBAL or
  * marked DF_1_GLOBAL), then its own scope, then the system -- and for an import that is not weak, then any library of its
@@ -497,9 +501,15 @@ static bool resolve(mg_lib *lib, const char *name, bool weak, mg_addr *addr, con
             return true;
         }
     }
-    sys = mg_bionic_find(name);
-    /* EGL and OpenGL ES are ANGLE's, found (and ANGLE loaded) only when something asks for them. */
-    if (!sys) sys = mg_egl_resolve(name);
+    /* The system's libc.so's own imports, each a function of the core's by the rest of its name (tools/libc-so.py). */
+    if (!strncmp(name, "__megler_", 9)) {
+        sys = mg_bionic_find(name + 9);
+        *addr = (mg_addr)sys;
+        return sys != NULL;
+    }
+    /* A system function: libc.so's export where it has it (system_function); EGL and OpenGL ES are ANGLE's, found (and
+       ANGLE loaded) only when something asks for them. */
+    sys = system_function(name, false);
     if (sys) {
         *addr = (mg_addr)sys;
         return true;
@@ -614,6 +624,10 @@ static bool reloc_symbol(reloc_ctx *c, u32 index, bool want_fn, mg_addr *addr, c
         } else if (c->phase != 1) {
             /* Counted, said and given its stub on the first pass: the second applies only what resolvers give, which this is not. */
             *addr = 0;
+        } else if (!strncmp(name, "__megler_", 9)) {
+            /* libc.so's entry for a function the core has not: a stub that says the function's name when it is called (the
+               load says how many: system_libc). */
+            *addr = mg_patch_unresolved_stub(lib, name + 9);
         } else {
             /* (Each name counted once, and said with the others in the library's line as it loads: mg_ld_load.) */
             bool first = keep_unresolved(lib, name);
@@ -1551,7 +1565,19 @@ mg_lib *mg_ld_find_runtime_lib(const char *name) { return find_lib(name, true); 
 bool mg_ld_lib_is_runtime(const mg_lib *lib) { return lib && lib->runtime; }
 
 /* `host_path`: the library is that file (an app's own, loaded by its path); otherwise it is looked for by name where its kind is kept. */
+static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path);
+static mg_lib *system_libc(void);
+
 static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
+{
+    if (mg_bionic_is_system_lib(base_name(name))) return NULL;
+    /* (The system's libc.so first, once the runtime's folders are known: every import of the C library is bound to it.) */
+    system_libc();
+    return load_lib_as(name, runtime, host_path);
+}
+
+/* A library loaded, whatever its name: load_lib's, and the system's libc.so's (system_libc). */
+static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
     lib_source src;
@@ -1559,7 +1585,6 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     bool owned = false, found;
     int i;
     name = base_name(name);
-    if (mg_bionic_is_system_lib(name)) return NULL;
     load_lock();
     lib = find_lib(name, runtime);
     if (lib) {
@@ -1674,6 +1699,101 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     load_unlock();
     return lib;
 }
+
+/* ---------------------------------------------------------------- the system's libc.so */
+
+/*
+ * The system's libc.so: a library of its own in the Android root's lib (tools/libc-so.py), each of Android 9's exports a
+ * stub that jumps through its GOT entry for __megler_<name> to the core's function, as Android's libc.so is a file mapped
+ * from itself, named so in maps, in dl_iterate_phdr and in the linker's list, its functions where an app's GOT points.
+ *
+ * Loaded once, as the runtime's, from the first runtime folder that has it as an ELF (the Android root's lib; the tests'
+ * system folder), the first time a library loads after one is known; /system/lib/libc.so (lib64 on the 64-bit ABIs) is
+ * that file. Its imports __megler_* are bound to the core's functions (resolve), and one the core has not to a stub that
+ * says so when it is called, under the function's own name. An import of a function of the C library that the core has
+ * is bound to libc.so's export from then on (system_function): the app's GOT entry points into libc.so, whose stub goes on
+ * to the core. The rest is as it was: data objects (environ, __sF...) are the core's, and a function the core has not is
+ * an import nothing provides, said as before. The flag libc-direct binds every import to the core's function, as before.
+ */
+static mg_lib *g_libc;
+static volatile i32 g_libc_state;      /* 0 not tried, 1 being loaded, 2 done (g_libc NULL: none, or the flag) */
+
+/* A file that begins as an ELF does. */
+static bool is_elf_file(const char *path)
+{
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    u8 magic[4] = { 0, 0, 0, 0 };
+    bool elf;
+    if (!f) return false;
+    elf = mg_file_read(f, magic, 4, &err) == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
+    mg_file_close(f);
+    return elf;
+}
+
+static mg_lib *system_libc(void)
+{
+    char *path = NULL;
+    int i;
+    if (g_libc_state == 2 || !g_nruntime_dirs) return g_libc;
+    /* (Being loaded, by this thread -- its own load -- or another: the core's functions meanwhile.) */
+    if (mg_atomic_cas(&g_libc_state, 0, 1) != 0) return NULL;
+    if (mg_flag("libc-direct")) {
+        mg_info("ld: the flag libc-direct: imports of the C library are bound to the core's functions, not to libc.so's");
+    } else {
+        for (i = 0; i < g_nruntime_dirs && !path; i++) {
+            path = mg_sprintf("%s/libc.so", g_runtime_dirs[i]);
+            if (!is_elf_file(path)) {
+                free(path);
+                path = NULL;
+            }
+        }
+    }
+    if (path) {
+        u32 funcs = 0, missing = 0, k;
+        char *guest = mg_fs_lib_path("libc.so", true);
+        mg_fs_mount_host_file(guest, path);
+        g_libc = load_lib_as("libc.so", true, NULL);
+        for (k = 1; g_libc && k < g_libc->nsyms; k++) {
+            const ElfW(Sym) *s = &g_libc->symtab[k];
+            if (s->st_shndx == SHN_UNDEF || ELF_ST_TYPE(s->st_info) != STT_FUNC || !sym_exported(s)) continue;
+            funcs++;
+            if (!mg_bionic_find(g_libc->strtab + s->st_name)) missing++;
+        }
+        if (g_libc)
+            mg_info("ld: libc.so, the system's, at %p (%s): %u functions, %u of them not the core's (each says so when called); "
+                    "imports of the C library are bound to it", (void *)g_libc->base, guest, (unsigned)funcs, (unsigned)missing);
+        else
+            mg_err("ld: %s did not load: imports of the C library are bound to the core's functions", path);
+        free(guest);
+        free(path);
+    }
+    mg_atomic_xchg(&g_libc_state, 2);
+    return g_libc;
+}
+
+mg_lib *mg_ld_system_libc(void) { return system_libc(); }
+/* (By what it is, not by g_libc, which is set once its load is over: the linker's list takes it in while it loads.) */
+bool mg_ld_is_system_libc(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "libc.so"); }
+
+/*
+ * What an import of a system function `name` is bound to, and what dlsym answers for one: libc.so's export where it is
+ * loaded and exports the function and the core has it; else the core's own (EGL's and OpenGL ES's through ANGLE); NULL
+ * where nothing has it. `load`: libc.so loaded first where it can be (not from inside another library's relocation).
+ */
+static void *system_function(const char *name, bool load)
+{
+    void *sys = mg_bionic_find(name);
+    mg_lib *libc = load ? system_libc() : g_libc_state == 2 ? g_libc : NULL;
+    if (!sys) return mg_egl_resolve(name);
+    if (libc) {
+        const ElfW(Sym) *s = lib_lookup(libc, name, gnu_hash(name), sysv_hash(name));
+        if (s && ELF_ST_TYPE(s->st_info) == STT_FUNC) return (void *)sym_address(libc, s);
+    }
+    return sys;
+}
+
+void *mg_ld_system_function(const char *name) { return system_function(name, true); }
 
 mg_lib *mg_ld_load(const char *name) { return load_lib(name, false, NULL); }
 
@@ -1793,10 +1913,7 @@ void *mg_ld_sym(mg_lib *lib, const char *name)
         s = l->runtime || l->service_scope != g_service_scope ? NULL : lib_lookup(l, name, gh, sh);
         if (s) return (void *)sym_address(l, s);
     }
-    {
-        void *sys = mg_bionic_find(name);
-        return sys ? sys : mg_egl_resolve(name);
-    }
+    return system_function(name, true);
 }
 
 void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in)
@@ -1986,6 +2103,17 @@ mg_lib *mg_ld_lib_of(const void *addr)
 }
 
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
+
+const char *mg_ld_lib_path(mg_lib *lib)
+{
+    if (!lib->runtime) return lib->name;
+    /* (Made once and kept: a reader may hold it as long as the library is there, which is for good.) */
+    if (!lib->android_path) {
+        char *path = mg_fs_lib_path(lib->name, true);
+        if (mg_atomic_cas_ptr((void *volatile *)&lib->android_path, NULL, path) != NULL) free(path);
+    }
+    return lib->android_path;
+}
 size_t mg_ld_lib_extent(const mg_lib *lib) { return lib->map_size + (lib->placed ? lib->island_size[0] : 0); }
 
 u64 mg_ld_scope_bytes(int scope)

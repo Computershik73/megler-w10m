@@ -678,6 +678,8 @@ if ls "$GUEST"/*.so > /dev/null 2>&1; then
   cp "$GUEST"/*.so "$STAGE/selftest/"
   # The runtime's libt_same.so and libt_ruser.so, in a folder of their own as on the PC (test_guest_kinds in core/tests/mg_tests.c).
   if [ -d "$GUEST/runtime" ]; then mkdir -p "$STAGE/selftest/runtime" && cp "$GUEST"/runtime/*.so "$STAGE/selftest/runtime/"; fi
+  # The system's libc.so, which the tests load as an Android root's (test_system_libc), in system/ as on the PC.
+  if ls "$GUEST"/system/*.so > /dev/null 2>&1; then mkdir -p "$STAGE/selftest/system" && cp "$GUEST"/system/*.so "$STAGE/selftest/system/"; fi
   # Every library tools/build-guest.sh made is where the Self-test looks for it: one left out fails on the phone alone.
   MISSING=""
   for f in $(cd "$GUEST" && find . -name '*.so' | sed 's|^\./||'); do [ -f "$STAGE/selftest/$f" ] || MISSING="$MISSING $f"; done
