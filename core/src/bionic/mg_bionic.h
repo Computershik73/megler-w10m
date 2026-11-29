@@ -604,6 +604,10 @@ int mg_proc_pid(void);
 int mg_proc_slot(void);
 int mg_proc_ppid(void);
 int mg_proc_tracer(int pid);
+/* Process groups and sessions of the app's processes (mg_proc.c): -1, false where none of the table's. */
+int mg_proc_pgid(int pid);
+bool mg_proc_set_pgid(int pid, int pgid);
+int mg_proc_setsid(void);
 bool mg_proc_describe(int pid, char *state, int *ppid, int *tracer, char *comm, size_t comm_size);
 /* A guest thread stops at its look while mg_proc_stop_all says so (mg_signals_check), until the process goes on. */
 void mg_proc_thread_stop(mg_gthread *t);

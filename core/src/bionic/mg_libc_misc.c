@@ -2762,14 +2762,23 @@ static int g_initgroups(const char *user, u32 group)
     return g_set_one_id(group);
 }
 /* One process, a group of its own. */
+/* Process groups: the app's process leads its own; a fork's child is in its parent's until it moves (mg_proc.c). */
 static int g_getpgid(int pid)
 {
+    int pgid = mg_proc_pgid(pid == g_getpid() ? 0 : pid);
+    if (pgid > 0) return pgid;
     if (pid == 0 || pid == g_getpid()) return g_getpid();
     mg_set_errno(GE_SRCH);
     return -1;
 }
+static int g_getpgrp(void) { return g_getpgid(0); }
 static int g_setpgid(int pid, int pgid)
 {
+    if (pid < 0 || pgid < 0) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (mg_proc_set_pgid(pid == g_getpid() ? 0 : pid, pgid)) return 0;
     if (pid != 0 && pid != g_getpid()) {
         mg_set_errno(GE_SRCH);
         return -1;
@@ -2777,6 +2786,12 @@ static int g_setpgid(int pid, int pgid)
     if (pgid == 0 || pgid == g_getpid()) return 0;
     mg_set_errno(GE_PERM);
     return -1;
+}
+static int g_setsid(void)
+{
+    int sid = mg_proc_setsid();
+    /* (The app's process, or code of one of its isolated processes, which says its own pid as before.) */
+    return sid == 4242 ? g_getpid() : sid;
 }
 
 /* Capabilities: an app has none. Version 1 of the call has one set of three words, versions 2 and 3 have two; any other is told which is spoken. */
@@ -2991,7 +3006,7 @@ const mg_sym mg_tab_misc[] = {
     M("__cxa_bad_cast", g_cxa_bad_cast), M("__cxa_guard_acquire", g_cxa_guard_acquire), M("__cxa_guard_release", g_cxa_guard_release),
     M("__cxa_guard_abort", g_cxa_guard_abort),
     M("getpid", g_getpid), M("getppid", g_getppid), M("getuid", g_getuid), M("geteuid", g_getuid), M("getgid", g_getuid),
-    M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpid), M("setsid", g_getpid),
+    M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpgrp), M("setsid", g_setsid),
     /* The exec family, all of bionic's, ENOSYS: no program is started here. WhatsApp's libessential.so imports execle, which
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
        and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's

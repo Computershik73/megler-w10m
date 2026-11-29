@@ -229,6 +229,32 @@ int mg_proc_pid(void) { return g_pid; }
 int mg_proc_slot(void) { return g_self; }
 int mg_proc_ppid(void) { return T && g_self >= 0 ? T->p[g_self].ppid : 1; }
 
+/* A process's group (pid 0: this one's), -1 when it is none of the table's. */
+int mg_proc_pgid(int pid)
+{
+    int s = slot_of(pid ? pid : g_pid);
+    return s >= 0 ? T->p[s].pgid : -1;
+}
+
+/* setpgid of this process or a child of its own: true when done (pgid 0: the process's own pid). */
+bool mg_proc_set_pgid(int pid, int pgid)
+{
+    int s = slot_of(pid ? pid : g_pid);
+    if (s < 0 || (s != g_self && T->p[s].ppid != g_pid)) return false;
+    T->p[s].pgid = pgid ? pgid : T->p[s].pid;
+    return true;
+}
+
+/* setsid: a process that leads no group leads a session and a group of its own; the leader of one stays as it is. */
+int mg_proc_setsid(void)
+{
+    proc *me;
+    if (!T || g_self < 0) return g_pid;
+    me = &T->p[g_self];
+    if (me->pgid != me->pid) me->sid = me->pgid = me->pid;
+    return me->sid;
+}
+
 int mg_proc_tracer(int pid)
 {
     int s = slot_of(pid ? pid : g_pid);
