@@ -273,7 +273,7 @@ void mg_ld_code_unpacked(void *p, size_t size);
  * x86_64, x86: a fault at `address`, under 64 KB, of the app's instruction at `pc` that reads a thread pointer's slot
  * through the segment as the file has it (code no walk saw): rewritten where it is, true, and the thread runs it again.
  */
-bool mg_patch_tp_fault(mg_addr pc, mg_addr address);
+mg_addr mg_patch_tp_fault(mg_addr pc, mg_addr address, mg_addr *regs);
 /*
  * ARM64: the cache's type that a read of CTR_EL0 gives an app's code (arm64/mg_patch_arm64.c), an ARMv8 core's: 64-byte
  * lines of the instruction cache (IminLine 4) and of the data cache (DminLine 4), PIPT (L1Ip 3), reservations and

@@ -7829,7 +7829,7 @@ static void test_system_libc(const char *libdir)
  * does its game's: its two enciphered pages left as the file has them when it is loaded -- no site read out of their
  * noise, the decoys there whole -- and walked once the library has deciphered them in place and made them executable
  * again, so that the stack guard, the thread pointer and getpid by number come out as Android gives them. And a read of
- * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows x64
+ * the stack guard written into anonymous memory, which no walk sees: done at the fault it gives on Windows x64
  * (mg_patch_tp_fault); on Linux %fs is glibc's and under WOW64 x86's %gs has a base of its own, and it reads either without
  * a fault, so that part runs on Windows x64 alone.
  */
