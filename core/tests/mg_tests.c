@@ -7674,6 +7674,42 @@ static void test_unresolved_imports(void)
     mg_log_set_sink(g_unres_before, g_unres_before_user);
 }
 
+/*
+ * Weak imports bound where bionic's linker binds them, and 0 elsewhere (guest/t_weak.c). Discord Phoenix's
+ * liblibdiscord_wasm_host.so imports folly's sdallocx weakly and calls it for a sized free when it is there; React
+ * Native's libreactnative.so, which it does not need, exports a variable of that name in its .bss. Where that library had
+ * loaded first, the import was bound to the variable, and the first sized free executed it (0.1.0.758, a Surface 2). An
+ * import that is not weak is still found in any library of its kind, where Android would have refused the library.
+ */
+static void test_weak_imports(void)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    mg_lib *def, *glob, *root, *use;
+    say("guest library: weak imports bound in the global group and the root's closure, and 0 elsewhere");
+    def = mg_ld_load("libt_weakdef.so");
+    CHECK(def != NULL && mg_ld_init(def));
+    CHECK(dl_open != NULL);
+    glob = dl_open ? (mg_lib *)dl_open("libt_weakglob.so", sizeof(mg_addr) == 8 ? 0x100 : 2) : NULL;
+    CHECK(glob != NULL && glob == mg_ld_find_lib("libt_weakglob.so"));
+    root = mg_ld_load("libt_weakroot.so");
+    CHECK(root != NULL && mg_ld_init(root));
+    use = mg_ld_find_lib("libt_weakuse.so");
+    CHECK(use != NULL && mg_ld_find_lib("libt_weaksib.so") != NULL);
+    if (!def || !glob || !use) return;
+    /* folly's variable left alone: the import 0, and the sized free a free. */
+    CHECK(SYM(def, "sdallocx") != NULL);
+    CHECK(FN(use, void *(*)(void), "t_weakuse_sdallocx")() == NULL);
+    if (FN(use, void *(*)(void), "t_weakuse_sdallocx")() == NULL)
+        CHECK_INT(FN(use, int (*)(void *, size_t), "t_weakuse_sized_free")(((void *(*)(size_t))mg_bionic_find("malloc"))(1032), 1032), 0);
+    /* A function of a library outside its groups: 0 too. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_target")(), -1);
+    /* The global group's, and a sibling's in the root's closure: bound. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_global")(), 42);
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_sibling")(), 9);
+    /* Not weak: any library of its kind, as before. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_strong")(), 77);
+}
+
 #if !MG_ARCH_ARM32
 /*
  * C++ exceptions thrown in one library and caught in another through libc.so's unwinder (bionic/mg_unwind.c): libt_cxx.so
@@ -8301,6 +8337,7 @@ static void test_guest(const char *libdir, const char *scratch)
     CHECK(mg_ld_load("libc.so") == NULL && mg_ld_load("libnothere.so") == NULL);
     test_guest_kinds(libdir);
     test_unresolved_imports();
+    test_weak_imports();
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif

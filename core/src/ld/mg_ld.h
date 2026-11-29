@@ -109,6 +109,12 @@ void mg_ld_interpose(const char *name, void *fn);
 mg_lib *mg_ld_load(const char *name);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
+/*
+ * dlopen's RTLD_GLOBAL, before the library's constructors run: it and those of its closure that loaded with it (none of
+ * whose constructors has run) join the global group, where every later import of a library of their kind is looked up
+ * first, as bionic does.
+ */
+void mg_ld_make_global(mg_lib *lib);
 
 mg_lib *mg_ld_find_lib(const char *name);
 /* A symbol exported by `lib`, or (lib == NULL) by any loaded library in load order; then the shims. */

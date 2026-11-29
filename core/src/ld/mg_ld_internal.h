@@ -104,6 +104,12 @@ struct mg_lib {
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
+    /*
+     * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
+     * loaded with it), or marked DF_1_GLOBAL. Every import of a library of its kind is looked up there first (mg_ld.c,
+     * resolve).
+     */
+    bool global;
     mg_ld_stats stats;
     /* Its imports nothing provides, each once (stats.unresolved of them): their names in its string table, for the log. */
     const char **unresolved;

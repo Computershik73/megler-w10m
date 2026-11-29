@@ -570,9 +570,25 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 ## Loading a library
 
 `ld/mg_ld.c` follows Android's linker where that decides whether a library works: an
-import is looked up first in the importing library's own scope (itself, then its
-`DT_NEEDED` closure breadth-first) and only then in the system; dependencies are
-mapped, relocated and initialised first; initialisers get `(argc, argv, envp)`.
+import is looked up first in the global group (libraries opened with `RTLD_GLOBAL`,
+and those that loaded with them, or marked `DF_1_GLOBAL`), then in the importing
+library's own scope (itself, then its `DT_NEEDED` closure breadth-first) and only
+then in the system; dependencies are mapped, relocated and initialised first;
+initialisers get `(argc, argv, envp)`.
+
+An import that none of those has is looked for in every library of its kind loaded
+so far, where Android would refuse to load the library at all -- but not a weak one:
+Android leaves that 0, and the library looks before it calls. A weak import is
+looked for only among the libraries of the load's root closure loaded so far (the
+rest of bionic's local group). Discord Phoenix's `liblibdiscord_wasm_host.so`
+imports folly's `sdallocx` weakly and calls it for a sized free when it is there;
+React Native's `libreactnative.so`, which it does not need, exports a variable of
+that name in its `.bss` (folly's pointer to the function, 0). Where
+`libreactnative.so` had loaded first, the import was bound to the variable, and
+the first sized free executed it: "access violation executing at pc ... in
+libreactnative.so sdallocx", in ARM state, the variable's address being even
+(0.1.0.758, a Surface 2). The guest libraries `libt_weak*.so` (`t_weak.c`,
+`test_weak_imports`) are that case, the global group and a sibling's export.
 
 One reservation holds `[island] image [island]`. Segments are committed read-write,
 filled, relocated (REL, Android's packed APS2, RELR) and patched, and then each gets
