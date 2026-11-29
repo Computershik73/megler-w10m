@@ -801,7 +801,9 @@ with none. The child's end sends its exit signal to the parent. `kill`,
 `tgkill` (37, 268) reach another process: SIGKILL ends it at once through its
 handle; SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU stop it and SIGCONT lets it go on;
 any other is delivered by its agent to its first thread, a handler's or noted
-as having none. `pthread_atfork`'s handlers (bionic's `__register_atfork`) run
+as having none. A group's signal -- `kill(0)`, `kill(-pgid)`, `killpg` --
+and `kill(-1)` reach every process of the app's in it, the caller's own last;
+ESRCH when none is. `pthread_atfork`'s handlers (bionic's `__register_atfork`) run
 around every fork, prepare last-first, parent and child in order.
 
 **ptrace** between the app's processes, as Linux has it: `TRACEME`, `ATTACH`,
