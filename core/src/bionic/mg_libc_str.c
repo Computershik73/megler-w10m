@@ -1,5 +1,6 @@
 /* <string.h>, <ctype.h>, and the number parsing of <stdlib.h>. */
 #include "mg_bionic.h"
+#include "../mg_core.h"
 
 #include <ctype.h>
 #include <errno.h>
