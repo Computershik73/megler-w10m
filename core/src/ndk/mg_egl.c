@@ -1054,11 +1054,27 @@ void *mg_egl_webview_display(void) { return webview_display(); }
  * changed makes a new one, as Android's next buffer has the window's new size), so every EGL call that takes one is given the
  * one it stands for now (real_of), and eglGetCurrentSurface gives the app's back.
  */
+/*
+ * A window surface of native code's on Mesa whose frames go to the shell by their textures (megler_gfx_host.window_frame,
+ * mesa_ring_swap): three pbuffers taking turns under the app's one handle, as a window's own surface stands for one of EGL's.
+ */
+typedef struct mesa_ring {
+    EGLDisplay d;
+    EGLSurface pb[3];
+    void *share[3];                    /* each one's Direct3D texture, as a DXGI shared handle */
+    void *fence[3];                    /* EGL_KHR_fence_sync after the frame drawn in it; NULL: none */
+    int cur, prev;                     /* drawn into now; swapped last (-1: none yet) */
+    int width, height;
+    bool shell;                        /* the shell takes the frames; false: read back (mesa_present) from the current one */
+    u64 frames;
+} mesa_ring;
+
 typedef struct surface {
     EGLSurface handle;                 /* what the app was given: EGL's own surface, or this entry for a window's own */
     mg_nwindow *window;
     int width, height;
     bool from_host;                    /* its texture is the shell's */
+    mesa_ring *ring;                   /* a NativeActivity's window on Mesa, shown from the pbuffers' textures; then native is it too */
     void *native;                      /* the window's own surface (mg_nwindow_ops.egl_create); NULL for one of EGL's */
     int current;                       /* a window's own: the threads it is current on, as draw and as read, each counted */
     bool doomed;                       /* eglDestroySurface came while it was current: it ends once the last thread lets it go */
@@ -1067,6 +1083,10 @@ static surface g_surfaces[16];
 static mg_lock g_surfaces_lock = MG_LOCK_INIT;
 /* The windows' own surfaces current on this thread, as the app named them (eglMakeCurrent's draw and read). */
 static MG_THREAD_LOCAL surface *t_draw, *t_read;
+static void mesa_ring_free(mesa_ring *r);
+static bool mesa_ring_swap(mesa_ring *r);
+static mesa_ring *mesa_ring_make(EGLDisplay d, EGLConfig config, int width, int height);
+static bool has_ext(const char *list, const char *name);
 
 static surface *surface_of(EGLSurface s)
 {
@@ -1091,7 +1111,15 @@ static surface *window_surface(EGLSurface h)
 }
 
 /* The surface of EGL's that a window's own stands for now, and its size. */
-static EGLSurface window_real(surface *s, int *width, int *height) { return (EGLSurface)s->window->ops->egl_handle(s->native, width, height); }
+static EGLSurface window_real(surface *s, int *width, int *height)
+{
+    if (s->ring) {
+        if (width) *width = s->ring->width;
+        if (height) *height = s->ring->height;
+        return s->ring->pb[s->ring->cur];
+    }
+    return (EGLSurface)s->window->ops->egl_handle(s->native, width, height);
+}
 
 /*
  * What there was as a call was refused for want of memory (EGL_BAD_ALLOC) or with the context lost, said the first few
@@ -1899,6 +1927,24 @@ static EGLSurface g_eglCreateWindowSurface(EGLDisplay d, EGLConfig config, mg_nw
                 if (texture && run->window.release_target) shell_release_target();
             }
         }
+        if (!h && mg_egl_is_mesa()) {
+            /* Mesa: pbuffers taking turns, whose textures the shell shows (mesa_ring_swap), where it and EGL can; else one read back. */
+            mesa_ring *ring = mesa_ring_make(d, config, width, height);
+            if (ring) {
+                mg_nwindow_acquire(window);
+                mg_lock_acquire(&g_surfaces_lock);
+                s->window = window;
+                s->width = width;
+                s->height = height;
+                s->ring = ring;
+                s->native = ring;
+                s->handle = (EGLSurface)s;
+                mg_lock_release(&g_surfaces_lock);
+                mg_info("egl: window surface %dx%d: Mesa's frames go to the shell by their shared textures, three pbuffers in turn, each once "
+                        "its fence has passed (nothing read back)", width, height);
+                return s->handle;
+            }
+        }
         if (!h) {
             /* No shell behind us (the tests), or its texture was refused: an off-screen buffer keeps the app running. */
             EGLint size[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
@@ -1928,7 +1974,13 @@ static void window_surface_end(surface *w)
 {
     mg_nwindow *window = w->window;
     void *native = w->native;
+    mesa_ring *ring = w->ring;
     free_entry(w);
+    if (ring) {
+        mesa_ring_free(ring);
+        mg_nwindow_release(window);
+        return;
+    }
     window->ops->egl_destroy(native);
     mg_nwindow_release(window);
 }
@@ -3029,7 +3081,7 @@ static EGLBoolean window_swap(EGLDisplay d, surface *w)
         return 0;
     }
     before = window_real(w, NULL, NULL);
-    shown = w->window->ops->egl_swap(w->native);
+    shown = w->ring ? mesa_ring_swap(w->ring) : w->window->ops->egl_swap(w->native);
     after = window_real(w, &w->width, &w->height);
     if (after != before) {
         fn_make_current make = A(fn_make_current, "eglMakeCurrent");
@@ -3130,6 +3182,130 @@ static void mesa_present(int width, int height)
         run->window.present_pixels(run->window.user, g_readback, width, height, (int)row);
     }
     mg_lock_release(&g_readback_lock);
+}
+
+/*
+ * A NativeActivity's window on Mesa without the read-back: three pbuffers whose Direct3D textures Mesa shares
+ * (EGL_ANGLE_surface_d3d_texture_2d_share_handle), behind the app's one handle as a window's own surface is (window_real);
+ * at each swap the frame just drawn is fenced (EGL_KHR_fence_sync), the one before is handed to the shell by its texture once
+ * its fence has passed (megler_gfx_host.window_frame: it is drawn there into the swap chain, R8G8B8A8 into B8G8R8A8, turned
+ * over), and the app goes on in the next pbuffer (window_swap makes it current). A frame later on the screen than a read-back,
+ * and neither glReadPixels' wait nor its copies: the screen's picture never comes through memory. Where the shell or EGL cannot
+ * -- no window_frame, no shared textures or fences, the flag mesa-window-readback -- one pbuffer is read back at each swap, as
+ * before (mesa_present); where the shell refuses a frame, from then on.
+ */
+typedef u32 (*fn_query_pointer)(EGLDisplay, EGLSurface, EGLint, void **);
+typedef void *(*fn_create_sync)(EGLDisplay, EGLint, const EGLint *);
+typedef EGLint (*fn_client_wait)(EGLDisplay, void *, EGLint, u64);
+typedef u32 (*fn_destroy_sync)(EGLDisplay, void *);
+#define EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_ 0x3200
+#define EGL_SYNC_FENCE_KHR_ 0x30F9
+#define EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_ 1
+
+static void mesa_ring_free(mesa_ring *r)
+{
+    fn_destroy_surface destroy = A(fn_destroy_surface, "eglDestroySurface");
+    fn_destroy_sync destroy_sync = A(fn_destroy_sync, "eglDestroySyncKHR");
+    int i;
+    if (!r) return;
+    for (i = 0; i < 3; i++) {
+        if (r->fence[i] && destroy_sync) destroy_sync(r->d, r->fence[i]);
+        if (r->pb[i] && destroy) destroy(r->d, r->pb[i]);
+    }
+    free(r);
+}
+
+static mesa_ring *mesa_ring_make(EGLDisplay d, EGLConfig config, int width, int height)
+{
+    const megler_run_config *run = mg_run_config();
+    fn_query_string qs = A(fn_query_string, "eglQueryString");
+    fn_query_pointer query = A(fn_query_pointer, "eglQuerySurfacePointerANGLE");
+    const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+    const char *why = NULL;
+    EGLint size[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
+    mesa_ring *r;
+    int i;
+    if (width <= 0 || height <= 0) return NULL;
+    if (mg_flag("mesa-window-readback")) why = "the flag mesa-window-readback";
+    else if (!run->gfx.window_frame) why = "the shell does not take them (no window_frame)";
+    else if (!query || !ext || !has_ext(ext, "EGL_ANGLE_surface_d3d_texture_2d_share_handle")) why = "EGL shares no textures";
+    else if (!has_ext(ext, "EGL_KHR_fence_sync") || !A(fn_create_sync, "eglCreateSyncKHR") || !A(fn_client_wait, "eglClientWaitSyncKHR"))
+        why = "no EGL_KHR_fence_sync";
+    if (why) {
+        mg_info("egl: a %dx%d window surface on Mesa: its frames are read back and handed over as pixels (%s)", width, height, why);
+        return NULL;
+    }
+    r = (mesa_ring *)calloc(1, sizeof(*r));
+    if (!r) return NULL;
+    r->d = d;
+    r->width = width;
+    r->height = height;
+    r->prev = -1;
+    r->shell = true;
+    size[1] = width;
+    size[3] = height;
+    for (i = 0; i < 3; i++) {
+        void *handle = NULL;
+        r->pb[i] = g_eglCreatePbufferSurface(d, config, size);
+        if (!r->pb[i] || !query(d, r->pb[i], EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_, &handle) || !handle) {
+            mg_warn("egl: a %dx%d window surface on Mesa: pbuffer %d of 3 %s: its frames are read back", width, height, i + 1,
+                    r->pb[i] ? "has no shared texture" : "could not be made");
+            mesa_ring_free(r);
+            return NULL;
+        }
+        r->share[i] = handle;
+    }
+    return r;
+}
+
+/* A swap of a ring's surface, with the app's context current on its pbuffer: true always (EGL's swap succeeds). */
+static bool mesa_ring_swap(mesa_ring *r)
+{
+    const megler_run_config *run = mg_run_config();
+    fn_gl_void flush = A(fn_gl_void, "glFlush");
+    fn_create_sync create_sync = A(fn_create_sync, "eglCreateSyncKHR");
+    fn_client_wait client_wait = A(fn_client_wait, "eglClientWaitSyncKHR");
+    fn_destroy_sync destroy_sync = A(fn_destroy_sync, "eglDestroySyncKHR");
+    int cur = r->cur, prev = r->prev, i;
+    bool taken;
+    void *paused;
+    if (!r->shell) {
+        mesa_present(r->width, r->height);
+        mg_run_count_frame();
+        return true;
+    }
+    if (flush) flush();
+    r->fence[cur] = create_sync ? create_sync(r->d, EGL_SYNC_FENCE_KHR_, NULL) : NULL;
+    if (prev >= 0) {
+        if (r->fence[prev]) {
+            /* (A second at the most; it has passed as a rule: the frame was flushed a swap ago.) */
+            if (client_wait) client_wait(r->d, r->fence[prev], EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_, 1000000000ull);
+            if (destroy_sync) destroy_sync(r->d, r->fence[prev]);
+            r->fence[prev] = NULL;
+        }
+        /* (Not in the display's turn: the shell draws on its own device, and may wait for the screen.) */
+        paused = mg_egl_turn_pause();
+        taken = run->gfx.window_frame(run->gfx.user, r->share[prev], r->width, r->height);
+        mg_egl_turn_resume(paused);
+        if (!taken) {
+            mg_warn("egl: the shell did not take a frame of the window from Mesa's shared texture: from now on its frames are read back");
+            r->shell = false;
+            for (i = 0; i < 3; i++)
+                if (r->fence[i] && destroy_sync) {
+                    destroy_sync(r->d, r->fence[i]);
+                    r->fence[i] = NULL;
+                }
+            /* (This frame, in the current pbuffer, which the app goes on drawing into.) */
+            mesa_present(r->width, r->height);
+            mg_run_count_frame();
+            return true;
+        }
+        if (r->frames++ == 0) mg_info("egl: the window's first frame from Mesa went to the shell by its shared texture");
+        mg_run_count_frame();
+    }
+    r->prev = cur;
+    r->cur = (cur + 1) % 3;
+    return true;
 }
 
 static EGLBoolean g_eglSwapBuffers(EGLDisplay d, EGLSurface handle)

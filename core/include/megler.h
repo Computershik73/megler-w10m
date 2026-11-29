@@ -1495,6 +1495,13 @@ typedef struct megler_gfx_host {
        keeps) -- shown scaled to the layer's rectangle in place of the whole frame; 0, 0: the whole. Before each gl_frame, on
        its thread. gl_frame's width and height stay the surface's. NULL: the whole frame is shown. */
     void (MEGLER_CB *gl_content)(void *user, int layer, int width, int height);
+    /* Optional: a new frame of the whole window where native code's OpenGL ES draws it all (a NativeActivity's window surface)
+       and EGL shares its surfaces' textures (Mesa's pbuffers): `share_handle`, width and height as gl_frame's (rows as gl_frame's
+       are on that EGL), the frame's fence passed. The shell takes what it keeps before it returns, and shows it as the window's
+       picture, scaled to the whole of it, in place of present_pixels: the layer reads nothing back. The core's pbuffers take turns
+       (three), so a texture is drawn into again two frames after it came. False: the shell cannot, and from then on the frames
+       are read back and handed to present_pixels. On the thread that swapped. NULL: always read back. */
+    bool (MEGLER_CB *window_frame)(void *user, void *share_handle, int width, int height);
 } megler_gfx_host;
 
 /*
