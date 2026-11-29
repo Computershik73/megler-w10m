@@ -1993,7 +1993,13 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   using, `VmHWM` and `VmPeak` the most it has been seen to use there (Google
   Play services' memory metric reads `VmHWM`, and logged "failed to find:
   VmHWM" without it);
-- `/proc/self/maps`, with a region for each loaded library's segment;
+- `/proc/self/maps`, with a region for each loaded library's segment, and the
+  JNI function table's page (and the JavaVM's) in a line of
+  `/system/lib/libart.so`'s, `r--p`, where Android's ART has it (its RELRO):
+  Discord Phoenix's runtime looks for that page in maps before it patches the
+  table, and said "JNI table patch failed: ... is not in any mapping". The page
+  is the core's own, writable already; `mprotect` of it is said to work and
+  changes nothing (`t_jni_table_in_maps`);
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes

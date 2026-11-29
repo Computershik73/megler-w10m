@@ -2256,6 +2256,9 @@ void mg_jni_init(void)
     if (done) return;
     done = true;
     mg_bionic_register(g_tab_jni);
+    /* The tables, where /proc/self/maps lists them on Android: in libart.so's mapping (bionic/mg_libc_io.c, maps_collect). */
+    mg_fs_maps_add_system(g_env_table, g_env_table + MG_COUNT(g_env_table), "libart.so");
+    mg_fs_maps_add_system(g_vm_table, g_vm_table + MG_COUNT(g_vm_table), "libart.so");
     mg_jni_class("java/lang/Object", NULL);
     mg_jni_class("java/lang/Class", "java/lang/Object");
     mg_jni_class("java/lang/String", "java/lang/Object");

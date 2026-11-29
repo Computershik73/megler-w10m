@@ -2642,6 +2642,42 @@ static int maps_has(const char *start, const char *path)
     return found;
 }
 
+/*
+ * The JNI function table in /proc/self/maps, as Discord Phoenix's runtime looks for it before it patches the table: the
+ * page *env points into lies in a line of libart.so's, read-only (r--p), as ART's RELRO is; and the JavaVM's table too.
+ * 0, or the step that failed.
+ */
+static int maps_line_of(t_word at, char *out, size_t size)
+{
+    char line[512];
+    void *f = fopen("/proc/self/maps", "r");
+    int found = 0;
+    if (!f) return 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        unsigned long lo = 0, hi = 0;
+        if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && lo <= (unsigned long)at && (unsigned long)at < hi) {
+            snprintf(out, size, "%s", line);
+            found = 1;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+int t_jni_table_in_maps(void *const *env, void *const *vm)
+{
+    char line[512];
+    size_t n;
+    if (!env || !*env || !vm || !*vm) return 1;
+    if (!maps_line_of((t_word)(size_t)*env, line, sizeof(line))) return 2;
+    n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (n < 10 || strcmp(line + n - 10, "/libart.so") || !strstr(line, " r--p ")) return 3;
+    if (!maps_line_of((t_word)(size_t)*env + 239 * sizeof(void *), line, sizeof(line))) return 4;
+    if (!maps_line_of((t_word)(size_t)*vm, line, sizeof(line)) || !strstr(line, "/libart.so")) return 5;
+    return 0;
+}
+
 int t_map_files(const char *dir)
 {
     static char page[4096];

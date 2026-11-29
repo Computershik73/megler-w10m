@@ -421,6 +421,12 @@ const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
 /* A library's path as Android has it: the system's (/system/lib/<name>) or the app's APK's (/data/app/...); malloc'd. */
 char *mg_fs_lib_path(const char *name, bool system);
+/*
+ * Memory of the runtime's that Android has in one of its own libraries' mappings, listed in /proc/self/maps as part of
+ * that system library (`name`, "libart.so"), read-only as its RELRO is: the JNI function table (jni/mg_jni.c). [lo, hi)
+ * page by page; a span that overlaps a mapping listed already is left out.
+ */
+void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
 

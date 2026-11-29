@@ -7322,6 +7322,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_map_files")(buf), 0);
+    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it. */
+    mg_jni_init();
+    CHECK_INT(FN(lib, int (*)(void *const *, void *const *), "t_jni_table_in_maps")((void *const *)mg_jni_env(), (void *const *)mg_jni_vm()), 0);
 #if MG_ARCH_X86_64
     /* System calls of the library's own (x86/mg_patch_x86.c): six of its seven led out to the core, the seventh left. */
     CHECK_INT(st.svc_sites, 6);
