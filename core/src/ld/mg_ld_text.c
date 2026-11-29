@@ -1280,13 +1280,15 @@ static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
         SAY("\n  ld: %s %llx is %s+0x%llx, in the code its copies share (scope %d's copy, base %p, its span %p..%p; the text %s, %d copies, "
             "%u KB of %u KB filled, %d pages not read)", what, (unsigned long long)a, l->name, (unsigned long long)(a - (mg_addr)l->base),
             l->service_scope, (void *)l->base, (void *)(l->base + t->tlo), (void *)(l->base + t->thi),
-            t->demand ? "filled as touched" : "filled whole", t->users, (unsigned)(((u64)t->nfilled * MG_PAGE) >> 10),
+            t->demand ? "filled as touched" : "filled whole", t->users,
+            (unsigned)((t->demand ? (u64)t->nfilled * MG_PAGE : (u64)(t->thi - t->tlo)) >> 10),
             (unsigned)((t->thi - t->tlo) >> 10), (int)t->failures);
-        SAY("; its page %u: access %s, %s, %s in this copy, %s by the app", (unsigned)pi,
+        SAY("; its page %u: access %s, %s, %s in this copy, %s by the app, %s", (unsigned)pi,
             t->prot[pi] == MG_PROT_RX ? "RX" : t->prot[pi] == MG_PROT_R ? "R" : "none (no segment's)",
             !t->demand || bit(t->own, (size_t)((mg_addr)pi * MG_PAGE / G)) || (t->filled && bit(t->filled, pi)) ? "filled" : "not filled",
             l->text_seen ? (bit(l->text_seen, pi) ? "given it" : "not given it") : "given it when mapped",
-            l->text_app && bit(l->text_app, pi) ? "taken over" : "not taken over");
+            l->text_app && bit(l->text_app, pi) ? "taken over" : "not taken over",
+            bit(t->own, (size_t)((mg_addr)pi * MG_PAGE / G)) ? "in a granule of the copy's own" : "in the text's views");
         if (state) SAY("; the host says it is %s, access %d", committed ? "committed" : "not committed", prot);
     }
     if (listed == l && l) SAY("; the fault handler's list has this copy there");
