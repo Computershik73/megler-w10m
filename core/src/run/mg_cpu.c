@@ -1,0 +1,832 @@
+/*
+ * Where the process's processor time goes, every thread of it (docs/PERFORMANCE.md).
+ *
+ * The threads are those the layer started (mg_thread_each): the app's Java threads, its native threads, the runtime's and the
+ * core's own. Every PERIOD each is looked at, and one that is running is put to what it runs:
+ *
+ *   - a thread in one of the layer's waits (mg_thread_waiting: a futex, a condition, a sleep, a lock another thread holds)
+ *     is waiting, and nothing more is asked of it;
+ *   - a thread of the runtime's says what it does itself (mg_dvm_thread.doing, written at each change): bytecode interpreted
+ *     or compiled -- and the method, mg_dvm_thread.running -- a call the general way, class loading, DEX files, allocating,
+ *     JNI, the collector, the JIT, the shell's drawing; read as it is, the thread not stopped;
+ *   - any other -- a Java thread in a native method or outside Java, a native thread of the app's -- is first asked whether
+ *     it ran at all since it was last looked at (mg_thread_cycles: Windows' cycle count, a system call), and then, on
+ *     Windows, stopped for as long as its pc takes to read (mg_thread_suspend, no lock taken meanwhile) and put to the code
+ *     the pc is in: compiled code (mg_dvm_jit_holds), a library of the app's, of the platform's (libcore's, the WebView's)
+ *     or of a service (Google Play services'), Megler's own code (the core, bionic, the host layer; on the phone the shell's
+ *     too, Megler.exe being all of them), graphics (ANGLE, Mesa, Direct3D, Direct2D and DirectWrite, the driver), Windows'
+ *     own DLLs, or no module (V8's code, and other code a library makes) -- or, where Windows says the thread is in the
+ *     kernel (x64, ARM64), to the kernel. Elsewhere (the POSIX test hosts, where a thread is stopped by a signal it may hold
+ *     back) such a thread is not stopped: a native method is put to its binding's library, the rest is "not seen".
+ *
+ * Every WINDOW the threads' times are read (mg_thread_cpu_parts): each thread's user time is shared among what its samples
+ * found, in their proportions; its kernel time is Windows'; a thread that used time no sample caught is "not sampled";
+ * threads that ended said their last time as they went (the leave hook); the process's time beyond all of them is the
+ * shell's and Windows' own threads' (the UI thread, the compositor, the driver's and the system pool's threads). Said as a
+ * share of the process's time, with the process's share of the machine. Then what bytecode was most sampled, interpreted
+ * and compiled, with why the JIT leaves the first interpreted (mg_dvm_jit_explain), and the native modules most sampled.
+ * At the first frame a line for the app's start, its steps (mg_cpu_mark) and the same split of the time to it; at the run's
+ * end one for the whole run.
+ *
+ * What it costs: a store or two where a thread changes what it does (the runtime's), the waits' depth kept by the host, a
+ * system call per thread found running outside Java at each round, and a stop of such a thread on Windows. The line says the
+ * sampler's own share of a core and how long threads were stopped. The flag cpu-profile (or MEGLER_CPU=dense) samples five
+ * times as often, every 10 s says more methods and modules, and writes LocalState\cpu-profile.txt: every method sampled
+ * and every native pc, in the form tools/profile-names.py reads; the flag no-cpu (MEGLER_CPU=off) leaves it all off.
+ */
+#include "mg_cpu.h"
+#include "../dvm/mg_dvm_internal.h"
+#include "../ld/mg_ld.h"
+#include "../mg_core.h"
+#include "../ndk/mg_audio.h"
+#include "mg_run.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const char *megler_data_dir(void);
+
+/* What a sample found a thread running; the order of the line. */
+enum {
+    CAT_INTERP, CAT_COMPILED, CAT_CALL, CAT_CLASS, CAT_DEX, CAT_ALLOC, CAT_JNI, CAT_GC, CAT_JIT, CAT_APP_LIB, CAT_PLATFORM_LIB,
+    CAT_SERVICE_LIB, CAT_CORE, CAT_DRAWING, CAT_GRAPHICS, CAT_WINDOWS, CAT_NO_MODULE, CAT_UNSEEN, CAT_COUNT
+};
+/* (Not shares of user time: found in the kernel, whose time is the thread's kernel time; waiting.) */
+#define CAT_KERNEL 0xFE
+#define CAT_WAIT 0xFF
+
+enum { ROLE_ANY, ROLE_GC, ROLE_SELF };
+
+/* A thread followed: on the host's thread as its note (mg_thread_note), never freed -- one that ended is used again. */
+typedef struct cpu_rec {
+    struct cpu_rec *next;              /* every record, for their reuse */
+    void *volatile java;               /* its mg_dvm_thread, once it is one of the runtime's */
+    u8 role;
+    bool dead;                         /* its thread ended (its last time said): used again at the next window */
+    u64 user_at, kernel_at;            /* its times as last counted */
+    u64 cycles_at;                     /* mg_thread_cycles as last looked at */
+    u32 n[CAT_COUNT];                  /* its samples since its time was last counted */
+    u32 kernel_samples;
+} cpu_rec;
+
+/* What a time span's threads did: ns of each kind, and the counts. */
+typedef struct cpu_acc {
+    u64 cat[CAT_COUNT];
+    u64 kernel;                        /* the followed threads' kernel time */
+    u64 unsampled;                     /* user time of threads no sample caught running */
+    u64 self;                          /* the sampler's own thread */
+    u64 known;                         /* all of the followed threads' time, the sampler's and those that ended included */
+    u64 stopped_ns;                    /* how long threads were stopped to be sampled */
+    u32 samples, waiting, idle, stops, kernel_samples;
+} cpu_acc;
+
+static mg_lock g_lock = MG_LOCK_INIT;
+/* The sampler's own tables (modules, methods, the round's samples): its rounds, and the run's end from another thread. */
+static mg_lock g_work = MG_LOCK_INIT;
+static struct {
+    volatile i32 state;                /* 0 not started, 1 running, 2 off */
+    bool dense;
+    u64 period_ns, window_ns;
+    mg_thread *self;
+    bool seeding;                      /* the first pass: what threads used before the profile began is not counted */
+    cpu_rec *recs, *free_recs;
+    cpu_acc w, run, start;             /* this window, the whole run, the start (at the first frame) */
+    u64 began, w_began;                /* monotonic ns */
+    u64 proc_began, w_proc;            /* the process's time then */
+    u64 mark_at[MG_CPU_STEPS], mark_cpu[MG_CPU_STEPS];
+    volatile i32 marked[MG_CPU_STEPS];
+    volatile i32 ended;
+    int lines;
+} C;
+
+/* ------------------------------------------------------------------ records */
+
+static cpu_rec *rec_new(void)
+{
+    cpu_rec *r;
+    mg_lock_acquire(&g_lock);
+    r = C.free_recs;
+    if (r) {
+        C.free_recs = r->next;
+        memset(r, 0, sizeof(*r));
+    } else {
+        r = (cpu_rec *)mg_alloc(sizeof(*r));
+    }
+    r->next = C.recs;
+    C.recs = r;
+    mg_lock_release(&g_lock);
+    return r;
+}
+
+/*
+ * The record of a host thread, made the first time: its times so far its baseline in the first pass (they were before the
+ * profile), none for a thread met later (it started since). The collector's threads are known by their names.
+ */
+static cpu_rec *rec_of(mg_thread *h, bool now_times)
+{
+    void *volatile *slot = mg_thread_note(h);
+    cpu_rec *r = (cpu_rec *)*slot;
+    const char *name;
+    if (r) return r;
+    r = rec_new();
+    name = mg_thread_name(h);
+    if (!strcmp(name, "gc") || !strcmp(name, "gc marker") || !strcmp(name, "gc watch")) r->role = ROLE_GC;
+    if (h == C.self) r->role = ROLE_SELF;
+    if (now_times) mg_thread_cpu_parts(h, &r->user_at, &r->kernel_at);
+    if (mg_atomic_cas_ptr(slot, NULL, r) != NULL) {
+        /* (Another made it meanwhile: this one goes back.) */
+        mg_lock_acquire(&g_lock);
+        r->dead = true;
+        mg_lock_release(&g_lock);
+        r = (cpu_rec *)*slot;
+    }
+    return r;
+}
+
+void mg_cpu_java_thread(mg_thread *host, void *dvm_thread)
+{
+    cpu_rec *r;
+    if (C.state != 1 || !host) return;
+    r = rec_of(host, C.seeding);
+    r->java = dvm_thread;
+}
+
+/* A thread's times now: its user time shared among its samples, its kernel time Windows'. Under g_lock. */
+static void account(cpu_rec *r, u64 user, u64 kernel)
+{
+    u64 du = user > r->user_at ? user - r->user_at : 0, dk = kernel > r->kernel_at ? kernel - r->kernel_at : 0;
+    u32 sum = 0, i;
+    cpu_acc *both[2];
+    int k;
+    both[0] = &C.w;
+    both[1] = &C.run;
+    for (i = 0; i < CAT_COUNT; i++) sum += r->n[i];
+    for (k = 0; k < 2; k++) {
+        cpu_acc *a = both[k];
+        a->known += du + dk;
+        if (r->role == ROLE_SELF) {
+            a->self += du + dk;
+            continue;
+        }
+        a->kernel += dk;
+        if (!sum) a->unsampled += du;
+        else
+            for (i = 0; i < CAT_COUNT; i++)
+                if (r->n[i]) a->cat[i] += du * r->n[i] / sum;
+    }
+    memset(r->n, 0, sizeof(r->n));
+    r->kernel_samples = 0;
+    r->user_at = user;
+    r->kernel_at = kernel;
+}
+
+/* The leave hook: on a thread as it ends, its last time said. */
+static MG_HOSTCB void on_leave(mg_thread *h)
+{
+    cpu_rec *r = (cpu_rec *)*mg_thread_note(h);
+    u64 user = 0, kernel = 0;
+    if (!r) return;
+    mg_thread_cpu_parts(NULL, &user, &kernel);
+    mg_lock_acquire(&g_lock);
+    if (!r->dead) account(r, user, kernel);
+    r->dead = true;
+    mg_lock_release(&g_lock);
+}
+
+static MG_HOSTCB void close_one(mg_thread *h, void *user)
+{
+    cpu_rec *r = (cpu_rec *)*mg_thread_note(h);
+    u64 us = 0, ks = 0;
+    (void)user;
+    if (!r) return;
+    mg_thread_cpu_parts(h, &us, &ks);
+    mg_lock_acquire(&g_lock);
+    if (!r->dead) account(r, us, ks);
+    mg_lock_release(&g_lock);
+}
+
+/* Every thread's time counted; then the records of threads that ended are free for others. */
+static void account_all(void)
+{
+    cpu_rec **p;
+    mg_thread_each(close_one, NULL);
+    mg_lock_acquire(&g_lock);
+    for (p = &C.recs; *p;) {
+        cpu_rec *r = *p;
+        if (r->dead) {
+            *p = r->next;
+            r->next = C.free_recs;
+            C.free_recs = r;
+        } else {
+            p = &r->next;
+        }
+    }
+    mg_lock_release(&g_lock);
+}
+
+/* ------------------------------------------------------------------ modules */
+
+typedef struct cpu_mod {
+    char name[40];
+    mg_addr base;
+    u8 cat;
+    u32 n, n_all;                      /* samples in this window, and since the start */
+} cpu_mod;
+#define MODS 192
+static cpu_mod g_mods[MODS];
+static int g_nmods;
+/* Each 64 KB of the address space's module (no two share one: Windows maps them so, and the layer's loader its libraries), +1. */
+#define PAGE_CACHE 4096
+static struct {
+    mg_addr page;                      /* +1; 0 free */
+    i16 mod;                           /* -1 none */
+} g_page[PAGE_CACHE];
+
+static void lower(const char *in, char *out, size_t size)
+{
+    size_t i;
+    for (i = 0; in[i] && i + 1 < size; i++) out[i] = (char)(in[i] >= 'A' && in[i] <= 'Z' ? in[i] + 32 : in[i]);
+    out[i] = 0;
+}
+
+static u8 host_module_cat(const char *name)
+{
+    static const char *const graphics[] = { "libglesv2.dll", "libegl.dll", "libgallium_wgl.dll", "libglesv2_mesa.dll", "libegl_mesa.dll",
+                                            "d3d11.dll", "d3d12.dll", "d3d10warp.dll", "d3d9.dll", "dxgi.dll", "d3dcompiler_47.dll",
+                                            "d2d1.dll", "dwrite.dll", "dcomp.dll" };
+    /* (The graphics drivers' user-mode parts: NVIDIA's, AMD's, Intel's, Qualcomm's.) */
+    static const char *const drivers[] = { "nvwgf2um", "nvd3dum", "nvldumd", "nvoglv", "amdxx", "atidxx", "aticfx", "igd10", "igd11", "igd12",
+                                           "igdumd", "igxelp", "qcdx", "qcgpu", "adreno" };
+    char low[48];
+    size_t i;
+    lower(name, low, sizeof(low));
+    if (!strcmp(low, "megler-core.so") || !strcmp(low, "megler.exe") || !strcmp(low, "mg_tests.exe")) return CAT_CORE;
+    for (i = 0; i < MG_COUNT(graphics); i++)
+        if (!strcmp(low, graphics[i])) return CAT_GRAPHICS;
+    for (i = 0; i < MG_COUNT(drivers); i++)
+        if (!strncmp(low, drivers[i], strlen(drivers[i]))) return CAT_GRAPHICS;
+    return CAT_WINDOWS;
+}
+
+static u8 guest_module_cat(const mg_lib *lib)
+{
+    char low[48];
+    if (mg_ld_lib_scope(lib) != 0) return CAT_SERVICE_LIB;
+    if (mg_ld_lib_is_runtime(lib)) return CAT_PLATFORM_LIB;
+    lower(mg_ld_lib_name(lib), low, sizeof(low));
+    /* (The WebView's Chromium is the platform's, whichever loader took it.) */
+    if (strstr(low, "webviewchromium") || strstr(low, "monochrome") || strstr(low, "libchrome")) return CAT_PLATFORM_LIB;
+    return CAT_APP_LIB;
+}
+
+/* The module `pc` is in, -1 for none. Only the sampler's thread asks (its tables are its own). */
+static int mod_of(mg_addr pc)
+{
+    mg_addr page = pc >> 16, base = 0;
+    u32 h = (u32)((u64)page * 2654435761u) & (PAGE_CACHE - 1);
+    char name[96];
+    u8 cat;
+    int i;
+    if (g_page[h].page == page + 1) return g_page[h].mod;
+    name[0] = 0;
+    if (mg_ld_is_guest_code(pc)) {
+        mg_lib *lib = mg_ld_lib_of((const void *)pc);
+        if (!lib) return -1;
+        mg_strlcpy(name, mg_ld_lib_name(lib), sizeof(name));
+        base = (mg_addr)mg_ld_lib_base(lib);
+        cat = guest_module_cat(lib);
+    } else if (mg_host_module_at(pc, name, sizeof(name), &base)) {
+        cat = host_module_cat(name);
+    } else {
+        g_page[h].page = page + 1;
+        g_page[h].mod = -1;
+        return -1;
+    }
+    for (i = 0; i < g_nmods; i++)
+        if (g_mods[i].base == base && !strcmp(g_mods[i].name, name)) break;
+    if (i == g_nmods) {
+        if (g_nmods == MODS) return -1;
+        mg_strlcpy(g_mods[i].name, name, sizeof(g_mods[i].name));
+        g_mods[i].base = base;
+        g_mods[i].cat = cat;
+        g_nmods++;
+    }
+    g_page[h].page = page + 1;
+    g_page[h].mod = (i16)i;
+    return i;
+}
+
+/* ------------------------------------------------------------------ what was sampled */
+
+/* Bytecode by method: this window's (every mode) and, under cpu-profile, since the start. */
+#define METHODS 4096
+typedef struct meth_count {
+    mg_dvm_method *m;
+    u32 interp, compiled;
+} meth_count;
+static meth_count g_meth[METHODS];
+static meth_count *g_meth_all;         /* cpu-profile: DENSE_METHODS of them */
+#define DENSE_METHODS 16384
+/* cpu-profile: native pcs since the start. */
+#define DENSE_PCS 16384
+static struct dense_pc {
+    mg_addr pc;
+    u32 n;
+} *g_pcs;
+static u32 g_pcs_lost;
+
+static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled)
+{
+    u32 i = (u32)(((mg_addr)m >> 4) * 2654435761u) & (slots - 1), k;
+    for (k = 0; k < 64; k++, i = (i + 1) & (slots - 1)) {
+        if (!t[i].m) t[i].m = m;
+        if (t[i].m == m) {
+            if (compiled) t[i].compiled++;
+            else t[i].interp++;
+            return;
+        }
+    }
+}
+
+static void pc_add(mg_addr pc)
+{
+    u32 i = (u32)((u64)(pc >> 1) * 2654435761u) & (DENSE_PCS - 1), k;
+    for (k = 0; k < 64; k++, i = (i + 1) & (DENSE_PCS - 1)) {
+        if (!g_pcs[i].pc) g_pcs[i].pc = pc;
+        if (g_pcs[i].pc == pc) {
+            g_pcs[i].n++;
+            return;
+        }
+    }
+    g_pcs_lost++;
+}
+
+/* A round's samples, put to what they are once no thread is stopped. */
+typedef struct pend {
+    cpu_rec *r;
+    mg_dvm_method *m;                  /* the method a thread of the runtime's ran */
+    mg_addr pc;                        /* a stopped thread's, else 0 */
+    u8 cat;
+    i8 kernel;
+} pend;
+#define PENDING 512
+static pend g_pend[PENDING];
+static int g_npend;
+static u32 g_round_waiting, g_round_idle, g_round_stops;
+static u64 g_round_stopped_ns;
+
+static void pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kernel)
+{
+    pend *p;
+    if (g_npend == PENDING) return;
+    p = &g_pend[g_npend++];
+    p->r = r;
+    p->cat = cat;
+    p->m = m;
+    p->pc = pc;
+    p->kernel = (i8)kernel;
+}
+
+#if !MG_HOST_WINDOWS
+/* A native method's own code where the thread cannot be stopped: its binding's library, or the core's C. */
+static u8 native_cat(mg_dvm_method *m)
+{
+    mg_dvm_native_info *nat = m ? m->nat : NULL;
+    int mod;
+    if (!nat) return CAT_UNSEEN;
+    if (nat->native) return CAT_CORE;
+    if (!nat->jni) return CAT_UNSEEN;
+    mod = mod_of((mg_addr)nat->jni);
+    return mod >= 0 ? g_mods[mod].cat : CAT_UNSEEN;
+}
+#endif
+
+static MG_HOSTCB void round_one(mg_thread *h, void *user)
+{
+    cpu_rec *r = rec_of(h, C.seeding);
+    mg_dvm_thread *j = (mg_dvm_thread *)r->java;
+    u8 doing = DVM_DOING_NONE;
+    u64 cycles;
+    (void)user;
+    if (r->role == ROLE_SELF || r->dead) return;
+    if (mg_thread_waiting(h)) {
+        g_round_waiting++;
+        return;
+    }
+    if (r->role == ROLE_GC) {
+        pend_add(r, CAT_GC, NULL, 0, -1);
+        return;
+    }
+    if (j) {
+        doing = j->doing;
+        switch (doing) {
+        case DVM_DOING_INTERP: pend_add(r, CAT_INTERP, j->running, 0, -1); return;
+        case DVM_DOING_COMPILED: pend_add(r, CAT_COMPILED, j->running, 0, -1); return;
+        case DVM_DOING_CALL: pend_add(r, CAT_CALL, NULL, 0, -1); return;
+        case DVM_DOING_CLASS: pend_add(r, CAT_CLASS, NULL, 0, -1); return;
+        case DVM_DOING_DEX: pend_add(r, CAT_DEX, NULL, 0, -1); return;
+        case DVM_DOING_ALLOC: pend_add(r, CAT_ALLOC, NULL, 0, -1); return;
+        case DVM_DOING_JNI: pend_add(r, CAT_JNI, NULL, 0, -1); return;
+        case DVM_DOING_GC: pend_add(r, CAT_GC, NULL, 0, -1); return;
+        case DVM_DOING_JIT: pend_add(r, CAT_JIT, NULL, 0, -1); return;
+        /* (A monitor another thread holds is a wait.) */
+        case DVM_DOING_MONITOR: g_round_waiting++; return;
+        default: break;                /* drawing, a native method, outside Java: did it run at all? */
+        }
+    }
+    cycles = mg_thread_cycles(h);
+    if (cycles && cycles == r->cycles_at) {
+        g_round_idle++;
+        return;
+    }
+    r->cycles_at = cycles;
+    if (doing == DVM_DOING_GFX) {
+        pend_add(r, CAT_DRAWING, NULL, 0, -1);
+        return;
+    }
+#if MG_HOST_WINDOWS
+    {
+        /* Stopped for as long as its pc takes to read; nothing locked meanwhile. */
+        mg_thread_regs regs;
+        u64 at = mg_time_monotonic_ns();
+        if (mg_thread_suspend(h, &regs)) {
+            mg_thread_resume(h);
+            g_round_stopped_ns += mg_time_monotonic_ns() - at;
+            g_round_stops++;
+            pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+        }
+    }
+#else
+    pend_add(r, doing == DVM_DOING_NATIVE ? native_cat(j->running) : CAT_UNSEEN, NULL, 0, -1);
+#endif
+}
+
+/* One round: every thread looked at, then its sample put to what it is (no thread stopped by then). */
+static void sample_round(void)
+{
+    int i;
+    g_npend = 0;
+    g_round_waiting = g_round_idle = g_round_stops = 0;
+    g_round_stopped_ns = 0;
+    mg_thread_each(round_one, NULL);
+    for (i = 0; i < g_npend; i++) {
+        pend *p = &g_pend[i];
+        if (p->pc) {
+            if (p->kernel > 0) {
+                p->cat = CAT_KERNEL;
+            } else if (mg_dvm_jit_holds(p->pc)) {
+                p->cat = CAT_COMPILED;
+            } else {
+                int mod = mod_of(p->pc);
+                p->cat = mod >= 0 ? g_mods[mod].cat : CAT_NO_MODULE;
+                if (mod >= 0) {
+                    g_mods[mod].n++;
+                    g_mods[mod].n_all++;
+                }
+                if (g_pcs) pc_add(p->pc);
+            }
+        }
+        if (p->m && (p->cat == CAT_INTERP || p->cat == CAT_COMPILED)) {
+            meth_add(g_meth, METHODS, p->m, p->cat == CAT_COMPILED);
+            if (g_meth_all) meth_add(g_meth_all, DENSE_METHODS, p->m, p->cat == CAT_COMPILED);
+        }
+    }
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < g_npend; i++) {
+        pend *p = &g_pend[i];
+        if (p->r->dead) continue;
+        if (p->cat < CAT_COUNT) p->r->n[p->cat]++;
+        else if (p->cat == CAT_KERNEL) {
+            C.w.kernel_samples++;
+            C.run.kernel_samples++;
+        }
+    }
+    C.w.samples += (u32)g_npend;
+    C.run.samples += (u32)g_npend;
+    C.w.waiting += g_round_waiting;
+    C.run.waiting += g_round_waiting;
+    C.w.idle += g_round_idle;
+    C.run.idle += g_round_idle;
+    C.w.stops += g_round_stops;
+    C.run.stops += g_round_stops;
+    C.w.stopped_ns += g_round_stopped_ns;
+    C.run.stopped_ns += g_round_stopped_ns;
+    mg_lock_release(&g_lock);
+}
+
+/* ------------------------------------------------------------------ the lines */
+
+static double share(u64 part, u64 of) { return of ? 100.0 * (double)part / (double)of : 0.0; }
+
+/* A span's time split, as a share of the process's `proc` ns in it: the part every line has. */
+static size_t split_text(char *out, size_t cap, const cpu_acc *a, u64 proc)
+{
+    const u64 *c = a->cat;
+    const u64 other = proc > a->known ? proc - a->known : 0;
+    const u64 runtime = c[CAT_CALL] + c[CAT_CLASS] + c[CAT_DEX] + c[CAT_ALLOC] + c[CAT_JNI];
+    const u64 native = c[CAT_APP_LIB] + c[CAT_PLATFORM_LIB] + c[CAT_SERVICE_LIB];
+    return (size_t)snprintf(out, cap,
+                            "bytecode %.1f%% (interpreted %.1f, compiled %.1f), the runtime %.1f%% (calls the general way %.1f, "
+                            "classes %.1f, DEX files %.1f, allocating %.1f, JNI %.1f), the collector %.1f%%, the JIT compiling %.1f%%, "
+                            "native code %.1f%% (the app's libraries %.1f, the platform's %.1f, services' %.1f), Megler's own code %.1f%%, "
+                            "the shell's drawing %.1f%%, graphics %.1f%%, Windows %.1f%% (user %.1f, kernel %.1f), code in no module "
+                            "%.1f%%, native code not seen here %.1f%%, not sampled %.1f%%, other threads %.1f%% (the shell's, "
+                            "Windows', and threads that ended), the profile's own thread %.1f%%",
+                            share(c[CAT_INTERP] + c[CAT_COMPILED], proc), share(c[CAT_INTERP], proc), share(c[CAT_COMPILED], proc),
+                            share(runtime, proc), share(c[CAT_CALL], proc), share(c[CAT_CLASS], proc), share(c[CAT_DEX], proc),
+                            share(c[CAT_ALLOC], proc), share(c[CAT_JNI], proc), share(c[CAT_GC], proc), share(c[CAT_JIT], proc),
+                            share(native, proc), share(c[CAT_APP_LIB], proc), share(c[CAT_PLATFORM_LIB], proc),
+                            share(c[CAT_SERVICE_LIB], proc), share(c[CAT_CORE], proc), share(c[CAT_DRAWING], proc),
+                            share(c[CAT_GRAPHICS], proc), share(c[CAT_WINDOWS] + a->kernel, proc), share(c[CAT_WINDOWS], proc),
+                            share(a->kernel, proc), share(c[CAT_NO_MODULE], proc), share(c[CAT_UNSEEN], proc),
+                            share(a->unsampled, proc), share(other, proc), share(a->self, proc));
+}
+
+/* "6.1% java/util/HashMap.get" for each of the `top` methods with the most of `which` (0 interpreted, 1 compiled). */
+static size_t methods_text(char *out, size_t cap, meth_count *t, u32 slots, u32 all, int which, int top, int explain)
+{
+    size_t at = 0;
+    int k;
+    out[0] = 0;
+    for (k = 0; k < top && at + 300 < cap; k++) {
+        u32 best = 0, i, at_best = 0, n;
+        for (i = 0; i < slots; i++) {
+            n = which ? t[i].compiled : t[i].interp;
+            if (t[i].m && n > best) {
+                best = n;
+                at_best = i;
+            }
+        }
+        if (!best || best * 200 < all) break;
+        at += (size_t)snprintf(out + at, cap - at, "%s%.1f%% %s.%s", k ? ", " : "", share(best, all), t[at_best].m->cls->name, t[at_best].m->name);
+        if (!which && k < explain && at + 260 < cap) {
+            char why[400];
+            mg_dvm_jit_explain(t[at_best].m, why, sizeof(why));
+            at += (size_t)snprintf(out + at, cap - at, " (%s%s)", (t[at_best].m->flags & DVM_ACC_NATIVE) ? "native: " : "", why);
+        }
+        if (which) t[at_best].compiled = 0;
+        else t[at_best].interp = 0;
+    }
+    return at;
+}
+
+static void say_methods(u32 top, int explain)
+{
+    char line[3600], text[3000];
+    u32 i, all = 0, interp = 0, compiled = 0;
+    mg_dvm_jit_stats j;
+    for (i = 0; i < METHODS; i++) {
+        interp += g_meth[i].interp;
+        compiled += g_meth[i].compiled;
+    }
+    all = interp + compiled;
+    mg_dvm_jit_census(&j);
+    if (all) {
+        size_t at = (size_t)snprintf(line, sizeof(line), "cpu: bytecode, %u samples: interpreted %.0f%%, compiled %.0f%%; the JIT %u methods compiled, "
+                                     "%u refused, compiling %.0f ms in all (the longest %.1f); interpreted most: ",
+                                     (unsigned)all, share(interp, all), share(compiled, all), (unsigned)j.methods, (unsigned)j.refused,
+                                     (double)j.compile_ns / 1e6, (double)j.compile_longest_ns / 1e6);
+        methods_text(text, sizeof(text), g_meth, METHODS, all, 0, (int)top, explain);
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s; compiled most: ", text[0] ? text : "-");
+        methods_text(text, sizeof(text), g_meth, METHODS, all, 1, (int)(top > 4 ? top / 2 : top), 0);
+        snprintf(line + at, sizeof(line) - at, "%s", text[0] ? text : "-");
+        mg_info("%s", line);
+    }
+    memset(g_meth, 0, sizeof(g_meth));
+}
+
+static void say_modules(void)
+{
+    char line[1200];
+    u32 all = 0;
+    size_t at;
+    int i, k;
+    bool said[MODS];
+    for (i = 0; i < g_nmods; i++) all += g_mods[i].n;
+    if (!all) return;
+    memset(said, 0, sizeof(said));
+    at = (size_t)snprintf(line, sizeof(line), "cpu: code the threads were stopped in, %u samples:", (unsigned)all);
+    for (k = 0; k < 12 && at + 80 < sizeof(line); k++) {
+        int best = -1;
+        for (i = 0; i < g_nmods; i++)
+            if (!said[i] && g_mods[i].n && (best < 0 || g_mods[i].n > g_mods[best].n)) best = i;
+        if (best < 0 || g_mods[best].n * 100 < all) break;
+        said[best] = true;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_mods[best].n, all));
+    }
+    mg_info("%s", line);
+    for (i = 0; i < g_nmods; i++) g_mods[i].n = 0;
+}
+
+/* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start. */
+static void dense_file(double seconds)
+{
+    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 64, at = 0;
+    char *file, path[700];
+    u32 i, pcs = 0;
+    if (!g_meth_all || !g_pcs) return;
+    file = (char *)malloc(cap);
+    if (!file) return;
+    for (i = 0; i < DENSE_PCS; i++) pcs += g_pcs[i].n;
+    at += (size_t)snprintf(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted compiled "
+                                                "class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
+                                                "reads them\n", seconds);
+    for (i = 0; i < DENSE_METHODS && at + 400 < cap; i++)
+        if (g_meth_all[i].m)
+            at += (size_t)snprintf(file + at, cap - at, "method %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].compiled,
+                                   g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
+    at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
+    for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
+        int mod;
+        if (!g_pcs[i].pc) continue;
+        mod = mod_of(g_pcs[i].pc);
+        if (mod < 0) at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)g_pcs[i].n);
+        else
+            at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base),
+                                   (unsigned)g_pcs[i].n);
+    }
+    snprintf(path, sizeof(path), "%s/cpu-profile.txt", megler_data_dir());
+    if (!mg_file_write_all(path, file, at)) mg_info("cpu: %s could not be written", path);
+    free(file);
+}
+
+static void say_window(const char *what, const cpu_acc *a, u64 wall, u64 proc)
+{
+    char text[2400];
+    int cores = mg_cpu_count();
+    split_text(text, sizeof(text), a, proc);
+    mg_info("cpu: %s%.1f s, the process %.2f of %d cores (%.0f%%): %s; %u samples (%u found in the kernel), %u looks at waiting threads, %u at "
+            "threads that had not run; the profile's thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops)",
+            what, (double)wall / 1e9, wall ? (double)proc / (double)wall : 0.0, cores, wall ? 100.0 * (double)proc / (double)wall / cores : 0.0, text,
+            (unsigned)a->samples, (unsigned)a->kernel_samples, (unsigned)a->waiting, (unsigned)a->idle, share(a->self, wall),
+            share(a->stopped_ns, wall), (unsigned)a->stops);
+}
+
+/* The window closed: its threads' time counted and said, and what bytecode and native code it sampled most. */
+static void close_window(void)
+{
+    const u64 now = mg_time_monotonic_ns(), proc = mg_process_cpu_ns();
+    cpu_acc w;
+    int i;
+    account_all();
+    mg_lock_acquire(&g_lock);
+    w = C.w;
+    memset(&C.w, 0, sizeof(C.w));
+    mg_lock_release(&g_lock);
+    if (C.lines++ < 2000) {
+        say_window("", &w, now - C.w_began, proc > C.w_proc ? proc - C.w_proc : 0);
+        say_methods(C.dense ? 16 : 6, C.dense ? 16 : 3);
+        say_modules();
+    }
+    if (C.dense) dense_file((double)(now - C.began) / 1e9);
+    C.w_began = now;
+    C.w_proc = proc;
+    /* (Addresses that were in no module are looked at again: a library may have been loaded there since.) */
+    for (i = 0; i < PAGE_CACHE; i++)
+        if (g_page[i].mod < 0) g_page[i].page = 0;
+}
+
+/* ------------------------------------------------------------------ the app's start */
+
+void mg_cpu_mark(int step)
+{
+    static const char *const names[MG_CPU_STEPS] = { "the runtime started", "the DEX files registered", "the framework's natives",
+                                                     "AppRunner.run", "the Application's making", "its onCreate", "its onCreate returned",
+                                                     "the first activity launched", "the first frame's layout", "its draw",
+                                                     "the first frame drawn" };
+    char line[2600], steps[900], text[2000];
+    size_t at = 0;
+    u64 now;
+    int i;
+    if (C.state != 1 || step < 0 || step >= MG_CPU_STEPS || mg_atomic_xchg(&C.marked[step], 1)) return;
+    now = mg_time_monotonic_ns();
+    C.mark_at[step] = now - C.began;
+    C.mark_cpu[step] = mg_thread_cpu_ns(NULL);
+    if (step != MG_CPU_FIRST_FRAME) return;
+    /*
+     * The first frame: the time to it, its steps, the main thread's processor time from AppRunner.run on, and the process's
+     * time split as the windows' are, from the session's start.
+     */
+    account_all();
+    mg_lock_acquire(&g_lock);
+    C.start = C.run;
+    mg_lock_release(&g_lock);
+    steps[0] = 0;
+    for (i = 0; i < MG_CPU_FIRST_FRAME; i++)
+        if (C.marked[i]) at += (size_t)snprintf(steps + at, sizeof(steps) - at, "%s%s at %.2f", at ? ", " : "", names[i], (double)C.mark_at[i] / 1e9);
+    split_text(text, sizeof(text), &C.start, mg_process_cpu_ns() - C.proc_began);
+    {
+        u64 ns[DVM_DOING_COUNT];
+        mg_dvm_stats s;
+        mg_dvm_jit_stats j;
+        const u64 proc = mg_process_cpu_ns() - C.proc_began;
+        mg_dvm_doing_totals(ns);
+        mg_dvm_get_stats(&s);
+        mg_dvm_jit_census(&j);
+        snprintf(line, sizeof(line), "cpu: startup: the first frame %.2f s after the session began (%s); the main thread busy %.2f s from AppRunner.run; "
+                 "the process %.2f s of processor time: %s; timed on the runtime's threads: class loading %.2f s, DEX files %.2f s, the collector "
+                 "%.2f s, the JIT %.2f s; %u classes linked, %u initialised, %u methods compiled",
+                 (double)C.mark_at[step] / 1e9, steps[0] ? steps : "no step said",
+                 C.marked[MG_CPU_MAIN] ? (double)(C.mark_cpu[step] - C.mark_cpu[MG_CPU_MAIN]) / 1e9 : 0.0, (double)proc / 1e9, text,
+                 (double)ns[DVM_DOING_CLASS] / 1e9, (double)ns[DVM_DOING_DEX] / 1e9, (double)ns[DVM_DOING_GC] / 1e9, (double)ns[DVM_DOING_JIT] / 1e9,
+                 (unsigned)s.classes_linked, (unsigned)s.classes_initialised, (unsigned)j.methods);
+        mg_info("%s", line);
+    }
+}
+
+/* ------------------------------------------------------------------ the sampler */
+
+/* With g_work held. */
+static void run_end(void)
+{
+    const u64 now = mg_time_monotonic_ns(), proc = mg_process_cpu_ns();
+    cpu_acc run;
+    if (mg_atomic_xchg(&C.ended, 1)) return;
+    close_window();
+    mg_lock_acquire(&g_lock);
+    run = C.run;
+    mg_lock_release(&g_lock);
+    say_window("the whole run, ", &run, now - C.began, proc - C.proc_began);
+}
+
+static MG_HOSTCB void seed_one(mg_thread *h, void *user)
+{
+    (void)user;
+    rec_of(h, true);
+}
+
+static MG_HOSTCB void sampler(void *arg)
+{
+    u64 next;
+    (void)arg;
+    C.self = mg_thread_current();
+    mg_thread_set_leave_hook(on_leave);
+    /* (The threads there now: their time so far is before the profile.) */
+    C.seeding = true;
+    mg_thread_each(seed_one, NULL);
+    C.seeding = false;
+    C.w_began = mg_time_monotonic_ns();
+    C.w_proc = mg_process_cpu_ns();
+    next = C.w_began + C.window_ns;
+    for (;;) {
+        u64 now;
+        /*
+         * An app not on the screen and not heard is looked at once a second (as the Java driver's sampler rests:
+         * mg_java.c, hot_rests), and said once a minute.
+         */
+        const bool rests = mg_run_paused() && !mg_audio_heard_within(10000);
+        mg_sleep_ns(rests ? 1000000000ull : C.period_ns);
+        mg_lock_acquire(&g_work);
+        if (C.ended || mg_run_over()) {
+            run_end();
+            mg_lock_release(&g_work);
+            return;
+        }
+        sample_round();
+        now = mg_time_monotonic_ns();
+        if (now >= next) {
+            close_window();
+            next = now + (rests ? 60000000000ull : C.window_ns);
+        }
+        mg_lock_release(&g_work);
+    }
+}
+
+void mg_cpu_start(void)
+{
+    const char *env = getenv("MEGLER_CPU");
+    mg_thread *t;
+    if (mg_atomic_cas(&C.state, 0, 2) != 0) return;
+    if ((env && !strcmp(env, "off")) || mg_flag("no-cpu")) {
+        mg_info("cpu: the processor's profile is off (the flag no-cpu)");
+        return;
+    }
+    C.dense = (env && !strcmp(env, "dense")) || mg_flag("cpu-profile");
+    C.period_ns = C.dense ? 5000000ull : 25000000ull;
+    C.window_ns = C.dense ? 10000000000ull : 20000000000ull;
+    if (C.dense) {
+        g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);
+        g_pcs = (struct dense_pc *)mg_alloc(sizeof(struct dense_pc) * DENSE_PCS);
+    }
+    C.began = mg_time_monotonic_ns();
+    C.proc_began = mg_process_cpu_ns();
+    mg_atomic_xchg(&C.state, 1);
+    t = mg_thread_start(sampler, NULL, (size_t)128 << 10, "cpu");
+    if (!t) {
+        mg_atomic_xchg(&C.state, 2);
+        return;
+    }
+    mg_thread_detach(t);
+    mg_info("cpu: where the process's time goes, every thread sampled every %u ms, said every %u s%s (docs/PERFORMANCE.md)",
+            (unsigned)(C.period_ns / 1000000ull), (unsigned)(C.window_ns / 1000000000ull),
+            C.dense ? ", with every method and native address in LocalState\\cpu-profile.txt (the flag cpu-profile)" : "");
+}
+
+void mg_cpu_end(void)
+{
+    if (C.state != 1 || C.ended) return;
+    mg_lock_acquire(&g_work);
+    run_end();
+    mg_lock_release(&g_work);
+}

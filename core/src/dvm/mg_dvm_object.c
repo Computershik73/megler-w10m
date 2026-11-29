@@ -7,6 +7,7 @@
  * collector's design, and everything here goes through alloc_raw.
  */
 #include "mg_dvm_internal.h"
+#include "../run/mg_cpu.h"
 
 #include <stdio.h>
 
@@ -183,6 +184,8 @@ static mg_dvm_thread *make_self(size_t words)
     g_threads = t;
     mg_dvm_unlock();
     t_self = t;
+    /* (The processor's profile reads what it does from here: run/mg_cpu.c.) */
+    mg_cpu_java_thread(t->host, t);
     return t;
 }
 
