@@ -581,6 +581,31 @@ static void test_jit(void)
     A[1].j = (i64)0x0123456789abcdefll;
     CHECK(call("t/Jit", "bigFrame", "(IJ)J").j == jit_big_frame(50, (i64)0x0123456789abcdefll));
     CHECK_STR(thrown(), "");
+    /*
+     * A loop compiled before its later turns meet a string, a class, its constructor, fields, statics and methods for the
+     * first time: compiled whole all the same, each of them the table's once the interpreter, handed the frame there or
+     * called the general way, has resolved, made or initialised it (mg_dvm_jit.c, "the table"). Before, each was a hand-back
+     * and the loop was never entered compiled.
+     */
+    {
+        i32 n = 50, want = 0, k;
+        i64 sum = 0;
+        mg_dvm_class *jc = mg_dvm_find_class("t/Jit");
+        mg_dvm_method *late = jc ? mg_dvm_find_method(jc, "lateNames", "(I)I", true) : NULL;
+        for (k = 3; k < n; k++) {
+            want += 11 + (k - 2) + (i8)(3 * (k - 2)) + 100 + 2 * k + (k - 2) + k;
+            sum += k;
+        }
+        A[0].i = n;
+        CHECK_INT(call("t/Jit", "lateNames", "(I)I").i, want);
+        CHECK_STR(thrown(), "");
+        CHECK(call("t/JitLate", "state", "()J").j == sum * 1000 + (n - 1));
+#if MG_DVM_JIT
+        CHECK(late && late->jit && mg_dvm_jit_entry(late->jit, 3));
+#else
+        (void)late;
+#endif
+    }
     /* A negative index, and a null object, met by compiled loops: thrown as interpreted. */
     A[0].l = ints;
     call("t/Jit", "readDown", "([I)I");

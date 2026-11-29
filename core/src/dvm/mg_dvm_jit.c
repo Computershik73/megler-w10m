@@ -224,13 +224,16 @@ static const u8 k_field_type[7] = { T_INT, T_WIDE, T_OBJECT, T_BOOLEAN, T_BYTE, 
  *   JIT_REF_FN      a runtime function the code calls (FN_*), `idx` its number
  *   JIT_REF_STRING  const-string's string, `idx` its index: 0 not made yet (the code hands the frame back)
  *   JIT_REF_CLASS   check-cast's and instance-of's class, `idx` its type's index: 0 not resolved (the runtime's way)
- *   JIT_REF_IFIELD  iget's and iput's slot, `idx` the field's index, `want` its slot: ~0 not resolved or not that slot (back)
+ *   JIT_REF_IFIELD  iget's and iput's slot, `idx` the field's index, `want` its slot (or JIT_SLOT_ANY): ~0 not resolved or not
+ *                   that slot (back)
  *   JIT_REF_SFIELD  sget's and sput's slot's address, `idx` the field's index: 0 not resolved or not initialised (back)
  *   JIT_REF_FAST    a call the quick way's method, `idx` the invoke's pc, `want` its kind and registers: 0 the general way
  *   JIT_REF_INLINE  a call done in place, `idx` the invoke's pc, `want` its plan's hash, `use` which value: 0 the general way
  */
 enum { JIT_REF_FN, JIT_REF_STRING, JIT_REF_CLASS, JIT_REF_IFIELD, JIT_REF_SFIELD, JIT_REF_FAST, JIT_REF_INLINE, JIT_REF_KINDS };
 enum { USE_METHOD, USE_SLOT, USE_STATIC };
+/* JIT_REF_IFIELD's want for a field not resolved as the code was compiled: whichever slot it has, which the code reads from the table. */
+#define JIT_SLOT_ANY 0xFFFFFFFFu
 /* The runtime's functions the code calls: those of the interpreter's that do what the code does not, and the back ends' own. */
 enum {
     FN_INVOKE, FN_OP, FN_FAST, FN_DIV_INT, FN_REM_INT, FN_DIV_LONG, FN_REM_LONG, FN_REM_FLOAT, FN_REM_DOUBLE, FN_LONG_TO_FLOAT,
@@ -436,7 +439,7 @@ static int bind_ref(const mg_dvm_method *m, const mg_dvm_jit_ref *r, mg_addr *v)
         *v = ~(mg_addr)0;
         if (r->idx >= d->nfield) return BIND_NEVER;
         if (!fld) return BIND_LATER;
-        if ((fld->flags & DVM_ACC_STATIC) || fld->slot != r->want || fld->slot > 0xFFFF) return BIND_NEVER;
+        if ((fld->flags & DVM_ACC_STATIC) || (fld->slot != r->want && r->want != JIT_SLOT_ANY) || fld->slot > 0xFFFF) return BIND_NEVER;
         *v = fld->slot;
         return BIND_OK;
     }
@@ -455,6 +458,9 @@ static int bind_ref(const mg_dvm_method *m, const mg_dvm_jit_ref *r, mg_addr *v)
         if (!is_invoke(m, r->idx)) return BIND_NEVER;
         kind = fast_kind(m, r->idx, &ref, &desc);
         if (kind == 9) return BIND_LATER;
+        /* (Code made for a virtual call before its method was resolved calls a final one by its vtable slot all the same.) */
+        if (kind == DVM_FAST_DIRECT && (r->want >> 28 & 3u) == DVM_FAST_VIRTUAL && ref->vidx >= 0 && (desc | (u32)DVM_FAST_VIRTUAL << 28) == r->want)
+            kind = DVM_FAST_VIRTUAL;
         if ((desc | kind << 28) != r->want) return BIND_NEVER;
         *v = (mg_addr)ref;
         return BIND_OK;
@@ -546,35 +552,44 @@ static int lit8_op(u32 code)
 static void branch_to(emitter *e, u32 pc, u32 to, u8 cond) { fix(e, to <= pc ? FIX_BACK : FIX_CODE, to, cond); }
 
 /*
- * iget and iput of a field resolved by now (the loop ran in the interpreter first): the object checked for null and for
- * having the slot (an object the runtime keeps its fields for by name does not: the interpreter's slotless_field), each
- * failure an exit; then the slot itself, as the interpreter's field_slot finds it. The slot the check compares with is the
+ * iget and iput: the object checked for null and for having the slot (an object the runtime keeps its fields for by name
+ * does not: the interpreter's slotless_field), each failure an exit; then the slot itself, as the interpreter's field_slot
+ * finds it. Of a field resolved by now (the loop ran in the interpreter first) the slot the check compares with is the
  * table's (JIT_REF_IFIELD), the offset the code's own: where a later run's field is not resolved yet, or has another slot,
- * the entry is ~0 and the check hands the frame back.
+ * the entry is ~0 and the check hands the frame back. Of one not resolved yet -- a path the loop's turns in the interpreter
+ * did not take -- both are the table's (JIT_SLOT_ANY): ~0 until the interpreter, handed the frame there, has resolved it,
+ * and the loop stays whole. A static field named by an iget is the interpreter's to throw about: handed back.
  */
 static bool instance_field(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u32 a4, u32 b4, u32 idx)
 {
     mg_dvm_dex *d = m->cls->dex;
     mg_dvm_field *fld = idx < d->nfield ? d->fcache[idx] : NULL;
     bool store = op >= 0x59;
+    int type = k_field_type[op - (store ? 0x59 : 0x52)];
     u32 off;
-    if (!fld || (fld->flags & DVM_ACC_STATIC)) return false;
+    if (idx >= d->nfield || (fld && (fld->flags & DVM_ACC_STATIC))) return false;
+    if (!fld) {
+        emit_instance_field_any(e, pc, store, type, a4, b4, table_ref(e, JIT_REF_IFIELD, 0, idx, JIT_SLOT_ANY));
+        return true;
+    }
     off = (u32)MG_DVM_HEADER + fld->slot * (u32)sizeof(mg_jvalue);
     if (off + 4 >= 4096 || fld->slot > 0xFFFF) return false;
-    emit_instance_field(e, pc, store, k_field_type[op - (store ? 0x59 : 0x52)], a4, b4, table_ref(e, JIT_REF_IFIELD, 0, idx, fld->slot), off);
+    emit_instance_field(e, pc, store, type, a4, b4, table_ref(e, JIT_REF_IFIELD, 0, idx, fld->slot), off);
     return true;
 }
 
 /*
- * sget and sput of a field of a class initialised by now: its slot's address the table's (JIT_REF_SFIELD), 0 where a later
- * run's class is not initialised yet, and the code then hands the frame back, as the interpreter initialises it.
+ * sget and sput: the slot's address the table's (JIT_REF_SFIELD), 0 where the field is not resolved or its class not
+ * initialised yet -- by now, or in a later run -- and the code then hands the frame back, as the interpreter resolves and
+ * initialises it; the entry is had at a later entry into the code (mg_dvm_jit_rebind). An instance field named by an sget
+ * is the interpreter's to throw about: handed back.
  */
 static bool static_field(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u32 aa, u32 idx)
 {
     mg_dvm_dex *d = m->cls->dex;
     mg_dvm_field *fld = idx < d->nfield ? d->fcache[idx] : NULL;
     bool store = op >= 0x67;
-    if (!fld || !(fld->flags & DVM_ACC_STATIC) || fld->cls->state != DVM_CS_INITIALIZED || !fld->cls->statics) return false;
+    if (idx >= d->nfield || (fld && !(fld->flags & DVM_ACC_STATIC))) return false;
     emit_static_field(e, pc, store, k_field_type[op - (store ? 0x67 : 0x60)], aa, table_ref(e, JIT_REF_SFIELD, 0, idx, 0));
     return true;
 }
@@ -630,13 +645,50 @@ static bool compile_switch(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u
  * of that kind). 1 back is an exception pending (out, thrown here); 3, a call it did not make, goes the general way
  * (emit_invoke: mg_dvm_jit_invoke). Not a call the flag no-fast-calls leaves out.
  */
+/*
+ * The kind of quick call an invoke's own opcode says, for a call whose method is not resolved yet, or is a static method
+ * of a class not initialised yet, as the code is compiled: the method then the table's (JIT_REF_FAST), 0 -- the general
+ * way, which resolves and initialises -- until it is had. 9 for a call fast_kind will never make quick (super) or one
+ * resolved to something else.
+ */
+static u32 late_kind(const mg_dvm_method *m, u32 pc, u32 *desc_out)
+{
+    const u16 *insns = m->insns;
+    mg_dvm_dex *d = m->cls->dex;
+    u16 w = insns[pc];
+    u32 op = w & 0xFF, idx = insns[pc + 1], count, desc;
+    bool range = op >= 0x74;
+    int ik = (int)(op - (range ? 0x74u : 0x6eu));
+    const mg_dvm_method *ref = idx < d->nmeth ? d->mcache[idx] : NULL;
+    static const u8 kinds[] = { DVM_FAST_VIRTUAL, 9, DVM_FAST_DIRECT, DVM_FAST_STATIC, DVM_FAST_INTERFACE };
+    u32 kind = (u32)ik < MG_COUNT(kinds) ? kinds[ik] : 9u;
+    if (idx >= d->nmeth || kind == 9) return 9;
+    if (ref && !(ik == DVM_INVOKE_STATIC && (ref->flags & DVM_ACC_STATIC) && ref->insns && ref->cls->state != DVM_CS_INITIALIZED)) return 9;
+    if (range) {
+        count = (u32)w >> 8;
+        desc = DVM_FAST_RANGE | (count << 16) | insns[pc + 2];
+    } else {
+        count = (u32)w >> 12;
+        desc = insns[pc + 2] | ((((u32)w >> 8) & 0xFu) << 16) | (count << 20);
+    }
+    if (count > (range ? 255u : 5u) || (kind != DVM_FAST_STATIC && !count)) return 9;
+    *desc_out = desc;
+    return kind;
+}
+
 static void fast_invoke(emitter *e, const mg_dvm_method *m, u32 pc)
 {
     const mg_dvm_method *ref = NULL;
     u32 desc = 0, kind;
     bool known;
-    if (!fast_calls() || (kind = fast_kind(m, pc, &ref, &desc)) == 9) {
+    if (!fast_calls()) {
         emit_invoke(e, pc);
+        return;
+    }
+    if ((kind = fast_kind(m, pc, &ref, &desc)) == 9) {
+        /* Not resolved yet, or its class not initialised yet: the quick way once it is (late_kind), the general way till then. */
+        if ((kind = late_kind(m, pc, &desc)) == 9) emit_invoke(e, pc);
+        else emit_fast_invoke(e, pc, table_ref(e, JIT_REF_FAST, 0, pc, desc | kind << 28), desc | kind << 28, kind == DVM_FAST_STATIC || kind == DVM_FAST_DIRECT);
         return;
     }
     /*
@@ -745,11 +797,11 @@ static bool compile_insn(emitter *e, const mg_dvm_method *m, u32 pc)
         emit_const_wide(e, aa, v);
         return true;
     }
-    case 0x1a: case 0x1b: {                                      /* const-string, /jumbo: one already made (interned, never freed) */
+    case 0x1a: case 0x1b: {                                      /* const-string, /jumbo: interned, never freed */
         mg_dvm_dex *d = m->cls->dex;
         u32 idx = op == 0x1a ? F(1) : F(1) | F(2) << 16;
-        mg_jobj *s = idx < d->nstr ? d->scache[idx] : NULL;
-        if (!s) return false;
+        if (idx >= d->nstr) return false;
+        /* (One not made yet is the table's 0 until the interpreter, handed the frame there, has made it: the loop stays whole.) */
         emit_const_object(e, pc, aa, table_ref(e, JIT_REF_STRING, 0, idx, 0));
         return true;
     }

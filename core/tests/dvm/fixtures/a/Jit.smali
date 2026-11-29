@@ -1159,3 +1159,56 @@
     :done
     return v0
 .end method
+
+# A loop whose first three turns do nothing, so that, compiled at its first jump back with the threshold at 1, what its later
+# turns meet was never met before: a string not made, a class not linked nor initialised (t.JitLate), its constructor, its
+# fields of three widths and an object's, its static fields, a static method and a virtual one -- each then the table's, not
+# had yet (mg_dvm_jit.c, "the table"), and the loop compiled whole all the same: the code hands the frame back or goes the
+# general way where an entry is not had, the interpreter resolves it, and the next entries into the code have it.
+.method public static lateNames(I)I
+    .registers 9
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    :loop
+    if-ge v1, p0, :done
+    const/4 v3, 0x3
+    if-lt v1, v3, :next
+    if-nez v2, :have
+    new-instance v2, Lt/JitLate;
+    invoke-direct {v2}, Lt/JitLate;-><init>()V
+    :have
+    const-string v3, "late string"
+    iput-object v3, v2, Lt/JitLate;->name:Ljava/lang/String;
+    iget-object v3, v2, Lt/JitLate;->name:Ljava/lang/String;
+    invoke-virtual {v3}, Ljava/lang/String;->length()I
+    move-result v3
+    add-int/2addr v0, v3
+    iget v3, v2, Lt/JitLate;->count:I
+    add-int/lit8 v3, v3, 0x1
+    iput v3, v2, Lt/JitLate;->count:I
+    add-int/2addr v0, v3
+    iget-byte v3, v2, Lt/JitLate;->little:B
+    add-int/lit8 v3, v3, 0x3
+    iput-byte v3, v2, Lt/JitLate;->little:B
+    iget-byte v3, v2, Lt/JitLate;->little:B
+    add-int/2addr v0, v3
+    sget-wide v4, Lt/JitLate;->sum:J
+    int-to-long v6, v1
+    add-long/2addr v4, v6
+    sput-wide v4, Lt/JitLate;->sum:J
+    sget v3, Lt/JitLate;->base:I
+    add-int/2addr v0, v3
+    sput v1, Lt/JitLate;->last:I
+    invoke-static {v1}, Lt/JitLate;->twice(I)I
+    move-result v3
+    add-int/2addr v0, v3
+    invoke-virtual {v2, v1}, Lt/JitLate;->plus(I)I
+    move-result v3
+    add-int/2addr v0, v3
+    :next
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    return v0
+.end method

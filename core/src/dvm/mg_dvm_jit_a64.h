@@ -481,6 +481,23 @@ static void emit_instance_field(emitter *e, u32 pc, bool store, int type, u32 vr
     field_value(e, store, type, vr, off);
 }
 
+/*
+ * iget and iput of a field not resolved as the code was compiled: its slot the table's entry `k` (~0 until it is had: the
+ * check fails and the frame is handed back), the field at the object + its slot * 8 + the header.
+ */
+static void emit_instance_field_any(emitter *e, u32 pc, bool store, int type, u32 vr, u32 vo, u32 k)
+{
+    ldr_vx(e, X0, vo);
+    fix(e, FIX_EXIT, pc, C_CBZ_X(X0));
+    ldr_x(e, X1, X0, (u32)offsetof(mg_dvm_obj, cls));
+    ldr_w(e, X1, X1, (u32)offsetof(mg_dvm_class, nslots));
+    load_ref(e, X2, k);
+    cmp_r(e, true, X2, X1);
+    fix(e, FIX_EXIT, pc, C_HS);
+    ins(e, 0x8B000000u | (u32)X2 << 16 | 3u << 10 | (u32)X0 << 5 | (u32)X0);   /* add x0, x0, x2, lsl #3 */
+    field_value(e, store, type, vr, (u32)MG_DVM_HEADER);
+}
+
 /* sget and sput: the slot's address the table's entry `k`, 0 where its class is not initialised yet (the frame handed back at `pc`). */
 static void emit_static_field(emitter *e, u32 pc, bool store, int type, u32 vr, u32 k)
 {
