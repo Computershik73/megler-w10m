@@ -166,9 +166,11 @@ before the code is made executable:
   island writable for the while. What no walk saw -- code outside the
   sections, code written into memory of the app's own -- reads the slots as
   the file has them, and on Windows, whose `%fs` has base 0 for a 64-bit
-  thread (`%gs` for WOW64's 32-bit one), `mov %fs:0x28, %rax` faults at 0x28:
-  the fault handler rewrites that instruction where it is, as the walk would
-  have, and the thread runs it again (`mg_patch_tp_fault`).
+  thread, `mov %fs:0x28, %rax` faults at 0x28: the fault handler rewrites
+  that instruction where it is, as the walk would have, and the thread runs
+  it again (`mg_patch_tp_fault`). x86's `mov %gs:0x14, %eax` does not fault
+  under WOW64 (its `%gs` has a base of its own there) and reads what is
+  there: on x86 only the walks answer it.
 - **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` becomes
   `ldr xN, [x18, #0x1480+8*slot]` (x18 is the TEB, and Android's compilers
   leave it alone since Android 10 -- not Android 9's: below, "ARM64's system

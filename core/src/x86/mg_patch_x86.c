@@ -110,12 +110,13 @@
  *
  * And what no walk saw -- code outside the sections, code an app writes into memory of its own, a page unpacked and run
  * without being made executable again -- reads the thread pointer's slots as the file has them: on Windows, whose %fs
- * has base 0 for a 64-bit thread (and %gs for WOW64's 32-bit one), `mov %fs:0x28, %rax` faults at address 0x28. That
- * fault is answered here (mg_patch_tp_fault, from mg_core.c's handler): an instruction of the app's code with the
- * segment's prefix and the absolute address of one of the two slots is rewritten where it is, as the walk would have
- * done, and run again. Its displacement is written before its prefix, under a lock: a thread that runs it meanwhile
- * faults (at the slot's place in the segment of base 0), finds it done once it has the lock, and runs it again. (Under
- * the tests' Linux %fs is glibc's, and such a read gives glibc's words without a fault.)
+ * has base 0 for a 64-bit thread, `mov %fs:0x28, %rax` faults at address 0x28. That fault is answered here
+ * (mg_patch_tp_fault, from mg_core.c's handler): an instruction of the app's code with the segment's prefix and the
+ * absolute address of one of the two slots is rewritten where it is, as the walk would have done, and run again. Its
+ * displacement is written before its prefix, under a lock: a thread that runs it meanwhile faults (at the slot's place in
+ * the segment of base 0), finds it done once it has the lock, and runs it again. x86's `mov %gs:0x14, %eax` does not
+ * fault under WOW64, whose %gs has a base of its own for 32-bit code, and reads what is there: on x86 only the walks
+ * answer it. (Nor does a read of %fs under the tests' Linux, where it is glibc's.)
  */
 #include "../mg_core.h"
 #include "../bionic/mg_bionic.h"
@@ -1220,10 +1221,15 @@ bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
         lib->stats.tp_reads++;
         lib->stats.tp_late++;
     }
-    if (mg_atomic_add(&said, 1) <= 8)
+    if (mg_atomic_add(&said, 1) > 8) {
+    } else if (lib) {
         mg_info("ld: %s+0x%x: a read of the thread pointer's %s that no walk saw (code outside the library's sections, or written as it "
-                "runs) faulted at 0x%x: rewritten where it is, and run again", lib ? lib->name : "the app's memory",
-                (unsigned)(lib ? p - lib->base : (mg_addr)p), at == 0 ? "own address" : "stack guard", (unsigned)address);
+                "runs) faulted at 0x%x: rewritten where it is, and run again", lib->name, (unsigned)(p - lib->base),
+                at == 0 ? "own address" : "stack guard", (unsigned)address);
+    } else {
+        mg_info("ld: %p, memory of the app's: a read of the thread pointer's %s in code it wrote there faulted at 0x%x: rewritten where "
+                "it is, and run again", (void *)p, at == 0 ? "own address" : "stack guard", (unsigned)address);
+    }
     mg_lock_release(&g_late_lock);
     return true;
 }

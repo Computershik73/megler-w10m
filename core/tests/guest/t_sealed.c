@@ -10,7 +10,8 @@
  * at load would take for a system call and two reads of the slots (decoys), which must be left as the file has them.
  *
  * And a read of the stack guard in code written into anonymous memory of the library's own (t_sealed_written), which no
- * walk sees: on Windows it faults at the slot's offset and is rewritten there (mg_patch_tp_fault).
+ * walk sees: on Windows x64 it faults at the slot's offset and is rewritten there (mg_patch_tp_fault). (x86's under WOW64
+ * reads what is at its %gs, which has a base of its own there, without a fault: the tests call it on x64 alone.)
  *
  * Built for x86_64 and x86 alone (tools/build-guest.sh), without a stack protector: its own C code reads no slot.
  */
@@ -60,12 +61,13 @@ __asm__(".set t_seed, 1\n"
         "T_ENC 0xb8\n T_ENC 39\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0x0f\n T_ENC 0x05\n T_ENC 0xc3\n"
         "T_ZEROS 984\n"
 #else
-        /* AT_GUARD: mov %gs:0x14, %eax; ret */
-        "T_ENC 0x65\n T_ENC 0xa1\n T_ENC 0x14\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0xc3\n"
-        "T_ZEROS 9\n"
-        /* AT_SELF: mov %gs:0, %eax; ret */
-        "T_ENC 0x65\n T_ENC 0xa1\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0xc3\n"
-        "T_ZEROS 9\n"
+        /* AT_GUARD: mov %gs:0x14, %eax; ret; nop -- an even length, so that the zeros after it are add %al, (%eax) each and
+           the walk takes the next function's first byte as one (an odd zero took it as a ModRM's: `add %ah, -0x5f(%ebp)`) */
+        "T_ENC 0x65\n T_ENC 0xa1\n T_ENC 0x14\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0xc3\n T_ENC 0x90\n"
+        "T_ZEROS 8\n"
+        /* AT_SELF: mov %gs:0, %eax; ret; nop */
+        "T_ENC 0x65\n T_ENC 0xa1\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0xc3\n T_ENC 0x90\n"
+        "T_ZEROS 8\n"
         /* AT_PID: mov $20, %eax; int $0x80; ret */
         "T_ENC 0xb8\n T_ENC 20\n T_ENC 0\n T_ENC 0\n T_ENC 0\n T_ENC 0xcd\n T_ENC 0x80\n T_ENC 0xc3\n"
         "T_ZEROS 984\n"

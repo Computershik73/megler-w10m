@@ -7680,8 +7680,9 @@ static void test_unresolved_imports(void)
  * does its game's: its two enciphered pages left as the file has them when it is loaded -- no site read out of their
  * noise, the decoys there whole -- and walked once the library has deciphered them in place and made them executable
  * again, so that the stack guard, the thread pointer and getpid by number come out as Android gives them. And a read of
- * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows (mg_patch_tp_fault);
- * on Linux %fs is glibc's and it reads glibc's word without a fault, so that part runs on Windows alone.
+ * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows x64
+ * (mg_patch_tp_fault); on Linux %fs is glibc's and under WOW64 x86's %gs has a base of its own, and it reads either without
+ * a fault, so that part runs on Windows x64 alone.
  */
 static void test_unpacked_code(const char *libdir)
 {
@@ -7721,12 +7722,13 @@ static void test_unpacked_code(const char *libdir)
     CHECK(FN(lib, long (*)(void), "t_sealed_guard")() == (long)tp[5]);
     CHECK(FN(lib, void *(*)(void), "t_sealed_self")() == (void *)tp);
     CHECK_INT(FN(lib, int (*)(void), "t_sealed_pid")(), FN(lib, int (*)(void), "t_sealed_libc_pid")());
-#if MG_HOST_WINDOWS
+#if MG_HOST_WINDOWS && MG_ARCH_X86_64
     CHECK_INT(FN(lib, int (*)(long *), "t_sealed_written")(out), 0);
     CHECK(out[0] == (long)tp[5] && out[1] == (long)tp[5]);
 #else
     (void)out;
-    say("  (the stack guard's read written into anonymous memory is Windows' alone: %%fs is glibc's here)");
+    say("  (the stack guard's read written into anonymous memory is Windows x64's alone: it reads glibc's %%fs on Linux, and"
+        " WOW64's %%gs on x86, without a fault)");
 #endif
 }
 #endif
