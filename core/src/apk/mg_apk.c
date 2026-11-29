@@ -654,7 +654,7 @@ typedef struct lib_walk {
     int count;
 } lib_walk;
 
-enum { L_UNITY, L_UE4, L_COCOS, L_GODOT, L_SDL, L_MAIN, L_GDX, L_FLUTTER, L_MONO, L_IL2CPP, L_DEXPROTECTOR, L_VULKAN_ONLY, L_PAIRIP };
+enum { L_UNITY, L_UE4, L_COCOS, L_GODOT, L_SDL, L_MAIN, L_GDX, L_FLUTTER, L_MONO, L_IL2CPP, L_DEXPROTECTOR, L_VULKAN_ONLY, L_PAIRIP, L_FIREBASE };
 
 static void lib_seen(const mg_zip_entry *e, void *user)
 {
@@ -675,6 +675,8 @@ static void lib_seen(const mg_zip_entry *e, void *user)
     if (!strcmp(name, "libflutter.so")) w->has[L_FLUTTER] = true;
     if (!strcmp(name, "libdexprotector.so")) w->has[L_DEXPROTECTOR] = true;
     if (!strcmp(name, "libpairipcore.so")) w->has[L_PAIRIP] = true;
+    /* Firebase's C++ SDK, libFirebaseCppApp-<version>.so (libFirebaseCppApp-7_0_2.so, -9_1_0.so), as its Unity package ships it. */
+    if (!strncmp(name, "libFirebaseCppApp", 17)) w->has[L_FIREBASE] = true;
 }
 
 static void abi_seen(const mg_zip_entry *e, void *user)
@@ -964,7 +966,19 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         for (k = 0; k < nzips; k++) mg_zip_each(zips[k], prefix, lib_seen, &w);
     }
 
-    if (w.has[L_UNITY]) strcpy(info->engine, "unity");
+    /*
+     * A Unity game that carries Firebase's C++ SDK, with bytecode and an activity of its own, is a Java app's. Firebase's
+     * C++ App asks Firebase's own Java (FirebaseApp, its options, its components, in the app's DEX) for everything, and the
+     * Unity driver runs none of the app's Java: Temple Run 2 1.99.0 under qemu loaded libFirebaseCppApp-9_1_0.so there,
+     * was told no Firebase options, and Firebase's C# threw "Firebase app creation failed" into the game's own Awake, after
+     * which the game loaded nothing more. In the Java driver the game's own UnityPlayer starts the engine as on Android,
+     * Firebase's Java starts with it ("FirebaseApp initialization successful"), and the game loads on. Other Unity games
+     * keep the Unity driver.
+     */
+    if (w.has[L_UNITY] && w.has[L_FIREBASE] && info->activity[0] && mg_zip_find(zips[0], "classes.dex")) {
+        strcpy(info->engine, "java");
+        mg_info("apk: %s is a Unity game with Firebase's C++ SDK: the Java driver runs it (its own UnityPlayer, and Firebase's Java)", info->package);
+    } else if (w.has[L_UNITY]) strcpy(info->engine, "unity");
     else if (w.has[L_UE4]) strcpy(info->engine, "unreal");
     else if (w.has[L_GODOT]) strcpy(info->engine, "godot");
     /*
@@ -1094,6 +1108,8 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     if (w.has[L_MONO] && mg_core_arm_state() < 0) note(info, "Unity with Mono: its JIT writes ARM-mode code at run time, which this phone does not keep running.");
     if (!strcmp(info->engine, "unity"))
         note(info, "The Unity driver is new and unfinished: the engine and the game's code start, and no Unity game has been seen to draw on a phone yet.");
+    if (w.has[L_UNITY] && !strcmp(info->engine, "java"))
+        note(info, "A Unity game with Firebase: it runs as a Java app, the game's own Unity player starting the engine, because Firebase needs its Java part, which the Unity driver does not run.");
     if (w.has[L_FLUTTER] && !strcmp(info->engine, "java"))
         note(info, "Built with Flutter: its engine runs inside the Java app and draws with OpenGL ES (there is no Vulkan here). Flutter apps are new here.");
     if (w.has[L_GDX] && !strcmp(info->engine, "java"))

@@ -67,11 +67,13 @@ void mg_tests_malloc_bench(int ms, int max_threads);
 void mg_dvm_tests_bench(const char *fixtures, const char *android_root, int ms);
 
 /*
- * Runs an APK for `milliseconds` with a stand-in for OpenGL ES, touches it and
- * presses Back, printing what happened. Only where guest code can run
+ * Runs an APK for `milliseconds` with a stand-in for OpenGL ES (`gl`: NULL the one that records, "drawing" or
+ * "complete" the one that draws), touches it and presses Back, printing what happened. Only where guest code can run
  * (MG_GUEST_CODE); megler_init first. Returns 0 if the app started and ended cleanly.
  */
-int mg_tests_smoke_run(const char *apk, int milliseconds);
+int mg_tests_smoke_run(const char *apk, int milliseconds, const char *gl);
+/* unity-test.apk (tools/build-guest.sh) through the Unity driver, checked: 0 when every check passed (mg_tests_app.inc). megler_init first. */
+int mg_tests_unity_run(const char *apk);
 
 /*
  * Starts one of the Java test apps (`which`: "hello" or "demos") through

@@ -8090,6 +8090,20 @@ public class Main extends Activity {
             detail = "byName=" + byName + " byClass=" + byClass + " thrown=" + thrown;
             return c.isInstance(byName) && byName == byClass && "android.app.StatsManager$StatsUnavailableException".equals(thrown);
         });
+        step("hidden-interface-types", () -> {
+            // A class's methods listed by reflection, one of which returns the activity manager's hidden interface
+            // (ActivityManager.getService, hidden: by reflection), as Unity's ReflectionHelper.getMethodID lists a class's: the
+            // interface was a compile-time declaration only, and the listing threw NoClassDefFoundError: android/app/IActivityManager
+            // (Temple Run 2 in the Java driver). It is a type, an IInterface, and an app not of the platform's own is given no
+            // service of it.
+            java.lang.reflect.Method service = null;
+            for (java.lang.reflect.Method m : android.app.ActivityManager.class.getDeclaredMethods())
+                if (m.getName().equals("getService") && m.getParameterTypes().length == 0) service = m;
+            Class<?> iface = Class.forName("android.app.IActivityManager");
+            Object got = service != null ? service.invoke(null) : "no getService";
+            detail = "type=" + (service != null ? service.getReturnType().getName() : null) + " got=" + got;
+            return service != null && service.getReturnType() == iface && iface.isInterface() && android.os.IInterface.class.isAssignableFrom(iface) && got == null;
+        });
         step("credential-manager", () -> {
             // Android 14's Credential Manager with no credential provider, as a sign-in screen asks it (an API 34 class: by
             // reflection): getCredential answers on the executor given that there is no credential -- the type AndroidX turns into
