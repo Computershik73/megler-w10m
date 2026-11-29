@@ -63,6 +63,8 @@
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
+/* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
+static bool g_package_selftest;
 static void *g_sink_user;
 
 static void say(const char *fmt, ...)
@@ -5099,29 +5101,57 @@ static void test_libc_odds(void)
         CHECK(storage && !strcmp(storage, "/storage") && assets && !strcmp(assets, "/system/app") && data && !strcmp(data, "/data"));
         CHECK(env && env("ASEC_MOUNTPOINT") && env("ANDROID_BOOTLOGO") && env("ANDROID_ROOT") && env("EXTERNAL_STORAGE") && !env("BOOTCLASSPATH"));
     }
-    /* bionic's exec family, all of it there and failing with ENOSYS, no program being started here: WhatsApp's libessential.so
-       imports execle, which was not provided (0.1.0.734). */
+    /*
+     * bionic's exec family, all of it there (WhatsApp's libessential.so imports execle, which was not provided in 0.1.0.734),
+     * and what each says of a program that is not here -- /system/bin/sh, as there is no /system/bin -- ENOENT, the caller
+     * going on; fexecve of no descriptor EBADF. (A program that is there is exec'd: t_fork_exec, in a fork's child.)
+     */
     {
-        static const char *const execs[] = { "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "fexecve" };
+        typedef int (*execl_fn)(const char *, const char *, ...);
+        typedef int (*execv_fn)(const char *, char *const *);
+        typedef int (*execve_fn)(const char *, char *const *, char *const *);
+        typedef int (*fexecve_fn)(int, char *const *, char *const *);
+        char *argv[] = { (char *)"sh", (char *)"-c", (char *)"true", NULL }, *envp[] = { (char *)"A=1", NULL };
+        execl_fn l;
+        execv_fn v;
+        execve_fn ve;
+        fexecve_fn fe;
         size_t k;
-        for (k = 0; k < MG_COUNT(execs); k++) {
-            typedef int (*exec_fn)(void);
-            exec_fn f = (exec_fn)mg_bionic_find(execs[k]);
-            CHECK(f != NULL);
-            if (!f) continue;
+        static const char *const lists[] = { "execl", "execlp" }, *const vecs[] = { "execv", "execvp" }, *const vecenvs[] = { "execve", "execvpe" };
+        for (k = 0; k < 2; k++) {
+            const char *path = k ? "sh" : "/system/bin/sh";
+            l = (execl_fn)mg_bionic_find(lists[k]);
+            v = (execv_fn)mg_bionic_find(vecs[k]);
+            ve = (execve_fn)mg_bionic_find(vecenvs[k]);
+            CHECK(l && v && ve);
+            if (!l || !v || !ve) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f() == -1 && *mg_errno_ptr() == GE_NOSYS);
+            CHECK(l(path, "sh", "-c", "true", (char *)NULL) == -1 && *mg_errno_ptr() == GE_NOENT);
+            *mg_errno_ptr() = 0;
+            CHECK(v(path, argv) == -1 && *mg_errno_ptr() == GE_NOENT);
+            *mg_errno_ptr() = 0;
+            CHECK(ve(path, argv, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
         }
-        /* posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid: Chrome's crashpad imports them. */
+        l = (execl_fn)mg_bionic_find("execle");
+        CHECK(l != NULL);
+        *mg_errno_ptr() = 0;
+        if (l) CHECK(l("/system/bin/sh", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
+        fe = (fexecve_fn)mg_bionic_find("fexecve");
+        CHECK(fe != NULL);
+        *mg_errno_ptr() = 0;
+        if (fe) CHECK(fe(-1, argv, envp) == -1 && *mg_errno_ptr() == GE_BADF);
+        /*
+         * posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid (Chrome's crashpad
+         * imports them): a program that is not here is ENOENT, said before any fork.
+         */
         for (k = 0; k < 2; k++) {
             typedef int (*spawn_fn)(int *, const char *, const void *, const void *, char *const *, char *const *);
             spawn_fn f = (spawn_fn)mg_bionic_find(k ? "posix_spawnp" : "posix_spawn");
-            char *argv[] = { (char *)"sh", NULL };
             int pid = 12345;
             CHECK(f != NULL);
             if (!f) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, argv + 1) == GE_NOSYS && pid == 12345 && *mg_errno_ptr() == 0);
+            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
         }
     }
     /*
@@ -7530,7 +7560,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
      */
     {
         static bool forked_once;
-        if (megler_package_dir()[0]) {
+        if (g_package_selftest) {
             say("  (fork is not tried in a package's Self-test)");
         } else if (!forked_once) {
             int r;
@@ -10581,7 +10611,7 @@ static void test_host_fork(void)
     u32 host_id = 0;
     char why[200];
     int r, st = -1;
-    if (megler_package_dir()[0]) {
+    if (g_package_selftest) {
         say("(the host's copy of the process is not tried in a package's Self-test)");
         return;
     }
@@ -10616,6 +10646,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 {
     bool can_run;
     g_checks = g_failed = 0;
+    g_package_selftest = sink != NULL;
 #if MG_GUEST_CODE
     g_tests_libdir = libdir;
 #endif
