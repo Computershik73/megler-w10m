@@ -590,6 +590,11 @@ static bool static_field(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u32
     mg_dvm_field *fld = idx < d->nfield ? d->fcache[idx] : NULL;
     bool store = op >= 0x67;
     if (idx >= d->nfield || (fld && !(fld->flags & DVM_ACC_STATIC))) return false;
+    /*
+     * (A field of a class being initialised -- its <clinit>'s loop, or what that calls -- is had only once the initialiser
+     * has returned: until then the code would hand the frame back at it every turn. Handed back here, as before.)
+     */
+    if (fld && fld->cls->state == DVM_CS_INITIALIZING) return false;
     emit_static_field(e, pc, store, k_field_type[op - (store ? 0x67 : 0x60)], aa, table_ref(e, JIT_REF_SFIELD, 0, idx, 0));
     return true;
 }
@@ -1450,13 +1455,20 @@ bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img)
     c->refs = img->refs;
     c->nrefs = (u16)img->nrefs;
     for (i = 0; i < img->nrefs; i++) {
-        int r = bind_ref(m, &img->refs[i], &c->table[i]);
-        if (r == BIND_NEVER && img->refs[i].kind == JIT_REF_FN) {
+        const mg_dvm_jit_ref *r = &img->refs[i];
+        int b = bind_ref(m, r, &c->table[i]);
+        /*
+         * Refused: a function this back end has not got; and, for now, a static field of a class being initialised, which
+         * the code would hand the frame back at every turn until the initialiser returns (taken later, or compiled).
+         */
+        if ((b == BIND_NEVER && r->kind == JIT_REF_FN) ||
+            (b == BIND_LATER && r->kind == JIT_REF_SFIELD && r->idx < m->cls->dex->nfield && m->cls->dex->fcache[r->idx] &&
+             m->cls->dex->fcache[r->idx]->cls->state == DVM_CS_INITIALIZING)) {
             free(c->table);
             free(c);
             return false;
         }
-        c->unbound += r == BIND_LATER;
+        c->unbound += b == BIND_LATER;
     }
     c->size = img->size;
     c->in_place = img->in_place;
