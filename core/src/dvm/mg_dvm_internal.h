@@ -944,6 +944,13 @@ static inline int mg_dvm_jit_run(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_jit_c
     }
     return r ? 2 : 1;
 }
+/*
+ * What a call of a method counts toward its threshold, where a jump back counts 1 (mg_dvm_jit_back, `pc` 0: a call's start,
+ * or the rare jump back to a method's first instruction). perf-1129 found most of what starts interpret to be methods
+ * without loops on their way to the threshold by calls -- BufferedInputStream.read at 491 of 1000, View.drawFromParent at
+ * 493, Choreographer.doFrame at 930 -- so a method is compiled after 250 calls, as many jumps back as before.
+ */
+#define DVM_JIT_CALL_WEIGHT 4u
 static inline int mg_dvm_jit_back(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_method *m, mg_dvm_reg *regs, u32 pc, u32 *next, mg_jvalue *res)
 {
     mg_dvm_jit_code *c = m->jit;
@@ -955,7 +962,7 @@ static inline int mg_dvm_jit_back(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_meth
         /* (Code an earlier run compiled, in the JIT's caches, is taken at once: 4.) */
         const u8 state = m->jit_state;
         if (!g_dvm_jit_threshold || state == 1 || state == 2) return 0;
-        if (state != 4 && ++m->jit_backs < g_dvm_jit_threshold) return 0;
+        if (state != 4 && (m->jit_backs = (u16)(m->jit_backs + (pc ? 1u : DVM_JIT_CALL_WEIGHT))) < g_dvm_jit_threshold) return 0;
     }
     return mg_dvm_jit_enter(t, f, m, regs, pc, next, res);
 }
