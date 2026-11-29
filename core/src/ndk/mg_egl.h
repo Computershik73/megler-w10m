@@ -219,6 +219,25 @@ size_t mg_gltex_etc_halve(u32 format, const u8 *in, u32 w, u32 h, u8 *out);
 /* Back to nothing known (tests): the functions it calls, the formats this OpenGL has, what was counted, the textures held, this thread's bindings. */
 void mg_gltex_reset(void);
 
+/*
+ * mg_astc.c: ASTC's LDR profile. One block (sixteen bytes) of a bw x bh footprint decoded into RGBA8, rows of bw pixels, top
+ * first (`srgb` for the sRGB formats' endpoints); false where it is an error block of the profile, decoded as magenta.
+ */
+bool mg_astc_block(const u8 block[16], u32 bw, u32 bh, bool srgb, u8 *rgba);
+/* The footprint of an ASTC format (GL_COMPRESSED_RGBA_ASTC_4x4_KHR to 12x12, 0x93B0 to 0x93BD, and their sRGB twins, 0x93D0 to 0x93DD); false for another. */
+bool mg_astc_footprint(u32 internal, u32 *bw, u32 *bh);
+/* The bytes of a w x h level of an ASTC format (0 for another format). */
+size_t mg_astc_size(u32 internal, u32 w, u32 h);
+/* A w x h level of an ASTC format decoded into RGBA8 rows `stride` bytes apart; false where any of its blocks was an error block. */
+bool mg_astc_image(u32 internal, const u8 *data, u32 w, u32 h, u8 *rgba, size_t stride);
+/*
+ * For the tests: five trits from the eight bits of a group of an integer sequence, three quints from seven; and a value of
+ * a range of `levels` unquantized as a weight (0 to 64) or a colour (0 to 255), 0xFFFFFFFF for a range ASTC has not.
+ */
+void mg_astc_unpack_trits(u32 t, u32 out[5]);
+void mg_astc_unpack_quints(u32 q, u32 out[3]);
+u32 mg_astc_unquant(bool weight, u32 levels, u32 v);
+
 #ifdef __cplusplus
 }
 #endif

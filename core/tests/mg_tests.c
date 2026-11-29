@@ -1528,6 +1528,133 @@ static void test_textures_pressed(void)
     free(px);
 }
 
+/* ASTC blocks made for the tests: a void extent of one colour (0x1234, 0xABCD, 0xFF00, 0x8000), and luminance (astc_luminance). */
+static const u8 k_astc_void[16] = { 0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x34, 0x12, 0xCD, 0xAB, 0x00, 0xFF, 0x00, 0x80 };
+
+static void astc_put(u8 *block, u32 pos, u32 n, u32 v)
+{
+    u32 i;
+    for (i = 0; i < n; i++)
+        if (v >> i & 1) block[(pos + i) >> 3] |= (u8)(1u << ((pos + i) & 7));
+}
+
+/*
+ * Luminance, direct (colour endpoint mode 0), one partition: block mode 0x42 (a grid of 4x4 weights of 2 bits, one plane),
+ * endpoints 0x20 and 0xE0 at bits 17 and 25 (two values have 79 bits: 8 each), the weights from bit 127 down, weight i the
+ * i-th pixel's, 0, 1, 2, 3 in turn: unquantized 0, 21, 43, 64.
+ */
+static void astc_luminance(u8 block[16])
+{
+    u32 i, k;
+    memset(block, 0, 16);
+    astc_put(block, 0, 11, 0x42);
+    astc_put(block, 17, 8, 0x20);
+    astc_put(block, 25, 8, 0xE0);
+    for (i = 0; i < 16; i++)
+        for (k = 0; k < 2; k++)
+            if ((i & 3) >> k & 1) block[(127 - (2 * i + k)) >> 3] |= (u8)(1u << ((127 - (2 * i + k)) & 7));
+}
+
+/*
+ * ASTC's LDR profile decoded (mg_astc.c). The integer sequences: each of the 256 codes of five trits gives trits of 0 to 2
+ * and each of the 128 of three quints quints of 0 to 4, and every group of five trits (243) and of three quints (125) comes
+ * from one of them. Unquantization: every range's values are all different, from 0 to 255 for a colour and 0 to 64 for a
+ * weight, none more than three from where an even spread would put it, and the specification's own orders for the weights
+ * of 12, 20 and 24 values and the colours of 12. Blocks made here: a void extent of one colour, whatever the footprint; an
+ * HDR one and a reserved block mode, magenta; luminance with endpoints of 8 bits and sixteen weights of 2 bits, a weight to
+ * a pixel, each pixel the 16-bit mix of the endpoints its weight gives, linear and sRGB.
+ */
+static void test_astc(void)
+{
+    static const u8 k_weights12[12] = { 0, 64, 17, 47, 5, 59, 23, 41, 11, 53, 28, 36 };
+    static const u8 k_weights20[20] = { 0, 64, 16, 48, 3, 61, 19, 45, 6, 58, 23, 41, 9, 55, 26, 38, 13, 51, 29, 35 };
+    static const u8 k_weights24[24] = { 0, 64, 8, 56, 16, 48, 24, 40, 2, 62, 11, 53, 19, 45, 27, 37, 5, 59, 13, 51, 22, 42, 30, 34 };
+    static const u8 k_colours12[12] = { 0, 255, 69, 186, 23, 232, 92, 163, 46, 209, 116, 139 };
+    static const u16 k_ranges[] = { 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 256 };
+    const u8 *k_void = k_astc_void;
+    u8 lum[16], blocks[16], px[144 * 4], seen[256];
+    u32 out[5], t, k, n, r;
+    int i, ok;
+    say("textures: ASTC decoded");
+
+    /* Trits and quints: every group comes from some code, and no code gives a digit out of range. */
+    memset(seen, 0, sizeof(seen));
+    for (t = 0, ok = 1; t < 256; t++) {
+        mg_astc_unpack_trits(t, out);
+        for (k = 5, n = 0; k-- > 0;) {
+            if (out[k] > 2) ok = 0;
+            n = n * 3 + (out[k] > 2 ? 0 : out[k]);
+        }
+        seen[n] = 1;
+    }
+    for (t = 0, n = 0; t < 243; t++) n += seen[t];
+    CHECK(ok && n == 243);
+    memset(seen, 0, sizeof(seen));
+    for (t = 0, ok = 1; t < 128; t++) {
+        mg_astc_unpack_quints(t, out);
+        for (k = 3, n = 0; k-- > 0;) {
+            if (out[k] > 4) ok = 0;
+            n = n * 5 + (out[k] > 4 ? 0 : out[k]);
+        }
+        seen[n] = 1;
+    }
+    for (t = 0, n = 0; t < 125; t++) n += seen[t];
+    CHECK(ok && n == 125);
+
+    /* Unquantization: each range spread over 0 to 255 or 0 to 64, and the specification's orders where it gives them. */
+    for (r = 0; r < MG_COUNT(k_ranges); r++) {
+        u32 levels = k_ranges[r], kind;
+        for (kind = 0; kind < 2; kind++) {
+            u32 top = kind ? 64 : 255, vals[256], a, b;
+            if ((kind && levels > 32) || (!kind && levels < 6)) continue;
+            for (a = 0; a < levels; a++) vals[a] = mg_astc_unquant(kind == 1, levels, a);
+            for (a = 1; a < levels; a++)            /* (sorted, a few hundred values) */
+                for (b = a; b > 0 && vals[b - 1] > vals[b]; b--) {
+                    u32 s = vals[b];
+                    vals[b] = vals[b - 1];
+                    vals[b - 1] = s;
+                }
+            for (a = 1, ok = vals[0] == 0 && vals[levels - 1] == top; a < levels; a++) {
+                double step = (double)top / (levels - 1), gap = (double)vals[a] - vals[a - 1];
+                if (vals[a] == vals[a - 1] || fabs(gap - step) > 3.0) ok = 0;
+            }
+            if (!ok) say("  ASTC: the %s range of %u values is not spread evenly", kind ? "weight" : "colour", levels);
+            CHECK(ok);
+        }
+    }
+    for (i = 0, ok = 1; i < 24; i++) {
+        if (i < 12 && mg_astc_unquant(true, 12, (u32)i) != k_weights12[i]) ok = 0;
+        if (i < 20 && mg_astc_unquant(true, 20, (u32)i) != k_weights20[i]) ok = 0;
+        if (mg_astc_unquant(true, 24, (u32)i) != k_weights24[i]) ok = 0;
+        if (i < 12 && mg_astc_unquant(false, 12, (u32)i) != k_colours12[i]) ok = 0;
+    }
+    CHECK(ok);
+
+    /* A void extent: one colour, the top bytes of its 16-bit channels, in a footprint of 4x4 and of 12x12. */
+    CHECK(mg_astc_block(k_void, 4, 4, false, px) && px[0] == 0x12 && px[1] == 0xAB && px[2] == 0xFF && px[3] == 0x80 && !memcmp(px, px + 15 * 4, 4));
+    CHECK(mg_astc_block(k_void, 12, 12, false, px) && px[143 * 4] == 0x12 && px[143 * 4 + 1] == 0xAB && px[143 * 4 + 3] == 0x80);
+    /* An HDR void extent, and an all-zero block (a reserved block mode): magenta. */
+    memcpy(blocks, k_void, 16);
+    blocks[1] |= 0x02;
+    CHECK(!mg_astc_block(blocks, 4, 4, false, px) && px[0] == 255 && px[1] == 0 && px[2] == 255 && px[3] == 255);
+    memset(blocks, 0, 16);
+    CHECK(!mg_astc_block(blocks, 6, 6, false, px) && px[0] == 255 && px[1] == 0 && px[35 * 4 + 2] == 255);
+
+    /* Luminance: each pixel between 0x20 and 0xE0 by its weight, in 16 bits (an sRGB format's endpoints are c << 8 | 0x80). */
+    astc_luminance(lum);
+    for (k = 0; k < 2; k++) {
+        CHECK(mg_astc_block(lum, 4, 4, k == 1, px));
+        for (i = 0, ok = 1; i < 16; i++) {
+            static const u32 k_w[4] = { 0, 21, 43, 64 };
+            u32 w = k_w[i & 3], l0 = k ? 0x20u << 8 | 0x80 : 0x20u * 257, l1 = k ? 0xE0u << 8 | 0x80 : 0xE0u * 257;
+            u32 l = ((l0 * (64 - w) + l1 * w + 32) >> 6) >> 8;
+            if (px[i * 4] != l || px[i * 4 + 1] != l || px[i * 4 + 2] != l || px[i * 4 + 3] != 255) ok = 0;
+        }
+        CHECK(ok);
+    }
+    CHECK(px[0] == 0x20 && px[3 * 4] == 0xE0);
+}
+
 /* Textures packed on their way in (mg_gltex.c): what comes out of the DXT5 blocks is what went in, as near as the format allows. */
 static void test_textures(void)
 {
@@ -1593,6 +1720,7 @@ static void test_textures(void)
     }
     test_etc();
     test_textures_pressed();
+    test_astc();
 }
 
 /*
