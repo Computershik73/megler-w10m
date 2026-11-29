@@ -2,7 +2,7 @@
 
 Mesa's freedreno on Windows 10 Mobile is the work of LV: the
 D3DKMT core and the patches in `src/` are theirs; Megler builds them, with its own patches `megler-0025` to
-`megler-0029` on top.
+`megler-0031` on top.
 
 OpenGL ES and EGL for the phone's Adreno GPU, beside ANGLE. **Tested only on the Snapdragon 820 (the HP Elite x3's
 Adreno 530) so far; other processors will follow** -- Settings says so where Mesa is chosen. Windows 10 Mobile's
@@ -28,7 +28,7 @@ Built here, from the source beside them in `src/`, by `tools\build-mesa-arm32.cm
 folder; its head lists the tools and the variables that name them). `src/` is the OpenGLES-For-Windows-Phone project of
 LV, who sent the first build of these DLLs (pull request #34), as its author published it
 (`OpenGLES_Snap820-WP.zip`, 2026-11-21; its patches 0025 to 0035 and the core's changes with them in `mesa.zip`,
-2026-11-25), in its own layout, with Megler's changes (`megler-0025` to `megler-0029`, below):
+2026-11-25), in its own layout, with Megler's changes (`megler-0025` to `megler-0031`, below):
 
 - `src/src/fdkmt`: the D3DKMT core, through which Mesa's freedreno does everything it would ask a Linux kernel driver
   for. It finds the first hardware adapter, takes the SoC from the name of its user-mode driver (`qcdx11um8996.dll`:
@@ -73,6 +73,12 @@ LV, who sent the first build of these DLLs (pull request #34), as its author pub
   it a shader is compiled once, not at every start, and Mesa offers a program binary format (a game's own cache of its
   programs works). Megler puts it in the app's data folder, `mesa-cache`, 256 MB at most (`core/src/ndk/mg_egl.c`);
   the flag `mesa-env-MESA_SHADER_CACHE_DISABLE=true` turns it off.
+  `megler-0030`: a4xx imports a linear allocation whose pitch is a multiple of 64 bytes, as LV's 0024 has a5xx do; it
+  asked 128 (gmem_align_w, 32 pixels), and an Adreno 430 refused every shared texture of a width not a multiple of 32.
+  `megler-0031` and the core: a lost device is a reset Mesa reports (`FD_GLOBAL_FAULTS`, the core's `fd_kmt_faults`), a
+  refused submit's fence is written by the CPU so that what it used is free again, and the core refuses every submit of a
+  lost device at once. Both below, "A lost device, and the Adreno 430"; **not yet in the DLLs here** (built at
+  `megler-0029`): the next build of them has them.
   The core says each kind of failure 20 times, then every 1000th with its count. And the core submits each submit's
   command buffers as one: freedreno's growable primary ring comes in pieces, which the core gave the kernel one
   `D3DKMTSubmitCommand` each, and the kernel's scheduler ran the compositor's work between them, in the middle of a GMEM
@@ -172,3 +178,43 @@ How Megler uses it: `core/src/ndk/mg_egl.c` (`mesa_load`: Mesa taken where the a
 initializes, else ANGLE; the display, and Mesa's extension functions through its `eglGetProcAddress`),
 `core/src/drivers/mg_java_gl.c` (window surfaces as shared textures in turn, with fences), `app/Megler/player/GfxHost.cpp`
 (the shell composes them; Mesa's rows come top first, `megler_gles`).
+
+## A lost device, and the Adreno 430
+
+A user's Lumia 950 XL (RM-1118: Snapdragon 810, Adreno 430, a4xx; Windows 10 Mobile 15254, Megler 0.1.0.826) ran Royal
+Revolt 2 on Mesa (the app's Graphics). The same game on ANGLE ran until the user left it. On Mesa, three things, of which
+the first two are this port's on a GPU it was never tried on (`src/src/fdkmt/gpu_table.c`: 8994 `verified = false`; its
+KMD ABI, `kmd_qcom.c`, was checked on `qcdxkm8996.sys` alone; `src/ISSUES.md`, 3):
+
+1. **The GPU hung on the game's first frame.** Its first submit (138 dwords, at 20:53:50.90) never finished: the swap's
+   `glFinish` waited 2604 ms, the kernel reset the device, and the next submit was refused with `0xc01e0200`; the core's
+   report then: execution state 3 (hung), the page fault state empty, `fence done 18446744073709551615 of 1 submitted`.
+   Why is not known: no dump of that command buffer was asked for. It is not the 2x2 textures below (the first of them
+   came 0.9 s after the hung submit), nor `megler-0028` (the window's 960x540 surface, a 960x544 texture: a pitch of 3840,
+   a multiple of 64 and 128 alike). Where LV may look: the 8994 KMD's private data for allocations and submits (taken
+   as 8996's), what of a4xx's state the KMD does not keep between contexts (the a5xx's GMEM hang was that kind), the
+   8994 row's GMEM base and size (`0x100000`, 1.5 MB: a5xx's base), a4xx's 32-bit GPU addresses against where the KMD
+   maps buffers.
+2. **No 2x2 shared texture on a4xx.** Google Play services in the app's process (MlBenchmarkInstaller, NnApiDriverManager)
+   probe the GPU with a 2x2 pbuffer, which `fd_egl_share` makes a D3D11 shared texture of: `resource_from_handle 2x2
+   b8g8r8a8_unorm pitch 64` was refused four times, the probes told `EGL_BAD_ALLOC`. LV's 0024 lets a5xx import a
+   64-byte pitch; a4xx still asked for `gmem_align_w` (32) pixels, 128 bytes. `megler-0030` lets a4xx take 64 too (its
+   pitch registers are in units of 16 and 32 bytes, its texture pitch in bytes).
+3. **The lost device ate the process.** The game drew on at 55 frames a second into the lost device, every submit
+   refused, and grew 100 MB every 10 s to 1.4 GB (`addresses by kind`: 15, then 39, 63 ... 240 allocations of 4 MiB, the
+   BO heap's blocks) until it had no addresses left. A refused submit never runs, so the CP never wrote its fence into
+   `pipe->control`, and every BO it used stayed busy for ever; Mesa's d3dkmt backend reported no faults, so the app was
+   told nothing. Megler now finds the loss in what Mesa says on stderr, lets each thread's context go so that nothing
+   more is submitted, tells the app as Android does and ends it 10 s later (`docs/ARCHITECTURE.md`, "A lost device
+   ends the drawing"); `megler-0031` and the core make Mesa itself report it (`FD_GLOBAL_FAULTS`), let go of what a
+   refused submit used, and stop asking the kernel. A device lost cannot be had again in the process: Mesa's WGL screen,
+   and with it the core's one D3DKMT device, lives as long as the process (`stw_init_screen`), and every buffer is that
+   device's. Recovering would take a new screen -- every context, texture and program made again -- which an app that
+   handles `EGL_CONTEXT_LOST` would then do; not done.
+
+What a 950 XL can tell more, Graphics = Mesa for the game: the flag `mesa-diag` (the core's `fdkmt.log`,
+`fd_egl_share.log`, in the log copies) and, through the Device Portal, `mesa-env-FDKMT_DEBUG=1` (each shared texture's
+KMD private data, `import privdata`, whose dword 4 gives the 8994 KMD's real pitch: `([4] - 0x40) / height` on 8996).
+The test app `core/tests/app/gmem` on Mesa says whether any frame at all draws on the Adreno 430. LV's own checks of a
+new GPU (`src/src/fdkmt/README.md`: kmtquery, kmtctx, kmtalloc, fdkmt_probe, fdtest, egltest) are console programs:
+on a phone with a shell (interop unlocked).
