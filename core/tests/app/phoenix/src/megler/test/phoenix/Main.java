@@ -32,6 +32,9 @@ public class Main extends Activity {
             return;
         }
         Log.i("PhoenixTest", "main first in " + Application.getProcessName());
+        // As SQLite's Android bindings tell of a malformed database (SQLiteDatabase.onCorruption) before Viber's error handler
+        // restarts the app: the event log, which says the database.
+        android.util.EventLog.writeEvent(75004, "/data/data/megler.test.phoenix/databases/viber_messages");
         new Handler(Looper.getMainLooper()).post(() -> {
             Application app = getApplication();
             Intent next = new Intent(app, Main.class).putExtra("reborn", 1).putExtra("word", "again").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);

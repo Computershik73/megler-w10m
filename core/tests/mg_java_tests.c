@@ -6554,6 +6554,7 @@ static int run_phoenix(void)
         CHECK(!phoenix_record());
         expect_line("I/PhoenixTest: application made in megler.test.phoenix", &at, 120);
         expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 60);
+        expect_line("I/EventLog: sqlite_db_corrupt: /data/data/megler.test.phoenix/databases/viber_messages", &at, 60);
         expect_line("D/Megler: startActivity Intent { flg=0x10000000 cmp=megler.test.phoenix/.Rebirth (has extras) } -> megler.test.phoenix.Rebirth", &at, 60);
         expect_line("java: Runtime.exit(0)", &at, 60);
         expect_line("I/Megler: the app's process megler.test.phoenix ends (exit 0) with megler.test.phoenix.Rebirth to come: the app is started again for it", &at, 60);

@@ -5650,6 +5650,26 @@ starts the intents -- here every process but an isolated one has the app's pid,
 `killProcess(myPid())` of another process should), so its intents are never
 started; that needs a pid of its own for each process.
 
+Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
+`viber_prefs`, `viber_app_prefs`) are opened through its own SQLite
+(`libsqliteX.so`, SQLite's Android bindings `org.sqlite.database`) with an
+error handler of its own: told of a corruption (`onCorruption`), it counts
+it in a preference (`db_corruption_messages_count`,
+`db_corruption_contacts_count`), runs an integrity check, closes the database
+and, two seconds later, restarts the app through ProcessPhoenix
+(`ViberApplication.exit(null, true)`); the fourth time in a row it lets the
+platform's handler delete the database file, and restarts. In each of the
+three logs the app's SQLite said "database disk image is malformed (code
+11)" ten to fifteen seconds into the start, and the restart came three to
+nine seconds later. Which database, and whether its file is malformed on the
+disk or Megler gave SQLite something else than the file holds, the logs do
+not say: the bindings tell of a corruption through the event log
+(`EventLog.writeEvent(75004, path)`, `sqlite_db_corrupt`), which now says it
+in the log ("I/EventLog: sqlite_db_corrupt: <path>"), and the core's lines of
+what goes wrong with a database's file -- a write cut short, a flush refused,
+two libraries' locks on it -- now come for a file SQLite locks whatever its
+name, where they came only for names that end in `.db`, `.sqlite` or
+`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c).
 
 Each such process has a list of security providers of its own, as on Android,
 where `java.security.Security`'s list is the process's: what `insertProviderAt`,
