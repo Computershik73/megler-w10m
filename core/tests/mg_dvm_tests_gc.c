@@ -754,6 +754,7 @@ static MG_HOSTCB void near_driver(void *p)
     near_run *n = (near_run *)p;
     mg_dvm_gc_result r;
     mg_dvm_heap_info s;
+    mg_thread *threads[NEAR_THREADS];
     u64 pause = 0, t0;
     u32 row, col;
     int t;
@@ -775,11 +776,8 @@ static MG_HOSTCB void near_driver(void *p)
     g_near_made_kb = g_near_done = 0;
     t0 = mg_time_monotonic_ns();
     for (t = 0; t < NEAR_THREADS; t++) {
-        mg_thread *th = mg_thread_start(near_main, (void *)(mg_addr)(t + 1), (size_t)256 << 10, "near");
-        if (th) {
-            mg_thread_detach(th);
-            n->started++;
-        }
+        threads[n->started] = mg_thread_start(near_main, (void *)(mg_addr)(t + 1), (size_t)256 << 10, "near");
+        if (threads[n->started]) n->started++;
     }
     while (g_near_done < (i32)n->started) {
         mg_dvm_heap_stats(&s);
@@ -789,6 +787,13 @@ static MG_HOSTCB void near_driver(void *p)
         mg_sleep_ns(10000000ull);
     }
     n->ns = mg_time_monotonic_ns() - t0;
+    /*
+     * The threads ended, and so no longer the runtime's, before what lived is let go: one that had said it was done but had
+     * yet to end was still stopped and scanned, and a row of the live set left in its registers kept that row's arrays --
+     * spread over every arena by the replacements -- and no arena was given back (qemu-arm, 2026-11-29: "5.5 MB live (5.3
+     * before it), the arenas' addresses 47 MB, 0 more given back").
+     */
+    for (t = 0; t < (int)n->started; t++) mg_thread_join(threads[t]);
     mg_dvm_gc_alongside_wait();
     mg_dvm_gc_set_marker_pace(0);
     mg_dvm_gc_totals(&n->collections, &pause);
