@@ -3618,12 +3618,12 @@ static MG_HOSTCB void main_thread(void *arg)
     /* A camera the app left open is let go of: its light off, the phone's camera free for whatever comes next. */
     mg_java_camera_close_all();
     J.end_status = why[0] ? -1 : 0;
-    mg_strlcpy(J.end_reason, why[0] ? why : J.stop ? "stopped" : "", sizeof(J.end_reason));
+    mg_strlcpy(J.end_reason, why[0] ? why : J.stop ? mg_run_stopped_reason() : "", sizeof(J.end_reason));
     mg_atomic_xchg(&J.ended, 1);
     /* The reason is megler_last_error's too: the shell may ask after the app is gone. */
     if (why[0]) mg_run_set_error("%s", why);
     if (why[0]) mg_run_ended(-1, why);
-    else mg_run_ended(0, J.stop ? "stopped" : NULL);
+    else mg_run_ended(0, J.stop ? mg_run_stopped_reason() : NULL);
 }
 
 bool mg_java_ended(int *status, const char **reason)

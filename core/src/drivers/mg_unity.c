@@ -384,7 +384,7 @@ static MG_HOSTCB void unity_main(void *arg)
         call("nativePause", "()Z", NULL);
     }
     if (player_native("nativeDone", NULL)) call("nativeDone", "()Z", NULL);
-    mg_run_ended(0, "stopped");
+    mg_run_ended(0, mg_run_stopped_reason());
 }
 
 /* ------------------------------------------------- the Java the engine calls */

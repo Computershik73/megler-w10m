@@ -26,6 +26,14 @@ int mg_run_back(unsigned quiet_ms, unsigned max_ms);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);
 void mg_run_stop(void);
+/*
+ * mg_run_stop for a reason of Megler's own (a graphics device lost for good: ndk/mg_egl.c): the reason is megler_last_error's,
+ * and the drivers end the app with it (on_exit's reason) where a stop says "stopped" (mg_run_stopped_reason). Nothing where no
+ * app runs.
+ */
+void mg_run_stop_because(const char *why);
+/* What an app stopped is ended with: mg_run_stop_because's reason, else "stopped". */
+const char *mg_run_stopped_reason(void);
 u32 mg_run_frames(void);
 
 /*
