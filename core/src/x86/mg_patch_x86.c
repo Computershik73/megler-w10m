@@ -142,6 +142,8 @@
  */
 #define PIECES (MG_ARCH_X86_64 && MG_GUEST_CODE)
 
+/* What mg_patch_tp_fault exchanges to order its stores (a full barrier on every compiler). */
+static volatile i32 g_late_fence;
 static bool g_trap_svc;
 
 void mg_patch_set_trap_svc(bool on) { g_trap_svc = on; }
@@ -1211,7 +1213,9 @@ bool mg_patch_tp_fault(mg_addr pc, mg_addr address)
         memcpy(copy, p, in.len);
         retarget(copy, &in, at == 0 ? tp_seg : guard_seg, at == 0 ? tp_at : guard_at);
         memcpy(p + field, copy + field, n);
-        __asm__ volatile("" ::: "memory");
+        /* (The rest of the instruction is in place before its first byte changes: an interlocked exchange orders the
+           stores for every compiler, MSVC's build of the tests too.) */
+        mg_atomic_xchg(&g_late_fence, 0);
         *(volatile u8 *)(p + in.seg_at) = copy[in.seg_at];
         for (k = 0; k < pages; k++)
             if (prot[k] != MG_PROT_RW && prot[k] != MG_PROT_RWX) mg_mem_protect(page[k], MG_PAGE, prot[k]);
