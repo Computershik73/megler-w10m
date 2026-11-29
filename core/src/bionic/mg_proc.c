@@ -580,9 +580,14 @@ static bool wait_selects(const proc *p, int sel)
 }
 
 /* A child of this process's that ended with no word of its own (a fault, ended from outside): told now. */
+static mg_lock g_kids_lock = MG_LOCK_INIT;
+
 static void kids_look(void)
 {
     int i, st;
+    /* (One look at a time: on POSIX a look reaps the host's child, and the next would find it gone, and take that for an
+       end with nothing said.) */
+    mg_lock_acquire(&g_kids_lock);
     for (i = 0; i < PROC_MAX; i++) {
         if (!g_kids[i] || T->p[i].state == P_FREE || T->p[i].state == P_ZOMBIE) continue;
         if (mg_hproc_ended(g_kids[i], 0, &st)) {
@@ -595,6 +600,7 @@ static void kids_look(void)
             table_unlock();
         }
     }
+    mg_lock_release(&g_kids_lock);
 }
 
 /*
@@ -606,6 +612,7 @@ int mg_proc_wait(int sel, int options, int *status, int *si_code)
     for (;;) {
         u32 seq;
         int i, any = 0, result = 0, st = 0, code = 0;
+        mg_hproc to_close = 0;
         if (!T || g_self < 0) {
             mg_set_errno(GE_CHILD);
             return -1;
@@ -633,7 +640,7 @@ int mg_proc_wait(int sel, int options, int *status, int *si_code)
                         p->tracer = 0;
                         if (slot_of(p->ppid) >= 0) wake_waiters(slot_of(p->ppid));
                     } else {
-                        if (g_kids[i]) mg_hproc_close(g_kids[i]);
+                        to_close = g_kids[i];
                         g_kids[i] = 0;
                         memset((void *)p, 0, sizeof(*p));
                     }
@@ -651,6 +658,7 @@ int mg_proc_wait(int sel, int options, int *status, int *si_code)
             }
         }
         table_unlock();
+        if (to_close) mg_hproc_close(to_close);
         if (result) {
             if (status) *status = st;
             if (si_code) *si_code = code;

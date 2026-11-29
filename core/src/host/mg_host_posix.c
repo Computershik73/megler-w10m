@@ -2471,7 +2471,16 @@ bool mg_hproc_kill(mg_hproc p, int status)
     return p && kill((pid_t)p, sig) == 0;
 }
 
-void mg_hproc_close(mg_hproc p) { (void)p; }
+/* (A child of this process's that has ended, or is ending, reaped here, as its parent's wait reaps it on Linux.) */
+void mg_hproc_close(mg_hproc p)
+{
+    int i;
+    for (i = 0; p && i < 200; i++) {
+        pid_t r = waitpid((pid_t)p, NULL, WNOHANG | __WALL);
+        if (r != 0) break;
+        mg_sleep_ns(5000000ull);
+    }
+}
 mg_hproc mg_hproc_open(u32 host_id) { return (mg_hproc)host_id; }
 
 void mg_host_exit_now(int status)
