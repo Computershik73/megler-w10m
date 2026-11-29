@@ -460,7 +460,10 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         }
     }
 #else
-    pend_add(r, doing == DVM_DOING_NATIVE ? native_cat(j->running) : CAT_UNSEEN, NULL, 0, -1);
+    /* (Not stopped here: a native method by its binding; an app's own thread, or one native code attached, not seen; the
+       core's own threads -- the audio mixer, the render thread, the signals' pump -- Megler's code.) */
+    if (doing == DVM_DOING_NATIVE) pend_add(r, native_cat(j->running), NULL, 0, -1);
+    else pend_add(r, j || !strcmp(mg_thread_name(h), "guest") ? CAT_UNSEEN : CAT_CORE, NULL, 0, -1);
 #endif
 }
 
@@ -528,13 +531,12 @@ static size_t split_text(char *out, size_t cap, const cpu_acc *a, u64 proc)
     const u64 other = proc > a->known ? proc - a->known : 0;
     const u64 runtime = c[CAT_CALL] + c[CAT_CLASS] + c[CAT_DEX] + c[CAT_ALLOC] + c[CAT_JNI];
     const u64 native = c[CAT_APP_LIB] + c[CAT_PLATFORM_LIB] + c[CAT_SERVICE_LIB];
+    /* (Short words: a line of the log holds 1024 bytes. docs/PERFORMANCE.md says what each is.) */
     return (size_t)snprintf(out, cap,
-                            "bytecode %.1f%% (interpreted %.1f, compiled %.1f), the runtime %.1f%% (calls the general way %.1f, "
-                            "classes %.1f, DEX files %.1f, allocating %.1f, JNI %.1f), the collector %.1f%%, the JIT compiling %.1f%%, "
-                            "native code %.1f%% (the app's libraries %.1f, the platform's %.1f, services' %.1f), Megler's own code %.1f%%, "
-                            "the shell's drawing %.1f%%, graphics %.1f%%, Windows %.1f%% (user %.1f, kernel %.1f), code in no module "
-                            "%.1f%%, native code not seen here %.1f%%, not sampled %.1f%%, other threads %.1f%% (the shell's, "
-                            "Windows', and threads that ended), the profile's own thread %.1f%%",
+                            "bytecode %.1f%% (interpreted %.1f, compiled %.1f), runtime %.1f%% (general calls %.1f, classes %.1f, DEX "
+                            "%.1f, allocating %.1f, JNI %.1f), collector %.1f%%, JIT %.1f%%, libraries %.1f%% (app %.1f, platform %.1f, "
+                            "services %.1f), Megler %.1f%%, drawing %.1f%%, graphics %.1f%%, Windows %.1f%% (user %.1f, kernel %.1f), "
+                            "no module %.1f%%, not seen %.1f%%, not sampled %.1f%%, other threads %.1f%%, profile %.1f%%",
                             share(c[CAT_INTERP] + c[CAT_COMPILED], proc), share(c[CAT_INTERP], proc), share(c[CAT_COMPILED], proc),
                             share(runtime, proc), share(c[CAT_CALL], proc), share(c[CAT_CLASS], proc), share(c[CAT_DEX], proc),
                             share(c[CAT_ALLOC], proc), share(c[CAT_JNI], proc), share(c[CAT_GC], proc), share(c[CAT_JIT], proc),
@@ -545,39 +547,51 @@ static size_t split_text(char *out, size_t cap, const cpu_acc *a, u64 proc)
                             share(a->unsampled, proc), share(other, proc), share(a->self, proc));
 }
 
-/* "6.1% java/util/HashMap.get" for each of the `top` methods with the most of `which` (0 interpreted, 1 compiled). */
-static size_t methods_text(char *out, size_t cap, meth_count *t, u32 slots, u32 all, int which, int top, int explain)
+/*
+ * The `top` methods with the most samples of `which` (0 interpreted, 1 compiled), the most first, each at least half a
+ * percent of `all`: into `best` (their slots), how many.
+ */
+static int methods_top(meth_count *t, u32 slots, u32 all, int which, int top, u32 *best_at)
 {
-    size_t at = 0;
-    int k;
-    out[0] = 0;
-    for (k = 0; k < top && at + 300 < cap; k++) {
-        u32 best = 0, i, at_best = 0, n;
+    int k, n = 0;
+    for (k = 0; k < top; k++) {
+        u32 best = 0, i, at_best = 0, c;
+        bool taken;
+        int q;
         for (i = 0; i < slots; i++) {
-            n = which ? t[i].compiled : t[i].interp;
-            if (t[i].m && n > best) {
-                best = n;
+            c = which ? t[i].compiled : t[i].interp;
+            if (!t[i].m || c <= best) continue;
+            for (taken = false, q = 0; q < n; q++) taken |= best_at[q] == i;
+            if (!taken) {
+                best = c;
                 at_best = i;
             }
         }
         if (!best || best * 200 < all) break;
-        at += (size_t)snprintf(out + at, cap - at, "%s%.1f%% %s.%s", k ? ", " : "", share(best, all), t[at_best].m->cls->name, t[at_best].m->name);
-        if (!which && k < explain && at + 260 < cap) {
-            char why[400];
-            mg_dvm_jit_explain(t[at_best].m, why, sizeof(why));
-            at += (size_t)snprintf(out + at, cap - at, " (%s%s)", (t[at_best].m->flags & DVM_ACC_NATIVE) ? "native: " : "", why);
-        }
-        if (which) t[at_best].compiled = 0;
-        else t[at_best].interp = 0;
+        best_at[n++] = at_best;
     }
-    return at;
+    return n;
 }
 
-static void say_methods(u32 top, int explain)
+/* "6.1% java/util/HashMap.get, ..." for those, as far as `cap` holds them. */
+static void methods_text(char *out, size_t cap, const meth_count *t, const u32 *at_slots, int n, u32 all, int which)
 {
-    char line[3600], text[3000];
-    u32 i, all = 0, interp = 0, compiled = 0;
+    size_t at = 0;
+    int k;
+    out[0] = 0;
+    for (k = 0; k < n && at + 200 < cap; k++) {
+        const meth_count *c = &t[at_slots[k]];
+        at += (size_t)snprintf(out + at, cap - at, "%s%.1f%% %s.%s", k ? ", " : "", share(which ? c->compiled : c->interp, all), c->m->cls->name,
+                               c->m->name);
+    }
+}
+
+static void say_methods(int top, int explain)
+{
+    char text[900];
+    u32 i, all = 0, interp = 0, compiled = 0, slots[32];
     mg_dvm_jit_stats j;
+    int n, k;
     for (i = 0; i < METHODS; i++) {
         interp += g_meth[i].interp;
         compiled += g_meth[i].compiled;
@@ -585,15 +599,24 @@ static void say_methods(u32 top, int explain)
     all = interp + compiled;
     mg_dvm_jit_census(&j);
     if (all) {
-        size_t at = (size_t)snprintf(line, sizeof(line), "cpu: bytecode, %u samples: interpreted %.0f%%, compiled %.0f%%; the JIT %u methods compiled, "
-                                     "%u refused, compiling %.0f ms in all (the longest %.1f); interpreted most: ",
-                                     (unsigned)all, share(interp, all), share(compiled, all), (unsigned)j.methods, (unsigned)j.refused,
-                                     (double)j.compile_ns / 1e6, (double)j.compile_longest_ns / 1e6);
-        methods_text(text, sizeof(text), g_meth, METHODS, all, 0, (int)top, explain);
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s; compiled most: ", text[0] ? text : "-");
-        methods_text(text, sizeof(text), g_meth, METHODS, all, 1, (int)(top > 4 ? top / 2 : top), 0);
-        snprintf(line + at, sizeof(line) - at, "%s", text[0] ? text : "-");
-        mg_info("%s", line);
+        if (top > 32) top = 32;
+        n = methods_top(g_meth, METHODS, all, 0, top, slots);
+        methods_text(text, sizeof(text) - 300, g_meth, slots, n, all, 0);
+        mg_info("cpu: bytecode, %u samples: interpreted %.0f%%, compiled %.0f%%; the JIT %u methods compiled, %u refused, compiling %.0f ms "
+                "(the longest %.1f); interpreted most: %s",
+                (unsigned)all, share(interp, all), share(compiled, all), (unsigned)j.methods, (unsigned)j.refused, (double)j.compile_ns / 1e6,
+                (double)j.compile_longest_ns / 1e6, text[0] ? text : "-");
+        /* Why the JIT leaves the first of them interpreted: a line each. */
+        for (k = 0; k < n && k < explain; k++) {
+            const meth_count *c = &g_meth[slots[k]];
+            char why[600];
+            mg_dvm_jit_explain(c->m, why, sizeof(why));
+            mg_info("cpu: interpreted %.1f%% %s.%s%s: %s", share(c->interp, all), c->m->cls->name, c->m->name,
+                    (c->m->flags & DVM_ACC_NATIVE) ? " (native)" : "", why);
+        }
+        n = methods_top(g_meth, METHODS, all, 1, top > 4 ? top / 2 : top, slots);
+        methods_text(text, sizeof(text), g_meth, slots, n, all, 1);
+        if (n) mg_info("cpu: compiled most: %s", text);
     }
     memset(g_meth, 0, sizeof(g_meth));
 }
@@ -658,8 +681,8 @@ static void say_window(const char *what, const cpu_acc *a, u64 wall, u64 proc)
     char text[2400];
     int cores = mg_cpu_count();
     split_text(text, sizeof(text), a, proc);
-    mg_info("cpu: %s%.1f s, the process %.2f of %d cores (%.0f%%): %s; %u samples (%u found in the kernel), %u looks at waiting threads, %u at "
-            "threads that had not run; the profile's thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops)",
+    mg_info("cpu: %s%.1f s, the process %.2f of %d cores (%.0f%%): %s; %u samples, %u in the kernel, %u waiting, %u stalled; the profile's "
+            "thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops)",
             what, (double)wall / 1e9, wall ? (double)proc / (double)wall : 0.0, cores, wall ? 100.0 * (double)proc / (double)wall / cores : 0.0, text,
             (unsigned)a->samples, (unsigned)a->kernel_samples, (unsigned)a->waiting, (unsigned)a->idle, share(a->self, wall),
             share(a->stopped_ns, wall), (unsigned)a->stops);
@@ -678,7 +701,7 @@ static void close_window(void)
     mg_lock_release(&g_lock);
     if (C.lines++ < 2000) {
         say_window("", &w, now - C.w_began, proc > C.w_proc ? proc - C.w_proc : 0);
-        say_methods(C.dense ? 16 : 6, C.dense ? 16 : 3);
+        say_methods(C.dense ? 16 : 8, C.dense ? 16 : 4);
         say_modules();
     }
     if (C.dense) dense_file((double)(now - C.began) / 1e9);
@@ -693,11 +716,9 @@ static void close_window(void)
 
 void mg_cpu_mark(int step)
 {
-    static const char *const names[MG_CPU_STEPS] = { "the runtime started", "the DEX files registered", "the framework's natives",
-                                                     "AppRunner.run", "the Application's making", "its onCreate", "its onCreate returned",
-                                                     "the first activity launched", "the first frame's layout", "its draw",
-                                                     "the first frame drawn" };
-    char line[2600], steps[900], text[2000];
+    static const char *const names[MG_CPU_STEPS] = { "the runtime", "DEX files", "natives", "AppRunner.run", "the Application", "onCreate",
+                                                     "onCreate returned", "the first activity", "layout", "draw", "the first frame" };
+    char steps[600], text[700];
     size_t at = 0;
     u64 now;
     int i;
@@ -716,7 +737,8 @@ void mg_cpu_mark(int step)
     mg_lock_release(&g_lock);
     steps[0] = 0;
     for (i = 0; i < MG_CPU_FIRST_FRAME; i++)
-        if (C.marked[i]) at += (size_t)snprintf(steps + at, sizeof(steps) - at, "%s%s at %.2f", at ? ", " : "", names[i], (double)C.mark_at[i] / 1e9);
+        if (C.marked[i] && at + 40 < sizeof(steps))
+            at += (size_t)snprintf(steps + at, sizeof(steps) - at, "%s%s %.2f", at ? ", " : "", names[i], (double)C.mark_at[i] / 1e9);
     split_text(text, sizeof(text), &C.start, mg_process_cpu_ns() - C.proc_began);
     {
         u64 ns[DVM_DOING_COUNT];
@@ -726,14 +748,14 @@ void mg_cpu_mark(int step)
         mg_dvm_doing_totals(ns);
         mg_dvm_get_stats(&s);
         mg_dvm_jit_census(&j);
-        snprintf(line, sizeof(line), "cpu: startup: the first frame %.2f s after the session began (%s); the main thread busy %.2f s from AppRunner.run; "
-                 "the process %.2f s of processor time: %s; timed on the runtime's threads: class loading %.2f s, DEX files %.2f s, the collector "
-                 "%.2f s, the JIT %.2f s; %u classes linked, %u initialised, %u methods compiled",
-                 (double)C.mark_at[step] / 1e9, steps[0] ? steps : "no step said",
-                 C.marked[MG_CPU_MAIN] ? (double)(C.mark_cpu[step] - C.mark_cpu[MG_CPU_MAIN]) / 1e9 : 0.0, (double)proc / 1e9, text,
-                 (double)ns[DVM_DOING_CLASS] / 1e9, (double)ns[DVM_DOING_DEX] / 1e9, (double)ns[DVM_DOING_GC] / 1e9, (double)ns[DVM_DOING_JIT] / 1e9,
-                 (unsigned)s.classes_linked, (unsigned)s.classes_initialised, (unsigned)j.methods);
-        mg_info("%s", line);
+        mg_info("cpu: startup: the first frame %.2f s after the session began, the steps at (s) %s; the main thread busy %.2f s from "
+                "AppRunner.run; timed on the runtime's threads: class loading %.2f s, DEX files %.2f s, the collector %.2f s, the JIT %.2f s; "
+                "%u classes linked, %u initialised, %u methods compiled",
+                (double)C.mark_at[step] / 1e9, steps[0] ? steps : "none said",
+                C.marked[MG_CPU_MAIN] ? (double)(C.mark_cpu[step] - C.mark_cpu[MG_CPU_MAIN]) / 1e9 : 0.0, (double)ns[DVM_DOING_CLASS] / 1e9,
+                (double)ns[DVM_DOING_DEX] / 1e9, (double)ns[DVM_DOING_GC] / 1e9, (double)ns[DVM_DOING_JIT] / 1e9, (unsigned)s.classes_linked,
+                (unsigned)s.classes_initialised, (unsigned)j.methods);
+        mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
 }
 

@@ -28,32 +28,34 @@ import sys
 import zipfile
 
 PARTS = [
-    ("bytecode", "bytecode"), ("runtime", "the runtime"), ("collector", "the collector"), ("jit", "the JIT compiling"),
-    ("native", "native code"), ("megler", "Megler's own code"), ("drawing", "the shell's drawing"), ("graphics", "graphics"),
-    ("windows", "Windows"), ("no_module", "code in no module"), ("unseen", "native code not seen here"),
-    ("not_sampled", "not sampled"), ("other_threads", "other threads"), ("profile", "the profile's own thread"),
+    ("bytecode", "bytecode"), ("runtime", "runtime"), ("collector", "collector"), ("jit", "JIT"), ("native", "libraries"),
+    ("megler", "Megler"), ("drawing", "drawing"), ("graphics", "graphics"), ("windows", "Windows"), ("no_module", "no module"),
+    ("unseen", "not seen"), ("not_sampled", "not sampled"), ("other_threads", "other threads"), ("profile", "profile"),
 ]
 SUBPARTS = [
     (r"bytecode [\d.]+% \(interpreted ([\d.]+), compiled ([\d.]+)\)", ("interpreted", "compiled")),
-    (r"the runtime [\d.]+% \(calls the general way ([\d.]+), classes ([\d.]+), DEX files ([\d.]+), allocating ([\d.]+), JNI ([\d.]+)\)",
+    (r"runtime [\d.]+% \(general calls ([\d.]+), classes ([\d.]+), DEX ([\d.]+), allocating ([\d.]+), JNI ([\d.]+)\)",
      ("calls", "classes", "dex", "allocating", "jni")),
-    (r"native code [\d.]+% \(the app's libraries ([\d.]+), the platform's ([\d.]+), services' ([\d.]+)\)", ("app_libs", "platform_libs", "service_libs")),
+    (r"libraries [\d.]+% \(app ([\d.]+), platform ([\d.]+), services ([\d.]+)\)", ("app_libs", "platform_libs", "service_libs")),
     (r"Windows [\d.]+% \(user ([\d.]+), kernel ([\d.]+)\)", ("windows_user", "windows_kernel")),
 ]
 WINDOW = re.compile(r"cpu: (the whole run, )?([\d.]+) s, the process ([\d.]+) of (\d+) cores \((\d+)%\): (.*)")
 METHODS = re.compile(r"cpu: bytecode, (\d+) samples: interpreted (\d+)%, compiled (\d+)%; the JIT (\d+) methods compiled, (\d+) refused, "
-                     r"compiling ([\d.]+) ms in all \(the longest ([\d.]+)\); interpreted most: (.*); compiled most: (.*)")
+                     r"compiling ([\d.]+) ms \(the longest ([\d.]+)\); interpreted most: (.*)")
+WHY = re.compile(r"cpu: interpreted ([\d.]+)% (\S+?)(?: \(native\))?: (.*)")
+COMPILED = re.compile(r"cpu: compiled most: (.*)")
 MODULES = re.compile(r"cpu: code the threads were stopped in, (\d+) samples: (.*)")
-STARTUP = re.compile(r"cpu: startup: the first frame ([\d.]+) s after the session began \((.*?)\); the main thread busy ([\d.]+) s from "
-                     r"AppRunner.run; the process ([\d.]+) s of processor time: (.*); timed on the runtime's threads: class loading ([\d.]+) s, "
-                     r"DEX files ([\d.]+) s, the collector ([\d.]+) s, the JIT ([\d.]+) s; (\d+) classes linked, (\d+) initialised, (\d+) methods compiled")
+STARTUP = re.compile(r"cpu: startup: the first frame ([\d.]+) s after the session began, the steps at \(s\) (.*?); the main thread busy ([\d.]+) s "
+                     r"from AppRunner.run; timed on the runtime's threads: class loading ([\d.]+) s, DEX files ([\d.]+) s, the collector ([\d.]+) s, "
+                     r"the JIT ([\d.]+) s; (\d+) classes linked, (\d+) initialised, (\d+) methods compiled")
+STARTUP_TIME = re.compile(r"cpu: startup's time, the process ([\d.]+) s of processor time to the first frame: (.*)")
 
 
 def split_parts(text):
     """The shares a line's split says, by key: the top-level parts and their parts."""
     out = {}
     for key, name in PARTS:
-        m = re.search(r"(?:^|, )" + re.escape(name) + r" ([\d.]+)%", text)
+        m = re.search(r"(?:^|, |: )" + re.escape(name) + r" ([\d.]+)%", text)
         if m:
             out[key] = float(m.group(1))
     for pattern, keys in SUBPARTS:
@@ -97,6 +99,7 @@ class App:
         self.compiled = collections.Counter()
         self.why = {}
         self.bytecode_samples = 0
+        self.last_bytecode = 0
         self.jit = None
         self.modules = collections.Counter()
         self.module_samples = 0
@@ -154,13 +157,19 @@ class App:
         if m:
             n = int(m.group(1))
             self.bytecode_samples += n
+            self.last_bytecode = n
             self.jit = dict(methods=int(m.group(4)), refused=int(m.group(5)), compile_ms=float(m.group(6)), longest_ms=float(m.group(7)))
-            for share, name, why in method_items(m.group(8)):
+            for share, name, _ in method_items(m.group(8)):
                 self.interp[name] += share * n / 100.0
-                if why:
-                    self.why[name] = why
-            for share, name, _ in method_items(m.group(9)):
-                self.compiled[name] += share * n / 100.0
+            return
+        m = WHY.match(text)
+        if m:
+            self.why[m.group(2)] = m.group(3)
+            return
+        m = COMPILED.match(text)
+        if m:
+            for share, name, _ in method_items(m.group(1)):
+                self.compiled[name] += share * self.last_bytecode / 100.0
             return
         m = MODULES.match(text)
         if m:
@@ -172,9 +181,14 @@ class App:
         m = STARTUP.match(text)
         if m:
             g = m.groups()
-            self.startup = dict(first_frame_s=float(g[0]), steps=g[1], main_busy_s=float(g[2]), process_s=float(g[3]), shares=split_parts(g[4]),
-                                class_loading_s=float(g[5]), dex_s=float(g[6]), collector_s=float(g[7]), jit_s=float(g[8]),
-                                classes_linked=int(g[9]), classes_initialised=int(g[10]), methods_compiled=int(g[11]))
+            self.startup = dict(first_frame_s=float(g[0]), steps=g[1], main_busy_s=float(g[2]), process_s=0.0, shares={},
+                                class_loading_s=float(g[3]), dex_s=float(g[4]), collector_s=float(g[5]), jit_s=float(g[6]),
+                                classes_linked=int(g[7]), classes_initialised=int(g[8]), methods_compiled=int(g[9]))
+            return
+        m = STARTUP_TIME.match(text)
+        if m and self.startup:
+            self.startup["process_s"] = float(m.group(1))
+            self.startup["shares"] = split_parts(m.group(2))
             return
         m = re.match(r"cpu: ([\d.]+) s: the process had ([\d.]+) of the phone's (\d+) cores", text)
         if m:
