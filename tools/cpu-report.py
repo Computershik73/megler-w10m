@@ -195,8 +195,11 @@ class App:
         return seconds, total / seconds if seconds else 0.0, dict(out)
 
 
+RUN = re.compile(r" run: (\S+) \(.*\) with the \S+ driver")
+
+
 def app_of(text, fallback):
-    m = re.search(r" run: (\S+) \(", text)
+    m = RUN.search(text)
     if m:
         return m.group(1)
     m = re.search(r"session: starting \S+ \((\S+)\)", text)
@@ -232,6 +235,12 @@ def collect(paths):
         app = apps.setdefault(name, App(name))
         app.logs.append(where)
         for line in text.splitlines():
+            # (A test suite's output holds several runs: each "run: <package> (" line begins the next one's.)
+            m = RUN.search(line)
+            if m and m.group(1) != app.name:
+                app = apps.setdefault(m.group(1), App(m.group(1)))
+                if where not in app.logs:
+                    app.logs.append(where)
             app.add_line(line)
     return apps
 
