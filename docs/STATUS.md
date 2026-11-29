@@ -266,6 +266,61 @@ and code takes for a process's name in a crash report -- was zero; it is
 that path now, as `realpath("/proc/self/exe")` is (it was not found), and
 `getauxval` says ENOENT, as bionic does, for what the vector has not.
 
+**Libraries loaded the way Java loads them.** A game's C# code (and its plugins'
+Java, here played in C) loads native libraries through JNI with
+`System.load(path)` and `System.loadLibrary(name)`, so that their `JNI_OnLoad`
+runs: Firebase's C++ SDK has its C# side find `libFirebaseCppApp-<version>.so`
+with UnityPlayer's `ClassLoader.findLibrary`, `System.load` it, and only then
+open it by `dlopen` (IL2CPP's P/Invoke) and call it; its `JNI_OnLoad` keeps the
+JavaVM that everything of Firebase's asks Java through. `System.load` was not
+there and `loadLibrary` did nothing, and Temple Run 2 (a user's log, 0.1.0.678,
+Unity 2019.2, Firebase 7.0.2) ended at its start in Firebase's
+`GetThreadsafeJNIEnv`, reading the JavaVM no `JNI_OnLoad` had kept: null. Both
+now do what Android's `Runtime` does for a class of the app's
+(`jni/mg_jni_android.c`): the library loaded by the Java driver's rules for
+`Runtime.nativeLoad` (`mg_dvm_load_app_library`, `dvm/mg_dvm_jvm.c`: the app's
+library folder, a file of the app's own, a path it gives), its `JNI_OnLoad`
+run once with the driver's JavaVM and the version it returns checked, and an
+`UnsatisfiedLinkError` in Android's words for a library the app does not have,
+a path that is not absolute, `JNI_ERR` or a bad version; `UnityPlayer.loadLibrary`
+answers false where that throws, as its Java does. UnityPlayer's constructor
+also leaves the activity in its static `currentActivity`, where plugins look for
+it, and Firebase's C++ App (`UnityGetActivity`) before anything else. **Passes
+under qemu** (arm and arm64) **and on desktop x64**: the Unity test game (`mg_tests --unity`,
+`core/tests/guest/t_unity.c`), a loader, an engine and a library that keeps its
+JavaVM as Firebase's does, through `megler_run` and the Unity driver, 24 checks
+(of the 23 before `currentActivity`'s, 10 failed without `System.load`'s
+change). **Not tried on a phone.**
+
+What Firebase does next needs its Java, which the Unity driver does not run.
+Temple Run 2 1.99.0 (Unity 2020.3, Firebase 9.1.0; its base and
+`config.armeabi_v7a`) runs under qemu with the stand-in for OpenGL ES that
+draws, complete (`mg_tests --run <base.apk> <data> <ms> complete`, the splits in
+`<base.apk>.splits`; with the recorder Unity says the device "does not match the
+hardware requirements"): the engine and IL2CPP start, the first scene loads
+(107 textures, 195 MB), `libFirebaseCppApp-9_1_0.so` is loaded by `System.load`
+and its `JNI_OnLoad` runs, and Firebase's App asks Firebase's own Java for its
+options (`FirebaseOptions.fromResource`, in the app's DEX), is told null -- what
+Android answers where an app's resources have no Firebase options -- and says
+"Failed to read Firebase options from the app's resources". Nothing is faked:
+App creation fails, and Firebase's C# throws `InitializationException`
+("Firebase app creation failed") from `FirebaseAnalytics`'s type initializer
+into the game's own `TRWorldInfo.Awake`, which does not catch it. The game goes
+on drawing (47,000 frames in 30 s on the stand-in) but loads nothing more: the
+textures stay at 107. A game whose code assumes Firebase starts, as this one
+does, gets no further in the Unity driver; Firebase's Java (FirebaseApp, its
+options, its components) runs only where the app's Java does, in the Java
+driver. Tried so by hand under qemu (the Java driver chosen for the game by a
+change not kept; Megler picks the Unity driver for it): the app's own
+UnityPlayer and Firebase's Java start ("FirebaseApp initialization successful",
+the C++ side's "analytics API Initialized", Remote Config asked), and
+the game loads on (191 textures) and runs its two minutes, Google Play
+services' measurement unreachable (API_UNAVAILABLE) as on a phone without them.
+It meets one gap of the Java driver's on the way: Unity's
+`ReflectionHelper.getMethodID` lists a class's methods (`getDeclaredMethods`)
+and one of them returns `android.app.IActivityManager`, which the framework does
+not have (`NoClassDefFoundError`, caught by the game's promotions, each time).
+
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any
 engine:
