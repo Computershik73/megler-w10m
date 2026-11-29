@@ -60,7 +60,7 @@ void mg_dvm_jit_counts(u32 *compiled, u32 *from_framework, u32 *from_app)
 
 static mg_lock g_jit_lock = MG_LOCK_INIT;
 /* Under g_jit_lock: methods whose code came from the framework's cache and from the app's, methods compiled, the time compiling and taking took. */
-static u32 g_jit_from[2], g_jit_compiled;
+static u32 g_jit_from[2], g_jit_compiled, g_unbound_taken, g_rebound;
 static u64 g_compile_ns, g_take_ns;
 
 /* An array's elements and length are where they are whichever kind it is: one load each in the code. */
@@ -1298,6 +1298,8 @@ void mg_dvm_jit_census(mg_dvm_jit_stats *out)
     out->compiled = g_jit_compiled;
     out->compile_ns = g_compile_ns;
     out->take_ns = g_take_ns;
+    out->unbound_taken = g_unbound_taken;
+    out->rebound = g_rebound;
     mg_lock_release(&g_jit_lock);
     out->calls_fast = g_dvm_calls_fast;
     out->calls_declined = g_dvm_calls_declined;
@@ -1417,6 +1419,7 @@ bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img)
         return false;
     }
     g_jit_from[img->origin == MG_DVM_JIT_FROM_APP ? 1 : 0]++;
+    g_unbound_taken += c->unbound;
     if (g_jit_trace)
         mg_info("jit: %s.%s%s taken from the %s's cache: %u bytes of %s, %u entries in its table (%u not had yet)", m->cls->name, m->name, m->sig,
                 img->origin == MG_DVM_JIT_FROM_APP ? "app" : "framework", (unsigned)img->size, JIT_ISA, (unsigned)img->nrefs, (unsigned)c->unbound);
@@ -1440,6 +1443,7 @@ void mg_dvm_jit_rebind(mg_dvm_jit_code *c)
             case BIND_OK:
                 /* (Through a barrier: what the value leads to -- a class's statics, initialised -- is seen before it.) */
                 mg_atomic_cas_ptr((void *volatile *)&c->table[i], (void *)c->table[i], (void *)v);
+                g_rebound++;
                 break;
             case BIND_LATER:
                 left++;

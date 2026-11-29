@@ -829,7 +829,8 @@ u32 mg_dvm_jit_forget_all(void);
 /*
  * What the JIT has made so far, for the log: methods with code (and of them waiting for their page), refused, its code and
  * the pages it is on; of the methods, those whose code came from the framework's cache and the app's, and those compiled,
- * with the time compiling took and the time taking code from the caches took.
+ * with the time compiling took and the time taking code from the caches took; and of the tables' entries of code taken,
+ * those that could not be had as it was taken, and those had since.
  */
 typedef struct mg_dvm_jit_stats {
     u32 methods, waiting, refused;
@@ -837,6 +838,7 @@ typedef struct mg_dvm_jit_stats {
     u64 calls_fast, calls_declined, calls_general; /* calls compiled code made: g_dvm_calls_* */
     u32 from_framework, from_app, compiled;
     u64 compile_ns, take_ns;
+    u32 unbound_taken, rebound;        /* table entries not had as code was taken; had since (mg_dvm_jit_rebind) */
 } mg_dvm_jit_stats;
 /*
  * A method's code as a cache keeps it (mg_dvm_jit_cache.c), for mg_dvm_jit_install: its bytes, its entries, its table's

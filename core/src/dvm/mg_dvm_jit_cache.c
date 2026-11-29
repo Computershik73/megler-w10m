@@ -980,9 +980,10 @@ void mg_dvm_jit_cache_first_frame(u64 ns)
     mg_dvm_jit_stats js;
     mg_dvm_jit_census(&js);
     mg_info("jit: the app's first frame came %.0f ms after its start; by then %u methods' code was taken from the JIT's caches (%u of the framework's, "
-            "%u of the app's; %.1f ms taking them) and %u methods were compiled (%.1f ms compiling)%s",
+            "%u of the app's; %.1f ms taking them; %u entries of their tables not had as they were taken, %u had since) and %u methods were compiled "
+            "(%.1f ms compiling)%s",
             (double)ns / 1e6, (unsigned)(js.from_framework + js.from_app), (unsigned)js.from_framework, (unsigned)js.from_app, (double)js.take_ns / 1e6,
-            (unsigned)js.compiled, (double)js.compile_ns / 1e6, cache_on() ? "" : " (the flag no-jit-cache)");
+            (unsigned)js.unbound_taken, (unsigned)js.rebound, (unsigned)js.compiled, (double)js.compile_ns / 1e6, cache_on() ? "" : " (the flag no-jit-cache)");
 }
 
 #else
