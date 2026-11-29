@@ -214,6 +214,8 @@ typedef struct mg_dvm_gc_result {
     u32 threads_stopped;
     u32 markers, sweepers;                   /* threads that marked at once, at the most; that swept */
     u64 stop_ns, mark_ns, sweep_ns;
+    u64 locks_ns;                            /* before the stop, the wait for the runtime's locks (the app running) */
+    u64 frozen_ns;                           /* of the time stopped, what Windows kept the app suspended (mg_dvm_gc_app_frozen) */
     u64 roots_ns, stacks_ns;                 /* of the mark: the exact roots, and the conservative scan of the stacks */
     u64 classes_ns, strings_ns, jni_ns;      /* of the exact roots: the classes', the interned strings', the JNI layer's */
     u32 classes, strings, jni_roots;         /* how many of each were read */
@@ -261,6 +263,11 @@ void mg_dvm_gc_set_helper_wakes(void (*fn)(void));
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop));
 void mg_dvm_gc_set_stop_watch(u32 ticks);
 u32 mg_dvm_gc_stops_given_up(void);
+/*
+ * Windows suspends the app (frozen: true) or resumes it (false), as the shell tells the core (mg_api.c): a stop's clock goes
+ * on meanwhile, and the collector says that time apart and does not count it as its own.
+ */
+void mg_dvm_gc_app_frozen(bool frozen);
 /* Native memory an object keeps alive (VMRuntime.registerNativeAllocation, a bitmap's pixels): it counts toward the next collection. */
 void mg_dvm_gc_native(i64 bytes);
 /* Collections made so far and the time they took, for the frame meter. */

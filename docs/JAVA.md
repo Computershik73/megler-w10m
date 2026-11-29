@@ -7573,7 +7573,7 @@ keeps a local reference in a local, which is what local references are for.
   services had 350 MB of heap at each collection for 200 MB that lived). The
   bytes of bitmaps made since then count too
   (`mg_java_gfx_stats`), since that memory is freed only through the objects.
-- `System.gc()` and `Runtime.gc()` (today they do nothing).
+- `System.gc()` and `Runtime.gc()`.
 - Before an `OutOfMemoryError`. If an allocation would pass the heap's limit,
   a collection runs that also clears soft references, and only if that is not
   enough is `OutOfMemoryError` thrown. The limit is 512 MB, or half of
@@ -7607,6 +7607,18 @@ keeps a local reference in a local, which is what local references are for.
   it traced, what the heap holds and what was made while it marked, the
   budget, the arenas and how many were given back, the mark stack's most, and
   when it was behind.
+- *What a stop is timed from.* A stop's time starts once the collection has
+  the runtime's locks; the wait for them is said apart ("the runtime's locks
+  waited for N before"), since the app's threads run meanwhile but for one
+  that asks for a lock (a thread linking classes holds the runtime's). The
+  first stop of a collection alongside the app counted the wait in "to
+  stop" before, and the longest stops of the users' 0.1.0.758 logs were all
+  there -- Viber's 588 ms ("to stop 582.8", 6,959 page faults meanwhile), 270
+  to 450 ms in four apps on a Lumia 930 -- so the next logs say whether the
+  locks or stopping the threads took it. And the time Windows kept the app
+  suspended during a stop (from the shell's `megler_settle_databases` to its
+  `megler_resume_databases`) is said apart and not counted: one of X's second
+  stops said 303,752 ms, the app minimized and frozen all but 150 of them.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond

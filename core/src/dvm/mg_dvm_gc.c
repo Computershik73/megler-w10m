@@ -1414,6 +1414,38 @@ static volatile i32 g_busy;
 
 bool mg_dvm_gc_busy(void) { return g_busy != 0; }
 
+/*
+ * The time Windows kept the app suspended (frozen, every thread of it), from the shell's word as it is suspended to its
+ * word as it resumes (megler_settle_databases, megler_resume_databases): a stop's clock goes on meanwhile, and one of X's
+ * second stops on a Lumia 930 said 303,752 ms, all but 150 of them the app minimized and frozen (0.1.0.758). A stop
+ * counts it apart. Under its own lock: 64-bit values on a 32-bit host.
+ */
+static mg_lock g_frozen_lock = MG_LOCK_INIT;
+static u64 g_frozen_since, g_frozen_ns;
+
+void mg_dvm_gc_app_frozen(bool frozen)
+{
+    const u64 now = mg_time_monotonic_ns();
+    mg_lock_acquire(&g_frozen_lock);
+    if (frozen && !g_frozen_since) {
+        g_frozen_since = now;
+    } else if (!frozen && g_frozen_since) {
+        g_frozen_ns += now - g_frozen_since;
+        g_frozen_since = 0;
+    }
+    mg_lock_release(&g_frozen_lock);
+}
+
+/* The time frozen so far, the freeze under way included. */
+static u64 frozen_so_far(void)
+{
+    u64 n;
+    mg_lock_acquire(&g_frozen_lock);
+    n = g_frozen_ns + (g_frozen_since ? mg_time_monotonic_ns() - g_frozen_since : 0);
+    mg_lock_release(&g_frozen_lock);
+    return n;
+}
+
 void mg_dvm_gc_enable(bool on) { g_enabled = on; }
 void mg_dvm_gc_set_poison(bool on) { g_poison = on; }
 
@@ -1633,7 +1665,7 @@ static void stop_failed_said(const char *reason)
 static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
 {
     char large[600], classes[900];
-    u64 t0, t1 = 0, t2 = 0, t3;
+    u64 t0, tl, t1 = 0, t2 = 0, t3, frozen0;
     u32 objects;
     bool ok, clear_soft = !strcmp(reason, "out of memory");
     makers made;
@@ -1674,6 +1706,12 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     mg_dvm_heap_lock();
     /* (And the by-name fields' list, which the marking reads: no stopped thread is in the middle of adding to it.) */
     mg_lock_acquire(&g_fields_lock);
+    /*
+     * The stop is timed from here: the wait for the locks is the app's threads running, but for those that ask for one of
+     * them meanwhile (a thread linking classes holds the runtime's). It was counted in "stop" before.
+     */
+    tl = mg_time_monotonic_ns();
+    frozen0 = frozen_so_far();
     objects = mg_dvm_heap_objects();
     marking_ready(objects, references_now());
     stop_threads();
@@ -1713,8 +1751,11 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     out->jni_roots = G.jni_roots;
     out->roots_shared = G.roots_shared;
     out->threads_stopped = (u32)g_nstopped;
-    out->stop_ns = t1 - t0;
+    out->locks_ns = tl - t0;
+    out->stop_ns = t1 - tl;
     out->mark_ns = t2 - t1;
+    /* (Windows' freeze of the app while it was stopped: said, and not counted as the collection's.) */
+    out->frozen_ns = frozen_so_far() - frozen0;
     out->mark_peak = G.peak;
     out->mark_room = G.main.cap;
     out->mark_overflowed = G.rescans > 0;
@@ -1743,7 +1784,8 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     if (classes[0]) mg_info("gc: the live objects by class: %s", classes);
     if (ok) {
         mg_atomic_add(&g_collections, 1);
-        g_pause_ns += out->stop_ns + out->mark_ns + out->sweep_ns;
+        const u64 paused = out->stop_ns + out->mark_ns + out->sweep_ns;
+        g_pause_ns += paused > out->frozen_ns ? paused - out->frozen_ns : 0;
     }
     out->cleared = G.cleared;
     out->enqueued = G.enqueued;
@@ -2295,7 +2337,7 @@ static void compact_after(const char *reason, char *said, size_t cap)
     mg_dvm_compact_plan plan;
     mg_dvm_compact_moved mv;
     mg_dvm_heap_info before, after;
-    u64 t0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, tr = 0, t5, every;
+    u64 t0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, tr = 0, t5, every, frozen = 0;
     u32 released, fixers = 0, k;
     size_t n;
     bool ok, moved = false;
@@ -2335,6 +2377,7 @@ static void compact_after(const char *reason, char *said, size_t cap)
     g_compact_at = t0;
     g_busy = 1;
     t1 = mg_time_monotonic_ns();
+    frozen = frozen_so_far();
     stop_threads();
     t2 = mg_time_monotonic_ns();
     ok = !g_stop_failed;
@@ -2360,6 +2403,8 @@ static void compact_after(const char *reason, char *said, size_t cap)
     }
     if (!resume_threads()) ok = false;
     t5 = mg_time_monotonic_ns();
+    frozen = frozen_so_far() - frozen;
+    if (frozen > t5 - t1) frozen = t5 - t1;
     if (!t3) t3 = t5;
     if (!t4) t4 = t3;
     if (!tr) tr = t4;
@@ -2370,8 +2415,8 @@ static void compact_after(const char *reason, char *said, size_t cap)
     else mg_dvm_heap_compact_drop(g_poison);
     released = mg_dvm_heap_trim(2 * g_budget);
     locks_give(true);
-    g_compact_stop_ns = t5 - t1;
-    g_pause_ns += t5 - t1;
+    g_compact_stop_ns = t5 - t1 - frozen;
+    g_pause_ns += t5 - t1 - frozen;
     mg_dvm_heap_stats(&after);
     if (!cap) return;
     /* (Nothing moved: said when the stop failed, or there was no room after all; every block pinned is said by nothing.) */
@@ -2393,7 +2438,7 @@ static void compact_after(const char *reason, char *said, size_t cap)
     g_compaction.arenas_before = before.arenas;
     g_compaction.arenas_after = after.arenas;
     g_compaction.released = released;
-    g_compaction.stop_ns = t5 - t1;
+    g_compaction.stop_ns = t5 - t1 - frozen;
     g_compaction.references_ns = tr - t4;
     n = (size_t)snprintf(said, cap,
                          "gc: compacted after the collection (%s): moved %u objects (%.1f MB) out of %u blocks of %u arenas below %u%% in use "
@@ -2405,10 +2450,11 @@ static void compact_after(const char *reason, char *said, size_t cap)
     if (n < cap)
         snprintf(said + n, cap - n,
                  "), %u objects for want of room for their hashes%s; %u identity hashes kept for moved objects; stopped %.1f ms (to stop %.1f, "
-                 "the pins %.1f, the moves %.1f, the references %.1f by %u threads); the heap's blocks %u MB in %u arenas before, %u MB in %u "
+                 "the pins %.1f, the moves %.1f, the references %.1f by %u threads%s); the heap's blocks %u MB in %u arenas before, %u MB in %u "
                  "after, %u given back",
-                 (unsigned)mv.kept, mv.full ? ", the room ran out" : "", (unsigned)g_kept_n, (double)(t5 - t1) / 1e6, (double)(t2 - t1) / 1e6,
-                 (double)(t3 - t2) / 1e6, (double)(t4 - t3) / 1e6, (double)(tr - t4) / 1e6, (unsigned)fixers, (unsigned)(before.reserved >> 20),
+                 (unsigned)mv.kept, mv.full ? ", the room ran out" : "", (unsigned)g_kept_n, (double)(t5 - t1 - frozen) / 1e6, (double)(t2 - t1) / 1e6,
+                 (double)(t3 - t2) / 1e6, (double)(t4 - t3) / 1e6, (double)(tr - t4) / 1e6, (unsigned)fixers,
+                 frozen >= 1000000u ? "; the app frozen by Windows for part of it, not counted" : "", (unsigned)(before.reserved >> 20),
                  (unsigned)before.arenas, (unsigned)(after.reserved >> 20), (unsigned)after.arenas, (unsigned)released);
 }
 
@@ -2445,7 +2491,7 @@ static void follow_with_fields(void)
 static void collect_alongside(void)
 {
     /* (tw the write watch started again, tm the marks cleared, tp the written pages' objects followed, td what they reach, tq the references.) */
-    u64 t0, t1, t2, t3, t4, t5, t7, tw, tm = 0, tp = 0, td = 0, tq = 0;
+    u64 t0, tl, t1, t2, t3, t4, t5, t7, tw, tm = 0, tp = 0, td = 0, tq = 0, frozen0, frozen2 = 0, frozen4 = 0, frozen7 = 0;
     u64 faults0, faults1 = 0, faults2 = 0, faults3 = 0;   /* the process's page faults at each stop's start and end */
     u32 objects, written = 0, released = 0, since0 = 0, native0 = 0, followed = 0;
     u64 held = 0, black = 0, traced = 0;
@@ -2476,8 +2522,11 @@ static void collect_alongside(void)
     /* The first stop. */
     t0 = mg_time_monotonic_ns();
     tw = t0 - tw;
-    faults0 = mg_mem_page_faults();
     locks_take();
+    /* (Timed from here, as the second stop is: the wait for the locks is the app running, but for whoever asks for one meanwhile.) */
+    tl = mg_time_monotonic_ns();
+    frozen0 = frozen_so_far();
+    faults0 = mg_mem_page_faults();
     objects = mg_dvm_heap_objects();
     /* (References made alongside are found when their page is looked at again: room for them too.) */
     marking_ready(objects, 2 * references_now());
@@ -2510,6 +2559,7 @@ static void collect_alongside(void)
     }
     g_busy = 0;
     t2 = mg_time_monotonic_ns();
+    frozen2 = frozen_so_far();
     if (ok) makers_said(&made, made_by, sizeof(made_by));
     locks_give(true);
     if (!ok) {
@@ -2535,6 +2585,7 @@ static void collect_alongside(void)
     /* The second stop. */
     locks_take();
     t4 = mg_time_monotonic_ns();
+    frozen4 = frozen_so_far();
     g_busy = 1;
     faults2 = mg_mem_page_faults();
     stop_threads();
@@ -2576,6 +2627,7 @@ static void collect_alongside(void)
     faults3 = mg_mem_page_faults();
     if (!resume_threads()) ok = false;
     t7 = mg_time_monotonic_ns();
+    frozen7 = frozen_so_far();
     locks_give(false);
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);
@@ -2606,18 +2658,27 @@ static void collect_alongside(void)
     if (large[0]) mg_info("gc: the large objects (over 2 KB each) by class: %s", large);
     if (classes[0]) mg_info("gc: the live objects by class: %s", classes);
     if (ok) {
+        /* (Windows' freezes of the app while it was stopped: said, and not counted as the collection's.) */
+        const u64 fz1 = frozen2 - frozen0 < t2 - tl ? frozen2 - frozen0 : t2 - tl, fz2 = frozen7 - frozen4 < t7 - t4 ? frozen7 - frozen4 : t7 - t4;
+        const u64 s1 = t2 - tl - fz1, s2 = t7 - t4 - fz2;
+        char frozen[120];
+        frozen[0] = 0;
+        if (fz1 + fz2 >= 1000000u)
+            snprintf(frozen, sizeof(frozen), "; the app frozen by Windows %.1f ms and %.1f ms of them, not counted", (double)fz1 / 1e6, (double)fz2 / 1e6);
         mg_atomic_add(&g_collections, 1);
-        g_pause_ns += (t2 - t0) + (t7 - t4) + r.sweep_ns;
+        g_pause_ns += s1 + s2 + r.sweep_ns;
         mg_dvm_heap_stats(&hi);
         /* (What each stop's time went to, part by part: the stops of Spotify's on a Lumia 650 were 85 to 180 ms, package 664.) */
-        mg_info("gc: alongside the app: stopped %.1f ms and %.1f ms (to stop %.1f and %.1f; at the first the marks %.1f, the classes and "
+        mg_info("gc: alongside the app: stopped %.1f ms and %.1f ms (the runtime's locks waited for %.1f and %.1f before them, the app running; to "
+                "stop %.1f and %.1f; at the first the marks %.1f, the classes and "
                 "strings %.1f, the other exact roots %.1f -- the JNI layer's %.1f --, the stacks %.1f; at the second the classes and strings "
                 "%.1f, the other exact roots %.1f -- the JNI layer's %.1f --, the stacks %.1f, %u written pages' objects %.1f, what they reach "
                 "%.1f, the references %.1f; page faults %u and %u); the write watch started again before in %.1f; marked alongside in %.1f ms "
                 "by %u threads%s; sweep %.1f by %u; freed %.1f MB (%u objects), live %.1f MB as traced, the heap %.1f MB with %.1f MB made "
                 "while it marked (%u objects in all); the budget %.1f MB; the heap's blocks %u MB in %u arenas, %u given back; the mark "
-                "stack's most %u of %u%s; %u threads stopped%s%s",
-                (double)(t2 - t0) / 1e6, (double)(t7 - t4) / 1e6, (double)(t1 - t0) / 1e6, (double)(t5 - t4) / 1e6, (double)tm / 1e6,
+                "stack's most %u of %u%s; %u threads stopped%s%s%s",
+                (double)s1 / 1e6, (double)s2 / 1e6, (double)(tl - t0) / 1e6, (double)(t4 - t3) / 1e6, (double)(t1 - tl) / 1e6, (double)(t5 - t4) / 1e6,
+                (double)tm / 1e6,
                 (double)first.classes_ns / 1e6, (double)first.exact_ns / 1e6, (double)first.jni_ns / 1e6, (double)first.stacks_ns / 1e6,
                 (double)second.classes_ns / 1e6, (double)second.exact_ns / 1e6, (double)second.jni_ns / 1e6, (double)second.stacks_ns / 1e6,
                 (unsigned)written, (double)tp / 1e6, (double)td / 1e6, (double)tq / 1e6, (unsigned)(faults1 - faults0),
@@ -2626,7 +2687,7 @@ static void collect_alongside(void)
                 (unsigned)r.freed_objects, (double)traced / 1048576.0, (double)held / 1048576.0, (double)black / 1048576.0,
                 (unsigned)mg_dvm_heap_objects(), (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas,
                 (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped,
-                made_by[0] ? "; made since the last by " : "", made_by);
+                made_by[0] ? "; made since the last by " : "", made_by, frozen);
         compact_after("alongside the app", compacted, sizeof(compacted));
         if (compacted[0]) mg_info("%s", compacted);
     }
@@ -2819,11 +2880,17 @@ bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
     {
         mg_dvm_heap_info hi;
         mg_dvm_heap_stats(&hi);
-        mg_info("gc: %s: %.1f ms (stop %.1f, mark %.1f by %u threads: %s, the stacks %.1f, the rest following references; sweep %.1f by %u); freed "
+        char frozen[96];
+        frozen[0] = 0;
+        if (r.frozen_ns >= 1000000u)
+            snprintf(frozen, sizeof(frozen), "; of it %.1f ms the app frozen by Windows, not counted", (double)r.frozen_ns / 1e6);
+        mg_info("gc: %s: %.1f ms (the runtime's locks waited for %.1f before, the app running; stop %.1f, mark %.1f by %u threads: %s, the "
+                "stacks %.1f, the rest following references; sweep %.1f by %u%s); freed "
                 "%.1f MB (%u objects), live %.1f MB (%u objects); the budget %.1f MB; the heap's blocks %u MB in %u arenas, %u given back; the "
                 "mark stack's most %u of %u%s; %u threads stopped; %.2f MB (%u objects) found only through a conservative root%s%s",
-                reason, (double)(r.stop_ns + r.mark_ns + r.sweep_ns) / 1e6, (double)r.stop_ns / 1e6, (double)r.mark_ns / 1e6, (unsigned)r.markers,
-                roots, (double)r.stacks_ns / 1e6, (double)r.sweep_ns / 1e6, (unsigned)r.sweepers,
+                reason, (double)(r.stop_ns + r.mark_ns + r.sweep_ns) / 1e6, (double)r.locks_ns / 1e6, (double)r.stop_ns / 1e6, (double)r.mark_ns / 1e6,
+                (unsigned)r.markers,
+                roots, (double)r.stacks_ns / 1e6, (double)r.sweep_ns / 1e6, (unsigned)r.sweepers, frozen,
                 (double)r.freed_bytes / 1048576.0, (unsigned)r.freed_objects, (double)r.live_bytes / 1048576.0, (unsigned)r.live_objects,
                 (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)r.arenas_released,
                 (unsigned)r.mark_peak, (unsigned)r.mark_room, r.mark_overflowed ? ", overflowed" : "", (unsigned)r.threads_stopped,
