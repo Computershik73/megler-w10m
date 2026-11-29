@@ -81,10 +81,12 @@ struct t_unity_state {
     /* The first frame's steps, each 1 for what Android does, 0 or -1 otherwise. */
     int found_path, loaded, fb_onload_calls, fb_env, fb_vm_same, loaded_again, fb_calls_after, by_name, fb_calls_by_name;
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
+    int current_activity;              /* UnityPlayer.currentActivity: the Context initJni was given (1), null (0), another (-1) */
 };
 struct t_unity_state t_unity_state;
 
 static JavaVM *g_vm;
+static jobject g_context;              /* what initJni was given, a global reference */
 
 static int ends_with(const char *s, const char *end)
 {
@@ -92,7 +94,7 @@ static int ends_with(const char *s, const char *end)
     return s && n >= k && !strcmp(s + n - k, end);
 }
 
-/* Whether an exception is pending, and of the class `dotted` names; cleared either way. */
+/* 0 when no exception is pending, 1 when one of the class `dotted` names is, -1 for another; it is cleared. */
 static int threw(JNIEnv *env, const char *dotted)
 {
     jobject e, cls, name;
@@ -144,6 +146,12 @@ static void firebase_steps(JNIEnv *env)
     jobject found;
     const char *path;
     void *fb, *bad_id;
+    /* The activity, where plugins and Firebase's C++ App (UnityGetActivity) look for it: UnityPlayer.currentActivity. */
+    {
+        void *fid = JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, player, "currentActivity", "Landroid/app/Activity;");
+        jobject current = fid ? JNI(env, 145, jobject (*)(JNIEnv *, jobject, void *))(env, player, fid) : 0;           /* GetStaticObjectField */
+        s->current_activity = !current ? 0 : JNI(env, 24, unsigned char (*)(JNIEnv *, jobject, jobject))(env, current, g_context) ? 1 : -1;
+    }
     a[0].j = 0;
     a[0].l = string(env, "t_unity_fb");
     found = loader ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, loader, find, a) : 0;
@@ -189,7 +197,12 @@ static void firebase_steps(JNIEnv *env)
     s->steps_done = 1;
 }
 
-static void init_jni(JNIEnv *env, jobject self, jobject context) { (void)env; (void)self; (void)context; t_unity_state.init_jni++; }
+static void init_jni(JNIEnv *env, jobject self, jobject context)
+{
+    (void)self;
+    g_context = context ? JNI(env, 21, jobject (*)(JNIEnv *, jobject))(env, context) : 0;                          /* NewGlobalRef */
+    t_unity_state.init_jni++;
+}
 static void recreate_gfx(JNIEnv *env, jobject self, int which, jobject surface) { (void)env; (void)self; (void)which; (void)surface; t_unity_state.gfx++; }
 static void resume(JNIEnv *env, jobject self) { (void)env; (void)self; t_unity_state.resumed++; }
 static void focus(JNIEnv *env, jobject self, unsigned char on) { (void)env; (void)self; t_unity_state.focused += on ? 1 : 0; }

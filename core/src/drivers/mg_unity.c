@@ -1273,6 +1273,17 @@ static bool un_start(const megler_run_config *config, const mg_apk_info *info)
 
     U.player = mg_jni_new_object(PLAYER);
     U.player->permanent = true;
+    {
+        /*
+         * UnityPlayer's constructor keeps the activity it is made for in its public static field currentActivity, where the
+         * game's plugins find it, and Firebase's C++ App (UnityGetActivity) before it asks Java anything: with null there it
+         * has no activity to ask through ("Failed to get a reference to the activity from ...UnityPlayer.currentActivity").
+         */
+        mg_jvalue v;
+        v.j = 0;
+        v.l = U.activity;
+        mg_jni_set_static(PLAYER, "currentActivity", 'L', v);
+    }
     /* The Surface is the window: ANativeWindow_fromSurface gives the engine the one inside. */
     U.window = mg_nwindow_create(config->width, config->height);
     U.surface = mg_jni_new_object("android/view/Surface");
