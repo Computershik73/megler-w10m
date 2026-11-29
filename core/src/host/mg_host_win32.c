@@ -5755,15 +5755,16 @@ static LONG CALLBACK bp_handler(EXCEPTION_POINTERS *info)
     CONTEXT *c = info->ContextRecord;
     EXCEPTION_RECORD *er = info->ExceptionRecord;
     mg_addr t = g_bp_target;
-    if (er->ExceptionCode == EXCEPTION_MEGLER_SET_BREAKPOINT && er->NumberParameters == 2) {
-        /* (Every other slot cleared, as bp_fill does: the context has the stack's leavings there.) */
+    if (er->ExceptionCode == EXCEPTION_MEGLER_SET_BREAKPOINT && er->NumberParameters >= 2) {
+        /* (Every other slot cleared, as bp_fill does: the context has the stack's leavings there.) In slot 0, or the one asked. */
+        DWORD slot = er->NumberParameters >= 3 ? (DWORD)er->ExceptionInformation[2] % ARM_MAX_BREAKPOINTS : 0;
         c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
         memset(c->Bvr, 0, sizeof(c->Bvr));
         memset(c->Bcr, 0, sizeof(c->Bcr));
         memset(c->Wvr, 0, sizeof(c->Wvr));
         memset(c->Wcr, 0, sizeof(c->Wcr));
-        c->Bvr[0] = (DWORD)er->ExceptionInformation[0];
-        c->Bcr[0] = (DWORD)er->ExceptionInformation[1];
+        c->Bvr[slot] = (DWORD)er->ExceptionInformation[0];
+        c->Bcr[slot] = (DWORD)er->ExceptionInformation[1];
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     if (!t || (c->Pc & ~(DWORD)1) != (DWORD)(t & ~(mg_addr)1)) return EXCEPTION_CONTINUE_SEARCH;
@@ -5899,8 +5900,40 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
             RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 2, args);
         }
         stops += g_bp_hits;
-        snprintf(out + n, size - n, "Thumb, this thread, through an exception's context: the call gave %d, %ld stops, exception %08lx.",
+        snprintf(out + n, size - n, "Thumb, this thread, through an exception's context: the call gave %d, %ld stops, exception %08lx. ",
                  result, (long)g_bp_hits, (unsigned long)g_bp_code);
+        n += strlen(out + n);
+    }
+    if (n < size) {
+        /*
+         * Which of the context's slots stop the thread, each one alone, as the last try: the processor has as many as it has
+         * (a Snapdragon 820's Kryo six; what a Snapdragon 800's Krait gives Windows is what this finds out),
+         * and the loader gives at most BP_MAX of them a library's sites (arm/mg_patch.c). One the processor lacks may still
+         * read back as it was set.
+         */
+        ULONG_PTR one[3];
+        char list[48];
+        size_t used = 0;
+        int k;
+        list[0] = 0;
+        for (k = 0; k < ARM_MAX_BREAKPOINTS; k++) {
+            g_bp_hits = 0;
+            g_bp_target = at;
+            one[0] = at;
+            one[1] = bp_control(at, true);
+            one[2] = (ULONG_PTR)k;
+            RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
+            result = thumb(1);
+            g_bp_target = 0;
+            if (!g_bp_hits) {
+                one[1] = 0;
+                RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
+            } else if (used + 4 < sizeof(list)) {
+                used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
+            }
+        }
+        snprintf(out + n, size - n, "The slots that stop a thread: %s (of %d in the context; the loader uses %d).", used ? list : "none",
+                 (int)ARM_MAX_BREAKPOINTS, (int)BP_MAX);
     }
     RemoveVectoredExceptionHandler(handler);
     /* (The page is kept: a thread that did not end may still be in it.) */

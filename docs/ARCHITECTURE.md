@@ -496,7 +496,9 @@ alone, which under qemu meet the patched stub) lists, for such a library, each
 site and what a phone's loader gives it, from the file's bytes. A load of an
 app's library that takes a second or more is said in the log ("dvm: ... took N
 ms to load"), with how many system calls and thread-pointer reads the fault
-handler answered meanwhile.
+handler answered meanwhile. And `ui-probe-breakpoints` now tries each of the
+context's eight slots alone and says which stop a thread: the loader takes six
+to be there.
 
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an
