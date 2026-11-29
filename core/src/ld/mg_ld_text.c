@@ -955,7 +955,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
      */
     if (textrel(lib)) return true;
 #if MG_ARCH_ARM32
-    if (mg_breakpoints_available() && mg_patch_lib_pristine(lib)) return true;
+    if (mg_patch_lib_watched(lib)) return true;
 #endif
     /* Patched where it is, before it is relocated (relocation writes nothing into its code, and the patch reads nothing relocation writes). */
     for (i = 0; i < lib->phnum; i++) {

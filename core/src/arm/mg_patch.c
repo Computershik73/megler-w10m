@@ -983,9 +983,20 @@ u32 mg_patch_env(const mg_lib *lib)
     return (g_trap_svc > 0 ? 1u : 0u) | (g_far_only ? 2u : 0u) | (mg_flag("no-plt-rewrite") || mg_flag(flag) ? 4u : 0u);
 }
 
+/*
+ * Whether `lib` is left as the file has it, its sites at hardware breakpoints: one to be (mg_patch_lib_pristine), where
+ * the host has them and one has been seen to stop a thread (mg_breakpoints_stop, tried the first time). Where none
+ * stops, its system calls went to Windows' dispatcher, which answered them with a status of its own (DroidGuard's
+ * exit_group came back on a Lumia 930): such a library is patched as any other then.
+ */
+bool mg_patch_lib_watched(const mg_lib *lib)
+{
+    return mg_breakpoints_available() && mg_patch_lib_pristine(lib) && mg_breakpoints_stop();
+}
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
-    if (mg_breakpoints_available() && mg_patch_lib_pristine(lib)) {
+    if (mg_patch_lib_watched(lib)) {
         watch_segment(lib, seg, size);
         return;
     }

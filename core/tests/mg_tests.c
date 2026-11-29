@@ -7875,7 +7875,7 @@ static void test_droidguard_syscall(const mg_lib *basic)
     mg_lib *lib;
     mg_ld_stats stats;
     mg_addr svc, target;
-    bool watched = mg_breakpoints_available();
+    bool watched = mg_breakpoints_available() && mg_breakpoints_stop();
     int before = mg_breakpoint_count();
 
     say("guest library: DroidGuard's syscall with its original instruction where the host can watch it");

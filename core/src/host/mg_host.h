@@ -255,11 +255,14 @@ MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
  * it"). The list is the process's, and every guest thread is given it; a thread that reaches one stops before the
  * instruction, a fault of kind MG_FAULT_BREAKPOINT at that address.
  *   mg_breakpoints_available  whether the host has them at all (not qemu's Linux, nor the PC)
+ *   mg_breakpoints_stop       whether one stops a thread here: tried once, on the first call (the registers are taken and
+ *                             read back as given whether or not the processor acts on them)
  *   mg_breakpoint_add         an address put in the list, bit 0 set for Thumb: false when the list is full
  *   mg_breakpoints_arm        the list given to a thread: another one, stopped for the moment and read back; the caller
  *                             (t NULL or its own) through an exception's context. True at once with an empty list.
  */
 MG_HOSTAPI bool mg_breakpoints_available(void);
+MG_HOSTAPI bool mg_breakpoints_stop(void);
 MG_HOSTAPI bool mg_breakpoint_add(mg_addr at);
 MG_HOSTAPI int mg_breakpoint_count(void);
 MG_HOSTAPI bool mg_breakpoints_arm(mg_thread *t);

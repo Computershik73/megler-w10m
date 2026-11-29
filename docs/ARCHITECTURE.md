@@ -463,7 +463,16 @@ one's UDF: the system call by number, or the guest's thread pointer into the
 register. A site past the breakpoints is patched as in any other library, and
 said. A sigreturn's `svc` is neither: a handler returns to this layer here,
 never through its restorer. Where the host has none (qemu's Linux), such a
-library is patched as any other. Which libraries: `mg_patch_lib_pristine`
+library is patched as any other. The kernel takes the registers from any
+context and reads them back as given, whatever the processor does with them, so
+before the first such library is left so, the host tries once whether a
+breakpoint stops a thread at all (`bp_check` in `host/mg_host_win32.c`: a
+function of its own given one through an exception's context, called) and says
+which in the log ("host: a hardware breakpoint stops a thread here" or "does not
+stop"); where it does not, such libraries are patched as any other, their system
+calls the core's traps. On a Lumia 930 (Snapdragon 800, 0.1.0.758) DroidGuard's
+one svc went to Windows' dispatcher instead, which answered its `exit_group`
+and cleared `r1` to `r3` and `r12` as Windows' system calls do. Which libraries: `mg_patch_lib_pristine`
 (`arm/mg_patch.c`); the flag `pristine-<library>` adds one, for trying. In
 `libmetasec_ov.so` that is four sites: its `syscall()` stub's `svc`, its
 `vfork`'s, and two thread-pointer reads.
