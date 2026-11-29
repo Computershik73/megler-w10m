@@ -24,6 +24,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../ld/mg_ld.h"
+#include "../mg_core.h"
 
 /* The layer's own C library, by name: these functions are its open, read and the rest, as the guest would call them. */
 static void *libc(const char *name)
@@ -283,9 +284,31 @@ static void set_java_loaded(mg_lib *lib)
  * class, which comes before any library's function: the library is loaded
  * (its constructors run, what it needs too) and nothing of it is called.
  */
+#if MG_GUEST_CODE
+/*
+ * A library whose loading took a second or more, said: how much of it its constructors and its JNI_OnLoad took, and what
+ * the fault handler answered meanwhile in every thread (mg_core_trap_counts) -- each such answer an exception of the
+ * host's, which a library that makes its own system calls by svc, or reads the thread pointer itself, pays for. TikTok
+ * Lite's System.load of libmetasec_ov.so stood 4.2 s in Runtime.nativeLoad on a Lumia 930 (0.1.0.758), holding the
+ * Runtime's lock (as ART's load0 holds it), with the WebView's loadLibrary and then the main thread behind it.
+ */
+static void say_slow_load(const char *name, u64 began, u64 inited, u64 ended, const u32 was[3])
+{
+    u32 now[3];
+    if (ended - began < 1000000000ull) return;
+    mg_core_trap_counts(&now[0], &now[1], &now[2]);
+    mg_info("dvm: %s took %u ms to load: %u ms of it until its constructors had run, %u ms its JNI_OnLoad; meanwhile, in all threads, %u system "
+            "calls at a trap or a breakpoint, %u thread-pointer reads at a breakpoint and %u at their value's first use",
+            name, (unsigned)((ended - began) / 1000000u), (unsigned)((inited - began) / 1000000u), (unsigned)((ended - inited) / 1000000u),
+            (unsigned)(now[0] - was[0]), (unsigned)(now[1] - was[1]), (unsigned)(now[2] - was[2]));
+}
+#endif
+
 static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size)
 {
 #if MG_GUEST_CODE
+    u64 began = mg_time_monotonic_ns(), inited;
+    u32 traps[3];
     const char *slash = strrchr(name_or_path, '/'), *base = slash ? slash + 1 : name_or_path;
     mg_dvm_thread *t = mg_dvm_self();
     mg_lib *lib = runtime ? mg_ld_find_runtime_lib(base) : mg_ld_find_lib(base), *in = NULL;
@@ -297,6 +320,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     char *own;
     bool other = false;
     why[0] = 0;
+    mg_core_trap_counts(&traps[0], &traps[1], &traps[2]);
     if (!runtime && mg_bionic_is_system_lib(base)) return true;
     if (lib && java_loaded(lib)) return true;
     if (lib) {
@@ -327,9 +351,13 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
         return false;
     }
     set_java_loaded(lib);
+    inited = mg_time_monotonic_ns();
     /* Its own, or that of a library it needs (see above). */
     onload = mg_ld_sym_deep(lib, "JNI_OnLoad", &in);
-    if (!onload || !in || mg_ld_lib_of(onload) != in) return true;    /* a library need not have one */
+    if (!onload || !in || mg_ld_lib_of(onload) != in) {
+        say_slow_load(name_or_path, began, inited, inited, traps);
+        return true;    /* a library need not have one */
+    }
     if (!runtime) {
         void *hook0 = mg_ld_sym(in, "Java_de_robv_android_xposed_XposedBridge_hook0");
         if (hook0 && mg_ld_lib_of(hook0) == in) {
@@ -352,6 +380,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     t->onload_running = was_running;
     t->onload_app = was_app;
     t->onload_scope = was_scope;
+    say_slow_load(name_or_path, began, inited, mg_time_monotonic_ns(), traps);
     if (version == -1) {
         snprintf(why, why_size, "JNI_ERR returned from JNI_OnLoad in \"%s\"", name_or_path);
         return false;

@@ -493,7 +493,10 @@ and two left for DroidGuard, whose VM loads beside it in TikTok's process.
 `mg_tests --load <dir> libmetasec_ov.so` (with its `libnpth_dl.so` and
 `libc++_shared.so` beside it; `MG_TESTS_LOAD_NO_INIT=1` leaves its constructors
 alone, which under qemu meet the patched stub) lists, for such a library, each
-site and what a phone's loader gives it, from the file's bytes.
+site and what a phone's loader gives it, from the file's bytes. A load of an
+app's library that takes a second or more is said in the log ("dvm: ... took N
+ms to load"), with how many system calls and thread-pointer reads the fault
+handler answered meanwhile.
 
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an

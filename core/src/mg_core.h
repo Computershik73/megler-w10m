@@ -22,6 +22,12 @@ bool mg_core_can_run(void);
 
 /* How often a thread was interrupted on a rewritten PLT entry and rescued (arm/mg_patch.c), and how often a write-and-execute page changed sides. */
 u32 mg_core_plt_rescues(void);
+/*
+ * 32-bit ARM: what the fault handler has answered so far, in all threads: system calls at a patched svc's trap or an svc's
+ * hardware breakpoint, thread-pointer reads at their breakpoints, and those answered at their value's first use
+ * (arm/mg_patch.c). Each is an exception of the host's; the Java runtime says them for a library whose load is slow.
+ */
+void mg_core_trap_counts(u32 *svc, u32 *tp_breakpoint, u32 *tp_at_use);
 u32 mg_core_wx_flips(void);
 /*
  * 32-bit ARM and ARM64: the system calls of svc led out of their libraries (mg_arm_svc_call, mg_arm64_syscall_call) so

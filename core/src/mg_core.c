@@ -20,6 +20,8 @@ bool mg_probe_fix_fault(mg_fault *f);
 #endif
 
 static volatile i32 g_plt_rescues, g_wx_flips, g_svc_calls, g_svc_on_block;
+/* Answered at a trap or a hardware breakpoint (on_fault): system calls, thread-pointer reads, reads at their use. */
+static volatile i32 g_trap_svc_calls, g_bp_tp_reads, g_tp_at_use;
 static bool g_inited, g_can_run;
 static void (*g_crash_hook)(const char *report);
 static void (*g_fault_detail)(char *out, size_t cap);
@@ -344,6 +346,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         mg_addr resume = 0;
         bool thumb = (f->regs[15] & 1u) || (f->cpsr && (*f->cpsr & 0x20u));
         if (mg_patch_tp_use_fault(pc, thumb, f->address, f->regs, &resume)) {
+            mg_atomic_add(&g_tp_at_use, 1);
             mg_fault_resume_at(f, resume);
             return true;
         }
@@ -360,6 +363,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             args[1] = f->regs[1];
             args[2] = f->regs[2];
             args[3] = f->regs[3];
+            mg_atomic_add(&g_trap_svc_calls, 1);
             f->regs[0] = mg_bionic_syscall_raw(f->regs);
             trace_syscall(nr, args, f->regs[0], pc);
             mg_fault_resume_at(f, target);
@@ -367,6 +371,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         }
         /* A thread-pointer read left as the file has it, stopped at its breakpoint: the guest's thread pointer. */
         if (f->kind == MG_FAULT_BREAKPOINT && mg_patch_tp_target(pc, &reg, &target)) {
+            mg_atomic_add(&g_bp_tp_reads, 1);
             f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);
             return true;
@@ -902,6 +907,13 @@ void mg_core_set_arm_state(int state)
 
 bool mg_core_can_run(void) { return g_can_run; }
 u32 mg_core_plt_rescues(void) { return (u32)g_plt_rescues; }
+
+void mg_core_trap_counts(u32 *svc, u32 *tp_breakpoint, u32 *tp_at_use)
+{
+    *svc = (u32)g_trap_svc_calls;
+    *tp_breakpoint = (u32)g_bp_tp_reads;
+    *tp_at_use = (u32)g_tp_at_use;
+}
 u32 mg_core_wx_flips(void) { return (u32)g_wx_flips; }
 
 void mg_core_svc_calls(u32 *made, u32 *on_block)
