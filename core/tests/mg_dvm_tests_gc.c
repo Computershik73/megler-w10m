@@ -1,6 +1,8 @@
 /*
  * The collector (docs/JAVA.md, "The collector"), from the heap up: what an address inside an object is found to be.
  */
+#include <stdio.h>
+
 #include "../src/dvm/mg_dvm_internal.h"
 #include "mg_dvm_tests.h"
 
@@ -848,6 +850,291 @@ static void near_test(u32 pace)
     CHECK(gone.released > n.after.released || n.after.addresses <= (40u << 20));
 }
 
+/*
+ * The compaction (mg_dvm_gc.c, "the compaction"). 200,000 objects of four kinds -- int arrays, strings, two-element object
+ * arrays holding an int array and a string of their own, byte arrays -- made into one object array (a large object, which
+ * never moves), and seven in eight let go: each arena keeps an eighth of what it had. A collection without the compaction
+ * gives back no arena (each has something in it). With it, the arenas least in use are emptied and given back, and what
+ * lived in them reads as it did, wherever it is now:
+ *  - every object's contents, and the references between them (the object arrays' elements moved too);
+ *  - the identity hash of each object it was asked for before it moved, after one move and after a second;
+ *  - an object only a C local holds, one native code holds a global reference to, an array whose elements native code
+ *    holds (GetPrimitiveArrayCritical), a string whose characters it holds (GetStringChars), a string JNI made for native
+ *    code that keeps it in its own memory (a local reference), an object whose monitor another thread holds: each where it
+ *    was (pinned), and the array and the string writable and readable through what was handed out;
+ *  - an object whose monitor was made and let go of: moved with it, the same monitor, entered and left again;
+ *  - with libcore, a WeakReference's referent: moved, and get() gives the object at its new place.
+ */
+#define FRAG_N 200000u
+#define FRAG_KEEP 8u
+static mg_jobj *g_frag;
+static volatile i32 g_frag_stage;      /* the monitor's holder: 1 it holds it, 2 it may let go, 3 it has */
+
+typedef void *FENV;
+#define FE ((FENV)mg_jni_env())
+#define FJ(n, type) ((type)(*(void ***)mg_jni_env())[n])
+
+static mg_jobj *frag_new(u32 i)
+{
+    char text[32];
+    mg_jobj *o = NULL;
+    u32 k;
+    switch ((i / FRAG_KEEP) % 4) {
+    case 0:
+        o = mg_dvm_new_array("[I", 40);
+        for (k = 0; o && k < 40; k++) ((i32 *)o->u.arr.data)[k] = (i32)(i * 131u + k);
+        break;
+    case 1:
+        snprintf(text, sizeof(text), "frag %u", (unsigned)i);
+        o = mg_dvm_new_string(text);
+        break;
+    case 2: {
+        mg_jobj *n = mg_dvm_new_array("[I", 1), *s;
+        snprintf(text, sizeof(text), "inner %u", (unsigned)i);
+        s = mg_dvm_new_string(text);
+        o = mg_dvm_new_array("[Ljava/lang/Object;", 2);
+        if (n) ((i32 *)n->u.arr.data)[0] = (i32)i;
+        if (o) {
+            o->u.oarr.v[0] = n;
+            o->u.oarr.v[1] = s;
+        }
+        break;
+    }
+    default:
+        o = mg_dvm_new_array("[B", 100);
+        for (k = 0; o && k < 100; k++) ((u8 *)o->u.arr.data)[k] = (u8)(i + k);
+        break;
+    }
+    return o;
+}
+
+static bool frag_ok(u32 i, mg_jobj *o)
+{
+    char text[32];
+    u32 k;
+    if (!o) return false;
+    switch ((i / FRAG_KEEP) % 4) {
+    case 0:
+        if (o->kind != MG_J_PRIM_ARRAY || o->u.arr.len != 40 || o->u.arr.data != (void *)mg_dvm_slots(o)) return false;
+        for (k = 0; k < 40; k++)
+            if (((const i32 *)o->u.arr.data)[k] != (i32)(i * 131u + k)) return false;
+        return true;
+    case 1:
+        snprintf(text, sizeof(text), "frag %u", (unsigned)i);
+        return o->kind == MG_J_STRING && mg_dvm_string_utf8(o) && !strcmp(mg_dvm_string_utf8(o), text);
+    case 2: {
+        mg_jobj *n, *s;
+        if (o->kind != MG_J_OBJ_ARRAY || o->u.oarr.len != 2 || o->u.oarr.v != (mg_jobj **)(void *)mg_dvm_slots(o)) return false;
+        n = o->u.oarr.v[0];
+        s = o->u.oarr.v[1];
+        snprintf(text, sizeof(text), "inner %u", (unsigned)i);
+        return n && n->kind == MG_J_PRIM_ARRAY && ((const i32 *)n->u.arr.data)[0] == (i32)i && s && s->kind == MG_J_STRING
+               && mg_dvm_string_utf8(s) && !strcmp(mg_dvm_string_utf8(s), text);
+    }
+    default:
+        if (o->kind != MG_J_PRIM_ARRAY || o->u.arr.len != 100) return false;
+        for (k = 0; k < 100; k++)
+            if (((const u8 *)o->u.arr.data)[k] != (u8)(i + k)) return false;
+        return true;
+    }
+}
+
+/* What lived, all of it as it was made: how many objects are not. */
+static u32 frag_damage(u32 step)
+{
+    u32 i, bad = 0;
+    for (i = 0; i < FRAG_N; i += step)
+        if (g_frag->u.oarr.v[i] && !frag_ok(i, g_frag->u.oarr.v[i])) bad++;
+    return bad;
+}
+
+static MG_HOSTCB void frag_holder_main(void *p)
+{
+    mg_jobj *volatile o;
+    mg_dvm_self();
+    o = g_frag->u.oarr.v[(u32)(mg_addr)p];
+    mg_dvm_monitor_enter(o);
+    mg_atomic_xchg(&g_frag_stage, 1);
+    while (g_frag_stage == 1) mg_thread_yield();
+    mg_dvm_monitor_exit(o);
+    mg_atomic_xchg(&g_frag_stage, 3);
+}
+
+/* Indices of the objects with something special about them (each one kept: a multiple of FRAG_KEEP). */
+#define FRAG_GLOBAL (FRAG_KEEP * 1001u)     /* kind 1: a string, native code's global reference */
+#define FRAG_CRITICAL (FRAG_KEEP * 2000u)   /* kind 0: an int array, its elements held */
+#define FRAG_CHARS (FRAG_KEEP * 3001u)      /* kind 1: a string, its characters held */
+#define FRAG_HELD (FRAG_KEEP * 4002u)       /* kind 2: its monitor held by another thread */
+#define FRAG_MONITOR (FRAG_KEEP * 5003u)    /* kind 3: its monitor made and let go of */
+#define FRAG_LOCAL (FRAG_KEEP * 6000u)      /* kind 0: a C local holds it */
+#define FRAG_WEAK (FRAG_KEEP * 7002u)       /* kind 2: a WeakReference's referent */
+#define FRAG_HANDED (FRAG_KEEP * 8003u + 1) /* (not one of the kept) a string JNI's NewStringUTF handed this thread */
+/* (What only the test keeps of them, where no scan of the collector's looks: a stack would pin them.) */
+static mg_jobj *g_frag_global, *g_frag_critical, *g_frag_chars, *g_frag_held, *g_frag_handed;
+static i32 *g_frag_elems;
+static const u16 *g_frag_text;
+static void *g_frag_monitor;
+
+static void test_gc_compact(void)
+{
+    mg_dvm_gc_result r;
+    mg_dvm_heap_info made, still, after;
+    mg_dvm_gc_compaction c0, c1, c2;
+    const int mode = mg_dvm_gc_compact_mode();
+    mg_addr *was = (mg_addr *)malloc(sizeof(mg_addr) * (FRAG_N / FRAG_KEEP));
+    u32 *hash = (u32 *)malloc(sizeof(u32) * (FRAG_N / FRAG_KEEP));
+    mg_jobj *volatile local;
+    mg_jobj *monitored, *weak = NULL, *got;
+    mg_thread *holder;
+    mg_jvalue v;
+    u32 i, moved = 0, kept = 0, same_hash = 0, hashed = 0;
+    say("the collector: the compaction empties the arenas least in use, and what lived there is as it was");
+    if (!was || !hash) {
+        free(was);
+        free(hash);
+        return;
+    }
+    mg_dvm_gc_alongside_wait();
+    mg_dvm_gc_set_poison(false);
+    mg_dvm_gc_set_compact(0);
+    /* (Nothing collected while they are made: what is let go then leaves its holes all over.) */
+    mg_dvm_gc_set_min_budget(256u << 20);
+    CHECK(mg_dvm_gc("compaction test, before", &r));
+    g_frag = mg_dvm_new_array("[Ljava/lang/Object;", (i32)FRAG_N);
+    mg_dvm_add_root(&g_frag);
+    for (i = 0; g_frag && i < FRAG_N; i++) g_frag->u.oarr.v[i] = frag_new(i);
+    if (!g_frag) return;
+    for (i = 0; i < FRAG_N; i++)
+        if (i % FRAG_KEEP) g_frag->u.oarr.v[i] = NULL;
+    mg_dvm_heap_stats(&made);
+    mg_dvm_gc_set_min_budget(1u << 20);
+    /* The special ones. */
+    local = g_frag->u.oarr.v[FRAG_LOCAL];
+    g_frag_global = FJ(21, mg_jobj *(*)(FENV, mg_jobj *))(FE, g_frag->u.oarr.v[FRAG_GLOBAL]);                     /* NewGlobalRef */
+    g_frag_critical = g_frag->u.oarr.v[FRAG_CRITICAL];
+    g_frag_elems = (i32 *)FJ(222, void *(*)(FENV, mg_jobj *, u8 *))(FE, g_frag_critical, NULL);                         /* GetPrimitiveArrayCritical */
+    g_frag_chars = g_frag->u.oarr.v[FRAG_CHARS];
+    g_frag_text = FJ(165, const u16 *(*)(FENV, mg_jobj *, u8 *))(FE, g_frag_chars, NULL);                               /* GetStringChars */
+    monitored = g_frag->u.oarr.v[FRAG_MONITOR];
+    mg_dvm_monitor_enter(monitored);
+    mg_dvm_monitor_exit(monitored);
+    g_frag_monitor = MG_DVM_OBJ(monitored)->monitor;
+    monitored = NULL;
+    mg_atomic_xchg(&g_frag_stage, 0);
+    holder = mg_thread_start(frag_holder_main, (void *)(mg_addr)FRAG_HELD, (size_t)256 << 10, "frag holder");
+    CHECK(holder != NULL);
+    while (holder && g_frag_stage != 1) mg_thread_yield();
+    g_frag_held = g_frag->u.oarr.v[FRAG_HELD];
+    /* (As native code that keeps a local reference in its own memory has it: made among the others, and kept by Java too.) */
+    g_frag_handed = FJ(167, mg_jobj *(*)(FENV, const char *))(FE, "handed to native code");                      /* NewStringUTF */
+    g_frag->u.oarr.v[FRAG_HANDED] = g_frag_handed;
+    if (mg_dvm_class_exists("java/lang/ref/WeakReference")) {
+        v.j = 0;
+        v.l = g_frag->u.oarr.v[FRAG_WEAK];
+        weak = mg_dvm_new("java/lang/ref/WeakReference", "(Ljava/lang/Object;)V", &v);
+        g_frag->u.oarr.v[FRAG_WEAK + 1] = weak;
+    }
+    weak = NULL;
+    /* Where each lived, and the identity hash of every other one. */
+    for (i = 0; i < FRAG_N; i += FRAG_KEEP) {
+        was[i / FRAG_KEEP] = (mg_addr)g_frag->u.oarr.v[i];
+        if ((i / FRAG_KEEP) & 1) hash[i / FRAG_KEEP] = mg_dvm_identity_hash(g_frag->u.oarr.v[i]);
+    }
+    /* Without the compaction: seven in eight freed, and every arena keeps an eighth of what it had. */
+    CHECK(mg_dvm_gc("compaction test, the holes", &r));
+    mg_dvm_heap_stats(&still);
+    mg_dvm_gc_last_compaction(&c0);
+    /* With it: the arenas least in use emptied, given back past what the next collection's budget keeps. */
+    mg_dvm_gc_set_compact(2);
+    CHECK(mg_dvm_gc("compaction test", &r));
+    mg_dvm_heap_stats(&after);
+    mg_dvm_gc_last_compaction(&c1);
+    say("  %u objects, an eighth of them kept: the arenas %u with them made, %u once the rest was collected (%u given back), %u once "
+        "compacted (%u more given back)", (unsigned)FRAG_N, (unsigned)made.arenas, (unsigned)still.arenas, (unsigned)(still.released - made.released),
+        (unsigned)after.arenas, (unsigned)(after.released - still.released));
+    say("  %s", r.compacted[0] ? r.compacted : "(no compaction said)");
+    CHECK(c1.count > c0.count);
+    CHECK(c1.objects >= FRAG_N / FRAG_KEEP / 4);
+    CHECK(after.released > still.released && after.arenas + 8 <= still.arenas);
+    CHECK_INT((i32)frag_damage(FRAG_KEEP), 0);
+    for (i = 0; i < FRAG_N; i += FRAG_KEEP) {
+        mg_jobj *o = g_frag->u.oarr.v[i];
+        kept++;
+        moved += (mg_addr)o != was[i / FRAG_KEEP];
+        if ((i / FRAG_KEEP) & 1) {
+            hashed++;
+            same_hash += mg_dvm_identity_hash(o) == hash[i / FRAG_KEEP];
+        }
+    }
+    say("  %u of the %u kept moved; %u of %u identity hashes asked for before are the same after", (unsigned)moved, (unsigned)kept, (unsigned)same_hash,
+        (unsigned)hashed);
+    CHECK(moved >= kept / 4);
+    CHECK_INT((i32)same_hash, (i32)hashed);
+    /* Pinned: each where it was, and the held storage is the object's own still. */
+    CHECK(g_frag->u.oarr.v[FRAG_LOCAL] == local && frag_ok(FRAG_LOCAL, local));
+    CHECK(g_frag->u.oarr.v[FRAG_GLOBAL] == g_frag_global && frag_ok(FRAG_GLOBAL, g_frag_global));
+    CHECK(g_frag->u.oarr.v[FRAG_CRITICAL] == g_frag_critical && g_frag_elems == (i32 *)g_frag_critical->u.arr.data);
+    if (g_frag_elems) g_frag_elems[39] = 4242;
+    CHECK_INT(((const i32 *)g_frag->u.oarr.v[FRAG_CRITICAL]->u.arr.data)[39], 4242);
+    if (g_frag_elems) g_frag_elems[39] = (i32)(FRAG_CRITICAL * 131u + 39);
+    FJ(223, void (*)(FENV, mg_jobj *, void *, i32))(FE, g_frag_critical, g_frag_elems, 0);               /* ReleasePrimitiveArrayCritical */
+    CHECK(g_frag->u.oarr.v[FRAG_CHARS] == g_frag_chars && g_frag_text == g_frag_chars->u.str.u16 && g_frag_text[0] == 'f');
+    FJ(166, void (*)(FENV, mg_jobj *, const u16 *))(FE, g_frag_chars, g_frag_text);                      /* ReleaseStringChars */
+    CHECK(g_frag->u.oarr.v[FRAG_HELD] == g_frag_held);
+    CHECK(g_frag->u.oarr.v[FRAG_HANDED] == g_frag_handed && !strcmp(mg_dvm_string_utf8(g_frag_handed), "handed to native code"));
+    FJ(23, void (*)(FENV, mg_jobj *))(FE, g_frag_handed);                                                 /* DeleteLocalRef */
+    mg_atomic_xchg(&g_frag_stage, 2);
+    if (holder) mg_thread_join(holder);
+    CHECK_INT(g_frag_stage, 3);
+    /* The monitor made before it moved: the same one, and it is entered and left as before. */
+    monitored = g_frag->u.oarr.v[FRAG_MONITOR];
+    CHECK(MG_DVM_OBJ(monitored)->monitor == g_frag_monitor && frag_ok(FRAG_MONITOR, monitored));
+    mg_dvm_monitor_enter(monitored);
+    CHECK(mg_dvm_monitor_exit(monitored));
+    mg_dvm_monitor_enter(g_frag->u.oarr.v[FRAG_HELD]);
+    CHECK(mg_dvm_monitor_exit(g_frag->u.oarr.v[FRAG_HELD]));
+    if (g_frag->u.oarr.v[FRAG_WEAK + 1]) {
+        got = NULL;
+        CHECK(mg_dvm_call_virtual(g_frag->u.oarr.v[FRAG_WEAK + 1], "get", "()Ljava/lang/Object;", NULL, &v));
+        got = v.l;
+        say("  a WeakReference's referent %s, and get() gives it where it is", got && (mg_addr)got != was[FRAG_WEAK / FRAG_KEEP] ? "moved" : "stayed");
+        CHECK(got == g_frag->u.oarr.v[FRAG_WEAK] && frag_ok(FRAG_WEAK, got));
+        got = NULL;
+    }
+    FJ(22, void (*)(FENV, mg_jobj *))(FE, g_frag_global);                                                        /* DeleteGlobalRef */
+    /* Half of what is left let go, and compacted again: what moves twice keeps the hash it had before the first move. */
+    for (i = 0; i < FRAG_N; i += FRAG_KEEP)
+        if (((i / FRAG_KEEP) & 3) == 2 && i != FRAG_WEAK && i != FRAG_HELD && i != FRAG_MONITOR) g_frag->u.oarr.v[i] = NULL;
+    for (i = 0; i < FRAG_N; i += FRAG_KEEP) was[i / FRAG_KEEP] = (mg_addr)g_frag->u.oarr.v[i];
+    CHECK(mg_dvm_gc("compaction test, again", &r));
+    mg_dvm_gc_last_compaction(&c2);
+    say("  %s", r.compacted[0] ? r.compacted : "(not compacted again)");
+    CHECK_INT((i32)frag_damage(FRAG_KEEP), 0);
+    for (i = 0, moved = same_hash = hashed = 0; i < FRAG_N; i += FRAG_KEEP) {
+        mg_jobj *o = g_frag->u.oarr.v[i];
+        if (!o) continue;
+        moved += (mg_addr)o != was[i / FRAG_KEEP];
+        if ((i / FRAG_KEEP) & 1) {
+            hashed++;
+            same_hash += mg_dvm_identity_hash(o) == hash[i / FRAG_KEEP];
+        }
+    }
+    say("  again: %u moved, %u of %u identity hashes the same", (unsigned)moved, (unsigned)same_hash, (unsigned)hashed);
+    CHECK_INT((i32)same_hash, (i32)hashed);
+    /* (The root stays, holding nothing.) */
+    g_frag = NULL;
+    local = NULL;
+    monitored = NULL;
+    g_frag_global = g_frag_critical = g_frag_chars = g_frag_held = g_frag_handed = NULL;
+    g_frag_elems = NULL;
+    g_frag_text = NULL;
+    free(was);
+    free(hash);
+    mg_dvm_gc_set_compact(mode);
+    mg_dvm_gc_set_min_budget(1u << 20);
+    mg_dvm_gc_set_poison(true);
+}
+
 static void test_gc_heap_near_live(void)
 {
     say("the collector: the heap near what lives while four threads make garbage fast");
@@ -890,4 +1177,5 @@ void test_gc(void)
     test_gc_class_report();
     test_gc_budget_by_free_memory();
     test_gc_heap_near_live();
+    test_gc_compact();
 }

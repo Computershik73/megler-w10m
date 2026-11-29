@@ -48,8 +48,12 @@ typedef struct block {
     u32 recip;                         /* 2^32 / cell, rounded up: a cell's index without a division (cell_index) */
     u8 *first;                         /* the first cell */
     free_cell *free;                   /* cells given back, to hand out again */
+    u32 nfree;                         /* how many (the compaction's plan counts what a block can still hand out) */
     bool bare;                         /* a spare block whose memory past its first page went back to the host */
     bool unwatched;                    /* its arena's pages are not watched for writes: every page counts as written (add_arena) */
+    /* The compaction's (below): its arena is to be emptied; something holds an object of it where no reference is rewritten. */
+    bool evac, pinned;
+    u8 pin_why;
     struct block *next;                /* the next block of the same class that has room */
     u32 inuse[BITMAP_WORDS];
     /*
@@ -222,6 +226,21 @@ static void arena_release(u32 i)
     mg_mem_release(a, ARENA_SIZE);
 }
 
+/* The spare list made again, every spare block on it lowest first, but those of arenas the compaction empties (evac). */
+static void spare_list_listed(void)
+{
+    block *b;
+    u32 i, k;
+    g_spare = NULL;
+    for (i = g_narenas; i-- > 0;)
+        for (k = ARENA_BLOCKS; k-- > 0;) {
+            b = (block *)(void *)(g_arenas[i] + (size_t)k * BLOCK_SIZE);
+            if (b->cls >= 0 || b->evac) continue;
+            b->next = g_spare;
+            g_spare = b;
+        }
+}
+
 /*
  * The spare list made again, every spare block on it lowest first, and past the first SPARE_COMMITTED of them each one's
  * memory after its header's page given back to the host (see the top). With the heap's lock held.
@@ -229,15 +248,8 @@ static void arena_release(u32 i)
 static void spare_list_made(void)
 {
     block *b;
-    u32 i, k, n = 0;
-    g_spare = NULL;
-    for (i = g_narenas; i-- > 0;)
-        for (k = ARENA_BLOCKS; k-- > 0;) {
-            b = (block *)(void *)(g_arenas[i] + (size_t)k * BLOCK_SIZE);
-            if (b->cls >= 0) continue;
-            b->next = g_spare;
-            g_spare = b;
-        }
+    u32 n = 0;
+    spare_list_listed();
     for (b = g_spare; b; b = b->next)
         if (!b->bare && ++n > SPARE_COMMITTED && mg_mem_decommit((u8 *)b + MG_PAGE, BLOCK_SIZE - MG_PAGE)) {
             b->bare = true;
@@ -269,13 +281,11 @@ u32 mg_dvm_heap_trim(u64 keep)
  */
 static inline u32 cell_index(const block *b, size_t off) { return (u32)(((u64)(u32)off * b->recip) >> 32); }
 
-/* A spare block made into one of class `c`. */
-static block *new_block(int c)
+/* The first spare block, committed whole now, off the spare list and given class `c`, first on the class's list. */
+static block *spare_taken(int c)
 {
-    block *b;
+    block *b = g_spare;
     u32 header;
-    if (!g_spare && !add_arena()) return NULL;
-    b = g_spare;
     if (b->bare) {
         if (!mg_mem_commit((u8 *)b + MG_PAGE, BLOCK_SIZE - MG_PAGE, MG_PROT_RW)) return NULL;
         b->bare = false;
@@ -290,11 +300,19 @@ static block *new_block(int c)
     b->used = b->bump = 0;
     b->first = (u8 *)b + header;
     b->free = NULL;
+    b->nfree = 0;
     memset(b->inuse, 0, sizeof(b->inuse));
     memset(b->mark, 0, MARK_BYTES);
     b->next = g_room[c];
     g_room[c] = b;
     return b;
+}
+
+/* A spare block made into one of class `c`; a new arena when there is none. */
+static block *new_block(int c)
+{
+    if (!g_spare && !add_arena()) return NULL;
+    return spare_taken(c);
 }
 
 static void *small_alloc(size_t size)
@@ -313,6 +331,7 @@ static void *small_alloc(size_t size)
         if (b->free) {
             cell = (u8 *)b->free;
             b->free = b->free->next;
+            b->nfree--;
             break;
         }
         if (b->bump < b->ncells) {
@@ -726,6 +745,7 @@ static void sweep_block(block *b, sweep_share *s)
             } else {
                 ((free_cell *)(void *)cell)->next = b->free;
                 b->free = (free_cell *)(void *)cell;
+                b->nfree++;
             }
         }
     }
@@ -746,6 +766,31 @@ static void sweep_some(void *arg, int worker)
 }
 
 /*
+ * The lists of blocks with room made again from the highest block down, so that each hands out its lowest first: what lives
+ * gathers low, and the arenas high up empty, to be given back whole (mg_dvm_heap_trim). An empty block is a spare one, for
+ * any class (spare_list_made); a block of an arena the compaction empties is on no list (evac).
+ */
+static void room_lists_made(bool poison)
+{
+    u32 i, k;
+    int cl;
+    for (cl = 0; cl < NCLASSES; cl++) g_room[cl] = NULL;
+    for (i = g_narenas; i-- > 0;)
+        for (k = ARENA_BLOCKS; k-- > 0;) {
+            block *b = (block *)(void *)(g_arenas[i] + (size_t)k * BLOCK_SIZE);
+            if (b->cls < 0) continue;
+            if (b->used == 0 && !poison && !b->evac) {
+                b->cls = -1;
+            } else if (!b->evac && (b->free || b->bump < b->ncells)) {
+                b->next = g_room[b->cls];
+                g_room[b->cls] = b;
+            } else {
+                b->next = NULL;
+            }
+        }
+}
+
+/*
  * The sweep, with the heap's lock held: every object in use and not marked is handed to `dying` (which frees what it owns
  * besides itself) and its memory is freed -- a cell to its block's free list, a large object to the C heap -- and every
  * mark is cleared for the next collection. Then the lists of blocks with room are made again, and a block left empty
@@ -755,8 +800,8 @@ static void sweep_some(void *arg, int worker)
  */
 u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u64 *freed_bytes)
 {
-    u32 i, k, kept = 0, workers;
-    int cl, w;
+    u32 i, kept = 0, workers;
+    int w;
     memset(&S, 0, sizeof(S));
     S.dying = dying;
     S.poison = poison;
@@ -769,25 +814,7 @@ u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u
     }
     g_objects -= (u32)*freed_objects;
     g_small_bytes -= *freed_bytes;
-    /*
-     * The lists of blocks with room made again from the highest block down, so that each hands out its lowest first: what
-     * lives gathers low, and the arenas high up empty, to be given back whole (mg_dvm_heap_trim). An empty block is a spare
-     * one, for any class (spare_list_made, below).
-     */
-    for (cl = 0; cl < NCLASSES; cl++) g_room[cl] = NULL;
-    for (i = g_narenas; i-- > 0;)
-        for (k = ARENA_BLOCKS; k-- > 0;) {
-            block *b = (block *)(void *)(g_arenas[i] + (size_t)k * BLOCK_SIZE);
-            if (b->cls < 0) continue;
-            if (b->used == 0 && !poison) {
-                b->cls = -1;
-            } else if (b->free || b->bump < b->ncells) {
-                b->next = g_room[b->cls];
-                g_room[b->cls] = b;
-            } else {
-                b->next = NULL;
-            }
-        }
+    room_lists_made(poison);
     for (i = 0; i < g_nlarge; i++) {
         large *l = &g_large[i];
         if (l->mark) {
@@ -962,3 +989,388 @@ bool mg_dvm_heap_arena_at(const void *p)
     mg_lock_release(&g_heap_lock);
     return lo < hi;
 }
+
+/* ----------------------------------------------------------- the compaction */
+
+/*
+ * The heap's half of the compaction (mg_dvm_gc.c, "the compaction"), all with the heap's lock held: the arenas least in use
+ * are chosen, as many as the rest of the heap has room for what they hold (mg_dvm_heap_compact_plan); with the world stopped,
+ * the blocks of theirs that nothing pins have their objects copied into cells of the other arenas, each old cell's first
+ * word the new address and its mark bit set -- "moved": the marks are clear between a sweep and the next marking, and an
+ * arena being emptied hands out nothing (mg_dvm_heap_evacuate); the references are rewritten (the collector's walk over
+ * mg_dvm_heap_fixup, mg_dvm_heap_moved); and, the world going on, the old cells are freed and the blocks left empty become
+ * spare ones (mg_dvm_heap_compact_done), whole arenas of which mg_dvm_heap_trim gives back.
+ */
+mg_addr mg_dvm_evac_lo = ~(mg_addr)0, mg_dvm_evac_span;
+
+typedef struct arena_load {
+    u64 bytes;
+    u32 i;
+} arena_load;
+
+/* The least in use first; of two alike, the higher one (what lives gathers low). */
+static int load_order(const void *a, const void *b)
+{
+    const arena_load *x = (const arena_load *)a, *y = (const arena_load *)b;
+    if (x->bytes != y->bytes) return x->bytes < y->bytes ? -1 : 1;
+    return x->i > y->i ? -1 : x->i < y->i ? 1 : 0;
+}
+
+/*
+ * Cells a block can still hand out: those never handed out and those freed onto its list (a cell freed under the poison is
+ * on none, and is never handed out again -- the tests turn the poison off and on).
+ */
+static u32 block_room(const block *b, bool poison)
+{
+    (void)poison;
+    return b->ncells - b->bump + b->nfree;
+}
+
+static u32 class_cells(int c) { return (BLOCK_SIZE - (u32)MG_ALIGN_UP(sizeof(block), (size_t)16)) / k_classes[c]; }
+
+static block *arena_block(u8 *a, u32 k) { return (block *)(void *)(a + (size_t)k * BLOCK_SIZE); }
+
+/* The spare blocks needed beyond what the other arenas' blocks of each class have room for. */
+static u32 blocks_short(const u64 *need, const u64 *room)
+{
+    u32 n = 0;
+    int c;
+    for (c = 0; c < NCLASSES; c++)
+        if (need[c] > room[c]) n += (u32)((need[c] - room[c] + class_cells(c) - 1) / class_cells(c));
+    return n;
+}
+
+u32 mg_dvm_heap_compact_plan(mg_dvm_compact_plan *p)
+{
+    arena_load *load;
+    u64 need[NCLASSES], room[NCLASSES], lo = ~(u64)0, hi = 0;
+    u32 i, k, n, spare = 0, blocks = 0, commit;
+    block *b;
+    int c;
+    p->arenas = p->arenas_empty = p->blocks = 0;
+    p->objects = p->bytes = p->hashed = 0;
+    if (!g_narenas || !g_classes_ready) return 0;
+    load = (arena_load *)malloc(sizeof(*load) * g_narenas);
+    if (!load) return 0;
+    memset(need, 0, sizeof(need));
+    memset(room, 0, sizeof(room));
+    for (i = 0; i < g_narenas; i++) {
+        u64 bytes = 0;
+        for (k = 0; k < ARENA_BLOCKS; k++) {
+            b = arena_block(g_arenas[i], k);
+            if (b->cls < 0) {
+                spare++;
+                continue;
+            }
+            bytes += (u64)b->used * b->cell;
+            room[b->cls] += block_room(b, p->poison);
+        }
+        load[i].bytes = bytes;
+        load[i].i = i;
+    }
+    qsort(load, g_narenas, sizeof(*load), load_order);
+    /* Arenas below the share asked for, the least in use first, each while the others have room for what they hold. */
+    for (n = 0; n < g_narenas; n++) {
+        u64 add_need[NCLASSES], add_room[NCLASSES];
+        u32 add_spare = 0, j;
+        u8 *a = g_arenas[load[n].i];
+        if (load[n].bytes * 100 >= (u64)p->occupancy * ARENA_SIZE) break;
+        if (p->max_bytes && p->bytes + load[n].bytes > p->max_bytes) break;
+        memset(add_need, 0, sizeof(add_need));
+        memset(add_room, 0, sizeof(add_room));
+        for (k = 0; k < ARENA_BLOCKS; k++) {
+            b = arena_block(a, k);
+            if (b->cls < 0) {
+                add_spare++;
+            } else {
+                add_need[b->cls] += b->used;
+                add_room[b->cls] += block_room(b, p->poison);
+            }
+        }
+        for (c = 0; c < NCLASSES; c++) {
+            need[c] += add_need[c];
+            room[c] -= add_room[c];
+        }
+        /*
+         * No room for it: passed over, and the next tried. (It stopped the plan before: an arena that held the only other
+         * blocks of a size class, with no spare block to be had, ended it at the first arena -- 804 objects of 25,000 moved.)
+         */
+        if (blocks_short(need, room) > spare - add_spare) {
+            for (c = 0; c < NCLASSES; c++) {
+                need[c] -= add_need[c];
+                room[c] += add_room[c];
+            }
+            continue;
+        }
+        spare -= add_spare;
+        p->bytes += load[n].bytes;
+        if (load[n].bytes) p->arenas++;
+        else p->arenas_empty++;
+        for (j = 0; j < ARENA_BLOCKS; j++) {
+            b = arena_block(a, j);
+            b->evac = true;
+            b->pinned = false;
+            b->pin_why = 0;
+        }
+        if ((u64)(mg_addr)a < lo) lo = (u64)(mg_addr)a;
+        if ((u64)(mg_addr)a + ARENA_SIZE > hi) hi = (u64)(mg_addr)a + ARENA_SIZE;
+    }
+    commit = blocks_short(need, room) + 2;
+    free(load);
+    if (!p->arenas || p->arenas < p->min_arenas) {
+        for (i = 0; i < g_narenas; i++)
+            for (k = 0; k < ARENA_BLOCKS; k++) arena_block(g_arenas[i], k)->evac = false;
+        p->arenas = p->arenas_empty = 0;
+        p->bytes = 0;
+        return 0;
+    }
+    /* What they hold, and of it what has had its identity hash asked for (the collector's table must have room for those). */
+    for (i = 0; i < g_narenas; i++)
+        for (k = 0; k < ARENA_BLOCKS; k++) {
+            b = arena_block(g_arenas[i], k);
+            if (!b->evac || b->cls < 0 || !b->used) continue;
+            blocks++;
+            p->objects += b->used;
+            for (n = 0; n < b->bump; n++)
+                if (b->inuse[n >> 5] & (1u << (n & 31))) {
+                    const mg_jobj *o = (const mg_jobj *)(const void *)(b->first + (size_t)n * b->cell);
+                    if (o->gc & (MG_JOBJ_HASHED | MG_JOBJ_HASH_KEPT)) p->hashed++;
+                }
+        }
+    p->blocks = blocks;
+    mg_dvm_evac_lo = (mg_addr)lo;
+    mg_dvm_evac_span = (mg_addr)(hi - lo);
+    /* The lists without the arenas being emptied; and the spare blocks the copies will want, committed now, before the stop. */
+    room_lists_made(p->poison);
+    spare_list_listed();
+    for (b = g_spare; b && commit; b = b->next, commit--)
+        if (b->bare && mg_mem_commit((u8 *)b + MG_PAGE, BLOCK_SIZE - MG_PAGE, MG_PROT_RW)) {
+            b->bare = false;
+            g_bare -= BLOCK_SIZE - MG_PAGE;
+        }
+    return blocks;
+}
+
+void mg_dvm_heap_compact_pin(const void *o, int why)
+{
+    block *b;
+    if ((mg_addr)o - mg_dvm_evac_lo >= mg_dvm_evac_span) return;
+    b = block_of((mg_addr)o);
+    if (b && b->evac && !b->pinned) {
+        b->pin_why = (u8)why;
+        b->pinned = true;
+    }
+}
+
+void mg_dvm_heap_compact_kinds(int (*fixed)(void *o))
+{
+    u32 i, k, n;
+    for (i = 0; i < g_narenas; i++)
+        for (k = 0; k < ARENA_BLOCKS; k++) {
+            block *b = arena_block(g_arenas[i], k);
+            if (!b->evac || b->pinned || b->cls < 0) continue;
+            for (n = 0; n < b->bump; n++) {
+                int why;
+                if (!(b->inuse[n >> 5] & (1u << (n & 31)))) continue;
+                why = fixed(b->first + (size_t)n * b->cell);
+                if (why) {
+                    b->pin_why = (u8)why;
+                    b->pinned = true;
+                    break;
+                }
+            }
+        }
+}
+
+/* A cell of class `c` outside the arenas being emptied, for a copy: from the lists the plan made, never a new arena. */
+static u8 *copy_cell(int c)
+{
+    block *b;
+    u8 *cell;
+    u32 index;
+    for (;;) {
+        b = g_room[c];
+        /* (The plan committed the spare blocks it reckoned with; one left bare is not committed with the world stopped.) */
+        if (!b && (!g_spare || g_spare->bare || !(b = spare_taken(c)))) return NULL;
+        if (b->free) {
+            cell = (u8 *)b->free;
+            b->free = b->free->next;
+            b->nfree--;
+            break;
+        }
+        if (b->bump < b->ncells) {
+            cell = b->first + (size_t)b->bump * b->cell;
+            b->bump++;
+            break;
+        }
+        g_room[c] = b->next;
+        b->next = NULL;
+    }
+    index = cell_index(b, (size_t)(cell - b->first));
+    b->inuse[index >> 5] |= 1u << (index & 31);
+    b->used++;
+    return cell;
+}
+
+/* The copy's pointers into itself -- an array's elements, a string's characters -- moved with it. */
+static void rebased(mg_jobj *to, const u8 *from, u32 cell)
+{
+    const u8 *at;
+    switch (to->kind) {
+    case MG_J_PRIM_ARRAY:
+        at = (const u8 *)to->u.arr.data;
+        if (at >= from && at <= from + cell) to->u.arr.data = (u8 *)to + (at - from);
+        break;
+    case MG_J_OBJ_ARRAY:
+        at = (const u8 *)(const void *)to->u.oarr.v;
+        if (at >= from && at <= from + cell) to->u.oarr.v = (mg_jobj **)(void *)((u8 *)to + (at - from));
+        break;
+    case MG_J_STRING:
+        at = (const u8 *)(const void *)to->u.str.u16;
+        if (at >= from && at <= from + cell) to->u.str.u16 = (u16 *)(void *)((u8 *)to + (at - from));
+        break;
+    default:
+        break;
+    }
+}
+
+bool mg_dvm_heap_evacuate(bool (*may)(void *o), void (*moved)(void *from, void *to), mg_dvm_compact_moved *out)
+{
+    u32 i, k, n;
+    memset(out, 0, sizeof(*out));
+    for (i = 0; i < g_narenas; i++)
+        for (k = 0; k < ARENA_BLOCKS; k++) {
+            block *b = arena_block(g_arenas[i], k);
+            bool any = false;
+            if (!b->evac || b->cls < 0 || !b->used) continue;
+            if (b->pinned) {
+                out->pinned_blocks++;
+                if (b->pin_why < MG_COUNT(out->pinned_by)) out->pinned_by[b->pin_why]++;
+                continue;
+            }
+            for (n = 0; n < b->bump; n++) {
+                const u32 bit = 1u << (n & 31);
+                u8 *from, *to;
+                if (!(b->inuse[n >> 5] & bit)) continue;
+                from = b->first + (size_t)n * b->cell;
+                if (!may(from)) {
+                    out->kept++;
+                    continue;
+                }
+                to = copy_cell(b->cls);
+                if (!to) {
+                    /* No room after all: what is moved is moved, the rest stays (references are rewritten cell by cell). */
+                    out->full = true;
+                    if (any) out->blocks++;
+                    return out->objects != 0;
+                }
+                memcpy(to, from, b->cell);
+                rebased((mg_jobj *)(void *)to, from, b->cell);
+                moved(from, to);
+                *(u8 **)(void *)from = to;
+                b->mark[n >> 5] |= bit;
+                b->inuse[n >> 5] &= ~bit;
+                b->used--;
+                out->objects++;
+                out->bytes += b->cell;
+                any = true;
+            }
+            if (any) out->blocks++;
+        }
+    return out->objects != 0;
+}
+
+void *mg_dvm_heap_moved(void *p)
+{
+    block *b;
+    u32 index;
+    size_t off;
+    if ((mg_addr)p - mg_dvm_evac_lo >= mg_dvm_evac_span) return p;
+    b = block_of((mg_addr)p);
+    if (!b || !b->evac || (u8 *)p < b->first) return p;
+    off = (size_t)((u8 *)p - b->first);
+    index = cell_index(b, off);
+    if ((size_t)index * b->cell != off || !(b->mark[index >> 5] & (1u << (index & 31)))) return p;
+    return *(void **)p;
+}
+
+/* The objects in use, a block at a time and the large ones in pieces, shared among the collector's threads (mg_dvm_gc_share). */
+#define FIX_LARGE 64u
+static struct {
+    void (*fix)(void *o);
+    volatile i32 next;
+    u32 blocks, large_parts;
+} FX;
+
+static void fix_some(void *arg, int worker)
+{
+    (void)arg;
+    (void)worker;
+    for (;;) {
+        u32 at = (u32)(mg_atomic_add(&FX.next, 1) - 1);
+        if (at < FX.blocks) {
+            block *b = arena_block(g_arenas[at / ARENA_BLOCKS], at % ARENA_BLOCKS);
+            u32 words, w, j;
+            if (b->cls < 0) continue;
+            words = (b->bump + 31) / 32;
+            for (w = 0; w < words; w++) {
+                u32 live = b->inuse[w] & ~b->mark[w];
+                for (j = 0; live; j++, live >>= 1)
+                    if (live & 1) FX.fix(b->first + (size_t)(w * 32 + j) * b->cell);
+            }
+        } else if (at < FX.blocks + FX.large_parts) {
+            u32 l = (at - FX.blocks) * FIX_LARGE, end = l + FIX_LARGE;
+            if (end > g_nlarge) end = g_nlarge;
+            for (; l < end; l++) FX.fix(g_large[l].start);
+        } else {
+            return;
+        }
+    }
+}
+
+u32 mg_dvm_heap_fixup(void (*fix)(void *o))
+{
+    FX.fix = fix;
+    FX.next = 0;
+    FX.blocks = g_narenas * ARENA_BLOCKS;
+    FX.large_parts = (g_nlarge + FIX_LARGE - 1) / FIX_LARGE;
+    return (u32)mg_dvm_gc_share(fix_some, NULL);
+}
+
+/* The plan's flags cleared and the lists made again; the moved cells freed first when `moved` (poisoned under the poison). */
+static void compact_end(bool moved, bool poison)
+{
+    u32 i, k, w, j;
+    for (i = 0; i < g_narenas; i++)
+        for (k = 0; k < ARENA_BLOCKS; k++) {
+            block *b = arena_block(g_arenas[i], k);
+            if (!b->evac) continue;
+            b->evac = b->pinned = false;
+            b->pin_why = 0;
+            if (b->cls < 0) continue;
+            if (moved)
+                for (w = 0; w < (b->bump + 31) / 32; w++) {
+                    u32 gone = b->mark[w];
+                    for (j = 0; gone; j++, gone >>= 1) {
+                        u8 *cell;
+                        if (!(gone & 1)) continue;
+                        cell = b->first + (size_t)(w * 32 + j) * b->cell;
+                        if (poison) {
+                            memset(cell, 0xDB, b->cell);
+                        } else {
+                            ((free_cell *)(void *)cell)->next = b->free;
+                            b->free = (free_cell *)(void *)cell;
+                            b->nfree++;
+                        }
+                    }
+                }
+            memset(b->mark, 0, MARK_BYTES);
+        }
+    mg_dvm_evac_lo = ~(mg_addr)0;
+    mg_dvm_evac_span = 0;
+    room_lists_made(poison);
+    spare_list_made();
+}
+
+void mg_dvm_heap_compact_done(bool poison) { compact_end(true, poison); }
+void mg_dvm_heap_compact_drop(bool poison) { compact_end(false, poison); }

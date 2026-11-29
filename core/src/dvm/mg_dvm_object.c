@@ -73,6 +73,10 @@ static MG_HOSTCB void thread_ends(void)
     }
     if (t->spare.base) mg_mem_release(t->spare.base, sizeof(mg_dvm_reg) * t->spare.words);
     t->spare.base = NULL;
+    /* (Off the list of threads, under the runtime's lock: no collection reads it from here on.) */
+    free(t->jni_held);
+    t->jni_held = NULL;
+    t->jni_held_at = 0;
     t->stack = t->sp = t->stack_end = NULL;
     t->stack_committed = 0;
 }
@@ -639,6 +643,8 @@ mg_jobj *mg_dvm_intern_string(mg_jobj *s)
         }
     }
     if (!found) {
+        /* (Never moved by the compaction: the JIT's code holds string constants' addresses, mg_dvm_jit.c.) */
+        mg_dvm_obj_fix(s);
         g_interned[k].hash = h;
         g_interned[k].s = s;
         g_intern_n++;
@@ -700,6 +706,8 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     }
     s->u.str.len16 = (i32)k;
     s = mg_dvm_intern_string(s);
+    /* (Fixed when interned; one the table had no room for is kept here and in the JIT's code all the same.) */
+    mg_dvm_obj_fix(s);
     d->scache[idx] = s;
     return s;
 }
@@ -762,11 +770,38 @@ mg_jobj *mg_dvm_mirror(mg_dvm_class *c)
     return c->mirror;
 }
 
+/*
+ * The hash of the address the object had when its hash was first asked for. An object's address is its identity while it
+ * stays; the compaction (mg_dvm_gc.c) moves objects, and one it moves after its hash was asked for (HASHED) keeps that
+ * hash in the collector's table (HASH_KEPT). A thread here holds the object, so it is not moved while this runs.
+ */
 u32 mg_dvm_identity_hash(const mg_jobj *o)
 {
-    /* Objects do not move, so an object's address is its identity. */
-    u64 a = (u64)(mg_addr)o >> 3;
-    return (u32)((a ^ (a >> 29)) * 2654435761u);
+    if (o->dvm) {
+        const u8 f = o->gc;
+        if (f & MG_JOBJ_HASH_KEPT) return mg_dvm_gc_kept_hash(o);
+        if (!(f & MG_JOBJ_HASHED)) mg_dvm_obj_flag((mg_jobj *)o, MG_JOBJ_HASHED);
+    }
+    return mg_dvm_address_hash(o);
+}
+
+/*
+ * The flags are one byte of the word that holds kind, permanent and dvm too, which are written once, before the object is
+ * anyone else's: an interlocked OR on that word sets one without losing another set at the same time.
+ */
+_Static_assert(offsetof(mg_jobj, kind) % 4 == 0 && offsetof(mg_jobj, gc) == offsetof(mg_jobj, kind) + 3, "the flags share kind's word");
+void mg_dvm_obj_flag(mg_jobj *o, u32 flag)
+{
+    volatile i32 *word = (volatile i32 *)(void *)((u8 *)o + offsetof(mg_jobj, kind));
+    union {
+        i32 w;
+        u8 b[4];
+    } bits;
+    i32 old;
+    bits.w = 0;
+    bits.b[offsetof(mg_jobj, gc) - offsetof(mg_jobj, kind)] = (u8)flag;
+    do old = *word;
+    while ((old & bits.w) != bits.w && mg_atomic_cas(word, old, old | bits.w) != old);
 }
 
 /* ----------------------------------------------------------------- monitors */
@@ -1280,6 +1315,8 @@ void mg_dvm_object_dying(void *p)
     }
     /* (A reference object no longer counts toward the collector's list of those it finds while marking.) */
     if (o->cls && o->cls->gc_ref && o->j.kind == MG_J_OBJECT) mg_dvm_gc_reference_gone();
+    /* (Moved after its identity hash was asked for: the hash kept for it goes too.) */
+    if (o->j.gc & MG_JOBJ_HASH_KEPT) mg_dvm_gc_hash_gone(&o->j);
 }
 
 static monitor *monitor_of(mg_jobj *o)

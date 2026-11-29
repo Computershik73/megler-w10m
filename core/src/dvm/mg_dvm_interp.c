@@ -640,7 +640,7 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     t->native_target = target;
     t->native_params = params;
     t->native_shorty = m->shorty;
-    u32 outer_locals = t->jni_local_at;
+    u32 outer_locals = t->jni_local_at, outer_held = t->jni_held_at;
     if (nat->native) {
         mg_jcall c;
         memset(&c, 0, sizeof(c));
@@ -704,6 +704,8 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
             while (t->jni_local_at != outer_locals) t->jni_locals[--t->jni_local_at & 15] = NULL;
         t->jni_local_at = outer_locals;
     }
+    /* (And what the compaction kept where it was for the method's sake: mg_dvm_thread.jni_held.) */
+    t->jni_held_at = outer_held;
     --t->native_depth;
     if (timed) native_time(t, nat, call_started);
     else if (outermost) t->native_ticks += nat->meter_avg;

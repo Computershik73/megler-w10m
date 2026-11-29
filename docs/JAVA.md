@@ -7362,7 +7362,8 @@ keeps a local reference in a local, which is what local references are for.
 - *Non-moving*: objects stay at their addresses. Every `jobject` is an address,
   `Get<Type>ArrayElements` and `GetPrimitiveArrayCritical` hand out the array's
   own storage, the identity hash is the address, and `Unsafe` works on offsets
-  from it.
+  from it. (Since round 8 a compaction after the sweep moves what it can of
+  the arenas least in use and pins the rest: "The compaction", below.)
 - *Mark*: the world stopped, from the roots below, with an explicit mark stack.
   The mark stack is the collector's own, kept from one collection to the next
   and grown before a stop to as many entries as the heap has objects (half
@@ -7405,7 +7406,8 @@ keeps a local reference in a local, which is what local references are for.
   now also waited for where they are made, before anything is stopped, until
   each runs its own code (`helpers_start`, 300 ms at the most; the log says
   when one has not come). "marked by N threads" is how many took part.
-- No generations and no compaction. Fragmentation is limited by size classes.
+- No generations. Fragmentation is limited by size classes, and by the
+  compaction ("The compaction", below).
 
 **The heap.** It is no longer the C heap.
 - *Small objects*, up to 2 KB, live in blocks of 64 KB, each of one size class
@@ -7796,6 +7798,170 @@ cached UTF-8, the `fields` array of a stand-in object.
      after its start (240 MB before), 43 MB after its licence, scrolling and
      waiting, 30 MB live after each collection; a collection of 200,000
      objects takes 60 to 100 ms there (mark nearly all of it).
+
+### The compaction (round 8)
+
+Why: nothing moved, so an arena that kept a few objects stayed, and a heap
+that had held much kept its arenas. X on a 32-bit phone had 152 MB of arenas
+for 107 MB that lived, in a process whose 2 GB of addresses the WebView needs
+as well, and the "gc:" lines said "0 given back" app after app. In the
+collector's own test (`test_gc_heap_near_live`), once the live set was let
+go, a row of it that a stray word kept had its arrays in every arena, and not
+one arena was given back ("5.5 MB live (5.3 before it), the arenas' addresses
+47 MB, 0 more given back", qemu-arm, twice on 2026-11-29). (That word was a
+thread of the test's that had said it was done and had not yet ended, still
+stopped and scanned: the test now joins its threads first.)
+
+**What it is** (`compact_after` in `mg_dvm_gc.c`, the heap's half at the end
+of `mg_dvm_heap.c`). A mostly-copying step, as Bartlett's collector moves:
+exact references are rewritten, and whatever something holds where a
+reference cannot be rewritten stays where it is, its block pinned. It runs
+after a collection's sweep, at a stop of its own (a third one after a
+collection alongside the app), with the runtime's locks held:
+1. *The plan*, the world going on: the arenas less than a share of their
+   bytes in use, the least first, as many as the other arenas and their spare
+   blocks have room for what they hold, class by class. Their blocks come off
+   the lists; the spare blocks the copies will need are committed now. And the
+   collector's table of identity hashes is grown to have room for every object
+   of theirs whose hash was asked for. Nothing of this is done with the world
+   stopped, which allocates nothing.
+2. *The stop*: every thread of the runtime's stopped, as for a collection.
+3. *The pins* (below): a block of the arenas chosen that holds an object
+   something keeps where no reference is rewritten stays whole.
+4. *The moves*: every object of the other blocks copied into a cell of the
+   same size of the arenas not chosen, lowest first; the copy's pointers into
+   itself (an array's elements, a string's characters) moved with it; the old
+   cell's first word the new address and its mark bit set -- the marks are
+   clear from a sweep until the next marking, and nothing is handed out of an
+   arena being emptied. From here the stop is not given up.
+5. *The references*: every object in use walked, a block at a time, shared
+   among the collector's threads (the copies too, and the large objects): its
+   reference slots (a reference's referent among them), an object array's
+   elements, the JNI layer's fields by name; then the classes' statics, a part
+   of the class table at a time, the collector's own lists (finalizable
+   objects, those waiting for `finalize()`, the references waiting for the
+   reference thread, the objects with fields by name) and each thread's
+   answers (its pending exception, its last JNI local answers). A reference
+   into an arena being emptied whose cell has its mark set takes the new
+   address.
+6. The threads go on; the old cells are freed (under the poison, filled with
+   0xDB and never handed out again), the blocks left empty become spare ones,
+   and `mg_dvm_heap_trim` gives back whole arenas past what the next budget
+   wants, as after a sweep.
+
+**Roots, and what is pinned.** What the collector reads, and whether it can
+rewrite it:
+- *Interpreter frames*: words of the frame stack, scanned conservatively (a
+  register is untyped) -- pinned. So is the frame's `sync`.
+- *Compiled code's frames and registers*: compiled code keeps the Dalvik
+  registers in the same frames and its values in machine registers, both
+  scanned conservatively -- pinned. The JIT puts no object's address in its
+  code but a string constant's (`const-string`), and interned strings are
+  fixed (below); its inline caches hold methods and classes, C memory.
+- *C stacks and registers* of the runtime's threads, the stacks they went on
+  from: conservative -- pinned. That covers the runtime's own C code, the
+  drivers, and native code's local references while they are in its locals.
+- *Native code's local references*: on ART a handle the collector rewrites,
+  here the object's address, which native code may keep in its own memory
+  until its method returns. Every object JNI hands a thread's native code --
+  an answer, a new object -- is remembered for the thread (the last 1024,
+  `mg_dvm_thread.jni_held`; twice what ART lets a frame hold) and pinned; a
+  native method's go when it returns, and `DeleteLocalRef` forgets the newest
+  of an object. A native method's own arguments are in the frames of the call
+  that made it.
+- *JNI global and weak global references*: the object's address, which native
+  code keeps itself -- pinned (the JNI layer's table, `mg_jni_gc_roots`). So
+  are reflected methods, the stand-in classes' statics, the slots C registered
+  (`mg_dvm_add_root`), the hooks', the proxies', and the class loaders the
+  runtime keeps in C (`mg_dvm_object_roots`, `mg_dvm_loader_roots`).
+- *Thread fields*: the pending exception, the `Thread`, the monitor a thread
+  waits to enter, the object it waits on, its native call's receiver, its
+  scratch word -- pinned.
+- *`Get<Type>ArrayElements`, `GetPrimitiveArrayCritical`, `GetStringChars`,
+  `GetStringCritical`*: the object's own storage, which native code may keep
+  until it calls Release -- pinned while held (`mg_dvm_gc_pin`, a count by
+  address, taken at Get and given back at Release; `JNI_COMMIT` keeps it).
+  ART copies a movable array for `Get<Type>ArrayElements` and pins it for the
+  critical ones; native code is written for either. `GetStringUTFChars` is a
+  copy of C's. If the table of holds cannot grow, nothing is moved from then
+  on.
+- *Direct buffers*: `NewDirectByteBuffer`'s memory is native code's.
+  `ByteBuffer.allocateDirect`'s is an array from
+  `VMRuntime.newNonMovableArray`, whose address `VMRuntime.addressOf` hands
+  to Java as a number: both fix the array (`MG_JOBJ_FIXED`), as does the GL
+  driver for a heap buffer's array it hands GL as a pointer
+  (`glVertexAttribPointer` keeps it until a draw).
+- *The framework's native side* (`core/src/drivers/mg_java*.c`): the objects
+  its C structures keep are registered roots (pinned); every other use of an
+  array's elements is within the call, or copied. A `Thread` that
+  `Thread.start` hands the new thread in C memory before that thread is one of
+  the runtime's is fixed by its class (`mg_dvm_class.gc_fixed`).
+- *By kind*: a `Class` object, an object with C state of its own (`native`) or
+  with fields by name, and an object a stopped thread is still making
+  (`fixed_why`).
+- *Monitors*: an object's monitor is C memory its header points to, and it
+  moves with the header. A thread that holds one holds the object in its
+  frames; one waiting to enter it or in `wait()` is a thread field: both
+  pinned.
+- *Weak references*: a `Reference`'s referent is an ordinary slot, rewritten;
+  the collector's lists of references are rewritten. JNI weak globals are
+  pinned, as strong as before.
+- *Exact and rewritten*: other objects' fields and elements, the classes'
+  statics and initialisation errors, the collector's lists.
+
+**Identity hashes.** The hash is the address's
+(`mg_dvm_identity_hash`). The first time an object's hash is asked for, a flag
+of it says so (`MG_JOBJ_HASHED`, in what was padding of `mg_jobj`, set with an
+interlocked OR on the word it shares with three fields that never change).
+When the compaction moves such an object, the hash of its old address is kept
+in a table of the collector's under the new one, and the object is flagged
+`MG_JOBJ_HASH_KEPT`: its hash is read from the table from then on, under the
+table's lock, and moved with it if it moves again; the sweep takes the entry
+out when the object goes. A thread in the middle of asking holds the object,
+which is then pinned. An object the table has no room for when it would move
+stays (the room is had before the stop, so that does not happen).
+
+**What is left.** A native method that keeps more than 1024 local references
+at once, which ART refuses at 512, has its oldest unpinned. Native code that
+keeps an object's address with no reference at all (no global reference, past
+its method's return) is wrong on Android too, where the object moves. A
+derived pointer that compiled code or C keeps past an object's end, with
+nothing pointing into it, would not pin it (nothing is known to). And an
+object's place is not chosen by age: what lives long is moved again when its
+arena is chosen again.
+
+**When it runs** (`mg_dvm_gc_set_compact`, `MEGLER_GC_COMPACT`, the flags
+`compact-gc` and `no-compact-gc`).
+- 0: never. 1, where it pays: the arenas hold at least 4 MB more than their
+  objects take, four or more of them are less than half in use, and the last
+  compaction was 10 s ago or more and twenty times its stop. Short of
+  addresses (under 256 MB free on a 32-bit host): one such arena is enough,
+  three quarters in use, every 2 s. 2: after every collection, every arena
+  below 95% in use (the tests).
+- The runtime's tests and the test apps run with 2 and the poison, so that a
+  reference the compaction did not rewrite, or an object it moved that
+  something held where nothing is rewritten, reads 0xDB.
+- The line: "gc: compacted after the collection (...): moved N objects (M MB)
+  out of B blocks of A arenas below P% in use (and E empty ones); stayed K
+  blocks (the stacks .., the runtime's roots .., native code's holds ..,
+  fixed .., their kind .., being made ..), .. objects for want of room for
+  their hashes; H identity hashes kept for moved objects; stopped T ms (to stop
+  .., the pins .., the moves .., the references .. by W threads); the heap's
+  blocks X MB in Y arenas before, X' MB in Y' after, R given back". The memory
+  line says after the arenas given back ", N compactions so far moving M MB".
+
+**Tests** (`core/tests/mg_dvm_tests_gc.c`, `test_gc_compact`): 200,000
+objects of four kinds (int arrays, strings, two-element object arrays holding
+an int array and a string of their own, byte arrays), seven in eight let go.
+A collection without the compaction gives no arena back; with it the arenas
+least in use go, every object reads as it was made, the identity hashes asked
+for before are the same after one move and after a second, and an object a C
+local holds, one with a JNI global reference, an array whose elements native
+code holds critically, a string whose characters it holds, one whose monitor
+another thread holds each stay where they were, the held storage still the
+object's; an object whose monitor was made and let go of moves with the same
+monitor; with libcore, a `WeakReference`'s referent moves and `get()` gives
+it where it is.
 
 ### What is not checked
 
