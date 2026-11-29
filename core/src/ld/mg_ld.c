@@ -2103,6 +2103,7 @@ mg_lib *mg_ld_lib_of(const void *addr)
 }
 
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
+size_t mg_ld_lib_span(const mg_lib *lib) { return (size_t)lib->vmax; }
 
 const char *mg_ld_lib_path(mg_lib *lib)
 {

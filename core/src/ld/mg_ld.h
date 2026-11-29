@@ -221,6 +221,8 @@ bool mg_ld_is_system_libc(const mg_lib *lib);
 void *mg_ld_system_function(const char *name);
 /* A library's path as Android's linker has it for the runtime's (/system/lib64/libc.so), its name for the app's. */
 const char *mg_ld_lib_path(mg_lib *lib);
+/* How far a library's image reaches from its base: the end of its last segment. */
+size_t mg_ld_lib_span(const mg_lib *lib);
 /* mg_ld_symbol_at as dladdr answers: the symbol's address its value and the load bias, a Thumb function's with bit 0 set. */
 const char *mg_ld_dladdr(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base);
 /* A function exported by a loaded library of the one kind or the other, in the order they were loaded; never the shims'. */
