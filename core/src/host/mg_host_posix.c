@@ -399,6 +399,8 @@ u64 mg_process_cpu_ns(void)
     return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
 }
 
+u64 mg_thread_cycles(mg_thread *t) { return mg_thread_cpu_ns(t); }
+
 /* (A thread's clock here is user and kernel time together.) */
 bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel)
 {

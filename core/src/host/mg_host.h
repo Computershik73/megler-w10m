@@ -341,6 +341,12 @@ MG_HOSTAPI const char *mg_thread_name(const mg_thread *t);
 MG_HOSTAPI bool mg_thread_waiting(const mg_thread *t);
 MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
 MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
+/*
+ * A count that grows while the thread runs and only then -- Windows' cycles (QueryThreadCycleTime), else the thread's
+ * processor time in ns (POSIX's clock, precise) -- 0 where neither is known: whether it ran at all since it was last read,
+ * which GetThreadTimes, a clock tick's grain, does not say of a short run.
+ */
+MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
 MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);

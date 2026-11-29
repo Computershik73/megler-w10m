@@ -1140,6 +1140,29 @@ u64 mg_process_cpu_ns(void)
     return (filetime_100ns(&kernel) + filetime_100ns(&user)) * 100ull;
 }
 
+/* (Found by name: the app partition's headers may leave it out; kernel32 has it on every Windows 10.) */
+typedef BOOL(WINAPI *thread_cycles_fn)(HANDLE, PULONG64);
+static thread_cycles_fn g_thread_cycles;
+static volatile LONG g_thread_cycles_asked;
+
+u64 mg_thread_cycles(mg_thread *t)
+{
+    ULONG64 cycles = 0;
+    HANDLE h;
+    BOOL ok;
+    if (!InterlockedCompareExchange(&g_thread_cycles_asked, 1, 0)) {
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        g_thread_cycles = kernel ? (thread_cycles_fn)(void *)GetProcAddress(kernel, "QueryThreadCycleTime") : NULL;
+        InterlockedExchange(&g_thread_cycles_asked, 2);
+    }
+    while (g_thread_cycles_asked != 2) SwitchToThread();
+    if (!g_thread_cycles) return mg_thread_cpu_ns(t);
+    h = t ? self_take(t) : GetCurrentThread();
+    ok = h && g_thread_cycles(h, &cycles);
+    if (t && h) self_give(t);
+    return ok ? (u64)cycles : 0;
+}
+
 bool mg_thread_cpu_parts(mg_thread *t, u64 *user_ns, u64 *kernel_ns)
 {
     FILETIME created, ended, kernel, user;
