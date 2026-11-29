@@ -912,6 +912,11 @@ bool mg_dvm_jit_cache_save(const char *why)
         qsort(l[k].v, l[k].n, sizeof(item), by_worth);
         for (i = 0; i < l[k].n && total + item_bytes(&l[k].v[i]) <= cap; i++) total += item_bytes(&l[k].v[i]);
         kept = i;
+        /* (Nothing to keep -- an app whose own code nothing compiled -- is no file: none is written.) */
+        if (!kept) {
+            free(l[k].v);
+            continue;
+        }
         qsort(l[k].v, kept, sizeof(item), by_key);
         size = build(l[k].v, kept, (u32)k, &b);
         if (size) {
