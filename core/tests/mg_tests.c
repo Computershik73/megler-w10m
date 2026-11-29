@@ -2091,6 +2091,40 @@ static void test_mmap_two_ends(void)
     if (low) mg_mem_release(low, MB);
 }
 
+/*
+ * Memory running short, the level the app is told (drivers/mg_java.c, mg_java_trim_level: onTrimMemory's RUNNING levels), on
+ * the measures of X's 758 log on a Lumia 950 (the addresses free and their largest stretch every ten seconds, up to its end in
+ * V8's out-of-memory crash) and of its Lumia 930 log (896 MB in use of a 900 MB limit).
+ */
+static void test_trim_level(void)
+{
+    static const struct { u32 free_mb, largest; int want; } x758[] = {
+        { 808, 309, 0 }, { 593, 131, 0 }, { 433, 131, 0 }, { 301, 131, 5 }, { 231, 124, 10 }, { 212, 124, 10 },
+        { 176, 117, 10 }, { 139, 79, 15 }, { 108, 37, 15 }, { 84, 6, 15 }, { 350, 20, 15 }, { 450, 10, 0 },
+    };
+    bool back = false;
+    unsigned i;
+    say("memory: the onTrimMemory level the app is told as its addresses or its limit run short");
+    for (i = 0; i < MG_COUNT(x758); i++) {
+        const int got = mg_java_trim_level(true, x758[i].free_mb, x758[i].largest, 0, 0, &back);
+        if (got != x758[i].want) say("  %u MB free, the largest stretch %u: level %d, wanted %d", x758[i].free_mb, x758[i].largest, got, x758[i].want);
+        CHECK_INT(got, x758[i].want);
+    }
+    /* (Room again only from 512 MB free and under 70% of the limit: between, the level told stays.) */
+    CHECK_INT(mg_java_trim_level(true, 450, 300, 0, 0, &back), 0);
+    CHECK(!back);
+    CHECK_INT(mg_java_trim_level(true, 600, 300, 0, 0, &back), 0);
+    CHECK(back);
+    /* By the use against the limit: the Lumia 930's 896 of 900 MB critical, X's 768 of 1536 nothing; the worse of the two. */
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)896 << 20, (u64)900 << 20, &back), 15);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)768 << 20, (u64)1536 << 20, &back), 0);
+    CHECK(back);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
+    CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    CHECK(back);
+}
+
 /* Where abort() was asked for (mg_core_stack_said): the caller named first, as the log says it before the process ends. */
 static void test_stack_said(void)
 {
@@ -2286,8 +2320,16 @@ static void test_host_fonts(const char *scratch)
             {
                 const u32 again = mg_mmap_views_again();
                 const int fd2 = open_("/fonts-test/fonts/host/0.ttc", 0, 0);
-                u8 *p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL, *p3;
+                u64 shm0 = 0, files0 = 0, shm1 = 0, files1 = 0;
+                u8 *p2, *p3;
+                /* (The census's views by kind, mg_mmap_view_usage: one view, its addresses counted once however many mappings share it.) */
+                mg_mmap_view_usage(&shm0, &files0);
+                p2 = fd2 >= 0 ? (u8 *)mmap_(NULL, LEN, READ, PRIVATE, fd2, 0) : NULL;
                 CHECK(fd2 >= 0 && p2 == p && mg_mmap_views_again() == again + 1);
+                mg_mmap_view_usage(&shm1, &files1);
+                CHECK(files0 >= LEN && files1 == files0 && shm1 == shm0);
+                say("  the app's views of files: %llu KB with the font mapped once, %llu KB with it mapped twice", (unsigned long long)(files0 >> 10),
+                    (unsigned long long)(files1 >> 10));
                 if (fd2 >= 0) close_(fd2);
                 CHECK(munmap_(p, LEN) == 0);
                 if (p2 == p) CHECK(p2[LEN - 1] == data[LEN - 1] && p2[7] == data[7]);
@@ -7283,6 +7325,52 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
            placement decides the rest, 141 MB to 259 there.) */
         if (sizeof(void *) == 4) CHECK(sc[0] < 512);
     }
+    {
+        /*
+         * A WebView's mappings as X's on a 32-bit phone (0.1.0.758), scaled down (t_chromium_maps): what the app holds, the
+         * addresses its mappings span, what of them it unmapped and is kept until the rest goes, its views of shared memory,
+         * and how far apart they lie -- placed as 0.1.0.758 placed them (an address followed where free and otherwise the
+         * mapping anywhere, not lined up; nothing at the top, no pieces: mg_mmap_set_follow_hints(2)) and as now. The same
+         * mappings either way, every one lined up as Chromium wants it in the end.
+         */
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            unsigned long ch[4] = { 0, 0, 0, 0 };
+            u64 spanned0 = 0, reserved0 = 0, spanned1 = 0, reserved1 = 0, kept0, kept1, shm0 = 0, shm1 = 0, files = 0;
+            int made;
+            if (pass == 0) {
+                mg_mmap_set_follow_hints(2);
+                mg_mmap_set_pieces(0);
+                mg_mmap_set_high(0);
+                mg_mmap_set_app_high(0);
+            }
+            mg_g_mapped_addresses(&spanned0, &reserved0);
+            kept0 = mg_mmap_kept_unmapped();
+            mg_mmap_view_usage(&shm0, &files);
+            made = FN(lib, int (*)(unsigned long *), "t_chromium_maps")(ch);
+            mg_g_mapped_addresses(&spanned1, &reserved1);
+            kept1 = mg_mmap_kept_unmapped();
+            mg_mmap_view_usage(&shm1, &files);
+            CHECK(made > 0);
+            if (made > 0) CHECK_INT(FN(lib, int (*)(void), "t_chromium_maps_free")(), made);
+            mg_mmap_set_follow_hints(-1);
+            mg_mmap_set_pieces(-1);
+            mg_mmap_set_high(-1);
+            mg_mmap_set_app_high(-1);
+            say("  a WebView's mappings %s: %d, %lu KB the app's; they span %llu KB of addresses (%llu KB of it unmapped by the app and kept), "
+                "its views of shared memory %llu KB; over %lu MB; %lu cut from larger ones, %lu not lined up",
+                pass ? "now" : "placed as 0.1.0.758 placed them", made, ch[0] >> 10, (unsigned long long)((spanned1 - spanned0) >> 10),
+                (unsigned long long)((kept1 - kept0) >> 10), (unsigned long long)((shm1 - shm0) >> 10), ch[1], ch[2], ch[3]);
+            CHECK_INT(ch[3], 0);
+            /*
+             * (Now none cut from a larger mapping: each lined up as it was asked for. How far apart they lie, and whether the
+             * old way had to cut, is the host's placement's: under qemu 932 MB and 273 to 575, nothing cut either way, as the
+             * lined-up address after the one given back is free there. On the phone 758 kept a cut 4 MB for each of 16 super
+             * pages and 512 KB for each of some 180 pages of V8's, 77 MB of X's 2 GB: the WebView's mappings in its log.)
+             */
+            if (pass == 1 && sizeof(void *) == 4) CHECK_INT(ch[2], 0);
+        }
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_surface_control")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_hardware_buffer")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
@@ -7293,6 +7381,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_vdso")(), 0);
     /* The linker's list of libraries as Mir Pay's libgp.so finds it: /proc/self/stat, the first stack, AT_PHDR, DT_DEBUG. */
     CHECK_INT(FN(lib, int (*)(void), "t_link_map_walk")(), 0);
+    /* libc.so as shadowhook's xDL finds it: dl_iterate_phdr's walk, the executable first, then the system's libraries. */
+    CHECK_INT(FN(lib, int (*)(void), "t_iterate_phdr_libc")(), 0);
     /* liblog's event log writers, which that code looks up in liblog.so's symbols. */
     CHECK_INT(FN(lib, int (*)(void), "t_event_log")(), 0);
     /* The same list from the executable's file and maps, as T-Bank's and Mir Pay's unpacked protection code finds it. */
@@ -7321,6 +7411,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_map_files")(buf), 0);
+    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it. */
+    mg_jni_init();
+    CHECK_INT(FN(lib, int (*)(void *const *, void *const *), "t_jni_table_in_maps")((void *const *)mg_jni_env(), (void *const *)mg_jni_vm()), 0);
 #if MG_ARCH_X86_64
     /* System calls of the library's own (x86/mg_patch_x86.c): six of its seven led out to the core, the seventh left. */
     CHECK_INT(st.svc_sites, 6);
@@ -7675,6 +7768,101 @@ static void test_unresolved_imports(void)
     mg_log_set_sink(g_unres_before, g_unres_before_user);
 }
 
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+/*
+ * Code a library unpacks as it runs (x86/mg_patch_x86.c; libt_sealed.so, guest/t_sealed.c), as Clash of Clans' protection
+ * does its game's: its two enciphered pages left as the file has them when it is loaded -- no site read out of their
+ * noise, the decoys there whole -- and walked once the library has deciphered them in place and made them executable
+ * again, so that the stack guard, the thread pointer and getpid by number come out as Android gives them. And a read of
+ * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows x64
+ * (mg_patch_tp_fault); on Linux %fs is glibc's and under WOW64 x86's %gs has a base of its own, and it reads either without
+ * a fault, so that part runs on Windows x64 alone.
+ */
+static void test_unpacked_code(const char *libdir)
+{
+    char *path = mg_sprintf("%s/libt_sealed.so", libdir);
+    mg_stat stat;
+    mg_lib *lib;
+    mg_ld_stats st, was;
+    void **tp;
+    long out[3] = { 0, 0, 0 };
+    say("guest library: libt_sealed.so's code, enciphered in its file and unpacked as it runs");
+    if (!mg_path_stat(path, &stat, NULL)) {
+        say("  (no libt_sealed.so in %s: tools/build-guest.sh makes it)", libdir);
+        free(path);
+        return;
+    }
+    free(path);
+    lib = mg_ld_load("libt_sealed.so");
+    CHECK(lib != NULL);
+    if (!lib) return;
+    CHECK(mg_ld_init(lib));
+    mg_ld_get_stats(lib, &st);
+    CHECK_INT(st.packed_pages, 2);
+    CHECK_INT(st.unpacked_pages, 0);
+    CHECK_INT(st.svc_sites, 0);
+    CHECK_INT(st.tp_reads_failed, 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_sealed_intact")(), 0);
+    was = st;
+    CHECK_INT(FN(lib, int (*)(void), "t_sealed_open")(), 0);
+    mg_ld_get_stats(lib, &st);
+    CHECK_INT(st.unpacked_pages, 2);
+    CHECK_INT(st.tp_reads - was.tp_reads, 2);
+    CHECK_INT(st.tp_late, 0);
+#if MG_ARCH_X86_64
+    CHECK_INT(st.svc_sites - was.svc_sites, 1);
+#endif
+    tp = (void **)mg_guest_tp_get();
+    CHECK(FN(lib, long (*)(void), "t_sealed_guard")() == (long)tp[5]);
+    CHECK(FN(lib, void *(*)(void), "t_sealed_self")() == (void *)tp);
+    CHECK_INT(FN(lib, int (*)(void), "t_sealed_pid")(), FN(lib, int (*)(void), "t_sealed_libc_pid")());
+#if MG_HOST_WINDOWS && MG_ARCH_X86_64
+    CHECK_INT(FN(lib, int (*)(long *), "t_sealed_written")(out), 0);
+    CHECK(out[0] == (long)tp[5] && out[1] == (long)tp[5]);
+#else
+    (void)out;
+    say("  (the stack guard's read written into anonymous memory is Windows x64's alone: it reads glibc's %%fs on Linux, and"
+        " WOW64's %%gs on x86, without a fault)");
+#endif
+}
+#endif
+
+/*
+ * Weak imports bound where bionic's linker binds them, and 0 elsewhere (guest/t_weak.c). Discord Phoenix's
+ * liblibdiscord_wasm_host.so imports folly's sdallocx weakly and calls it for a sized free when it is there; React
+ * Native's libreactnative.so, which it does not need, exports a variable of that name in its .bss. Where that library had
+ * loaded first, the import was bound to the variable, and the first sized free executed it (0.1.0.758, a Surface 2). An
+ * import that is not weak is still found in any library of its kind, where Android would have refused the library.
+ */
+static void test_weak_imports(void)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    mg_lib *def, *glob, *root, *use;
+    say("guest library: weak imports bound in the global group and the root's closure, and 0 elsewhere");
+    def = mg_ld_load("libt_weakdef.so");
+    CHECK(def != NULL && mg_ld_init(def));
+    CHECK(dl_open != NULL);
+    glob = dl_open ? (mg_lib *)dl_open("libt_weakglob.so", sizeof(mg_addr) == 8 ? 0x100 : 2) : NULL;
+    CHECK(glob != NULL && glob == mg_ld_find_lib("libt_weakglob.so"));
+    root = mg_ld_load("libt_weakroot.so");
+    CHECK(root != NULL && mg_ld_init(root));
+    use = mg_ld_find_lib("libt_weakuse.so");
+    CHECK(use != NULL && mg_ld_find_lib("libt_weaksib.so") != NULL);
+    if (!def || !glob || !use) return;
+    /* folly's variable left alone: the import 0, and the sized free a free. */
+    CHECK(SYM(def, "sdallocx") != NULL);
+    CHECK(FN(use, void *(*)(void), "t_weakuse_sdallocx")() == NULL);
+    if (FN(use, void *(*)(void), "t_weakuse_sdallocx")() == NULL)
+        CHECK_INT(FN(use, int (*)(void *, size_t), "t_weakuse_sized_free")(((void *(*)(size_t))mg_bionic_find("malloc"))(1032), 1032), 0);
+    /* A function of a library outside its groups: 0 too. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_target")(), -1);
+    /* The global group's, and a sibling's in the root's closure: bound. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_global")(), 42);
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_sibling")(), 9);
+    /* Not weak: any library of its kind, as before. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_strong")(), 77);
+}
+
 #if !MG_ARCH_ARM32
 /*
  * C++ exceptions thrown in one library and caught in another through libc.so's unwinder (bionic/mg_unwind.c): libt_cxx.so
@@ -7835,7 +8023,7 @@ static void test_droidguard_syscall(const mg_lib *basic)
     mg_lib *lib;
     mg_ld_stats stats;
     mg_addr svc, target;
-    bool watched = mg_breakpoints_available();
+    bool watched = mg_breakpoints_available() && mg_breakpoints_stop();
     int before = mg_breakpoint_count();
 
     say("guest library: DroidGuard's syscall with its original instruction where the host can watch it");
@@ -7860,12 +8048,159 @@ static void test_droidguard_syscall(const mg_lib *basic)
     if (!svc || (svc & 3) != 0) return;
     svc += 8;                              /* push {r7,lr}; mov r7,#20; svc #0 */
     CHECK_INT(mg_rd32((const void *)svc), watched ? 0xEF000000u : 0xE7F00AF6u);
-    CHECK_INT(mg_breakpoint_count(), before + (watched ? 1 : 0));
+    /* (Two system calls: t_pristine_pid's and t_pristine_syscall's, as many as the slots that stop a thread leave room for;
+       its thread-pointer read is answered at its use.) */
+    CHECK(mg_breakpoint_count() >= before + (watched ? 1 : 0) && mg_breakpoint_count() <= before + (watched ? 2 : 0));
     CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
     mg_ld_get_stats(lib, &stats);
-    CHECK_INT(stats.plt_entries, watched ? 0 : 1);
+    /* (Its PLT the linker's on a host with breakpoints, whether or not they stop a thread there: no breakpoint is for it.) */
+    CHECK_INT(stats.plt_entries, mg_breakpoints_available() ? 0 : 3);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_libc_pid")(), 4242);
+    /*
+     * exit_group from DroidGuard's VM, which runs under the guard its native methods are called with: by its syscall()
+     * stub (the svc a patched one's trap here, stopped at its hardware breakpoint on a phone), by libc's syscall() and by
+     * _exit. On Android each ends DroidGuard's process (com.google.android.gms.unstable) and nothing else: here each ends
+     * that call -- the thread back at its setjmp, the call said to have been ended so, with its status -- and the app goes
+     * on. Before, each ended the app (and on the Lumia 930, where the svc went to Windows, the call came back into the
+     * data after it).
+     */
+    mg_jni_init();
+    {
+        static const char *const fns[] = { "t_pristine_exit_group", "t_pristine_syscall_exit", "t_pristine_libc_exit" };
+        int i;
+        for (i = 0; i < 3; i++) {
+            mg_jvalue arg;
+            bool faulted = false;
+            int status = -1;
+            void *fn = SYM(lib, fns[i]);
+            CHECK(fn != NULL);
+            if (!fn) continue;
+            arg.j = 0;
+            arg.i = 40 + i;
+            mg_jni_call_native_guarded(fn, NULL, "(I)V", &arg, &faulted);
+            CHECK(faulted);
+            CHECK(mg_jni_guard_exited(&status));
+            CHECK_INT(status, 40 + i);
+            CHECK(!mg_jni_guard_exited(NULL));
+        }
+    }
+    CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
+}
+
+/*
+ * A library left as the file has it (arm/mg_patch.c): which of its sites take hardware breakpoints, and which
+ * thread-pointer reads are answered where their value is first used. The sites of a piece of code made here, in the order
+ * the loader gives them breakpoints: the system calls, then the reads whose value goes elsewhere, then those answered at
+ * their use, which take none. TikTok Lite 47.8.2's libmetasec_ov.so had seven sites, the phones six breakpoints: its
+ * syscall() stub's svc was patched, and the library ended the process over its sum of that stub.
+ */
+static void test_pristine_sites(void)
+{
+    static const u16 thumb[] = {
+        0xEE1D, 0x0F70, 0x69C0, 0x4770,            /* 0x00 mrc r0; ldr r0, [r0, #28]; bx lr          at its use, 0x04 */
+        0xEE1D, 0x1F70, 0x6880, 0x69C9, 0x4770,    /* 0x08 mrc r1; ldr r0, [r0, #8]; ldr r1, [r1, #28]  at its use, 0x0e */
+        0xEE1D, 0x0F70, 0x4770,                    /* 0x12 mrc r0; bx lr                              returned: a breakpoint */
+        0xEE1D, 0x2F70, 0xF8D2, 0x3010, 0x4770,    /* 0x18 mrc r2; ldr.w r3, [r2, #16]                at its use, 0x1c */
+        0xEE1D, 0x0F70, 0x9000, 0x6800, 0x4770,    /* 0x22 mrc r0; str r0, [sp]; ...                  stored: a breakpoint */
+        0x2714, 0xDF00, 0x4770,                    /* 0x2c movs r7, #20; svc 0 at 0x2e */
+        0xBF08, 0xEE1D, 0x0F70, 0x6800, 0x4770,    /* 0x32 it eq; mrc r0 at 0x34; ldr r0, [r0]         in an IT block: a breakpoint */
+    };
+    static const u32 arm[] = {
+        0xEE1D3F70u, 0xE5933004u,                  /* 0x3c mrc r3; ldr r3, [r3, #4]                   at its use, 0x40 */
+        0xEE1D0F70u, 0xE12FFF1Eu,                  /* 0x44 mrc r0; bx lr                              a breakpoint */
+        0xE3A07014u, 0xEF000000u,                  /* 0x4c mov r7, #20; svc 0 at 0x50 */
+        0xEE1D0F70u, 0xE5B01004u, 0xE12FFF1Eu,     /* 0x54 mrc r0; ldr r1, [r0, #4]!                  written back: a breakpoint */
+    };
+    static const struct {
+        u32 at;
+        bool thumb, svc, at_use;
+        int reg;
+        u32 use;
+        i32 offset;
+    } want[] = {
+        { 0x2e, true, true, false, -1, 0, 0 },     { 0x50, false, true, false, -1, 0, 0 },
+        { 0x12, true, false, false, 0, 0, 0 },     { 0x22, true, false, false, 0, 0, 0 },
+        { 0x34, true, false, false, 0, 0, 0 },     { 0x44, false, false, false, 0, 0, 0 },
+        { 0x54, false, false, false, 0, 0, 0 },    { 0x00, true, false, true, 0, 0x04, 28 },
+        { 0x08, true, false, true, 1, 0x0e, 28 },  { 0x18, true, false, true, 2, 0x1c, 16 },
+        { 0x3c, false, false, true, 3, 0x40, 4 },
+    };
+    u32 code[(sizeof(thumb) + sizeof(arm)) / 4 + 1];
+    mg_pristine_site sites[16];
+    mg_lib anywhere;
+    u32 n, k;
+    say("guest library: a library left as the file has it, its sites in the order they take hardware breakpoints");
+    CHECK_INT(sizeof(thumb), 0x3c);
+    memset(code, 0, sizeof(code));
+    memcpy(code, thumb, sizeof(thumb));
+    memcpy((u8 *)code + sizeof(thumb), arm, sizeof(arm));
+    memset(&anywhere, 0, sizeof(anywhere));     /* no code sections known: all of it is code */
+    n = mg_patch_pristine_sites(&anywhere, (const u8 *)code, sizeof(thumb) + sizeof(arm), sites, MG_COUNT(sites));
+    CHECK_INT(n, MG_COUNT(want));
+    for (k = 0; k < n && k < MG_COUNT(want); k++) {
+        const mg_pristine_site *s = &sites[k];
+        bool same = s->at == want[k].at && s->thumb == want[k].thumb && s->svc == want[k].svc && s->at_use == want[k].at_use &&
+                    (s->svc || s->reg == want[k].reg) && (!s->at_use || (s->use == want[k].use && s->offset == want[k].offset));
+        if (!same)
+            say("  site %u: at 0x%x %s %s reg %d, at its use %d (0x%x, %d); expected at 0x%x", (unsigned)k, (unsigned)s->at,
+                s->thumb ? "Thumb" : "ARM", s->svc ? "svc" : "read", (int)s->reg, (int)s->at_use, (unsigned)s->use, (int)s->offset,
+                (unsigned)want[k].at);
+        CHECK(same);
+    }
+    /* A count alone, with no room given. */
+    CHECK_INT(mg_patch_pristine_sites(&anywhere, (const u8 *)code, sizeof(thumb) + sizeof(arm), NULL, 0), MG_COUNT(want));
+}
+
+/*
+ * A thread-pointer read answered at its use, end to end: the load through a processor's number faults, the fault handler
+ * (mg_core.c) puts the guest's thread pointer in the register and the thread makes the load again, in ARM and in Thumb
+ * code; any other fault at such a load is not that. And the library's own read, t_pristine_tp_self: left as the file has
+ * it where the host has breakpoints (and none taken for it), patched elsewhere, the thread pointer either way.
+ */
+static void test_pristine_tp_use(void)
+{
+    mg_lib *lib = mg_ld_load("libt_pristine.so");
+    mg_svc_site *was;
+    mg_addr arm, thumb, resume = 0, regs[16];
+    void *tp = mg_guest_tp_get();
+    bool watched = mg_breakpoints_available();
+    say("guest library: a thread-pointer read left as the file has it, answered where its value is first used");
+    CHECK(lib != NULL && tp != NULL);
+    if (!lib || !tp) return;
+    arm = (mg_addr)SYM(lib, "t_pristine_tp_use");
+    thumb = (mg_addr)SYM(lib, "t_pristine_tp_use_thumb");
+    CHECK(arm && !(arm & 3) && (thumb & 1));
+    if (!arm || (arm & 3) || !(thumb & 1)) return;
+    {
+        mg_addr self = (mg_addr)SYM(lib, "t_pristine_tp_self");
+        CHECK(self != 0);
+        if (self) {
+            if (watched) CHECK_INT(mg_rd32((const void *)self), 0xEE1D0F70u);
+            CHECK(FN(lib, void *(*)(void), "t_pristine_tp_self")() == tp);
+        }
+    }
+    was = lib->svc_sites;
+    /* (The site's own address is the function's: only its use matters to the fault.) */
+    mg_patch_record_tp_at_use(lib, (u8 *)arm, false, 0, arm + 4, 0);
+    mg_patch_record_tp_at_use(lib, (u8 *)(thumb & ~(mg_addr)1), true, 0, (thumb & ~(mg_addr)1) + 2 + 1, 0);
+    CHECK(FN(lib, void *(*)(void), "t_pristine_tp_use")() == tp);
+    CHECK(FN(lib, void *(*)(void), "t_pristine_tp_use_thumb")() == tp);
+    memset(regs, 0, sizeof(regs));
+    regs[0] = 2;
+    CHECK(mg_patch_tp_use_fault(arm + 4, false, 2, regs, &resume) && regs[0] == (mg_addr)tp && resume == arm + 4);
+    regs[0] = 2;
+    CHECK(!mg_patch_tp_use_fault(arm + 4, true, 2, regs, &resume) && regs[0] == 2);           /* the other state */
+    CHECK(!mg_patch_tp_use_fault(arm, false, 2, regs, &resume) && regs[0] == 2);              /* not the use */
+    CHECK(!mg_patch_tp_use_fault(arm + 4, false, 0x5000, regs, &resume) && regs[0] == 2);     /* elsewhere */
+    regs[0] = 0x20000;
+    CHECK(!mg_patch_tp_use_fault(arm + 4, false, 0x20000, regs, &resume) && regs[0] == 0x20000);  /* an address */
+    /* (The two records taken back: the list is the library's.) */
+    while (lib->svc_sites != was) {
+        mg_svc_site *s = lib->svc_sites;
+        lib->svc_sites = s->next;
+        free(s);
+    }
 }
 #endif
 
@@ -8302,8 +8637,12 @@ static void test_guest(const char *libdir, const char *scratch)
     CHECK(mg_ld_load("libc.so") == NULL && mg_ld_load("libnothere.so") == NULL);
     test_guest_kinds(libdir);
     test_unresolved_imports();
+    test_weak_imports();
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
+#endif
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+    test_unpacked_code(libdir);
 #endif
 #if MG_ARCH_ARM32
     test_small_pc_report(basic, "Thumb-2");
@@ -8312,6 +8651,8 @@ static void test_guest(const char *libdir, const char *scratch)
 
 #if MG_ARCH_ARM32
     test_droidguard_syscall(basic);
+    test_pristine_sites();
+    test_pristine_tp_use();
     /* Both ISAs must return the shim pid (4242), never the host kernel's pid.
      * Literal r7 loads and a 4-byte-aligned guest sp reproduce Chromium's stub. */
     {
@@ -9419,6 +9760,22 @@ static void test_guest_sqlite_said(mg_lib *lib, const char *libdir, const char *
     CHECK(strstr(g_sql_lines, "(linker scope 0) and ") != NULL && strstr(g_sql_lines, "(scope 9)") != NULL);
     if (b) CHECK_INT(SQL_CLOSE(other, b), 0);
     if (a) CHECK_INT(SQL_CLOSE(lib, a), 0);
+    /*
+     * And of a database whose name is no database's -- Viber's viber_messages, viber_data, viber_prefs, one of which its SQLite
+     * found malformed at every start (0.1.0.758) -- known by the locks SQLite takes at its lock bytes, 1 GB into the file: the
+     * same line, where nothing was said of it before.
+     */
+    sql_remove(dir, "said_messages");
+    sql_listen(true);
+    a = SQL_OPEN(lib, "/sql/said_messages");
+    b = a ? SQL_OPEN(other, "/sql-too/said_messages") : NULL;
+    CHECK(a != NULL && b != NULL);
+    if (a) CHECK_INT(SQL_EXEC(lib, a, "CREATE TABLE seen(n INTEGER)"), 0);
+    if (a && b) CHECK_INT(sql_turns(lib, a, other, b, 2), 0);
+    sql_listen(false);
+    CHECK_INT(count_in(g_sql_lines, "/sql-too/said_messages is locked by two libraries at once, "), 1);
+    if (b) CHECK_INT(SQL_CLOSE(other, b), 0);
+    if (a) CHECK_INT(SQL_CLOSE(lib, a), 0);
 }
 
 static void test_guest_sqlite(const char *libdir, const char *scratch)
@@ -9834,6 +10191,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mmap_lasting();
     test_mmap_two_ends();
     test_mmap_hint_near();
+    test_trim_level();
     test_stack_said();
     test_mmap_file(scratch);
     test_host_fonts(scratch);

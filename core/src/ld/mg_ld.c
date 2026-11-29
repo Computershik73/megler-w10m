@@ -417,8 +417,55 @@ static mg_addr sym_address(const mg_lib *lib, const ElfW(Sym) *s)
     return a;
 }
 
-/* Who defines `name` for an import of `lib`: its own scope, then the system, then any library of its own kind. */
-static bool resolve(mg_lib *lib, const char *name, mg_addr *addr, const ElfW(Sym) **sym, mg_lib **def)
+static bool same_kind(const mg_lib *a, const mg_lib *b) { return a->runtime == b->runtime && a->service_scope == b->service_scope; }
+
+/*
+ * The library a load began with, while it and what it needs load: the root of bionic's local group, which every library
+ * of the load looks its imports up in. A library's own scope here is its own DT_NEEDED closure, which leaves out its
+ * siblings; a weak import one of them defines is found among those of the root's closure loaded so far.
+ */
+static mg_lib *g_load_root;
+/* How many libraries are in the global group (mg_lib.global): none, as in most apps, and resolve looks at none. */
+static volatile i32 g_nglobal;
+
+static bool local_group_lookup(const mg_lib *lib, const char *name, u32 gh, u32 sh, mg_addr *addr, const ElfW(Sym) **sym, mg_lib **def)
+{
+    mg_lib *group[256];
+    int n = 0, head = 0, i, k;
+    if (!g_load_root || g_load_root == lib || !same_kind(g_load_root, lib)) return false;
+    group[n++] = g_load_root;
+    while (head < n) {
+        mg_lib *l = group[head++];
+        const ElfW(Sym) *s = lib_lookup(l, name, gh, sh);
+        if (s) {
+            *sym = s;
+            *def = l;
+            *addr = ELF_ST_TYPE(s->st_info) == STT_TLS ? s->st_value : sym_address(l, s);
+            return true;
+        }
+        for (i = 0; i < l->nneeded && n < (int)(sizeof(group) / sizeof(group[0])); i++) {
+            bool seen = false;
+            if (!l->needed || !l->needed[i]) continue;
+            for (k = 0; k < n && !seen; k++) seen = group[k] == l->needed[i];
+            if (!seen) group[n++] = l->needed[i];
+        }
+    }
+    return false;
+}
+
+/*
+ * Who defines `name` for an import of `lib`, as bionic's linker looks: the global group (libraries opened RTLD_GLOBAL or
+ * marked DF_1_GLOBAL), then its own scope, then the system -- and for an import that is not weak, then any library of its
+ * own kind, where Android would have refused to load it at all.
+ *
+ * Not for a weak one: Android leaves that 0 when neither group has it, and the library looks before it calls. Discord
+ * Phoenix's liblibdiscord_wasm_host.so imports folly's sdallocx so (a sized free it uses when jemalloc is there, free
+ * otherwise), and React Native's libreactnative.so, which it does not need, exports a variable of that name: folly's
+ * pointer to the function, 0, in its .bss. Where libreactnative.so had loaded first, the import was bound to that
+ * variable, and the first sized free executed the .bss: "access violation executing at pc ... in libreactnative.so
+ * sdallocx", in ARM state, the variable's address being even (0.1.0.758 on a Surface 2).
+ */
+static bool resolve(mg_lib *lib, const char *name, bool weak, mg_addr *addr, const ElfW(Sym) **sym, mg_lib **def)
 {
     u32 gh = gnu_hash(name), sh = sysv_hash(name);
     void *sys;
@@ -429,6 +476,15 @@ static bool resolve(mg_lib *lib, const char *name, mg_addr *addr, const ElfW(Sym
     for (i = 0; i < g_ninterposed; i++) {
         if (!strcmp(g_interposed[i].name, name)) {
             *addr = (mg_addr)g_interposed[i].fn;
+            return true;
+        }
+    }
+    for (l = g_nglobal ? g_libs : NULL; l; l = l->next) {
+        const ElfW(Sym) *s = l->global && same_kind(l, lib) ? lib_lookup(l, name, gh, sh) : NULL;
+        if (s) {
+            *sym = s;
+            *def = l;
+            *addr = ELF_ST_TYPE(s->st_info) == STT_TLS ? s->st_value : sym_address(l, s);
             return true;
         }
     }
@@ -448,8 +504,9 @@ static bool resolve(mg_lib *lib, const char *name, mg_addr *addr, const ElfW(Sym
         *addr = (mg_addr)sys;
         return true;
     }
+    if (weak) return local_group_lookup(lib, name, gh, sh, addr, sym, def);
     for (l = g_libs; l; l = l->next) {
-        const ElfW(Sym) *s = l->runtime == lib->runtime && l->service_scope == lib->service_scope ? lib_lookup(l, name, gh, sh) : NULL;
+        const ElfW(Sym) *s = same_kind(l, lib) ? lib_lookup(l, name, gh, sh) : NULL;
         if (s) {
             *sym = s;
             *def = l;
@@ -548,7 +605,7 @@ static bool reloc_symbol(reloc_ctx *c, u32 index, bool want_fn, mg_addr *addr, c
     }
     own = &lib->symtab[index];
     name = lib->strtab + own->st_name;
-    if (!resolve(lib, name, addr, sym, def)) {
+    if (!resolve(lib, name, ELF_ST_BIND(own->st_info) == STB_WEAK, addr, sym, def)) {
         *sym = NULL;
         *def = NULL;
         if (ELF_ST_BIND(own->st_info) == STB_WEAK) {
@@ -849,6 +906,12 @@ static bool parse_dynamic(mg_lib *lib)
         case DT_INIT_ARRAY: init_array = d->d_val; break;
         case DT_INIT_ARRAYSZ: lib->init_array_count = (u32)(d->d_val / sizeof(mg_addr)); break;
         case DT_SONAME: soname = d->d_val; have_soname = true; break;
+        case DT_FLAGS_1:
+            if ((d->d_val & DF_1_GLOBAL) && !lib->global) {
+                lib->global = true;
+                mg_atomic_add(&g_nglobal, 1);
+            }
+            break;
         default: break;
         }
     }
@@ -1364,6 +1427,7 @@ bad:
     free(lib->phdr);
     free(lib->name);
     free(lib->data);
+    free(lib->packed);
     free(lib);
     return NULL;
 }
@@ -1531,6 +1595,7 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     else g_libs = lib;
     g_libs_tail = lib;
     mg_lock_release(&g_lock);
+    if (!g_load_root) g_load_root = lib;
 
     for (i = 0; i < lib->nneeded; i++) {
         if (mg_bionic_is_system_lib(lib->needed_names[i])) continue;
@@ -1556,10 +1621,12 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
      */
     if (!relocate(lib, 1)) mg_err("ld: %s: relocation failed; the library may not work", lib->name);
     if (!seal_text(lib)) {
+        if (g_load_root == lib) g_load_root = NULL;
         load_unlock();
         return NULL;
     }
     if (!relocate(lib, 2)) mg_err("ld: %s: an IFUNC relocation failed; the library may not work", lib->name);
+    if (g_load_root == lib) g_load_root = NULL;
     lib->relocated = true;
     mg_tls_ready(lib);
     count_functions(lib);
@@ -1671,6 +1738,20 @@ mg_lib *mg_ld_load_file(const char *host_path)
     lib = load_lib(name, false, host_path);
     load_unlock();
     return lib;
+}
+
+void mg_ld_make_global(mg_lib *lib)
+{
+    int i;
+    if (!lib) return;
+    load_lock();
+    for (i = 0; i < lib->nscope; i++) {
+        mg_lib *l = lib->scope[i];
+        if (l->global || (i && (l->inited || l->initing))) continue;
+        l->global = true;
+        mg_atomic_add(&g_nglobal, 1);
+    }
+    load_unlock();
 }
 
 bool mg_ld_init(mg_lib *lib)
@@ -1881,6 +1962,17 @@ bool mg_ld_is_guest_code(mg_addr pc)
     for (i = 0; i < n; i++)
         if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
     return false;
+}
+
+void mg_ld_code_unpacked(void *p, size_t size)
+{
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+    mg_lib *lib = mg_ld_lib_of(p);
+    if (lib && lib->packed) mg_patch_unpacked(lib, (u8 *)p, size);
+#else
+    (void)p;
+    (void)size;
+#endif
 }
 
 mg_lib *mg_ld_lib_of(const void *addr)

@@ -188,7 +188,9 @@
 # started for it and reads it. And `procs`, an app's activities, services and
 # receivers in two processes, twice: from its launcher, and started for another
 # app's request for its activity in the other process, which it then runs as
-# (megler.Processes). And `isoproc`, an isolated service bound as two
+# (megler.Processes). And `phoenix`, an app that restarts its own process as
+# ProcessPhoenix does (Viber), three runs over one data folder as the shell
+# starts it again (megler.Restarts). And `isoproc`, an isolated service bound as two
 # instances, each a process of its own with its own copy of the app's native
 # library, as Chrome's renderers are. Their pictures are written to
 # build/java-pictures as BMP files. Each is then run
@@ -334,6 +336,17 @@ EOF
         for how in launcher alias; do
           echo "the Java test app procs (build/guest/java/procs.apk), through megler_run: started $([ "$how" = alias ] && echo "for another app's request, its intent reaching FarAlias" || echo "from its launcher")"
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/procs.apk' $WB/procs.apk && rm -rf $WB/java-data-procs && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java procs $WB/procs.apk $WB/java-data-procs $WB/android-root - 0 480x800@160 $how 2>&1" || STATUS=1
+        done
+      fi
+      # An app that restarts its own process as ProcessPhoenix does (`phoenix`, as Viber does), three runs over one data
+      # folder as the shell starts the app again: from its launcher, for its activity of ":phoenix" its main process ended
+      # with, and for the main activity that one started as it ended; then from the launcher past a record too old to take
+      # (mg_java_tests.c: run_phoenix).
+      if [ -f "$ROOT/build/guest/java/phoenix.apk" ]; then
+        for run in first second third stale; do
+          echo "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app restarting its process as ProcessPhoenix does"
+          clean=""; [ "$run" = first ] && clean="rm -rf $WB/java-data-phoenix && "
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/phoenix.apk' $WB/phoenix.apk && ${clean}qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java phoenix $WB/phoenix.apk $WB/java-data-phoenix $WB/android-root - 0 480x800@160 $run 2>&1" || STATUS=1
         done
       fi
       # Isolated processes (`isoproc`), as Chrome's renderers: an isolated service bound as two instances, each a process with
@@ -697,14 +710,14 @@ elif [ "$MODE" = win ]; then
   SHELL_SRC=("$(w "$ROOT/app/Megler/shell/Files.cpp")" "$(w "$ROOT/app/Megler/shell/Strings.cpp")" "$(w "$ROOT/app/Megler/shell/ShellLog.cpp")"
              "$(w "$ROOT/app/Megler/shell/Startup.cpp")" "$(w "$ROOT/app/Megler/shell/BundledApks.cpp")" "$(w "$ROOT/app/Megler/shell/Placement.cpp")"
              "$(w "$ROOT/app/Megler/shell/SharedApks.cpp")" "$(w "$ROOT/app/Megler/shell/Settings.cpp")" "$(w "$ROOT/app/Megler/player/PermissionRules.cpp")"
-             "$(w "$ROOT/app/Megler/shell/Graphics.cpp")"
+             "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")"
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
   mkdir -p "$OUT/shellobj"
   rm -f "$OUT/shellobj/"*.obj
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     "$VC/bin/Hostx64/x64/cl.exe" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/Fo$(w "$OUT/shellobj")\\" "${SHELL_SRC[@]}" \
     | grep -v -E '^[A-Za-z0-9_]+\.cpp$' || true
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics NetworkState mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   "$VC/bin/Hostx64/x64/link.exe" /nologo "/OUT:$(w "$OUT/mg_shell_tests.exe")" "$(w "$OUT/shellobj")\\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib

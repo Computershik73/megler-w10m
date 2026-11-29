@@ -956,6 +956,8 @@ private:
         std::string heading;
         if (neverStarted)
             heading = title_ + " couldn't start";
+        else if (snap.restart && snap.restartFailed.empty())
+            heading = title_ + " starts again";
         else if (snap.stopRequested)
             heading = "You quit " + title_;
         else if (!snap.reason.empty())
@@ -973,8 +975,15 @@ private:
             setVisible(endPrimary_, false);
         } else {
             std::string note;
-            if (snap.reason.empty() && !snap.stopRequested) note = format("It exited with status %d. ", snap.exitStatus);
-            note += "One app runs each time Megler is opened: close Megler and open it again to play.";
+            if (snap.restart && snap.restartFailed.empty()) {
+                // (Its process ended to be started again, as Android starts an app's process anew: ProcessPhoenix's way.)
+                note = "It ended its process to be started again, as apps do on Android, and comes back in a moment.";
+            } else if (snap.restart) {
+                note = "It ended its process to be started again, and could not be: " + snap.restartFailed + ". Close Megler and open it again to play.";
+            } else {
+                if (snap.reason.empty() && !snap.stopRequested) note = format("It exited with status %d. ", snap.exitStatus);
+                note += "One app runs each time Megler is opened: close Megler and open it again to play.";
+            }
             endNote_.Text(hs(note));
             setVisible(endPrimary_, true);
         }

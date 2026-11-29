@@ -1452,6 +1452,159 @@ int t_mmap_scatter(unsigned long *out)
 }
 
 /*
+ * A WebView's mappings as X's made them on a 32-bit phone (0.1.0.758, its log's last 500 calls), scaled down, mapped and
+ * unmapped as Chromium does, and left mapped for the caller to measure (t_chromium_maps_free unmaps them): PartitionAlloc's
+ * 2 MB super pages and its blocks of a megabyte and more (1344 KB reserved with no access, lined up on 2 MB, the block
+ * then given access), V8's 256 KB pages and its large pages -- an array grown half again at a time, each larger one made
+ * before the last goes, and pages of 1308 KB, half of them cut down to their first 328 KB as V8 shrinks a page to its
+ * object -- Oilpan's 128 KB pages, and Mojo's shared memory: regions of 1 KB, of 64 KB mapped twice (writer and reader in
+ * one process), of 2 MB; then half of the V8 pages and blocks given back and as many made again. Every address picked at
+ * random between 512 MB and 1.5 GB, lined up, as Chromium picks them (scatter_alloc's way, with the access asked for).
+ * out[0]: the bytes the app holds mapped; out[1]: the megabytes from the lowest mapping to the end of the highest;
+ * out[2]: how many were cut from a larger mapping; out[3]: how many came back not lined up. The mappings made, or the
+ * negated step that failed.
+ */
+enum { CH_SUPER = 16, CH_BLOCKS = 24, CH_V8 = 64, CH_LARGE = 16, CH_OILPAN = 24, CH_SHM_SMALL = 32, CH_SHM_PIPES = 8, CH_SHM_BIG = 4 };
+static struct { unsigned char *p; unsigned long len; } ch_maps[CH_SUPER + 2 * CH_BLOCKS + 2 * CH_V8 + CH_LARGE + CH_OILPAN + CH_SHM_SMALL +
+                                                         2 * CH_SHM_PIPES + CH_SHM_BIG];
+static int ch_n, ch_fds[CH_SHM_SMALL + CH_SHM_PIPES + CH_SHM_BIG], ch_nfds;
+
+static unsigned char *chrome_alloc(unsigned long len, unsigned long align, int prot, unsigned long *cut)
+{
+    unsigned long mask = align - 1, address = scatter_random() & ~mask, ret, try_len, pre, post;
+    int i;
+    for (i = 0; i < 2; i++) {
+        ret = (unsigned long)mmap((void *)address, len, prot, 0x22, -1, 0);
+        if (ret == (unsigned long)-1) ret = 0;
+        if (ret && !(ret & mask)) return (unsigned char *)ret;
+        if (ret) munmap((void *)ret, len);
+        address = (ret + mask) & ~mask;
+    }
+    try_len = len + align - 4096;
+    ret = (unsigned long)mmap((void *)scatter_random(), try_len, prot, 0x22, -1, 0);
+    if (ret == (unsigned long)-1) return 0;
+    pre = ((ret + mask) & ~mask) - ret;
+    post = try_len - pre - len;
+    if (pre) munmap((void *)ret, pre);
+    if (post) munmap((void *)(ret + pre + len), post);
+    ++*cut;
+    return (unsigned char *)(ret + pre);
+}
+
+static int ch_keep(unsigned char *p, unsigned long len, unsigned long align, unsigned long *out)
+{
+    if (!p || p == (unsigned char *)-1) return 0;
+    if (align && ((unsigned long)p & (align - 1))) out[3]++;
+    ch_maps[ch_n].p = p;
+    ch_maps[ch_n].len = len;
+    ch_n++;
+    return 1;
+}
+
+int t_chromium_maps(unsigned long *out)
+{
+    enum { KB = 1024, MB = 1024 * 1024, BLOCK = 1376256, BLOCK_SLOT = 1339392, LARGE = 1339392, LARGE_KEPT = 335872 };
+    unsigned long lo = ~0ul, hi = 0, len, held = 0, grown_len = 0;
+    unsigned char *p, *grown = 0;
+    int i, k;
+    ch_n = ch_nfds = 0;
+    out[0] = out[1] = out[2] = out[3] = 0;
+    scatter_seed = 54321;
+    /* PartitionAlloc's super pages: reserved, their first partition pages given access. */
+    for (i = 0; i < CH_SUPER; i++) {
+        p = chrome_alloc(2 * MB, 2 * MB, 0, &out[2]);
+        if (!ch_keep(p, 2 * MB, 2 * MB, out) || mprotect(p + 16 * KB, 64 * KB, 3) != 0) return -1;
+        p[16 * KB] = 1;
+    }
+    /* Its blocks of a megabyte and more, each a reservation of its own lined up on 2 MB (PartitionDirectMap). */
+    for (i = 0; i < CH_BLOCKS; i++) {
+        p = chrome_alloc(BLOCK, 2 * MB, 0, &out[2]);
+        if (!ch_keep(p, BLOCK, 2 * MB, out) || mprotect(p + 16 * KB, BLOCK_SLOT, 3) != 0) return -2;
+        p[16 * KB + BLOCK_SLOT - 1] = 2;
+    }
+    /* V8's pages, readable and writable from the start. */
+    for (i = 0; i < CH_V8; i++) {
+        p = chrome_alloc(256 * KB, 256 * KB, 3, &out[2]);
+        if (!ch_keep(p, 256 * KB, 256 * KB, out)) return -3;
+        p[0] = 3;
+    }
+    /* An array grown half again at a time in V8's large object space: the larger made, then the last given back. */
+    for (len = 139264; len < 1100 * KB; len = (len + len / 2 + 4095) & ~4095ul) {
+        p = chrome_alloc(len, 256 * KB, 3, &out[2]);
+        if (!p) return -4;
+        p[len - 1] = 4;
+        if (grown) munmap(grown, grown_len);
+        grown = p;
+        grown_len = len;
+    }
+    if (grown) munmap(grown, grown_len);
+    /* V8's large pages, every other one cut down to its object as V8 shrinks a page (MemoryAllocator::PartialFreeMemory). */
+    for (i = 0; i < CH_LARGE; i++) {
+        p = chrome_alloc(LARGE, 256 * KB, 3, &out[2]);
+        if (!p) return -5;
+        p[0] = 5;
+        if (i & 1) {
+            if (munmap(p + LARGE_KEPT, LARGE - LARGE_KEPT) != 0) return -5;
+            ch_keep(p, LARGE_KEPT, 256 * KB, out);
+        } else {
+            ch_keep(p, LARGE, 256 * KB, out);
+        }
+    }
+    /* Oilpan's pages. */
+    for (i = 0; i < CH_OILPAN; i++) {
+        p = chrome_alloc(128 * KB, 128 * KB, 0, &out[2]);
+        if (!ch_keep(p, 128 * KB, 128 * KB, out) || mprotect(p, 128 * KB, 3) != 0) return -6;
+        p[0] = 6;
+    }
+    /* Mojo's shared memory: small regions, data pipes mapped by both their ends, big buffers. */
+    for (i = 0; i < CH_SHM_SMALL + CH_SHM_PIPES + CH_SHM_BIG; i++) {
+        const unsigned long size = i < CH_SHM_SMALL ? KB : i < CH_SHM_SMALL + CH_SHM_PIPES ? 64 * KB : 2 * MB;
+        int fd = ASharedMemory_create("t_chromium_maps", size);
+        if (fd < 0) return -7;
+        ch_fds[ch_nfds++] = fd;
+        for (k = 0; k < (i >= CH_SHM_SMALL && i < CH_SHM_SMALL + CH_SHM_PIPES ? 2 : 1); k++) {
+            p = mmap(0, size, 3, 1, fd, 0);
+            if (!ch_keep(p, (size + 4095) & ~4095ul, 0, out)) return -7;
+            p[size - 1] = 7;
+        }
+    }
+    /* Half of the V8 pages and blocks given back, and as many made again. */
+    for (i = 0, k = ch_n; i < k; i++) {
+        if (!ch_maps[i].p || (ch_maps[i].len != 256 * KB && ch_maps[i].len != BLOCK) || (i & 1)) continue;
+        munmap(ch_maps[i].p, ch_maps[i].len);
+        if (ch_maps[i].len == 256 * KB) {
+            p = chrome_alloc(256 * KB, 256 * KB, 3, &out[2]);
+            if (!p) return -8;
+            p[0] = 8;
+            ch_maps[i].p = p;
+        } else {
+            p = chrome_alloc(BLOCK, 2 * MB, 0, &out[2]);
+            if (!p || mprotect(p + 16 * KB, BLOCK_SLOT, 3) != 0) return -8;
+            ch_maps[i].p = p;
+        }
+        if ((unsigned long)ch_maps[i].p & (ch_maps[i].len == BLOCK ? 2 * MB - 1 : 256 * KB - 1)) out[3]++;
+    }
+    for (i = 0; i < ch_n; i++) {
+        held += ch_maps[i].len;
+        if ((unsigned long)ch_maps[i].p < lo) lo = (unsigned long)ch_maps[i].p;
+        if ((unsigned long)ch_maps[i].p + ch_maps[i].len > hi) hi = (unsigned long)ch_maps[i].p + ch_maps[i].len;
+    }
+    out[0] = held;
+    out[1] = ch_n ? (hi - lo) >> 20 : 0;
+    return ch_n;
+}
+
+int t_chromium_maps_free(void)
+{
+    int i, n = 0;
+    for (i = 0; i < ch_n; i++)
+        if (ch_maps[i].p && munmap(ch_maps[i].p, ch_maps[i].len) == 0) n++;
+    for (i = 0; i < ch_nfds; i++) close(ch_fds[i]);
+    ch_n = ch_nfds = 0;
+    return n;
+}
+
+/*
  * Clocks of processor time, as Gecko's profiler and Chromium's tracing read them: pthread_getcpuclockid's clock for this
  * thread, which advances while the thread computes; CLOCK_THREAD_CPUTIME_ID; the process's through clock_getcpuclockid;
  * clock_getres for each; and the clock of a thread id nobody has, which is refused. 6, or the negated step that failed.
@@ -2642,6 +2795,42 @@ static int maps_has(const char *start, const char *path)
     return found;
 }
 
+/*
+ * The JNI function table in /proc/self/maps, as Discord Phoenix's runtime looks for it before it patches the table: the
+ * page *env points into lies in a line of libart.so's, read-only (r--p), as ART's RELRO is; and the JavaVM's table too.
+ * 0, or the step that failed.
+ */
+static int maps_line_of(t_word at, char *out, size_t size)
+{
+    char line[512];
+    void *f = fopen("/proc/self/maps", "r");
+    int found = 0;
+    if (!f) return 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        unsigned long lo = 0, hi = 0;
+        if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && lo <= (unsigned long)at && (unsigned long)at < hi) {
+            snprintf(out, size, "%s", line);
+            found = 1;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+int t_jni_table_in_maps(void *const *env, void *const *vm)
+{
+    char line[512];
+    size_t n;
+    if (!env || !*env || !vm || !*vm) return 1;
+    if (!maps_line_of((t_word)(size_t)*env, line, sizeof(line))) return 2;
+    n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (n < 10 || strcmp(line + n - 10, "/libart.so") || !strstr(line, " r--p ")) return 3;
+    if (!maps_line_of((t_word)(size_t)*env + 239 * sizeof(void *), line, sizeof(line))) return 4;
+    if (!maps_line_of((t_word)(size_t)*vm, line, sizeof(line)) || !strstr(line, "/libart.so")) return 5;
+    return 0;
+}
+
 int t_map_files(const char *dir)
 {
     static char page[4096];
@@ -2934,6 +3123,99 @@ int t_link_map_walk(void)
         if (!dladdr((const void *)fn, &info) || !info.fname || !strrchr(info.fname, '/') || strcmp(strrchr(info.fname, '/'), "/libc.so") ||
             !info.sname || strcmp(info.sname, "getpid") || info.saddr != (void *)fn || (t_word)(size_t)info.fbase != libc->addr)
             return 14;
+    }
+    return 0;
+}
+
+/*
+ * libc.so found as ByteDance's xDL finds it (shadowhook's init: Discord Phoenix's), importing nothing for it but
+ * dl_iterate_phdr: the walk begins with the executable, app_process; libc.so is the entry whose name ends in "/libc.so"
+ * and whose load bias is not 0; its PT_DYNAMIC by that bias, its hash table, symbols and names lead to
+ * pthread_getspecific, pthread_setspecific, pthread_mutex_lock, pthread_mutex_unlock and abort (shadowhook's sh_safe_init
+ * asks for those five), which are libc.so's own (dlsym says the same addresses); and this
+ * library is listed after them. 0, or the step that failed.
+ */
+typedef struct t_phdr_info {
+    t_word addr;
+    const char *name;
+    const void *phdr;
+    unsigned short phnum;
+} t_phdr_info;
+int dl_iterate_phdr(int (*cb)(t_phdr_info *, size_t, void *), void *data);
+
+typedef struct t_iterate_seen {
+    int n, libc_at, self_at;
+    const char *first;
+    t_phdr_info libc;
+    t_word self_base;
+} t_iterate_seen;
+
+static int iterate_seen(t_phdr_info *info, size_t size, void *data)
+{
+    t_iterate_seen *s = (t_iterate_seen *)data;
+    const char *slash = info->name ? strrchr(info->name, '/') : 0;
+    (void)size;
+    if (!s->n++) s->first = info->name;
+    if (info->addr && slash && !strcmp(slash, "/libc.so") && !s->libc_at) {
+        s->libc = *info;
+        s->libc_at = s->n;
+    }
+    if (info->addr == s->self_base && info->name && strstr(info->name, "libt_basic")) s->self_at = s->n;
+    return 0;
+}
+
+int t_iterate_phdr_libc(void)
+{
+#if defined(__LP64__)
+    typedef struct { unsigned type, flags; unsigned long offset, vaddr, paddr, filesz, memsz, align; } t_phdr;
+    typedef struct { long tag; unsigned long val; } t_dyn;
+    typedef struct { unsigned name; unsigned char info, other; unsigned short shndx; unsigned long value, size; } t_sym;
+#else
+    typedef struct { unsigned type, offset, vaddr, paddr, filesz, memsz, flags, align; } t_phdr;
+    typedef struct { int tag; unsigned val; } t_dyn;
+    typedef struct { unsigned name, value, size; unsigned char info, other; unsigned short shndx; } t_sym;
+#endif
+    static const char *const names[] = { "pthread_getspecific", "pthread_setspecific", "pthread_mutex_lock", "pthread_mutex_unlock", "abort" };
+    t_iterate_seen seen;
+    t_dl_info info;
+    const t_phdr *ph;
+    const t_dyn *d = 0;
+    const unsigned *hash = 0;
+    const t_sym *syms = 0;
+    const char *strs = 0;
+    void *libc = dlopen("libc.so", 0);
+    int i;
+    memset(&seen, 0, sizeof(seen));
+    if (!dladdr((const void *)t_iterate_phdr_libc, &info) || !info.fbase) return 1;
+    seen.self_base = (t_word)(size_t)info.fbase;
+    dl_iterate_phdr(iterate_seen, &seen);
+    if (!seen.first || !strstr(seen.first, "/system/bin/app_process")) return 2;
+    if (!seen.libc_at) return 3;
+    if (!seen.self_at || seen.self_at < seen.libc_at) return 4;
+    ph = (const t_phdr *)seen.libc.phdr;
+    for (i = 0; i < seen.libc.phnum; i++)
+        if (ph[i].type == 2) d = (const t_dyn *)(size_t)(seen.libc.addr + ph[i].vaddr);
+    if (!d) return 5;
+    for (; d->tag; d++) {
+        if (d->tag == 4) hash = (const unsigned *)(size_t)(seen.libc.addr + d->val);
+        if (d->tag == 5) strs = (const char *)(size_t)(seen.libc.addr + d->val);
+        if (d->tag == 6) syms = (const t_sym *)(size_t)(seen.libc.addr + d->val);
+    }
+    if (!hash || !syms || !strs) return 6;
+    for (i = 0; i < 5; i++) {
+        const char *p;
+        unsigned h = 0, g, chain;
+        void *fn = 0;
+        for (p = names[i]; *p; p++) {
+            h = (h << 4) + (unsigned char)*p;
+            g = h & 0xf0000000u;
+            if (g) h ^= g >> 24;
+            h &= ~g;
+        }
+        for (chain = hash[2 + h % hash[0]]; chain; chain = hash[2 + hash[0] + chain])
+            if (syms[chain].shndx && !strcmp(strs + syms[chain].name, names[i])) fn = (void *)(size_t)(seen.libc.addr + syms[chain].value);
+        if (!fn) return 10 + i;
+        if (!libc || fn != dlsym(libc, names[i])) return 20 + i;
     }
     return 0;
 }

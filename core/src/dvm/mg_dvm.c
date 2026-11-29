@@ -194,11 +194,19 @@ static bool add_dex_file(const char *path, bool boot)
 bool mg_dvm_add_dex_file(const char *path) { return add_dex_file(path, !g_dvm.running); }
 
 /* A boot class path file is mapped where the host can map it: its pages are the file's, there when touched, and no copy of 11 MB is kept. */
+static u64 g_boot_viewed;
+
+u64 mg_dvm_boot_viewed(void) { return g_boot_viewed; }
+
 static bool add_boot_file(const char *path)
 {
     const char *slash = strrchr(path, '/');
     mg_map map;
-    if (mg_map_open(&map, path) && map.size < 0x7FFFFFFFu && add_dex(map.data, (size_t)map.size, slash ? slash + 1 : path, true)) return true;
+    if (mg_map_open(&map, path) && map.size < 0x7FFFFFFFu && add_dex(map.data, (size_t)map.size, slash ? slash + 1 : path, true)) {
+        /* (Its addresses, a view of the whole file on the host's 64 KB: the memory census's views by kind. Before the app runs: one thread.) */
+        g_boot_viewed += MG_ALIGN_UP(map.size, (u64)65536);
+        return true;
+    }
     return add_dex_file(path, true);
 }
 

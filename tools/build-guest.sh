@@ -38,6 +38,8 @@
 #   libt_go.so         one of Go's by its build ID note: a goroutine's stack in its heap given back with madvise by
 #                      number, and the reservations Go's runtime makes for its heap as it starts (t_go.c); on x86, whose
 #                      own system calls (int 0x80) are not led out to the core, only the reservations are tried
+#   libt_sealed.so     x86_64 and x86 only: code it unpacks as it runs, two pages of its .text enciphered in the file and
+#                      deciphered in place, as a protection's loader does (t_sealed.c)
 #   libt_sqlite.so     SQLite as an app carries it (Signal's SQLCipher, Telegram's): the amalgamation of build/sqlite with
 #                      its own unix VFS over the layer's file calls, and a driver of it (t_sqlite.c). The one library
 #                      here the NDK builds, against bionic's own headers as an app's is: where there is no NDK it is not
@@ -45,6 +47,9 @@
 #   libt_same.so, libt_user.so, and in runtime/ another libt_same.so and libt_ruser.so:
 #                      two libraries of one name, the app's and the runtime's, and one
 #                      of each kind that needs "libt_same.so" (t_same.c, t_user.c)
+#   libt_weakdef.so, libt_weakglob.so, libt_weaksib.so, libt_weakuse.so, libt_weakroot.so
+#                      weak imports bound where bionic binds them -- the global group, the root's closure -- and 0
+#                      elsewhere, a variable of their name in an unrelated library included (t_weak.c)
 # and an app: native-test.apk, a NativeActivity "game" (t_native.c) with a
 # manifest and an asset, put together by tools/make-test-apk.py, its library in
 # lib/<abi>/; and unity-test.apk, a Unity "game" of four libraries (t_unity.c)
@@ -145,9 +150,22 @@ fi
 # Code and read-only data of many pages, which copies in two scopes share and whose pages are filled as they are touched
 # (ld/mg_ld_text.c): a call through 96 functions a page each, 128 KB of read-only data, patched sites far into its code.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_text.so -o "$(w "$OUT/libt_text.so")" "$(w "$SRC/t_text.c")" "${SYS[@]}"
+if [ "$ABI" = x86_64 ] || [ "$ABI" = x86 ]; then
+  # Code the library unpacks as it runs (x86/mg_patch_x86.c): two pages of its .text enciphered in the file, deciphered in
+  # place between two mprotects, and a read of the stack guard written into anonymous memory (t_sealed.c).
+  "$CLANG" "${COMMON[@]}" -fno-stack-protector -Wl,--hash-style=both -Wl,-soname,libt_sealed.so -o "$(w "$OUT/libt_sealed.so")" "$(w "$SRC/t_sealed.c")" "${SYS[@]}"
+fi
 # Imports nothing provides, which the loader names as it loads them: a few, and more than its line has room for.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_unres.so -o "$(w "$OUT/libt_unres.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DMANY -Wl,-soname,libt_unres_many.so -o "$(w "$OUT/libt_unres_many.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
+# Weak imports looked up where bionic looks (t_weak.c): a variable of their name in a library outside their groups (folly's
+# sdallocx in React Native's), the global group, a sibling in the root's closure.
+for part in DEF:weakdef GLOB:weakglob SIB:weaksib USE:weakuse; do
+  "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both "-D${part%%:*}" "-Wl,-soname,libt_${part#*:}.so" \
+    -o "$(w "$OUT/libt_${part#*:}.so")" "$(w "$SRC/t_weak.c")" "${SYS[@]}"
+done
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_weakroot.so -o "$(w "$OUT/libt_weakroot.so")" \
+  "$(w "$SRC/t_weak.c")" "-L$(w "$OUT")" -lt_weaksib -lt_weakuse "${SYS[@]}"
 
 # SQLite itself with its unix VFS (os_unix.c: pread and pwrite, fsync, ftruncate, fcntl's locks, the mapped -shm file of
 # a write-ahead log), and what drives it in the tests (t_sqlite.c). The NDK's clang and sysroot build it, as they build

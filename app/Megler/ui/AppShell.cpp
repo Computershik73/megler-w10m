@@ -12,6 +12,7 @@
 #include "shell/Files.h"
 #include "shell/PickedFile.h"
 #include "shell/Placement.h"
+#include "shell/Relaunch.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
@@ -1433,6 +1434,24 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
     } else if (what == L"library") {
         // (Google Play Store's own package sends the owner here to install Google Play services: the Library in front.)
         if (selectedTab_ != 0) selectTab(0);
+    } else if (what == L"relaunch") {
+        /*
+         * An app's own package ends to be started again (megler_restart_asked: ProcessPhoenix's way; shell/Relaunch.h), and its
+         * Windows cannot restart a package: once its process has let go of the file it holds, it is started again, its own
+         * package (systemHost::launch), which starts it for the activities its process ended with.
+         */
+        const std::string package = value(L"package");
+        if (relaunch::holdFile(appPackage::sharedFolder(), package).empty() || appPackage::isSingleApp()) {
+            shellLog::write("app: a relaunch of no app's own package, or asked of one: nothing started");
+            return;
+        }
+        shellLog::write("app: " + package + " ends to be started again: started once its process has ended");
+        auto ended = std::make_shared<bool>(false);
+        runInBackground([package, ended] { *ended = relaunch::waitForEnd(appPackage::sharedFolder(), package, 20000); },
+                        [package, ended] {
+                            shellLog::write("app: " + package + (*ended ? "'s process has ended: it is started again" : "'s process has not ended in 20 s: it is started all the same"));
+                            systemHost::launch(package);
+                        });
     }
 }
 

@@ -5,8 +5,8 @@
 // by that name; there it built its main process's, and the background process's services found none of theirs in it
 // (MultiUserCoordinatorService: ClassCastException), and no install was ever processed (package 548). And in onTrimMemory,
 // which passes the level on to the ComponentCallbacks2 registered with it, as Android's does (the original's did nothing;
-// megler.AppRunner tells it TRIM_MEMORY_UI_HIDDEN once the shell's window is hidden). Everything else is the original's,
-// unchanged.
+// megler.AppRunner tells it TRIM_MEMORY_UI_HIDDEN once the shell's window is hidden, and the RUNNING levels and onLowMemory as
+// memory runs short). Everything else is the original's, unchanged.
 package android.app;
 
 import android.content.ComponentCallbacks;

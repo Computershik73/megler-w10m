@@ -7,6 +7,7 @@
 #include "arm/mg_stubs.h"
 #include "bionic/mg_bionic.h"
 #include "host/mg_host.h"
+#include "jni/mg_jni.h"
 #include "ld/mg_ld.h"
 
 void mg_ctype_init(void);
@@ -20,9 +21,15 @@ bool mg_probe_fix_fault(mg_fault *f);
 #endif
 
 static volatile i32 g_plt_rescues, g_wx_flips, g_svc_calls, g_svc_on_block;
+/* Answered at a trap or a hardware breakpoint (on_fault): system calls, thread-pointer reads, reads at their use. */
+static volatile i32 g_trap_svc_calls, g_bp_tp_reads, g_tp_at_use;
 static bool g_inited, g_can_run;
 static void (*g_crash_hook)(const char *report);
 static void (*g_fault_detail)(char *out, size_t cap);
+/* The app has ended by its own exit, cleanly (mg_core_app_ended_cleanly). */
+static volatile i32 g_ended_cleanly;
+
+void mg_core_app_ended_cleanly(void) { mg_atomic_xchg(&g_ended_cleanly, 1); }
 
 /* The exceptions that are not memory or an instruction, by what Windows numbers them (a signal number says nothing here). */
 static const char *fault_name(u32 code)
@@ -303,6 +310,61 @@ static MG_HOSTCB void x18_said(mg_addr pc, mg_addr x18, mg_addr teb, u32 thread,
 }
 #endif
 
+/*
+ * The thread of fault `f` sent to longjmp(jb, 1), its arguments as the processor's convention passes them -- in registers,
+ * or on x86 on the stack -- with the stub longjmp (32-bit ARM) or the core's own of the guest's convention: back to a
+ * guarded native call's setjmp (jni/mg_jni.c). False where there is no such longjmp.
+ */
+static bool resume_at_guard(mg_fault *f, mg_addr *jb)
+{
+#if MG_ARCH_ARM32
+    void *longjmp_stub = mg_stub(MG_STUB_LONGJMP);
+#elif MG_GUEST_CODE
+    void *longjmp_stub = (void *)mg_longjmp;
+#else
+    void *longjmp_stub = NULL;
+#endif
+    if (!longjmp_stub || !f->regs) return false;
+#if MG_ARCH_X86_64
+    f->regs[7] = (mg_addr)jb;                /* rdi */
+    f->regs[6] = 1;                          /* rsi */
+    f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
+    f->regs[MG_REG_SP] -= 8;                 /* as if called */
+#elif MG_ARCH_X86
+    {
+        mg_addr *at = (mg_addr *)((f->regs[MG_REG_SP] - 256) & ~(mg_addr)15);
+        at[-3] = 0;                          /* the return address it never uses */
+        at[-2] = (mg_addr)jb;
+        at[-1] = 1;
+        f->regs[MG_REG_SP] = (mg_addr)(at - 3);
+    }
+#else
+    f->regs[0] = (mg_addr)jb;
+    f->regs[1] = 1;
+#endif
+    mg_fault_resume_at(f, (mg_addr)longjmp_stub);
+    return true;
+}
+
+/*
+ * exit_group by number, at a patched svc's trap, an svc stopped at its hardware breakpoint or x86's int 0x80, from code
+ * under a guard -- DroidGuard's VM, ending its process by its own syscall() stub: that call ends, as a fault there ends it
+ * (mg_jni_exit_guard), the thread sent back to its setjmp from the fault's context, not from within this handler (as
+ * the hook of bionic's exit_group would). False where no call is guarded: the system call is made as any other, and
+ * ends the app (or the app's isolated process whose code it is).
+ */
+#if MG_ARCH_ARM32 || MG_ARCH_ARM64 || MG_ARCH_X86
+static bool exit_contained(mg_fault *f, int status, const char *how)
+{
+    mg_addr *jb = mg_jni_exit_guard(status, how);
+    if (!jb) return false;
+    if (resume_at_guard(f, jb)) return true;
+    mg_gthread_self()->fault_guard = jb;
+    mg_jni_guard_exited(NULL);
+    return false;
+}
+#endif
+
 static MG_HOSTCB bool on_fault(mg_fault *f)
 {
     const char *lib = NULL, *sym;
@@ -315,6 +377,16 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
     if (f->kind == MG_FAULT_ACCESS && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+    /*
+     * A read of a thread pointer's slot through the segment as the file has it, in the app's code that no walk saw: code
+     * outside its library's sections, or written as it runs (x86/mg_patch_x86.c, mg_patch_tp_fault). The segment's base is
+     * 0 here, so it faults at the slot's offset. Rewritten where it is, and the thread runs it again.
+     */
+    if (f->kind == MG_FAULT_ACCESS && f->regs && !f->exec && pc >= 0x10000 && f->address < 0x10000 &&
+        (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && can_read((const void *)pc, 1) && mg_patch_tp_fault(pc, f->address))
+        return true;
+#endif
 #if MG_ARCH_ARM64 && MG_HOST_WINDOWS
     if (f->regs && pc && mg_ld_is_guest_code(pc)) stack_room_said(f, pc);
 #endif
@@ -334,6 +406,22 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         }
     }
 #endif
+#if MG_ARCH_ARM32
+    /*
+     * The first use of a thread-pointer read left as the file has it with no breakpoint (arm/mg_patch.c, "at its use"):
+     * the read gave the host's register, a processor's number, and the load or store through it touched the first 64 KB.
+     * The register is made the guest's thread pointer, and the access made again.
+     */
+    if (f->kind == MG_FAULT_ACCESS && f->regs && !f->exec) {
+        mg_addr resume = 0;
+        bool thumb = (f->regs[15] & 1u) || (f->cpsr && (*f->cpsr & 0x20u));
+        if (mg_patch_tp_use_fault(pc, thumb, f->address, f->regs, &resume)) {
+            mg_atomic_add(&g_tp_at_use, 1);
+            mg_fault_resume_at(f, resume);
+            return true;
+        }
+    }
+#endif
     if ((f->kind == MG_FAULT_ILLEGAL || f->kind == MG_FAULT_BREAKPOINT) && f->regs) {
         mg_addr target = 0;
 #if MG_ARCH_ARM32
@@ -341,10 +429,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint. */
         if (mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
+            if (nr == 248 && exit_contained(f, (int)f->regs[0], "exit_group")) return true;
             args[0] = f->regs[0];
             args[1] = f->regs[1];
             args[2] = f->regs[2];
             args[3] = f->regs[3];
+            mg_atomic_add(&g_trap_svc_calls, 1);
             f->regs[0] = mg_bionic_syscall_raw(f->regs);
             trace_syscall(nr, args, f->regs[0], pc);
             mg_fault_resume_at(f, target);
@@ -352,6 +442,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         }
         /* A thread-pointer read left as the file has it, stopped at its breakpoint: the guest's thread pointer. */
         if (f->kind == MG_FAULT_BREAKPOINT && mg_patch_tp_target(pc, &reg, &target)) {
+            mg_atomic_add(&g_bp_tp_reads, 1);
             f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);
             return true;
@@ -365,6 +456,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         if (mg_patch_svc_target(pc, &target)) {
             long args[6];
             int i;
+            if (f->regs[8] == 94 && exit_contained(f, (int)f->regs[0], "exit_group")) return true;
             for (i = 0; i < 6; i++) args[i] = (long)f->regs[i];
             f->regs[0] = (mg_addr)mg_bionic_syscall((long)f->regs[8], args, pc);
             mg_fault_resume_at(f, target);
@@ -430,6 +522,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         args[3] = (long)f->regs[6];
         args[4] = (long)f->regs[7];
         args[5] = (long)f->regs[5];
+        if (nr == 252 && exit_contained(f, (int)args[0], "exit_group")) return true;
         f->regs[0] = (mg_addr)mg_bionic_syscall((long)nr, args, pc);
         if (!mg_atomic_xchg(&said, 1)) mg_info("int 0x80 in an app's code: each one is a fault, made a system call in its place (the first, %u)", (unsigned)nr);
         mg_fault_resume_at(f, pc + 2);
@@ -621,13 +714,27 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 }
             }
         }
-        mg_err("%s", report);
-        {
-            char textures[320];
-            mg_gltex_report(textures, sizeof(textures));
-            mg_err("  %s", textures);
+        if (g_ended_cleanly) {
+            /*
+             * After the app's own clean exit (mg_core_app_ended_cleanly): a thread that still runs as the process ends -- its exit
+             * handlers tear down what it uses -- not a crash of the app's. The fault's first two lines, as a warning; the
+             * thread stops below, as the crash hook has it, and the shell, told of the end already, hears nothing of it.
+             */
+            char *second = strchr(report, '\n');
+            if (second) second = strchr(second + 1, '\n');
+            if (second) *second = 0;
+            mg_warn("%s\n  after the app had ended by its own exit (status 0): a thread that still ran as the process ended, stopped here; "
+                    "no crash of the app's",
+                    report);
+        } else {
+            mg_err("%s", report);
+            {
+                char textures[320];
+                mg_gltex_report(textures, sizeof(textures));
+                mg_err("  %s", textures);
+            }
+            mg_trace_dump(MG_LOG_ERROR, 500);
         }
-        mg_trace_dump(MG_LOG_ERROR, 500);
         {
             /*
              * Guest code run under a guard (mg_jni_call_native_guarded: a native method of code Android runs in a process
@@ -638,37 +745,14 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_gthread *gt = mg_guest_tp_get() ? mg_gthread_self() : NULL;
             char module[96];
             mg_addr module_base = 0;
-#if MG_ARCH_ARM32
-            void *longjmp_stub = mg_stub(MG_STUB_LONGJMP);
-#elif MG_GUEST_CODE
-            void *longjmp_stub = (void *)mg_longjmp;
-#else
-            void *longjmp_stub = NULL;
-#endif
-            if (gt && gt->fault_guard && longjmp_stub && !mg_host_module_at(pc, module, sizeof(module), &module_base)) {
+            if (gt && gt->fault_guard && !mg_host_module_at(pc, module, sizeof(module), &module_base)) {
                 mg_addr *jb = gt->fault_guard;
                 gt->fault_guard = NULL;
-                mg_warn("fault: contained: the thread goes back to the native method's call, which ends with an exception; the app runs on");
-                /* longjmp(jb, 1), as the processor's convention passes them: in registers, or on x86 on the stack. */
-#if MG_ARCH_X86_64
-                f->regs[7] = (mg_addr)jb;                /* rdi */
-                f->regs[6] = 1;                          /* rsi */
-                f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
-                f->regs[MG_REG_SP] -= 8;                 /* as if called */
-#elif MG_ARCH_X86
-                {
-                    mg_addr *at = (mg_addr *)((f->regs[MG_REG_SP] - 256) & ~(mg_addr)15);
-                    at[-3] = 0;                          /* the return address it never uses */
-                    at[-2] = (mg_addr)jb;
-                    at[-1] = 1;
-                    f->regs[MG_REG_SP] = (mg_addr)(at - 3);
+                if (resume_at_guard(f, jb)) {
+                    mg_warn("fault: contained: the thread goes back to the native method's call, which ends with an exception; the app runs on");
+                    return true;
                 }
-#else
-                f->regs[0] = (mg_addr)jb;
-                f->regs[1] = 1;
-#endif
-                mg_fault_resume_at(f, (mg_addr)longjmp_stub);
-                return true;
+                gt->fault_guard = jb;
             }
         }
         if (g_crash_hook) {
@@ -887,6 +971,13 @@ void mg_core_set_arm_state(int state)
 
 bool mg_core_can_run(void) { return g_can_run; }
 u32 mg_core_plt_rescues(void) { return (u32)g_plt_rescues; }
+
+void mg_core_trap_counts(u32 *svc, u32 *tp_breakpoint, u32 *tp_at_use)
+{
+    *svc = (u32)g_trap_svc_calls;
+    *tp_breakpoint = (u32)g_bp_tp_reads;
+    *tp_at_use = (u32)g_tp_at_use;
+}
 u32 mg_core_wx_flips(void) { return (u32)g_wx_flips; }
 
 void mg_core_svc_calls(u32 *made, u32 *on_block)

@@ -109,6 +109,12 @@ void mg_ld_interpose(const char *name, void *fn);
 mg_lib *mg_ld_load(const char *name);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
+/*
+ * dlopen's RTLD_GLOBAL, before the library's constructors run: it and those of its closure that loaded with it (none of
+ * whose constructors has run) join the global group, where every later import of a library of their kind is looked up
+ * first, as bionic does.
+ */
+void mg_ld_make_global(mg_lib *lib);
 
 mg_lib *mg_ld_find_lib(const char *name);
 /* A symbol exported by `lib`, or (lib == NULL) by any loaded library in load order; then the shims. */
@@ -147,6 +153,11 @@ bool mg_ld_system_symbol_at(const void *addr, const char **lib_path, const char 
 /* dl_iterate_phdr: load bias, name, program headers and their count; a non-zero return stops the walk. */
 typedef int (*mg_ld_phdr_cb)(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user);
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user);
+/*
+ * The same as bionic's dl_iterate_phdr walks the process: the executable (app_process) and the system's libraries
+ * (/system/lib/libc.so and the others, the one image of the shims: mg_ld_debug.c) first, then the loaded libraries.
+ */
+int mg_ld_iterate_all(mg_ld_phdr_cb cb, void *user);
 /* __gnu_Unwind_Find_exidx / dl_unwind_find_exidx: the unwind index of the library holding `pc`. */
 const void *mg_ld_find_exidx(mg_addr pc, int *count);
 /*
@@ -229,6 +240,24 @@ void mg_patch_set_written_svc(int mode);
 /* A thread-pointer read left as the file has it, at a hardware breakpoint: the register it sets, and where to go on. */
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target);
 /*
+ * 32-bit ARM: an access fault at `pc` (`thumb` its state) that is the first use of a thread-pointer read left as the file
+ * has it with no breakpoint (arm/mg_patch.c, "at its use"): the read gave the host's register, a processor's number, and
+ * the load or store through it touched `address`, near zero. The register made the guest's thread pointer in `regs`, and
+ * where the thread makes that access again in `resume`. False for any other fault.
+ */
+bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *regs, mg_addr *resume);
+/*
+ * x86_64, x86: pages of [p, p + size) of a library's own code that the app wrote and is making executable again (bionic's
+ * mprotect, while they are writable still): what of them was packed when it was loaded -- code the library unpacks as it
+ * runs, x86/mg_patch_x86.c -- walked now, as the rest was at load. Nothing elsewhere.
+ */
+void mg_ld_code_unpacked(void *p, size_t size);
+/*
+ * x86_64, x86: a fault at `address`, under 64 KB, of the app's instruction at `pc` that reads a thread pointer's slot
+ * through the segment as the file has it (code no walk saw): rewritten where it is, true, and the thread runs it again.
+ */
+bool mg_patch_tp_fault(mg_addr pc, mg_addr address);
+/*
  * ARM64: the cache's type that a read of CTR_EL0 gives an app's code (arm64/mg_patch_arm64.c), an ARMv8 core's: 64-byte
  * lines of the instruction cache (IminLine 4) and of the data cache (DminLine 4), PIPT (L1Ip 3), reservations and
  * write-backs of 64 bytes (ERG, CWG 4), neither cache coherent of itself (IDC, DIC 0), bit 31 set as the architecture
@@ -260,6 +289,9 @@ typedef struct mg_ld_stats {
     u32 x18_writes;        /* ARM64: instructions of its code that write x18, Windows' TEB (arm64/mg_patch_arm64.c), less words its mapping symbols mark as data */
     u32 ctr_reads;         /* ARM64: reads of CTR_EL0 made MG_ARM64_CTR_EL0's (Windows refuses them in user mode) */
     u32 far_sites;         /* 32-bit ARM: of tp_reads and svc_led_out, those with no island in reach, made a jump by address (arm/mg_patch.c) */
+    u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them */
+    u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
+    u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
 } mg_ld_stats;
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */

@@ -219,6 +219,10 @@ typedef struct mg_gthread {
     /* While a guarded call of guest code runs on the thread (mg_jni_call_native_guarded): the stub setjmp's buffer it goes
        back to when that code faults beyond repair (mg_core.c), instead of the app ending. */
     mg_addr *volatile fault_guard;
+    /* That call was ended by exit, _exit or exit_group under it, with this status (jni/mg_jni.c, mg_jni_exit_guard), and
+       the runtime's top frame as it began, which an exit to be the call's leaves as it was. */
+    volatile i32 guard_exited, guard_exit_status;
+    void *volatile guard_frame;
     /* How many of the host's hardware breakpoints the thread has been given (mg_gthread_take_breakpoints). */
     volatile i32 breakpoints;
     /* Its Android nice value, -20 (most urgent) to 19, as setpriority or Process.setThreadPriority set it (mg_gthread_set_nice). */
@@ -351,6 +355,11 @@ void mg_mmap_set_high(int on);
  * mg_mmap_set_high(1) on any host, 0 for none, -1 as the host and the flag say (the tests).
  */
 void mg_mmap_set_app_high(int on);
+/*
+ * Every address asked for followed where its range is free (the flag mmap-follow-hints): 1, 0, -1 as the flag says; 2 as
+ * 0.1.0.758 had it, where the range is not free the mapping going anywhere, not lined up (the tests).
+ */
+void mg_mmap_set_follow_hints(int on);
 /* How many read-only mappings of a file were given the view of the same bytes there was (mg_libc_mem.c, view_again). */
 u32 mg_mmap_views_again(void);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
@@ -421,6 +430,12 @@ const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
 /* A library's path as Android has it: the system's (/system/lib/<name>) or the app's APK's (/data/app/...); malloc'd. */
 char *mg_fs_lib_path(const char *name, bool system);
+/*
+ * Memory of the runtime's that Android has in one of its own libraries' mappings, listed in /proc/self/maps as part of
+ * that system library (`name`, "libart.so"), read-only as its RELRO is: the JNI function table (jni/mg_jni.c). [lo, hi)
+ * page by page; a span that overlaps a mapping listed already is left out.
+ */
+void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
 
@@ -447,6 +462,10 @@ void mg_mmap_given_back(u64 *given, u64 *again);
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);
+/* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
+void mg_mmap_view_usage(u64 *shm, u64 *files);
+/* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
+u32 mg_mmap_refused(void);
 /* Go's runtime's reservations up front refused on a 32-bit host (mg_libc_mem.c, go_up_front_refused): how many, and their bytes. */
 void mg_mmap_go_refused(u32 *count, u64 *bytes);
 /*
@@ -500,6 +519,18 @@ void mg_locale_parts(char *language, size_t language_size, char *region, size_t 
 
 /* exit() from guest code: the driver decides what it means (the default ends the process). */
 extern void (*mg_guest_exit_hook)(int status);
+/*
+ * The tests' runs of an app that ends itself (core/tests/mg_java_tests.c): exit() from guest code tells the hook and then
+ * stops the calling thread there for good, where it would end the process, so that the test goes on to read what the end
+ * left -- megler_restart_asked, the files. Never set in a shell.
+ */
+extern volatile i32 mg_guest_exit_stays;
+/*
+ * exit() from guest code ends the process at once once the hook has been through, its exit handlers not run, as a killed
+ * process runs none: an app that ends to be started again (mg_run_restart_asked), whose next process waits for this one
+ * to be gone, and whose handlers took seconds and faulted in the WebView's library tearing it down (Viber, 0.1.0.758).
+ */
+extern volatile i32 mg_guest_exit_now;
 
 /*
  * The app's other processes whose native code has a scope of the linker's own (mg_ld_set_scope: megler.Processes makes one
@@ -513,6 +544,12 @@ extern void (*mg_guest_exit_hook)(int status);
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
+/*
+ * exit, _exit and exit_group (`how`) from code of no such process, before they end the app: the JNI layer's
+ * (jni/mg_jni.c, mg_jni_exit_guard), which ends instead the native method's call they were made under where it is
+ * guarded -- code Android runs in a process of its own, Google Play services' DroidGuard -- and never returns then.
+ */
+extern void (*mg_guarded_exit_hook)(int status, const char *how);
 /*
  * The process of linker scope `ld_scope` has ended (megler.Processes.end, for an isolated one): what it held is given back
  * as Android's kernel gives back a dead process's. Its threads -- those running its code -- stop for good at their next

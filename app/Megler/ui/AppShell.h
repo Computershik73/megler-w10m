@@ -175,7 +175,8 @@ public:
     void uninstallApp(const std::string& package, const std::string& from);
     /// A megler: link Megler was opened with (App.cpp, OnActivated): megler:install?name= (an APK an app's own package
     /// handed over in the shared folder's incoming\), megler:uninstall?package= (an app it asks to uninstall),
-    /// megler:run?package= (an app a launcher starts).
+    /// megler:run?package= (an app a launcher starts), megler:relaunch?package= (an app's own package that ends to be started
+    /// again: started once its process has ended, shell/Relaunch.h).
     void openLink(winrt::Windows::Foundation::Uri const& uri);
 
     // Lifecycle (from App)

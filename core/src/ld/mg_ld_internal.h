@@ -12,6 +12,10 @@ typedef struct mg_svc_site {
        thread-pointer read into tp_reg (-1 for an svc, patched or not). */
     bool watched;
     i8 tp_reg;
+    /* A thread-pointer read left as the file has it with no breakpoint, answered where its value is first used (mg_patch.c,
+       "at its use"): that load's or store's address (bit 0: Thumb) and its offset from the register; 0 for any other site. */
+    i32 use_offset;
+    mg_addr use;
 } mg_svc_site;
 
 /* One of the host allocations a library's addresses are made of, where they are more than its one reservation (mg_ld_text.c). */
@@ -104,6 +108,12 @@ struct mg_lib {
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
+    /*
+     * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
+     * loaded with it), or marked DF_1_GLOBAL. Every import of a library of its kind is looked up there first (mg_ld.c,
+     * resolve).
+     */
+    bool global;
     mg_ld_stats stats;
     /* Its imports nothing provides, each once (stats.unresolved of them): their names in its string table, for the log. */
     const char **unresolved;
@@ -127,6 +137,12 @@ struct mg_lib {
      */
     mg_addr (*data)[2];
     int ndata;
+    /*
+     * x86_64, x86: its code's pages, a bit each by address from base, whose bytes were as even as enciphered ones when it
+     * was loaded (x86/mg_patch_x86.c: code it unpacks as it runs, not walked then); a bit is cleared as the page is walked
+     * once the app has written it and made it executable again (mg_patch_unpacked). NULL where it has none.
+     */
+    u8 *packed;
     /*
      * Its code and read-only data shared with its copies in other scopes, and filled as it is touched (mg_ld_text.c): the
      * text it maps [tlo, thi) of its image from (by address from base), NULL for a private copy as before; the host
@@ -184,10 +200,36 @@ u8 *mg_island_alloc(mg_lib *lib, mg_addr near_addr, size_t size, size_t reach);
 
 /* arm/mg_patch.c: everything done to one executable segment before it is made executable. */
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size);
+#if MG_ARCH_X86_64 || MG_ARCH_X86
+/* x86/mg_patch_x86.c: the library's packed pages among [p, p + size), written by the app and being made executable, walked now. */
+void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
+#endif
 #if MG_ARCH_ARM32
 /* A defined function of this ELF alone. Does not run an IFUNC resolver. */
 bool mg_ld_exports_function(const mg_lib *lib, const char *name);
 bool mg_patch_lib_pristine(const mg_lib *lib);
+/*
+ * One to be so on a host with hardware breakpoints: its sites at breakpoints where one stops a thread, patched where none
+ * does, and what needs none (reads answered at their use, its PLT) as the file has it.
+ */
+bool mg_patch_lib_watched(const mg_lib *lib);
+/*
+ * The sites of a segment of a library left as the file has it (`seg`, `size` bytes, inside lib's image; lib's code
+ * sections say what is code, all of it when it knows none), in the order they are given hardware breakpoints: system
+ * calls first, then thread-pointer reads whose value goes elsewhere, then those answered at the fault of their value's
+ * first use, which take none. How many there are; the first `cap` of them in `out`.
+ */
+typedef struct mg_pristine_site {
+    u32 at;            /* the site's offset in the segment */
+    bool thumb, svc;   /* an svc, else a thread-pointer read */
+    i8 reg;            /* a read's register */
+    bool at_use;       /* a read answered at its use (no breakpoint): the load or store at `use` faults */
+    u32 use;           /* that load's or store's offset in the segment */
+    i32 offset;        /* its offset from the register */
+} mg_pristine_site;
+u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pristine_site *out, u32 cap);
+/* A site answered at its use, recorded as the loader records it (for the tests): `use` with bit 0 set for Thumb. */
+void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr use, i32 offset);
 #endif
 /* How many thread-pointer reads a file's executable bytes hold, to size the islands before mapping. */
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);

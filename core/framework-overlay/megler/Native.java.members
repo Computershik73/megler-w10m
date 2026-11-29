@@ -129,6 +129,11 @@
      * megler.AppRunner.startRequested would get next; null when there is none. megler.AppRunner.run asks as the app starts.
      */
     public static native String requestedActivity();
+    /**
+     * The app's own process is ending with activities still to come, which megler.Restarts has written out: the shell is to
+     * start the app again, a new process, for them (megler_restart_asked). `activity` is the first of them, for the log.
+     */
+    public static native void restartAsked(String activity);
     /** The Android process the app runs as (megler.Processes.own: its first activity's), for /proc/self's cmdline and status to
      *  say it (core/src/drivers/mg_java.c). */
     public static native void setProcessName(String process);

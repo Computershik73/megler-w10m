@@ -910,6 +910,24 @@ static int map_order(const void *a, const void *b)
     return x->lo < y->lo ? -1 : x->lo > y->lo;
 }
 
+/* The runtime's memory listed as a system library's (mg_fs_maps_add_system): made at the runtime's start, never taken out. */
+typedef struct maps_system {
+    mg_addr lo, hi;
+    const char *name;
+} maps_system;
+static maps_system g_maps_system[4];
+static volatile i32 g_nmaps_system;
+
+void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name)
+{
+    i32 n = g_nmaps_system;
+    if (n >= (i32)MG_COUNT(g_maps_system) || !lo || hi <= lo) return;
+    g_maps_system[n].lo = (mg_addr)MG_ALIGN_DOWN((mg_addr)lo, MG_PAGE);
+    g_maps_system[n].hi = (mg_addr)MG_ALIGN_UP((mg_addr)hi, MG_PAGE);
+    g_maps_system[n].name = name;
+    mg_atomic_xchg(&g_nmaps_system, n + 1);
+}
+
 /* The mappings of files there are, in the order of their addresses (see map_entry). */
 static void maps_collect(map_list *l)
 {
@@ -935,6 +953,23 @@ static void maps_collect(map_list *l)
         files[i].path = NULL;
     }
     mg_mmap_files_free(files, n);
+    /*
+     * The runtime's memory Android has in a library of its own: the JNI function table, which is libart.so's on Android
+     * (art::gJniNativeInterface, in its RELRO, r--p), each thread's JNIEnv pointing to it. Discord Phoenix's runtime finds
+     * the table's page in maps to make it writable and patch it, and with no line there said "JNI table patch failed:
+     * 0x1119000 is not in any mapping" (0.1.0.758). The page is the core's own (mprotect leaves it as it is and says it
+     * did, bionic/mg_libc_mem.c), at an offset into the file past its ELF header's page, as a RELRO is.
+     */
+    for (i = 0; i < (u32)g_nmaps_system; i++) {
+        const maps_system *m = &g_maps_system[i];
+        u32 k;
+        bool overlaps = false;
+        char *path;
+        for (k = 0; k < l->n && !overlaps; k++) overlaps = l->e[k].lo < (u64)m->hi && (u64)m->lo < l->e[k].hi;
+        if (overlaps) continue;
+        path = mg_fs_lib_path(m->name, true);
+        map_add(l, (u64)m->lo, (u64)m->hi, "r--p", 0x400000u + ((u64)m->lo & 0xff000u), path_hash(path), path);
+    }
     if (l->n > 1) qsort(l->e, l->n, sizeof(*l->e), map_order);
 }
 
@@ -1517,6 +1552,7 @@ typedef struct gobj {
     char *path;                    /* guest path, for files and directories */
     u32 ino;                       /* OBJ_FILE: its inode number (file_ino), its own for as long as it is open */
     const mg_lib *locker;          /* OBJ_FILE: the library whose code first set a lock on it with fcntl (db_locked) */
+    bool sqlite;                   /* OBJ_FILE: SQLite locks it (its lock bytes at 1 GB: db_locked), whatever its name */
     u8 *mem;
     size_t mem_size;
     u64 pos;
@@ -2052,6 +2088,22 @@ static int db_file(const char *path)
 static bool db_line(void) { return mg_atomic_add(&g_db_lines, 1) <= 40; }
 
 /*
+ * A file SQLite locks: its locks are at its lock bytes, 1 GB into the file (os_unix.c's PENDING_BYTE 0x40000000, the
+ * RESERVED byte after it, the 510 SHARED bytes after that), wherever the struct flock's start is -- 4 bytes in on a 32-bit
+ * ABI's flock, 8 in its flock64 and on the 64-bit ABIs'. Viber's databases have no name a database's has (viber_messages,
+ * viber_data, viber_prefs), and the lines of what went wrong with them were not said (0.1.0.758, where Viber's SQLite
+ * found one of them malformed at every start).
+ */
+static bool sqlite_lock_at(const void *flock)
+{
+    u64 at4 = mg_rd32((const u8 *)flock + 4), at8 = mg_rd32((const u8 *)flock + 8) | ((u64)mg_rd32((const u8 *)flock + 12) << 32);
+    return (at4 >= 0x40000000u && at4 < 0x40000200u) || (at8 >= 0x40000000u && at8 < 0x40000200u);
+}
+
+/* Whether the descriptor's file is a database's: by its name (db_file), or as SQLite locks it (sqlite_lock_at). */
+static int db_obj(const gobj *o) { return o->sqlite ? 1 : db_file(o->path); }
+
+/*
  * A file opened over and over: the first 200 opens of one path within 10 s are said once, with the Java frames of the
  * thread that opened it last (mg_core_thread_detail), as an app's loop shows itself (Google Play services read its module
  * configuration and rewrote ChimeraConfigService.xml a hundred times a second, on several threads, in every app). A few
@@ -2489,7 +2541,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     }
     case OBJ_FILE:
         r = positioned ? mg_file_pwrite(o->file, buf, n, offset, &err) : mg_file_write(o->file, buf, n, &err);
-        if ((r < 0 || (u64)r < n) && db_file(o->path) && db_line())
+        if ((r < 0 || (u64)r < n) && db_obj(o) && db_line())
             mg_warn("files: a write of %u bytes to %s came to %ld (errno %d)", (unsigned)n, o->path, (long)r, r < 0 ? mg_errno_of(err) : 0);
         if (r < 0) {
             mg_set_errno(mg_errno_of(err));
@@ -2998,7 +3050,7 @@ static int g_ftruncate64(int fd, i64 size)
     if (o->type != OBJ_FILE) {
         mg_set_errno(GE_INVAL);
     } else if (!mg_file_truncate(o->file, (u64)size, &err)) {
-        if (db_file(o->path) && db_line())
+        if (db_obj(o) && db_line())
             mg_warn("files: %s could not be cut or grown to %lld bytes (errno %d)", o->path, (long long)size, mg_errno_of(err));
         mg_set_errno(mg_errno_of(err));
     } else {
@@ -3027,7 +3079,7 @@ static int g_fsync(int fd)
     WITH_FD(fd, o, -1)
     /* (The answer is 0 as it always was here; a database's flush that the disk refused is said. Not a descriptor's that
        only reads, which Windows does not flush.) */
-    if (o->type == OBJ_FILE && !mg_file_sync(o->file) && (o->flags & 3) && db_file(o->path) && db_line())
+    if (o->type == OBJ_FILE && !mg_file_sync(o->file) && (o->flags & 3) && db_obj(o) && db_line())
         mg_warn("files: %s could not be flushed to the disk (fsync, which answers 0 all the same)", o->path);
     fd_put(o);
     return 0;
@@ -5167,13 +5219,14 @@ static int g_dup2(int fd, int nfd) { return g_dup3(fd, nfd, 0); }
  * would say the same again), when a library sets its first lock on a descriptor of it that another library has locked
  * through a descriptor still open.
  */
-static void db_locked(gobj *o, const void *ret)
+static void db_locked(gobj *o, const void *ret, const void *flock)
 {
     static u32 said[8];
     static u32 nsaid;
     const mg_lib *lib, *other = NULL;
     u32 i;
-    if (o->type != OBJ_FILE || o->locker || !o->ino || !ret || db_file(o->path) != 1) return;
+    if (o->type == OBJ_FILE && !o->sqlite && sqlite_lock_at(flock)) o->sqlite = true;
+    if (o->type != OBJ_FILE || o->locker || !o->ino || !ret || db_obj(o) != 1) return;
     lib = mg_ld_lib_of(ret);
     if (!lib) return;
     mg_lock_acquire(&g_io_lock);
@@ -5247,7 +5300,7 @@ static int g_fcntl(int fd, int cmd, uintptr_t parg)
     case 37: /* F_OFD_SETLK */
     case 38: /* F_OFD_SETLKW */
         /* Granted, as every lock is (see F_GETLK). One that is not an unlocking (l_type F_UNLCK, 2), of a database: db_locked. */
-        if (parg && mg_rd16((const u8 *)parg) != 2) db_locked(o, FILE_CALLER());
+        if (parg && mg_rd16((const u8 *)parg) != 2) db_locked(o, FILE_CALLER(), (const void *)parg);
         break;
     default: break;                                /* the rest: granted */
     }

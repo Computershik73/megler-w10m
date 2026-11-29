@@ -1771,6 +1771,10 @@ void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed)
     if (passed) *passed = (u32)g_hints_passed;
 }
 
+static volatile i32 g_follow_every = -1;   /* -1: as the flag mmap-follow-hints says; 0 or 1: as the tests set it */
+
+void mg_mmap_set_follow_hints(int on) { g_follow_every = on < 0 ? -1 : on ? 1 : 0; }
+
 static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, bool searching, mg_addr caller)
 {
     static int every = -1;
@@ -1779,8 +1783,9 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
     mg_addr site, from;
     if (sizeof(void *) != 4 || searching) return true;
     if (!(flags & G_MAP_ANONYMOUS) || (flags & G_MAP_SHARED)) return true;
+    if (g_follow_every > 0) return true;
     if (every < 0) every = mg_flag("mmap-follow-hints") ? 1 : 0;
-    if (every) return true;
+    if (every && g_follow_every < 0) return true;
     site = mg_bionic_syscall_site();
     /* (Go's runtime by number: its heap's next arena at the hint past what it has, as before; see go_lined_up.) */
     if (site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)))) return true;
@@ -1906,6 +1911,10 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     free(again);
     return NULL;
 }
+
+static volatile i32 g_mmap_refusals;
+
+u32 mg_mmap_refused(void) { return (u32)g_mmap_refusals; }
 
 static void region_maker(region *r, mg_addr caller)
 {
@@ -2077,7 +2086,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 p = (u8 *)mg_mem_reserve_at(addr, reserve);
                 if (p) mg_atomic_add(&g_hints_followed, 1);
             }
-            if (!p) align = hint_alignment((const u8 *)addr, reserve);
+            /* (Not under mg_mmap_set_follow_hints(2), 0.1.0.758's way, to compare: where the address is not free, anywhere.) */
+            if (!p && g_follow_every != 2) align = hint_alignment((const u8 *)addr, reserve);
             if (!p && align > 65536 && (p = reserve_lined_up(reserve, align, lasting, !go)) != NULL) mg_atomic_add(&g_hints_lined_up, 1);
             else if (!p) mg_atomic_add(&g_hints_passed, 1);
         }
@@ -2092,6 +2102,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         }
         /* (Anonymous and with no access, reserved alone: see the top.) */
         if (!p || (((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
+            /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
+            if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
             if (p) mg_mem_release(p, reserve);
             mg_set_errno(GE_NOMEM);
             return G_MAP_FAILED;
@@ -2862,6 +2874,8 @@ static int g_mprotect(void *addr, size_t len, int prot)
         }
         mg_lock_release(&g_region_lock);
         if (code) mg_patch_code_written(p, n);
+        /* A library's own pages that it wrote (an unpacker's): what of them was packed when it was loaded, walked now (x86). */
+        if (!r && (prot & G_PROT_EXEC)) mg_ld_code_unpacked(p, size);
         if (wx && (prot & G_PROT_EXEC)) wx_region_say(p);
     }
     if (!mg_mem_protect(p, size, host_prot(prot))) {
@@ -3220,6 +3234,28 @@ void mg_mmap_usage(u64 *anon, u64 *files)
     }
     mg_lock_release(&g_region_lock);
     if (anon) *anon = a;
+    if (files) *files = f;
+}
+
+/*
+ * The addresses of the app's views: of shared memory, and of files mapped read-only (a font of Windows's, a resource file),
+ * each view once however many mappings share it (view_again: each of them counts its part). The memory census's views by kind.
+ */
+void mg_mmap_view_usage(u64 *shm, u64 *files)
+{
+    region *r;
+    u64 s = 0, f = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        u64 n;
+        if (!r->view) continue;
+        n = MG_ALIGN_UP((u64)r->view_size, (u64)65536);
+        if (r->view_users && *r->view_users > 1) n /= (u64)*r->view_users;
+        if (r->path) f += n;
+        else s += n;
+    }
+    mg_lock_release(&g_region_lock);
+    if (shm) *shm = s;
     if (files) *files = f;
 }
 

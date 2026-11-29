@@ -479,6 +479,8 @@ typedef struct mg_dvm_jni {
     mg_jclass *(*class_for)(const char *name, const char *super, mg_dvm_class *c);
 } mg_dvm_jni;
 void mg_jni_dvm_join(mg_dvm_jni *out);
+/* Whether the thread's last guarded call (call_guarded) was ended by exit, _exit or exit_group, and its status (jni/mg_jni.c). */
+bool mg_jni_guard_exited(int *status);
 /* jni/mg_jni.c, for the collector: its lock of the references' table, and the JNI layer's objects that are roots. */
 void mg_jni_gc_lock(bool take);
 void mg_jni_gc_roots(void (*fn)(mg_jobj *o, void *user), void *user);
@@ -937,6 +939,8 @@ bool mg_dvm_heap_large_report(char *out, size_t cap, int top);
 bool mg_dvm_heap_class_report(char *out, size_t cap, int top, u64 min_bytes);
 /* The bytes of the apps' DEX files (mg_dvm_apk.c): read into the process's memory, and views of the APKs that store them. */
 void mg_dvm_dex_memory(u64 *read, u64 *viewed);
+/* The addresses of the boot class path's DEX files viewed whole where they lie (mg_dvm.c, add_boot_file). */
+u64 mg_dvm_boot_viewed(void);
 /* The collector's, with the heap's lock held: objects in it; an object's mark set (true when it was not set before), read, all cleared. */
 u32 mg_dvm_heap_objects(void);
 bool mg_dvm_heap_set_mark(void *o);

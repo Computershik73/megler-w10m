@@ -388,7 +388,15 @@ header and program headers read, `PT_DYNAMIC`'s distance from the first
 and `DT_DEBUG` there. So `/system/bin/app_process32` (and `/proc/self/exe`,
 followed) is a file of its own whose bytes are the image's (`-rwxr-xr-x`,
 `bionic/mg_libc_io.c`, `synthetic`), and maps lists it, `r-xp` at offset 0,
-where the image is; `t_exe_file_walk` finds the list so.
+where the image is; `t_exe_file_walk` finds the list so. `dl_iterate_phdr` walks
+the process as bionic's does: the executable first, then the system's libraries
+(the one image, under each path), then every library loaded. It walked the app's
+alone, and ByteDance's xDL, which opens `libc.so` so -- the entry whose name ends
+in `libc.so`, its `PT_DYNAMIC`, hash table and symbols -- found none: shadowhook's
+init (Discord Phoenix's) failed with `SHADOWHOOK_ERRNO_INIT_SAFE` ("init-errno:
+11") looking for `pthread_getspecific`, `pthread_setspecific`,
+`pthread_mutex_lock`, `pthread_mutex_unlock` and `abort` (its `sh_safe_init`;
+`t_iterate_phdr_libc`).
 
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
@@ -457,8 +465,65 @@ said. A sigreturn's `svc` is neither: a handler returns to this layer here,
 never through its restorer. Where the host has none (qemu's Linux), such a
 library is patched as any other. Which libraries: `mg_patch_lib_pristine`
 (`arm/mg_patch.c`); the flag `pristine-<library>` adds one, for trying. In
-`libmetasec_ov.so` that is four sites: its `syscall()` stub's `svc`, its
-`vfork`'s, and two thread-pointer reads.
+`libmetasec_ov.so` up to TikTok Lite 47.7 that was four sites: its `syscall()`
+stub's `svc`, its `vfork`'s, and two thread-pointer reads.
+
+**Six were too few.** TikTok Lite 47.8.2's `libmetasec_ov.so` (1291976 bytes,
+which the app's Zoin unpacks from `libtiktok.so`, a Komprese archive, into
+`files/zoin/`) has seven: the two `svc` and five thread-pointer reads. The reads
+were given breakpoints first, the vfork's `svc` the sixth, and the `syscall()`
+stub's `svc` (`+0xe9fdc`, in the 13 words from `+0xe9fbc`) was patched. Before
+ten of the stub's 66 callers, the function at `+0xe9ef4` sums those 13 words
+from 0x20210523 and wants 0x8106df74 -- the file's bytes give it, the trap gives
+0x8b03dd84 -- and else calls `+0xf0770`, which puts 0x2b in `sp` and jumps to
+0x8000 in ARM state. On a Lumia 930 with 0.1.0.758 the app's log said "1 more
+patched as in any other library", stood four seconds in that `System.load`, and
+stopped, with no report.
+
+So the system calls take the breakpoints first, then the thread-pointer reads
+whose value goes elsewhere, and a read whose value is only the base of a load or
+a store a few instructions on takes none: it is **answered at its use**. Windows
+keeps a processor's number in `TPIDRURO` (0 to 3), so the read left as it is
+gives that, and the load or store through it touches the first 64 KB, which
+Windows never maps. At that access fault the handler puts the guest's thread
+pointer in the register and has the thread make the access again: what the read
+and the access do on Android, no byte changed, no breakpoint used. The use must
+come within four instructions of straight-line code with nothing between
+reading or writing the register (only loads and stores of other registers: no
+branch, no IT block, no arithmetic); an unconditional ARM `LDR`/`STR`(`B`) with a
+12-bit offset not written back, or Thumb's 16-bit forms with a 5-bit offset and
+its 32-bit ones with a 12-bit offset. Three of 47.8.2's five reads are so
+(`+0xbc6d8` and `+0xbc9ec`, ART's `Thread*` where the API level is 30, and its
+vfork's `+0xe9b34`); its two `mrc r0; bx lr` helpers, whose callers compare the
+thread's slot with `pthread_self`, keep breakpoints. That is four of the six,
+and two left for DroidGuard, whose VM loads beside it in TikTok's process.
+
+`mg_tests --load <dir> libmetasec_ov.so` (with its `libnpth_dl.so` and
+`libc++_shared.so` beside it; `MG_TESTS_LOAD_NO_INIT=1` leaves its constructors
+alone, which under qemu meet the patched stub) lists, for such a library, each
+site and what a phone's loader gives it, from the file's bytes. A load of an
+app's library that takes a second or more is said in the log ("dvm: ... took N
+ms to load"), with how many system calls and thread-pointer reads the fault
+handler answered meanwhile. And `ui-probe-breakpoints` now tries each of the
+context's eight slots alone and says which stop a thread: the loader takes six
+to be there.
+
+**Breakpoints that do not stop.** The kernel takes the registers from any
+context and reads them back as given, whatever the processor does with them. So
+the first time such a library loads, the host tries each of the six slots alone
+on the calling thread (`bp_check` in `host/mg_host_win32.c`: a function of its
+own given a breakpoint in that slot through an exception's context, called) and
+says in the log which stop it ("host: a hardware breakpoint stops a thread here
+... in slots 0 1 2 3 4 5" or "does not stop"); the loader gives sites only the
+slots from the first that do (the list fills them in order). On a Lumia 930
+(Snapdragon 800, 0.1.0.758) DroidGuard's one `svc`, in the first slot, went to
+Windows' dispatcher instead, which answered its `exit_group` and cleared `r1` to
+`r3` and `r12` as Windows' system calls do. Where no slot stops, the sites that
+would take one -- the system calls, the reads whose value goes elsewhere -- are
+patched as in any other library, which the core answers, and what needs none
+stays as the file has it: the reads answered at their use and the PLT. A library
+that sums the patched bytes then ends itself as before; one that sums only what
+is left gets past.
 
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an
@@ -535,6 +600,23 @@ native library leaves behind when it is cut short stays: its own locks and its
 globals. A thread a native library started itself has no guard, and a fault on
 it still ends the app.
 
+The same for the process's end such code asks for: `exit`, `_exit`, or
+`exit_group` by number (an svc's trap, an svc at its hardware breakpoint, libc's
+`syscall`, a Go library's led-out call) under a guard ends that call, not the app
+(`mg_jni_exit_guard`): the thread goes back to the guard's `setjmp` -- from a fault's
+handler by resuming its context at the stub `longjmp`, as a contained fault does --
+and the call ends with a `RuntimeException` that says the code ended its process,
+with its status. DroidGuard's VM ends its process so when it decides to: `mov r0,
+#248; blx` its `syscall()` stub, with data after the call. On Android that ends
+`com.google.android.gms.unstable` alone, and the app it served is told its service
+died; here it ended the app (and every service hosted with it). Only from the
+guarded call's own native code: where Java has been called again under the guard
+(the runtime's top frame is another than as the call began), a jump back would
+leave its frames behind, and the exit is made as before. An isolated process of
+the app's (a pid of its own) ends alone as before (`process_exit`), and code
+under no guard still ends the app. `test_droidguard_syscall` ends a guarded call
+the three ways, by a stub of DroidGuard's shape, libc's `syscall` and `_exit`.
+
 ### Everything else that differs
 
 Some apps overwrite libc entry points to install inline hooks. On ARM, `abort`,
@@ -565,14 +647,30 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | a thread's stack | all there from the start; code moves `sp` by any amount and writes | Windows hands a stack out a page at a time, through a guard page that code built for Windows touches in order. Android code does not, and a write beyond the guard page ends the process with no handler run. So the whole stack is committed, down to a guard page of its own, the first time a thread is given a guest thread pointer (`mg_thread_whole_stack`) |
 | `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets. Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's); any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
 | shared memory (ashmem, `memfd_create`, `ASharedMemory`) | every `MAP_SHARED` mapping of a region is the same memory | a section of the host's (`mg_section`: a pagefile-backed file mapping on Windows, `MapViewOfFileFromApp`; a memfd on Linux), of which each mapping is a view at an address of its own; the descriptor holds no view of its own, its read and write mapping what they copy for the copy (a view of its own took a region's size in address space once more while the descriptor was open: Spotify's WebView ended out of memory on an image of 126 MB). Chromium maps a region twice, once where it writes and once where it reads (Mojo's data pipes, which carry everything between its browser and its renderer); with each mapping a copy of the region, as mappings of a file still are, every page the WebView loaded arrived empty |
-| address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, they stop the app while they mark ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks |
+| address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, they stop the app while they mark ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks. As they run short (or the phone's limit for the app's memory does), the app is told so as Android tells a process whose memory runs low: onTrimMemory's RUNNING levels, and onLowMemory with a collection at the critical one ([JAVA.md](JAVA.md), "Memory") |
 
 ## Loading a library
 
 `ld/mg_ld.c` follows Android's linker where that decides whether a library works: an
-import is looked up first in the importing library's own scope (itself, then its
-`DT_NEEDED` closure breadth-first) and only then in the system; dependencies are
-mapped, relocated and initialised first; initialisers get `(argc, argv, envp)`.
+import is looked up first in the global group (libraries opened with `RTLD_GLOBAL`,
+and those that loaded with them, or marked `DF_1_GLOBAL`), then in the importing
+library's own scope (itself, then its `DT_NEEDED` closure breadth-first) and only
+then in the system; dependencies are mapped, relocated and initialised first;
+initialisers get `(argc, argv, envp)`.
+
+An import that none of those has is looked for in every library of its kind loaded
+so far, where Android would refuse to load the library at all -- but not a weak one:
+Android leaves that 0, and the library looks before it calls. A weak import is
+looked for only among the libraries of the load's root closure loaded so far (the
+rest of bionic's local group). Discord Phoenix's `liblibdiscord_wasm_host.so`
+imports folly's `sdallocx` weakly and calls it for a sized free when it is there;
+React Native's `libreactnative.so`, which it does not need, exports a variable of
+that name in its `.bss` (folly's pointer to the function, 0). Where
+`libreactnative.so` had loaded first, the import was bound to the variable, and
+the first sized free executed it: "access violation executing at pc ... in
+libreactnative.so sdallocx", in ARM state, the variable's address being even
+(0.1.0.758, a Surface 2). The guest libraries `libt_weak*.so` (`t_weak.c`,
+`test_weak_imports`) are that case, the global group and a sibling's export.
 
 One reservation holds `[island] image [island]`. Segments are committed read-write,
 filled, relocated (REL, Android's packed APS2, RELR) and patched, and then each gets
@@ -1969,7 +2067,13 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   using, `VmHWM` and `VmPeak` the most it has been seen to use there (Google
   Play services' memory metric reads `VmHWM`, and logged "failed to find:
   VmHWM" without it);
-- `/proc/self/maps`, with a region for each loaded library's segment;
+- `/proc/self/maps`, with a region for each loaded library's segment, and the
+  JNI function table's page (and the JavaVM's) in a line of
+  `/system/lib/libart.so`'s, `r--p`, where Android's ART has it (its RELRO):
+  Discord Phoenix's runtime looks for that page in maps before it patches the
+  table, and said "JNI table patch failed: ... is not in any mapping". The page
+  is the core's own, writable already; `mprotect` of it is said to work and
+  changes nothing (`t_jni_table_in_maps`);
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes
