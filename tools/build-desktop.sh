@@ -180,5 +180,12 @@ if [ "$RUN" = 1 ]; then
   { [ -f "$GUEST/libt_basic.so" ] && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$GUEST/libt_basic.so" -print -quit)" ]; } \
     || bash "$ROOT/tools/build-guest.sh" "$GUEST_ABI" > /dev/null
   rm -rf "$OUT/scratch"
-  "$OUT/mg_tests.exe" "$(w "$GUEST")" "$(w "$OUT/scratch")" --dvm "$(w "$ROOT/build/guest/armeabi-v7a/dvm")" ${EXTRA[@]+"${EXTRA[@]}"}
+  STATUS=0
+  "$OUT/mg_tests.exe" "$(w "$GUEST")" "$(w "$OUT/scratch")" --dvm "$(w "$ROOT/build/guest/armeabi-v7a/dvm")" ${EXTRA[@]+"${EXTRA[@]}"} || STATUS=1
+  # The Unity test game through the Unity driver, in a process of its own (an app runs once in a process).
+  echo "the Unity test game ($GUEST/unity-test.apk), through megler_run"
+  rm -rf "$OUT/scratch-unity"
+  "$OUT/mg_tests.exe" --unity "$(w "$GUEST/unity-test.apk")" "$(w "$OUT/scratch-unity")" || STATUS=1
+  rm -rf "$OUT/scratch-unity"
+  exit $STATUS
 fi
