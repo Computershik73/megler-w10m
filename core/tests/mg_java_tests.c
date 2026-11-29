@@ -5003,7 +5003,10 @@ static int run_data(void)
                                          "second-pass",
                                          /* And a view's visible rectangle under a transformed parent (the line visible-rect-transformed
                                             below). */
-                                         "visible-rect-transformed" };
+                                         "visible-rect-transformed",
+                                         /* And views of a list's header and footer found by id and tag before its first layout, through
+                                            the list and the activity (WhatsApp's contact info, its media_card_stub). */
+                                         "list-header-views" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

@@ -8877,6 +8877,15 @@ on a looper thread of its own and takes it back with `next()`.
   showed every row's but the first). The data app's step
   "visibility-scrap" takes a list's rows out and puts them back as
   RecyclerView does and checks what each row hears.
+- `android/widget/ListView.java.members`: `findViewTraversal` and
+  `findViewWithTagTraversal` look in the list's header and footer views too,
+  as Android's do -- a header added with `addHeaderView` is no child of the
+  list before a layout puts it on the screen, nor once it has scrolled off.
+  WhatsApp 2.26's contact and group info (`ContactInfoActivity`,
+  `GroupChatInfoActivity`) ended as they started: `ChatInfoLayoutV2` adds its
+  layout to the list as a header and the activity asks `requireViewById` for
+  its `ViewStub` `media_card_stub` at once ("ID does not reference a View
+  inside this Activity", 0.1.0.825). The data app's step "list-header-views".
 - `megler/KeyStoreProvider.java`, one method, and Megler's circumstance
   rather than a fault of the framework's own: `PairGen.generateKeyPair` takes another
   provider's key pair generator from its service, because
