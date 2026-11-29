@@ -1894,6 +1894,50 @@ volatile u64 g_dvm_calls_fast, g_dvm_calls_declined, g_dvm_calls_general;
         return 3;                                                                    \
     }
 
+/*
+ * A call compiled code makes of a native method or an intrinsic the call site names (static, private, or one nothing
+ * overrides: mg_dvm_jit.c, direct_kind): what mg_dvm_jit_invoke does for it, less the decoding of the instruction, the
+ * method's resolution and the kind's look-up, which the call site settled once for all -- the arguments taken from the
+ * registers `desc` packs, the intrinsic done or the native called. A quarter of the calls compiled code made on the users'
+ * phones went the general way (perf-1129), natives and intrinsics (String.equals and hashCode, System.arraycopy) among
+ * them. 0 done, the value in ctx->result; 1 thrown (pending); 3 not done, nothing having happened: the general way -- a
+ * null object (which throws there), a hooked method or a stub, an intrinsic that leaves the call to the method, the
+ * instructions watched, too little of the host's stack left. (The profile and the call trace see a native called this way
+ * as they see it called the general way: invoke_native tells them.)
+ */
+int mg_dvm_jit_direct(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
+{
+    mg_dvm_thread *t = ctx->t;
+    const mg_dvm_reg *regs = ctx->regs, *argv;
+    const bool range = (desc & DVM_FAST_RANGE) != 0;
+    const u32 count = range ? (desc >> 16) & 0xFFu : (desc >> 20) & 0xFu, kind = (desc >> 28) & 3u;
+    mg_dvm_reg five[5];
+    mg_jobj *self = NULL;
+    u32 k;
+    if (m->hooked || m->stub || g_dvm.slow || t->c_depth >= DVM_MAX_C_DEPTH - 8 || (t->c_stack_low && (mg_addr)&five < t->c_stack_low + 32u * 1024u))
+        FAST_DECLINE
+    if (range) {
+        argv = regs + (desc & 0xFFFFu);
+    } else {
+        for (k = 0; k < count && k < 5; k++) five[k] = regs[(desc >> (4 * k)) & 0xFu];
+        argv = five;
+    }
+    if (kind != DVM_FAST_STATIC) {
+        self = count ? (mg_jobj *)argv[0] : NULL;
+        if (!self) FAST_DECLINE
+    }
+    ctx->f->pc = pc;
+    ctx->result.j = 0;
+    if (m->intrinsic) {
+        if (!intrinsic(t, m->intrinsic, argv, &ctx->result)) FAST_DECLINE
+        g_dvm_calls_fast++;
+        return 0;
+    }
+    if (m->insns || !(m->flags & DVM_ACC_NATIVE)) FAST_DECLINE
+    g_dvm_calls_fast++;
+    return invoke_native(t, m, self, argv, NULL, &ctx->result) ? 0 : 1;
+}
+
 int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
 {
     mg_dvm_thread *t = ctx->t;

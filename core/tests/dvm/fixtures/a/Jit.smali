@@ -1279,6 +1279,43 @@
     return v1
 .end method
 
+# Natives and intrinsics the call sites name, called from a compiled loop the direct way (mg_dvm_interp.c,
+# mg_dvm_jit_direct): Math.floor (a static native), String.hashCode and equals (natives of the built-in java.lang,
+# intrinsics on libcore; String is final), System.arraycopy (an intrinsic, static). jit_direct_calls in mg_dvm_tests.c.
+.method public static directCalls(Ljava/lang/String;I)I
+    .registers 13
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    const/4 v6, 0x4
+    new-array v7, v6, [I
+    const/4 v8, 0x0
+    const/4 v9, 0x1
+    const/4 v10, 0x3
+    :loop
+    if-ge v1, p1, :done
+    int-to-double v2, v1
+    const-wide/high16 v4, 0x3fe0000000000000L
+    mul-double/2addr v2, v4
+    invoke-static {v2, v3}, Ljava/lang/Math;->floor(D)D
+    move-result-wide v2
+    double-to-int v6, v2
+    add-int/2addr v0, v6
+    invoke-virtual {p0}, Ljava/lang/String;->hashCode()I
+    move-result v6
+    xor-int/2addr v0, v6
+    invoke-virtual {p0, p0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v6
+    add-int/2addr v0, v6
+    invoke-static {v7, v8, v7, v9, v10}, Ljava/lang/System;->arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V
+    aput v1, v7, v8
+    aget v6, v7, v10
+    add-int/2addr v0, v6
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    return v0
+.end method
+
 # Calls of it from a compiled loop.
 .method public static callsHandled(I)I
     .registers 4

@@ -294,6 +294,25 @@ static i32 jit_intrinsics(const char *s)
     return (i32)sum;
 }
 
+/* t.Jit.directCalls in C: Math.floor, String.hashCode and equals, System.arraycopy of an int[4] over itself. */
+static i32 jit_direct_calls(const char *s, i32 n)
+{
+    u32 sum = 0, h = 0;
+    i32 a[4] = { 0, 0, 0, 0 }, i;
+    for (i = 0; s[i]; i++) h = h * 31u + (u8)s[i];
+    for (i = 0; i < n; i++) {
+        sum += (u32)(i32)floor((double)i * 0.5);
+        sum ^= h;
+        sum += 1;
+        a[3] = a[2];
+        a[2] = a[1];
+        a[1] = a[0];
+        a[0] = i;
+        sum += (u32)a[3];
+    }
+    return (i32)sum;
+}
+
 static i64 java_d2l(double v) { return v != v ? 0 : v >= 9223372036854775808.0 ? INT64_MAX : v <= -9223372036854775808.0 ? INT64_MIN : (i64)v; }
 static i64 java_ldiv(i64 a, i64 b) { return a == INT64_MIN && b == -1 ? a : a / b; }
 static i64 java_lrem(i64 a, i64 b) { return a == INT64_MIN && b == -1 ? 0 : a % b; }
@@ -712,6 +731,26 @@ static void test_jit(void)
         mg_dvm_thread_costs(&k1);
         CHECK(k1.executed - k0.executed < 200);
         if (k1.executed - k0.executed >= 200) say("  t.Jit.callsHandled: %u instructions interpreted", (unsigned)(k1.executed - k0.executed));
+    }
+    /*
+     * Natives and intrinsics a compiled loop's call sites name, called the direct way (mg_dvm_jit_direct): its 300 turns'
+     * Math.floor, String.hashCode and equals and System.arraycopy, none of them the general way once the loop is compiled.
+     */
+    {
+        const u64 general = g_dvm_calls_general, fast = g_dvm_calls_fast;
+        A[0].l = mg_dvm_new_string("compiled code calls natives");
+        A[1].i = 300;
+        CHECK_INT(call("t/Jit", "directCalls", "(Ljava/lang/String;I)I").i, jit_direct_calls("compiled code calls natives", 300));
+        CHECK_STR(thrown(), "");
+#if MG_DVM_JIT
+        CHECK(g_dvm_calls_general - general < 8 && g_dvm_calls_fast - fast >= 4 * 290);
+        if (g_dvm_calls_general - general >= 8 || g_dvm_calls_fast - fast < 4 * 290)
+            say("  t.Jit.directCalls: %u calls the general way, %u the quick or direct way", (unsigned)(g_dvm_calls_general - general),
+                (unsigned)(g_dvm_calls_fast - fast));
+#else
+        (void)general;
+        (void)fast;
+#endif
     }
     /*
      * The measure of calls as the JIT has it (mg_dvm_jit.c, worth_entering): a loop whose turns are mostly a call of a

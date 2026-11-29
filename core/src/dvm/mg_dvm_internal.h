@@ -973,6 +973,8 @@ enum { DVM_FAST_STATIC, DVM_FAST_DIRECT, DVM_FAST_VIRTUAL, DVM_FAST_INTERFACE };
  * (pending); 3 not done, nothing having happened: the call goes the general way (mg_dvm_jit_invoke).
  */
 int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc);
+/* mg_dvm_interp.c: the same for a native method or an intrinsic the call site names, done or called at once; the same answers. */
+int mg_dvm_jit_direct(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc);
 /* mg_dvm_interp.c: const-class, the monitors, check-cast, instance-of, new-instance, new-array, aput-object for compiled code; the same answers. */
 int mg_dvm_jit_op(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc);
 int mg_dvm_jit_enter(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_method *m, mg_dvm_reg *regs, u32 pc, u32 *next, mg_jvalue *res);

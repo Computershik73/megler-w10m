@@ -667,6 +667,7 @@ static mg_addr jit_fn(u32 id)
     case FN_INVOKE: return (mg_addr)mg_dvm_jit_invoke;
     case FN_OP: return (mg_addr)mg_dvm_jit_op;
     case FN_FAST: return (mg_addr)mg_dvm_jit_fast;
+    case FN_DIRECT: return (mg_addr)mg_dvm_jit_direct;
     case FN_REM_FLOAT: return (mg_addr)jit_rem_float;
     case FN_REM_DOUBLE: return (mg_addr)jit_rem_double;
     default: return 0;
@@ -713,7 +714,7 @@ static void emit_invoke(emitter *e, u32 pc)
  * way); 1 back is an exception pending, 3 a call it did not make, which goes the general way. `known`: the method is the
  * one called, and whether its code has a start for such calls is asked in the code first, with no call when not.
  */
-static void emit_fast_invoke(emitter *e, u32 pc, u32 k, u32 desc, bool known)
+static void emit_fast_invoke(emitter *e, u32 pc, u32 fn, u32 k, u32 desc, bool known)
 {
     u32 done, slow[3], nslow = 0, i;
     u8 conds[3];
@@ -731,7 +732,7 @@ static void emit_fast_invoke(emitter *e, u32 pc, u32 k, u32 desc, bool known)
     mov_r(e, X0, XCTX);
     mov_w(e, X2, desc);
     mov_w(e, X3, pc);
-    call_c(e, FN_FAST);
+    call_c(e, fn);
     alu_imm(e, I_SUBS, XZR, X0, 1);
     fix(e, FIX_THROW, pc, C_EQ);
     alu_imm(e, I_SUBS, XZR, X0, 3);

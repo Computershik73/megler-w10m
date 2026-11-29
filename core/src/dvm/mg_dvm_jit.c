@@ -230,7 +230,8 @@ static const u8 k_field_type[7] = { T_INT, T_WIDE, T_OBJECT, T_BOOLEAN, T_BYTE, 
  *   JIT_REF_IFIELD  iget's and iput's slot, `idx` the field's index, `want` its slot (or JIT_SLOT_ANY): ~0 not resolved or not
  *                   that slot (back)
  *   JIT_REF_SFIELD  sget's and sput's slot's address, `idx` the field's index: 0 not resolved or not initialised (back)
- *   JIT_REF_FAST    a call the quick way's method, `idx` the invoke's pc, `want` its kind and registers: 0 the general way
+ *   JIT_REF_FAST    a call the quick way's method, `idx` the invoke's pc, `want` its kind and registers (with JIT_FAST_NATIVE
+ *                   for a native method or an intrinsic called the direct way): 0 the general way
  *   JIT_REF_INLINE  a call done in place, `idx` the invoke's pc, `want` its plan's hash, `use` which value: 0 the general way
  */
 enum { JIT_REF_FN, JIT_REF_STRING, JIT_REF_CLASS, JIT_REF_IFIELD, JIT_REF_SFIELD, JIT_REF_FAST, JIT_REF_INLINE, JIT_REF_KINDS };
@@ -240,8 +241,10 @@ enum { USE_METHOD, USE_SLOT, USE_STATIC };
 /* The runtime's functions the code calls: those of the interpreter's that do what the code does not, and the back ends' own. */
 enum {
     FN_INVOKE, FN_OP, FN_FAST, FN_DIV_INT, FN_REM_INT, FN_DIV_LONG, FN_REM_LONG, FN_REM_FLOAT, FN_REM_DOUBLE, FN_LONG_TO_FLOAT,
-    FN_LONG_TO_DOUBLE, FN_DOUBLE_TO_LONG, FN_FLOAT_TO_LONG, FN_FP_REMAINDER, FN_COUNT
+    FN_LONG_TO_DOUBLE, FN_DOUBLE_TO_LONG, FN_FLOAT_TO_LONG, FN_FP_REMAINDER, FN_DIRECT, FN_COUNT
 };
+/* JIT_REF_FAST's want for a call of a native method or an intrinsic the direct way (mg_dvm_jit_direct): a bit DVM_FAST_* leave free. */
+#define JIT_FAST_NATIVE 0x40000000u
 /* The back end's: the address of function FN_*; 0 for one it has not got. */
 static mg_addr jit_fn(u32 id);
 
@@ -271,14 +274,18 @@ static bool is_invoke(const mg_dvm_method *m, u32 pc)
     return (op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78);
 }
 
+/* A method called the direct way (mg_dvm_jit_direct): an intrinsic, or a native method. */
+static bool direct_target(const mg_dvm_method *ref) { return ref->intrinsic || (!ref->insns && (ref->flags & DVM_ACC_NATIVE)); }
+
 /*
  * How an invoke may go the quick way (fast_invoke): the method it names, resolved by now, and the kind of call (DVM_FAST_*)
  * with its registers packed into *desc, or 9 for none. A static or direct call, or a virtual one of a method nothing
  * overrides (final, or of a final class), names the method itself; another virtual call, or an interface call, the one to
  * look up by the object's class. Not for invoke-super, a String constructor (new String's result replaces the object), a
- * static method of a class not initialised by now (9 for the time being).
+ * static method of a class not initialised by now (9 for the time being). `direct`: the same for a call the direct way,
+ * of a native method or an intrinsic the invoke names itself (direct_target), never one looked up by the object's class.
  */
-static u32 fast_kind(const mg_dvm_method *m, u32 pc, const mg_dvm_method **out, u32 *desc_out)
+static u32 fast_kind(const mg_dvm_method *m, u32 pc, const mg_dvm_method **out, u32 *desc_out, bool direct)
 {
     const u16 *insns = m->insns;
     mg_dvm_dex *d = m->cls->dex;
@@ -291,18 +298,18 @@ static u32 fast_kind(const mg_dvm_method *m, u32 pc, const mg_dvm_method **out, 
     if (!ref || ((ref->flags & DVM_ACC_STATIC) != 0) != (ik == DVM_INVOKE_STATIC)) return 9;
     switch (ik) {
     case DVM_INVOKE_STATIC:
-        kind = ref->insns && ref->cls->state == DVM_CS_INITIALIZED ? DVM_FAST_STATIC : 9;
+        kind = (direct ? direct_target(ref) : ref->insns != NULL) && ref->cls->state == DVM_CS_INITIALIZED ? DVM_FAST_STATIC : 9;
         break;
     case DVM_INVOKE_DIRECT:
-        kind = ref->insns && ref->cls != g_dvm.c_string ? DVM_FAST_DIRECT : 9;
+        kind = (direct ? direct_target(ref) : ref->insns != NULL) && ref->cls != g_dvm.c_string ? DVM_FAST_DIRECT : 9;
         break;
     case DVM_INVOKE_VIRTUAL:
         if (ref->cls->flags & DVM_ACC_INTERFACE) kind = 9;
-        else if ((ref->flags | ref->cls->flags) & DVM_ACC_FINAL) kind = ref->insns ? DVM_FAST_DIRECT : 9;
-        else kind = ref->vidx >= 0 ? DVM_FAST_VIRTUAL : 9;
+        else if ((ref->flags | ref->cls->flags) & DVM_ACC_FINAL) kind = (direct ? direct_target(ref) : ref->insns != NULL) ? DVM_FAST_DIRECT : 9;
+        else kind = !direct && ref->vidx >= 0 ? DVM_FAST_VIRTUAL : 9;
         break;
     case DVM_INVOKE_INTERFACE:
-        kind = (ref->cls->flags & DVM_ACC_INTERFACE) ? DVM_FAST_INTERFACE : 9;
+        kind = !direct && (ref->cls->flags & DVM_ACC_INTERFACE) ? DVM_FAST_INTERFACE : 9;
         break;
     default:                                                     /* super */
         kind = 9;
@@ -457,14 +464,15 @@ static int bind_ref(const mg_dvm_method *m, const mg_dvm_jit_ref *r, mg_addr *v)
     }
     case JIT_REF_FAST: {
         const mg_dvm_method *ref = NULL;
+        const u32 native = r->want & JIT_FAST_NATIVE;
         u32 desc = 0, kind;
         if (!is_invoke(m, r->idx)) return BIND_NEVER;
-        kind = fast_kind(m, r->idx, &ref, &desc);
+        kind = fast_kind(m, r->idx, &ref, &desc, native != 0);
         if (kind == 9) return BIND_LATER;
         /* (Code made for a virtual call before its method was resolved calls a final one by its vtable slot all the same.) */
-        if (kind == DVM_FAST_DIRECT && (r->want >> 28 & 3u) == DVM_FAST_VIRTUAL && ref->vidx >= 0 && (desc | (u32)DVM_FAST_VIRTUAL << 28) == r->want)
+        if (!native && kind == DVM_FAST_DIRECT && (r->want >> 28 & 3u) == DVM_FAST_VIRTUAL && ref->vidx >= 0 && (desc | (u32)DVM_FAST_VIRTUAL << 28) == r->want)
             kind = DVM_FAST_VIRTUAL;
-        if ((desc | kind << 28) != r->want) return BIND_NEVER;
+        if ((desc | kind << 28 | native) != r->want) return BIND_NEVER;
         *v = (mg_addr)ref;
         return BIND_OK;
     }
@@ -693,10 +701,19 @@ static void fast_invoke(emitter *e, const mg_dvm_method *m, u32 pc)
         emit_invoke(e, pc);
         return;
     }
-    if ((kind = fast_kind(m, pc, &ref, &desc)) == 9) {
+    /*
+     * A native method or an intrinsic the invoke names itself (String.equals and hashCode, System.arraycopy, Math.floor):
+     * called the direct way, its arguments taken from the registers and the method called or done at once (mg_dvm_jit_direct),
+     * where the general way decoded the invoke and looked its method up at every call.
+     */
+    if ((kind = fast_kind(m, pc, &ref, &desc, true)) != 9) {
+        emit_fast_invoke(e, pc, FN_DIRECT, table_ref(e, JIT_REF_FAST, 0, pc, desc | kind << 28 | JIT_FAST_NATIVE), desc | kind << 28, false);
+        return;
+    }
+    if ((kind = fast_kind(m, pc, &ref, &desc, false)) == 9) {
         /* Not resolved yet, or its class not initialised yet: the quick way once it is (late_kind), the general way till then. */
         if ((kind = late_kind(m, pc, &desc)) == 9) emit_invoke(e, pc);
-        else emit_fast_invoke(e, pc, table_ref(e, JIT_REF_FAST, 0, pc, desc | kind << 28), desc | kind << 28, kind == DVM_FAST_STATIC || kind == DVM_FAST_DIRECT);
+        else emit_fast_invoke(e, pc, FN_FAST, table_ref(e, JIT_REF_FAST, 0, pc, desc | kind << 28), desc | kind << 28, kind == DVM_FAST_STATIC || kind == DVM_FAST_DIRECT);
         return;
     }
     /*
@@ -709,7 +726,7 @@ static void fast_invoke(emitter *e, const mg_dvm_method *m, u32 pc)
         emit_invoke(e, pc);
         return;
     }
-    emit_fast_invoke(e, pc, table_ref(e, JIT_REF_FAST, 0, pc, desc | kind << 28), desc | kind << 28, known);
+    emit_fast_invoke(e, pc, FN_FAST, table_ref(e, JIT_REF_FAST, 0, pc, desc | kind << 28), desc | kind << 28, known);
 }
 
 /*

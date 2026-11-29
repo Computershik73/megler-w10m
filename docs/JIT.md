@@ -390,6 +390,17 @@ before it had run once, none of its calls was resolved, so none was done in plac
 until the table had it (`t.Jit.inlined`, called from C, lost its nine in-place calls so); it is compiled at its first
 jump back or its next call.
 
+**Natives and intrinsics the direct way.** A quarter of the calls compiled code made on the users' phones went the
+general way (perf-1129), and among them every call of a native method or of an intrinsic the quick way does not take:
+`String.equals` and `hashCode`, `System.arraycopy`, `Math.floor`, each decoding its invoke, looking its method up and
+weighing its kind again at every call. A call site that names such a method itself -- static (its class initialised),
+private, or one nothing overrides (final, or of a final class such as String) -- now calls `mg_dvm_jit_direct`, which
+takes the arguments from the registers the call site packed and does the intrinsic or calls the native at once
+(`invoke_native`, as the general way does). Its table entry is the method (`JIT_REF_FAST` with `JIT_FAST_NATIVE`), so
+that a later run takes it again only where the call is still of such a method. A hooked method or a stub, an intrinsic
+that leaves the call to the method, a null object, instructions watched, too little of the stack: the general way, as
+before. Counted with the quick way's calls (`calls_fast`). `t.Jit.directCalls`' 300 turns call all four that way.
+
 Next: what the phone's logs say is handed back most. The processor's profile (docs/PERFORMANCE.md) says it: every 20 s
 the share of bytecode's time interpreted and compiled, the methods sampled most each way, and for those interpreted most
 why (`mg_dvm_jit_explain`: not hot yet, refused, compiled but entered at none of the loops it runs, and the instructions it
