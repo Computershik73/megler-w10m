@@ -3507,6 +3507,36 @@ static int run_demos(void)
         CHECK(find_line("java: frames ", 0) >= 0 && find_line("java: frames ", 0) < meter);
         if (meter >= 0) say("  %s", line_at(meter));
     }
+    {
+        /*
+         * The processor's profile (run/mg_cpu.c): at the first frame the startup's line, its steps from the runtime's start to
+         * the first activity; at the end the whole run's, its shares of the process's time adding up to all of it, bytecode's
+         * among them -- this app's start is mostly bytecode -- and a line of what bytecode was sampled most.
+         */
+        static const char *const parts[] = { "bytecode ", "the runtime ", "the collector ", "the JIT compiling ", "native code ",
+                                             "Megler's own code ", "the shell's drawing ", "graphics ", "Windows ", "code in no module ",
+                                             "native code not seen here ", "not sampled ", "other threads ", "the profile's own thread " };
+        int start = find_line("cpu: startup: the first frame ", 0), whole = find_line("cpu: the whole run, ", 0);
+        const char *s = line_at(start), *w = line_at(whole);
+        double sum = 0, bytecode = 0;
+        size_t i;
+        CHECK(start >= 0 && strstr(s, "the runtime started at ") && strstr(s, "AppRunner.run at ") && strstr(s, "its onCreate at ") &&
+              strstr(s, "the first activity launched at ") && strstr(s, "classes linked"));
+        CHECK(whole >= 0);
+        for (i = 0; i < MG_COUNT(parts) && whole >= 0; i++) {
+            /* (Each top-level part as "<name><share>%", after the line's colon.) */
+            const char *at = strstr(strchr(w + 5, ':'), parts[i]);
+            double v = -1;
+            if (at && sscanf(at + strlen(parts[i]), "%lf%%", &v) == 1) sum += v;
+            else CHECK(!"a part of the whole run's line");
+            if (i == 0) bytecode = v;
+        }
+        say("  the whole run's parts add up to %.1f%% of the process's time, bytecode %.1f%%", sum, bytecode);
+        CHECK(sum > 90.0 && sum < 115.0 && bytecode > 5.0);
+        CHECK(find_line("cpu: bytecode, ", 0) >= 0);
+        if (start >= 0) say("  %s", s);
+        if (whole >= 0) say("  %s", w);
+    }
     say_app_lines("/DemoTest: ");
     return g_failed;
 }
