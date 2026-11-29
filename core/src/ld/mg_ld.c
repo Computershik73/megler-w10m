@@ -2161,7 +2161,23 @@ u64 mg_ld_image_bytes(void)
     return n;
 }
 
+static const char *symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base, bool value);
+
 const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base)
+{
+    return symbol_at(addr, lib_name, sym_addr, lib_base, false);
+}
+
+/*
+ * As dladdr answers: the symbol's address as bionic's gives it, its value and the load bias -- a Thumb function's with
+ * bit 0 set, the address a pointer to it holds (a crash report's mg_ld_symbol_at gives where its code begins).
+ */
+const char *mg_ld_dladdr(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base)
+{
+    return symbol_at(addr, lib_name, sym_addr, lib_base, true);
+}
+
+static const char *symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base, bool value)
 {
     mg_lib *lib = mg_ld_lib_of(addr);
     const ElfW(Sym) *best = NULL;
@@ -2185,7 +2201,7 @@ const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void 
     /* A symbol with a size only names addresses inside it. */
     if (best->st_size && off >= MG_CODE_ADDR((mg_addr)best->st_value) + best->st_size) return NULL;
     if (lib->text && !mg_ld_text_page_in(lib->strtab + best->st_name, 256)) return NULL;
-    if (sym_addr) *sym_addr = lib->base + MG_CODE_ADDR((mg_addr)best->st_value);
+    if (sym_addr) *sym_addr = lib->base + (value ? (mg_addr)best->st_value : MG_CODE_ADDR((mg_addr)best->st_value));
     return lib->strtab + best->st_name;
 }
 

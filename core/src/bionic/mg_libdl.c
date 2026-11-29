@@ -296,7 +296,7 @@ static int g_dladdr(const void *addr, g_dl_info *info)
 {
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
-    sym = mg_ld_symbol_at(addr, &lib, &sym_addr, &base);
+    sym = mg_ld_dladdr(addr, &lib, &sym_addr, &base);
     /* (One of the runtime's, the system's libc.so among them, by its path, as Android's realpath: /system/lib64/libc.so.) */
     if (lib && mg_ld_lib_is_runtime(mg_ld_lib_of(addr))) lib = mg_ld_lib_path(mg_ld_lib_of(addr));
     /* (A system function: libc.so's, as Android's dladdr names it -- ld/mg_ld_debug.c.) */
