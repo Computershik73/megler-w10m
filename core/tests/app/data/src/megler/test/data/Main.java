@@ -2000,6 +2000,68 @@ public class Main extends Activity {
             detail = "showing=" + showing + " frame " + frame.toShortString();
             return showing && frame.width() > 0 && frame.height() > 0;
         });
+        // A ContextThemeWrapper whose getResources goes through getAssets, as Opera Mini's context does: Android's getAssets
+        // takes the wrapper's own resources, so neither calls the other round and round.
+        step("theme-wrapper-assets", () -> {
+            final int[] calls = new int[1];
+            android.view.ContextThemeWrapper w = new android.view.ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault) {
+                @Override public android.content.res.Resources getResources() {
+                    if (++calls[0] > 100) throw new IllegalStateException("getResources called again and again");
+                    getAssets();
+                    return super.getResources();
+                }
+            };
+            android.content.res.Resources r = w.getResources();
+            boolean ok = r != null && w.getAssets() != null && calls[0] == 1;
+            detail = "getResources calls " + calls[0];
+            return ok;
+        });
+        // A DialogFragment whose onCreateView reads getDialog(), as Apple Music's onboarding fragment does: the fragment is
+        // asked for its layout inflater first, which makes the dialog (Android's performGetLayoutInflater).
+        step("dialog-fragment-view", () -> {
+            final boolean[] seen = new boolean[2];
+            android.app.DialogFragment f = new android.app.DialogFragment() {
+                @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, android.os.Bundle s) {
+                    seen[0] = true;
+                    seen[1] = getDialog() != null && getDialog().getWindow() != null;
+                    return new android.view.View(i.getContext());
+                }
+            };
+            f.show(getFragmentManager(), "dialog-fragment-view");
+            getFragmentManager().executePendingTransactions();
+            // (Its view is made as the activity is created, after this onCreate: the line comes then.)
+            text.post(() -> {
+                Log.i("DataTest", "dialog-fragment-view created=" + seen[0] + " dialog=" + seen[1]);
+                f.dismissAllowingStateLoss();
+            });
+            return true;
+        });
+        // The standard accessibility actions are Android's: each constant is there with its id (a bit action's flag, or
+        // android.R.id's), as Discord Phoenix's table of them reads at its start, and a node keeps those it is given.
+        step("accessibility-actions", () -> {
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction[] std = {
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK,
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN,
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP,
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_PRESS_AND_HOLD,
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER,
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_DRAG_START,
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION,
+            };
+            int[] ids = { android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, 0x01020036, 0x01020038, 0x0102004a,
+                          0x01020054, 0x01020055, 0x0102005e };
+            StringBuilder bad = new StringBuilder();
+            for (int i = 0; i < std.length; i++)
+                if (std[i] == null || std[i].getId() != ids[i]) bad.append(i).append(std[i] == null ? "=null " : "=" + Integer.toHexString(std[i].getId()) + " ");
+            android.view.accessibility.AccessibilityNodeInfo node = android.view.accessibility.AccessibilityNodeInfo.obtain();
+            node.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK | android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
+            node.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(0x01020036, "show"));
+            boolean kept = node.getActionList().size() == 3
+                    && node.getActions() == (android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK | android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS)
+                    && node.getActionList().contains(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN);
+            detail = "wrong " + bad + "actions " + node.getActionList().size() + " mask " + node.getActions();
+            return bad.length() == 0 && kept;
+        });
         // A change told as Android's ContentService tells it (ContentResolver.notifyChange): an observer at the changed URI or
         // below it hears it, one above it only if it takes descendants (and none that takes them when the change skips them),
         // ".../a/b" is not ".../a/bc", the observer that tells hears it only if it asks for its own, and a collection of URIs
