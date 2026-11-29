@@ -449,6 +449,8 @@ void mg_mmap_given_back(u64 *given, u64 *again);
 void mg_mmap_usage(u64 *anon, u64 *files);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
+/* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
+u32 mg_mmap_refused(void);
 /* Go's runtime's reservations up front refused on a 32-bit host (mg_libc_mem.c, go_up_front_refused): how many, and their bytes. */
 void mg_mmap_go_refused(u32 *count, u64 *bytes);
 /*

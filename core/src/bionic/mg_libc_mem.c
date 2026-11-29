@@ -1907,6 +1907,10 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     return NULL;
 }
 
+static volatile i32 g_mmap_refusals;
+
+u32 mg_mmap_refused(void) { return (u32)g_mmap_refusals; }
+
 static void region_maker(region *r, mg_addr caller)
 {
     const mg_addr site = mg_bionic_syscall_site();
@@ -2092,6 +2096,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         }
         /* (Anonymous and with no access, reserved alone: see the top.) */
         if (!p || (((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
+            /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
+            if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
             if (p) mg_mem_release(p, reserve);
             mg_set_errno(GE_NOMEM);
             return G_MAP_FAILED;

@@ -2672,6 +2672,40 @@ static int run_hello(void)
     }
     {
         /*
+         * Memory running short, told as Android tells it (drivers/mg_java.c, memory_look), with the measures it goes by set
+         * here: 300 MB of addresses free is TRIM_MEMORY_RUNNING_MODERATE, 200 _LOW, 120 _CRITICAL with onLowMemory, each told
+         * once as the level rises and never again for the same, and forgotten when there is room again; then the use against
+         * the limit, 92% of it _LOW, told afresh. X's WebView (0.1.0.758) went from 433 MB of addresses free to 84 in seventy
+         * seconds and ended in V8's out-of-memory crash, never told.
+         */
+        const int trims = count_lines("I/HelloTest: onTrimMemory"), lows = count_lines("I/HelloTest: onLowMemory");
+        const int before = g_nlines;
+        /* (A place in the log of its own: what the app does meanwhile, its layers shown again, is looked for after the same line as before.) */
+        int mat = at;
+        mg_java_memory_measures_test(300, 300, -1, -1);
+        expect_line("I/HelloTest: onTrimMemory 5", &mat, 30);
+        mg_java_memory_measures_test(200, 200, -1, -1);
+        expect_line("I/HelloTest: onTrimMemory 10", &mat, 30);
+        mg_java_memory_measures_test(120, 100, -1, -1);
+        expect_line("I/HelloTest: onTrimMemory 15", &mat, 30);
+        expect_line("I/HelloTest: onLowMemory", &mat, 30);
+        CHECK(wait_line("memory: running short (120 MB of addresses free, the largest stretch 100 MB): the app is told onTrimMemory(15) and "
+                        "onLowMemory", before, 5) >= 0);
+        /* (Two more looks at the same level, two seconds apart: nothing more told.) */
+        mg_sleep_ns(4500000000ull);
+        CHECK(count_lines("I/HelloTest: onTrimMemory") - trims == 3);
+        CHECK(count_lines("I/HelloTest: onLowMemory") - lows == 1);
+        mg_java_memory_measures_test(900, 900, -1, -1);
+        CHECK(wait_line("memory: room again", before, 30) >= 0);
+        mg_java_memory_measures_test(900, 900, 920, 1000);
+        expect_line("I/HelloTest: onTrimMemory 10", &mat, 30);
+        CHECK(wait_line("memory: running short (900 MB of addresses free, the largest stretch 900 MB; 920 MB in use of 1000)", before, 5) >= 0);
+        mg_java_memory_measures_test(-1, -1, -1, -1);
+        CHECK(count_lines("I/HelloTest: onLowMemory") - lows == 1);
+        say("  memory running short: told onTrimMemory 5, 10 and 15 with onLowMemory by the addresses, 10 again by the use after the room");
+    }
+    {
+        /*
          * A view that draws as Compose's does (Layers, in the bottom left corner): its nodes changed thirty times once the app
          * is shown again, the view invalidated whole each time. No frame drawn in part may miss anything (the count of misses
          * at the end), none may reach the view's own green field below its nodes (what changed is found node by node, call by

@@ -67,7 +67,7 @@
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12 };
+       EV_PICKED = 12, EV_MEMORY = 13 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
@@ -2698,13 +2698,139 @@ static const mg_dvm_thread *volatile g_hot_main;
  */
 static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(10000); }
 
+/*
+ * Memory running short, told as Android tells it. Android's ActivityManager tells a process whose memory runs low
+ * onTrimMemory -- TRIM_MEMORY_RUNNING_MODERATE (5), _LOW (10), _CRITICAL (15) as it gets worse, each once as the level
+ * rises -- and, once its low-memory killer has had to end other processes, onLowMemory, after which ActivityThread collects
+ * the heap. Chromium answers the critical ones with its memory pressure: V8 collects all it can and gives its free pages
+ * back, Blink and Skia drop their caches, PartitionAlloc gives back what is free. Megler never told an app any of it (but
+ * TRIM_MEMORY_UI_HIDDEN, for a hidden window), and in a 32-bit process what runs out first is the 2 GB of addresses: X's
+ * WebView (0.1.0.758, a Lumia 950) went from 433 MB of them free to 84 in seventy seconds and ended in V8's out-of-memory
+ * crash, never told. On Windows 10 Mobile an app's memory has a limit as well (900 MB on a Lumia 930, where X was ended
+ * over it).
+ *
+ * The level, every ten seconds with the memory lines and every two while memory is short: by the addresses free on a 32-bit
+ * host (under 384 MB moderate, 256 low, 160 -- or a largest stretch under 24 MB -- critical), by the use against the limit
+ * where there is one (80%, 88%, 95%); the worse of the two. Told once as it rises, from the app's main loop (EV_MEMORY,
+ * megler.AppRunner.memoryShort); onLowMemory with the critical level, and again at most once a minute while it stays; the
+ * level forgotten once memory is back (512 MB of addresses free, under 70% of the limit), as ActivityManager forgets it.
+ * An app's mapping refused for want of room (mg_mmap_refused) is the critical level at once.
+ */
+static bool java_runs(void);
+
+static struct {
+    int told;                  /* the level last told, 0 none */
+    bool short_seen;           /* the last look found memory short: look again in two seconds */
+    u64 low_at;                /* when onLowMemory was last told */
+    u32 refused;               /* mg_mmap_refused at the last look */
+    volatile i32 test_free, test_largest, test_used, test_limit;   /* mg_java_memory_measures_test: MB, -1 as measured */
+} P = { 0, false, 0, 0, -1, -1, -1, -1 };
+
+void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb)
+{
+    mg_atomic_xchg(&P.test_free, free_mb);
+    mg_atomic_xchg(&P.test_largest, largest_mb);
+    mg_atomic_xchg(&P.test_used, used_mb);
+    mg_atomic_xchg(&P.test_limit, limit_mb);
+}
+
+int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered)
+{
+    int level = 0;
+    bool back = true;
+    if (addresses) {
+        if (free_mb < 160 || (free_mb < 384 && largest_mb < 24)) level = 15;
+        else if (free_mb < 256) level = 10;
+        else if (free_mb < 384) level = 5;
+        if (free_mb < 512) back = false;
+    }
+    if (limit && used) {
+        /* (In thousandths of the limit.) */
+        const u64 per = used >= limit ? 1000 : used * 1000 / limit;
+        const int by_use = per >= 950 ? 15 : per >= 880 ? 10 : per >= 800 ? 5 : 0;
+        if (by_use > level) level = by_use;
+        if (per >= 700) back = false;
+    }
+    if (recovered) *recovered = back && !level;
+    return level;
+}
+
+/* Whether to look again soon: memory was short at the last look, an app's mapping has been refused since, or a test sets the measures. */
+static bool memory_look_soon(void) { return P.short_seen || mg_mmap_refused() != P.refused || P.test_free >= 0 || P.test_limit >= 0; }
+
+static void memory_look(u64 now)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused();
+    bool addresses = sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed), recovered = false, low = false;
+    u64 used = mg_mem_usage(), limit = mg_mem_limit();
+    int level;
+    bool no_room = false;
+    char why[200];
+    if (P.test_free >= 0) {
+        free_mb = (u32)P.test_free;
+        largest = P.test_largest >= 0 ? (u32)P.test_largest : free_mb;
+        addresses = true;
+    }
+    if (P.test_limit >= 0) {
+        used = (u64)(u32)(P.test_used >= 0 ? P.test_used : 0) << 20;
+        limit = (u64)(u32)P.test_limit << 20;
+    }
+    level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
+    if (refused != P.refused) {
+        /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
+        P.refused = refused;
+        level = 15;
+        recovered = false;
+        no_room = true;
+    }
+    P.short_seen = level > 0 || !recovered;
+    if (!java_runs()) return;
+    if (recovered && P.told) {
+        mg_info("memory: room again (%u MB of addresses free, %u MB in use of %u): the next shortage is told from its first level again",
+                (unsigned)free_mb, (unsigned)(used >> 20), (unsigned)(limit >> 20));
+        P.told = 0;
+        return;
+    }
+    if (level == 15 && (!P.low_at || now - P.low_at >= 60000000000ull)) {
+        low = true;
+        P.low_at = now ? now : 1;
+    }
+    if (level <= P.told && !low) return;
+    if (addresses) snprintf(why, sizeof(why), "%u MB of addresses free, the largest stretch %u MB", (unsigned)free_mb, (unsigned)largest);
+    else why[0] = 0;
+    if (limit && used) {
+        size_t n = strlen(why);
+        snprintf(why + n, sizeof(why) - n, "%s%u MB in use of %u", n ? "; " : "", (unsigned)(used >> 20), (unsigned)(limit >> 20));
+    }
+    if (no_room) {
+        size_t n = strlen(why);
+        snprintf(why + n, sizeof(why) - n, "%s%u of the app's mappings found no room so far", n ? "; " : "", (unsigned)refused);
+    }
+    {
+        /* (The level only as it rises; onLowMemory alone where it stays critical a minute on.) */
+        const int tell = level > P.told ? level : 0;
+        if (tell)
+            mg_info("memory: running short (%s): the app is told onTrimMemory(%d)%s, as Android tells a process whose memory runs low",
+                    why[0] ? why : "as measured", tell, low ? " and onLowMemory" : "");
+        else
+            mg_info("memory: still short (%s): the app is told onLowMemory again", why[0] ? why : "as measured");
+        if (tell) P.told = tell;
+        push_event(EV_MEMORY, tell, low ? 1 : 0, 0);
+    }
+}
+
 static MG_HOSTCB void hot_main(void *arg)
 {
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
-    u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0;
+    u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
     const void *wait_on = NULL, *idle_on = NULL;
     bool wait_said = false;
     (void)arg;
+    /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
+    P.told = 0;
+    P.short_seen = false;
+    P.low_at = 0;
+    P.refused = mg_mmap_refused();
     /* (The address map, where an allocation finds no room, names owners as the memory lines do.) */
     mg_host_set_address_whose(map_whose);
     for (;;) {
@@ -2759,6 +2885,11 @@ static MG_HOSTCB void hot_main(void *arg)
             if (g_hot[i].m == m && g_hot[i].from == from) g_hot[i].n++;
         }
         now = mg_time_monotonic_ns();
+        /* (Memory running short: looked at with the memory lines, and every two seconds while it is.) */
+        if (now - looked_at >= (memory_look_soon() ? 2000000000ull : 10000000000ull)) {
+            looked_at = now;
+            memory_look(now);
+        }
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
             mg_dvm_made_say();
@@ -2776,7 +2907,10 @@ static MG_HOSTCB void hot_main(void *arg)
                         "and the memory's lines come once a minute");
                 while (hot_rests() && !mg_run_over()) {
                     mg_sleep_ns(1000000000ull);
-                    if (++seconds % 60 == 0) {
+                    ++seconds;
+                    /* (Memory short in the background too: an app the shell keeps running there goes on using it.) */
+                    if (seconds % (memory_look_soon() ? 2u : 10u) == 0) memory_look(mg_time_monotonic_ns());
+                    if (seconds % 60 == 0) {
                         mg_dvm_made_say();
                         meter_census();
                     }

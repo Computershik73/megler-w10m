@@ -2090,6 +2090,40 @@ static void test_mmap_two_ends(void)
     if (low) mg_mem_release(low, MB);
 }
 
+/*
+ * Memory running short, the level the app is told (drivers/mg_java.c, mg_java_trim_level: onTrimMemory's RUNNING levels), on
+ * the measures of X's 758 log on a Lumia 950 (the addresses free and their largest stretch every ten seconds, up to its end in
+ * V8's out-of-memory crash) and of its Lumia 930 log (896 MB in use of a 900 MB limit).
+ */
+static void test_trim_level(void)
+{
+    static const struct { u32 free_mb, largest; int want; } x758[] = {
+        { 808, 309, 0 }, { 593, 131, 0 }, { 433, 131, 0 }, { 301, 131, 5 }, { 231, 124, 10 }, { 212, 124, 10 },
+        { 176, 117, 10 }, { 139, 79, 15 }, { 108, 37, 15 }, { 84, 6, 15 }, { 350, 20, 15 }, { 450, 10, 0 },
+    };
+    bool back = false;
+    unsigned i;
+    say("memory: the onTrimMemory level the app is told as its addresses or its limit run short");
+    for (i = 0; i < MG_COUNT(x758); i++) {
+        const int got = mg_java_trim_level(true, x758[i].free_mb, x758[i].largest, 0, 0, &back);
+        if (got != x758[i].want) say("  %u MB free, the largest stretch %u: level %d, wanted %d", x758[i].free_mb, x758[i].largest, got, x758[i].want);
+        CHECK_INT(got, x758[i].want);
+    }
+    /* (Room again only from 512 MB free and under 70% of the limit: between, the level told stays.) */
+    CHECK_INT(mg_java_trim_level(true, 450, 300, 0, 0, &back), 0);
+    CHECK(!back);
+    CHECK_INT(mg_java_trim_level(true, 600, 300, 0, 0, &back), 0);
+    CHECK(back);
+    /* By the use against the limit: the Lumia 930's 896 of 900 MB critical, X's 768 of 1536 nothing; the worse of the two. */
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)896 << 20, (u64)900 << 20, &back), 15);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)768 << 20, (u64)1536 << 20, &back), 0);
+    CHECK(back);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
+    CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
+    CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    CHECK(back);
+}
+
 /* Where abort() was asked for (mg_core_stack_said): the caller named first, as the log says it before the process ends. */
 static void test_stack_said(void)
 {
@@ -9841,6 +9875,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mmap_lasting();
     test_mmap_two_ends();
     test_mmap_hint_near();
+    test_trim_level();
     test_stack_said();
     test_mmap_file(scratch);
     test_host_fonts(scratch);
