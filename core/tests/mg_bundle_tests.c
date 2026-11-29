@@ -1195,13 +1195,24 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
         /*
          * A Unity game with Firebase's C++ SDK (libFirebaseCppApp-<version>.so), bytecode and an activity: the Java driver runs it,
          * Firebase's Java with it, and its page says why (Temple Run 2's Firebase could not start in the Unity driver). One
-         * without Firebase keeps the Unity driver.
+         * without Firebase whose launcher is an activity of its own (the natives app's is, not com.unity3d.player's): the Java
+         * driver too, as Muv-Luv Girls Garden X's activity and SDKs are Java its C# calls; with the flag unity-driver it keeps
+         * the Unity driver.
          */
         {
             static const char *const firebase[] = { "libmain.so", "libunity.so", "libil2cpp.so", "libFirebaseCppApp-9_1_0.so" };
             static const char *const unity[] = { "libmain.so", "libunity.so", "libil2cpp.so" };
+            char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/unity-driver", megler_data_dir());
+            FILE *f;
             test_engine_app_as(java_dir, scratch, "Unity-Firebase", firebase, (int)MG_COUNT(firebase), "java", "A Unity game with Firebase", NULL);
-            test_engine_app_as(java_dir, scratch, "Unity", unity, (int)MG_COUNT(unity), "unity", "The Unity driver", NULL);
+            test_engine_app_as(java_dir, scratch, "Unity", unity, (int)MG_COUNT(unity), "java", "A Unity game with an activity of its own", NULL);
+            mg_path_mkdirs(flags);
+            f = fopen(flag, "w");
+            if (f) fclose(f);
+            test_engine_app_as(java_dir, scratch, "Unity-driver", unity, (int)MG_COUNT(unity), "unity", "The Unity driver", NULL);
+            mg_path_remove(flag, NULL);
+            free(flags);
+            free(flag);
         }
         /* (Google Play's PairIP, said: its checks fork a process that traces the app, as Earn to Die Rogue's do.) */
         {

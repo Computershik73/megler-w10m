@@ -928,6 +928,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     char prefix[40], others[120];
     int i, k;
     bool v7 = false, v5 = false, any64 = false, in_parts = info->nsplits > 0 || info->nleft_out > 0, abi_split_missing;
+    bool unity_own_activity = false;
     info->native_entry = -2;
     for (k = 0; k < nzips; k++) mg_zip_each(zips[k], "lib/", abi_seen, info);
     /* (The processor's own ABI elsewhere than on 32-bit ARM: MG_APK_ABI_ARM.) */
@@ -972,12 +973,28 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
      * Unity driver runs none of the app's Java: Temple Run 2 1.99.0 under qemu loaded libFirebaseCppApp-9_1_0.so there,
      * was told no Firebase options, and Firebase's C# threw "Firebase app creation failed" into the game's own Awake, after
      * which the game loaded nothing more. In the Java driver the game's own UnityPlayer starts the engine as on Android,
-     * Firebase's Java starts with it ("FirebaseApp initialization successful"), and the game loads on. Other Unity games
-     * keep the Unity driver.
+     * Firebase's Java starts with it ("FirebaseApp initialization successful"), and the game loads on.
+     *
+     * So is one whose launcher activity is a class of the game's own, on top of Unity's (not com.unity3d.player's): that
+     * activity is Java the game's C# calls, through UnityPlayer.currentActivity, and starts its SDKs from, and the Unity
+     * driver runs none of it -- each call is "not implemented (returns zero)". Muv-Luv Girls Garden X (Unity 6000.0,
+     * com.kms.muvluv.UnityPlayerActivityOverride on UnityPlayerActivity): its activity signs in with Google
+     * (signInWithGoogle, createCredentialsAndSignIn: androidx.credentials) and asks for a review, answering the C# through
+     * UnitySendMessage("AndroidMessageReciever", ...); its C# names Erolabs' ErolabsSdkAndroidBridge, WebViewBridge (the
+     * login page, a WebView over the game), CustomTabsBrowserLauncher and DeepLinkStore, Adjust and Google Play Billing,
+     * all Java of its DEX; and Unity 6's own Java the driver plays in C grew (PlayAssetDeliveryUnityWrapper,
+     * UnityAccessibilityDelegate, HFPStatus, the game state's hints). The flag unity-driver keeps such a game in the
+     * Unity driver. A game whose launcher is Unity's own activity keeps the Unity driver.
      */
     if (w.has[L_UNITY] && w.has[L_FIREBASE] && info->activity[0] && mg_zip_find(zips[0], "classes.dex")) {
         strcpy(info->engine, "java");
         mg_info("apk: %s is a Unity game with Firebase's C++ SDK: the Java driver runs it (its own UnityPlayer, and Firebase's Java)", info->package);
+    } else if (w.has[L_UNITY] && info->activity[0] && strncmp(info->activity, "com.unity3d.player.", 19) && mg_zip_find(zips[0], "classes.dex") &&
+               !mg_flag("unity-driver")) {
+        strcpy(info->engine, "java");
+        unity_own_activity = true;
+        mg_info("apk: %s is a Unity game with an activity of its own (%s): the Java driver runs it (its activity's Java and its SDKs', which "
+                "its C# calls); the flag unity-driver keeps the Unity driver", info->package, info->activity);
     } else if (w.has[L_UNITY]) strcpy(info->engine, "unity");
     else if (w.has[L_UE4]) strcpy(info->engine, "unreal");
     else if (w.has[L_GODOT]) strcpy(info->engine, "godot");
@@ -1108,7 +1125,9 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     if (w.has[L_MONO] && mg_core_arm_state() < 0) note(info, "Unity with Mono: its JIT writes ARM-mode code at run time, which this phone does not keep running.");
     if (!strcmp(info->engine, "unity"))
         note(info, "The Unity driver is new and unfinished: the engine and the game's code start, and no Unity game has been seen to draw on a phone yet.");
-    if (w.has[L_UNITY] && !strcmp(info->engine, "java"))
+    if (w.has[L_UNITY] && !strcmp(info->engine, "java") && unity_own_activity)
+        note(info, "A Unity game with an activity of its own: it runs as a Java app, its activity and Unity's player starting the engine, because the game's code calls that activity's Java and its SDKs', which the Unity driver does not run.");
+    else if (w.has[L_UNITY] && !strcmp(info->engine, "java"))
         note(info, "A Unity game with Firebase: it runs as a Java app, the game's own Unity player starting the engine, because Firebase needs its Java part, which the Unity driver does not run.");
     if (w.has[L_FLUTTER] && !strcmp(info->engine, "java"))
         note(info, "Built with Flutter: its engine runs inside the Java app and draws with OpenGL ES (there is no Vulkan here). Flutter apps are new here.");
