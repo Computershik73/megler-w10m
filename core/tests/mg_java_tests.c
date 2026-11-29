@@ -7385,6 +7385,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
      * of OpenGL from Java gets the stand-in as it is, which says "no such function" for what it does not have.
      */
     mg_gl_standin_set_complete(g_any_app || !strcmp(which, "webview"));
+    /* (MG_JAVA_GL=complete3: that driver of OpenGL ES 3.0, for an app's engine that wants 3.0 -- Unity 6's.) */
+    mg_gl_standin_set_complete3(g_any_app && getenv("MG_JAVA_GL") && !strcmp(getenv("MG_JAVA_GL"), "complete3"));
     /*
      * `splits` is given a bundle, unpacked first as the shell unpacks one; the app is its base and the folder of its splits.
      * So is `app` when what it is given is named as a bundle (.apks, .xapk, .apkm): a real app that comes in several APKs.

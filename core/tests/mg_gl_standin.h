@@ -95,6 +95,13 @@ void mg_gl_standin_displays(int *asked, int *warp);
  * system's: the WebView's Chromium. Off unless asked for, and left as it is by mg_gl_standin_reset.
  */
 void mg_gl_standin_set_complete(bool on);
+/*
+ * The complete mode of OpenGL ES 3.0: contexts of 3.0 made, its limits answered, buffers mapped to memory of their own,
+ * fences signalled as they are made, every other function there doing nothing -- for an engine that refuses a device of
+ * OpenGL ES 2.0 (Unity 6: "Your device does not match the hardware requirements of this application"). Sets the complete
+ * mode too; off unless asked for (mg_tests --run <apk> <data> <ms> complete3, MG_JAVA_GL=complete3 for --java app).
+ */
+void mg_gl_standin_set_complete3(bool on);
 /* What glGetGraphicsResetStatusKHR says from now on (0: no reset, as at first), as ANGLE says it after a context was lost. */
 void mg_gl_standin_set_reset_status(u32 status);
 /* An error for the calling thread's current context to give glGetError next, as if one of its calls had failed so. */
