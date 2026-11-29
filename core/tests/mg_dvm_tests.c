@@ -744,8 +744,13 @@ static void test_jit(void)
         CHECK_INT(call("t/Jit", "callsThrowing", "(I)I").i, expect);
         CHECK_STR(thrown(), "");
 #if MG_DVM_JIT
-        CHECK(g_dvm_calls_general - general < 8 && g_dvm_calls_fast - fast >= 50);
-        if (g_dvm_calls_general - general >= 8 || g_dvm_calls_fast - fast < 50)
+        /*
+         * Fewer general calls than its 60 calls of throwsHandled, each of which went the general way before: those left are
+         * the null object's 8 and what the 28 exceptions' constructors call (Throwable.fillInStackTrace, a virtual native:
+         * 38 on the built-in java.lang, 10 on libcore under qemu-arm).
+         */
+        CHECK(g_dvm_calls_general - general < 60 && g_dvm_calls_fast - fast >= 50);
+        if (g_dvm_calls_general - general >= 60 || g_dvm_calls_fast - fast < 50)
             say("  t.Jit.callsThrowing: %u calls the general way, %u the quick way", (unsigned)(g_dvm_calls_general - general),
                 (unsigned)(g_dvm_calls_fast - fast));
 #else
