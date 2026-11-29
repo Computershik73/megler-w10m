@@ -247,8 +247,13 @@ static int load_mode(int argc, char **argv)
         free(external);
         free(guest);
     }
+    /* MG_TESTS_LOAD_RUNTIME=DIR: a folder of the runtime's libraries, as the Android root's lib -- the system's libc.so there. */
+    if (getenv("MG_TESTS_LOAD_RUNTIME")) mg_ld_add_runtime_dir(getenv("MG_TESTS_LOAD_RUNTIME"));
     mg_ld_set_verbosity(2);
     mg_ld_add_search_dir(argv[2]);
+    /* MG_TESTS_LOAD_JNI=1: a Dalvik runtime of the core's own classes alone started first, and each library's JNI_OnLoad run
+       after its constructors, as System.loadLibrary runs it, with that runtime's JavaVM (a protection unpacks its code there). */
+    if (getenv("MG_TESTS_LOAD_JNI") && !mg_dvm_start(NULL, 0)) printf("the Dalvik runtime did not start: JNI_OnLoad is not run\n");
     for (i = 3; i < argc; i++) {
         mg_lib *lib = mg_ld_load(argv[i]);
         mg_ld_stats st;
@@ -270,6 +275,27 @@ static int load_mode(int argc, char **argv)
 #endif
         mg_ld_init(lib);
         last = lib;
+        /* MG_TESTS_LOAD_DUMP=FILE: its image as its constructors left it -- what a library that unpacks its own code made of
+           it -- from its base to the end of its last segment, written to FILE (pages that cannot be read as zeros). */
+        if (getenv("MG_TESTS_LOAD_DUMP")) {
+            FILE *f = fopen(getenv("MG_TESTS_LOAD_DUMP"), "wb");
+            static u8 zeros[MG_PAGE];
+            u8 *page, *base = (u8 *)mg_ld_lib_base(lib);
+            size_t size = mg_ld_lib_span(lib);
+            for (page = base; f && page < base + size; page += MG_PAGE) {
+                bool committed = false;
+                int prot = -1;
+                fwrite(mg_mem_page_state(page, &committed, &prot) && committed && prot != MG_PROT_NONE ? page : zeros, 1, MG_PAGE, f);
+            }
+            if (f) fclose(f);
+            printf("%s: its image after its constructors written to %s, %u KB\n", argv[i], getenv("MG_TESTS_LOAD_DUMP"), (unsigned)(size >> 10));
+            fflush(stdout);
+        }
+        if (getenv("MG_TESTS_LOAD_JNI") && mg_dvm_running()) {
+            bool loaded = mg_dvm_load_library(argv[i]);
+            printf("%s: System.loadLibrary %s\n", argv[i], loaded ? "ran its JNI_OnLoad" : "failed (the log says why)");
+            fflush(stdout);
+        }
         mg_ld_get_stats(lib, &st);
         printf("%s: %u Thumb, %u ARM functions; %u unresolved, %u weak imports nobody provides; %u thread-pointer reads (%u failed), %u "
                "accesses through a register led out, %u PLT entries, %u direct system calls (%u led out), %u writes of x18, %u reads of "

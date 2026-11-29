@@ -218,7 +218,21 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d)
     return o->names || (!o->lazy && o->b) ? o : NULL;
 }
 
+static bool dex_ready_here(mg_dvm_dex *d);
+
+/* (A DEX file viewed and checked when its first class is linked: DEX files' time, for the processor's profile.) */
 bool mg_dvm_dex_ready(mg_dvm_dex *d)
+{
+    u8 was;
+    bool ok;
+    if (!d->lazy) return true;
+    was = mg_dvm_doing_self(DVM_DOING_DEX);
+    ok = dex_ready_here(d);
+    mg_dvm_done_self(was);
+    return ok;
+}
+
+static bool dex_ready_here(mg_dvm_dex *d)
 {
     mg_file *f;
     void *base = NULL;

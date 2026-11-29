@@ -46,6 +46,9 @@ u32 g_dvm_jit_in_place;
 static bool g_jit_trace;
 static volatile i32 g_jit_methods, g_jit_refused;
 static u64 g_code_bytes, g_page_bytes;  /* the code compiled, and the pages committed for it (under g_jit_lock) */
+/* What compiling took (under g_jit_lock, as compile is): methods tried, the host's ticks in all, and the longest. */
+static u32 g_compiles;
+static u64 g_compile_ticks, g_compile_longest;
 
 void mg_dvm_jit_counts(u32 *compiled, u32 *from_framework, u32 *from_app)
 {
@@ -59,9 +62,9 @@ void mg_dvm_jit_counts(u32 *compiled, u32 *from_framework, u32 *from_app)
 #if MG_DVM_JIT
 
 static mg_lock g_jit_lock = MG_LOCK_INIT;
-/* Under g_jit_lock: methods whose code came from the framework's cache and from the app's, methods compiled, the time compiling and taking took. */
+/* Under g_jit_lock: methods whose code came from the framework's cache and from the app's, methods compiled, the host's ticks taking took. */
 static u32 g_jit_from[2], g_jit_compiled, g_unbound_taken, g_rebound;
-static u64 g_compile_ns, g_take_ns;
+static u64 g_take_ticks;
 
 /* An array's elements and length are where they are whichever kind it is: one load each in the code. */
 typedef char jit_array_data_same[offsetof(mg_jobj, u.arr.data) == offsetof(mg_jobj, u.oarr.v) ? 1 : -1];
@@ -999,13 +1002,35 @@ static void whole_loops(const mg_dvm_method *m, const u8 *handback, const u8 *de
 static u8 *g_arena;
 static size_t g_arena_used;
 
+/*
+ * Where code is, every arena and every method's pages of its own, for the processor's profile (mg_dvm_jit_holds: a stopped
+ * thread's pc in compiled code). Each written before the count that shows it; never taken away, as the code never is.
+ */
+#define JIT_REGIONS 512
+static struct {
+    mg_addr lo, hi;
+} g_regions[JIT_REGIONS];
+static volatile i32 g_nregions;
+
+static void region_add(const u8 *p, size_t size)
+{
+    i32 n = g_nregions;
+    if (n >= JIT_REGIONS) return;
+    g_regions[n].lo = (mg_addr)p;
+    g_regions[n].hi = (mg_addr)p + size;
+    mg_atomic_xchg(&g_nregions, n + 1);
+}
+
 static u8 *code_pages(size_t bytes)
 {
     size_t need = (bytes + MG_PAGE - 1) & ~(size_t)(MG_PAGE - 1);
     u8 *p;
     if (need > JIT_ARENA / 4) {
         p = (u8 *)mg_mem_alloc(need);
-        if (p) g_page_bytes += need;
+        if (p) {
+            g_page_bytes += need;
+            region_add(p, need);
+        }
         return p;
     }
     if (!g_arena || g_arena_used + need > JIT_ARENA) {
@@ -1013,6 +1038,7 @@ static u8 *code_pages(size_t bytes)
         if (!a) return NULL;
         g_arena = a;
         g_arena_used = 0;
+        region_add(a, JIT_ARENA);
     }
     p = g_arena + g_arena_used;
     if (!mg_mem_commit(p, need, MG_PROT_RW)) return NULL;
@@ -1357,8 +1383,10 @@ void mg_dvm_jit_census(mg_dvm_jit_stats *out)
     out->from_framework = g_jit_from[0];
     out->from_app = g_jit_from[1];
     out->compiled = g_jit_compiled;
-    out->compile_ns = g_compile_ns;
-    out->take_ns = g_take_ns;
+    out->compiles = g_compiles;
+    out->compile_ns = mg_ticks_ns(g_compile_ticks);
+    out->compile_longest_ns = mg_ticks_ns(g_compile_longest);
+    out->take_ns = mg_ticks_ns(g_take_ticks);
     out->unbound_taken = g_unbound_taken;
     out->rebound = g_rebound;
     mg_lock_release(&g_jit_lock);
@@ -1560,19 +1588,26 @@ int mg_dvm_jit_enter(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_method *m, mg_dvm
             /*
              * Its code from the caches, where an earlier run compiled it (marked 4 as it was linked: at its first call or jump
              * back; or found now, at its threshold); else compiled, at its threshold. A marked one whose cached code is refused
-             * is compiled when it is hot, as any other.
+             * is compiled when it is hot, as any other. (The JIT's own time, for the processor's profile and its line, and
+             * the caches': under the lock.)
              */
             const bool marked = m->jit_state == 4;
-            const u64 t0 = mg_time_monotonic_ns();
+            const u8 was = mg_dvm_doing(t, DVM_DOING_JIT);
+            const u64 began = mg_time_ticks();
             if (mg_dvm_jit_cache_take(m)) {
-                g_take_ns += mg_time_monotonic_ns() - t0;
+                g_take_ticks += mg_time_ticks() - began;
             } else if (marked) {
                 m->jit_state = 0;
                 m->jit_backs = 0;
             } else {
+                u64 took;
                 if (!compile(m)) refuse(m);
-                g_compile_ns += mg_time_monotonic_ns() - t0;
+                took = mg_time_ticks() - began;
+                g_compile_ticks += took;
+                if (took > g_compile_longest) g_compile_longest = took;
+                g_compiles++;
             }
+            mg_dvm_doing(t, was);
         }
         /* Its page, and the methods' with it, made executable once they have waited long enough. */
         if (g_nwaiting && mg_time_monotonic_ns() - g_fill_since >= JIT_WAIT_NS) fill_done();
@@ -1586,7 +1621,150 @@ int mg_dvm_jit_enter(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_method *m, mg_dvm
     return mg_dvm_jit_run(t, f, c, regs, at, next, res);
 }
 
+bool mg_dvm_jit_holds(mg_addr pc)
+{
+    i32 n = g_nregions, i;
+    pc = MG_CODE_ADDR(pc);
+    for (i = 0; i < n; i++)
+        if (pc >= g_regions[i].lo && pc < g_regions[i].hi) return true;
+    return false;
+}
+
+/*
+ * Why a method runs interpreted (mg_dvm_internal.h): its state, and for one tried, its instructions walked as compile walks
+ * them now -- on an emitter of its own, the code thrown away -- for what it hands back (by opcode, the most first), its
+ * loops and those of them compiled whole, and the run of instructions its start begins with. What was not resolved when it
+ * was compiled may be now: the walk says what the JIT would do now, the entries what it did.
+ */
+void mg_dvm_jit_explain(mg_dvm_method *m, char *out, size_t size)
+{
+    emitter e;
+    u8 *handback, *dear, *target;
+    u16 by_op[256];
+    u32 pc, loops = 0, whole = 0, run = 0, exits = 0, k;
+    size_t at;
+    bool start;
+    out[0] = 0;
+    if (!g_dvm_jit_threshold) {
+        snprintf(out, size, "the JIT is off");
+        return;
+    }
+    if (!m->insns) {
+        snprintf(out, size, "no bytecode");
+        return;
+    }
+    if (m->jit_state == 0) {
+        snprintf(out, size, "not compiled yet: %u of %u jumps back and calls", (unsigned)m->jit_backs, (unsigned)g_dvm_jit_threshold);
+        return;
+    }
+    if (m->jit_state == 3) {
+        snprintf(out, size, "compiled, waiting for its page to be made executable");
+        return;
+    }
+    if (m->regs > 1000 || m->ninsns == 0 || m->ninsns > 65535) {
+        snprintf(out, size, "refused: too large (%u registers, %u code units)", (unsigned)m->regs, (unsigned)m->ninsns);
+        return;
+    }
+    handback = (u8 *)calloc(m->ninsns, 1);
+    dear = (u8 *)calloc(m->ninsns, 1);
+    target = (u8 *)calloc(m->ninsns, 1);
+    if (!handback || !dear || !target) {
+        free(handback);
+        free(dear);
+        free(target);
+        return;
+    }
+    memset(by_op, 0, sizeof(by_op));
+    memset(&e, 0, sizeof(e));
+    e.m = m;
+    mg_lock_acquire(&g_jit_lock);
+    for (pc = 0; pc < m->ninsns;) {
+        u32 n = mg_dvm_insn_units(m->insns, m->ninsns, pc);
+        if (!n) break;
+        e.dear = false;
+        if (compile_insn(&e, m, pc)) {
+            dear[pc] = e.dear;
+        } else {
+            u32 op = m->insns[pc] & 0xFF;
+            /* (Marked as compile marks it: a throw's and a move-exception's are cold, and a loop is compiled whole past them.) */
+            handback[pc] = op == 0x27 || op == 0x0d ? 2 : 1;
+            /* (A switch's or an array's data, never run, is not counted.) */
+            if (op) {
+                exits++;
+                if (by_op[op] < 0xFFFF) by_op[op]++;
+            }
+        }
+        pc += n;
+    }
+    /* (Every loop, by its head: the target of a jump back; and those compiled whole, as compile keeps them.) */
+    for (pc = 0; pc < m->ninsns;) {
+        u16 w = m->insns[pc];
+        u32 op = w & 0xFF, n = mg_dvm_insn_units(m->insns, m->ninsns, pc);
+        i32 off = 1;
+        if (!n) break;
+        if (op == 0x28) off = (i8)(w >> 8);
+        else if (op == 0x29) off = (i16)m->insns[pc + 1];
+        else if (op == 0x2a) off = (i32)((u32)m->insns[pc + 1] | (u32)m->insns[pc + 2] << 16);
+        else if (op >= 0x32 && op <= 0x3d) off = (i16)m->insns[pc + 1];
+        if (off <= 0 && (u32)((i32)pc + off) < m->ninsns && !target[(i32)pc + off]) {
+            target[(i32)pc + off] = 1;
+            loops++;
+        }
+        pc += n;
+    }
+    whole_loops(m, handback, dear, target);
+    for (pc = 0; pc < m->ninsns; pc++) whole += target[pc];
+    for (pc = 0; pc < m->ninsns && !handback[pc] && run < 4;) {
+        u32 n = mg_dvm_insn_units(m->insns, m->ninsns, pc), op = m->insns[pc] & 0xFF;
+        if (!n) break;
+        run = op >= 0x0e && op <= 0x11 ? 4 : run + 1;
+        pc += n;
+    }
+    start = run >= 4;
+    mg_lock_release(&g_jit_lock);
+    if (m->jit_state == 2) {
+        at = (size_t)snprintf(out, size, "refused: %s%u of its %u loops compiled whole and its start %s", e.failed ? "the code could not be made; " : "",
+                              (unsigned)whole, (unsigned)loops, start ? "an entry (it would compile now)" : "hands back within four instructions");
+    } else {
+        const mg_dvm_jit_code *c = m->jit;
+        u32 entries = c ? c->nentries : 0, at_start = c && mg_dvm_jit_entry(c, 0) ? 1 : 0;
+        at = (size_t)snprintf(out, size, "compiled, entered at %u of its %u loops%s", (unsigned)(entries - at_start), (unsigned)loops,
+                              at_start ? " and at its start" : ", not at its start");
+    }
+    /* What it hands back, the opcodes most often in its code first. */
+    if (exits && at < size) {
+        at += (size_t)snprintf(out + at, size - at, "; %u instructions handed back:", (unsigned)exits);
+        for (k = 0; k < 5 && at + 40 < size; k++) {
+            u32 best = 0, op;
+            for (op = 1; op < 256; op++)
+                if (by_op[op] > by_op[best]) best = op;
+            if (!by_op[best]) break;
+            at += (size_t)snprintf(out + at, size - at, "%s %s x%u", k ? "," : "", mg_dvm_insn_name((u16)best), (unsigned)by_op[best]);
+            by_op[best] = 0;
+        }
+    }
+    free(e.b);
+    free(e.fx);
+    free(e.refs);
+    free(e.vals);
+    free(handback);
+    free(dear);
+    free(target);
+}
+
 #else
+
+bool mg_dvm_jit_holds(mg_addr pc)
+{
+    (void)pc;
+    return false;
+}
+
+void mg_dvm_jit_explain(mg_dvm_method *m, char *out, size_t size)
+{
+    (void)m;
+    snprintf(out, size, "no JIT for this processor");
+}
 
 void mg_dvm_jit_start(bool on, u32 threshold, bool trace)
 {

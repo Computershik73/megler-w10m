@@ -3527,6 +3527,40 @@ static int run_demos(void)
         CHECK(find_line("java: frames ", 0) >= 0 && find_line("java: frames ", 0) < meter);
         if (meter >= 0) say("  %s", line_at(meter));
     }
+    if (!getenv("MEGLER_CPU") || strcmp(getenv("MEGLER_CPU"), "off") != 0) {
+        /*
+         * The processor's profile (run/mg_cpu.c): at the first frame the startup's lines, its steps from the runtime's start to
+         * the first activity and the split of its time; at the end the whole run's, its shares of the process's time adding up
+         * to all of it, bytecode's among them (under qemu the stand-in's drawing takes most), and a line of what bytecode was
+         * sampled most. Each line whole: the log holds 1024 bytes a line. (Not with the profile turned off, MEGLER_CPU=off: the
+         * demos app run so to compare its times with the profile's.)
+         */
+        static const char *const parts[] = { "bytecode ", "runtime ", "collector ", "JIT ", "libraries ", "Megler ", "drawing ", "graphics ",
+                                             "Windows ", "no module ", "not seen ", "not sampled ", "other threads ", "profile " };
+        int start = find_line("cpu: startup: the first frame ", 0), whole = find_line("cpu: the whole run, ", 0);
+        const char *s = line_at(start), *w = line_at(whole);
+        double sum = 0, bytecode = 0;
+        size_t i;
+        CHECK(start >= 0 && strstr(s, "the runtime ") && strstr(s, "AppRunner.run ") && strstr(s, "onCreate ") && strstr(s, "the first activity ") &&
+              strstr(s, "classes linked") && strlen(s) < 1000);
+        CHECK(find_line("cpu: startup's time, the process ", 0) >= 0);
+        CHECK(whole >= 0);
+        for (i = 0; i < MG_COUNT(parts) && whole >= 0; i++) {
+            /* (Each top-level part as "<name><share>%", after the line's colon.) */
+            const char *at = strstr(strchr(w + 5, ':'), parts[i]);
+            /* (The name as a whole word: "JIT " not inside another.) */
+            while (at && at[-1] != ' ' && at[-1] != '(') at = strstr(at + 1, parts[i]);
+            double v = -1;
+            if (at && sscanf(at + strlen(parts[i]), "%lf%%", &v) == 1) sum += v;
+            else CHECK(!"a part of the whole run's line");
+            if (i == 0) bytecode = v;
+        }
+        say("  the whole run's parts add up to %.1f%% of the process's time, bytecode %.1f%%", sum, bytecode);
+        CHECK(sum > 90.0 && sum < 115.0 && bytecode > 0.5 && strlen(w) < 1000);
+        CHECK(find_line("cpu: bytecode, ", 0) >= 0);
+        if (start >= 0) say("  %s", s);
+        if (whole >= 0) say("  %s", w);
+    }
     say_app_lines("/DemoTest: ");
     return g_failed;
 }
@@ -4623,7 +4657,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-parcel",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "accessibility-actions", "canvas-draw-mesh", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */

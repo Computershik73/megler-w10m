@@ -220,11 +220,19 @@ else
   echo "  (not there: ${WEBVIEW_APK#$ROOT/}: tools/webview-fetch.sh $([ "$ABI" = armeabi-v7a ] || echo "$ABI ")fetches Android's System WebView)"
   rm -rf "$OUT/app/webview" "$OUT/lib/libwebviewchromium_plat_support.so"
 fi
+# The system's libc.so, a library of its own: Android 9's exports, each a stub to the core's function through the
+# library's GOT (tools/libc-so.py, tools/build-libc.sh). The loader maps it from this file and binds the app's imports
+# of the C library to it (ld/mg_ld.c, "the system's libc.so"); without the NDK it is a file that names it, as the others.
+if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
+  cmp -s "$LIBC" "$OUT/lib/libc.so" || cp "$LIBC" "$OUT/lib/libc.so"
+else
+  echo "  (no libc.so of the system's own: tools/build-libc.sh $ABI could not build it -- is the NDK there?)"
+fi
 # The system's libraries whose functions the core answers itself, each named in lib by a file that says so, as Android has
 # them as files in /system/lib: Facebook's SoLoader looks for an app library's system dependencies there before it loads
 # it, and Instagram stopped at "couldn't find DSO to load: libz.so". The names are the core's own list (mg_bionic.c,
 # mg_bionic_is_system_lib); a library of that name is loaded by its name, whatever its file holds. A file already there
-# (libcore's, the WebView's support above) is left as it is.
+# (libcore's, the WebView's support above, libc.so) is left as it is.
 SYSLIBS=0
 for name in $(sed -n '/^bool mg_bionic_is_system_lib/,/^}/p' "$ROOT/core/src/bionic/mg_bionic.c" | grep -o '"lib[^"]*\.so"' | tr -d '"'); do
   [ "$name" = libwebviewchromium_plat_support.so ] && continue

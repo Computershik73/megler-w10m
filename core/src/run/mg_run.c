@@ -21,6 +21,7 @@
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
 #include "mg_bluetooth.h"
+#include "mg_cpu.h"
 #include "mg_nfc.h"
 
 static megler_run_config g_config;
@@ -114,9 +115,14 @@ void mg_run_count_frame(void) { mg_atomic_add(&g_frames, 1); }
  * megler_storage_check would refuse a shell that went to it on being told. Whoever polls megler_running instead has to wait
  * for on_exit before reading what on_exit stores; that is the one moment this order leaves open.
  */
+/* A crash's report ends the run: nothing more of the core's is asked for then (the processor's profile's last lines). */
+static volatile i32 g_crashing;
+
 void mg_run_ended(int status, const char *reason)
 {
     if (mg_atomic_xchg(&g_ended, 1)) return;
+    /* The processor's profile's last window and the whole run's line (run/mg_cpu.c). */
+    if (!g_crashing) mg_cpu_end();
     /* What the app wrote into shared file mappings reaches the files (bionic/mg_libc_mem.c). */
     mg_mem_write_back();
     mg_atomic_xchg(&g_active, 0);
@@ -250,7 +256,11 @@ void mg_run_restart_asked(const char *activity)
 bool mg_run_restart_wanted(void) { return g_restart != 0; }
 
 static void on_guest_exit(int status) { mg_run_ended(status, NULL); }
-static void on_crash(const char *report) { mg_run_ended(-1, report); }
+static void on_crash(const char *report)
+{
+    mg_atomic_xchg(&g_crashing, 1);
+    mg_run_ended(-1, report);
+}
 
 /* ------------------------------------------------- the app's files
  *
@@ -927,6 +937,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_info("run: %s (%s) with the %s driver, %dx%d at %d dpi, turned %d degrees", info.package, info.label[0] ? info.label : "no label", g_driver->name,
             config->width, config->height, config->density_dpi, (config->rotation & 3) * 90);
     mg_bionic_hang_watch_start();
+    /* Where the process's time goes, every thread of it, always (run/mg_cpu.c; the flag no-cpu leaves it off). */
+    mg_cpu_start();
     if (mg_flag("trace-cpu")) mg_bionic_cpu_trace_start();
     if (mg_flag("trace-native-stacks")) mg_bionic_native_stacks_start();
     if (mg_flag("trace-profile")) mg_bionic_profile_start();

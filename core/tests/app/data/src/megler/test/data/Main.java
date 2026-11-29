@@ -2038,6 +2038,17 @@ public class Main extends Activity {
         });
         // The standard accessibility actions are Android's: each constant is there with its id (a bit action's flag, or
         // android.R.id's), as Discord Phoenix's table of them reads at its start, and a node keeps those it is given.
+        // Android 14's Canvas.drawMesh is there (issue #63: Cobo ended on a NoSuchMethodError): by reflection, past the SDK this
+        // app is built with; it draws nothing here and throws nothing.
+        step("canvas-draw-mesh", () -> {
+            Class<?> mesh = Class.forName("android.graphics.Mesh");
+            Class<?> mode = Class.forName("android.graphics.BlendMode");
+            java.lang.reflect.Method m = android.graphics.Canvas.class.getMethod("drawMesh", mesh, mode, android.graphics.Paint.class);
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888);
+            m.invoke(new android.graphics.Canvas(b), null, null, new android.graphics.Paint());
+            detail = "drawMesh " + m;
+            return true;
+        });
         step("accessibility-actions", () -> {
             // (By name: the newer ones are past the SDK this app is built with, as an app built for Android 14 reads them.)
             String[] names = { "ACTION_CLICK", "ACTION_SHOW_ON_SCREEN", "ACTION_SCROLL_UP", "ACTION_PRESS_AND_HOLD",

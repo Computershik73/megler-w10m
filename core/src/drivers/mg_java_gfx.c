@@ -172,14 +172,16 @@ static megler_gfx_host G;
 /*
  * The time spent in the shell's drawing, summed for each thread: GFX(statement) runs a statement that calls G and adds what
  * it took, by the clock. Two readings of the clock a call; the Java driver's frame meter reads the main thread's sum
- * (mg_java_gfx_host_ns).
+ * (mg_java_gfx_host_ns). And the thread says it draws meanwhile, for the processor's profile (mg_dvm_drawing_begins).
  */
 static MG_THREAD_LOCAL u64 t_host_ns;
 #define GFX(statement)                                    \
     do {                                                  \
+        const int gfx_was_ = mg_dvm_drawing_begins();     \
         u64 gfx_started_ = mg_time_monotonic_ns();        \
         statement;                                        \
         t_host_ns += mg_time_monotonic_ns() - gfx_started_; \
+        mg_dvm_drawing_ends(gfx_was_);                    \
     } while (0)
 static struct {
     void (*fn)(void *user, const void *pixels, int width, int height, int stride);

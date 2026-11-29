@@ -387,4 +387,9 @@ threshold by calls (`BufferedInputStream.read` at 491 of 1000, `View.drawFromPar
 930). A call now counts four jumps back (`DVM_JIT_CALL_WEIGHT`): such a method is compiled after 250 calls, a loop as
 before.
 
-Next: what the phone's logs say is handed back most.
+Next: what the phone's logs say is handed back most. The processor's profile (docs/PERFORMANCE.md) says it: every 20 s
+the share of bytecode's time interpreted and compiled, the methods sampled most each way, and for those interpreted most
+why (`mg_dvm_jit_explain`: not hot yet, refused, compiled but entered at none of the loops it runs, and the instructions it
+hands back by opcode, from a walk of its bytecode as the JIT would compile it now); the JIT counts its compiles and their
+time in its census (`compiles`, `compile_ns`, `compile_longest_ns`; and `take_ns`, the caches'), and a thread compiling
+or taking code from the caches says so (DVM_DOING_JIT).

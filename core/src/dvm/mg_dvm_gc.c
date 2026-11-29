@@ -2223,7 +2223,18 @@ static void hurry(void)
     }
 }
 
+static bool gc_here(const char *reason, mg_dvm_gc_result *out);
+
+/* (The collector's work on a thread of the runtime's, for the processor's profile: its own threads are known by their names.) */
 bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
+{
+    const u8 was = mg_dvm_doing_self(DVM_DOING_GC);
+    const bool ok = gc_here(reason, out);
+    mg_dvm_done_self(was);
+    return ok;
+}
+
+static bool gc_here(const char *reason, mg_dvm_gc_result *out)
 {
     mg_dvm_gc_result r;
     bool ok;

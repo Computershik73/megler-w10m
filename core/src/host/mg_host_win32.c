@@ -839,9 +839,26 @@ struct mg_thread {
     /* Its TEB, taken as it started: what x18 is in every function of its (x18_check). 0 for one the layer did not see start. */
     DWORD64 teb;
 #endif
+    /*
+     * For the processor's profile (mg_thread_each): its name, its place in the list of the threads mg_thread_start started,
+     * how deep it is in the layer's waits now (written by the thread alone, read by the profile as it is), and the profile's
+     * word.
+     */
+    char name[24];
+    mg_thread *list_prev, *list_next;
+    bool listed;
+    volatile LONG waits;
+    void *volatile note;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
+
+/* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
+#define WAIT_BEGIN()                   \
+    mg_thread *const waiter_ = t_current; \
+    if (waiter_) waiter_->waits++
+#define WAIT_END()                     \
+    if (waiter_) waiter_->waits--
 
 /* A handle of the calling thread's own: GetCurrentThread's means "the caller" to whoever uses it. */
 static HANDLE own_handle(void)
@@ -884,6 +901,54 @@ void mg_thread_set_end_hook(void (*fn)(void)) { g_end_hook = fn; }
 static volatile LONG g_live_threads;
 u32 mg_thread_live_count(void) { return (u32)g_live_threads; }
 
+/*
+ * The threads mg_thread_start started that run now, for the processor's profile (mg_thread_each): each joins the list as it
+ * starts and leaves it as it ends, before anyone may free it (mg_thread_join returns after that). A shared hold while the
+ * profile goes through them; a thread that starts or ends meanwhile waits.
+ */
+static SRWLOCK g_list_lock = SRWLOCK_INIT;
+static mg_thread *g_list;
+static void (*volatile g_leave_hook)(mg_thread *t);
+
+void mg_thread_set_leave_hook(void (*fn)(mg_thread *t)) { g_leave_hook = fn; }
+
+static void list_join(mg_thread *t)
+{
+    AcquireSRWLockExclusive(&g_list_lock);
+    t->list_prev = NULL;
+    t->list_next = g_list;
+    if (g_list) g_list->list_prev = t;
+    g_list = t;
+    t->listed = true;
+    ReleaseSRWLockExclusive(&g_list_lock);
+}
+
+/* On the thread itself, as it ends: its last time counted (the leave hook), then off the list. */
+static void list_leave(mg_thread *t)
+{
+    void (*hook)(mg_thread *) = g_leave_hook;
+    if (!t || !t->listed) return;
+    if (hook) hook(t);
+    AcquireSRWLockExclusive(&g_list_lock);
+    if (t->list_prev) t->list_prev->list_next = t->list_next;
+    else g_list = t->list_next;
+    if (t->list_next) t->list_next->list_prev = t->list_prev;
+    t->listed = false;
+    ReleaseSRWLockExclusive(&g_list_lock);
+}
+
+void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
+{
+    mg_thread *t;
+    AcquireSRWLockShared(&g_list_lock);
+    for (t = g_list; t; t = t->list_next) fn(t, user);
+    ReleaseSRWLockShared(&g_list_lock);
+}
+
+const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
+bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
+
 static DWORD WINAPI thread_main(LPVOID p)
 {
     mg_thread *t = (mg_thread *)p;
@@ -894,8 +959,10 @@ static DWORD WINAPI thread_main(LPVOID p)
     t->teb = (DWORD64)(DWORD_PTR)NtCurrentTeb();
 #endif
     t_current = t;
+    list_join(t);
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
+    list_leave(t);
     close_own_handle(t);
     InterlockedDecrement(&g_live_threads);
     return 0;
@@ -1071,6 +1138,40 @@ u64 mg_process_cpu_ns(void)
     FILETIME created, ended, kernel, user;
     if (!GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)) return 0;
     return (filetime_100ns(&kernel) + filetime_100ns(&user)) * 100ull;
+}
+
+/* (Found by name: the app partition's headers may leave it out; kernel32 has it on every Windows 10.) */
+typedef BOOL(WINAPI *thread_cycles_fn)(HANDLE, PULONG64);
+static thread_cycles_fn g_thread_cycles;
+static volatile LONG g_thread_cycles_asked;
+
+u64 mg_thread_cycles(mg_thread *t)
+{
+    ULONG64 cycles = 0;
+    HANDLE h;
+    BOOL ok;
+    if (!InterlockedCompareExchange(&g_thread_cycles_asked, 1, 0)) {
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        g_thread_cycles = kernel ? (thread_cycles_fn)(void *)GetProcAddress(kernel, "QueryThreadCycleTime") : NULL;
+        InterlockedExchange(&g_thread_cycles_asked, 2);
+    }
+    while (g_thread_cycles_asked != 2) SwitchToThread();
+    if (!g_thread_cycles) return mg_thread_cpu_ns(t);
+    h = t ? self_take(t) : GetCurrentThread();
+    ok = h && g_thread_cycles(h, &cycles);
+    if (t && h) self_give(t);
+    return ok ? (u64)cycles : 0;
+}
+
+bool mg_thread_cpu_parts(mg_thread *t, u64 *user_ns, u64 *kernel_ns)
+{
+    FILETIME created, ended, kernel, user;
+    HANDLE h = t ? self_take(t) : GetCurrentThread();
+    BOOL ok = h && GetThreadTimes(h, &created, &ended, &kernel, &user);
+    if (t && h) self_give(t);
+    *user_ns = ok ? filetime_100ns(&user) * 100ull : 0;
+    *kernel_ns = ok ? filetime_100ns(&kernel) * 100ull : 0;
+    return ok != 0;
 }
 
 /* -------------------------------------------- x18 of a stopped thread, Windows ARM64 */
@@ -1775,6 +1876,11 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         while (tries > most && InterlockedCompareExchange(&g_stop_most, tries, most) != most) most = g_stop_most;
     }
     self_give(t);
+    /* (Where Windows was asked where it stopped the thread, and said: stopped_context on x64 and ARM64.) */
+    out->kernel = -1;
+#if (defined(_M_X64) || defined(_M_ARM64)) && ASK_WHERE_STOPPED
+    if ((ctx.ContextFlags & CONTEXT_EXCEPTION_REPORTING) || g_ctx_reports) out->kernel = stopped_in_kernel(&ctx) ? 1 : 0;
+#endif
 #if defined(_M_ARM)
     out->sp = ctx.Sp;
     out->pc = ctx.Pc;
@@ -1866,7 +1972,7 @@ int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *words, int max_
 mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const char *name)
 {
     mg_thread *t = (mg_thread *)mg_alloc(sizeof(*t));
-    (void)name;
+    if (name) mg_strlcpy(t->name, name, sizeof(t->name));
     t->fn = fn;
     t->arg = arg;
     t->h = CreateThread(NULL, stack_size, thread_main, t, stack_size ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0, NULL);
@@ -1879,7 +1985,9 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 
 void mg_thread_join(mg_thread *t)
 {
+    WAIT_BEGIN();
     WaitForSingleObjectEx(t->h, INFINITE, FALSE);
+    WAIT_END();
     CloseHandle(t->h);
     free(t);
 }
@@ -1894,7 +2002,10 @@ void mg_thread_detach(mg_thread *t)
 void mg_thread_exit(void)
 {
     if (g_end_hook) g_end_hook();
-    if (t_current) close_own_handle(t_current);
+    if (t_current) {
+        list_leave(t_current);
+        close_own_handle(t_current);
+    }
     ExitThread(0);
 }
 u32 mg_thread_self_id(void) { return GetCurrentThreadId(); }
@@ -1924,8 +2035,10 @@ void mg_sleep_ns(u64 ns)
 {
     static volatile LONG asked;
     DWORD ms = (DWORD)((ns + 999999ull) / 1000000ull);
+    WAIT_BEGIN();
     if (!asked && InterlockedExchange(&asked, 1) == 0) finer_timer();
     Sleep(ms);
+    WAIT_END();
 }
 
 int mg_cpu_count(void)
@@ -1941,17 +2054,37 @@ bool mg_cpu_arm_divide(void) { return IsProcessorFeaturePresent(PF_ARM_DIVIDE_IN
 #endif
 
 void mg_lock_init(mg_lock *l) { InitializeSRWLock((PSRWLOCK)&l->srw); }
-void mg_lock_acquire(mg_lock *l) { AcquireSRWLockExclusive((PSRWLOCK)&l->srw); }
+
+/* (A lock another thread holds is a wait, mg_thread_waiting: tried first, as AcquireSRWLockExclusive itself does at once.) */
+void mg_lock_acquire(mg_lock *l)
+{
+    if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) {
+        WAIT_BEGIN();
+        AcquireSRWLockExclusive((PSRWLOCK)&l->srw);
+        WAIT_END();
+    }
+}
+
 bool mg_lock_try(mg_lock *l) { return TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw) != 0; }
 void mg_lock_release(mg_lock *l) { ReleaseSRWLockExclusive((PSRWLOCK)&l->srw); }
 void mg_cond_init(mg_cond *c) { InitializeConditionVariable((PCONDITION_VARIABLE)&c->cv); }
-void mg_cond_wait(mg_cond *c, mg_lock *l) { SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, INFINITE, 0); }
+
+void mg_cond_wait(mg_cond *c, mg_lock *l)
+{
+    WAIT_BEGIN();
+    SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, INFINITE, 0);
+    WAIT_END();
+}
 
 bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
 {
     u64 ms = (ns + 999999ull) / 1000000ull;
+    BOOL woken;
+    WAIT_BEGIN();
     if (ms >= 0xFFFFFFFEull) ms = 0xFFFFFFFEull;
-    return SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, (DWORD)ms, 0) != 0;
+    woken = SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, (DWORD)ms, 0);
+    WAIT_END();
+    return woken != 0;
 }
 
 void mg_cond_signal(mg_cond *c) { WakeConditionVariable((PCONDITION_VARIABLE)&c->cv); }
@@ -1966,8 +2099,12 @@ i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return (i64)Interl
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     u64 ms = (timeout_ns + 999999ull) / 1000000ull;
+    BOOL woken;
+    WAIT_BEGIN();
     if (ms >= 0xFFFFFFFEull) ms = 0xFFFFFFFEull;
-    if (WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), timeout_ns ? (DWORD)ms : INFINITE)) return true;
+    woken = WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), timeout_ns ? (DWORD)ms : INFINITE);
+    WAIT_END();
+    if (woken) return true;
     return GetLastError() != ERROR_TIMEOUT;
 }
 

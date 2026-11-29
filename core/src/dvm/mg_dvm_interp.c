@@ -568,7 +568,18 @@ static inline void native_time(mg_dvm_thread *t, mg_dvm_native_info *m, u64 star
     m->meter_avg = m->meter_calls <= 1 ? (u32)d : (u32)(((u64)m->meter_avg * 7 + d) / 8);
 }
 
+static bool invoke_native_call(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, const mg_dvm_reg *argv, const mg_jvalue *cparams, mg_jvalue *result);
+
+/* (The call's own work is JNI's and the method's the native's, for the processor's profile: put back as it returns.) */
 static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, const mg_dvm_reg *argv, const mg_jvalue *cparams, mg_jvalue *result)
+{
+    const u8 was = mg_dvm_doing(t, DVM_DOING_JNI);
+    const bool ok = invoke_native_call(t, m, self, argv, cparams, result);
+    mg_dvm_doing(t, was);
+    return ok;
+}
+
+static bool invoke_native_call(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, const mg_dvm_reg *argv, const mg_jvalue *cparams, mg_jvalue *result)
 {
     mg_dvm_frame *f;
     mg_dvm_native_info *nat = m->nat;
@@ -641,6 +652,7 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     t->native_params = params;
     t->native_shorty = m->shorty;
     u32 outer_locals = t->jni_local_at;
+    t->doing = DVM_DOING_NATIVE;
     if (nat->native) {
         mg_jcall c;
         memset(&c, 0, sizeof(c));
@@ -694,6 +706,7 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     } else {
         mg_dvm_throw("java/lang/UnsatisfiedLinkError", "%s.%s%s is in a library, and the way to it is gone", m->cls->name, m->name, m->sig);
     }
+    t->doing = DVM_DOING_JNI;
     t->native_target = outer_target;
     t->native_params = outer_params;
     t->native_shorty = outer_shorty;
@@ -1657,10 +1670,13 @@ enum { DVM_THREW, DVM_RETURNED, DVM_SWITCH };
 /* Runs from frame `f` until the frame entered from C returns or throws, in whichever loop is wanted, crossing over when that changes. */
 static bool interpret(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
 {
+    /* (Bytecode interpreted from here, for the processor's profile; what the thread did before put back after.) */
+    const u8 was = mg_dvm_doing(t, DVM_DOING_INTERP);
     for (;;) {
         int r = g_dvm.slow ? mg_dvm_interpret_watched(t, f, ret) : mg_dvm_interpret(t, f, ret);
         if (r != DVM_SWITCH) {
             t->running = t->top ? t->top->m : NULL;
+            mg_dvm_doing(t, was);
             return r == DVM_RETURNED;
         }
         f = t->top;
@@ -1676,7 +1692,18 @@ static bool interpret(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
  * yet: instructions watched, the host's stack too low for another loop (deep recursion through compiled code goes on
  * interpreted, without one), a kind compiled code does not ask for.
  */
+static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res);
+
+/* (The general way of a call is the runtime's work, for the processor's profile, until the callee runs: its own says so.) */
 int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
+{
+    const u8 was = mg_dvm_doing(t, DVM_DOING_CALL);
+    const int r = jit_invoke(t, f, pc, res);
+    mg_dvm_doing(t, was);
+    return r;
+}
+
+static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
 {
     mg_dvm_method *m = f->m, *ref, *target;
     mg_dvm_dex *dex = m->cls->dex;

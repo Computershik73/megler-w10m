@@ -240,6 +240,7 @@ public final class AppRunner {
         // below hears of it, it is attached), and its onCreate called by the one that is the process's then: the app may
         // have put its own in ActivityThread.mInstrumentation meanwhile, as TikTok Lite's "mini" app does while it is attached.
         Application app;
+        Native.startStep(1);
         sMakingApplication = true;
         try {
             app = android.app.ActivityThread.meglerInstrumentation().newApplication(classLoader(), appCls != null ? appCls : Application.class.getName(), base);
@@ -259,7 +260,10 @@ public final class AppRunner {
         Pickers.install();
         Looper.setInputSink(AppRunner::deliver);
         applyInsets();
+        // (The steps of the start, for the processor's profile's startup line: Native.startStep.)
+        Native.startStep(2);
         android.app.ActivityThread.meglerInstrumentation().callApplicationOnCreate(app);
+        Native.startStep(3);
         Syncs.started();
         Installs.sweep(app);
         // (the AID groups of its HostApduServices registered with the phone, as Android's NFC service registers an installed
@@ -484,6 +488,8 @@ public final class AppRunner {
      */
     static Activity launch(String cls, Intent intent, Activity caller, int request, Manifest.Component info, Bundle state, String referrer) throws Exception {
         android.util.Log.d("Megler", "launch " + cls);
+        // (The first activity launched, for the processor's profile's startup line: said once.)
+        if (sLaunched == 0) Native.startStep(4);
         Activity prev = top();
         Activity a = make(cls, intent, caller, request, info);
         sLaunched++;

@@ -268,11 +268,37 @@ static void add_entry(mg_addr bias, const char *name, const ElfW(Dyn) *dyn)
     rtld_db_dlactivity();
 }
 
+/*
+ * The system's libc.so where it is a library of its own (ld/mg_ld.c, "the system's libc.so"): it takes the place the image
+ * had under its name, right after the executable, as Android lists it -- in place, where the list was made before it
+ * loaded (its name and dynamic section written first, its address last).
+ */
+static g_link_map *g_libc_entry;
+
 static void add_lib(mg_lib *lib)
 {
     if (lib->debug_listed || !lib->dyn || !lib->relocated) return;
     lib->debug_listed = true;
+    if (mg_ld_is_system_libc(lib) && g_libc_entry) {
+        g_debug.r_state = 1;           /* RT_ADD */
+        rtld_db_dlactivity();
+        g_libc_entry->l_name = mg_ld_lib_path(lib);
+        g_libc_entry->l_ld = lib->dyn;
+        g_libc_entry->l_addr = (mg_addr)lib->base;
+        g_debug.r_state = 0;           /* RT_CONSISTENT */
+        rtld_db_dlactivity();
+        return;
+    }
     add_entry((mg_addr)lib->base, mg_fs_lib_path(lib->name, lib->runtime), lib->dyn);
+}
+
+/* The system's libc.so where it is loaded and linked, without loading it: NULL for none. */
+static mg_lib *loaded_libc(void)
+{
+    mg_lib *lib;
+    for (lib = mg_ld_first_lib(); lib; lib = lib->next)
+        if (mg_ld_is_system_libc(lib) && lib->relocated) return lib;
+    return NULL;
 }
 
 static void make(void)
@@ -292,7 +318,12 @@ static void make(void)
     if (make_image(&g_system, false, "libc.so", &syms)) {
         for (i = 0; i < MG_COUNT(k_system_libs); i++) {
             g_system_path[i] = mg_fs_lib_path(k_system_libs[i], true);
+            if (!strcmp(k_system_libs[i], "libc.so") && loaded_libc()) {
+                add_lib(loaded_libc());
+                continue;
+            }
             add_entry((mg_addr)g_system.base, g_system_path[i], g_system.dyn);
+            if (!strcmp(k_system_libs[i], "libc.so")) g_libc_entry = g_tail;
         }
         mg_info("ld: the system's libraries are an image of %u symbols, %u KB, listed for the code that reads the linker's list (r_debug)",
                 (unsigned)syms.n, (unsigned)(g_system.size >> 10));
@@ -374,13 +405,21 @@ const void *mg_ld_r_debug(void)
  */
 int mg_ld_iterate_all(mg_ld_phdr_cb cb, void *user)
 {
+    mg_lib *libc, *lib;
     size_t i;
     int r = 0;
     ensure();
+    libc = loaded_libc();
     if (g_exe.base) r = cb((mg_addr)g_exe.base, G_EXE_NAME, g_exe.phdr, (unsigned)g_exe.phnum, user);
-    for (i = 0; !r && g_system.base && i < MG_COUNT(k_system_libs); i++)
-        if (g_system_path[i]) r = cb((mg_addr)g_system.base, g_system_path[i], g_system.phdr, (unsigned)g_system.phnum, user);
-    return r ? r : mg_ld_iterate(cb, user);
+    for (i = 0; !r && g_system.base && i < MG_COUNT(k_system_libs); i++) {
+        /* (libc.so, where it is a library of its own, in the image's place: ld/mg_ld.c, "the system's libc.so".) */
+        if (libc && !strcmp(k_system_libs[i], "libc.so")) r = cb((mg_addr)libc->base, mg_ld_lib_path(libc), libc->phdr, (unsigned)libc->phnum, user);
+        else if (g_system_path[i]) r = cb((mg_addr)g_system.base, g_system_path[i], g_system.phdr, (unsigned)g_system.phnum, user);
+    }
+    /* Then the libraries loaded, the runtime's by their paths as Android names them, libc.so not again. */
+    for (lib = mg_ld_first_lib(); !r && lib; lib = lib->next)
+        if (lib != libc) r = cb((mg_addr)lib->base, mg_ld_lib_path(lib), lib->phdr, (unsigned)lib->phnum, user);
+    return r;
 }
 
 /*
