@@ -366,8 +366,11 @@ and `Hashtable.put` interpreted for good for one of those on a path no turn took
 **A frame's compiled start from C.** A method called from C -- `mg_dvm_invoke` (JNI's Call*Method, reflection, the
 runtime's own calls), and compiled code's general call of a method with handlers, which runs it in an interpreter loop
 of its own so that its handlers are the interpreter's -- began interpreted at pc 0 and went into its code only at its
-first jump back: without a loop, never. The plain loop now tries a fresh entry frame's compiled start first, as a call
-made in the loop does (`JIT_BACK(0)`); what the code hands back with an exception pending is the loop's to catch. perf
+first jump back: without a loop, never; and such a call counted for nothing toward compiling it, so that a method called
+only from C (StringFactory's, for every `new String` on libcore) was never compiled. The plain loop now tries a fresh
+entry frame's compiled start first, and counts the call, as a call made in the loop does (`JIT_BACK(0)`); what the code
+hands back with an exception pending is the loop's to catch. (`mg_dvm_jit_invoke` goes into a callee's code itself only
+where it has some, so that each call is counted once.) perf
 found `Choreographer.doFrame` (every frame of every app, 6.8 to 10.5% of Temple Run's bytecode while it played),
 `ConcurrentHashMap.get`, `HashMap.hash`, `DirectByteBuffer.get` so. `t.Jit.minusOne` called from C runs no instruction
 interpreted; `t.Jit.callsHandled`'s two hundred calls of a method with a handler from a compiled loop interpret fewer
