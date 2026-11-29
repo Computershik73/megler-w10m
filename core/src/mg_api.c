@@ -173,6 +173,12 @@ static void probe_fork(void)
     free(out);
 }
 
+static void MG_HOSTCB probe_fork_thread(void *arg)
+{
+    (void)arg;
+    probe_fork();
+}
+
 bool megler_init(const megler_config *config)
 {
     copy_dir(g_data_dir, sizeof(g_data_dir), config->data_dir);
@@ -190,7 +196,14 @@ bool megler_init(const megler_config *config)
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
     if (!mg_core_init()) return false;
-    if (mg_flag("fork-probe")) probe_fork();
+    /*
+     * On a thread of its own: in Megler's packaged process the probe's copies took the core's start past the time Windows
+     * gives an app's first window, and Windows ended the app as hung (0.1.0.828 on this PC). Its report comes when it is done.
+     */
+    if (mg_flag("fork-probe")) {
+        mg_thread *t = mg_thread_start(probe_fork_thread, NULL, 256 * 1024, "fork probe");
+        if (t) mg_thread_detach(t);
+    }
     return true;
 }
 
