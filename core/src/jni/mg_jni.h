@@ -145,6 +145,13 @@ mg_jvalue mg_jni_call_native(void *fn, mg_jobj *self_or_class, const char *sig, 
 /* The same under a guard: a fault in the native code beyond the layer's repair ends the call (*faulted true, the value 0)
    instead of the app (mg_jni.c). */
 mg_jvalue mg_jni_call_native_guarded(void *fn, mg_jobj *self_or_class, const char *sig, const mg_jvalue *args, bool *faulted);
+/*
+ * exit, _exit or exit_group made under such a guard ends that call as a fault does, not the app (mg_jni.c): the buffer
+ * to go back to, the thread marked; NULL where there is none. And whether the calling thread's last guarded call was
+ * ended so, with its status (the mark cleared).
+ */
+mg_addr *mg_jni_exit_guard(int status, const char *how);
+bool mg_jni_guard_exited(int *status);
 
 #ifdef __cplusplus
 }

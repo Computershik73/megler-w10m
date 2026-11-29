@@ -109,6 +109,12 @@ void mg_ld_interpose(const char *name, void *fn);
 mg_lib *mg_ld_load(const char *name);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
+/*
+ * dlopen's RTLD_GLOBAL, before the library's constructors run: it and those of its closure that loaded with it (none of
+ * whose constructors has run) join the global group, where every later import of a library of their kind is looked up
+ * first, as bionic does.
+ */
+void mg_ld_make_global(mg_lib *lib);
 
 mg_lib *mg_ld_find_lib(const char *name);
 /* A symbol exported by `lib`, or (lib == NULL) by any loaded library in load order; then the shims. */
@@ -147,6 +153,11 @@ bool mg_ld_system_symbol_at(const void *addr, const char **lib_path, const char 
 /* dl_iterate_phdr: load bias, name, program headers and their count; a non-zero return stops the walk. */
 typedef int (*mg_ld_phdr_cb)(mg_addr bias, const char *name, const void *phdr, unsigned phnum, void *user);
 int mg_ld_iterate(mg_ld_phdr_cb cb, void *user);
+/*
+ * The same as bionic's dl_iterate_phdr walks the process: the executable (app_process) and the system's libraries
+ * (/system/lib/libc.so and the others, the one image of the shims: mg_ld_debug.c) first, then the loaded libraries.
+ */
+int mg_ld_iterate_all(mg_ld_phdr_cb cb, void *user);
 /* __gnu_Unwind_Find_exidx / dl_unwind_find_exidx: the unwind index of the library holding `pc`. */
 const void *mg_ld_find_exidx(mg_addr pc, int *count);
 /*

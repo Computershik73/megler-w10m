@@ -910,6 +910,24 @@ static int map_order(const void *a, const void *b)
     return x->lo < y->lo ? -1 : x->lo > y->lo;
 }
 
+/* The runtime's memory listed as a system library's (mg_fs_maps_add_system): made at the runtime's start, never taken out. */
+typedef struct maps_system {
+    mg_addr lo, hi;
+    const char *name;
+} maps_system;
+static maps_system g_maps_system[4];
+static volatile i32 g_nmaps_system;
+
+void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name)
+{
+    i32 n = g_nmaps_system;
+    if (n >= (i32)MG_COUNT(g_maps_system) || !lo || hi <= lo) return;
+    g_maps_system[n].lo = (mg_addr)MG_ALIGN_DOWN((mg_addr)lo, MG_PAGE);
+    g_maps_system[n].hi = (mg_addr)MG_ALIGN_UP((mg_addr)hi, MG_PAGE);
+    g_maps_system[n].name = name;
+    mg_atomic_xchg(&g_nmaps_system, n + 1);
+}
+
 /* The mappings of files there are, in the order of their addresses (see map_entry). */
 static void maps_collect(map_list *l)
 {
@@ -935,6 +953,23 @@ static void maps_collect(map_list *l)
         files[i].path = NULL;
     }
     mg_mmap_files_free(files, n);
+    /*
+     * The runtime's memory Android has in a library of its own: the JNI function table, which is libart.so's on Android
+     * (art::gJniNativeInterface, in its RELRO, r--p), each thread's JNIEnv pointing to it. Discord Phoenix's runtime finds
+     * the table's page in maps to make it writable and patch it, and with no line there said "JNI table patch failed:
+     * 0x1119000 is not in any mapping" (0.1.0.758). The page is the core's own (mprotect leaves it as it is and says it
+     * did, bionic/mg_libc_mem.c), at an offset into the file past its ELF header's page, as a RELRO is.
+     */
+    for (i = 0; i < (u32)g_nmaps_system; i++) {
+        const maps_system *m = &g_maps_system[i];
+        u32 k;
+        bool overlaps = false;
+        char *path;
+        for (k = 0; k < l->n && !overlaps; k++) overlaps = l->e[k].lo < (u64)m->hi && (u64)m->lo < l->e[k].hi;
+        if (overlaps) continue;
+        path = mg_fs_lib_path(m->name, true);
+        map_add(l, (u64)m->lo, (u64)m->hi, "r--p", 0x400000u + ((u64)m->lo & 0xff000u), path_hash(path), path);
+    }
     if (l->n > 1) qsort(l->e, l->n, sizeof(*l->e), map_order);
 }
 

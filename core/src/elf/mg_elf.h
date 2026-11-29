@@ -129,6 +129,8 @@ typedef struct {
 #define DT_RELRSZ 35
 #define DT_RELR 36
 #define DT_GNU_HASH 0x6ffffef5
+#define DT_FLAGS_1 0x6ffffffb
+#define DF_1_GLOBAL 0x2
 #define DT_ANDROID_REL 0x6000000f
 #define DT_ANDROID_RELSZ 0x60000010
 #define DT_ANDROID_RELA 0x60000011

@@ -71,6 +71,7 @@ static void run_exit_fns(void)
 #define MAX_PROCESS_SCOPES 64
 static volatile i32 g_process_pid[MAX_PROCESS_SCOPES];
 void (*mg_process_exit_hook)(int ld_scope, int status);
+void (*mg_guarded_exit_hook)(int status, const char *how);
 
 void mg_bionic_set_process(int ld_scope, int pid)
 {
@@ -132,6 +133,7 @@ volatile i32 mg_guest_exit_now;
 static void g_exit(int status)
 {
     process_exit(status, "exit");
+    if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, "exit");
     mg_info("guest: exit(%d)", status);
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
     if (mg_guest_exit_stays) {
@@ -146,13 +148,18 @@ static void g_exit(int status)
     exit(status);
 }
 
-static void g__exit(int status)
+/* _exit, and exit_group by number (`how`): the process's end, its exit handlers not run. */
+static void exit_now(int status, const char *how)
 {
-    process_exit(status, "_exit");
-    mg_info("guest: _exit(%d)", status);
+    process_exit(status, how);
+    /* Code run under a guard -- a service's native method, DroidGuard's -- ends that call instead (mg_guarded_exit_hook). */
+    if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, how);
+    mg_info("guest: %s(%d)", how, status);
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
     _Exit(status);
 }
+
+static void g__exit(int status) { exit_now(status, "_exit"); }
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -867,7 +874,6 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*madvise_fn)(void *, size_t, int);
     typedef int (*mincore_fn)(void *, size_t, void *);
     typedef int (*epoll_pwait_fn)(int, void *, int, int, const void *);
-    typedef void (*exit_fn)(int);
     typedef int (*fallocate_fn)(int, i64, i64);
     typedef int (*eventfd_fn)(unsigned, int);
     typedef int (*inotify_init1_fn)(int);
@@ -1042,7 +1048,10 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 219: return ((mincore_fn)mg_bionic_find("mincore"))((void *)(mg_addr)a, (size_t)b, (void *)(mg_addr)c);     /* mincore */
     case 346: return ((epoll_pwait_fn)mg_bionic_find("epoll_pwait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d, (const void *)(mg_addr)e);  /* epoll_pwait */
     case 55: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, (int)b, (uintptr_t)c);                                /* fcntl */
-    case 248: ((exit_fn)mg_bionic_find("_exit"))((int)a); return 0;                                                    /* exit_group */
+    case 248:                                                                                                          /* exit_group */
+        t_syscall_site = 0;            /* (out of the call for good: a guarded call ended so goes on from its setjmp) */
+        exit_now((int)a, "exit_group");
+        return 0;
     case 352: {                                                                                     /* fallocate */
         int r;
         if (b != 0) {

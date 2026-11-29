@@ -388,7 +388,15 @@ header and program headers read, `PT_DYNAMIC`'s distance from the first
 and `DT_DEBUG` there. So `/system/bin/app_process32` (and `/proc/self/exe`,
 followed) is a file of its own whose bytes are the image's (`-rwxr-xr-x`,
 `bionic/mg_libc_io.c`, `synthetic`), and maps lists it, `r-xp` at offset 0,
-where the image is; `t_exe_file_walk` finds the list so.
+where the image is; `t_exe_file_walk` finds the list so. `dl_iterate_phdr` walks
+the process as bionic's does: the executable first, then the system's libraries
+(the one image, under each path), then every library loaded. It walked the app's
+alone, and ByteDance's xDL, which opens `libc.so` so -- the entry whose name ends
+in `libc.so`, its `PT_DYNAMIC`, hash table and symbols -- found none: shadowhook's
+init (Discord Phoenix's) failed with `SHADOWHOOK_ERRNO_INIT_SAFE` ("init-errno:
+11") looking for `pthread_getspecific`, `pthread_setspecific`,
+`pthread_mutex_lock`, `pthread_mutex_unlock` and `abort` (its `sh_safe_init`;
+`t_iterate_phdr_libc`).
 
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
@@ -500,6 +508,23 @@ handler answered meanwhile. And `ui-probe-breakpoints` now tries each of the
 context's eight slots alone and says which stop a thread: the loader takes six
 to be there.
 
+**Breakpoints that do not stop.** The kernel takes the registers from any
+context and reads them back as given, whatever the processor does with them. So
+the first time such a library loads, the host tries each of the six slots alone
+on the calling thread (`bp_check` in `host/mg_host_win32.c`: a function of its
+own given a breakpoint in that slot through an exception's context, called) and
+says in the log which stop it ("host: a hardware breakpoint stops a thread here
+... in slots 0 1 2 3 4 5" or "does not stop"); the loader gives sites only the
+slots from the first that do (the list fills them in order). On a Lumia 930
+(Snapdragon 800, 0.1.0.758) DroidGuard's one `svc`, in the first slot, went to
+Windows' dispatcher instead, which answered its `exit_group` and cleared `r1` to
+`r3` and `r12` as Windows' system calls do. Where no slot stops, the sites that
+would take one -- the system calls, the reads whose value goes elsewhere -- are
+patched as in any other library, which the core answers, and what needs none
+stays as the file has it: the reads answered at their use and the PLT. A library
+that sums the patched bytes then ends itself as before; one that sums only what
+is left gets past.
+
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an
 exception made holds whatever was on the stack there, and `NtContinue` sets
@@ -575,6 +600,23 @@ native library leaves behind when it is cut short stays: its own locks and its
 globals. A thread a native library started itself has no guard, and a fault on
 it still ends the app.
 
+The same for the process's end such code asks for: `exit`, `_exit`, or
+`exit_group` by number (an svc's trap, an svc at its hardware breakpoint, libc's
+`syscall`, a Go library's led-out call) under a guard ends that call, not the app
+(`mg_jni_exit_guard`): the thread goes back to the guard's `setjmp` -- from a fault's
+handler by resuming its context at the stub `longjmp`, as a contained fault does --
+and the call ends with a `RuntimeException` that says the code ended its process,
+with its status. DroidGuard's VM ends its process so when it decides to: `mov r0,
+#248; blx` its `syscall()` stub, with data after the call. On Android that ends
+`com.google.android.gms.unstable` alone, and the app it served is told its service
+died; here it ended the app (and every service hosted with it). Only from the
+guarded call's own native code: where Java has been called again under the guard
+(the runtime's top frame is another than as the call began), a jump back would
+leave its frames behind, and the exit is made as before. An isolated process of
+the app's (a pid of its own) ends alone as before (`process_exit`), and code
+under no guard still ends the app. `test_droidguard_syscall` ends a guarded call
+the three ways, by a stub of DroidGuard's shape, libc's `syscall` and `_exit`.
+
 ### Everything else that differs
 
 Some apps overwrite libc entry points to install inline hooks. On ARM, `abort`,
@@ -610,9 +652,25 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 ## Loading a library
 
 `ld/mg_ld.c` follows Android's linker where that decides whether a library works: an
-import is looked up first in the importing library's own scope (itself, then its
-`DT_NEEDED` closure breadth-first) and only then in the system; dependencies are
-mapped, relocated and initialised first; initialisers get `(argc, argv, envp)`.
+import is looked up first in the global group (libraries opened with `RTLD_GLOBAL`,
+and those that loaded with them, or marked `DF_1_GLOBAL`), then in the importing
+library's own scope (itself, then its `DT_NEEDED` closure breadth-first) and only
+then in the system; dependencies are mapped, relocated and initialised first;
+initialisers get `(argc, argv, envp)`.
+
+An import that none of those has is looked for in every library of its kind loaded
+so far, where Android would refuse to load the library at all -- but not a weak one:
+Android leaves that 0, and the library looks before it calls. A weak import is
+looked for only among the libraries of the load's root closure loaded so far (the
+rest of bionic's local group). Discord Phoenix's `liblibdiscord_wasm_host.so`
+imports folly's `sdallocx` weakly and calls it for a sized free when it is there;
+React Native's `libreactnative.so`, which it does not need, exports a variable of
+that name in its `.bss` (folly's pointer to the function, 0). Where
+`libreactnative.so` had loaded first, the import was bound to the variable, and
+the first sized free executed it: "access violation executing at pc ... in
+libreactnative.so sdallocx", in ARM state, the variable's address being even
+(0.1.0.758, a Surface 2). The guest libraries `libt_weak*.so` (`t_weak.c`,
+`test_weak_imports`) are that case, the global group and a sibling's export.
 
 One reservation holds `[island] image [island]`. Segments are committed read-write,
 filled, relocated (REL, Android's packed APS2, RELR) and patched, and then each gets
@@ -2009,7 +2067,13 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   using, `VmHWM` and `VmPeak` the most it has been seen to use there (Google
   Play services' memory metric reads `VmHWM`, and logged "failed to find:
   VmHWM" without it);
-- `/proc/self/maps`, with a region for each loaded library's segment;
+- `/proc/self/maps`, with a region for each loaded library's segment, and the
+  JNI function table's page (and the JavaVM's) in a line of
+  `/system/lib/libart.so`'s, `r--p`, where Android's ART has it (its RELRO):
+  Discord Phoenix's runtime looks for that page in maps before it patches the
+  table, and said "JNI table patch failed: ... is not in any mapping". The page
+  is the core's own, writable already; `mprotect` of it is said to work and
+  changes nothing (`t_jni_table_in_maps`);
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes

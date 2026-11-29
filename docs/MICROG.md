@@ -634,6 +634,21 @@ syscall at a hardware breakpoint. The same Megler syscall handler does
 the call and resumes after it. The qemu host has no hardware breakpoints
 for guest code and still uses the patched instruction.
 
+DroidGuard's VM ends its process by that stub when it decides to: code it
+writes into memory of its own does `mov r0, #248; blx` the stub, with data
+after the call. On Android that is `exit_group`, and it ends DroidGuard's
+process (`com.google.android.gms.unstable`) alone. Here the VM runs in the
+app's process under a guard (ARCHITECTURE.md, "A fault in another process's
+code"), and the call it was made in ends with an exception instead, as a
+fault there does; the app goes on. On a Lumia 930 with 0.1.0.758 the svc went
+to Windows' own dispatcher instead of stopping at its breakpoint (`r1` to `r3`
+and `r12` came back cleared, as Windows' system calls leave them), the call
+came back, and the thread ran the data after it. The host now tries once
+which of its breakpoint slots stop a thread before it leaves such a library as
+the file has it, and says which in the log; where none stops, the library's
+`svc` sites are patched (the core's traps) and the rest stays as the file has
+it (ARCHITECTURE.md, "Breakpoints that do not stop").
+
 A fresh GmsCore 26.43.30 exchange fetched VM `276FB66A...`,
 `libd4B1BB84DDE6C.so`. Its ARM syscall stub still has `svc #0` at
 `0x2e18`. Both libraries export the same DroidGuard `initNative` and

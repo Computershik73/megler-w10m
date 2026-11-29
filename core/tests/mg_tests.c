@@ -7380,6 +7380,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_vdso")(), 0);
     /* The linker's list of libraries as Mir Pay's libgp.so finds it: /proc/self/stat, the first stack, AT_PHDR, DT_DEBUG. */
     CHECK_INT(FN(lib, int (*)(void), "t_link_map_walk")(), 0);
+    /* libc.so as shadowhook's xDL finds it: dl_iterate_phdr's walk, the executable first, then the system's libraries. */
+    CHECK_INT(FN(lib, int (*)(void), "t_iterate_phdr_libc")(), 0);
     /* liblog's event log writers, which that code looks up in liblog.so's symbols. */
     CHECK_INT(FN(lib, int (*)(void), "t_event_log")(), 0);
     /* The same list from the executable's file and maps, as T-Bank's and Mir Pay's unpacked protection code finds it. */
@@ -7408,6 +7410,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_map_files")(buf), 0);
+    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it. */
+    mg_jni_init();
+    CHECK_INT(FN(lib, int (*)(void *const *, void *const *), "t_jni_table_in_maps")((void *const *)mg_jni_env(), (void *const *)mg_jni_vm()), 0);
 #if MG_ARCH_X86_64
     /* System calls of the library's own (x86/mg_patch_x86.c): six of its seven led out to the core, the seventh left. */
     CHECK_INT(st.svc_sites, 6);
@@ -7821,6 +7826,42 @@ static void test_unpacked_code(const char *libdir)
 }
 #endif
 
+/*
+ * Weak imports bound where bionic's linker binds them, and 0 elsewhere (guest/t_weak.c). Discord Phoenix's
+ * liblibdiscord_wasm_host.so imports folly's sdallocx weakly and calls it for a sized free when it is there; React
+ * Native's libreactnative.so, which it does not need, exports a variable of that name in its .bss. Where that library had
+ * loaded first, the import was bound to the variable, and the first sized free executed it (0.1.0.758, a Surface 2). An
+ * import that is not weak is still found in any library of its kind, where Android would have refused the library.
+ */
+static void test_weak_imports(void)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    mg_lib *def, *glob, *root, *use;
+    say("guest library: weak imports bound in the global group and the root's closure, and 0 elsewhere");
+    def = mg_ld_load("libt_weakdef.so");
+    CHECK(def != NULL && mg_ld_init(def));
+    CHECK(dl_open != NULL);
+    glob = dl_open ? (mg_lib *)dl_open("libt_weakglob.so", sizeof(mg_addr) == 8 ? 0x100 : 2) : NULL;
+    CHECK(glob != NULL && glob == mg_ld_find_lib("libt_weakglob.so"));
+    root = mg_ld_load("libt_weakroot.so");
+    CHECK(root != NULL && mg_ld_init(root));
+    use = mg_ld_find_lib("libt_weakuse.so");
+    CHECK(use != NULL && mg_ld_find_lib("libt_weaksib.so") != NULL);
+    if (!def || !glob || !use) return;
+    /* folly's variable left alone: the import 0, and the sized free a free. */
+    CHECK(SYM(def, "sdallocx") != NULL);
+    CHECK(FN(use, void *(*)(void), "t_weakuse_sdallocx")() == NULL);
+    if (FN(use, void *(*)(void), "t_weakuse_sdallocx")() == NULL)
+        CHECK_INT(FN(use, int (*)(void *, size_t), "t_weakuse_sized_free")(((void *(*)(size_t))mg_bionic_find("malloc"))(1032), 1032), 0);
+    /* A function of a library outside its groups: 0 too. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_target")(), -1);
+    /* The global group's, and a sibling's in the root's closure: bound. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_global")(), 42);
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_sibling")(), 9);
+    /* Not weak: any library of its kind, as before. */
+    CHECK_INT(FN(use, int (*)(void), "t_weakuse_strong")(), 77);
+}
+
 #if !MG_ARCH_ARM32
 /*
  * C++ exceptions thrown in one library and caught in another through libc.so's unwinder (bionic/mg_unwind.c): libt_cxx.so
@@ -7981,7 +8022,7 @@ static void test_droidguard_syscall(const mg_lib *basic)
     mg_lib *lib;
     mg_ld_stats stats;
     mg_addr svc, target;
-    bool watched = mg_breakpoints_available();
+    bool watched = mg_breakpoints_available() && mg_breakpoints_stop();
     int before = mg_breakpoint_count();
 
     say("guest library: DroidGuard's syscall with its original instruction where the host can watch it");
@@ -8006,12 +8047,44 @@ static void test_droidguard_syscall(const mg_lib *basic)
     if (!svc || (svc & 3) != 0) return;
     svc += 8;                              /* push {r7,lr}; mov r7,#20; svc #0 */
     CHECK_INT(mg_rd32((const void *)svc), watched ? 0xEF000000u : 0xE7F00AF6u);
-    CHECK_INT(mg_breakpoint_count(), before + (watched ? 1 : 0));
+    /* (Two system calls: t_pristine_pid's and t_pristine_syscall's, as many as the slots that stop a thread leave room for;
+       its thread-pointer read is answered at its use.) */
+    CHECK(mg_breakpoint_count() >= before + (watched ? 1 : 0) && mg_breakpoint_count() <= before + (watched ? 2 : 0));
     CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
     mg_ld_get_stats(lib, &stats);
-    CHECK_INT(stats.plt_entries, watched ? 0 : 1);
+    /* (Its PLT the linker's on a host with breakpoints, whether or not they stop a thread there: no breakpoint is for it.) */
+    CHECK_INT(stats.plt_entries, mg_breakpoints_available() ? 0 : 3);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_libc_pid")(), 4242);
+    /*
+     * exit_group from DroidGuard's VM, which runs under the guard its native methods are called with: by its syscall()
+     * stub (the svc a patched one's trap here, stopped at its hardware breakpoint on a phone), by libc's syscall() and by
+     * _exit. On Android each ends DroidGuard's process (com.google.android.gms.unstable) and nothing else: here each ends
+     * that call -- the thread back at its setjmp, the call said to have been ended so, with its status -- and the app goes
+     * on. Before, each ended the app (and on the Lumia 930, where the svc went to Windows, the call came back into the
+     * data after it).
+     */
+    mg_jni_init();
+    {
+        static const char *const fns[] = { "t_pristine_exit_group", "t_pristine_syscall_exit", "t_pristine_libc_exit" };
+        int i;
+        for (i = 0; i < 3; i++) {
+            mg_jvalue arg;
+            bool faulted = false;
+            int status = -1;
+            void *fn = SYM(lib, fns[i]);
+            CHECK(fn != NULL);
+            if (!fn) continue;
+            arg.j = 0;
+            arg.i = 40 + i;
+            mg_jni_call_native_guarded(fn, NULL, "(I)V", &arg, &faulted);
+            CHECK(faulted);
+            CHECK(mg_jni_guard_exited(&status));
+            CHECK_INT(status, 40 + i);
+            CHECK(!mg_jni_guard_exited(NULL));
+        }
+    }
+    CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
 }
 
 /*
@@ -8563,6 +8636,7 @@ static void test_guest(const char *libdir, const char *scratch)
     CHECK(mg_ld_load("libc.so") == NULL && mg_ld_load("libnothere.so") == NULL);
     test_guest_kinds(libdir);
     test_unresolved_imports();
+    test_weak_imports();
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif

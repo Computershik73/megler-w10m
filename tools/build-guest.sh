@@ -48,6 +48,9 @@
 #   libt_same.so, libt_user.so, and in runtime/ another libt_same.so and libt_ruser.so:
 #                      two libraries of one name, the app's and the runtime's, and one
 #                      of each kind that needs "libt_same.so" (t_same.c, t_user.c)
+#   libt_weakdef.so, libt_weakglob.so, libt_weaksib.so, libt_weakuse.so, libt_weakroot.so
+#                      weak imports bound where bionic binds them -- the global group, the root's closure -- and 0
+#                      elsewhere, a variable of their name in an unrelated library included (t_weak.c)
 # and an app: native-test.apk, a NativeActivity "game" (t_native.c) with a
 # manifest and an asset, put together by tools/make-test-apk.py, its library in
 # lib/<abi>/.
@@ -155,6 +158,14 @@ fi
 # Imports nothing provides, which the loader names as it loads them: a few, and more than its line has room for.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_unres.so -o "$(w "$OUT/libt_unres.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DMANY -Wl,-soname,libt_unres_many.so -o "$(w "$OUT/libt_unres_many.so")" "$(w "$SRC/t_unres.c")" "${SYS[@]}"
+# Weak imports looked up where bionic looks (t_weak.c): a variable of their name in a library outside their groups (folly's
+# sdallocx in React Native's), the global group, a sibling in the root's closure.
+for part in DEF:weakdef GLOB:weakglob SIB:weaksib USE:weakuse; do
+  "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both "-D${part%%:*}" "-Wl,-soname,libt_${part#*:}.so" \
+    -o "$(w "$OUT/libt_${part#*:}.so")" "$(w "$SRC/t_weak.c")" "${SYS[@]}"
+done
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_weakroot.so -o "$(w "$OUT/libt_weakroot.so")" \
+  "$(w "$SRC/t_weak.c")" "-L$(w "$OUT")" -lt_weaksib -lt_weakuse "${SYS[@]}"
 
 # The system's libc.so (tools/build-libc.sh), in system/ beside the libraries: the tests load it as the Android root's,
 # and every guest library's imports of the C library are bound to it as an app's are (ld/mg_ld.c, "the system's libc.so").
