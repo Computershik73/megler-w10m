@@ -1061,7 +1061,8 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   (0.1.0.826) hung the GPU at its first frame and went on at 55 frames a second into the lost device, 100 MB more every
   10 s (4 MiB heap blocks of Mesa's), until the process had no addresses left. Every line Mesa writes on its stderr
   also goes to `mg_egl_mesa_said` (`mg_host_stderr_watch`): the core's `fdkmt: device lost (...): execution state <n>`
-  (hung, reset, a fault: not 1, active), a `SubmitCommand` refused with `0xc01e0200` or `0xc00002b6`, or Mesa's
+  (hung, reset, a fault: not 1, active) or `fdkmt: device lost for good (...)`, a `SubmitCommand` refused with
+  `0xc01e0200` or `0xc00002b6`, or -- where the core says nothing of its refused submits -- Mesa's
   `fd_kmt_submit failed: -5` three times. From then on (`ndk/mg_egl.c`, "a lost device") the app's contexts are lost as
   Android's after a GPU reset: `eglSwapBuffers` and `eglMakeCurrent` of a context say `EGL_CONTEXT_LOST`,
   `glGetGraphicsResetStatus` `GL_UNKNOWN_CONTEXT_RESET`, `glGetError` `GL_CONTEXT_LOST` once to a thread whose context

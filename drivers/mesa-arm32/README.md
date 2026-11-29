@@ -77,7 +77,8 @@ LV, who sent the first build of these DLLs (pull request #34), as its author pub
   asked 128 (gmem_align_w, 32 pixels), and an Adreno 430 refused every shared texture of a width not a multiple of 32.
   `megler-0031` and the core: a lost device is a reset Mesa reports (`FD_GLOBAL_FAULTS`, the core's `fd_kmt_faults`), a
   refused submit's fence is written by the CPU so that what it used is free again, and the core refuses every submit of a
-  lost device at once. Both below, "A lost device, and the Adreno 430"; **not yet in the DLLs here** (built at
+  lost device at once, having said so once (`fdkmt: device lost for good (...)`, whatever its one report before said,
+  which Megler reads). Both below, "A lost device, and the Adreno 430"; **not yet in the DLLs here** (built at
   `megler-0029`): the next build of them has them.
   The core says each kind of failure 20 times, then every 1000th with its count. And the core submits each submit's
   command buffers as one: freedreno's growable primary ring comes in pieces, which the core gave the kernel one

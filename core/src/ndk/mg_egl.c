@@ -1155,6 +1155,7 @@ static void refused_state(EGLint e)
 static volatile i32 g_lost;             /* the NTSTATUS that told of it, or 1; 0 while nothing is lost */
 static volatile i32 g_lost_state = -1;  /* the device's execution state then (D3DKMT_DEVICEEXECUTION_*), -1 not said */
 static volatile i32 g_lost_eio;         /* Mesa's refused submits seen, where the core said nothing more */
+static volatile i32 g_lost_core_said;   /* the core said what the kernel said of a refused submit: its word goes */
 static volatile i32 g_lost_refused;     /* calls of the app's refused since */
 static volatile i32 g_lost_gen;         /* counted up as a loss is forgotten (mg_egl_set_provider): an older end is not done */
 static char g_lost_why[200];
@@ -1228,21 +1229,29 @@ static void lost_found(u32 status, int state, const char *how)
 
 void mg_egl_mesa_said(const char *line)
 {
+    const char *at;
     u32 status = 0;
     if (!line || g_lost) return;
-    if (strstr(line, "fdkmt: device lost (") && hex_after(line, "device lost (", &status)) {
-        const char *at = strstr(line, "execution state ");
-        const int state = at ? atoi(at + 16) : -1;
+    /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
+       core (megler-0031's side) gives the device up. */
+    if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
+        const char *st = strstr(line, "execution state ");
+        const int state = st ? atoi(st + 16) : -1;
+        g_lost_core_said = 1;
         /* (Active: the submit was refused for something else, and the device runs on.) */
         if (state != 1) lost_found(status, state, "a submit of Mesa's refused");
         return;
     }
     if (strstr(line, "fdkmt: ") && strstr(line, "SubmitCommand(") && hex_after(line, ") failed: ", &status)) {
+        g_lost_core_said = 1;
         /* STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE, STATUS_DEVICE_REMOVED. */
         if (status == 0xC01E0200u || status == 0xC00002B6u) lost_found(status, -1, "a submit of Mesa's refused");
         return;
     }
-    if (strstr(line, "fd_kmt_submit failed: -5") && mg_atomic_add(&g_lost_eio, 1) == 3) lost_found(0, -1, "Mesa's submits refused three times (EIO)");
+    /* (Only where the core says nothing of its refused submits -- LV's own, without Megler's report: a refusal the core
+       found the device active through, out of memory say, is no loss.) */
+    if (strstr(line, "fd_kmt_submit failed: -5") && !g_lost_core_said && mg_atomic_add(&g_lost_eio, 1) == 3)
+        lost_found(0, -1, "Mesa's submits refused three times (EIO)");
 }
 
 void mg_egl_lost_refused(const char *what)
@@ -1257,6 +1266,7 @@ static void lost_forget(void)
     mg_atomic_add(&g_lost_gen, 1);
     g_lost_state = -1;
     g_lost_eio = 0;
+    g_lost_core_said = 0;
     g_lost_refused = 0;
     g_lost_why[0] = 0;
     t_lost_error = false;

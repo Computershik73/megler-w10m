@@ -1671,11 +1671,14 @@ kmt_submit_i(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
       st = pD3DKMTSubmitCommand(&sc);
       if (st) {
          device_lost_report(k, st);
-         /* (Hung, reset, a fault: lost for good. Active: refused for
-          * something else, and the device goes on.)
+         /* (Hung, reset, a fault: lost for good, said once -- whatever the
+          * report above said, which is said once a process. Active: refused
+          * for something else, and the device goes on.)
           */
-         if (device_execution_state(k) != D3DKMT_DEVICEEXECUTION_ACTIVE)
-            InterlockedExchange(&k->lost, 1);
+         int state = device_execution_state(k);
+         if (state != D3DKMT_DEVICEEXECUTION_ACTIVE && !InterlockedExchange(&k->lost, 1))
+            err("device lost for good (0x%08lx): execution state %d; every submit is refused from now on\n",
+                (unsigned long)st, state);
          LeaveCriticalSection(&k->lock);
          err("SubmitCommand(iova=0x%llx len=%u priv=%u) failed: 0x%08lx\n",
              (unsigned long long)cmds[i].iova, cmds[i].size_dw * 4,

@@ -637,7 +637,7 @@ static void test_device_lost(void)
     mg_gl_standin_stats before, drawn, after;
     void *d, *ctx, *pb, *cur = (void *)1, *fresh = (void *)1;
     i64 jctx, jsurf, jfresh = 1;
-    u32 lost[5], status[2], gl_errors[2];
+    u32 lost[7], status[2], gl_errors[2];
     int e_swap = 0, e_make = 0, e_create = 0, je[4] = { 0, 0, 0, 0 }, tries;
     unsigned swapped = 1, made = 1, released;
     bool jswapped, jmade;
@@ -708,13 +708,25 @@ static void test_device_lost(void)
     mg_egl_mesa_said(eio);
     lost[4] = mg_egl_lost();
     mg_egl_set_provider(mg_gl_standin);
-    say("  lost 0x%x before, 0x%x after the line, 0x%x forgotten, 0x%x and 0x%x after Mesa's refused submits 2 and 3; reset 0x%x, then 0x%x; "
-        "clears (and dropped) %d -> %d -> %d; current %p; glGetError 0x%x 0x%x; swap %u (0x%x), make %u (0x%x), create %p (0x%x), release %u; Java: swap %d "
-        "0x%x 0x%x, make %d 0x%x, create %lld 0x%x; said %d, counts %d, let go %d, ended %d", (unsigned)lost[0], (unsigned)lost[1],
-        (unsigned)lost[2], (unsigned)lost[3], (unsigned)lost[4], (unsigned)status[0], (unsigned)status[1], (int)(before.clears + before.dropped),
-        (int)(drawn.clears + drawn.dropped), (int)(after.clears + after.dropped), cur, (unsigned)gl_errors[0], (unsigned)gl_errors[1], swapped, (unsigned)e_swap, made, (unsigned)e_make, fresh,
-        (unsigned)e_create, released, (int)jswapped, (unsigned)je[0], (unsigned)je[1], (int)jmade, (unsigned)je[2], (long long)jfresh,
-        (unsigned)je[3], t_lost_said, t_lost_counts, t_lost_taken, t_lost_ended);
+    /* A core that found the device active through a refusal: Mesa's refused submits are no loss then; the core giving the
+       device up for good is. */
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0100): execution state 1 (GetDeviceState 0x00000000)");
+    for (i = 0; i < 3; i++) mg_egl_mesa_said(eio);
+    lost[5] = mg_egl_lost();
+    mg_egl_mesa_said("fdkmt: device lost for good (0xc01e0200): execution state 3; every submit is refused from now on");
+    lost[6] = mg_egl_lost();
+    mg_egl_set_provider(mg_gl_standin);
+    say("  lost 0x%x before, 0x%x after the line, 0x%x forgotten, 0x%x and 0x%x after Mesa's refused submits 2 and 3, 0x%x "
+        "and 0x%x where the core said the device was active and then lost for good; reset 0x%x, then 0x%x", (unsigned)lost[0],
+        (unsigned)lost[1], (unsigned)lost[2], (unsigned)lost[3], (unsigned)lost[4], (unsigned)lost[5], (unsigned)lost[6],
+        (unsigned)status[0], (unsigned)status[1]);
+    say("  clears (and dropped) %d -> %d -> %d; current %p; glGetError 0x%x 0x%x; swap %u (0x%x), make %u (0x%x), create %p "
+        "(0x%x), release %u", (int)(before.clears + before.dropped), (int)(drawn.clears + drawn.dropped),
+        (int)(after.clears + after.dropped), cur, (unsigned)gl_errors[0], (unsigned)gl_errors[1], swapped, (unsigned)e_swap, made,
+        (unsigned)e_make, fresh, (unsigned)e_create, released);
+    say("  Java: swap %d 0x%x 0x%x, make %d 0x%x, create %lld 0x%x; said %d, counts %d, let go %d, ended %d", (int)jswapped,
+        (unsigned)je[0], (unsigned)je[1], (int)jmade, (unsigned)je[2], (long long)jfresh, (unsigned)je[3], t_lost_said,
+        t_lost_counts, t_lost_taken, (int)t_lost_ended);
     say("  %s", t_lost_line[0] ? t_lost_line : "(the loss not said)");
     say("  %s", t_lost_end_line[0] ? t_lost_end_line : "(the end not said)");
     CHECK_HEX(lost[0], 0);
@@ -741,6 +753,8 @@ static void test_device_lost(void)
     CHECK_HEX(lost[2], 0);
     CHECK_HEX(lost[3], 0);
     CHECK_HEX(lost[4], 1);
+    CHECK_HEX(lost[5], 0);
+    CHECK_HEX(lost[6], 0xC01E0200u);
 }
 
 /*
