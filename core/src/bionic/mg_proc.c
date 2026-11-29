@@ -130,7 +130,11 @@ static volatile i32 g_stopped_threads;
 static volatile i32 g_barrier;
 #define MG_BARRIER() mg_atomic_add(&g_barrier, 0)
 
-/* Whether the app may read [p, p + n) now: each page there, committed and readable. */
+/*
+ * Whether the app may read [p, p + n) now: each page there, committed and readable -- as far as the host can say: a host
+ * that cannot say a page's state (POSIX's, mg_mem_page_state) has it taken as readable, as mg_core.c's checks do, and an
+ * address that is not is then the reader's fault there.
+ */
 static bool mem_readable(const void *p, size_t n)
 {
     mg_addr a = (mg_addr)p & ~(mg_addr)(MG_PAGE - 1), end = (mg_addr)p + n;
@@ -138,7 +142,7 @@ static bool mem_readable(const void *p, size_t n)
     for (; a < end; a += MG_PAGE) {
         bool committed = false;
         int prot = 0;
-        if (!mg_mem_page_state((const void *)a, &committed, &prot) || !committed || !(prot & MG_PROT_R)) return false;
+        if (mg_mem_page_state((const void *)a, &committed, &prot) && (!committed || !(prot & MG_PROT_R))) return false;
     }
     return true;
 }

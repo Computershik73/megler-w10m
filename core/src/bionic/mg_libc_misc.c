@@ -2417,6 +2417,8 @@ static long g_process_vm_readv(int pid, const gulong *local, unsigned long nl, c
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    /* (Its own pid as it sees it -- an isolated process's too -- is its own memory.) */
+    if (pid == g_getpid()) pid = mg_proc_pid();
     return mg_proc_vm(pid, local, nl, remote, nr, false);
 }
 static long g_process_vm_writev(int pid, const gulong *local, unsigned long nl, const gulong *remote, unsigned long nr, unsigned long flags)
@@ -2425,6 +2427,8 @@ static long g_process_vm_writev(int pid, const gulong *local, unsigned long nl, 
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    /* (Its own pid as it sees it -- an isolated process's too -- is its own memory.) */
+    if (pid == g_getpid()) pid = mg_proc_pid();
     return mg_proc_vm(pid, local, nl, remote, nr, true);
 }
 /* bionic's __register_atfork, which pthread_atfork calls: handlers run around each fork (mg_proc.c). */
