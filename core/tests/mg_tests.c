@@ -7549,6 +7549,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_traceme")();
             say("  a child traced by its parent (PTRACE_TRACEME) stopped by its own signal, its siginfo and registers: %d", r);
             CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_mend")();
+            say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
+            CHECK_INT(r, 0);
             mg_atomic_cas(&g_fork_watch, 0, 1);
             mg_futex_wake(&g_fork_watch, true);
             if (dog) mg_thread_join(dog);

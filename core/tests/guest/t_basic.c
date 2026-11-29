@@ -5009,3 +5009,84 @@ int t_fork_traceme(void)
     if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 5) return 100 + T_EXITCODE(status);
     return 0;
 }
+
+/*
+ * t_fork_mend: what a protection that mends its own code from a child does -- the child traces its parent, which then
+ * runs an undefined instruction (t_trap42: the instruction, then a return of 42); the child sees the parent stop with
+ * SIGILL, moves its pc past the instruction (GETREGS/SETREGS, or the register sets on arm64), lets it go on and detaches;
+ * the parent's call returns 42.
+ */
+int t_trap42(void);
+#if defined(__x86_64__) || defined(__i386__)
+__asm__(".text\n.globl t_trap42\n.type t_trap42, @function\nt_trap42:\n  ud2\n  movl $42, %eax\n  ret\n.size t_trap42, .-t_trap42\n");
+enum { TRAP_SIZE = 2 };
+#elif defined(__aarch64__)
+__asm__(".text\n.globl t_trap42\n.type t_trap42, %function\nt_trap42:\n  .inst 0x00000007\n  mov w0, #42\n  ret\n.size t_trap42, .-t_trap42\n");
+enum { TRAP_SIZE = 4 };
+#elif defined(__thumb__)
+__asm__(".text\n.syntax unified\n.thumb\n.globl t_trap42\n.type t_trap42, %function\n.thumb_func\nt_trap42:\n  udf #7\n  movs r0, #42\n  bx lr\n"
+        ".size t_trap42, .-t_trap42\n");
+enum { TRAP_SIZE = 2 };
+#else
+__asm__(".text\n.syntax unified\n.arm\n.globl t_trap42\n.type t_trap42, %function\nt_trap42:\n  udf #7\n  mov r0, #42\n  bx lr\n"
+        ".size t_trap42, .-t_trap42\n");
+enum { TRAP_SIZE = 4 };
+#endif
+
+static int t_pc_index(void)
+{
+#if defined(__arm__)
+    return 15;
+#elif defined(__aarch64__)
+    return 32;
+#elif defined(__x86_64__)
+    return 16;
+#else
+    return 12;
+#endif
+}
+
+static volatile unsigned long t_mend_ready;
+
+int t_fork_mend(void)
+{
+    int parent = getpid(), status = -1, pid, r, i;
+    t_mend_ready = 0;
+    prctl(4 /* PR_SET_DUMPABLE */, 1, 0, 0, 0);
+    prctl(0x59616d61 /* PR_SET_PTRACER */, (unsigned long)-1, 0, 0, 0);
+    pid = (int)syscall(NRP_clone, 0, 0, 0, 0, 0);
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        int st = 0;
+        unsigned long regs[34];
+        struct { void *base; size_t len; } iov;
+        if (ptrace(16 /* ATTACH */, parent, 0, 0) != 0) syscall(NRP_exit, 20);
+        for (;;) {
+            if (waitpid(parent, &st, 0x40000000) != parent) syscall(NRP_exit, 21);
+            if (T_STOPPED(st) && ((st >> 8) & 0xff) == 19) break;
+            ptrace(7, parent, 0, (void *)(long)((st >> 8) & 0xff));
+        }
+        /* (The parent goes on to its trap once it finds this word written, which it can only after this stop.) */
+        if (ptrace(5 /* POKEDATA */, parent, (void *)&t_mend_ready, (void *)1) != 0) syscall(NRP_exit, 28);
+        if (ptrace(7 /* CONT */, parent, 0, 0) != 0) syscall(NRP_exit, 22);
+        if (waitpid(parent, &st, 0x40000000) != parent || !T_STOPPED(st) || ((st >> 8) & 0xff) != 4 /* SIGILL */) syscall(NRP_exit, 23);
+        memset(regs, 0, sizeof(regs));
+        iov.base = regs;
+        iov.len = sizeof(regs);
+        if (ptrace(0x4204 /* GETREGSET */, parent, (void *)1, &iov) != 0) syscall(NRP_exit, 24);
+        if (regs[t_pc_index()] != ((unsigned long)(void *)t_trap42 & ~1ul)) syscall(NRP_exit, 25);
+        regs[t_pc_index()] += TRAP_SIZE;
+        if (ptrace(0x4205 /* SETREGSET */, parent, (void *)1, &iov) != 0) syscall(NRP_exit, 26);
+        if (ptrace(17 /* DETACH */, parent, 0, 0) != 0) syscall(NRP_exit, 27);
+        syscall(NRP_exit, 0);
+    }
+    /* Until the child has attached, stopped this process, written the word and let it go on. */
+    for (i = 0; i < 10000 && !t_mend_ready; i++) usleep(1000);
+    if (i == 10000) return 2;
+    r = t_trap42();
+    if (wait4(pid, &status, (int)0x80000000, 0) != pid) return 3;
+    if (!T_EXITED(status) || T_EXITCODE(status) != 0) return 100 + T_EXITCODE(status);
+    prctl(4, 0, 0, 0, 0);
+    prctl(0x59616d61, 0, 0, 0, 0);
+    return r == 42 ? 0 : 4;
+}
