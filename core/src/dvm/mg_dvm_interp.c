@@ -1671,10 +1671,10 @@ static bool interpret(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
  * The invoke at `pc` of frame f, done for compiled code (mg_dvm_jit.c, docs/JIT.md "calls"): the method found as do_invoke
  * finds it, then done as do_invoke does it -- a hooked method's hook called, an intrinsic or a trivial body in place, a
  * native method called, bytecode run to its return in a loop of its own on the host's stack (where do_invoke would have
- * gone on in the same loop) -- with the result in *res, for the move-result after it. 0 done; 1 thrown (pending, f->pc the
- * invoke's); 2 the interpreter's to do, nothing having happened yet: instructions watched, the host's stack too low for
- * another loop (deep recursion through compiled code goes on interpreted, without one), new String, a kind compiled code
- * does not ask for.
+ * gone on in the same loop), new String's result put in the object's registers -- with the result in *res, for the
+ * move-result after it. 0 done; 1 thrown (pending, f->pc the invoke's); 2 the interpreter's to do, nothing having happened
+ * yet: instructions watched, the host's stack too low for another loop (deep recursion through compiled code goes on
+ * interpreted, without one), a kind compiled code does not ask for.
  */
 int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
 {
@@ -1763,7 +1763,26 @@ int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
         if (target->cls->state != DVM_CS_INITIALIZED && !mg_dvm_ensure_init(target->cls)) return 1;
         break;
     default:                                                     /* direct */
-        if (self->kind == MG_J_STRING && ref->cls == g_dvm.c_string && ref->name[0] == '<') return 2;
+        if (self->kind == MG_J_STRING && ref->cls == g_dvm.c_string && ref->name[0] == '<') {
+            /*
+             * new String(...), as the interpreter's invoke does it: the constructor's result replaces the object new-instance
+             * made in every register that holds it, and the compiled code goes on, reading the registers again. (It handed
+             * the frame back here, and a method with no loop after it, ResTable$StringPool.get's, ran interpreted to its end:
+             * perf-1129.)
+             */
+            mg_jvalue args[8];
+            mg_jobj *s;
+            u32 i;
+            if (ref->nparams > MG_COUNT(args)) {
+                mg_dvm_throw("java/lang/InternalError", "String%s", ref->sig);
+                return 1;
+            }
+            marshal(ref, argv, args);
+            if (!mg_dvm_string_init(ref->sig, args, &s)) return 1;
+            for (i = 0; i < m->regs; i++)
+                if (regs[i] == (mg_dvm_reg)self) regs[i] = (mg_dvm_reg)s;
+            return 0;
+        }
         break;
     }
     if (target->hooked) return mg_dvm_hook_call(t, target, self, argv, NULL, res) ? 0 : 1;

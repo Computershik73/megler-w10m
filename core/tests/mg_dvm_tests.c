@@ -670,6 +670,36 @@ static void test_jit(void)
         CHECK(minus && minus->jit && mg_dvm_jit_entry(minus->jit, 0));
     }
     /*
+     * Called from C now, the same method goes into its code at its start: none of its instructions interpreted (it began
+     * interpreted, and ran so to its end).
+     */
+    {
+        mg_dvm_costs k0, k1;
+        mg_dvm_thread_costs(&k0);
+        A[0].i = 7;
+        CHECK_INT(call("t/Jit", "minusOne", "(I)I").i, -1);
+        mg_dvm_thread_costs(&k1);
+        CHECK_INT(k1.executed - k0.executed, 0);
+    }
+    /*
+     * new String(char[]) in a compiled loop, done by the compiled call as the interpreter does it: the loop's hundred turns
+     * run compiled (each handed the frame back at the constructor before, and turned in the interpreter to its jump back).
+     */
+    {
+        mg_jobj *five = jit_array("[C", 5);
+        mg_dvm_costs k0, k1;
+        CHECK(five != NULL);
+        if (five) {
+            mg_dvm_thread_costs(&k0);
+            A[0].l = five;
+            CHECK_INT(call("t/Jit", "newStrings", "([C)I").i, 500);
+            CHECK_STR(thrown(), "");
+            mg_dvm_thread_costs(&k1);
+            CHECK(k1.executed - k0.executed < 100);
+            if (k1.executed - k0.executed >= 100) say("  t.Jit.newStrings: %u instructions interpreted", (unsigned)(k1.executed - k0.executed));
+        }
+    }
+    /*
      * The measure of calls as the JIT has it (mg_dvm_jit.c, worth_entering): a loop whose turns are mostly a call of a
      * synchronized method with its handler, whose body runs in an interpreter loop of its own when compiled code calls it,
      * entered compiled where such a call costs no more than the interpreter's, and left to the interpreter where it does

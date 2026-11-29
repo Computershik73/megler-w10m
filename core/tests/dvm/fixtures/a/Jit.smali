@@ -1241,3 +1241,23 @@
     :done
     return v0
 .end method
+
+# new String(char[]) in a compiled loop: the constructor's result replaces the object in the loop's registers, done by the
+# compiled call (mg_dvm_jit_invoke) as the interpreter does it, and the loop goes on compiled.
+.method public static newStrings([C)I
+    .registers 6
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    :loop
+    const/16 v2, 0x64
+    if-ge v1, v2, :done
+    new-instance v3, Ljava/lang/String;
+    invoke-direct {v3, p0}, Ljava/lang/String;-><init>([C)V
+    invoke-virtual {v3}, Ljava/lang/String;->length()I
+    move-result v4
+    add-int/2addr v0, v4
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    return v0
+.end method
