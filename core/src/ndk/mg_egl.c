@@ -3195,9 +3195,9 @@ static void mesa_present(int width, int height)
  * before (mesa_present); where the shell refuses a frame, from then on.
  */
 typedef u32 (*fn_query_pointer)(EGLDisplay, EGLSurface, EGLint, void **);
-typedef void *(*fn_create_sync)(EGLDisplay, EGLint, const EGLint *);
+typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
 typedef EGLint (*fn_client_wait)(EGLDisplay, void *, EGLint, u64);
-typedef u32 (*fn_destroy_sync)(EGLDisplay, void *);
+typedef EGLBoolean (*fn_destroy_sync)(EGLDisplay, void *);
 #define EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_ 0x3200
 #define EGL_SYNC_FENCE_KHR_ 0x30F9
 #define EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_ 1
@@ -4491,8 +4491,6 @@ typedef struct fence {
     u64 made_ns;                       /* when it was made (CLOCK_MONOTONIC): when its sync files say it signalled */
 } fence;
 
-typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
-typedef EGLBoolean (*fn_destroy_sync)(EGLDisplay, void *);
 typedef EGLint (*fn_client_wait_sync)(EGLDisplay, void *, EGLint, u64);
 typedef EGLBoolean (*fn_get_sync_attrib)(EGLDisplay, void *, EGLint, EGLint *);
 typedef EGLint (*fn_wait_sync)(EGLDisplay, void *, EGLint);
