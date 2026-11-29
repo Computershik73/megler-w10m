@@ -2039,20 +2039,17 @@ public class Main extends Activity {
         // The standard accessibility actions are Android's: each constant is there with its id (a bit action's flag, or
         // android.R.id's), as Discord Phoenix's table of them reads at its start, and a node keeps those it is given.
         step("accessibility-actions", () -> {
-            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction[] std = {
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK,
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN,
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP,
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_PRESS_AND_HOLD,
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER,
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_DRAG_START,
-                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION,
-            };
-            int[] ids = { android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, 0x01020036, 0x01020038, 0x0102004a,
-                          0x01020054, 0x01020055, 0x0102005e };
+            // (By name: the newer ones are past the SDK this app is built with, as an app built for Android 14 reads them.)
+            String[] names = { "ACTION_CLICK", "ACTION_SHOW_ON_SCREEN", "ACTION_SCROLL_UP", "ACTION_PRESS_AND_HOLD",
+                               "ACTION_IME_ENTER", "ACTION_DRAG_START", "ACTION_SCROLL_IN_DIRECTION" };
+            int[] actionIds = { android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, 0x01020036, 0x01020038, 0x0102004a,
+                                0x01020054, 0x01020055, 0x0102005e };
             StringBuilder bad = new StringBuilder();
-            for (int i = 0; i < std.length; i++)
-                if (std[i] == null || std[i].getId() != ids[i]) bad.append(i).append(std[i] == null ? "=null " : "=" + Integer.toHexString(std[i].getId()) + " ");
+            for (int i = 0; i < names.length; i++) {
+                Object a = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.class.getField(names[i]).get(null);
+                int id = a == null ? 0 : ((android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction) a).getId();
+                if (id != actionIds[i]) bad.append(names[i]).append(a == null ? "=null " : "=" + Integer.toHexString(id) + " ");
+            }
             android.view.accessibility.AccessibilityNodeInfo node = android.view.accessibility.AccessibilityNodeInfo.obtain();
             node.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK | android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
             node.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(0x01020036, "show"));
