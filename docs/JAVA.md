@@ -8006,6 +8006,20 @@ object's; an object whose monitor was made and let go of moves with the same
 monitor; with libcore, a `WeakReference`'s referent moves and `get()` gives
 it where it is.
 
+**Numbers** (qemu-arm, 2026-11-29). `test_gc_compact`: 33 arenas stay after
+the collection without the move; with it 31,689 objects (3.4 MB) move in a
+stop of 14.0 ms -- to stop 0.1, the pins 2.1, the moves 6.2, the references
+5.3 by 4 threads -- and 15 arenas go back (18 remain); on libcore 28,464
+objects in 21.9 ms. In the whole arm suite, with a compaction after every
+collection and the poison, every test app passes; 207 compactions in the
+test apps took 2.9 ms at the median, 5.9 at the 90th percentile, 12.7 at the
+most. What the move adds is a stop of its own, whose part that grows with the
+heap is the references' walk: some 5 ms for 250,000 objects there, so a few
+tens of ms for a heap of a million objects such as X's, at most every 10 s,
+where it pays. The data app, its heap under 30 MB, compacted three times
+where it pays, a few hundred objects each and nothing given back: what led to
+the plan's passing over arenas fixed objects keep, and to the fixed space.
+
 ### What is not checked
 
 There is no bytecode verifier and there are no access checks. A method whose
