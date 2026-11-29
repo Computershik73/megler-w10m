@@ -219,6 +219,8 @@ typedef struct mg_dvm_gc_result {
     u32 threads_stopped;
     u32 markers, sweepers;                   /* threads that marked at once, at the most; that swept */
     u64 stop_ns, mark_ns, sweep_ns;
+    u64 locks_ns;                            /* before the stop, the wait for the runtime's locks (the app running) */
+    u64 frozen_ns;                           /* of the time stopped, what Windows kept the app suspended (mg_dvm_gc_app_frozen) */
     u64 roots_ns, stacks_ns;                 /* of the mark: the exact roots, and the conservative scan of the stacks */
     u64 classes_ns, strings_ns, jni_ns;      /* of the exact roots: the classes', the interned strings', the JNI layer's */
     u32 classes, strings, jni_roots;         /* how many of each were read */
@@ -228,6 +230,7 @@ typedef struct mg_dvm_gc_result {
     u32 arenas_released;                     /* the heap's arenas left empty and given back to the host after the sweep */
     char makers[200];                        /* the threads that made the most since the last collection, and what: "\"GLThread 1\" 30.1 MB, ..." */
     char not_collected[120];                 /* why, when nothing was collected */
+    char compacted[600];                     /* the line of the compaction that followed it, if one did ("" none) */
 } mg_dvm_gc_result;
 /* A collection that marks only: what is reachable, counted, nothing freed. False when not every thread could be stopped. */
 bool mg_dvm_gc_census(mg_dvm_gc_result *out);
@@ -265,6 +268,11 @@ void mg_dvm_gc_set_helper_wakes(void (*fn)(void));
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop));
 void mg_dvm_gc_set_stop_watch(u32 ticks);
 u32 mg_dvm_gc_stops_given_up(void);
+/*
+ * Windows suspends the app (frozen: true) or resumes it (false), as the shell tells the core (mg_api.c): a stop's clock goes
+ * on meanwhile, and the collector says that time apart and does not count it as its own.
+ */
+void mg_dvm_gc_app_frozen(bool frozen);
 /* Native memory an object keeps alive (VMRuntime.registerNativeAllocation, a bitmap's pixels): it counts toward the next collection. */
 void mg_dvm_gc_native(i64 bytes);
 /* Collections made so far and the time they took, for the frame meter. */
@@ -286,6 +294,27 @@ void mg_dvm_made_say(void);
 u64 mg_dvm_live_bytes(void);
 /* Returns once the objects found to finalize so far have been finalized (Runtime.runFinalization), or after ten seconds. */
 void mg_dvm_gc_run_finalization(void);
+/*
+ * The compaction after a collection's sweep (mg_dvm_gc.c, "the compaction"): 0 never; 1 where it pays (arenas less than
+ * half in use, four or more of them, at most every 10 s; more readily short of addresses); 2 after every collection, every
+ * arena below 95% in use (the tests); 3 as 1 but only short of addresses (a 32-bit process with under 256 MB of them free:
+ * the default). Until set, MEGLER_GC_COMPACT (0 to 3), else the flags compact-gc (1) and no-compact-gc (0), else the
+ * default. And what the last one did.
+ */
+void mg_dvm_gc_set_compact(int mode);
+int mg_dvm_gc_compact_mode(void);
+typedef struct mg_dvm_gc_compaction {
+    u32 count;                               /* compactions so far that moved anything */
+    u64 objects, bytes;                      /* the last one's: moved */
+    u32 arenas, blocks;                      /* arenas chosen to be emptied; blocks objects moved out of */
+    u32 pinned_blocks, kept;                 /* blocks that stayed (something held an object of theirs), objects that stayed */
+    u32 hashes;                              /* identity hashes kept for moved objects, in all */
+    u32 arenas_before, arenas_after, released;
+    u64 stop_ns, references_ns;              /* the world stopped; of it, the references rewritten */
+} mg_dvm_gc_compaction;
+void mg_dvm_gc_last_compaction(mg_dvm_gc_compaction *out);
+/* How many compactions have moved anything, and the bytes they moved in all: for the memory line, read without a lock. */
+void mg_dvm_gc_compacted(u32 *count, u64 *bytes);
 
 /* ------------------------------------------------------------ diagnostics */
 

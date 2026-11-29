@@ -48,6 +48,9 @@ struct mg_jobj {
     u8 kind;
     bool permanent;                    /* a class, a singleton: never freed */
     bool dvm;                          /* made by the Dalvik runtime (dvm/): its class, monitor and contents follow this struct */
+    /* The collector's flags of a runtime object (MG_JOBJ_*, dvm/mg_dvm_internal.h), in what was padding: set by atomic
+       operations on the word they share with the three before, which do not change once the object is made. */
+    volatile u8 gc;
     mg_jclass *cls;
     union {
         struct { char *utf8; u16 *u16; i32 len16; } str;

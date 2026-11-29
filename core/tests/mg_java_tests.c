@@ -7374,6 +7374,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (!g_any_app) {
         mg_dvm_gc_set_poison(true);
         mg_dvm_gc_set_min_budget(2u << 20);
+        /* And it compacts after every collection, as in the runtime's tests (mg_dvm_tests.c), unless MEGLER_GC_COMPACT says otherwise. */
+        if (!getenv("MEGLER_GC_COMPACT")) mg_dvm_gc_set_compact(2);
     }
     /*
      * OpenGL ES is the stand-in that draws, as for any app here: there is no ANGLE under qemu or on this PC. A real app that

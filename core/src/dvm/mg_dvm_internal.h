@@ -70,6 +70,25 @@ typedef struct mg_dvm_obj {
 
 #define MG_DVM_OBJ(o) ((mg_dvm_obj *)(o))
 #define MG_DVM_HEADER MG_ALIGN_UP(sizeof(mg_dvm_obj), (size_t)8)
+
+/*
+ * The collector's flags of an object (mg_jobj.gc). The compaction (mg_dvm_gc.c, "the compaction") moves objects of sparse
+ * arenas; these say what it must know of one.
+ *  - HASHED: its identity hash was asked for while it was where it is: the hash is that address's.
+ *  - HASH_KEPT: it was moved after that: its hash is kept in the collector's table (mg_dvm_gc_kept_hash).
+ *  - FIXED: it never moves -- its address was handed out as a number (VMRuntime.addressOf, newNonMovableArray), its
+ *    elements to a GL pointer, it is interned (the JIT puts a string constant's address in its code).
+ */
+#define MG_JOBJ_HASHED 0x01u
+#define MG_JOBJ_HASH_KEPT 0x02u
+#define MG_JOBJ_FIXED 0x04u
+/* A flag set on a runtime object, by any thread at any time (an interlocked OR on the word the flags share). */
+void mg_dvm_obj_flag(mg_jobj *o, u32 flag);
+/* The object never moves from now on (MG_JOBJ_FIXED). */
+static inline void mg_dvm_obj_fix(mg_jobj *o)
+{
+    if (o && o->dvm && !(o->gc & MG_JOBJ_FIXED)) mg_dvm_obj_flag(o, MG_JOBJ_FIXED);
+}
 static inline mg_jvalue *mg_dvm_slots(mg_jobj *o) { return (mg_jvalue *)(void *)((u8 *)o + MG_DVM_HEADER); }
 static inline mg_dvm_class *mg_dvm_class_of(const mg_jobj *o) { return ((const mg_dvm_obj *)o)->cls; }
 
@@ -290,6 +309,11 @@ struct mg_dvm_class {
     u8 gc_ref;                         /* a java.lang.ref class: 1 soft, 2 weak, 3 phantom (their referent is not followed); 0 none */
     bool finalizable;                  /* it overrides finalize() with a body: its objects are finalized before they are freed */
     /*
+     * Its objects never move (the collector's compaction, mg_dvm_gc.c), and are made in the space of those that never do
+     * (mg_dvm_heap_alloc_fixed): java.lang.Thread's, which C code hands about; reflection's members; class loaders.
+     */
+    bool gc_fixed;
+    /*
      * The class of arrays of it, once asked for by Array.newInstance (Array_createObjectArray, mg_dvm_art.c): found by name
      * under the runtime's lock every time before, which a thread loading classes holds -- TikTok Lite's main thread waited
      * there 5 to 8 percent of its time (0.1.0.677).
@@ -430,6 +454,15 @@ struct mg_dvm_thread {
      */
     mg_jobj *jni_locals[16];
     u32 jni_local_at;
+    /*
+     * Every object JNI has handed this thread's native code -- an answer, a new object -- the last DVM_JNI_HELD of them, slot
+     * (jni_held_at - 1) % DVM_JNI_HELD the newest: the collector's compaction does not move them (mg_dvm_gc.c), for native
+     * code may keep a local reference in its own memory until its method returns -- on ART a local reference is a handle the
+     * collector rewrites, here it is the address. A native method's go with it (invoke_native), DeleteLocalRef forgets the
+     * newest of an object, and the array is made at the first (mg_jni.c, handed).
+     */
+    mg_jobj **jni_held;
+    u32 jni_held_at;
     /* The monitor it waits to enter, published while it enters a contended one; read with this thread suspended and the VM
      * lock held (trace-monitors, and a report of the main thread standing in a wait). */
     mg_jobj *volatile waiting_monitor;
@@ -500,6 +533,8 @@ void mg_dvm_doing_totals(u64 ns[DVM_DOING_COUNT]);
  * 229 such threads, with Google Play services' in the same process, when its addresses ran out (package 493).
  */
 #define DVM_STACK_JAVA_WORDS (96u * 1024u)
+/* What a thread keeps of the objects JNI handed its native code (mg_dvm_thread.jni_held): twice what ART lets a frame hold. */
+#define DVM_JNI_HELD 1024u
 /* Calls from C into the interpreter that may be nested (a native method calling back, a static initialiser): each is real C recursion. */
 #define DVM_MAX_C_DEPTH 200
 
@@ -1107,11 +1142,32 @@ void mg_dvm_gc_thread_gone(mg_dvm_thread *t);
 void mg_dvm_gc_born(mg_jobj *o);
 /* A reference object freed by the sweep (mg_dvm_object_dying): one fewer for the collector to have room for. */
 void mg_dvm_gc_reference_gone(void);
+/*
+ * The compaction's identity hashes (mg_dvm_gc.c): the hash of an object moved after it was asked for (MG_JOBJ_HASH_KEPT),
+ * and the object freed (the sweep: mg_dvm_object_dying), its entry with it.
+ */
+u32 mg_dvm_gc_kept_hash(const mg_jobj *o);
+void mg_dvm_gc_hash_gone(const mg_jobj *o);
+/* The hash an object's address gives (what mg_dvm_identity_hash answers for one never moved). */
+static inline u32 mg_dvm_address_hash(const void *o)
+{
+    u64 a = (u64)(mg_addr)o >> 3;
+    return (u32)((a ^ (a >> 29)) * 2654435761u);
+}
+/*
+ * Native code holds an array's or a string's own storage (Get<Type>ArrayElements, GetPrimitiveArrayCritical,
+ * GetStringChars, GetStringCritical, mg_jni.c) until it lets go of it (Release...): the object does not move meanwhile.
+ * Counted, so that nested holds work.
+ */
+void mg_dvm_gc_pin(mg_jobj *o);
+void mg_dvm_gc_unpin(mg_jobj *o);
 
 /* ---------------------------------------------------------- mg_dvm_heap.c */
 
 /* Where objects live (mg_dvm_heap.c says how). Memory zeroed, or NULL when the host has none. */
 void *mg_dvm_heap_alloc(size_t size);
+/* The same in the space of objects that never move (the compaction's): arenas of their own. */
+void *mg_dvm_heap_alloc_fixed(size_t size);
 /* The start of the object an address points into, or NULL: what the collector's conservative scan asks. With the heap's lock held. */
 void *mg_dvm_heap_find(mg_addr p);
 void mg_dvm_heap_lock(void);
@@ -1175,6 +1231,45 @@ u32 mg_dvm_heap_written_in(u32 arena, void (*fn)(void *o, void *user), void *use
 void mg_dvm_heap_each_marked_large(void (*fn)(void *o));
 /* ...and the sweep, shared among the collector's threads (mg_dvm_gc_share); how many there were. */
 u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u64 *freed_bytes);
+/*
+ * The compaction's half in the heap (mg_dvm_heap.c, "the compaction"; mg_dvm_gc.c drives it), with the heap's lock held.
+ *  - The plan, after a sweep, the world going on: the arenas less than `occupancy` percent in use, the least first, as many
+ *    as the others have room for what they hold (`max_bytes` of it at most, 0 no limit), none unless `min_arenas` of them
+ *    hold anything; their blocks taken off the lists. How many blocks with objects that is (0: nothing planned).
+ *  - With the world stopped: a block of theirs pinned (`o` anything; what is not an object of theirs is passed over), and
+ *    each pinned whose objects any of `fixed` says why may not move; the objects of the others copied, those `may` lets go
+ *    (`moved` told of each, the old place's first word then the new address); every object in use outside them, and those
+ *    left in them, handed to `fix` (shared among the collector's threads), which rewrites its references with
+ *    mg_dvm_heap_moved: a reference's new place, or the reference as it is.
+ *  - The world going on again: the old places freed and the lists made again (done), or the plan dropped before anything
+ *    moved (drop). mg_dvm_heap_trim then gives back arenas left empty.
+ * mg_dvm_evac_lo and mg_dvm_evac_span: the stretch of addresses of the arenas being emptied, for a quick look first.
+ */
+typedef struct mg_dvm_compact_plan {
+    u32 occupancy, min_arenas;          /* in */
+    u64 max_bytes;                      /* in */
+    bool poison;                        /* in: freed cells are never handed out again (mg_dvm_heap_sweep) */
+    int (*fixed)(void *o);              /* in, or NULL: an arena with an object it says never moves is passed over */
+    u32 arenas, arenas_empty, blocks;   /* out: arenas chosen with objects and without; their blocks with objects */
+    u32 arenas_fixed;                   /* out: arenas passed over for an object that never moves */
+    u64 objects, bytes, hashed;         /* out: their objects, the bytes of their cells, those with an identity hash */
+} mg_dvm_compact_plan;
+typedef struct mg_dvm_compact_moved {
+    u64 objects, bytes;                 /* moved */
+    u32 blocks;                         /* blocks objects moved out of */
+    u32 pinned_blocks, pinned_by[8];    /* blocks that stayed, by why (the pin's `why`) */
+    u32 kept;                           /* objects `may` kept where they were */
+    bool full;                          /* the room ran out before the end */
+} mg_dvm_compact_moved;
+extern mg_addr mg_dvm_evac_lo, mg_dvm_evac_span;
+u32 mg_dvm_heap_compact_plan(mg_dvm_compact_plan *p);
+void mg_dvm_heap_compact_pin(const void *o, int why);
+void mg_dvm_heap_compact_kinds(int (*fixed)(void *o));
+bool mg_dvm_heap_evacuate(bool (*may)(void *o), void (*moved)(void *from, void *to), mg_dvm_compact_moved *out);
+void *mg_dvm_heap_moved(void *p);
+u32 mg_dvm_heap_fixup(void (*fix)(void *o));
+void mg_dvm_heap_compact_done(bool poison);
+void mg_dvm_heap_compact_drop(bool poison);
 /*
  * mg_dvm_gc.c: `fn` run at once by the collecting thread (worker 0) and each of the collector's helper threads (1 on)
  * that wakes while it does, until each of those has returned; with its lock held, while the helpers have nothing else to

@@ -7,6 +7,7 @@
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
+#include "dvm/mg_dvm.h"
 #include "ndk/mg_egl.h"
 #include "run/mg_run.h"
 #include "sqlite/mg_sqlite.h"
@@ -174,8 +175,17 @@ void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_i
 void megler_set_surface(int width, int height, int density_dpi, int rotation) { mg_run_set_surface(width, height, density_dpi, rotation); }
 void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 
-bool megler_settle_databases(int ms) { return mg_sqlite_settle(ms); }
-void megler_resume_databases(void) { mg_sqlite_resume(); }
+/* (The shell calls these as Windows suspends the app and as it resumes it: the collector counts the time frozen apart.) */
+bool megler_settle_databases(int ms)
+{
+    mg_dvm_gc_app_frozen(true);
+    return mg_sqlite_settle(ms);
+}
+void megler_resume_databases(void)
+{
+    mg_dvm_gc_app_frozen(false);
+    mg_sqlite_resume();
+}
 /* (A second at most for the lock: Windows gives the suspending app little time, and the UI thread is the one asking.) */
 void megler_settle_files(void)
 {
