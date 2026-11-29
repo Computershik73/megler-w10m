@@ -235,6 +235,8 @@ typedef struct mg_gthread {
      */
     volatile int *scope_now;
     volatile i32 park, parked, waiting;
+    /* Stopped with the rest of the process's threads, for a tracer or SIGSTOP, where it looked (mg_proc.c). */
+    volatile i32 proc_stopped;
     /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
@@ -290,9 +292,13 @@ MG_HOSTCB void mg_signals_check(void);
 bool mg_mmap_writable(void *p, size_t n);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
+/* (mg_proc.c's: the app's threads are to stop where they look, for a tracer or SIGSTOP.) */
+extern volatile i32 mg_proc_stop_all;
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
-    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
+    /* (A stop is for a thread that runs: one in a wait of the layer's is as good as stopped, and stops where the wait ends.) */
+    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked) ||
+           (mg_proc_stop_all && !t->proc_stopped && !t->waiting);
 }
 /* mg_futex_wait for a guest thread: a signal for it ends the wait, and its handler has run by the time this returns. */
 bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
@@ -577,6 +583,44 @@ u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n);
 void mg_mem_scope_usage(int scope, u64 *own, u64 *views);
 /* Every live guest thread, under the threads' lock: fn must not take it, start or end a thread. */
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
+/*
+ * The app's processes (mg_proc.c): fork's copies of the process, the table of them all, waits, signals between them,
+ * ptrace. Each returns -1 with errno where libc's call would.
+ */
+int mg_proc_fork(u32 clone_flags, void *ptid, void *ctid, const char *how);
+int mg_proc_wait(int sel, int options, int *status, int *si_code);
+/* kill of another process of the app's: 1 done, 0 not one of the table's (the caller goes on as before), -1 with errno. */
+int mg_proc_kill(int pid, int sig);
+long mg_proc_ptrace(int req, int pid, mg_addr addr, mg_addr data);
+long mg_proc_vm(int pid, const gulong *local, unsigned long nl, const gulong *remote, unsigned long nr, bool write);
+/* prctl's options of the process (dumpable, ptracer, pdeathsig): *answered false for any other. */
+int mg_proc_prctl(int option, unsigned long a, bool *answered);
+int mg_proc_register_atfork(void *prepare, void *parent, void *child);
+int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const char *how);
+/* The process ends with Linux's wait status: the table told; a fork's child ends there and then. */
+void mg_proc_exit(int status);
+int mg_proc_pid(void);
+int mg_proc_ppid(void);
+int mg_proc_tracer(int pid);
+bool mg_proc_describe(int pid, char *state, int *ppid, int *tracer, char *comm, size_t comm_size);
+/* A guest thread stops at its look while mg_proc_stop_all says so (mg_signals_check), until the process goes on. */
+void mg_proc_thread_stop(mg_gthread *t);
+/* A fault in the app's code of a traced process: a stop for the tracer; true when the thread goes on at the fault's registers. */
+bool mg_proc_fault(mg_fault *f);
+/* A signal a traced process sends itself: a stop for its tracer, the signal delivered on its CONT; false when not traced. */
+bool mg_proc_raise_traced(int sig);
+/* The live guest thread of id `tid`, else the first live one with a host thread; NULL when none. */
+mg_gthread *mg_gthread_of_tid_or_first(i32 tid);
+/* In a fork's child (mg_proc.c): the parent's other threads gone, the caller's id the child's pid, the signals' pump anew. */
+void mg_bionic_after_fork_child(int pid);
+void mg_signals_after_fork_child(void);
+/* Each file's locks a fork's child must not find held (mg_proc.c): put in `out`, how many. */
+int mg_bionic_fork_locks(mg_lock **out, int max);
+int mg_libc_misc_fork_locks(mg_lock **out, int max);
+int mg_libc_io_fork_locks(mg_lock **out, int max);
+int mg_libc_mem_fork_locks(mg_lock **out, int max);
+/* A guest thread told to look at its signals at once, and again until it has (mg_proc.c: a stop). */
+void mg_signals_kick(mg_gthread *t);
 
 #ifdef __cplusplus
 }

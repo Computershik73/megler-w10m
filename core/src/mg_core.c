@@ -540,6 +540,8 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+    /* A fault in the app's code of a process another of the app's traces: its signal is the tracer's to see first (bionic/mg_proc.c). */
+    if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_proc_fault(f)) return true;
     /* Not one of ours to repair. Say where it was, in the guest's terms, before the process goes. */
     sym = pc ? mg_ld_symbol_at((const void *)pc, &lib, &sym_addr, &base) : NULL;
     /* (A pc of zero is a fault like any other: a call through a null pointer, and lr says whose.) */

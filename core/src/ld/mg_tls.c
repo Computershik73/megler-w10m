@@ -223,3 +223,6 @@ void *mg_tls_get_addr(u32 module, mg_addr offset)
     if (!lib) return NULL;
     return (u8 *)tp + lib->tls_offset + offset;
 }
+
+/* (For mg_ld_fork_locks.) */
+mg_lock *mg_tls_fork_lock(void) { return &g_tls_lock; }

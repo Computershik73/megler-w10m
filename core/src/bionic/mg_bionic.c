@@ -174,6 +174,50 @@ void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
     thread_unlock();
 }
 
+/* The live guest thread of id `tid`, else the first live one there is (the agent of mg_proc.c's excepted by the caller). */
+mg_gthread *mg_gthread_of_tid_or_first(i32 tid)
+{
+    mg_gthread *t = NULL;
+    int i;
+    thread_lock("mg_gthread_of_tid_or_first");
+    if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid] && !g_tid_thread[tid]->exited) t = g_tid_thread[tid];
+    for (i = 1; !t && i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && !g_tid_thread[i]->exited && g_tid_thread[i]->sig_thread && strcmp(g_tid_thread[i]->name, "proc agent"))
+            t = g_tid_thread[i];
+    thread_unlock();
+    return t;
+}
+
+/*
+ * In a fork's child, on its one thread: the parent's other threads are not here. Their records stay (nothing joins them
+ * here), each said to have ended and with no host thread, so that nothing sends to, stops or waits for one. The calling
+ * thread's id becomes the child's pid, as a process's first thread's is on Linux, where that id is free.
+ */
+void mg_bionic_after_fork_child(int pid)
+{
+    mg_gthread *self = mg_gthread_self();
+    int i;
+    thread_lock("mg_bionic_after_fork_child");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++) {
+        mg_gthread *t = g_tid_thread[i];
+        if (!t || t == self) continue;
+        t->sig_thread = NULL;
+        t->host = NULL;
+        t->exited = 1;
+    }
+    if (pid > 0 && pid < (int)MG_COUNT(g_tid_thread) && !g_tid_thread[pid] && self->tid != pid) {
+        if (self->tid > 0 && self->tid < (i32)MG_COUNT(g_tid_thread)) {
+            g_tid_used[self->tid >> 3] &= (u8)~(1 << (self->tid & 7));
+            g_tid_thread[self->tid] = NULL;
+        }
+        self->tid = pid;
+        g_tid_used[pid >> 3] |= (u8)(1 << (pid & 7));
+        g_tid_thread[pid] = self;
+    }
+    thread_unlock();
+    mg_signals_after_fork_child();
+}
+
 void mg_gthread_release_tid(i32 tid)
 {
     thread_lock("mg_gthread_release_tid");
@@ -1505,6 +1549,15 @@ typedef struct prop {
 } prop;
 static prop *g_props;
 static mg_lock g_prop_lock = MG_LOCK_INIT;
+
+/* The locks of this file a fork's child must not find held (mg_proc.c). */
+int mg_bionic_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_prop_lock;
+    if (n < max) out[n++] = &g_thread_lock;
+    return n;
+}
 
 void mg_sysprop_set(const char *name, const char *value)
 {

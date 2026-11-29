@@ -50,6 +50,10 @@ bool mg_ld_add_apk(const char *path);
 bool mg_ld_add_service_apk(const char *path, int scope);
 int mg_ld_set_scope(int scope);
 int mg_ld_scope(void);
+/* The linker's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
+struct mg_lock;
+int mg_ld_fork_locks(struct mg_lock **out, int max);
+struct mg_lock *mg_tls_fork_lock(void);
 /* The calling thread's own scope variable, which another thread may read to know whose code it runs now (mg_gthread.scope_now). */
 volatile int *mg_ld_scope_ptr(void);
 /*

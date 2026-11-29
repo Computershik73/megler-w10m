@@ -72,6 +72,10 @@ static mg_lock g_log_lock = MG_LOCK_INIT;
 /* Who holds g_log_lock (mg_log_holder): the host thread, since when, and the line, in its own frame while it writes it. */
 static mg_holder g_log_hold = MG_HOLDER_INIT;
 
+/* Whether a line goes to the host too (mg_host_print): not in a copy of the process on Windows, which has no console of its own. */
+static volatile bool g_host_print = true;
+void mg_log_set_host_print(bool on) { g_host_print = on; }
+
 void mg_log_set_sink(mg_log_sink sink, void *user)
 {
     g_sink = sink;
@@ -106,13 +110,13 @@ void mg_logv(int level, const char *fmt, va_list ap)
          * the lock is this thread's already, and taken again it would never come (the profiler's thread stood so, and
          * every thread that logged after it). The line goes out without it.
          */
-        mg_host_print(line);
+        if (g_host_print) mg_host_print(line);
         if (g_sink) g_sink(level, line, g_sink_user);
         return;
     }
     mg_lock_acquire(&g_log_lock);
     mg_holder_take(&g_log_hold, line);
-    mg_host_print(line);
+    if (g_host_print) mg_host_print(line);
     mg_holder_let_go(&g_log_hold);
     mg_lock_release(&g_log_lock);
     /*
@@ -131,7 +135,7 @@ bool mg_log_holder(mg_hold_seen *seen, char *line, size_t size) { return mg_hold
 
 void mg_log_unlocked(int level, const char *line)
 {
-    mg_host_print(line);
+    if (g_host_print) mg_host_print(line);
     if (g_sink) g_sink(level, line, g_sink_user);
 }
 
@@ -212,6 +216,15 @@ void mg_trace_dump(int level, int newest)
 #define NOTE_SLOTS 512
 static u32 g_notes[NOTE_SLOTS];
 static mg_lock g_note_lock = MG_LOCK_INIT;
+
+/* The locks of this file a fork's child must not find held (bionic/mg_proc.c): the notes', then the log's, taken last. */
+int mg_base_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_note_lock;
+    if (n < max) out[n++] = &g_log_lock;
+    return n;
+}
 
 void mg_note_once(const char *fmt, ...)
 {

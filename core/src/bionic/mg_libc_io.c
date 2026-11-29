@@ -576,10 +576,17 @@ static char *without_alias(char *g)
  * reads /proc/<getpid()>/status, went on with fopen's NULL, and ended in fgets (0.1.0.673); Google Play services' safeboot
  * said "Unable to access /proc/pid/status: /proc/4242/status". Takes `g`.
  */
+static int own_pid(void) { return ((int (*)(void))mg_bionic_find("getpid"))(); }
+
 static char *proc_self(char *g)
 {
-    static const char *const names[] = { "/proc/4242", "/proc/thread-self" };
+    char own[24];
+    const char *names[2];
     size_t i;
+    /* (The process's own pid: 4242, or a fork's child's, whose parent's /proc/4242 is another process's, mg_proc.c.) */
+    snprintf(own, sizeof(own), "/proc/%d", mg_proc_pid());
+    names[0] = own;
+    names[1] = "/proc/thread-self";
     for (i = 0; i < MG_COUNT(names); i++) {
         size_t n = strlen(names[i]);
         if (!strncmp(g, names[i], n) && (!g[n] || g[n] == '/')) {
@@ -1418,9 +1425,11 @@ static char *synthetic(const char *g, size_t *size)
            shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
            later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
            starts, with its maps and map_files. */
-        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nNgid:\t0\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
-                   "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t4242\nNSpid:\t4242\nNSpgid:\t4242\n"
-                   "NSsid:\t4242\n", comm);
+        /* (The process's ids as getpid and getppid say them, and its tracer's: a fork's child's, its parent's, mg_proc.c.) */
+        const int pid = own_pid(), ppid = ((int (*)(void))mg_bionic_find("getppid"))(), tracer = mg_proc_tracer(pid);
+        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
+                   "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\nNSpgid:\t%d\n"
+                   "NSsid:\t%d\n", comm, pid, pid, ppid, tracer, pid, pid, pid, pid);
         free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
@@ -1464,9 +1473,10 @@ static char *synthetic(const char *g, size_t *size)
         u32 rss = process_rss_kb();
         char *comm = comm_name();
         mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
-        tb_add(&t, "4242 (%s) R 1 4242 4242 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 1 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
+        const int pid = own_pid(), ppid = ((int (*)(void))mg_bionic_find("getppid"))();
+        tb_add(&t, "%d (%s) R %d %d %d 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 1 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
                    "%llu %llu %llu %llu %llu %llu %llu 0\n",
-               comm, (unsigned long long)cpu, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
+               pid, comm, ppid, pid, pid, (unsigned long long)cpu, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
                (unsigned long long)(MG_GUEST_LP64 ? ~0ull : 0xFFFFFFFFull), (unsigned long long)code_lo, (unsigned long long)code_hi, (unsigned long long)stack,
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
@@ -1492,6 +1502,27 @@ static char *synthetic(const char *g, size_t *size)
         kernel_uuid(&t, !strcmp(g, "/proc/sys/kernel/random/boot_id"));
     } else if (!strcmp(g, "/proc/version")) {
         tb_add(&t, "Linux version 4.4.0-megler (megler@w10m) #1 SMP PREEMPT\n");
+    } else if (!strncmp(g, "/proc/", 6) && g[6] >= '1' && g[6] <= '9') {
+        /* Another of the app's processes (bionic/mg_proc.c): a fork's child or its parent, its state, parent and tracer. */
+        char state = 'S', comm[16];
+        int pid = atoi(g + 6), ppid = 0, tracer = 0;
+        const char *leaf = strchr(g + 6, '/');
+        if (!leaf || !mg_proc_describe(pid, &state, &ppid, &tracer, comm, sizeof(comm))) return NULL;
+        leaf++;
+        if (!strcmp(leaf, "status")) {
+            tb_add(&t, "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
+                       "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\n",
+                   comm, state, state == 'Z' ? "zombie" : state == 't' ? "tracing stop" : state == 'T' ? "stopped" : state == 'R' ? "running" : "sleeping",
+                   pid, pid, ppid, tracer, pid, pid);
+        } else if (!strcmp(leaf, "stat")) {
+            tb_add(&t, "%d (%s) %c %d %d %d 0 -1 4194368 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                   pid, comm, state, ppid, pid, pid);
+        } else if (!strcmp(leaf, "cmdline")) {
+            tb_add(&t, "%s", process_name());
+            t.n++;
+        } else {
+            return NULL;
+        }
     } else if (!strcmp(g, "/sys/devices/system/cpu/possible") || !strcmp(g, "/sys/devices/system/cpu/present") ||
                !strcmp(g, "/sys/devices/system/cpu/online")) {
         cpu_list(&t, cpus);
@@ -2398,6 +2429,38 @@ void mg_fd_lock(void)
 {
     io_init();
     mg_lock_acquire(&g_io_lock);
+}
+
+/*
+ * The host's handles behind the descriptors handed down to a fork's child (on), or kept to this process (off): its open
+ * files and its shared memory's sections are the child's too, by the same handles, as Linux's fork gives the child the
+ * parent's open file descriptions. (On POSIX every descriptor is the child's anyway.) What else a descriptor is -- a pipe,
+ * an eventfd, a socket's object -- lives in the process's memory, and the child has a copy of it that the parent's does
+ * not share.
+ */
+void mg_fd_fork_inherit(bool on)
+{
+    int fd;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    for (fd = 0; fd < MAX_FDS; fd++) {
+        gobj *o = g_fds[fd];
+        if (!o) continue;
+        if (o->file) mg_file_set_inherit(o->file, on);
+        if (o->section) mg_section_set_inherit(o->section, on);
+    }
+    mg_lock_release(&g_io_lock);
+}
+
+/* The locks of this file a fork's child must not find held (mg_proc.c). */
+int mg_libc_io_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    io_init();
+    if (n < max) out[n++] = &g_mount_lock;
+    if (n < max) out[n++] = &g_exec_lock;
+    if (n < max) out[n++] = &g_io_lock;
+    return n;
 }
 void mg_fd_unlock(void) { mg_lock_release(&g_io_lock); }
 void mg_fd_notify_locked(void) { wake_announced(); }
