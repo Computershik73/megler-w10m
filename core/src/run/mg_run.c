@@ -127,6 +127,8 @@ void mg_run_ended(int status, const char *reason)
     /* Its tags no longer read, its transceives failed (run/mg_nfc.c). */
     mg_nfc_end();
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
+    /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
+    if (status == 0 && !reason) mg_core_app_ended_cleanly();
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
 }
 

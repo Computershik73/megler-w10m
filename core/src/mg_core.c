@@ -23,6 +23,10 @@ static volatile i32 g_plt_rescues, g_wx_flips, g_svc_calls, g_svc_on_block;
 static bool g_inited, g_can_run;
 static void (*g_crash_hook)(const char *report);
 static void (*g_fault_detail)(char *out, size_t cap);
+/* The app has ended by its own exit, cleanly (mg_core_app_ended_cleanly). */
+static volatile i32 g_ended_cleanly;
+
+void mg_core_app_ended_cleanly(void) { mg_atomic_xchg(&g_ended_cleanly, 1); }
 
 /* The exceptions that are not memory or an instruction, by what Windows numbers them (a signal number says nothing here). */
 static const char *fault_name(u32 code)
@@ -621,13 +625,27 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 }
             }
         }
-        mg_err("%s", report);
-        {
-            char textures[320];
-            mg_gltex_report(textures, sizeof(textures));
-            mg_err("  %s", textures);
+        if (g_ended_cleanly) {
+            /*
+             * After the app's own clean exit (mg_core_app_ended_cleanly): a thread that still runs as the process ends -- its exit
+             * handlers tear down what it uses -- not a crash of the app's. The fault's first two lines, as a warning; the
+             * thread stops below, as the crash hook has it, and the shell, told of the end already, hears nothing of it.
+             */
+            char *second = strchr(report, '\n');
+            if (second) second = strchr(second + 1, '\n');
+            if (second) *second = 0;
+            mg_warn("%s\n  after the app had ended by its own exit (status 0): a thread that still ran as the process ended, stopped here; "
+                    "no crash of the app's",
+                    report);
+        } else {
+            mg_err("%s", report);
+            {
+                char textures[320];
+                mg_gltex_report(textures, sizeof(textures));
+                mg_err("  %s", textures);
+            }
+            mg_trace_dump(MG_LOG_ERROR, 500);
         }
-        mg_trace_dump(MG_LOG_ERROR, 500);
         {
             /*
              * Guest code run under a guard (mg_jni_call_native_guarded: a native method of code Android runs in a process
