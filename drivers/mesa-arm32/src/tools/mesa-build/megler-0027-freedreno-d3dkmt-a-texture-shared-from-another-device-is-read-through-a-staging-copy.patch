@@ -4,7 +4,7 @@ Date: Sat, 21 Nov 2026 20:40:54 +0400
 Subject: [PATCH] freedreno/d3dkmt: a texture shared from another device is
  read through a staging copy
 
-Megler's patch on top of OpenGLES-For-Windows-Phone's 35 and megler-0025, 0026.
+Megler's patch on top of OpenGLES-For-Windows-Phone's 63 and megler-0025, 0026.
 An allocation opened by its share handle (d3dkmt_bo_from_dmabuf: the
 Direct3D 11 texture of a window surface's pbuffer, which the shell
 composes) is one the kernel gives the CPU no view of: D3DKMTLock2 answers

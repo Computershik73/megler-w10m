@@ -4,7 +4,7 @@ Date: Thu, 26 Nov 2026 23:36:54 +0400
 Subject: [PATCH] freedreno/d3dkmt: a shared pbuffer's texture has rows to
  spare, its height rounded up to 32
 
-Megler's patch on top of OpenGLES-For-Windows-Phone's 35 and megler-0025
+Megler's patch on top of OpenGLES-For-Windows-Phone's 63 and megler-0025
 to 0027. The Direct3D 11 texture fd_wgl_create_shared_pbuffer makes for a
 pbuffer had exactly the pbuffer's rows, and Mesa renders into it as a
 linear surface. A5xx works on such surfaces in blocks: fd5_layout aligns
