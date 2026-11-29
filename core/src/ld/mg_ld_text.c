@@ -1053,9 +1053,11 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     }
     /*
      * Its granules of its own kept while the span is swapped: the views go where the span's reservation was, at once. (Their
-     * segments' pages: one of none is not committed, and zero where the granule is committed again.)
+     * segments' pages: one of none is not committed, and zero where the granule is committed again. Whatever made them its
+     * own: 32-bit ARM's words of its own addresses, or the tests' mg_ld_text_test_own on a processor that has none.)
      */
-    if (lib->nabs) {
+    for (g = 0; g < t->granules && !bit(t->own, g); g++) { }
+    if (g < t->granules) {
         own_bytes = (u8 **)mg_alloc(t->granules * sizeof(*own_bytes));
         for (g = 0; g < t->granules; g++) {
             size_t k;

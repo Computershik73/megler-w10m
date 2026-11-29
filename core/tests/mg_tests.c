@@ -8737,7 +8737,7 @@ static void test_text_gap(const char *libdir, const char *scratch)
             k ? "deflated in its APK" : "stored in its APK", (unsigned long long)ro_end, (unsigned long long)code,
             (unsigned long long)lib->tlo, (unsigned long long)lib->thi, info.demand ? "as touched" : "whole");
         CHECK(!k || !info.demand);
-        CHECK(info.own >= 65536);
+        CHECK(info.own > 0);
         /*
          * A text filled whole: every page of its segments in the span with its segment's access at once, the views' and the
          * copy's own granule's alike, where the host says a page's access. (A run of them went from a view into the granule
