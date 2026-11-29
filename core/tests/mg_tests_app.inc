@@ -391,6 +391,7 @@ struct t_unity_state {
     int found_path, loaded, fb_onload_calls, fb_env, fb_vm_same, loaded_again, fb_calls_after, by_name, fb_calls_by_name;
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
     int current_activity;
+    int wm_display;
 };
 
 /*
@@ -447,6 +448,8 @@ int mg_tests_unity_run(const char *apk)
         CHECK(s->paused == 1 && s->done == 1);
         /* UnityPlayer.currentActivity is the activity, the Context initJni was given, as UnityPlayer's constructor leaves it. */
         CHECK_INT(s->current_activity, 1);
+        /* The activity's window manager has the default display (Unity 6's frame pacing asks it for the refresh rate). */
+        CHECK_INT(s->wm_display, 1);
         /* Firebase's: found, loaded, its JNI_OnLoad run once with the driver's JavaVM, which gives the engine's thread its JNIEnv. */
         CHECK_INT(s->steps_done, 1);
         CHECK_INT(s->found_path, 1);
