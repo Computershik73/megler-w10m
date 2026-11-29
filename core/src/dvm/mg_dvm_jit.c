@@ -1409,8 +1409,12 @@ bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img)
     memcpy(c->entries, img->entries, sizeof(c->entries[0]) * img->nentries);
     c->nentries = img->nentries;
     if (img->view) {
-        /* Run where the cache's view has it: published at once, its pages the file's, shared with every process that maps it. */
+        /*
+         * Run where the cache's view has it: published at once, its pages the file's, shared with every process that maps
+         * it. (The instruction cache flushed for it all the same: its bytes came in through the data side.)
+         */
         c->pages = (u8 *)img->code;
+        mg_icache_flush(c->pages, img->size);
         c->run = (int (*)(mg_dvm_jit_ctx *, const void *))(void *)((mg_addr)c->pages | JIT_CODE_BIT);
         publish(m, c);
     } else if (!place(m, c, (const jit_unit *)(const void *)img->code, img->size)) {
