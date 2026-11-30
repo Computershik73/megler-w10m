@@ -503,7 +503,9 @@ decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`; and every parameter an 
 texture's own that change how it reads -- comparison, swizzle, levels, LOD, sRGB decode -- at most 3000 more;
 `ndk/mg_egl.c`); and
 `dump-shaders` (every shader source an app gives written once into the data folder's `shaders\<FNV-1a hash>.glsl`,
-with a line for each source given and each shader attached to a program, at most 4000; `ndk/mg_egl.c`); and
+with a line for each source given and each shader attached to a program, at most 4000; `ndk/mg_egl.c`; a landscape
+fragment shader put in the probe's data folder as `probe-draws.glsl` is drawn by the probe on the device, term by
+term, as its `gles-landscape-*` lines); and
 `trace-draws` (at a program's 1st, 100th and 1000th draw, every uniform's value and, for each sampler, the texture on its
 unit: its levels, sizes and formats, filters, wraps, base and max level; at most 3000 lines; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
