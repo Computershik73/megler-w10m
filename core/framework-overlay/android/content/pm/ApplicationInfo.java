@@ -111,7 +111,8 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
     public static final int AUTO_REVOKE_ALLOWED = 0;
     public static final int AUTO_REVOKE_DISALLOWED = 2;
     public static final int AUTO_REVOKE_DISCOURAGED = 1;
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.ApplicationInfo.class);
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     public static final int GWP_ASAN_ALWAYS = 1;
     public static final int GWP_ASAN_DEFAULT = -1;
     public static final int GWP_ASAN_NEVER = 0;

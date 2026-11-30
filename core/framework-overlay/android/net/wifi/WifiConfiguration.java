@@ -32,7 +32,7 @@ public class WifiConfiguration implements android.os.Parcelable {
     public static final int AP_BAND_5GHZ = 1;
     public static final int AP_BAND_60GHZ = 2;
     public static final int AP_BAND_ANY = -1;
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.net.wifi.WifiConfiguration.class);
     public static final int HOME_NETWORK_RSSI_BOOST = 5;
     public static final int INVALID_NETWORK_ID = -1;
     public static int INVALID_RSSI;
@@ -309,7 +309,7 @@ public class WifiConfiguration implements android.os.Parcelable {
     public void setSubscriptionGroup(android.os.ParcelUuid p0) { meglerProps.put("SubscriptionGroup", p0); }
     public void setVendorData(java.util.List p0) { meglerProps.put("VendorData", p0); }
     public void setWifi7Enabled(boolean p0) { meglerProps.put("Wifi7Enabled", Boolean.valueOf(p0)); }
-    public void writeToParcel(android.os.Parcel p0, int p1) {}
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     public static class AuthAlgorithm {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final int LEAP = 2;

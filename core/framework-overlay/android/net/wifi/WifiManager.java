@@ -851,7 +851,7 @@ public class WifiManager {
     }
     public static final class AddNetworkResult implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.net.wifi.WifiManager.AddNetworkResult.class);
         public static final int STATUS_ADD_PASSPOINT_FAILURE = 3;
         public static final int STATUS_ADD_WIFI_CONFIG_FAILURE = 4;
         public static final int STATUS_FAILURE_UNKNOWN = 1;
@@ -867,7 +867,7 @@ public class WifiManager {
         public int statusCode;
         public AddNetworkResult(int p0, int p1) {}
         public int describeContents() { return 0; }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         AddNetworkResult() { this((int) 0, (int) 0); }
     }
     public static abstract class CoexCallback {
