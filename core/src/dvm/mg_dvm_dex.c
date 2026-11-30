@@ -257,17 +257,18 @@ void mg_dvm_dex_code_out(u64 *left_out, u64 *copied, u32 *files)
     mg_lock_release(&g_code_lock);
 }
 
-/* Whether a file whose code is `bytes` is viewed without it. */
+/* Whether a file whose code is `bytes` is viewed without it. (The flags and the limit looked at once, with the first file.) */
 static bool code_out_wanted(u32 bytes)
 {
+    static volatile i32 by_host = -1;
     int on = g_code_out;
     if (on < 0) {
-        if (mg_flag("dex-whole-views")) on = 0;
-        else if (mg_flag("dex-code-out")) on = 1;
-        else {
+        if (by_host < 0) {
             const u64 limit = mg_mem_limit();
-            on = sizeof(void *) == 4 && (!limit || limit >= ((u64)1536 << 20)) ? 2 : 0;
+            by_host = mg_flag("dex-whole-views") ? 0 : mg_flag("dex-code-out") ? 1
+                      : sizeof(void *) == 4 && (!limit || limit >= ((u64)1536 << 20)) ? 2 : 0;
         }
+        on = by_host;
     }
     return on == 1 || (on == 2 && bytes >= CODE_OUT_LEAST);
 }
