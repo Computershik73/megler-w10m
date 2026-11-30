@@ -20,6 +20,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
+#include "../ndk/mg_gpuname.h"
 #include "../run/mg_run.h"
 
 #define N(name) static void name(mg_jcall *c)
@@ -193,11 +194,16 @@ N(gl_not_yet) { mg_dvm_throw("java/lang/UnsupportedOperationException", "not yet
 
 static mg_jobj *string_or_null(const u8 *s) { return s ? mg_dvm_new_string((const char *)s) : NULL; }
 
-/* glGetString(name): null with no context current, as on Android, whose C function gives NULL then. */
+/*
+ * glGetString(name): null with no context current, as on Android, whose C function gives NULL then. GL_RENDERER and
+ * GL_VENDOR as Android names the graphics processor, "Adreno (TM) 530" by "Qualcomm" (ndk/mg_gpuname.c), as native code is
+ * told them: an app's Java is never Chromium's.
+ */
 N(gl_GetString)
 {
     fn_get_string f = FN(fn_get_string, F_GET_STRING, "glGetString");
-    c->ret.l = f ? string_or_null(f((u32)c->args[0].i)) : NULL;
+    const u32 name = (u32)c->args[0].i;
+    c->ret.l = f ? string_or_null(mg_gpu_told(name, f(name), f)) : NULL;
 }
 
 N(gl_GetStringi)

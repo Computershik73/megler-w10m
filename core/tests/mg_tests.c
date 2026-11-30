@@ -48,6 +48,7 @@
 #include "../src/ld/mg_ld.h"
 #include "../src/ld/mg_ld_internal.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_audio.h"
 #include "../src/ndk/mg_media.h"
 #include "../src/sqlite/mg_sqlite.h"
@@ -621,6 +622,149 @@ static void test_mesa_cache_bound(const char *scratch)
     free(path);
     free(dir);
 }
+
+/* ------------------------------------------------ the graphics processor's name */
+
+/* The HP Elite x3's OpenGL ES as ANGLE names it there (0.1.0.840's log), and Mesa's freedreno. */
+static const char k_x3_angle[] = "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)";
+static const char k_x3_version[] = "OpenGL ES 3.0.0 (ANGLE 2.1.0.57ea533f6a8b)";
+static const char k_x3_glsl[] = "OpenGL ES GLSL ES 3.00 (ANGLE 2.1.0.57ea533f6a8b)";
+static const char *g_gpu_renderer = k_x3_angle, *g_gpu_vendor = "Google Inc. (Qualcomm)";
+
+/* A host's glGetString saying those, as the core's code calls it (mg_gpu_told asks it for the other of the two). */
+static const u8 *gpu_get(u32 name)
+{
+    switch (name) {
+    case 0x1F00: return (const u8 *)g_gpu_vendor;
+    case 0x1F01: return (const u8 *)g_gpu_renderer;
+    case 0x1F02: return (const u8 *)k_x3_version;
+    case 0x8B8C: return (const u8 *)k_x3_glsl;
+    }
+    return NULL;
+}
+
+/* What mg_gpu_android_name makes of a renderer and vendor: `want_renderer` NULL for nothing (a name it does not know). */
+static void gpu_name_is(const char *renderer, const char *vendor, const char *want_renderer, const char *want_vendor)
+{
+    char r[128], v[64];
+    bool named = mg_gpu_android_name(renderer, vendor, r, sizeof(r), v, sizeof(v));
+    if (!want_renderer) {
+        CHECK(!named);
+        if (named) say("  \"%s\" was named \"%s\" by \"%s\", where it has no name of Android's", renderer, r, v);
+        return;
+    }
+    CHECK(named && !strcmp(r, want_renderer) && !strcmp(v, want_vendor));
+    if (!named || strcmp(r, want_renderer) || strcmp(v, want_vendor))
+        say("  \"%s\" by \"%s\": \"%s\" by \"%s\", not \"%s\" by \"%s\"", renderer, vendor ? vendor : "(nobody)", named ? r : "(nothing)",
+            named ? v : "(nothing)", want_renderer, want_vendor);
+}
+
+/*
+ * The graphics processor named as Android names it (ndk/mg_gpuname.c), from what ANGLE, Mesa and Windows say of it: the HP
+ * Elite x3's Adreno 530, a Lumia 650's 304 (ANGLE at feature level 9_3), a Lumia 950 XL's 430, the Adrenos of PCs'
+ * Snapdragons (an 8cx's 690, the X Elite's and X Plus's, by model and by part number), an Intel's, an NVIDIA's, an AMD's and
+ * WARP; and nothing for a renderer no name is known for (the tests' stand-in, Mesa's llvmpipe). Then what an app is told:
+ * GL_RENDERER and GL_VENDOR by those names and the same text each time, GL_VERSION and the shading language's version and
+ * anything without a name as the host has them, the host's strings with the flag gpu-host-name; EGL_VENDOR "Android"; and
+ * whose code is told so: not Chromium's.
+ */
+static void test_gpu_names(void)
+{
+    const char *data = megler_data_dir();
+    const u8 *a, *b;
+    say("the graphics processor as Android names it, and what an app is told of it");
+    gpu_name_is(k_x3_angle, "Google Inc. (Qualcomm)", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("FD530", "freedreno", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("Qualcomm Adreno 530", NULL, "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("Adreno (TM) 530", "Qualcomm", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm Adreno 530 Direct3D11 vs_5_0 ps_5_0)", "Google Inc.", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm Adreno 304 (0x00000304) Direct3D11 vs_4_0_level_9_3 ps_4_0_level_9_3, D3D11-11.11.1053.4)",
+                "Google Inc. (Qualcomm)", "Adreno (TM) 304", "Qualcomm");
+    gpu_name_is("Qualcomm Adreno 304", NULL, "Adreno (TM) 304", "Qualcomm");
+    gpu_name_is("FD430", "freedreno", "Adreno (TM) 430", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm Adreno 430 (0x04030001) Direct3D11 vs_5_0 ps_5_0, D3D11-11.15.1060.0)", "Google Inc. (Qualcomm)",
+                "Adreno (TM) 430", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm(R) Adreno(TM) 690 GPU (0x36903690) Direct3D11 vs_5_0 ps_5_0, D3D11-27.20.1640.0)",
+                "Google Inc. (Qualcomm)", "Adreno (TM) 690", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm(R) Adreno(TM) X1-85 GPU (0x36334330) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.96.0)",
+                "Google Inc. (Qualcomm)", "Adreno (TM) X1-85", "Qualcomm");
+    gpu_name_is("Snapdragon(R) X Elite - X1E78100 - Qualcomm(R) Adreno(TM) GPU", NULL, "Adreno (TM) X1-85", "Qualcomm");
+    gpu_name_is("Snapdragon(R) X Plus - X1P64100 - Qualcomm(R) Adreno(TM) GPU", NULL, "Adreno (TM) X1-85", "Qualcomm");
+    gpu_name_is("Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Adreno(TM) GPU", NULL, "Adreno (TM) X1-45", "Qualcomm");
+    /* A Qualcomm's with no model and no part number: Windows' name of it, by Qualcomm. */
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm(R) Adreno(TM) GPU (0x36334330) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.96.0)", "Google Inc. (Qualcomm)",
+                "Qualcomm(R) Adreno(TM) GPU", "Qualcomm");
+    gpu_name_is("ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11-27.20.100.8681)", "Google Inc. (Intel)",
+                "Intel(R) UHD Graphics 620", "Intel");
+    gpu_name_is("Intel(R) Iris(R) Xe Graphics", NULL, "Intel(R) Iris(R) Xe Graphics", "Intel");
+    gpu_name_is("ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.15.3623)", "Google Inc. (NVIDIA)",
+                "NVIDIA GeForce RTX 3060", "NVIDIA Corporation");
+    gpu_name_is("ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21001.45002)", "Google Inc. (AMD)",
+                "AMD Radeon RX 6600", "AMD");
+    gpu_name_is("ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11-10.0.26100.1)",
+                "Google Inc. (Microsoft)", "Microsoft Basic Render Driver", "Microsoft");
+    gpu_name_is("stand-in for OpenGL ES", "Megler", NULL, NULL);
+    gpu_name_is("llvmpipe (LLVM 15.0.7, 256 bits)", "Mesa", NULL, NULL);
+    gpu_name_is("FD", "freedreno", NULL, NULL);
+    gpu_name_is("", NULL, NULL, NULL);
+
+    /* What glGetString's caller is told, through the host's: the same text each time, and the host's for what has no name. */
+    mg_gpu_forget();
+    g_gpu_renderer = k_x3_angle;
+    g_gpu_vendor = "Google Inc. (Qualcomm)";
+    a = mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get);
+    CHECK(a && !strcmp((const char *)a, "Adreno (TM) 530"));
+    b = mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get);
+    CHECK(b && !strcmp((const char *)b, "Qualcomm"));
+    CHECK(mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get) == a && mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get) == b);
+    CHECK(mg_gpu_told(0x1F02, (const u8 *)k_x3_version, gpu_get) == (const u8 *)k_x3_version);
+    CHECK(mg_gpu_told(0x8B8C, (const u8 *)k_x3_glsl, gpu_get) == (const u8 *)k_x3_glsl);
+    CHECK(mg_gpu_told(0x1F01, NULL, gpu_get) == NULL);
+    g_gpu_renderer = "stand-in for OpenGL ES";
+    g_gpu_vendor = "Megler";
+    CHECK(mg_gpu_told(0x1F01, (const u8 *)g_gpu_renderer, gpu_get) == (const u8 *)g_gpu_renderer);
+    CHECK(mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get) == (const u8 *)g_gpu_vendor);
+    /* Mesa's, its vendor asked of the host when the renderer is asked first. */
+    g_gpu_renderer = "FD530";
+    g_gpu_vendor = "freedreno";
+    a = mg_gpu_told(0x1F01, (const u8 *)"FD530", gpu_get);
+    CHECK(a && !strcmp((const char *)a, "Adreno (TM) 530"));
+    CHECK(!strcmp((const char *)mg_gpu_told(0x1F00, (const u8 *)"freedreno", gpu_get), "Qualcomm"));
+    CHECK(!strcmp(mg_gpu_told_egl_vendor("Google Inc. (Qualcomm)"), "Android") && mg_gpu_told_egl_vendor(NULL) == NULL);
+
+    /* The flag gpu-host-name: the host's strings as before. */
+    if (data && *data) {
+        char flags[600], flag[600];
+        FILE *f;
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/gpu-host-name", data);
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        mg_gpu_forget();
+        g_gpu_renderer = k_x3_angle;
+        g_gpu_vendor = "Google Inc. (Qualcomm)";
+        CHECK(mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get) == (const u8 *)k_x3_angle);
+        CHECK(mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get) == (const u8 *)g_gpu_vendor);
+        CHECK(!strcmp(mg_gpu_told_egl_vendor("Google Inc. (Qualcomm)"), "Google Inc. (Qualcomm)"));
+        mg_path_remove(flag, NULL);
+        mg_gpu_forget();
+        CHECK(!strcmp((const char *)mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get), "Adreno (TM) 530"));
+    } else {
+        say("  (no data folder for the flag gpu-host-name: not tried)");
+    }
+
+    /* Whose code: everyone's but Chromium's. */
+    CHECK(mg_gpu_told_to_library(NULL) && mg_gpu_told_to_library("libunity.so") && mg_gpu_told_to_library("libgame.so"));
+    CHECK(mg_gpu_told_to_library("/data/app/com.gameloft.android.ANMP.GloftA9HM/lib/arm/libAsphalt9.so"));
+    CHECK(mg_gpu_told_to_library("libchromaprint.so") && mg_gpu_told_to_library("libchrome_crashpad.so"));
+    CHECK(!mg_gpu_told_to_library("libwebviewchromium.so"));
+    CHECK(!mg_gpu_told_to_library("/system/app/webview/webview.apk!/lib/armeabi-v7a/libwebviewchromium.so"));
+    CHECK(!mg_gpu_told_to_library("libchrome.so") && !mg_gpu_told_to_library("libmonochrome.so") && !mg_gpu_told_to_library("libmonochrome_64.so"));
+    g_gpu_renderer = k_x3_angle;
+    g_gpu_vendor = "Google Inc. (Qualcomm)";
+}
+
 
 static void test_unlink_open(const char *scratch)
 {
@@ -10047,6 +10191,54 @@ static void test_virtual_x18(void)
 }
 #endif
 
+/* The same as ANGLE's own, of ANGLE's calling convention, for mg_egl_set_provider: no context needed for its strings. */
+static MG_GLAPI const u8 *gpu_host_string(u32 name) { return gpu_get(name); }
+static void *gpu_host(const char *name) { return !strcmp(name, "glGetString") ? (void *)gpu_host_string : NULL; }
+
+/*
+ * The same through guest code, as a game's engine asks: glGetString through its import of libGLESv2.so's, the host's
+ * OpenGL ES the HP Elite x3's ANGLE (above). An app's library (libt_gpuname.so) is told "Adreno (TM) 530" by "Qualcomm"
+ * and the host's version strings; one named as the WebView's Chromium is (libwebviewchromium_t.so, the same code) the
+ * host's strings, as before. And the core's own call, from no guest library, is told as an app is.
+ */
+static void test_gpu_name_guest(const char *libdir)
+{
+    char *path = mg_sprintf("%s/libt_gpuname.so", libdir);
+    mg_stat st;
+    mg_lib *app, *web;
+    const char *(*string)(u32);
+    bool there = mg_path_stat(path, &st, NULL);
+    free(path);
+    say("guest library: glGetString's name of the graphics processor, an app's and the WebView's Chromium's");
+    if (!there) {
+        say("  (no libt_gpuname.so in %s: tools/build-guest.sh makes it)", libdir);
+        return;
+    }
+    g_gpu_renderer = k_x3_angle;
+    g_gpu_vendor = "Google Inc. (Qualcomm)";
+    mg_gpu_forget();
+    mg_egl_set_provider(gpu_host);
+    app = mg_ld_load("libt_gpuname.so");
+    web = mg_ld_load("libwebviewchromium_t.so");
+    CHECK(app && web && mg_ld_init(app) && mg_ld_init(web));
+    if (app) {
+        const char *r = FN(app, const char *(*)(u32), "t_gl_string")(0x1F01), *v = FN(app, const char *(*)(u32), "t_gl_string")(0x1F00);
+        CHECK(r && !strcmp(r, "Adreno (TM) 530") && v && !strcmp(v, "Qualcomm"));
+        say("  an app's library is told \"%s\" by \"%s\"", r ? r : "(nothing)", v ? v : "(nothing)");
+        CHECK(FN(app, const char *(*)(u32), "t_gl_string")(0x1F02) == k_x3_version);
+        CHECK(FN(app, const char *(*)(u32), "t_gl_string")(0x8B8C) == k_x3_glsl);
+    }
+    if (web) {
+        const char *r = FN(web, const char *(*)(u32), "t_gl_string")(0x1F01), *v = FN(web, const char *(*)(u32), "t_gl_string")(0x1F00);
+        CHECK(r == k_x3_angle && v && !strcmp(v, "Google Inc. (Qualcomm)"));
+        say("  the WebView's Chromium is told \"%s\" by \"%s\"", r ? r : "(nothing)", v ? v : "(nothing)");
+    }
+    /* (The core's own code, the tests' here, asks through what a guest is bound to: told as an app is.) */
+    string = (const char *(*)(u32))mg_egl_resolve("glGetString");
+    CHECK(string && !strcmp(string(0x1F01), "Adreno (TM) 530"));
+    mg_egl_set_provider(NULL);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -10125,6 +10317,7 @@ static void test_guest(const char *libdir, const char *scratch)
     test_unpacked_code(libdir);
 #endif
     test_system_libc(libdir);
+    test_gpu_name_guest(libdir);
 #if MG_ARCH_ARM32
     test_small_pc_report(basic, "Thumb-2");
     test_refused_report(basic, true);
@@ -11644,6 +11837,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_log_sink_past_lock();
     test_unlink_open(scratch);
     test_mesa_cache_bound(scratch);
+    test_gpu_names();
     test_fd_links(scratch);
 #if defined(MG_DL_TESTS)
     test_dl_open_why();

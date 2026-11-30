@@ -9,6 +9,7 @@
 #include "../ld/mg_ld.h"
 #include "../run/mg_run.h"
 #include "mg_ahb.h"
+#include "mg_gpuname.h"
 #include "mg_ndk.h"
 
 /* Where the function this is written in returns to: called by a guest, an address in the guest's code. */
@@ -3253,20 +3254,25 @@ static const u8 *webview_extensions(const u8 *all)
     return (const u8 *)found;
 }
 
+/*
+ * Whether the code a guest's call came from (`pc`, its return address) is told of the graphics processor as Android names
+ * it (mg_gpuname.c): everyone's but Chromium's -- the WebView's and Chrome's GPU code and their ANGLE choose their ways and
+ * their driver's workarounds by the host's strings -- and code of no guest library's.
+ */
+static bool gpu_named_for(const void *pc)
+{
+    mg_lib *lib = pc ? mg_ld_lib_of(pc) : NULL;
+    return mg_gpu_told_to_library(lib ? mg_ld_lib_name(lib) : NULL);
+}
+
 static const u8 *w_get_string(u32 name)
 {
-    static int midrange = -1;
     const u8 *s;
     if (!h_get_string) h_get_string = (const u8 *(*)(u32))angle("glGetString");
     if (!h_get_string) return NULL;
-    /*
-     * The flag device-midrange-gpu (with device-midrange): the Moto G5 Plus's graphics processor too. Apart, for Asphalt 9 told
-     * of an Adreno 506 made some 900 MB of 4 MB buffers as a race loaded, and ran out of addresses.
-     */
-    if (midrange < 0) midrange = mg_flag("device-midrange") && mg_flag("device-midrange-gpu") ? 1 : 0;
-    if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
-    if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
+    /* (GL_RENDERER and GL_VENDOR as Android names the graphics processor, "Adreno (TM) 530" by "Qualcomm": mg_gpuname.c.) */
+    if ((name == GL_RENDERER || name == GL_VENDOR) && s && gpu_named_for(guest_return(CALLER()))) return mg_gpu_told(name, s, h_get_string);
     /* (ASTC, decoded where this OpenGL has none: mg_gltex.c.) */
     if (name == GL_EXTENSIONS && s) s = mg_gltex_extensions(s);
     if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && webview_code(guest_return(CALLER()))) return webview_extensions(s);

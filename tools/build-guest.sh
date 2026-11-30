@@ -145,6 +145,12 @@ elif [ "$ABI" = arm64-v8a ]; then
     "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both -Wl,-soname,lib$name.so -o "$(w "$OUT/lib$name.so")" "$(w "$SRC/t_x18.c")" "${SYS[@]}"
   done
 fi
+# What a library's glGetString is told of the graphics processor (core/src/ndk/mg_gpuname.c): one source twice, an app's
+# library and one named as the WebView's Chromium is, which is told the host's name of it.
+for name in t_gpuname webviewchromium_t; do
+  "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,lib$name.so -o "$(w "$OUT/lib$name.so")" "$(w "$SRC/t_gpuname.c")" \
+    "${SYS[@]}" -lGLESv2
+done
 # AAudio looked up by name, as an app that decodes its own sound does (core/src/ndk/mg_aaudio.c).
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_aaudio.so -o "$(w "$OUT/libt_aaudio.so")" "$(w "$SRC/t_aaudio.c")" "${SYS[@]}"
 # One of Go's, by its build ID note: a goroutine's stack in its heap given back by number (bionic/mg_libc_mem.c, madvise),

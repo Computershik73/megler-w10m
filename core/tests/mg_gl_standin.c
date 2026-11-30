@@ -1367,12 +1367,20 @@ static const char *extensions(void)
                   : "GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image GL_ANGLE_get_tex_level_parameter";
 }
 
+/* What GL_VENDOR and GL_RENDERER say, where a test asked for a graphics processor's (mg_gl_standin_set_strings). */
+static const char *volatile g_said_vendor, *volatile g_said_renderer;
+void mg_gl_standin_set_strings(const char *vendor, const char *renderer)
+{
+    g_said_vendor = vendor;
+    g_said_renderer = renderer;
+}
+
 static MG_GLAPI const u8 *g_GetString(u32 name)
 {
     if (!t_ctx) return NULL;
     switch (name) {
-    case GL_VENDOR: return (const u8 *)"Megler";
-    case GL_RENDERER: return (const u8 *)"stand-in for OpenGL ES";
+    case GL_VENDOR: return (const u8 *)(g_said_vendor ? g_said_vendor : "Megler");
+    case GL_RENDERER: return (const u8 *)(g_said_renderer ? g_said_renderer : "stand-in for OpenGL ES");
     case GL_VERSION:
         return (const u8 *)(t_ctx->version >= 3 ? "OpenGL ES 3.0 (stand-in)" : t_ctx->version == 2 ? "OpenGL ES 2.0 (stand-in)" : "OpenGL ES-CM 1.1 (stand-in)");
     case GL_SHADING_LANGUAGE_VERSION:

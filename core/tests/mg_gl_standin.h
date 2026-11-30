@@ -104,6 +104,11 @@ void mg_gl_standin_set_complete(bool on);
 void mg_gl_standin_set_complete3(bool on);
 /* What glGetGraphicsResetStatusKHR says from now on (0: no reset, as at first), as ANGLE says it after a context was lost. */
 void mg_gl_standin_set_reset_status(u32 status);
+/*
+ * What glGetString says of the graphics processor from now on, GL_VENDOR and GL_RENDERER, as a real one's OpenGL says them
+ * (ANGLE's "ANGLE (Qualcomm, ...)"); NULL for the stand-in's own, "Megler" and "stand-in for OpenGL ES", as at first.
+ */
+void mg_gl_standin_set_strings(const char *vendor, const char *renderer);
 /* An error for the calling thread's current context to give glGetError next, as if one of its calls had failed so. */
 void mg_gl_standin_set_error(u32 error);
 /* The colour of a pixel of the calling thread's current surface as 0xRRGGBBAA, (0, 0) its bottom left; 0 with none. */
