@@ -7531,6 +7531,19 @@ static int run_webview(void)
         CHECK(find_line("I/Megler: the WebView's command line has --force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", 0) >= 0);
     else
         CHECK(find_line("I/Megler: the WebView's command line has", 0) < 0);
+    /*
+     * A WebView made for its user agent alone (as Gameloft's games make one) has the default agent; in a 32-bit process its
+     * provider waits (megler.LazyWebView), so Chromium's library is loaded only after it, for the WebView the app shows,
+     * whose provider is made once the app asks more of it than its agent.
+     */
+    {
+        const int agent = find_line("I/WebViewTest: agent-only ok", 0), loading = find_line("webview: loading libwebviewchromium.so", 0);
+        CHECK(agent >= 0);
+        if (sizeof(void *) == 4) {
+            CHECK(agent >= 0 && loading > agent);
+            CHECK(find_line(" ms ago has its provider now, for ", 0) >= 0);
+        }
+    }
     /* A tap on the field gives it the focus and asks for the keyboard. */
     shown = K.shown;
     tap(x, y);

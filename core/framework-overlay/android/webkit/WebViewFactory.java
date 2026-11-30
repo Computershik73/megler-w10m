@@ -278,6 +278,13 @@ public final class WebViewFactory {
         }
     }
 
+    /** Megler: whether the WebView's provider is made in this process (its library loaded): megler.LazyWebView. */
+    static boolean meglerLoaded() {
+        synchronized (sProviderLock) {
+            return sProviderInstance != null;
+        }
+    }
+
     /**
      * Megler: WebSettings.getDefaultUserAgent, without loading the WebView when it is not loaded yet. Apps and their SDKs
      * ask for the string at their start (an ad's or a statistics' request carries it), and the WebView's provider is all of
