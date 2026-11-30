@@ -1066,7 +1066,13 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   left out of a DEX file's view"; flag `dex-whole-views`); the WebView's graphics memory has a 32-bit process's budgets
   (docs/JAVA.md, "The graphics memory Chromium may take"; flag `webview-gpu-full`); 64 MB of addresses are kept in reserve
   for when they run short (docs/JAVA.md, "Addresses kept in reserve"; flag `no-address-reserve`); and the address map is in
-  the log where Mesa's core found no room and where memory first runs critically short.
+  the log where Mesa's core found no room and where memory first runs critically short. World of Tanks Blitz (0.1.0.843,
+  Mesa) ended in its hangar after the WebView of its ads came: its malloc grew from 107 to 270 MB in ten seconds, some
+  200 MB of it was freed, the host's heap kept the addresses of its segments (229 MB more reserved in three seconds), and
+  an `operator new` found no stretch with both reserves still kept. Now a block of malloc gets a reserve too, the first
+  such blocks are said with who asked, the memory lines say who made the app's malloc's blocks and of what sizes, the
+  census the heap's reserved part and the threads by name; the flag `malloc-map-from-<KB>` maps big blocks on their own
+  (docs/JAVA.md, "A block of the app's malloc gets one too").
 - **Apps protected by Google Play's PairIP** (`libpairipcore.so`: DevCheck, Knowunity, Earn to Die Rogue; GitHub issue
   20). As the app starts, PairIP's code (`ExecuteProgram`, plain ARM in DevCheck 6.65's library) sets
   `PR_SET_DUMPABLE` and `PR_SET_PTRACER_ANY` and forks -- `syscall(__NR_clone, 0, 0, 0, 0)`. The child takes
