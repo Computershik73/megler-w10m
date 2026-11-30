@@ -1261,7 +1261,7 @@ static void tex_got(u32 internal, i32 level, i32 w, i32 h, i32 size, const void 
     g_tex_got.h = h;
     g_tex_got.size = size;
     g_tex_got.data = data != NULL;
-    if (data && size >= 16) memcpy(g_tex_got.first, data, 16);
+    if (data && size > 0) memcpy(g_tex_got.first, data, size < 16 ? (size_t)size : 16);
 }
 static void f_compressed_2d(u32 t, i32 level, u32 internal, i32 w, i32 h, i32 border, i32 size, const void *data) { (void)t; (void)border; tex_got(internal, level, w, h, size, data); }
 static void f_compressed_sub_2d(u32 t, i32 level, i32 x, i32 y, i32 w, i32 h, u32 format, i32 size, const void *data) { (void)t; (void)x; (void)y; tex_got(format, level, w, h, size, data); }
@@ -1742,7 +1742,7 @@ static void test_astc_uploads(void)
     u8 lum[16], blocks[64], rgba[8 * 8 * 4], want[64];
     const char *ext;
     i32 v[40];
-    char report[700];
+    char report[800];
     int i;
     compressed_fn compressed;
     sub_fn sub;
@@ -1767,14 +1767,16 @@ static void test_astc_uploads(void)
     get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
     CHECK(get_string != (string_fn)f_get_string && get_stringi != (stringi_fn)f_astc_get_stringi && get_integerv != (integerv_fn)f_astc_get_integerv);
     ext = (const char *)get_string(0x1F03);
-    CHECK(ext && !strcmp(ext, "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_KHR_texture_compression_astc_ldr"));
+    /* (And ETC1 after it, this OpenGL naming none: test_etc1.) */
+    CHECK(ext && !strcmp(ext, "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_KHR_texture_compression_astc_ldr "
+                              "GL_OES_compressed_ETC1_RGB8_texture"));
     CHECK((const char *)get_string(0x1F03) == ext && (const char *)mg_gltex_extensions((const u8 *)g_tex_ext) == ext);
     v[0] = 0;
     get_integerv(0x821D, v);
-    CHECK(v[0] == 3 && get_stringi(0x1F03, 2) && !strcmp((const char *)get_stringi(0x1F03, 2), "GL_KHR_texture_compression_astc_ldr") &&
+    CHECK(v[0] == 4 && get_stringi(0x1F03, 2) && !strcmp((const char *)get_stringi(0x1F03, 2), "GL_KHR_texture_compression_astc_ldr") &&
           !strcmp((const char *)get_stringi(0x1F03, 1), "GL_B"));
     get_integerv(0x86A2, v);
-    CHECK(v[0] == 31);
+    CHECK(v[0] == 32);
     get_integerv(0x86A3, v);
     CHECK(v[0] == 0x83F0 && v[2] == 0x83F3 && v[3] == 0x93B0 && v[16] == 0x93BD && v[17] == 0x93D0 && v[30] == 0x93DD);
 
@@ -1813,9 +1815,9 @@ static void test_astc_uploads(void)
     mg_gltex_report(report, sizeof(report));
     CHECK(strstr(report, "ASTC decoded here: 0 MB in 5, ") != NULL);
 
-    /* An OpenGL that has ASTC itself: the same extensions, the app's blocks as they are. */
+    /* An OpenGL that has ASTC itself (and names ETC1): the same extensions, the app's blocks as they are. */
     mg_gltex_reset();
-    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr";
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
     mg_gltex_set_host(f_astc_resolve);
     compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
     bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
@@ -1833,6 +1835,159 @@ static void test_astc_uploads(void)
     bind(0x0DE1, 45);
     compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
     CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 8 && g_tex_got.first[0] == 0x12);
+    mg_gltex_reset();
+}
+
+/* An ETC1 block in its individual mode: both halves of one colour (4 bits a channel, each the nibble twice: v * 17), table 0,
+   every pixel moved by +2 (index 0), or by +8 (index 1: the low bits set). */
+static void etc1_block(u8 b[8], u8 r, u8 g, u8 bl, bool plus8)
+{
+    b[0] = (u8)(r << 4 | r);
+    b[1] = (u8)(g << 4 | g);
+    b[2] = (u8)(bl << 4 | bl);
+    b[3] = 0;
+    b[4] = b[5] = 0;
+    b[6] = b[7] = plus8 ? 0xFF : 0;
+}
+
+/* The pixels of four such blocks as an 8x8 level, worked out by hand from the format: v * 17 and the move, at most 255. */
+static void etc1_expected(const u8 colours[4][4], u8 *rgba)
+{
+    int x, y, c;
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) {
+            const u8 *k = colours[(y / 4) * 2 + x / 4];
+            for (c = 0; c < 3; c++) {
+                int v = k[c] * 17 + (k[3] ? 8 : 2);
+                rgba[(y * 8 + x) * 4 + c] = (u8)(v > 255 ? 255 : v);
+            }
+            rgba[(y * 8 + x) * 4 + 3] = 255;
+        }
+}
+
+/*
+ * ETC1 told where the host names none (mg_gltex.c), as every Android graphics processor names it: an OpenGL with DXT and
+ * no lossy ETC decoding has GL_OES_compressed_ETC1_RGB8_texture after the ASTC extension (glGetString, glGetStringi, the
+ * counts) and GL_ETC1_RGB8_OES last among its compressed formats; an 8x8 level of four blocks goes as BC1, the blocks of
+ * the pixels worked out by hand, its next level too, a block replaced by glCompressedTexSubImage2D, storage as BC1, a 6x6
+ * level (not whole blocks) as RGBA8; with ANGLE's lossy decoding, ETC1 still told and the blocks given as its lossy format,
+ * as before; an OpenGL that names ETC1 is told nothing and given the blocks as they are; one with no DXT, RGBA8.
+ */
+static void test_etc1(void)
+{
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*sub_fn)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef void (*storage_fn)(u32, i32, u32, i32, i32);
+    typedef void (*bind_fn)(u32, u32);
+    typedef const u8 *(*string_fn)(u32);
+    typedef const u8 *(*stringi_fn)(u32, u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    static const u8 k_colours[4][4] = { { 3, 8, 12, 0 }, { 15, 0, 7, 1 }, { 1, 14, 2, 0 }, { 9, 9, 9, 1 } };
+    u8 blocks[32], rgba[8 * 8 * 4], want[32], one[8];
+    const char *ext;
+    i32 v[40];
+    char report[800];
+    int i;
+    compressed_fn compressed;
+    sub_fn sub;
+    storage_fn storage;
+    bind_fn bind;
+    string_fn get_string;
+    stringi_fn get_stringi;
+    integerv_fn get_integerv;
+    say("textures: ETC1 told where the OpenGL names none, and decoded on its way where ANGLE would refuse it");
+    for (i = 0; i < 4; i++) etc1_block(blocks + i * 8, k_colours[i][0], k_colours[i][1], k_colours[i][2], k_colours[i][3] != 0);
+    etc1_expected(k_colours, rgba);
+    mg_gltex_bc1(rgba, 8, 8, 32, want);
+
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    sub = (sub_fn)mg_gltex_wrap("glCompressedTexSubImage2D", (void *)f_compressed_sub_2d);
+    storage = (storage_fn)mg_gltex_wrap("glTexStorage2D", (void *)f_storage_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_stringi = (stringi_fn)mg_gltex_wrap("glGetStringi", (void *)f_astc_get_stringi);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && !strcmp(ext, "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_KHR_texture_compression_astc_ldr "
+                              "GL_OES_compressed_ETC1_RGB8_texture"));
+    get_integerv(0x821D, v);
+    CHECK(v[0] == 4 && get_stringi(0x1F03, 3) && !strcmp((const char *)get_stringi(0x1F03, 3), "GL_OES_compressed_ETC1_RGB8_texture") &&
+          get_stringi(0x1F03, 4) == NULL);
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 32);
+    get_integerv(0x86A3, v);
+    CHECK(v[2] == 0x83F3 && v[30] == 0x93DD && v[31] == 0x8D64);
+    /* The level, its next one, a block replaced. */
+    bind(0x0DE1, 50);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32 && g_tex_got.w == 8 && !memcmp(g_tex_got.first, want, 16));
+    compressed(0x0DE1, 1, 0x8D64, 4, 4, 0, 8, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.level == 1 && g_tex_got.size == 8 && !memcmp(g_tex_got.first, want, 8));
+    CHECK(mg_gltex_block_compressed(50));
+    etc1_block(one, 6, 2, 13, true);
+    {
+        static const u8 k_one[4][4] = { { 6, 2, 13, 1 }, { 6, 2, 13, 1 }, { 6, 2, 13, 1 }, { 6, 2, 13, 1 } };
+        u8 px8[8 * 8 * 4], w8[32];
+        etc1_expected(k_one, px8);
+        mg_gltex_bc1(px8, 8, 8, 32, w8);
+        sub(0x0DE1, 0, 4, 4, 4, 4, 0x8D64, 8, one);
+        CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.w == 4 && g_tex_got.size == 8 && !memcmp(g_tex_got.first, w8, 8));
+    }
+    /* Storage as BC1, and a level given into it. */
+    bind(0x0DE1, 51);
+    storage(0x0DE1, 2, 0x8D64, 8, 8);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.w == 8 && g_tex_got.level == 2);
+    sub(0x0DE1, 0, 0, 0, 8, 8, 0x8D64, 32, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32 && !memcmp(g_tex_got.first, want, 16));
+    /* 6x6: RGBA8, the first block's colour. */
+    bind(0x0DE1, 52);
+    compressed(0x0DE1, 0, 0x8D64, 6, 6, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 6 && g_tex_got.h == 6 && g_tex_got.first[0] == 53 && g_tex_got.first[1] == 138 &&
+          g_tex_got.first[2] == 206 && g_tex_got.first[3] == 255 && g_tex_got.first[12] == 53);
+    CHECK(!mg_gltex_block_compressed(52));
+    mg_gltex_report(report, sizeof(report));
+    CHECK(strstr(report, "ETC1 decoded here: 0 MB in 5, ") != NULL);
+
+    /* With ANGLE's lossy ETC decoding: told, and given as GL_ETC1_RGB8_LOSSY_DECODE_ANGLE, the blocks as they are. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_ANGLE_lossy_etc_decode";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && strstr(ext, " GL_OES_compressed_ETC1_RGB8_texture") != NULL);
+    bind(0x0DE1, 53);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x9690 && !memcmp(g_tex_got.first, blocks, 16));
+
+    /* An OpenGL that names ETC1 (and ASTC): told nothing, the counts its own, the blocks as they are. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    CHECK((const char *)get_string(0x1F03) == g_tex_ext);
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 3);
+    bind(0x0DE1, 54);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x8D64 && !memcmp(g_tex_got.first, blocks, 16));
+
+    /* No DXT (the tests' stand-in): RGBA8, the pixels worked out by hand. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_OES_rgb8_rgba8";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 55);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 8 && !memcmp(g_tex_got.first, rgba, 16));
     mg_gltex_reset();
 }
 
@@ -1903,6 +2058,7 @@ static void test_textures(void)
     test_textures_pressed();
     test_astc();
     test_astc_uploads();
+    test_etc1();
 }
 
 /*

@@ -81,6 +81,22 @@
  * 0.1.0.825 or 826), its own code for "no texture pack for this device".
  * An OpenGL that has ASTC itself (Mesa's freedreno) gets the app's uploads
  * as they are. Flag "no-astc": nothing is told or decoded.
+ *
+ * And ETC1, which every Android graphics processor names
+ * (GL_OES_compressed_ETC1_RGB8_texture, in OpenGL ES 1 and 2 alike) and ANGLE
+ * over Direct3D 11 does not always: a Lumia 930's ANGLE at 9_3 named none, nor
+ * did the ANGLE of a user's 0.1.0.826 log (S3TC, ETC2 and ANGLE's lossy ETC
+ * decoding, no ETC1). Where the host names none it is told all the same, the
+ * extension and GL_ETC1_RGB8_OES among the compressed formats; its uploads go
+ * as ETC's do above where they can -- ANGLE's lossy decoding, halved -- else
+ * they are decoded here (an ETC1 block is an ETC2 RGB8 one) and given as BC1,
+ * or as RGBA8 where there is no DXT or the level is not whole blocks. An app
+ * that picks its textures by the compressed formats named finds the one every
+ * phone has: DAVA's engine takes its family of graphics processor from OpenGL
+ * ES 1's list in its splash view (PVRTC, S3TC, ATC, ETC1 or ETC2, by
+ * substrings), and with none of them -- the tests' stand-in -- World of Tanks
+ * Blitz's DLC manager ended the game on that family's name, which it has
+ * none for.
  */
 #include "mg_egl.h"
 
@@ -195,9 +211,9 @@ static struct {
     u32 largest_w, largest_h, largest_format;
     u64 largest_bytes;
     u32 dropped;                       /* uploads to a packed texture that could not be done */
-    u64 astc_bytes, astc_kept[2];      /* ASTC decoded here: as the app gave it; as ANGLE keeps it, block-compressed and RGBA8 */
-    u32 astc_count;
-    u64 astc_said_at;                  /* the next of what the app gave (256 KB, then each time twice as much) at which the log says it */
+    u64 dec_bytes[2], dec_kept[2][2];  /* decoded here, ASTC and ETC1: as the app gave it; as ANGLE keeps it, block-compressed and RGBA8 */
+    u32 dec_count[2];
+    u64 dec_said_at[2];                /* the next of what the app gave (256 KB, then each time twice as much) at which the log says it */
 } G;
 static mg_lock g_lock = MG_LOCK_INIT;
 
@@ -576,10 +592,11 @@ static int g_halve = -1;               /* 0: no texture halved (flag full-textur
 static u8 g_etc[16384];                /* by texture name: 0 not known, 1 its ETC levels go as BC1 or DXT5, 2 as the app gave them, 3 halved */
 static u16 g_etc_w[16384], g_etc_h[16384];    /* a halved texture's base size, as the app has it */
 static u8 g_etc_levels[16384];         /* a halved texture's levels where storage fixed them (0: not fixed) */
-enum { ASTC_UNKNOWN, ASTC_DXT5, ASTC_BC1, ASTC_PLAIN, ASTC_HOW = 3, ASTC_LATER = 4 };
-static u8 g_astc[16384];               /* by texture name: how its ASTC levels go to ANGLE (ASTC_*), ASTC_LATER where a level after the first decided */
+enum { DEC_UNKNOWN, DEC_DXT5, DEC_BC1, DEC_PLAIN, DEC_HOW = 3, DEC_LATER = 4 };
+static u8 g_dec[16384];                /* by texture name: how its levels decoded here (ASTC, ETC1) go to ANGLE (DEC_*), DEC_LATER where a level after the first decided */
 static int g_astc_native = -1;         /* this OpenGL has ASTC itself */
 static int g_astc_off = -1;            /* the flag no-astc */
+static int g_etc1_native = -1;         /* this OpenGL names ETC1 itself */
 
 static bool has_word(const char *list, const char *word)
 {
@@ -619,9 +636,12 @@ static void learn_formats(void)
     g_can_pack = g_has_dxt5 && h_compressed_sub_2d && h_bind_texture;
     /* (Where the extensions could not be read, ASTC is left to the OpenGL as it is: nothing told, nothing decoded.) */
     g_astc_native = !ext || has_word(ext, "GL_KHR_texture_compression_astc_ldr");
-    mg_info("textures: large ones can%s be kept as DXT5 here%s; ETC2 RGBA8 ones can%s be given to ANGLE as DXT5, the RGB ones%s as BC1; ASTC is %s",
+    g_etc1_native = !ext || has_word(ext, "GL_OES_compressed_ETC1_RGB8_texture");
+    mg_info("textures: large ones can%s be kept as DXT5 here%s; ETC2 RGBA8 ones can%s be given to ANGLE as DXT5, the RGB ones%s as BC1; ASTC is %s; "
+            "ETC1 is %s",
             g_can_pack ? "" : "not", g_can_pack && !g_can_pack_srgb ? " (not the sRGB ones)" : "", g_has_dxt5 ? "" : "not", g_etc_lossy ? "" : " not",
-            !ext ? "left as it is (no extensions)" : g_astc_native ? "this OpenGL's own" : "decoded here (this OpenGL has none)");
+            !ext ? "left as it is (no extensions)" : g_astc_native ? "this OpenGL's own" : "decoded here (this OpenGL has none)",
+            !ext ? "left as it is" : g_etc1_native ? "this OpenGL's own" : "told here (this OpenGL names none)");
 }
 
 static bool can_pack(u32 internal)
@@ -905,7 +925,7 @@ static void etc_send(u32 target, i32 level, u32 internal, const etc_way *way, bo
     free(out);
 }
 
-/* ------------------------------------------------------------- ASTC decoded */
+/* ------------------------------------------------------------- ASTC and ETC1 decoded */
 
 static bool all_opaque(const u8 *rgba, u32 w, u32 h, size_t stride);
 
@@ -920,45 +940,90 @@ static bool astc_decoded(void)
     return g_astc_native == 0;
 }
 
-/* What an ASTC format goes to ANGLE as, this way. */
-static u32 astc_to(u32 internal, int how)
+/* Whether ETC1 is told here: every Android graphics processor names GL_OES_compressed_ETC1_RGB8_texture, and this OpenGL does not. */
+static bool etc1_told(void)
+{
+    learn_formats();
+    return g_etc1_native == 0;
+}
+
+/* Whether an ETC upload that would go to ANGLE as the app gave it is decoded here instead: ETC1, where this OpenGL names none. */
+static bool etc1_decoded(u32 internal, const etc_way *way) { return internal == 0x8D64 && way->mode == ETC_ASIS && etc1_told(); }
+
+/* Which of the formats decoded here, counted apart: 0 ASTC, 1 ETC1. */
+static int dec_kind(u32 internal) { return is_astc(internal) ? 0 : 1; }
+static const char *const k_dec_name[2] = { "ASTC", "ETC1" };
+
+/* The bytes of one slice's blocks, w x h pixels; 0 for a size that has none. */
+static size_t dec_size(u32 internal, u32 w, u32 h)
+{
+    if (is_astc(internal)) return mg_astc_size(internal, w, h);
+    return w && h ? (size_t)((w + 3) / 4) * ((h + 3) / 4) * 8 : 0;
+}
+
+/* One slice of ETC1 blocks decoded into RGBA8 rows (an ETC1 block is an ETC2 RGB8 one: mg_gltex_etc_decode), the blocks' pixels past the level's edge left out. */
+static void etc1_image(const u8 *in, u32 w, u32 h, u8 *rgba, size_t stride)
+{
+    u32 bw = (w + 3) / 4, bh = (h + 3) / 4, bx, by, x, y;
+    u8 px[16][4];
+    for (by = 0; by < bh; by++)
+        for (bx = 0; bx < bw; bx++) {
+            mg_gltex_etc_decode(0x8D64, in + ((size_t)by * bw + bx) * 8, px);
+            for (y = 0; y < 4 && by * 4 + y < h; y++)
+                for (x = 0; x < 4 && bx * 4 + x < w; x++) memcpy(rgba + (size_t)(by * 4 + y) * stride + (size_t)(bx * 4 + x) * 4, px[y * 4 + x], 4);
+        }
+}
+
+/* What a format decoded here goes to ANGLE as, this way (ETC1 is not sRGB). */
+static u32 dec_to(u32 internal, int how)
 {
     bool srgb = internal >= 0x93D0;
-    if (how == ASTC_DXT5) return srgb ? GL_DXT5_SRGB : GL_DXT5;
-    if (how == ASTC_BC1) return srgb ? GL_DXT1_SRGB : GL_DXT1;
+    if (how == DEC_DXT5) return srgb ? GL_DXT5_SRGB : GL_DXT5;
+    if (how == DEC_BC1) return srgb ? GL_DXT1_SRGB : GL_DXT1;
     return srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
 }
 
 /*
- * How the ASTC levels of the texture bound for `target` go to ANGLE. Its base level decides, as for ETC: block-compressed
- * where the base level that level implies is whole blocks of four, as Direct3D asks, and this OpenGL has DXT5 (its sRGB kind
- * for the sRGB formats); else RGBA8. The texture's first level or its storage decides again (`anew`); the rest follow.
+ * How the levels decoded here of the texture bound for `target` go to ANGLE. Its base level decides, as for ETC: block-
+ * compressed where the base level that level implies is whole blocks of four, as Direct3D asks, and this OpenGL has DXT
+ * (ASTC: DXT5, its sRGB kind for the sRGB formats; ETC1, opaque, BC1); else RGBA8. The texture's first level or its storage
+ * decides again (`anew`); the rest follow.
  */
-static int astc_plan(u32 target, u32 internal, i32 level, i32 w, i32 h, bool anew)
+static int dec_plan(u32 target, u32 internal, i32 level, i32 w, i32 h, bool anew)
 {
-    static volatile i32 said;
+    static volatile i32 said[2];
     u32 name = bound_for(target), bw = 0, bh = 0;
-    u8 *known = name && name < MG_COUNT(g_astc) ? &g_astc[name] : NULL;
-    int how;
-    if (known && (*known & ASTC_HOW) && !anew) return *known & ASTC_HOW;
+    u8 *known = name && name < MG_COUNT(g_dec) ? &g_dec[name] : NULL;
+    int how, kind = dec_kind(internal);
+    bool whole;
+    if (known && (*known & DEC_HOW) && !anew) return *known & DEC_HOW;
     if (level >= 0 && level < 16 && w > 0 && h > 0) {
         bw = (u32)w << level;
         bh = (u32)h << level;
     }
-    how = g_has_dxt5 && (internal < 0x93D0 || g_can_pack_srgb) && bw && bh && !(bw & 3) && !(bh & 3) ? ASTC_DXT5 : ASTC_PLAIN;
-    if (known) *known = (u8)(how | (anew ? 0 : ASTC_LATER));
-    if (!mg_atomic_xchg(&said, 1))
-        mg_info("textures: ASTC ones are decoded here, this OpenGL has none: given to ANGLE as DXT5 (BC1 where a 2D texture's first level is "
-                "opaque throughout) where the base level is whole blocks of four, else as RGBA8 (flag no-astc: ASTC not offered)");
+    whole = g_has_dxt5 && bw && bh && !(bw & 3) && !(bh & 3);
+    if (kind) how = whole ? DEC_BC1 : DEC_PLAIN;
+    else how = whole && (internal < 0x93D0 || g_can_pack_srgb) ? DEC_DXT5 : DEC_PLAIN;
+    if (known) *known = (u8)(how | (anew ? 0 : DEC_LATER));
+    if (!mg_atomic_xchg(&said[kind], 1)) {
+        if (kind)
+            mg_info("textures: ETC1 ones are decoded here, this OpenGL names none (nor has ANGLE's lossy ETC decoding): given to ANGLE as BC1 where the "
+                    "base level is whole blocks of four, else as RGBA8");
+        else
+            mg_info("textures: ASTC ones are decoded here, this OpenGL has none: given to ANGLE as DXT5 (BC1 where a 2D texture's first level is "
+                    "opaque throughout) where the base level is whole blocks of four, else as RGBA8 (flag no-astc: ASTC not offered)");
+    }
     return how;
 }
 
-/* How an ASTC upload into part of a level goes: as the texture's levels went, or as its size would have them. */
-static int astc_part_plan(u32 target, u32 format, i32 x, i32 y, i32 w, i32 h)
+/* How an upload decoded here into part of a level goes: as the texture's levels went, or as its size would have them. */
+static int dec_part_plan(u32 target, u32 format, i32 x, i32 y, i32 w, i32 h)
 {
     u32 name = bound_for(target);
-    if (name && name < MG_COUNT(g_astc) && (g_astc[name] & ASTC_HOW)) return g_astc[name] & ASTC_HOW;
-    return g_has_dxt5 && (format < 0x93D0 || g_can_pack_srgb) && !(x & 3) && !(y & 3) && !(w & 3) && !(h & 3) ? ASTC_DXT5 : ASTC_PLAIN;
+    bool whole = g_has_dxt5 && !(x & 3) && !(y & 3) && !(w & 3) && !(h & 3);
+    if (name && name < MG_COUNT(g_dec) && (g_dec[name] & DEC_HOW)) return g_dec[name] & DEC_HOW;
+    if (dec_kind(format)) return whole ? DEC_BC1 : DEC_PLAIN;
+    return whole && (format < 0x93D0 || g_can_pack_srgb) ? DEC_DXT5 : DEC_PLAIN;
 }
 
 /* Around an upload of RGBA8 rows of the layer's own: the app's unpacking state (rows, skips, alignment) set aside, and put back. */
@@ -973,27 +1038,28 @@ static void plain_unpack(bool begin)
     if (T.alignment > 4) h_pixel_storei(GL_UNPACK_ALIGNMENT, begin ? 4 : T.alignment);
 }
 
-/* An ASTC upload that could not be done: said, a few times. */
-static void astc_dropped(const char *why, i32 w, i32 h, i32 level)
+/* An upload to be decoded here that could not be done: said, a few times. */
+static void dec_dropped(u32 internal, const char *why, i32 w, i32 h, i32 level)
 {
     static volatile i32 said;
     mg_atomic_add((volatile i32 *)&G.dropped, 1);
-    if (mg_atomic_add(&said, 1) <= 6) mg_warn("textures: an ASTC upload (%dx%d, level %d) was not given to ANGLE: %s", w, h, level, why);
+    if (mg_atomic_add(&said, 1) <= 6) mg_warn("textures: an %s upload (%dx%d, level %d) was not given to ANGLE: %s", k_dec_name[dec_kind(internal)], w, h, level, why);
 }
 
 /*
- * An ASTC upload decoded on its way to ANGLE: a level (glCompressedTexImage2D/3D) or a part of one (`part`:
+ * An ASTC or ETC1 upload decoded on its way to ANGLE: a level (glCompressedTexImage2D/3D) or a part of one (`part`:
  * glCompressedTexSubImage2D/3D, at x, y, z), `d` slices. From the app's memory, or from the unpack buffer bound, where `data`
  * is an offset; with no data, the level is made without its pixels. A size that is not the blocks' goes to ANGLE as the app
- * gave it, which refuses it as an OpenGL of ASTC would.
+ * gave it, which refuses it as an OpenGL of that format would.
  */
-static void astc_send(u32 target, i32 level, u32 internal, bool part, bool three, i32 x, i32 y, i32 z, i32 w, i32 h, i32 d, i32 border, i32 size,
-                      const void *data)
+static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three, i32 x, i32 y, i32 z, i32 w, i32 h, i32 d, i32 border, i32 size,
+                     const void *data)
 {
     u32 slices = d > 0 ? (u32)d : 1, k, name = bound_for(target);
-    size_t in_slice = w > 0 && h > 0 ? mg_astc_size(internal, (u32)w, (u32)h) : 0, px_slice = (size_t)(w > 0 ? w : 0) * (size_t)(h > 0 ? h : 0) * 4, out_slice = 0;
-    u8 before = name && name < MG_COUNT(g_astc) ? g_astc[name] : 0;
-    int how = part ? astc_part_plan(target, internal, x, y, w, h) : astc_plan(target, internal, level, w, h, level == 0);
+    int kind = dec_kind(internal);
+    size_t in_slice = w > 0 && h > 0 ? dec_size(internal, (u32)w, (u32)h) : 0, px_slice = (size_t)(w > 0 ? w : 0) * (size_t)(h > 0 ? h : 0) * 4, out_slice = 0;
+    u8 before = name && name < MG_COUNT(g_dec) ? g_dec[name] : 0;
+    int how = part ? dec_part_plan(target, internal, x, y, w, h) : dec_plan(target, internal, level, w, h, level == 0);
     const u8 *in = (const u8 *)data;
     void *mapped = NULL;
     u8 *rgba = NULL, *out = NULL;
@@ -1005,47 +1071,50 @@ static void astc_send(u32 target, i32 level, u32 internal, bool part, bool three
         else h_compressed_2d(target, level, internal, w, h, border, size, data);
         return;
     }
-    if (how != ASTC_PLAIN && part && ((x & 3) || (y & 3))) {
-        astc_dropped("a part that does not start on whole blocks of four, of a texture kept block-compressed", w, h, level);
+    if (how != DEC_PLAIN && part && ((x & 3) || (y & 3))) {
+        dec_dropped(internal, "a part that does not start on whole blocks of four, of a texture kept block-compressed", w, h, level);
         return;
     }
     if (T.unpack_buffer) {
         if (!h_map_range || !h_unmap || !h_bind_buffer || !(mapped = h_map_range(GL_PIXEL_UNPACK_BUFFER, (intptr_t)data, (intptr_t)size, GL_MAP_READ_BIT))) {
-            astc_dropped("its unpack buffer could not be read", w, h, level);
+            dec_dropped(internal, "its unpack buffer could not be read", w, h, level);
             return;
         }
         in = (const u8 *)mapped;
     }
     if (in) {
         rgba = (u8 *)malloc(px_slice * slices + 1);
-        for (k = 0; rgba && k < slices; k++) mg_astc_image(internal, in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
+        for (k = 0; rgba && k < slices; k++) {
+            if (kind) etc1_image(in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
+            else mg_astc_image(internal, in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
+        }
     }
     if (mapped) h_unmap(GL_PIXEL_UNPACK_BUFFER);
     if (in && !rgba) {
-        astc_dropped("no memory to decode it in", w, h, level);
+        dec_dropped(internal, "no memory to decode it in", w, h, level);
         return;
     }
     /*
      * A 2D texture's first level, opaque throughout: BC1, half of DXT5, and its other levels with it -- unless levels after
      * it came first and went as DXT5 (a texture's levels are of one format).
      */
-    if (how == ASTC_DXT5 && !part && !three && level == 0 && target == GL_TEXTURE_2D && !(before & ASTC_LATER) && rgba &&
+    if (how == DEC_DXT5 && !part && !three && level == 0 && target == GL_TEXTURE_2D && !(before & DEC_LATER) && rgba &&
         all_opaque(rgba, (u32)w, (u32)h, (size_t)w * 4)) {
-        how = ASTC_BC1;
-        if (name && name < MG_COUNT(g_astc)) g_astc[name] = ASTC_BC1;
+        how = DEC_BC1;
+        if (name && name < MG_COUNT(g_dec)) g_dec[name] = DEC_BC1;
     }
-    to = astc_to(internal, how);
-    if (how != ASTC_PLAIN) {
-        out_slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == ASTC_BC1 ? 2 : 1);
+    to = dec_to(internal, how);
+    if (how != DEC_PLAIN) {
+        out_slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
         if (rgba) {
             out = (u8 *)malloc(out_slice * slices);
             if (!out) {
                 free(rgba);
-                astc_dropped("no memory to pack it in", w, h, level);
+                dec_dropped(internal, "no memory to pack it in", w, h, level);
                 return;
             }
             for (k = 0; k < slices; k++) {
-                if (how == ASTC_BC1) mg_gltex_bc1(rgba + k * px_slice, (u32)w, (u32)h, (size_t)w * 4, out + k * out_slice);
+                if (how == DEC_BC1) mg_gltex_bc1(rgba + k * px_slice, (u32)w, (u32)h, (size_t)w * 4, out + k * out_slice);
                 else mg_gltex_dxt5(rgba + k * px_slice, (u32)w, (u32)h, (size_t)w * 4, out + k * out_slice);
             }
         }
@@ -1054,30 +1123,30 @@ static void astc_send(u32 target, i32 level, u32 internal, bool part, bool three
     }
     if (!part) held_level(target, level, (u64)out_slice * slices);
     {
-        /* What it comes to, in the log at 256 KB of the app's ASTC and each time that has doubled: a few lines a run. */
+        /* What it comes to, in the log at 256 KB of the app's blocks of a format and each time that has doubled: a few lines a run. */
         u64 given, kept_bc, kept_plain;
         u32 uploads = 0;
         bool say = false;
         mg_lock_acquire(&g_lock);
-        G.astc_count++;
-        G.astc_bytes += (u64)size;
-        G.astc_kept[how == ASTC_PLAIN] += (u64)out_slice * slices;
-        if (!G.astc_said_at) G.astc_said_at = 256u << 10;
-        if (G.astc_bytes >= G.astc_said_at) {
-            while (G.astc_said_at <= G.astc_bytes) G.astc_said_at *= 2;
+        G.dec_count[kind]++;
+        G.dec_bytes[kind] += (u64)size;
+        G.dec_kept[kind][how == DEC_PLAIN] += (u64)out_slice * slices;
+        if (!G.dec_said_at[kind]) G.dec_said_at[kind] = 256u << 10;
+        if (G.dec_bytes[kind] >= G.dec_said_at[kind]) {
+            while (G.dec_said_at[kind] <= G.dec_bytes[kind]) G.dec_said_at[kind] *= 2;
             say = true;
-            uploads = G.astc_count;
+            uploads = G.dec_count[kind];
         }
-        given = G.astc_bytes;
-        kept_bc = G.astc_kept[0];
-        kept_plain = G.astc_kept[1];
+        given = G.dec_bytes[kind];
+        kept_bc = G.dec_kept[kind][0];
+        kept_plain = G.dec_kept[kind][1];
         mg_lock_release(&g_lock);
         if (say)
-            mg_info("textures: ASTC decoded here so far: %u KB of the app's in %u uploads, kept as DXT5 or BC1 %u KB, as RGBA8 %u KB", (unsigned)(given >> 10),
-                    (unsigned)uploads, (unsigned)(kept_bc >> 10), (unsigned)(kept_plain >> 10));
+            mg_info("textures: %s decoded here so far: %u KB of the app's in %u uploads, kept as %s %u KB, as RGBA8 %u KB", k_dec_name[kind],
+                    (unsigned)(given >> 10), (unsigned)uploads, kind ? "BC1" : "DXT5 or BC1", (unsigned)(kept_bc >> 10), (unsigned)(kept_plain >> 10));
     }
     own_memory(true);
-    if (how != ASTC_PLAIN) {
+    if (how != DEC_PLAIN) {
         i32 n = (i32)(out_slice * slices);
         if (part && three) h_compressed_sub_3d(target, level, x, y, z, w, h, d, to, n, out);
         else if (part) h_compressed_sub_2d(target, level, x, y, w, h, to, n, out);
@@ -1096,11 +1165,11 @@ static void astc_send(u32 target, i32 level, u32 internal, bool part, bool three
     free(rgba);
 }
 
-/* Storage of an ASTC format: in what its levels will go to ANGLE as (never BC1: no level has come to say it is opaque). */
-static void astc_storage(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32 d, bool three)
+/* Storage of a format decoded here: in what its levels will go to ANGLE as (ASTC never as BC1: no level has come to say it is opaque). */
+static void dec_storage(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32 d, bool three)
 {
-    int how = astc_plan(target, internal, 0, w, h, true), kind;
-    u32 to = astc_to(internal, how);
+    int how = dec_plan(target, internal, 0, w, h, true), kind;
+    u32 to = dec_to(internal, how);
     held_set(bound_for(target), storage_bytes(to, 0, 0, w, h, d, levels, &kind, NULL) * (target == GL_TEXTURE_CUBE_MAP ? 6 : 1));
     if (three) h_storage_3d(target, levels, to, w, h, d);
     else h_storage_2d(target, levels, to, w, h);
@@ -1110,8 +1179,18 @@ static void astc_storage(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32
 #define ASTC_FORMATS 28u
 
 static const char k_astc_ext[] = "GL_KHR_texture_compression_astc_ldr";
+static const char k_etc1_ext[] = "GL_OES_compressed_ETC1_RGB8_texture";
 
-/* Whether the host's own glGetStringi lists ASTC already (asked once its count is known). */
+/* The extensions told here beside the host's, in this order: ASTC's where it is decoded here, ETC1's where the host names none. */
+static int told(const char *words[2])
+{
+    int n = 0;
+    if (astc_decoded()) words[n++] = k_astc_ext;
+    if (etc1_told()) words[n++] = k_etc1_ext;
+    return n;
+}
+
+/* How many extensions the host's own glGetStringi lists. */
 static i32 host_extension_count(void)
 {
     i32 n = 0;
@@ -1121,29 +1200,40 @@ static i32 host_extension_count(void)
 
 static const u8 *w_get_stringi(u32 name, u32 index)
 {
-    if (name == GL_EXTENSIONS && astc_decoded() && (i32)index == host_extension_count()) return (const u8 *)k_astc_ext;
+    const char *words[2];
+    i32 n, at;
+    if (name == GL_EXTENSIONS && (n = told(words)) > 0 && (at = (i32)index - host_extension_count()) >= 0 && at < n) return (const u8 *)words[at];
     return h_get_stringi(name, index);
 }
 
 static void w_get_integerv(u32 pname, i32 *v)
 {
-    i32 n = 0;
+    const char *words[2];
+    i32 n = 0, at;
+    int told_n;
+    bool astc, etc1;
     u32 i;
-    if (!v || (pname != GL_NUM_EXTENSIONS && pname != GL_NUM_COMPRESSED_TEXTURE_FORMATS && pname != GL_COMPRESSED_TEXTURE_FORMATS) || !astc_decoded()) {
+    if (!v || (pname != GL_NUM_EXTENSIONS && pname != GL_NUM_COMPRESSED_TEXTURE_FORMATS && pname != GL_COMPRESSED_TEXTURE_FORMATS) ||
+        (told_n = told(words)) == 0) {
         h_get_integerv(pname, v);
         return;
     }
+    astc = astc_decoded();
+    etc1 = etc1_told();
     if (pname != GL_COMPRESSED_TEXTURE_FORMATS) {
         /* (GL_NUM_EXTENSIONS is OpenGL ES 3's: a context of 2 refuses it and leaves the app's value as it was, 0 as a rule.) */
         h_get_integerv(pname, v);
-        if (pname == GL_NUM_COMPRESSED_TEXTURE_FORMATS) *v += (i32)ASTC_FORMATS;
-        else if (*v > 0 && h_get_stringi) *v += 1;
+        if (pname == GL_NUM_COMPRESSED_TEXTURE_FORMATS) *v += (astc ? (i32)ASTC_FORMATS : 0) + (etc1 ? 1 : 0);
+        else if (*v > 0 && h_get_stringi) *v += told_n;
         return;
     }
-    /* The host's formats, and the ASTC ones after them: the app made room for the count it was told. */
+    /* The host's formats, then the ASTC ones and ETC1: the app made room for the count it was told. */
     h_get_integerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &n);
     h_get_integerv(pname, v);
-    for (i = 0; i < ASTC_FORMATS; i++) v[n + (i32)i] = (i32)(i < 14 ? 0x93B0 + i : 0x93D0 + i - 14);
+    at = n;
+    if (astc)
+        for (i = 0; i < ASTC_FORMATS; i++) v[at++] = (i32)(i < 14 ? 0x93B0 + i : 0x93D0 + i - 14);
+    if (etc1) v[at++] = 0x8D64;
 }
 
 static const u8 *w_gl_get_string(u32 name)
@@ -1156,9 +1246,17 @@ const u8 *mg_gltex_extensions(const u8 *host)
 {
     static const char *from[6], *kept[6];
     static mg_lock lock = MG_LOCK_INIT;
-    const char *s = (const char *)host, *found = NULL;
-    size_t i, n;
-    if (!s || !astc_decoded() || has_word(s, k_astc_ext)) return host;
+    const char *s = (const char *)host, *found = NULL, *words[2], *add[2];
+    size_t i, n, extra = 0;
+    int k, told_n, adds = 0;
+    if (!s) return host;
+    told_n = told(words);
+    for (k = 0; k < told_n; k++)
+        if (!has_word(s, words[k])) {
+            add[adds++] = words[k];
+            extra += strlen(words[k]) + 1;
+        }
+    if (!adds) return host;
     /* One string for each list the host has given (a context of OpenGL ES 2 has fewer than one of 3), the same one each time. */
     mg_lock_acquire(&lock);
     for (i = 0; i < MG_COUNT(kept) && kept[i] && !found; i++)
@@ -1167,12 +1265,17 @@ const u8 *mg_gltex_extensions(const u8 *host)
         char *copy, *out;
         n = strlen(s);
         copy = (char *)malloc(n + 1);
-        out = (char *)malloc(n + sizeof(k_astc_ext) + 1);
+        out = (char *)malloc(n + extra + 1);
         if (copy && out) {
             memcpy(copy, s, n + 1);
             memcpy(out, s, n);
-            if (n && s[n - 1] != ' ') out[n++] = ' ';
-            memcpy(out + n, k_astc_ext, sizeof(k_astc_ext));
+            for (k = 0; k < adds; k++) {
+                size_t m = strlen(add[k]);
+                if (n && out[n - 1] != ' ') out[n++] = ' ';
+                memcpy(out + n, add[k], m);
+                n += m;
+            }
+            out[n] = 0;
             from[i] = copy;
             found = kept[i] = out;
         } else {
@@ -1609,12 +1712,16 @@ static void w_storage_2d(u32 target, i32 levels, u32 internal, i32 w, i32 h)
             etc_storage_halved(target, levels, internal, way.to, w, h, 1, false);
             return;
         }
+        if (etc1_decoded(internal, &way)) {
+            dec_storage(target, levels, internal, w, h, 1, false);
+            return;
+        }
         held_set(bound_for(target), count(target, internal, 0, 0, w, h, 1, levels, 0, way.mode == ETC_SAME));
         h_storage_2d(target, levels, way.mode == ETC_SAME ? way.to : internal, w, h);
         return;
     }
     if (is_astc(internal) && astc_decoded()) {
-        astc_storage(target, levels, internal, w, h, 1, false);
+        dec_storage(target, levels, internal, w, h, 1, false);
         return;
     }
     (void)transcode;
@@ -1679,7 +1786,7 @@ static void w_storage_3d(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32
 {
     etc_way way = { ETC_ASIS, 0, false };
     if (is_astc(internal) && astc_decoded()) {
-        astc_storage(target, levels, internal, w, h, d, true);
+        dec_storage(target, levels, internal, w, h, d, true);
         return;
     }
     if (is_etc(internal)) way = etc_plan(target, internal, 0, w, h, true);
@@ -1730,10 +1837,14 @@ static void w_compressed_2d(u32 target, i32 level, u32 internal, i32 w, i32 h, i
     etc_way way = { ETC_ASIS, 0, false };
     if (target == GL_TEXTURE_2D) needs_plain(bound_now(), "glCompressedTexImage2D");
     if (is_astc(internal) && astc_decoded()) {
-        astc_send(target, level, internal, false, false, 0, 0, 0, w, h, 1, border, size, data);
+        dec_send(target, level, internal, false, false, 0, 0, 0, w, h, 1, border, size, data);
         return;
     }
     if (is_etc(internal)) way = etc_plan(target, internal, level, w, h, level == 0);
+    if (etc1_decoded(internal, &way)) {
+        dec_send(target, level, internal, false, false, 0, 0, 0, w, h, 1, border, size, data);
+        return;
+    }
     if (way.mode == ETC_HALF || way.transcode) {
         etc_send(target, level, internal, &way, false, false, 0, 0, 0, w, h, 1, border, size, data);
         return;
@@ -1746,10 +1857,14 @@ static void w_compressed_sub_2d(u32 target, i32 level, i32 x, i32 y, i32 w, i32 
 {
     etc_way way;
     if (is_astc(format) && astc_decoded()) {
-        astc_send(target, level, format, true, false, x, y, 0, w, h, 1, 0, size, data);
+        dec_send(target, level, format, true, false, x, y, 0, w, h, 1, 0, size, data);
         return;
     }
     way = etc_part_plan(target, format);
+    if (etc1_decoded(format, &way)) {
+        dec_send(target, level, format, true, false, x, y, 0, w, h, 1, 0, size, data);
+        return;
+    }
     if (way.mode == ETC_HALF || way.transcode) {
         etc_send(target, level, format, &way, true, false, x, y, 0, w, h, 1, 0, size, data);
         return;
@@ -1761,7 +1876,7 @@ static void w_compressed_3d(u32 target, i32 level, u32 internal, i32 w, i32 h, i
 {
     etc_way way = { ETC_ASIS, 0, false };
     if (is_astc(internal) && astc_decoded() && d > 0) {
-        astc_send(target, level, internal, false, true, 0, 0, 0, w, h, d, border, size, data);
+        dec_send(target, level, internal, false, true, 0, 0, 0, w, h, d, border, size, data);
         return;
     }
     if (is_etc(internal)) way = etc_plan(target, internal, level, w, h, level == 0);
@@ -1777,7 +1892,7 @@ static void w_compressed_sub_3d(u32 target, i32 level, i32 x, i32 y, i32 z, i32 
 {
     etc_way way;
     if (is_astc(format) && astc_decoded() && d > 0) {
-        astc_send(target, level, format, true, true, x, y, z, w, h, d, 0, size, data);
+        dec_send(target, level, format, true, true, x, y, z, w, h, d, 0, size, data);
         return;
     }
     way = etc_part_plan(target, format);
@@ -1832,7 +1947,7 @@ static void w_delete_textures(i32 n, const u32 *names)
         if (names[i] < MG_COUNT(g_etc)) {
             g_etc[names[i]] = 0;
             g_etc_levels[names[i]] = 0;
-            g_astc[names[i]] = 0;
+            g_dec[names[i]] = 0;
         }
         held_set(names[i], 0);
         for (u = 0; u < MG_COUNT(T.bound); u++) {
@@ -1859,7 +1974,7 @@ bool mg_gltex_block_compressed(u32 name)
 {
     tex_info *t = info_of(name);
     return (t && t->state == S_PACKED) || (name < MG_COUNT(g_etc) && (g_etc[name] == 1 || g_etc[name] == 3)) ||
-           (name < MG_COUNT(g_astc) && ((g_astc[name] & ASTC_HOW) == ASTC_DXT5 || (g_astc[name] & ASTC_HOW) == ASTC_BC1));
+           (name < MG_COUNT(g_dec) && ((g_dec[name] & DEC_HOW) == DEC_DXT5 || (g_dec[name] & DEC_HOW) == DEC_BC1));
 }
 
 static void w_generate_mipmap(u32 target)
@@ -1999,7 +2114,7 @@ void mg_gltex_forget_host(void)
     g_hosted = false;
     g_can_pack = -1;
     g_can_pack_srgb = g_has_dxt5 = g_etc_lossy = 0;
-    g_astc_native = -1;
+    g_astc_native = g_etc1_native = -1;
 }
 
 void mg_gltex_reset(void)
@@ -2029,8 +2144,8 @@ void mg_gltex_reset(void)
     h_get_integerv = NULL;
     h_get_stringi = NULL;
     g_hosted = false;
-    memset(g_astc, 0, sizeof(g_astc));
-    g_astc_native = g_astc_off = -1;
+    memset(g_dec, 0, sizeof(g_dec));
+    g_astc_native = g_astc_off = g_etc1_native = -1;
     mg_lock_acquire(&g_lock);
     memset(&G, 0, sizeof(G));
     mg_lock_release(&g_lock);
@@ -2057,13 +2172,15 @@ void mg_gltex_report(char *out, size_t size)
              "textures asked for so far: %u MB plain in %u, %u MB ETC2/EAC in %u (%u MB of it in %u given to ANGLE as BC1 or DXT5, the same size; "
              "the rest %u MB as ANGLE decodes it), %u MB other compressed in %u; "
              "the largest %ux%u of format 0x%x, %u MB; kept as DXT5 or BC1: %u, %u MB for what would have been %u MB (%u uploads dropped); halved: %u, %u MB "
-             "for %u MB; ASTC decoded here: %u MB in %u, kept as DXT5 or BC1 %u MB, as RGBA8 %u MB; held now %u MB",
+             "for %u MB; ASTC decoded here: %u MB in %u, kept as DXT5 or BC1 %u MB, as RGBA8 %u MB; ETC1 decoded here: %u MB in %u, kept as BC1 %u MB, "
+             "as RGBA8 %u MB; held now %u MB",
              (unsigned)(G.bytes[K_PLAIN] >> 20), (unsigned)G.count[K_PLAIN], (unsigned)(G.bytes[K_ETC] >> 20), (unsigned)G.count[K_ETC],
              (unsigned)(G.etc_as_bc >> 20), (unsigned)G.etc_as_bc_count, (unsigned)(G.etc_expanded >> 20), (unsigned)(G.bytes[K_BLOCK] >> 20),
              (unsigned)G.count[K_BLOCK], (unsigned)G.largest_w,
              (unsigned)G.largest_h, (unsigned)G.largest_format, (unsigned)(G.largest_bytes >> 20), (unsigned)G.count[K_PACKED],
              (unsigned)(G.bytes[K_PACKED] >> 20), (unsigned)(G.packed_from >> 20), (unsigned)G.dropped, (unsigned)G.halved_count,
-             (unsigned)(G.halved_to >> 20), (unsigned)(G.halved_from >> 20), (unsigned)(G.astc_bytes >> 20), (unsigned)G.astc_count,
-             (unsigned)(G.astc_kept[0] >> 20), (unsigned)(G.astc_kept[1] >> 20), (unsigned)(g_held_sum >> 20));
+             (unsigned)(G.halved_to >> 20), (unsigned)(G.halved_from >> 20), (unsigned)(G.dec_bytes[0] >> 20), (unsigned)G.dec_count[0],
+             (unsigned)(G.dec_kept[0][0] >> 20), (unsigned)(G.dec_kept[0][1] >> 20), (unsigned)(G.dec_bytes[1] >> 20), (unsigned)G.dec_count[1],
+             (unsigned)(G.dec_kept[1][0] >> 20), (unsigned)(G.dec_kept[1][1] >> 20), (unsigned)(g_held_sum >> 20));
     mg_lock_release(&g_lock);
 }
