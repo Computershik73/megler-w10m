@@ -5192,6 +5192,76 @@ bool mg_egl_is_gl_name(const char *name)
     return (name[0] == 'g' && name[1] == 'l' && name[2] >= 'A' && name[2] <= 'Z') || (name[0] == 'e' && name[1] == 'g' && name[2] == 'l' && name[3] >= 'A' && name[3] <= 'Z');
 }
 
+/*
+ * OpenGL ES 3.2's functions where ANGLE's context is of 3.0 or 3.1 (ANGLE over Direct3D 11 makes no 3.2): ANGLE has an
+ * entry point for each under its core name, and refuses every call of it with GL_INVALID_OPERATION ("OpenGL ES 3.2
+ * required") -- the draw not done -- while the same function under its extension's name works wherever the extension is
+ * named. An app that finds GL_EXT_draw_elements_base_vertex named and asks eglGetProcAddress for glDrawElementsBaseVertex
+ * gets a function that works on Android's drivers. So it is given the extension's: World of Tanks Blitz draws its
+ * landscape's patches with glDrawElementsInstancedBaseVertex (its loader asks for 3.2's names alone), and on ANGLE every
+ * one was refused -- the ground black, with the sky showing between its other draws (HP Elite x3, 0.1.0.836 to 840).
+ * Not on Mesa, whose names of either kind are one function.
+ */
+static const struct {
+    const char *core, *alias;
+} k_es32_aliases[] = {
+    { "glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT" },
+    { "glDrawRangeElementsBaseVertex", "glDrawRangeElementsBaseVertexEXT" },
+    { "glDrawElementsInstancedBaseVertex", "glDrawElementsInstancedBaseVertexEXT" },
+    { "glMultiDrawElementsBaseVertex", "glMultiDrawElementsBaseVertexEXT" },
+    { "glBlendBarrier", "glBlendBarrierKHR" },
+    { "glCopyImageSubData", "glCopyImageSubDataEXT" },
+    { "glDebugMessageControl", "glDebugMessageControlKHR" },
+    { "glDebugMessageInsert", "glDebugMessageInsertKHR" },
+    { "glDebugMessageCallback", "glDebugMessageCallbackKHR" },
+    { "glGetDebugMessageLog", "glGetDebugMessageLogKHR" },
+    { "glPushDebugGroup", "glPushDebugGroupKHR" },
+    { "glPopDebugGroup", "glPopDebugGroupKHR" },
+    { "glObjectLabel", "glObjectLabelKHR" },
+    { "glGetObjectLabel", "glGetObjectLabelKHR" },
+    { "glObjectPtrLabel", "glObjectPtrLabelKHR" },
+    { "glGetObjectPtrLabel", "glGetObjectPtrLabelKHR" },
+    { "glGetPointerv", "glGetPointervKHR" },
+    { "glEnablei", "glEnableiEXT" },
+    { "glDisablei", "glDisableiEXT" },
+    { "glBlendEquationi", "glBlendEquationiEXT" },
+    { "glBlendEquationSeparatei", "glBlendEquationSeparateiEXT" },
+    { "glBlendFunci", "glBlendFunciEXT" },
+    { "glBlendFuncSeparatei", "glBlendFuncSeparateiEXT" },
+    { "glColorMaski", "glColorMaskiEXT" },
+    { "glIsEnabledi", "glIsEnablediEXT" },
+    { "glFramebufferTexture", "glFramebufferTextureEXT" },
+    { "glPrimitiveBoundingBox", "glPrimitiveBoundingBoxEXT" },
+    { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusKHR" },
+    { "glReadnPixels", "glReadnPixelsKHR" },
+    { "glGetnUniformfv", "glGetnUniformfvKHR" },
+    { "glGetnUniformiv", "glGetnUniformivKHR" },
+    { "glGetnUniformuiv", "glGetnUniformuivKHR" },
+    { "glMinSampleShading", "glMinSampleShadingOES" },
+    { "glPatchParameteri", "glPatchParameteriEXT" },
+    { "glTexParameterIiv", "glTexParameterIivEXT" },
+    { "glTexParameterIuiv", "glTexParameterIuivEXT" },
+    { "glGetTexParameterIiv", "glGetTexParameterIivEXT" },
+    { "glGetTexParameterIuiv", "glGetTexParameterIuivEXT" },
+    { "glSamplerParameterIiv", "glSamplerParameterIivEXT" },
+    { "glSamplerParameterIuiv", "glSamplerParameterIuivEXT" },
+    { "glGetSamplerParameterIiv", "glGetSamplerParameterIivEXT" },
+    { "glGetSamplerParameterIuiv", "glGetSamplerParameterIuivEXT" },
+    { "glTexBuffer", "glTexBufferEXT" },
+    { "glTexBufferRange", "glTexBufferRangeEXT" },
+    { "glTexStorage3DMultisample", "glTexStorage3DMultisampleOES" },
+};
+
+/* The name an app's call of `name` goes to ANGLE under: its extension's, where it is one of 3.2's and ANGLE has that. */
+const char *mg_egl_as_angle_has_it(const char *name)
+{
+    size_t i;
+    if (mg_egl_is_mesa()) return name;
+    for (i = 0; i < MG_COUNT(k_es32_aliases); i++)
+        if (!strcmp(k_es32_aliases[i].core, name)) return angle(k_es32_aliases[i].alias) ? k_es32_aliases[i].alias : name;
+    return name;
+}
+
 static void *resolve(const char *name)
 {
     size_t i;
@@ -5203,6 +5273,7 @@ static void *resolve(const char *name)
             if (!strcmp(g_egl_overrides[i].name, name)) return g_egl_overrides[i].addr;
         return angle(name);
     }
+    name = mg_egl_as_angle_has_it(name);
     if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
         return h_compile_shader ? (void *)w_compile_shader : NULL;

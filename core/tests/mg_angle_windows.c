@@ -2260,6 +2260,135 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* ------------------------------------------------ OpenGL ES 3.2's names */
+
+/*
+ * OpenGL ES 3.2's functions under their own names in a context of OpenGL ES 3.0, through the functions an app's native code
+ * is given (mg_egl_resolve), as World of Tanks Blitz's loader asks for them: glDrawElementsBaseVertex,
+ * glDrawRangeElementsBaseVertex and glDrawElementsInstancedBaseVertex each draw a quad found by its base vertex (the
+ * indices 0-5 of the second four vertices) into a target of RGBA8 -- green where it lands, the clear's red where the
+ * draw was refused -- with no GL error; glGetGraphicsResetStatus says no reset and leaves no error. ANGLE refuses 3.2's
+ * own entry points in a context below 3.2 (mg_egl_as_angle_has_it gives the extensions'): the game's landscape went
+ * undrawn on the HP Elite x3.
+ */
+static void gl3_es32_names(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_base)(u32, i32, u32, const void *, i32);
+    typedef void (*fn_range_base)(u32, u32, u32, i32, u32, const void *, i32);
+    typedef void (*fn_instanced_base)(u32, i32, u32, const void *, i32, i32);
+    typedef u32 (*fn_status)(void);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(0.0, 1.0, 0.0, 1.0); }";
+    /* Four vertices away from the target, then the quad over it. */
+    static const float verts[16] = { 5, 5, 6, 5, 6, 6, 5, 6, -1, -1, 1, -1, 1, 1, -1, 1 };
+    static const u16 indices[6] = { 0, 1, 2, 0, 2, 3 };
+    static const char *const names[3] = { "glDrawElementsBaseVertex", "glDrawRangeElementsBaseVertex", "glDrawElementsInstancedBaseVertex" };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_base base = (fn_base)mg_egl_resolve("glDrawElementsBaseVertex");
+    fn_range_base range_base = (fn_range_base)mg_egl_resolve("glDrawRangeElementsBaseVertex");
+    fn_instanced_base instanced_base = (fn_instanced_base)mg_egl_resolve("glDrawElementsInstancedBaseVertex");
+    fn_status status = (fn_status)mg_egl_resolve("glGetGraphicsResetStatus");
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, vb = 0, ib = 0, target = 0, fbo = 0, e, reset;
+    size_t i;
+    int k;
+    char what[300];
+    bool all = create && make_current && destroy_context && base && range_base && instanced_base && status;
+    snprintf(r->scene, sizeof(r->scene), "OpenGL ES 3.2's names");
+    if (level_9_3) {
+        gl1_say(r, "  (OpenGL ES 3.2's names in a context of 3.0: not at 9_3)");
+        return;
+    }
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing (the three base-vertex draws, glGetGraphicsResetStatus among them)");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program = sa_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the program did not link");
+    if (!program) goto done;
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.GenBuffers(1, &vb);
+    g.BindBuffer(0x8892, vb);
+    g.BufferData(0x8892, (intptr_t)sizeof(verts), verts, 0x88E4);
+    g.VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+    g.EnableVertexAttribArray(0);
+    g.GenBuffers(1, &ib);
+    g.BindBuffer(0x8893, ib);
+    g.BufferData(0x8893, (intptr_t)sizeof(indices), indices, 0x88E4);
+    g.UseProgram(program);
+    while (g.GetError()) {}
+    for (k = 0; k < 3; k++) {
+        u8 px[4] = { 7, 7, 7, 7 };
+        g.Viewport(0, 0, 8, 8);
+        g.ClearColor(1, 0, 0, 1);
+        g.Clear(0x4000);
+        if (k == 0) base(0x0004, 6, 0x1403, NULL, 4);
+        else if (k == 1) range_base(0x0004, 0, 3, 6, 0x1403, NULL, 4);
+        else instanced_base(0x0004, 6, 0x1403, NULL, 1, 4);
+        e = g.GetError();
+        g.ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px);
+        gl1_say(r, "  %s in a context of OpenGL ES 3.0: glGetError 0x%x, the target %02x%02x%02x%02x", names[k], (unsigned)e, px[0], px[1], px[2], px[3]);
+        snprintf(what, sizeof(what), "%s was refused or drew nothing in a context of OpenGL ES 3.0 (glGetError 0x%x, read %02x%02x%02x)", names[k], (unsigned)e,
+                 px[0], px[1], px[2]);
+        gl1_check(r, e == 0 && px[0] < 8 && px[1] > 247, what);
+    }
+    reset = status();
+    e = g.GetError();
+    snprintf(what, sizeof(what), "glGetGraphicsResetStatus said 0x%x and left glGetError 0x%x in a context of OpenGL ES 3.0", (unsigned)reset, (unsigned)e);
+    gl1_check(r, reset == 0 && e == 0, what);
+    /* Why: ANGLE's own entry point under 3.2's name, called as it is, refuses the draw (GL_INVALID_OPERATION) and draws nothing. */
+    {
+        HMODULE gles = GetModuleHandleA("libGLESv2.dll");
+        fn_base own = gles ? (fn_base)(void *)GetProcAddress(gles, "glDrawElementsBaseVertex") : NULL;
+        u8 px[4] = { 7, 7, 7, 7 };
+        gl1_check(r, own != NULL, "ANGLE's libGLESv2.dll has no glDrawElementsBaseVertex of its own");
+        if (own) {
+            g.Viewport(0, 0, 8, 8);
+            g.ClearColor(1, 0, 0, 1);
+            g.Clear(0x4000);
+            own(0x0004, 6, 0x1403, NULL, 4);
+            e = g.GetError();
+            g.ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px);
+            gl1_say(r, "  ANGLE's own glDrawElementsBaseVertex in a context of OpenGL ES 3.0: glGetError 0x%x, the target %02x%02x%02x%02x (refused, as the "
+                    "game's draws were)", (unsigned)e, px[0], px[1], px[2], px[3]);
+            gl1_check(r, e == 0x0502 && px[0] > 247 && px[1] < 8, "ANGLE's own glDrawElementsBaseVertex was not refused in a context of 3.0: "
+                                                                  "the core's names for 3.2's functions may no longer be needed");
+        }
+    }
+done:
+    g.BindFramebuffer(0x8D40, 0);
+    g.BindBuffer(0x8892, 0);
+    g.BindBuffer(0x8893, 0);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (vb) g.DeleteBuffers(1, &vb);
+    if (ib) g.DeleteBuffers(1, &ib);
+    if (program) g.DeleteProgram(program);
+    while (g.GetError()) {}
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /*
  * Surface control's layers composed on the graphics processor (ndk/mg_ndk.c, mg_egl.c's mg_egl_ahb_compose), as Chrome's
  * page is shown: hardware buffers drawn into -- by the CPU (AHardwareBuffer_lock), and one as Chromium draws a buffer for
@@ -2750,6 +2879,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_images_kept(&r, d, ctx, pb, level_9_3);
     gl1_out_of_memory(&r, d, ctx, pb, level_9_3);
     gl3_shadow_array(&r, d, ctx, pb, level_9_3);
+    gl3_es32_names(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
