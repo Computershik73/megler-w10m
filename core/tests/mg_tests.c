@@ -1991,6 +1991,66 @@ static void test_etc1(void)
     mg_gltex_reset();
 }
 
+const char *megler_data_dir(void);
+
+/*
+ * The flag astc-decode: an OpenGL that has ASTC itself (Mesa's freedreno) is given the app's ASTC levels decoded, as one
+ * without (BC1 here, the level opaque); it is told nothing more -- its own extensions as they are, its own count of
+ * compressed formats. Without the flag, the app's blocks as they are.
+ */
+static void test_astc_decode_flag(void)
+{
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef const u8 *(*string_fn)(u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    const char *data = megler_data_dir();
+    char flags[600], flag[600];
+    u8 lum[16], blocks[64];
+    i32 v[4];
+    int i;
+    compressed_fn compressed;
+    bind_fn bind;
+    string_fn get_string;
+    integerv_fn get_integerv;
+    FILE *f;
+    say("textures: the flag astc-decode, where the OpenGL has ASTC itself");
+    if (!data || !*data) {
+        say("  (no data folder for the flag: not tried)");
+        return;
+    }
+    astc_luminance(lum);
+    for (i = 0; i < 4; i++) memcpy(blocks + i * 16, lum, 16);
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/astc-decode", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    bind(0x0DE1, 60);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32);
+    CHECK((const char *)get_string(0x1F03) == g_tex_ext);
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 3);
+    mg_path_remove(flag, NULL);
+    /* Without it: the blocks as they are. */
+    mg_gltex_reset();
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 61);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x93B0 && !memcmp(g_tex_got.first, blocks, 16));
+    mg_gltex_reset();
+}
+
 /* Textures packed on their way in (mg_gltex.c): what comes out of the DXT5 blocks is what went in, as near as the format allows. */
 static void test_textures(void)
 {
@@ -2059,6 +2119,7 @@ static void test_textures(void)
     test_astc();
     test_astc_uploads();
     test_etc1();
+    test_astc_decode_flag();
 }
 
 /*

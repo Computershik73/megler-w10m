@@ -80,7 +80,9 @@
  * at "Error reading the file. Error code: -1; HTTP status: 200" (a user's
  * 0.1.0.825 or 826), its own code for "no texture pack for this device".
  * An OpenGL that has ASTC itself (Mesa's freedreno) gets the app's uploads
- * as they are. Flag "no-astc": nothing is told or decoded.
+ * as they are. Flag "no-astc": nothing is told or decoded. Flag "astc-decode":
+ * ASTC decoded here even where the OpenGL has its own (Mesa's freedreno), for
+ * telling a graphics processor's own ASTC from the rest of what it draws.
  *
  * And ETC1, which every Android graphics processor names
  * (GL_OES_compressed_ETC1_RGB8_texture, in OpenGL ES 1 and 2 alike) and ANGLE
@@ -594,7 +596,8 @@ static u16 g_etc_w[16384], g_etc_h[16384];    /* a halved texture's base size, a
 static u8 g_etc_levels[16384];         /* a halved texture's levels where storage fixed them (0: not fixed) */
 enum { DEC_UNKNOWN, DEC_DXT5, DEC_BC1, DEC_PLAIN, DEC_HOW = 3, DEC_LATER = 4 };
 static u8 g_dec[16384];                /* by texture name: how its levels decoded here (ASTC, ETC1) go to ANGLE (DEC_*), DEC_LATER where a level after the first decided */
-static int g_astc_native = -1;         /* this OpenGL has ASTC itself */
+static int g_astc_native = -1;         /* ASTC is this OpenGL's own: it has it, and the flag astc-decode is not set */
+static int g_astc_host;                /* this OpenGL names ASTC itself */
 static int g_astc_off = -1;            /* the flag no-astc */
 static int g_etc1_native = -1;         /* this OpenGL names ETC1 itself */
 
@@ -635,12 +638,15 @@ static void learn_formats(void)
     g_etc_lossy = ext && has_word(ext, "GL_ANGLE_lossy_etc_decode");
     g_can_pack = g_has_dxt5 && h_compressed_sub_2d && h_bind_texture;
     /* (Where the extensions could not be read, ASTC is left to the OpenGL as it is: nothing told, nothing decoded.) */
-    g_astc_native = !ext || has_word(ext, "GL_KHR_texture_compression_astc_ldr");
+    g_astc_host = ext && has_word(ext, "GL_KHR_texture_compression_astc_ldr");
+    g_astc_native = !ext || (g_astc_host && !mg_flag("astc-decode"));
     g_etc1_native = !ext || has_word(ext, "GL_OES_compressed_ETC1_RGB8_texture");
     mg_info("textures: large ones can%s be kept as DXT5 here%s; ETC2 RGBA8 ones can%s be given to ANGLE as DXT5, the RGB ones%s as BC1; ASTC is %s; "
             "ETC1 is %s",
             g_can_pack ? "" : "not", g_can_pack && !g_can_pack_srgb ? " (not the sRGB ones)" : "", g_has_dxt5 ? "" : "not", g_etc_lossy ? "" : " not",
-            !ext ? "left as it is (no extensions)" : g_astc_native ? "this OpenGL's own" : "decoded here (this OpenGL has none)",
+            !ext ? "left as it is (no extensions)" : g_astc_native ? "this OpenGL's own"
+                                                   : g_astc_host ? "decoded here (the flag astc-decode: this OpenGL has its own)"
+                                                                 : "decoded here (this OpenGL has none)",
             !ext ? "left as it is" : g_etc1_native ? "this OpenGL's own" : "told here (this OpenGL names none)");
 }
 
@@ -1181,11 +1187,11 @@ static void dec_storage(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32 
 static const char k_astc_ext[] = "GL_KHR_texture_compression_astc_ldr";
 static const char k_etc1_ext[] = "GL_OES_compressed_ETC1_RGB8_texture";
 
-/* The extensions told here beside the host's, in this order: ASTC's where it is decoded here, ETC1's where the host names none. */
+/* The extensions told here beside the host's, in this order: ASTC's where it is decoded here and the host names none, ETC1's where the host names none. */
 static int told(const char *words[2])
 {
     int n = 0;
-    if (astc_decoded()) words[n++] = k_astc_ext;
+    if (astc_decoded() && !g_astc_host) words[n++] = k_astc_ext;
     if (etc1_told()) words[n++] = k_etc1_ext;
     return n;
 }
@@ -1218,7 +1224,7 @@ static void w_get_integerv(u32 pname, i32 *v)
         h_get_integerv(pname, v);
         return;
     }
-    astc = astc_decoded();
+    astc = astc_decoded() && !g_astc_host;
     etc1 = etc1_told();
     if (pname != GL_COMPRESSED_TEXTURE_FORMATS) {
         /* (GL_NUM_EXTENSIONS is OpenGL ES 3's: a context of 2 refuses it and leaves the app's value as it was, 0 as a rule.) */
@@ -2210,6 +2216,7 @@ void mg_gltex_forget_host(void)
     g_can_pack = -1;
     g_can_pack_srgb = g_has_dxt5 = g_etc_lossy = 0;
     g_astc_native = g_etc1_native = -1;
+    g_astc_host = 0;
 }
 
 void mg_gltex_reset(void)
@@ -2241,6 +2248,7 @@ void mg_gltex_reset(void)
     g_hosted = false;
     memset(g_dec, 0, sizeof(g_dec));
     g_astc_native = g_astc_off = g_etc1_native = -1;
+    g_astc_host = 0;
     g_trace_tex = -1;
     g_trace_tex_lines = 0;
     mg_lock_acquire(&g_lock);
