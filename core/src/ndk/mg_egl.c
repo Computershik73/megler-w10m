@@ -5222,6 +5222,76 @@ bool mg_egl_is_gl_name(const char *name)
     return (name[0] == 'g' && name[1] == 'l' && name[2] >= 'A' && name[2] <= 'Z') || (name[0] == 'e' && name[1] == 'g' && name[2] == 'l' && name[3] >= 'A' && name[3] <= 'Z');
 }
 
+/*
+ * OpenGL ES 3.2's functions where ANGLE's context is of 3.0 or 3.1 (ANGLE over Direct3D 11 makes no 3.2): ANGLE has an
+ * entry point for each under its core name, and refuses every call of it with GL_INVALID_OPERATION ("OpenGL ES 3.2
+ * required") -- the draw not done -- while the same function under its extension's name works wherever the extension is
+ * named. An app that finds GL_EXT_draw_elements_base_vertex named and asks eglGetProcAddress for glDrawElementsBaseVertex
+ * gets a function that works on Android's drivers. So it is given the extension's: World of Tanks Blitz draws its
+ * landscape's patches with glDrawElementsInstancedBaseVertex (its loader asks for 3.2's names alone), and on ANGLE every
+ * one was refused -- the ground black, with the sky showing between its other draws (HP Elite x3, 0.1.0.836 to 840).
+ * Not on Mesa, whose names of either kind are one function.
+ */
+static const struct {
+    const char *core, *alias;
+} k_es32_aliases[] = {
+    { "glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT" },
+    { "glDrawRangeElementsBaseVertex", "glDrawRangeElementsBaseVertexEXT" },
+    { "glDrawElementsInstancedBaseVertex", "glDrawElementsInstancedBaseVertexEXT" },
+    { "glMultiDrawElementsBaseVertex", "glMultiDrawElementsBaseVertexEXT" },
+    { "glBlendBarrier", "glBlendBarrierKHR" },
+    { "glCopyImageSubData", "glCopyImageSubDataEXT" },
+    { "glDebugMessageControl", "glDebugMessageControlKHR" },
+    { "glDebugMessageInsert", "glDebugMessageInsertKHR" },
+    { "glDebugMessageCallback", "glDebugMessageCallbackKHR" },
+    { "glGetDebugMessageLog", "glGetDebugMessageLogKHR" },
+    { "glPushDebugGroup", "glPushDebugGroupKHR" },
+    { "glPopDebugGroup", "glPopDebugGroupKHR" },
+    { "glObjectLabel", "glObjectLabelKHR" },
+    { "glGetObjectLabel", "glGetObjectLabelKHR" },
+    { "glObjectPtrLabel", "glObjectPtrLabelKHR" },
+    { "glGetObjectPtrLabel", "glGetObjectPtrLabelKHR" },
+    { "glGetPointerv", "glGetPointervKHR" },
+    { "glEnablei", "glEnableiEXT" },
+    { "glDisablei", "glDisableiEXT" },
+    { "glBlendEquationi", "glBlendEquationiEXT" },
+    { "glBlendEquationSeparatei", "glBlendEquationSeparateiEXT" },
+    { "glBlendFunci", "glBlendFunciEXT" },
+    { "glBlendFuncSeparatei", "glBlendFuncSeparateiEXT" },
+    { "glColorMaski", "glColorMaskiEXT" },
+    { "glIsEnabledi", "glIsEnablediEXT" },
+    { "glFramebufferTexture", "glFramebufferTextureEXT" },
+    { "glPrimitiveBoundingBox", "glPrimitiveBoundingBoxEXT" },
+    { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusKHR" },
+    { "glReadnPixels", "glReadnPixelsKHR" },
+    { "glGetnUniformfv", "glGetnUniformfvKHR" },
+    { "glGetnUniformiv", "glGetnUniformivKHR" },
+    { "glGetnUniformuiv", "glGetnUniformuivKHR" },
+    { "glMinSampleShading", "glMinSampleShadingOES" },
+    { "glPatchParameteri", "glPatchParameteriEXT" },
+    { "glTexParameterIiv", "glTexParameterIivEXT" },
+    { "glTexParameterIuiv", "glTexParameterIuivEXT" },
+    { "glGetTexParameterIiv", "glGetTexParameterIivEXT" },
+    { "glGetTexParameterIuiv", "glGetTexParameterIuivEXT" },
+    { "glSamplerParameterIiv", "glSamplerParameterIivEXT" },
+    { "glSamplerParameterIuiv", "glSamplerParameterIuivEXT" },
+    { "glGetSamplerParameterIiv", "glGetSamplerParameterIivEXT" },
+    { "glGetSamplerParameterIuiv", "glGetSamplerParameterIuivEXT" },
+    { "glTexBuffer", "glTexBufferEXT" },
+    { "glTexBufferRange", "glTexBufferRangeEXT" },
+    { "glTexStorage3DMultisample", "glTexStorage3DMultisampleOES" },
+};
+
+/* The name an app's call of `name` goes to ANGLE under: its extension's, where it is one of 3.2's and ANGLE has that. */
+const char *mg_egl_as_angle_has_it(const char *name)
+{
+    size_t i;
+    if (mg_egl_is_mesa()) return name;
+    for (i = 0; i < MG_COUNT(k_es32_aliases); i++)
+        if (!strcmp(k_es32_aliases[i].core, name)) return angle(k_es32_aliases[i].alias) ? k_es32_aliases[i].alias : name;
+    return name;
+}
+
 static void *resolve(const char *name)
 {
     size_t i;
@@ -5233,6 +5303,7 @@ static void *resolve(const char *name)
             if (!strcmp(g_egl_overrides[i].name, name)) return g_egl_overrides[i].addr;
         return angle(name);
     }
+    name = mg_egl_as_angle_has_it(name);
     if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
         return h_compile_shader ? (void *)w_compile_shader : NULL;
@@ -5594,6 +5665,7 @@ typedef struct dc_gl {
     void (*DeleteTextures)(i32, const u32 *);
     void (*BindTexture)(u32, u32);
     void (*TexImage2D)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*CompressedTexImage2D)(u32, i32, u32, i32, i32, i32, i32, const void *);
     void (*TexImage3D)(u32, i32, i32, i32, i32, i32, i32, u32, u32, const void *);
     void (*TexParameteri)(u32, u32, i32);
     void (*GenFramebuffers)(i32, u32 *);
@@ -5640,7 +5712,7 @@ typedef struct dc_gl {
 } dc_gl;
 
 static const char *const k_dc_names[] = {
-    "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage2D", "glTexImage3D", "glTexParameteri", "glGenFramebuffers",
+    "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage2D", "glCompressedTexImage2D", "glTexImage3D", "glTexParameteri", "glGenFramebuffers",
     "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D", "glFramebufferTextureLayer", "glCheckFramebufferStatus",
     "glDrawBuffers", "glViewport", "glClearColor", "glClearDepthf", "glClear", "glEnable", "glDisable", "glDepthFunc", "glDepthMask",
     "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram",
@@ -5684,10 +5756,40 @@ static void dc_quad(const dc_gl *g, u32 buffer, float x0, float x1)
     g->BindBuffer(0x8892, 0);
 }
 
+/* The colours of the mip checks' five levels: red, green, blue, white, grey, as RGB 4-bit, 5/6/5-bit and 8-bit. */
+static const u8 k_mip_rgb[5][3] = { { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 255 }, { 132, 130, 132 } };
+
+/* A level's texel in a 16-bit format (kind 1 RGBA4444, 2 RGB565, 3 RGBA5551), opaque. */
+static u16 mip_texel(int kind, const u8 rgb[3])
+{
+    if (kind == 1) return (u16)((rgb[0] >> 4) << 12 | (rgb[1] >> 4) << 8 | (rgb[2] >> 4) << 4 | 15);
+    if (kind == 2) return (u16)((rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | (rgb[2] >> 3));
+    return (u16)((rgb[0] >> 3) << 11 | (rgb[1] >> 3) << 6 | (rgb[2] >> 3) << 1 | 1);
+}
+
+/* What a level's texel reads back as, 0xRRGGBBAA, by the format (kind 0 RGBA8, 1-3 as mip_texel, 4 DXT5, 5 BC1: 5/6/5). */
+static u32 mip_want(int kind, const u8 rgb[3])
+{
+    u32 r = rgb[0], g = rgb[1], b = rgb[2];
+    if (kind == 1) {
+        r = (r >> 4) * 17;
+        g = (g >> 4) * 17;
+        b = (b >> 4) * 17;
+    } else if (kind >= 2) {
+        r = (r >> 3) << 3 | (r >> 3) >> 2;
+        g = kind == 3 ? ((g >> 3) << 3 | (g >> 3) >> 2) : ((g >> 2) << 2 | (g >> 2) >> 4);
+        b = (b >> 3) << 3 | (b >> 3) >> 2;
+    }
+    return r << 24 | g << 16 | b << 8 | 255;
+}
+
 int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
 {
     static const char *const quad_vs = "#version 300 es\nin vec2 p; out vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
     static const char *const texel_fs = "#version 300 es\nprecision highp float; uniform sampler2D t; in vec2 uv; out vec4 o; void main() { o = texture(t, uv); }";
+    static const char *const lod_fs = "#version 300 es\nprecision highp float; uniform sampler2D t; uniform float lod; out vec4 o;\n"
+                                      "void main() { o = textureLod(t, vec2(0.5, 0.5), lod); }";
+    static const char *const k_mip_names[6] = { "rgba8", "rgba4444", "rgb565", "rgba5551", "dxt5", "bc1" };
     static const char *const depth_vs = "#version 300 es\nin vec2 p; uniform float z; void main() { gl_Position = vec4(p, z, 1.0); }";
     static const char *const depth_fs = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0); }";
     static const char *const shadow_fs = "#version 300 es\nprecision highp float; precision highp sampler2DArrayShadow;\n"
@@ -5713,7 +5815,7 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
     static const u8 k_rgba8[16] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0x88, 0x44, 0x22, 0xCC };
     dc_gl g;
     void **slots = (void **)&g;
-    u32 texel_program, depth_program, shadow_program, buffer = 0, target = 0, fbo = 0, tex;
+    u32 texel_program, depth_program, shadow_program, lod_program, buffer = 0, target = 0, fbo = 0, tex;
     char text[300];
     size_t i;
     int wrong = 0, k, n, layer;
@@ -5727,11 +5829,13 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
     texel_program = dc_program(&g, quad_vs, texel_fs);
     depth_program = dc_program(&g, depth_vs, depth_fs);
     shadow_program = dc_program(&g, quad_vs, shadow_fs);
-    if (!texel_program || !depth_program || !shadow_program) {
+    lod_program = dc_program(&g, quad_vs, lod_fs);
+    if (!texel_program || !depth_program || !shadow_program || !lod_program) {
         say(user, "gles-draw-checks: not run (its programs of OpenGL ES 3.00 did not link)");
         if (texel_program) g.DeleteProgram(texel_program);
         if (depth_program) g.DeleteProgram(depth_program);
         if (shadow_program) g.DeleteProgram(shadow_program);
+        if (lod_program) g.DeleteProgram(lod_program);
         return -1;
     }
     g.GenBuffers(1, &buffer);
@@ -5777,6 +5881,83 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
                  (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3]);
         say(user, text);
         g.DeleteTextures(1, &tex);
+    }
+
+    /*
+     * Each format's mip levels: 16x16 down to 1x1, five levels each of one colour of its own (the app's own levels, as a
+     * game uploads them -- DXT5 and BC1 as the core gives decoded ASTC to ANGLE), sampled at each level by textureLod with
+     * NEAREST_MIPMAP_NEAREST. A level that reads back wrong is what a game sees where that level is drawn: far away.
+     */
+    for (k = 0; k < 6; k++) {
+        u32 got[5];
+        bool bad = false;
+        int level;
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        for (level = 0; level < 5; level++) {
+            int side = 16 >> level, t;
+            u8 data[16 * 16 * 4];
+            if (k == 0) {
+                for (t = 0; t < side * side; t++) {
+                    memcpy(data + t * 4, k_mip_rgb[level], 3);
+                    data[t * 4 + 3] = 255;
+                }
+                g.TexImage2D(0x0DE1, level, 0x1908, side, side, 0, 0x1908, 0x1401, data);
+            } else if (k <= 3) {
+                u16 v = mip_texel(k, k_mip_rgb[level]);
+                for (t = 0; t < side * side; t++) memcpy(data + t * 2, &v, 2);
+                g.TexImage2D(0x0DE1, level, k == 2 ? 0x1907 : 0x1908, side, side, 0, k == 2 ? 0x1907 : 0x1908, k == 1 ? 0x8033 : k == 2 ? 0x8363 : 0x8034,
+                             data);
+            } else {
+                /* One colour a block: both ends that colour, every index 0 (DXT5's alpha 255 throughout). */
+                u16 c = mip_texel(2, k_mip_rgb[level]);
+                int blocks = side >= 4 ? (side / 4) * (side / 4) : 1, size = k == 4 ? 16 : 8;
+                for (t = 0; t < blocks; t++) {
+                    u8 *b = data + t * size;
+                    memset(b, 0, (size_t)size);
+                    if (k == 4) {
+                        b[0] = b[1] = 255;
+                        b += 8;
+                    }
+                    b[0] = b[2] = (u8)c;
+                    b[1] = b[3] = (u8)(c >> 8);
+                }
+                g.CompressedTexImage2D(0x0DE1, level, k == 4 ? 0x83F3 : 0x83F0, side, side, 0, blocks * size, data);
+            }
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.UseProgram(lod_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        g.Uniform1i(g.GetUniformLocation(lod_program, "t"), 0);
+        /* Point sampled (NEAREST_MIPMAP_NEAREST), then filtered (LINEAR_MIPMAP_LINEAR, as a game's ground is): a level of one colour reads as it either way. */
+        for (int filtered = 0; filtered < 2; filtered++) {
+            bad = false;
+            g.TexParameteri(0x0DE1, 0x2801, filtered ? 0x2703 : 0x2700);
+            g.TexParameteri(0x0DE1, 0x2800, filtered ? 0x2601 : 0x2600);
+            for (level = 0; level < 5; level++) {
+                u8 px[4] = { 7, 7, 7, 7 };
+                u32 want = mip_want(k, k_mip_rgb[level]);
+                int c;
+                g.Viewport(0, 0, 16, 16);
+                g.Uniform1f(g.GetUniformLocation(lod_program, "lod"), (float)level);
+                dc_quad(&g, buffer, -1.0f, 1.0f);
+                g.ReadPixels(8, 8, 1, 1, 0x1908, 0x1401, px);
+                got[level] = (u32)px[0] << 24 | (u32)px[1] << 16 | (u32)px[2] << 8 | px[3];
+                for (c = 0; c < 4; c++) {
+                    int d = (int)((got[level] >> (24 - 8 * c)) & 255) - (int)((want >> (24 - 8 * c)) & 255);
+                    if (d > 4 || d < -4) bad = true;
+                }
+            }
+            if (g.GetError()) bad = true;
+            if (bad) wrong++;
+            snprintf(text, sizeof(text), "gles-mips-%s%s: %s (levels 16x16 to 1x1 read back %08x %08x %08x %08x %08x)", k_mip_names[k], filtered ? "-linear" : "",
+                     bad ? "WRONG" : "right", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3], (unsigned)got[4]);
+            say(user, text);
+        }
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
     }
 
     /* The depth arrays: each layer its own depth, the middle one's left half nearer; then compared, left and right. */
@@ -5855,6 +6036,7 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
     g.DeleteProgram(texel_program);
     g.DeleteProgram(depth_program);
     g.DeleteProgram(shadow_program);
+    g.DeleteProgram(lod_program);
     g.PixelStorei(0x0CF5, 4);
     g.PixelStorei(0x0D05, 4);
     while (g.GetError()) {}
