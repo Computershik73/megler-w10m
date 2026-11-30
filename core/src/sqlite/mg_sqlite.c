@@ -140,6 +140,7 @@ typedef struct sq_file {
     u32 owner;                         /* the thread that took SHARED, while SHARED or more is held */
     u64 since;                         /* and when (mg_time_monotonic_ns) */
     struct sq_file *held_next;         /* in g_held, while SHARED or more is held */
+    bool no_lock;                      /* a read-only connection to a database in the write-ahead log's format (mg_sqlite_read_wal) */
 } sq_file;
 
 static mg_lock g_nodes_lock = MG_LOCK_INIT;
@@ -324,6 +325,11 @@ static int sq_lock(sqlite3_file *file, int level)
     int rc = SQLITE_OK, held;
     bool got_pending = false, opened = false;
     if (!n || level <= s->held) return SQLITE_OK;
+    /* (A reader of a database in the log's format takes no lock: mg_sqlite_read_wal says why.) */
+    if (s->no_lock) {
+        s->held = level;
+        return SQLITE_OK;
+    }
     mg_lock_acquire(&g_nodes_lock);
     /* (The app being suspended: who would begin to read waits until it is back, holding nothing.) */
     if (s->held == SQLITE_LOCK_NONE) opened = gate_wait();
@@ -395,6 +401,10 @@ static int sq_unlock(sqlite3_file *file, int level)
     sq_file **at;
     int rc = SQLITE_OK, held;
     if (!n || s->held <= level) return SQLITE_OK;
+    if (s->no_lock) {
+        s->held = level;
+        return SQLITE_OK;
+    }
     mg_lock_acquire(&g_nodes_lock);
     /* (What is held is read under the lock: the settling may have taken a PENDING away from another thread meanwhile.) */
     held = s->held;
@@ -681,6 +691,31 @@ bool mg_sqlite_start(void)
     return state == 1;
 }
 
+/*
+ * A connection opened only to read a database in the write-ahead log's format, made able to: SQLite reads such a file
+ * only with the log's index in memory shared between connections, which this layer does not give (the k_io above has no
+ * xShmMap), or in exclusive locking mode, where the connection keeps the index in its own memory -- built from the -wal
+ * file as it first reads, so it reads what was committed there too. Exclusive mode would hold the database locked against
+ * every other connection for as long as it is open, readers too, so this one takes no lock at all (no_lock): it writes
+ * nothing, and with checkpointing at its close off it leaves the file and its log as they were -- converted to a rollback
+ * journal's, as a connection opened to write converts one (drivers/mg_java_sqlite.c, unwal), they would be no longer the
+ * log's whose writer may be the app's own SQLite, which has it open as it is. What it does not see is what is committed
+ * after it first reads: a snapshot of the file then, where Android's connection, sharing the index, sees each commit. And
+ * kept open while the writer checkpoints and starts its log over, it would read the new log's frames where its index has
+ * the old one's: it suits a read made at once, as Apple Music's is, and one kept open across another SQLite's writing is
+ * not made safe here.
+ * Before any statement; false when the file is not one of this layer's or the mode was refused.
+ */
+bool mg_sqlite_read_wal(void *handle)
+{
+    sqlite3 *db = (sqlite3 *)handle;
+    sqlite3_file *f = NULL;
+    if (!db || sqlite3_file_control(db, "main", SQLITE_FCNTL_FILE_POINTER, &f) != SQLITE_OK || !f || f->pMethods != &k_io) return false;
+    ((sq_file *)f)->no_lock = true;
+    sqlite3_db_config(db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, (int *)0);
+    return sqlite3_exec(db, "PRAGMA locking_mode=EXCLUSIVE", NULL, NULL, NULL) == SQLITE_OK;
+}
+
 #else
 
 bool mg_sqlite_available(void) { return false; }
@@ -689,5 +724,6 @@ int mg_sqlite_waiting(void) { return 0; }
 bool mg_sqlite_settle(int ms) { (void)ms; return true; }
 void mg_sqlite_resume(void) { }
 bool mg_sqlite_start(void) { return false; }
+bool mg_sqlite_read_wal(void *handle) { (void)handle; return false; }
 
 #endif

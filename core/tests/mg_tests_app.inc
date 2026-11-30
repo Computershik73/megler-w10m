@@ -477,7 +477,9 @@ int mg_tests_unity_run(const char *apk)
  * "drawing" or "complete": the stand-in that draws (mg_gl_standin.c, OpenGL ES
  * 3 contexts; "complete" its driver of every OpenGL ES 2.0 function) in place
  * of the one that records, for an engine that asks more of OpenGL ES before it
- * goes on (Unity's hardware check).
+ * goes on (Unity's hardware check). "still": no fingers, the app left alone
+ * for the time given and then Back -- a start of an app whose screen a touch
+ * would change (a first-run page's buttons), to read what it does at start.
  */
 int mg_tests_smoke_run(const char *apk, int milliseconds, const char *gl)
 {
@@ -512,14 +514,18 @@ int mg_tests_smoke_run(const char *apk, int milliseconds, const char *gl)
     }
     WAIT_FOR(megler_frames() >= 5 || g_app_exited);
     say("%d frames after the start", (int)megler_frames());
-    megler_touch(0, 1, 200.0f, 100.0f);
-    megler_touch(0, 2, 900.0f, 500.0f);
-    for (i = 0; i < milliseconds / 20 && !g_app_exited; i++) {
-        megler_touch(1, 1, 200.0f + (float)i, 100.0f);
-        mg_sleep_ns(20000000ull);
+    if (gl && !strcmp(gl, "still")) {
+        for (i = 0; i < milliseconds / 20 && !g_app_exited; i++) mg_sleep_ns(20000000ull);
+    } else {
+        megler_touch(0, 1, 200.0f, 100.0f);
+        megler_touch(0, 2, 900.0f, 500.0f);
+        for (i = 0; i < milliseconds / 20 && !g_app_exited; i++) {
+            megler_touch(1, 1, 200.0f + (float)i, 100.0f);
+            mg_sleep_ns(20000000ull);
+        }
+        megler_touch(2, 2, 900.0f, 500.0f);
+        megler_touch(2, 1, 200.0f, 100.0f);
     }
-    megler_touch(2, 2, 900.0f, 500.0f);
-    megler_touch(2, 1, 200.0f, 100.0f);
     mg_sleep_ns(100000000ull);
     say("%d frames, %d draw calls (the last of %d vertices), %d clears", (int)megler_frames(), M.draws, M.draw_count, M.clears);
     say("sound: %d frames at %d Hz, %d of them not silent, peak %d", G_AUDIO.frames, G_AUDIO.rate, G_AUDIO.loud, G_AUDIO.peak);

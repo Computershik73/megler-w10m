@@ -6491,7 +6491,26 @@ options and `#include "sqlite3.c"`:
 - No write-ahead log. It needs memory shared between connections
   (`xShmMap`), which the VFS does not give; a database asked for WAL
   (`enableWriteAheadLogging`) keeps its rollback journal, which is what SQLite
-  does on any file system without shared memory.
+  does on any file system without shared memory. A file already in the log's
+  format (another SQLite's: Android's in a backup, or the app's own native
+  SQLite's) is made a rollback journal's when it is opened to be written
+  (`unwal`, the log written into it), and read as it is when it is opened
+  only to be read (`OPEN_READONLY`, `mg_sqlite_read_wal`): exclusive locking
+  mode, where SQLite keeps the log's index in the connection's own memory,
+  built from the `-wal` file as it first reads, so what was committed there
+  is read too; no lock taken, since exclusive mode would keep every other
+  connection out, readers too, for as long as it is open; and no checkpoint
+  at its close, the file and its log left as they were for their writer. It
+  sees the file as it was when it first read, where Android's connection,
+  sharing the index, sees each commit after. Apple Music 4.0.0 moves its
+  account, cookie and device stores out of the databases its native SQLite
+  keeps in that format (`mpl_db/accounts.sqlitedb`, `cookies.sqlitedb`,
+  `kvs.sqlitedb`), each opened `OPEN_READONLY`: every first statement failed
+  with `SQLITE_CANTOPEN`, the app took it for a failed migration and kept its
+  old stores for good, whose account has no status, and it ended at its main
+  screen on `AccountStatusNative.supportsITunesMatch()` (0.1.0.826). The data
+  app's step "wal-read-only" reads such a file through two read-only
+  connections while its writer keeps it open.
 - Not `SQLITE_DEFAULT_MEMSTATUS=0`, common as it is: with it, this version's
   full-text search corrupted the heap on 32-bit ARM the second time a
   connection used it (glibc: "double free or corruption"; x64 with the address
@@ -8766,6 +8785,39 @@ on a looper thread of its own and takes it back with `next()`.
   so never paused, and on coming back it did not move on: the screen stayed
   until Back (0.1.0.673). The data app's step "animator-not-animation"
   inflates both kinds both ways.
+- `megler/ResInflate.java`, a case, and `android/graphics/drawable/AnimatedRotateDrawable.java`,
+  added: an `<animated-rotate>` is Android's `AnimatedRotateDrawable`, an
+  `Animatable` that turns the drawable it wraps a step at a time round its
+  pivot while it runs (a fraction of the bounds, or pixels; `framesCount`
+  steps a turn, one every `frameDuration` ms, through the drawable's
+  callback), from 0 when it is made visible, as Android's. The inflater knew
+  no such element and made it a transparent `ColorDrawable`: Apple Music
+  finds its download icon's layer by its id and casts it to `Animatable` to
+  start it in `onPrepareOptionsMenu`, and ended there with a
+  `ClassCastException` (0.1.0.826). The data app's step "animated-rotate"
+  inflates one in a layer list, starts it, steps it and draws it turned.
+  Every other element Android 9's `Drawable.createFromXmlInner` knows is
+  inflated (`selector`, `animated-selector`, `level-list`, `layer-list`,
+  `transition`, `ripple`, `adaptive-icon`, `color`, `shape`, `vector`,
+  `animated-vector`, `scale`, `clip`, `rotate`, `animation-list`, `inset`,
+  `bitmap`, `nine-patch`, `<drawable class="...">` and a class's name), but
+  `animated-image`, which needs an animated image's frames that Megler's
+  `ImageDecoder` does not decode: it is still the transparent drawable, said
+  in the log.
+- `megler/ResInflate.java`, a case: a `<drawable class="...">` is the class's
+  drawable inflated by its own `inflate` with the element's attributes, as
+  Android's `DrawableInflater` makes it (and one without the attribute is
+  `InflateException`). The inflater made the object and skipped the element,
+  so a drawable named so never saw its attributes; one named by its tag (a
+  class's name as the element) was inflated already. The data app's step
+  "drawable-class".
+- `android/text/TextLine.java`, added: Android's hidden `TextLine`, its cache
+  of three lines (`private static final TextLine[] sCached`) and the
+  `obtain` and `recycle` that keep lines there, for the apps that reach into
+  it by reflection -- the common workaround for the cache leaking the last
+  texts drawn empties it. Megler's layouts do not use it. Apple Music's
+  `com.apple.android.music.k.e` logged a `ClassNotFoundException` for it at
+  every start (0.1.0.826). The data app's step "text-line".
 
 - `android/app/Activity.java`, two methods: `initWindowDecorActionBar` makes
   the window's decor before it asks whether the window has an action bar, as

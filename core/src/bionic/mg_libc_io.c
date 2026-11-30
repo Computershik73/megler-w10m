@@ -1541,7 +1541,7 @@ static char *synthetic(const char *g, size_t *size)
 
 /* ----------------------------------------------------- open descriptions */
 
-enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY };
+enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY, OBJ_SIGNAL };
 
 #define PIPE_CAP 65536u
 
@@ -1581,6 +1581,7 @@ typedef struct gobj {
     /* timerfd: when it next expires, on the monotonic clock (0: disarmed); its interval; the expirations not read yet */
     u64 timer_next, timer_interval, timer_ticks;
     int timer_clock;
+    u64 sig_mask;                  /* signalfd: its signals, bit n-1 for signal n (below) */
     char line[512];                /* a standard stream's unfinished line */
     u32 line_len;
     int log_level;
@@ -1811,7 +1812,14 @@ typedef struct io_waiter {
 static io_waiter *g_waiters;           /* those waiting now */
 static io_waiter *g_looking;           /* the one whose look (wait_ready's check) is under way: ready_locked notes for it */
 
-static const void *wake_key(const gobj *o) { return o->pipe ? (const void *)o->pipe : (const void *)o; }
+/* What every signalfd's waiters wait on: a signal that comes for one may be for any of them (mg_fd_signals_changed). */
+static const u8 g_signalfd_key = 0;
+
+static const void *wake_key(const gobj *o)
+{
+    if (o->type == OBJ_SIGNAL) return &g_signalfd_key;
+    return o->pipe ? (const void *)o->pipe : (const void *)o;
+}
 static bool announces(const gobj *o) { return o->type == OBJ_EXT && o->ops && o->ops->announces; }
 
 static void watch_note(io_waiter *w, const gobj *o)
@@ -1911,6 +1919,7 @@ static void obj_destroy(gobj *o)
     if (g_ino_watches && o->path && ((o->type == OBJ_FILE && o->file) || o->type == OBJ_DIRFD))
         ino_path(o->path, (o->flags & G_O_ACCMODE) ? G_IN_CLOSE_WRITE : G_IN_CLOSE_NOWRITE, 0, o->type == OBJ_DIRFD);
     if (o->type == OBJ_INOTIFY) ino_destroy(o);
+    if (o->type == OBJ_SIGNAL) mg_signalfd_watch(o->sig_mask, 0);
     if (o->file) mg_file_close(o->file);
     if (o->type == OBJ_EXT && o->ops && o->ops->close) o->ops->close(o->ext);
     if (o->type == OBJ_LOG && o->line_len) mg_log(o->log_level, "%.*s", (int)o->line_len, o->line);
@@ -2414,6 +2423,7 @@ int mg_fd_wait_locked(u64 timeout_ns)
 
 static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write);
 static i32 ino_read(gobj *o, void *buf, u32 n);
+static i32 signalfd_read(gobj *o, void *buf, u32 n);
 
 static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
 {
@@ -2529,6 +2539,8 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         break;
     case OBJ_INOTIFY:
         return ino_read(o, buf, n);
+    case OBJ_SIGNAL:
+        return signalfd_read(o, buf, n);
     default:
         break;
     }
@@ -3859,6 +3871,7 @@ static gssize fd_link(int fd, char *buf, size_t n)
     case OBJ_EPOLL: text = "anon_inode:[eventpoll]"; break;
     case OBJ_TIMER: text = "anon_inode:[timerfd]"; break;
     case OBJ_INOTIFY: text = "anon_inode:inotify"; break;
+    case OBJ_SIGNAL: text = "anon_inode:[signalfd]"; break;
     case OBJ_EXT:
         if (o->ops && o->ops->file_type == 0140000u) {
             snprintf(made, sizeof(made), "socket:[%u]", (unsigned)(((mg_addr)o->ext >> 4) & 0x7fffffff));
@@ -4828,6 +4841,146 @@ int mg_fd_eventfd(unsigned initial, int flags)
     return fd;
 }
 
+/* --------------------------------------------------------------- signalfd */
+
+/*
+ * signalfd (Linux 2.6.22, every Android): a descriptor that reads the signals of its mask that wait -- the reading thread's
+ * and the process's, as Linux's dequeue_signal takes them -- as struct signalfd_siginfo records of 128 bytes, each taken off
+ * as a handler's run would take it: as many whole records as fit, EINVAL when not one fits, EAGAIN with SFD_NONBLOCK when
+ * none waits, else a wait until one comes. Poll, select and epoll find it readable while one of its signals waits for the
+ * thread that looks or for the process. A signal waits so only where it is blocked: a thread that blocks it, and an app that
+ * sends it to itself with kill while it blocks it (bionic/mg_libc_misc.c, "signals"); nothing comes from the system.
+ * signalfd(-1, ...) makes one (SFD_NONBLOCK, SFD_CLOEXEC; any other flag EINVAL); signalfd(fd, ...) of one changes its mask
+ * (EINVAL for a descriptor that is no signalfd). SIGKILL and SIGSTOP in a mask are left out, as Linux leaves them.
+ * Apple's libdispatch imports it (Apple Music's libdispatch.so: "1 imports are not provided: signalfd", 0.1.0.826) for its
+ * signal sources, whose signals it blocks and reads through one.
+ */
+#define G_SFD_NONBLOCK G_O_NONBLOCK
+#define G_SFD_CLOEXEC G_O_CLOEXEC
+
+/* Whoever waits on a signalfd looks again: a signal it may read has come (mg_libc_misc.c). */
+void mg_fd_signals_changed(void)
+{
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    {
+        io_waiter *w;
+        int i;
+        for (w = g_waiters; w; w = w->next) {
+            bool hit = w->all;
+            for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == (const void *)&g_signalfd_key;
+            if (hit) mg_cond_signal(w->cond);
+        }
+    }
+    mg_lock_release(&g_io_lock);
+}
+
+static int signalfd_set(int fd, u64 mask, int flags)
+{
+    gobj *o;
+    int nfd;
+    mask &= ~((1ull << 8) | (1ull << 18));           /* SIGKILL, SIGSTOP */
+    if (flags & ~(G_SFD_NONBLOCK | G_SFD_CLOEXEC)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (fd != -1) {
+        o = fd_get(fd);
+        if (!o) {
+            mg_set_errno(GE_BADF);
+            return -1;
+        }
+        if (o->type != OBJ_SIGNAL) {
+            fd_put(o);
+            mg_set_errno(GE_INVAL);
+            return -1;
+        }
+        mg_lock_acquire(&g_io_lock);
+        mg_signalfd_watch(o->sig_mask, mask);
+        o->sig_mask = mask;
+        wake_for(o);
+        mg_lock_release(&g_io_lock);
+        fd_put(o);
+        return fd;
+    }
+    o = (gobj *)mg_alloc(sizeof(*o));
+    o->type = OBJ_SIGNAL;
+    o->refs = 1;
+    o->sig_mask = mask;
+    o->flags = 2 | (flags & G_SFD_NONBLOCK);
+    mg_signalfd_watch(0, mask);
+    nfd = fd_new(o);
+    if (nfd < 0) {
+        mg_signalfd_watch(mask, 0);
+        free(o);
+    } else if (flags & G_SFD_CLOEXEC) {
+        g_cloexec[nfd] = 1;
+    }
+    return nfd;
+}
+
+/* bionic's signalfd: its sigset_t is an unsigned long, signals 1 to 32 on the 32-bit ABIs and 1 to 64 on the 64-bit ones. */
+static int g_signalfd(int fd, const gulong *mask, int flags)
+{
+    if (!mask) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
+    return signalfd_set(fd, (u64)*mask, flags);
+}
+
+/* The system call, signalfd4 (and signalfd, with no flags): the kernel's set of 64 signals, its size given (8). */
+int mg_fd_signalfd4(int fd, const void *mask, size_t size, int flags)
+{
+    u64 set;
+    if (size != 8) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (!mask) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
+    memcpy(&set, mask, 8);
+    return signalfd_set(fd, set, flags);
+}
+
+static i32 signalfd_read(gobj *o, void *buf, u32 n)
+{
+    u32 got = 0;
+    if (n < 128) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    mg_lock_acquire(&g_io_lock);
+    for (;;) {
+        while (got + 128 <= n) {
+            /* struct signalfd_siginfo: ssi_signo, ssi_errno, ssi_code, ssi_pid, ssi_uid first, the rest 0 here. */
+            i32 info[4];
+            u8 *r = (u8 *)buf + got;
+            if (!mg_signal_take(o->sig_mask, info)) break;
+            memset(r, 0, 128);
+            memcpy(r, &info[0], 4);
+            memcpy(r + 8, &info[1], 12);
+            got += 128;
+        }
+        if (got) break;
+        if (o->flags & G_O_NONBLOCK) {
+            mg_lock_release(&g_io_lock);
+            mg_set_errno(GE_AGAIN);
+            return -1;
+        }
+        /* (A handler that did not ask for SA_RESTART ends the wait with EINTR; one that did, the read goes on.) */
+        if (io_wait_for(o, 0) == MG_FD_INTERRUPTED) {
+            mg_lock_release(&g_io_lock);
+            mg_set_errno(GE_INTR);
+            return -1;
+        }
+    }
+    mg_lock_release(&g_io_lock);
+    return (i32)got;
+}
+
 /* ---------------------------------------------------------------- inotify */
 
 /*
@@ -5449,6 +5602,10 @@ static int ready_locked(gobj *o, int events)
         break;
     case OBJ_INOTIFY:
         if (o->ino_first) r |= G_POLLIN;
+        break;
+    case OBJ_SIGNAL:
+        /* (The looking thread's signals and the process's, as Linux's signalfd_poll looks at current's.) */
+        if (mg_signal_waiting(o->sig_mask)) r |= G_POLLIN;
         break;
     case OBJ_EXT:
         if (o->ops->poll) r = o->ops->poll(o->ext, events);
@@ -6179,7 +6336,7 @@ const mg_sym mg_tab_io[] = {
     IO("telldir", g_telldir), IO("seekdir", g_seekdir), IO("dirfd", g_dirfd), IO("scandir", g_scandir), IO("scandir64", g_scandir),
     IO("ftw", g_ftw_fn), IO("ftw64", g_ftw_fn), IO("nftw", g_nftw), IO("nftw64", g_nftw),
     IO("alphasort", g_alphasort), IO("alphasort64", g_alphasort), IO("getdents64", g_getdents64),
-    IO("pipe", g_pipe), IO("pipe2", g_pipe2), IO("eventfd", g_eventfd), IO("memfd_create", g_memfd_create),
+    IO("pipe", g_pipe), IO("pipe2", g_pipe2), IO("eventfd", g_eventfd), IO("signalfd", g_signalfd), IO("memfd_create", g_memfd_create),
     IO("eventfd_read", g_eventfd_read), IO("eventfd_write", g_eventfd_write), IO("fchmodat", g_fchmodat),
     IO("timerfd_create", g_timerfd_create), IO("timerfd_settime", g_timerfd_settime), IO("timerfd_gettime", g_timerfd_gettime), IO("dup", g_dup), IO("dup2", g_dup2), IO("dup3", g_dup3),
     IO("fcntl", g_fcntl), IO("__fcntl64", g_fcntl), IO("ioctl", g_ioctl), IO("isatty", g_isatty),

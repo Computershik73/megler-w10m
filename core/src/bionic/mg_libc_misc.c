@@ -977,6 +977,9 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 252: return ((epoll_wait_fn)mg_bionic_find("epoll_wait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d);       /* epoll_wait */
     case 351: return ((eventfd_fn)mg_bionic_find("eventfd"))((unsigned)a, 0);                                         /* eventfd */
     case 356: return ((eventfd_fn)mg_bionic_find("eventfd"))((unsigned)a, (int)b);                                    /* eventfd2 */
+    /* signalfd by number, as the libc's own (mg_libc_io.c): the kernel's set of 64 signals, and its size. */
+    case 349: return mg_fd_signalfd4((int)a, (const void *)(mg_addr)b, (size_t)c, 0);                                 /* signalfd */
+    case 355: return mg_fd_signalfd4((int)a, (const void *)(mg_addr)b, (size_t)c, (int)d);                            /* signalfd4 */
     /* inotify by number, as the libc's own (mg_libc_io.c). */
     case 316: return ((inotify_init1_fn)mg_bionic_find("inotify_init1"))(0);                                          /* inotify_init */
     case 360: return ((inotify_init1_fn)mg_bionic_find("inotify_init1"))((int)a);                                     /* inotify_init1 */
@@ -1769,7 +1772,82 @@ bool mg_signal_fault(int sig, mg_fault *f)
 #endif
 }
 
-static int g_raise(int sig)
+/*
+ * The signals that wait for the process rather than for a thread: one the app sent itself with kill while the sending thread
+ * blocked it and a signalfd's mask has it (g_kill), as Linux keeps a signal pending for the process that no thread takes.
+ * A signalfd reads them (mg_signal_take); a thread's handler runs one when the thread unblocks it (mg_signals_check);
+ * sigpending says them. Bit n-1 for signal n, the real-time ones in a word of their own. And how many open signalfds have
+ * each signal in their masks (mg_signalfd_watch).
+ */
+static volatile i32 g_sig_shared, g_sig_shared_rt;
+static volatile i32 g_sigfd_watch[65];
+
+static u64 sig_set64(i32 low, i32 rt) { return (u64)(u32)low | ((u64)(u32)rt << 32); }
+static bool sig_blocked_by(const mg_gthread *t, int sig)
+{
+    return sig <= 32 ? (t->sig_blocked & SIG_BIT(sig)) != 0 : (t->sig_blocked_rt & SIG_RT_BIT(sig)) != 0;
+}
+/* Signal `sig` added to a pair of words (a thread's waiting ones, or the process's). */
+static void sig_set(volatile i32 *low, volatile i32 *rt, int sig)
+{
+    volatile i32 *word = sig <= 32 ? low : rt;
+    u32 bit = sig <= 32 ? SIG_BIT(sig) : SIG_RT_BIT(sig);
+    for (;;) {
+        i32 seen = *word;
+        if (mg_atomic_cas(word, seen, (i32)((u32)seen | bit)) == seen) return;
+    }
+}
+/* Signal `sig` taken off a pair of words: whether it was there, so that two takers never both have it. */
+static bool sig_clear(volatile i32 *low, volatile i32 *rt, int sig)
+{
+    volatile i32 *word = sig <= 32 ? low : rt;
+    u32 bit = sig <= 32 ? SIG_BIT(sig) : SIG_RT_BIT(sig);
+    for (;;) {
+        i32 seen = *word;
+        if (!((u32)seen & bit)) return false;
+        if (mg_atomic_cas(word, seen, (i32)((u32)seen & ~bit)) == seen) return true;
+    }
+}
+
+void mg_signalfd_watch(u64 old_mask, u64 new_mask)
+{
+    int sig;
+    for (sig = 1; sig <= 64; sig++) {
+        u64 bit = 1ull << (sig - 1);
+        if ((old_mask & bit) && !(new_mask & bit)) mg_atomic_add(&g_sigfd_watch[sig], -1);
+        else if (!(old_mask & bit) && (new_mask & bit)) mg_atomic_add(&g_sigfd_watch[sig], 1);
+    }
+}
+
+bool mg_signal_waiting(u64 mask)
+{
+    mg_gthread *t = mg_gthread_self();
+    return ((sig_set64(t->sig_pending, t->sig_pending_rt) | sig_set64(g_sig_shared, g_sig_shared_rt)) & mask) != 0;
+}
+
+bool mg_signal_take(u64 mask, i32 info[4])
+{
+    mg_gthread *t = mg_gthread_self();
+    int round, sig;
+    for (round = 0; round < 2; round++) {
+        u64 waiting = (round == 0 ? sig_set64(t->sig_pending, t->sig_pending_rt) : sig_set64(g_sig_shared, g_sig_shared_rt)) & mask;
+        for (sig = 1; sig <= 64 && waiting; sig++) {
+            if (!(waiting & (1ull << (sig - 1)))) continue;
+            if (round == 0 ? sig_clear(&t->sig_pending, &t->sig_pending_rt, sig) : sig_clear(&g_sig_shared, &g_sig_shared_rt, sig)) {
+                info[0] = sig;
+                info[1] = round == 0 ? -6 : 0;                     /* SI_TKILL: sent to the thread; SI_USER: to the process */
+                info[2] = g_getpid();
+                info[3] = g_getuid();
+                mg_trace("signal %d read through a signalfd on thread %d", sig, (int)t->tid);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* What raise did before it looked at the mask, and kill still does where no signalfd waits: the handler, run at once. */
+static int raise_now(int sig)
 {
     g_sigaction a;
     if (sig < 1 || sig > 64) return -1;
@@ -1783,6 +1861,26 @@ static int g_raise(int sig)
     return 0;
 }
 
+/*
+ * raise: the signal for the calling thread. One the thread blocks waits for it, as on Linux, whatever its handler -- until
+ * the thread unblocks it, or a signalfd reads it; any other is handled at once. But for an abort, a segmentation fault, an
+ * illegal instruction, a bus error or an arithmetic one with no handler, which ends the app at once as before: a crash
+ * reporter's handler gives the signal its default back and raises it again, to end the process -- where the signal, blocked
+ * while its handler runs, would end it on Linux as the handler returns, and here would only be let go of then.
+ */
+static int g_raise(int sig)
+{
+    mg_gthread *t;
+    if (sig < 1 || sig > 64) return -1;
+    t = mg_gthread_self();
+    if (sig_blocked_by(t, sig) && !(g_sigs[sig].handler == 0 && (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8))) {
+        sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
+        mg_fd_signals_changed();
+        return 0;
+    }
+    return raise_now(sig);
+}
+
 static void process_park(mg_gthread *t);
 
 MG_HOSTCB void mg_signals_check(void)
@@ -1791,9 +1889,17 @@ MG_HOSTCB void mg_signals_check(void)
     if (t->park && !t->parked) process_park(t);
     for (;;) {
         u32 ready = (u32)t->sig_pending & ~t->sig_blocked, ready_rt = (u32)t->sig_pending_rt & ~t->sig_blocked_rt, bit, saved, saved_rt;
-        volatile i32 *word = &t->sig_pending;
+        /* (And the process's that this thread does not block: g_sig_shared, above.) */
+        u32 shared = (u32)g_sig_shared & ~t->sig_blocked, shared_rt = (u32)g_sig_shared_rt & ~t->sig_blocked_rt;
+        volatile i32 *low = &t->sig_pending, *rt = &t->sig_pending_rt;
         g_sigaction a;
         int sig = 1;
+        if (!ready && !ready_rt && (shared || shared_rt)) {
+            ready = shared;
+            ready_rt = shared_rt;
+            low = &g_sig_shared;
+            rt = &g_sig_shared_rt;
+        }
         if (ready) {
             while (!(ready & SIG_BIT(sig))) sig++;
             bit = SIG_BIT(sig);
@@ -1801,14 +1907,11 @@ MG_HOSTCB void mg_signals_check(void)
             sig = 33;
             while (!(ready_rt & SIG_RT_BIT(sig))) sig++;
             bit = SIG_RT_BIT(sig);
-            word = &t->sig_pending_rt;
         } else {
             return;
         }
-        for (;;) {
-            i32 seen = *word;
-            if (mg_atomic_cas(word, seen, (i32)((u32)seen & ~bit)) == seen) break;
-        }
+        /* (A signalfd's read, or another thread for the process's, may have taken it meanwhile.) */
+        if (!sig_clear(low, rt, sig)) continue;
         a = g_sigs[sig];
         if (a.handler <= 1) continue;
         /* While it runs, the signals its sigaction names are held back, and the signal itself unless it asked otherwise. */
@@ -2092,6 +2195,22 @@ int mg_signal_send(mg_gthread *t, int sig)
     if (!t) return 3;                              /* ESRCH */
     if (sig == 0) return 0;
     if (sig < 1 || sig > 64) return GE_INVAL;
+    /* One the thread blocks waits for it whatever its handler, as Linux keeps it, for when it unblocks it or for a signalfd
+       to read (above): nothing to interrupt it for now; a signalfd's waiters look again. */
+    if (sig_blocked_by(t, sig)) {
+        mg_trace("signal %d sent to thread %d, which blocks it: it waits", sig, (int)t->tid);
+        sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
+        mg_fd_signals_changed();
+        if (sig_blocked_by(t, sig) || g_sigs[sig].handler <= 1) return 0;
+        /* (Unblocked meanwhile, its handler to run: told as below.) */
+        if (t == mg_gthread_self()) {
+            mg_signals_check();
+            return 0;
+        }
+        sigpump_add(t);
+        sig_kick(t);
+        return 0;
+    }
     handler = g_sigs[sig].handler;
     if (handler == 1) return 0;
     if (handler == 0) {
@@ -2175,15 +2294,27 @@ int mg_signal_mask(int how, const gulong *set, gulong *old)
         } else {
             return GE_INVAL;
         }
-        if (mg_signals_ready(t)) mg_signals_check();
+        /* (The process's waiting signals too, which this thread may have just unblocked: g_sig_shared.) */
+        if (mg_signals_ready(t) || ((u32)g_sig_shared & ~t->sig_blocked) || ((u32)g_sig_shared_rt & ~t->sig_blocked_rt)) mg_signals_check();
     }
     return 0;
 }
 
+/*
+ * kill of the app's own process: a signal the sending thread blocks, which an open signalfd's mask has, waits for the process
+ * (g_sig_shared), where the signalfd reads it -- Apple's libdispatch blocks the signals of its signal sources and sends each
+ * on with kill(getpid(), signo) for its signalfd. Any other is handled at once on the sending thread, as before.
+ */
 static int g_kill(int pid, int sig)
 {
     mg_trace("kill(%d, %d)", pid, sig);
-    return (pid == g_getpid() || pid == 0) && sig ? g_raise(sig) : 0;
+    if (!(pid == g_getpid() || pid == 0) || !sig) return 0;
+    if (sig >= 1 && sig <= 64 && g_sigfd_watch[sig] > 0 && sig_blocked_by(mg_gthread_self(), sig)) {
+        sig_set(&g_sig_shared, &g_sig_shared_rt, sig);
+        mg_fd_signals_changed();
+        return 0;
+    }
+    return raise_now(sig);
 }
 static int g_tgkill(int tgid, int tid, int sig)
 {
@@ -2224,7 +2355,8 @@ static int g_sigismember(const gulong *set, int sig) { return sig >= 1 && sig <=
 static int g_sigpending(gulong *set)
 {
     mg_gthread *t = mg_gthread_self();
-    *set = (u32)t->sig_pending & t->sig_blocked;
+    u64 waiting = sig_set64(t->sig_pending, t->sig_pending_rt) | sig_set64(g_sig_shared, g_sig_shared_rt);
+    *set = (gulong)(waiting & ((u64)t->sig_blocked | ((u64)t->sig_blocked_rt << 32)));
     return 0;
 }
 
@@ -2651,11 +2783,256 @@ static int g_system(const char *cmd)
 }
 
 /*
- * getopt's globals, which code that parses its own arguments reads (libchrome links them though nothing here runs it as a
- * program). getopt itself is not here.
+ * getopt, getopt_long and getopt_long_only, and their globals optarg, optind, opterr, optopt and optreset: bionic's, which
+ * are OpenBSD's (getopt_long.c), written here to behave as they do. Libraries parse argument vectors of their own with them
+ * -- Apple Music's libmediaplatform.so imports getopt_long, which was missing (0.1.0.826: "1 imports are not provided"),
+ * and libchrome links the globals.
+ *
+ * getopt is POSIX's: it stops at the first argument that is not an option. getopt_long and getopt_long_only permute as
+ * GNU's do -- the arguments that are not options are moved after the options, optind left on the first of them -- unless
+ * the option string begins with '+' or POSIXLY_CORRECT is set; a string that begins with '-' returns each such argument as
+ * the option 1, its text in optarg. "--" ends the options. A long option is "--name", "--name=value" or "--name value", or
+ * any unambiguous abbreviation of the name; getopt_long_only takes "-name" too, a short option where the name is no long
+ * option's. '?' is returned for an unknown option or an ambiguous abbreviation, and for a missing argument too unless the
+ * option string begins with ':' (then ':'); opterr, unless the string begins with ':', has the error said (in the log, where
+ * a program's stderr goes). optind 0, or optreset set, starts the parse over.
  */
 static char *g_optarg;
-static i32 g_optind = 1, g_opterr = 1, g_optopt;
+static i32 g_optind = 1, g_opterr = 1, g_optopt = '?', g_optreset;
+
+typedef struct g_option {
+    const char *name;
+    int has_arg;                    /* no_argument 0, required_argument 1, optional_argument 2 */
+    int *flag;
+    int val;
+} g_option;
+
+#define GETOPT_PERMUTE 1
+#define GETOPT_ALLARGS 2
+#define GETOPT_LONGONLY 4
+
+static const char *g_opt_place = "";            /* where in the current argument the parse is */
+static int g_opt_nonopt_start = -1, g_opt_nonopt_end = -1;
+static int g_opt_posixly = -1;
+
+static void getopt_say(const char *options, const char *fmt, const char *what, int len)
+{
+    if (!g_opterr || *options == ':') return;
+    if (len >= 0) mg_info("%s: %s -- %.*s", g_progname, fmt, len, what);
+    else mg_info("%s: %s -- %s", g_progname, fmt, what);
+}
+
+/* The block of non-options [start, end) and the options after it, up to opt_end, swapped round in place: cycles of swaps. */
+static void getopt_permute(int start, int end, int opt_end, char *const *argv)
+{
+    int nonopts = end - start, opts = opt_end - end, a = nonopts, b = opts, cycles, len, i, j;
+    char **v = (char **)argv;
+    while (b) {
+        int c = a % b;
+        a = b;
+        b = c;
+    }
+    cycles = a;
+    len = (opt_end - start) / cycles;
+    for (i = 0; i < cycles; i++) {
+        int cstart = end + i, pos = cstart;
+        for (j = 0; j < len; j++) {
+            char *swap;
+            if (pos >= end) pos -= nonopts;
+            else pos += opts;
+            swap = v[pos];
+            v[pos] = v[cstart];
+            v[cstart] = swap;
+        }
+    }
+}
+
+/* The long option at g_opt_place (past its dashes): its value or 0 (it set its flag), '?' or ':'; -1 for a short one. */
+static int getopt_long_option(char *const *argv, const char *options, const g_option *longs, int *index, bool short_too, int flags)
+{
+    const char *arg = g_opt_place, *equal = strchr(arg, '=');
+    size_t len = equal ? (size_t)(equal - arg) : strlen(arg);
+    int i, match = -1, bad_arg = *options == ':' ? ':' : '?';
+    bool exact = false, ambiguous = false;
+    g_optind++;
+    if (equal) equal++;
+    for (i = 0; longs[i].name; i++) {
+        if (strncmp(arg, longs[i].name, len)) continue;
+        if (strlen(longs[i].name) == len) {
+            match = i;
+            exact = true;
+            break;
+        }
+        /* A known short option's letter is not an abbreviation of a long one. */
+        if (short_too && len == 1) continue;
+        if (match == -1) match = i;
+        else if ((flags & GETOPT_LONGONLY) || longs[i].has_arg != longs[match].has_arg || longs[i].flag != longs[match].flag
+                 || longs[i].val != longs[match].val)
+            ambiguous = true;
+    }
+    if (!exact && ambiguous) {
+        getopt_say(options, "ambiguous option", arg, (int)len);
+        g_optopt = 0;
+        return '?';
+    }
+    if (match == -1) {
+        if (short_too) {
+            g_optind--;
+            return -1;
+        }
+        getopt_say(options, "unknown option", arg, -1);
+        g_optopt = 0;
+        return '?';
+    }
+    if (longs[match].has_arg == 0 && equal) {
+        getopt_say(options, "option doesn't take an argument", arg, (int)len);
+        g_optopt = longs[match].flag ? 0 : longs[match].val;
+        return bad_arg;
+    }
+    if (longs[match].has_arg == 1 || longs[match].has_arg == 2) {
+        if (equal) g_optarg = (char *)equal;
+        else if (longs[match].has_arg == 1) g_optarg = argv[g_optind++];     /* (the vector's NULL after the last) */
+    }
+    if (longs[match].has_arg == 1 && !g_optarg) {
+        getopt_say(options, "option requires an argument", arg, -1);
+        g_optopt = longs[match].flag ? 0 : longs[match].val;
+        g_optind--;
+        return bad_arg;
+    }
+    if (index) *index = match;
+    if (longs[match].flag) {
+        *longs[match].flag = longs[match].val;
+        return 0;
+    }
+    return longs[match].val;
+}
+
+static int getopt_internal(int argc, char *const *argv, const char *options, const g_option *longs, int *index, int flags)
+{
+    const char *oli;
+    int optchar, bad_arg;
+    bool short_too;
+    if (!options) return -1;
+    if (g_optind == 0) g_optind = g_optreset = 1;
+    if (g_opt_posixly == -1 || g_optreset) g_opt_posixly = g_getenv("POSIXLY_CORRECT") != NULL;
+    if (*options == '-') flags |= GETOPT_ALLARGS;
+    else if (g_opt_posixly || *options == '+') flags &= ~GETOPT_PERMUTE;
+    if (*options == '+' || *options == '-') options++;
+    bad_arg = *options == ':' ? ':' : '?';
+    g_optarg = NULL;
+    if (g_optreset) g_opt_nonopt_start = g_opt_nonopt_end = -1;
+    for (;;) {
+        if (!g_optreset && *g_opt_place) break;
+        g_optreset = 0;
+        if (g_optind >= argc) {                     /* the end of the arguments */
+            g_opt_place = "";
+            if (g_opt_nonopt_end != -1) {
+                getopt_permute(g_opt_nonopt_start, g_opt_nonopt_end, g_optind, argv);
+                g_optind -= g_opt_nonopt_end - g_opt_nonopt_start;
+            } else if (g_opt_nonopt_start != -1) {
+                g_optind = g_opt_nonopt_start;     /* the non-options skipped begin there */
+            }
+            g_opt_nonopt_start = g_opt_nonopt_end = -1;
+            return -1;
+        }
+        g_opt_place = argv[g_optind];
+        if (*g_opt_place != '-' || (g_opt_place[1] == '\0' && !strchr(options, '-'))) {
+            g_opt_place = "";                       /* not an option */
+            if (flags & GETOPT_ALLARGS) {
+                g_optarg = argv[g_optind++];
+                return 1;
+            }
+            if (!(flags & GETOPT_PERMUTE)) return -1;
+            if (g_opt_nonopt_start == -1) {
+                g_opt_nonopt_start = g_optind;
+            } else if (g_opt_nonopt_end != -1) {
+                getopt_permute(g_opt_nonopt_start, g_opt_nonopt_end, g_optind, argv);
+                g_opt_nonopt_start = g_optind - (g_opt_nonopt_end - g_opt_nonopt_start);
+                g_opt_nonopt_end = -1;
+            }
+            g_optind++;
+            continue;
+        }
+        if (g_opt_nonopt_start != -1 && g_opt_nonopt_end == -1) g_opt_nonopt_end = g_optind;
+        /* "-" is an option of its own where the string lists it; "--" ends the options. */
+        if (g_opt_place[1] != '\0' && *++g_opt_place == '-' && g_opt_place[1] == '\0') {
+            g_optind++;
+            g_opt_place = "";
+            if (g_opt_nonopt_end != -1) {
+                getopt_permute(g_opt_nonopt_start, g_opt_nonopt_end, g_optind, argv);
+                g_optind -= g_opt_nonopt_end - g_opt_nonopt_start;
+            }
+            g_opt_nonopt_start = g_opt_nonopt_end = -1;
+            return -1;
+        }
+        break;
+    }
+    /* A long option: "--name", or "-name" for getopt_long_only (where "-n" may be the short option n too). */
+    if (longs && g_opt_place != argv[g_optind] && (*g_opt_place == '-' || (flags & GETOPT_LONGONLY))) {
+        short_too = false;
+        if (*g_opt_place == '-') g_opt_place++;
+        else if (*g_opt_place != ':' && strchr(options, *g_opt_place)) short_too = true;
+        optchar = getopt_long_option(argv, options, longs, index, short_too, flags);
+        if (optchar != -1) {
+            g_opt_place = "";
+            return optchar;
+        }
+    }
+    optchar = (unsigned char)*g_opt_place++;
+    if (optchar == ':' || (optchar == '-' && *g_opt_place != '\0') || !(oli = strchr(options, optchar))) {
+        char letter[2] = { (char)optchar, 0 };
+        if (optchar == '-' && *g_opt_place == '\0') return -1;
+        if (!*g_opt_place) ++g_optind;
+        getopt_say(options, "unknown option", letter, -1);
+        g_optopt = optchar;
+        return '?';
+    }
+    if (longs && optchar == 'W' && oli[1] == ';') {   /* "-W name": a long option */
+        if (*g_opt_place) {
+            /* its name follows at once */
+        } else if (++g_optind >= argc) {
+            g_opt_place = "";
+            getopt_say(options, "option requires an argument", "W", -1);
+            g_optopt = optchar;
+            return bad_arg;
+        } else {
+            g_opt_place = argv[g_optind];
+        }
+        optchar = getopt_long_option(argv, options, longs, index, false, flags);
+        g_opt_place = "";
+        return optchar;
+    }
+    if (*++oli != ':') {                            /* no argument */
+        if (!*g_opt_place) ++g_optind;
+    } else {                                        /* an argument, or an optional one ("x::") */
+        g_optarg = NULL;
+        if (*g_opt_place) {
+            g_optarg = (char *)g_opt_place;
+        } else if (oli[1] != ':') {
+            if (++g_optind >= argc) {
+                char letter[2] = { (char)optchar, 0 };
+                g_opt_place = "";
+                getopt_say(options, "option requires an argument", letter, -1);
+                g_optopt = optchar;
+                return bad_arg;
+            }
+            g_optarg = argv[g_optind];
+        }
+        g_opt_place = "";
+        ++g_optind;
+    }
+    return optchar;
+}
+
+static int g_getopt(int argc, char *const *argv, const char *options) { return getopt_internal(argc, argv, options, NULL, NULL, 0); }
+static int g_getopt_long(int argc, char *const *argv, const char *options, const g_option *longs, int *index)
+{
+    return getopt_internal(argc, argv, options, longs, index, GETOPT_PERMUTE);
+}
+static int g_getopt_long_only(int argc, char *const *argv, const char *options, const g_option *longs, int *index)
+{
+    return getopt_internal(argc, argv, options, longs, index, GETOPT_PERMUTE | GETOPT_LONGONLY);
+}
 
 /* Linux's struct sysinfo: longs, 64 bytes in 32-bit Android (with 8 of padding at the end) and 112 in 64-bit. */
 typedef struct g_sysinfo_buf {
@@ -2810,6 +3187,7 @@ void mg_misc_init(void)
 
 const mg_sym mg_tab_misc[] = {
     MG_DATA("optarg", &g_optarg), MG_DATA("optind", &g_optind), MG_DATA("opterr", &g_opterr), MG_DATA("optopt", &g_optopt), M("sysinfo", g_sysinfo),
+    MG_DATA("optreset", &g_optreset), M("getopt", g_getopt), M("getopt_long", g_getopt_long), M("getopt_long_only", g_getopt_long_only),
     M("__errno", mg_errno_ptr), MG_DATA("__stack_chk_guard", &g_stack_chk_guard), M("__stack_chk_fail", g_stack_chk_fail),
     M("atexit", g_atexit), M("__cxa_atexit", g_cxa_atexit), M("__cxa_thread_atexit_impl", g_cxa_thread_atexit),
     M("__aeabi_atexit", g_aeabi_atexit), M("__cxa_finalize", g_cxa_finalize), M("exit", g_exit), M("_exit", g__exit), M("_Exit", g__exit),

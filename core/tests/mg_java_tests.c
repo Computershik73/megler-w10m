@@ -4576,7 +4576,7 @@ static void app_results(int *at)
 static int run_data(void)
 {
     static const char *const steps[] = { "open", "kept", "insert", "query", "types", "update", "delete", "rollback", "commit", "deferred-transaction", "constraint",
-                                         "statement", "text", "bad-sql", "memory", "upgrade", "wal-restored", "left",
+                                         "statement", "text", "bad-sql", "memory", "upgrade", "wal-restored", "wal-read-only", "left",
                                          /* And the storage as an app sees it. */
                                          "environment", "own-folders", "cache-cleared", "volumes", "volume-infos", "space",
                                          /* And the phone's media through MediaStore (megler.MediaProvider): saved to the gallery,
@@ -4728,6 +4728,16 @@ static int run_data(void)
                                             through its constant state and sized as Material's Slider does (WhatsApp's chat theme
                                             preview). */
                                          "thumb-copy",
+                                         /* And an <animated-rotate> is Android's AnimatedRotateDrawable, which an app finds by its
+                                            layer's id and starts as an Animatable: it turns step by step round its pivot while it
+                                            runs (Apple Music's download icon). */
+                                         "animated-rotate",
+                                         /* And android.text.TextLine has Android's cache of lines, sCached, which apps empty by
+                                            reflection (Apple Music's workaround for the cache's leak). */
+                                         "text-line",
+                                         /* And a <drawable class="..."> is the class's drawable inflated by its own inflate with
+                                            the element's attributes, as Android's DrawableInflater makes it. */
+                                         "drawable-class",
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",

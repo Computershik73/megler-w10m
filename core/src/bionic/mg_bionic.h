@@ -294,6 +294,20 @@ static inline bool mg_signals_ready(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
 }
+/*
+ * signalfd's side of the signals (mg_libc_io.c reads them, mg_libc_misc.c keeps them). Masks are of signals 1 to 64, bit
+ * n-1 for signal n. mg_signalfd_watch: a signalfd's mask set or changed (0 when it closes), so that a signal the app sends
+ * itself while it blocks it waits for the process, where a signalfd reads it. mg_signal_waiting: whether one of `mask` waits
+ * for the calling thread or the process. mg_signal_take: takes the first that does off, the thread's before the process's,
+ * as Linux's dequeue_signal does; fills info with ssi_signo, ssi_code, ssi_pid, ssi_uid; false when none waits.
+ * mg_fd_signals_changed: those waiting on a signalfd look again.
+ */
+void mg_signalfd_watch(u64 old_mask, u64 new_mask);
+bool mg_signal_waiting(u64 mask);
+bool mg_signal_take(u64 mask, i32 info[4]);
+void mg_fd_signals_changed(void);
+/* The signalfd4 system call: the kernel's set of 64 signals and its size (8). */
+int mg_fd_signalfd4(int fd, const void *mask, size_t size, int flags);
 /* mg_futex_wait for a guest thread: a signal for it ends the wait, and its handler has run by the time this returns. */
 bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
 /* mg_sleep_ns likewise; the handlers run, and the sleep goes on for the time that is left. */
