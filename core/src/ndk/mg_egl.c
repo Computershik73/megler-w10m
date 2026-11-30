@@ -5757,6 +5757,10 @@ typedef struct dc_gl {
     void (*ReadPixels)(i32, i32, i32, i32, u32, u32, void *);
     void (*PixelStorei)(u32, i32);
     u32 (*GetError)(void);
+    void (*GenSamplers)(i32, u32 *);
+    void (*DeleteSamplers)(i32, const u32 *);
+    void (*BindSampler)(u32, u32);
+    void (*SamplerParameteri)(u32, u32, i32);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -5767,6 +5771,7 @@ static const char *const k_dc_names[] = {
     "glGetProgramiv", "glUseProgram", "glDeleteProgram", "glDeleteShader", "glGetUniformLocation", "glUniform1f", "glUniform1i",
     "glActiveTexture", "glGenBuffers", "glDeleteBuffers", "glBindBuffer", "glBufferData", "glVertexAttribPointer",
     "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
+    "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -5929,6 +5934,61 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
                  (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3]);
         say(user, text);
         g.DeleteTextures(1, &tex);
+    }
+
+    /*
+     * A colour texture sampled through sampler2D with a comparison set (GL_TEXTURE_COMPARE_MODE GL_COMPARE_REF_TO_TEXTURE,
+     * GL_LEQUAL): on the texture itself, then on a sampler object bound to its unit, as a game's shared sampler states
+     * may carry one. OpenGL ES applies a comparison to depth textures alone: a colour texture reads its texels all the same.
+     * ANGLE over Direct3D 11 gives the comparison to Direct3D's sampler whatever the texture is, and a driver may read a
+     * colour texture through a comparison sampler as nothing.
+     */
+    for (k = 0; k < 2; k++) {
+        u8 px[16];
+        u32 got[4], sampler = 0;
+        bool bad = false;
+        memset(px, 7, sizeof(px));
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        g.TexImage2D(0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, k_rgba8);
+        g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+        g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+        if (k == 0) {
+            g.TexParameteri(0x0DE1, 0x884C, 0x884E);
+            g.TexParameteri(0x0DE1, 0x884D, 0x0203);
+        } else {
+            g.GenSamplers(1, &sampler);
+            g.SamplerParameteri(sampler, 0x2801, 0x2600);
+            g.SamplerParameteri(sampler, 0x2800, 0x2600);
+            g.SamplerParameteri(sampler, 0x884C, 0x884E);
+            g.SamplerParameteri(sampler, 0x884D, 0x0203);
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.Viewport(0, 0, 2, 2);
+        g.UseProgram(texel_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        if (sampler) g.BindSampler(0, sampler);
+        g.Uniform1i(g.GetUniformLocation(texel_program, "t"), 0);
+        dc_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(0, 0, 2, 2, 0x1908, 0x1401, px);
+        if (sampler) {
+            g.BindSampler(0, 0);
+            g.DeleteSamplers(1, &sampler);
+        }
+        for (n = 0; n < 4; n++) {
+            got[n] = (u32)px[n * 4] << 24 | (u32)px[n * 4 + 1] << 16 | (u32)px[n * 4 + 2] << 8 | px[n * 4 + 3];
+            if (memcmp(px + n * 4, k_rgba8 + n * 4, 4)) bad = true;
+        }
+        if (g.GetError()) bad = true;
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-sample-compare-%s: %s (an RGBA8 texture with a comparison set%s, read back %08x %08x %08x %08x)",
+                 k ? "sampler" : "texture", bad ? "WRONG" : "right", k ? " on its sampler object" : "", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2],
+                 (unsigned)got[3]);
+        say(user, text);
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
     }
 
     /*
