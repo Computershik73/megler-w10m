@@ -2418,6 +2418,23 @@ static void name_groups_said(name_groups *k, int most, char *out, size_t cap)
     }
 }
 
+bool mg_java_threads_by_name(char *out, size_t cap)
+{
+    /* (Not on the stack: 6 KB.) */
+    name_groups *groups = (name_groups *)calloc(2, sizeof(name_groups));
+    char java_said[600], native_said[600];
+    if (!groups) return false;
+    mg_dvm_thread_names(runtime_named, &groups[0]);
+    mg_gthreads_each(native_named, &groups[1]);
+    name_groups_said(&groups[0], 14, java_said, sizeof(java_said));
+    name_groups_said(&groups[1], 14, native_said, sizeof(native_said));
+    snprintf(out, cap, "the runtime's %u: %s; the app's native threads native code named %u (%u not named; those native code attached "
+             "to the runtime are among both): %s", (unsigned)(groups[0].all + groups[0].unnamed), java_said[0] ? java_said : "none",
+             (unsigned)groups[1].all, (unsigned)groups[1].unnamed, native_said[0] ? native_said : "none");
+    free(groups);
+    return true;
+}
+
 /*
  * Whose a private allocation of the process is, as the core knows it (mg_host_address_census, "addresses by kind"): the Java
  * heap's arenas; an app's mapping by the library that made it, Go's runtime among them (mg_mmap_whose); a native library's
@@ -2615,19 +2632,9 @@ static void meter_census(void)
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
                     (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
             {
-                /* And the threads by name (name_counted): the runtime's, and the native ones native code named. */
-                static name_groups java, native;
-                char java_said[600], native_said[600];
-                memset(&java, 0, sizeof(java));
-                memset(&native, 0, sizeof(native));
-                mg_dvm_thread_names(runtime_named, &java);
-                mg_gthreads_each(native_named, &native);
-                name_groups_said(&java, 14, java_said, sizeof(java_said));
-                name_groups_said(&native, 14, native_said, sizeof(native_said));
-                mg_info("java: threads by name: the runtime's %u: %s; the app's native threads native code named %u (%u not named; those "
-                        "native code attached to the runtime are among both): %s",
-                        (unsigned)(java.all + java.unnamed), java_said[0] ? java_said : "none", (unsigned)native.all, (unsigned)native.unnamed,
-                        native_said[0] ? native_said : "none");
+                /* And the threads by name (mg_java_threads_by_name). */
+                char names[1300];
+                if (mg_java_threads_by_name(names, sizeof(names))) mg_info("java: threads by name: %s", names);
             }
             {
                 /*

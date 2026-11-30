@@ -6349,6 +6349,23 @@ static void test_malloc_map_from(void)
     mg_g_malloc_map_from(0);
 }
 
+/*
+ * The threads by name, as the census says them (mg_java_threads_by_name): this thread named "mg-tests-77" by prctl
+ * (PR_SET_NAME, 15) is among the app's native threads as "mg-tests-#".
+ */
+static void test_threads_by_name(void)
+{
+    int (*pr)(int, unsigned long, unsigned long, unsigned long, unsigned long) =
+        (int (*)(int, unsigned long, unsigned long, unsigned long, unsigned long))mg_bionic_find("prctl");
+    char out[1300];
+    if (!pr) return;
+    pr(15, (unsigned long)(mg_addr)"mg-tests-77", 0, 0, 0);
+    CHECK(mg_java_threads_by_name(out, sizeof(out)));
+    say("threads by name: %s", out);
+    CHECK(strstr(out, "the runtime's ") && strstr(out, " mg-tests-#"));
+    pr(15, (unsigned long)(mg_addr)"", 0, 0, 0);
+}
+
 static void test_malloc_threads(void)
 {
     malloc_fns fn;
@@ -11775,6 +11792,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_malloc_threads();
     test_malloc_made();
     test_malloc_map_from();
+    test_threads_by_name();
     test_appx_manifest();
     test_appx_pri();
     test_arsc(libdir);
