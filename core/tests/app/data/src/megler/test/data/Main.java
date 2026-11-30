@@ -1761,6 +1761,39 @@ public class Main extends Activity {
             detail = "focused=" + focused + " hidden=" + hidden + " shown=" + shown + " closed=" + closed + " gone=" + gone;
             return focused && hidden && shown && gone;
         });
+        // A window added while the focus moves: a window losing the focus to a dialog adds a window of its own as it hears so (what
+        // DAVA's DavaActivity does in onWindowFocusChanged changes the windows). The dialog shows with the focus, the window added is attached,
+        // and the first window is told once. megler.ViewRoot walked the list of windows as it told them, and the one added ended
+        // Dialog.show in a ConcurrentModificationException: World of Tanks Blitz's consent banner never came up whole. (A dialog
+        // stands for the activity's window, which onCreate has not got yet.)
+        step("focus-window-added", () -> {
+            final android.view.WindowManager wm = getWindowManager();
+            final android.view.View extra = new android.view.View(this);
+            final int[] lost = { 0 };
+            android.view.View probe = new android.view.View(this) {
+                @Override public void onWindowFocusChanged(boolean has) {
+                    super.onWindowFocusChanged(has);
+                    if (has || lost[0]++ != 0) return;
+                    wm.addView(extra, new android.view.WindowManager.LayoutParams(8, 8, android.view.WindowManager.LayoutParams.TYPE_APPLICATION,
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT));
+                }
+            };
+            android.app.Dialog first = new android.app.Dialog(this);
+            first.setContentView(probe);
+            first.show();
+            boolean had = probe.hasWindowFocus();
+            android.app.Dialog dialog = new android.app.Dialog(this);
+            dialog.setContentView(new android.view.View(this));
+            dialog.show();
+            android.view.View decor = dialog.getWindow().getDecorView();
+            boolean showing = dialog.isShowing() && decor.isAttachedToWindow() && decor.hasWindowFocus();
+            boolean added = extra.isAttachedToWindow();
+            detail = "had=" + had + " lost=" + lost[0] + " showing=" + showing + " added=" + added;
+            dialog.dismiss();
+            first.dismiss();
+            if (added) wm.removeView(extra);
+            return had && lost[0] == 1 && showing && added;
+        });
         // The zoom buttons' controller, which Chromium's WebView makes for a WebView with the built-in zoom and reaches into at
         // once and at every scroll of its page (AwZoomControls: getZoomControls().getLayoutParams(), .setVisibility(GONE)): its
         // container and its controls are there, the controls in the container with a FrameLayout's parameters, and hidden when
