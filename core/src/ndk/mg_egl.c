@@ -5280,9 +5280,12 @@ static fn_shader_source h_shader_source;
 static fn_attach_shader h_attach_shader;
 static int g_dump_shaders = -1;
 static volatile i32 g_dump_lines;
-/* (The flag trace-textures' lines of parameters, below: read again with dump-shaders.) */
+/* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
+static int g_trace_draws = -1;
+static volatile i32 g_draw_lines;
+static u16 g_draws_seen[8192];
 
 void mg_egl_dump_shaders_again(void)
 {
@@ -5290,6 +5293,9 @@ void mg_egl_dump_shaders_again(void)
     g_dump_lines = 0;
     g_trace_params = -1;
     g_param_lines = 0;
+    g_trace_draws = -1;
+    g_draw_lines = 0;
+    memset(g_draws_seen, 0, sizeof(g_draws_seen));
 }
 
 /*
@@ -5354,6 +5360,269 @@ static void w_tex_parameteri(u32 target, u32 pname, i32 value)
                 (unsigned)pname, (unsigned)value);
 }
 
+/*
+ * The flag trace-draws: at a program's 1st, 100th and 1000th draw, what it draws with -- each uniform's value
+ * (glGetUniformfv, glGetUniformiv, every element of an array) and, for each sampler, the texture on its unit: its name, its
+ * levels (sizes and internal formats, through GL_ANGLE_get_tex_level_parameter), filters, wraps, base and max level -- at
+ * most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
+ * HP Elite x3's ANGLE). The layer's own queries are all ones the context answers without an error.
+ */
+typedef void (*fn_td_arrays)(u32, i32, i32);
+typedef void (*fn_td_elements)(u32, i32, u32, const void *);
+typedef void (*fn_td_arrays_inst)(u32, i32, i32, i32);
+typedef void (*fn_td_elements_inst)(u32, i32, u32, const void *, i32);
+typedef void (*fn_td_range)(u32, u32, u32, i32, u32, const void *);
+static fn_td_arrays h_td_arrays;
+static fn_td_elements h_td_elements;
+static fn_td_arrays_inst h_td_arrays_inst[3];
+static fn_td_elements_inst h_td_elements_inst[3];
+static fn_td_range h_td_range;
+static bool trace_draws_wanted(void)
+{
+    if (g_trace_draws < 0) g_trace_draws = mg_flag("trace-draws") ? 1 : 0;
+    return g_trace_draws > 0;
+}
+
+/* A uniform's type as ESSL names it, how many numbers an element of it has, whether they are integers, and a sampler's target. */
+static const char *td_type(u32 type, int *numbers, bool *ints, u32 *target)
+{
+    static const struct { u32 type; const char *name; u8 numbers, ints; u32 target; } k[] = {
+        { 0x1406, "float", 1, 0, 0 }, { 0x8B50, "vec2", 2, 0, 0 }, { 0x8B51, "vec3", 3, 0, 0 }, { 0x8B52, "vec4", 4, 0, 0 },
+        { 0x1404, "int", 1, 1, 0 }, { 0x8B53, "ivec2", 2, 1, 0 }, { 0x8B54, "ivec3", 3, 1, 0 }, { 0x8B55, "ivec4", 4, 1, 0 },
+        { 0x1405, "uint", 0, 1, 0 }, { 0x8DC6, "uvec2", 0, 1, 0 }, { 0x8DC7, "uvec3", 0, 1, 0 }, { 0x8DC8, "uvec4", 0, 1, 0 },
+        { 0x8B56, "bool", 1, 1, 0 }, { 0x8B57, "bvec2", 2, 1, 0 }, { 0x8B58, "bvec3", 3, 1, 0 }, { 0x8B59, "bvec4", 4, 1, 0 },
+        { 0x8B5A, "mat2", 4, 0, 0 }, { 0x8B5B, "mat3", 9, 0, 0 }, { 0x8B5C, "mat4", 16, 0, 0 },
+        { 0x8B5E, "sampler2D", 1, 1, 0x0DE1 }, { 0x8B60, "samplerCube", 1, 1, 0x8513 }, { 0x8B5F, "sampler3D", 1, 1, 0x806F },
+        { 0x8B62, "sampler2DShadow", 1, 1, 0x0DE1 }, { 0x8DC1, "sampler2DArray", 1, 1, 0x8C1A }, { 0x8DC4, "sampler2DArrayShadow", 1, 1, 0x8C1A },
+        { 0x8DC5, "samplerCubeShadow", 1, 1, 0x8513 }, { 0x8DCA, "isampler2D", 1, 1, 0x0DE1 }, { 0x8DD2, "usampler2D", 1, 1, 0x0DE1 },
+        { 0x8DCF, "isampler2DArray", 1, 1, 0x8C1A }, { 0x8DD7, "usampler2DArray", 1, 1, 0x8C1A }, { 0x8DCB, "isampler3D", 1, 1, 0x806F },
+        { 0x8DD3, "usampler3D", 1, 1, 0x806F }, { 0x8D66, "samplerExternalOES", 1, 1, 0x8D65 },
+    };
+    size_t i;
+    for (i = 0; i < MG_COUNT(k); i++)
+        if (k[i].type == type) {
+            *numbers = k[i].numbers;
+            *ints = k[i].ints != 0;
+            *target = k[i].target;
+            return k[i].name;
+        }
+    *numbers = 0;
+    *ints = false;
+    *target = 0;
+    return "?";
+}
+
+static bool td_say(void)
+{
+    return mg_atomic_add(&g_draw_lines, 1) < 3000;
+}
+
+/* The texture on a sampler's unit, said: its name, levels, filters, wraps, base and max level. */
+static void td_texture(u32 program, const char *uname, const char *tname, int unit, u32 target)
+{
+    typedef void (*fn_active)(u32);
+    typedef void (*fn_tex_param)(u32, u32, i32 *);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_active active = A(fn_active, "glActiveTexture");
+    fn_tex_param tex_param = A(fn_tex_param, "glGetTexParameteriv");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    const char *ext = get_string ? (const char *)get_string(GL_EXTENSIONS) : NULL;
+    u32 binding = target == 0x8513 ? 0x8514 : target == 0x806F ? 0x806A : target == 0x8C1A ? 0x8C1D : target == 0x8D65 ? 0x8D67 : 0x8069;
+    i32 was = 0, tex = 0, minf = 0, magf = 0, ws = 0, wt = 0, base = 0, max = 0, l, w0 = 0, h0 = 0, f0 = 0, levels = 0;
+    char lv[160] = "levels not asked (no GL_ANGLE_get_tex_level_parameter)";
+    if (!get || !active || unit < 0 || unit > 31) return;
+    get(0x84E0, &was);
+    active(0x84C0 + (u32)unit);
+    get(binding, &tex);
+    if (tex && tex_param) {
+        tex_param(target, 0x2801, &minf);
+        tex_param(target, 0x2800, &magf);
+        tex_param(target, 0x2802, &ws);
+        tex_param(target, 0x2803, &wt);
+        tex_param(target, 0x813C, &base);
+        tex_param(target, 0x813D, &max);
+    }
+    if (tex && level_param && target != 0x8D65 && has_ext(ext, "GL_ANGLE_get_tex_level_parameter")) {
+        u32 face = target == 0x8513 ? 0x8515 : target;
+        int odd = -1;
+        for (l = 0; l < 16; l++) {
+            i32 w = 0, h = 0, f = 0;
+            level_param(face, l, 0x1000, &w);
+            if (!w) break;
+            level_param(face, l, 0x1001, &h);
+            level_param(face, l, 0x1003, &f);
+            if (!l) {
+                w0 = w;
+                h0 = h;
+                f0 = f;
+            } else if (odd < 0 && (f != f0 || w != (w0 >> l ? w0 >> l : 1) || h != (h0 >> l ? h0 >> l : 1))) {
+                odd = l;
+            }
+            levels++;
+        }
+        if (!levels) snprintf(lv, sizeof(lv), "no level 0");
+        else if (odd < 0) snprintf(lv, sizeof(lv), "%d levels from %dx%d, 0x%x", (int)levels, (int)w0, (int)h0, (unsigned)f0);
+        else snprintf(lv, sizeof(lv), "%d levels from %dx%d, 0x%x; level %d is not of that format or the size it should be", (int)levels, (int)w0, (int)h0,
+                      (unsigned)f0, odd);
+    }
+    active((u32)was);
+    if (!td_say()) return;
+    if (!tex) mg_info("gl: draw: program %u %s (%s) = unit %d: no texture bound", (unsigned)program, uname, tname, unit);
+    else
+        mg_info("gl: draw: program %u %s (%s) = unit %d: texture #%d, %s; min 0x%x mag 0x%x, wrap 0x%x 0x%x, base %d max %d", (unsigned)program, uname, tname, unit,
+                (int)tex, lv, (unsigned)minf, (unsigned)magf, (unsigned)ws, (unsigned)wt, (int)base, (int)max);
+}
+
+/* A program's uniforms and textures, said, at one of its draws. */
+static void td_program(u32 program, const char *call, int nth)
+{
+    typedef void (*fn_program_iv)(u32, u32, i32 *);
+    typedef void (*fn_active_uniform)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_location)(u32, const char *);
+    typedef void (*fn_uniform_fv)(u32, i32, float *);
+    typedef void (*fn_uniform_iv)(u32, i32, i32 *);
+    fn_program_iv program_iv = A(fn_program_iv, "glGetProgramiv");
+    fn_active_uniform active_uniform = A(fn_active_uniform, "glGetActiveUniform");
+    fn_location location = A(fn_location, "glGetUniformLocation");
+    fn_uniform_fv uniform_fv = A(fn_uniform_fv, "glGetUniformfv");
+    fn_uniform_iv uniform_iv = A(fn_uniform_iv, "glGetUniformiv");
+    i32 n = 0, i;
+    if (!program_iv || !active_uniform || !location || !uniform_fv || !uniform_iv) return;
+    program_iv(program, 0x8B86, &n);
+    if (td_say()) mg_info("gl: draw: program %u, its draw %d (%s): %d uniforms", (unsigned)program, nth, call, (int)n);
+    for (i = 0; i < n && i < 64; i++) {
+        char name[128], el[160], line[900];
+        i32 len = 0, size = 0, e;
+        u32 type = 0, target;
+        int numbers, k;
+        bool ints;
+        const char *tname;
+        size_t used;
+        active_uniform(program, (u32)i, (i32)sizeof(name), &len, &size, &type, name);
+        if (len <= 0) continue;
+        name[len < (i32)sizeof(name) ? len : (i32)sizeof(name) - 1] = 0;
+        if (len > 3 && !strcmp(name + len - 3, "[0]")) name[len - 3] = 0;
+        tname = td_type(type, &numbers, &ints, &target);
+        used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u %s%s (%s)%s", (unsigned)program, name, size > 1 ? "[]" : "", tname, target ? "" : ":");
+        for (e = 0; e < size && e < 32; e++) {
+            i32 loc;
+            if (size > 1) snprintf(el, sizeof(el), "%s[%d]", name, (int)e);
+            else mg_strlcpy(el, name, sizeof(el));
+            loc = location(program, el);
+            if (loc < 0) continue;
+            if (target) {
+                i32 unit = -1;
+                uniform_iv(program, loc, &unit);
+                td_texture(program, el, tname, (int)unit, target);
+                continue;
+            }
+            if (numbers <= 0) continue;
+            if (used + 200 > sizeof(line)) {
+                if (td_say()) mg_info("%s ...", line);
+                used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u %s (%s), on:", (unsigned)program, name, tname);
+            }
+            used += (size_t)snprintf(line + used, sizeof(line) - used, " (");
+            if (ints) {
+                i32 v[16];
+                memset(v, 0, sizeof(v));
+                uniform_iv(program, loc, v);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%d", k ? " " : "", (int)v[k]);
+            } else {
+                float v[16];
+                memset(v, 0, sizeof(v));
+                uniform_fv(program, loc, v);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%g", k ? " " : "", (double)v[k]);
+            }
+            used += (size_t)snprintf(line + used, sizeof(line) - used, ")");
+        }
+        if (!target && td_say()) mg_info("%s", line);
+    }
+}
+
+static void td_draw(const char *call)
+{
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    i32 program = 0;
+    u32 seen;
+    if (!get) return;
+    get(0x8B8D, &program);
+    if (program <= 0 || program >= (i32)MG_COUNT(g_draws_seen)) return;
+    seen = g_draws_seen[program];
+    if (seen < 65535) g_draws_seen[program] = (u16)++seen;
+    if (seen == 1 || seen == 100 || seen == 1000) td_program((u32)program, call, (int)seen);
+}
+
+static void w_td_arrays(u32 mode, i32 first, i32 count)
+{
+    td_draw("glDrawArrays");
+    h_td_arrays(mode, first, count);
+}
+
+static void w_td_elements(u32 mode, i32 count, u32 type, const void *indices)
+{
+    td_draw("glDrawElements");
+    h_td_elements(mode, count, type, indices);
+}
+
+static void w_td_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
+{
+    td_draw("glDrawRangeElements");
+    h_td_range(mode, start, end, count, type, indices);
+}
+
+#define TD_INSTANCED(n, name)                                                                         \
+    static void w_td_arrays_inst##n(u32 mode, i32 first, i32 count, i32 instances)                    \
+    {                                                                                                 \
+        td_draw("glDrawArraysInstanced" name);                                                        \
+        h_td_arrays_inst[n](mode, first, count, instances);                                           \
+    }                                                                                                 \
+    static void w_td_elements_inst##n(u32 mode, i32 count, u32 type, const void *indices, i32 inst)   \
+    {                                                                                                 \
+        td_draw("glDrawElementsInstanced" name);                                                      \
+        h_td_elements_inst[n](mode, count, type, indices, inst);                                      \
+    }
+TD_INSTANCED(0, "")
+TD_INSTANCED(1, "EXT")
+TD_INSTANCED(2, "ANGLE")
+#undef TD_INSTANCED
+
+/* The draw named, wrapped for trace-draws; NULL for another name (or one ANGLE has not). */
+static void *td_wrap(const char *name)
+{
+    static const char *const suffix[3] = { "", "EXT", "ANGLE" };
+    static void *const arrays_inst[3] = { (void *)w_td_arrays_inst0, (void *)w_td_arrays_inst1, (void *)w_td_arrays_inst2 };
+    static void *const elements_inst[3] = { (void *)w_td_elements_inst0, (void *)w_td_elements_inst1, (void *)w_td_elements_inst2 };
+    int i;
+    if (!strcmp(name, "glDrawArrays")) {
+        if (!h_td_arrays) h_td_arrays = (fn_td_arrays)angle(name);
+        return h_td_arrays ? (void *)w_td_arrays : NULL;
+    }
+    if (!strcmp(name, "glDrawElements")) {
+        if (!h_td_elements) h_td_elements = (fn_td_elements)angle(name);
+        return h_td_elements ? (void *)w_td_elements : NULL;
+    }
+    if (!strcmp(name, "glDrawRangeElements")) {
+        if (!h_td_range) h_td_range = (fn_td_range)angle(name);
+        return h_td_range ? (void *)w_td_range : NULL;
+    }
+    for (i = 0; i < 3; i++) {
+        char want[48];
+        snprintf(want, sizeof(want), "glDrawArraysInstanced%s", suffix[i]);
+        if (!strcmp(name, want)) {
+            if (!h_td_arrays_inst[i]) h_td_arrays_inst[i] = (fn_td_arrays_inst)angle(name);
+            return h_td_arrays_inst[i] ? arrays_inst[i] : NULL;
+        }
+        snprintf(want, sizeof(want), "glDrawElementsInstanced%s", suffix[i]);
+        if (!strcmp(name, want)) {
+            if (!h_td_elements_inst[i]) h_td_elements_inst[i] = (fn_td_elements_inst)angle(name);
+            return h_td_elements_inst[i] ? elements_inst[i] : NULL;
+        }
+    }
+    return NULL;
+}
+
 static bool dump_shaders_wanted(void)
 {
     if (g_dump_shaders < 0) g_dump_shaders = mg_flag("dump-shaders") ? 1 : 0;
@@ -5411,6 +5680,10 @@ static void *resolve(const char *name)
         return angle(name);
     }
     name = mg_egl_as_angle_has_it(name);
+    if (trace_draws_wanted() && !strncmp(name, "glDraw", 6)) {
+        void *wrapped = td_wrap(name);
+        if (wrapped) return wrapped;
+    }
     if (trace_params_wanted() && !strcmp(name, "glSamplerParameteri")) {
         if (!h_sampler_parameteri) h_sampler_parameteri = (fn_param_i)angle(name);
         return h_sampler_parameteri ? (void *)w_sampler_parameteri : NULL;
