@@ -2389,15 +2389,16 @@ static void meter_census(void)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
-    char mem[1200];
+    char mem[1500];
     mg_dvm_get_stats(&s);
     mem[0] = 0;
     if (process) {
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
-        u32 caches = 0, compactions = 0;
-        char code[160], commit[120], compacted[64];
+        u32 caches = 0, compactions = 0, dex_out_files = 0;
+        u64 dex_left_out = 0, dex_copied = 0;
+        char code[160], commit[120], compacted[64], dex_out[120];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2428,12 +2429,18 @@ static void meter_census(void)
         mg_dvm_gc_compacted(&compactions, &compacted_bytes);
         if (compactions)
             snprintf(compacted, sizeof(compacted), ", %u compactions so far moving %.1f MB", (unsigned)compactions, (double)compacted_bytes / 1048576.0);
+        /* (And the code left out of their views, the addresses of which are free, with the copies made of it: mg_dvm_dex.c.) */
+        dex_out[0] = 0;
+        mg_dvm_dex_code_out(&dex_left_out, &dex_copied, &dex_out_files);
+        if (dex_out_files)
+            snprintf(dex_out, sizeof(dex_out), " (%u of them without their code: %u MB left out, %u MB of it copied for the methods linked)",
+                     (unsigned)dex_out_files, (unsigned)(dex_left_out >> 20), (unsigned)(dex_copied >> 20));
         snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far%s, and large objects "
-                 "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
+                 "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
                  "of it touched again)", (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released, compacted,
-                 (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), (unsigned)(mg_ld_image_bytes() >> 20), code,
+                 (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
                  (unsigned)(given >> 20), (unsigned)(again >> 20));
         /*

@@ -120,6 +120,15 @@ struct mg_dvm_dex {
     u64 map_at;
     size_t map_size;
     u32 checksum;
+    /*
+     * A file viewed without its code (mg_dvm_dex_ready; docs/JAVA.md, "The code left out of a DEX file's view"): offsets
+     * [hole_lo, hole_hi) of it, inside its section of code items, are not mapped -- the addresses there are free -- and each
+     * method's code item is a copy (mg_dvm_dex_code), made from `code_file` as its class is linked, in blocks of the file's
+     * own [code_at, code_end). Both 0: viewed whole.
+     */
+    u32 hole_lo, hole_hi;
+    struct mg_file *code_file;
+    u8 *code_at, *code_end;
     char *names;
     size_t names_size;
     u32 cdef_first, cdef_end;          /* the entries of the table of definitions it added, [first, end) */
@@ -741,6 +750,17 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d);
 bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names, size_t names_size);
 /* mg_dvm_apk.c: bytes of DEX files viewed now, for the memory line. */
 void mg_dvm_dex_viewed(u64 bytes);
+/*
+ * mg_dvm_dex.c, the code left out of a DEX file's view (docs/JAVA.md): the code item at `off` of `d` as a copy of the file's,
+ * which lasts as long as the process, 4-byte aligned, the item whole -- its instructions, tries and handlers -- and its
+ * length in the word before it (mg_dvm_code_end); NULL, with the reason in `why`, where it cannot be read or does not fit
+ * the file. For a file viewed without its code (d->hole_hi); with the runtime's lock held, as linking holds it.
+ */
+const u8 *mg_dvm_dex_code(mg_dvm_dex *d, u32 off, char *why, size_t n);
+/* Where method m's code item ends, for what reads its tries and handlers: its copy's end, else its file's. */
+const u8 *mg_dvm_code_end(const mg_dvm_method *m);
+/* Whether `off` of `d` lies where its view leaves the code out: nothing but code items may be read there. */
+static inline bool mg_dvm_dex_in_hole(const mg_dvm_dex *d, u32 off) { return off >= d->hole_lo && off < d->hole_hi; }
 
 mg_dvm_thread *mg_dvm_self(void);
 /* The calling thread's record where it has one already, else NULL: nothing is made. */
@@ -1197,6 +1217,14 @@ bool mg_dvm_heap_large_report(char *out, size_t cap, int top);
 bool mg_dvm_heap_class_report(char *out, size_t cap, int top, u64 min_bytes);
 /* The bytes of the apps' DEX files (mg_dvm_apk.c): read into the process's memory, and views of the APKs that store them. */
 void mg_dvm_dex_memory(u64 *read, u64 *viewed);
+/* mg_dvm_dex.c: the code left out of DEX files' views so far (bytes not mapped), of how many files, and the copies of it made for the methods linked. */
+void mg_dvm_dex_code_out(u64 *left_out, u64 *copied, u32 *files);
+/*
+ * Whether a DEX file viewed from now on leaves its code out (docs/JAVA.md): -1 as the host is -- a 32-bit one whose memory
+ * limit, if it has one, is 1.5 GB or more, for files whose code is 1 MB or more -- 0 never, 1 wherever the host can leave a
+ * stretch of the code out (the tests). The flags dex-whole-views and dex-code-out say 0 and 1 to an app.
+ */
+void mg_dvm_dex_set_code_out(int on);
 /* The addresses of the boot class path's DEX files viewed whole where they lie (mg_dvm.c, add_boot_file). */
 u64 mg_dvm_boot_viewed(void);
 /* The collector's, with the heap's lock held: objects in it; an object's mark set (true when it was not set before), read, all cleared. */

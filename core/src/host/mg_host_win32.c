@@ -3179,6 +3179,63 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     return (u8 *)v + delta;
 }
 
+/*
+ * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
+ * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
+ * once by the system call under MapViewOfFile, which takes a base. Another thread may take some of it in between: then again.)
+ */
+void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    const u64 aligned = offset & ~(u64)0xFFFF;
+    const size_t delta = (size_t)(offset - aligned), whole = size + delta;
+    size_t head, head_room, tail_at;
+    const bool high = g_views_high < 0 ? sizeof(void *) == 4 : g_views_high > 0;
+    HANDLE m;
+    u8 *result = NULL;
+    int tries;
+    if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size || !nt_map_view()) return NULL;
+    head = delta + *hole_lo;
+    head_room = (head + 0xFFFF) & ~(size_t)0xFFFF;
+    tail_at = (delta + *hole_hi) & ~(size_t)0xFFFF;
+    if (tail_at <= head_room || tail_at >= whole) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_READONLY, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    for (tries = 0; tries < 3 && !result; tries++) {
+        u8 *at = (u8 *)valloc(NULL, whole, MEM_RESERVE | (high ? MEM_TOP_DOWN : 0), PAGE_READWRITE);
+        PVOID b0, b1;
+        SIZE_T s0 = head, s1 = whole - tail_at;
+        LARGE_INTEGER o0, o1;
+        if (!at) break;
+        VirtualFree(at, 0, MEM_RELEASE);
+        b0 = at;
+        b1 = at + tail_at;
+        o0.QuadPart = (LONGLONG)aligned;
+        o1.QuadPart = (LONGLONG)(aligned + tail_at);
+        /* (2: ViewUnmap, the view not handed to a child process. A base given, the view is there or not at all.) */
+        if (g_nt_map_view(m, GetCurrentProcess(), &b0, 0, 0, &o0, &s0, 2, 0, PAGE_READONLY) < 0) continue;
+        if (g_nt_map_view(m, GetCurrentProcess(), &b1, 0, 0, &o1, &s1, 2, 0, PAGE_READONLY) < 0) {
+            UnmapViewOfFile(b0);
+            continue;
+        }
+        result = at + delta;
+    }
+    CloseHandle(m);                    /* the views keep the mapping */
+    if (!result) return NULL;
+    views_count(head, 1);
+    views_count(whole - tail_at, 1);
+    bases[0] = result - delta;
+    sizes[0] = head;
+    bases[1] = result - delta + tail_at;
+    sizes[1] = whole - tail_at;
+    *hole_lo = ((head + MG_PAGE - 1) & ~(size_t)(MG_PAGE - 1)) - delta;
+    *hole_hi = tail_at - delta;
+    return result;
+}
+
 static int err_of(DWORD e)
 {
     switch (e) {

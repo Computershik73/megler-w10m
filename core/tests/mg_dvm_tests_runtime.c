@@ -555,7 +555,7 @@ static void le16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 static void le32(u8 *p, u32 v) { le16(p, v & 0xFFFF); le16(p + 2, v >> 16); }
 
 /* An APK of one file, stored as it is on a four-byte boundary (as zipalign puts it, with its extra field); where its data starts. */
-static bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t size, size_t *data_at)
+bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t size, size_t *data_at)
 {
     size_t n = strlen(name), local = 30 + n + 7, total = local + size + 46 + n + 22;
     u8 *z = (u8 *)calloc(1, total), *c, *e;

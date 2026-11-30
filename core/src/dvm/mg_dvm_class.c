@@ -755,6 +755,15 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
             link_fail(err, "java/lang/ClassFormatError", "%s.%s: its code lies outside the file", c->name, m->name);
             return false;
         }
+        /* A file viewed without its code (mg_dvm_dex.c, "The code left out"): the method's code item is a copy of the file's. */
+        if (d->hole_hi) {
+            char why[120];
+            ci = mg_dvm_dex_code(d, code_off, why, sizeof(why));
+            if (!ci) {
+                link_fail(err, "java/lang/ClassFormatError", "%s.%s: %s", c->name, m->name, why);
+                return false;
+            }
+        }
         m->code = ci;
         m->regs = mg_dvm_rd16(ci);
         m->ins = mg_dvm_rd16(ci + 2);

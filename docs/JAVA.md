@@ -7320,6 +7320,43 @@ the app's limit:
   for two scopes (a service's or a process's over the app's own APK) share one
   view, as the bytes read for the app's own served such a scope before ("N of
   its DEX files are the ones read before, shared").
+**The code left out of a DEX file's view** (`mg_dvm_dex.c`). A file's section
+of code items is half of it and more -- 65 of Google Play services' 121 MB in
+seventeen files, which a game's process links a little of -- and was viewed whole
+with the rest: T-Bank's DEX files, its own 31 and the Play services' it hosts,
+took 376 MB of its 2 GB of addresses, Asphalt 9's 130, and both apps ended for
+want of addresses (0.1.0.836). Now a file of an APK, or inflated from one, is
+viewed when its first class is linked as two views at one place
+(`mg_file_map_holed`): its header and tables, which come before its code, and
+its data after the code (strings, class data, debug information, annotations),
+each byte where a whole view would have it, and the addresses of its code free
+-- not reserved: what is made next may go there. Windows wants a view to begin
+on 64 KB, so what is left out is the code less the 64 KB granules it shares with
+the rest. Each method's code item is copied from the file as its class is linked
+(`mg_dvm_dex_code`, from `read_method`), through a window of 1 MB onto the file
+(four kept, until another is wanted), into blocks of the file's own; the copy is
+the method's code from then on, its length in the word before it, which bounds
+the method's tries and handlers (`mg_dvm_code_end`, where they were bounded by
+the file's end). Nothing else reads the code section, and nothing else is in it
+in a file d8 or dx made: what the file's tables point at in the data -- the
+strings, the prototypes' parameters, each class's interfaces, annotations,
+members and static values, the call sites -- is checked to lie outside it, else
+the file is viewed whole ("viewed whole: a string lies in its code ..."); an
+annotation or a line table that a file puts there anyway is taken for none. The
+checksum is still taken over the whole file, its code through the window. On by
+default in a 32-bit process whose memory limit, if it has one, is 1.5 GB or more
+-- where the addresses run out before the memory: the HP Elite x3's 2 GB of both,
+a PC's 32-bit process -- for a file of 1 MB of code or more; where the limit is
+lower (a Lumia 930's 900 MB) the copies would count against it where the views do
+not, and the whole view stays. The flag `dex-whole-views` keeps every file whole;
+`dex-code-out` leaves out what the host can of any file (the tests). The memory
+line says it: "DEX files 0 MB in memory, 180 MB viewed in their APKs (46 of them
+without their code: 196 MB left out, 42 MB of it copied for the methods linked)".
+The runtime's tests run the java.util program (lib.dex) from an APK that stores
+it, its file viewed without its code (a page is the granule under qemu): its
+twenty tests, its methods' line numbers through the copies; and the data app's
+second run has the flag on.
+
 The log says it per APK ("N of its DEX files are views of files, each viewed
 once a class of it is needed: ... of the APK, ... inflated into the data
 folder's dex (... of them now)"), and after

@@ -1371,7 +1371,8 @@ static bool find_handler(mg_dvm_thread *t, mg_dvm_method *m, u32 pc, mg_jobj *e,
     tries = (const u8 *)(m->insns + m->ninsns);
     if (m->ninsns & 1) tries += 2;                               /* padding to four bytes */
     handlers = tries + 8 * (size_t)m->ntries;
-    end = m->cls->dex->b + m->cls->dex->size;
+    /* (The code item's own end where it is a copy, from a file viewed without its code: mg_dvm_dex.c.) */
+    end = mg_dvm_code_end(m);
     if (handlers >= end) return false;
     for (i = 0; i < m->ntries && !found; i++) {
         const u8 *ti = tries + 8 * i, *h;

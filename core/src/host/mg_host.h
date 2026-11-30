@@ -617,6 +617,16 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  */
 MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
+ * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have
+ * it, and the addresses between them free -- not reserved: what is made next may go there. The stretch asked for,
+ * [*hole_lo, *hole_hi) from `offset`, is narrowed to the host's granularity (MG_VIEW_GRANULE: a view begins on it), and
+ * *hole_lo and *hole_hi say then what is not mapped; a byte outside that is. NULL where what is left of the stretch is under
+ * a granule, or the place was taken by another thread between finding it and mapping there, three times: the caller then
+ * makes a whole view. `bases` and `sizes`: each view's, for mg_section_unmap.
+ */
+MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
+/*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
