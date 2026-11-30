@@ -7349,8 +7349,10 @@ default in a 32-bit process whose memory limit, if it has one, is 1.5 GB or more
 a PC's 32-bit process -- for a file of 1 MB of code or more; where the limit is
 lower (a Lumia 930's 900 MB) the copies would count against it where the views do
 not, and the whole view stays. The flag `dex-whole-views` keeps every file whole;
-`dex-code-out` leaves out what the host can of any file (the tests). The memory
-line says it: "DEX files 0 MB in memory, 180 MB viewed in their APKs (46 of them
+`dex-code-out` leaves out what the host can of any file (the tests). Each file
+says it as it is viewed ("dvm: GmsCore.apk!classes3.dex is viewed now, for the
+first of its classes, without its code: 3140 KB of its 8936 KB left out"), and the
+memory line, on the phone: "DEX files 0 MB in memory, 180 MB viewed in their APKs (46 of them
 without their code: 196 MB left out, 42 MB of it copied for the methods linked)".
 The runtime's tests run the java.util program (lib.dex) from an APK that stores
 it, its file viewed without its code (a page is the granule under qemu): its
