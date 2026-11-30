@@ -645,6 +645,17 @@ static LONG CALLBACK probe_child_exception(EXCEPTION_POINTERS *e)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/*
+ * A copy's last chance (SetUnhandledExceptionFilter): an exception nothing took ends it there and then, its code its exit
+ * code, before Windows' error reporting sees a crash -- a crash of any process of the app's package ends the whole app
+ * (Megler 0.1.0.830 on this PC was suspended and gone a second after a probe copy crashed).
+ */
+static LONG WINAPI copy_unhandled(EXCEPTION_POINTERS *e)
+{
+    nt.terminate(GetCurrentProcess(), (mg_ntstatus)e->ExceptionRecord->ExceptionCode);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static void probe_child(void)
 {
     struct probe *p = &g_probe;
@@ -655,6 +666,9 @@ static void probe_child(void)
     void *mem;
     HANDLE s;
 
+    SetUnhandledExceptionFilter(copy_unhandled);
+    /* The system's views first: put_where's calls read them (GetModuleFileName, the code pages). */
+    run_step(step_views, p);
     AddVectoredExceptionHandler(1, probe_child_exception);
     put("child: running, pid ");
     put_dec(GetCurrentProcessId());
@@ -767,7 +781,6 @@ static void probe_child(void)
     put_hex((u32)*p->private_word);
     put(*p->private_word == 0x7777 ? " (the parent wrote it)\n" : " (the parent did not write it)\n");
 
-    run_step(step_views, p);
     run_step(step_event, p);
     run_step(step_heap, p);
     run_step(step_nt_thread, p);
@@ -877,8 +890,12 @@ static LONG CALLBACK stress_child_exception(EXCEPTION_POINTERS *e)
 {
     struct probe_shared *sh = g_probe.shared;
     if (sh && InterlockedIncrement(&sh->stress_said) <= 2) {
-        put("copy under load: ");
-        probe_child_exception(e);
+        /* (No call of the system's here: what the copy lacks may be what faulted. The parent names the addresses' modules.) */
+        put("copy under load: exception ");
+        put_hex((u32)e->ExceptionRecord->ExceptionCode);
+        put(" at ");
+        put_hex((mg_addr)e->ExceptionRecord->ExceptionAddress);
+        put("\n");
     }
     nt.terminate(GetCurrentProcess(), (mg_ntstatus)e->ExceptionRecord->ExceptionCode);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -921,10 +938,13 @@ static int probe_stress(char *out, size_t size, int at)
         DWORD code = 0;
         memset(&info, 0, sizeof(info));
         info.length = sizeof(info);
-        st = nt.clone(MG_CLONE_SUSPENDED, NULL, NULL, NULL, &info);
+        st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
         if (st == MG_STATUS_PROCESS_CLONED) {
             void *b;
+            u64 mended = 0;
+            SetUnhandledExceptionFilter(copy_unhandled);
             AddVectoredExceptionHandler(1, stress_child_exception);
+            clone_views_mend(g_probe.parent, 64u << 20, &mended, NULL, 0);
             b = malloc(1000);
             HANDLE t = CreateThread(NULL, 0, stress_nothing, NULL, 0, NULL);
             if (t) WaitForSingleObject(t, INFINITE);
@@ -1285,6 +1305,7 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         g_parent = self;
         views = clone_views_mend(self, 64u << 20, &bytes, NULL, 0);
         snprintf(why, size, "%d of the parent's views made again (%llu KB)", views, (unsigned long long)(bytes >> 10));
+        SetUnhandledExceptionFilter(copy_unhandled);
         if (self) mg_host_handle_inherit(self, false);
         mg_host_threads_after_fork();
         return 0;
