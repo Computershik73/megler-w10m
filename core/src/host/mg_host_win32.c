@@ -6719,13 +6719,21 @@ static void census_owner(census_size *s, const char *whose)
     s->by[i].count++;
 }
 
+/*
+ * Memory mapped write-combined or uncached (PAGE_WRITECOMBINE, PAGE_NOCACHE) that no owner the core knows has: what a graphics
+ * driver maps for the processor of the buffers it makes, the kernel's allocations of Mesa's core (D3DKMTCreateAllocation2) and
+ * Direct3D's among them where the driver maps them so -- said apart from the rest of the private memory ("others") in the census
+ * and on the address map, to see on a phone how much of the addresses they hold.
+ */
+static const char k_combined[] = "write-combined (a graphics driver's)";
+
 bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
 {
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
     u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0;
     void *base = NULL;
-    bool guarded = false;
+    bool guarded = false, combined = false;
     /* The private allocations by size (64 KB steps), how many of each, and whose. */
     census_size seen[96];
     int nseen = 0, i, j, o;
@@ -6743,6 +6751,8 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             const char *owner = whose ? whose(base, (size_t)current) : NULL;
             /* (A guard page in it and no owner the core knows: a thread's stack, which Windows hands out a page at a time.) */
             if (!owner && guarded) owner = "thread stacks";
+            /* (Write-combined or uncached, and no owner the core knows: memory a graphics driver maps for the processor, k_combined.) */
+            if (!owner && combined) owner = k_combined;
             for (i = 0; i < nseen && seen[i].kb != kb; i++) {}
             if (i == nseen && nseen < (int)MG_COUNT(seen)) seen[nseen++].kb = kb;
             if (i < nseen) {
@@ -6752,6 +6762,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             base = NULL;
             current = 0;
             guarded = false;
+            combined = false;
         }
         if (!more) break;
         if (info.State == MEM_COMMIT) {
@@ -6765,6 +6776,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             base = info.AllocationBase;
             current += info.RegionSize;
             if (info.State == MEM_COMMIT && (info.Protect & PAGE_GUARD)) guarded = true;
+            if (((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE))) combined = true;
         }
         at = (mg_addr)info.BaseAddress + info.RegionSize;
     }
@@ -6854,14 +6866,14 @@ typedef struct map_run {
     u32 count;
 } map_run;
 
-static const char *map_label(DWORD type, void *base, u64 size, bool guarded)
+static const char *map_label(DWORD type, void *base, u64 size, bool guarded, bool combined)
 {
     const char *owner = g_map_whose && type != MEM_IMAGE ? g_map_whose(base, (size_t)size) : NULL;
     if (reserve_at(base)) return "the addresses kept in reserve";
     if (owner) return owner;
     if (type == MEM_IMAGE) return "DLLs";
     if (type == MEM_MAPPED) return "views";
-    return guarded ? "thread stacks" : "others";
+    return guarded ? "thread stacks" : combined ? k_combined : "others";
 }
 
 void mg_host_address_map(const char *why, bool always)
@@ -6873,7 +6885,7 @@ void mg_host_address_map(const char *why, bool always)
     u64 free_bytes = 0, current = 0;
     void *base = NULL;
     DWORD type = 0;
-    bool guarded = false;
+    bool guarded = false, combined = false;
     mg_addr at, end;
     char line[1100];
     size_t used;
@@ -6894,12 +6906,13 @@ void mg_host_address_map(const char *why, bool always)
         u64 size = 0;
         /* An allocation ends where the next region is not of it; a free region is a run of its own kind. */
         if (base && (!more || info.State == MEM_FREE || info.AllocationBase != base)) {
-            label = map_label(type, base, current, guarded);
+            label = map_label(type, base, current, guarded, combined);
             start = (mg_addr)base;
             size = current;
             base = NULL;
             current = 0;
             guarded = false;
+            combined = false;
         }
         if (label) {
             if (nruns && runs[nruns - 1].label == label && runs[nruns - 1].at + runs[nruns - 1].size == start) {
@@ -6932,6 +6945,7 @@ void mg_host_address_map(const char *why, bool always)
             }
             current += info.RegionSize;
             if (info.State == MEM_COMMIT && (info.Protect & PAGE_GUARD)) guarded = true;
+            if (((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE))) combined = true;
         }
         at = (mg_addr)info.BaseAddress + info.RegionSize;
     }

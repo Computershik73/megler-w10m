@@ -83,6 +83,15 @@ public class Main extends Activity {
         // the WebView itself gives once it is loaded (checked at "user-agent" below).
         defaultAgent = android.webkit.WebSettings.getDefaultUserAgent(this);
         Log.i(T, "default user-agent " + defaultAgent + " ms=" + (SystemClock.uptimeMillis() - started));
+        // A WebView made for its user agent alone and dropped, as Gameloft's games make one (GLUtils.Device): in a 32-bit
+        // process its provider waits (megler.LazyWebView), and Chromium is not loaded for it; the agent is the default one.
+        try {
+            WebView agentOnly = new WebView(this);
+            String agent = agentOnly.getSettings().getUserAgentString();
+            Log.i(T, "agent-only " + (defaultAgent.equals(agent) ? "ok" : "FAILED " + agent) + " ms=" + (SystemClock.uptimeMillis() - started));
+        } catch (Throwable t) {
+            Log.e(T, "agent-only FAILED " + t, t);
+        }
         try {
             web = new WebView(this);
         } catch (Throwable t) {

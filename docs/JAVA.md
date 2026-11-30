@@ -6912,6 +6912,30 @@ whole (the desktop build's test program running the app natively on the
 x86_64 WebView, the same release, which takes seconds where qemu takes
 minutes: `mg_tests.exe --java webview ... root-x86_64 ...`).
 
+**A WebView made for its user agent alone** (`megler.LazyWebView`). Gameloft's
+games make a WebView at their start only to read its user agent and drop it
+(`GLUtils.Device`: `new WebView(context).getSettings().getUserAgentString()`),
+and Asphalt 9 had all of Chromium loaded for that while its races ran out of
+addresses (0.1.0.840, 841): the library's 72 MB, its mappings and its threads'
+stacks. So in a 32-bit process, while the WebView is loaded nowhere, a WebView's
+provider is a stand-in (a `Proxy` of `WebViewProvider`) until something is asked
+of the WebView but its user agent. What its constructor hands the provider and
+the view delegate that returns nothing (`init`, Megler's chrome client, the
+over-scroll mode and the scroll bars' style the View's constructor sets) is kept
+and handed to the real provider, in its order, once that is made; after the
+constructor, any other call makes the real provider and goes to it.
+`getSettings()` gives settings (`megler.LazyWebSettings`, every public method of
+`WebSettings` forwarded, written by a script from the overlay's
+`WebSettings.java`) whose `getUserAgentString` is the WebView's default user
+agent (`WebSettings.getDefaultUserAgent`, which loads nothing, the same string)
+until the provider is made, and any other call of which makes it.
+`WebView.getWebViewProvider()` makes it too and gives the real one (androidx.webkit
+casts it to Chromium's). The log says when one is made ("a WebView made 214 ms ago
+has its provider now, for ..."). The flag `webview-eager` makes every WebView's
+provider at once, as before; a 64-bit process always does. The WebView test app
+makes one for its agent first: Chromium's library is loaded only after it, for the
+WebView it shows.
+
 **The graphics memory Chromium may take, in a 32-bit process.** On the phones'
 driver a buffer or a texture of Direct3D's (as a buffer of Mesa's) is a range of
 the process's own 2 GB of addresses, and Chromium's budgets for the graphics
@@ -7283,7 +7307,12 @@ what was done:
   runtime's frame stacks; the threads' stacks for system calls; and, of what
   none of those is, an allocation with a guard page in it is a thread's
   stack. WhatsApp's log said "1 of 528384 KB" and "599 of 1024 KB", and whose
-  they were took a disassembly and a guess (0.1.0.671).
+  they were took a disassembly and a guess (0.1.0.671). Private memory mapped
+  write-combined or uncached that has no such owner is said apart, on the address
+  map too, as "write-combined (a graphics driver's)": what a graphics driver maps
+  for the processor of its buffers. On Mesa its buffers are most of what holds a
+  game's addresses (Asphalt 9 and World of Tanks Blitz on 0.1.0.841: 493 and 555 MB
+  of them), and the census had them among "others", with the heaps.
 
 **An app's DEX files are views of files where they can be**
 (`mg_dvm_apk.c`), not memory of the process's, which Windows counts against

@@ -429,6 +429,8 @@ public class WebView extends AbsoluteLayout
         mProvider.setWebChromeClient(megler.Pickers.webDefault());
         // Post condition of creating a webview is the CookieSyncManager.getInstance() is allowed.
         CookieSyncManager.setGetInstanceIsAllowed();
+        // Megler: a provider that waits (megler.LazyWebView) is made from now on at whatever is asked of it but the user agent.
+        megler.LazyWebView.constructed(mProvider);
     }
 
     /**
@@ -2383,7 +2385,8 @@ public class WebView extends AbsoluteLayout
      * @hide WebViewProvider is not public API.
      */
     public WebViewProvider getWebViewProvider() {
-        return mProvider;
+        // Megler: the real one, made now where it waits (megler.LazyWebView): androidx.webkit casts it to Chromium's.
+        return megler.LazyWebView.real(mProvider);
     }
 
     /**
@@ -2564,7 +2567,13 @@ public class WebView extends AbsoluteLayout
         if (mProvider == null) {
             // As this can get called during the base class constructor chain, pass the minimum
             // number of dependencies here; the rest are deferred to init().
-            mProvider = getFactory().createWebView(this, new PrivateAccess());
+            // Megler: in a 32-bit process, while the WebView is loaded nowhere, a provider that waits until something is asked
+            // of the WebView but its user agent (megler.LazyWebView): Gameloft's games make one for that alone, and Chromium
+            // stayed loaded, 72 MB of addresses and its threads, in Asphalt 9's races.
+            if (megler.LazyWebView.wanted(WebViewFactory.meglerLoaded()))
+                mProvider = megler.LazyWebView.provider(this, () -> getFactory().createWebView(this, new PrivateAccess()));
+            else
+                mProvider = getFactory().createWebView(this, new PrivateAccess());
         }
     }
 
