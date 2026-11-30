@@ -1672,6 +1672,75 @@ static fn_rb_storage h_rb_storage;
 static fn_rb_storage_ms h_rb_storage_ms, h_rb_storage_ms_ext, h_rb_storage_ms_angle;
 static fn_buffer_data h_buffer_data;
 
+/*
+ * The flag trace-textures: a line for each texture an app makes -- its storage, or its first level -- and for each
+ * attachment of one to a framebuffer: the call, the texture's name and target, its format (internal, and the pixels'
+ * format and type), its size and levels, and how it goes to the OpenGL beneath (as the app asked, packed as DXT5 or BC1,
+ * held back, decoded here, halved, as ANGLE's lossy ETC format). At most 3000 lines a run. What a game's textures are,
+ * from its own log, where a picture goes wrong (World of Tanks Blitz's hangar ground, package 836).
+ */
+static int g_trace_tex = -1;
+static volatile i32 g_trace_tex_lines;
+
+void mg_gltex_trace_flag_again(void)
+{
+    g_trace_tex = -1;
+    g_trace_tex_lines = 0;
+}
+
+static bool tex_tracing(void)
+{
+    if (g_trace_tex < 0) g_trace_tex = mg_flag("trace-textures") ? 1 : 0;
+    return g_trace_tex > 0;
+}
+
+static const char *target_name(u32 target)
+{
+    static const char *const faces[6] = { "cube +X", "cube -X", "cube +Y", "cube -Y", "cube +Z", "cube -Z" };
+    switch (target) {
+    case GL_TEXTURE_2D: return "2D";
+    case GL_TEXTURE_CUBE_MAP: return "cube";
+    case GL_TEXTURE_2D_ARRAY: return "2D array";
+    case 0x806F: return "3D";
+    case 0x8D65: return "external";
+    case 0x9100: return "2D multisample";
+    default: return target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target < GL_TEXTURE_CUBE_MAP_POSITIVE_X + 6 ? faces[target - GL_TEXTURE_CUBE_MAP_POSITIVE_X]
+                                                                                                         : "other";
+    }
+}
+
+static void tex_trace(const char *call, u32 target, i32 level, u32 internal, u32 format, u32 type, i32 w, i32 h, i32 d, i32 levels, const char *how)
+{
+    char extra[40] = "";
+    if (!tex_tracing() || mg_atomic_add(&g_trace_tex_lines, 1) > 3000) return;
+    if (levels > 0) snprintf(extra, sizeof(extra), ", %d levels", levels);
+    mg_info("textures: trace: %s #%u %s (0x%x) level %d: internal 0x%x, format 0x%x type 0x%x, %dx%dx%d%s: %s", call, (unsigned)bound_for(target),
+            target_name(target), (unsigned)target, level, (unsigned)internal, (unsigned)format, (unsigned)type, w, h, d, extra, how);
+}
+
+/* How a format decoded here goes, in words. */
+static const char *dec_words(u32 internal, int how)
+{
+    if (how == DEC_DXT5) return dec_kind(internal) ? "decoded here, given as DXT5" : "ASTC decoded here, given as DXT5";
+    if (how == DEC_BC1) return dec_kind(internal) ? "ETC1 decoded here, given as BC1" : "ASTC decoded here, given as BC1";
+    return dec_kind(internal) ? "ETC1 decoded here, given as RGBA8" : "ASTC decoded here, given as RGBA8";
+}
+
+/* How an ETC level goes, in words. */
+static const char *etc_words(const etc_way *way)
+{
+    if (way->mode == ETC_HALF) return "ETC halved here, given as BC1 or DXT5";
+    if (way->mode == ETC_SAME) return way->transcode ? "ETC transcoded here to DXT5" : "ETC given as ANGLE's lossy format";
+    return "as the app gave it";
+}
+
+static void fb_trace(const char *call, u32 attachment, u32 textarget, u32 texture, i32 level, i32 layer)
+{
+    if (!tex_tracing() || mg_atomic_add(&g_trace_tex_lines, 1) > 3000) return;
+    mg_info("textures: trace: %s attachment 0x%x: #%u %s level %d layer %d%s", call, (unsigned)attachment, (unsigned)texture,
+            textarget ? target_name(textarget) : "(by layer)", level, layer, info_of(texture) && info_of(texture)->state == S_PACKED ? " -- kept packed, cannot be drawn into" : "");
+}
+
 static void w_rb_storage(u32 target, u32 internal, i32 w, i32 h)
 {
     recent_note("a renderbuffer", w, h, internal, 0);
@@ -1709,19 +1778,23 @@ static void w_storage_2d(u32 target, i32 levels, u32 internal, i32 w, i32 h)
     if (is_etc(internal)) {
         etc_way way = etc_plan(target, internal, 0, w, h, true);
         if (way.mode == ETC_HALF) {
+            tex_trace("glTexStorage2D", target, 0, internal, 0, 0, w, h, 1, levels, etc_words(&way));
             etc_storage_halved(target, levels, internal, way.to, w, h, 1, false);
             return;
         }
         if (etc1_decoded(internal, &way)) {
             dec_storage(target, levels, internal, w, h, 1, false);
+            tex_trace("glTexStorage2D", target, 0, internal, 0, 0, w, h, 1, levels, dec_words(internal, g_dec[bound_for(target) & 16383] & DEC_HOW));
             return;
         }
+        tex_trace("glTexStorage2D", target, 0, internal, 0, 0, w, h, 1, levels, etc_words(&way));
         held_set(bound_for(target), count(target, internal, 0, 0, w, h, 1, levels, 0, way.mode == ETC_SAME));
         h_storage_2d(target, levels, way.mode == ETC_SAME ? way.to : internal, w, h);
         return;
     }
     if (is_astc(internal) && astc_decoded()) {
         dec_storage(target, levels, internal, w, h, 1, false);
+        tex_trace("glTexStorage2D", target, 0, internal, 0, 0, w, h, 1, levels, dec_words(internal, g_dec[bound_for(target) & 16383] & DEC_HOW));
         return;
     }
     (void)transcode;
@@ -1736,8 +1809,11 @@ static void w_storage_2d(u32 target, i32 levels, u32 internal, i32 w, i32 h)
         t->w = (u16)w;
         t->h = (u16)h;
         t->internal = internal;
+        tex_trace("glTexStorage2D", target, 0, internal, 0, 0, w, h, 1, levels,
+                  pressed ? "held back, to be packed as DXT5 or BC1 (addresses short)" : "held back, to be packed as DXT5 or BC1 (much asked for)");
         return;
     }
+    tex_trace("glTexStorage2D", target, 0, internal, 0, 0, w, h, 1, levels, "as the app asked");
     held_set(bound_for(target), count(target, internal, 0, 0, w, h, 1, levels, 0, false));
     h_storage_2d(target, levels, internal, w, h);
 }
@@ -1787,9 +1863,11 @@ static void w_storage_3d(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32
     etc_way way = { ETC_ASIS, 0, false };
     if (is_astc(internal) && astc_decoded()) {
         dec_storage(target, levels, internal, w, h, d, true);
+        tex_trace("glTexStorage3D", target, 0, internal, 0, 0, w, h, d, levels, dec_words(internal, g_dec[bound_for(target) & 16383] & DEC_HOW));
         return;
     }
     if (is_etc(internal)) way = etc_plan(target, internal, 0, w, h, true);
+    tex_trace("glTexStorage3D", target, 0, internal, 0, 0, w, h, d, levels, etc_words(&way));
     if (way.mode == ETC_HALF) {
         etc_storage_halved(target, levels, internal, way.to, w, h, d, true);
         return;
@@ -1820,7 +1898,15 @@ static void w_image_2d(u32 target, i32 level, i32 internal, i32 w, i32 h, i32 bo
         t->state = S_NONE;
         t->flags = 0;
     }
-    if (image_packed(target, level, internal, w, h, border, format, type, pixels)) return;
+    if (image_packed(target, level, internal, w, h, border, format, type, pixels)) {
+        if (!level) {
+            tex_info *p = info_of(bound_now());
+            tex_trace("glTexImage2D", target, 0, (u32)internal, format, type, w, h, 1, 0,
+                      p && (p->flags & TF_BC1) ? "packed here as BC1, its mipmaps made here (addresses short)" : "packed here as DXT5, its mipmaps made here (addresses short)");
+        }
+        return;
+    }
+    if (!level) tex_trace("glTexImage2D", target, 0, (u32)internal, format, type, w, h, 1, 0, pixels ? "as the app asked" : "as the app asked, no pixels");
     if (target == GL_TEXTURE_2D) needs_plain(bound_now(), "glTexImage2D");
     held_level(target, level, count(0, (u32)internal, format, type, w, h, 1, 1, 0, false));
     h_image_2d(target, level, internal, w, h, border, format, type, pixels);
@@ -1828,6 +1914,7 @@ static void w_image_2d(u32 target, i32 level, i32 internal, i32 w, i32 h, i32 bo
 
 static void w_image_3d(u32 target, i32 level, i32 internal, i32 w, i32 h, i32 d, i32 border, u32 format, u32 type, const void *pixels)
 {
+    if (!level) tex_trace("glTexImage3D", target, 0, (u32)internal, format, type, w, h, d, 0, pixels ? "as the app asked" : "as the app asked, no pixels");
     held_level(target, level, count(0, (u32)internal, format, type, w, h, d, 1, 0, false));
     h_image_3d(target, level, internal, w, h, d, border, format, type, pixels);
 }
@@ -1838,13 +1925,16 @@ static void w_compressed_2d(u32 target, i32 level, u32 internal, i32 w, i32 h, i
     if (target == GL_TEXTURE_2D) needs_plain(bound_now(), "glCompressedTexImage2D");
     if (is_astc(internal) && astc_decoded()) {
         dec_send(target, level, internal, false, false, 0, 0, 0, w, h, 1, border, size, data);
+        if (!level) tex_trace("glCompressedTexImage2D", target, 0, internal, 0, 0, w, h, 1, 0, dec_words(internal, g_dec[bound_for(target) & 16383] & DEC_HOW));
         return;
     }
     if (is_etc(internal)) way = etc_plan(target, internal, level, w, h, level == 0);
     if (etc1_decoded(internal, &way)) {
         dec_send(target, level, internal, false, false, 0, 0, 0, w, h, 1, border, size, data);
+        if (!level) tex_trace("glCompressedTexImage2D", target, 0, internal, 0, 0, w, h, 1, 0, dec_words(internal, g_dec[bound_for(target) & 16383] & DEC_HOW));
         return;
     }
+    if (!level) tex_trace("glCompressedTexImage2D", target, 0, internal, 0, 0, w, h, 1, 0, etc_words(&way));
     if (way.mode == ETC_HALF || way.transcode) {
         etc_send(target, level, internal, &way, false, false, 0, 0, 0, w, h, 1, border, size, data);
         return;
@@ -1877,9 +1967,11 @@ static void w_compressed_3d(u32 target, i32 level, u32 internal, i32 w, i32 h, i
     etc_way way = { ETC_ASIS, 0, false };
     if (is_astc(internal) && astc_decoded() && d > 0) {
         dec_send(target, level, internal, false, true, 0, 0, 0, w, h, d, border, size, data);
+        if (!level) tex_trace("glCompressedTexImage3D", target, 0, internal, 0, 0, w, h, d, 0, dec_words(internal, g_dec[bound_for(target) & 16383] & DEC_HOW));
         return;
     }
     if (is_etc(internal)) way = etc_plan(target, internal, level, w, h, level == 0);
+    if (!level) tex_trace("glCompressedTexImage3D", target, 0, internal, 0, 0, w, h, d, 0, etc_words(&way));
     if ((way.mode == ETC_HALF || way.transcode) && d > 0) {
         etc_send(target, level, internal, &way, false, true, 0, 0, 0, w, h, d, border, size, data);
         return;
@@ -1993,18 +2085,21 @@ static void w_generate_mipmap(u32 target)
 
 static void w_fb_texture_2d(u32 target, u32 attachment, u32 textarget, u32 texture, i32 level)
 {
+    if (texture) fb_trace("glFramebufferTexture2D", attachment, textarget, texture, level, 0);
     needs_plain(texture, "drawing into it");
     h_fb_texture_2d(target, attachment, textarget, texture, level);
 }
 
 static void w_fb_texture_2d_ms(u32 target, u32 attachment, u32 textarget, u32 texture, i32 level, i32 samples)
 {
+    if (texture) fb_trace("glFramebufferTexture2DMultisample", attachment, textarget, texture, level, samples);
     needs_plain(texture, "drawing into it");
     h_fb_texture_2d_ms(target, attachment, textarget, texture, level, samples);
 }
 
 static void w_fb_texture_layer(u32 target, u32 attachment, u32 texture, i32 level, i32 layer)
 {
+    if (texture) fb_trace("glFramebufferTextureLayer", attachment, 0, texture, level, layer);
     needs_plain(texture, "drawing into it");
     h_fb_texture_layer(target, attachment, texture, level, layer);
 }
@@ -2146,6 +2241,8 @@ void mg_gltex_reset(void)
     g_hosted = false;
     memset(g_dec, 0, sizeof(g_dec));
     g_astc_native = g_astc_off = g_etc1_native = -1;
+    g_trace_tex = -1;
+    g_trace_tex_lines = 0;
     mg_lock_acquire(&g_lock);
     memset(&G, 0, sizeof(G));
     mg_lock_release(&g_lock);

@@ -228,6 +228,8 @@ void mg_gltex_forget_host(void);
 /* RGBA8 pixels (rows `stride` bytes apart) to DXT5 blocks; a width or height that is not a multiple of four is padded with its edge. */
 /* For the tests: the process taken to be short of addresses (1) or not (0) whatever the host says; -1, as the host says. */
 void mg_gltex_short_of_addresses(int forced);
+/* The flag trace-textures read again at the next texture made (the tests, which set it and take it away). */
+void mg_gltex_trace_flag_again(void);
 size_t mg_gltex_dxt5_size(u32 w, u32 h);
 void mg_gltex_dxt5(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out);
 /* An RGBA8 ETC2 EAC block (sixteen bytes) decoded into sixteen pixels, rows of four, top first; and `blocks` of them packed again as as many DXT5 blocks. */
