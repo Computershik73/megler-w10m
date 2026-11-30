@@ -169,7 +169,12 @@ public final class ViewRoot implements ViewParent {
             r.mAttachPending = true;
         else
             r.attach();
-        if (r.mHasFocus) for (ViewRoot o : sRoots) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.mView.dispatchWindowFocusChanged(false); o.mObserver.meglerWindowFocus(false); }
+        /*
+         * The window that loses the focus to it is told so -- from a copy of the list: what it does then may add or remove a
+         * window (what DAVA's DavaActivity does in onWindowFocusChanged changes the windows), and a walk of the list itself
+         * ended in a ConcurrentModificationException out of Dialog.show (World of Tanks Blitz's consent banner, OneTrust's).
+         */
+        if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.mView.dispatchWindowFocusChanged(false); o.mObserver.meglerWindowFocus(false); }
         scheduleFrame();
         return r;
     }
@@ -370,7 +375,8 @@ public final class ViewRoot implements ViewParent {
             ViewRoot r = sRoots.get(i);
             if (!r.mRemoved && !r.mOwnerStopped && r.focusable()) top = r;
         }
-        for (ViewRoot r : sRoots) {
+        /* (A copy of the list, as in add: a window told of its focus may add or remove one.) */
+        for (ViewRoot r : new ArrayList<>(sRoots)) {
             boolean want = r == top;
             if (r.mHasFocus == want) continue;
             r.mHasFocus = want;
