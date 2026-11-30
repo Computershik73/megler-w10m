@@ -507,6 +507,7 @@ What the phone has not shown yet, in the order it would show:
 - **A request the app gave up on** (-9 after 20 s) may still be taken by the
   Play Store later; its answer is then the one the app gets when it asks
   again.
-- **Other apps' services in general** are still refused; this is the one
-  interface passed on, and it is passed by files because the two processes
-  are never both running on the phone.
+- **Other apps' services in general** are still refused; this and Google
+  Play licensing's ([PLAY-LICENSING.md](PLAY-LICENSING.md)) are the
+  interfaces passed on, by files because the two processes are not both
+  running on the phone, or not for long.
