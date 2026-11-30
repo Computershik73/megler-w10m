@@ -6,6 +6,13 @@ rem src\src\fdkmt\build.cmd), with this PC's places for the tools.
 rem
 rem   tools\build-mesa-arm32.cmd            the three DLLs into <work>\out
 rem   tools\build-mesa-arm32.cmd install    and into drivers\mesa-arm32, in place of the repository's
+rem   tools\build-mesa-arm32.cmd arm64 [install]
+rem                                         the same for ARM64 (Windows 10 Mobile's arm64 builds, the Lumia 950 XL's
+rem                                         15254, and ARM64 PCs): the same patches, clang-cl for aarch64
+rem                                         (arm64-clang-cl.ini, Megler's), VS 2017's MSVC 14.16 arm64 C runtime and
+rem                                         SDK 10.0.16299's arm64 libraries; into <work>\out-arm64, and with install
+rem                                         drivers\mesa-arm64. Its core in <work>\build\fdkmt-arm64, Mesa in
+rem                                         <work>\build\mesa-arm64: the two builds share the clone and the tools.
 rem
 rem 1. Mesa: its tag mesa-26.2.7 cloned into <work>\third_party\mesa once, and the patches applied with git am as their
 rem    author committed them: the result is that project's own commit f15763f7 (LV's of 2026-11-29), checked by its
@@ -72,13 +79,36 @@ if not defined MEGLER_FLEXBISON set "MEGLER_FLEXBISON=%WORK%\tools\win_flex_biso
 if not defined MEGLER_PYTHON set MEGLER_PYTHON=python
 if not defined MEGLER_VS2017 if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\2017\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" set "MEGLER_VS2017=%ProgramFiles(x86)%\Microsoft Visual Studio\2017\Enterprise"
 if not defined MEGLER_VS2017 set "MEGLER_VS2017=%ProgramFiles(x86)%\Microsoft Visual Studio\2017\BuildTools"
+rem The processor: ARM32 (Thumb-2), or ARM64 when the first argument is arm64.
+set ARCH=arm
+if /i "%~1"=="arm64" set ARCH=arm64
+if /i "%~1"=="arm64" shift
+if "%ARCH%"=="arm64" goto arch_arm64
+set VCARCH=x64_arm
+set TARGET=arm-pc-windows-msvc
+set MACHINE=arm
+set "ARCHDEFS=-D_ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1"
+set "CROSS=%PATCHES%\arm32-clang-cl.ini"
 set "OUT=%WORK%\out"
-if /i "%~1"=="install" set "OUT=%ROOT%\drivers\mesa-arm32"
-
-set "MESA=%WORK%\third_party\mesa"
+set "INSTALL=%ROOT%\drivers\mesa-arm32"
 set "KMT=%WORK%\build\fdkmt"
 set "BUILD=%WORK%\build\mesa-arm32"
-if not exist "%PATCHES%\arm32-clang-cl.ini" echo build-mesa-arm32: no sources in %SRC% & exit /b 1
+goto arch_set
+:arch_arm64
+set VCARCH=x64_arm64
+set TARGET=aarch64-pc-windows-msvc
+set MACHINE=arm64
+set "ARCHDEFS=-march=armv8-a"
+set "CROSS=%PATCHES%\arm64-clang-cl.ini"
+set "OUT=%WORK%\out-arm64"
+set "INSTALL=%ROOT%\drivers\mesa-arm64"
+set "KMT=%WORK%\build\fdkmt-arm64"
+set "BUILD=%WORK%\build\mesa-arm64"
+:arch_set
+if /i "%~1"=="install" set "OUT=%INSTALL%"
+
+set "MESA=%WORK%\third_party\mesa"
+if not exist "%CROSS%" echo build-mesa-arm32: no sources in %SRC% (%CROSS%) & exit /b 1
 if not exist "%MEGLER_VS2017%\VC\Auxiliary\Build\vcvarsall.bat" echo build-mesa-arm32: no Visual Studio 2017 in %MEGLER_VS2017% [MEGLER_VS2017] & exit /b 1
 if not exist "%MEGLER_KMT_INC%\d3dkmthk.h" echo build-mesa-arm32: no d3dkmthk.h in %MEGLER_KMT_INC% [MEGLER_KMT_INC] & exit /b 1
 if not exist "%WORK%\dl" mkdir "%WORK%\dl" || exit /b 1
@@ -156,21 +186,21 @@ if not "%TREE%"=="%MEGLER_TREE%" echo build-mesa-arm32: Mesa's tree is %TREE% wi
 for /f %%h in ('git -C "%MESA%" rev-parse HEAD') do set "HEAD=%%h"
 echo === Mesa at %HEAD%: the project's %MESA_HEAD% and Megler's patches
 
-rem VS 2017's ARM tools (MSVC 14.16) and SDK 10.0.16299: INCLUDE and LIB for clang-cl and lld-link.
-call "%MEGLER_VS2017%\VC\Auxiliary\Build\vcvarsall.bat" x64_arm 10.0.16299.0 -vcvars_ver=14.16 >nul || exit /b 1
+rem VS 2017's ARM or ARM64 tools (MSVC 14.16) and SDK 10.0.16299: INCLUDE and LIB for clang-cl and lld-link.
+call "%MEGLER_VS2017%\VC\Auxiliary\Build\vcvarsall.bat" %VCARCH% 10.0.16299.0 -vcvars_ver=14.16 >nul || exit /b 1
 set "PATH=%MEGLER_MESON%;%MEGLER_LLVM%;%MEGLER_FLEXBISON%;%PATH%"
 if not exist "%MEGLER_MESON%\meson.exe" echo build-mesa-arm32: no meson.exe in %MEGLER_MESON% [MEGLER_MESON] & exit /b 1
 
 echo === The D3DKMT core: %KMT%\fd_kmt.lib
 for %%h in (d3dkmthk.h d3dkmdt.h d3dukmdt.h) do copy /y "%MEGLER_KMT_INC%\%%h" "%KMT%\inc\" >nul || exit /b 1
-set CFLAGS=--target=arm-pc-windows-msvc /nologo /O2 /MT /W3 -D_ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS
+set CFLAGS=--target=%TARGET% /nologo /O2 /MT /W3 %ARCHDEFS% -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS
 for %%f in (fd_kmt gpu_table kmd_qcom) do clang-cl %CFLAGS% /I"%KMT%\inc" /I"%SRC%\src\fdkmt" /I"%MESA%\src\freedreno\drm\d3dkmt" /c "%SRC%\src\fdkmt\%%f.c" /Fo"%KMT%\%%f.obj" || exit /b 1
-llvm-lib /nologo /machine:arm /out:"%KMT%\fd_kmt.lib" "%KMT%\fd_kmt.obj" "%KMT%\gpu_table.obj" "%KMT%\kmd_qcom.obj" || exit /b 1
+llvm-lib /nologo /machine:%MACHINE% /out:"%KMT%\fd_kmt.lib" "%KMT%\fd_kmt.obj" "%KMT%\gpu_table.obj" "%KMT%\kmd_qcom.obj" || exit /b 1
 
 echo === Mesa: %BUILD%
 set "FDKMT_LIB=%KMT:\=/%/fd_kmt.lib"
 if exist "%BUILD%\build.ninja" goto configured
-"%MEGLER_MESON%\meson.exe" setup "%BUILD%" "%MESA%" --cross-file "%PATCHES%\arm32-clang-cl.ini" --buildtype=debugoptimized -Db_ndebug=true -Db_vscrt=mt --wrap-mode=nofallback -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dfreedreno-d3dkmt-stub=false "-Dfreedreno-d3dkmt-lib=%FDKMT_LIB%" || exit /b 1
+"%MEGLER_MESON%\meson.exe" setup "%BUILD%" "%MESA%" --cross-file "%CROSS%" --buildtype=debugoptimized -Db_ndebug=true -Db_vscrt=mt --wrap-mode=nofallback -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dfreedreno-d3dkmt-stub=false "-Dfreedreno-d3dkmt-lib=%FDKMT_LIB%" || exit /b 1
 :configured
 rem (ninja does not follow fd_kmt.lib, a link argument: the driver is linked again each time.)
 del /q "%BUILD%\src\gallium\targets\wgl\libgallium_wgl.dll" 2>nul
