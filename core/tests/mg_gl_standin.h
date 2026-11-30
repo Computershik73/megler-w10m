@@ -126,6 +126,13 @@ u32 mg_gl_standin_pixel(int x, int y);
  * false when it is held by the other side.
  */
 bool mg_gl_standin_keyed(void *share_handle, bool acquire);
+/*
+ * Surfaces shared as Mesa's are (freedreno's pbuffers, EGL_ANGLE_surface_d3d_texture_2d_share_handle): no keyed mutex --
+ * eglQuerySurfacePointerANGLE refuses EGL_DXGI_KEYED_MUTEX_ANGLE -- and a surface is cleared, drawn into and read whoever
+ * holds what mg_gl_standin_keyed takes. The core then hands a SurfaceView's frames to the shell from three pbuffers in
+ * turn (mg_java_gl.c, the ring), as it does on Mesa. Off unless asked for; mg_gl_standin_reset ends it.
+ */
+void mg_gl_standin_set_mesa_sharing(bool on);
 /* The display the last EGL image was asked for on. Displays: 0xD15, and 0xD16 for the native display -3 (EGL_D3D11_ONLY_DISPLAY_ANGLE). */
 void *mg_gl_standin_image_display(void);
 /* The features of ANGLE's the app's display was asked to be made without, by name, separated by spaces ("" for none). */

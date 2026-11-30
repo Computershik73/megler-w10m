@@ -20,9 +20,11 @@
 #include "../src/dvm/mg_dvm_internal.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/host/mg_host.h"
+#include "../src/ld/mg_ld.h"
 #include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
 #include "../src/ndk/mg_gpuname.h"
+#include "../src/ndk/mg_ndk.h"
 #include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
 
@@ -2707,6 +2709,286 @@ static void test_two_threads(void)
 }
 
 /*
+ * A SurfaceView's window drawn by native code's render thread, DAVA's way: World of Tanks Blitz makes its window's surface
+ * and context on one thread, makes the surface current once on its render thread, and swaps there frame after frame with
+ * nothing made current between (core/tests/guest/t_eglswap.c, run from guest code where the build runs it, and the same
+ * from here where it does not -- MSVC's build). The window is one of a SurfaceView's, as ANativeWindow_fromSurface gives
+ * one (drivers/mg_java_ndk.c): its EGL surfaces are mg_java_gl.c's on the view, shown by a shell that takes the frames.
+ * Twice: with the stand-in's surfaces shared as Mesa's are, without a keyed mutex -- each frame then goes to the shell
+ * from three pbuffers in turn, and every swap from the second on makes the next one current, through the layer's own
+ * eglMakeCurrent -- and as ANGLE's are, with one: each frame handed over from the surface itself. Halfway the window is
+ * made smaller, and the swap after makes the app's surface stand for a new one of that size. Every swap goes through, the
+ * app's surface is still the render thread's current one after, and the shell is given the frames in order -- on Mesa a
+ * frame later, the one at the resize dropped. Before the layer kept its books through its own make-current (mg_egl.c,
+ * stood_for), the third swap on Mesa and every one after were refused, EGL_BAD_SURFACE ("not current on this thread"), and
+ * the shell was given one frame: the frozen screen of World of Tanks Blitz on Mesa (0.1.0.836 to 841).
+ */
+static const char *t_guest_dir;
+
+void mg_gl_tests_set_guest_dir(const char *dir) { t_guest_dir = dir; }
+
+static struct {
+    mg_nwindow window;
+    mg_jobj *view;
+    volatile i32 width, height;
+    volatile i32 frames, reds[64], last_w, last_h, out_of_order;
+    volatile u32 last_px;              /* the last frame's first pixel, 0xRRGGBBAA */
+    void *shares[8];
+    volatile i32 nshares;
+} DV;
+
+static void dv_size(const mg_nwindow *w, int *width, int *height)
+{
+    (void)w;
+    *width = DV.width;
+    *height = DV.height;
+}
+
+static bool dv_valid(const mg_nwindow *w) { (void)w; return true; }
+static void *dv_egl_create(mg_nwindow *w, void *const *configs, int count) { (void)w; return mg_java_gl_window_surface(DV.view, DV.width, DV.height, configs, count); }
+static void *dv_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(p, width, height); }
+
+/* As mg_java_ndk.c's swap of a window on a view: the frame to the view's layer, the surface made again where the window's size changed. */
+static bool dv_egl_swap(void *p)
+{
+    mg_java_gl_window_swap(p, DV.width, DV.height);
+    return true;
+}
+
+static void dv_egl_destroy(void *p) { mg_java_gl_window_destroy(p); }
+
+static const mg_nwindow_ops k_dava_window = { dv_size, dv_valid, NULL, NULL, dv_egl_create, dv_egl_handle, dv_egl_swap, dv_egl_destroy, NULL, NULL };
+
+/* The shell: each frame's red (its number), its size, the textures it came from; keyed where the surface has a mutex. */
+static MEGLER_CB bool dv_gl_frame(void *user, int layer, void *share, int width, int height)
+{
+    const u8 *rgba;
+    int w, h, i;
+    bool keyed;
+    (void)user;
+    (void)layer;
+    if (!share) return true;
+    keyed = mg_gl_standin_keyed(share, true);
+    if (mg_gl_standin_shared(share, &rgba, &w, &h) && w > 0 && h > 0) {
+        i32 n = DV.frames;
+        if (n > 0 && rgba[0] <= (u8)DV.reds[(n - 1) % 64]) DV.out_of_order++;
+        DV.reds[n % 64] = rgba[0];
+        DV.frames = n + 1;
+        DV.last_w = width;
+        DV.last_h = height;
+        DV.last_px = (u32)rgba[0] << 24 | (u32)rgba[1] << 16 | (u32)rgba[2] << 8 | rgba[3];
+    }
+    if (keyed) mg_gl_standin_keyed(share, false);
+    for (i = 0; i < DV.nshares && DV.shares[i] != share; i++) {}
+    if (i == DV.nshares && i < (int)MG_COUNT(DV.shares)) DV.shares[DV.nshares++] = share;
+    return true;
+}
+
+static MEGLER_CB void dv_gl_place(void *user, int layer, int x, int y, int width, int height, int flags)
+{
+    (void)user, (void)layer, (void)x, (void)y, (void)width, (void)height, (void)flags;
+}
+
+static MEGLER_CB bool dv_present(void *user, void *canvas, int x, int y, int width, int height)
+{
+    (void)user, (void)canvas, (void)x, (void)y, (void)width, (void)height;
+    return true;
+}
+
+enum { DAVA_FRAMES = 12, DAVA_RESIZE_AT = 6 };
+
+/* After each swap on the render thread: the window made smaller after the one at DAVA_RESIZE_AT. */
+static void dava_after_swap(int frame)
+{
+    if (frame != DAVA_RESIZE_AT) return;
+    DV.width = 32;
+    DV.height = 24;
+    DV.window.width = 32;
+    DV.window.height = 24;
+}
+
+#if !MG_GUEST_CODE
+/* t_dava_run (core/tests/guest/t_eglswap.c) where no guest code runs: the same calls, through what a guest is given. */
+typedef struct dava_host {
+    void *d, *surf, *ctx, *loader_ctx;
+    volatile i32 loader_up, render_done;
+    int *out;
+} dava_host;
+
+static struct {
+    void *(*get_display)(void *);
+    unsigned (*initialize)(void *, int *, int *);
+    unsigned (*choose)(void *, const int *, void **, int, int *);
+    void *(*window_surface)(void *, void *, void *, const int *);
+    void *(*context)(void *, void *, void *, const int *);
+    unsigned (*make)(void *, void *, void *, void *);
+    unsigned (*swap)(void *, void *);
+    void *(*current)(int);
+    int (*error)(void);
+    unsigned (*destroy_surface)(void *, void *);
+    unsigned (*destroy_context)(void *, void *);
+    void (*clear_color)(float, float, float, float);
+    void (*clear)(u32);
+} DH;
+
+static MG_HOSTCB void dava_host_loader(void *p)
+{
+    dava_host *v = (dava_host *)p;
+    v->out[6] = DH.make(v->d, NULL, NULL, v->loader_ctx) != 0;
+    mg_atomic_xchg(&v->loader_up, 1);
+    while (!v->render_done) mg_sleep_ns(1000000ull);
+    DH.make(v->d, NULL, NULL, NULL);
+}
+
+static MG_HOSTCB void dava_host_render(void *p)
+{
+    dava_host *v = (dava_host *)p;
+    int n;
+    if (!DH.make(v->d, v->surf, v->surf, v->ctx)) {
+        v->out[2] = DH.error();
+        return;
+    }
+    for (n = 1; n <= DAVA_FRAMES; n++) {
+        DH.clear_color((float)n / 255.0f, 128.0f / 255.0f, 0, 1);
+        DH.clear(0x4000);
+        if (!DH.swap(v->d, v->surf)) {
+            v->out[1] = n;
+            v->out[2] = DH.error();
+            break;
+        }
+        v->out[0]++;
+        dava_after_swap(n);
+    }
+    v->out[3] = DH.current(0x3059) == v->surf;
+    v->out[4] = DH.current(0x305A) == v->surf;
+    DH.make(v->d, NULL, NULL, NULL);
+}
+
+static int dava_host_run(void *window, int *out)
+{
+    static const int attribs[] = { 0x3033, 4, 0x3040, 0x40, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3025, 24, 0x3038 };
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    dava_host v;
+    void *config = NULL;
+    mg_thread *loader, *render;
+    int n = 0;
+    memset(&v, 0, sizeof(v));
+    memset(out, 0, 7 * sizeof(int));
+    v.out = out;
+    DH.get_display = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    DH.initialize = (unsigned (*)(void *, int *, int *))mg_egl_resolve("eglInitialize");
+    DH.choose = (unsigned (*)(void *, const int *, void **, int, int *))mg_egl_resolve("eglChooseConfig");
+    DH.window_surface = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateWindowSurface");
+    DH.context = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateContext");
+    DH.make = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    DH.swap = (unsigned (*)(void *, void *))mg_egl_resolve("eglSwapBuffers");
+    DH.current = (void *(*)(int))mg_egl_resolve("eglGetCurrentSurface");
+    DH.error = (int (*)(void))mg_egl_resolve("eglGetError");
+    DH.destroy_surface = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroySurface");
+    DH.destroy_context = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    DH.clear_color = (void (*)(float, float, float, float))mg_egl_resolve("glClearColor");
+    DH.clear = (void (*)(u32))mg_egl_resolve("glClear");
+    v.d = DH.get_display(NULL);
+    DH.initialize(v.d, NULL, NULL);
+    if (!DH.choose(v.d, attribs, &config, 1, &n) || n < 1) return 0;
+    v.surf = DH.window_surface(v.d, config, window, NULL);
+    v.ctx = DH.context(v.d, config, NULL, es3);
+    v.loader_ctx = v.ctx ? DH.context(v.d, config, v.ctx, es3) : NULL;
+    out[5] = v.surf && v.ctx && v.loader_ctx && DH.make(v.d, v.surf, v.surf, v.ctx) && DH.make(v.d, NULL, NULL, NULL);
+    if (!out[5]) return 0;
+    loader = mg_thread_start(dava_host_loader, &v, 1u << 20, "dava-loader");
+    if (!loader) return -1;
+    while (!v.loader_up) mg_sleep_ns(1000000ull);
+    render = mg_thread_start(dava_host_render, &v, 1u << 20, "dava-render");
+    if (render) mg_thread_join(render);
+    mg_atomic_xchg(&v.render_done, 1);
+    mg_thread_join(loader);
+    DH.destroy_surface(v.d, v.surf);
+    DH.destroy_context(v.d, v.loader_ctx);
+    DH.destroy_context(v.d, v.ctx);
+    return render ? 0 : -1;
+}
+#endif
+
+static void dava_window(bool mesa)
+{
+    static megler_gfx_host host;
+    const megler_gfx_host *was = mg_java_gl_shell();
+    int out[7], rc = -2, last;
+    mg_gl_standin_stats before, after;
+    const char *how = "from the tests' own code";
+    memset(&DV, 0, sizeof(DV));
+    memset(out, 0, sizeof(out));
+    memset(&host, 0, sizeof(host));
+    host.gl_frame = dv_gl_frame;
+    host.gl_place = dv_gl_place;
+    host.present = dv_present;
+    mg_gl_standin_reset(true, false);
+    mg_gl_standin_set_mesa_sharing(mesa);
+    mg_java_gl_reset();
+    mg_java_gl_set_shell(&host);
+    mg_java_gl_start(64, 48, shown);
+    DV.view = mg_dvm_new("java/lang/Object", "()V", NULL);
+    DV.width = DV.window.width = 64;
+    DV.height = DV.window.height = 48;
+    DV.window.refs = 1;
+    DV.window.format = 1;
+    DV.window.ops = &k_dava_window;
+    mg_gl_standin_stats_get(&before);
+#if MG_GUEST_CODE
+    {
+        char *path = t_guest_dir ? mg_sprintf("%s/libt_eglswap.so", t_guest_dir) : NULL;
+        mg_stat st;
+        /* (By its name, in the folder the guest tests' loader searches: mg_tests.c, test_guest.) */
+        mg_lib *lib = path && mg_path_stat(path, &st, NULL) ? mg_ld_load("libt_eglswap.so") : NULL;
+        void *run = lib && mg_ld_init(lib) ? mg_ld_sym(lib, "t_dava_run") : NULL;
+        if (!run) say("  (no libt_eglswap.so in %s: tools/build-guest.sh makes it; nothing drawn from guest code)", t_guest_dir ? t_guest_dir : "(no folder)");
+        else rc = MG_GFN(int (*)(void *, int, void (*)(int), int *), run)(&DV.window, DAVA_FRAMES, dava_after_swap, out);
+        how = "from guest code";
+        free(path);
+    }
+#else
+    rc = dava_host_run(&DV.window, out);
+#endif
+    if (rc == -2) goto end;
+    mg_gl_standin_stats_get(&after);
+    say("  the stand-in: %d clears (%d dropped, %d stale), the last clear colour %.3f %.3f %.3f %.3f; the last frame's first pixel %08x",
+        (int)(after.clears - before.clears), (int)(after.dropped - before.dropped), (int)(after.stale - before.stale), (double)after.clear[0],
+        (double)after.clear[1], (double)after.clear[2], (double)after.clear[3], (unsigned)DV.last_px);
+    last = DV.frames > 0 ? DV.reds[(DV.frames - 1) % 64] : 0;
+    say("  %s, %s: %d of %d swaps through (refused at %d, error 0x%x), the window's surface current after %d/%d; the shell given %d frames "
+        "from %d textures, the last %d at %dx%d, %d out of order",
+        mesa ? "Mesa's way (no keyed mutex: three pbuffers in turn)" : "ANGLE's way (a keyed mutex)", how, out[0], DAVA_FRAMES, out[1],
+        (unsigned)out[2], out[3], out[4], (int)DV.frames, (int)DV.nshares, last, (int)DV.last_w, (int)DV.last_h, (int)DV.out_of_order);
+    CHECK(rc == 0 && out[5] && out[6]);
+    CHECK(out[0] == DAVA_FRAMES && out[1] == 0);
+    CHECK_HEX((u32)out[2], 0);
+    CHECK(out[3] && out[4]);
+    CHECK(DV.out_of_order == 0);
+    CHECK(DV.last_w == 32 && DV.last_h == 24);
+    if (mesa) {
+        /* A frame later (the last still in its pbuffer), the one swapped as the window was resized dropped with its pbuffers. */
+        CHECK(DV.frames >= DAVA_FRAMES - 3 && last == DAVA_FRAMES - 1);
+        CHECK(DV.nshares >= 4);
+    } else {
+        CHECK(DV.frames == DAVA_FRAMES && last == DAVA_FRAMES);
+        CHECK(DV.nshares == 2);
+    }
+end:
+    mg_java_gl_set_shell(was);
+    mg_gl_standin_reset(true, false);
+    mg_java_gl_reset();
+    thrown();
+}
+
+static void test_dava_window(void)
+{
+    say("OpenGL ES on a SurfaceView's window from native code: a render thread that makes its surface current once and swaps on and on (DAVA's, World of Tanks Blitz)");
+    dava_window(true);
+    dava_window(false);
+}
+
+/*
  * What a swap costs at a phone's size: a window of 720 x 1280, a GLSurfaceView of 720 x 1182 under it (AIDA64's main
  * screen), a hole over all of it but a row of text across it, swapped thirty times. Measured here with the stand-in's
  * read-back, which is a copy of memory: the phone's is ANGLE's, and its log says that one.
@@ -3496,6 +3778,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();
     test_two_threads();
+    test_dava_window();
     test_cost();
     mg_java_gl_start(0, 0, NULL);
     mg_egl_set_provider(NULL);
