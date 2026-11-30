@@ -96,6 +96,12 @@ public class Main extends Activity {
         @Override public void onServiceDisconnected(ComponentName name) { heard.add("disconnected"); }
     };
 
+    /* The licensing service's connection, which is never to be told anything. */
+    private final ServiceConnection licensing = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder b) { heard.add("licensing connected"); }
+        @Override public void onServiceDisconnected(ComponentName name) { }
+    };
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -204,6 +210,22 @@ public class Main extends Activity {
             String got = until("connected", 30);
             detail = "bound=" + bound + " " + got;
             return bound && got.equals("connected com.android.vending") && service != null;
+        });
+        /*
+         * The bind of the Play Store's licensing service (Google Play licensing, docs/PLAY-LICENSING.md) by an app that does
+         * not ask for its permission, com.android.vending.CHECK_LICENSE, as this one does not: Android refuses it with a
+         * SecurityException. Where the phone has no Play Store, the bind fails. Which of the two is the test's to check.
+         */
+        step("licensing", () -> {
+            String how;
+            try {
+                how = bindService(new Intent("com.android.vending.licensing.ILicensingService").setPackage("com.android.vending"), licensing, Context.BIND_AUTO_CREATE)
+                      ? "bound" : "unbound";
+            } catch (SecurityException e) {
+                how = "refused";
+            }
+            Log.i(T, "licensing bind: " + how);
+            return !how.equals("bound");
         });
         if (!extra) {
             /*
