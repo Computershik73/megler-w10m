@@ -43,6 +43,7 @@
 #include "../src/mg_core.h"
 #include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
 #include "mg_tests.h"
@@ -2870,6 +2871,26 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_check(&r, gl_version && (!strncmp(gl_version, "OpenGL ES 1.", 12) || !strncmp(gl_version, "OpenGL ES-CM 1.", 15)), "GL_VERSION is not OpenGL ES 1.x");
     if (level_9_3) gl1_check(&r, renderer && strstr(renderer, "level_9_3") != NULL, "ANGLE's renderer is not of feature level 9_3");
     else gl1_check(&r, renderer && strstr(renderer, "level_9") == NULL, "ANGLE's renderer is of feature level 9_x without the flag");
+    {
+        /*
+         * What an app's code is told of this PC's graphics processor (ndk/mg_gpuname.c), through the function it is given
+         * (the test's own call, of no guest library's, is told as an app's is): Android's name of it, where one is known, by
+         * its vendor; ANGLE's version as it is.
+         */
+        typedef const u8 *(*fn_string)(u32);
+        fn_string told = (fn_string)mg_egl_resolve("glGetString");
+        const char *host_vendor = (const char *)f.GetString(0x1F00);
+        const char *told_renderer = told ? (const char *)told(GL_RENDERER_) : NULL, *told_vendor = told ? (const char *)told(0x1F00) : NULL;
+        const char *told_version = told ? (const char *)told(GL_VERSION_) : NULL;
+        char want_renderer[128], want_vendor[64];
+        bool named = renderer && mg_gpu_android_name(renderer, host_vendor, want_renderer, sizeof(want_renderer), want_vendor, sizeof(want_vendor));
+        gl1_say(&r, "  an app is told of \"%s\" by \"%s\"%s", told_renderer ? told_renderer : "(nothing)", told_vendor ? told_vendor : "(nothing)",
+                named ? "" : " (no name of Android's is known for this one: ANGLE's own)");
+        gl1_check(&r, told_renderer && told_vendor && (named ? !strcmp(told_renderer, want_renderer) && !strcmp(told_vendor, want_vendor) && strncmp(told_renderer, "ANGLE", 5)
+                                                                  : !strcmp(told_renderer, renderer)),
+                  "an app is not told Android's name of the graphics processor");
+        gl1_check(&r, told_version && gl_version && !strcmp(told_version, gl_version), "an app is told another GL_VERSION than ANGLE's");
+    }
     gl1_scenes(&r);
     gl1_variants(&r);
     gl1_map_text(&r);

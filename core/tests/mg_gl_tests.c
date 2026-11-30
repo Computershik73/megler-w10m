@@ -22,6 +22,7 @@
 #include "../src/host/mg_host.h"
 #include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_gpuname.h"
 #include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
 
@@ -2179,6 +2180,45 @@ static void test_calls(void)
     EGL("destroyContext", "(J)V", 1, J(x));
 }
 
+/*
+ * What an app is told of the graphics processor (ndk/mg_gpuname.c), its OpenGL ES saying what the HP Elite x3's ANGLE says:
+ * GLES20's and GLES10's glGetString "Adreno (TM) 530" by "Qualcomm", and the version and the shading language's version as
+ * the OpenGL's own; the same through the function native code is given (the tests' own call, of no guest library's: told
+ * as an app's code is); EGL_VENDOR "Android", as Android's EGL says it; and the stand-in's own strings, which no name of
+ * Android's is known for, as they are.
+ */
+static void test_gpu_name(void)
+{
+    static const char angle_renderer[] = "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)";
+    const u8 *(*native)(u32) = (const u8 *(*)(u32))mg_egl_resolve("glGetString");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
+    const char *vendor;
+    i64 x, surf;
+    say("OpenGL ES from Java and from native code: the graphics processor named as Android names it");
+    mg_gpu_forget();
+    mg_gl_standin_set_strings("Google Inc. (Qualcomm)", angle_renderer);
+    x = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    surf = EGL("createSurface", "(II)J", 2, I(16), I(16)).j;
+    CHECK(x && surf);
+    CHECK(EGL("makeCurrent", "(JJ)Z", 2, J(surf), J(x)).z);
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "Adreno (TM) 530"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F00)).l), "Qualcomm"));
+    CHECK(!strcmp(text_of(call("GLES10", "glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "Adreno (TM) 530"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F02)).l), "OpenGL ES 2.0 (stand-in)"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x8B8C)).l), "OpenGL ES GLSL ES 1.00 (stand-in)"));
+    CHECK(native && !strcmp((const char *)native(0x1F01), "Adreno (TM) 530") && !strcmp((const char *)native(0x1F00), "Qualcomm"));
+    CHECK(native && !strcmp((const char *)native(0x1F02), "OpenGL ES 2.0 (stand-in)"));
+    vendor = get_display && query ? query(get_display(NULL), 0x3053) : NULL;
+    CHECK(vendor && !strcmp(vendor, "Android"));
+    mg_gl_standin_set_strings(NULL, NULL);
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "stand-in for OpenGL ES"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F00)).l), "Megler"));
+    CHECK(EGL("makeCurrent", "(JJ)Z", 2, J(0), J(0)).z);
+    EGL("destroySurface", "(J)V", 1, J(surf));
+    EGL("destroyContext", "(J)V", 1, J(x));
+}
+
 /* java.nio: a direct buffer of floats from a ByteBuffer, with a position; a buffer over an array; one of neither kind. Only on libcore. */
 static mg_jobj *jcall_static(const char *cls, const char *name, const char *sig, mg_jvalue arg)
 {
@@ -3324,6 +3364,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_turns_keyed_back();
     test_turns_fair();
     test_calls();
+    test_gpu_name();
     test_buffers();
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();
