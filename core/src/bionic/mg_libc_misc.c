@@ -4,6 +4,7 @@
 #include "../mg_core.h"
 #include "../elf/mg_elf.h"
 #include "../ld/mg_ld.h"
+#include "../ld/mg_ld_internal.h"
 #include "../run/mg_run.h"
 
 #include <stdio.h>
@@ -1670,6 +1671,10 @@ static mg_addr g_signal(int sig, mg_addr handler)
 
 static void call_handler(const g_sigaction *a, int sig)
 {
+#if MG_ARCH_ARM64
+    /* (The thread's virtual x18, ld/mg_tls.c's MG_TCB_X18, kept across the handler, as the kernel keeps the register.) */
+    void **tp = mg_tls_thread_pointer(), *x18 = tp[MG_TCB_X18];
+#endif
     if (a->flags & G_SA_SIGINFO) {
         /* A siginfo that says which signal, and a context with nothing in it: no handler seen so far reads more. */
         u32 info[32], context[192];
@@ -1680,6 +1685,9 @@ static void call_handler(const g_sigaction *a, int sig)
     } else {
         MG_GFN(void (*)(int), a->handler)(sig);
     }
+#if MG_ARCH_ARM64
+    tp[MG_TCB_X18] = x18;
+#endif
 }
 
 /*

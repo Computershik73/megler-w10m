@@ -203,6 +203,28 @@ u8 *mg_island_alloc(mg_lib *lib, mg_addr near_addr, size_t size, size_t reach);
 
 /* arm/mg_patch.c: everything done to one executable segment before it is made executable. */
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size);
+#if MG_ARCH_ARM64
+/* arm64/mg_patch_arm64.c: whether `at` (from base) is among the data its mapping symbols mark among a library's code. */
+bool mg_patch_in_data(const mg_lib *lib, mg_addr at);
+/*
+ * arm64/mg_x18_arm64.c, the virtual x18: whether it is made (Windows unless no-virtual-x18; elsewhere virtual-x18, or as
+ * mg_patch_set_virtual_x18 says). A segment's pass, NULL where it is not made: begun; shown each word of its code that
+ * mg_x18_maybe lets through, as the file has it, before the walk patches it (`lo`, `hi` the code range); the count of
+ * those that write x18; each one that names x18 rewritten once the walk is done, the guest's thread pointer at
+ * `where`/`offset` as mg_patch_segment has it; let go.
+ */
+typedef struct mg_x18_pass mg_x18_pass;
+bool mg_x18_on(void);
+mg_x18_pass *mg_x18_begin(mg_lib *lib);
+/* (18 in a field a general register can be in, bits 0, 5, 10, 16; or an exclusive load's top bits, of any size.) */
+#define mg_x18_maybe(w)                                                                                                \
+    (((w) & 31u) == 18u || (((w) >> 5) & 31u) == 18u || (((w) >> 10) & 31u) == 18u || (((w) >> 16) & 31u) == 18u ||   \
+     (((w) >> 22) & 0xFFu) == 0x21u)
+void mg_x18_see(mg_x18_pass *c, u32 at, u32 w, u32 lo, u32 hi);
+u32 mg_x18_writes(const mg_x18_pass *c);
+void mg_x18_rewrite(mg_x18_pass *c, u32 where, u32 offset);
+void mg_x18_free(mg_x18_pass *c);
+#endif
 #if MG_ARCH_X86_64 || MG_ARCH_X86
 /* x86/mg_patch_x86.c: the library's packed pages among [p, p + size), written by the app and being made executable, walked now. */
 void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
@@ -267,6 +289,12 @@ bool mg_bionic_is_system_lib(const char *soname);
  * used as a register of its own. NULL elsewhere. No bionic has a slot 14 either.
  */
 #define MG_TCB_HOST 14
+/*
+ * ARM64: the slot before that holds the thread's virtual x18 -- the value code that uses x18 as a register of its own
+ * keeps there once the loader has rewritten it (arm64/mg_x18_arm64.c): on Windows the real x18 is the thread's TEB. No
+ * bionic has a slot 13 either; it starts zero, and a guest signal's handler finds it as the code it interrupted left it.
+ */
+#define MG_TCB_X18 13
 void mg_tls_syscall_stacks(void);
 void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block);
 void mg_patch_syscall_stack_free(void *stack);

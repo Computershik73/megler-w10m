@@ -286,6 +286,13 @@ bool mg_patch_sys_emulate(u32 w, mg_addr *regs);
 /* The same for the instruction at `pc`, where it faulted: the thread then goes on after it. */
 bool mg_patch_sys_fault(mg_addr pc, mg_addr *regs);
 /*
+ * ARM64, the virtual x18 (arm64/mg_x18_arm64.c): the tests' switch (1 made, 0 not, -1 as the flags say: no-virtual-x18 on
+ * Windows, virtual-x18 elsewhere), for libraries loaded from now on; and the trap of a br x18 no piece of island answers
+ * (udf #0xa7), where the thread is sent to the value of its virtual x18 -- true, the target in *target.
+ */
+void mg_patch_set_virtual_x18(int on);
+bool mg_patch_x18_fault(mg_addr pc, mg_addr *regs, mg_addr *target);
+/*
  * 0 quiet, 1 one line per library, one naming its imports nothing provides (the first ones, as many as the line has room
  * for) and one naming its weak imports nothing provides, 2 every unresolved import as it is met as well.
  */
@@ -310,6 +317,17 @@ typedef struct mg_ld_stats {
     u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
     u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
     u32 tp_native;         /* ARM64 on Windows: accesses of TPIDR_EL0 left as they are, the register the guest's own (mg_guest_tp_native) */
+    /* ARM64, a library that writes x18, its x18 made virtual (arm64/mg_x18_arm64.c): */
+    u32 x18_rewritten;     /* instructions that read or write x18 made branches to pieces of island that work on the thread's slot */
+    u32 x18_reads;         /* of them, those that only read it */
+    u32 x18_seqs;          /* exclusive sequences that name x18, made whole into one piece each */
+    u32 x18_tables;        /* br x18 of a jump table recognised, its targets compared in the island */
+    u32 x18_traps;         /* br x18 and ret x18 made the trap the fault handler sends where x18 says */
+    u32 x18_runs;          /* runs of neighbours among them made one piece each, x18 loaded and stored once a run */
+    u32 x18_left;          /* naming x18, left as they are: x18 into sp, forms not rewritten, no island in reach */
+    u32 x18_doubt;         /* naming x18 outside the unwind tables' functions, among words that do not read as code: left */
+    u32 x18_outside;       /* of x18_rewritten, outside the unwind tables' functions (in stretches that read as code) */
+    u32 x18_island;        /* bytes of island they took */
 } mg_ld_stats;
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */

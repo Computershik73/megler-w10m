@@ -477,6 +477,11 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, pc + 4);
             return true;
         }
+        /* A br x18 of code whose x18 is made virtual, which no piece of its island answers (arm64/mg_x18_arm64.c): where x18 says. */
+        if (f->kind == MG_FAULT_ILLEGAL && mg_patch_x18_fault(pc, f->regs, &target)) {
+            mg_fault_resume_at(f, target);
+            return true;
+        }
 #endif
         if (f->kind == MG_FAULT_BREAKPOINT) return false;
 #if MG_ARCH_ARM32

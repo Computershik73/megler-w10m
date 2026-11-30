@@ -139,10 +139,19 @@ u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size)
 {
     size_t i;
     u32 n = 0;
+    bool x18 = mg_x18_on();
     for (i = 0; i + 4 <= size; i += 4) {
         u32 w = mg_rd32(bytes + i);
         if ((w & ~31u) == MRS_TPIDR_EL0 || (w & ~31u) == MSR_TPIDR_EL0 || (w & ~31u) == MRS_CTR_EL0) n++;
         else if (w == SVC_0) n += SC_PIECE / 16;
+        /*
+         * A word with 18 in a field a general register can be in (bits 0, 5, 10, 16): where it names x18 and the virtual x18
+         * is made (arm64/mg_x18_arm64.c), a piece of up to 22 words; br x18 a jump table's dispatch of up to 128 targets. Not
+         * decoded here, for every library's every word as it is mapped: what is reserved for those that do not name x18 is
+         * address space, which a 64-bit process has plenty of, and is never committed.
+         */
+        if (x18 && ((w & 31u) == 18u || ((w >> 5) & 31u) == 18u || ((w >> 10) & 31u) == 18u || ((w >> 16) & 31u) == 18u))
+            n += w == 0xD61F0240u ? 192u : 6u;
     }
     return n;
 }
@@ -706,7 +715,7 @@ static const char *x18_kernel_said(void)
 }
 
 /* Whether `at` (from the library's base) is in one of the spans of data among its code that its mapping symbols mark. */
-static bool in_data(const mg_lib *lib, mg_addr at)
+bool mg_patch_in_data(const mg_lib *lib, mg_addr at)
 {
     int lo = 0, hi = lib->ndata;
     while (lo < hi) {
@@ -718,20 +727,25 @@ static bool in_data(const mg_lib *lib, mg_addr at)
     return false;
 }
 
-/* Walks [lo, hi) of the library's code, a word at a time. */
+/*
+ * Walks [lo, hi) of the library's code, a word at a time. With `vx` (the virtual x18 made: arm64/mg_x18_arm64.c), each word
+ * that may name x18 is shown to it first, as the file has it: what of it the walk patches here (a read of CTR_EL0 or an
+ * access of TPIDR_EL0 into x18) the virtual x18's rewriting overwrites after, from that word.
+ */
 static void patch_range(mg_lib *lib, u8 *lo, u8 *hi, bool have, u32 where, u32 offset, bool trap, u32 *svc, u32 *failed, mg_addr *x18_first,
-                        u32 *ctr_failed)
+                        u32 *ctr_failed, mg_x18_pass *vx)
 {
     u8 *p = lib->base + MG_ALIGN_UP((mg_addr)(lo - lib->base), 4);
     for (; p + 4 <= hi; p += 4) {
         u32 w = mg_rd32(p);
-        if (writes_x18(w) && !in_data(lib, (mg_addr)(p - lib->base))) {
+        if (vx && mg_x18_maybe(w)) mg_x18_see(vx, (u32)(p - lib->base), w, (u32)(lo - lib->base), (u32)(hi - lib->base));
+        if (writes_x18(w) && !mg_patch_in_data(lib, (mg_addr)(p - lib->base))) {
             if (!*x18_first) *x18_first = (mg_addr)(p - lib->base);
             lib->stats.x18_writes++;
         }
         if ((w & ~31u) == MRS_CTR_EL0) {
             /* (A word its mapping symbols mark as data is left as it is.) */
-            if (in_data(lib, (mg_addr)(p - lib->base))) continue;
+            if (mg_patch_in_data(lib, (mg_addr)(p - lib->base))) continue;
             if (patch_ctr_read(lib, p, (int)(w & 31u))) lib->stats.ctr_reads++;
             else (*ctr_failed)++;
         } else if ((w & ~31u) == MRS_TPIDR_EL0 || (w & ~31u) == MSR_TPIDR_EL0) {
@@ -761,7 +775,7 @@ u32 mg_patch_env(const mg_lib *lib)
 {
     (void)lib;
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
-    return (g_trap_svc > 0 ? 1u : 0u) | (tp_native() ? 2u : 0u);
+    return (g_trap_svc > 0 ? 1u : 0u) | (tp_native() ? 2u : 0u) | (mg_x18_on() ? 4u : 0u);
 }
 
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
@@ -769,8 +783,8 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
     u32 where = 0, offset = 0, svc = 0, failed = 0, led = lib->stats.svc_led_out, x18 = lib->stats.x18_writes, ctr = lib->stats.ctr_reads,
         ctr_failed = 0;
     mg_addr x18_first = 0;
-    bool have;
-    bool trap;
+    mg_x18_pass *vx18;
+    bool have, trap, rewrite;
     int k;
     /* `where` 1: TPIDR_EL0 is the guest's own (tp_native), nothing to rewrite; 18 the TEB's slot through x18; 0 Linux's. */
     if (tp_native()) {
@@ -782,27 +796,35 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
     trap = g_trap_svc > 0;
     if (!have) mg_err("ld: %s: the host has no place for the guest's thread pointer; its reads are left as they are", lib->name);
+    /* The instructions that name x18, found by the walk as it goes (arm64/mg_x18_arm64.c): rewritten after, where some write it. */
+    vx18 = have ? mg_x18_begin(lib) : NULL;
     if (!lib->ncode) {
-        patch_range(lib, seg, seg + size, have, where, offset, trap, &svc, &failed, &x18_first, &ctr_failed);
+        patch_range(lib, seg, seg + size, have, where, offset, trap, &svc, &failed, &x18_first, &ctr_failed, vx18);
     } else {
         for (k = 0; k < lib->ncode; k++) {
             u8 *lo = lib->base + lib->code[k][0], *hi = lib->base + lib->code[k][1];
             if (lo < seg) lo = seg;
             if (hi > seg + size) hi = seg + size;
-            if (lo < hi) patch_range(lib, lo, hi, have, where, offset, trap, &svc, &failed, &x18_first, &ctr_failed);
+            if (lo < hi) patch_range(lib, lo, hi, have, where, offset, trap, &svc, &failed, &x18_first, &ctr_failed, vx18);
         }
     }
+    rewrite = vx18 && mg_x18_writes(vx18) > 0;
     ctr = lib->stats.ctr_reads - ctr;
     if (ctr || ctr_failed)
         mg_log(ctr_failed ? MG_LOG_WARN : MG_LOG_INFO,
                "ld: %s: %u reads of CTR_EL0, the cache's type, which Windows refuses in user mode, made an ARMv8 core's value "
                "(64-byte lines)%s", lib->name, (unsigned)ctr, ctr_failed ? ", and some out of an island's reach: the fault handler answers those" : "");
     x18 = lib->stats.x18_writes - x18;
-    if (x18)
+    if (x18 && rewrite)
+        mg_info("ld: %s: %u instructions write x18, the first at +0x%x: on Windows the thread's TEB, which Windows' functions and "
+                "the dispatch of an exception read -- made a virtual x18 (the next line)", lib->name, (unsigned)x18, (unsigned)x18_first);
+    else if (x18)
         mg_log(MG_HOST_WINDOWS ? MG_LOG_WARN : MG_LOG_INFO,
                "ld: %s: %u instructions write x18, the first at +0x%x: on Windows the thread's TEB, which Windows' functions and the "
                "dispatch of an exception read%s%s", lib->name, (unsigned)x18, (unsigned)x18_first, MG_HOST_WINDOWS ? " -- " : "",
                MG_HOST_WINDOWS ? x18_kernel_said() : "");
+    if (rewrite) mg_x18_rewrite(vx18, where, offset);
+    mg_x18_free(vx18);
     led = lib->stats.svc_led_out - led;
 #if MG_GUEST_CODE
     /* Every thread a stack for them from now on: those there already, and each one made later (ld/mg_tls.c). */
