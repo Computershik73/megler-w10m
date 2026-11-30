@@ -2940,44 +2940,6 @@ static const u8 *webview_extensions(const u8 *all)
     return (const u8 *)found;
 }
 
-/*
- * DAVA's engine (World of Tanks Blitz, com.dava.engine) names the graphics processor's family from GL_RENDERER -- "Mali",
- * "Adreno", "PowerVR" anywhere in it, or "NVIDIA Tegra" -- and a family of none has no name in its own table: 11.22's DLC
- * manager printed its settings with that name, strlen(NULL), and the game ended as its downloads began. A phone's ANGLE names
- * its Adreno already; ANGLE over a desktop's Intel, AMD or NVIDIA does not, nor the tests' stand-in. There DAVA's engine
- * library alone (the one that exports its DavaActivity's natives) is told a high-end phone's Adreno, of a desktop's class so
- * that the game does not take a low tier, and Qualcomm as the vendor; any other library the truth. Flag dava-gpu-as-is: as it
- * is. (device-midrange's Adreno 506 comes first where it is set.)
- */
-const char *mg_egl_dava_renderer(const char *host)
-{
-    if (host && (strstr(host, "Mali") || strstr(host, "Adreno") || strstr(host, "PowerVR") || !strcmp(host, "NVIDIA Tegra"))) return NULL;
-    return "Adreno (TM) 740";
-}
-
-static bool dava_code(const void *pc)
-{
-    mg_lib *lib = pc ? mg_ld_lib_of(pc) : NULL;
-    return lib && mg_ld_sym(lib, "Java_com_dava_engine_DavaActivity_nativeOnCreate") != NULL;
-}
-
-/* What DAVA's engine is told for GL_RENDERER or GL_VENDOR (above), or NULL for the host's own. */
-static const u8 *dava_string(u32 name, const void *pc)
-{
-    static int as_is = -1;
-    static volatile i32 said;
-    const char *host, *named;
-    if (as_is < 0) as_is = mg_flag("dava-gpu-as-is") ? 1 : 0;
-    if (as_is || !dava_code(pc)) return NULL;
-    host = (const char *)h_get_string(GL_RENDERER);
-    named = mg_egl_dava_renderer(host);
-    if (!named) return NULL;
-    if (!mg_atomic_xchg(&said, 1))
-        mg_info("egl: DAVA's engine is told GL_RENDERER \"%s\" and GL_VENDOR \"Qualcomm\": this graphics processor (\"%s\") is of no family it "
-                "knows, and a family of none ends its games (flag dava-gpu-as-is: as it is)", named, host ? host : "");
-    return (const u8 *)(name == GL_RENDERER ? named : "Qualcomm");
-}
-
 static const u8 *w_get_string(u32 name)
 {
     static int midrange = -1;
@@ -2988,7 +2950,6 @@ static const u8 *w_get_string(u32 name)
     if (midrange < 0) midrange = mg_flag("device-midrange") ? 1 : 0;
     if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
     if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
-    if ((name == GL_RENDERER || name == 0x1F00) && (s = dava_string(name, guest_return(CALLER()))) != NULL) return s;
     s = h_get_string(name);
     /* (ASTC, decoded where this OpenGL has none: mg_gltex.c.) */
     if (name == GL_EXTENSIONS && s) s = mg_gltex_extensions(s);

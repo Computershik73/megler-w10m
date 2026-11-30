@@ -1794,34 +1794,6 @@ static void test_astc_uploads(void)
     mg_gltex_reset();
 }
 
-/*
- * What DAVA's engine is told of the graphics processor (mg_egl.c, mg_egl_dava_renderer): as it is where the renderer names a
- * family the engine knows -- a phone's ANGLE over its Adreno, a Mali, a PowerVR, a Tegra -- and a high-end Adreno where it
- * names none: ANGLE over a desktop's Intel, AMD or NVIDIA (whose GeForce is no Tegra: the engine wants that name whole), the
- * tests' stand-in, a renderer of no name.
- */
-static void test_dava_renderer(void)
-{
-    static const char *const k_known[] = {
-        "ANGLE (Qualcomm, Adreno (TM) 430, Direct3D11 vs_5_0 ps_5_0)", "Adreno (TM) 530", "Mali-G78", "PowerVR Rogue GE8320", "NVIDIA Tegra",
-    };
-    static const char *const k_unknown[] = {
-        "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11-27.20.100.9466)",
-        "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.15.3699)",
-        "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21001.45002)", "stand-in for OpenGL ES", "",
-    };
-    size_t i;
-    int ok = 1;
-    say("OpenGL ES: what DAVA's engine is told of the graphics processor");
-    for (i = 0; i < MG_COUNT(k_known); i++)
-        if (mg_egl_dava_renderer(k_known[i])) ok = 0;
-    for (i = 0; i < MG_COUNT(k_unknown); i++) {
-        const char *named = mg_egl_dava_renderer(k_unknown[i]);
-        if (!named || strcmp(named, "Adreno (TM) 740")) ok = 0;
-    }
-    CHECK(ok && mg_egl_dava_renderer(NULL) && !strcmp(mg_egl_dava_renderer(NULL), "Adreno (TM) 740"));
-}
-
 /* Textures packed on their way in (mg_gltex.c): what comes out of the DXT5 blocks is what went in, as near as the format allows. */
 static void test_textures(void)
 {
@@ -1889,7 +1861,6 @@ static void test_textures(void)
     test_textures_pressed();
     test_astc();
     test_astc_uploads();
-    test_dava_renderer();
 }
 
 /*
