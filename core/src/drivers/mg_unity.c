@@ -318,7 +318,7 @@ static MG_HOSTCB void unity_main(void *arg)
                         calls, (unsigned)mg_run_frames(), (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20), (unsigned)free_mb,
                         (unsigned)largest, (unsigned)reserved, (unsigned)committed);
                 {
-                    char textures[640];
+                    char textures[800];
                     mg_gltex_report(textures, sizeof(textures));
                     mg_info("unity: %s", textures);
                 }

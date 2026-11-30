@@ -1345,14 +1345,14 @@ static void test_astc_textures(void)
     }
     while (get_error()) {}
 
-    /* Told: the extension after the stand-in's own, the same string each time, and the formats. */
+    /* Told: the extension after the stand-in's own, the same string each time, and the formats (ETC1's last: test_etc1_textures). */
     ext = (const char *)get_string(0x1F03);
     CHECK(ext && strstr(ext, "GL_OES_EGL_image ") && strstr(ext, " GL_KHR_texture_compression_astc_ldr") && (const char *)get_string(0x1F03) == ext);
     get_integerv(0x86A2, &n);
-    CHECK(n >= 28 && n <= (i32)MG_COUNT(formats));
-    if (n >= 28 && n <= (i32)MG_COUNT(formats)) {
+    CHECK(n >= 29 && n <= (i32)MG_COUNT(formats));
+    if (n >= 29 && n <= (i32)MG_COUNT(formats)) {
         get_integerv(0x86A3, formats);
-        CHECK(formats[n - 28] == 0x93B0 && formats[n - 15] == 0x93BD && formats[n - 14] == 0x93D0 && formats[n - 1] == 0x93DD);
+        CHECK(formats[n - 29] == 0x93B0 && formats[n - 16] == 0x93BD && formats[n - 15] == 0x93D0 && formats[n - 2] == 0x93DD);
     }
 
     gen(1, &tex);
@@ -1421,6 +1421,126 @@ static void test_astc_textures(void)
     make(d, NULL, NULL, NULL);
     destroy_ctx(d, ctx);
     free(read);
+}
+
+/*
+ * ETC1 as an app uploads it, through the functions a guest is given (mg_egl_resolve) on the stand-in for OpenGL ES, which
+ * names no compressed format: in a context of OpenGL ES 2 and one of OpenGL ES 1 (as DAVA's splash view makes, and reads
+ * its family of graphics processor from), GL_OES_compressed_ETC1_RGB8_texture is among the extensions and GL_ETC1_RGB8_OES
+ * the last of the compressed formats, as on every Android graphics processor; an 8x8 level of four blocks, each of a
+ * colour of its own and moved by +2 or +8, read back through a framebuffer object, every pixel its block's colour worked
+ * out by hand from the format, with no GL error: decoded by the core (mg_gltex.c) and given to the stand-in as RGBA8.
+ */
+static void test_etc1_textures(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef const u8 *(*string_fn)(u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    typedef u32 (*error_fn)(void);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*read_fn)(i32, i32, i32, i32, u32, u32, void *);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    choose_fn choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    string_fn get_string = (string_fn)mg_egl_resolve("glGetString");
+    integerv_fn get_integerv = (integerv_fn)mg_egl_resolve("glGetIntegerv");
+    error_fn get_error = (error_fn)mg_egl_resolve("glGetError");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    del_fn del_fbos = (del_fn)mg_egl_resolve("glDeleteFramebuffers");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    read_fn read_pixels = (read_fn)mg_egl_resolve("glReadPixels");
+    static const int want[] = { 0x3040 /* EGL_RENDERABLE_TYPE */, 0x4 /* OpenGL ES 2 */, 0x3038 };
+    static const int es1[] = { 0x3098, 1, 0x3038 }, es2[] = { 0x3098, 2, 0x3038 };
+    /* Each block: its colour of 4 bits a channel, and whether its pixels move by +8 (else +2). */
+    static const u8 k_colours[4][4] = { { 3, 8, 12, 0 }, { 15, 0, 7, 1 }, { 1, 14, 2, 0 }, { 9, 9, 9, 1 } };
+    u8 blocks[32], expect[8 * 8 * 4], read[8 * 8 * 4];
+    const char *ext;
+    i32 n = 0, formats[64];
+    u32 tex = 0, fbo = 0, e, i, bad;
+    void *d, *config = NULL, *ctx;
+    int major = 0, minor = 0, found = 0, version, x, y, c;
+    say("EGL: ETC1 named in contexts of OpenGL ES 1 and 2 where the OpenGL names none, its uploads decoded, read back through a framebuffer object");
+    CHECK(get_display && initialize && choose && create && make && destroy_ctx && gen && del && bind && compressed && get_string && get_integerv &&
+          get_error && gen_fbos && del_fbos && bind_fbo && fbo_texture && read_pixels);
+    if (!get_display || !initialize || !choose || !create || !make || !destroy_ctx || !gen || !del || !bind || !compressed || !get_string ||
+        !get_integerv || !get_error || !gen_fbos || !del_fbos || !bind_fbo || !fbo_texture || !read_pixels)
+        return;
+    /* The blocks (individual mode, table 0: both halves one colour, v * 17; the pixel indices 0, +2, or 1, +8) and their pixels. */
+    for (i = 0; i < 4; i++) {
+        u8 *b = blocks + i * 8;
+        b[0] = (u8)(k_colours[i][0] << 4 | k_colours[i][0]);
+        b[1] = (u8)(k_colours[i][1] << 4 | k_colours[i][1]);
+        b[2] = (u8)(k_colours[i][2] << 4 | k_colours[i][2]);
+        b[3] = b[4] = b[5] = 0;
+        b[6] = b[7] = k_colours[i][3] ? 0xFF : 0;
+    }
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) {
+            const u8 *k = k_colours[(y / 4) * 2 + x / 4];
+            for (c = 0; c < 3; c++) {
+                int v = k[c] * 17 + (k[3] ? 8 : 2);
+                expect[(y * 8 + x) * 4 + c] = (u8)(v > 255 ? 255 : v);
+            }
+            expect[(y * 8 + x) * 4 + 3] = 255;
+        }
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    CHECK(choose(d, want, &config, 1, &found) && found == 1 && config != NULL);
+    /* The stand-in makes contexts of version 1 when asked to, with a configuration (as ANGLE does): test_context_es1. */
+    mg_gl_standin_reset(true, true);
+    for (version = 2; version >= 1; version--) {
+        ctx = create(d, version == 1 ? config : NULL, NULL, version == 1 ? es1 : es2);
+        CHECK(ctx && make(d, NULL, NULL, ctx));
+        if (!ctx) continue;
+        while (get_error()) {}
+        ext = (const char *)get_string(0x1F03);
+        CHECK(ext && strstr(ext, " GL_OES_compressed_ETC1_RGB8_texture") != NULL);
+        n = 0;
+        get_integerv(0x86A2, &n);
+        CHECK(n >= 29 && n <= (i32)MG_COUNT(formats));
+        if (n >= 1 && n <= (i32)MG_COUNT(formats)) {
+            get_integerv(0x86A3, formats);
+            CHECK(formats[n - 1] == 0x8D64);
+        }
+        gen(1, &tex);
+        gen_fbos(1, &fbo);
+        bind(0x0DE1, tex);
+        compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+        bind_fbo(0x8D40, fbo);
+        fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+        memset(read, 0xEE, sizeof(read));
+        read_pixels(0, 0, 8, 8, 0x1908, 0x1401, read);
+        for (i = 0, bad = 0; i < 8 * 8 * 4; i++)
+            if (read[i] != expect[i]) bad++;
+        say("  OpenGL ES %d: ETC1 %s, the format %s; 8x8 of ETC1 read back with %u bytes wrong", version, ext && strstr(ext, "ETC1") ? "named" : "NOT named",
+            n >= 1 && n <= (i32)MG_COUNT(formats) && formats[n - 1] == 0x8D64 ? "listed" : "NOT listed", (unsigned)bad);
+        CHECK_HEX(bad, 0);
+        bind_fbo(0x8D40, 0);
+        e = get_error();
+        CHECK_HEX(e, 0);
+        del_fbos(1, &fbo);
+        del(1, &tex);
+        make(d, NULL, NULL, NULL);
+        destroy_ctx(d, ctx);
+    }
+    mg_gl_standin_reset(true, false);
 }
 
 /*
@@ -2829,6 +2949,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_texture_images_kept();
     test_texture_formats();
     test_astc_textures();
+    test_etc1_textures();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();
