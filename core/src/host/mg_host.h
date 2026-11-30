@@ -1038,18 +1038,27 @@ MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*
- * Addresses kept in reserve, for when they run short: `mb` megabytes reserved as the app starts, at the top of the largest
- * free stretch, and given back at once when something finds no room or the addresses run low (mg_host_reserve_free, from
- * where that is seen: an app's mapping, a library, a buffer of the graphics driver's, the memory lines). What comes and goes
- * cuts up the free stretches of a 32-bit process as it runs, and a big allocation late in it finds none long enough with
- * hundreds of megabytes free (Asphalt 9's 40 MB buffer of Mesa's, 238 MB free in stretches of 16 MB at most, 0.1.0.836):
- * the reserve is a stretch of `mb` megabytes then. False where it could not be had, or is held already.
- * mg_host_reserve_free: true where it was held and is given back now; `why` is said in the log.
+ * Addresses kept in reserve, for when they run short: stretches of addresses reserved as the app starts, each at the top of
+ * the largest free one, and given back one at a time to an allocation that has just found no room, which is then tried again
+ * at once (mg_host_reserve_free_for, from where the allocation is made: an app's mapping, a library's image, an arena of the
+ * Java heap, a buffer of Mesa's core through the function Mesa is given). What comes and goes cuts up the free stretches of a
+ * 32-bit process as it runs, and a big allocation late in it finds none long enough with hundreds of megabytes free (Asphalt
+ * 9's 40 MB buffer of Mesa's, 238 MB free in stretches of 16 MB at most, 0.1.0.836); a reserve given back before such an
+ * allocation asks, when the addresses run low, went to whatever came next (Mesa's 4 MB blocks, 0.1.0.840), so it is given only
+ * to the allocation that needs it.
+ *
+ * mg_host_reserve_want: how many to keep (4 at most) and of what size; mg_host_reserve_refill takes what is missing, each
+ * only from a free stretch three times its size (at the start, and again when such a stretch is free once more), and says so
+ * when it took one again. mg_host_reserve_take: one more of `mb` megabytes, so placed; false where it could not be had.
+ * mg_host_reserve_free_for: one of `bytes` or more given back (the smallest such), true where one was; `why` is said in the
+ * log. An allocation bigger than every reserve gets none, and the reserves taken after it are that size (and 8 MB) at least.
+ * mg_host_reserve_held: the megabytes held in all, and in how many.
  */
+MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
+MG_HOSTAPI u32 mg_host_reserve_refill(void);
 MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
-MG_HOSTAPI bool mg_host_reserve_free(const char *why);
-/* The megabytes of it held now (0 once given back), and where. */
-MG_HOSTAPI u32 mg_host_reserve_held(void **base);
+MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
 /*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared
  * memory, and the private memory, committed and reserved; and the sizes of private allocation that hold the most of it,

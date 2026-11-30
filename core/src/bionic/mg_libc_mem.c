@@ -2155,13 +2155,10 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
         /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
         if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
-        /* (No room: the addresses kept in reserve given back, and the mapping tried once more there, mg_host_reserve_take; not for a
-           probe bigger than they are.) */
-        if (!p && reserve < ((size_t)mg_host_reserve_held(NULL) << 20)) {
-            char why[96];
-            snprintf(why, sizeof(why), "an app's mapping of %u KB found no room", (unsigned)(reserve >> 10));
-            if (mg_host_reserve_free(why)) p = (u8 *)reserve_app(reserve, lasting, !go);
-        }
+        /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
+           for a probe bigger than every reserve.) */
+        if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
+            p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;

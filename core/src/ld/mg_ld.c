@@ -1352,11 +1352,11 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         }
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
         if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
-        /* (No room: the addresses kept in reserve given back, and once more, mg_host_reserve_take.) */
-        if (!lib->map && lib->map_size < ((size_t)mg_host_reserve_held(NULL) << 20)) {
+        /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
+        if (!lib->map && mg_host_reserve_held(NULL)) {
             char why[160];
-            snprintf(why, sizeof(why), "%s found no room for its %u MB", name, (unsigned)(lib->map_size >> 20));
-            if (mg_host_reserve_free(why)) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+            snprintf(why, sizeof(why), "%s, whose image found no room", name);
+            if (mg_host_reserve_free_for(lib->map_size, why)) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
         }
         if (!lib->map) {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, stretch[4] = { 0, 0, 0, 0 };

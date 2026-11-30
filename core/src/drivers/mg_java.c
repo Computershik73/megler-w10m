@@ -2452,12 +2452,14 @@ static void meter_census(void)
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
             size_t used = strlen(mem);
             if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) {
-                const u32 held = mg_host_reserve_held(NULL);
+                u32 reserves = 0;
+                const u32 held = mg_host_reserve_held(&reserves);
                 snprintf(mem + used, sizeof(mem) - used, "; addresses %u MB free (the largest stretch %u), %u reserved, %u committed", (unsigned)free_mb,
                          (unsigned)largest, (unsigned)reserved, (unsigned)committed);
-                /* (Of what is reserved, the addresses kept in reserve: mg_host_reserve_take.) */
+                /* (Of what is reserved, the reserves of addresses kept for an allocation that finds no room: mg_host.h.) */
                 used = strlen(mem);
-                if (held) snprintf(mem + used, sizeof(mem) - used, " (%u MB of it kept in reserve)", (unsigned)held);
+                if (held) snprintf(mem + used, sizeof(mem) - used, " (%u MB of it kept in reserve, %u stretch%s)", (unsigned)held, (unsigned)reserves,
+                                   reserves == 1 ? "" : "es");
             }
         }
         /* And the machine's free memory, by which the collector sizes its budget (mg_dvm_gc.c, memory_pressed). */
@@ -2809,21 +2811,11 @@ static void memory_look(u64 now)
         limit = (u64)(u32)P.test_limit << 20;
     }
     /*
-     * The addresses kept in reserve (mg_host_reserve_take): given back once they run critically low -- under 160 MB free, or
-     * no stretch of 24 MB -- for what comes next, the stretch they were; until then counted as free, as the levels were
-     * before there was a reserve.
+     * The reserves of addresses (mg_host.h): given only to an allocation that found no room, never because the addresses run
+     * low -- one given back so went to whatever came next (Mesa's 4 MB blocks took the 64 MB in two seconds on 0.1.0.840) --
+     * and taken again here once a free stretch three times one's size is there again. They are not counted as free.
      */
-    if (addresses && P.test_free < 0) {
-        const u32 held = mg_host_reserve_held(NULL);
-        if (held && (free_mb < 160 || largest < 24)) {
-            char said[120];
-            snprintf(said, sizeof(said), "the addresses run low: %u MB free, the largest stretch %u MB", (unsigned)free_mb, (unsigned)largest);
-            if (mg_host_reserve_free(said)) mg_host_address_space(&free_mb, &largest, &reserved, &committed);
-        } else if (held) {
-            free_mb += held;
-            if (largest < held) largest = held;
-        }
-    }
+    if (addresses && P.test_free < 0 && mg_host_reserve_refill()) mg_host_address_space(&free_mb, &largest, &reserved, &committed);
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
