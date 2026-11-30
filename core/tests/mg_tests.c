@@ -5151,6 +5151,12 @@ static void test_address_reserve(void)
     CHECK_INT(mg_host_reserve_held(&count), 8 + 24);
     CHECK(mg_host_reserve_free_for((u64)20 << 20, "the test, a bigger one"));
     CHECK_INT(mg_host_reserve_held(&count), 8);
+    /* What Mesa's core calls (FDKMT_RESERVE_FN, fd_kmt.c): 0 for a buffer bigger than the one left, 1 for one it holds. */
+    CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)32 << 20), 0);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    mg_host_reserve_take(8);
+    CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
     CHECK(mg_host_reserve_free_for(0, "the test's end"));
     CHECK(!mg_host_reserve_free_for(0, "the test's end, again"));
     CHECK_INT(mg_host_reserve_held(&count), 0);
