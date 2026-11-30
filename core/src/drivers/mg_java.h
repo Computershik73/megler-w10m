@@ -66,6 +66,11 @@ void mg_java_set_theme(uint32_t accent_argb, bool night);
  */
 int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered);
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb);
+/*
+ * The threads by name, as the census says them ("java: threads by name"): the runtime's by their java.lang.Thread's names,
+ * the app's native threads by the names native code gave them, each run of digits made '#', the most first.
+ */
+bool mg_java_threads_by_name(char *out, size_t cap);
 
 /* mg_java_sqlite.c: megler.Sqlite's native methods, on the SQLite compiled into the core -- or, in a build without it, their refusal. */
 const mg_jhle *mg_java_sqlite_natives(void);

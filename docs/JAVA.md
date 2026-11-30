@@ -7438,6 +7438,16 @@ fonts, the graphics driver's, the locale tables). X's log on 0.1.0.758 had 467
 MB of views at its end and could say only that 294 MB of them were its DEX
 files', those of X itself and of the Google Play services it hosts.
 
+**The threads, by their names.** And a line "java: threads by name" counts the
+threads by name, each run of digits in a name made `#` ("pool-#-thread-#"): the
+runtime's by their `java.lang.Thread`'s names (`mg_dvm_thread_names`), and the
+app's native threads by the names native code gave them (`pthread_setname_np`,
+`prctl`), with how many have none; one that native code attached to the runtime
+is among both. Each thread holds a stack of addresses, 1 MB for most, and World of
+Tanks Blitz ended on 0.1.0.843 with 211 threads the core started and 161 of the
+runtime's, its own, Chromium's (the WebView of its ads) and Google Play services'
+in its process together, and nothing said how many were whose.
+
 **Memory running short is told as Android tells it** (`drivers/mg_java.c`,
 `memory_look`; `megler.AppRunner.memoryShort`). Android's ActivityManager tells
 a process whose memory runs low `onTrimMemory` -- `TRIM_MEMORY_RUNNING_MODERATE`
@@ -7501,6 +7511,55 @@ memory line "(96 MB of it kept in reserve, 2 stretches)", and the address map na
 them. The flag `address-reserve-<MB>` makes each another size (to 512),
 `address-reserves-<N>` another number (to 4), `no-address-reserve` none. `mg_tests`
 takes, gives back and refills them (`test_address_reserve`).
+
+A block of the app's malloc gets one too (`mg_libc_mem.c`, `no_room`). The app's
+malloc is the host's heap's (the segment heap on the phone), and in a 32-bit
+process its malloc giving NULL is a want of addresses: the heap needs a free
+stretch for a segment of its own (1 MB on the phone) or, for a block of more than
+about half a megabyte, one of the block's size, which it maps alone. World of Tanks
+Blitz (0.1.0.843, Mesa) ended so in its hangar after a WebView of its ads came:
+an `operator new` of its C++ refused (`std::terminate`, then the game's own write
+at 0), with both reserves still kept -- they went to mappings, libraries, the Java
+heap and Mesa's buffers, never to malloc. Now malloc, calloc, realloc and memalign
+ask for one when the host's heap gives NULL and ask the heap once more; the first
+eight such blocks are said, with who asked -- the library of the code that called
+malloc, or, where that is C++'s runtime (an `operator new` of `libc++_shared.so`),
+the first library of the app's on the stack above it -- and how the addresses
+stood ("malloc: a block of N KB that libfoo.so (through libc++_shared.so) asked
+for found no room in the host's heap: M MB of addresses free, the largest stretch
+S MB, ...").
+
+A heap never gives the addresses of its segments back: what is freed in them is
+decommitted and stays reserved, the heap's to use again for blocks it keeps there,
+no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks
+of 1 KB to 200 KB and freed them all had 315 MB fewer addresses free after as
+before, 336 MB more reserved; `HeapCompact` and `HeapOptimizeResources` only
+decommit. On 0.1.0.843 the census at 23:47:01 counted 559 allocations of 1 MB
+among "others" (302 before the WebView came, with the app's malloc 98 MB; 270 MB
+then), and the fault's report three seconds later 556 MB reserved, 229 more, and
+1355 committed, 208 fewer, with 20 MB fewer free: some 200 MB of blocks had been
+freed meanwhile, their addresses still the heap's, and the next block that needed
+a stretch of its own found none.
+
+So the census says the heap's part apart: of the private memory reserved and not
+committed, "the heap's N MB (of its M segments of 1 MB ...)" -- the allocations of
+exactly 1 MB no owner the core knows has, which on the phone are the segment
+heap's. And who makes the app's malloc's blocks, and of what sizes, is sampled
+(`made_marked`): whenever a thread has asked for another 256 KB, the block that
+crossed the mark is counted for the library that asked (as the no-room line names
+it) and for its size's class, the segment heap's ways of keeping it -- to 16 KB,
+to 128 KB, to 508 KB in a segment's pages, and larger ones each mapped alone. The
+memory lines say it when 8 MB or more was made since the last ("java: memory: the
+app's malloc: N MB made since the last line (sampled every 256 KB); by who asked:
+libfoo.so through libc++_shared.so P%, ...; by size: to 16 KB P%, ..."), and
+`mg_tests` checks it (`test_malloc_made`). The flag `malloc-map-from-<KB>` (16
+to 4096; off by default, to compare on a phone) makes every block of the app's
+malloc of that size or more a mapping of its own (`mapped_block`), given back
+whole when it is freed, its addresses free again for anyone; what it costs is each
+such block's size rounded up to 64 KB of addresses while it lives, and a system
+call to make it and one to free it (`test_malloc_map_from`). Chromium's WebView never calls malloc
+(`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
+in mappings of its own), so its memory is among the app's mappings, not here.
 
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation

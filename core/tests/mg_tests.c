@@ -5268,6 +5268,21 @@ static void test_free_stretches(void)
         g_census_big = NULL;
         CHECK(mg_host_address_census(&after, NULL) && after.private_mb + 3 <= k.private_mb + 1);
     }
+    {
+        /* And the allocations of exactly 1 MB no one has (the segment heap's segments on the phone), with what of them is reserved. */
+        mg_host_address_kinds before, now;
+        void *mb[4];
+        int i;
+        CHECK(mg_host_address_census(&before, census_whose));
+        for (i = 0; i < 4; i++) mb[i] = mg_mem_reserve(1u << 20);
+        CHECK(mb[0] && mb[1] && mb[2] && mb[3] && mg_mem_commit(mb[0], 65536, MG_PROT_RW));
+        CHECK(mg_host_address_census(&now, census_whose));
+        say("allocations of 1 MB no one has: %u (%u MB of them reserved), %u before", (unsigned)now.others_1mb,
+            (unsigned)now.others_1mb_reserved_mb, (unsigned)before.others_1mb);
+        CHECK(now.others_1mb >= before.others_1mb + 4 && now.others_1mb_reserved_mb + 1 >= before.others_1mb_reserved_mb + 4);
+        for (i = 0; i < 4; i++)
+            if (mb[i]) mg_mem_release(mb[i], 1u << 20);
+    }
 }
 
 /*
@@ -5300,6 +5315,15 @@ static void test_address_reserve(void)
     CHECK_INT(mg_host_reserve_held(&count), 8);
     mg_host_reserve_take(8);
     CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    /* A block of the app's malloc the host's heap found no room for (mg_libc_mem.c, no_room): none for one bigger than the
+       reserve, the reserve for one it holds, and none once there is none. */
+    CHECK(!mg_g_malloc_no_room((size_t)9 << 20));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK(mg_g_malloc_no_room((size_t)1 << 20));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    CHECK(!mg_g_malloc_no_room(4096));
+    mg_host_reserve_take(8);
     CHECK_INT(mg_host_reserve_held(&count), 8);
     CHECK(mg_host_reserve_free_for(0, "the test's end"));
     CHECK(!mg_host_reserve_free_for(0, "the test's end, again"));
@@ -6398,6 +6422,93 @@ static MG_HOSTCB void malloc_leaver_main(void *arg)
     lv->reused = lv->fn->m(16 + 39 * 8) == keep[39];
     lv->fn->f(keep[39]);
     mg_g_malloc_caches(&lv->caches, &lv->cached);
+}
+
+/*
+ * Who made the app's malloc's blocks, and of what sizes (mg_libc_mem.c, made_marked), as the memory lines say it: nothing
+ * said under the least asked for, and nothing counted afresh then; 4 MB in blocks of 64 KB said as made, all of them to
+ * 128 KB, and counted afresh after.
+ */
+static void test_malloc_made(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    void *p[64];
+    char out[800];
+    int i;
+    if (!m || !f) return;
+    mg_g_malloc_made(out, sizeof(out), 0);
+    for (i = 0; i < 64; i++) p[i] = m(65536);
+    CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)64 << 20));
+    for (i = 0; i < 64; i++) f(p[i]);
+    CHECK(mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
+    say("the app's malloc: %s", out);
+    {
+        unsigned made_mb = 0;
+        /* (4 MB and the thread's last quarter of a megabyte; another thread's blocks meanwhile would be more.) */
+        CHECK(sscanf(out, "%u MB made since the last line (sampled every 256 KB)", &made_mb) == 1 && made_mb >= 4 && strstr(out, "by size: to 128 KB"));
+    }
+    CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
+}
+
+/*
+ * The flag malloc-map-from-<KB> (mg_libc_mem.c, mapped_block): a block of that size or more is a mapping of its own -- its
+ * pages zero for calloc, lined up as malloc and memalign line up theirs, grown by realloc into another and shrunk back into
+ * the heap with what it held, its usable size its own -- and its pages are no one's once it is freed.
+ */
+static void test_malloc_map_from(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void *(*c)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("calloc");
+    void *(*r)(void *, size_t) = (void *(*)(void *, size_t))mg_bionic_find("realloc");
+    void *(*al)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("memalign");
+    size_t (*us)(const void *) = (size_t (*)(const void *))mg_bionic_find("malloc_usable_size");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    u8 *a, *b, *z, *d;
+    size_t i, sum = 0;
+    bool committed = true;
+    int prot = 0;
+    if (!m || !c || !r || !al || !us || !f) return;
+    mg_g_malloc_map_from(64 << 10);
+    a = (u8 *)m(100 << 10);
+    CHECK(a && ((mg_addr)a & 63) == 0);
+    if (a) memset(a, 0x5A, 100 << 10);
+    z = (u8 *)c(1, 80 << 10);
+    for (i = 0; z && i < (80u << 10); i++) sum += z[i];
+    CHECK(z && sum == 0);
+    b = (u8 *)al(4096, 128 << 10);
+    CHECK(b && ((mg_addr)b & 4095) == 0 && us(b) >= (128u << 10));
+    a = (u8 *)r(a, 300 << 10);
+    CHECK(a && a[0] == 0x5A && a[(100 << 10) - 1] == 0x5A && us(a) >= (300u << 10));
+    if (a) a[(300 << 10) - 1] = 1;
+    a = (u8 *)r(a, 1000);
+    CHECK(a && a[0] == 0x5A && a[999] == 0x5A);
+    f(a);
+    f(z);
+    f(b);
+    d = (u8 *)m(200 << 10);
+    CHECK(d != NULL);
+    f(d);
+    if (mg_mem_page_state(d, &committed, &prot)) CHECK(!committed);
+    mg_g_malloc_map_from(0);
+}
+
+/*
+ * The threads by name, as the census says them (mg_java_threads_by_name): this thread named "mg-tests-77" by
+ * pthread_setname_np is among the app's native threads as "mg-tests-#". (Not by prctl: its arguments are unsigned long,
+ * 32 bits where the host is 64-bit Windows, and a pointer passed so would be cut.)
+ */
+static void test_threads_by_name(void)
+{
+    void *(*self)(void) = (void *(*)(void))mg_bionic_find("pthread_self");
+    int (*setname)(void *, const char *) = (int (*)(void *, const char *))mg_bionic_find("pthread_setname_np");
+    char out[1300];
+    if (!self || !setname) return;
+    setname(self(), "mg-tests-77");
+    CHECK(mg_java_threads_by_name(out, sizeof(out)));
+    say("threads by name: %s", out);
+    CHECK(strstr(out, "the runtime's ") && strstr(out, " mg-tests-#"));
+    setname(self(), "");
 }
 
 static void test_malloc_threads(void)
@@ -11875,6 +11986,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_network();
     test_libc_odds();
     test_malloc_threads();
+    test_malloc_made();
+    test_malloc_map_from();
+    test_threads_by_name();
     test_appx_manifest();
     test_appx_pri();
     test_arsc(libdir);

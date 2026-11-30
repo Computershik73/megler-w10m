@@ -6731,7 +6731,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
 {
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
-    u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0;
+    u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0, current_reserved = 0, others_1mb_reserved = 0;
     void *base = NULL;
     bool guarded = false, combined = false;
     /* The private allocations by size (64 KB steps), how many of each, and whose. */
@@ -6753,6 +6753,11 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             if (!owner && guarded) owner = "thread stacks";
             /* (Write-combined or uncached, and no owner the core knows: memory a graphics driver maps for the processor, k_combined.) */
             if (!owner && combined) owner = k_combined;
+            /* (One of exactly 1 MB that no one has: the segment heap's segments, where it is the process's heap.) */
+            if (!owner && current == ((u64)1 << 20)) {
+                k->others_1mb++;
+                others_1mb_reserved += current_reserved;
+            }
             for (i = 0; i < nseen && seen[i].kb != kb; i++) {}
             if (i == nseen && nseen < (int)MG_COUNT(seen)) seen[nseen++].kb = kb;
             if (i < nseen) {
@@ -6761,6 +6766,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             }
             base = NULL;
             current = 0;
+            current_reserved = 0;
             guarded = false;
             combined = false;
         }
@@ -6775,6 +6781,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
         if (info.State != MEM_FREE && info.Type == MEM_PRIVATE) {
             base = info.AllocationBase;
             current += info.RegionSize;
+            if (info.State == MEM_RESERVE) current_reserved += info.RegionSize;
             if (info.State == MEM_COMMIT && (info.Protect & PAGE_GUARD)) guarded = true;
             if (((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE))) combined = true;
         }
@@ -6784,6 +6791,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     k->views_mb = (u32)(views >> 20);
     k->private_mb = (u32)(priv >> 20);
     k->private_reserved_mb = (u32)(priv_reserved >> 20);
+    k->others_1mb_reserved_mb = (u32)(others_1mb_reserved >> 20);
     /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL, said as "others"). */
     for (j = 0; j < 4 && nseen; j++) {
         int best = -1;
