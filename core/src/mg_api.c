@@ -145,7 +145,20 @@ bool megler_init(const megler_config *config)
     /* (Where a file still open is put as it is deleted: the app's data's disk, and the shared storage's, mg_path_remove.) */
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
-    return mg_core_init();
+    if (!mg_core_init()) return false;
+    /*
+     * The flag mesa-probe: what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step, on a thread of its
+     * own from the start (host/mg_kmt_probe.c): a GPU that Mesa was never tried on (the Lumia 950 XL's Adreno 430). The
+     * flags mesa-probe-nosubmit and mesa-probe-nomesa leave out the steps that give the GPU work; mesa-sysmem has Mesa's
+     * step render in system memory.
+     */
+    if (mg_flag("mesa-probe")) {
+        unsigned what = (mg_flag("mesa-probe-nosubmit") ? 0u : (unsigned)MG_KMT_PROBE_SUBMIT) |
+                        (mg_flag("mesa-probe-nomesa") ? 0u : (unsigned)MG_KMT_PROBE_MESA) |
+                        (mg_flag("mesa-sysmem") ? (unsigned)MG_KMT_PROBE_SYSMEM : 0u);
+        if (!mg_host_kmt_probe(g_package_dir, g_data_dir, what)) mg_warn("mesa-probe: not started");
+    }
+    return true;
 }
 
 bool megler_webp_size(const void *data, size_t size, int *width, int *height) { return mg_webp_size(data, size, width, height); }

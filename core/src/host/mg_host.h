@@ -949,6 +949,16 @@ MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_a
  */
 MG_HOSTAPI int mg_host_kmt_trace_start(const char *path, char *why, size_t size);
 /*
+ * The flag mesa-probe (mg_api.c): what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step as LV's
+ * README of the core checks a new GPU -- the adapters and their drivers, a device and a virtual context, an allocation of
+ * the core's private data and the driver's own for shared textures, then (MG_KMT_PROBE_SUBMIT) command buffers of NOPs
+ * and of CP_MEM_WRITE, and (MG_KMT_PROBE_MESA) Mesa's own EGL drawing into pbuffers, read back and timed (MG_KMT_PROBE_SYSMEM:
+ * in system memory, not GMEM). On a thread of its own, its lines in the log as "mesa-probe: ..." and in
+ * <data_dir>/mesa-probe.txt (host/mg_kmt_probe.c). False where it did not start (once a process; Windows alone).
+ */
+enum { MG_KMT_PROBE_SUBMIT = 1, MG_KMT_PROBE_MESA = 2, MG_KMT_PROBE_SYSMEM = 4 };
+MG_HOSTAPI bool mg_host_kmt_probe(const char *package_dir, const char *data_dir, unsigned what);
+/*
  * The linker's time stamp of the module an address is in (a PE file's TimeDateStamp), which its build's map says at its top
  * ("Timestamp is ..."): which build a report's module+offset addresses are of. False where there is none (an ELF, POSIX).
  */
