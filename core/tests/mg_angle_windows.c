@@ -2261,6 +2261,138 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* ------------------------------------------------ the flag trace-draws */
+
+/* The core's log while gl3_trace_draws draws: its "gl: draw: " lines, kept (at most eight). */
+static char g_td_lines[8][700];
+static int g_td_count;
+
+static void td_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "gl: draw: ") && g_td_count < 8) mg_strlcpy(g_td_lines[g_td_count++], line, sizeof(g_td_lines[0]));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+static const char *td_line(const char *what)
+{
+    int i;
+    for (i = 0; i < g_td_count; i++)
+        if (strstr(g_td_lines[i], what)) return g_td_lines[i];
+    return NULL;
+}
+
+/*
+ * The flag trace-draws (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a program with a vec4 array and a
+ * sampler drawn once, and the lines its first draw gives: the array's values element by element, and the texture on the
+ * sampler's unit with its levels (three, from 4x4), filters and wraps. glDrawArrays given while the flag is away is ANGLE's.
+ */
+static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_uniform4fv)(i32, i32, const float *);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; uniform vec4 u[2]; uniform sampler2D t; out vec4 o;\n"
+                                  "void main() { o = u[0] + u[1] * texture(t, vec2(0.5)); }";
+    static const float values[8] = { 0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f };
+    static const u8 texels[16 * 4] = { 0 };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_uniform4fv uniform4fv;
+    const char *data = megler_data_dir(), *line;
+    char flags[600], flag[600], want[200];
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL, *wrapped;
+    u32 program = 0, buffer = 0, tex = 0, target = 0, fbo = 0;
+    size_t i;
+    int l;
+    bool all;
+    FILE *f;
+    snprintf(r->scene, sizeof(r->scene), "the flag trace-draws");
+    if (level_9_3) {
+        gl1_say(r, "  (the flag trace-draws is tried in a context of OpenGL ES 3.0: not at 9_3)");
+        return;
+    }
+    if (!data || !*data) {
+        gl1_say(r, "  (no data folder for the flag: not tried)");
+        return;
+    }
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/trace-draws", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    all = create && make_current && destroy_context;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    uniform4fv = (fn_uniform4fv)mg_egl_resolve("glUniform4fv");
+    wrapped = (void *)g.DrawArrays;
+    if (!all || !uniform4fv) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        goto away;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program = sa_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the program did not link");
+    if (!program) goto done;
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.ActiveTexture(0x84C1);
+    g.GenTextures(1, &tex);
+    g.BindTexture(0x0DE1, tex);
+    for (l = 0; l < 3; l++) g.TexImage2D(0x0DE1, l, 0x1908, 4 >> l, 4 >> l, 0, 0x1908, 0x1401, texels);
+    g.TexParameteri(0x0DE1, 0x2801, 0x2703);
+    g.TexParameteri(0x0DE1, 0x2800, 0x2601);
+    g.ActiveTexture(0x84C0);
+    g.UseProgram(program);
+    g.Uniform1i(g.GetUniformLocation(program, "t"), 1);
+    uniform4fv(g.GetUniformLocation(program, "u"), 2, values);
+    g.Viewport(0, 0, 8, 8);
+    g.GenBuffers(1, &buffer);
+    g_td_count = 0;
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    mg_log_set_sink(td_listen, NULL);
+    sa_quad(&g, buffer, -1.0f, 1.0f);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    for (l = 0; l < g_td_count; l++) gl1_say(r, "  %s", g_td_lines[l]);
+    snprintf(want, sizeof(want), "gl: draw: program %u, its draw 1 (glDrawArrays): 2 uniforms", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line for the program's first draw, with its two uniforms");
+    snprintf(want, sizeof(want), "gl: draw: program %u u[] (vec4): (0.25 0.5 0.75 1) (2 3 4 5)", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line with the vec4 array's values, element by element");
+    snprintf(want, sizeof(want), "gl: draw: program %u t (sampler2D) = unit 1: texture #%u, ", (unsigned)program, (unsigned)tex);
+    line = td_line(want);
+    gl1_check(r, line != NULL, "no line with the texture on the sampler's unit");
+    gl1_check(r, line && strstr(line, "min 0x2703 mag 0x2601") != NULL, "the texture's line does not have its filters");
+    gl1_check(r, line && strstr(line, "3 levels from 4x4") != NULL, "the texture's line does not say its three levels from 4x4");
+    gl1_check(r, g.GetError() == 0, "the layer's queries left an error in the app's context");
+done:
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (tex) g.DeleteTextures(1, &tex);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (program) g.DeleteProgram(program);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+away:
+    mg_path_remove(flag, NULL);
+    mg_egl_dump_shaders_again();
+    gl1_check(r, mg_egl_resolve("glDrawArrays") != wrapped, "glDrawArrays given with the flag away is still the traced one");
+}
+
 /* ------------------------------------------------ OpenGL ES 3.2's names */
 
 /* The core's log while gl3_es32_names asks for 3.2's names: its first line of a name given as its extension's, kept. */
@@ -2922,6 +3054,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_out_of_memory(&r, d, ctx, pb, level_9_3);
     gl3_shadow_array(&r, d, ctx, pb, level_9_3);
     gl3_es32_names(&r, d, ctx, pb, level_9_3);
+    gl3_trace_draws(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
