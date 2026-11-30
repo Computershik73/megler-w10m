@@ -496,6 +496,9 @@ or not; `dvm/mg_dvm_interp.c`), at most 1000 and 2000 lines a run; and
 then every two seconds those whose stack changed, the others counted; threads as
 they end, and any that could not be stopped; each thread stopped only while its
 frames are copied; at most 6000 lines; `dvm/mg_dvm_object.c`); and
+`trace-textures` (every texture an app makes -- its storage or first level -- and every one attached to a framebuffer:
+its name, target, formats, size and levels, and how the core gives it to the OpenGL beneath, as asked, packed, held back,
+decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
