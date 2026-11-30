@@ -2,7 +2,8 @@
 
 Mesa's freedreno on Windows 10 Mobile is the work of LV: the
 D3DKMT core and the patches in `src/` are theirs; Megler builds them, with its own patches `megler-0025` to
-`megler-0028`, `megler-0030` and `megler-0031` on top.
+`megler-0028` and `megler-0030` to `megler-0032` on top -- for ARM32 here, and the same for ARM64 in `../mesa-arm64`
+(Windows 10 Mobile's arm64 builds: the Lumia 950 and 950 XL).
 
 OpenGL ES and EGL for the phone's Adreno GPU, beside ANGLE. **Tested only on the Snapdragon 820 (the HP Elite x3's
 Adreno 530) so far; other processors will follow** -- Settings says so where Mesa is chosen. Windows 10 Mobile's
@@ -29,7 +30,7 @@ folder; its head lists the tools and the variables that name them). `src/` is th
 LV, who sent the first build of these DLLs (pull request #34), as its author published it
 (`OpenGLES_Snap820-WP.zip`, 2026-11-21; its patches 0025 to 0035 and the core's changes with them in `mesa.zip`,
 2026-11-25; 0036 to 0063 and the core of 2026-11-29 in `mesa (2).zip`), in its own layout, with Megler's changes
-(`megler-0025` to `megler-0028`, `megler-0030` and `megler-0031`, below):
+(`megler-0025` to `megler-0028` and `megler-0030` to `megler-0032`, below):
 
 - `src/src/fdkmt`: the D3DKMT core, through which Mesa's freedreno does everything it would ask a Linux kernel driver
   for. It finds the first hardware adapter, takes the SoC from the name of its user-mode driver (`qcdx11um8996.dll`:
@@ -94,6 +95,13 @@ LV, who sent the first build of these DLLs (pull request #34), as its author pub
   lost device at once, having said so once (`fdkmt: device lost for good (...)`, whatever its one report before said,
   which Megler reads). Both below, "A lost device, and the Adreno 430"; both in these DLLs (not yet run on an
   Adreno 430).
+  `megler-0032`: an a4xx renders every batch in sysmem unless `FD_D3DKMT_GMEM=1` asks for GMEM (the flag `mesa-gmem`).
+  LV's 0036 made GMEM the default for every GPU for the a5xx, which LV's patches have bin in hardware in every GMEM pass
+  on the Qualcomm KMD (0036, 0057: a GMEM pass without binning hung the GPU at random there); Mesa's a4xx bins only when
+  a pass has more than two bins, so its small passes are GMEM without binning, and the only Adreno 430 that ran Mesa hung
+  on its first submit (below, "A lost device, and the Adreno 430"). Set where the screen learns the GPU, before
+  `ir3_screen_init`. Not tried on an Adreno 430 yet: the flag `mesa-probe` (`docs/ARCHITECTURE.md`) draws with the default
+  and, on another start, with `mesa-gmem`.
   The core says each kind of failure 20 times, then every 1000th with its count. And the core submits each submit's
   command buffers as one: freedreno's growable primary ring comes in pieces, which the core gave the kernel one
   `D3DKMTSubmitCommand` each, and the kernel's scheduler ran the compositor's work between them, in the middle of a GMEM
@@ -104,7 +112,7 @@ LV, who sent the first build of these DLLs (pull request #34), as its author pub
 - Mesa is not here: its tag `mesa-26.2.7` (commit `b69adc2a`), cloned by the script. The project's patches applied as
   their author committed them make exactly its Mesa commit `f15763f75e8f73b50d98de59a7a63007b841e701` (tree `473c97e6`;
   the first 24 its commit of 2026-11-21, `e963b78b`; the first 35 its `87a4da5c` of 2026-11-25), and Megler's on it the
-  tree `f7483c22`, both of which the script checks; the DLLs name that last commit ("Mesa 26.2.7 (git-e36b02364d)":
+  tree `3222f198`, both of which the script checks; the DLLs name that last commit ("Mesa 26.2.7 (git-584dd4ff3e)":
   committed by the script at the patches' own times, the same on every build). Since the 63, as LV's own build does, Mesa
   is built with `NDEBUG` (`-Db_ndebug=true`: no assertions, no GLSL/NIR validation after each pass).
 
@@ -187,16 +195,12 @@ files of their names in the app's `%TEMP%`, `fd_tc_off.on` and the like), Mesa's
 `IR3_SHADER_DEBUG`, `mesa_glthread`, ... (printing a shader as text
 makes a temporary file in `%TEMP%`, Mesa's way on Windows, and removes it).
 
-SHA-256:
+SHA-256 (with `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)"):
 
 ```
-25e6ab315dab7abf7955d889cecb57688fbf99915a8d4a4a1b067435218e9309  libEGL.dll
-dc6ea60bb3105d65a1debc5a8951048672d997045312e2785688ce2440f68153  libGLESv2.dll
-aa1023ff3a2ac1108f82207cd5a81f84d9cd02da1282f8d15c80a174907e0d2b  libgallium_wgl.dll
-```
-bd5242ea684ee2d8587b0eeb414525ffd42ec0b287aa0845ca2ffbbe43dba2a8  libEGL.dll
-7b490f6471566a44432aa186798e203937d1432e1e23b574604521282b1e624c  libGLESv2.dll
-5200418bc2707a38bbd57534a95125031cee6d19b73c325bd5c637a7106e1c42  libgallium_wgl.dll
+bd4988eb2e0003c4bbeefc8c936c3e3e0e6d3522bb2bc89083e5ac0a126c7a82  libEGL.dll
+8b5c99b9a143cbd2c266667150e0af93ce85b98963fddc7356fc0d49a80ac5b3  libGLESv2.dll
+d886e2388d13d57760f14d034786a8d383ab1a2d83d3b6dc9494e336f6715c4b  libgallium_wgl.dll
 ```
 
 Licences: `LICENSES/`, whose `README.md` says which code in the DLLs is under which; the package carries it beside them,
