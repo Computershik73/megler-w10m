@@ -2558,17 +2558,24 @@ static void meter_census(void)
                 mg_dvm_frame_census(&frames_reserved, &frames_committed, &deepest);
                 mg_g_mapped_addresses(&spanned, &mapped_reserved);
                 mg_mmap_hints(&followed, &lined_up, &passed);
-                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved;
-                /* (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.) */
+                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved + ((u64)k.others_1mb_reserved_mb << 20);
+                /*
+                 * (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.
+                 * And the allocations of 1 MB no one else has: the segment heap's segments on the phone, where what the host's
+                 * malloc and the app's freed stays reserved, the heap's alone -- World of Tanks Blitz's 229 MB more reserved in
+                 * its last three seconds on 0.1.0.843, which nothing said whose.)
+                 */
                 mg_info("java: of the private memory reserved and not committed: the frame stacks' %u MB (of the %u MB their segments reserve; "
                         "the deepest thread's frames %u KB now), the app's mappings' %u MB (of the %u MB they span, %u MB of it unmapped by the "
                         "app and kept until the rest goes, %u MB given back a megabyte at a time so far; addresses asked for followed %u times, "
                         "taken for how to line up %u, neither %u), "
-                        "its libraries' %u MB, the rest %u MB (thread stacks, the shell's and the system's DLLs')",
+                        "its libraries' %u MB, the heap's %u MB (of its %u segments of 1 MB, where they are the segment heap's: what the host's "
+                        "malloc and the app's freed there), the rest %u MB (thread stacks, the shell's and the system's DLLs')",
                         (unsigned)((frames_reserved - frames_committed) >> 20), (unsigned)(frames_reserved >> 20), (unsigned)(deepest >> 10),
                         (unsigned)(mapped_reserved >> 20), (unsigned)(spanned >> 20), (unsigned)(mg_mmap_kept_unmapped() >> 20),
                         (unsigned)(mg_mmap_pieces_given() >> 20), (unsigned)followed,
-                        (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20),
+                        (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20), (unsigned)k.others_1mb_reserved_mb,
+                        (unsigned)k.others_1mb,
                         (unsigned)(((u64)k.private_reserved_mb << 20) > known ? (((u64)k.private_reserved_mb << 20) - known) >> 20 : 0));
             }
         }

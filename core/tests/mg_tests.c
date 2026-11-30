@@ -5124,6 +5124,21 @@ static void test_free_stretches(void)
         g_census_big = NULL;
         CHECK(mg_host_address_census(&after, NULL) && after.private_mb + 3 <= k.private_mb + 1);
     }
+    {
+        /* And the allocations of exactly 1 MB no one has (the segment heap's segments on the phone), with what of them is reserved. */
+        mg_host_address_kinds before, now;
+        void *mb[4];
+        int i;
+        CHECK(mg_host_address_census(&before, census_whose));
+        for (i = 0; i < 4; i++) mb[i] = mg_mem_reserve(1u << 20);
+        CHECK(mb[0] && mb[1] && mb[2] && mb[3] && mg_mem_commit(mb[0], 65536, MG_PROT_RW));
+        CHECK(mg_host_address_census(&now, census_whose));
+        say("allocations of 1 MB no one has: %u (%u MB of them reserved), %u before", (unsigned)now.others_1mb,
+            (unsigned)now.others_1mb_reserved_mb, (unsigned)before.others_1mb);
+        CHECK(now.others_1mb >= before.others_1mb + 4 && now.others_1mb_reserved_mb + 1 >= before.others_1mb_reserved_mb + 4);
+        for (i = 0; i < 4; i++)
+            if (mb[i]) mg_mem_release(mb[i], 1u << 20);
+    }
 }
 
 /*
