@@ -562,7 +562,7 @@ static bool relay_lib(const mg_lib *lib)
  * thread's stack above, up to `hi` -- not an unwinding, but it usually names who asked, as a fault's report does. `via`:
  * the runtime the block was asked for through, or NULL. NULL: none found (the platform's own code).
  */
-static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *hi)
+static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *lo, const void *hi)
 {
     volatile mg_addr here = 0;
     const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(caller)), *found;
@@ -570,8 +570,9 @@ static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *hi)
     *via = NULL;
     if (lib && !relay_lib(lib)) return lib;
     *via = lib;
-    if (!hi) return NULL;
     at = MG_ALIGN_DOWN((mg_addr)&here, (mg_addr)sizeof(mg_addr));
+    /* (Only on the thread's own stack: a signal's handler may run on another, of a size of the app's choosing.) */
+    if (!hi || at < (mg_addr)lo || at >= (mg_addr)hi) return NULL;
     end = (mg_addr)hi - at > 8192 ? at + 8192 : (mg_addr)hi;
     for (; at + sizeof(mg_addr) <= end; at += sizeof(mg_addr)) {
         mg_addr word = MG_CODE_ADDR(*(const mg_addr *)at);
@@ -582,18 +583,20 @@ static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *hi)
     return NULL;
 }
 
-/* The top of the calling thread's stack, where a thread of Android code says it (none for one that never ran any). */
-static const void *stack_top(void)
+/* The calling thread's own stack, where a thread of Android code says it (none for one that never ran any). */
+static const mg_gthread *stack_of(void)
 {
     void **tp = (void **)mg_guest_tp_get();
-    const mg_gthread *g = tp ? (const mg_gthread *)tp[1] : NULL;
-    return g ? g->stack_hi : NULL;
+    return tp ? (const mg_gthread *)tp[1] : NULL;
 }
+#define STACK_LO(g) ((g) ? (g)->stack_lo : NULL)
+#define STACK_HI(g) ((g) ? (g)->stack_hi : NULL)
 
 /* Who asked, for a line: "libwotblitz.so (through libc++_shared.so)", "libfoo.so", "the platform's code". */
 static void asker_said(mg_addr caller, char *out, size_t n)
 {
-    const mg_lib *via, *lib = asker(caller, &via, stack_top());
+    const mg_gthread *g = stack_of();
+    const mg_lib *via, *lib = asker(caller, &via, STACK_LO(g), STACK_HI(g));
     if (lib && via) snprintf(out, n, "%s (through %s)", mg_ld_lib_name(lib), mg_ld_lib_name(via));
     else if (lib) snprintf(out, n, "%s", mg_ld_lib_name(lib));
     else if (via) snprintf(out, n, "%s", mg_ld_lib_name(via));
@@ -705,10 +708,11 @@ static mg_lock g_made_lock = MG_LOCK_INIT;
 static MG_NOINLINE void made_marked(size_t n, mg_addr caller)
 {
     const u32 marks = t_made / MADE_SAMPLE;
+    const mg_gthread *g = stack_of();
     const mg_lib *via, *lib;
     int i;
     t_made %= MADE_SAMPLE;
-    lib = asker(caller, &via, stack_top());
+    lib = asker(caller, &via, STACK_LO(g), STACK_HI(g));
     mg_lock_acquire(&g_made_lock);
     g_made_size[n <= 16384 ? 0 : n <= 131072 ? 1 : n <= 520192 ? 2 : n <= ((size_t)4 << 20) ? 3 : 4] += marks;
     if (!lib && !via) {
