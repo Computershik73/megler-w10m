@@ -2836,6 +2836,8 @@ static void memory_look(u64 now)
         else
             mg_info("memory: still short (%s): the app is told onLowMemory again", why[0] ? why : "as measured");
         if (tell) P.told = tell;
+        /* (And at the critical level, for want of addresses, the address map: what holds them before something finds no room.) */
+        if (tell == 15 && addresses) mg_host_address_map("memory running short", false);
         push_event(EV_MEMORY, tell, low ? 1 : 0, 0);
     }
 }

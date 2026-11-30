@@ -1323,7 +1323,15 @@ void mg_egl_mesa_said(const char *line)
 {
     const char *at;
     u32 status = 0;
-    if (!line || g_lost) return;
+    if (!line) return;
+    /*
+     * Mesa's core found no room for a buffer ("fdkmt: alloc FAIL first" and "... retry", with the kernel's status): the address
+     * map, what holds the addresses and what cut them up, at most twice a minute (mg_host_address_map). A buffer of the kernel
+     * driver's is a range of the process's addresses on the phones', and Asphalt 9 ended for want of 40 MB of them in one
+     * stretch with 238 MB free (0.1.0.836), where nothing said what lay between the stretches.
+     */
+    if (strstr(line, "fdkmt: alloc FAIL")) mg_host_address_map("Mesa's core found no room for a buffer", false);
+    if (g_lost) return;
     /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
        core (megler-0031's side) gives the device up. */
     if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
