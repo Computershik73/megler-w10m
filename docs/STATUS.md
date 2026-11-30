@@ -513,7 +513,11 @@ in system memory, `FD_D3DKMT_GMEM=0`: GMEM is Mesa's default since LV's patch 00
 NativeActivity's window read back at each swap, not shown from its pbuffers' shared textures), `mesa-buffer-size` (an
 EGL surface on a view's window the size `ANativeWindow_setBuffersGeometry` asked for, as on ANGLE, not the view's), and
 the shell's `gl-copy-frames` (every OpenGL ES frame copied out of its texture and the copy waited for, none drawn from
-Mesa's as it is); and `raise-buffers-<N>` (a size
+Mesa's as it is), and `mesa-probe` (at the start of the process that has it -- Megler's own is enough -- LV's checks of
+a new GPU step by step: the adapters and the SoC their drivers name, a device and a context, allocations and the
+driver's own private data, command buffers of NOPs and CP_MEM_WRITE, then ANGLE and Mesa drawing the same frames,
+read back and timed; `mesa-probe:` lines in the log and `LocalState\mesa-probe.txt`; `mesa-probe-nosubmit`,
+`mesa-probe-noangle`, `mesa-probe-nomesa` leave steps out; `host/mg_kmt_probe.c`); and `raise-buffers-<N>` (a size
 the app's native code asks its window's buffers for, `ANativeWindow_setBuffersGeometry`, whose longer side is under N
 pixels is raised to N, the same shape, where the window is that large, for an engine that draws at its window's size --
 not Asphalt 9, which told of a Moto G5 Plus asks for 888x499 on the HP Elite x3 and drew that into the corner of the
