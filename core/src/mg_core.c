@@ -762,8 +762,15 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 gt->fault_guard = jb;
             }
         }
-        /* A fork's copy ends here, quietly, as its fault's signal ends it on Linux (bionic/mg_proc.c). */
-        mg_proc_fault_end(f);
+        /*
+         * A fork's copy (bionic/mg_proc.c): a fault in the app's code, which nothing else can take, ends it here, quietly, as
+         * its signal ends it on Linux; one in the system's code is left to the system's own handlers, and the copy's last
+         * chance ends it if none takes it. The shell's report is never made there: the shell is the app's process's.
+         */
+        if (mg_proc_slot() > 0) {
+            if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))) mg_proc_fault_end(f);
+            return false;
+        }
         if (g_crash_hook) {
             g_crash_hook(report);
             /*
@@ -779,7 +786,6 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             }
         }
     }
-    mg_proc_fault_end(f);
     return false;
 }
 

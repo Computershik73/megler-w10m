@@ -650,6 +650,8 @@ static LONG CALLBACK probe_child_exception(EXCEPTION_POINTERS *e)
  * code, before Windows' error reporting sees a crash -- a crash of any process of the app's package ends the whole app
  * (Megler 0.1.0.830 on this PC was suspended and gone a second after a probe copy crashed).
  */
+volatile LONG mg_host_probe_copy;
+
 static LONG WINAPI copy_unhandled(EXCEPTION_POINTERS *e)
 {
     nt.terminate(GetCurrentProcess(), (mg_ntstatus)e->ExceptionRecord->ExceptionCode);
@@ -666,6 +668,8 @@ static void probe_child(void)
     void *mem;
     HANDLE s;
 
+    /* The core's exception handler is the parent's: a probe copy's exceptions are its own (mg_host_win32.c, on_exception). */
+    mg_host_probe_copy = 1;
     SetUnhandledExceptionFilter(copy_unhandled);
     /* The system's views first: put_where's calls read them (GetModuleFileName, the code pages). */
     run_step(step_views, p);
@@ -942,6 +946,7 @@ static int probe_stress(char *out, size_t size, int at)
         if (st == MG_STATUS_PROCESS_CLONED) {
             void *b;
             u64 mended = 0;
+            mg_host_probe_copy = 1;
             SetUnhandledExceptionFilter(copy_unhandled);
             AddVectoredExceptionHandler(1, stress_child_exception);
             clone_views_mend(g_probe.parent, 64u << 20, &mended, NULL, 0);

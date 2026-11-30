@@ -2657,10 +2657,14 @@ static void on_pure_call(void)
     note_callers((mg_addr)(DWORD_PTR)&here, "the pure call");
 }
 
+/* Set in a copy the fork probe makes (mg_host_fork_win32.c): no guest code runs there, and its exceptions are its own. */
+extern volatile LONG mg_host_probe_copy;
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (mg_host_probe_copy) return EXCEPTION_CONTINUE_SEARCH;
 #if !defined(_M_ARM)
     if (er->ExceptionCode == EXCEPTION_MEGLER_RESUME && er->NumberParameters == 1) {
         /* A thread back from an interruption: every register as it was (the integer ones, the control ones, the vector ones). */
