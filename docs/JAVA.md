@@ -8423,6 +8423,35 @@ on a looper thread of its own and takes it back with `next()`.
   object reference" in the module's `m6.ev.a`) as it put a bus route on its
   map (0.1.0.675). The data app's step "bitmap-parcel" writes two so and
   reads them back.
+- The framework's other Parcelables with a null `CREATOR` -- 712 of them in
+  the generated members and stubs (`core/framework/src`, `gen-src` and the
+  overlay), `ResultReceiver`, `ComponentName`, `UserHandle`, `PackageInfo`,
+  `KeyEvent`, `Notification.Action` and `CellInfoLte` among them -- have one
+  (`megler/Parcels.java`), but for the three of Bluetooth's GATT, whose
+  `writeToParcel` writes part of Android's layout. A value class writes Android's layout and reads it
+  back: `ComponentName` (its two names, and the static `writeToParcel` and
+  `readFromParcel` with null as Android writes it), `UserHandle` (its id),
+  `Rect`, `RectF`, `PointF`, `Insets` and `SizeF` (their numbers; they are
+  `Parcelable` now, as Android's are), so their bytes go through `marshall`
+  and `unmarshall`. `ResultReceiver` is Android's: written into a parcel it is
+  a binder made once, and the one read back is not local and sends through
+  that binder to the first one's `onReceiveResult`, on its handler.
+  `AbsSavedState`, `View.BaseSavedState`, `Preference.BaseSavedState` and
+  `TextView.SavedState` read what their `writeToParcel` writes, the state
+  before theirs first. Every other one writes itself into the parcel's table
+  (`Parcel.writeValue`, as `Intent` does) where its `writeToParcel` was an
+  empty stub or missing, and its `CREATOR` (`Parcels.kept`) reads it back
+  from there; a `MotionEvent` writes a copy of itself, the framework
+  recycling its own. Code outside the framework reads them with the
+  `CREATOR`: androidx's credentials library copies the `ResultReceiver` it
+  hands Google Play services' hidden activity
+  (`CredentialProviderBaseController.toIpcFriendlyResultReceiver`), and
+  WhatsApp ended as it offered to make a passkey while Aether Gazer's Google
+  sign-in failed at once ("Failed to launch the selector UI"); Google Play
+  services' binders read a `ComponentName` as an AIDL stub does (a non-zero
+  word, then the `CREATOR`), and Play Store's registration of apps with their
+  `AppImportanceApiService` failed ("GUIL: Failed to register apps",
+  0.1.0.836). The data app's step "framework-creators" reads them back so.
 - `android/view/ViewPropertyAnimator.java`, as Android's in what it tells
   and what it cancels. The properties asked for since a start get a
   `ValueAnimator` of their own; a property asked for again is taken from the

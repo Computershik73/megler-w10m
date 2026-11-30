@@ -465,7 +465,7 @@ public class NotificationManager {
         public static final int CONVERSATION_SENDERS_IMPORTANT = 2;
         public static final int CONVERSATION_SENDERS_NONE = 3;
         public static final int CONVERSATION_SENDERS_UNSET = -1;
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.NotificationManager.Policy.class);
         public static final int PRIORITY_CATEGORY_ALARMS = 32;
         public static final int PRIORITY_CATEGORY_CALLS = 8;
         public static final int PRIORITY_CATEGORY_CONVERSATIONS = 256;
@@ -536,7 +536,7 @@ public class NotificationManager {
         public boolean showLights() { return false; }
         public boolean showPeeking() { return false; }
         public boolean showStatusBarIcons() { return false; }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         Policy() { this((android.os.Parcel) null); }
     }
     // ---- end of generated nested classes

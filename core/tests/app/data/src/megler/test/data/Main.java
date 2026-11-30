@@ -2916,6 +2916,7 @@ public class Main extends Activity {
         secondPass();
         visibleRectTransformed();
         listHeaderViews();
+        frameworkCreators();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -15559,6 +15560,110 @@ public class Main extends Activity {
             } finally {
                 content.removeView(list);
             }
+        });
+    }
+
+    /*
+     * The framework's Parcelables read back through their CREATORs, as code outside the framework reads them: androidx's
+     * credentials library copies a ResultReceiver (CredentialProviderBaseController.toIpcFriendlyResultReceiver: writeToParcel,
+     * then ResultReceiver.CREATOR.createFromParcel), and WhatsApp ended as it offered to make a passkey, the CREATOR null; Google
+     * Play services' binders read a ComponentName as an AIDL stub does (a non-zero word, then ComponentName.CREATOR), and Play
+     * Store's call to their AppImportanceApiService failed so. A value class (ComponentName, UserHandle, Rect, RectF, PointF)
+     * writes Android's layout, which its bytes keep through marshall and unmarshall; another (PackageInfo) comes back as the
+     * object it wrote. The copy of the receiver is not local: its send reaches the first one's onReceiveResult, on its handler.
+     * The line "framework-creators".
+     */
+    private void frameworkCreators() {
+        step("framework-creators", () -> {
+            StringBuilder why = new StringBuilder();
+            final int[] heard = { 0, 0 };
+            final android.os.Bundle[] data = { null };
+            final android.os.HandlerThread thread = new android.os.HandlerThread("framework-creators");
+            thread.start();
+            final boolean[] onThread = { false };
+            final java.util.concurrent.CountDownLatch got = new java.util.concurrent.CountDownLatch(1);
+            android.os.ResultReceiver local = new android.os.ResultReceiver(new android.os.Handler(thread.getLooper())) {
+                @Override protected void onReceiveResult(int code, android.os.Bundle d) {
+                    heard[0]++;
+                    heard[1] = code;
+                    data[0] = d;
+                    onThread[0] = Thread.currentThread() == thread;
+                    got.countDown();
+                }
+            };
+            android.os.Parcel p = android.os.Parcel.obtain();
+            local.writeToParcel(p, 0);
+            p.setDataPosition(0);
+            android.os.ResultReceiver copy = android.os.ResultReceiver.CREATOR.createFromParcel(p);
+            p.recycle();
+            android.os.Bundle sent = new android.os.Bundle();
+            sent.putString("k", "v");
+            if (copy != null) copy.send(7, sent);
+            got.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            thread.quit();
+            boolean receiver = copy != null && copy != local && heard[0] == 1 && heard[1] == 7 && data[0] != null && "v".equals(data[0].getString("k")) && onThread[0];
+            why.append("receiver copy=").append(copy != null).append(" heard=").append(heard[0]).append('/').append(heard[1]);
+
+            android.content.ComponentName cn = new android.content.ComponentName("com.example.a", "com.example.a.Svc");
+            android.os.UserHandle user = android.os.UserHandle.getUserHandleForUid(10100);
+            android.graphics.Rect rect = new android.graphics.Rect(1, 2, 30, 40);
+            android.graphics.RectF rectF = new android.graphics.RectF(0.5f, 1.5f, 2.5f, 3.5f);
+            android.graphics.PointF point = new android.graphics.PointF(4.25f, -1f);
+            android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
+            info.packageName = "com.example.kept";
+            p = android.os.Parcel.obtain();
+            for (android.os.Parcelable o : new android.os.Parcelable[] { cn, user, rect, rectF, point, info }) {
+                p.writeInt(1);
+                o.writeToParcel(p, 0);
+            }
+            android.content.ComponentName.writeToParcel(null, p);
+            p.setDataPosition(0);
+            android.content.ComponentName cn2 = p.readInt() != 0 ? android.content.ComponentName.CREATOR.createFromParcel(p) : null;
+            android.os.UserHandle user2 = p.readInt() != 0 ? android.os.UserHandle.CREATOR.createFromParcel(p) : null;
+            android.graphics.Rect rect2 = p.readInt() != 0 ? android.graphics.Rect.CREATOR.createFromParcel(p) : null;
+            android.graphics.RectF rectF2 = p.readInt() != 0 ? android.graphics.RectF.CREATOR.createFromParcel(p) : null;
+            android.graphics.PointF point2 = p.readInt() != 0 ? android.graphics.PointF.CREATOR.createFromParcel(p) : null;
+            android.content.pm.PackageInfo info2 = p.readInt() != 0 ? android.content.pm.PackageInfo.CREATOR.createFromParcel(p) : null;
+            android.content.ComponentName none = android.content.ComponentName.readFromParcel(p);
+            int left = p.dataAvail();
+            p.recycle();
+            boolean values = cn.equals(cn2) && user.equals(user2) && rect.equals(rect2) && rectF.equals(rectF2) && point.equals(point2)
+                    && info2 != null && "com.example.kept".equals(info2.packageName) && none == null && left == 0;
+            why.append(" values cn=").append(cn2).append(" user=").append(user2).append(" rect=").append(rect2).append(" rectF=").append(rectF2)
+               .append(" point=").append(point2).append(" info=").append(info2 == null ? null : info2.packageName).append(" left=").append(left);
+
+            // The value classes' bytes alone, through marshall and unmarshall into another parcel.
+            p = android.os.Parcel.obtain();
+            cn.writeToParcel(p, 0);
+            rect.writeToParcel(p, 0);
+            byte[] bytes = p.marshall();
+            p.recycle();
+            p = android.os.Parcel.obtain();
+            p.unmarshall(bytes, 0, bytes.length);
+            p.setDataPosition(0);
+            boolean bytesAlone = cn.equals(android.content.ComponentName.CREATOR.createFromParcel(p)) && rect.equals(android.graphics.Rect.CREATOR.createFromParcel(p));
+            p.recycle();
+            why.append(" bytes=").append(bytesAlone);
+
+            // Every framework class here that is Parcelable has a CREATOR, whose arrays are of its class.
+            String[] names = { "android.accounts.Account", "android.app.Notification$Action", "android.app.PendingIntent", "android.content.ClipData",
+                "android.content.ContentValues", "android.content.IntentFilter", "android.content.pm.ActivityInfo", "android.content.pm.ApplicationInfo",
+                "android.content.pm.ResolveInfo", "android.content.pm.ServiceInfo", "android.content.pm.Signature", "android.net.Network",
+                "android.net.NetworkCapabilities", "android.os.PersistableBundle", "android.view.KeyEvent", "android.view.MotionEvent",
+                "android.view.View$BaseSavedState", "android.view.AbsSavedState", "android.view.inputmethod.EditorInfo",
+                "android.telephony.CellInfoLte", "android.net.wifi.WifiNetworkSuggestion", "android.service.notification.StatusBarNotification" };
+            int creators = 0;
+            for (String n : names) {
+                try {
+                    Class<?> k = Class.forName(n);
+                    android.os.Parcelable.Creator<?> c = (android.os.Parcelable.Creator<?>) k.getField("CREATOR").get(null);
+                    if (c != null && c.newArray(1).getClass().getComponentType() == k) creators++;
+                    else why.append(" no CREATOR: ").append(n);
+                } catch (Throwable t) { why.append(' ').append(n).append(": ").append(t); }
+            }
+            why.append(" creators=").append(creators).append('/').append(names.length);
+            detail = why.toString();
+            return receiver && values && bytesAlone && creators == names.length;
         });
     }
 
