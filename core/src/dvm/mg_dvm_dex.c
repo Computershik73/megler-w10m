@@ -720,8 +720,8 @@ static bool dex_ready_here(mg_dvm_dex *d)
         mg_note_once("dvm: DEX files are viewed without their code (in a 32-bit process where it is 1 MB or more; under the flag dex-code-out "
                      "wherever it can be): the addresses of their code are free, and each method's code is copied as its class is linked (the flag "
                      "dex-whole-views views them whole)");
-        mg_dbg("dvm: %s is viewed now, for the first of its classes, without its code: %u KB of its %u KB left out", d->name,
-               (unsigned)((d->hole_hi - d->hole_lo) >> 10), (unsigned)(d->size >> 10));
+        mg_info("dvm: %s is viewed now, for the first of its classes, without its code: %u KB of its %u KB left out", d->name,
+                (unsigned)((d->hole_hi - d->hole_lo) >> 10), (unsigned)(d->size >> 10));
     } else {
         mg_dbg("dvm: %s is viewed now, for the first of its classes", d->name);
     }
