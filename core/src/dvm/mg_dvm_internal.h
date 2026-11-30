@@ -1040,6 +1040,7 @@ static inline int mg_dvm_jit_run(mg_dvm_thread *t, mg_dvm_frame *f, mg_dvm_jit_c
     ctx.regs = regs;
     ctx.slow = &g_dvm.slow;
     ctx.pc = 0;
+    ctx.result.j = 0;
     ctx.t = t;
     ctx.f = f;
     ctx.table = c->table;

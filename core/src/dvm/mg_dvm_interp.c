@@ -1640,7 +1640,10 @@ enum { DVM_THREW, DVM_RETURNED, DVM_SWITCH };
 #define JIT_BACK(at)                                                                 \
     {                                                                                \
         u32 next_;                                                                   \
-        int ran_ = mg_dvm_jit_back(t, f, m, regs, (at), &next_, &result);            \
+        int ran_;                                                                    \
+        /* (The loop's copy of arguments cleared before code that may run long: inv_five.) */ \
+        if (!(at) || m->jit) inv_five[0] = inv_five[1] = inv_five[2] = inv_five[3] = inv_five[4] = 0; \
+        ran_ = mg_dvm_jit_back(t, f, m, regs, (at), &next_, &result);                \
         if (ran_) {                                                                  \
             if (ran_ == 3) goto do_return;                                           \
             pc = next_;                                                              \
@@ -1710,7 +1713,7 @@ static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
     mg_dvm_method *m = f->m, *ref, *target;
     mg_dvm_dex *dex = m->cls->dex;
     const u16 *insns = m->insns;
-    mg_dvm_reg *regs = f->regs, five[5];
+    mg_dvm_reg *regs = f->regs, five[5] = { 0, 0, 0, 0, 0 };
     const mg_dvm_reg *argv;
     u16 w = insns[pc];
     u32 op = w & 0xFF, idx = insns[pc + 1], count;
@@ -1919,7 +1922,7 @@ int mg_dvm_jit_direct(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     const mg_dvm_reg *regs = ctx->regs, *argv;
     const bool range = (desc & DVM_FAST_RANGE) != 0;
     const u32 count = range ? (desc >> 16) & 0xFFu : (desc >> 20) & 0xFu, kind = (desc >> 28) & 3u;
-    mg_dvm_reg five[5];
+    mg_dvm_reg five[5] = { 0, 0, 0, 0, 0 };
     mg_jobj *self = NULL;
     u32 k;
     if (m->hooked || m->stub || g_dvm.slow || t->c_depth >= DVM_MAX_C_DEPTH - 8 || (t->c_stack_low && (mg_addr)&five < t->c_stack_low + 32u * 1024u))
@@ -2017,6 +2020,7 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     callee.regs = nf->regs;
     callee.slow = ctx->slow;
     callee.pc = 0;
+    callee.result.j = 0;
     callee.t = t;
     callee.f = nf;
     callee.table = c->table;

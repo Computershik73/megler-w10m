@@ -23,7 +23,13 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
     int inv_kind = 0;
     u32 inv_idx = 0, inv_count = 0;
     const mg_dvm_reg *inv_argv = NULL;
-    mg_dvm_reg inv_five[5];
+    /*
+     * (Zeroed, here and where the loop hands the thread to compiled code -- JIT_BACK -- after which only compiled code's own
+     * calls follow: the collector reads this frame of the host's stack conservatively, and an earlier call's argument left
+     * here kept its object for as long as the code ran. The gc app's Revenant was never finalized with every method
+     * compiled, its constructor's argument held by the loop that called the compiled collect().)
+     */
+    mg_dvm_reg inv_five[5] = { 0, 0, 0, 0, 0 };
     u16 w;
     /* Instructions executed, given to the thread at each native call and at the way out (mg_dvm_thread_costs). */
     u32 executed = 0;
