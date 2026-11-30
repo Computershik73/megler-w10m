@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <strings.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <time.h>
@@ -2005,7 +2006,210 @@ static int eai_of(int e)
     }
 }
 
-int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs, int *count, char **canonical)
+#ifdef __BIONIC__
+/*
+ * Linux's resolution where this host is a program of bionic's: the arm64 tests' (tools/build-tests.sh arm64 links them with
+ * the NDK's static libc and runs them on Linux under qemu-aarch64). Bionic's getaddrinfo asks Android's netd
+ * (/dev/socket/dnsproxyd) and then its own resolver, whose name servers netd would have given it; Linux has neither, and
+ * every name -- "localhost" too, whose file bionic looks for at /system/etc/hosts -- came back EAI_NODATA (ECONNREFUSED):
+ * the DnsResolver test's "localhost" had no A record under arm64 alone, from its first run. Here a name is looked for as
+ * glibc does: /etc/hosts first, then the name servers of /etc/resolv.conf over UDP, an A and an AAAA question as the family
+ * asks; NXDOMAIN is no such name, an answer without addresses no data, and no server that answered "could not tell".
+ */
+static void linux_add(mg_sockaddr **out, int *got, int *cap, int family, const void *addr)
+{
+    mg_sockaddr a;
+    int i;
+    memset(&a, 0, sizeof(a));
+    a.family = family;
+    memcpy(a.addr, addr, family == MG_AF_INET ? 4 : 16);
+    for (i = 0; i < *got; i++)
+        if ((*out)[i].family == a.family && !memcmp((*out)[i].addr, a.addr, sizeof(a.addr))) return;
+    if (*got == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *out = (mg_sockaddr *)mg_realloc(*out, sizeof(**out) * (size_t)*cap);
+    }
+    (*out)[(*got)++] = a;
+}
+
+/* The name without a dot at its end, for comparing. */
+static void linux_bare_name(const char *name, char *out, size_t size)
+{
+    size_t n;
+    mg_strlcpy(out, name, size);
+    n = strlen(out);
+    if (n > 1 && out[n - 1] == '.') out[n - 1] = 0;
+}
+
+/* /etc/hosts: every address of a line that names `name` (any letters' case), of the family asked; whether any line named it. */
+static bool linux_hosts(const char *name, int family, mg_sockaddr **out, int *got, int *cap, char **canonical)
+{
+    char line[512], want[256];
+    bool named = false;
+    FILE *f = fopen("/etc/hosts", "r");
+    if (!f) return false;
+    linux_bare_name(name, want, sizeof(want));
+    while (fgets(line, sizeof(line), f)) {
+        char *save = NULL, *tok, *hash = strchr(line, '#'), *first = NULL;
+        unsigned char bin[16];
+        int fam;
+        bool match = false;
+        if (hash) *hash = 0;
+        tok = strtok_r(line, " \t\r\n", &save);
+        if (!tok) continue;
+        if (inet_pton(AF_INET, tok, bin) == 1) fam = MG_AF_INET;
+        else if (inet_pton(AF_INET6, tok, bin) == 1) fam = MG_AF_INET6;
+        else continue;
+        while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+            if (!first) first = tok;
+            if (!strcasecmp(tok, want)) match = true;
+        }
+        if (!match) continue;
+        named = true;
+        if (canonical && !*canonical && first) *canonical = mg_strdup(first);
+        if (!family || family == fam) linux_add(out, got, cap, fam, bin);
+    }
+    fclose(f);
+    return named;
+}
+
+/* A question of `type` for `name` as a resolver sends it; its length, 0 for a name with no form on the wire. */
+static int linux_dns_question(const char *name, u16 id, u16 type, u8 *q, int cap)
+{
+    int at = 12;
+    const char *s = name;
+    if (cap < 12 + 255 + 4) return 0;
+    memset(q, 0, 12);
+    q[0] = (u8)(id >> 8);
+    q[1] = (u8)id;
+    q[2] = 0x01;                                  /* recursion desired */
+    q[5] = 1;                                     /* one question */
+    while (*s) {
+        const char *dot = strchr(s, '.');
+        int len = dot ? (int)(dot - s) : (int)strlen(s);
+        if (len < 1 || len > 63 || at + 1 + len > 12 + 254) return 0;
+        q[at++] = (u8)len;
+        memcpy(q + at, s, (size_t)len);
+        at += len;
+        s += len;
+        if (*s == '.') s++;
+    }
+    q[at++] = 0;
+    q[at++] = (u8)(type >> 8);
+    q[at++] = (u8)type;
+    q[at++] = 0;
+    q[at++] = 1;                                  /* IN */
+    return at;
+}
+
+/* Past a name in a message (labels, or a pointer that ends it); -1 when it runs off the end. */
+static int linux_dns_skip_name(const u8 *m, int n, int at)
+{
+    while (at < n) {
+        u8 len = m[at];
+        if (!len) return at + 1;
+        if ((len & 0xC0) == 0xC0) return at + 2 <= n ? at + 2 : -1;
+        at += 1 + len;
+    }
+    return -1;
+}
+
+enum { LINUX_DNS_NONE, LINUX_DNS_FOUND, LINUX_DNS_NODATA, LINUX_DNS_NXDOMAIN };
+
+/* One question to the name servers of /etc/resolv.conf in turn, two tries each, two seconds a try: what the first that answered said. */
+static int linux_dns_ask(const char *name, u16 type, mg_sockaddr **out, int *got, int *cap)
+{
+    char servers[4][48];
+    u8 q[300], m[1500];
+    int nservers = mg_net_dns_servers(servers, 4), qlen, s, i, tries;
+    u16 id = (u16)(mg_time_monotonic_ns() ^ (u64)type);
+    qlen = linux_dns_question(name, id, type, q, (int)sizeof(q));
+    if (!qlen) return LINUX_DNS_NXDOMAIN;
+    for (s = 0; s < nservers; s++) {
+        struct sockaddr_storage ss;
+        socklen_t sl;
+        int fd;
+        memset(&ss, 0, sizeof(ss));
+        if (inet_pton(AF_INET, servers[s], &((struct sockaddr_in *)&ss)->sin_addr) == 1) {
+            ((struct sockaddr_in *)&ss)->sin_family = AF_INET;
+            ((struct sockaddr_in *)&ss)->sin_port = htons(53);
+            sl = sizeof(struct sockaddr_in);
+        } else if (inet_pton(AF_INET6, servers[s], &((struct sockaddr_in6 *)&ss)->sin6_addr) == 1) {
+            ((struct sockaddr_in6 *)&ss)->sin6_family = AF_INET6;
+            ((struct sockaddr_in6 *)&ss)->sin6_port = htons(53);
+            sl = sizeof(struct sockaddr_in6);
+        } else {
+            continue;
+        }
+        fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) continue;
+        for (tries = 0; tries < 2; tries++) {
+            struct pollfd p;
+            int n, at, an, rcode;
+            if (sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&ss, sl) != qlen) break;
+            p.fd = fd;
+            p.events = POLLIN;
+            if (poll(&p, 1, 2000) != 1) continue;
+            n = (int)recv(fd, m, sizeof(m), 0);
+            if (n < 12 || m[0] != q[0] || m[1] != q[1] || !(m[2] & 0x80)) continue;
+            close(fd);
+            rcode = m[3] & 0xF;
+            if (rcode == 3) return LINUX_DNS_NXDOMAIN;
+            if (rcode != 0) return LINUX_DNS_NONE;
+            an = (m[6] << 8) | m[7];
+            at = linux_dns_skip_name(m, n, 12);
+            at = at < 0 ? -1 : at + 4;
+            for (i = 0; i < an && at >= 0 && at <= n; i++) {
+                int rtype, rlen;
+                at = linux_dns_skip_name(m, n, at);
+                if (at < 0 || at + 10 > n) break;
+                rtype = (m[at] << 8) | m[at + 1];
+                rlen = (m[at + 8] << 8) | m[at + 9];
+                at += 10;
+                if (at + rlen > n) break;
+                if (rtype == 1 && rlen == 4) linux_add(out, got, cap, MG_AF_INET, m + at);
+                else if (rtype == 28 && rlen == 16) linux_add(out, got, cap, MG_AF_INET6, m + at);
+                at += rlen;
+            }
+            return *got ? LINUX_DNS_FOUND : LINUX_DNS_NODATA;
+        }
+        close(fd);
+    }
+    return LINUX_DNS_NONE;
+}
+
+static int linux_resolve(const char *name, int family, mg_sockaddr **addrs, int *count, char **canonical)
+{
+    mg_sockaddr *out = NULL;
+    int got = 0, cap = 0, a = LINUX_DNS_NODATA, aaaa = LINUX_DNS_NODATA;
+    char bare[256];
+    if (!linux_hosts(name, family, &out, &got, &cap, canonical)) {
+        linux_bare_name(name, bare, sizeof(bare));
+        if (family != MG_AF_INET) aaaa = linux_dns_ask(bare, 28, &out, &got, &cap);
+        if (family != MG_AF_INET6) a = linux_dns_ask(bare, 1, &out, &got, &cap);
+        if (!got) {
+            free(out);
+            if (a == LINUX_DNS_NXDOMAIN || aaaa == LINUX_DNS_NXDOMAIN) return MG_EAI_NONAME;
+            if (a == LINUX_DNS_NONE && aaaa == LINUX_DNS_NONE) return MG_EAI_AGAIN;
+            return MG_EAI_NODATA;
+        }
+        if (canonical && !*canonical) *canonical = mg_strdup(bare);
+    } else if (!got) {
+        free(out);
+        if (canonical) {
+            free(*canonical);
+            *canonical = NULL;
+        }
+        return MG_EAI_NODATA;
+    }
+    *addrs = out;
+    *count = got;
+    return MG_EAI_OK;
+}
+#endif
+
+/* The host's resolver as the C library has it: getaddrinfo (glibc's, on Linux). */
+static int libc_resolve(const char *name, int family, int flags, mg_sockaddr **addrs, int *count, char **canonical)
 {
     struct addrinfo hints, *res = NULL, *ai;
     mg_sockaddr *out = NULL;
@@ -2044,6 +2248,20 @@ int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs,
     *addrs = out;
     *count = got;
     return MG_EAI_OK;
+}
+
+int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs, int *count, char **canonical)
+{
+    *addrs = NULL;
+    *count = 0;
+    if (canonical) *canonical = NULL;
+#ifdef __BIONIC__
+    (void)flags;
+    (void)libc_resolve;
+    return linux_resolve(name, family, addrs, count, canonical);
+#else
+    return libc_resolve(name, family, flags, addrs, count, canonical);
+#endif
 }
 
 int mg_net_name_of(const mg_sockaddr *a, char *name, size_t size)
