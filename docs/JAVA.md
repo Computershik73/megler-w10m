@@ -7307,7 +7307,12 @@ what was done:
   runtime's frame stacks; the threads' stacks for system calls; and, of what
   none of those is, an allocation with a guard page in it is a thread's
   stack. WhatsApp's log said "1 of 528384 KB" and "599 of 1024 KB", and whose
-  they were took a disassembly and a guess (0.1.0.671).
+  they were took a disassembly and a guess (0.1.0.671). Private memory mapped
+  write-combined or uncached that has no such owner is said apart, on the address
+  map too, as "write-combined (a graphics driver's)": what a graphics driver maps
+  for the processor of its buffers. On Mesa its buffers are most of what holds a
+  game's addresses (Asphalt 9 and World of Tanks Blitz on 0.1.0.841: 493 and 555 MB
+  of them), and the census had them among "others", with the heaps.
 
 **An app's DEX files are views of files where they can be**
 (`mg_dvm_apk.c`), not memory of the process's, which Windows counts against
