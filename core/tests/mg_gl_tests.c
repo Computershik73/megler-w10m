@@ -1794,6 +1794,14 @@ static void listen_trace(int level, const char *line, void *user)
     if (t_log_was) t_log_was(level, line, t_log_was_user);
 }
 
+/* The core's log while test_dump_shaders listens: its "gl: shader " and "gl: program " lines, kept as listen_trace keeps. */
+static void listen_dump(int level, const char *line, void *user)
+{
+    (void)user;
+    if ((strstr(line, "gl: shader ") || strstr(line, "gl: program ")) && t_trace_count < 8) mg_strlcpy(t_trace_lines[t_trace_count++], line, sizeof(t_trace_lines[0]));
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
 /* The first kept trace line with `what` in it, or NULL. */
 static const char *trace_line(const char *what)
 {
@@ -1806,7 +1814,8 @@ static const char *trace_line(const char *what)
 /*
  * The flag trace-textures (mg_gltex.c), through the functions a guest is given on the stand-in: a line for an RGBA4444
  * texture's first level (internal, format, type, size: as the app asked), one for an ASTC level (decoded here, given
- * as RGBA8 on the stand-in, which has no DXT), one for its attachment to a framebuffer; and none with the flag away.
+ * as RGBA8 on the stand-in, which has no DXT), one for its attachment to a framebuffer, one for a comparison set on a
+ * sampler object and one for one set on the texture bound (mg_egl.c), none for its filter; and none with the flag away.
  */
 static void test_trace_textures(void)
 {
@@ -1821,6 +1830,7 @@ static void test_trace_textures(void)
     typedef void (*image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
     typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
     typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*param_fn)(u32, u32, i32);
     display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
     init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
     create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
@@ -1840,10 +1850,12 @@ static void test_trace_textures(void)
     char flags[600], flag[600], want[120];
     u8 texels[4 * 4 * 2], block[16];
     u32 tex[2] = { 0, 0 }, fbo = 0;
+    param_fn tex_param, sampler_param;
     void *d, *ctx;
     int major = 0, minor = 0, i;
     FILE *f;
-    say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes");
+    say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes, and for "
+        "a sampler's parameters and a texture's own");
     CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && image && compressed && gen_fbos && del_fbos && bind_fbo &&
           fbo_texture);
     if (!get_display || !initialize || !create || !make || !destroy_ctx || !gen || !del || !bind || !image || !compressed || !gen_fbos || !del_fbos ||
@@ -1866,6 +1878,13 @@ static void test_trace_textures(void)
     f = fopen(flag, "w");
     if (f) fclose(f);
     mg_gltex_trace_flag_again();
+    mg_egl_dump_shaders_again();
+    tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
+    /* (Sampler objects are the stand-in's in its complete mode alone: there a function that does nothing.) */
+    mg_gl_standin_set_complete(true);
+    sampler_param = (param_fn)mg_egl_resolve("glSamplerParameteri");
+    mg_gl_standin_set_complete(false);
+    CHECK(tex_param && sampler_param);
     t_trace_count = 0;
     mg_log_get_sink(&t_log_was, &t_log_was_user);
     mg_log_set_sink(listen_trace, NULL);
@@ -1878,6 +1897,12 @@ static void test_trace_textures(void)
     bind_fbo(0x8D40, fbo);
     fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex[1], 0);
     bind_fbo(0x8D40, 0);
+    if (sampler_param) sampler_param(5, 0x884C, 0x884E);
+    if (tex_param) {
+        bind(0x0DE1, tex[0]);
+        tex_param(0x0DE1, 0x2801, 0x2601);
+        tex_param(0x0DE1, 0x884C, 0x884E);
+    }
     mg_log_set_sink(t_log_was, t_log_was_user);
     for (i = 0; i < t_trace_count; i++) say("  %s", t_trace_lines[i]);
     snprintf(want, sizeof(want), "glTexImage2D #%u 2D (0xde1) level 0: internal 0x1908, format 0x1908 type 0x8033, 4x4x1: as the app asked", (unsigned)tex[0]);
@@ -1887,21 +1912,119 @@ static void test_trace_textures(void)
     CHECK(line && strstr(line, "ASTC decoded here, given as RGBA8"));
     snprintf(want, sizeof(want), "glFramebufferTexture2D attachment 0x8ce0: #%u 2D level 0 layer 0", (unsigned)tex[1]);
     CHECK(trace_line(want) != NULL);
-    CHECK_HEX(t_trace_count, 3);
+    CHECK(trace_line("glSamplerParameteri sampler 5 COMPARE_MODE (0x884c) 0x884e") != NULL);
+    snprintf(want, sizeof(want), "glTexParameteri #%u (0xde1) COMPARE_MODE (0x884c) 0x884e", (unsigned)tex[0]);
+    CHECK(trace_line(want) != NULL);
+    CHECK_HEX(t_trace_count, 5);
     /* The flag away: nothing said. */
     mg_path_remove(flag, NULL);
     mg_gltex_trace_flag_again();
+    mg_egl_dump_shaders_again();
+    tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
     t_trace_count = 0;
     mg_log_get_sink(&t_log_was, &t_log_was_user);
     mg_log_set_sink(listen_trace, NULL);
     bind(0x0DE1, tex[0]);
     image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x8033, texels);
+    if (tex_param) tex_param(0x0DE1, 0x884C, 0x884E);
     mg_log_set_sink(t_log_was, t_log_was_user);
     CHECK_HEX(t_trace_count, 0);
     del_fbos(1, &fbo);
     del(2, tex);
     make(d, NULL, NULL, NULL);
     destroy_ctx(d, ctx);
+}
+
+/*
+ * The flag dump-shaders (mg_egl.c): through the functions a guest is given on the stand-in, a vertex shader's source
+ * given in two pieces is written whole into the data folder's shaders\<hash>.glsl, and a line says which shader was given
+ * which source, and one which program has it; with the flag away, nothing.
+ */
+static void test_dump_shaders(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef u32 (*create_shader_fn)(u32);
+    typedef void (*source_fn)(u32, i32, const char *const *, const i32 *);
+    typedef u32 (*create_program_fn)(void);
+    typedef void (*attach_fn)(u32, u32);
+    typedef void (*delete_fn)(u32);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    create_shader_fn create_shader = (create_shader_fn)mg_egl_resolve("glCreateShader");
+    create_program_fn create_program = (create_program_fn)mg_egl_resolve("glCreateProgram");
+    delete_fn delete_shader = (delete_fn)mg_egl_resolve("glDeleteShader");
+    delete_fn delete_program = (delete_fn)mg_egl_resolve("glDeleteProgram");
+    source_fn source;
+    attach_fn attach;
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const char *const pieces[2] = { "attribute vec2 p;\n", "void main() { gl_Position = vec4(p, 0.0, 1.0); }  -- not this" };
+    const i32 lengths[2] = { -1, 48 };
+    const char *data = megler_data_dir();
+    char flags[600], flag[600], want[120], path[700];
+    const char *whole = "attribute vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    u32 hash = 2166136261u, shader, program;
+    void *d, *ctx, *got;
+    size_t n, size = 0;
+    int major = 0, minor = 0, i;
+    FILE *f;
+    say("gl: the flag dump-shaders: each shader's source written into the data folder, and which program has which shader");
+    CHECK(get_display && initialize && create && make && destroy_ctx && create_shader && create_program && delete_shader && delete_program);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !create_shader || !create_program || !delete_shader || !delete_program) return;
+    if (!data || !*data) {
+        say("  (no data folder for the flag: not tried)");
+        return;
+    }
+    for (n = 0; whole[n]; n++) hash = (hash ^ (u8)whole[n]) * 16777619u;
+    snprintf(path, sizeof(path), "%s/shaders/%08x.glsl", data, (unsigned)hash);
+    mg_path_remove(path, NULL);
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/dump-shaders", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    source = (source_fn)mg_egl_resolve("glShaderSource");
+    attach = (attach_fn)mg_egl_resolve("glAttachShader");
+    CHECK(source && attach);
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx || !source || !attach) goto done;
+    t_trace_count = 0;
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    mg_log_set_sink(listen_dump, NULL);
+    shader = create_shader(0x8B31);
+    source(shader, 2, pieces, lengths);
+    program = create_program();
+    attach(program, shader);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    for (i = 0; i < t_trace_count; i++) say("  %s", t_trace_lines[i]);
+    snprintf(want, sizeof(want), "gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl", (unsigned)shader, (unsigned)hash,
+             (unsigned)strlen(whole), (unsigned)hash);
+    CHECK(trace_line(want) != NULL);
+    snprintf(want, sizeof(want), "gl: program %u has shader %u", (unsigned)program, (unsigned)shader);
+    CHECK(trace_line(want) != NULL);
+    got = mg_file_read_all(path, &size);
+    CHECK(got && size == strlen(whole) && !memcmp(got, whole, size));
+    free(got);
+    delete_shader(shader);
+    delete_program(program);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+done:
+    mg_path_remove(flag, NULL);
+    mg_egl_dump_shaders_again();
+    /* The flag away: glShaderSource as it is again. */
+    source = (source_fn)mg_egl_resolve("glShaderSource");
+    CHECK(source != NULL);
 }
 
 /*
@@ -3353,6 +3476,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_astc_textures();
     test_etc1_textures();
     test_trace_textures();
+    test_dump_shaders();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();

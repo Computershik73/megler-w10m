@@ -2263,6 +2263,14 @@ back:
 
 /* ------------------------------------------------ OpenGL ES 3.2's names */
 
+/* The core's log while gl3_es32_names asks for 3.2's names: its first line of a name given as its extension's, kept. */
+static void es32_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (!g_oom_line[0] && strstr(line, "egl: OpenGL ES 3.2's ")) mg_strlcpy(g_oom_line, line, sizeof(g_oom_line));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
 /*
  * OpenGL ES 3.2's functions under their own names in a context of OpenGL ES 3.0, through the functions an app's native code
  * is given (mg_egl_resolve), as World of Tanks Blitz's loader asks for them: glDrawElementsBaseVertex,
@@ -2291,22 +2299,35 @@ static void gl3_es32_names(gl1_run *r, void *d, void *scenes_ctx, void *scenes_p
     fn_create create = (fn_create)mg_egl_host("eglCreateContext");
     fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
     fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
-    fn_base base = (fn_base)mg_egl_resolve("glDrawElementsBaseVertex");
-    fn_range_base range_base = (fn_range_base)mg_egl_resolve("glDrawRangeElementsBaseVertex");
-    fn_instanced_base instanced_base = (fn_instanced_base)mg_egl_resolve("glDrawElementsInstancedBaseVertex");
-    fn_status status = (fn_status)mg_egl_resolve("glGetGraphicsResetStatus");
+    fn_base base;
+    fn_range_base range_base;
+    fn_instanced_base instanced_base;
+    fn_status status;
     sa_gl g;
     void **slots = (void **)&g, *ctx = NULL;
     u32 program = 0, vb = 0, ib = 0, target = 0, fbo = 0, e, reset;
     size_t i;
     int k;
     char what[300];
-    bool all = create && make_current && destroy_context && base && range_base && instanced_base && status;
+    bool all;
     snprintf(r->scene, sizeof(r->scene), "OpenGL ES 3.2's names");
     if (level_9_3) {
         gl1_say(r, "  (OpenGL ES 3.2's names in a context of 3.0: not at 9_3)");
         return;
     }
+    /* Asked for as an app asks, the log listened to: a line for each name given as its extension's. */
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    g_oom_line[0] = 0;
+    mg_log_set_sink(es32_listen, NULL);
+    base = (fn_base)mg_egl_resolve("glDrawElementsBaseVertex");
+    range_base = (fn_range_base)mg_egl_resolve("glDrawRangeElementsBaseVertex");
+    instanced_base = (fn_instanced_base)mg_egl_resolve("glDrawElementsInstancedBaseVertex");
+    status = (fn_status)mg_egl_resolve("glGetGraphicsResetStatus");
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    gl1_say(r, "  the log: %s", g_oom_line[0] ? g_oom_line : "(nothing said)");
+    gl1_check(r, strstr(g_oom_line, "egl: OpenGL ES 3.2's glDrawElementsBaseVertex is given as glDrawElementsBaseVertexEXT") != NULL,
+              "the log did not say that glDrawElementsBaseVertex was given as glDrawElementsBaseVertexEXT");
+    all = create && make_current && destroy_context && base && range_base && instanced_base && status;
     memset(&g, 0, sizeof(g));
     for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
         if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;

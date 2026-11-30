@@ -5299,11 +5299,148 @@ static const struct {
 /* The name an app's call of `name` goes to ANGLE under: its extension's, where it is one of 3.2's and ANGLE has that. */
 const char *mg_egl_as_angle_has_it(const char *name)
 {
+    static volatile i32 said[MG_COUNT(k_es32_aliases)];
     size_t i;
     if (mg_egl_is_mesa()) return name;
-    for (i = 0; i < MG_COUNT(k_es32_aliases); i++)
-        if (!strcmp(k_es32_aliases[i].core, name)) return angle(k_es32_aliases[i].alias) ? k_es32_aliases[i].alias : name;
+    for (i = 0; i < MG_COUNT(k_es32_aliases); i++) {
+        if (strcmp(k_es32_aliases[i].core, name)) continue;
+        if (!angle(k_es32_aliases[i].alias)) return name;
+        /* Said once a name: whether an app asks for 3.2's names at all is in the log. */
+        if (!mg_atomic_xchg(&said[i], 1))
+            mg_info("egl: OpenGL ES 3.2's %s is given as %s (ANGLE refuses 3.2's own names in a context below 3.2)", name, k_es32_aliases[i].alias);
+        return k_es32_aliases[i].alias;
+    }
     return name;
+}
+
+/*
+ * The flag dump-shaders: every shader's source an app gives (glShaderSource) written once into the data folder's
+ * shaders\<FNV-1a hash>.glsl, and a line for each source given and each shader attached to a program, at most 4000 --
+ * what a game draws with, to draw it again elsewhere (World of Tanks Blitz's landscape, black on the HP Elite x3's ANGLE).
+ */
+typedef void (*fn_shader_source)(u32, i32, const char *const *, const i32 *);
+typedef void (*fn_attach_shader)(u32, u32);
+static fn_shader_source h_shader_source;
+static fn_attach_shader h_attach_shader;
+static int g_dump_shaders = -1;
+static volatile i32 g_dump_lines;
+/* (The flag trace-textures' lines of parameters, below: read again with dump-shaders.) */
+static int g_trace_params = -1;
+static volatile i32 g_param_lines;
+
+void mg_egl_dump_shaders_again(void)
+{
+    g_dump_shaders = -1;
+    g_dump_lines = 0;
+    g_trace_params = -1;
+    g_param_lines = 0;
+}
+
+/*
+ * And with the flag trace-textures (beside mg_gltex.c's lines of the textures made): every parameter an app sets on a
+ * sampler object (glSamplerParameteri), and those of a texture's that change how it reads -- its comparison, swizzle,
+ * levels and level of detail (glTexParameteri) -- with the texture bound or the sampler, at most 3000 lines. A sampler a
+ * game shares between its textures may carry a comparison, which OpenGL ES applies to depth textures alone and ANGLE
+ * gives Direct3D's sampler whatever the texture.
+ */
+typedef void (*fn_param_i)(u32, u32, i32);
+static fn_param_i h_tex_parameteri, h_sampler_parameteri;
+
+static bool trace_params_wanted(void)
+{
+    if (g_trace_params < 0) g_trace_params = mg_flag("trace-textures") ? 1 : 0;
+    return g_trace_params > 0;
+}
+
+static const char *param_name(u32 pname)
+{
+    switch (pname) {
+    case 0x2800: return "MAG_FILTER";
+    case 0x2801: return "MIN_FILTER";
+    case 0x2802: return "WRAP_S";
+    case 0x2803: return "WRAP_T";
+    case 0x8072: return "WRAP_R";
+    case 0x813A: return "MIN_LOD";
+    case 0x813B: return "MAX_LOD";
+    case 0x813C: return "BASE_LEVEL";
+    case 0x813D: return "MAX_LEVEL";
+    case 0x884C: return "COMPARE_MODE";
+    case 0x884D: return "COMPARE_FUNC";
+    case 0x84FE: return "MAX_ANISOTROPY";
+    case 0x8E42: return "SWIZZLE_R";
+    case 0x8E43: return "SWIZZLE_G";
+    case 0x8E44: return "SWIZZLE_B";
+    case 0x8E45: return "SWIZZLE_A";
+    case 0x90EA: return "DEPTH_STENCIL_TEXTURE_MODE";
+    case 0x8A48: return "SRGB_DECODE";
+    default: return NULL;
+    }
+}
+
+static void w_sampler_parameteri(u32 sampler, u32 pname, i32 value)
+{
+    const char *what = param_name(pname);
+    h_sampler_parameteri(sampler, pname, value);
+    if (mg_atomic_add(&g_param_lines, 1) < 3000)
+        mg_info("textures: trace: glSamplerParameteri sampler %u %s (0x%x) 0x%x", (unsigned)sampler, what ? what : "?", (unsigned)pname, (unsigned)value);
+}
+
+static void w_tex_parameteri(u32 target, u32 pname, i32 value)
+{
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    i32 bound = 0;
+    h_tex_parameteri(target, pname, value);
+    /* (The common ones -- filters, wraps -- left out: a texture's own reading is what is looked for.) */
+    if (pname <= 0x2803 || pname == 0x8072 || pname == 0x84FE) return;
+    if (get) get(target == 0x8C1A ? 0x8C1D : target == 0x8513 ? 0x8514 : target == 0x806F ? 0x806A : 0x8069, &bound);
+    if (mg_atomic_add(&g_param_lines, 1) < 3000)
+        mg_info("textures: trace: glTexParameteri #%d (0x%x) %s (0x%x) 0x%x", (int)bound, (unsigned)target, param_name(pname) ? param_name(pname) : "?",
+                (unsigned)pname, (unsigned)value);
+}
+
+static bool dump_shaders_wanted(void)
+{
+    if (g_dump_shaders < 0) g_dump_shaders = mg_flag("dump-shaders") ? 1 : 0;
+    return g_dump_shaders > 0;
+}
+
+static void w_shader_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    size_t total = 0, at = 0, n;
+    u32 hash = 2166136261u;
+    char *all, *dir, *path;
+    mg_stat st;
+    i32 i;
+    h_shader_source(shader, count, strings, lengths);
+    if (count <= 0 || !strings) return;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    for (n = 0; n < at; n++) hash = (hash ^ (u8)all[n]) * 16777619u;
+    dir = mg_sprintf("%s/shaders", megler_data_dir());
+    path = mg_sprintf("%s/shaders/%08x.glsl", megler_data_dir(), (unsigned)hash);
+    if (dir && path) {
+        mg_path_mkdirs(dir);
+        if (!mg_path_stat(path, &st, NULL)) mg_file_write_all(path, all, at);
+    }
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl", (unsigned)shader, (unsigned)hash, (unsigned)at, (unsigned)hash);
+    free(dir);
+    free(path);
+    free(all);
+}
+
+static void w_attach_shader(u32 program, u32 shader)
+{
+    h_attach_shader(program, shader);
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: program %u has shader %u", (unsigned)program, (unsigned)shader);
 }
 
 static void *resolve(const char *name)
@@ -5318,6 +5455,22 @@ static void *resolve(const char *name)
         return angle(name);
     }
     name = mg_egl_as_angle_has_it(name);
+    if (trace_params_wanted() && !strcmp(name, "glSamplerParameteri")) {
+        if (!h_sampler_parameteri) h_sampler_parameteri = (fn_param_i)angle(name);
+        return h_sampler_parameteri ? (void *)w_sampler_parameteri : NULL;
+    }
+    if (trace_params_wanted() && !strcmp(name, "glTexParameteri")) {
+        if (!h_tex_parameteri) h_tex_parameteri = (fn_param_i)angle(name);
+        return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
+    }
+    if (dump_shaders_wanted() && !strcmp(name, "glShaderSource")) {
+        if (!h_shader_source) h_shader_source = (fn_shader_source)angle(name);
+        return h_shader_source ? (void *)w_shader_source : NULL;
+    }
+    if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
+        if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
+        return h_attach_shader ? (void *)w_attach_shader : NULL;
+    }
     if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
         return h_compile_shader ? (void *)w_compile_shader : NULL;
@@ -5723,6 +5876,10 @@ typedef struct dc_gl {
     void (*ReadPixels)(i32, i32, i32, i32, u32, u32, void *);
     void (*PixelStorei)(u32, i32);
     u32 (*GetError)(void);
+    void (*GenSamplers)(i32, u32 *);
+    void (*DeleteSamplers)(i32, const u32 *);
+    void (*BindSampler)(u32, u32);
+    void (*SamplerParameteri)(u32, u32, i32);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -5733,6 +5890,7 @@ static const char *const k_dc_names[] = {
     "glGetProgramiv", "glUseProgram", "glDeleteProgram", "glDeleteShader", "glGetUniformLocation", "glUniform1f", "glUniform1i",
     "glActiveTexture", "glGenBuffers", "glDeleteBuffers", "glBindBuffer", "glBufferData", "glVertexAttribPointer",
     "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
+    "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -5895,6 +6053,61 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
                  (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3]);
         say(user, text);
         g.DeleteTextures(1, &tex);
+    }
+
+    /*
+     * A colour texture sampled through sampler2D with a comparison set (GL_TEXTURE_COMPARE_MODE GL_COMPARE_REF_TO_TEXTURE,
+     * GL_LEQUAL): on the texture itself, then on a sampler object bound to its unit, as a game's shared sampler states
+     * may carry one. OpenGL ES applies a comparison to depth textures alone: a colour texture reads its texels all the same.
+     * ANGLE over Direct3D 11 gives the comparison to Direct3D's sampler whatever the texture is, and a driver may read a
+     * colour texture through a comparison sampler as nothing.
+     */
+    for (k = 0; k < 2; k++) {
+        u8 px[16];
+        u32 got[4], sampler = 0;
+        bool bad = false;
+        memset(px, 7, sizeof(px));
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        g.TexImage2D(0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, k_rgba8);
+        g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+        g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+        if (k == 0) {
+            g.TexParameteri(0x0DE1, 0x884C, 0x884E);
+            g.TexParameteri(0x0DE1, 0x884D, 0x0203);
+        } else {
+            g.GenSamplers(1, &sampler);
+            g.SamplerParameteri(sampler, 0x2801, 0x2600);
+            g.SamplerParameteri(sampler, 0x2800, 0x2600);
+            g.SamplerParameteri(sampler, 0x884C, 0x884E);
+            g.SamplerParameteri(sampler, 0x884D, 0x0203);
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.Viewport(0, 0, 2, 2);
+        g.UseProgram(texel_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        if (sampler) g.BindSampler(0, sampler);
+        g.Uniform1i(g.GetUniformLocation(texel_program, "t"), 0);
+        dc_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(0, 0, 2, 2, 0x1908, 0x1401, px);
+        if (sampler) {
+            g.BindSampler(0, 0);
+            g.DeleteSamplers(1, &sampler);
+        }
+        for (n = 0; n < 4; n++) {
+            got[n] = (u32)px[n * 4] << 24 | (u32)px[n * 4 + 1] << 16 | (u32)px[n * 4 + 2] << 8 | px[n * 4 + 3];
+            if (memcmp(px + n * 4, k_rgba8 + n * 4, 4)) bad = true;
+        }
+        if (g.GetError()) bad = true;
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-sample-compare-%s: %s (an RGBA8 texture with a comparison set%s, read back %08x %08x %08x %08x)",
+                 k ? "sampler" : "texture", bad ? "WRONG" : "right", k ? " on its sampler object" : "", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2],
+                 (unsigned)got[3]);
+        say(user, text);
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
     }
 
     /*
