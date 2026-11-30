@@ -606,10 +606,13 @@ static void listen_lost(int level, const char *line, void *user)
  * the game went on drawing into it at 55 frames a second, 100 MB more every 10 s, until the process had no addresses left;
  * Mesa told it nothing. Here the lines Mesa wrote then are given as its standard error gives them: a refused submit of a
  * device still active is no loss, nor are Mesa's own refused submits below three; the core's "device lost" line of a hung
- * device is, said once. From then on the thread's next call lets its context go (the clear draws nothing), the app is told
- * GL_UNKNOWN_CONTEXT_RESET, GL_CONTEXT_LOST once, EGL_CONTEXT_LOST at eglSwapBuffers and eglMakeCurrent -- the Java natives
- * too, through EGLNative.error -- a new context is refused (EGL_BAD_ALLOC), and the app is ended a while later (no app runs
- * here: it is said). Without the change the clear draws and every call goes on as before.
+ * device is, said once. From then on a call that goes to Mesa straight -- as on Mesa every call but those Megler answers
+ * itself does, through no thunk -- still reaches it (a clear draws), until the thread's next glGetError, which lets its
+ * context go and says GL_CONTEXT_LOST once (the next clear draws nothing, no context is current); the app is told
+ * GL_UNKNOWN_CONTEXT_RESET, EGL_CONTEXT_LOST at eglSwapBuffers and eglMakeCurrent -- the Java natives too, through
+ * EGLNative.error -- a new context is refused (EGL_BAD_ALLOC), and the app is ended a while later (no app runs here: it is
+ * said). The same with the thunks or without them (the arm suite's build has them, the win suite's has none). Without the
+ * change both clears draw, the context stays current and every call goes on as before.
  */
 static void test_device_lost(void)
 {
@@ -637,8 +640,8 @@ static void test_device_lost(void)
     };
     const char *eio = "MESA: error: flush_submit_list:73: fd_kmt_submit failed: -5 (nr_cmds=1 nr_bos=6)";
     const u64 grace_was = mg_egl_lost_grace_ns;
-    mg_gl_standin_stats before, drawn, after;
-    void *d, *ctx, *pb, *cur = (void *)1, *fresh = (void *)1;
+    mg_gl_standin_stats before, drawn, raw, after;
+    void *d, *ctx, *pb, *cur_before = NULL, *cur = (void *)1, *fresh = (void *)1;
     i64 jctx, jsurf, jfresh = 1;
     u32 lost[7], status[2], gl_errors[2];
     int e_swap = 0, e_make = 0, e_create = 0, je[4] = { 0, 0, 0, 0 }, tries;
@@ -674,11 +677,14 @@ static void test_device_lost(void)
     mg_egl_mesa_said("fdkmt: device lost (0xc01e0200): execution state 3 (GetDeviceState 0x00000000)");
     lost[1] = mg_egl_lost();
     clear(0x4000);
+    mg_gl_standin_stats_get(&raw);
+    cur_before = current();
+    gl_errors[0] = gl_error();
+    gl_errors[1] = gl_error();
+    clear(0x4000);
     mg_gl_standin_stats_get(&after);
     cur = current();
     status[1] = reset();
-    gl_errors[0] = gl_error();
-    gl_errors[1] = gl_error();
     swapped = swap(d, pb);
     e_swap = egl_error();
     made = make(d, pb, pb, ctx);
@@ -723,9 +729,9 @@ static void test_device_lost(void)
         "and 0x%x where the core said the device was active and then lost for good; reset 0x%x, then 0x%x", (unsigned)lost[0],
         (unsigned)lost[1], (unsigned)lost[2], (unsigned)lost[3], (unsigned)lost[4], (unsigned)lost[5], (unsigned)lost[6],
         (unsigned)status[0], (unsigned)status[1]);
-    say("  clears (and dropped) %d -> %d -> %d; current %p; glGetError 0x%x 0x%x; swap %u (0x%x), make %u (0x%x), create %p "
+    say("  clears (and dropped) %d -> %d -> %d (current %p) -> %d; current %p; glGetError 0x%x 0x%x; swap %u (0x%x), make %u (0x%x), create %p "
         "(0x%x), release %u", (int)(before.clears + before.dropped), (int)(drawn.clears + drawn.dropped),
-        (int)(after.clears + after.dropped), cur, (unsigned)gl_errors[0], (unsigned)gl_errors[1], swapped, (unsigned)e_swap, made,
+        (int)(raw.clears + raw.dropped), cur_before, (int)(after.clears + after.dropped), cur, (unsigned)gl_errors[0], (unsigned)gl_errors[1], swapped, (unsigned)e_swap, made,
         (unsigned)e_make, fresh, (unsigned)e_create, released);
     say("  Java: swap %d 0x%x 0x%x, make %d 0x%x, create %lld 0x%x; said %d, counts %d, let go %d, ended %d", (int)jswapped,
         (unsigned)je[0], (unsigned)je[1], (int)jmade, (unsigned)je[2], (long long)jfresh, (unsigned)je[3], t_lost_said,
@@ -739,7 +745,8 @@ static void test_device_lost(void)
     CHECK_HEX(lost[1], 0xC01E0200u);
     CHECK(t_lost_said == 1);
     CHECK(strstr(t_lost_line, "(a submit of Mesa's refused: 0xc01e0200, the device hung)") != NULL && strstr(t_lost_line, "memory:") != NULL);
-    CHECK(after.clears + after.dropped == drawn.clears + drawn.dropped && cur == NULL && t_lost_taken >= 1);
+    CHECK(raw.clears + raw.dropped == drawn.clears + drawn.dropped + 1 && cur_before == ctx);
+    CHECK(after.clears + after.dropped == raw.clears + raw.dropped && cur == NULL && t_lost_taken >= 1);
     CHECK_HEX(status[1], 0x8255);
     CHECK_HEX(gl_errors[0], 0x0507);
     CHECK_HEX(gl_errors[1], 0);

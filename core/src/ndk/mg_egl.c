@@ -1231,8 +1231,12 @@ static void refused_state(EGLint e)
  * the device gone, or -- the core saying neither -- Mesa's own "fd_kmt_submit failed: -5" three times. From then on the app's
  * contexts are lost, as Android's are after a reset of the graphics processor: eglSwapBuffers and eglMakeCurrent of a
  * context say EGL_CONTEXT_LOST, glGetGraphicsResetStatus GL_UNKNOWN_CONTEXT_RESET, and a thread's context is let go of at
- * its next call of EGL's or OpenGL ES's (turn_begin), so that its calls go nowhere -- Mesa's functions with no context do
- * nothing -- and nothing more is submitted; glGetError says GL_CONTEXT_LOST once to such a thread. A new context would draw
+ * its next eglSwapBuffers, eglMakeCurrent, glGetError or glGetGraphicsResetStatus (mg_egl_lost_take_current), so that its
+ * calls go nowhere from then on -- Mesa's functions with no context do nothing -- and nothing more is submitted; glGetError
+ * says GL_CONTEXT_LOST once to such a thread. Those are the calls the app makes through Megler's own code on Mesa: its other
+ * calls may go to Mesa straight -- the thunks (turns, below) are left out by the flag no-gl-turns, in a build without guest
+ * code, and on Mesa itself as LV has it (lv-1130, cbea0b5e) -- so a frame's draws until its swap still reach Mesa, and are
+ * refused there. A new context would draw
  * into the same device (Mesa has no other to make: its screen is the process's), so it is refused (EGL_BAD_ALLOC), and the
  * app, which cannot draw again, is ended mg_egl_lost_grace_ns later with the reason, unless it has ended itself (a
  * GLSurfaceView's thread throws as Android's does when its context cannot be made again: mg_java_gl.c).
@@ -1302,8 +1306,8 @@ static void lost_found(u32 status, int state, const char *how)
     state_text(text, sizeof(text));
     mg_warn("egl: Mesa's graphics device is lost (%s): nothing it submits runs, and what a refused submit used is never free again. "
             "The app's contexts are lost, as on Android after a GPU reset: EGL_CONTEXT_LOST at the next eglSwapBuffers or eglMakeCurrent, "
-            "GL_UNKNOWN_CONTEXT_RESET from glGetGraphicsResetStatus; a thread's context is let go of at its next call, a new one is "
-            "refused (Mesa has no other device in this process), and the app is ended in %.0f s unless it ends itself; %s", g_lost_why,
+            "GL_UNKNOWN_CONTEXT_RESET from glGetGraphicsResetStatus; a thread's context is let go of at its next swap or glGetError, "
+            "a new one is refused (Mesa has no other device in this process), and the app is ended in %.0f s unless it ends itself; %s", g_lost_why,
             (double)mg_egl_lost_grace_ns / 1e9, text);
     {
         mg_thread *t = mg_thread_start(lost_end_main, (void *)(mg_addr)g_lost_gen, 256 * 1024, "graphics-lost");
@@ -1398,11 +1402,21 @@ static u32 reset_said(u32 status)
     }
     return status;
 }
-/* (With Mesa's device lost a reset is said where Mesa says none: its d3dkmt backend counts no faults. "a lost device", above.) */
-static u32 reset_or_lost(u32 status) { return !status && g_lost ? 0x8255u : status; }
-static u32 w_reset_status0(void) { return reset_said(reset_or_lost(h_reset_status[0]())); }
-static u32 w_reset_status1(void) { return reset_said(reset_or_lost(h_reset_status[1]())); }
-static u32 w_reset_status2(void) { return reset_said(reset_or_lost(h_reset_status[2]())); }
+/*
+ * With Mesa's device lost ("a lost device", above) the calling thread's context is let go of first -- this wrapper is Megler's
+ * own code the app's call runs through on Mesa too, where its other calls go to Mesa straight -- and a reset is said where
+ * Mesa says none (its d3dkmt backend counts no faults).
+ */
+static u32 reset_or_lost(fn_gl_reset_status fn)
+{
+    u32 status;
+    if (g_lost) mg_egl_lost_take_current();
+    status = fn();
+    return !status && g_lost ? 0x8255u : status;
+}
+static u32 w_reset_status0(void) { return reset_said(reset_or_lost(h_reset_status[0])); }
+static u32 w_reset_status1(void) { return reset_said(reset_or_lost(h_reset_status[1])); }
+static u32 w_reset_status2(void) { return reset_said(reset_or_lost(h_reset_status[2])); }
 static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
 
 /*
@@ -1417,9 +1431,14 @@ static u32 w_get_error(void)
 {
     static volatile i32 said;
     char text[320], which[160];
-    u32 e = h_get_error();
+    u32 e;
     i32 n;
-    /* (A thread whose context was let go of for a lost device is told so once: "a lost device", above.) */
+    /*
+     * (With Mesa's device lost the thread's context let go of first, as by glGetGraphicsResetStatus above, and a thread whose
+     * context was let go of so is told once: "a lost device", above.)
+     */
+    if (g_lost) mg_egl_lost_take_current();
+    e = h_get_error();
     if (!e && t_lost_error) {
         t_lost_error = false;
         return 0x0507;                   /* GL_CONTEXT_LOST */
@@ -2683,24 +2702,11 @@ static void turn_lock(gl_turn *g, turn_thread *t)
     }
 }
 
-static void turn_take(turn_thread *t);
-static bool lost_take_current(EGLDisplay d);
-
-/*
- * The outermost call of a thread's in its display's turn; with Mesa's device lost ("a lost device", above), the thread's
- * context let go of first, so that the call goes nowhere and no thread goes on submitting into the device.
- */
 static void turn_begin(void)
 {
     turn_thread *t = &t_turn;
-    if (t->depth++) return;
-    turn_take(t);
-    if (g_lost && t->ctx) lost_take_current(NULL);
-}
-
-static void turn_take(turn_thread *t)
-{
     gl_turn *g;
+    if (t->depth++) return;
     g = turn_of(t->dpy);
     if (t->lent == g) {
         /* A job for a thread that holds this display's turn and waits for the job: in that turn. */
@@ -3282,9 +3288,8 @@ static bool lost_take_current(EGLDisplay d)
 bool mg_egl_lost_take_current(void)
 {
     if (!g_lost || !t_turn.ctx) return false;
-    /* (turn_begin lets go of it itself when this is the thread's outermost call.) */
     turn_begin();
-    if (t_turn.ctx) lost_take_current(NULL);
+    lost_take_current(NULL);
     turn_end();
     return !t_turn.ctx;
 }
