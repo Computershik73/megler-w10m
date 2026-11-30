@@ -1620,7 +1620,6 @@ static void *complete_fn(const char *name)
         { "glGenRenderbuffers", (void *)g_Gen }, { "glGenVertexArrays", (void *)g_Gen },
         { "glGenVertexArraysOES", (void *)g_Gen }, { "glGenQueries", (void *)g_Gen }, { "glGenQueriesEXT", (void *)g_Gen },
         { "glGenSamplers", (void *)g_Gen }, { "glGenTransformFeedbacks", (void *)g_Gen },
-        { "glSamplerParameteri", (void *)g_TexParameteri },
         { "glGetBooleanv", (void *)g_GetBooleanv },
         { "glGetShaderPrecisionFormat", (void *)g_GetShaderPrecisionFormat },
         { "glGetRenderbufferParameteriv", (void *)g_GetParamiv3 }, { "glGetTexParameteriv", (void *)g_GetParamiv3 },

@@ -1879,7 +1879,10 @@ static void test_trace_textures(void)
     mg_gltex_trace_flag_again();
     mg_egl_dump_shaders_again();
     tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
+    /* (Sampler objects are the stand-in's in its complete mode alone: there a function that does nothing.) */
+    mg_gl_standin_set_complete(true);
     sampler_param = (param_fn)mg_egl_resolve("glSamplerParameteri");
+    mg_gl_standin_set_complete(false);
     CHECK(tex_param && sampler_param);
     t_trace_count = 0;
     mg_log_get_sink(&t_log_was, &t_log_was_user);
