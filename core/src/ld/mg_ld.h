@@ -71,6 +71,16 @@ const char *mg_ld_abi(void);
 bool mg_ld_has_lib(const char *name);
 /* Whether an address is inside a loaded library. Takes no lock: for asking about a thread that has been stopped. */
 bool mg_ld_is_guest_code(mg_addr pc);
+/*
+ * Whether `p` is in a library's image, linked or only listed (in /proc/self/maps from the moment it is mapped): one another
+ * thread is linking is waited for first, up to ten seconds (mprotect of an app's thread that found it in maps; mg_ld.c).
+ */
+bool mg_ld_wait_linked(const void *p);
+/*
+ * For the tests: `fn` called on the thread loading a library once the library is listed and its dependencies loaded, before
+ * it is relocated, patched and protected (NULL: none).
+ */
+void mg_ld_set_linking_hook(void (*fn)(mg_lib *lib, void *user), void *user);
 
 /*
  * The app's libraries as files of their own in `dir`, its ApplicationInfo.nativeLibraryDir (mg_ld_place.c): every

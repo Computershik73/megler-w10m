@@ -806,6 +806,20 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   the app takes over (`mprotect` of its library's pages, an `mmap` over them:
   `mg_ld_text_settle`) is filled first, and from then on its access and its
   faults are the app's; written, it becomes a copy of its own.
+- **A library another thread is still linking.** A library is in
+  `/proc/self/maps` from the moment it is mapped (the loader lists it before
+  its dependencies load), and its code is the app's only once it is relocated,
+  patched and protected. An app's thread that changes the access of its pages
+  in between waits in `mprotect` for that (`mg_ld_wait_linked`, ten seconds at
+  most; never the loading thread itself), and then gets what it asked as for
+  any library: Asphalt 9's mod menu (`libXaViewMenu.so`) reads maps every
+  second from a thread of its own until `libAsphalt9.so` is there, then
+  patches its code with `mprotect(PROT_READ | PROT_WRITE | PROT_EXEC)` and
+  `memcpy`, the answer unread; `mprotect` had taken the page for the host's and
+  refused it, and the `memcpy` ended the game at its start whenever its
+  second came while the main thread was linking (0.1.0.836). The log says
+  "ld: libX.so was being linked: a thread of the app's that acts on its pages
+  waited N ms for that to end".
 - **Commit.** Windows 10 Mobile has no pagefile, and what an app commits is
   what it may use. A text's section is committed whole when it is made, and
   charged to the process that makes it (its "shared commit": a 200 MB section,
