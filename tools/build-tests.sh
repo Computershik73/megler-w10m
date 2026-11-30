@@ -460,8 +460,10 @@ EOF
         done
       fi
       # And an upright surface, as a phone held upright gives an app that does not ask for landscape: the same app, the same checks.
-      echo "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi)"
-      MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/hello.apk' $WB/hello.apk && rm -rf $WB/java-data-hello && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java hello $WB/hello.apk $WB/java-data-hello $WB/android-root '$WROOT/build/java-pictures-upright' 0 720x1280@320 2>&1" || STATUS=1
+      # On the data folder the first run left (`again`): the code the JIT compiled then is taken from its caches in this
+      # process (dvm/mg_dvm_jit_cache.c), and the checks pass with it.
+      echo "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi), on the JIT's caches of its first run"
+      MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/hello.apk' $WB/hello.apk && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java hello $WB/hello.apk $WB/java-data-hello $WB/android-root '$WROOT/build/java-pictures-upright' 0 720x1280@320 again 2>&1" || STATUS=1
       # Each of them once more, with every call it makes of the shell's drawing written to build/gfx-records/<app>.rec
       # (core/tests/mg_gfx_record.c): what `tools/build-tests.sh win` draws again with Direct2D and DirectWrite.
       mkdir -p "$ROOT/build/gfx-records"

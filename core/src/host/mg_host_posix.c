@@ -1082,6 +1082,24 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     return (u8 *)v + delta;
 }
 
+void *mg_file_map_code(const char *path, size_t *size)
+{
+    struct stat st;
+    void *v;
+    int fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) || st.st_size <= 0 || (u64)st.st_size > 0x7FFFFFFFu) {
+        close(fd);
+        return NULL;
+    }
+    v = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (v == MAP_FAILED) return NULL;
+    views_count((size_t)st.st_size, 1);
+    *size = (size_t)st.st_size;
+    return v;
+}
+
 static int err_of(int e)
 {
     switch (e) {

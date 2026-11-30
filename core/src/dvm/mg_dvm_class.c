@@ -770,6 +770,8 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
                       m->sig, (unsigned)m->regs, (unsigned)m->ins, (unsigned)words, (unsigned)m->ninsns);
             return false;
         }
+        /* Its code taken at its first call or jump back where an earlier run compiled it (the JIT's caches, mg_dvm_jit_cache.c). */
+        mg_dvm_jit_cache_note(m);
     }
     return true;
 }

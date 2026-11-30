@@ -29,6 +29,8 @@ void mg_java_check_partial(bool on);
  * there -- which a Java app without native libraries does not need.
  */
 bool mg_java_ended(int *status, const char **reason);
+/* The app is being suspended (megler_settle_files): what the JIT compiled since its caches were last written, written now. */
+void mg_java_suspending(void);
 /*
  * One of the APKs by the framework's number (megler.Native.addApk's answer; 0 the app's): NULL for a number that names
  * none. For mg_java_ndk.c's AAssetManager_fromJava, which gives native code the APKs of another package's AssetManager.

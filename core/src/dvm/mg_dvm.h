@@ -58,6 +58,11 @@ bool mg_dvm_start(const char *const *boot, int nboot);
  */
 bool mg_dvm_start_android(const char *root);
 /*
+ * What the JIT has done so far (mg_dvm_jit.c): methods compiled in this run, and those whose code it took from its caches
+ * of earlier runs, the framework's and the app's (mg_dvm_jit_cache.c, docs/JIT.md "Kept between runs").
+ */
+void mg_dvm_jit_counts(u32 *compiled, u32 *from_framework, u32 *from_app);
+/*
  * The framework's methods that are signatures alone (tools/list-stubs.py: "<class> <name> <descriptor>" a line, sorted),
  * read from `path` before the framework's classes are linked: each is marked as it is linked, and its first call is said
  * in the log ("api: ... is a stub here"), so that what an app needs of Android 14 that Megler does not do shows. False

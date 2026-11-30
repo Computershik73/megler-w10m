@@ -3401,6 +3401,45 @@ static HANDLE by_handle(const char *path)
     }
 }
 
+/*
+ * A file's view that runs: the file opened to be read and run (GENERIC_EXECUTE, which PAGE_EXECUTE_READ wants of it), a
+ * mapping and a view of the whole of it, both handles closed (the view keeps the file). In an app container, as a JIT's
+ * memory, it needs the codeGeneration capability: refused, it is NULL, and the caller copies.
+ */
+void *mg_file_map_code(const char *path, size_t *size)
+{
+    wchar_t *w;
+    HANDLE h, m;
+    LARGE_INTEGER sz;
+    void *v;
+    if (!path || mg_path_is_foreign(path)) return NULL;
+    w = wide_path(path);
+    h = CreateFile2(w, GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || (u64)sz.QuadPart > 0x7FFFFFFFu) {
+        CloseHandle(h);
+        return NULL;
+    }
+#if MG_UWP
+    m = CreateFileMappingFromApp(h, NULL, PAGE_EXECUTE_READ, 0, NULL);
+#else
+    m = CreateFileMappingW(h, NULL, PAGE_EXECUTE_READ, 0, 0, NULL);
+#endif
+    CloseHandle(h);
+    if (!m) return NULL;
+#if MG_UWP
+    v = MapViewOfFileFromApp(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, (SIZE_T)sz.QuadPart);
+#else
+    v = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, (SIZE_T)sz.QuadPart);
+#endif
+    CloseHandle(m);
+    if (!v) return NULL;
+    views_count((size_t)sz.QuadPart, 1);
+    *size = (size_t)sz.QuadPart;
+    return v;
+}
+
 mg_file *mg_file_open(const char *path, int flags, int *err)
 {
     wchar_t *w;

@@ -323,6 +323,42 @@ bool mg_dvm_start(const char *const *boot, int nboot)
     return true;
 }
 
+/*
+ * The StringFactory method each String constructor's signature was found to be, kept: every new String(...) looked it up
+ * by a name and a signature made anew (perf-1129: ResTable$StringPool.get's new Strings, 5% of TikTok Lite's bytecode).
+ * Each written whole before its slot is published; a full table only means the lookup each time.
+ */
+typedef struct string_factory {
+    char sig[80];
+    mg_dvm_method *m;
+} string_factory;
+static string_factory *volatile g_string_factories[16];
+static volatile i32 g_nstring_factories;
+
+static mg_dvm_method *string_factory_known(const char *sig)
+{
+    i32 n = g_nstring_factories, i;
+    if (n > (i32)MG_COUNT(g_string_factories)) n = (i32)MG_COUNT(g_string_factories);
+    for (i = 0; i < n; i++) {
+        string_factory *sf = g_string_factories[i];
+        if (sf && !strcmp(sf->sig, sig)) return sf->m;
+    }
+    return NULL;
+}
+
+static void string_factory_keep(const char *sig, mg_dvm_method *m)
+{
+    string_factory *sf;
+    i32 k;
+    if (strlen(sig) >= sizeof(sf->sig) || g_nstring_factories >= (i32)MG_COUNT(g_string_factories)) return;
+    sf = (string_factory *)mg_alloc(sizeof(*sf));
+    mg_strlcpy(sf->sig, sig, sizeof(sf->sig));
+    sf->m = m;
+    k = mg_atomic_add(&g_nstring_factories, 1) - 1;
+    if (k < (i32)MG_COUNT(g_string_factories)) mg_atomic_cas_ptr((void *volatile *)&g_string_factories[k], NULL, sf);
+    else free(sf);
+}
+
 bool mg_dvm_string_init(const char *sig, const mg_jvalue *args, mg_jobj **out)
 {
     const char *factory, *close = strchr(sig, ')');
@@ -331,6 +367,11 @@ bool mg_dvm_string_init(const char *sig, const mg_jvalue *args, mg_jobj **out)
     char *fsig;
     *out = NULL;
     if (!g_dvm.c_string_factory) return mg_dvm_boot_string_init(sig, args, out);
+    if ((m = string_factory_known(sig)) != NULL) {
+        if (!mg_dvm_ensure_init(g_dvm.c_string_factory) || !mg_dvm_invoke(m, NULL, args, &r)) return false;
+        *out = r.l;
+        return true;
+    }
     /*
      * libcore's String has no constructors that work: Android's runtime turns each into the method of
      * java.lang.StringFactory with the same parameters, named for what the string is made from.
@@ -347,6 +388,7 @@ bool mg_dvm_string_init(const char *sig, const mg_jvalue *args, mg_jobj **out)
     m = mg_dvm_find_method(g_dvm.c_string_factory, factory, fsig, true);
     free(fsig);
     if (!m) return mg_dvm_throw("java/lang/NoSuchMethodError", "java/lang/StringFactory.%s for String%s", factory, sig);
+    string_factory_keep(sig, m);
     if (!mg_dvm_ensure_init(g_dvm.c_string_factory) || !mg_dvm_invoke(m, NULL, args, &r)) return false;
     *out = r.l;
     return true;

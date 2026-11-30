@@ -23,12 +23,44 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
     int inv_kind = 0;
     u32 inv_idx = 0, inv_count = 0;
     const mg_dvm_reg *inv_argv = NULL;
-    mg_dvm_reg inv_five[5];
+    /*
+     * (Zeroed, here and where the loop hands the thread to compiled code -- JIT_BACK -- after which only compiled code's own
+     * calls follow: the collector reads this frame of the host's stack conservatively, and an earlier call's argument left
+     * here kept its object for as long as the code ran. The gc app's Revenant was never finalized with every method
+     * compiled, its constructor's argument held by the loop that called the compiled collect().)
+     */
+    mg_dvm_reg inv_five[5] = { 0, 0, 0, 0, 0 };
     u16 w;
     /* Instructions executed, given to the thread at each native call and at the way out (mg_dvm_thread_costs). */
     u32 executed = 0;
     result.j = 0;
     t->running = m;
+    /* A frame whose compiled code threw where it has handlers (mg_dvm_jit_fast, t->throw_at): caught here, or passed on. */
+    if (t->throw_at == f) {
+        t->throw_at = NULL;
+        goto exception;
+    }
+#if !DVM_WATCHED
+    /*
+     * A frame entered at its start from C -- mg_dvm_invoke, or compiled code's general call (mg_dvm_jit_invoke, which goes
+     * into the code itself only where there is some) -- goes into its compiled code from there, and its call counts toward
+     * compiling it, as a call made in this loop does (JIT_BACK at the invoke). It began interpreted, and a method without a
+     * loop called so ran interpreted to its end every time and was never compiled: perf-1129 saw ConcurrentHashMap.get,
+     * CaseMapper.toLowerCase, HashMap.hash and StringFactory's methods (every new String) so.
+     */
+    if (!pc && f->entry) {
+        u32 next_;
+        int ran_ = mg_dvm_jit_back(t, f, m, regs, 0, &next_, &result);
+        if (ran_ == 3) goto do_return;
+        if (ran_) {
+            pc = next_;
+            if (ran_ == 2) {
+                f->pc = pc;
+                goto exception;
+            }
+        }
+    }
+#endif
 
     for (;;) {
         w = insns[pc];
