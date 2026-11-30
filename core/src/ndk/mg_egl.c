@@ -6230,7 +6230,7 @@ static void land_halve(const u8 *in, u32 w, u32 h, u8 *out)
  */
 static u32 land_texture(const dc_gl *g, int k, u32 size, u32 fw, u32 fh, bool repeat)
 {
-    u32 bw = (size + fw - 1) / fw, bh = (size + fh - 1) / fh, x, y, w = size, level = 0, tex = 0;
+    u32 bw = fw ? (size + fw - 1) / fw : 0, bh = fh ? (size + fh - 1) / fh : 0, x, y, w = size, level = 0, tex = 0;
     u8 *rgba = (u8 *)malloc((size_t)size * size * 4), *next = (u8 *)malloc((size_t)size * size * 2), *astc = NULL, *out = NULL;
     bool ok = rgba && next;
     if (ok && k < 2) {
