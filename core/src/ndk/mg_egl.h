@@ -201,6 +201,11 @@ void mg_gltex_set_host(void *(*resolve)(const char *name));
 bool mg_gltex_hosted(void);
 /* Another OpenGL from now on (mg_egl_set_provider): its functions found at the next name resolved, what it has asked again. */
 void mg_gltex_forget_host(void);
+/*
+ * mg_egl.c: the GL_RENDERER DAVA's engine is told where the host's (`host`) names no family it knows (Mali, Adreno, PowerVR,
+ * NVIDIA Tegra), or NULL where it names one and is told as it is.
+ */
+const char *mg_egl_dava_renderer(const char *host);
 /* RGBA8 pixels (rows `stride` bytes apart) to DXT5 blocks; a width or height that is not a multiple of four is padded with its edge. */
 /* For the tests: the process taken to be short of addresses (1) or not (0) whatever the host says; -1, as the host says. */
 void mg_gltex_short_of_addresses(int forced);
