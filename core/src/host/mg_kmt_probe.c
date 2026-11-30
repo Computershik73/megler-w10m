@@ -979,6 +979,9 @@ static void mesa(probe *p, const char *data_dir)
     if (p->what & MG_KMT_PROBE_SYSMEM) {
         mg_host_setenv("FD_D3DKMT_GMEM", "0");
         say(p, "6. Mesa renders every batch in system memory (FD_D3DKMT_GMEM=0: the flag mesa-sysmem)");
+    } else if (p->what & MG_KMT_PROBE_GMEM) {
+        mg_host_setenv("FD_D3DKMT_GMEM", "1");
+        say(p, "6. Mesa renders in GMEM tiles, an a4xx too (FD_D3DKMT_GMEM=1: the flag mesa-gmem)");
     }
     egl_run(p, 6, "Mesa", "libGLESv2_mesa.dll", "libEGL_mesa.dll", true);
 }
