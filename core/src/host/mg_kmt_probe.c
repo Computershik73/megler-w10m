@@ -993,14 +993,40 @@ typedef struct probe_args {
     unsigned what;
 } probe_args;
 
+/*
+ * The step that gives the GPU work (4 to 6), written to mesa-probe-step.txt before it begins and removed once it is over:
+ * where the process ended in one -- a crash in a driver, Megler's own process ending at every start while the flag is
+ * there -- the next start finds it, says so, leaves that step out and removes the file: the start after tries it again.
+ */
+static void step_mark(const char *file, int step)
+{
+    char text[8];
+    int n = snprintf(text, sizeof(text), "%d", step);
+    if (step) mg_file_write_all(file, text, (size_t)n);
+    else mg_path_remove(file, NULL);
+}
+
 static DWORD WINAPI probe_thread(void *arg)
 {
     probe_args *a = (probe_args *)arg;
     probe p;
     HMODULE gdi;
+    char step_file[720];
+    u8 *last;
+    size_t last_size = 0;
     memset(&p, 0, sizeof(p));
     p.what = a->what;
     snprintf(p.path, sizeof(p.path), "%s/mesa-probe.txt", a->data_dir);
+    snprintf(step_file, sizeof(step_file), "%s/mesa-probe-step.txt", a->data_dir);
+    last = mg_file_read_all(step_file, &last_size);
+    if (last) {
+        static const unsigned bits[] = { 0, 0, 0, 0, MG_KMT_PROBE_SUBMIT, MG_KMT_PROBE_ANGLE, MG_KMT_PROBE_MESA };
+        int step = last_size ? last[0] - '0' : 0;
+        if (step >= 4 && step <= 6) p.what &= ~bits[step];
+        free(last);
+        step_mark(step_file, 0);
+        say(&p, "the probe's last run ended in step %d, the process with it: step %d is left out this time", step, step);
+    }
     say(&p, "the graphics kernel's probe (the flag mesa-probe): adapters, device, allocations%s%s%s", (p.what & MG_KMT_PROBE_SUBMIT) ? ", command buffers" : "",
         (p.what & MG_KMT_PROBE_ANGLE) ? ", ANGLE" : "", (p.what & MG_KMT_PROBE_MESA) ? ", Mesa" : "");
     gdi = LoadLibraryExW(L"gdi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -1017,8 +1043,13 @@ static DWORD WINAPI probe_thread(void *arg)
     adapters(&p);
     if (p.adapter && device(&p)) {
         allocations(&p);
-        if ((p.what & MG_KMT_PROBE_SUBMIT) && p.context) commands(&p);
-        else if (p.what & MG_KMT_PROBE_SUBMIT) say(&p, "4. no command buffer submitted: no context was made");
+        if ((p.what & MG_KMT_PROBE_SUBMIT) && p.context) {
+            step_mark(step_file, 4);
+            commands(&p);
+            step_mark(step_file, 0);
+        } else if (p.what & MG_KMT_PROBE_SUBMIT) {
+            say(&p, "4. no command buffer submitted: no context was made");
+        }
     }
     if (p.fence) {
         D3DKMT_DESTROYSYNCHRONIZATIONOBJECT ds;
@@ -1046,8 +1077,16 @@ static DWORD WINAPI probe_thread(void *arg)
         k_CloseAdapter(&ca);
     }
     /* (ANGLE first: the same frames on Direct3D 11, to set Mesa's beside, and had before Mesa can hang the GPU.) */
-    if (p.what & MG_KMT_PROBE_ANGLE) egl_run(&p, 5, "ANGLE", "libGLESv2.dll", "libEGL.dll", false);
-    if (p.what & MG_KMT_PROBE_MESA) mesa(&p, a->data_dir);
+    if (p.what & MG_KMT_PROBE_ANGLE) {
+        step_mark(step_file, 5);
+        egl_run(&p, 5, "ANGLE", "libGLESv2.dll", "libEGL.dll", false);
+        step_mark(step_file, 0);
+    }
+    if (p.what & MG_KMT_PROBE_MESA) {
+        step_mark(step_file, 6);
+        mesa(&p, a->data_dir);
+        step_mark(step_file, 0);
+    }
 out:
     say(&p, "the probe is over");
     if (p.event) CloseHandle(p.event);
