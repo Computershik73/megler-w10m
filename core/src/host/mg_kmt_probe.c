@@ -14,13 +14,16 @@
  *   4. command buffers submitted as the core submits them, by their GPU address (fdkmt_probe): one of NOPs, then one that
  *      has the command processor write 0xC0FFEE01 into the allocation (CP_MEM_WRITE) -- type-7 packets for an a5xx,
  *      type-3 for an a3xx or a4xx -- each followed by the fence, waited for 3 s at most, and the device's state after;
- *   5. Mesa itself (egltest): its three DLLs from the package, EGL's default display (where the core opens its device), a
- *      64x64 pbuffer and an OpenGL ES 2 context, a clear read back, a triangle drawn and read back, 120 frames of both
- *      timed, and 30 frames at 720x1280.
+ *   5. ANGLE, the package's, as a reference: EGL's default display, a 64x64 pbuffer and an OpenGL ES 2 context, a clear
+ *      read back, a triangle drawn and read back, 120 frames of both timed, then frames at 720x1280 timed three ways --
+ *      fill (a clear and a triangle over it all), shading (24 sin and cos a pixel), draw calls (400 small triangles a
+ *      frame, a uniform each), each frame finished;
+ *   6. Mesa itself (egltest) the same way: its three DLLs from the package, EGL's default display (where the core opens
+ *      its device; FDKMT_DEBUG=1 and FDKMT_DUMP_HANG=1 for the core's lines and a hang's command buffers).
  *
  * Each line goes into the log as "mesa-probe: ..." as it is found -- a step that hangs the GPU or ends the process leaves
- * those before it -- and into mesa-probe.txt in the data folder. Steps 4 and 5 give the GPU work: a hang there resets
- * that device (the probe's own, or Mesa's), not the shell's. On a thread of its own, once a process. Windows alone.
+ * those before it -- and into mesa-probe.txt in the data folder. Steps 4 to 6 give the GPU work: a hang there resets
+ * that device (the probe's own, ANGLE's or Mesa's), not the shell's. On a thread of its own, once a process. Windows alone.
  */
 #if defined(_WIN32)
 
@@ -688,7 +691,7 @@ out:
     bo_free(p, &cmd);
 }
 
-/* ------------------------------------------------------------------------------------------------------ 5. Mesa */
+/* ------------------------------------------------------------------------------------------ 5. Mesa, 6. ANGLE */
 
 typedef void *(APIENTRY *egl_get_display_fn)(void *);
 typedef unsigned(APIENTRY *egl_initialize_fn)(void *, int *, int *);
@@ -751,37 +754,78 @@ static double now_ms(void)
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
-static unsigned shader(probe *p, const gles *g, unsigned type, const char *text)
+/* A program of the vertex shader below and `fragment`, its attribute 0 the position; 0 where it did not compile or link. */
+static unsigned program(probe *p, int step, const gles *g, const char *fragment)
 {
-    unsigned s = g->CreateShader(type);
-    int ok = 0;
+    static const char *const vertex = "attribute vec2 p; uniform vec4 o; void main() { gl_Position = vec4(p * o.zw + o.xy, 0.0, 1.0); }";
+    const char *text[2] = { vertex, fragment };
+    unsigned s[2], prog;
+    int ok = 0, i;
     char log[300] = "";
-    g->ShaderSource(s, 1, &text, NULL);
-    g->CompileShader(s);
-    g->GetShaderiv(s, 0x8B81 /* GL_COMPILE_STATUS */, &ok);
-    if (!ok) {
-        g->GetShaderInfoLog(s, (int)sizeof(log), NULL, log);
-        say(p, "5. the %s shader did not compile: %s", type == 0x8B31 ? "vertex" : "fragment", log);
+    for (i = 0; i < 2; i++) {
+        s[i] = g->CreateShader(i ? 0x8B30 : 0x8B31);
+        g->ShaderSource(s[i], 1, &text[i], NULL);
+        g->CompileShader(s[i]);
+        g->GetShaderiv(s[i], 0x8B81 /* GL_COMPILE_STATUS */, &ok);
+        if (!ok) {
+            g->GetShaderInfoLog(s[i], (int)sizeof(log), NULL, log);
+            say(p, "%d. the %s shader did not compile: %s", step, i ? "fragment" : "vertex", log);
+            return 0;
+        }
     }
-    return ok ? s : 0;
+    prog = g->CreateProgram();
+    g->AttachShader(prog, s[0]);
+    g->AttachShader(prog, s[1]);
+    g->BindAttribLocation(prog, 0, "p");
+    g->LinkProgram(prog);
+    g->GetProgramiv(prog, 0x8B82 /* GL_LINK_STATUS */, &ok);
+    if (!ok) {
+        g->GetProgramInfoLog(prog, (int)sizeof(log), NULL, log);
+        say(p, "%d. a program did not link: %s", step, log);
+        return 0;
+    }
+    return prog;
 }
 
-/* Draws `frames` frames of a clear and the triangle into the current surface of w x h, each finished: their time. */
-static double frames_ms(const gles *g, int w, int h, int frames, int color)
+/*
+ * The frames timed, each finished (glFinish): `frames` of what `kind` says over the current surface of w x h --
+ * 0: a clear and one triangle over all of it (fill); 1: the same triangle with the ALU shader (shading); 2: a clear and
+ * 400 small triangles, each with its own uniform (draw calls). Their time in ms.
+ */
+static double frames_ms(const gles *g, unsigned flat, unsigned alu, int w, int h, int frames, int kind)
 {
-    double t0 = now_ms();
-    int i;
+    unsigned prog = kind == 1 ? alu : flat;
+    int o = g->GetUniformLocation(prog, "o"), c = g->GetUniformLocation(prog, "c");
+    double t0;
+    int i, j;
+    g->UseProgram(prog);
     g->Viewport(0, 0, w, h);
+    t0 = now_ms();
     for (i = 0; i < frames; i++) {
         g->ClearColor(0.0f, 0.0f, (float)(i & 1), 1.0f);
         g->Clear(0x4000);
-        if (color >= 0) g->DrawArrays(0x0004, 0, 3);
+        if (kind < 2) {
+            g->Uniform4f(o, 0.0f, 0.0f, 1.0f, 1.0f);
+            g->Uniform4f(c, 0.0f, 1.0f, 0.0f, 1.0f);
+            g->DrawArrays(0x0004, 0, 3);
+        } else {
+            for (j = 0; j < 400; j++) {
+                g->Uniform4f(o, (float)(j % 20) / 10.0f - 0.95f, (float)(j / 20) / 10.0f - 0.95f, 0.02f, 0.02f);
+                g->Uniform4f(c, (float)(j & 1), (float)(j & 2) / 2.0f, (float)(j & 4) / 4.0f, 1.0f);
+                g->DrawArrays(0x0004, 0, 3);
+            }
+        }
         g->Finish();
     }
     return now_ms() - t0;
 }
 
-static void mesa(probe *p, const char *package_dir, const char *data_dir)
+/*
+ * One OpenGL ES's EGL (`gles_dll`, `egl_dll`, loaded from the package as the core loads them), step `step`: the default
+ * display, a 64x64 pbuffer and an ES 2 context, a clear and a triangle read back, then frames timed at 720x1280 (fill,
+ * shading, draw calls) -- the same for Mesa and ANGLE, so the two can be set side by side.
+ */
+static void egl_run(probe *p, int step, const char *what, const char *gles_dll, const char *egl_dll, bool mesa)
 {
     static const float tri[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
     egl_get_display_fn get_display;
@@ -797,31 +841,21 @@ static void mesa(probe *p, const char *package_dir, const char *data_dir)
     egl_get_error_fn egl_error;
     gles g;
     void *lgles, *legl, *d, *config = NULL, *surface = NULL, *big = NULL, *context = NULL;
-    int major = 0, minor = 0, configs = 0, loc = -1;
+    int major = 0, minor = 0, configs = 0;
     unsigned char px[4] = { 0 };
-    unsigned vs, fs, prog = 0;
+    unsigned flat, alu;
     double t0, ms;
     bool caught;
     const int config_attribs[] = { 0x3033, 0x0001, 0x3040, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038 };
     const int small_attribs[] = { 0x3057, 64, 0x3056, 64, 0x3038 };
     const int big_attribs[] = { 0x3057, 720, 0x3056, 1280, 0x3038 };
     const int context_attribs[] = { 0x3098, 2, 0x3038 };
-    (void)package_dir;
-    /* Mesa's own diagnosis, as the flag mesa-diag asks it: the core's debugging lines (the UMD's name, the SoC, each BO)
-       and a hung GPU's command buffers in the data folder (fdkmt_hang_<n>.bin). */
-    mg_host_setenv("FDKMT_DEBUG", "1");
-    mg_host_setenv("FDKMT_DUMP_HANG", "1");
-    mg_host_setenv("MESA_LOG_DIR", data_dir);
-    if (p->what & MG_KMT_PROBE_SYSMEM) {
-        mg_host_setenv("FD_D3DKMT_GMEM", "0");
-        say(p, "5. Mesa renders every batch in system memory (FD_D3DKMT_GMEM=0: the flag mesa-sysmem)");
-    }
-    caught = mg_host_stderr_to_log_begin("mesa: ");
-    lgles = mg_dl_open("libGLESv2_mesa.dll");
-    legl = lgles ? mg_dl_open("libEGL_mesa.dll") : NULL;
+    caught = mesa && mg_host_stderr_to_log_begin("mesa: ");
+    lgles = mg_dl_open(gles_dll);
+    legl = lgles ? mg_dl_open(egl_dll) : NULL;
     if (caught) mg_host_stderr_to_log_end();
-    say(p, "5. Mesa's DLLs: libGLESv2_mesa.dll %s, libEGL_mesa.dll %s (what they say on stderr is in the log as \"mesa: \")",
-        lgles ? "loaded" : "NOT loaded", legl ? "loaded" : "NOT loaded");
+    say(p, "%d. %s: %s %s, %s %s%s", step, what, gles_dll, lgles ? "loaded" : "NOT loaded", egl_dll, legl ? "loaded" : "NOT loaded",
+        mesa ? " (what Mesa says on stderr is in the log as \"mesa: \")" : "");
     if (!lgles || !legl) return;
 #define EGL(var, type, name) var = (type)(void *)mg_dl_sym(legl, "egl" #name)
     EGL(get_display, egl_get_display_fn, GetDisplay);
@@ -853,31 +887,31 @@ static void mesa(probe *p, const char *package_dir, const char *data_dir)
         !g.GetError || !g.CreateShader || !g.ShaderSource || !g.CreateProgram || !g.AttachShader || !g.BindAttribLocation ||
         !g.GetShaderiv || !g.GetProgramiv || !g.GetShaderInfoLog || !g.GetProgramInfoLog || !g.GetUniformLocation || !g.Uniform4f ||
         !g.VertexAttribPointer || !g.DrawArrays || !g.Viewport) {
-        say(p, "5. Mesa's DLLs lack a function of EGL's or OpenGL ES 2's this probe calls");
+        say(p, "%d. %s: its DLLs lack a function of EGL's or OpenGL ES 2's this probe calls", step, what);
         return;
     }
     t0 = now_ms();
     d = get_display(NULL);
     if (!d || !initialize(d, &major, &minor)) {
-        say(p, "5. eglInitialize of the default display: FAILED (EGL error 0x%x) in %.0f ms -- the core's open (the lines \"mesa: \" before say why)",
-            (unsigned)egl_error(), now_ms() - t0);
+        say(p, "%d. %s: eglInitialize of the default display FAILED (EGL error 0x%x) in %.0f ms%s", step, what, (unsigned)egl_error(),
+            now_ms() - t0, mesa ? " -- the core's open: the lines \"mesa: \" before say why" : "");
         return;
     }
-    say(p, "5. eglInitialize: EGL %d.%d in %.0f ms (the core opened its device); vendor \"%s\", version \"%s\"", major, minor, now_ms() - t0,
+    say(p, "%d. %s: eglInitialize: EGL %d.%d in %.0f ms; vendor \"%s\", version \"%s\"", step, what, major, minor, now_ms() - t0,
         text_or(query_string(d, 0x3053)), text_or(query_string(d, 0x3054)));
     bind_api(0x30A0);
     if (!choose_config(d, config_attribs, &config, 1, &configs) || configs < 1) {
-        say(p, "5. eglChooseConfig (RGBA8, pbuffer, ES 2): none (EGL error 0x%x)", (unsigned)egl_error());
+        say(p, "%d. %s: eglChooseConfig (RGBA8, pbuffer, ES 2): none (EGL error 0x%x)", step, what, (unsigned)egl_error());
         goto done;
     }
     surface = create_pbuffer(d, config, small_attribs);
     context = surface ? create_context(d, config, NULL, context_attribs) : NULL;
     if (!surface || !context || !make_current(d, surface, surface, context)) {
-        say(p, "5. a 64x64 pbuffer and an ES 2 context: %s, %s, not current (EGL error 0x%x)", surface ? "made" : "NOT made",
+        say(p, "%d. %s: a 64x64 pbuffer and an ES 2 context: %s, %s, not current (EGL error 0x%x)", step, what, surface ? "made" : "NOT made",
             context ? "made" : "NOT made", (unsigned)egl_error());
         goto done;
     }
-    say(p, "5. OpenGL ES: renderer \"%s\", version \"%s\", GLSL \"%s\"", text_or((const char *)g.GetString(0x1F01)),
+    say(p, "%d. %s: renderer \"%s\", version \"%s\", GLSL \"%s\"", step, what, text_or((const char *)g.GetString(0x1F01)),
         text_or((const char *)g.GetString(0x1F02)), text_or((const char *)g.GetString(0x8B8C)));
     g.Viewport(0, 0, 64, 64);
     g.ClearColor(1.0f, 0.0f, 0.0f, 1.0f);
@@ -885,60 +919,68 @@ static void mesa(probe *p, const char *package_dir, const char *data_dir)
     t0 = now_ms();
     g.ReadPixels(32, 32, 1, 1, 0x1908, 0x1401, px);
     ms = now_ms() - t0;
-    say(p, "5. a clear to red read back: %u,%u,%u,%u in %.1f ms (GL error 0x%x) -- %s", px[0], px[1], px[2], px[3], ms, g.GetError(),
-        px[0] == 255 && px[1] == 0 && px[2] == 0 ? "PASS" : "FAIL");
-    vs = shader(p, &g, 0x8B31, "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }");
-    fs = shader(p, &g, 0x8B30, "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }");
-    if (vs && fs) {
-        int ok = 0;
-        prog = g.CreateProgram();
-        g.AttachShader(prog, vs);
-        g.AttachShader(prog, fs);
-        g.BindAttribLocation(prog, 0, "p");
-        t0 = now_ms();
-        g.LinkProgram(prog);
-        g.GetProgramiv(prog, 0x8B82 /* GL_LINK_STATUS */, &ok);
-        if (!ok) {
-            char log[300] = "";
-            g.GetProgramInfoLog(prog, (int)sizeof(log), NULL, log);
-            say(p, "5. the program did not link: %s", log);
-            prog = 0;
-        } else {
-            say(p, "5. a program compiled and linked in %.0f ms", now_ms() - t0);
+    say(p, "%d. %s: a clear to red read back: %u,%u,%u,%u in %.1f ms (GL error 0x%x) -- %s", step, what, px[0], px[1], px[2], px[3], ms,
+        g.GetError(), px[0] == 255 && px[1] == 0 && px[2] == 0 ? "PASS" : "FAIL");
+    t0 = now_ms();
+    flat = program(p, step, &g, "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }");
+    alu = program(p, step, &g,
+                  "precision mediump float; uniform vec4 c; void main() { vec2 q = gl_FragCoord.xy * 0.01; float a = 0.0; "
+                  "for (int i = 0; i < 24; i++) { a += sin(q.x + float(i)) * cos(q.y - float(i)); q = q.yx * 1.01; } "
+                  "gl_FragColor = vec4(c.rgb * fract(a), 1.0); }");
+    if (!flat || !alu) goto done;
+    say(p, "%d. %s: two programs compiled and linked in %.0f ms", step, what, now_ms() - t0);
+    g.UseProgram(flat);
+    g.Uniform4f(g.GetUniformLocation(flat, "o"), 0.0f, 0.0f, 1.0f, 1.0f);
+    g.Uniform4f(g.GetUniformLocation(flat, "c"), 0.0f, 1.0f, 0.0f, 1.0f);
+    g.VertexAttribPointer(0, 2, 0x1406, 0, 0, tri);
+    g.EnableVertexAttribArray(0);
+    g.ClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    g.Clear(0x4000);
+    g.DrawArrays(0x0004, 0, 3);
+    memset(px, 0, sizeof(px));
+    g.ReadPixels(32, 32, 1, 1, 0x1908, 0x1401, px);
+    say(p, "%d. %s: a green triangle over the window read back: %u,%u,%u,%u (GL error 0x%x) -- %s", step, what, px[0], px[1], px[2], px[3],
+        g.GetError(), px[0] == 0 && px[1] == 255 && px[2] == 0 ? "PASS" : "FAIL");
+    ms = frames_ms(&g, flat, alu, 64, 64, 120, 0);
+    say(p, "%d. %s: 120 frames of a clear and the triangle at 64x64, each finished: %.1f ms a frame", step, what, ms / 120.0);
+    big = create_pbuffer(d, config, big_attribs);
+    if (big && make_current(d, big, big, context)) {
+        static const char *const kinds[] = { "fill (a clear and a triangle over it all)", "shading (24 sin and cos a pixel)",
+                                             "draw calls (a clear and 400 small triangles, a uniform each)" };
+        static const int counts[] = { 30, 10, 20 };
+        int k;
+        for (k = 0; k < 3; k++) {
+            ms = frames_ms(&g, flat, alu, 720, 1280, counts[k], k);
+            say(p, "%d. %s: 720x1280, %s: %d frames, each finished, %.1f ms a frame, %.1f a second (GL error 0x%x)", step, what, kinds[k],
+                counts[k], ms / counts[k], ms > 0 ? counts[k] * 1000.0 / ms : 0.0, g.GetError());
         }
-    }
-    if (prog) {
-        g.UseProgram(prog);
-        loc = g.GetUniformLocation(prog, "c");
-        g.Uniform4f(loc, 0.0f, 1.0f, 0.0f, 1.0f);
-        g.VertexAttribPointer(0, 2, 0x1406, 0, 0, tri);
-        g.EnableVertexAttribArray(0);
-        g.ClearColor(0.0f, 0.0f, 1.0f, 1.0f);
-        g.Clear(0x4000);
-        g.DrawArrays(0x0004, 0, 3);
         memset(px, 0, sizeof(px));
-        g.ReadPixels(32, 32, 1, 1, 0x1908, 0x1401, px);
-        say(p, "5. a green triangle over the window read back: %u,%u,%u,%u (GL error 0x%x) -- %s", px[0], px[1], px[2], px[3], g.GetError(),
-            px[0] == 0 && px[1] == 255 && px[2] == 0 ? "PASS" : "FAIL");
-        ms = frames_ms(&g, 64, 64, 120, 0);
-        say(p, "5. 120 frames of a clear and the triangle at 64x64, each finished: %.0f ms, %.1f ms a frame", ms, ms / 120.0);
-        big = create_pbuffer(d, config, big_attribs);
-        if (big && make_current(d, big, big, context)) {
-            ms = frames_ms(&g, 720, 1280, 30, 0);
-            say(p, "5. 30 frames at 720x1280, each finished: %.0f ms, %.1f ms a frame, %.1f a second (GL error 0x%x)", ms, ms / 30.0,
-                ms > 0 ? 30000.0 / ms : 0.0, g.GetError());
-            make_current(d, surface, surface, context);
-        } else {
-            say(p, "5. a 720x1280 pbuffer: not made or not current (EGL error 0x%x)", (unsigned)egl_error());
-        }
+        g.ReadPixels(360, 640, 1, 1, 0x1908, 0x1401, px);
+        say(p, "%d. %s: the last frame's middle: %u,%u,%u,%u", step, what, px[0], px[1], px[2], px[3]);
+    } else {
+        say(p, "%d. %s: a 720x1280 pbuffer: not made or not current (EGL error 0x%x)", step, what, (unsigned)egl_error());
     }
-    say(p, "5. done");
+    say(p, "%d. %s: done", step, what);
 done:
     make_current(d, NULL, NULL, NULL);
     if (big) destroy_surface(d, big);
     if (surface) destroy_surface(d, surface);
     if (context) destroy_context(d, context);
     terminate(d);
+}
+
+static void mesa(probe *p, const char *data_dir)
+{
+    /* Mesa's own diagnosis, as the flag mesa-diag asks it: the core's debugging lines (the UMD's name, the SoC, each BO)
+       and a hung GPU's command buffers in the data folder (fdkmt_hang_<n>.bin). */
+    mg_host_setenv("FDKMT_DEBUG", "1");
+    mg_host_setenv("FDKMT_DUMP_HANG", "1");
+    mg_host_setenv("MESA_LOG_DIR", data_dir);
+    if (p->what & MG_KMT_PROBE_SYSMEM) {
+        mg_host_setenv("FD_D3DKMT_GMEM", "0");
+        say(p, "6. Mesa renders every batch in system memory (FD_D3DKMT_GMEM=0: the flag mesa-sysmem)");
+    }
+    egl_run(p, 6, "Mesa", "libGLESv2_mesa.dll", "libEGL_mesa.dll", true);
 }
 
 /* ------------------------------------------------------------------------------------------------------ the thread */
@@ -956,8 +998,8 @@ static DWORD WINAPI probe_thread(void *arg)
     memset(&p, 0, sizeof(p));
     p.what = a->what;
     snprintf(p.path, sizeof(p.path), "%s/mesa-probe.txt", a->data_dir);
-    say(&p, "the graphics kernel's probe (the flag mesa-probe): adapters, device, allocations%s%s", (p.what & MG_KMT_PROBE_SUBMIT) ? ", command buffers" : "",
-        (p.what & MG_KMT_PROBE_MESA) ? ", Mesa" : "");
+    say(&p, "the graphics kernel's probe (the flag mesa-probe): adapters, device, allocations%s%s%s", (p.what & MG_KMT_PROBE_SUBMIT) ? ", command buffers" : "",
+        (p.what & MG_KMT_PROBE_ANGLE) ? ", ANGLE" : "", (p.what & MG_KMT_PROBE_MESA) ? ", Mesa" : "");
     gdi = LoadLibraryExW(L"gdi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #define PROBE_LOAD(name) k_##name = gdi ? (kmt_fn)(void *)GetProcAddress(gdi, "D3DKMT" #name) : NULL;
     PROBE_KMT(PROBE_LOAD)
@@ -1000,7 +1042,9 @@ static DWORD WINAPI probe_thread(void *arg)
         ca.hAdapter = p.adapter;
         k_CloseAdapter(&ca);
     }
-    if (p.what & MG_KMT_PROBE_MESA) mesa(&p, a->package_dir, a->data_dir);
+    /* (ANGLE first: the same frames on Direct3D 11, to set Mesa's beside, and had before Mesa can hang the GPU.) */
+    if (p.what & MG_KMT_PROBE_ANGLE) egl_run(&p, 5, "ANGLE", "libGLESv2.dll", "libEGL.dll", false);
+    if (p.what & MG_KMT_PROBE_MESA) mesa(&p, a->data_dir);
 out:
     say(&p, "the probe is over");
     if (p.event) CloseHandle(p.event);
