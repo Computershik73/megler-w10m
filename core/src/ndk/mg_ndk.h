@@ -72,6 +72,8 @@ void mg_nwindow_acquire(mg_nwindow *w);
 void mg_nwindow_release(mg_nwindow *w);
 /* The size frames are rendered at: what ANativeWindow_setBuffersGeometry asked for, else the surface's now. */
 void mg_nwindow_buffer_size(const mg_nwindow *w, int *width, int *height);
+/* The surface's own size, whatever ANativeWindow_setBuffersGeometry asked for: what EGL surfaces on a view's window render at. */
+void mg_nwindow_surface_size(const mg_nwindow *w, int *width, int *height);
 /* Whether the window can still be drawn on (a driver's always can). */
 bool mg_nwindow_valid(const mg_nwindow *w);
 

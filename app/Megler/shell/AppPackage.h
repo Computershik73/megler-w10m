@@ -71,6 +71,9 @@ inline const char* singleAppId() { return "app.apk"; }
 
 /// The publisher cache folder "shared", which every package of Megler's publisher has; empty when Windows gives none.
 std::wstring sharedFolder();
+/// Whether the shared folder still has a whole copy of the APK an app's package was made from (apks\<identity>), which an
+/// update can make the package again from when the library's APK has gone.
+bool hasKeptCopy(const std::string& androidPackage);
 /// What a package that declares `capabilities` (megler_appx_capabilities' MEGLER_APPX_CAP_*; -1, all of Megler's) is let
 /// have, in words: "the network, the pictures library, the camera".
 std::string describeCapabilities(int capabilities);

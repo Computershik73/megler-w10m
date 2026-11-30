@@ -232,6 +232,8 @@ MG_HOSTAPI u64 mg_thread_cpu_ns(mg_thread *t);
  * asked (no CPU sets, or every core of one class) or on a host that has no such thing.
  */
 MG_HOSTAPI bool mg_thread_prefer_fast_cores(mg_thread *t, bool on);
+/* Whether some cores are faster than others and can be chosen (mg_thread_prefer_fast_cores does something). */
+MG_HOSTAPI bool mg_host_has_fast_cores(void);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
@@ -302,6 +304,13 @@ typedef struct mg_thread_regs {
 } mg_thread_regs;
 MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
+/*
+ * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
+ * return addresses into `out`, the frame's caller first; the number found. `stack` is a copy of the thread's stack taken
+ * while it was stopped -- `len` bytes from the address `at`, which its sp is in --, and only that copy is read (the thread
+ * may run meanwhile). 0 where there is no such unwinding (any other host or processor).
+ */
+MG_HOSTAPI int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max);
 /* For the tests' log: how many stops found a thread whose registers Windows would not give right and stopped it again. */
 MG_HOSTAPI void mg_thread_suspend_report(char *out, size_t size);
 /*
@@ -924,6 +933,12 @@ MG_HOSTAPI bool mg_host_setenv(const char *name, const char *value);
  */
 MG_HOSTAPI bool mg_host_stderr_to_log_begin(const char *prefix);
 MG_HOSTAPI void mg_host_stderr_to_log_end(void);
+/*
+ * Every line of that pipe also given to `fn` (NULL: none), on the thread that reads it, as it comes -- the lines the log
+ * leaves out past its 2000 too -- without the prefix. Mesa's lines that say its device is lost (ndk/mg_egl.c,
+ * mg_egl_mesa_said). Set before the DLLs load; where nothing reads the pipe, fn is never called.
+ */
+MG_HOSTAPI void mg_host_stderr_watch(void (*fn)(const char *line));
 /* Which of the host's own modules (the app, a DLL of the package or of the system) an address is in: its file name and where it is loaded. For a crash report. */
 MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base);
 /*

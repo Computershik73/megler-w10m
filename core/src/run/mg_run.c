@@ -940,7 +940,10 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_flag("trace-cpu")) mg_bionic_cpu_trace_start();
     if (mg_flag("trace-native-stacks")) mg_bionic_native_stacks_start();
     if (mg_flag("trace-profile")) mg_bionic_profile_start();
-    if (mg_flag("fast-cores")) mg_bionic_fast_cores_start();
+    /* (On by itself where some cores are faster than others -- a phone's big and little clusters --, the flag no-fast-cores
+       keeping it off; the flag fast-cores starts it anyway.) */
+    if (mg_flag("fast-cores") || (!mg_flag("no-fast-cores") && mg_host_has_fast_cores())) mg_bionic_fast_cores_start();
+    if (mg_flag("trace-waits")) mg_bionic_waits_start();
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);
         if (!g_error[0]) mg_run_set_error("the app did not start");
@@ -986,5 +989,22 @@ void mg_run_stop(void)
 {
     if (!g_active) return;
     if (g_driver && g_driver->stop) g_driver->stop();
-    else mg_run_ended(0, "stopped");
+    else mg_run_ended(0, mg_run_stopped_reason());
 }
+
+/* mg_run_stop_because's reason: written once (g_stop_reason_set 1 while it is, 2 after). */
+static char g_stop_reason[400];
+static volatile i32 g_stop_reason_set;
+
+void mg_run_stop_because(const char *why)
+{
+    if (!g_active) return;
+    if (mg_atomic_cas(&g_stop_reason_set, 0, 1) == 0) {
+        mg_strlcpy(g_stop_reason, why && why[0] ? why : "stopped", sizeof(g_stop_reason));
+        mg_atomic_xchg(&g_stop_reason_set, 2);
+        mg_run_set_error("%s", g_stop_reason);
+    }
+    mg_run_stop();
+}
+
+const char *mg_run_stopped_reason(void) { return g_stop_reason_set == 2 ? g_stop_reason : "stopped"; }

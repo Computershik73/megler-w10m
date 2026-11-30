@@ -83,6 +83,11 @@ void mg_egl_choose(const char *gles);
 bool mg_egl_gpu_is_adreno(const char *name, u32 vendor);
 /* Whether the process's OpenGL ES is Mesa's freedreno rather than ANGLE: a NativeActivity's frames are read back, not shared. */
 bool mg_egl_is_mesa(void);
+/*
+ * Mesa's shader cache in `dir` (the data folder's mesa-cache) kept under `limit` bytes: its files, and its folders' one
+ * level down, all removed where they add up to more. LV's kind of cache (Mesa patch 0037) never evicts an entry.
+ */
+void mg_egl_mesa_cache_bound(const char *dir, u64 limit);
 /* megler_gles: "mesa" or "angle", which the process draws with; NULL before EGL is first used. */
 const char *mg_egl_gles(void);
 
@@ -118,6 +123,25 @@ void mg_egl_turn_resume(void *paused);
 void *mg_egl_display_for_library(const char *name);
 void *mg_egl_webview_display(void);
 void mg_egl_webview_own_display(bool on);
+
+/*
+ * A lost device under the app's OpenGL ES (mg_egl.c, "a lost device"): Mesa's freedreno has one D3DKMT device a process, and
+ * once the kernel has reset it (the GPU hung, a fault) every submit into it is refused and keeps what it used for good.
+ *   mg_egl_mesa_said    a line Mesa wrote on its standard error (mg_host_stderr_watch): the D3DKMT core's "device lost"
+ *                       line, a submit it says the kernel refused with the device gone, or Mesa's own refused submits, told
+ *                       here as they come; the device is found lost by them, said once in the log, and the app is ended a
+ *                       while later (mg_egl_lost_grace_ns) unless it has ended itself.
+ *   mg_egl_lost         the status that told of it (an NTSTATUS, or 1), 0 while nothing is lost.
+ *   mg_egl_lost_take_current  the calling thread's context let go of for it: its calls go nowhere from then on, so nothing
+ *                       more is submitted. False where it had none.
+ *   mg_egl_lost_refused a call of the app's refused for it (`what`, for the log): counted, said now and then.
+ * mg_egl_set_provider forgets a loss (the tests).
+ */
+void mg_egl_mesa_said(const char *line);
+u32 mg_egl_lost(void);
+bool mg_egl_lost_take_current(void);
+void mg_egl_lost_refused(const char *what);
+extern u64 mg_egl_lost_grace_ns;
 
 /* What ANGLE gives on this device -- display, Direct3D feature level, GL version and limits -- a line at a time. */
 /* Why ANGLE's Direct3D device is gone (an HRESULT), or 0 while it is there or there is none. */

@@ -4,7 +4,7 @@ Date: Thu, 26 Nov 2026 18:00:00 +0400
 Subject: [PATCH] freedreno: a BO the backend cannot allocate is asked for once
  more with the BO caches emptied
 
-Megler's patch on top of OpenGLES-For-Windows-Phone's 35 and megler-0025.
+Megler's patch on top of OpenGLES-For-Windows-Phone's 63 and megler-0025.
 When the backend has no BO for it (the d3dkmt kernel driver out of
 memory, or the 32-bit process out of addresses), bo_new empties the BO
 caches (fd_device_purge) and asks once more; a failure for good is said

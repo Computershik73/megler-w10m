@@ -155,7 +155,7 @@ static MG_HOSTCB void main_thread(void *arg)
     CALL1(onInputQueueDestroyed, N.queue);
     CALL0(onStop);
     CALL0(onDestroy);
-    mg_run_ended(0, "stopped");
+    mg_run_ended(0, mg_run_stopped_reason());
 }
 
 static bool na_start(const megler_run_config *config, const mg_apk_info *info)

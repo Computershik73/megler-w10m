@@ -40,6 +40,7 @@ static int g_no_config = -1;
 static const u8 *(*h_get_string)(u32 name);
 static void kept_forget(void);
 static void reset_status_forget(void);
+static void lost_forget(void);
 
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
@@ -50,6 +51,7 @@ void mg_egl_set_provider(void *(*resolve)(const char *name))
     reset_status_forget();
     /* (And the texture policy's: the functions it calls are the new OpenGL's, found again at the next name resolved.) */
     mg_gltex_forget_host();
+    lost_forget();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -103,6 +105,57 @@ static void mesa_env(const char *rest, void *user)
  * display, and a function of Mesa's bound then could not become ANGLE's after. False, with why in `why`, where it cannot
  * be: then the process draws with ANGLE. Under g_angle_lock, once.
  */
+/* Mesa's shader cache's files, counted (mg_egl_mesa_cache_bound): the folder's, and its folders' (one level, as the cache has them). */
+typedef struct cache_walk {
+    const char *dir;
+    u64 bytes;
+    unsigned files;
+    bool remove, top;
+} cache_walk;
+
+static MG_HOSTCB void cache_entry(const char *name, const mg_stat *st, void *user)
+{
+    cache_walk *w = (cache_walk *)user;
+    char *path;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return;
+    path = mg_sprintf("%s/%s", w->dir, name);
+    if (!path) return;
+    if (st->is_dir && w->top) {
+        cache_walk sub = *w;
+        sub.dir = path;
+        sub.top = false;
+        (void)mg_path_list_stat(path, cache_entry, &sub, NULL);
+        w->bytes = sub.bytes;
+        w->files = sub.files;
+        if (w->remove) (void)mg_path_rmdir(path, NULL);
+    } else if (!st->is_dir) {
+        w->bytes += st->size;
+        w->files++;
+        if (w->remove) (void)mg_path_remove(path, NULL);
+    }
+    free(path);
+}
+
+/*
+ * Mesa's shader cache in `dir` kept under `limit` bytes: where its files add up to more, they are all removed, and Mesa
+ * fills it again with the shaders the app compiles from then on. LV's kind of cache (0037) never evicts an entry.
+ */
+void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
+{
+    cache_walk w;
+    memset(&w, 0, sizeof(w));
+    w.dir = dir;
+    w.top = true;
+    if (!mg_path_list_stat(dir, cache_entry, &w, NULL) || w.bytes <= limit) return;
+    mg_info("egl: Mesa's shader cache holds %u files, %.1f MB, over %.0f MB: emptied", w.files, (double)w.bytes / 1048576.0,
+            (double)limit / 1048576.0);
+    memset(&w, 0, sizeof(w));
+    w.dir = dir;
+    w.top = true;
+    w.remove = true;
+    (void)mg_path_list_stat(dir, cache_entry, &w, NULL);
+}
+
 static bool mesa_load(char *why, size_t size)
 {
     static const char *const files[] = { "libgallium_wgl.dll", "libGLESv2_mesa.dll", "libEGL_mesa.dll" };
@@ -171,24 +224,27 @@ static bool mesa_load(char *why, size_t size)
      */
     diag = mg_flag("mesa-diag");
     if (diag) {
-        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir());
-        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log) in %s", megler_data_dir());
+        /* (And a hung GPU's command buffers, the core's dump_hang, there too: fdkmt_hang_<n>.bin, which the log copies take.) */
+        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir())
+                   && mg_host_setenv("FDKMT_DUMP_HANG", "1");
+        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log, a hung GPU's fdkmt_hang_<n>.bin) in %s", megler_data_dir());
         else mg_warn("egl: the flag mesa-diag: Mesa's diagnosis could not be asked for (the process's environment refused it)");
     }
     /*
-     * The flag mesa-gmem: Mesa renders in GMEM tiles where its autotune finds it worth it, as freedreno does on Linux,
-     * instead of every batch in system memory (bypass), which the project's patch 0017 makes its default on D3DKMT:
-     * GMEM hung the GPU in some 25-35 % of dEQP's color_clear runs there, the KMD ending the packet after 2.5 s
-     * (drivers/mesa-arm32/src/ISSUES.md, 1). For trying it on a game the GPU keeps waiting on at a high resolution --
-     * GTA: Vice City at 2560x1440, 22-35 frames a second on Mesa where ANGLE has 30-44 -- whose bypass costs memory
-     * bandwidth. Read when Mesa's screen is made, from the environment its DLLs take as they load.
+     * GMEM or system memory. Mesa renders in GMEM tiles by default since LV's patch 0036 (always with hardware binning on
+     * Windows, whose lack had hung the GPU: dEQP's color_clear 7 runs of 16; a5xx's autotune sends a pass to system memory
+     * where that is worth more, 0045 to 0058); before it, patch 0017 had every batch in system memory (bypass). The flag
+     * mesa-sysmem has every batch in system memory again (FD_D3DKMT_GMEM=0), for telling a GMEM fault from another; the
+     * flag mesa-gmem, which asked for GMEM when it was not the default, sets FD_D3DKMT_GMEM=1 as before. Read when Mesa's
+     * screen is made, from the environment its DLLs take as they load.
      */
-    if (mg_flag("mesa-gmem")) {
-        if (mg_host_setenv("FD_D3DKMT_GMEM", "1"))
-            mg_info("egl: the flag mesa-gmem: Mesa renders in GMEM tiles (FD_D3DKMT_GMEM=1; may hang the GPU, see "
-                    "drivers/mesa-arm32/src/ISSUES.md)");
+    if (mg_flag("mesa-sysmem") || mg_flag("mesa-gmem")) {
+        const bool sysmem = mg_flag("mesa-sysmem");
+        if (mg_host_setenv("FD_D3DKMT_GMEM", sysmem ? "0" : "1"))
+            mg_info("egl: the flag %s: Mesa renders %s (FD_D3DKMT_GMEM=%s)", sysmem ? "mesa-sysmem" : "mesa-gmem",
+                    sysmem ? "every batch in system memory" : "in GMEM tiles, its default", sysmem ? "0" : "1");
         else
-            mg_warn("egl: the flag mesa-gmem: GMEM could not be asked for (the process's environment refused it)");
+            mg_warn("egl: the flag %s: it could not be asked for (the process's environment refused it)", sysmem ? "mesa-sysmem" : "mesa-gmem");
     }
     /*
      * What Mesa says of its errors -- on its C runtime's stderr (mesa_log, fd_kmt's failures with their NTSTATUS, EGL's
@@ -199,16 +255,21 @@ static bool mesa_load(char *why, size_t size)
      */
     if (!diag) mg_host_setenv("MESA_LOG_LEVEL", "warning");
     /*
-     * Mesa's shader cache (drivers/mesa-arm32, megler-0029: its database kind, ported to Windows, where Mesa had no cache at
-     * all): in the data folder's mesa-cache, 256 MB at most, its entries kept as they are (the build has no zlib). With it
-     * Mesa compiles a shader once, not at every start, and offers a program binary format, so a game's own cache of its
-     * programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start, 40 to 70 s of it. The
-     * flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after, change the rest.
+     * Mesa's shader cache (drivers/mesa-arm32, LV's patches 0037 and 0047: a file a key, keyed by a hash of the compiler's
+     * sources, where Mesa had no cache on Windows at all): in the data folder's mesa-cache, its entries kept as they are (the
+     * build has no zlib). With it Mesa compiles a shader once, not at every start, and offers a program binary format, so a
+     * game's own cache of its programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start,
+     * 40 to 70 s of it. That kind of cache never evicts (MESA_SHADER_CACHE_MAX_SIZE is not read), and a build of Mesa with
+     * another compiler leaves the old entries behind: so the folder is emptied here once it holds more than 256 MB
+     * (mg_egl_mesa_cache_bound). The flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after,
+     * change the rest.
      */
     {
         char *cache = mg_sprintf("%s/mesa-cache", megler_data_dir());
-        if (cache && mg_host_setenv("MESA_SHADER_CACHE_DIR", cache) && mg_host_setenv("MESA_SHADER_CACHE_MAX_SIZE", "256M"))
-            mg_info("egl: Mesa's shader cache is %s (256 MB at most)", cache);
+        if (cache) {
+            mg_egl_mesa_cache_bound(cache, 256ull << 20);
+            if (mg_host_setenv("MESA_SHADER_CACHE_DIR", cache)) mg_info("egl: Mesa's shader cache is %s (emptied when over 256 MB)", cache);
+        }
         free(cache);
     }
     /*
@@ -216,6 +277,8 @@ static bool mesa_load(char *why, size_t size)
      * the phone (FD_MESA_DEBUG, FD_D3DKMT_GMEM, FDKMT_DEBUG, FD_MAX_BATCH_DRAWS...; drivers/mesa-arm32/README.md).
      */
     mg_flags_each("mesa-env-", mesa_env, NULL);
+    /* (And each of those lines read for a device lost: "a lost device", below.) */
+    mg_host_stderr_watch(mg_egl_mesa_said);
     caught = mg_host_stderr_to_log_begin("mesa: ");
     if (local) {
         /* (The driver first, by its path: the other two import it by name, which is then the one loaded.) */
@@ -1056,11 +1119,27 @@ void *mg_egl_webview_display(void) { return webview_display(); }
  * changed makes a new one, as Android's next buffer has the window's new size), so every EGL call that takes one is given the
  * one it stands for now (real_of), and eglGetCurrentSurface gives the app's back.
  */
+/*
+ * A window surface of native code's on Mesa whose frames go to the shell by their textures (megler_gfx_host.window_frame,
+ * mesa_ring_swap): three pbuffers taking turns under the app's one handle, as a window's own surface stands for one of EGL's.
+ */
+typedef struct mesa_ring {
+    EGLDisplay d;
+    EGLSurface pb[3];
+    void *share[3];                    /* each one's Direct3D texture, as a DXGI shared handle */
+    void *fence[3];                    /* EGL_KHR_fence_sync after the frame drawn in it; NULL: none */
+    int cur, prev;                     /* drawn into now; swapped last (-1: none yet) */
+    int width, height;
+    bool shell;                        /* the shell takes the frames; false: read back (mesa_present) from the current one */
+    u64 frames;
+} mesa_ring;
+
 typedef struct surface {
     EGLSurface handle;                 /* what the app was given: EGL's own surface, or this entry for a window's own */
     mg_nwindow *window;
     int width, height;
     bool from_host;                    /* its texture is the shell's */
+    mesa_ring *ring;                   /* a NativeActivity's window on Mesa, shown from the pbuffers' textures; then native is it too */
     void *native;                      /* the window's own surface (mg_nwindow_ops.egl_create); NULL for one of EGL's */
     int current;                       /* a window's own: the threads it is current on, as draw and as read, each counted */
     bool doomed;                       /* eglDestroySurface came while it was current: it ends once the last thread lets it go */
@@ -1069,6 +1148,10 @@ static surface g_surfaces[16];
 static mg_lock g_surfaces_lock = MG_LOCK_INIT;
 /* The windows' own surfaces current on this thread, as the app named them (eglMakeCurrent's draw and read). */
 static MG_THREAD_LOCAL surface *t_draw, *t_read;
+static void mesa_ring_free(mesa_ring *r);
+static bool mesa_ring_swap(mesa_ring *r);
+static mesa_ring *mesa_ring_make(EGLDisplay d, EGLConfig config, int width, int height);
+static bool has_ext(const char *list, const char *name);
 
 static surface *surface_of(EGLSurface s)
 {
@@ -1093,7 +1176,15 @@ static surface *window_surface(EGLSurface h)
 }
 
 /* The surface of EGL's that a window's own stands for now, and its size. */
-static EGLSurface window_real(surface *s, int *width, int *height) { return (EGLSurface)s->window->ops->egl_handle(s->native, width, height); }
+static EGLSurface window_real(surface *s, int *width, int *height)
+{
+    if (s->ring) {
+        if (width) *width = s->ring->width;
+        if (height) *height = s->ring->height;
+        return s->ring->pb[s->ring->cur];
+    }
+    return (EGLSurface)s->window->ops->egl_handle(s->native, width, height);
+}
 
 /*
  * What there was as a call was refused for want of memory (EGL_BAD_ALLOC) or with the context lost, said the first few
@@ -1124,6 +1215,153 @@ static void refused_state(EGLint e)
     if ((e != EGL_BAD_ALLOC && e != EGL_CONTEXT_LOST) || mg_atomic_add(&said, 1) > 5) return;
     state_text(text, sizeof(text));
     mg_warn("egl: as it was refused, %s", text);
+}
+
+/* ------------------------------------------------------------ a lost device
+ *
+ * Mesa's freedreno (mesa_load) draws through one D3DKMT device a process, its D3DKMT core's (drivers/mesa-arm32/src/src/
+ * fdkmt). When the kernel resets it -- the GPU hung on a submit, or faulted -- every submit after is refused, and Mesa knows
+ * nothing of it: its GL goes on, its fences of the refused submits never pass, so nothing those submits used is ever free
+ * for use again, and each frame takes new memory. Royal Revolt 2 on a Lumia 950 XL's Adreno 430 (0.1.0.826): the GPU hung
+ * on the game's first frame, the kernel reset the device 2.6 s later, and the game went on at 55 frames a second into it,
+ * every submit refused, the process 100 MB larger every 10 s -- 4 MB heap blocks of Mesa's, 240 of them -- until it had no
+ * addresses left. Mesa says nothing to the app either: its d3dkmt backend counts no faults (glGetGraphicsResetStatus says
+ * none).
+ *
+ * So what Mesa writes on its standard error is watched (mesa_load, mg_host_stderr_watch): the core's line "device lost"
+ * (Megler's, at the first refused submit, with the device's execution state), a SubmitCommand it says the kernel refused with
+ * the device gone, or -- the core saying neither -- Mesa's own "fd_kmt_submit failed: -5" three times. From then on the app's
+ * contexts are lost, as Android's are after a reset of the graphics processor: eglSwapBuffers and eglMakeCurrent of a
+ * context say EGL_CONTEXT_LOST, glGetGraphicsResetStatus GL_UNKNOWN_CONTEXT_RESET, and a thread's context is let go of at
+ * its next eglSwapBuffers, eglMakeCurrent, glGetError or glGetGraphicsResetStatus (mg_egl_lost_take_current), so that its
+ * calls go nowhere from then on -- Mesa's functions with no context do nothing -- and nothing more is submitted; glGetError
+ * says GL_CONTEXT_LOST once to such a thread. Those are the calls the app makes through Megler's own code on Mesa: its other
+ * calls may go to Mesa straight -- the thunks (turns, below) are left out by the flag no-gl-turns, in a build without guest
+ * code, and on Mesa itself as LV has it (lv-1130, cbea0b5e) -- so a frame's draws until its swap still reach Mesa, and are
+ * refused there. A new context would draw
+ * into the same device (Mesa has no other to make: its screen is the process's), so it is refused (EGL_BAD_ALLOC), and the
+ * app, which cannot draw again, is ended mg_egl_lost_grace_ns later with the reason, unless it has ended itself (a
+ * GLSurfaceView's thread throws as Android's does when its context cannot be made again: mg_java_gl.c).
+ */
+static volatile i32 g_lost;             /* the NTSTATUS that told of it, or 1; 0 while nothing is lost */
+static volatile i32 g_lost_state = -1;  /* the device's execution state then (D3DKMT_DEVICEEXECUTION_*), -1 not said */
+static volatile i32 g_lost_eio;         /* Mesa's refused submits seen, where the core said nothing more */
+static volatile i32 g_lost_core_said;   /* the core said what the kernel said of a refused submit: its word goes */
+static volatile i32 g_lost_refused;     /* calls of the app's refused since */
+static volatile i32 g_lost_gen;         /* counted up as a loss is forgotten (mg_egl_set_provider): an older end is not done */
+static char g_lost_why[200];
+static MG_THREAD_LOCAL bool t_lost_error; /* glGetError owes this thread GL_CONTEXT_LOST: its context was let go of for the loss */
+u64 mg_egl_lost_grace_ns = 10000000000ull;
+
+u32 mg_egl_lost(void) { return (u32)g_lost; }
+
+static const char *execution_state_text(int state)
+{
+    switch (state) {
+    case 1: return "active";
+    case 2: return "reset";
+    case 3: return "hung";
+    case 4: return "stopped";
+    case 5: return "out of memory";
+    case 6: return "a DMA fault";
+    case 7: return "a page fault in its DMA";
+    default: return "its state not said";
+    }
+}
+
+/* The number in hexadecimal after `key` in `line`; false where there is none. */
+static bool hex_after(const char *line, const char *key, u32 *out)
+{
+    const char *p = strstr(line, key);
+    char *end;
+    unsigned long v;
+    if (!p) return false;
+    p += strlen(key);
+    v = strtoul(p, &end, 16);
+    if (end == p) return false;
+    *out = (u32)v;
+    return true;
+}
+
+/* The app ended once the loss has been a while: whatever it does, nothing more is drawn in this process. */
+static MG_HOSTCB void lost_end_main(void *arg)
+{
+    const i32 gen = (i32)(mg_addr)arg;
+    char why[400];
+    mg_sleep_ns(mg_egl_lost_grace_ns);
+    if (g_lost_gen != gen || !g_lost) return;
+    snprintf(why, sizeof(why), "Mesa's graphics device was lost (%s) and nothing more can be drawn with it in this process: the app was told "
+             "(EGL_CONTEXT_LOST) and is ended. With its Graphics setting on ANGLE it draws through Direct3D instead.", g_lost_why);
+    mg_warn("egl: %.1f s after Mesa's device was lost, %d call%s of the app's refused since: %s%s", (double)mg_egl_lost_grace_ns / 1e9,
+            (int)g_lost_refused, g_lost_refused == 1 ? "" : "s", why, mg_run_active() ? "" : " (no app runs here: nothing to end)");
+    mg_run_stop_because(why);
+}
+
+static void lost_found(u32 status, int state, const char *how)
+{
+    char text[320];
+    if (mg_atomic_cas(&g_lost, 0, (i32)(status ? status : 1u)) != 0) return;
+    g_lost_state = state;
+    if (state >= 0) snprintf(g_lost_why, sizeof(g_lost_why), "%s: 0x%08x, the device %s", how, (unsigned)status, execution_state_text(state));
+    else if (status) snprintf(g_lost_why, sizeof(g_lost_why), "%s: 0x%08x", how, (unsigned)status);
+    else snprintf(g_lost_why, sizeof(g_lost_why), "%s", how);
+    state_text(text, sizeof(text));
+    mg_warn("egl: Mesa's graphics device is lost (%s): nothing it submits runs, and what a refused submit used is never free again. "
+            "The app's contexts are lost, as on Android after a GPU reset: EGL_CONTEXT_LOST at the next eglSwapBuffers or eglMakeCurrent, "
+            "GL_UNKNOWN_CONTEXT_RESET from glGetGraphicsResetStatus; a thread's context is let go of at its next swap or glGetError, "
+            "a new one is refused (Mesa has no other device in this process), and the app is ended in %.0f s unless it ends itself; %s", g_lost_why,
+            (double)mg_egl_lost_grace_ns / 1e9, text);
+    {
+        mg_thread *t = mg_thread_start(lost_end_main, (void *)(mg_addr)g_lost_gen, 256 * 1024, "graphics-lost");
+        if (t) mg_thread_detach(t);
+        else mg_warn("egl: no thread to end the app with Mesa's device lost: it runs on, drawing nothing");
+    }
+}
+
+void mg_egl_mesa_said(const char *line)
+{
+    const char *at;
+    u32 status = 0;
+    if (!line || g_lost) return;
+    /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
+       core (megler-0031's side) gives the device up. */
+    if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
+        const char *st = strstr(line, "execution state ");
+        const int state = st ? atoi(st + 16) : -1;
+        g_lost_core_said = 1;
+        /* (Active: the submit was refused for something else, and the device runs on.) */
+        if (state != 1) lost_found(status, state, "a submit of Mesa's refused");
+        return;
+    }
+    if (strstr(line, "fdkmt: ") && strstr(line, "SubmitCommand(") && hex_after(line, ") failed: ", &status)) {
+        g_lost_core_said = 1;
+        /* STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE, STATUS_DEVICE_REMOVED. */
+        if (status == 0xC01E0200u || status == 0xC00002B6u) lost_found(status, -1, "a submit of Mesa's refused");
+        return;
+    }
+    /* (Only where the core says nothing of its refused submits -- LV's own, without Megler's report: a refusal the core
+       found the device active through, out of memory say, is no loss.) */
+    if (strstr(line, "fd_kmt_submit failed: -5") && !g_lost_core_said && mg_atomic_add(&g_lost_eio, 1) == 3)
+        lost_found(0, -1, "Mesa's submits refused three times (EIO)");
+}
+
+void mg_egl_lost_refused(const char *what)
+{
+    const i32 n = mg_atomic_add(&g_lost_refused, 1);
+    if (n == 1 || n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000)
+        mg_warn("egl: %d call%s of the app's refused since Mesa's device was lost (the last: %s)", (int)n, n == 1 ? "" : "s", what);
+}
+
+static void lost_forget(void)
+{
+    mg_atomic_add(&g_lost_gen, 1);
+    g_lost_state = -1;
+    g_lost_eio = 0;
+    g_lost_core_said = 0;
+    g_lost_refused = 0;
+    g_lost_why[0] = 0;
+    t_lost_error = false;
+    mg_atomic_xchg(&g_lost, 0);
 }
 
 /*
@@ -1157,17 +1395,30 @@ static u32 reset_said(u32 status)
         state_text(text, sizeof(text));
         live_said(which, sizeof(which));
         mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s; %s", (unsigned)status,
-                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
-                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text, which);
+                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 && g_lost ? "unknown: Mesa's device was lost, which "
+                "its driver does not count" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or a GL_OUT_OF_MEMORY of a "
+                "context lost on a reset" : "?", text, which);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
         live_said(which, sizeof(which));
         mg_warn("gl: contexts of the app's have said %d times that they were reset (the last: %s)", (int)n, which);
     }
     return status;
 }
-static u32 w_reset_status0(void) { return reset_said(h_reset_status[0]()); }
-static u32 w_reset_status1(void) { return reset_said(h_reset_status[1]()); }
-static u32 w_reset_status2(void) { return reset_said(h_reset_status[2]()); }
+/*
+ * With Mesa's device lost ("a lost device", above) the calling thread's context is let go of first -- this wrapper is Megler's
+ * own code the app's call runs through on Mesa too, where its other calls go to Mesa straight -- and a reset is said where
+ * Mesa says none (its d3dkmt backend counts no faults).
+ */
+static u32 reset_or_lost(fn_gl_reset_status fn)
+{
+    u32 status;
+    if (g_lost) mg_egl_lost_take_current();
+    status = fn();
+    return !status && g_lost ? 0x8255u : status;
+}
+static u32 w_reset_status0(void) { return reset_said(reset_or_lost(h_reset_status[0])); }
+static u32 w_reset_status1(void) { return reset_said(reset_or_lost(h_reset_status[1])); }
+static u32 w_reset_status2(void) { return reset_said(reset_or_lost(h_reset_status[2])); }
 static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
 
 /*
@@ -1182,8 +1433,18 @@ static u32 w_get_error(void)
 {
     static volatile i32 said;
     char text[320], which[160];
-    u32 e = h_get_error();
+    u32 e;
     i32 n;
+    /*
+     * (With Mesa's device lost the thread's context let go of first, as by glGetGraphicsResetStatus above, and a thread whose
+     * context was let go of so is told once: "a lost device", above.)
+     */
+    if (g_lost) mg_egl_lost_take_current();
+    e = h_get_error();
+    if (!e && t_lost_error) {
+        t_lost_error = false;
+        return 0x0507;                   /* GL_CONTEXT_LOST */
+    }
     if (e != 0x0505) return e;           /* GL_OUT_OF_MEMORY */
     n = mg_atomic_add(&said, 1);
     if (n <= 3) {
@@ -1775,6 +2036,12 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
     EGLint es2[32];
     mg_trace("eglCreateContext(share %p)", (void *)share);
     if (!real) return NULL;
+    if (g_lost) {
+        /* (It would draw into the same lost device: Mesa makes no other in this process. "a lost device".) */
+        g_error = EGL_BAD_ALLOC;
+        mg_egl_lost_refused("eglCreateContext: EGL_BAD_ALLOC, no device to draw into");
+        return NULL;
+    }
     if (g_no_config < 0) {
         fn_query_string qs = A(fn_query_string, "eglQueryString");
         const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
@@ -1901,6 +2168,24 @@ static EGLSurface g_eglCreateWindowSurface(EGLDisplay d, EGLConfig config, mg_nw
                 if (texture && run->window.release_target) shell_release_target();
             }
         }
+        if (!h && mg_egl_is_mesa()) {
+            /* Mesa: pbuffers taking turns, whose textures the shell shows (mesa_ring_swap), where it and EGL can; else one read back. */
+            mesa_ring *ring = mesa_ring_make(d, config, width, height);
+            if (ring) {
+                mg_nwindow_acquire(window);
+                mg_lock_acquire(&g_surfaces_lock);
+                s->window = window;
+                s->width = width;
+                s->height = height;
+                s->ring = ring;
+                s->native = ring;
+                s->handle = (EGLSurface)s;
+                mg_lock_release(&g_surfaces_lock);
+                mg_info("egl: window surface %dx%d: Mesa's frames go to the shell by their shared textures, three pbuffers in turn, each once "
+                        "its fence has passed (nothing read back)", width, height);
+                return s->handle;
+            }
+        }
         if (!h) {
             /* No shell behind us (the tests), or its texture was refused: an off-screen buffer keeps the app running. */
             EGLint size[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
@@ -1930,7 +2215,13 @@ static void window_surface_end(surface *w)
 {
     mg_nwindow *window = w->window;
     void *native = w->native;
+    mesa_ring *ring = w->ring;
     free_entry(w);
+    if (ring) {
+        mesa_ring_free(ring);
+        mg_nwindow_release(window);
+        return;
+    }
     window->ops->egl_destroy(native);
     mg_nwindow_release(window);
 }
@@ -2311,8 +2602,8 @@ static void w_link_program(u32 program)
  * pays the thunk alone. From then on every call of that display's threads holds the display's lock (a thread's calls inside
  * its own nest in its turn), and a call of a thread whose context is not the one ANGLE last had current first makes it
  * current again -- none, then its own --, which is what has ANGLE set its whole state again. The app's display and the
- * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa the turns never begin
- * (turn_before): its contexts need none.
+ * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa there are neither thunks
+ * (turn_thunk) nor turns (turn_before): its contexts need none; the flag gl-turns has them there too.
  *
  * The layer's own code that calls ANGLE on an app's thread takes the turn too (mg_egl_external_upload), and so does a job of
  * a hardware buffers' thread (buffer_job_run); a job for a thread that holds the display's turn and waits for it runs in
@@ -2468,10 +2759,10 @@ static void turn_before(EGLDisplay d, EGLContext ctx)
     /*
      * Not on Mesa. Its contexts are each the driver's own -- a Gallium context apiece, what their screen shares locked -- so
      * two threads drawing at once need no turns, and a turn's making current again had Mesa flush the context it left at
-     * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without (LV's advice; the flag
-     * no-gl-turns, which leaves the thunks out altogether, then).
+     * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without. (On Mesa the thunks are left
+     * out altogether as a rule, turn_thunk; the flag gl-turns has them, and the turns, there too.)
      */
-    if (others > 0 && mg_egl_is_mesa()) {
+    if (others > 0 && mg_egl_is_mesa() && !mg_flag("gl-turns")) {
         static volatile i32 said;
         if (!mg_atomic_xchg(&said, 1))
             mg_info("egl: two threads have contexts of %s display current at once; on Mesa their calls take no turns", g->whose);
@@ -2833,7 +3124,15 @@ static void *turn_thunk(void *target, bool host)
     static int off = -1;
     int base = host ? TURN_GUEST : 0, n = host ? TURN_HOST : TURN_GUEST, i;
     void *out = target;
-    if (off < 0) off = mg_flag("no-gl-turns") ? 1 : 0;
+    /*
+     * Mesa's contexts are its own each, not one device's state shared as ANGLE's are: its threads need no turns, and each
+     * turn cost Mesa a flush it waited for (stw_make_current), a third of Asphalt 9's GL thread. The flag gl-turns keeps
+     * them there too.
+     */
+    if (off < 0) {
+        off = mg_flag("no-gl-turns") || (mg_egl_is_mesa() && !mg_flag("gl-turns")) ? 1 : 0;
+        if (off && mg_egl_is_mesa()) mg_info("egl: Mesa's contexts take no turns (the flag gl-turns would have them)");
+    }
     if (!target || off) return target;
     mg_lock_acquire(&g_turn_slots_lock);
     if (!g_turn_tried) {
@@ -2946,8 +3245,11 @@ static const u8 *w_get_string(u32 name)
     const u8 *s;
     if (!h_get_string) h_get_string = (const u8 *(*)(u32))angle("glGetString");
     if (!h_get_string) return NULL;
-    /* The flag device-midrange: the Moto G5 Plus's graphics processor, as Build and the system properties name its phone. */
-    if (midrange < 0) midrange = mg_flag("device-midrange") ? 1 : 0;
+    /*
+     * The flag device-midrange-gpu (with device-midrange): the Moto G5 Plus's graphics processor too. Apart, for Asphalt 9 told
+     * of an Adreno 506 made some 900 MB of 4 MB buffers as a race loaded, and ran out of addresses.
+     */
+    if (midrange < 0) midrange = mg_flag("device-midrange") && mg_flag("device-midrange-gpu") ? 1 : 0;
     if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
     if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
@@ -2959,6 +3261,43 @@ static const u8 *w_get_string(u32 name)
 
 static void kept_sweep(void);
 
+/*
+ * The calling thread's context let go of for a lost device ("a lost device", above): Mesa's eglMakeCurrent of nothing, and
+ * the layer's own record of what the thread has current. Its calls go nowhere from then on. In the thread's turn.
+ */
+static bool lost_take_current(EGLDisplay d)
+{
+    static volatile i32 said;
+    fn_make_current real = A(fn_make_current, "eglMakeCurrent");
+    turn_thread *t = &t_turn;
+    surface *was_draw = t_draw, *was_read = t_read;
+    EGLContext ctx = t->ctx;
+    i32 n;
+    if (!ctx || !real) return false;
+    if (!d) d = t->dpy;
+    if (!real(d, NULL, NULL, NULL)) {
+        if (mg_atomic_add(&said, 1) <= 3) mg_warn("egl: a thread's context could not be let go of with Mesa's device lost: it goes on submitting");
+        return false;
+    }
+    t_draw = t_read = NULL;
+    surface_let_go(was_draw);
+    surface_let_go(was_read);
+    turn_bound(d, NULL, NULL, NULL);
+    t_lost_error = true;
+    n = mg_atomic_add(&said, 1);
+    if (n <= 5) mg_info("egl: thread %u's context %p let go of, Mesa's device lost: its calls go nowhere from now on", (unsigned)mg_thread_self_id(), ctx);
+    return true;
+}
+
+bool mg_egl_lost_take_current(void)
+{
+    if (!g_lost || !t_turn.ctx) return false;
+    turn_begin();
+    lost_take_current(NULL);
+    turn_end();
+    return !t_turn.ctx;
+}
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
@@ -2967,6 +3306,13 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
     EGLSurface real_draw = wd ? window_real(wd, NULL, NULL) : draw, real_read = wr ? window_real(wr, NULL, NULL) : read;
     EGLBoolean ok;
     if (!real) return 0;
+    if (g_lost && ctx) {
+        /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */
+        mg_egl_lost_take_current();
+        g_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglMakeCurrent of a context: EGL_CONTEXT_LOST");
+        return 0;
+    }
     turn_begin();
     turn_before(d, ctx);
     ok = real(d, real_draw, real_read, ctx);
@@ -3022,7 +3368,7 @@ static EGLBoolean window_swap(EGLDisplay d, surface *w)
         return 0;
     }
     before = window_real(w, NULL, NULL);
-    shown = w->window->ops->egl_swap(w->native);
+    shown = w->ring ? mesa_ring_swap(w->ring) : w->window->ops->egl_swap(w->native);
     after = window_real(w, &w->width, &w->height);
     if (after != before) {
         fn_make_current make = A(fn_make_current, "eglMakeCurrent");
@@ -3125,10 +3471,141 @@ static void mesa_present(int width, int height)
     mg_lock_release(&g_readback_lock);
 }
 
+/*
+ * A NativeActivity's window on Mesa without the read-back: three pbuffers whose Direct3D textures Mesa shares
+ * (EGL_ANGLE_surface_d3d_texture_2d_share_handle), behind the app's one handle as a window's own surface is (window_real);
+ * at each swap the frame just drawn is fenced (EGL_KHR_fence_sync), the one before is handed to the shell by its texture once
+ * its fence has passed (megler_gfx_host.window_frame: it is drawn there into the swap chain, R8G8B8A8 into B8G8R8A8, turned
+ * over), and the app goes on in the next pbuffer (window_swap makes it current). A frame later on the screen than a read-back,
+ * and neither glReadPixels' wait nor its copies: the screen's picture never comes through memory. Where the shell or EGL cannot
+ * -- no window_frame, no shared textures or fences, the flag mesa-window-readback -- one pbuffer is read back at each swap, as
+ * before (mesa_present); where the shell refuses a frame, from then on.
+ */
+typedef u32 (*fn_query_pointer)(EGLDisplay, EGLSurface, EGLint, void **);
+typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
+typedef EGLint (*fn_client_wait)(EGLDisplay, void *, EGLint, u64);
+typedef EGLBoolean (*fn_destroy_sync)(EGLDisplay, void *);
+#define EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_ 0x3200
+#define EGL_SYNC_FENCE_KHR_ 0x30F9
+#define EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_ 1
+
+static void mesa_ring_free(mesa_ring *r)
+{
+    fn_destroy_surface destroy = A(fn_destroy_surface, "eglDestroySurface");
+    fn_destroy_sync destroy_sync = A(fn_destroy_sync, "eglDestroySyncKHR");
+    int i;
+    if (!r) return;
+    for (i = 0; i < 3; i++) {
+        if (r->fence[i] && destroy_sync) destroy_sync(r->d, r->fence[i]);
+        if (r->pb[i] && destroy) destroy(r->d, r->pb[i]);
+    }
+    free(r);
+}
+
+static mesa_ring *mesa_ring_make(EGLDisplay d, EGLConfig config, int width, int height)
+{
+    const megler_run_config *run = mg_run_config();
+    fn_query_string qs = A(fn_query_string, "eglQueryString");
+    fn_query_pointer query = A(fn_query_pointer, "eglQuerySurfacePointerANGLE");
+    const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+    const char *why = NULL;
+    EGLint size[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
+    mesa_ring *r;
+    int i;
+    if (width <= 0 || height <= 0) return NULL;
+    if (mg_flag("mesa-window-readback")) why = "the flag mesa-window-readback";
+    else if (!run->gfx.window_frame) why = "the shell does not take them (no window_frame)";
+    else if (!query || !ext || !has_ext(ext, "EGL_ANGLE_surface_d3d_texture_2d_share_handle")) why = "EGL shares no textures";
+    else if (!has_ext(ext, "EGL_KHR_fence_sync") || !A(fn_create_sync, "eglCreateSyncKHR") || !A(fn_client_wait, "eglClientWaitSyncKHR"))
+        why = "no EGL_KHR_fence_sync";
+    if (why) {
+        mg_info("egl: a %dx%d window surface on Mesa: its frames are read back and handed over as pixels (%s)", width, height, why);
+        return NULL;
+    }
+    r = (mesa_ring *)calloc(1, sizeof(*r));
+    if (!r) return NULL;
+    r->d = d;
+    r->width = width;
+    r->height = height;
+    r->prev = -1;
+    r->shell = true;
+    size[1] = width;
+    size[3] = height;
+    for (i = 0; i < 3; i++) {
+        void *handle = NULL;
+        r->pb[i] = g_eglCreatePbufferSurface(d, config, size);
+        if (!r->pb[i] || !query(d, r->pb[i], EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_, &handle) || !handle) {
+            mg_warn("egl: a %dx%d window surface on Mesa: pbuffer %d of 3 %s: its frames are read back", width, height, i + 1,
+                    r->pb[i] ? "has no shared texture" : "could not be made");
+            mesa_ring_free(r);
+            return NULL;
+        }
+        r->share[i] = handle;
+    }
+    return r;
+}
+
+/* A swap of a ring's surface, with the app's context current on its pbuffer: true always (EGL's swap succeeds). */
+static bool mesa_ring_swap(mesa_ring *r)
+{
+    const megler_run_config *run = mg_run_config();
+    fn_gl_void flush = A(fn_gl_void, "glFlush");
+    fn_create_sync create_sync = A(fn_create_sync, "eglCreateSyncKHR");
+    fn_client_wait client_wait = A(fn_client_wait, "eglClientWaitSyncKHR");
+    fn_destroy_sync destroy_sync = A(fn_destroy_sync, "eglDestroySyncKHR");
+    int cur = r->cur, prev = r->prev, i;
+    bool taken;
+    void *paused;
+    if (!r->shell) {
+        mesa_present(r->width, r->height);
+        mg_run_count_frame();
+        return true;
+    }
+    if (flush) flush();
+    r->fence[cur] = create_sync ? create_sync(r->d, EGL_SYNC_FENCE_KHR_, NULL) : NULL;
+    if (prev >= 0) {
+        if (r->fence[prev]) {
+            /* (A second at the most; it has passed as a rule: the frame was flushed a swap ago.) */
+            if (client_wait) client_wait(r->d, r->fence[prev], EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_, 1000000000ull);
+            if (destroy_sync) destroy_sync(r->d, r->fence[prev]);
+            r->fence[prev] = NULL;
+        }
+        /* (Not in the display's turn: the shell draws on its own device, and may wait for the screen.) */
+        paused = mg_egl_turn_pause();
+        taken = run->gfx.window_frame(run->gfx.user, r->share[prev], r->width, r->height);
+        mg_egl_turn_resume(paused);
+        if (!taken) {
+            mg_warn("egl: the shell did not take a frame of the window from Mesa's shared texture: from now on its frames are read back");
+            r->shell = false;
+            for (i = 0; i < 3; i++)
+                if (r->fence[i] && destroy_sync) {
+                    destroy_sync(r->d, r->fence[i]);
+                    r->fence[i] = NULL;
+                }
+            /* (This frame, in the current pbuffer, which the app goes on drawing into.) */
+            mesa_present(r->width, r->height);
+            mg_run_count_frame();
+            return true;
+        }
+        if (r->frames++ == 0) mg_info("egl: the window's first frame from Mesa went to the shell by its shared texture");
+        mg_run_count_frame();
+    }
+    r->prev = cur;
+    r->cur = (cur + 1) % 3;
+    return true;
+}
+
 static EGLBoolean g_eglSwapBuffers(EGLDisplay d, EGLSurface handle)
 {
     surface *w = window_surface(handle), *s;
     mg_trace("eglSwapBuffers(%p)", (void *)handle);
+    if (g_lost) {
+        /* Nothing flushed or shown: the context is lost with Mesa's device, and let go of ("a lost device"). */
+        mg_egl_lost_take_current();
+        g_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglSwapBuffers: EGL_CONTEXT_LOST");
+        return 0;
+    }
     if (w) return window_swap(d, w);
     s = surface_of(handle);
     if (!s) {
@@ -4308,8 +4785,6 @@ typedef struct fence {
     u64 made_ns;                       /* when it was made (CLOCK_MONOTONIC): when its sync files say it signalled */
 } fence;
 
-typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
-typedef EGLBoolean (*fn_destroy_sync)(EGLDisplay, void *);
 typedef EGLint (*fn_client_wait_sync)(EGLDisplay, void *, EGLint, u64);
 typedef EGLBoolean (*fn_get_sync_attrib)(EGLDisplay, void *, EGLint, EGLint *);
 typedef EGLint (*fn_wait_sync)(EGLDisplay, void *, EGLint);
@@ -4335,12 +4810,33 @@ static void fence_gl(const char *name)
     if (current && current() && gl) gl();
 }
 
+/*
+ * Whether the host's EGL has fences of its own (EGL_KHR_fence_sync: Mesa's has, ANGLE's as gecko-w10m builds it has not).
+ * Then a fence is its: waited for, it waits for the commands before it alone. Ours stands in where there are none, and a
+ * wait on it is a glFinish -- every command of the context, the frame just drawn with them: the window ring's swap
+ * (mg_java_gl.c) waiting for the frame before through it waited for its own, some 13 ms a frame of Asphalt 9's race.
+ */
+static bool host_fences(EGLDisplay d)
+{
+    static int has = -1;
+    if (has < 0) {
+        typedef const char *(*fn_query_string)(EGLDisplay, EGLint);
+        fn_query_string query = A(fn_query_string, "eglQueryString");
+        const char *ext = query ? query(d, 0x3055 /* EGL_EXTENSIONS */) : NULL;
+        has = ext && strstr(ext, "EGL_KHR_fence_sync") && A(fn_create_sync, "eglCreateSyncKHR") ? 1 : 0;
+        mg_info("egl: %s", has ? "the host's EGL has fences of its own (EGL_KHR_fence_sync): an app's are its"
+                               : "the host's EGL has no fences: an app's stand in, a wait on one finishing every command");
+    }
+    return has == 1;
+}
+
 static void *g_eglCreateSyncKHR(EGLDisplay d, EGLenum type, const EGLint *attribs)
 {
     fn_create_sync real = A(fn_create_sync, "eglCreateSyncKHR");
     fence *f;
     int i;
     if (type != EGL_SYNC_FENCE_KHR && type != EGL_SYNC_NATIVE_FENCE_ANDROID) return real ? real(d, type, attribs) : NULL;
+    if (type == EGL_SYNC_FENCE_KHR && ours(d) && host_fences(d)) return real(d, type, attribs);
     if (!ours(d)) {
         g_error = EGL_BAD_DISPLAY;
         return NULL;

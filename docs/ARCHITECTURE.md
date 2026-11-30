@@ -1022,7 +1022,9 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   asks for both as `mesa_load` loads Mesa, in the process's environment before its DLLs load (`MESA_CRASH_HANDLERS=1`,
   `MESA_LOG_DIR` the data folder: `mg_host_setenv`), the log saying so; the driver's `fdkmt.log` (its allocations,
   submits and waits, a line every 2 s) and `fd_egl_share.log` (the shared pbuffers it could not make) then sit beside
-  `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`).
+  `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`);
+  so do the first two dumps of a hung GPU's command buffers (`FDKMT_DUMP_HANG=1`, which the flag sets too:
+  `fdkmt_hang_1.bin`, `fdkmt_hang_2.bin`, the core's `dump_hang`, written where `MESA_LOG_DIR` is), for whoever reads PM4.
 - **What fits a 32-bit process, LV's patches 0025 to 0035.** A game the size of Asphalt 9 filled the 2 GB of the
   app's process and the Qualcomm kernel driver's allocations on Mesa. LV's patches keep less of it: NIR released once a
   shader is compiled and GLSL's kept serialized between links (some 370 MB of Asphalt 9's), small buffers, rings and
@@ -1035,23 +1037,57 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   heap, Mesa's own malloc, shaders and programs. Not without the flag: it walks the process's heap, holding every
   malloc of the app's while it goes. A buffer that cannot be allocated is said in the log in any case, with the kernel's
   video memory budget (`mesa: fdkmt: alloc FAIL ...`).
-- **GMEM tiles, by the flag `mesa-gmem`.** The project's patch 0017 makes Mesa render every batch in system memory
-  (bypass) on D3DKMT: in GMEM, the tiled rendering an Adreno is made for, the GPU hung in some 25-35 % of dEQP's
-  `color_clear` runs, the KMD ending the packet after 2.5 s (a TDR), and GTA: Vice City within half a minute. The cause
-  was the D3DKMT core's: it gave each piece of a pass's growable command stream its own DMA packet, between which the
-  compositor's work ran; it submits them as one now, and GMEM no longer hangs (drivers/mesa-arm32/src/ISSUES.md, 1). It
-  stays off by default: at 2560x1440 it is still slower than bypass for GTA (ISSUES.md, 2). The flag sets
-  `FD_D3DKMT_GMEM=1` before Mesa loads, the log saying `egl: the flag mesa-gmem: Mesa renders in GMEM tiles ...`: for
-  trying it on a game the GPU keeps waiting on at a high resolution, which bypass costs memory bandwidth (GTA: Vice City
-  at 2560x1440, 22-35 frames a second on Mesa against ANGLE's 30-44). With it, depth and stencil textures are linear
-  again (patch 0020 tiles them in sysmem rendering alone), so one a batch rendered in bypass wrote, then sampled or
-  blitted, may come out scrambled as before 0020.
+- **LV's patches 0036 to 0063, with which Asphalt 9 ran at 30 to 50 frames a second on LV's phone.** GMEM (tiled) rendering by default, always
+  with hardware binning on Windows (a GMEM pass without it hung the GPU at random), the tiles kept out of the CCU caches
+  at the top of GMEM, a pass that cannot be binned sent to system memory; a5xx's autotune choosing GMEM or system memory
+  for each render target; `u_threaded_context` for a5xx (Mesa's own work on a thread of its own, constant buffer 0
+  uploaded by the frontend: 15 to 20 % more frames); no wait for the GPU on a context switch or a fence's wait; a shader
+  cache on Windows (0037, 0047: a file a key, keyed by a hash of the compiler's sources, in the app's data folder's
+  `mesa-cache`, which Megler empties at an app's start once it is over 256 MB, as that kind evicts nothing:
+  `mg_egl_mesa_cache_bound`); Mesa's own heap for its allocations (the GL thread had waited for the process heap's lock);
+  and in the D3DKMT core, allocations destroyed on a thread of their own, spare 4 MB blocks made ahead, residency waited
+  for by the GPU rather than the CPU. Their switches are drivers/mesa-arm32/README.md's (`FD5_TC=0`, `FD5_AUTOTUNE=0`,
+  `FD_MESA_HEAP=0`, `FDKMT_ASYNC_RESIDENT=0` ...), and files in the app's `%TEMP%` (`fd_tc_off.on`, `fd_sysmem.on` ...).
+- **GMEM tiles by default, system memory by the flag `mesa-sysmem`.** The project's patch 0017 had Mesa render every
+  batch in system memory (bypass) on D3DKMT: in GMEM, the tiled rendering an Adreno is made for, the GPU hung in some
+  25-35 % of dEQP's `color_clear` runs, the KMD ending the packet after 2.5 s (a TDR), and GTA: Vice City within half a
+  minute. One cause was the D3DKMT core's: it gave each piece of a pass's growable command stream its own DMA packet,
+  between which the compositor's work ran; it submits them as one now (drivers/mesa-arm32/src/ISSUES.md, 1). The other,
+  LV found, was a GMEM pass without hardware binning, which hung the GPU even with one bin: their 0036 bins every pass
+  on Windows and makes GMEM the default again, 0057 sends a pass that still cannot be binned to system memory. The flag
+  `mesa-sysmem` sets `FD_D3DKMT_GMEM=0` before Mesa loads (every batch in system memory, to tell a fault of GMEM's from
+  another), the log saying `egl: the flag mesa-sysmem: ...`; `mesa-gmem`, which asked for GMEM when it was not the
+  default, still sets `FD_D3DKMT_GMEM=1`.
 - **Mesa's errors in the log, always.** What Mesa says of its errors goes to its C runtime's stderr (`mesa_log`, its
   D3DKMT core's failures with their NTSTATUS, EGL's warnings), which an app's process has nowhere to go. Its DLLs, which
   take the standard handles as they load, are given a pipe of the host's as their stderr while `mesa_load` loads them
   (`mg_host_stderr_to_log_begin`, `_end`), whose lines the log takes as `mesa: <line>` (2000 a process at most, then
   counted); warnings and errors (`MESA_LOG_LEVEL=warning`; Mesa's default, information too, under `mesa-diag`). A
   texture GTA: Vice City's map could not be given memory for ended the game, its reason lost (package 745).
+- **A lost device ends the drawing, as on Android, and then the app.** Mesa has one D3DKMT device a process (its WGL
+  screen is the process's), and once the kernel has reset it -- the GPU hung, a fault -- every submit is refused
+  (`0xc01e0200`) and keeps what it used: the refused submits' fences never pass, so their buffers are never free again,
+  and Mesa's d3dkmt backend counts no faults, so the app was told nothing. Royal Revolt 2 on a Lumia 950 XL's Adreno 430
+  (0.1.0.826) hung the GPU at its first frame and went on at 55 frames a second into the lost device, 100 MB more every
+  10 s (4 MiB heap blocks of Mesa's), until the process had no addresses left. Every line Mesa writes on its stderr
+  also goes to `mg_egl_mesa_said` (`mg_host_stderr_watch`): the core's `fdkmt: device lost (...): execution state <n>`
+  (hung, reset, a fault: not 1, active) or `fdkmt: device lost for good (...)`, a `SubmitCommand` refused with
+  `0xc01e0200` or `0xc00002b6`, or -- where the core says nothing of its refused submits -- Mesa's
+  `fd_kmt_submit failed: -5` three times. From then on (`ndk/mg_egl.c`, "a lost device") the app's contexts are lost as
+  Android's after a GPU reset: `eglSwapBuffers` and `eglMakeCurrent` of a context say `EGL_CONTEXT_LOST`,
+  `glGetGraphicsResetStatus` `GL_UNKNOWN_CONTEXT_RESET`, `glGetError` `GL_CONTEXT_LOST` once to a thread whose context
+  went; a thread's context is let go of at its next `eglSwapBuffers`, `eglMakeCurrent`, `glGetError` or
+  `glGetGraphicsResetStatus` (`mg_egl_lost_take_current`: the calls that run through Megler's own code on Mesa, where the
+  rest may go to Mesa straight, through no thunk), so that its calls go nowhere from then on (Mesa's functions with no
+  context do nothing) and nothing more is submitted -- a frame's draws until its swap still reach Mesa, and are refused
+  there; a new context is refused
+  (`EGL_BAD_ALLOC`: it could only draw into the same device). The app's Java says the same (MeglerEGL, through
+  `EGLNative.error`), and a GLSurfaceView's thread lets its surface and context go and throws, as Android's GLThread
+  does when it cannot make a context again. The log says it once (`egl: Mesa's graphics device is lost (...)`, with the
+  memory), then the refused calls at 1, 10, 100...; 10 s later (`mg_egl_lost_grace_ns`) the app is ended with the
+  reason, unless it ended itself (`mg_run_stop_because`: on_exit's reason and `megler_last_error`). What Mesa itself
+  should do -- report the loss (`FD_CTX_FAULTS`), let the refused submits' buffers go, stop submitting --
+  drivers/mesa-arm32/README.md, "A lost device, and the Adreno 430".
 - **Mesa's own switches, by flags `mesa-env-<NAME>=<value>`.** Each sets that variable in the process's environment
   before Mesa's DLLs load (`FD_MESA_DEBUG=gmem`, `FDKMT_DEBUG=1`, `FD_MAX_BATCH_DRAWS=...`: the switches the project's
   patches and Mesa read, drivers/mesa-arm32/README.md), the log saying `egl: Mesa's environment: NAME=value`. Set through
@@ -1077,8 +1113,16 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
 - **The shell's composition follows the choice.** Mesa renders a pbuffer's shared Direct3D texture with its rows top
   first, as Direct3D lays a texture out, where ANGLE's keep OpenGL's bottom row first: the shell turns a frame
   (`gl_frame`) and a picture (`texture_frame`: a TextureView's, the WebView's pages) the other way up where `megler_gles`
-  says `mesa` (`player/GfxHost.cpp`, `glFramesTopFirst`), not by what files the package has -- the phone's has both. A
-  NativeActivity's window on Mesa is read back and handed over as pixels (`mesa_present`), which knows no such difference.
+  says `mesa` (`player/GfxHost.cpp`, `glFramesTopFirst`), not by what files the package has -- the phone's has both.
+  Mesa's shared textures have rows to spare below the frame (`megler-0028`), which the shell leaves out (`framePart`).
+  And on Mesa, LV's ways of showing a frame without copying it: a texture of the core's ring that comes again is drawn
+  from as it is (`directFrame`; the shell's flag `gl-copy-frames` copies it as ANGLE's are), a window whose one layer
+  has a frame and nothing of the views over it has that frame put straight into the swap chain's buffer
+  (`showStraight`), and a NativeActivity's window surface is three pbuffers taking turns whose textures the shell shows
+  (`mesa_ring`, `megler_gfx_host.window_frame`; the flag `mesa-window-readback` reads it back as before, `mesa_present`).
+  An EGL surface on a view's window is the view's size on Mesa, where the size `ANativeWindow_setBuffersGeometry` asked
+  for hung the GPU with LV's DLLs (Asphalt 9's 1198x674 on a 1280x720 view), and the shell shows the part the app asked
+  for (`gl_content`); on ANGLE it is that size, as on Android (the flag `mesa-buffer-size` has Mesa so too).
 - **The WebView follows the app.** Chromium's GPU code runs in the app's process, and its EGL and OpenGL ES calls go to
   the one library the process has; it cannot be given ANGLE while the app has Mesa. What it needs is asked of whichever
   it is at run time: a pbuffer whose texture is shared (`mg_java_webview.c`, `wv_pick`; else its pages are drawn in

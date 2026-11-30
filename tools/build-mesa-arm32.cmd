@@ -1,6 +1,6 @@
 @echo off
 rem Mesa's freedreno for Windows 10 Mobile (ARM32) -- libEGL.dll, libGLESv2.dll and libgallium_wgl.dll -- built from
-rem drivers\mesa-arm32\src: OpenGLES-For-Windows-Phone's D3DKMT core (src\src\fdkmt) and its 35 patches to Mesa 26.2.7
+rem drivers\mesa-arm32\src: OpenGLES-For-Windows-Phone's D3DKMT core (src\src\fdkmt) and its 63 patches to Mesa 26.2.7
 rem (src\tools\mesa-build), the way that project's own scripts build them (src\tools\mesa-build\build.cmd, which calls
 rem src\src\fdkmt\build.cmd), with this PC's places for the tools.
 rem
@@ -8,13 +8,15 @@ rem   tools\build-mesa-arm32.cmd            the three DLLs into <work>\out
 rem   tools\build-mesa-arm32.cmd install    and into drivers\mesa-arm32, in place of the repository's
 rem
 rem 1. Mesa: its tag mesa-26.2.7 cloned into <work>\third_party\mesa once, and the patches applied with git am as their
-rem    author committed them: the result is that project's own commit 87a4da5c (LV's of 2026-11-25), checked by its
+rem    author committed them: the result is that project's own commit f15763f7 (LV's of 2026-11-29), checked by its
 rem    tree (else no build) and by its hash. Then Megler's own patches, megler-*.patch beside them (megler-0025: Mesa's
 rem    crash handlers and its log files only when asked for; megler-0026: a BO the backend cannot allocate is asked for
 rem    once more with the BO caches emptied; megler-0027: a texture shared from another device is read through a staging
-rem    copy; megler-0028: a shared pbuffer's texture has rows to spare, its height rounded up to 32; megler-0029: the
-rem    shader cache on Windows, of the database kind), and the tree they make checked. Mesa names the commit it is built from in its version
-rem    string: "Mesa 26.2.7 (git-<the last patch's commit>)".
+rem    copy; megler-0028: a shared pbuffer's texture has rows to spare, its height rounded up to 32; megler-0030: a4xx
+rem    takes a 64-byte pitch for imported linear resources; megler-0031: a lost device is a reset Mesa reports, and a
+rem    refused submit lets go of what it used), and the tree they make checked. (megler-0029, the shader cache on Windows,
+rem    gave way to the project's own, 0037 and 0047.) Mesa names the commit it is built from in its version string:
+rem    "Mesa 26.2.7 (git-<the last patch's commit>)".
 rem 2. The core: fd_kmt.c, gpu_table.c and kmd_qcom.c into <work>\build\fdkmt\fd_kmt.lib with clang-cl. Its D3DKMT
 rem    declarations are SDK 10.0.19041's d3dkmthk.h and the two headers that includes, copied out alone (SDK 10.0.16299,
 rem    which the rest is built with, has none for an app).
@@ -54,9 +56,9 @@ set "PATCHES=%SRC%\tools\mesa-build"
 rem Mesa's tag and its commit; the commit and the tree the patches make of it (new patches: new values here).
 set MESA_TAG=mesa-26.2.7
 set MESA_BASE=b69adc2adfbfe3eb985bd66cd06c61ca719ae9ae
-set MESA_HEAD=87a4da5ca40b7aa3977ee190ef126b42b129aa02
-set MESA_TREE=0e2c69af2563f20e0a302c7f36e6512dc5641e78
-set MEGLER_TREE=8eafe421a4c619c3fe26695709dd942f38211b6e
+set MESA_HEAD=f15763f75e8f73b50d98de59a7a63007b841e701
+set MESA_TREE=473c97e659c9865daadedbcbd1f03ee0a7a93a19
+set MEGLER_TREE=f7483c225ca7c327e74b1e1051e24df638651d72
 set FLEXBISON_URL=https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip
 set FLEXBISON_SHA256=8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135
 set PYTHON_MODULES=meson==1.12.1 ninja==1.13.2 mako==1.4.3 pyyaml==6.0.3 packaging==26.1
@@ -120,7 +122,7 @@ if not exist "%MEGLER_LLVM%\clang-cl.exe" echo build-mesa-arm32: no clang-cl.exe
 
 rem Mesa, and the patches as their author committed them: the committer is the author, at the author's time, but for
 rem the 24th patch, which its author committed again 20 seconds after (its commit's date in e963b78b, the project's
-rem commit of 2026-11-21); the 25th to the 35th follow it, as LV committed them. Then Megler's own patches
+rem commit of 2026-11-21); the 25th to the 63rd follow it, as LV committed them. Then Megler's own patches
 rem (megler-*.patch), each committed at its author's time by the same committer, so that the commit the DLLs' version
 rem string names is the same on every build.
 if exist "%MESA%\.git" goto have_mesa
@@ -168,7 +170,7 @@ llvm-lib /nologo /machine:arm /out:"%KMT%\fd_kmt.lib" "%KMT%\fd_kmt.obj" "%KMT%\
 echo === Mesa: %BUILD%
 set "FDKMT_LIB=%KMT:\=/%/fd_kmt.lib"
 if exist "%BUILD%\build.ninja" goto configured
-"%MEGLER_MESON%\meson.exe" setup "%BUILD%" "%MESA%" --cross-file "%PATCHES%\arm32-clang-cl.ini" --buildtype=debugoptimized -Db_vscrt=mt --wrap-mode=nofallback -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dfreedreno-d3dkmt-stub=false "-Dfreedreno-d3dkmt-lib=%FDKMT_LIB%" || exit /b 1
+"%MEGLER_MESON%\meson.exe" setup "%BUILD%" "%MESA%" --cross-file "%PATCHES%\arm32-clang-cl.ini" --buildtype=debugoptimized -Db_ndebug=true -Db_vscrt=mt --wrap-mode=nofallback -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dfreedreno-d3dkmt-stub=false "-Dfreedreno-d3dkmt-lib=%FDKMT_LIB%" || exit /b 1
 :configured
 rem (ninja does not follow fd_kmt.lib, a link argument: the driver is linked again each time.)
 del /q "%BUILD%\src\gallium\targets\wgl\libgallium_wgl.dll" 2>nul

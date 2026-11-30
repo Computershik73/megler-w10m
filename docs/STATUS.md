@@ -417,8 +417,9 @@ at Direct3D feature level 9_3, a Lumia 650's, on any graphics processor),
 `fail-present` (every Present taken as refused, uncalled: docs/XBOX.md),
 `normal-priority`, `trace-gl`), `trace-gl` (every GL call through a generated
 thunk), `no-gl-turns` (the thunks that have two threads' calls of one ANGLE
-display take turns left out; `ndk/mg_egl.c`, "turns"; on Mesa the turns never
-begin, its contexts needing none), the unattended `play` mode, and `tools/phone-etw.py`. And for what an app
+display take turns left out; `ndk/mg_egl.c`, "turns"; on Mesa there are no
+thunks and no turns, its contexts needing none, LV's way -- `gl-turns` has
+them there too), the unattended `play` mode, and `tools/phone-etw.py`. And for what an app
 does that it says nothing of: `trace-net` (every TCP connection the app makes,
 where to, how it ended and how long it took, and every name it looks up with its
 addresses; `bionic/mg_net.c`, `mg_netdb.c`) and `trace-exceptions` (every Java
@@ -460,7 +461,11 @@ every 5 ms instead, said every 10 s with more methods and modules, and every met
 and `trace-cpu` (every five seconds, the processor the app had in the phone's cores,
 and its eight busiest threads that ran guest code, by id and name, each as a
 share of one core: whether a slow app is held by one thread; at most 2000 lines;
-`bionic/mg_bionic.c`); and `trace-profile` (every second the three busiest
+`bionic/mg_bionic.c`); and `trace-waits` (LV's: every ten seconds, for each thread that waited half a second at
+least, its sleeps and futex waits -- how many, how long asked for and how long taken, how many timed waits ran out and
+how late; `bionic/mg_libc_misc.c`); and `mem-crt` (an app's memcpy, memmove and memset all the C runtime's on the
+phone, where LV's NEON copies take those of up to 128 bytes, a memset's up to 256; `bionic/mg_libc_str.c`); and
+`trace-profile` (every second the three busiest
 threads that ran guest code are chosen and each is sampled about sixty times a
 second -- stopped while its pc and the top 2 KB of its stack are copied; a
 sample in the system's own code is a wait, put to the first return address on
@@ -496,10 +501,19 @@ of the highest efficiency class, or where there are none, as on Windows 10 Mobil
 (`NtPowerInformation`) by `SetThreadAffinityMask` from kernel32: a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's
 threads run below normal otherwise, and a busy thread in a service's library, of another scope than the app's
 (DroidGuard while Asphalt 9 loaded), at the lowest; a thread no longer busy goes back to any core; Windows only;
-`bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`); and `device-midrange` (LV's: the app is told of a Moto G5 Plus,
-a Snapdragon 625 with an Adreno 506, instead of the Pixel -- Build, the system properties and OpenGL's `GL_RENDERER`
--- for a game that chooses its detail by the device and draws too much for the processor at the Pixel's, as Asphalt 9;
-`framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`, `ndk/mg_egl.c`); and `raise-buffers-<N>` (a size
+`bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`) -- on by itself since LV's third batch wherever some cores are
+faster than others (`mg_host_has_fast_cores`: CPU sets of several classes, or cores of several highest clocks), so the
+flag only starts it where they are not, and `no-fast-cores` keeps it off; and `device-midrange` (LV's: the app is told
+of a Moto G5 Plus, a Snapdragon 625 with an Adreno 506, instead of the Pixel -- Build and the system properties; with
+`device-midrange-gpu` too, OpenGL's `GL_RENDERER` and `GL_VENDOR`, which alone made Asphalt 9 load 900 MB of 4 MB
+buffers and run out of addresses -- for a game that chooses its detail by the device and draws too much for the
+processor at the Pixel's, as Asphalt 9; `framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`,
+`ndk/mg_egl.c`); and for Mesa (docs/ARCHITECTURE.md, "Mesa's freedreno, chosen per app"): `mesa-sysmem` (every batch
+in system memory, `FD_D3DKMT_GMEM=0`: GMEM is Mesa's default since LV's patch 0036), `mesa-window-readback` (a
+NativeActivity's window read back at each swap, not shown from its pbuffers' shared textures), `mesa-buffer-size` (an
+EGL surface on a view's window the size `ANativeWindow_setBuffersGeometry` asked for, as on ANGLE, not the view's), and
+the shell's `gl-copy-frames` (every OpenGL ES frame copied out of its texture and the copy waited for, none drawn from
+Mesa's as it is); and `raise-buffers-<N>` (a size
 the app's native code asks its window's buffers for, `ANativeWindow_setBuffersGeometry`, whose longer side is under N
 pixels is raised to N, the same shape, where the window is that large, for an engine that draws at its window's size --
 not Asphalt 9, which told of a Moto G5 Plus asks for 888x499 on the HP Elite x3 and drew that into the corner of the

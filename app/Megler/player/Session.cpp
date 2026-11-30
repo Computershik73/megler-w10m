@@ -209,6 +209,12 @@ megler_gfx_host gfxCallbacks() {
     }
     // The flag "gfx-video-drawn": a TextureView's video drawn among the views, the window drawn again for each picture, as
     // before 636, instead of laid under them (GfxHost::setVideoUnder) -- to compare.
+    // The flag "gl-copy-frames": every OpenGL ES frame copied out of its texture, none drawn from Mesa's as it is
+    // (GfxHost::setCopyFrames) -- to tell a frame read too early from one drawn wrong.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\gl-copy-frames")) {
+        shellLog::write("flag: gl-copy-frames is on: every OpenGL ES frame is copied out of its texture and the copy waited for");
+        gfx.setCopyFrames(true);
+    }
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-video-drawn")) {
         shellLog::write("flag: gfx-video-drawn is on: a TextureView's video is drawn among the views, not laid under them");
         gfx.setVideoUnder(false);

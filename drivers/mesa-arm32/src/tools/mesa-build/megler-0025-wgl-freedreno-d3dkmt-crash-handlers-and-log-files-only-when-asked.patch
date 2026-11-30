@@ -4,7 +4,7 @@ Date: Sat, 21 Nov 2026 17:32:21 +0400
 Subject: [PATCH] wgl, freedreno/d3dkmt: crash handlers and log files only when
  asked
 
-Megler's patch on top of OpenGLES-For-Windows-Phone's 35. With neither
+Megler's patch on top of OpenGLES-For-Windows-Phone's 63. With neither
 variable below set, the DLLs touch no process-wide state and write no file
 of their own:
 

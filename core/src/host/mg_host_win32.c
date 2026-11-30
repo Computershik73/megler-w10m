@@ -1018,7 +1018,10 @@ static void fast_cores_ask(void)
     BYTE best = 0, worst = 255;
     BYTE *buf;
     g_set_thread_sets = kernel ? (thread_cpu_sets_fn)(void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets") : NULL;
-    if (!info || !g_set_thread_sets) return;
+    if (!info || !g_set_thread_sets) {
+        mg_info("host: the cores cannot be chosen: %s is not there", !info ? "GetSystemCpuSetInformation" : "SetThreadSelectedCpuSets");
+        return;
+    }
     info(NULL, 0, &size, GetCurrentProcess(), 0);
     if (!size || !(buf = (BYTE *)malloc(size))) return;
     if (info(buf, size, &size, GetCurrentProcess(), 0)) {
@@ -1041,7 +1044,50 @@ static void fast_cores_ask(void)
                 if (type == 0 && buf[at + 8 + 4 + 2 + 5] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                 at += len;
             }
+            mg_info("host: the fastest cores are the %lu of efficiency class %u (of classes %u to %u)", (unsigned long)n, (unsigned)best,
+                    (unsigned)worst, (unsigned)best);
+        } else {
+            /*
+             * Every core of one class, as Windows 10 Mobile says of a Snapdragon 820's two clusters (2.15 and 1.6 GHz): the
+             * fastest by their highest clock instead (NtPowerInformation's ProcessorInformation, MaxMhz), the cores whose
+             * clock is the highest of all, each CPU set by its logical processor's index.
+             */
+            typedef LONG(WINAPI * power_fn)(int, void *, ULONG, void *, ULONG);
+            typedef struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle, current_idle; } power_info;
+            HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            power_fn power = ntdll ? (power_fn)(void *)GetProcAddress(ntdll, "NtPowerInformation") : NULL;
+            power_info cores[64];
+            ULONG count = 0, i, top = 0, low = 0xFFFFFFFFu;
+            LONG status = -1;
+            SYSTEM_INFO system;
+            memset(cores, 0, sizeof(cores));
+            GetNativeSystemInfo(&system);
+            count = system.dwNumberOfProcessors < 64 ? system.dwNumberOfProcessors : 64;
+            if (power && count) status = power(11 /* ProcessorInformation */, NULL, 0, cores, (ULONG)(count * sizeof(power_info)));
+            if (status < 0) count = 0;
+            for (i = 0; i < count; i++) {
+                if (cores[i].max_mhz > top) top = cores[i].max_mhz;
+                if (cores[i].max_mhz < low) low = cores[i].max_mhz;
+            }
+            if (count && top > low) {
+                for (at = 0; at + 24 <= size && n < 64;) {
+                    DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
+                    BYTE logical;
+                    if (!len) break;
+                    logical = buf[at + 8 + 4 + 2];
+                    if (type == 0 && logical < count && cores[logical].max_mhz == top) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                    at += len;
+                }
+                mg_info("host: every core is of efficiency class %u: the fastest are the %lu at %lu MHz (of %lu cores, %lu to %lu MHz)",
+                        (unsigned)best, (unsigned long)n, (unsigned long)top, (unsigned long)count, (unsigned long)low, (unsigned long)top);
+            } else {
+                mg_info("host: every core is of efficiency class %u%s: no faster ones to choose (NtPowerInformation %s, status 0x%lx, %lu cores, "
+                        "%lu to %lu MHz)", (unsigned)best, count ? " and runs at the same highest clock" : "", power ? "there" : "not there",
+                        (unsigned long)status, (unsigned long)count, (unsigned long)(count ? low : 0), (unsigned long)top);
+            }
         }
+    } else {
+        mg_info("host: the CPU sets could not be read (error %lu): the cores cannot be chosen", (unsigned long)GetLastError());
     }
     free(buf);
     g_fast_count = n;
@@ -1093,6 +1139,88 @@ static void fast_mask_ask(void)
     if (g_fast_mask)
         mg_info("host: no CPU sets to choose by: the fastest cores are %s (%lu MHz at most, the others %lu), threads kept on "
                 "them with SetThreadAffinityMask", said, (unsigned long)best, (unsigned long)worst);
+}
+
+#if defined(_M_ARM)
+/*
+ * Unwinding on a copy of a stack: RtlVirtualUnwind reads the frames it restores from at sp and from the frame pointer, so
+ * both are moved into the copy before each step (and the registers a step brings back that point into the stack are the
+ * thread's own addresses again). RtlLookupFunctionEntry takes the loader's tables' lock: this runs after the thread was let
+ * go, never while it is stopped, so a thread stopped holding that lock cannot hold the profiler up.
+ */
+typedef PRUNTIME_FUNCTION(WINAPI *lookup_fn)(DWORD, PDWORD, void *);
+typedef PEXCEPTION_ROUTINE(WINAPI *unwind_fn)(DWORD, DWORD, DWORD, PRUNTIME_FUNCTION, PCONTEXT, PVOID *, PDWORD, void *);
+
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    static lookup_fn lookup;
+    static unwind_fn unwind;
+    static volatile LONG asked;
+    CONTEXT c;
+    const mg_addr lo = at, hi = at + (mg_addr)len, copy = (mg_addr)stack;
+    int found = 0, step;
+    if (!InterlockedExchange(&asked, 1)) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        lookup = ntdll ? (lookup_fn)(void *)GetProcAddress(ntdll, "RtlLookupFunctionEntry") : NULL;
+        unwind = ntdll ? (unwind_fn)(void *)GetProcAddress(ntdll, "RtlVirtualUnwind") : NULL;
+    }
+    if (!lookup || !unwind || !regs || !stack || regs->sp < lo || regs->sp >= hi) return 0;
+    memset(&c, 0, sizeof(c));
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    c.R0 = regs->r[0], c.R1 = regs->r[1], c.R2 = regs->r[2], c.R3 = regs->r[3], c.R4 = regs->r[4], c.R5 = regs->r[5];
+    c.R6 = regs->r[6], c.R7 = regs->r[7], c.R8 = regs->r[8], c.R9 = regs->r[9], c.R10 = regs->r[10], c.R11 = regs->r[11];
+    c.R12 = regs->r[12];
+    c.Lr = regs->r[13];
+    c.Sp = regs->sp;
+    c.Pc = regs->pc;
+    c.Cpsr = regs->flags;
+    for (step = 0; step <= max && found < max; step++) {
+        DWORD base = 0, pc = (DWORD)(c.Pc & ~1u), handler_frame = 0;
+        PVOID handler_data = NULL;
+        PRUNTIME_FUNCTION f;
+        /* (A caller's return address is just after its call: looked up a halfword before, inside the call.) */
+        f = lookup(step ? pc - 2 : pc, &base, NULL);
+        if (!f) {
+            /* A leaf with no unwinding of its own: its caller is in lr, the stack as it was. Only for the frame stopped in. */
+            if (step) break;
+            c.Pc = c.Lr;
+        } else {
+            DWORD sp = c.Sp, r11 = c.R11;
+            /* Into the copy. */
+            if (sp < lo || sp >= hi) break;
+            c.Sp = (DWORD)(copy + (sp - lo));
+            if (r11 >= lo && r11 < hi) c.R11 = (DWORD)(copy + (r11 - lo));
+            unwind(0 /* UNW_FLAG_NHANDLER */, base, step ? pc - 2 : pc, f, &c, &handler_data, &handler_frame, NULL);
+            /* And back: the thread's own addresses. */
+            if (c.Sp < copy || c.Sp > copy + len) break;
+            c.Sp = (DWORD)(lo + (c.Sp - copy));
+            if (c.R11 >= copy && c.R11 < copy + len) c.R11 = (DWORD)(lo + (c.R11 - copy));
+        }
+        if (!(c.Pc & ~1u) || (c.Pc & ~1u) == pc) break;
+        out[found++] = (mg_addr)c.Pc;
+    }
+    return found;
+}
+#else
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    (void)regs;
+    (void)stack;
+    (void)at;
+    (void)len;
+    (void)out;
+    (void)max;
+    return 0;
+}
+#endif
+
+bool mg_host_has_fast_cores(void)
+{
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    return (g_fast_count > 0 && g_set_thread_sets != NULL) || (g_fast_mask && g_set_affinity);
 }
 
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
@@ -5684,12 +5812,17 @@ bool mg_host_setenv(const char *name, const char *value)
 /* The pipe the DLLs loaded meanwhile take as their standard error, its reading end, and what it was before. */
 static HANDLE g_stderr_read = INVALID_HANDLE_VALUE, g_stderr_write = INVALID_HANDLE_VALUE, g_stderr_was;
 static char g_stderr_prefix[32];
+static void (*volatile g_stderr_watch)(const char *line);
+
+void mg_host_stderr_watch(void (*fn)(const char *line)) { g_stderr_watch = fn; }
 
 /* One line of theirs into the log: the first 2000 of a process, then a count every 1000 more (a DLL that says the same
-   every frame does not fill the log). */
+   every frame does not fill the log). Each one to the watcher first, said or not. */
 static void stderr_line(const char *line, unsigned *said, unsigned *left_out)
 {
+    void (*watch)(const char *) = g_stderr_watch;
     if (!line[0]) return;
+    if (watch) watch(line);
     if (*said < 2000) {
         (*said)++;
         mg_warn("%s%s", g_stderr_prefix, line);

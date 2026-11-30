@@ -383,6 +383,19 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
     return false;
 }
 
+bool mg_host_has_fast_cores(void) { return false; }
+
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    (void)regs;
+    (void)stack;
+    (void)at;
+    (void)len;
+    (void)out;
+    (void)max;
+    return 0;
+}
+
 u64 mg_thread_cpu_ns(mg_thread *t)
 {
     clockid_t c = CLOCK_THREAD_CPUTIME_ID;
@@ -2129,6 +2142,7 @@ bool mg_host_setenv(const char *name, const char *value) { return setenv(name, v
 /* (No DLL of the host's own here has a C runtime of its own to give a standard error to.) */
 bool mg_host_stderr_to_log_begin(const char *prefix) { (void)prefix; return false; }
 void mg_host_stderr_to_log_end(void) {}
+void mg_host_stderr_watch(void (*fn)(const char *line)) { (void)fn; }
 
 bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
 {

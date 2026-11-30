@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../mg_core.h"
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
@@ -258,6 +259,27 @@ static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height,
     return false;
 }
 
+/*
+ * The size an EGL surface on a view's window renders at. As Android has it, what ANativeWindow_setBuffersGeometry asked for
+ * (mg_nwindow_buffer_size), the compositor scaling it to the view: eglQuerySurface says that size, and an app that sizes its
+ * drawing by it fills its surface. On Mesa the view's own size (mg_nwindow_surface_size), LV's way: Asphalt 9 asks
+ * 1198x674 for a 1280x720 view, Mesa's freedreno hung the GPU drawing into a shared texture of a size like that, and the
+ * shell shows the part the app asked for (mg_java_gl_window_content), at the bottom left of the frame, scaled to the view.
+ * The flag mesa-buffer-size keeps Android's way on Mesa too. True: the view's size.
+ */
+static bool egl_view_size(void)
+{
+    static int on = -1;
+    if (on < 0) on = mg_egl_is_mesa() && !mg_flag("mesa-buffer-size") ? 1 : 0;
+    return on == 1;
+}
+
+static void egl_size(mg_nwindow *b, int *width, int *height)
+{
+    if (egl_view_size()) mg_nwindow_surface_size(b, width, height);
+    else mg_nwindow_buffer_size(b, width, height);
+}
+
 static void *vw_egl_create(mg_nwindow *b, void *const *configs, int count)
 {
     view_window *w = (view_window *)b;
@@ -268,7 +290,20 @@ static void *vw_egl_create(mg_nwindow *b, void *const *configs, int count)
         mg_note_once("java: an EGL surface was asked for on a window locked for drawing in software: refused, as on Android");
         return NULL;
     }
-    mg_nwindow_buffer_size(b, &width, &height);
+    /*
+     * On Mesa an EGL surface on a view's window renders at the view's own size, not at what ANativeWindow_setBuffersGeometry
+     * asked for (egl_size): Asphalt 9 asks 1198x674 for a 1280x720 view, and Mesa's freedreno hangs the GPU drawing into a
+     * shared texture of a size like that (960x540 and 1088x612, where the view and the surface agree, run). Software buffers
+     * (ANativeWindow_lock) still have the asked size.
+     */
+    egl_size(b, &width, &height);
+    {
+        int bw, bh;
+        mg_nwindow_buffer_size(b, &bw, &bh);
+        if (bw != width || bh != height)
+            mg_info("java: an EGL surface on a %dx%d view's window: made %dx%d, the view's size, not the %dx%d the app asked for "
+                    "(ANativeWindow_setBuffersGeometry)", width, height, width, height, bw, bh);
+    }
     gl = mg_java_gl_window_surface(w->view, width, height, configs, count);
     if (!gl) return NULL;
     s = (view_surface *)mg_alloc(sizeof(*s));
@@ -289,7 +324,7 @@ static bool vw_egl_swap(void *p)
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
         return false;
     }
-    mg_nwindow_buffer_size(&s->w->base, &width, &height);
+    egl_size(&s->w->base, &width, &height);
     if (s->w->texture) {
         /*
          * A texture a TextureView shows has an id the shell keeps its frames under on the graphics processor
@@ -318,6 +353,12 @@ static bool vw_egl_swap(void *p)
         rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
         if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
         return true;
+    }
+    {
+        /* The shell shows the part the app asked to draw in (ANativeWindow_setBuffersGeometry), scaled to the view. */
+        int bw, bh;
+        mg_nwindow_buffer_size(&s->w->base, &bw, &bh);
+        mg_java_gl_window_content(s->gl, egl_view_size() ? bw : 0, egl_view_size() ? bh : 0);
     }
     mg_java_gl_window_swap(s->gl, width, height);
     return true;

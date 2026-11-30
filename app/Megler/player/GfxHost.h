@@ -256,6 +256,9 @@ public:
     /// window's composition, the views drawing a hole for it (the default),
     /// or is drawn among them as a bitmap. Before the first drawing.
     void setVideoUnder(bool under);
+    /// Whether every OpenGL ES frame is copied out of its texture and the copy waited for (the flag gl-copy-frames), where a
+    /// texture of Mesa's ring that comes again is otherwise drawn from as it is. Before the first frame.
+    void setCopyFrames(bool copy);
 
     /// A folder with Android's own fonts in it (Roboto-Regular.ttf and the
     /// rest of Android 9's /system/fonts that its named families are made

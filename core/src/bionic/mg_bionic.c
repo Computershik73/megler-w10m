@@ -560,6 +560,8 @@ void mg_bionic_native_stacks_start(void)
 #define PROF_WORDS 2048
 #define PROF_MODULES 96
 #define PROF_TOP 6
+#define PROF_CHAINS 4096u
+#define PROF_CALLERS 3
 
 enum { PROF_OTHER, PROF_SYSTEM, PROF_LAYER };
 
@@ -568,6 +570,7 @@ typedef struct prof_module {
     mg_addr base;
     int kind;
     bool gl;                           /* ANGLE's libGLESv2.dll: what a sample is "under" */
+    bool mesa;                         /* Mesa's libgallium_wgl.dll: a sample in it has its callers unwound (chain) */
     int ncode;                         /* its executable sections (a DLL's, from its PE header); -1: an app's library, asked of the loader */
     mg_addr code_lo[4], code_hi[4];
 } prof_module;
@@ -583,6 +586,10 @@ typedef struct prof_slot {
     u32 w_run_mod[PROF_MODULES], w_wait_mod[PROF_MODULES];
     mg_addr run_addr[PROF_SLOTS], wait_addr[PROF_SLOTS], under_addr[PROF_SLOTS];
     u32 run_count[PROF_SLOTS], wait_count[PROF_SLOTS], under_count[PROF_SLOTS];
+    /* Samples that ran in Mesa, by their pc and its PROF_CALLERS callers (mg_host_unwind), 0 where there were fewer. */
+    mg_addr chain_addr[PROF_CHAINS][1 + PROF_CALLERS];
+    u32 chain_count[PROF_CHAINS];
+    u32 chains, chains_unwound;        /* samples in Mesa, and those of them with a caller found */
 } prof_slot;
 
 static prof_module *g_pmod;
@@ -690,6 +697,14 @@ static int prof_module_of(mg_addr a, mg_addr *off)
                 g_pmod[i].base = mbase;
                 g_pmod[i].kind = prof_kind(g_pmod[i].name);
                 g_pmod[i].gl = prof_kind_gl(g_pmod[i].name);
+                {
+                    char low[48];
+                    size_t c;
+                    for (c = 0; g_pmod[i].name[c] && c + 1 < sizeof(low); c++)
+                        low[c] = (char)(g_pmod[i].name[c] >= 'A' && g_pmod[i].name[c] <= 'Z' ? g_pmod[i].name[c] + 32 : g_pmod[i].name[c]);
+                    low[c] = 0;
+                    g_pmod[i].mesa = !strcmp(low, "libgallium_wgl.dll");
+                }
                 if (guest) g_pmod[i].ncode = -1;
                 else prof_code_ranges(&g_pmod[i]);
                 g_npmod++;
@@ -720,11 +735,31 @@ static void prof_add(mg_addr *addr, u32 *count, mg_addr a)
     /* (Nothing free near it: the sample is in the totals only.) */
 }
 
+/* A sample in Mesa: its pc and callers counted together. */
+static void prof_add_chain(prof_slot *s, const mg_addr *chain)
+{
+    u32 h = 0, i;
+    int k;
+    for (k = 0; k <= PROF_CALLERS; k++) h = (h ^ (u32)(chain[k] >> 1)) * 2654435761u;
+    for (i = 0; i < 64; i++) {
+        u32 at = (h + i) & (PROF_CHAINS - 1);
+        if (!s->chain_addr[at][0]) {
+            memcpy(s->chain_addr[at], chain, sizeof(s->chain_addr[at]));
+            s->chain_count[at] = 1;
+            return;
+        }
+        if (!memcmp(s->chain_addr[at], chain, sizeof(s->chain_addr[at]))) {
+            s->chain_count[at]++;
+            return;
+        }
+    }
+}
+
 static void prof_sample(prof_slot *s, mg_addr *words)
 {
     mg_gthread *g;
     mg_thread_regs regs;
-    mg_addr pc;
+    mg_addr pc, stack_at = 0;
     int n = 0, k, m;
     thread_lock("prof_sample");
     g = s->tid > 0 && s->tid < (i32)MG_COUNT(g_tid_thread) ? g_tid_thread[s->tid] : NULL;
@@ -739,6 +774,7 @@ static void prof_sample(prof_slot *s, mg_addr *words)
         mg_addr top = (mg_addr)g->stack_hi, at = regs.sp & ~(mg_addr)(sizeof(mg_addr) - 1);
         n = (int)((top - at) / sizeof(mg_addr) < PROF_WORDS ? (top - at) / sizeof(mg_addr) : PROF_WORDS);
         memcpy(words, (const void *)at, (size_t)n * sizeof(mg_addr));
+        stack_at = at;
     }
     mg_thread_resume(s->host);
     thread_unlock();
@@ -746,6 +782,18 @@ static void prof_sample(prof_slot *s, mg_addr *words)
     s->samples++;
     s->w_samples++;
     m = pc >= 0x10000 ? prof_module_of(pc, NULL) : -1;
+    if (m >= 0 && g_pmod[m].mesa && n > 0) {
+        /* Who called what ran in Mesa (its memcmp and memcpy are called from everywhere): unwound on the copy, the thread running again. */
+        mg_addr chain[1 + PROF_CALLERS];
+        int found;
+        memset(chain, 0, sizeof(chain));
+        chain[0] = pc;
+        found = mg_host_unwind(&regs, words, stack_at, (size_t)n * sizeof(mg_addr), chain + 1, PROF_CALLERS);
+        for (k = 1; k <= found; k++) chain[k] = MG_CODE_ADDR(chain[k]);
+        s->chains++;
+        if (found) s->chains_unwound++;
+        prof_add_chain(s, chain);
+    }
     if (m >= 0 && g_pmod[m].gl) {
         prof_add(s->under_addr, s->under_count, pc);
     } else {
@@ -886,6 +934,8 @@ static void prof_report(prof_slot *slots, double seconds, double since)
     /* The whole of it, for tools/profile-names.py. */
     for (i = 0; i < PROF_THREADS; i++)
         for (k = 0; k < PROF_SLOTS; k++) cap += (slots[i].run_addr[k] ? 96 : 0) + (slots[i].wait_addr[k] ? 96 : 0) + (slots[i].under_addr[k] ? 96 : 0);
+    for (i = 0; i < PROF_THREADS; i++)
+        for (k = 0; k < PROF_CHAINS; k++) cap += slots[i].chain_addr[k][0] ? 64 + 64 * PROF_CALLERS : 0;
     file = (char *)mg_alloc(cap);
     at += (size_t)snprintf(file + at, cap - at, "# Megler trace-profile, %.0f s after it began: samples by address (module, offset in it, count); "
                                                 "run: where a thread was, wait: what a thread in the system's code waited for, "
@@ -898,6 +948,20 @@ static void prof_report(prof_slot *slots, double seconds, double since)
         at += prof_dump_hist(file + at, cap - at, "run", s->run_addr, s->run_count);
         at += prof_dump_hist(file + at, cap - at, "wait", s->wait_addr, s->wait_count);
         at += prof_dump_hist(file + at, cap - at, "under", s->under_addr, s->under_count);
+        /* chain <count> <module> 0x<pc> <- <module> 0x<caller> <- ...: samples in Mesa with their callers (unwound) */
+        at += (size_t)snprintf(file + at, cap - at, "chains %u of them with a caller found %u\n", (unsigned)s->chains, (unsigned)s->chains_unwound);
+        for (k = 0; k < PROF_CHAINS && at + 64 + 64 * PROF_CALLERS < cap; k++) {
+            int c;
+            if (!s->chain_addr[k][0]) continue;
+            at += (size_t)snprintf(file + at, cap - at, "chain %u", (unsigned)s->chain_count[k]);
+            for (c = 0; c <= PROF_CALLERS && s->chain_addr[k][c]; c++) {
+                mg_addr off = 0;
+                int cm = prof_module_of(s->chain_addr[k][c], &off);
+                at += (size_t)snprintf(file + at, cap - at, "%s%s 0x%x", c ? " <- " : " ", cm >= 0 ? g_pmod[cm].name : "?",
+                                       (unsigned)(cm >= 0 ? off : s->chain_addr[k][c]));
+            }
+            at += (size_t)snprintf(file + at, cap - at, "\n");
+        }
     }
     {
         char path[700];
@@ -992,7 +1056,8 @@ static MG_HOSTCB void prof_observer(void *unused)
 }
 
 /*
- * The flag fast-cores: every two seconds the app's busiest threads are put on the fastest cores (mg_thread_prefer_fast_cores)
+ * Fast cores (on by itself where some cores are faster than others, mg_host_has_fast_cores; the flag no-fast-cores keeps
+ * it off, the flag fast-cores starts it anyway): every two seconds the app's busiest threads are put on the fastest cores (mg_thread_prefer_fast_cores)
  * at normal priority -- an app's threads run below normal otherwise (mg_thread_runs_app_code) -- and a busy thread that runs
  * a service's code (a library of another scope than the app's: Google Play services' DroidGuard, which took a fifth of a
  * core while Asphalt 9 loaded) is let run at the lowest priority instead. A thread no longer busy goes back to any core at
@@ -1102,7 +1167,7 @@ void mg_bionic_fast_cores_start(void)
     mg_info("cores: the fastest cores are not chosen on this host");
     return;
 #endif
-    mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (the flag fast-cores)");
+    mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (some cores are faster here; the flag no-fast-cores keeps it off)");
     t = mg_thread_start(place_observer, NULL, 64u * 1024u, "fast-cores");
     if (t) mg_thread_detach(t);
 }
