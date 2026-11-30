@@ -499,7 +499,11 @@ they end, and any that could not be stopped; each thread stopped only while its
 frames are copied; at most 6000 lines; `dvm/mg_dvm_object.c`); and
 `trace-textures` (every texture an app makes -- its storage or first level -- and every one attached to a framebuffer:
 its name, target, formats, size and levels, and how the core gives it to the OpenGL beneath, as asked, packed, held back,
-decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`); and
+decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`; and every parameter an app sets on a sampler object, and a
+texture's own that change how it reads -- comparison, swizzle, levels, LOD, sRGB decode -- at most 3000 more;
+`ndk/mg_egl.c`); and
+`dump-shaders` (every shader source an app gives written once into the data folder's `shaders\<FNV-1a hash>.glsl`,
+with a line for each source given and each shader attached to a program, at most 4000; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
