@@ -311,8 +311,8 @@ static bool device(probe *p)
         st = k_CreateContextVirtual(&cv);
         say(p, "2. CreateContextVirtual (node 0, DX11): 0x%08lx, context 0x%x", (unsigned long)st, cv.hContext);
     }
-    if (st) return false;
-    p->context = cv.hContext;
+    /* (Without a context nothing can be submitted, but allocations can still be made and looked at: step 3 goes on.) */
+    if (!st) p->context = cv.hContext;
     memset(&pq, 0, sizeof(pq));
     pq.hDevice = p->device;
     pq.Priority = D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
@@ -538,9 +538,11 @@ static void shared_texture(probe *p, ID3D11Device *d3d, UINT width, UINT height)
             for (j = i; j < i + 8 && j < n && m < sizeof(line); j++) m += (size_t)snprintf(line + m, sizeof(line) - m, " %08x", w[j]);
             say(p, "%s", line);
         }
-        if (n > 0x14)
-            say(p, "3.   as kmd_qcom reads 8996's: header %u bytes (core: 0x130), [4] %u = pitch x height + %d, [0xC] size %u, [0xE] %u, [0xF] 0x%x, [0x11] %u",
-                w[0], w[4], (int)(w[4] - width * 4u * height), w[0xC], w[0xE], w[0xF], w[0x11]);
+        if (n > 0x14 && w[0] == QC_HEADER)
+            say(p, "3.   as kmd_qcom reads 8996's: a 0x130-byte header, [4] %u = pitch x height + %d, [0xC] size %u, [0xE] %u, [0xF] 0x%x, [0x11] %u",
+                w[4], (int)(w[4] - width * 4u * height), w[0xC], w[0xE], w[0xF], w[0x11]);
+        else if (n)
+            say(p, "3.   not kmd_qcom's layout: its first word is 0x%x, where 8996's driver has the header's size, 0x130", w[0]);
     }
     if (!st && o.hResource) {
         D3DKMT_DESTROYALLOCATION2 da;
@@ -970,7 +972,8 @@ static DWORD WINAPI probe_thread(void *arg)
     adapters(&p);
     if (p.adapter && device(&p)) {
         allocations(&p);
-        if (p.what & MG_KMT_PROBE_SUBMIT) commands(&p);
+        if ((p.what & MG_KMT_PROBE_SUBMIT) && p.context) commands(&p);
+        else if (p.what & MG_KMT_PROBE_SUBMIT) say(&p, "4. no command buffer submitted: no context was made");
     }
     if (p.fence) {
         D3DKMT_DESTROYSYNCHRONIZATIONOBJECT ds;
