@@ -1541,7 +1541,8 @@ static char *synthetic(const char *g, size_t *size)
 
 /* ----------------------------------------------------- open descriptions */
 
-enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY, OBJ_SIGNAL };
+enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY,
+       OBJ_SIGNAL, OBJ_FIFO };
 
 #define PIPE_CAP 65536u
 
@@ -1550,7 +1551,25 @@ typedef struct pipe_buf {
     u32 head, count;
     int readers, writers;
     i32 writes;                    /* writes that put something in it, under g_io_lock: each an edge for EPOLLET (epoll_check) */
+    /* A named pipe's (OBJ_FIFO, "Named pipes" below): its opens for reading and for writing so far, whose change a blocking
+       open waits for, and the node that names it while one does. */
+    u32 r_opens, w_opens;
+    struct fifo_node *node;
 } pipe_buf;
+
+/* A named pipe open now: its node's file on the host, and the pipe every descriptor opened by it shares. Among g_fifos, under
+   g_io_lock, from its first open until its pipe's last end is closed or its name goes (unlink, rename over it). */
+typedef struct fifo_node {
+    char *host;
+    pipe_buf *pipe;
+    struct fifo_node *next;
+} fifo_node;
+static fifo_node *g_fifos;
+/* What a node's file holds, all of it ("Named pipes" below). */
+#define FIFO_MARK "megler: a named pipe (mkfifo), whose bytes are its process's own, never this file's\n"
+#define FIFO_MARK_LEN (sizeof(FIFO_MARK) - 1)
+static void fifo_unlinked(const char *h);
+static void fifo_renamed(const char *a, const char *b);
 
 typedef struct epoll_item {
     int fd;
@@ -1576,6 +1595,9 @@ typedef struct gobj {
     size_t mem_size;
     u64 pos;
     pipe_buf *pipe;
+    /* OBJ_FIFO opened read-only without blocking: its pipe's w_opens then, so that POLLHUP waits for a writer that came after,
+       as Linux's does (fifo_open) */
+    u32 fifo_seen;
     u64 counter;                   /* eventfd */
     bool semaphore;
     /* timerfd: when it next expires, on the monotonic clock (0: disarmed); its interval; the expirations not read yet */
@@ -1622,6 +1644,11 @@ typedef struct gobj {
 /* (The one of these that is the processor's: ARM's and arm64's 040000, the x86s' 0200000, where 040000 is O_DIRECT.) */
 #define G_O_DIRECTORY (MG_ARCH_X86_64 || MG_ARCH_X86 ? 0200000 : 040000)
 #define G_O_CLOEXEC 02000000
+
+/* Whether an object is an end of a pipe that reads, or one that writes: an anonymous pipe's, or a named pipe's by the way it
+   was opened (O_RDWR: both). */
+static bool pipe_reads(const gobj *o) { return o->type == OBJ_PIPE_R || (o->type == OBJ_FIFO && (o->flags & G_O_ACCMODE) != 1); }
+static bool pipe_writes(const gobj *o) { return o->type == OBJ_PIPE_W || (o->type == OBJ_FIFO && (o->flags & G_O_ACCMODE) != 0); }
 
 /* inotify's events and flags, as Linux numbers them (linux/inotify.h). */
 #define G_IN_ACCESS 0x1u
@@ -1931,6 +1958,22 @@ static void obj_destroy(gobj *o)
     free(o);
 }
 
+/* A named pipe's node taken off g_fifos (its pipe's last end closed, or its name gone), with the lock held: the pipe, if it
+   lives on, is its descriptors' alone, and the next open of the name makes another. */
+static void fifo_node_drop(fifo_node *n)
+{
+    fifo_node **at;
+    for (at = &g_fifos; *at; at = &(*at)->next) {
+        if (*at == n) {
+            *at = n->next;
+            break;
+        }
+    }
+    if (n->pipe) n->pipe->node = NULL;
+    free(n->host);
+    free(n);
+}
+
 static void fd_put(gobj *o)
 {
     bool last;
@@ -1939,9 +1982,11 @@ static void fd_put(gobj *o)
     last = mg_atomic_add(&o->refs, -1) == 0;
     if (last && o->pipe) {
         p = o->pipe;
-        if (o->type == OBJ_PIPE_R) p->readers--;
-        else p->writers--;
+        if (pipe_reads(o)) p->readers--;
+        if (pipe_writes(o)) p->writers--;
+        /* (A named pipe's bytes go with its last end, as Linux's: the next open finds it empty.) */
         if (p->readers || p->writers) p = NULL;
+        else if (p->node) fifo_node_drop(p->node);
         wake_for(o);
     }
     mg_lock_release(&g_io_lock);
@@ -2160,6 +2205,9 @@ static void open_counted(const char *path)
             frames[0] ? frames : " (not from Java)");
 }
 
+static bool fifo_marked(const char *h, u64 size);
+static int fifo_open(gobj *o, const char *h);
+
 static int g_open(const char *path, int flags, int mode)
 {
     char *g, *h;
@@ -2208,7 +2256,7 @@ static int g_open(const char *path, int flags, int mode)
         o->mem_size = n;
         o->type = OBJ_MEM;
     } else {
-        bool is_dir, asked = true, read_only = false, existed = true;
+        bool is_dir, asked = true, read_only = false, existed = true, fifo = false;
         int why = 0;
         h = host_of_normal(g);
         /*
@@ -2224,6 +2272,7 @@ static int g_open(const char *path, int flags, int mode)
         } else if (mg_path_stat(h, &st, NULL)) {
             is_dir = st.is_dir;
             read_only = st.read_only;
+            fifo = !is_dir && fifo_marked(h, st.size);
         } else {
             /* (A directory that is only the way to a mount is one with nothing of the host's behind it.) */
             is_dir = leads_to_mount(g);
@@ -2232,9 +2281,14 @@ static int g_open(const char *path, int flags, int mode)
         if (!why && !is_dir && (flags & G_O_DIRECTORY)) why = GE_NOTDIR;
         /* A file made read-only (chmod) is not opened for writing, whoever this process is on the host (root under qemu). */
         if (!why && !is_dir && acc && read_only) why = GE_ACCES;
+        /* A named pipe (mkfifo, "Named pipes" below): an end of its pipe, never its file's bytes, which O_TRUNC leaves alone. */
+        if (!why && fifo) {
+            if ((flags & (G_O_CREAT | G_O_EXCL)) == (G_O_CREAT | G_O_EXCL)) why = GE_EXIST;
+            else why = fifo_open(o, h);
+        }
         /* Nor is a file of the host's own, which Android has on a file system mounted read-only (/system). */
-        if (!why && !is_dir && (acc || (flags & G_O_TRUNC)) && in_fixed_file(g)) why = GE_ROFS;
-        if (!why && !is_dir) {
+        if (!why && !fifo && !is_dir && (acc || (flags & G_O_TRUNC)) && in_fixed_file(g)) why = GE_ROFS;
+        if (!why && !fifo && !is_dir) {
             if (acc == 0) hf = MG_O_READ;
             else if (acc == 1) hf = MG_O_WRITE;
             else hf = MG_O_READ | MG_O_WRITE;
@@ -2270,7 +2324,9 @@ static int g_open(const char *path, int flags, int mode)
     }
     fd = fd_new(o);
     if (fd < 0) {
-        obj_destroy(o);
+        /* (A named pipe's end goes as one closed: its pipe counted it.) */
+        if (o->pipe) fd_put(o);
+        else obj_destroy(o);
         return -1;
     }
     if (flags & G_O_CLOEXEC) g_cloexec[fd] = 1;
@@ -2457,9 +2513,11 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     case OBJ_RANDOM:
         mg_random(buf, n);
         return (i32)n;
-    case OBJ_PIPE_R: {
+    case OBJ_PIPE_R:
+    case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 got = 0;
+        if (!pipe_reads(o)) break;     /* (a named pipe opened write-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         while (!p->count) {
             if (!p->writers) {
@@ -2605,9 +2663,11 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         mg_lock_release(&g_io_lock);
         return (i32)n;
     }
-    case OBJ_PIPE_W: {
+    case OBJ_PIPE_W:
+    case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 put = 0;
+        if (!pipe_writes(o)) break;    /* (a named pipe opened read-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         while (put < n) {
             if (!p->readers) {
@@ -2875,15 +2935,18 @@ static gssize g_pwritev(int fd, const g_iovec *iov, int count, goff offset) { re
  */
 static gssize g_vmsplice(int fd, const g_iovec *iov, gulong count, unsigned flags)
 {
-    int type;
+    int type, access;
     (void)flags;
     {
         WITH_FD(fd, o, -1)
         type = o->type;
+        access = o->flags;
         fd_put(o);
     }
     if (type == OBJ_PIPE_W) return g_writev(fd, iov, (int)count);
     if (type == OBJ_PIPE_R) return g_readv(fd, iov, (int)count);
+    /* (A named pipe's end: into the pipe where it may write, as Linux's vmsplice takes one opened O_RDWR.) */
+    if (type == OBJ_FIFO) return (access & G_O_ACCMODE) ? g_writev(fd, iov, (int)count) : g_readv(fd, iov, (int)count);
     mg_set_errno(GE_BADF);
     return -1;
 }
@@ -3344,6 +3407,15 @@ static void fill_special(g_stat *out, u32 mode, u64 size, const char *gpath)
     out->st_mode = mode;
 }
 
+/* What a named pipe's node is, over what fill_stat said of its file: a FIFO with no size, 0600 as mkfifo makes one under an
+   app's umask (077), or 0400 made read-only by chmod. Its inode number and times stay its file's. */
+static void fill_fifo(g_stat *out, bool read_only)
+{
+    out->st_mode = G_S_IFIFO | (read_only ? 0400 : 0600);
+    out->st_size = 0;
+    out->st_blocks = 0;
+}
+
 /*
  * ashmem's character device, misc 10:58 here: /dev/ashmem, and every region of shared memory, which is what
  * ASharedMemory_create gives on Android. libcutils' ashmem code (Chromium has a copy) takes a descriptor for a region only
@@ -3419,6 +3491,8 @@ static int g_stat_path(const char *path, g_stat *out)
     }
     /* (A directory's is its guest path's, as fstat of one opened has it.) */
     fill_stat(out, &st, st.is_dir ? path_hash(g) : file_ino(h), !st.is_dir && exec_bit(h));
+    /* A named pipe's node ("Named pipes" below): no size, whatever its file holds. */
+    if (!st.is_dir && fifo_marked(h, st.size)) fill_fifo(out, st.read_only);
     free(h);
     free(g);
     return 0;
@@ -3514,6 +3588,14 @@ static int g_fstat(int fd, g_stat *out)
         break;
     case OBJ_DIRFD: fill_special(out, G_S_IFDIR | (map_files_what(o->path, NULL) == 1 ? 0500 : 0771), 4096, o->path); break;
     case OBJ_PIPE_R: case OBJ_PIPE_W: fill_special(out, G_S_IFIFO | 0600, 0, "pipe"); break;
+    case OBJ_FIFO:
+        /* (A named pipe's: its node's inode number, as stat of the name says it while the name is there.) */
+        fill_special(out, G_S_IFIFO | 0600, 0, o->path);
+        out->st_ino = o->ino;
+#if !MG_GUEST_LP64
+        out->st_ino32 = o->ino;
+#endif
+        break;
     case OBJ_EXT:
         if (o->ops->file_type) {
             fill_special(out, o->ops->file_type | 0777, 0, "ext");
@@ -3725,7 +3807,7 @@ static void ino_removed(const char *g, bool dir)
     ino_self(g, G_IN_DELETE_SELF, dir);
 }
 
-PATH_OP(g_unlink, GE_BUSY, mg_path_remove(h, &err), file_unlinked(h, g), ino_removed(g, false))
+PATH_OP(g_unlink, GE_BUSY, mg_path_remove(h, &err), (file_unlinked(h, g), fifo_unlinked(h)), ino_removed(g, false))
 PATH_OP(g_rmdir, GE_BUSY, mg_path_rmdir(h, &err), (void)0, ino_removed(g, true))
 PATH_OP(mkdir_host, GE_EXIST, mg_path_mkdir(h, &err), (void)0, ino_path(g, G_IN_CREATE, 0, true))
 
@@ -3765,6 +3847,7 @@ static int g_rename(const char *from, const char *to)
     if (ok) {
         file_renamed(a, b, ga, gb);
         exec_renamed(a, b);
+        fifo_renamed(a, b);
     }
     if (!ok) mg_set_errno(why ? why : a && b ? mg_errno_of(err) : GE_ACCES);
     if (ok && g_ino_watches && strcmp(ga, gb)) ino_renamed(ga, gb, mg_path_stat(b, &st, NULL) && st.is_dir, replaced);
@@ -3778,7 +3861,9 @@ static int g_renameat(int d1, const char *from, int d2, const char *to) { (void)
 
 static int g_truncate(const char *path, goff size)
 {
-    int fd = g_open(path, 1, 0), r;
+    /* (Opened without waiting: a named pipe is no file to cut, EINVAL as Linux's, whether or not anyone reads it.) */
+    int fd = g_open(path, 1 | G_O_NONBLOCK, 0), r;
+    if (fd < 0 && *mg_errno_ptr() == GE_NXIO) mg_set_errno(GE_INVAL);
     if (fd < 0) return -1;
     r = g_ftruncate(fd, size);
     g_close(fd);
@@ -3861,7 +3946,7 @@ static gssize fd_link(int fd, char *buf, size_t n)
         return -1;
     }
     switch (o->type) {
-    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: text = o->path; break;
+    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: text = o->path; break;
     case OBJ_RANDOM: text = "/dev/urandom"; break;
     case OBJ_PIPE_R: case OBJ_PIPE_W:
         snprintf(made, sizeof(made), "pipe:[%u]", (unsigned)(((mg_addr)o->pipe >> 4) & 0x7fffffff));
@@ -4094,7 +4179,6 @@ static int g_fallocate(int fd, int mode, goff offset, goff len) { return g_fallo
  * (A long -1, which is the int -1 too: splice's and getxattr's results are ssize_t.)
  */
 static glong g_io_nosys(void) { mg_set_errno(GE_NOSYS); return -1; }
-static int g_io_perm(void) { mg_set_errno(GE_PERM); return -1; }
 static glong g_io_notsup(void) { mg_set_errno(GE_OPNOTSUPP); return -1; }
 /* And no descriptor is a terminal. */
 static int g_io_notty(void) { mg_set_errno(GE_NOTTY); return -1; }
@@ -4234,6 +4318,29 @@ static void dir_add_mounted(g_dir *d, const char *g, const char *below, const ch
     dir_add(name, is_dir, d);
 }
 
+/*
+ * The same with what the listing says of each entry (mg_path_list_stat), of the directory `g`: a named pipe's node is
+ * DT_FIFO ("Named pipes" below), known by its size before its bytes are read. The directory itself, ".", is added already.
+ */
+typedef struct dir_listing {
+    g_dir *d;
+    const char *g;
+} dir_listing;
+static bool fifo_marked(const char *h, u64 size);
+
+static MG_HOSTCB void dir_add_stat(const char *name, const mg_stat *st, void *user)
+{
+    dir_listing *l = (dir_listing *)user;
+    if (!strcmp(name, ".")) return;
+    dir_add(name, st->is_dir, l->d);
+    if (!st->is_dir && st->size == FIFO_MARK_LEN) {
+        char *g = mg_sprintf("%s/%s", strcmp(l->g, "/") ? l->g : "", name), *h = host_of_normal(g);
+        if (fifo_marked(h, st->size)) l->d->types[l->d->count - 1] = 1;     /* DT_FIFO */
+        free(h);
+        free(g);
+    }
+}
+
 /* An entry of /proc/self/map_files: a link (DT_LNK). */
 static void map_files_dir_add(const char *name, void *user)
 {
@@ -4326,7 +4433,15 @@ static g_dir *g_opendir(const char *path)
             }
         }
     }
-    listed = h && mg_path_list(h, dir_add, d, &err);
+    /* (A folder of the phone's own holds no named pipe, and asking its owner for sizes costs more: names alone.) */
+    if (h && !mg_path_is_foreign(h)) {
+        dir_listing l;
+        l.d = d;
+        l.g = g;
+        listed = mg_path_list_stat(h, dir_add_stat, &l, &err);
+    } else {
+        listed = h && mg_path_list(h, dir_add, d, &err);
+    }
     free(h);
     /* A directory that is only the way to a mount has no folder of the host's to list, and is one all the same. */
     if (!listed && !leads_to_mount(g)) {
@@ -4641,6 +4756,239 @@ static int g_pipe2(int fds[2], int flags)
 }
 
 static int g_pipe(int fds[2]) { return g_pipe2(fds, 0); }
+
+/* ------------------------------------------------------------ named pipes */
+
+/*
+ * Named pipes, as mkfifo makes them on Linux. Realm makes one beside each database for each of its interprocess condition
+ * variables (<file>.<name>.cv, or realm_<hash>.cv in the folder the app names for them, files/.realm.temp) and one more for
+ * its notifier (<file>.note), opens each O_RDWR, writes a byte to wake a waiter and reads it back, polls them and has its
+ * notifier's in an epoll set, edge-triggered. mkfifo was EPERM here: Realm tried its own folder and then the fallback, and
+ * threw "Failed to create fifo at '.../files/.realm.temp/realm_945648905.cv': Operation not permitted" from
+ * Realm.getDefaultInstance -- Friendly For Twitter (and every app on Realm) ended at its first screen (825, the HP Elite x3).
+ *
+ * The node is a file on the host that says it is one (FIFO_MARK, its whole content): it is there after the process ends, as
+ * a node is, goes with unlink and rename as any file does, and stat, lstat and readdir say S_IFIFO and DT_FIFO of it, with
+ * no size. Nothing reads or writes its bytes. Opened, it is an end of a pipe of the process's (OBJ_FIFO), one per node for as
+ * long as an end of it is open (g_fifos), its bytes gone with its last end: every descriptor of the name shares it. An app
+ * is one process here, so another process never meets it; Android's are other apps', which have other folders.
+ *
+ * An open as Linux's fifo_open: O_RDWR never waits; O_RDONLY waits for a writer, and O_WRONLY for a reader, unless
+ * O_NONBLOCK, with which a write-only open finds ENXIO where nobody reads. A handler that did not ask for SA_RESTART ends the
+ * wait with EINTR. Then read, write, poll, select, epoll, FIONREAD and fcntl as on any pipe: EOF where nobody writes, EAGAIN
+ * where it is empty and the end does not block, EPIPE where nobody reads.
+ *
+ * Not on the shared storage, which takes no special file on Android either (sdcardfs and FUSE: EPERM), nor in a folder of
+ * the phone's own: Realm then puts them in its fallback folder, as it does there.
+ */
+/* Whether the host's file `h`, of `size` bytes, is a named pipe's node: read only when the size is the mark's. */
+static bool fifo_marked(const char *h, u64 size)
+{
+    size_t n = 0;
+    u8 *bytes;
+    bool yes;
+    if (size != FIFO_MARK_LEN || !h || mg_path_is_foreign(h)) return false;
+    bytes = mg_file_read_all(h, &n);
+    yes = bytes && n == FIFO_MARK_LEN && !memcmp(bytes, FIFO_MARK, n);
+    free(bytes);
+    return yes;
+}
+
+/* With the lock held: until the count `opens` changes (another end opened), or a handler that did not ask for SA_RESTART runs (EINTR). */
+static int fifo_wait(gobj *o, const volatile u32 *opens)
+{
+    u32 was = *opens;
+    while (*opens == was) {
+        if (io_wait_for(o, 0) == MG_FD_INTERRUPTED) return GE_INTR;
+    }
+    return 0;
+}
+
+/*
+ * `o` (g_open's, its flags the open's) made an end of the pipe of the node whose file is `h`: 0, or the error, with `o` left
+ * as no end of anything. May wait, as Linux's open of a FIFO does.
+ */
+static int fifo_open(gobj *o, const char *h)
+{
+    int acc = o->flags & G_O_ACCMODE, why = 0;
+    bool nonblock = (o->flags & G_O_NONBLOCK) != 0, reads = acc != 1, writes = acc != 0;
+    u32 ino = file_ino(h);
+    fifo_node *n;
+    pipe_buf *p, *gone = NULL;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    for (n = g_fifos; n && strcmp(n->host, h); n = n->next) {}
+    /* (Nobody has it open, so nobody reads it.) */
+    if (!n && acc == 1 && nonblock) {
+        mg_lock_release(&g_io_lock);
+        return GE_NXIO;
+    }
+    if (!n) {
+        n = (fifo_node *)mg_alloc(sizeof(*n));
+        n->host = mg_strdup(h);
+        n->pipe = (pipe_buf *)mg_alloc(sizeof(*n->pipe));
+        n->pipe->node = n;
+        n->next = g_fifos;
+        g_fifos = n;
+    }
+    p = n->pipe;
+    if (acc == 1 && nonblock && !p->readers) {
+        mg_lock_release(&g_io_lock);
+        return GE_NXIO;
+    }
+    o->type = OBJ_FIFO;
+    o->pipe = p;
+    o->ino = ino;
+    if (reads) {
+        p->readers++;
+        p->r_opens++;
+    }
+    if (writes) {
+        p->writers++;
+        p->w_opens++;
+    }
+    /* Those that wait for this end -- an open of the other, a poll of either -- look again. */
+    wake_for(o);
+    if (!writes && !p->writers) {
+        if (nonblock) o->fifo_seen = p->w_opens;
+        else why = fifo_wait(o, &p->w_opens);
+    } else if (!reads && !p->readers) {
+        why = fifo_wait(o, &p->r_opens);
+    }
+    if (why) {
+        if (reads) p->readers--;
+        if (writes) p->writers--;
+        if (!p->readers && !p->writers) {
+            if (p->node) fifo_node_drop(p->node);
+            gone = p;
+        }
+        wake_for(o);
+        o->type = 0;
+        o->pipe = NULL;
+    }
+    mg_lock_release(&g_io_lock);
+    free(gone);
+    return why;
+}
+
+/* The node at the host path `h` gone (unlink): an end open now keeps its pipe; an open of a node made there anew gets another. */
+static void fifo_unlinked(const char *h)
+{
+    fifo_node *n;
+    if (!g_fifos) return;
+    mg_lock_acquire(&g_io_lock);
+    for (n = g_fifos; n && strcmp(n->host, h); n = n->next) {}
+    if (n) fifo_node_drop(n);
+    mg_lock_release(&g_io_lock);
+}
+
+/* The host path `a` renamed to `b`: a node at `b` is gone, and the nodes at `a` and below it are under `b` now. */
+static void fifo_renamed(const char *a, const char *b)
+{
+    size_t len = strlen(a);
+    fifo_node *n, *next;
+    if (!g_fifos || !strcmp(a, b)) return;
+    mg_lock_acquire(&g_io_lock);
+    for (n = g_fifos; n; n = next) {
+        next = n->next;
+        if (!strcmp(n->host, b)) fifo_node_drop(n);
+    }
+    for (n = g_fifos; n; n = n->next) {
+        if (!strncmp(n->host, a, len) && (n->host[len] == 0 || n->host[len] == '/' || n->host[len] == '\\')) {
+            char *moved = mg_sprintf("%s%s", b, n->host + len);
+            free(n->host);
+            n->host = moved;
+        }
+    }
+    mg_lock_release(&g_io_lock);
+}
+
+/* An *at call's path: `path` itself where it is absolute or `dirfd` is AT_FDCWD, else joined to that directory's (malloc'd); NULL with EBADF. */
+static char *path_at(int dirfd, const char *path)
+{
+    gobj *d;
+    char *full;
+    if (dirfd == -100 || !path || path[0] == '/') return mg_strdup(path ? path : "");
+    d = fd_get(dirfd);
+    if (!d || !d->path) {
+        if (d) fd_put(d);
+        mg_set_errno(GE_BADF);
+        return NULL;
+    }
+    full = mg_sprintf("%s/%s", d->path, path);
+    fd_put(d);
+    return full;
+}
+
+/*
+ * mknod: a named pipe (S_IFIFO, as mkfifo asks: 32-bit ARM's bionic before Android 5 had mkfifo inline, as mknod, and Realm's
+ * librealm-jni.so calls mknod so), or an empty file (S_IFREG, or no type). A device, a directory or a socket is not an app's to
+ * make (EPERM, as Linux says without CAP_MKNOD). The permissions are the app's umask's, as every file's here. EEXIST where
+ * anything is at the path.
+ */
+static int make_node(const char *path, unsigned mode)
+{
+    unsigned type = mode & 0170000u;
+    char *g, *h = NULL;
+    int why = 0, err = 0;
+    if (!path || !*path) {
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
+    if (type && type != G_S_IFREG && type != G_S_IFIFO) {
+        mg_set_errno(GE_PERM);
+        return -1;
+    }
+    g = normalize(path);
+    why = fixed_name(g, GE_EXIST);
+    if (!why && type == G_S_IFIFO && !strncmp(g, "/storage/", 9)) why = GE_PERM;
+    if (!why) {
+        h = host_of_normal(g);
+        if (!h) {
+            g_stat st;
+            why = g_stat_path(g, &st) == 0 ? GE_EXIST : GE_ACCES;
+        } else if (type == G_S_IFIFO && mg_path_is_foreign(h)) {
+            why = GE_PERM;
+        }
+    }
+    if (!why) {
+        mg_file *f = mg_file_open(h, MG_O_WRITE | MG_O_CREATE | MG_O_EXCL, &err);
+        if (!f) {
+            why = mg_errno_of(err);
+        } else {
+            if (type == G_S_IFIFO) {
+                i64 put = mg_file_write(f, FIFO_MARK, FIFO_MARK_LEN, &err);
+                if (put != (i64)FIFO_MARK_LEN) why = put < 0 ? mg_errno_of(err) : GE_NOSPC;
+            }
+            mg_file_close(f);
+            if (why) mg_path_remove(h, NULL);
+            else exec_set(h, false);
+        }
+    }
+    if (!why && g_ino_watches) ino_path(g, G_IN_CREATE, 0, false);
+    free(h);
+    free(g);
+    if (why) {
+        mg_set_errno(why);
+        return -1;
+    }
+    return 0;
+}
+
+/* (mode_t is 16 bits in 32-bit ARM's bionic, 32 elsewhere; dev_t means nothing for what may be made.) */
+static int g_mknod(const char *path, unsigned mode, gulong dev) { (void)dev; return make_node(path, mode & 0177777u); }
+static int g_mkfifo(const char *path, unsigned mode) { return make_node(path, (mode & 07777u) | G_S_IFIFO); }
+static int g_mknodat(int dirfd, const char *path, unsigned mode, gulong dev)
+{
+    char *full = path_at(dirfd, path);
+    int r;
+    (void)dev;
+    if (!full) return -1;
+    r = make_node(full, mode & 0177777u);
+    free(full);
+    return r;
+}
+static int g_mkfifoat(int dirfd, const char *path, unsigned mode) { return g_mknodat(dirfd, path, (mode & 07777u) | G_S_IFIFO, 0); }
 
 int mg_fd_shm_create(const char *name, u64 size)
 {
@@ -5532,7 +5880,7 @@ static int g_ioctl(int fd, unsigned request, void *arg)
     if (request == 0x541B) {                       /* FIONREAD */
         int n = 0;
         mg_lock_acquire(&g_io_lock);
-        if (o->type == OBJ_PIPE_R) n = (int)o->pipe->count;
+        if (pipe_reads(o)) n = (int)o->pipe->count;
         else if (o->type == OBJ_MEM) n = (int)(o->mem_size > o->pos ? o->mem_size - o->pos : 0);
         else if (o->type == OBJ_INOTIFY) n = (int)o->ino_bytes;   /* the records queued, as read() would give them */
         mg_lock_release(&g_io_lock);
@@ -5591,6 +5939,17 @@ static int ready_locked(gobj *o, int events)
     case OBJ_PIPE_W:
         if (o->pipe->count < PIPE_CAP) r |= G_POLLOUT;
         if (!o->pipe->readers) r |= G_POLLERR;
+        break;
+    case OBJ_FIFO:
+        /* A named pipe's end, as it was opened: a reader's hang-up only once a writer has come since it opened (fifo_open). */
+        if (pipe_reads(o)) {
+            if (o->pipe->count) r |= G_POLLIN;
+            if (!o->pipe->writers && o->pipe->w_opens != o->fifo_seen) r |= G_POLLHUP;
+        }
+        if (pipe_writes(o)) {
+            if (o->pipe->count < PIPE_CAP) r |= G_POLLOUT;
+            if (!o->pipe->readers) r |= G_POLLERR;
+        }
         break;
     case OBJ_EVENT:
         if (o->counter) r |= G_POLLIN;
@@ -5956,7 +6315,7 @@ typedef struct epoll_ctx {
  */
 static i32 edge_seq(const gobj *o)
 {
-    if (o->type == OBJ_PIPE_R) return o->pipe->writes;
+    if (pipe_reads(o)) return o->pipe->writes;
     return o->io_seq;
 }
 
@@ -6299,7 +6658,8 @@ const mg_sym mg_tab_io[] = {
     IO("__pread_chk", g_pread_chk), IO("__pread64_chk", g_pread64_chk), IO("__umask_chk", g_umask_chk),
     IO("__pwrite64_chk", g_pwrite64_chk), IO("__pwrite_chk", g_pwrite_chk), IO("__readlink_chk", g_readlink_chk),
     IO("sendfile", g_sendfile), IO("sendfile64", g_sendfile64), IO("posix_fallocate64", g_posix_fallocate64), IO("splice", g_io_nosys),
-    IO("mkfifo", g_io_perm), IO("mknod", g_io_perm), IO("pathconf", g_pathconf), IO("fpathconf", g_fpathconf),
+    IO("mkfifo", g_mkfifo), IO("mkfifoat", g_mkfifoat), IO("mknod", g_mknod), IO("mknodat", g_mknodat),
+    IO("pathconf", g_pathconf), IO("fpathconf", g_fpathconf),
     IO("getxattr", g_io_notsup), IO("setxattr", g_io_notsup), IO("listxattr", g_io_notsup), IO("removexattr", g_io_notsup),
     /* (By descriptor and of a link itself, the same answer: Google Play services' libAppDataSearch.so imports the first.) */
     IO("fgetxattr", g_io_notsup), IO("fsetxattr", g_io_notsup), IO("flistxattr", g_io_notsup), IO("fremovexattr", g_io_notsup),

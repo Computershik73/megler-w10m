@@ -70,6 +70,7 @@ static const u16 g_abi_nr[][2] = {
     {125, 184},    /* capget */
     {126, 185},    /* capset */
     {131, 186},    /* sigaltstack */
+    {133, 14},     /* mknod */
     {137, 266},    /* statfs64, statfs here */
     {138, 267},    /* fstatfs64, fstatfs here */
     {157, 172},    /* prctl */
@@ -91,6 +92,7 @@ static const u16 g_abi_nr[][2] = {
     {255, 318},    /* inotify_rm_watch */
     {257, 322},    /* openat */
     {258, 323},    /* mkdirat */
+    {259, 324},    /* mknodat */
     {260, 325},    /* fchownat */
     {262, 327},    /* fstatat64, newfstatat here */
     {263, 328},    /* unlinkat */
@@ -138,6 +140,7 @@ static const u16 g_abi_nr[][2] = {
     {28, 318},     /* inotify_rm_watch */
     {29, 54},      /* ioctl */
     {32, 143},     /* flock */
+    {33, 324},     /* mknodat */
     {34, 323},     /* mkdirat */
     {35, 328},     /* unlinkat */
     {38, 329},     /* renameat */
@@ -236,6 +239,7 @@ static const u16 g_abi_nr[][2] = {
     {5, 5},        /* open */
     {6, 6},        /* close */
     {10, 10},      /* unlink */
+    {14, 14},      /* mknod */
     {19, 19},      /* lseek */
     {20, 20},      /* getpid */
     {24, 24},      /* getuid */
@@ -313,6 +317,7 @@ static const u16 g_abi_nr[][2] = {
     {293, 318},    /* inotify_rm_watch */
     {295, 322},    /* openat */
     {296, 323},    /* mkdirat */
+    {297, 324},    /* mknodat */
     {298, 325},    /* fchownat */
     {300, 327},    /* fstatat64 */
     {301, 328},    /* unlinkat */

@@ -632,8 +632,9 @@ MG_HOSTAPI bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *er
  * taken from the listing itself, as Windows' directory listings have them: no entry is opened or asked about by its path.
  * Asked by path, an entry of a foreign directory (one of the phone's own folders) is a call to Windows' broker each, and
  * two of them for its size and time; a folder of three thousand photos was minutes of that, its listing a moment. For the
- * media provider (megler.MediaProvider), which indexes the shared storage. A file a rename put aside is left out, and
- * left where it is: mg_path_list deletes those.
+ * media provider (megler.MediaProvider), which indexes the shared storage, and for the C library's opendir (a named
+ * pipe's node is known by its size: bionic/mg_libc_io.c). A file a rename put aside is left out, and deleted once nothing
+ * has it, as mg_path_list deletes those -- but in a foreign directory, where it is left where it is.
  *
  * Before the entries, the directory itself, named ".", with its `id` where the host can tell it (0 where not): the same
  * folder reached by two paths has one id. On a phone the Camera Roll is the shell's /sdcard/DCIM and the pictures

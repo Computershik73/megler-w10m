@@ -4181,9 +4181,9 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     w[len] = 0;
     free(dir);
     h = FindFirstFileExW(w, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
-    free(w);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
+        free(w);
         if (e == ERROR_FILE_NOT_FOUND) {
             mg_stat st;
             if (mg_path_stat(path, &st, NULL) && st.is_dir) return true;
@@ -4194,7 +4194,18 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     do {
         mg_stat st;
         char *name;
-        if (!wcscmp(fd.cFileName, L"..") || is_aside(fd.cFileName)) continue;
+        if (!wcscmp(fd.cFileName, L"..")) continue;
+        if (is_aside(fd.cFileName)) {
+            /* A file a rename put aside, deleted once nothing has it, as mg_path_list deletes it: the C library's opendir lists
+               the app's folders so (bionic/mg_libc_io.c, for the sizes that tell a named pipe), and nothing else would. */
+            size_t n = len - 1, k = wcslen(fd.cFileName);
+            wchar_t *full = (wchar_t *)mg_alloc(sizeof(wchar_t) * (n + k + 1));
+            memcpy(full, w, sizeof(wchar_t) * n);
+            memcpy(full + n, fd.cFileName, sizeof(wchar_t) * (k + 1));
+            DeleteFileW(full);
+            free(full);
+            continue;
+        }
         /* (The folder itself, ".", with no id: a folder of the app's own data is reached by one path.) */
         memset(&st, 0, sizeof(st));
         st.is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -4209,6 +4220,7 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
         free(name);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+    free(w);
     return true;
 }
 

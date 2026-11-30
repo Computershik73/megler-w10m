@@ -1923,6 +1923,51 @@ static void region_maker(region *r, mg_addr caller)
     r->go = site && r->maker && mg_ld_lib_is_go(r->maker);
 }
 
+/*
+ * A shared mapping of a file (MAP_FIXED) at `p` over memory the layer owns, its `len` bytes read from `offset` already: made
+ * the region's copy of the file, kept in step with what is written to the file and written back where it may be written, as
+ * a shared mapping made in a place of the layer's choosing is (region.file) -- where it begins at the region's base, or where
+ * the region's copy of that file ends and it goes on from there in the file too. Realm reserves 64 MB with no access for its
+ * reader's view of a database, maps the file over the start of it with MAP_FIXED, and maps on page by page there as the file
+ * grows (File::MapBase::try_reserve, try_extend_to); its commits are written through other mappings of the file and msync.
+ * Such a mapping was a copy of the file made once, never kept in step: Realm read a commit's top array there as zeros, and
+ * Friendly For Twitter, once its named pipes were made, ended at its first Realm on "Invalid top array size (ref: 2408, array
+ * size: 0)". False where it is neither: such a mapping stays a copy of its own.
+ */
+static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
+{
+    void *held = mg_fd_hold(fd);
+    region *r;
+    bool joined = false, started = false;
+    if (!held) return false;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(p);
+    if (r && !r->view && p == r->base && !r->file) {
+        r->file = held;
+        held = NULL;
+        r->file_offset = offset;
+        r->file_bytes = len;
+        r->file_prot = host_prot(prot);
+        r->write_back = (prot & G_PROT_WRITE) != 0;
+        mg_atomic_add(&g_file_copies, 1);
+        if (r->write_back) mg_atomic_add(&g_write_backs, 1);
+        joined = true;
+    } else if (r && !r->view && r->file && mg_fd_held_same(r->file, held) && p == r->base + r->file_bytes &&
+               offset == r->file_offset + r->file_bytes) {
+        r->file_bytes += len;
+        if ((prot & G_PROT_WRITE) && !r->write_back) {
+            r->write_back = true;
+            mg_atomic_add(&g_write_backs, 1);
+        }
+        joined = true;
+    }
+    started = joined && r->write_back;
+    mg_lock_release(&g_region_lock);
+    mg_fd_let_go(held);
+    if (started) write_back_start();
+    return joined;
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -2026,6 +2071,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
     }
     if (flags & G_MAP_FIXED) {
         bool view;
+        void *fixed_dropped = NULL;
         /* Only over memory this layer already owns: a fresh address cannot be demanded of the host. */
         mg_lock_acquire(&g_region_lock);
         r = region_of(addr);
@@ -2045,11 +2091,26 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         region_mark(r, (size_t)((u8 *)addr - r->base), size, true);
         gone_mark(r, (size_t)((u8 *)addr - r->base), size, false);
         noaccess_mark(r, (size_t)((u8 *)addr - r->base), size, !(prot & 7));
+        /* Mapped over the region's copy of a file: what follows `addr` is not that copy any more (fixed_file_join may make it
+           one again). The copy is kept in step no further, and a region whose copy it was from its base holds no file. */
+        if (r->file && (size_t)((u8 *)addr - r->base) < r->file_bytes) {
+            r->file_bytes = (size_t)((u8 *)addr - r->base);
+            if (!r->file_bytes) {
+                fixed_dropped = r->file;
+                if (r->write_back) mg_atomic_add(&g_write_backs, -1);
+                r->file = NULL;
+                r->write_back = false;
+            }
+        }
         if (!(flags & G_MAP_ANONYMOUS)) r->anon = false;
         if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
         view = r->view != NULL;
         mg_lock_release(&g_region_lock);
+        if (fixed_dropped) {
+            mg_atomic_add(&g_file_copies, -1);
+            mg_fd_let_go(fixed_dropped);
+        }
         p = (u8 *)addr;
         if (!(prot & 7) && (flags & G_MAP_ANONYMOUS) && !view) {
             /* No access: given back, to be committed (zeroed) when mprotect gives it some. */
@@ -2131,8 +2192,10 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             if (n <= 0) break;
             got += (size_t)n;
         }
-        if ((flags & G_MAP_SHARED) && (flags & G_MAP_FIXED) && (prot & G_PROT_WRITE)) {
-            mg_note_once("mmap: a shared writable file mapping over memory already mapped is a private copy here; writes do not reach the file");
+        if ((flags & G_MAP_SHARED) && (flags & G_MAP_FIXED)) {
+            if (!fixed_file_join(p, len, prot, fd, offset))
+                mg_note_once("mmap: a shared file mapping over memory already mapped, elsewhere than where the region's copy of a file starts or "
+                             "ends, is a copy of its own here: not kept in step with the file, and what is written into it does not reach the file");
         } else if ((flags & G_MAP_SHARED) && !(flags & G_MAP_FIXED)) {
             /* The file: to write back to (region.file) when the mapping is writable, and to keep the copy in step with as
                the file is written through a descriptor (mg_mem_file_written). Held before the mappings' lock is taken:

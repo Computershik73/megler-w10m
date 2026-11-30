@@ -6266,7 +6266,9 @@ static int run_pickers(void)
  * with an Intent of everything. The shell hears the package and the class each time; the request names the file the Intent
  * was written into as well (megler.PhoneApps), and the last one stays in the data folder for the plugin app's run, which
  * is started with it and says what it got (run_plugin). Then it finds the other app's
- * service as Total Commander finds a plug-in's (by the action alone), binds it by the action and the class, and calls it:
+ * service as Total Commander finds a plug-in's (by the action alone), and reads the other app's resources by their numbers,
+ * that app's own and not this one's (getResourcesForApplication, getText, an item's loadLabel and loadXmlMetaData, getXml:
+ * what Android's Settings does with Google Play services' injected location settings), binds it by the action and the class, and calls it:
  * the service runs inside this app (megler.HostedApps), made by the other app's own classes in an Application of that app
  * made once, with that app's package name, resources and a data folder of its own in the folder every app shares, and the
  * Binder it gives takes a call and calls back a Binder handed to it. Bound again by the action within the package it is the
@@ -6281,7 +6283,7 @@ static int run_pickers(void)
  */
 static int run_crossapp(void)
 {
-    static const char *const steps[] = { "installed", "resolve", "send-implicit", "send", "services", "bind", "call", "callback", "bind-action", "unbind",
+    static const char *const steps[] = { "installed", "resolve", "send-implicit", "send", "services", "resources", "bind", "call", "callback", "bind-action", "unbind",
                                          "refused", "entry", "handler", "activity", "activity-own", "activity-refused" };
     static const char want[] = "launch=megler.test.plugin/megler.test.plugin.Shown;launch=megler.test.plugin/megler.test.plugin.Shown;";
     static const char asked[] = "megler.test.plugin.Shown~";
