@@ -5148,7 +5148,15 @@ static const adapter g_adapters[] = { GL_FLOAT_FUNCTIONS(X) };
         return g_##name args;             \
     }
 FRESH(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
-FRESH(const char *, eglQueryString, (EGLDisplay d, EGLint name), (d, name))
+/* (And EGL_VENDOR as Android's EGL says it on every device, "Android", for everyone's code but Chromium's: mg_gpuname.c.) */
+static const char *e_eglQueryString(EGLDisplay d, EGLint name)
+{
+    const void *pc = CALLER();
+    const char *s;
+    g_error = EGL_SUCCESS;
+    s = g_eglQueryString(d, name);
+    return name == EGL_VENDOR && s && ours(d) && gpu_named_for(guest_return(pc)) ? mg_gpu_told_egl_vendor(s) : s;
+}
 FRESH(void *, eglGetNativeClientBufferANDROID, (const void *buffer), (buffer))
 FRESH(void *, eglCreateImageKHR, (EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs), (d, ctx, target, buffer, attribs))
 FRESH(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, void *image), (d, image))

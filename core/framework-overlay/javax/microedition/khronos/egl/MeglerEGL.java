@@ -15,6 +15,7 @@
 //  - What the core refuses says why (EGLNative.error): EGL_CONTEXT_LOST for a context lost with the device under it, at
 //    eglSwapBuffers and eglMakeCurrent, as Android's EGL after a reset of the graphics processor; EGL_BAD_ALLOC for a
 //    context that could not be made.
+//  - eglQueryString's EGL_VENDOR is "Android", what Android's EGL says on every device, as native code is told it.
 package javax.microedition.khronos.egl;
 
 /**
@@ -229,7 +230,8 @@ final class MeglerEGL implements EGL11 {
         return shown;
     }
     public int eglGetError() { Integer e = sError.get(); sError.set(EGL_SUCCESS); return e == null ? EGL_SUCCESS : e; }
-    public String eglQueryString(EGLDisplay d, int name) { return name == EGL_VENDOR ? "Megler" : name == EGL_VERSION ? "1.4 Megler" : name == EGL_EXTENSIONS ? "EGL_KHR_surfaceless_context EGL_KHR_create_context" : name == 0x308D /* CLIENT_APIS */ ? "OpenGL_ES" : ""; }
+    // EGL_VENDOR as Android's EGL says it on every device, "Android" (core/src/ndk/mg_gpuname.c: native code is told the same).
+    public String eglQueryString(EGLDisplay d, int name) { return name == EGL_VENDOR ? "Android" : name == EGL_VERSION ? "1.4 Megler" : name == EGL_EXTENSIONS ? "EGL_KHR_surfaceless_context EGL_KHR_create_context" : name == 0x308D /* CLIENT_APIS */ ? "OpenGL_ES" : ""; }
     public boolean eglQuerySurface(EGLDisplay d, EGLSurface s, int attr, int[] value) {
         int w = megler.Native.screenWidth(), h = megler.Native.screenHeight();
         if (s instanceof Surface && ((Surface) s).handle != 0) { w = ((Surface) s).w; h = ((Surface) s).h; }

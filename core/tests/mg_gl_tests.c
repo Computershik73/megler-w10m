@@ -2184,12 +2184,16 @@ static void test_calls(void)
  * What an app is told of the graphics processor (ndk/mg_gpuname.c), its OpenGL ES saying what the HP Elite x3's ANGLE says:
  * GLES20's and GLES10's glGetString "Adreno (TM) 530" by "Qualcomm", and the version and the shading language's version as
  * the OpenGL's own; the same through the function native code is given (the tests' own call, of no guest library's: told
- * as an app's code is); and the stand-in's own strings, which no name of Android's is known for, as they are.
+ * as an app's code is); EGL_VENDOR "Android", as Android's EGL says it; and the stand-in's own strings, which no name of
+ * Android's is known for, as they are.
  */
 static void test_gpu_name(void)
 {
     static const char angle_renderer[] = "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)";
     const u8 *(*native)(u32) = (const u8 *(*)(u32))mg_egl_resolve("glGetString");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
+    const char *vendor;
     i64 x, surf;
     say("OpenGL ES from Java and from native code: the graphics processor named as Android names it");
     mg_gpu_forget();
@@ -2205,6 +2209,8 @@ static void test_gpu_name(void)
     CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x8B8C)).l), "OpenGL ES GLSL ES 1.00 (stand-in)"));
     CHECK(native && !strcmp((const char *)native(0x1F01), "Adreno (TM) 530") && !strcmp((const char *)native(0x1F00), "Qualcomm"));
     CHECK(native && !strcmp((const char *)native(0x1F02), "OpenGL ES 2.0 (stand-in)"));
+    vendor = get_display && query ? query(get_display(NULL), 0x3053) : NULL;
+    CHECK(vendor && !strcmp(vendor, "Android"));
     mg_gl_standin_set_strings(NULL, NULL);
     CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "stand-in for OpenGL ES"));
     CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F00)).l), "Megler"));
