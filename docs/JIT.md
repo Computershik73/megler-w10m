@@ -341,6 +341,14 @@ of it taken where its DEX files are another version. Across processes, under qem
 second time on the data folder its first run left (`again`, tools/build-tests.sh), takes what the first compiled from the
 caches, and passes the same checks with it.
 
+**Measured** under qemu-arm (2026-11-30, two rounds each, a start on a data folder another start left, against one with
+the flag `no-jit-cache`): `hello` took 177 methods' code from the framework's cache in 2.2 ms and compiled none before its
+first frame, where without the cache it compiled 144 in 12.8 ms; its first frame came at 976-981 ms against 989-1008. `demos`
+took 308 in 3.0 ms and compiled none, against 130 compiled in 11.5 ms; 919-920 ms against 941-962. Compiling is a few
+percent of a start under qemu, so the first frame moves by about as much; what the cache gives besides is the methods
+compiled from their first call, where a start without it interprets each until its threshold. A phone's log says the same
+in its first-frame line.
+
 ## Better code
 
 Chosen by what perf-1129 measured on the users' 0.1.0.758 logs and the test apps under qemu (2026-11-29).
