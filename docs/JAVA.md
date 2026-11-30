@@ -7415,6 +7415,31 @@ the levels and `onLowMemory` with the measures set by the test
 (`mg_java_memory_measures_test`), and `mg_tests` checks the levels on X's
 measures (`test_trim_level`).
 
+**Addresses kept in reserve** (`mg_host_reserve_take`, `mg_host_reserve_free`).
+What comes and goes cuts up a 32-bit process's free addresses as it runs, and a
+big allocation late in it finds no stretch long enough with hundreds of megabytes
+free: Asphalt 9 (0.1.0.836, Mesa) asked for a vertex buffer of 37 MB in its first
+race ("Cannot map skynet vertex buffer"), which the kernel driver makes a range of
+the process's addresses of 40 MB, and there were 238 MB free in stretches of 16 MB
+at most; the game wrote through the null it got. So as an app starts in a 32-bit
+process (`mg_run_start`, before any of its code) 64 MB of addresses are reserved
+at the top of the largest free stretch -- between what Windows hands out from the
+bottom up and what the core puts at the top ("the two ends", docs/ARCHITECTURE.md's
+mmap row), the stretch below them left whole -- and given back, once, where an
+allocation finds no room: an app's mapping (and it is tried again there, unless it
+is a probe bigger than the reserve), a library's image (likewise), an arena of the
+Java heap, a buffer of Mesa's core ("fdkmt: alloc FAIL", which the core tries again
+at once), a context told `GL_OUT_OF_MEMORY`; and where the memory lines find the
+addresses critically low (under 160 MB free, or no stretch of 24 MB). Until then the
+levels count it as free, as they did before there was a reserve. The log says
+both ("host: 64 MB of addresses kept in reserve at ..., at the top of the largest
+free stretch (1180 MB)"; "host: the 64 MB of addresses kept in reserve are given
+back (Mesa's core found no room for a buffer): 302 MB free now, the largest
+stretch 64 MB"), the memory line "(64 MB of it kept in reserve)" while it is held,
+and the address map names it. The flag `address-reserve-<MB>` reserves another
+size (to 512), `no-address-reserve` none. `mg_tests` takes, says and gives one
+back (`test_address_reserve`).
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks

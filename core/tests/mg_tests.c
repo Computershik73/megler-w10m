@@ -5066,6 +5066,30 @@ static void test_free_stretches(void)
 }
 
 /*
+ * The addresses kept in reserve (mg_host_reserve_take): taken once, said held with where, not taken twice; given back once,
+ * with its reason, and the range then free for what comes next -- a mapping of most of its size goes there or elsewhere.
+ * Not where the app runs: these are the test's own megabytes, given back before the apps' runs take theirs.
+ */
+static void test_address_reserve(void)
+{
+    void *at = NULL, *again = NULL;
+    u8 *p;
+    if (mg_host_reserve_held(NULL)) mg_host_reserve_free("the test's start");
+    CHECK(mg_host_reserve_take(8));
+    CHECK_INT(mg_host_reserve_held(&at), 8);
+    CHECK(at != NULL);
+    CHECK(!mg_host_reserve_take(8));
+    CHECK(mg_host_reserve_free("the test"));
+    CHECK_INT(mg_host_reserve_held(&again), 0);
+    CHECK(again == NULL);
+    CHECK(!mg_host_reserve_free("the test, again"));
+    /* (Its range free again: reserved here at once.) */
+    p = at ? (u8 *)mg_mem_reserve_at(at, 4u << 20) : NULL;
+    CHECK(p == (u8 *)at);
+    if (p) mg_mem_release(p, 4u << 20);
+}
+
+/*
  * Chromium's end out of memory, in the crash report (mg_core.c, mg_chromium_oom_global): OnNoMemoryInternal as the
  * WebView's library has it -- its bytes, libwebviewchromium.so+0x1f4c348 to +0x1f4c364 of 128.0.6613.88 -- with its
  * literal made to point at a global here. Found from its bkpt and from its udf; not from elsewhere, nor once changed.
@@ -11613,6 +11637,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_chromium_oom_report();
     test_shm_views();
     test_free_stretches();
+    test_address_reserve();
     test_input();
     test_looper_wake();
     test_choreographer();

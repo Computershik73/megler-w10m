@@ -1038,6 +1038,19 @@ MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*
+ * Addresses kept in reserve, for when they run short: `mb` megabytes reserved as the app starts, at the top of the largest
+ * free stretch, and given back at once when something finds no room or the addresses run low (mg_host_reserve_free, from
+ * where that is seen: an app's mapping, a library, a buffer of the graphics driver's, the memory lines). What comes and goes
+ * cuts up the free stretches of a 32-bit process as it runs, and a big allocation late in it finds none long enough with
+ * hundreds of megabytes free (Asphalt 9's 40 MB buffer of Mesa's, 238 MB free in stretches of 16 MB at most, 0.1.0.836):
+ * the reserve is a stretch of `mb` megabytes then. False where it could not be had, or is held already.
+ * mg_host_reserve_free: true where it was held and is given back now; `why` is said in the log.
+ */
+MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
+MG_HOSTAPI bool mg_host_reserve_free(const char *why);
+/* The megabytes of it held now (0 once given back), and where. */
+MG_HOSTAPI u32 mg_host_reserve_held(void **base);
+/*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared
  * memory, and the private memory, committed and reserved; and the sizes of private allocation that hold the most of it,
  * with how many of each. Yandex Maps ran out of addresses with 210 MB of the last 340 MB in nothing the core could name

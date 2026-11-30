@@ -6563,6 +6563,64 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     return true;
 }
 
+/*
+ * The addresses kept in reserve (mg_host.h): at the top of the largest free stretch as the app starts -- the middle of the
+ * space, between what Windows hands out from the bottom up and what the core puts at the top (mg_libc_mem.c, "the two ends"),
+ * so that the stretch below it stays whole -- reserved, never committed, and given back once.
+ */
+static void *volatile g_reserve;
+static volatile LONG g_reserve_mb;
+
+bool mg_host_reserve_take(u32 mb)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    const size_t size = (size_t)mb << 20;
+    mg_addr at, end, best = 0;
+    SIZE_T best_size = 0;
+    void *p = NULL;
+    if (!mb || mb >= 1024 || g_reserve) return false;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE && info.RegionSize > best_size) {
+            best = (mg_addr)info.BaseAddress;
+            best_size = info.RegionSize;
+        }
+        at = (mg_addr)info.BaseAddress + info.RegionSize;
+    }
+    if (best_size < (SIZE_T)size * 4) return false;
+    p = valloc((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size, MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return false;
+    g_reserve = p;
+    InterlockedExchange(&g_reserve_mb, (LONG)mb);
+    mg_info("host: %u MB of addresses kept in reserve at %p, at the top of the largest free stretch (%u MB): given back when something "
+            "finds no room or the addresses run low, a stretch that long for what comes then (the flag no-address-reserve keeps none)",
+            (unsigned)mb, p, (unsigned)(best_size >> 20));
+    return true;
+}
+
+bool mg_host_reserve_free(const char *why)
+{
+    void *p = InterlockedExchangePointer((PVOID volatile *)&g_reserve, NULL);
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    LONG mb;
+    if (!p) return false;
+    VirtualFree(p, 0, MEM_RELEASE);
+    mb = InterlockedExchange(&g_reserve_mb, 0);
+    mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+    mg_info("host: the %u MB of addresses kept in reserve are given back (%s): %u MB free now, the largest stretch %u MB", (unsigned)mb,
+            why ? why : "asked", (unsigned)free_mb, (unsigned)largest);
+    return true;
+}
+
+u32 mg_host_reserve_held(void **base)
+{
+    if (base) *base = g_reserve;
+    return (u32)g_reserve_mb;
+}
+
 /* A private allocation's owner counted in its size's entry of the census: the first few owners each by name, the rest as none. */
 #define CENSUS_OWNERS 6
 typedef struct census_size {
@@ -6717,6 +6775,7 @@ typedef struct map_run {
 static const char *map_label(DWORD type, void *base, u64 size, bool guarded)
 {
     const char *owner = g_map_whose && type != MEM_IMAGE ? g_map_whose(base, (size_t)size) : NULL;
+    if (base && base == g_reserve) return "the addresses kept in reserve";
     if (owner) return owner;
     if (type == MEM_IMAGE) return "DLLs";
     if (type == MEM_MAPPED) return "views";

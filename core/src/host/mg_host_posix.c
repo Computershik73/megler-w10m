@@ -2457,6 +2457,39 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     return false;
 }
 
+/* (The addresses kept in reserve, mg_host.h: anywhere here, the tests' own; reserved with no access, and given back once.) */
+static void *volatile g_reserve;
+static volatile i32 g_reserve_mb;
+
+bool mg_host_reserve_take(u32 mb)
+{
+    void *p;
+    if (!mb || mb >= 1024 || g_reserve) return false;
+    p = mmap(NULL, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return false;
+    g_reserve = p;
+    g_reserve_mb = (i32)mb;
+    mg_info("host: %u MB of addresses kept in reserve at %p: given back when something finds no room or the addresses run low", (unsigned)mb, p);
+    return true;
+}
+
+bool mg_host_reserve_free(const char *why)
+{
+    void *p = __atomic_exchange_n(&g_reserve, NULL, __ATOMIC_SEQ_CST);
+    i32 mb;
+    if (!p) return false;
+    mb = __atomic_exchange_n(&g_reserve_mb, 0, __ATOMIC_SEQ_CST);
+    munmap(p, (size_t)mb << 20);
+    mg_info("host: the %u MB of addresses kept in reserve are given back (%s)", (unsigned)mb, why ? why : "asked");
+    return true;
+}
+
+u32 mg_host_reserve_held(void **base)
+{
+    if (base) *base = g_reserve;
+    return (u32)g_reserve_mb;
+}
+
 u32 mg_thread_live_count(void) { return 0; }
 
 bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
