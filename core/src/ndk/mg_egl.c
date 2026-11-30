@@ -6115,6 +6115,8 @@ typedef struct dc_gl {
     void (*GetShaderInfoLog)(u32, i32, i32 *, char *);
     void (*VertexAttribDivisor)(u32, u32);
     void (*DrawElementsInstanced)(u32, i32, u32, const void *, i32);
+    void (*VertexAttrib4f)(u32, float, float, float, float);
+    void (*DrawElements)(u32, i32, u32, const void *);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -6127,6 +6129,7 @@ static const char *const k_dc_names[] = {
     "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
     "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
     "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog", "glVertexAttribDivisor", "glDrawElementsInstanced",
+    "glVertexAttrib4f", "glDrawElements",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -6352,9 +6355,12 @@ static void land_bmp(const char *path, const u8 *rgba, u32 w, u32 h)
  * have them on the HP Elite x3 (0.1.0.843), with the uniform values they read there (FP_Buffer0, the tiling 50, the fog)
  * and an orthographic view in place of the camera's. A vertex shader of the same arithmetic as the game's
  * (tilemask-vp.sl's instanced, morphing variant), or the game's own where probe-draw\vs.glsl or probe-draw-vs.glsl has
- * it; each of the two given with the built-in other where both are, then both. The game draws its ground black there
- * with every texture complete and every uniform as it should be, where the same fragment shader drawn the plain way
- * (above) is right.
+ * it; each of the two given with the built-in other where both are, then both. And the built-in way three times more,
+ * each with one of its differences from the plain draw taken away, to tell which one a driver draws black: the vertex
+ * shader reading no texture ("game-novtf"), one patch drawn without instancing, its per-instance data as constant
+ * attributes ("game-noinst"), and the fragment shader's textures on units 0 to 3, the heights on unit 4
+ * ("game-units"). The game draws its ground black there with every texture complete and every uniform as it should
+ * be, where the same fragment shader drawn the plain way (above) is right.
  */
 static const char k_land_game_vs[] =
     "#version 300 es\n"
@@ -6451,8 +6457,9 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
         { "texCoord", "vec4(fract(var_texCoord), 0.0, 1.0)", NULL },
         { "texCoordTiled", "vec4(fract(var_texCoordTiled), 0.0, 1.0)", NULL },
     };
-    const char *vss[4], *fss[4], *names[4];
-    int ways = 0, w, t, black = 0;
+    const char *vss[8], *fss[8], *names[8];
+    int ways = 0, w, t, black = 0, how[8], terms_way;
+    char *novtf = NULL;
     u32 height = 0, vb = 0, ib = 0, ibuf = 0, level, n;
     float *verts = (float *)malloc(17 * 17 * 10 * sizeof(float)), inst[4 * 14];
     u16 *idx = (u16 *)malloc(16 * 16 * 6 * sizeof(u16));
@@ -6466,10 +6473,22 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
         free(half);
         return -1;
     }
+    {
+        /* The built-in vertex shader with its texture read put aside: a constant for the heights. */
+        static const char read[] = "textureLod(VertexTexture0, rel + vec2(offset), lod)";
+        const char *at = strstr(k_land_game_vs, read);
+        if (at) novtf = mg_sprintf("%.*svec4(0.5, 0.5, 0.5, 0.5)%s", (int)(at - k_land_game_vs), k_land_game_vs, at + strlen(read));
+    }
+    memset(how, 0, sizeof(how));
     vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, names[ways++] = "game-builtin";
+    if (novtf) vss[ways] = novtf, fss[ways] = k_land_fs, names[ways++] = "game-novtf";
+    vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, how[ways] = 2, names[ways++] = "game-noinst";
+    vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, how[ways] = 4, names[ways++] = "game-units";
+    terms_way = 0;
     if (own_vs) vss[ways] = own_vs, fss[ways] = k_land_fs, names[ways++] = "game-vs";
     if (own_fs) vss[ways] = k_land_game_vs, fss[ways] = own_fs, names[ways++] = "game-fs";
     if (own_vs && own_fs) vss[ways] = own_vs, fss[ways] = own_fs, names[ways++] = "game-own";
+    if (own_vs || own_fs) terms_way = ways - 1;
     /* The heights: low and high bytes of a gentle slope, every level made from the one above. */
     for (n = 0; n < 512 * 512; n++) {
         u32 x = n % 512, y = n / 512, h16 = (x * 40 + y * 60) & 0xFFFF;
@@ -6530,8 +6549,8 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
             int u, a, q;
             double sum[4][4];
             bool dark = true;
-            /* Each way's picture as it is; its terms only for the last way (the game's own where given). */
-            if (t && w != ways - 1) break;
+            /* Each way's picture as it is; its terms only for the built-in way, or the game's own where given. */
+            if (t && w != terms_way) break;
             if (expr && k_terms[t].alt && !strstr(fs, "inliner_7_result")) expr = k_terms[t].alt;
             if (expr && !at) continue;
             src = (char *)malloc(fs_size + 200);
@@ -6551,16 +6570,21 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
                 continue;
             }
             g->UseProgram(prog);
-            g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), 0);
-            for (u = 0; u < 4; u++) {
-                char name[32];
-                snprintf(name, sizeof(name), "FragmentTexture%d", u);
-                g->ActiveTexture(0x84C1 + (u32)u);
-                g->BindTexture(0x0DE1, tex[u]);
-                g->Uniform1i(g->GetUniformLocation(prog, name), u + 1);
+            {
+                /* The heights on unit 0 and the fragment shader's textures on 1 to 4, as the game; or the other way round. */
+                int first = how[w] & 4 ? 0 : 1, heights = how[w] & 4 ? 4 : 0;
+                g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), heights);
+                for (u = 0; u < 4; u++) {
+                    char name[32];
+                    snprintf(name, sizeof(name), "FragmentTexture%d", u);
+                    g->ActiveTexture(0x84C0 + (u32)(first + u));
+                    g->BindTexture(0x0DE1, tex[u]);
+                    g->Uniform1i(g->GetUniformLocation(prog, name), first + u);
+                }
+                g->ActiveTexture(0x84C0 + (u32)heights);
+                g->BindTexture(0x0DE1, height);
+                g->ActiveTexture(0x84C0);
             }
-            g->ActiveTexture(0x84C0);
-            g->BindTexture(0x0DE1, height);
             g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer0"), 10, k_vp0);
             g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer1"), 1, k_vp1);
             g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer2"), 2, k_vp2);
@@ -6579,15 +6603,25 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
                 g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
                 g->VertexAttribDivisor((u32)a, 0);
             }
-            g->BindBuffer(0x8892, ibuf);
-            for (a = 3; a < 7; a++) {
-                static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
-                g->EnableVertexAttribArray((u32)a);
-                g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
-                g->VertexAttribDivisor((u32)a, 1);
-            }
             g->BindBuffer(0x8893, ib);
-            g->DrawElementsInstanced(0x0004, 16 * 16 * 6, 0x1403, NULL, 4);
+            if (how[w] & 2) {
+                /* One patch over the whole grid, its per-instance data as constant attributes, drawn without instancing. */
+                for (a = 3; a < 7; a++) g->DisableVertexAttribArray((u32)a);
+                g->VertexAttrib4f(3, 0.0f, 0.0f, 1.0f, 1.0f);
+                g->VertexAttrib4f(4, 0.0f, 0.0f, 0.0f, 0.0f);
+                g->VertexAttrib4f(5, 0.0f, 0.0f, 0.0f, 0.0f);
+                g->VertexAttrib4f(6, 0.0f, 0.0f, 0.5f / 512.0f, 1.0f);
+                g->DrawElements(0x0004, 16 * 16 * 6, 0x1403, NULL);
+            } else {
+                g->BindBuffer(0x8892, ibuf);
+                for (a = 3; a < 7; a++) {
+                    static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+                    g->EnableVertexAttribArray((u32)a);
+                    g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+                    g->VertexAttribDivisor((u32)a, 1);
+                }
+                g->DrawElementsInstanced(0x0004, 16 * 16 * 6, 0x1403, NULL, 4);
+            }
             for (a = 0; a < 7; a++) {
                 g->VertexAttribDivisor((u32)a, 0);
                 g->DisableVertexAttribArray((u32)a);
@@ -6623,6 +6657,7 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
     g->ActiveTexture(0x84C0);
     g->BindTexture(0x0DE1, 0);
     g->DeleteTextures(1, &height);
+    free(novtf);
     g->DeleteBuffers(1, &vb);
     g->DeleteBuffers(1, &ibuf);
     g->DeleteBuffers(1, &ib);
