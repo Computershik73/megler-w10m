@@ -152,6 +152,12 @@ bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb);
    renderbuffers, of every share group of the app's contexts, in MB; false where ANGLE cannot say or there is no context. */
 bool mg_egl_objects_memory(u32 *mb);
 void mg_egl_probe(void (*line)(const char *fmt, ...));
+/*
+ * With an OpenGL ES 3 context current: 16-bit textures (RGBA4444, RGB565, RGBA5551) and a shadow map's depth array
+ * (sampler2DArrayShadow) drawn and read back, a line for each to `say`, "right" or "WRONG"; the number wrong, -1 where
+ * nothing could be drawn. The probe runs it (gles-sample-*, gles-shadow-array-*).
+ */
+int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
 
 /*
  * A picture for an "external" texture of the app's (a SurfaceTexture's): on

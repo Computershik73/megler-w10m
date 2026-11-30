@@ -5545,6 +5545,299 @@ bool mg_egl_external_upload(u32 external, u32 *helper, void **image, int *helper
     return ok;
 }
 
+/* ---------------------------------------------------------- draw checks */
+
+/*
+ * What this OpenGL ES 3 draws from formats a game's textures and shadows are in, checked by drawing them and reading
+ * back, with a context current (the probe's, the Windows tests'): the 16-bit texel formats -- RGBA4444, RGB565,
+ * RGBA5551, which ANGLE over Direct3D 11 keeps in B4G4R4A4, B5G6R5 and B5G5R5A1 where the driver says it can -- each a
+ * texture of 2x2 texels of known colours, drawn texel for pixel into RGBA8 and compared (RGBA8 itself first, to tell
+ * the check's own failing from a format's); and a shadow map's depth array, as World of Tanks Blitz's cascades have it
+ * (sampler2DArrayShadow): three layers of DEPTH_COMPONENT16, 24, 32F and DEPTH24_STENCIL8, each cleared to its own
+ * depth through glFramebufferTextureLayer, one half of the middle one drawn nearer, then compared with
+ * GL_COMPARE_REF_TO_TEXTURE and GL_LEQUAL. A line for each, "right" or "WRONG" with what came back; the number wrong,
+ * -1 where it could not be drawn at all. The hangar's ground of World of Tanks Blitz drew black on the HP Elite x3's
+ * ANGLE (0.1.0.836), its RGBA4444 tile textures and its cascades under it: the probe says which, on the phone.
+ */
+typedef struct dc_gl {
+    void (*GenTextures)(i32, u32 *);
+    void (*DeleteTextures)(i32, const u32 *);
+    void (*BindTexture)(u32, u32);
+    void (*TexImage2D)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*TexImage3D)(u32, i32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*TexParameteri)(u32, u32, i32);
+    void (*GenFramebuffers)(i32, u32 *);
+    void (*DeleteFramebuffers)(i32, const u32 *);
+    void (*BindFramebuffer)(u32, u32);
+    void (*FramebufferTexture2D)(u32, u32, u32, u32, i32);
+    void (*FramebufferTextureLayer)(u32, u32, u32, i32, i32);
+    u32 (*CheckFramebufferStatus)(u32);
+    void (*DrawBuffers)(i32, const u32 *);
+    void (*Viewport)(i32, i32, i32, i32);
+    void (*ClearColor)(float, float, float, float);
+    void (*ClearDepthf)(float);
+    void (*Clear)(u32);
+    void (*Enable)(u32);
+    void (*Disable)(u32);
+    void (*DepthFunc)(u32);
+    void (*DepthMask)(u8);
+    u32 (*CreateShader)(u32);
+    void (*ShaderSource)(u32, i32, const char *const *, const i32 *);
+    void (*CompileShader)(u32);
+    u32 (*CreateProgram)(void);
+    void (*AttachShader)(u32, u32);
+    void (*BindAttribLocation)(u32, u32, const char *);
+    void (*LinkProgram)(u32);
+    void (*GetProgramiv)(u32, u32, i32 *);
+    void (*UseProgram)(u32);
+    void (*DeleteProgram)(u32);
+    void (*DeleteShader)(u32);
+    i32 (*GetUniformLocation)(u32, const char *);
+    void (*Uniform1f)(i32, float);
+    void (*Uniform1i)(i32, i32);
+    void (*ActiveTexture)(u32);
+    void (*GenBuffers)(i32, u32 *);
+    void (*DeleteBuffers)(i32, const u32 *);
+    void (*BindBuffer)(u32, u32);
+    void (*BufferData)(u32, intptr_t, const void *, u32);
+    void (*VertexAttribPointer)(u32, i32, u32, u8, i32, const void *);
+    void (*EnableVertexAttribArray)(u32);
+    void (*DisableVertexAttribArray)(u32);
+    void (*DrawArrays)(u32, i32, i32);
+    void (*ReadPixels)(i32, i32, i32, i32, u32, u32, void *);
+    void (*PixelStorei)(u32, i32);
+    u32 (*GetError)(void);
+} dc_gl;
+
+static const char *const k_dc_names[] = {
+    "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage2D", "glTexImage3D", "glTexParameteri", "glGenFramebuffers",
+    "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D", "glFramebufferTextureLayer", "glCheckFramebufferStatus",
+    "glDrawBuffers", "glViewport", "glClearColor", "glClearDepthf", "glClear", "glEnable", "glDisable", "glDepthFunc", "glDepthMask",
+    "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram",
+    "glGetProgramiv", "glUseProgram", "glDeleteProgram", "glDeleteShader", "glGetUniformLocation", "glUniform1f", "glUniform1i",
+    "glActiveTexture", "glGenBuffers", "glDeleteBuffers", "glBindBuffer", "glBufferData", "glVertexAttribPointer",
+    "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
+};
+
+/* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
+static u32 dc_program(const dc_gl *g, const char *vs, const char *fs)
+{
+    u32 v = g->CreateShader(0x8B31), f = g->CreateShader(0x8B30), p;
+    i32 linked = 0;
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(f, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(f);
+    p = g->CreateProgram();
+    g->AttachShader(p, v);
+    g->AttachShader(p, f);
+    g->BindAttribLocation(p, 0, "p");
+    g->LinkProgram(p);
+    g->GetProgramiv(p, 0x8B82, &linked);
+    g->DeleteShader(v);
+    g->DeleteShader(f);
+    if (linked) return p;
+    g->DeleteProgram(p);
+    return 0;
+}
+
+/* Two triangles over x from x0 to x1, the whole height, with the program in use. */
+static void dc_quad(const dc_gl *g, u32 buffer, float x0, float x1)
+{
+    const float quad[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+    g->BindBuffer(0x8892, buffer);
+    g->BufferData(0x8892, (intptr_t)sizeof(quad), quad, 0x88E8);
+    g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+    g->EnableVertexAttribArray(0);
+    g->DrawArrays(0x0004, 0, 6);
+    g->DisableVertexAttribArray(0);
+    g->BindBuffer(0x8892, 0);
+}
+
+int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
+{
+    static const char *const quad_vs = "#version 300 es\nin vec2 p; out vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const texel_fs = "#version 300 es\nprecision highp float; uniform sampler2D t; in vec2 uv; out vec4 o; void main() { o = texture(t, uv); }";
+    static const char *const depth_vs = "#version 300 es\nin vec2 p; uniform float z; void main() { gl_Position = vec4(p, z, 1.0); }";
+    static const char *const depth_fs = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0); }";
+    static const char *const shadow_fs = "#version 300 es\nprecision highp float; precision highp sampler2DArrayShadow;\n"
+                                         "uniform sampler2DArrayShadow s; uniform float layer; uniform float ref; in vec2 uv; out vec4 o;\n"
+                                         "void main() { float v = texture(s, vec4(uv, layer, ref)); o = vec4(v, v, v, 1.0); }";
+    /* The texel formats: four texels each, as the app's bytes, and the colours they are (0xRRGGBBAA). */
+    static const struct { const char *name; u32 format, type; u16 texels[4]; u32 want[4]; } k_texels[] = {
+        { "rgba4444", 0x1908, 0x8033, { 0xF00F, 0x0F0F, 0x00FF, 0x842C }, { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x884422CC } },
+        { "rgb565", 0x1907, 0x8363, { 0xF800, 0x07E0, 0x001F, 0x8410 }, { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x848284FF } },
+        { "rgba5551", 0x1908, 0x8034, { 0xF801, 0x07C1, 0x003F, 0x8420 }, { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x848484 << 8 } },
+    };
+    static const struct { u32 internal, format, type, attachment; const char *name; } k_depths[] = {
+        { 0x81A5, 0x1902, 0x1403, 0x8D00, "DEPTH_COMPONENT16" },
+        { 0x81A6, 0x1902, 0x1405, 0x8D00, "DEPTH_COMPONENT24" },
+        { 0x8CAC, 0x1902, 0x1406, 0x8D00, "DEPTH_COMPONENT32F" },
+        { 0x88F0, 0x84F9, 0x84FA, 0x821A, "DEPTH24_STENCIL8" },
+    };
+    /* Each layer read at a reference, left and right: whether the comparison holds (ref <= the depth). */
+    static const struct { int layer; float ref; int left, right; } k_reads[] = {
+        { 0, 0.1f, 1, 1 }, { 0, 0.4f, 0, 0 }, { 1, 0.4f, 0, 1 }, { 1, 0.2f, 1, 1 }, { 2, 0.7f, 1, 1 }, { 2, 0.9f, 0, 0 },
+    };
+    static const float k_clear[3] = { 0.2f, 0.5f, 0.8f };
+    static const u8 k_rgba8[16] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0x88, 0x44, 0x22, 0xCC };
+    dc_gl g;
+    void **slots = (void **)&g;
+    u32 texel_program, depth_program, shadow_program, buffer = 0, target = 0, fbo = 0, tex;
+    char text[300];
+    size_t i;
+    int wrong = 0, k, n, layer;
+    for (i = 0; i < MG_COUNT(k_dc_names); i++)
+        if (!(slots[i] = angle(k_dc_names[i]))) {
+            snprintf(text, sizeof(text), "gles-draw-checks: not run (no %s)", k_dc_names[i]);
+            say(user, text);
+            return -1;
+        }
+    while (g.GetError()) {}
+    texel_program = dc_program(&g, quad_vs, texel_fs);
+    depth_program = dc_program(&g, depth_vs, depth_fs);
+    shadow_program = dc_program(&g, quad_vs, shadow_fs);
+    if (!texel_program || !depth_program || !shadow_program) {
+        say(user, "gles-draw-checks: not run (its programs of OpenGL ES 3.00 did not link)");
+        if (texel_program) g.DeleteProgram(texel_program);
+        if (depth_program) g.DeleteProgram(depth_program);
+        if (shadow_program) g.DeleteProgram(shadow_program);
+        return -1;
+    }
+    g.GenBuffers(1, &buffer);
+    g.GenFramebuffers(1, &fbo);
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 16, 16, 0, 0x1908, 0x1401, NULL);
+    g.PixelStorei(0x0CF5, 1);
+    g.PixelStorei(0x0D05, 1);
+
+    /* The texel formats, RGBA8 first: each texel of 2x2 drawn into a pixel of 2x2. */
+    for (k = -1; k < (int)MG_COUNT(k_texels); k++) {
+        u8 px[16];
+        u32 got[4];
+        bool bad = false;
+        memset(px, 7, sizeof(px));
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        if (k < 0) g.TexImage2D(0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, k_rgba8);
+        else g.TexImage2D(0x0DE1, 0, (i32)k_texels[k].format, 2, 2, 0, k_texels[k].format, k_texels[k].type, k_texels[k].texels);
+        g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+        g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.Viewport(0, 0, 2, 2);
+        g.UseProgram(texel_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        g.Uniform1i(g.GetUniformLocation(texel_program, "t"), 0);
+        dc_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(0, 0, 2, 2, 0x1908, 0x1401, px);
+        for (n = 0; n < 4; n++) {
+            u32 want = k < 0 ? (u32)k_rgba8[n * 4] << 24 | (u32)k_rgba8[n * 4 + 1] << 16 | (u32)k_rgba8[n * 4 + 2] << 8 | k_rgba8[n * 4 + 3] : k_texels[k].want[n];
+            int c;
+            got[n] = (u32)px[n * 4] << 24 | (u32)px[n * 4 + 1] << 16 | (u32)px[n * 4 + 2] << 8 | px[n * 4 + 3];
+            for (c = 0; c < 4; c++) {
+                int d = (int)((got[n] >> (24 - 8 * c)) & 255) - (int)((want >> (24 - 8 * c)) & 255);
+                if (d > 3 || d < -3) bad = true;
+            }
+        }
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-sample-%s: %s (texels read back %08x %08x %08x %08x)", k < 0 ? "rgba8" : k_texels[k].name, bad ? "WRONG" : "right",
+                 (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3]);
+        say(user, text);
+        g.DeleteTextures(1, &tex);
+    }
+
+    /* The depth arrays: each layer its own depth, the middle one's left half nearer; then compared, left and right. */
+    for (k = 0; k < (int)MG_COUNT(k_depths); k++) {
+        u32 layers[3] = { 0, 0, 0 };
+        u32 status[3] = { 0, 0, 0 }, made, e;
+        char got[80] = "";
+        bool bad = false;
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x8C1A, tex);
+        g.TexImage3D(0x8C1A, 0, (i32)k_depths[k].internal, 16, 16, 3, 0, k_depths[k].format, k_depths[k].type, NULL);
+        g.TexParameteri(0x8C1A, 0x2801, 0x2601);
+        g.TexParameteri(0x8C1A, 0x2800, 0x2601);
+        g.TexParameteri(0x8C1A, 0x2802, 0x812F);
+        g.TexParameteri(0x8C1A, 0x2803, 0x812F);
+        g.TexParameteri(0x8C1A, 0x884C, 0x884E);
+        g.TexParameteri(0x8C1A, 0x884D, 0x0203);
+        made = g.GetError();
+        g.GenFramebuffers(3, layers);
+        for (layer = 0; layer < 3; layer++) {
+            static const u32 none = 0;
+            g.BindFramebuffer(0x8D40, layers[layer]);
+            g.FramebufferTextureLayer(0x8D40, k_depths[k].attachment, tex, 0, layer);
+            g.DrawBuffers(1, &none);
+            status[layer] = g.CheckFramebufferStatus(0x8D40);
+            g.Viewport(0, 0, 16, 16);
+            g.DepthMask(1);
+            g.ClearDepthf(k_clear[layer]);
+            g.Clear(0x0100 | (k_depths[k].attachment == 0x821A ? 0x0400 : 0));
+            if (layer == 1) {
+                g.Enable(0x0B71);
+                g.DepthFunc(0x0201);
+                g.UseProgram(depth_program);
+                g.Uniform1f(g.GetUniformLocation(depth_program, "z"), -0.4f);
+                dc_quad(&g, buffer, -1.0f, 0.0f);
+                g.Disable(0x0B71);
+            }
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.UseProgram(shadow_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x8C1A, tex);
+        g.Uniform1i(g.GetUniformLocation(shadow_program, "s"), 0);
+        for (n = 0; n < (int)MG_COUNT(k_reads); n++) {
+            u8 left[4] = { 7, 7, 7, 7 }, right[4] = { 7, 7, 7, 7 };
+            size_t used = strlen(got);
+            g.Viewport(0, 0, 16, 16);
+            g.ClearColor(0.5f, 0.5f, 0.5f, 1.0f);
+            g.Clear(0x4000);
+            g.Uniform1f(g.GetUniformLocation(shadow_program, "layer"), (float)k_reads[n].layer);
+            g.Uniform1f(g.GetUniformLocation(shadow_program, "ref"), k_reads[n].ref);
+            dc_quad(&g, buffer, -1.0f, 1.0f);
+            g.ReadPixels(3, 8, 1, 1, 0x1908, 0x1401, left);
+            g.ReadPixels(12, 8, 1, 1, 0x1908, 0x1401, right);
+            if (left[0] != (k_reads[n].left ? 255 : 0) || right[0] != (k_reads[n].right ? 255 : 0)) bad = true;
+            snprintf(got + used, sizeof(got) - used, "%s%02x/%02x", n ? " " : "", left[0], right[0]);
+        }
+        e = g.GetError();
+        if (made || e || status[0] != 0x8CD5 || status[1] != 0x8CD5 || status[2] != 0x8CD5) bad = true;
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-shadow-array-%s: %s (layers %x %x %x; compared, left/right: %s, should be ff/ff 00/00 00/ff ff/ff ff/ff 00/00; "
+                 "glGetError 0x%x, 0x%x)", k_depths[k].name, bad ? "WRONG" : "right", (unsigned)status[0], (unsigned)status[1], (unsigned)status[2], got,
+                 (unsigned)made, (unsigned)e);
+        say(user, text);
+        g.BindFramebuffer(0x8D40, 0);
+        g.DeleteFramebuffers(3, layers);
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
+    }
+    g.BindFramebuffer(0x8D40, 0);
+    g.UseProgram(0);
+    g.DeleteFramebuffers(1, &fbo);
+    g.DeleteTextures(1, &target);
+    g.DeleteBuffers(1, &buffer);
+    g.DeleteProgram(texel_program);
+    g.DeleteProgram(depth_program);
+    g.DeleteProgram(shadow_program);
+    g.PixelStorei(0x0CF5, 4);
+    g.PixelStorei(0x0D05, 4);
+    while (g.GetError()) {}
+    return wrong;
+}
+
+static void (*g_probe_line)(const char *fmt, ...);
+static void probe_said(void *user, const char *text)
+{
+    (void)user;
+    g_probe_line("%s", text);
+}
+
 /* ------------------------------------------------------------------ probe */
 
 void mg_egl_probe(void (*line)(const char *fmt, ...))
@@ -5602,6 +5895,11 @@ void mg_egl_probe(void (*line)(const char *fmt, ...))
                 line("gles-astc: %s", strstr(ext, "GL_KHR_texture_compression_astc_ldr") ? "yes" : "no");
                 line("gles-depth-texture: %s", strstr(ext, "GL_OES_depth_texture") || version >= 3 ? "yes" : "no");
                 line("gles-npot: %s", strstr(ext, "GL_OES_texture_npot") || version >= 3 ? "yes" : "no");
+            }
+            /* What it draws from 16-bit textures and a shadow map's depth array (mg_egl_draw_checks): not on the tests' stand-in, which draws no shaders. */
+            if (version >= 3 && gs(GL_RENDERER) && !strstr((const char *)gs(GL_RENDERER), "stand-in")) {
+                g_probe_line = line;
+                line("gles-draw-checks: %d wrong", mg_egl_draw_checks(probe_said, NULL));
             }
             current(d, NULL, NULL, NULL);
             if (destroy_surface) destroy_surface(d, surf);
