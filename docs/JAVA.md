@@ -7531,7 +7531,12 @@ to 128 KB, to 508 KB in a segment's pages, and larger ones each mapped alone. Th
 memory lines say it when 8 MB or more was made since the last ("java: memory: the
 app's malloc: N MB made since the last line (sampled every 256 KB); by who asked:
 libfoo.so through libc++_shared.so P%, ...; by size: to 16 KB P%, ..."), and
-`mg_tests` checks it (`test_malloc_made`). Chromium's WebView never calls malloc
+`mg_tests` checks it (`test_malloc_made`). The flag `malloc-map-from-<KB>` (16
+to 4096; off by default, to compare on a phone) makes every block of the app's
+malloc of that size or more a mapping of its own (`mapped_block`), given back
+whole when it is freed, its addresses free again for anyone; what it costs is each
+such block's size rounded up to 64 KB of addresses while it lives, and a system
+call to make it and one to free it (`test_malloc_map_from`). Chromium's WebView never calls malloc
 (`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
 in mappings of its own), so its memory is among the app's mappings, not here.
 

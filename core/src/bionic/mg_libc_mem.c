@@ -632,6 +632,64 @@ static bool no_room(size_t bytes, mg_addr caller)
 /* For the tests: what a block of `bytes` that found no room does (no_room). */
 bool mg_g_malloc_no_room(size_t bytes) { return no_room(bytes, (mg_addr)CALLER()); }
 
+/*
+ * The flag malloc-map-from-<KB> (16 to 4096; off by default, to compare on a phone): every block of the app's malloc of
+ * that many kilobytes or more is a mapping of its own (mg_mem_alloc), given back whole when it is freed -- its addresses
+ * free again for anyone, where the host's heap keeps those of what is freed in its segments for itself (no_room). What it
+ * costs: each such block takes its size rounded up to the host's 64 KB of addresses while it lives, and a system call to
+ * make and one to free. Its header's offset says so (MAPPED), the mapping's start that far before the block.
+ */
+#define MAPPED 0x80000000u
+static volatile i32 g_map_from = -1;   /* bytes; 0: no block mapped so */
+
+static void map_from_flag(const char *rest, void *user)
+{
+    long kb = strtol(rest, NULL, 10);
+    if (kb >= 16 && kb <= 4096) *(i32 *)user = (i32)(kb << 10);
+}
+
+static size_t map_from(void)
+{
+    if (g_map_from < 0) {
+        i32 bytes = 0;
+        mg_flags_each("malloc-map-from-", map_from_flag, &bytes);
+        if (bytes) mg_info("malloc: every block of %u KB or more is a mapping of its own, given back whole when freed (the flag malloc-map-from-%u)",
+                           (unsigned)(bytes >> 10), (unsigned)(bytes >> 10));
+        g_map_from = bytes;
+    }
+    return g_map_from ? (size_t)g_map_from : (size_t)-1;
+}
+
+/* For the tests: blocks of `bytes` or more mapped each on its own from now on (0: none; -1: as the flag says). */
+void mg_g_malloc_map_from(i32 bytes) { g_map_from = bytes; }
+
+static size_t mapped_span(u32 off, u32 n) { return MG_ALIGN_UP((size_t)off + USABLE(n), (size_t)MG_PAGE); }
+
+static void *mapped_block(size_t align, size_t n, mg_addr caller)
+{
+    const u32 off = (u32)(align > sizeof(ghdr) ? align : sizeof(ghdr));
+    const size_t span = mapped_span(off, (u32)n);
+    u8 *base = (u8 *)mg_mem_alloc(span), *p;
+    if (!base && no_room(span, caller)) base = (u8 *)mg_mem_alloc(span);
+    if (!base) {
+        mg_set_errno(GE_NOMEM);
+        return NULL;
+    }
+    p = base + off;
+    HDR(p)->offset = off | MAPPED;
+    HDR(p)->size = (u32)n;
+    counted((i32)n);
+    return p;
+}
+
+/* The host's part of a block given back: a mapping of its own whole, else the host's heap's block. */
+static void host_free(void *p)
+{
+    const u32 off = HDR(p)->offset;
+    if (off & MAPPED) mg_mem_release((u8 *)p - (off & ~MAPPED), mapped_span(off & ~MAPPED, HDR(p)->size));
+    else free((u8 *)p - off);
+}
+
 /* A block of n bytes at a multiple of align, its header right before it, from a host block made bigger to hold both
    (zeroed by the host for calloc's). */
 static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
@@ -642,6 +700,8 @@ static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
         mg_set_errno(GE_INVAL);
         return NULL;
     }
+    /* (A mapping's pages are zero: calloc's block is made as malloc's.) */
+    if (!extra && n >= map_from() && align <= MG_PAGE) return mapped_block(align, n, caller);
     bytes = host_usable(USABLE(n)) + align + sizeof(ghdr) + extra;
     raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
     if (!raw && no_room(bytes, caller)) raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
@@ -844,7 +904,7 @@ void mg_g_free(void *p)
     } else {
         mg_atomic_add(&g_malloced, -(i32)size);
     }
-    free((u8 *)p - HDR(p)->offset);
+    host_free(p);
 }
 
 /*
@@ -881,8 +941,9 @@ void *mg_g_realloc(void *p, size_t n)
         return p;
     }
     /* The host's realloc, in place where it can: a block at the quantum or at BIG_ALIGN (or a memalign's of no more) stays
-       one, at what its new size asks for (block_align); where the host's new block puts it elsewhere, it is moved inside. */
-    if (!guarding() && H_ALIGN >= G_ALIGN && HDR(p)->offset >= G_ALIGN && HDR(p)->offset <= BIG_ALIGN + sizeof(ghdr)) {
+       one, at what its new size asks for (block_align); where the host's new block puts it elsewhere, it is moved inside.
+       (Not a block that grows to what is mapped on its own, malloc-map-from: made anew below, as a mapping is not the heap's.) */
+    if (!guarding() && H_ALIGN >= G_ALIGN && HDR(p)->offset >= G_ALIGN && HDR(p)->offset <= BIG_ALIGN + sizeof(ghdr) && n < map_from()) {
         u32 was = HDR(p)->size, off = HDR(p)->offset;
         size_t align = block_align(n), keep = USABLE(was) < USABLE(n) ? USABLE(was) : USABLE(n), need;
         u8 *raw = (u8 *)p - off, *grown;

@@ -359,6 +359,8 @@ bool mg_g_malloc_no_room(size_t bytes);
  * `least` bytes were made.
  */
 bool mg_g_malloc_made(char *out, size_t cap, u64 least);
+/* For the tests: blocks of `bytes` or more are mappings of their own from now on (the flag malloc-map-from-<KB>); 0: none, -1: as the flag says. */
+void mg_g_malloc_map_from(i32 bytes);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved);
 /* Of what they span, the addresses the app unmapped or never had, kept reserved until the rest of their mapping goes. */

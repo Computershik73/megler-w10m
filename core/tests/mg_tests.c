@@ -6307,6 +6307,48 @@ static void test_malloc_made(void)
     CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
 }
 
+/*
+ * The flag malloc-map-from-<KB> (mg_libc_mem.c, mapped_block): a block of that size or more is a mapping of its own -- its
+ * pages zero for calloc, lined up as malloc and memalign line up theirs, grown by realloc into another and shrunk back into
+ * the heap with what it held, its usable size its own -- and its pages are no one's once it is freed.
+ */
+static void test_malloc_map_from(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void *(*c)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("calloc");
+    void *(*r)(void *, size_t) = (void *(*)(void *, size_t))mg_bionic_find("realloc");
+    void *(*al)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("memalign");
+    size_t (*us)(const void *) = (size_t (*)(const void *))mg_bionic_find("malloc_usable_size");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    u8 *a, *b, *z, *d;
+    size_t i, sum = 0;
+    bool committed = true;
+    int prot = 0;
+    if (!m || !c || !r || !al || !us || !f) return;
+    mg_g_malloc_map_from(64 << 10);
+    a = (u8 *)m(100 << 10);
+    CHECK(a && ((mg_addr)a & 63) == 0);
+    if (a) memset(a, 0x5A, 100 << 10);
+    z = (u8 *)c(1, 80 << 10);
+    for (i = 0; z && i < (80u << 10); i++) sum += z[i];
+    CHECK(z && sum == 0);
+    b = (u8 *)al(4096, 128 << 10);
+    CHECK(b && ((mg_addr)b & 4095) == 0 && us(b) >= (128u << 10));
+    a = (u8 *)r(a, 300 << 10);
+    CHECK(a && a[0] == 0x5A && a[(100 << 10) - 1] == 0x5A && us(a) >= (300u << 10));
+    if (a) a[(300 << 10) - 1] = 1;
+    a = (u8 *)r(a, 1000);
+    CHECK(a && a[0] == 0x5A && a[999] == 0x5A);
+    f(a);
+    f(z);
+    f(b);
+    d = (u8 *)m(200 << 10);
+    CHECK(d != NULL);
+    f(d);
+    if (mg_mem_page_state(d, &committed, &prot)) CHECK(!committed);
+    mg_g_malloc_map_from(0);
+}
+
 static void test_malloc_threads(void)
 {
     malloc_fns fn;
@@ -11732,6 +11774,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_libc_odds();
     test_malloc_threads();
     test_malloc_made();
+    test_malloc_map_from();
     test_appx_manifest();
     test_appx_pri();
     test_arsc(libdir);
