@@ -1813,7 +1813,8 @@ static const char *trace_line(const char *what)
 /*
  * The flag trace-textures (mg_gltex.c), through the functions a guest is given on the stand-in: a line for an RGBA4444
  * texture's first level (internal, format, type, size: as the app asked), one for an ASTC level (decoded here, given
- * as RGBA8 on the stand-in, which has no DXT), one for its attachment to a framebuffer; and none with the flag away.
+ * as RGBA8 on the stand-in, which has no DXT), one for its attachment to a framebuffer, one for a comparison set on a
+ * sampler object and one for one set on the texture bound (mg_egl.c), none for its filter; and none with the flag away.
  */
 static void test_trace_textures(void)
 {
@@ -1828,6 +1829,7 @@ static void test_trace_textures(void)
     typedef void (*image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
     typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
     typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*param_fn)(u32, u32, i32);
     display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
     init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
     create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
@@ -1847,10 +1849,12 @@ static void test_trace_textures(void)
     char flags[600], flag[600], want[120];
     u8 texels[4 * 4 * 2], block[16];
     u32 tex[2] = { 0, 0 }, fbo = 0;
+    param_fn tex_param, sampler_param;
     void *d, *ctx;
     int major = 0, minor = 0, i;
     FILE *f;
-    say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes");
+    say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes, and for "
+        "a sampler's parameters and a texture's own");
     CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && image && compressed && gen_fbos && del_fbos && bind_fbo &&
           fbo_texture);
     if (!get_display || !initialize || !create || !make || !destroy_ctx || !gen || !del || !bind || !image || !compressed || !gen_fbos || !del_fbos ||
@@ -1873,6 +1877,10 @@ static void test_trace_textures(void)
     f = fopen(flag, "w");
     if (f) fclose(f);
     mg_gltex_trace_flag_again();
+    mg_egl_dump_shaders_again();
+    tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
+    sampler_param = (param_fn)mg_egl_resolve("glSamplerParameteri");
+    CHECK(tex_param && sampler_param);
     t_trace_count = 0;
     mg_log_get_sink(&t_log_was, &t_log_was_user);
     mg_log_set_sink(listen_trace, NULL);
@@ -1885,6 +1893,12 @@ static void test_trace_textures(void)
     bind_fbo(0x8D40, fbo);
     fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex[1], 0);
     bind_fbo(0x8D40, 0);
+    if (sampler_param) sampler_param(5, 0x884C, 0x884E);
+    if (tex_param) {
+        bind(0x0DE1, tex[0]);
+        tex_param(0x0DE1, 0x2801, 0x2601);
+        tex_param(0x0DE1, 0x884C, 0x884E);
+    }
     mg_log_set_sink(t_log_was, t_log_was_user);
     for (i = 0; i < t_trace_count; i++) say("  %s", t_trace_lines[i]);
     snprintf(want, sizeof(want), "glTexImage2D #%u 2D (0xde1) level 0: internal 0x1908, format 0x1908 type 0x8033, 4x4x1: as the app asked", (unsigned)tex[0]);
@@ -1894,15 +1908,21 @@ static void test_trace_textures(void)
     CHECK(line && strstr(line, "ASTC decoded here, given as RGBA8"));
     snprintf(want, sizeof(want), "glFramebufferTexture2D attachment 0x8ce0: #%u 2D level 0 layer 0", (unsigned)tex[1]);
     CHECK(trace_line(want) != NULL);
-    CHECK_HEX(t_trace_count, 3);
+    CHECK(trace_line("glSamplerParameteri sampler 5 COMPARE_MODE (0x884c) 0x884e") != NULL);
+    snprintf(want, sizeof(want), "glTexParameteri #%u (0xde1) COMPARE_MODE (0x884c) 0x884e", (unsigned)tex[0]);
+    CHECK(trace_line(want) != NULL);
+    CHECK_HEX(t_trace_count, 5);
     /* The flag away: nothing said. */
     mg_path_remove(flag, NULL);
     mg_gltex_trace_flag_again();
+    mg_egl_dump_shaders_again();
+    tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
     t_trace_count = 0;
     mg_log_get_sink(&t_log_was, &t_log_was_user);
     mg_log_set_sink(listen_trace, NULL);
     bind(0x0DE1, tex[0]);
     image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x8033, texels);
+    if (tex_param) tex_param(0x0DE1, 0x884C, 0x884E);
     mg_log_set_sink(t_log_was, t_log_was_user);
     CHECK_HEX(t_trace_count, 0);
     del_fbos(1, &fbo);
