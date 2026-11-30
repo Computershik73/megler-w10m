@@ -621,6 +621,8 @@ bool mg_proc_describe(int pid, char *state, int *ppid, int *tracer, char *comm, 
 void mg_proc_thread_stop(mg_gthread *t);
 /* A fault in the app's code of a traced process: a stop for the tracer; true when the thread goes on at the fault's registers. */
 bool mg_proc_fault(mg_fault *f);
+/* A fork's copy that faulted and nothing took it: ended by the fault's signal, quietly (returns in the app's own process). */
+void mg_proc_fault_end(const mg_fault *f);
 /* A signal a traced process sends itself: a stop for its tracer, the signal delivered on its CONT; false when not traced. */
 bool mg_proc_raise_traced(int sig);
 /* /proc/<pid>/<leaf> of another of the app's processes, as it says it of itself; NULL when not had (mg_proc.c). */

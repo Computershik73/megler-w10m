@@ -1048,6 +1048,31 @@ static void user_to_fault(const mg_addr *in, mg_fault *f)
  * again, or wherever the tracer put the pc); with a signal, the fault is the app's end as before. False when the process is
  * not traced.
  */
+/* The signal a fault is (a fault's stop, a copy's end): SIGILL, SIGTRAP, SIGSEGV, SIGBUS, SIGFPE. */
+static int fault_signal(const mg_fault *f)
+{
+    return f->kind == MG_FAULT_ILLEGAL ? 4 : f->kind == MG_FAULT_BREAKPOINT ? SIG_TRAP : f->kind == MG_FAULT_ACCESS ? SIG_SEGV
+        : !MG_HOST_WINDOWS && f->code > 0 && f->code < 64 ? (int)f->code
+        : f->code == 0x80000003u ? SIG_TRAP : f->code == 0x80000002u ? 7 : f->code == 0xC0000094u || f->code == 0xC0000095u ? 8 : SIG_SEGV;
+}
+
+/*
+ * A fault nothing takes, in a fork's copy: the copy ends there, killed by the fault's signal as Linux's kernel ends it --
+ * its parent's wait sees WIFSIGNALED -- and quietly. An exception let through would be a crash of the app's package, and
+ * Windows ends the whole app for one (Megler 0.1.0.830 on this PC: a copy's crash, and the app was suspended and gone).
+ * Returns in the app's own process.
+ */
+void mg_proc_fault_end(const mg_fault *f)
+{
+    int sig;
+    if (!T || g_self <= 0) return;
+    sig = fault_signal(f);
+    mg_warn("proc: process %d ends with signal %d at its fault (pc 0x%llx), as Linux ends a process so", (int)g_pid, sig,
+            f->regs ? (unsigned long long)MG_CODE_ADDR(f->regs[MG_REG_PC]) : 0ull);
+    mg_proc_exit(sig);
+    mg_host_exit_now(sig);
+}
+
 bool mg_proc_fault(mg_fault *f)
 {
     proc *p;
@@ -1055,9 +1080,7 @@ bool mg_proc_fault(mg_fault *f)
     if (!T || g_self < 0 || !f->regs) return false;
     p = &T->p[g_self];
     if (!p->tracer || p->state != P_RUNNING) return false;
-    sig = f->kind == MG_FAULT_ILLEGAL ? 4 : f->kind == MG_FAULT_BREAKPOINT ? SIG_TRAP : f->kind == MG_FAULT_ACCESS ? SIG_SEGV
-        : !MG_HOST_WINDOWS && f->code > 0 && f->code < 64 ? (int)f->code
-        : f->code == 0x80000003u ? SIG_TRAP : f->code == 0x80000002u ? 7 : f->code == 0xC0000094u || f->code == 0xC0000095u ? 8 : SIG_SEGV;
+    sig = fault_signal(f);
     fault_to_user(f, (mg_addr *)p->regs);
     p->regs_ok = 1;
     p->regs_fault = 1;

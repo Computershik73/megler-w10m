@@ -762,6 +762,8 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 gt->fault_guard = jb;
             }
         }
+        /* A fork's copy ends here, quietly, as its fault's signal ends it on Linux (bionic/mg_proc.c). */
+        mg_proc_fault_end(f);
         if (g_crash_hook) {
             g_crash_hook(report);
             /*
@@ -777,6 +779,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             }
         }
     }
+    mg_proc_fault_end(f);
     return false;
 }
 
