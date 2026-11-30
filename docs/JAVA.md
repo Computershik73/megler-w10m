@@ -6912,6 +6912,37 @@ whole (the desktop build's test program running the app natively on the
 x86_64 WebView, the same release, which takes seconds where qemu takes
 minutes: `mg_tests.exe --java webview ... root-x86_64 ...`).
 
+**The graphics memory Chromium may take, in a 32-bit process.** On the phones'
+driver a buffer or a texture of Direct3D's (as a buffer of Mesa's) is a range of
+the process's own 2 GB of addresses, and Chromium's budgets for the graphics
+processor's memory are a phone's whose graphics memory lies apart: its tiles may
+take twenty times the WebView's visible area in bytes, rounded up to 5 MB
+(`BrowserViewRenderer::CalculateDesiredMemoryPolicy`, `kMemoryMultiplier`) --
+255 MB for a WebView of 1440x2196 on the HP Elite x3 -- and its cache of
+decoded images 128 MB on a phone of less than 4 GB
+(`ServiceDiscardableManager`, `DiscardableCacheSizeLimit`). T-Bank's WebView
+(0.1.0.836) took the process's graphics memory from 134 MB to 289 in twenty
+seconds as its page was drawn, Chromium said "tile memory limits exceeded", and
+the addresses ran out: 115 MB free, none of the stretches over 7 MB, and
+Chromium's own out-of-memory end. Neither budget has a flag of the developer
+mode's list, but both have Chromium's switches, which the WebView reads:
+`force-gpu-mem-available-mb` and `force-gpu-mem-discardable-limit-mb`. So in a
+32-bit process Megler puts them on the WebView's command line itself, 64 MB for
+the tiles (some five screens of that WebView) and 32 MB for the images
+(`megler.WebViewFlags.switches`): when the WebView asks for its developer mode's
+flags its command line is made (`CommandLineUtil.initCommandLine`, in the
+provider's constructor) and Chromium, which copies it to its native side, is not
+started yet. The command line's class is obfuscated -- `WV.id` in the WebView
+of the Android root, 128.0.6613.88 for every processor, whose static `c()` is
+its instance, `b(String, String)` `appendSwitchWithValue` and `d(String)`
+`getSwitchValue` -- so the switches are put only on that version, and read
+back; the log says "the WebView's command line has
+--force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", or why
+not. The flag `webview-gpu-full` leaves Chromium's own budgets; a 64-bit
+process has them always. The WebView test app checks the line under qemu
+(pages are drawn in software there: what the budgets change is seen only on a
+phone, in the "graphics processor's memory" of the memory lines).
+
 **Resources.** The WebView APK's `resources.arsc` is a shared library's:
 package id 0, its own references through that id. `AssetManager.
 addAssetPathAsSharedLibrary` (the overlay's) has the core open the APK as one
