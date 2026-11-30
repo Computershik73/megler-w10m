@@ -176,7 +176,11 @@ before the code is made executable:
   again. x86's `mov %gs:0x14, %eax` does not fault
   under WOW64 (its `%gs` has a base of its own there) and reads what is
   there: on x86 only the walks answer it.
-- **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` becomes
+- **ARM64** (`arm64/mg_patch_arm64.c`): `mrs xN, tpidr_el0` is left as it
+  is where Windows keeps TPIDR_EL0 with each thread, which the host tries as
+  the core starts: the register holds the guest's thread pointer then, as on
+  Android (below, "The guest's thread pointer in TPIDR_EL0, and code that
+  uses x18"). Elsewhere, and with the flag `tp-in-x18`, it becomes
   `ldr xN, [x18, #0x1480+8*slot]` (x18 is the TEB, and Android's compilers
   leave it alone since Android 10 -- not Android 9's: below, "ARM64's system
   calls, its stacks, and x18"), the canary following through the guest's own block --
@@ -335,6 +339,63 @@ process. On Windows ARM64 alone, two things more, once each:
   thread is stopped: the table is said once no thread is (the last
   `mg_thread_resume`, the end of an interruption). The pc names the code that
   wrote x18, or code after it.
+
+### The guest's thread pointer in TPIDR_EL0, and code that uses x18
+
+What Windows 10 Mobile 15254's kernel (`ntoskrnl.exe` of
+15254.0.arm64fre.feature2, the Lumia 950 XL's; RVAs) does with the two
+registers:
+
+- **x18 is never the user's.** Every entry from user mode loads it with the
+  processor's KPCR before anything is saved (`mrs x18, tpidr_el1; and x18,
+  x18, #~0xfff`: the synchronous and IRQ vectors at 0x29C24 and 0x29C80, the
+  system call's at 0x28940), and every return loads it with the thread's TEB
+  (`ldr x18, [x18, #0x988]; ldr x18, [x18, #0xe8]`, KTHREAD.Teb: 0x2A184 and
+  0x2A194, the system call's 0x28AB0 and 0x28AC0). A value of user code's own
+  in x18 lasts until the thread's next interrupt, system call or exception.
+  The context of a fault says nothing of it either: CONTEXT.X18 is the
+  trap frame's slot, the KPCR there (the owner's patched kernel writes the
+  TEB into it).
+- **TPIDR_EL0 is each thread's own.** The context switch saves the old
+  thread's to KTHREAD+0x218 (0x3B38C) and loads the next one's from there
+  (0xFA7F8); neither the kernel otherwise nor 15254's ntdll reads or writes
+  it.
+
+So the guest's thread pointer is in TPIDR_EL0 now, as on Android: the host
+tries the register once as the core starts (`mg_host_win32.c`,
+`tpidr_kept`: a value written on this thread and another on a second thread
+at once each stay across waits that switch threads; the log says `host:
+TPIDR_EL0 keeps each thread's own value here`), gives it the guest's thread
+pointer wherever it gives the TLS slot one (`mg_guest_tp_set`), and the
+patcher leaves every `mrs` and `msr` of it as it is (`ld: <library>: N
+accesses of TPIDR_EL0 left as Android has them`); a system call's piece reads
+it with one `mrs`. The flag `tp-in-x18` keeps the slot through x18. The
+system call entry makes x18 the thread's TEB for the call (slot 14 of the
+guest's thread block holds it, `MG_TCB_HOST`, copied into the block of the
+thread's stack for system calls) and gives the guest its own back after.
+
+**Why: Unity 6's libunity.so.** Its code writes x18 in 2485 instructions
+(Unity 6000.0.59f2, Muv-Luv Girls Garden X): 1997 in 412 functions the
+unwind tables name and 487 in FMOD's code, which has no unwind tables
+(libunity.so+0x184415c..0x18d5c4c), all in the third-party code at the end of
+the library -- PhysX, Enlighten, NvCloth and FMOD (+0x14b0000..+0x18d6000);
+Unity's own code writes it once. They are compiled code that took x18 as its
+last scratch register: 408 of the 412 functions name every one of x9..x17
+too, and FMOD's +0x185a4e8 walks a table of 0x38-byte entries with x18 as
+its pointer (`mov x18, x13; ... ldr w1, [x18]; ... add x18, x18, #0x38`).
+The 950 XL ran FMOD's +0x185a4e8 and then +0xc2a290, the check of FMOD's
+results, whose stack guard was read through the patched `ldr x26, [x18,
+#0x14b0]`: FMOD's own data, 0x29800000015, and the read of the guard at +0x28
+faulted at 0x2980000003d (+0x185a618, the walk's return address, was on the
+faulting thread's stack just above +0xc2af1c, the check's caller). The
+fault's context said x18 was the TEB: the kernel had put it there.
+
+What is not mended (see "What is left", 5): such code's own value replaced
+by the TEB under it at an interrupt, on 15254 (the first time a library that
+writes x18 is loaded, the loading thread watches a mark in x18 over 40
+million turns of a loop and the warning says whether the kernel kept it); and
+a call into the core or Windows made with such a value in x18, or an
+exception taken with it, on any Windows.
 
 ### arm64's libcrypto.so and libssl.so, built
 
@@ -843,7 +904,23 @@ folder the package's access.
    sources now and writes it nowhere ("arm64's libcrypto.so and libssl.so,
    built", above), which a device has yet to confirm. An app's library made
    by a compiler of before Android 10 may write it still (the loader says
-   which), and an app's own library cannot be rebuilt.
+   which), and an app's own library cannot be rebuilt. Unity 6's libunity.so
+   does, in 2485 places ("The guest's thread pointer in TPIDR_EL0", above):
+   the thread pointer's reads no longer go through x18 (TPIDR_EL0 holds it),
+   but two things are left. A call into the core or Windows, or an exception,
+   with the library's own value in x18 ends the thread; that would take x18
+   put back at the exits of the functions that write it -- before each `ret`,
+   `bl`, `blr` and branch out of the function, where AAPCS64 code for Linux
+   keeps nothing in x18 -- through pieces of island that load it from the
+   guest's thread block (`mrs x16, tpidr_el0; ldr x18, [x16, #112]`): some
+   3900 sites in the 412 functions the unwind tables name and some 8200 in
+   FMOD's 583 KB that has none, about 290 KB of island. And on 15254 the
+   kernel replaces the value under the code at any interrupt, which nothing
+   in user mode can mend short of translating those functions not to use x18
+   (408 of 412 have no scratch register to spare); a kernel that keeps a
+   user's x18 across interrupts and system calls (putting the TEB in only
+   where it enters ntdll's dispatchers of exceptions, APCs and callbacks), as
+   the loader's probe can tell, would.
 6. **Ping in a desktop app container**: Windows gives an app container no
    ICMP echo at all -- IcmpCreateFile fails with ERROR_ACCESS_DENIED whatever
    the package's capabilities (the NSI service turns away the echo's

@@ -470,6 +470,15 @@ MG_HOSTAPI void *mg_guest_tp_get(void);
  */
 MG_HOSTAPI bool mg_guest_tp_where(u32 *opc2, u32 *offset);
 /*
+ * Whether the processor's own thread register keeps the guest's thread pointer, each thread its own, as Android's kernel
+ * keeps it -- so that code reads it as it is, nothing rewritten (arm64/mg_patch_arm64.c). Windows ARM64: TPIDR_EL0, which
+ * the kernel saves and restores with each thread (15254's KiSwapContext keeps it at KTHREAD+0x218) and no code of Windows'
+ * writes, tried once as the process starts (a value written stays across waits, on this thread and on another at once);
+ * mg_guest_tp_set then gives the register the value too. False everywhere else: 32-bit ARM's TPIDRURW is the TEB,
+ * x86's segments are the TEB's, glibc's thread pointer is in TPIDR_EL0 on Linux.
+ */
+MG_HOSTAPI bool mg_guest_tp_native(void);
+/*
  * The stack guard beside it, for the processors whose code reads its canary through the thread pointer (x86_64 at
  * %fs:0x28, x86 at %gs:0x14, ARM64 at TPIDR_EL0+0x28: bionic's slot 5): a slot of the host's thread block that holds the
  * guard on every thread that runs guest code, where the patched reads load it from (x86/mg_patch_x86.c). Its place as

@@ -391,6 +391,7 @@ struct t_unity_state {
     int found_path, loaded, fb_onload_calls, fb_env, fb_vm_same, loaded_again, fb_calls_after, by_name, fb_calls_by_name;
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
     int current_activity;
+    int wm_display;
 };
 
 /*
@@ -447,6 +448,8 @@ int mg_tests_unity_run(const char *apk)
         CHECK(s->paused == 1 && s->done == 1);
         /* UnityPlayer.currentActivity is the activity, the Context initJni was given, as UnityPlayer's constructor leaves it. */
         CHECK_INT(s->current_activity, 1);
+        /* The activity's window manager has the default display (Unity 6's frame pacing asks it for the refresh rate). */
+        CHECK_INT(s->wm_display, 1);
         /* Firebase's: found, loaded, its JNI_OnLoad run once with the driver's JavaVM, which gives the engine's thread its JNIEnv. */
         CHECK_INT(s->steps_done, 1);
         CHECK_INT(s->found_path, 1);
@@ -477,9 +480,10 @@ int mg_tests_unity_run(const char *apk)
  * "drawing" or "complete": the stand-in that draws (mg_gl_standin.c, OpenGL ES
  * 3 contexts; "complete" its driver of every OpenGL ES 2.0 function) in place
  * of the one that records, for an engine that asks more of OpenGL ES before it
- * goes on (Unity's hardware check). "still": no fingers, the app left alone
- * for the time given and then Back -- a start of an app whose screen a touch
- * would change (a first-run page's buttons), to read what it does at start.
+ * goes on (Unity's hardware check); "complete3" that driver of OpenGL ES 3.0,
+ * for an engine that wants 3.0 (Unity 6). "still": no fingers, the app left
+ * alone for the time given and then Back -- a start of an app whose screen a
+ * touch would change (a first-run page's buttons), to read what it does at start.
  */
 int mg_tests_smoke_run(const char *apk, int milliseconds, const char *gl)
 {
@@ -491,11 +495,12 @@ int mg_tests_smoke_run(const char *apk, int milliseconds, const char *gl)
     memset(&M, 0, sizeof(M));
     memset(&G_AUDIO, 0, sizeof(G_AUDIO));
     memset(&cfg, 0, sizeof(cfg));
-    if (gl && (!strcmp(gl, "drawing") || !strcmp(gl, "complete"))) {
+    if (gl && (!strcmp(gl, "drawing") || !strcmp(gl, "complete") || !strcmp(gl, "complete3"))) {
         mg_gl_standin_reset(true, false);
         mg_gl_standin_set_complete(!strcmp(gl, "complete"));
+        mg_gl_standin_set_complete3(!strcmp(gl, "complete3"));
         mg_egl_set_provider(mg_gl_standin);
-        say("OpenGL ES: the stand-in that draws%s", !strcmp(gl, "complete") ? ", complete (OpenGL ES 2.0)" : "");
+        say("OpenGL ES: the stand-in that draws%s", !strcmp(gl, "complete") ? ", complete (OpenGL ES 2.0)" : !strcmp(gl, "complete3") ? ", complete (OpenGL ES 3.0)" : "");
     } else {
         mg_egl_set_provider(stand_in);
     }

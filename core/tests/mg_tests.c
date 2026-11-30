@@ -7061,6 +7061,87 @@ static void test_looper_wake(void)
 }
 
 /*
+ * AChoreographer as Android 9 has it, by which Unity 6's Swappy paces its frames (it looked for it and found nothing:
+ * "dlsym(AChoreographer_getInstance) found nothing", Muv-Luv Girls Garden X): none on a thread with no looper; on a looper's
+ * thread, frame callbacks called as the looper is polled, at the first 60 Hz vsync after the time each was posted for --
+ * the vsync's time a multiple of 1/60 s after the post and before the call (64-bit: on 32-bit ARM the long has its low
+ * bits only) -- a delayed one not before its delay, each once, in their order. The functions of later Androids are not
+ * there, as on a phone of Android 9: postFrameCallback64 (API 29), the refresh rate's callbacks (API 30), ATrace_setCounter
+ * (API 29).
+ */
+static struct {
+    void *none, *instance;
+    int calls, order[4];
+    intptr_t frames[4];
+    u64 posted, called[4];
+} G_CHOREO;
+
+static void choreo_frame(intptr_t frame_ns, void *data)
+{
+    int i = G_CHOREO.calls++;
+    if (i < 4) {
+        G_CHOREO.frames[i] = frame_ns;
+        G_CHOREO.order[i] = (int)(intptr_t)data;
+        G_CHOREO.called[i] = mg_time_monotonic_ns();
+    }
+}
+
+static MG_HOSTCB void choreo_thread(void *arg)
+{
+    typedef void (*frame_fn)(intptr_t, void *);
+    void *(*instance)(void) = (void *(*)(void))mg_bionic_find("AChoreographer_getInstance");
+    void (*post)(void *, frame_fn, void *) = (void (*)(void *, frame_fn, void *))mg_bionic_find("AChoreographer_postFrameCallback");
+    void (*post_delayed)(void *, frame_fn, void *, intptr_t) = (void (*)(void *, frame_fn, void *, intptr_t))mg_bionic_find("AChoreographer_postFrameCallbackDelayed");
+    void *(*prepare)(int) = (void *(*)(int))mg_bionic_find("ALooper_prepare");
+    int (*poll_once)(int, int *, int *, void **) = (int (*)(int, int *, int *, void **))mg_bionic_find("ALooper_pollOnce");
+    u64 until;
+    (void)arg;
+    G_CHOREO.none = instance();
+    prepare(0);
+    G_CHOREO.instance = instance();
+    if (!G_CHOREO.instance || instance() != G_CHOREO.instance) return;
+    G_CHOREO.posted = mg_time_monotonic_ns();
+    post_delayed(G_CHOREO.instance, choreo_frame, (void *)(intptr_t)2, 100);
+    post(G_CHOREO.instance, choreo_frame, (void *)(intptr_t)1);
+    /* Polled as Swappy's thread polls its looper, past the delayed one's time and a while more: nothing comes twice. */
+    until = G_CHOREO.posted + 1500000000ull;
+    while (mg_time_monotonic_ns() < until) poll_once(50, NULL, NULL, NULL);
+}
+
+static void test_choreographer(void)
+{
+    const u64 vsync = 1000000000ull / 60;
+    mg_thread *t;
+    say("AChoreographer: Android 9's three, frame callbacks at the next vsync on the looper's thread; the later ones not there");
+    CHECK(mg_bionic_find("AChoreographer_postFrameCallback64") == NULL);
+    CHECK(mg_bionic_find("AChoreographer_registerRefreshRateCallback") == NULL);
+    CHECK(mg_bionic_find("ATrace_setCounter") == NULL);
+    if (!mg_bionic_find("AChoreographer_getInstance") || !mg_bionic_find("AChoreographer_postFrameCallbackDelayed") ||
+        !mg_bionic_find("ALooper_pollOnce")) {
+        CHECK(!"AChoreographer's functions are registered");
+        return;
+    }
+    memset(&G_CHOREO, 0, sizeof(G_CHOREO));
+    t = mg_thread_start(choreo_thread, NULL, 256 * 1024, "test-choreographer");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    say("  without a looper %s; %d calls, in the order %d %d; after the post %.1f and %.1f ms", G_CHOREO.none ? "one" : "none", G_CHOREO.calls,
+        G_CHOREO.order[0], G_CHOREO.order[1], (double)(G_CHOREO.called[0] - G_CHOREO.posted) / 1e6, (double)(G_CHOREO.called[1] - G_CHOREO.posted) / 1e6);
+    CHECK(G_CHOREO.none == NULL);
+    CHECK(G_CHOREO.instance != NULL);
+    CHECK_INT(G_CHOREO.calls, 2);
+    CHECK_INT(G_CHOREO.order[0], 1);
+    CHECK_INT(G_CHOREO.order[1], 2);
+    CHECK(G_CHOREO.called[0] >= G_CHOREO.posted);
+    CHECK(G_CHOREO.called[1] >= G_CHOREO.posted + 100000000ull);
+    if (sizeof(intptr_t) == 8) {
+        CHECK((u64)G_CHOREO.frames[0] % vsync == 0 && (u64)G_CHOREO.frames[1] % vsync == 0);
+        CHECK((u64)G_CHOREO.frames[0] > G_CHOREO.posted && (u64)G_CHOREO.frames[0] <= G_CHOREO.called[0]);
+        CHECK((u64)G_CHOREO.frames[1] > G_CHOREO.posted + 100000000ull && (u64)G_CHOREO.frames[1] <= G_CHOREO.called[1]);
+    }
+}
+
+/*
  * The thermal manager (AThermal_*, Android 11), which apps import weakly and call once the platform says Android 11 or
  * later: 2GIS's start called AThermal_acquireManager, which nobody provided, at address 0 (0.1.0.799). A manager of its own
  * for each acquire, the status NONE and no forecast of the headroom; a listener told the status once, on another thread;
@@ -10878,6 +10959,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_free_stretches();
     test_input();
     test_looper_wake();
+    test_choreographer();
     test_thermal();
     test_audio_callback_stack();
     test_audio_heard();

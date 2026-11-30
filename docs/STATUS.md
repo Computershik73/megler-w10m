@@ -319,7 +319,8 @@ driver.
 (`apk/mg_apk.c`): one with `libunity.so` and `libFirebaseCppApp-<version>.so`,
 `classes.dex` and an activity of its own is the engine `java`, its page says
 why ("A Unity game with Firebase: it runs as a Java app..."), and the log says so
-as the APK is read; every other Unity game keeps the Unity driver. There the
+as the APK is read (and so is one whose launcher is an activity of its own,
+below); every other Unity game keeps the Unity driver. There the
 game's own UnityPlayer (and Imangi's activity on top of it) starts the engine as
 on Android, and Firebase's Java starts with it. Temple Run 2 1.99.0 so under
 qemu (`mg_tests --java app`, its splits in `MG_JAVA_SPLITS`): "FirebaseApp
@@ -338,7 +339,58 @@ which Megler's framework had only as a compile-time declaration
 interface with no method there now, as the platform's other hidden ones are
 (`core/framework-overlay/android/app/IActivityManager.java`; the data app's step
 `hidden-interface-types`). The bundle tests check the choice: the natives app
-with Unity's and Firebase's libraries is `java`, with Unity's alone `unity`.
+with Unity's and Firebase's libraries is `java`, with Unity's alone (its
+activity `.Main` is its own) `java` too, and `unity` with the flag
+`unity-driver`.
+
+**Unity 6 on the Lumia 950 XL: Muv-Luv Girls Garden X** (com.erolabs.kms.muvluvgg
+1.0.75, Unity 6000.0.59f2, il2cpp, arm64-v8a only; 0.1.0.826 ARM64, W10M
+15254) ended in the Unity driver right after it read the audio properties:
+`access violation at libunity.so+0xc2a2b0, address 0x2980000003d`. The
+engine's FMOD had used x18 as a register of its own -- libunity.so writes it in
+2485 instructions, in its PhysX, Enlighten, NvCloth and FMOD -- and the next
+function with an array on its stack read its stack guard through the patched
+`ldr x26, [x18, #0x14b0]`; 15254's kernel never keeps a user's x18 (it puts
+the TEB back at every return to user mode) but keeps TPIDR_EL0 with each
+thread, so the guest's thread pointer is TPIDR_EL0's now, as on Android
+(docs/DESKTOP.md, "The guest's thread pointer in TPIDR_EL0, and code that uses
+x18", which also says what is left of x18). The game's launcher is its own
+`com.kms.muvluv.UnityPlayerActivityOverride`, on Unity's activity: it signs in
+with Google (androidx.credentials), asks for a review and answers the C#
+through UnitySendMessage, and the C# names Erolabs' SDK (its login page, a
+WebView over the game), Adjust and Google Play Billing -- Java the Unity driver
+does not run, where each call was "not implemented (returns zero)". **So a
+Unity game whose launcher is an activity of its own runs in the Java driver**
+(`apk/mg_apk.c`; the flag `unity-driver` keeps it in the Unity driver), as one
+with Firebase does. Unity 6's gaps the log showed were filled on the way, for
+the Unity driver's other games and both drivers: the activity's
+`getWindowManager()` (it was answered as `getSystemService` with no name, a
+service of no kind whose `getDefaultDisplay()` was null), `PREVIEW_SDK_INT`
+(0), `HFPStatus.clearHFPStat`; AChoreographer as Android 9 has it, by which
+Swappy paces the frames (getInstance, postFrameCallback and
+postFrameCallbackDelayed; the refresh rate's callbacks and ATrace_setCounter
+are later Androids', and not there, as on a phone of Android 9); and EGL's
+error is the app's last call's ("[EGL] eglGetConfigAttrib(): EGL_BAD_MATCH"
+was the refused OpenGL ES 3.2 context's, read after a call that succeeded).
+Under qemu-aarch64 (`mg_tests --java app` with `MG_JAVA_GL=complete3`, and
+`mg_tests --run <apk> <data> <ms> complete3` with the flag `unity-driver`) the
+game first stopped at Unity's own check, "Your device does not match the
+hardware requirements of this application", in both drivers: the stand-in for
+OpenGL ES was a driver of 2.0 alone in its complete mode, and Unity 6 wants
+3.0; its complete mode of 3.0 (3.0's limits, buffers mapped to memory of
+their own, fences signalled) gets it past. Then, in the Java driver, the
+game's activity (it asks Unity for Vulkan on a "Google Pixel", has none here,
+and goes on with OpenGL ES), IL2CPP, a context of 3.0 after 3.2 and 3.1
+refused, Swappy on AChoreographer, FMOD's output on AAudio started -- the
+place the 950 XL ended at -- Erolabs' SDK (its deep links) and the game's own
+start ("Platform selected: Erolabs"), its menu's header ticking, 59 frames a
+second on the stand-in for the five minutes it was run; the Unity driver as
+far, with more of Unity 6's Java answered zero (FmodAndroidAudioManager,
+startOrientationListener, Configuration.getLocales, ReflectionHelper's
+fields). What the stand-in cannot say ends Unity's render pipeline's set-up
+in both: "R16G16B16A16_SFloat is not supported on this platform" (a render
+target of half floats, which ANGLE over Direct3D 11 has), and the game's
+localization table is not found after it. Not run on a phone.
 
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any

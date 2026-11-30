@@ -112,7 +112,7 @@ static MG_THREAD_LOCAL sb_context *t_ctx;
 static MG_THREAD_LOCAL sb_surface *t_surf;
 static sb_context *volatile g_renderer;   /* the context made current last, on any thread */
 static u64 g_dwell_ns;
-static bool g_complete;
+static bool g_complete, g_complete3;  /* the complete mode, and its OpenGL ES 3.0 (mg_gl_standin_set_complete3) */
 static bool complete_integer(u32 name, i32 *v);
 
 /* ------------------------------------------------------------------- EGL */
@@ -235,7 +235,7 @@ static unsigned e_KeyedMutex(void *mutex, int acquire)
  * configuration of OpenGL ES 3 first and for one of 2 only when there is none, and, given one of 3 whose context was then
  * refused, went on with no context and read a configuration it had not got.
  */
-static int config_renderable(void) { return g_complete ? 0x05 : 0x45; }
+static int config_renderable(void) { return g_complete && !g_complete3 ? 0x05 : 0x45; }
 static MG_GLAPI unsigned e_ChooseConfig(void *d, const int *attribs, void **configs, int size, int *num)
 {
     int i;
@@ -296,7 +296,7 @@ static MG_GLAPI void *e_CreateContext(void *d, void *c, void *share, const int *
      * The complete mode is a driver of OpenGL ES 2.0 alone (see there); the other makes 3.0 at most, as ANGLE over
      * Direct3D 11 does. More is refused as they refuse it: EGL_BAD_MATCH.
      */
-    if ((version >= 3 && g_complete) || version > 3 || (version == 3 && minor > 0)) {
+    if ((version >= 3 && g_complete && !g_complete3) || version > 3 || (version == 3 && minor > 0)) {
         S.stats.refused_versions++;
         mg_lock_release(&g_lock);
         t_egl_error = 0x3009;
@@ -1375,7 +1375,8 @@ static MG_GLAPI const u8 *g_GetString(u32 name)
     case GL_RENDERER: return (const u8 *)"stand-in for OpenGL ES";
     case GL_VERSION:
         return (const u8 *)(t_ctx->version >= 3 ? "OpenGL ES 3.0 (stand-in)" : t_ctx->version == 2 ? "OpenGL ES 2.0 (stand-in)" : "OpenGL ES-CM 1.1 (stand-in)");
-    case GL_SHADING_LANGUAGE_VERSION: return (const u8 *)"OpenGL ES GLSL ES 1.00 (stand-in)";
+    case GL_SHADING_LANGUAGE_VERSION:
+        return (const u8 *)(g_complete3 && t_ctx->version >= 3 ? "OpenGL ES GLSL ES 3.00 (stand-in)" : "OpenGL ES GLSL ES 1.00 (stand-in)");
     case GL_EXTENSIONS: return (const u8 *)extensions();
     default: g_error(GL_INVALID_ENUM); return NULL;
     }
@@ -1530,9 +1531,88 @@ static bool complete_integer(u32 name, i32 *v)
     /* COMPRESSED_TEXTURE_FORMATS, SHADER_BINARY_FORMATS, PROGRAM_BINARY_FORMATS: as many as their NUM_ said (0), nothing
        written. Jetpack Joyride asks for the first into a vector of that size, whose data is NULL. */
     case 0x86A3: case 0x8DF8: case 0x87FF: return true;
+    }
+    if (!g_complete3) return false;
+    /* OpenGL ES 3.0's, a device's of that version (mg_gl_standin_set_complete3). */
+    switch (name) {
+    case 0x821B: *v = 3; return true;                           /* MAJOR_VERSION */
+    case 0x821C: *v = 0; return true;                           /* MINOR_VERSION */
+    case 0x8073: *v = 2048; return true;                        /* MAX_3D_TEXTURE_SIZE */
+    case 0x88FF: *v = 256; return true;                         /* MAX_ARRAY_TEXTURE_LAYERS */
+    case 0x8824: case 0x8CDF: case 0x8D57: *v = 4; return true; /* MAX_DRAW_BUFFERS, MAX_COLOR_ATTACHMENTS, MAX_SAMPLES */
+    case 0x8A2F: *v = 24; return true;                          /* MAX_UNIFORM_BUFFER_BINDINGS */
+    case 0x8A30: *v = 16384; return true;                       /* MAX_UNIFORM_BLOCK_SIZE */
+    case 0x8A2B: case 0x8A2D: *v = 12; return true;             /* MAX_VERTEX_UNIFORM_BLOCKS, MAX_FRAGMENT_UNIFORM_BLOCKS */
+    case 0x8A2E: *v = 24; return true;                          /* MAX_COMBINED_UNIFORM_BLOCKS */
+    case 0x8A34: *v = 256; return true;                         /* UNIFORM_BUFFER_OFFSET_ALIGNMENT */
+    case 0x8C8A: *v = 64; return true;                          /* MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS */
+    case 0x8C8B: case 0x8C80: *v = 4; return true;              /* MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, _COMPONENTS */
+    case 0x8D6B: *v = 0x7FFFFFFF; return true;                  /* MAX_ELEMENT_INDEX */
+    case 0x9122: *v = 64; return true;                          /* MAX_VERTEX_OUTPUT_COMPONENTS */
+    case 0x9125: *v = 60; return true;                          /* MAX_FRAGMENT_INPUT_COMPONENTS */
+    case 0x8B4A: *v = 1024; return true;                        /* MAX_VERTEX_UNIFORM_COMPONENTS */
+    case 0x8B49: *v = 896; return true;                         /* MAX_FRAGMENT_UNIFORM_COMPONENTS */
+    case 0x8B4B: *v = 60; return true;                          /* MAX_VARYING_COMPONENTS */
+    case 0x80E8: case 0x80E9: *v = 65536; return true;          /* MAX_ELEMENTS_VERTICES, MAX_ELEMENTS_INDICES */
+    case 0x8905: *v = 7; return true;                           /* MAX_PROGRAM_TEXEL_OFFSET */
+    case 0x8904: *v = -8; return true;                          /* MIN_PROGRAM_TEXEL_OFFSET */
+    case 0x821D: case 0x87FE: *v = 0; return true;              /* NUM_EXTENSIONS (GL_EXTENSIONS says them), NUM_PROGRAM_BINARY_FORMATS */
     default: return false;
     }
 }
+
+/* OpenGL ES 3.0's 64-bit queries, as the 32-bit ones answer them. */
+static MG_GLAPI void g_GetIntegerv(u32 name, i32 *v);
+static MG_GLAPI void g_GetInteger64v(u32 name, i64 *v)
+{
+    i32 w[4] = { 0, 0, 0, 0 };
+    if (!v) return;
+    g_GetIntegerv(name, w);
+    *v = w[0];
+}
+
+/*
+ * glMapBufferRange: memory of the length asked for, which the app fills and the stand-in forgets at glUnmapBuffer (Unity
+ * streams its dynamic vertices so: a null mapping is written through). One mapping a buffer target at a time, as GL has it.
+ */
+static struct {
+    u32 target;
+    void *p;
+} g_maps[16];
+static mg_lock g_maps_lock = MG_LOCK_INIT;
+static MG_GLAPI void *g_MapBufferRange(u32 target, mg_addr offset, mg_addr length, u32 access)
+{
+    void *p;
+    int i;
+    (void)offset;
+    (void)access;
+    if (!length || length > (256u << 20)) return NULL;
+    p = calloc(1, (size_t)length);
+    mg_lock_acquire(&g_maps_lock);
+    for (i = 0; i < (int)MG_COUNT(g_maps) && g_maps[i].p; i++) { }
+    if (i < (int)MG_COUNT(g_maps)) {
+        g_maps[i].target = target;
+        g_maps[i].p = p;
+    }
+    mg_lock_release(&g_maps_lock);
+    return p;
+}
+static MG_GLAPI u8 g_UnmapBuffer(u32 target)
+{
+    int i;
+    mg_lock_acquire(&g_maps_lock);
+    for (i = 0; i < (int)MG_COUNT(g_maps); i++)
+        if (g_maps[i].p && g_maps[i].target == target) {
+            free(g_maps[i].p);
+            g_maps[i].p = NULL;
+            break;
+        }
+    mg_lock_release(&g_maps_lock);
+    return 1;
+}
+/* Fences that are signalled as they are made. */
+static MG_GLAPI void *g_FenceSync(u32 condition, u32 flags) { (void)condition; (void)flags; return (void *)(mg_addr)1; }
+static MG_GLAPI u32 g_ClientWaitSync(void *sync, u32 flags, u64 timeout) { (void)sync; (void)flags; (void)timeout; return 0x911A; } /* ALREADY_SIGNALED */
 
 static void *complete_fn(const char *name)
 {
@@ -1549,14 +1629,27 @@ static void *complete_fn(const char *name)
         { "glIsBuffer", (void *)g_IsSomething }, { "glIsFramebuffer", (void *)g_IsSomething }, { "glIsRenderbuffer", (void *)g_IsSomething },
         { "glIsProgram", (void *)g_IsSomething }, { "glIsShader", (void *)g_IsSomething },
     };
+    static const struct { const char *name; void *fn; } k3[] = {
+        { "glGetInteger64v", (void *)g_GetInteger64v }, { "glMapBufferRange", (void *)g_MapBufferRange },
+        { "glUnmapBuffer", (void *)g_UnmapBuffer }, { "glFenceSync", (void *)g_FenceSync }, { "glClientWaitSync", (void *)g_ClientWaitSync },
+        { "glIsVertexArray", (void *)g_IsSomething }, { "glIsSampler", (void *)g_IsSomething }, { "glIsQuery", (void *)g_IsSomething },
+    };
     size_t i;
     for (i = 0; i < MG_COUNT(k); i++)
         if (!strcmp(k[i].name, name)) return k[i].fn;
+    for (i = 0; g_complete3 && i < MG_COUNT(k3); i++)
+        if (!strcmp(k3[i].name, name)) return k3[i].fn;
     /* Everything else of OpenGL ES 2.0 and its extensions: done, and nothing comes of it. */
     return name[0] == 'g' && name[1] == 'l' ? inert_for(name) : NULL;
 }
 
 void mg_gl_standin_set_complete(bool on) { g_complete = on; }
+
+void mg_gl_standin_set_complete3(bool on)
+{
+    g_complete3 = on;
+    if (on) g_complete = true;
+}
 
 /* ------------------------------------------------------------- the table */
 

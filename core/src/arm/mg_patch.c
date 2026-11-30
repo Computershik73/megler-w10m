@@ -520,10 +520,11 @@ static bool lead_out_svc(mg_lib *lib, u8 *at, bool *far)
  */
 enum { SC_STACK = 128 * 1024 };
 
-void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi)
+void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
 {
     u8 *base = (u8 *)mg_mem_reserve(SC_STACK);
     mg_addr *block;
+    (void)host_block;
     if (!base || !mg_mem_commit(base + MG_PAGE, SC_STACK - MG_PAGE, MG_PROT_RW)) {
         if (base) mg_mem_release(base, SC_STACK);
         mg_err("ld: no stack for a thread's system calls: its calls of a library's own are traps on the stack they are made on");

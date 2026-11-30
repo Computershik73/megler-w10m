@@ -918,6 +918,8 @@ static bool slot_where(void *var, u32 *opc2, u32 *offset)
 }
 
 bool mg_guest_tp_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest_tp, opc2, offset); }
+/* (TPIDR_EL0 and the segments are glibc's own here: mg_host.h.) */
+bool mg_guest_tp_native(void) { return false; }
 
 bool mg_guest_guard_where(u32 *opc2, u32 *offset)
 {
