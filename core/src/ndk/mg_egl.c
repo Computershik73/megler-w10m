@@ -6169,11 +6169,13 @@ static void dc_quad(const dc_gl *g, u32 buffer, float x0, float x1)
  * a mask of 512x512 and a colour map of 1024x1024 with light in its alpha, both ASTC (one colour a block) decoded here
  * and packed as DXT5 level by level as mg_gltex.c does an app's, and two tile textures of 256x256 RGBA4444, every level
  * down to 1x1, trilinear, repeated. Drawn through a fragment shader of the same arithmetic -- or the game's own, where
- * the data folder's probe-draw\\fs.glsl has it (dump-shaders writes it: shaders\\aefb7999.glsl in 11.22), and with the
- * uniform values of probe-draw\\uniforms.txt where there is one ("FP_Buffer0" and 28 numbers, "fog" and 4) -- into
- * four quarters of 256x256, the tiled coordinates 1, 8, 64 and 512 times; then again with the output each of its terms
- * in turn. A line for each: "right", or "BLACK" where every quarter came out black (each term is far from black in
- * these textures), with the quarters' means; pictures into probe-draw\\ where the folder is there.
+ * the data folder's probe-draw\fs.glsl has it (dump-shaders writes it: shaders\aefb7999.glsl in 11.22), or its root's
+ * probe-draw-fs.glsl, and with the uniform values of probe-draw\uniforms.txt or probe-draw-uniforms.txt where there is
+ * one ("FP_Buffer0" and 28 numbers, "fog" and 4) -- into four quarters of 256x256, the tiled coordinates 1, 8, 64 and
+ * 512 times; then again with the output each of its terms in turn. A line for each: "right", or "BLACK" where every
+ * quarter came out black (each term is far from black in these textures), with the quarters' means; and where the
+ * shader or the values were given, pictures into probe-draw\. The folder is made here if it is not there: the Device
+ * Portal of a W10M phone uploads into a folder but makes none (POST /api/filesystem/apps/folder: 404, HP Elite x3).
  */
 static const char k_land_vs[] = "#version 300 es\nin vec2 p; uniform vec2 tiling; uniform vec4 fog;\n"
                                 "out highp vec2 var_texCoord; out highp vec2 var_texCoordTiled; out highp vec4 var_varFog;\n"
@@ -6361,16 +6363,23 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
     const char *data = megler_data_dir();
     char *dir = data ? mg_sprintf("%s/probe-draw", data) : NULL, *path = NULL, *fs = NULL, text[400];
     mg_stat st;
-    bool folder = dir && mg_path_stat(dir, &st, NULL), own_fs = false, own_uniforms = false;
+    bool folder, own_fs = false, own_uniforms = false;
     size_t fs_size = 0, t;
     u32 tex[4] = { 0, 0, 0, 0 }, target = 0, fbo = 0, buffer_name = 0;
     u8 *px = (u8 *)malloc(256 * 256 * 4);
     int black = 0, q, u;
-    if (folder) {
+    if (dir && !mg_path_stat(dir, &st, NULL)) mg_path_mkdirs(dir);
+    folder = dir && mg_path_stat(dir, &st, NULL);
+    if (data) {
         size_t size = 0;
         char *got;
-        path = mg_sprintf("%s/fs.glsl", dir);
+        path = folder ? mg_sprintf("%s/fs.glsl", dir) : NULL;
         got = path ? (char *)mg_file_read_all(path, &fs_size) : NULL;
+        if (!got) {
+            free(path);
+            path = mg_sprintf("%s/probe-draw-fs.glsl", data);
+            got = path ? (char *)mg_file_read_all(path, &fs_size) : NULL;
+        }
         if (got) {
             fs = (char *)realloc(got, fs_size + 1);
             if (fs) {
@@ -6381,8 +6390,13 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
             }
         }
         free(path);
-        path = mg_sprintf("%s/uniforms.txt", dir);
+        path = folder ? mg_sprintf("%s/uniforms.txt", dir) : NULL;
         got = path ? (char *)mg_file_read_all(path, &size) : NULL;
+        if (!got) {
+            free(path);
+            path = mg_sprintf("%s/probe-draw-uniforms.txt", data);
+            got = path ? (char *)mg_file_read_all(path, &size) : NULL;
+        }
         if (got) {
             char *text_u = (char *)realloc(got, size + 1), *at, *end;
             if (text_u) {
@@ -6414,8 +6428,8 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
         fs = mg_strdup(k_land_fs);
         fs_size = fs ? strlen(fs) : 0;
     }
-    snprintf(text, sizeof(text), "gles-landscape: the fragment shader %s, the uniforms %s", own_fs ? "of probe-draw\\fs.glsl" : "built in",
-             own_uniforms ? "of probe-draw\\uniforms.txt" : "built in");
+    snprintf(text, sizeof(text), "gles-landscape: the fragment shader %s, the uniforms %s", own_fs ? "given (probe-draw\\fs.glsl or probe-draw-fs.glsl)" : "built in",
+             own_uniforms ? "given (probe-draw\\uniforms.txt or probe-draw-uniforms.txt)" : "built in");
     say(user, text);
     if (!fs || !px) {
         say(user, "gles-landscape: not run (no memory)");
@@ -6525,7 +6539,7 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
                  sum[1][1] / 16384, sum[1][2] / 16384, sum[2][0] / 16384, sum[2][1] / 16384, sum[2][2] / 16384, sum[3][0] / 16384, sum[3][1] / 16384,
                  sum[3][2] / 16384, (unsigned)e);
         say(user, text);
-        if (folder) {
+        if (folder && (own_fs || own_uniforms)) {
             path = mg_sprintf("%s/probe-landscape-%s.bmp", dir, k_terms[t].name);
             if (path) land_bmp(path, px, 256, 256);
             free(path);
