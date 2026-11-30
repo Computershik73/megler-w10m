@@ -6113,6 +6113,8 @@ typedef struct dc_gl {
     void (*Uniform4fv)(i32, i32, const float *);
     void (*GetShaderiv)(u32, u32, i32 *);
     void (*GetShaderInfoLog)(u32, i32, i32 *, char *);
+    void (*VertexAttribDivisor)(u32, u32);
+    void (*DrawElementsInstanced)(u32, i32, u32, const void *, i32);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -6124,7 +6126,7 @@ static const char *const k_dc_names[] = {
     "glActiveTexture", "glGenBuffers", "glDeleteBuffers", "glBindBuffer", "glBufferData", "glVertexAttribPointer",
     "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
     "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
-    "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog",
+    "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog", "glVertexAttribDivisor", "glDrawElementsInstanced",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -6341,6 +6343,296 @@ static void land_bmp(const char *path, const u8 *rgba, u32 w, u32 h)
     free(file);
 }
 
+/*
+ * And the landscape drawn the game's way: the only program of the hangar that draws instanced and reads a texture in its
+ * vertex shader. Patches (17x17 vertices) drawn with glDrawElementsInstanced, four instances, their offsets and scale
+ * per instance (attr_texcoord3-6, divisor 1) and the vertex's place and edge data per vertex (attr_texcoord0-2); the
+ * vertex shader reads the heights from an RGBA8 texture of 512x512, every level, on unit 0 (textureLod, nearest), and
+ * the fragment shader's four textures are on units 1 to 4 -- as the trace-draws lines of World of Tanks Blitz's program
+ * have them on the HP Elite x3 (0.1.0.843), with the uniform values they read there (FP_Buffer0, the tiling 50, the fog)
+ * and an orthographic view in place of the camera's. A vertex shader of the same arithmetic as the game's
+ * (tilemask-vp.sl's instanced, morphing variant), or the game's own where probe-draw\vs.glsl or probe-draw-vs.glsl has
+ * it; each of the two given with the built-in other where both are, then both. The game draws its ground black there
+ * with every texture complete and every uniform as it should be, where the same fragment shader drawn the plain way
+ * (above) is right.
+ */
+static const char k_land_game_vs[] =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in highp vec4 attr_texcoord0;\n"
+    "in highp vec4 attr_texcoord1;\n"
+    "in highp vec2 attr_texcoord2;\n"
+    "in highp vec3 attr_texcoord3;\n"
+    "in highp vec4 attr_texcoord4;\n"
+    "in highp vec4 attr_texcoord5;\n"
+    "in highp vec3 attr_texcoord6;\n"
+    "out highp vec2 var_texCoord;\n"
+    "out highp vec2 var_texCoordTiled;\n"
+    "out highp vec4 var_varFog;\n"
+    "uniform lowp sampler2D VertexTexture0;\n"
+    "uniform highp vec4 VP_Buffer0[10];\n"
+    "uniform highp vec4 VP_Buffer1[1];\n"
+    "uniform highp vec4 VP_Buffer2[2];\n"
+    "void main()\n"
+    "{\n"
+    "    highp vec2 pos = attr_texcoord0.xy;\n"
+    "    highp float lodOffset = dot(attr_texcoord1, attr_texcoord4);\n"
+    "    highp float shift = pow(2.0, lodOffset);\n"
+    "    pos += attr_texcoord0.zw * mod(attr_texcoord2.x, shift);\n"
+    "    highp vec2 rel = attr_texcoord3.xy + pos * attr_texcoord3.z;\n"
+    "    highp vec2 edge = step(vec2(1.0), rel);\n"
+    "    highp float inside = 1.0 - min(1.0, edge.x + edge.y);\n"
+    "    highp float lod = (attr_texcoord6.x + lodOffset) * inside;\n"
+    "    highp float offset = attr_texcoord6.z * shift * inside;\n"
+    "    highp vec4 heights = textureLod(VertexTexture0, rel + vec2(offset), lod);\n"
+    "    highp float morph = dot(attr_texcoord1, attr_texcoord5) + attr_texcoord6.y * attr_texcoord2.y;\n"
+    "    highp vec2 h = mix(heights.zw, heights.xy, vec2(morph));\n"
+    "    highp float height = dot(h, vec2(3.891051e-03, 9.961089e-01));\n"
+    "    highp vec3 v = vec3(rel - vec2(0.5), height) * VP_Buffer0[4].xyz;\n"
+    "    gl_Position = mat4(VP_Buffer0[0], VP_Buffer0[1], VP_Buffer0[2], VP_Buffer0[3]) * vec4(v, 1.0);\n"
+    "    var_texCoord = vec2(rel.x, 1.0 - rel.y);\n"
+    "    var_texCoordTiled = var_texCoord * VP_Buffer1[0].xy;\n"
+    "    highp vec3 view = (mat4(VP_Buffer0[5], VP_Buffer0[6], VP_Buffer0[7], VP_Buffer0[8]) * vec4(v, 1.0)).xyz;\n"
+    "    highp float fog = clamp((length(view) - VP_Buffer2[0].y) / (VP_Buffer2[0].z - VP_Buffer2[0].y), 0.0, VP_Buffer2[0].x);\n"
+    "    var_varFog = vec4(VP_Buffer2[1].xyz, fog);\n"
+    "}\n";
+
+/* A program of the game's way from its two shaders, the attributes attr_texcoord0-6 at 0-6; 0 where it does not link (why, into log). */
+static u32 land_game_program(const dc_gl *g, const char *vs, const char *fs, char *log, size_t log_size)
+{
+    u32 v = g->CreateShader(0x8B31), f = g->CreateShader(0x8B30), prog;
+    i32 ok = 0, a;
+    log[0] = 0;
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(f, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(f);
+    g->GetShaderiv(v, 0x8B81, &ok);
+    if (!ok) g->GetShaderInfoLog(v, (i32)log_size, NULL, log);
+    g->GetShaderiv(f, 0x8B81, &ok);
+    if (!ok && !log[0]) g->GetShaderInfoLog(f, (i32)log_size, NULL, log);
+    prog = g->CreateProgram();
+    g->AttachShader(prog, v);
+    g->AttachShader(prog, f);
+    for (a = 0; a < 7; a++) {
+        char name[24];
+        snprintf(name, sizeof(name), "attr_texcoord%d", (int)a);
+        g->BindAttribLocation(prog, (u32)a, name);
+    }
+    g->LinkProgram(prog);
+    g->GetProgramiv(prog, 0x8B82, &ok);
+    g->DeleteShader(v);
+    g->DeleteShader(f);
+    if (ok) return prog;
+    g->DeleteProgram(prog);
+    return 0;
+}
+
+/* The game's way (above): how many of its draws came out black, -1 where it could not be drawn. */
+static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), void *user, const u32 tex[4], u32 fbo, u8 *px, const char *own_vs,
+                     const char *own_fs, const float fp[28], const char *dir, bool pictures)
+{
+    /* The values the game's program read on the HP Elite x3 (trace-draws), the camera's matrices put aside: an orthographic
+       view of the 600x600 patch grid, no fog (the view's place at the eye). */
+    static const float k_vp0[40] = { 1.0f / 300, 0, 0, 0, 0, 1.0f / 300, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 1, 600, 600, 135, 0,
+                                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, -0.275094f, 0.585846f, -0.762304f, 0 };
+    static const float k_vp1[4] = { 50, 50, 0, 0 };
+    static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
+    static const char k_out[] = "(out_FragColor0 = vec4(outColor));";
+    static const struct { const char *name, *expr, *alt; } k_terms[] = {
+        { "outColor", NULL, NULL },
+        { "colorMap", "vec4(colorMapFetch.rgb, 1.0)", NULL },
+        { "colorMapAlpha", "vec4(colorMapFetch.aaa, 1.0)", NULL },
+        { "tileColor", "vec4(tileColor.rgb, 1.0)", NULL },
+        { "hMap", "vec4(hMap.rgb, 1.0)", NULL },
+        { "mask", "vec4(mask.rgb, 1.0)", NULL },
+        { "shadowColor", "vec4(shadowColor, 1.0)", NULL },
+        { "blend", "vec4(inliner_7_result, 1.0)", "vec4(blend, 1.0)" },
+        { "texCoord", "vec4(fract(var_texCoord), 0.0, 1.0)", NULL },
+        { "texCoordTiled", "vec4(fract(var_texCoordTiled), 0.0, 1.0)", NULL },
+    };
+    const char *vss[4], *fss[4], *names[4];
+    int ways = 0, w, t, black = 0;
+    u32 height = 0, vb = 0, ib = 0, ibuf = 0, level, n;
+    float *verts = (float *)malloc(17 * 17 * 10 * sizeof(float)), inst[4 * 14];
+    u16 *idx = (u16 *)malloc(16 * 16 * 6 * sizeof(u16));
+    u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4);
+    char text[400];
+    if (!verts || !idx || !hm || !half) {
+        say(user, "gles-landscape-game: not run (no memory)");
+        free(verts);
+        free(idx);
+        free(hm);
+        free(half);
+        return -1;
+    }
+    vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, names[ways++] = "game-builtin";
+    if (own_vs) vss[ways] = own_vs, fss[ways] = k_land_fs, names[ways++] = "game-vs";
+    if (own_fs) vss[ways] = k_land_game_vs, fss[ways] = own_fs, names[ways++] = "game-fs";
+    if (own_vs && own_fs) vss[ways] = own_vs, fss[ways] = own_fs, names[ways++] = "game-own";
+    /* The heights: low and high bytes of a gentle slope, every level made from the one above. */
+    for (n = 0; n < 512 * 512; n++) {
+        u32 x = n % 512, y = n / 512, h16 = (x * 40 + y * 60) & 0xFFFF;
+        hm[n * 4] = hm[n * 4 + 2] = (u8)(h16 & 255);
+        hm[n * 4 + 1] = hm[n * 4 + 3] = (u8)(h16 >> 8);
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &height);
+    g->BindTexture(0x0DE1, height);
+    for (level = 0, n = 512;; level++, n /= 2) {
+        g->TexImage2D(0x0DE1, (i32)level, 0x1908, (i32)n, (i32)n, 0, 0x1908, 0x1401, hm);
+        if (n == 1) break;
+        land_halve(hm, n, n, half);
+        memcpy(hm, half, (size_t)(n / 2) * (n / 2) * 4);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    /* A patch: 17x17 vertices over [0,1], no edges to fuse; four instances, a quarter each. */
+    for (n = 0; n < 17 * 17; n++) {
+        float *v = verts + n * 10;
+        memset(v, 0, 10 * sizeof(float));
+        v[0] = (float)(n % 17) / 16.0f;
+        v[1] = (float)(n / 17) / 16.0f;
+    }
+    for (n = 0; n < 16 * 16; n++) {
+        u16 a = (u16)((n / 16) * 17 + n % 16);
+        u16 *q = idx + n * 6;
+        q[0] = a, q[1] = (u16)(a + 1), q[2] = (u16)(a + 18), q[3] = a, q[4] = (u16)(a + 18), q[5] = (u16)(a + 17);
+    }
+    memset(inst, 0, sizeof(inst));
+    for (n = 0; n < 4; n++) {
+        float *i = inst + n * 14;
+        i[0] = (n & 1) ? 0.5f : 0.0f;
+        i[1] = (n >> 1) ? 0.5f : 0.0f;
+        i[2] = 0.5f;
+        i[13] = 0.5f / 512.0f;
+    }
+    g->GenBuffers(1, &vb);
+    g->BindBuffer(0x8892, vb);
+    g->BufferData(0x8892, (intptr_t)(17 * 17 * 10 * sizeof(float)), verts, 0x88E4);
+    g->GenBuffers(1, &ibuf);
+    g->BindBuffer(0x8892, ibuf);
+    g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E4);
+    g->BindBuffer(0x8892, 0);
+    g->GenBuffers(1, &ib);
+    g->BindBuffer(0x8893, ib);
+    g->BufferData(0x8893, (intptr_t)(16 * 16 * 6 * sizeof(u16)), idx, 0x88E4);
+    g->BindBuffer(0x8893, 0);
+    for (w = 0; w < ways; w++) {
+        const char *fs = fss[w];
+        size_t fs_size = strlen(fs);
+        for (t = 0; t < (int)MG_COUNT(k_terms); t++) {
+            const char *expr = k_terms[t].expr, *at = strstr(fs, k_out);
+            char *src, log[300];
+            u32 prog, i, e;
+            int u, a, q;
+            double sum[4][4];
+            bool dark = true;
+            /* Each way's picture as it is; its terms only for the last way (the game's own where given). */
+            if (t && w != ways - 1) break;
+            if (expr && k_terms[t].alt && !strstr(fs, "inliner_7_result")) expr = k_terms[t].alt;
+            if (expr && !at) continue;
+            src = (char *)malloc(fs_size + 200);
+            if (!src) break;
+            if (expr) {
+                memcpy(src, fs, (size_t)(at - fs));
+                snprintf(src + (at - fs), fs_size + 200 - (size_t)(at - fs), "(out_FragColor0 = %s);%s", expr, at + strlen(k_out));
+            } else {
+                memcpy(src, fs, fs_size + 1);
+            }
+            prog = land_game_program(g, vss[w], src, log, sizeof(log));
+            free(src);
+            if (!prog) {
+                snprintf(text, sizeof(text), "gles-landscape-%s-%s: not drawn (the program did not link%s%s)", names[w], k_terms[t].name, log[0] ? ": " : "", log);
+                say(user, text);
+                black++;
+                continue;
+            }
+            g->UseProgram(prog);
+            g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), 0);
+            for (u = 0; u < 4; u++) {
+                char name[32];
+                snprintf(name, sizeof(name), "FragmentTexture%d", u);
+                g->ActiveTexture(0x84C1 + (u32)u);
+                g->BindTexture(0x0DE1, tex[u]);
+                g->Uniform1i(g->GetUniformLocation(prog, name), u + 1);
+            }
+            g->ActiveTexture(0x84C0);
+            g->BindTexture(0x0DE1, height);
+            g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer0"), 10, k_vp0);
+            g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer1"), 1, k_vp1);
+            g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer2"), 2, k_vp2);
+            g->Uniform4fv(g->GetUniformLocation(prog, "FP_Buffer0"), 7, fp);
+            g->BindFramebuffer(0x8D40, fbo);
+            g->Viewport(0, 0, 256, 256);
+            g->Disable(0x0B71);
+            g->Disable(0x0BE2);
+            g->Disable(0x0B44);
+            g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+            g->Clear(0x4000);
+            g->BindBuffer(0x8892, vb);
+            for (a = 0; a < 3; a++) {
+                static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+                g->EnableVertexAttribArray((u32)a);
+                g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+                g->VertexAttribDivisor((u32)a, 0);
+            }
+            g->BindBuffer(0x8892, ibuf);
+            for (a = 3; a < 7; a++) {
+                static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+                g->EnableVertexAttribArray((u32)a);
+                g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+                g->VertexAttribDivisor((u32)a, 1);
+            }
+            g->BindBuffer(0x8893, ib);
+            g->DrawElementsInstanced(0x0004, 16 * 16 * 6, 0x1403, NULL, 4);
+            for (a = 0; a < 7; a++) {
+                g->VertexAttribDivisor((u32)a, 0);
+                g->DisableVertexAttribArray((u32)a);
+            }
+            g->BindBuffer(0x8893, 0);
+            g->BindBuffer(0x8892, 0);
+            memset(px, 0, 256 * 256 * 4);
+            g->PixelStorei(0x0D05, 1);
+            g->ReadPixels(0, 0, 256, 256, 0x1908, 0x1401, px);
+            e = g->GetError();
+            memset(sum, 0, sizeof(sum));
+            for (i = 0; i < 256 * 256; i++) {
+                int quarter = (i % 256 >= 128) + (i / 256 >= 128) * 2, c;
+                for (c = 0; c < 4; c++) sum[quarter][c] += px[i * 4 + c];
+            }
+            for (q = 0; q < 4; q++)
+                if (sum[q][0] / 16384 >= 3 || sum[q][1] / 16384 >= 3 || sum[q][2] / 16384 >= 3) dark = false;
+            if (dark || e) black++;
+            snprintf(text, sizeof(text), "gles-landscape-%s-%s: %s (means by quarter: %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f; glGetError 0x%x)",
+                     names[w], k_terms[t].name, dark ? "BLACK" : e ? "WRONG" : "right", sum[0][0] / 16384, sum[0][1] / 16384, sum[0][2] / 16384,
+                     sum[1][0] / 16384, sum[1][1] / 16384, sum[1][2] / 16384, sum[2][0] / 16384, sum[2][1] / 16384, sum[2][2] / 16384, sum[3][0] / 16384,
+                     sum[3][1] / 16384, sum[3][2] / 16384, (unsigned)e);
+            say(user, text);
+            if (pictures && dir) {
+                char *path = mg_sprintf("%s/probe-landscape-%s-%s.bmp", dir, names[w], k_terms[t].name);
+                if (path) land_bmp(path, px, 256, 256);
+                free(path);
+            }
+            g->UseProgram(0);
+            g->DeleteProgram(prog);
+        }
+    }
+    g->ActiveTexture(0x84C0);
+    g->BindTexture(0x0DE1, 0);
+    g->DeleteTextures(1, &height);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &ibuf);
+    g->DeleteBuffers(1, &ib);
+    free(verts);
+    free(idx);
+    free(hm);
+    free(half);
+    return black;
+}
+
 /* The landscape check (above): how many of its terms came out black, -1 where it could not be drawn. */
 static int land_check(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
 {
@@ -6361,7 +6653,7 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
                          1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, 0.1f };
     float fog[4] = { 0.5f, 0.6f, 0.7f, 0.0f };
     const char *data = megler_data_dir();
-    char *dir = data ? mg_sprintf("%s/probe-draw", data) : NULL, *path = NULL, *fs = NULL, text[400];
+    char *dir = data ? mg_sprintf("%s/probe-draw", data) : NULL, *path = NULL, *fs = NULL, *vs = NULL, text[400];
     mg_stat st;
     bool folder, own_fs = false, own_uniforms = false;
     size_t fs_size = 0, t;
@@ -6388,6 +6680,19 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
             } else {
                 free(got);
             }
+        }
+        free(path);
+        path = folder ? mg_sprintf("%s/vs.glsl", dir) : NULL;
+        got = path ? (char *)mg_file_read_all(path, &size) : NULL;
+        if (!got) {
+            free(path);
+            path = mg_sprintf("%s/probe-draw-vs.glsl", data);
+            got = path ? (char *)mg_file_read_all(path, &size) : NULL;
+        }
+        if (got) {
+            vs = (char *)realloc(got, size + 1);
+            if (vs) vs[size] = 0;
+            else free(got);
         }
         free(path);
         path = folder ? mg_sprintf("%s/uniforms.txt", dir) : NULL;
@@ -6428,7 +6733,8 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
         fs = mg_strdup(k_land_fs);
         fs_size = fs ? strlen(fs) : 0;
     }
-    snprintf(text, sizeof(text), "gles-landscape: the fragment shader %s, the uniforms %s", own_fs ? "given (probe-draw\\fs.glsl or probe-draw-fs.glsl)" : "built in",
+    snprintf(text, sizeof(text), "gles-landscape: the fragment shader %s, the vertex shader of the game's way %s, the uniforms %s",
+             own_fs ? "given (probe-draw\\fs.glsl or probe-draw-fs.glsl)" : "built in", vs ? "given (probe-draw\\vs.glsl or probe-draw-vs.glsl)" : "built in",
              own_uniforms ? "given (probe-draw\\uniforms.txt or probe-draw-uniforms.txt)" : "built in");
     say(user, text);
     if (!fs || !px) {
@@ -6548,8 +6854,17 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
         g->UseProgram(0);
         g->DeleteProgram(prog);
     }
+    {
+        /* The game's way with the values the game's own draw read on the phone, or those given. */
+        static const float k_game_fp[28] = { 0.64f, 0.59904f, 0.384f, 0.15f, 1.0f, 0.870588f, 0.694118f, 0.0f, 0.898039f, 0.827451f, 0.729412f, 0.0f,
+                                             1.0f, 0.898039f, 0.729412f, 0.0f, 0.480117f, 0.295f, 0.121144f, 0.28f, 0.35f, 0.365f, 0.35f, 0.35f,
+                                             0.0625933f, 0.08f, 0.12f, 0.184855f };
+        int game = land_game(g, say, user, tex, fbo, px, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp, dir,
+                             folder && (own_fs || own_uniforms || vs));
+        black += game < 0 ? 1 : game;
+    }
 done:
-    for (u = 3; u >= 0; u--) {
+    for (u = 4; u >= 0; u--) {
         g->ActiveTexture(0x84C0 + (u32)u);
         g->BindTexture(0x0DE1, 0);
     }
@@ -6562,6 +6877,7 @@ done:
     g->PixelStorei(0x0D05, 4);
     while (g->GetError()) {}
     free(fs);
+    free(vs);
     free(px);
     free(dir);
     return black;
