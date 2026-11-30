@@ -1389,7 +1389,8 @@ static const u8 *dex_read_before(const char *host, size_t *size)
     mg_dvm_lock();
     for (i = 0, n = mg_dvm_dex_count(); i < n && !found; i++) {
         mg_dvm_dex *d = mg_dvm_dex_at(i);
-        if (d && d->b && !d->lazy && !d->boot && d->size == st.size && !memcmp(d->b, head, sizeof(head))) found = d->b;
+        /* (Not one viewed without its code, mg_dvm_dex.c: its bytes are not all there.) */
+        if (d && d->b && !d->lazy && !d->boot && !d->hole_hi && d->size == st.size && !memcmp(d->b, head, sizeof(head))) found = d->b;
     }
     mg_dvm_unlock();
     if (found) *size = (size_t)st.size;
