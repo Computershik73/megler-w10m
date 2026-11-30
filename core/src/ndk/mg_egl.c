@@ -48,6 +48,8 @@ void mg_egl_set_provider(void *(*resolve)(const char *name))
     h_get_string = NULL;
     kept_forget();
     reset_status_forget();
+    /* (And the texture policy's: the functions it calls are the new OpenGL's, found again at the next name resolved.) */
+    mg_gltex_forget_host();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -2949,6 +2951,8 @@ static const u8 *w_get_string(u32 name)
     if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
     if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
+    /* (ASTC, decoded where this OpenGL has none: mg_gltex.c.) */
+    if (name == GL_EXTENSIONS && s) s = mg_gltex_extensions(s);
     if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && webview_code(guest_return(CALLER()))) return webview_extensions(s);
     return s;
 }
@@ -4648,13 +4652,10 @@ bool mg_egl_is_gl_name(const char *name)
 
 static void *resolve(const char *name)
 {
-    static bool told;
     size_t i;
     if (!mg_egl_is_gl_name(name)) return NULL;
-    if (!told) {
-        told = true;
-        mg_gltex_set_host(angle);
-    }
+    /* (Where mg_gltex.c finds what it calls itself: again after the tests' mg_gltex_reset.) */
+    if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
     if (name[0] == 'e') {
         for (i = 0; g_egl_overrides[i].name; i++)
             if (!strcmp(g_egl_overrides[i].name, name)) return g_egl_overrides[i].addr;
@@ -4885,14 +4886,10 @@ void *mg_egl_resolve(const char *name)
 
 void *mg_egl_host(const char *name)
 {
-    static bool told;
     if (!mg_egl_is_gl_name(name)) return NULL;
     /* The EGL functions above take no floats: the same ones guests get. */
     if (name[0] == 'e') return turn_thunk(resolve(name), true);
-    if (!told) {
-        told = true;
-        mg_gltex_set_host(angle);
-    }
+    if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
     return turn_thunk(mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
 }
 
