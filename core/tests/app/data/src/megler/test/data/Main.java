@@ -2917,6 +2917,7 @@ public class Main extends Activity {
         visibleRectTransformed();
         listHeaderViews();
         frameworkCreators();
+        audioEffectTypes();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -15664,6 +15665,24 @@ public class Main extends Activity {
             why.append(" creators=").append(creators).append('/').append(names.length);
             detail = why.toString();
             return receiver && values && bytesAlone && creators == names.length;
+        });
+    }
+
+    /*
+     * AudioEffect's effect types are Android's UUIDs, never null: an app compares a Descriptor's type with them, and Kotlin
+     * checks a platform constant is not null where its code takes it as one -- PCRADIO ended at its start ("EFFECT_TYPE_EQUALIZER
+     * must not be null", its SystemAudioEffectAvailability). The line "audio-effect-types".
+     */
+    private void audioEffectTypes() {
+        step("audio-effect-types", () -> {
+            boolean eq = java.util.UUID.fromString("0bed4300-ddd6-11db-8f34-0002a5d5c51b").equals(android.media.audiofx.AudioEffect.EFFECT_TYPE_EQUALIZER);
+            boolean all = android.media.audiofx.AudioEffect.EFFECT_TYPE_BASS_BOOST != null && android.media.audiofx.AudioEffect.EFFECT_TYPE_VIRTUALIZER != null
+                    && android.media.audiofx.AudioEffect.EFFECT_TYPE_PRESET_REVERB != null && android.media.audiofx.AudioEffect.EFFECT_TYPE_ENV_REVERB != null
+                    && android.media.audiofx.AudioEffect.EFFECT_TYPE_LOUDNESS_ENHANCER != null && android.media.audiofx.AudioEffect.EFFECT_TYPE_AEC != null
+                    && android.media.audiofx.AudioEffect.EFFECT_TYPE_AGC != null && android.media.audiofx.AudioEffect.EFFECT_TYPE_NS != null;
+            android.media.audiofx.AudioEffect.Descriptor[] effects = android.media.audiofx.AudioEffect.queryEffects();
+            detail = "equalizer " + android.media.audiofx.AudioEffect.EFFECT_TYPE_EQUALIZER + " effects " + (effects == null ? null : effects.length);
+            return eq && all && effects != null;
         });
     }
 

@@ -8452,6 +8452,14 @@ on a looper thread of its own and takes it back with `next()`.
   word, then the `CREATOR`), and Play Store's registration of apps with their
   `AppImportanceApiService` failed ("GUIL: Failed to register apps",
   0.1.0.836). The data app's step "framework-creators" reads them back so.
+- `android/media/audiofx/AudioEffect.java`, the effect types
+  (`EFFECT_TYPE_EQUALIZER` and the twelve others): Android's UUIDs, Android
+  9's and, for the haptic generator and the spatializer, Android 14's, where
+  the generated members had left them null. An app compares a descriptor's
+  type with them, and Kotlin checks that a platform constant it takes as one
+  that is never null is not: PCRADIO stopped at its main screen on
+  "EFFECT_TYPE_EQUALIZER must not be null" (0.1.0.836). The data app's step
+  "audio-effect-types".
 - `android/view/ViewPropertyAnimator.java`, as Android's in what it tells
   and what it cancels. The properties asked for since a start get a
   `ValueAnimator` of their own; a property asked for again is taken from the

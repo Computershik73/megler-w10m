@@ -5077,7 +5077,9 @@ static int run_data(void)
                                             them: a ResultReceiver copied as androidx's credentials library copies it (WhatsApp's passkey
                                             offer), a ComponentName as Google Play services' binders read one (Play Store's app
                                             registration), value classes' bytes through marshall, every CREATOR there. */
-                                         "framework-creators" };
+                                         "framework-creators",
+                                         /* And AudioEffect's effect types, Android's UUIDs (PCRADIO's start). */
+                                         "audio-effect-types" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
