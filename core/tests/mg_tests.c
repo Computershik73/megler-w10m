@@ -5157,6 +5157,15 @@ static void test_address_reserve(void)
     mg_host_reserve_take(8);
     CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
     CHECK_INT(mg_host_reserve_held(&count), 8);
+    /* A block of the app's malloc the host's heap found no room for (mg_libc_mem.c, no_room): none for one bigger than the
+       reserve, the reserve for one it holds, and none once there is none. */
+    CHECK(!mg_g_malloc_no_room((size_t)9 << 20));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK(mg_g_malloc_no_room((size_t)1 << 20));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    CHECK(!mg_g_malloc_no_room(4096));
+    mg_host_reserve_take(8);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
     CHECK(mg_host_reserve_free_for(0, "the test's end"));
     CHECK(!mg_host_reserve_free_for(0, "the test's end, again"));
     CHECK_INT(mg_host_reserve_held(&count), 0);

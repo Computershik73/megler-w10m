@@ -549,6 +549,86 @@ void mg_g_malloc_caches(u32 *threads, u64 *bytes)
 
 void mg_g_malloc_caches_allow(int allow) { mg_atomic_xchg(&g_caches_allowed, allow < 0 ? -1 : allow ? 1 : 0); }
 
+/* Whether a library only passes allocations on for its callers: C++'s runtime (its operator new), the C library. */
+static bool relay_lib(const mg_lib *lib)
+{
+    const char *name = mg_ld_lib_name(lib);
+    return !strncmp(name, "libc++", 6) || !strncmp(name, "libstdc++", 9) || !strncmp(name, "libgnustl", 9) || !strcmp(name, "libc.so");
+}
+
+/*
+ * The library whose code asked for a block: the caller's; or, where the caller is C++'s runtime (an operator new) or no
+ * library of the app's (the core's own strdup and the like), the first way back into another library of the app's on the
+ * thread's stack above, up to `hi` -- not an unwinding, but it usually names who asked, as a fault's report does. `via`:
+ * the runtime the block was asked for through, or NULL. NULL: none found (the platform's own code).
+ */
+static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *hi)
+{
+    volatile mg_addr here = 0;
+    const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(caller)), *found;
+    mg_addr at, end;
+    *via = NULL;
+    if (lib && !relay_lib(lib)) return lib;
+    *via = lib;
+    if (!hi) return NULL;
+    at = MG_ALIGN_DOWN((mg_addr)&here, (mg_addr)sizeof(mg_addr));
+    end = (mg_addr)hi - at > 8192 ? at + 8192 : (mg_addr)hi;
+    for (; at + sizeof(mg_addr) <= end; at += sizeof(mg_addr)) {
+        mg_addr word = MG_CODE_ADDR(*(const mg_addr *)at);
+        if (word < 0x10000 || !mg_ld_is_guest_code(word)) continue;
+        found = mg_ld_lib_of((const void *)word);
+        if (found && !relay_lib(found)) return found;
+    }
+    return NULL;
+}
+
+/* The top of the calling thread's stack, where a thread of Android code says it (none for one that never ran any). */
+static const void *stack_top(void)
+{
+    void **tp = (void **)mg_guest_tp_get();
+    const mg_gthread *g = tp ? (const mg_gthread *)tp[1] : NULL;
+    return g ? g->stack_hi : NULL;
+}
+
+/* Who asked, for a line: "libwotblitz.so (through libc++_shared.so)", "libfoo.so", "the platform's code". */
+static void asker_said(mg_addr caller, char *out, size_t n)
+{
+    const mg_lib *via, *lib = asker(caller, &via, stack_top());
+    if (lib && via) snprintf(out, n, "%s (through %s)", mg_ld_lib_name(lib), mg_ld_lib_name(via));
+    else if (lib) snprintf(out, n, "%s", mg_ld_lib_name(lib));
+    else if (via) snprintf(out, n, "%s", mg_ld_lib_name(via));
+    else snprintf(out, n, "the platform's code");
+}
+
+/*
+ * A block the host's heap found no room for: its malloc gave NULL. In a 32-bit process that is a want of addresses, not of
+ * memory -- the heap needs a free stretch of them for a segment of its own, or, for a block of more than about half a
+ * megabyte, one of the block's size (the segment heap maps such a block alone) -- and none was there. World of Tanks Blitz
+ * ended so on the HP Elite x3 (0.1.0.843), an operator new of its C++ refused (std::terminate, then the game's own write
+ * at 0), with both of the reserves of addresses the core keeps (mg_host.h) still kept: they went to mappings, libraries,
+ * the Java heap and Mesa's buffers that found no room, never to malloc. Now one goes to such a block too, which is asked
+ * for once more there (the smallest reserve that holds it; none when it is bigger than every reserve), and the first few
+ * such blocks are said, with who asked and how the addresses stood. True: a reserve was given, ask again.
+ */
+static bool no_room(size_t bytes, mg_addr caller)
+{
+    static volatile i32 said;
+    if (mg_atomic_add(&said, 1) < 8) {
+        u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+        char who[128];
+        asker_said(caller, who, sizeof(who));
+        mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+        mg_warn("malloc: a block of %u KB that %s asked for found no room in the host's heap: %u MB of addresses free, the "
+                "largest stretch %u MB, %u MB reserved and %u committed; the app's malloc %u MB",
+                (unsigned)((bytes + 1023) >> 10), who, (unsigned)free_mb, (unsigned)largest, (unsigned)reserved,
+                (unsigned)committed, (unsigned)(mg_g_malloc_bytes() >> 20));
+    }
+    return mg_host_reserve_held(NULL) && mg_host_reserve_free_for(bytes, "a block of the app's malloc that found no room");
+}
+
+/* For the tests: what a block of `bytes` that found no room does (no_room). */
+bool mg_g_malloc_no_room(size_t bytes) { return no_room(bytes, (mg_addr)CALLER()); }
+
 /* A block of n bytes at a multiple of align, its header right before it, from a host block made bigger to hold both
    (zeroed by the host for calloc's). */
 static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
@@ -561,6 +641,7 @@ static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
     }
     bytes = host_usable(USABLE(n)) + align + sizeof(ghdr) + extra;
     raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
+    if (!raw && no_room(bytes, caller)) raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
     if (!raw) {
         mg_set_errno(GE_NOMEM);
         return NULL;
@@ -585,6 +666,8 @@ static void *plain_block(size_t n, bool zero, mg_addr caller)
     u8 *raw;
     if (H_ALIGN < G_ALIGN || align > G_ALIGN) return aligned_block(align, n, zero, caller);
     raw = (u8 *)(zero ? calloc(1, USABLE(n) + G_ALIGN + extra) : malloc(USABLE(n) + G_ALIGN + extra));
+    if (!raw && no_room(USABLE(n) + G_ALIGN + extra, caller))
+        raw = (u8 *)(zero ? calloc(1, USABLE(n) + G_ALIGN + extra) : malloc(USABLE(n) + G_ALIGN + extra));
     if (!raw) {
         mg_set_errno(GE_NOMEM);
         return NULL;
@@ -689,6 +772,7 @@ void *mg_g_realloc(void *p, size_t n)
             /* (Its contents first where the smaller block keeps them, G_ALIGN in, and back if the host cannot.) */
             if (off != G_ALIGN) memmove(raw + G_ALIGN, p, keep);
             grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
+            if (!grown && no_room(USABLE(n) + G_ALIGN, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
             if (!grown) {
                 if (off != G_ALIGN) memmove(p, raw + G_ALIGN, keep);
                 mg_set_errno(GE_NOMEM);
@@ -699,6 +783,7 @@ void *mg_g_realloc(void *p, size_t n)
             need = host_usable(USABLE(n)) + align + sizeof(ghdr);
             if (need < off + keep) need = off + keep;
             grown = (u8 *)realloc(raw, need);
+            if (!grown && no_room(need, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, need);
             if (!grown) {
                 mg_set_errno(GE_NOMEM);
                 return NULL;

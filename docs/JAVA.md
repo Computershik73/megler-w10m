@@ -7481,6 +7481,35 @@ them. The flag `address-reserve-<MB>` makes each another size (to 512),
 `address-reserves-<N>` another number (to 4), `no-address-reserve` none. `mg_tests`
 takes, gives back and refills them (`test_address_reserve`).
 
+A block of the app's malloc gets one too (`mg_libc_mem.c`, `no_room`). The app's
+malloc is the host's heap's (the segment heap on the phone), and in a 32-bit
+process its malloc giving NULL is a want of addresses: the heap needs a free
+stretch for a segment of its own (1 MB on the phone) or, for a block of more than
+about half a megabyte, one of the block's size, which it maps alone. World of Tanks
+Blitz (0.1.0.843, Mesa) ended so in its hangar after a WebView of its ads came:
+an `operator new` of its C++ refused (`std::terminate`, then the game's own write
+at 0), with both reserves still kept -- they went to mappings, libraries, the Java
+heap and Mesa's buffers, never to malloc. Now malloc, calloc, realloc and memalign
+ask for one when the host's heap gives NULL and ask the heap once more; the first
+eight such blocks are said, with who asked -- the library of the code that called
+malloc, or, where that is C++'s runtime (an `operator new` of `libc++_shared.so`),
+the first library of the app's on the stack above it -- and how the addresses
+stood ("malloc: a block of N KB that libfoo.so (through libc++_shared.so) asked
+for found no room in the host's heap: M MB of addresses free, the largest stretch
+S MB, ...").
+
+A heap never gives the addresses of its segments back: what is freed in them is
+decommitted and stays reserved, the heap's to use again for blocks it keeps there,
+no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks
+of 1 KB to 200 KB and freed them all had 315 MB fewer addresses free after as
+before, 336 MB more reserved; `HeapCompact` and `HeapOptimizeResources` only
+decommit. On 0.1.0.843 the census at 23:47:01 counted 559 allocations of 1 MB
+among "others" (302 before the WebView came, with the app's malloc 98 MB; 270 MB
+then), and the fault's report three seconds later 556 MB reserved, 229 more, and
+1355 committed, 208 fewer, with 20 MB fewer free: some 200 MB of blocks had been
+freed meanwhile, their addresses still the heap's, and the next block that needed
+a stretch of its own found none.
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks
