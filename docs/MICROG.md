@@ -57,6 +57,17 @@ Google Play services (`megler.GmsProviders`, `PackageManager.resolveContentProvi
 Google Services Framework, mounted beside it for Google's own Play services,
 answered it before, and its database never had microG's Android ID.
 
+That boot is every app's that hosts the Play services, and Google's own start
+their modules' boot work from it (`ModuleInitializer`: Nearby's mediums,
+presence and sharing, eSIM, TrustedTime, Tap and Pay, Wearable...): in Asphalt
+9's process (0.1.0.841) some 70 of their services were bound, the game's own
+few among them, their threads, heap and code in the game's 2 GB of addresses.
+The flag `gms-no-boot` (an app's own, to compare on a phone) tells the Play
+services of no boot in that app's process: their modules' boot work and their
+check-in are not run there (the Android ID is the one another app's check-in,
+Play Store's, left in the services' shared folder); the log says "Google Play
+services are not told of Android's boot in the process of ...".
+
 ## Accounts
 
 `android.accounts.AccountManager` keeps accounts in

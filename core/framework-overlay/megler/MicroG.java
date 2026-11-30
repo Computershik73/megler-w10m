@@ -947,6 +947,19 @@ public final class MicroG {
      * are off, as they are until the user turns them on.
      */
     private void boot() {
+        /*
+         * The flag gms-no-boot (an app's own, to compare on a phone): no boot of theirs in this app's process. Google's own Play
+         * services start their modules' boot work from BOOT_COMPLETED (ModuleInitializer: Nearby's mediums, presence and
+         * sharing, eSIM, TrustedTime, Tap and Pay, Wearable...), which on Android runs once in their own processes and here in
+         * every app's that hosts them: in Asphalt 9's (0.1.0.841) some 70 of their services were bound, their threads, heap and
+         * code among the game's in its 2 GB of addresses. Their check-in is the boot's too: an app with the flag has the Android
+         * ID that another app's (Play Store's) check-in left in the services' shared folder.
+         */
+        if (Native.flag("gms-no-boot") && !GooglePackages.GMS.equals(android.app.ActivityThread.currentPackageName())) {
+            android.util.Log.i("MicroG", "Google Play services are not told of Android's boot in the process of "
+                + android.app.ActivityThread.currentPackageName() + " (the flag gms-no-boot): their modules' boot work and their check-in are not run here");
+            return;
+        }
         registrationOn();
         for (Receiver r : receivers) {
             if (!r.info.enabled) continue;
