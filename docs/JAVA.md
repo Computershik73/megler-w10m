@@ -5403,6 +5403,19 @@ apps and its Browser app (choosing a browser writes `browser=` in the apps folde
 `defaults.ini`). Many deeper screens are not tried yet; a section that ends the app is
 a hidden member answering what Settings does not expect, found the same way.
 
+Location ended Settings on 758 ("Resources$NotFoundException: Resource ID #0x7f1900c6"):
+it lists the location settings other packages inject (`SettingInjectorService`) and reads
+each one's XML through `PackageItemInfo.loadXmlMetaData`, which looked the number up in
+Settings' own resources; it was Google Play services'
+`LocationAccuracyNonwearableInjectorService`'s. An item's label, icon, logo, banner and
+XML meta-data are its package's now, read through the PackageManager as Android reads
+them (`getText`, `getDrawable`, `getXml` of that package; `getResourcesForApplication`
+gives another app's from its APK too). Under qemu with Google's GmsCore 26.41
+(`MG_JAVA_GMS_APK`, the activity asked for with `MG_JAVA_START_ACTIVITY=@<file>`, as the
+name has a `$`), Settings > Location opens with Google's Location Accuracy and Google
+Location Sharing under Advanced; their summaries, which Settings asks each injector
+service for, time out (the services do not answer here).
+
 What 737 to 748 showed on the HP Elite x3, and the walk after it (each section and back,
 Wi-Fi, Storage, System, About, Build number seven times, Developer options), was the
 framework's, not Settings': a fragment added in `onCreate` had its view at once, before
