@@ -992,7 +992,10 @@ There is no Vulkan on Windows 10 Mobile, so apps that need it cannot run.
 
 Windows 10 Mobile's package (`tools/build-appx.sh arm`; not Windows RT's, the desktop's or the Xbox's) carries a second
 OpenGL ES beside ANGLE: Mesa's freedreno over D3DKMT (`drivers/mesa-arm32`, built by `tools/build-mesa-arm32.cmd` from
-OpenGLES-For-Windows-Phone's source beside it, `drivers/mesa-arm32/src`, and Mesa 26.2.7), which draws
+OpenGLES-For-Windows-Phone's source beside it, `drivers/mesa-arm32/src`, and Mesa 26.2.7) -- and so does the ARM64
+package, for Windows 10 Mobile's arm64 builds (the Lumia 950 and 950 XL), with the same source built for ARM64
+(`drivers/mesa-arm64`, `tools/build-mesa-arm32.cmd arm64`), offered on a phone alone (the ARM64 PCs that share that
+package have Snapdragons Mesa's D3DKMT core does not know: `shell/AppPackage.cpp`, `mesaChoosable`) -- which draws
 on the phone's Adreno itself through Windows 10 Mobile's kernel-mode graphics driver instead of turning OpenGL ES into
 Direct3D 11. Which of the two an app draws with is a setting, **Graphics** (`megler.gles`, `app/Megler/shell/Graphics.h`,
 `ui/SettingsScreen.cpp`): Megler's for every app, and each app's own over it ("As in Megler" at its top), shown only where
@@ -1056,8 +1059,10 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   LV found, was a GMEM pass without hardware binning, which hung the GPU even with one bin: their 0036 bins every pass
   on Windows and makes GMEM the default again, 0057 sends a pass that still cannot be binned to system memory. The flag
   `mesa-sysmem` sets `FD_D3DKMT_GMEM=0` before Mesa loads (every batch in system memory, to tell a fault of GMEM's from
-  another), the log saying `egl: the flag mesa-sysmem: ...`; `mesa-gmem`, which asked for GMEM when it was not the
-  default, still sets `FD_D3DKMT_GMEM=1`.
+  another), the log saying `egl: the flag mesa-sysmem: ...`; `mesa-gmem` sets `FD_D3DKMT_GMEM=1`. That binning is
+  a5xx's alone: Mesa's a4xx bins only a pass of more than two bins, so its small passes would be GMEM without binning,
+  and the one Adreno 430 that ran Mesa hung the GPU on a game's first submit; Megler's `megler-0032` has an Adreno 4xx
+  render in system memory unless `mesa-gmem` asks for GMEM.
 - **Mesa's errors in the log, always.** What Mesa says of its errors goes to its C runtime's stderr (`mesa_log`, its
   D3DKMT core's failures with their NTSTATUS, EGL's warnings), which an app's process has nowhere to go. Its DLLs, which
   take the standard handles as they load, are given a pipe of the host's as their stderr while `mesa_load` loads them
@@ -1093,6 +1098,20 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   patches and Mesa read, drivers/mesa-arm32/README.md), the log saying `egl: Mesa's environment: NAME=value`. Set through
   the Device Portal (`tools/phone-flags.py --app <package> set mesa-env-FD_MESA_DEBUG=gmem`): `=` is not among the
   characters a flag in `Pictures\Megler\diag` may have.
+- **A GPU Mesa was never tried on, by the flag `mesa-probe`.** LV's checks of a new GPU (the D3DKMT core's README:
+  kmtquery, kmtctx, kmtalloc, fdkmt_probe, egltest) are console programs; a phone runs none, so Megler makes them at the
+  core's start, in whatever process has the flag -- Megler's own, opened once, is enough -- on a thread of the host's
+  (`host/mg_kmt_probe.c`): (1) each adapter's type, user-mode driver names (the SoC the core reads from their digits),
+  WDDM version, registry strings, segments, WDDM 2.0 caps, the GPU MMU's address bits and its engines; (2) a device, a
+  virtual context, a paging queue and a monitored fence; (3) an allocation with the core's `kmd_qcom.c` private data,
+  resident, mapped for the GPU and the CPU, written and read, and the private data the driver's own Direct3D 11 gives
+  shared textures, opened on the probe's device; (4) a command buffer of NOPs, then one of CP_MEM_WRITE of 0xC0FFEE01
+  (type-7 packets on an a5xx, type-3 on an a3xx or a4xx), each fenced and waited for 3 s at most; (5) ANGLE and (6) Mesa
+  drawing the same frames into pbuffers -- a clear and a triangle read back, then fill, shading and draw calls timed at
+  720x1280. Each line is in the log as `mesa-probe: ...` as it is found and in `LocalState\mesa-probe.txt`;
+  `mesa-probe-nosubmit`, `mesa-probe-noangle` and `mesa-probe-nomesa` leave steps out, `mesa-sysmem` and `mesa-gmem`
+  choose Mesa's rendering. Mesa's step runs with the core's debugging lines on (`FDKMT_DEBUG=1`) and dumps a hung GPU's
+  command buffers into the data folder.
 - **A build of Mesa tried without a package, by the flag `mesa-local`.** `mesa_load` takes Mesa's three DLLs from the
   data folder's `mesa\` (`LocalState\mesa`) instead of the package's, by their paths (`mg_dl_open_file`, `LoadLibraryExW`;
   the driver first, which the other two import by name), where all three are there; the log says which. They get there

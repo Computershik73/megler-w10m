@@ -235,14 +235,15 @@ static bool mesa_load(char *why, size_t size)
      * Windows, whose lack had hung the GPU: dEQP's color_clear 7 runs of 16; a5xx's autotune sends a pass to system memory
      * where that is worth more, 0045 to 0058); before it, patch 0017 had every batch in system memory (bypass). The flag
      * mesa-sysmem has every batch in system memory again (FD_D3DKMT_GMEM=0), for telling a GMEM fault from another; the
-     * flag mesa-gmem, which asked for GMEM when it was not the default, sets FD_D3DKMT_GMEM=1 as before. Read when Mesa's
+     * flag mesa-gmem sets FD_D3DKMT_GMEM=1: GMEM where it is not the default, an a4xx's (Megler's megler-0032 has an Adreno
+     * 4xx render in system memory: its small passes would be GMEM without binning, which hung LV's a5xx). Read when Mesa's
      * screen is made, from the environment its DLLs take as they load.
      */
     if (mg_flag("mesa-sysmem") || mg_flag("mesa-gmem")) {
         const bool sysmem = mg_flag("mesa-sysmem");
         if (mg_host_setenv("FD_D3DKMT_GMEM", sysmem ? "0" : "1"))
             mg_info("egl: the flag %s: Mesa renders %s (FD_D3DKMT_GMEM=%s)", sysmem ? "mesa-sysmem" : "mesa-gmem",
-                    sysmem ? "every batch in system memory" : "in GMEM tiles, its default", sysmem ? "0" : "1");
+                    sysmem ? "every batch in system memory" : "in GMEM tiles, an Adreno 4xx too", sysmem ? "0" : "1");
         else
             mg_warn("egl: the flag %s: it could not be asked for (the process's environment refused it)", sysmem ? "mesa-sysmem" : "mesa-gmem");
     }

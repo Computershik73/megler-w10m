@@ -1,5 +1,5 @@
-// Which OpenGL ES an app draws with, where Megler's package carries two: the Windows 10 Mobile package (tools/build-appx.sh
-// arm; not Windows RT's, the desktop's or the Xbox's) has
+// Which OpenGL ES an app draws with, where Megler's package carries two: the Windows 10 Mobile packages (tools/build-appx.sh
+// arm, and arm64 on a phone's arm64 Windows 10 Mobile; not Windows RT's, the desktop's or the Xbox's) have
 //
 //   ANGLE          libEGL.dll, libGLESv2.dll (with mozglue.dll and the C runtime): OpenGL ES over Direct3D 11, the default;
 //   Mesa freedreno libEGL_mesa.dll, libGLESv2_mesa.dll and their driver libgallium_wgl.dll, some 20 MB: OpenGL ES on the

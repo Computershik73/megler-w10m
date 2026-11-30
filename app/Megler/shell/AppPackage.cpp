@@ -335,7 +335,10 @@ const SingleApp& single() {
 }
 
 bool mesaChoosable() {
-    static const bool choosable = isSingleApp() ? !single().gles.empty() : graphics::hasMesaFiles(platform::installDirectory());
+    // (A phone's alone: the ARM64 package, which Windows 10 Mobile's arm64 builds and ARM64 PCs share, carries Mesa for the
+    // Lumia 950 and 950 XL, and Mesa's D3DKMT core knows no PC's Snapdragon: an app set to it there would get ANGLE.)
+    static const bool choosable = isSingleApp() ? !single().gles.empty()
+                                                : graphics::hasMesaFiles(platform::installDirectory()) && platform::isMobile();
     return choosable;
 }
 

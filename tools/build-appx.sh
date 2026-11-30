@@ -955,9 +955,11 @@ fi
 # libGLESv2.dll are staged as libEGL_mesa.dll and libGLESv2_mesa.dll: ANGLE's have their names at the package's root, and a
 # module loaded by a name stands for every DLL of that name in the process (ANGLE's libEGL.dll imports libGLESv2.dll); the two
 # import libgallium_wgl.dll, which Windows finds beside them. Not in Windows RT's package (--rt), the desktop's or the Xbox's:
-# freedreno drives a phone's Adreno through Windows 10 Mobile's kernel-mode graphics driver.
+# freedreno drives a phone's Adreno through Windows 10 Mobile's kernel-mode graphics driver. In the ARM64 package, which
+# Windows 10 Mobile's arm64 builds (the Lumia 950 and 950 XL) share with ARM64 PCs, Mesa's ARM64 build (drivers/mesa-arm64,
+# tools/build-mesa-arm32.cmd arm64): the shell offers it on a phone alone (shell/AppPackage.cpp, mesaChoosable).
 stage_mesa() {
-  local mesa="${MEGLER_MESA:-$ROOT/drivers/mesa-arm32}" src dll need missing="" staged
+  local mesa="${MEGLER_MESA:-$ROOT/drivers/mesa-$([ "$ARCH" = arm64 ] && echo arm64 || echo arm32)}" src dll need missing="" staged
   local -A from=([libEGL.dll]="src/egl" [libGLESv2.dll]="src/mesa/glapi/es2api" [libgallium_wgl.dll]="src/gallium/targets/wgl")
   local -A as=([libEGL.dll]="libEGL_mesa.dll" [libGLESv2.dll]="libGLESv2_mesa.dll" [libgallium_wgl.dll]="libgallium_wgl.dll")
   for dll in libEGL.dll libGLESv2.dll libgallium_wgl.dll; do
@@ -988,7 +990,7 @@ stage_mesa() {
 # (Nothing of a stage of before: each build stages them anew, or not at all.)
 rm -f "$STAGE"/libEGL_mesa.dll "$STAGE"/libGLESv2_mesa.dll "$STAGE"/libgallium_wgl.dll "$STAGE"/gles-default.txt
 rm -rf "$STAGE/mesa-licenses"
-if [ "$ARCH" = arm ] && [ "$RT" = 0 ]; then
+if { [ "$ARCH" = arm ] && [ "$RT" = 0 ]; } || [ "$ARCH" = arm64 ]; then
   case "${MEGLER_GLES:-}" in
     ""|mesa)
       echo "=== Mesa (beside ANGLE; each app chooses: Settings, Graphics) ==="
@@ -1061,7 +1063,9 @@ fi
 if [ "$ARCH" = arm64 ]; then
   echo "=== unwind data for Windows 10 Mobile's ARM64 (tools/arm64-unwind-1703.py) ==="
   UNWIND_FILES=()
-  for f in Megler.exe libEGL.dll libGLESv2.dll; do [ -f "$STAGE/$f" ] && UNWIND_FILES+=("$(w "$STAGE/$f")"); done
+  for f in Megler.exe libEGL.dll libGLESv2.dll libEGL_mesa.dll libGLESv2_mesa.dll libgallium_wgl.dll; do
+    [ -f "$STAGE/$f" ] && UNWIND_FILES+=("$(w "$STAGE/$f")")
+  done
   UNWIND_SAID="$(python "$(w "$ROOT/tools/arm64-unwind-1703.py")" "${UNWIND_FILES[@]}")" ||
     { echo "the unwind data or a system register read could not be rewritten: the package would end on a Windows 10 Mobile ARM64 phone" >&2; exit 1; }
   printf '%s\n' "$UNWIND_SAID" | sed 's|^.*[\\/]||; s|^|    |'
