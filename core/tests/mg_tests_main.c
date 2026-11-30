@@ -2173,6 +2173,8 @@ MEGLER_API int mg_tests_main(int argc, char **argv)
 int main(int argc, char **argv)
 #endif
 {
+    /* (x18 clobbered behind the code's back, as Windows' interrupts do, for any mode: ARM64 under qemu alone.) */
+    if (getenv("MG_TESTS_X18_CLOBBER")) mg_tests_x18_clobber((unsigned)atoi(getenv("MG_TESTS_X18_CLOBBER")));
     if (argc >= 3 && !strcmp(argv[1], "--gfx-windows")) return gfx_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--storage-windows")) return storage_windows_mode(argv);
     if (argc >= 4 && !strcmp(argv[1], "--codec-windows")) return codec_windows_mode(argc, argv);

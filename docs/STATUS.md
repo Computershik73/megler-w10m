@@ -393,6 +393,20 @@ in both: "R16G16B16A16_SFloat is not supported on this platform" (a render
 target of half floats, which ANGLE over Direct3D 11 has), and the game's
 localization table is not found after it. Not run on a phone.
 
+**x18 made virtual** (docs/DESKTOP.md, "A virtual x18"): what was left of
+x18 -- FMOD's own value replaced by the TEB at any interrupt, and a call into
+the core or Windows, or an exception, made with it -- is mended without the
+kernel: as libunity.so is loaded, every one of the 5492 instructions that
+name x18 (2486 write it) becomes a branch to a piece of island that works on a
+word of the guest's thread block through TPIDR_EL0, so the real x18 is the TEB
+throughout. Under qemu-aarch64 with x18 given junk behind the code's back at a
+timer's signal every 200 us of the process's time (`MG_TESTS_X18_CLOBBER`, as
+Windows' interrupts put the TEB there), the game got as far as untouched in
+five minutes -- Erolabs' SDK, "Platform selected: Erolabs", FMOD's AAudio
+output, 61 frames a second, the stand-in's R16G16B16A16_SFloat -- and the
+process took 1.240 cores at the menu against 1.243 untouched. The flag
+`no-virtual-x18` leaves such libraries as they were. Not run on a phone.
+
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any
 engine:

@@ -390,12 +390,166 @@ faulted at 0x2980000003d (+0x185a618, the walk's return address, was on the
 faulting thread's stack just above +0xc2af1c, the check's caller). The
 fault's context said x18 was the TEB: the kernel had put it there.
 
-What is not mended (see "What is left", 5): such code's own value replaced
-by the TEB under it at an interrupt, on 15254 (the first time a library that
-writes x18 is loaded, the loading thread watches a mark in x18 over 40
-million turns of a loop and the warning says whether the kernel kept it); and
-a call into the core or Windows made with such a value in x18, or an
-exception taken with it, on any Windows.
+Two things were left: such code's own value replaced by the TEB under it at
+an interrupt, on 15254 (with the flag `no-virtual-x18`, the first time a
+library that writes x18 is loaded, the loading thread watches a mark in x18
+over 40 million turns of a loop and the warning says whether the kernel kept
+it); and a call into the core or Windows made with such a value in x18, or an
+exception taken with it, on any Windows. Both are mended now, below.
+
+### A virtual x18
+
+What was not mended -- such code's own value replaced by the TEB under it at
+any interrupt, and a call into the core or Windows, or an exception, made with
+its value in x18 -- is mended in user mode, with no change to the kernel: no
+instruction of such code touches the real x18 any more
+(`arm64/mg_x18_arm64.c`). As a library the walk finds writing x18 is loaded
+(the line above), every instruction of its code that reads or writes x18 is
+replaced, one word for one, by a branch to a piece of its island that does the
+same with another register standing in for x18 -- loaded from a word of the
+guest's thread block where the instruction reads x18, stored back there where
+it writes it -- and branches back. The word is slot 13 of the block
+(`MG_TCB_X18`), reached through TPIDR_EL0 (the TEB's slot through x18 with the
+flag `tp-in-x18`, the host's TLS under Linux): the virtual x18. The piece keeps
+the register it takes on the stack, below the old sp only once sp is below it
+(`str x16, [sp, #-16]!`: Windows lays an exception's records below sp, the
+core's demand faults among them), and changes no flag the instruction does not:
+
+        str   x16, [sp, #-16]!          ; ldr w1, [x18, #4], FMOD's walk
+        mrs   x16, tpidr_el0
+        ldr   x16, [x16, #104]          ; the virtual x18
+        ldr   w1, [x16, #4]
+        ldr   x16, [sp], #16
+        b     <the site + 4>
+
+So the real x18 is the TEB throughout, as Windows wants it: an interrupt, a
+system call, an exception, a call into the core or Windows find it so, on any
+Windows ARM64. A branch into the middle of what is rewritten lands on an
+instruction that is a branch of its own.
+
+The forms (`a64_decode` says which fields of an instruction are general
+registers, read or written, and where 31 is sp there -- ARMv8.0 to 8.4):
+
+- **One instruction renamed**: data processing with x18 as a source or the
+  destination (mov, movk, add and sub shifted and extended, logic,
+  cmp/cmn/tst, the csel family, madd and its kin, bitfields, extr, rbit, clz),
+  loads and stores with x18 as the base (offsets, pre- and post-index, a
+  register offset) or as the register moved (ldr, str, ldp, stp, w18,
+  ldrsw, ldrsh, LSE's atomics and cas, ldar, stlr), moves between x18 and the
+  vector registers (fmov, ins, dup, umov, smov, scvtf, fcvtzs with and without
+  fixed point), mrs and msr. One that only reads x18 takes one register, one
+  that writes it a second for the thread block. With sp among its operands: a
+  load or store at an offset that does not reach below sp gets 16 more on it
+  (sp is 16 lower in the piece), `add x18, sp, #n` is followed by `add x16,
+  x16, #16`, and anything else names a third register holding the old sp in
+  sp's place, a writeback to sp becoming a fixed add once the registers are
+  back (the piece's registers below whatever the instruction reaches below the
+  old sp). x18 written into sp is not rewritten (no compiled code does it).
+- **Runs**: a site and its neighbours up to the last site among the next 16
+  words, where nothing between is a branch, names sp, reads the pc or is
+  otherwise not to be moved, and two registers are left that none of them
+  names, are one piece: x18 loaded once and stored once, the instructions
+  between copied as they are. The run's first site branches to it; every other
+  site keeps a piece of its own, for a branch into the middle.
+- **cbz, cbnz, tbz, tbnz** of x18: the test on the stand-in, and a way back for
+  each outcome.
+- **adr, adrp, ldr of a literal** into x18: the address, or the literal, from the
+  island by adrp and add (the island is as far from the code in every copy of
+  the library, and both are page-aligned alike: what the copies share stays
+  the same, `ld/mg_ld_text.c`).
+- **blr x18**: x16 given the slot's value and x30 the site's own way back (adrp,
+  add), then `br x16`: x16 is free at a call, AAPCS64's veneers may take it.
+- **br x18** of a jump table, as clang makes the dispatch (`ldrsw x18, [xB, xI,
+  lsl #2]; add x18, x18, xB; br x18`, the table found by xB's adrp and add, or
+  the adr lld relaxes them into, its length by the `cmp wI, #n` before): the
+  piece takes the lowest target from the slot's value and compares the rest by
+  subtraction and cbz -- no flags -- to a branch to each. A value none of them
+  is, any other br x18 and ret x18 go to `udf #0xa7`, where the fault handler
+  sends the thread to the slot's value, every register as it was
+  (`mg_patch_x18_fault`): correct, and slow.
+- **An exclusive sequence** that names x18 (`ld[a]xr ... st[l]xr`, and the cbnz
+  that tries again): one piece, x18 loaded before the exclusive load and
+  stored after the store, its branches within it kept within it and those out
+  of it each through a piece of its own that stores x18 -- nothing writes
+  memory between the exclusive load and the store, which could clear the
+  monitor and loop for ever. Its head, the exclusive load, becomes the branch.
+
+**Which words are code.** The walk's own (the executable sections, less what
+mapping symbols mark as data); where the library has unwind tables
+(.eh_frame_hdr), a word in a function they name, each function's extent read
+from its FDE only when a site near it asks; a word between two of them only
+where the whole stretch between reads as instructions -- no word of the
+encodings no ARMv8.0 instruction has (op0 0000 to 0011, which zeros, small
+numbers and text are full of). The rest is left as it is and said ("in
+doubt").
+
+**A signal's handler** that runs on the thread finds the slot as the code it
+interrupted left it, and the slot is put back after it (`mg_libc_misc.c`,
+call_handler), as the kernel keeps a register across a handler.
+
+**Where.** Libraries the walk finds writing x18, on Windows ARM64 by default;
+the flag `no-virtual-x18` leaves them as they are (and the warning above, with
+what the kernel did to a mark in x18); elsewhere the flag `virtual-x18` makes
+it (the tests turn it on themselves). One line a library: `ld: <library>: x18
+made a word of the thread's block, a virtual x18: N instructions rewritten (R
+read it alone, W write it; O of them outside the unwind tables' functions, in S
+stretches that read as code), Q exclusive sequences whole, J jump tables, T
+branches by trap, U leading a run of neighbours made one piece (...); K KB of
+island, M ms; L left as they are (...); D in doubt (...)`.
+
+**libunity.so** (Unity 6000.0.59f2) names x18 in 5492 instructions -- every
+one llvm-objdump finds -- 3006 that only read it and 2486 that write it (the
+walk's count says 2485: it misses `fcvtzs w18, s16, #15`, a conversion to
+fixed point, at +0x189b394). 4417 are in functions of its unwind tables; 1073
+in FMOD's 583 KB without them (+0x184415c..0x18d5c4c, whose 149180 words all
+read as code, as LLVM's disassembler reads them too) and 2 in LLVM libunwind's
+`__unw_getcontext` and `__libunwind_Registers_arm64_jumpto` at the end of its
+`.text` (`stp x18, x19, [x0, #0x90]`, `ldp x18, x19, [x0, #0x90]`: the
+context saved and put back is the virtual x18 then): none in doubt, none
+left. 5300 are renamed where they stand (168 of them with sp, every one by
+the offset or the add of 16, none needing a third register), 65 cbz or cbnz
+and 82 tbz or tbnz, 43 adrp, and 2 br x18 -- FMOD's UTF-8 decoder's two jump
+tables (+0x18bc784 and +0x18bc800, 21 and 4 entries to 5 and 4 targets),
+both recognised: no trap. None of its 2214 exclusive loads and stores is in a
+sequence that names x18. 4366 of its sites have another within 16 words of
+straight-line code: 2822 sites lead a run. 228 KB of island (155 KB without
+the runs). libil2cpp.so and libc++_shared.so write x18 once each, in the same
+libunwind's two functions: 2 sites each.
+
+**Under qemu-aarch64** (`core/tests/guest/t_x18.c`; `core/tests/mg_tests.c`,
+test_virtual_x18): code that uses x18 in every form above, loaded with x18
+made virtual (libt_x18.so: 215 sites, 2 exclusive sequences, a jump table, 2
+traps, 140 runs) and without (libt_x18_plain.so, never run on Windows), while
+the tests' host gives x18 junk at a timer's signal (SIGPROF every 100 us of the
+process's time: `mg_tests_x18_clobber`, `MG_TESTS_X18_CLOBBER=<us>` for any
+mode of mg_tests), as Windows' interrupts put the TEB there. The rewritten copy
+gives every word the plain one gives untouched (the forms' 128, every
+register of a function that has no other but x18 to work with, a jump
+table's targets, the traps, blr x18 and ret x18, a branch into the middle, a
+signal's handler that writes x18 inside a system call, compare and swap and
+four threads adding by an exclusive sequence -- whose island holds no store
+between the exclusive load and store) and the core called by blr x18 finds
+x18 as it was -- 280 calls and a spin of 30 million turns with x18 clobbered
+some 120 times, none wrong; the plain copy's spin, clobbered 7 or 8 times,
+goes wrong, as it must. Muv-Luv Girls Garden X
+in the Java driver, x18 made virtual and clobbered every 200 us: as far as
+untouched in five minutes (docs/STATUS.md); not rewritten and clobbered it got
+as far too, as qemu gives a signal only between its blocks of translated code
+and the core never reads x18 here -- on Windows a call into the core with
+FMOD's value in x18 ends the thread.
+
+**The cost.** At the game's menu, under qemu, the process took 1.240 cores
+rewritten and clobbered, 1.243 untouched: FMOD's audio thread stays under a
+hundredth of a core either way. FMOD's walk through a table by x18 (three sites
+in a loop of seven instructions, the worst case: t_x18_walk) took 22 ms for
+1.28 million entries rewritten, 2 ms not -- under qemu every branch between the
+code's page and the island's is a lookup of translated code, which a processor
+has no counterpart of; llvm-mca's model of a Cortex-A57 gives the loop 3 cycles
+a turn as it was, 7 to 16 with the run's piece (the bound depends on whether
+the load of the slot waits for the store before it) and 16 to 31 with a piece
+for each instruction. The walk that finds the sites is the loader's own, one
+more test of four fields a word: libunity.so's took 124 ms under qemu, its
+rewriting included.
 
 ### arm64's libcrypto.so and libssl.so, built
 
@@ -905,22 +1059,20 @@ folder the package's access.
    built", above), which a device has yet to confirm. An app's library made
    by a compiler of before Android 10 may write it still (the loader says
    which), and an app's own library cannot be rebuilt. Unity 6's libunity.so
-   does, in 2485 places ("The guest's thread pointer in TPIDR_EL0", above):
+   does, in 2486 places ("The guest's thread pointer in TPIDR_EL0", above):
    the thread pointer's reads no longer go through x18 (TPIDR_EL0 holds it),
-   but two things are left. A call into the core or Windows, or an exception,
-   with the library's own value in x18 ends the thread; that would take x18
-   put back at the exits of the functions that write it -- before each `ret`,
-   `bl`, `blr` and branch out of the function, where AAPCS64 code for Linux
-   keeps nothing in x18 -- through pieces of island that load it from the
-   guest's thread block (`mrs x16, tpidr_el0; ldr x18, [x16, #112]`): some
-   3900 sites in the 412 functions the unwind tables name and some 8200 in
-   FMOD's 583 KB that has none, about 290 KB of island. And on 15254 the
-   kernel replaces the value under the code at any interrupt, which nothing
-   in user mode can mend short of translating those functions not to use x18
-   (408 of 412 have no scratch register to spare); a kernel that keeps a
-   user's x18 across interrupts and system calls (putting the TEB in only
-   where it enters ntdll's dispatchers of exceptions, APCs and callbacks), as
-   the loader's probe can tell, would.
+   and no instruction of such a library touches the real x18 any more ("A
+   virtual x18", above) -- under qemu-aarch64 with x18 clobbered behind the
+   code's back, not on a device yet. What it leaves: x18 written into sp, the
+   forms it does not know (pointer authentication's, casp, memory tags), an
+   exclusive access of x18 outside a sequence it recognises, and code made at
+   run time (a JIT's) are left as they are and said; a br x18 or ret x18 that
+   is not a jump table's dispatch it recognises is a fault each time it runs;
+   and the pieces cost time -- FMOD's walk through a table by x18 (three sites
+   in a loop of seven instructions) takes 7 to 16 cycles a turn where it took
+   3 on a Cortex-A57 by llvm-mca's model of it, and an x18 of code compiled for
+   Android 10's shadow call stack (bionic sets it to the thread's stack of
+   return addresses) would start at zero.
 6. **Ping in a desktop app container**: Windows gives an app container no
    ICMP echo at all -- IcmpCreateFile fails with ERROR_ACCESS_DENIED whatever
    the package's capabilities (the NSI service turns away the echo's
