@@ -2609,6 +2609,7 @@ static struct {
     mg_jobj *view;
     volatile i32 width, height;
     volatile i32 frames, reds[64], last_w, last_h, out_of_order;
+    volatile u32 last_px;              /* the last frame's first pixel, 0xRRGGBBAA */
     void *shares[8];
     volatile i32 nshares;
 } DV;
@@ -2652,6 +2653,7 @@ static MEGLER_CB bool dv_gl_frame(void *user, int layer, void *share, int width,
         DV.frames = n + 1;
         DV.last_w = width;
         DV.last_h = height;
+        DV.last_px = (u32)rgba[0] << 24 | (u32)rgba[1] << 16 | (u32)rgba[2] << 8 | rgba[3];
     }
     if (keyed) mg_gl_standin_keyed(share, false);
     for (i = 0; i < DV.nshares && DV.shares[i] != share; i++) {}
@@ -2790,6 +2792,7 @@ static void dava_window(bool mesa)
     static megler_gfx_host host;
     const megler_gfx_host *was = mg_java_gl_shell();
     int out[7], rc = -2, last;
+    mg_gl_standin_stats before, after;
     const char *how = "from the tests' own code";
     memset(&DV, 0, sizeof(DV));
     memset(out, 0, sizeof(out));
@@ -2808,6 +2811,7 @@ static void dava_window(bool mesa)
     DV.window.refs = 1;
     DV.window.format = 1;
     DV.window.ops = &k_dava_window;
+    mg_gl_standin_stats_get(&before);
 #if MG_GUEST_CODE
     {
         char *path = t_guest_dir ? mg_sprintf("%s/libt_eglswap.so", t_guest_dir) : NULL;
@@ -2824,6 +2828,10 @@ static void dava_window(bool mesa)
     rc = dava_host_run(&DV.window, out);
 #endif
     if (rc == -2) goto end;
+    mg_gl_standin_stats_get(&after);
+    say("  the stand-in: %d clears (%d dropped, %d stale), the last clear colour %.3f %.3f %.3f %.3f; the last frame's first pixel %08x",
+        (int)(after.clears - before.clears), (int)(after.dropped - before.dropped), (int)(after.stale - before.stale), (double)after.clear[0],
+        (double)after.clear[1], (double)after.clear[2], (double)after.clear[3], (unsigned)DV.last_px);
     last = DV.frames > 0 ? DV.reds[(DV.frames - 1) % 64] : 0;
     say("  %s, %s: %d of %d swaps through (refused at %d, error 0x%x), the window's surface current after %d/%d; the shell given %d frames "
         "from %d textures, the last %d at %dx%d, %d out of order",

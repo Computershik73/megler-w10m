@@ -5362,10 +5362,19 @@ static void *resolve(const char *name)
     }
 #if MG_GUEST_SOFTFP
     for (i = 0; i < MG_COUNT(g_adapters); i++) {
+        void *host;
         if (strcmp(g_adapters[i].name, name)) continue;
-        if (!*g_adapters[i].host) *g_adapters[i].host = angle(name);
         /* ANGLE may not have it (an OpenGL ES 1 function): then the guest gets "no such function", not an adapter to nothing. */
-        return *g_adapters[i].host ? g_adapters[i].wrapper : NULL;
+        host = angle(name);
+        if (!host) return NULL;
+        /*
+         * (Set again where it differs, as mg_gl_adapters.c's are on x86: a test that gives the core another OpenGL ES,
+         * mg_egl_set_provider. Kept from the first one asked, a library loaded later called the first OpenGL ES's
+         * function: the tests' DAVA loop, run after the app test's stand-in, had its glClearColor go to that one, and its
+         * frames in mg_gl_standin.c cleared to nothing.)
+         */
+        if (*g_adapters[i].host != host) *g_adapters[i].host = host;
+        return g_adapters[i].wrapper;
     }
 #endif
     return mg_gltex_wrap(name, image_target_wrap(name, angle(name)));
