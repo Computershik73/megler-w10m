@@ -2843,11 +2843,13 @@ static int g_mprotect(void *addr, size_t len, int prot)
     owned = region_of(p) != NULL;
     mg_lock_release(&g_region_lock);
     if (!owned) {
-        owned = mg_ld_is_guest_code((mg_addr)p);
         /*
-         * A library's own pages (an inline hook's, an unpacker's): what of them is in a text its copies share, or filled as
-         * touched (ld/mg_ld_text.c), is filled now and the app's from now on; written, a page becomes a copy of its own.
+         * A library's own pages (an inline hook's, an unpacker's), once it is linked: one another thread is still linking
+         * is in maps already, and an app's thread that found it there is made to wait for that (mg_ld_wait_linked: Asphalt
+         * 9's mod menu patches libAsphalt9.so so). What of them is in a text its copies share, or filled as touched
+         * (ld/mg_ld_text.c), is filled now and the app's from now on; written, a page becomes a copy of its own.
          */
+        owned = mg_ld_wait_linked(p);
         if (owned) mg_ld_text_settle(p, size);
     }
     mg_trace("mprotect(%p, %u, prot %d)%s", addr, (unsigned)len, prot, owned ? "" : " -- not the app's memory, left alone");

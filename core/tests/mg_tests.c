@@ -9466,6 +9466,142 @@ out:
     free(path);
 }
 
+/*
+ * A library's code patched by another thread while the library is still being linked: listed, and so in /proc/self/maps,
+ * from the moment it is mapped, its code guest code only once it is linked (ld/mg_ld.c, mg_ld_wait_linked). Asphalt 9's
+ * mod menu (libXaViewMenu.so) reads maps every second from a thread of its own until libAsphalt9.so is there and then
+ * patches its code, mprotect(PROT_READ | PROT_WRITE | PROT_EXEC) and memcpy: mprotect took the page for the host's and
+ * refused it, and the memcpy ended the game at its start (0.1.0.836). Here a thread patches libt_text.so's tx_ctr to answer
+ * 42 when the loader has listed the library and not linked it yet (the loader's test hook holds the loading thread there
+ * till the thread has asked, and 300 ms more): its mprotect waits for the linking and then gives the page, the write lands
+ * in this copy, mprotect makes the page executable again, and the copy runs the patched code.
+ */
+typedef struct linking_racer {
+    u8 *code;                   /* tx_ctr's first instruction, set by the hook */
+    u8 bytes[8];                /* what it is patched with: an answer of 42 */
+    size_t n;
+    volatile i32 go, asking, asked, hook_over, after_hook;
+    int rwx, rwx_errno, rx;
+} linking_racer;
+
+static MG_HOSTCB void linking_race(void *arg)
+{
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int *(*errno_fn)(void);
+    linking_racer *r = (linking_racer *)arg;
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+    u8 *page;
+    while (!mg_atomic_add(&r->go, 0)) mg_sleep_ns(100000ull);
+    if (!r->code || !mprotect_ || !errno_) return;
+    page = (u8 *)MG_ALIGN_DOWN((mg_addr)r->code, (mg_addr)MG_PAGE);
+    mg_atomic_xchg(&r->asking, 1);
+    r->rwx = mprotect_(page, MG_PAGE, 7);
+    r->rwx_errno = r->rwx ? *errno_() : 0;
+    mg_atomic_xchg(&r->after_hook, mg_atomic_add(&r->hook_over, 0));
+    mg_atomic_xchg(&r->asked, 1);
+    if (r->rwx) return;
+    memcpy(r->code, r->bytes, r->n);
+    r->rx = mprotect_(page, MG_PAGE, 5);
+}
+
+static void linking_hook(mg_lib *lib, void *user)
+{
+    linking_racer *r = (linking_racer *)user;
+    mg_addr fn;
+    u64 until;
+    if (r->code || mg_ld_lib_scope(lib) != 66 || strcmp(mg_ld_lib_name(lib), "libt_text.so")) return;
+    fn = (mg_addr)mg_ld_sym(lib, "tx_ctr");
+    if (!fn) return;
+#if MG_ARCH_ARM32
+    if (fn & 1) {
+        static const u8 thumb[4] = { 0x2a, 0x20, 0x70, 0x47 };                          /* movs r0, #42; bx lr */
+        memcpy(r->bytes, thumb, sizeof(thumb));
+        r->n = sizeof(thumb);
+    } else {
+        static const u8 arm[8] = { 0x2a, 0x00, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1 };    /* mov r0, #42; bx lr */
+        memcpy(r->bytes, arm, sizeof(arm));
+        r->n = sizeof(arm);
+    }
+    fn &= ~(mg_addr)1;
+#elif MG_ARCH_ARM64
+    {
+        static const u8 a64[8] = { 0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6 };    /* mov w0, #42; ret */
+        memcpy(r->bytes, a64, sizeof(a64));
+        r->n = sizeof(a64);
+    }
+#else
+    {
+        static const u8 x86[4] = { 0x6a, 0x2a, 0x58, 0xc3 };                            /* push 42; pop eax/rax; ret */
+        memcpy(r->bytes, x86, sizeof(x86));
+        r->n = sizeof(x86);
+    }
+#endif
+    r->code = (u8 *)fn;
+    mg_atomic_xchg(&r->go, 1);
+    until = mg_time_monotonic_ns() + 5000000000ull;
+    while (!mg_atomic_add(&r->asking, 0) && mg_time_monotonic_ns() < until) mg_sleep_ns(100000ull);
+    until = mg_time_monotonic_ns() + 300000000ull;
+    while (!mg_atomic_add(&r->asked, 0) && mg_time_monotonic_ns() < until) mg_sleep_ns(100000ull);
+    mg_atomic_xchg(&r->hook_over, 1);
+}
+
+static void test_linking_patch(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/linking.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    linking_racer r;
+    mg_thread *th;
+    mg_lib *lib, *libs[4];
+    int previous, n;
+    say("guest library: its code patched by another thread while it is linked (mprotect read-write-execute and a write, as Asphalt 9's mod menu does)");
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        goto out;
+    }
+    memset(&r, 0, sizeof(r));
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(stored_apk(apk, names, data, sizes, 1));
+    CHECK(mg_ld_add_service_apk(apk, 66));
+    th = mg_thread_start(linking_race, &r, 256u * 1024u, "linking-racer");
+    CHECK(th != NULL);
+    if (!th) goto out;
+    mg_ld_set_linking_hook(linking_hook, &r);
+    previous = mg_ld_set_scope(66);
+    lib = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    mg_ld_set_linking_hook(NULL, NULL);
+    CHECK(lib && mg_ld_init(lib));
+    /* (The hook never saw it: the thread let go.) */
+    if (!r.code) mg_atomic_xchg(&r.go, 1);
+    mg_thread_join(th);
+    say("  the thread's mprotect asked while the library was linked: %d (errno %d), answered %s; mprotect read-execute after the write %d",
+        r.rwx, r.rwx_errno, r.after_hook ? "once it was linked" : "before that", r.rx);
+    CHECK(r.code != NULL);
+    CHECK_INT(r.rwx, 0);
+    CHECK(r.after_hook);
+    CHECK_INT(r.rx, 0);
+    if (lib && r.code && !r.rwx) {
+        CHECK_INT((int)FN(lib, unsigned long (*)(void), "tx_ctr")(), 42);
+        CHECK_INT(FN(lib, int (*)(int), "tx_walk")(5), text_walk_expected(5));
+    }
+    if (lib) {
+        n = mg_ld_unload_scope(66, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+    }
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+
 /* ARM64 under qemu (the POSIX host): x18 clobbered at a timer's signal, as Windows' interrupts put the TEB there. */
 #define X18_CLOBBER (MG_ARCH_ARM64 && !MG_HOST_WINDOWS)
 #if X18_CLOBBER
@@ -9888,6 +10024,7 @@ static void test_guest(const char *libdir, const char *scratch)
         test_process_copies(libdir, scratch, dep);
         test_shared_text(libdir, scratch);
         test_text_gap(libdir, scratch);
+        test_linking_patch(libdir, scratch);
         test_tls_places_again();
     }
 
