@@ -5732,12 +5732,13 @@ static int run_gl(void)
     CHECK(find_line("egl: asking ANGLE for a display as Direct3D 11, without its allowTranslateUniformBlockToStructuredBuffer and "
                     "loseContextOnOutOfMemory", 0) >= 0);
     /* (The app logs the strings just after that line, on the same thread: waited for too, not looked for at once. The stand-in
-       names five extensions, GL_ANGLE_get_tex_level_parameter among them, which the core asks of an EGL image's texture.) */
-    CHECK(wait_line("I/GlTest: egl14 strings vendor=Megler renderer=stand-in for OpenGL ES version=OpenGL ES 2.0 (stand-in) extensions=5", 0, 30) >= 0);
+       names five extensions, GL_ANGLE_get_tex_level_parameter among them, which the core asks of an EGL image's texture; the app is told
+       a sixth, GL_KHR_texture_compression_astc_ldr, whose textures the core decodes: ndk/mg_gltex.c.) */
+    CHECK(wait_line("I/GlTest: egl14 strings vendor=Megler renderer=stand-in for OpenGL ES version=OpenGL ES 2.0 (stand-in) extensions=6", 0, 30) >= 0);
     /* The renderer, on the GL thread with its context current: created, changed, drawn, in that order. */
     expect_line("I/GlTest: created 1 thread=GLThread ", &at, 120);
     CHECK(strstr(line_at(at), "current=true version=2 config=8/16") != NULL);
-    expect_line("I/GlTest: strings vendor=Megler renderer=stand-in for OpenGL ES version=OpenGL ES 2.0 (stand-in) extensions=5 gl10=Megler", &at, 30);
+    expect_line("I/GlTest: strings vendor=Megler renderer=stand-in for OpenGL ES version=OpenGL ES 2.0 (stand-in) extensions=6 gl10=Megler", &at, 30);
     expect_line("I/GlTest: program linked=1 position=0 color=0 log=stand-in: program", &at, 30);
     /* GLUtils as Android's: an ALPHA_8 bitmap up as GL_ALPHA bytes, the app's unpack alignment of 4 kept. */
     expect_line("I/GlTest: glutils alpha8 format=0x1906 type=0x1401 error=0 align=4", &at, 30);

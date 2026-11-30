@@ -1263,6 +1263,166 @@ static void test_texture_formats(void)
     free(alpha);
 }
 
+/* An ASTC void-extent block: one colour, its 16-bit channels each the byte twice. */
+static void astc_one_colour(u8 b[16], u8 r, u8 g, u8 bl, u8 a)
+{
+    static const u8 head[8] = { 0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    memcpy(b, head, 8);
+    b[8] = b[9] = r;
+    b[10] = b[11] = g;
+    b[12] = b[13] = bl;
+    b[14] = b[15] = a;
+}
+
+/*
+ * ASTC as an app uploads it, through the functions a guest is given (mg_egl_resolve) on the stand-in for OpenGL ES, which
+ * has no ASTC and no DXT: the app told GL_KHR_texture_compression_astc_ldr beside the stand-in's own extensions, and the
+ * ASTC formats among the compressed ones; a level of 2x2 blocks in each of six footprints (4x4, 5x4, 6x6, 8x8, 10x5,
+ * 12x12), each block of its own colour, and an sRGB one; a level of 6x6 blocks that is not whole blocks (9x7); a block of
+ * luminance whose sixteen weights make sixteen shades; a block replaced by glCompressedTexSubImage2D. Each read back through
+ * a framebuffer object, every pixel the colour of its block, with no GL error: decoded by the core (mg_astc.c) and given to
+ * the stand-in as RGBA8 (mg_gltex.c).
+ */
+static void test_astc_textures(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*sub_fn)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef const u8 *(*string_fn)(u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    typedef u32 (*error_fn)(void);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*read_fn)(i32, i32, i32, i32, u32, u32, void *);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    sub_fn sub = (sub_fn)mg_egl_resolve("glCompressedTexSubImage2D");
+    string_fn get_string = (string_fn)mg_egl_resolve("glGetString");
+    integerv_fn get_integerv = (integerv_fn)mg_egl_resolve("glGetIntegerv");
+    error_fn get_error = (error_fn)mg_egl_resolve("glGetError");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    read_fn read_pixels = (read_fn)mg_egl_resolve("glReadPixels");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const struct { u32 format, bw, bh; } k_sizes[] = {
+        { 0x93B0, 4, 4 }, { 0x93B1, 5, 4 }, { 0x93B4, 6, 6 }, { 0x93B7, 8, 8 }, { 0x93B8, 10, 5 }, { 0x93BD, 12, 12 }, { 0x93D4, 6, 6 },
+    };
+    u8 blocks[4 * 16], lum[16], *read = (u8 *)malloc(24 * 24 * 4);
+    const char *ext;
+    i32 n = 0, formats[64];
+    u32 tex = 0, fbo = 0, e, k, i, x, y, bad;
+    void *d, *ctx;
+    int major = 0, minor = 0;
+    say("EGL: ASTC textures, told and decoded where the OpenGL has none, read back through a framebuffer object");
+    CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && compressed && sub && get_string && get_integerv &&
+          get_error && gen_fbos && bind_fbo && fbo_texture && read_pixels && read);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !gen || !del || !bind || !compressed || !sub || !get_string ||
+        !get_integerv || !get_error || !gen_fbos || !bind_fbo || !fbo_texture || !read_pixels || !read) {
+        free(read);
+        return;
+    }
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx) {
+        free(read);
+        return;
+    }
+    while (get_error()) {}
+
+    /* Told: the extension after the stand-in's own, the same string each time, and the formats. */
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && strstr(ext, "GL_OES_EGL_image ") && strstr(ext, " GL_KHR_texture_compression_astc_ldr") && (const char *)get_string(0x1F03) == ext);
+    get_integerv(0x86A2, &n);
+    CHECK(n >= 28 && n <= (i32)MG_COUNT(formats));
+    if (n >= 28 && n <= (i32)MG_COUNT(formats)) {
+        get_integerv(0x86A3, formats);
+        CHECK(formats[n - 28] == 0x93B0 && formats[n - 15] == 0x93BD && formats[n - 14] == 0x93D0 && formats[n - 1] == 0x93DD);
+    }
+
+    gen(1, &tex);
+    gen_fbos(1, &fbo);
+    bind(0x0DE1, tex);
+    /* A level of 2x2 blocks in each footprint, each block a colour of its own, every pixel read back as its block's. */
+    for (k = 0, bad = 0; k < MG_COUNT(k_sizes); k++) {
+        u32 w = 2 * k_sizes[k].bw, h = 2 * k_sizes[k].bh;
+        for (i = 0; i < 4; i++) astc_one_colour(blocks + i * 16, (u8)(40 + i * 50), (u8)(200 - i * 40), (u8)(i * 60 + k), (u8)(255 - i * 30));
+        compressed(0x0DE1, 0, k_sizes[k].format, (i32)w, (i32)h, 0, 64, blocks);
+        bind_fbo(0x8D40, fbo);
+        fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+        memset(read, 0xEE, 24 * 24 * 4);
+        read_pixels(0, 0, (i32)w, (i32)h, 0x1908, 0x1401, read);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                const u8 *p = read + (y * w + x) * 4, *c = blocks + ((y / k_sizes[k].bh) * 2 + x / k_sizes[k].bw) * 16 + 8;
+                if (p[0] != c[0] || p[1] != c[2] || p[2] != c[4] || p[3] != c[6]) bad++;
+            }
+        bind_fbo(0x8D40, 0);
+    }
+    CHECK_HEX(bad, 0);
+    /* 9x7 of 6x6 blocks: the blocks' pixels within the level. */
+    for (i = 0; i < 4; i++) astc_one_colour(blocks + i * 16, (u8)(10 + i * 60), 90, (u8)(250 - i * 60), 255);
+    compressed(0x0DE1, 0, 0x93B4, 9, 7, 0, 64, blocks);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    read_pixels(0, 0, 9, 7, 0x1908, 0x1401, read);
+    CHECK(read[0] == 10 && read[(5 * 9 + 5) * 4] == 10 && read[(0 * 9 + 6) * 4] == 70 && read[(6 * 9 + 0) * 4] == 130 && read[(6 * 9 + 8) * 4] == 190 &&
+          read[(6 * 9 + 8) * 4 + 2] == 70);
+    bind_fbo(0x8D40, 0);
+    /* Luminance between 0x20 and 0xE0 by sixteen weights of 2 bits (as test_astc's block): each column one shade. */
+    memset(lum, 0, sizeof(lum));
+    lum[0] = 0x42;                     /* block mode 0x42: a grid of 4x4 weights of 2 bits */
+    lum[2] = 0x20 << 1;                /* endpoint 0x20 at bit 17 */
+    lum[3] = (u8)(0xE0 << 1);          /* endpoint 0xE0 at bit 25 (its top bit at 32) */
+    lum[4] = 1;
+    for (i = 0; i < 16; i++)
+        for (k = 0; k < 2; k++)
+            if ((i & 3) >> k & 1) lum[(127 - (2 * i + k)) >> 3] |= (u8)(1u << ((127 - (2 * i + k)) & 7));
+    compressed(0x0DE1, 0, 0x93B0, 4, 4, 0, 16, lum);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    read_pixels(0, 0, 4, 4, 0x1908, 0x1401, read);
+    for (i = 0, bad = 0; i < 16; i++) {
+        static const u32 k_w[4] = { 0, 21, 43, 64 };
+        u32 l = ((0x20u * 257 * (64 - k_w[i & 3]) + 0xE0u * 257 * k_w[i & 3] + 32) >> 6) >> 8;
+        if (read[i * 4] != l || read[i * 4 + 1] != l || read[i * 4 + 2] != l || read[i * 4 + 3] != 255) bad++;
+    }
+    CHECK_HEX(bad, 0);
+    bind_fbo(0x8D40, 0);
+    /* An 8x8 level of 4x4 blocks of one colour, and the block at 4,4 replaced by another. */
+    for (i = 0; i < 4; i++) astc_one_colour(blocks + i * 16, 30, 60, 90, 255);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    astc_one_colour(blocks, 222, 111, 0, 128);
+    sub(0x0DE1, 0, 4, 4, 4, 4, 0x93B0, 16, blocks);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    read_pixels(0, 0, 8, 8, 0x1908, 0x1401, read);
+    CHECK(read[(1 * 8 + 1) * 4] == 30 && read[(1 * 8 + 1) * 4 + 2] == 90 && read[(5 * 8 + 5) * 4] == 222 && read[(5 * 8 + 5) * 4 + 3] == 128 &&
+          read[(3 * 8 + 4) * 4] == 30 && read[(7 * 8 + 7) * 4 + 1] == 111);
+    bind_fbo(0x8D40, 0);
+    e = get_error();
+    CHECK_HEX(e, 0);
+    del(1, &tex);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+    free(read);
+}
+
 /*
  * The WebView's display (mg_egl.c, webview_display): Chromium's code is given a display of its own, so that its GPU thread
  * and an app's drawing threads never have contexts of one ANGLE display current at once. Asked for by the library a call
@@ -2668,6 +2828,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_compressed_images();
     test_texture_images_kept();
     test_texture_formats();
+    test_astc_textures();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();

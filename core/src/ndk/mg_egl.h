@@ -196,8 +196,11 @@ void mg_gltex_report(char *out, size_t size);
 void mg_gltex_recent(char *out, size_t size);
 /* What the app's textures held now come to as ANGLE keeps them (the levels made, less the textures deleted). */
 u64 mg_gltex_held_bytes(void);
-/* Where mg_gltex.c finds the OpenGL functions it calls for itself (ANGLE's own, by name). */
+/* Where mg_gltex.c finds the OpenGL functions it calls for itself (ANGLE's own, by name); whether it has found them (none yet, or reset since). */
 void mg_gltex_set_host(void *(*resolve)(const char *name));
+bool mg_gltex_hosted(void);
+/* Another OpenGL from now on (mg_egl_set_provider): its functions found at the next name resolved, what it has asked again. */
+void mg_gltex_forget_host(void);
 /* RGBA8 pixels (rows `stride` bytes apart) to DXT5 blocks; a width or height that is not a multiple of four is padded with its edge. */
 /* For the tests: the process taken to be short of addresses (1) or not (0) whatever the host says; -1, as the host says. */
 void mg_gltex_short_of_addresses(int forced);
@@ -218,6 +221,11 @@ size_t mg_gltex_etc_halved_size(u32 format, u32 w, u32 h);
 size_t mg_gltex_etc_halve(u32 format, const u8 *in, u32 w, u32 h, u8 *out);
 /* Back to nothing known (tests): the functions it calls, the formats this OpenGL has, what was counted, the textures held, this thread's bindings. */
 void mg_gltex_reset(void);
+/*
+ * The extensions an app is told: `host`'s, and GL_KHR_texture_compression_astc_ldr where ASTC is decoded here (mg_gltex.c:
+ * this OpenGL has none, and the flag no-astc is not set). A string kept for good; `host` itself where nothing is added.
+ */
+const u8 *mg_gltex_extensions(const u8 *host);
 
 /*
  * mg_astc.c: ASTC's LDR profile. One block (sixteen bytes) of a bw x bh footprint decoded into RGBA8, rows of bw pixels, top

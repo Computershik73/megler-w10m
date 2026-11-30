@@ -987,6 +987,13 @@ static MG_GLAPI void g_CompressedTexImage2D(u32 target, i32 level, u32 internal,
     S.textures[t].h = h;
     mg_lock_release(&g_lock);
 }
+/* A part of a block-compressed level: there must be a level, and it is still one; its pixels are not decoded here either. */
+static MG_GLAPI void g_CompressedTexSubImage2D(u32 target, i32 level, i32 x, i32 y, i32 w, i32 h, u32 format, i32 size, const void *data)
+{
+    u32 t = t_ctx ? t_ctx->texture : 0;
+    (void)target; (void)level; (void)x; (void)y; (void)w; (void)h; (void)format; (void)size; (void)data;
+    if (!t || t >= MAX_OBJECTS || !S.textures[t].store) g_error(GL_INVALID_OPERATION);
+}
 /* GL_ANGLE_get_tex_level_parameter's, for GL_TEXTURE_COMPRESSED alone (the core asks it of an EGL image's texture). */
 static MG_GLAPI void g_GetTexLevelParameteriv(u32 target, i32 level, u32 pname, i32 *v)
 {
@@ -1594,7 +1601,8 @@ void *mg_gl_standin(const char *name)
         { "glReadPixels", (void *)g_ReadPixels }, { "glGetError", (void *)g_GetError }, { "glGetString", (void *)g_GetString },
         { "glGetIntegerv", (void *)g_GetIntegerv }, { "glGetFloatv", (void *)g_GetFloatv },
         { "glTexSubImage2D", (void *)g_TexSubImage2D }, { "eglCreateImageKHR", (void *)e_CreateImage },
-        { "glCompressedTexImage2D", (void *)g_CompressedTexImage2D }, { "glGetTexLevelParameterivANGLE", (void *)g_GetTexLevelParameteriv },
+        { "glCompressedTexImage2D", (void *)g_CompressedTexImage2D }, { "glCompressedTexSubImage2D", (void *)g_CompressedTexSubImage2D },
+        { "glGetTexLevelParameterivANGLE", (void *)g_GetTexLevelParameteriv },
         { "eglDestroyImageKHR", (void *)e_DestroyImage }, { "glEGLImageTargetTexture2DOES", (void *)g_EGLImageTargetTexture2DOES },
         { "glGenFramebuffers", (void *)g_GenFramebuffers }, { "glFramebufferTexture2D", (void *)g_FramebufferTexture2D },
         { "glGetFramebufferAttachmentParameteriv", (void *)g_GetFramebufferAttachmentParameteriv },

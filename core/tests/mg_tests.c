@@ -1655,6 +1655,145 @@ static void test_astc(void)
     CHECK(px[0] == 0x20 && px[3 * 4] == 0xE0);
 }
 
+/*
+ * ASTC decoded on its way to ANGLE, an OpenGL that has none (mg_gltex.c): the uploads, through the wrappers over a
+ * stand-in that says what it was given. GL_KHR_texture_compression_astc_ldr among the extensions (the same string each
+ * time), in glGetStringi's list and the counts, and the formats among the compressed ones; an opaque level of 4x4 blocks
+ * as BC1 and its next level likewise, one with alpha as DXT5, an sRGB texture's storage as sRGB DXT5 and a part of its
+ * level into it, a level that is not whole blocks of four as RGBA8 of the colour it holds, a size that is not the blocks'
+ * as the app gave it, and what the report says of them. And an OpenGL that has ASTC itself: told nothing more, given the
+ * app's blocks as they are; and one without DXT5 (the stand-in the Java test apps draw on), given RGBA8.
+ */
+static void f_astc_image_2d(u32 t, i32 level, i32 internal, i32 w, i32 h, i32 border, u32 format, u32 type, const void *px)
+{
+    (void)t; (void)border; (void)format; (void)type;
+    tex_got((u32)internal, level, w, h, w * h * 4, px);
+}
+static void f_astc_get_integerv(u32 pname, i32 *v)
+{
+    if (pname == 0x86A2) *v = 3;
+    else if (pname == 0x86A3) {
+        v[0] = 0x83F0;
+        v[1] = 0x83F1;
+        v[2] = 0x83F3;
+    } else if (pname == 0x821D) *v = 2;
+    else *v = 0;
+}
+static const u8 *f_astc_get_stringi(u32 name, u32 index) { return name == 0x1F03 && index < 2 ? (const u8 *)(index ? "GL_B" : "GL_A") : NULL; }
+static void *f_astc_resolve(const char *name)
+{
+    if (!strcmp(name, "glTexImage2D")) return (void *)f_astc_image_2d;
+    if (!strcmp(name, "glGetIntegerv")) return (void *)f_astc_get_integerv;
+    if (!strcmp(name, "glGetStringi")) return (void *)f_astc_get_stringi;
+    return f_tex_resolve(name);
+}
+
+static void test_astc_uploads(void)
+{
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*sub_fn)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef void (*storage_fn)(u32, i32, u32, i32, i32);
+    typedef void (*bind_fn)(u32, u32);
+    typedef const u8 *(*string_fn)(u32);
+    typedef const u8 *(*stringi_fn)(u32, u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    u8 lum[16], blocks[64], rgba[8 * 8 * 4], want[64];
+    const char *ext;
+    i32 v[40];
+    char report[700];
+    int i;
+    compressed_fn compressed;
+    sub_fn sub;
+    storage_fn storage;
+    bind_fn bind;
+    string_fn get_string;
+    stringi_fn get_stringi;
+    integerv_fn get_integerv;
+    say("textures: ASTC decoded on its way to ANGLE");
+    astc_luminance(lum);
+
+    /* The uploads: an OpenGL with DXT5 and its sRGB kind, no ASTC. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    sub = (sub_fn)mg_gltex_wrap("glCompressedTexSubImage2D", (void *)f_compressed_sub_2d);
+    storage = (storage_fn)mg_gltex_wrap("glTexStorage2D", (void *)f_storage_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_stringi = (stringi_fn)mg_gltex_wrap("glGetStringi", (void *)f_astc_get_stringi);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    CHECK(get_string != (string_fn)f_get_string && get_stringi != (stringi_fn)f_astc_get_stringi && get_integerv != (integerv_fn)f_astc_get_integerv);
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && !strcmp(ext, "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_KHR_texture_compression_astc_ldr"));
+    CHECK((const char *)get_string(0x1F03) == ext && (const char *)mg_gltex_extensions((const u8 *)g_tex_ext) == ext);
+    v[0] = 0;
+    get_integerv(0x821D, v);
+    CHECK(v[0] == 3 && get_stringi(0x1F03, 2) && !strcmp((const char *)get_stringi(0x1F03, 2), "GL_KHR_texture_compression_astc_ldr") &&
+          !strcmp((const char *)get_stringi(0x1F03, 1), "GL_B"));
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 31);
+    get_integerv(0x86A3, v);
+    CHECK(v[0] == 0x83F0 && v[2] == 0x83F3 && v[3] == 0x93B0 && v[16] == 0x93BD && v[17] == 0x93D0 && v[30] == 0x93DD);
+
+    /* An opaque level of four 4x4 blocks: BC1, the blocks of what it decodes to; its next level BC1 as well. */
+    for (i = 0; i < 4; i++) memcpy(blocks + i * 16, lum, 16);
+    CHECK(mg_astc_image(0x93B0, blocks, 8, 8, rgba, 32));
+    mg_gltex_bc1(rgba, 8, 8, 32, want);
+    bind(0x0DE1, 40);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32 && g_tex_got.w == 8 && !memcmp(g_tex_got.first, want, 16));
+    compressed(0x0DE1, 1, 0x93B0, 4, 4, 0, 16, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.level == 1 && g_tex_got.size == 8);
+    CHECK(mg_gltex_block_compressed(40));
+    /* With alpha (the void extent's 0x80): DXT5. */
+    for (i = 0; i < 4; i++) memcpy(blocks + i * 16, k_astc_void, 16);
+    CHECK(mg_astc_image(0x93B0, blocks, 8, 8, rgba, 32));
+    mg_gltex_dxt5(rgba, 8, 8, 32, want);
+    bind(0x0DE1, 41);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x83F3 && g_tex_got.size == 64 && !memcmp(g_tex_got.first, want, 16));
+    /* sRGB 6x6 blocks: the storage of a 12x12 texture as sRGB DXT5, and its level given as a part. */
+    bind(0x0DE1, 42);
+    storage(0x0DE1, 2, 0x93D4, 12, 12);
+    CHECK(g_tex_got.internal == 0x8C4F && g_tex_got.w == 12);
+    sub(0x0DE1, 0, 0, 0, 12, 12, 0x93D4, 64, blocks);
+    CHECK(g_tex_got.internal == 0x8C4F && g_tex_got.size == 144 && g_tex_got.data);
+    /* 6x6 pixels of a 6x6 block, not whole blocks of four: RGBA8, the void extent's colour. */
+    bind(0x0DE1, 43);
+    compressed(0x0DE1, 0, 0x93B4, 6, 6, 0, 16, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 6 && g_tex_got.h == 6 && g_tex_got.first[0] == 0x12 && g_tex_got.first[1] == 0xAB &&
+          g_tex_got.first[3] == 0x80 && g_tex_got.first[12] == 0x12);
+    CHECK(!mg_gltex_block_compressed(43));
+    /* A size that is not the blocks': to the host as the app gave it, which refuses it. */
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 63, blocks);
+    CHECK(g_tex_got.internal == 0x93B0);
+    mg_gltex_report(report, sizeof(report));
+    CHECK(strstr(report, "ASTC decoded here: 0 MB in 5, ") != NULL);
+
+    /* An OpenGL that has ASTC itself: the same extensions, the app's blocks as they are. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    CHECK((const char *)get_string(0x1F03) == g_tex_ext);
+    bind(0x0DE1, 44);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x93B0 && !memcmp(g_tex_got.first, blocks, 16));
+    /* And one with no DXT5 (the tests' stand-in for OpenGL ES): RGBA8. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_OES_rgb8_rgba8";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 45);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 8 && g_tex_got.first[0] == 0x12);
+    mg_gltex_reset();
+}
+
 /* Textures packed on their way in (mg_gltex.c): what comes out of the DXT5 blocks is what went in, as near as the format allows. */
 static void test_textures(void)
 {
@@ -1721,6 +1860,7 @@ static void test_textures(void)
     test_etc();
     test_textures_pressed();
     test_astc();
+    test_astc_uploads();
 }
 
 /*

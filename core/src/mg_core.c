@@ -734,7 +734,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         } else {
             mg_err("%s", report);
             {
-                char textures[320];
+                char textures[640];
                 mg_gltex_report(textures, sizeof(textures));
                 mg_err("  %s", textures);
             }
