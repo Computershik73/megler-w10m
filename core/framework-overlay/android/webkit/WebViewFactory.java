@@ -495,6 +495,8 @@ public final class WebViewFactory {
             try {
                 sTimestamps.mGetClassLoaderStart = SystemClock.uptimeMillis();
                 ClassLoader clazzLoader = makeClassLoader(initialApplication);
+                /* (Megler: for the switches it puts on the WebView's command line, megler.WebViewFlags.) */
+                megler.WebViewFlags.loaderMade(clazzLoader);
                 Trace.traceBegin(Trace.TRACE_TAG_WEBVIEW, "WebViewFactory.loadNativeLibrary()");
                 sTimestamps.mGetClassLoaderEnd = sTimestamps.mNativeLoadStart =
                         SystemClock.uptimeMillis();

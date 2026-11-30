@@ -7256,6 +7256,15 @@ static int run_webview(void)
     CHECK(find_line("webview: the platform's software table is handed over", 0) >= 0);
     CHECK(find_line("webview: Chromium draws straight into a canvas's pixels", 0) >= 0);
     CHECK(find_line("Error allocating bitmap", 0) < 0 && find_line("Error unlocking java bitmap pixels", 0) < 0);
+    /*
+     * In a 32-bit process Chromium's budgets for the graphics processor's memory are Megler's, which are the process's
+     * addresses on the phones' driver (megler.WebViewFlags.switches): put on the WebView's command line as it starts, and read
+     * back from it there. A 64-bit process keeps Chromium's own.
+     */
+    if (sizeof(void *) == 4)
+        CHECK(find_line("I/Megler: the WebView's command line has --force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", 0) >= 0);
+    else
+        CHECK(find_line("I/Megler: the WebView's command line has", 0) < 0);
     /* A tap on the field gives it the focus and asks for the keyboard. */
     shown = K.shown;
     tap(x, y);
