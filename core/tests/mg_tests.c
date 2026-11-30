@@ -10897,8 +10897,9 @@ static void test_dvm(const char *libdir, const char *scratch, bool guest_code)
     checks = 0;
     g_failed += mg_gfx_natives_tests_run(g_sink, g_sink_user, &checks);
     g_checks += checks;
-    /* And OpenGL ES's natives, likewise, with the stand-in that draws in ANGLE's place. */
+    /* And OpenGL ES's natives, likewise, with the stand-in that draws in ANGLE's place (and the guest libraries, for the tests that draw from guest code). */
     checks = 0;
+    mg_gl_tests_set_guest_dir(guest_code ? libdir : NULL);
     g_failed += mg_gl_natives_tests_run(g_sink, g_sink_user, &checks);
     g_checks += checks;
     free(android);

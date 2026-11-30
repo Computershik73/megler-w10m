@@ -3335,13 +3335,34 @@ bool mg_egl_lost_take_current(void)
     return !t_turn.ctx;
 }
 
+/*
+ * The window's own surface `mine` (what the calling thread has current as draw or as read, t_draw or t_read) where `real`
+ * is the surface of EGL's it stands for now; NULL for anything else. The layer's own code makes that one current in the
+ * middle of the app's swap: a SurfaceView's window on Mesa goes to the shell from three pbuffers in turn, and the swap makes
+ * the next one current with the app's context (mg_java_gl.c, ring_frame) through this eglMakeCurrent. That is still the
+ * app's window surface current on the thread, and so it stays here. Taken for a surface of no window's, it let the app's
+ * window surface go from the thread's books, and the app's next swap of it was refused as not current there
+ * (window_swap): World of Tanks Blitz, which makes its surface current once on its render thread and swaps on and on, had
+ * its third swap and every one after refused on Mesa, EGL_BAD_SURFACE, and showed nothing more while it went on loading
+ * behind the frozen screen (0.1.0.836 to 841). The app itself never names that surface: it has only its window surface's
+ * handle, and eglGetCurrentSurface gives it that (g_eglGetCurrentSurface).
+ */
+static surface *stood_for(surface *mine, EGLSurface real)
+{
+    return mine && real && window_surface(mine->handle) == mine && window_real(mine, NULL, NULL) == real ? mine : NULL;
+}
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
     fn_make_current real = A(fn_make_current, "eglMakeCurrent");
     surface *wd = window_surface(draw), *wr = window_surface(read);
-    EGLSurface real_draw = wd ? window_real(wd, NULL, NULL) : draw, real_read = wr ? window_real(wr, NULL, NULL) : read;
+    EGLSurface real_draw, real_read;
     EGLBoolean ok;
+    if (!wd && ctx) wd = stood_for(t_draw, draw);
+    if (!wr && ctx) wr = stood_for(t_read, read);
+    real_draw = wd ? window_real(wd, NULL, NULL) : draw;
+    real_read = wr ? window_real(wr, NULL, NULL) : read;
     if (!real) return 0;
     if (g_lost && ctx) {
         /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */

@@ -35,8 +35,11 @@ typedef struct sb_surface {
     u32 lets;                          /* how many times this OpenGL ES has let go of that mutex */
 } sb_surface;
 
-/* What this OpenGL ES does with a surface whose keyed mutex it does not hold: nothing, as Direct3D drops it. */
-static bool held(const sb_surface *s) { return s && s->km == 1; }
+/* Surfaces shared as Mesa's are, without a keyed mutex (mg_gl_standin_set_mesa_sharing). */
+static volatile bool g_mesa_sharing;
+
+/* What this OpenGL ES does with a surface whose keyed mutex it does not hold: nothing, as Direct3D drops it. (Mesa's have none.) */
+static bool held(const sb_surface *s) { return s && (g_mesa_sharing || s->km == 1); }
 
 /* A texture's pixels, R, G, B, A, rows in the order given (bottom first, as OpenGL has it); shared by the EGL images of it. */
 typedef struct sb_store {
@@ -211,6 +214,8 @@ static MG_GLAPI unsigned e_QuerySurfacePointer(void *d, void *surface, int attri
 {
     (void)d;
     if (!surface || (attribute != 0x3200 && attribute != 0x33A2) || !value) return 0;
+    /* (Mesa's pbuffers are shared without one.) */
+    if (attribute == 0x33A2 && g_mesa_sharing) return 0;
     *value = attribute == 0x3200 ? surface : (void *)&((sb_surface *)surface)->km;
     return 1;
 }
@@ -1744,8 +1749,11 @@ void mg_gl_standin_reset(bool bgra, bool es1)
     g_last_warp = false;
     g_refuse = 0;
     S.copies_fail = S.share_groups = false;
+    g_mesa_sharing = false;
     mg_lock_release(&g_lock);
 }
+
+void mg_gl_standin_set_mesa_sharing(bool on) { g_mesa_sharing = on; }
 
 void mg_gl_standin_set_angle_images(bool copies_fail, bool share_groups)
 {
