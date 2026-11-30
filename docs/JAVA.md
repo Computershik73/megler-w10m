@@ -7417,6 +7417,16 @@ fonts, the graphics driver's, the locale tables). X's log on 0.1.0.758 had 467
 MB of views at its end and could say only that 294 MB of them were its DEX
 files', those of X itself and of the Google Play services it hosts.
 
+**The threads, by their names.** And a line "java: threads by name" counts the
+threads by name, each run of digits in a name made `#` ("pool-#-thread-#"): the
+runtime's by their `java.lang.Thread`'s names (`mg_dvm_thread_names`), and the
+app's native threads by the names native code gave them (`pthread_setname_np`,
+`prctl`), with how many have none; one that native code attached to the runtime
+is among both. Each thread holds a stack of addresses, 1 MB for most, and World of
+Tanks Blitz ended on 0.1.0.843 with 211 threads the core started and 161 of the
+runtime's, its own, Chromium's (the WebView of its ads) and Google Play services'
+in its process together, and nothing said how many were whose.
+
 **Memory running short is told as Android tells it** (`drivers/mg_java.c`,
 `memory_look`; `megler.AppRunner.memoryShort`). Android's ActivityManager tells
 a process whose memory runs low `onTrimMemory` -- `TRIM_MEMORY_RUNNING_MODERATE`
@@ -7519,8 +7529,8 @@ crossed the mark is counted for the library that asked (as the no-room line name
 it) and for its size's class, the segment heap's ways of keeping it -- to 16 KB,
 to 128 KB, to 508 KB in a segment's pages, and larger ones each mapped alone. The
 memory lines say it when 8 MB or more was made since the last ("java: memory: the
-app's malloc: 163 MB made since the last line (sampled every 256 KB); by who asked:
-libfoo.so through libc++_shared.so 71%, ...; by size: to 16 KB 12%, ..."), and
+app's malloc: N MB made since the last line (sampled every 256 KB); by who asked:
+libfoo.so through libc++_shared.so P%, ...; by size: to 16 KB P%, ..."), and
 `mg_tests` checks it (`test_malloc_made`). Chromium's WebView never calls malloc
 (`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
 in mappings of its own), so its memory is among the app's mappings, not here.

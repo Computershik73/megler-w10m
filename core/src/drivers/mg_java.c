@@ -2342,6 +2342,83 @@ static void meter_advance(const meter_sum *now)
 static double per_frame_ms(u64 ns, u32 frames) { return frames ? (double)ns / 1e6 / frames : 0; }
 
 /*
+ * The threads by their names, with the numbers in them made '#' ("pool-#-thread-#"), how many of each: the runtime's by
+ * their java.lang.Thread's, and the app's native threads by theirs (pthread_setname_np, prctl), those native code gave
+ * one. World of Tanks Blitz had 211 threads the core started and the runtime 161 when it ended on 0.1.0.843, a stack of
+ * addresses each, and nothing said whose: its own, Chromium's (the WebView of its ads), Google Play services' in its
+ * process (their modules' boot work: the flag gms-no-boot).
+ */
+#define NAME_GROUPS 96
+typedef struct name_groups {
+    struct { char name[28]; u32 count; } g[NAME_GROUPS];
+    u32 n, all, unnamed, more;
+} name_groups;
+
+static void name_counted(name_groups *k, const char *name)
+{
+    char key[28];
+    size_t i = 0, j;
+    if (!name[0]) {
+        k->unnamed++;
+        return;
+    }
+    k->all++;
+    /* (Quoted as the runtime says a name: the quotes left out; each run of digits one '#'.) */
+    if (*name == '"') name++;
+    for (; *name && *name != '"' && i + 1 < sizeof(key); name++) {
+        if (*name >= '0' && *name <= '9') {
+            if (i && key[i - 1] == '#') continue;
+            key[i++] = '#';
+        } else {
+            key[i++] = *name;
+        }
+    }
+    key[i] = 0;
+    for (j = 0; j < k->n && strcmp(k->g[j].name, key); j++) {}
+    if (j == k->n) {
+        if (k->n == NAME_GROUPS) {
+            k->more++;
+            return;
+        }
+        memcpy(k->g[j].name, key, i + 1);
+        k->g[j].count = 0;
+        k->n++;
+    }
+    k->g[j].count++;
+}
+
+static void runtime_named(const char *name, bool attached, void *user)
+{
+    (void)attached;
+    name_counted((name_groups *)user, name);
+}
+
+static void native_named(mg_gthread *t, void *user)
+{
+    char name[sizeof(t->name)];
+    /* (Copied whole first: its own thread may name it again meanwhile.) */
+    memcpy(name, t->name, sizeof(name));
+    name[sizeof(name) - 1] = 0;
+    name_counted((name_groups *)user, name);
+}
+
+/* The groups with the most threads, the most first, up to `most`: "30 pool-#-thread-#, 12 GoogleApiHandler". */
+static void name_groups_said(name_groups *k, int most, char *out, size_t cap)
+{
+    size_t at = 0;
+    int i;
+    out[0] = 0;
+    for (i = 0; i < most && at + 40 < cap; i++) {
+        u32 j, best = k->n;
+        for (j = 0; j < k->n; j++)
+            if (k->g[j].count && (best == k->n || k->g[j].count > k->g[best].count)) best = j;
+        if (best == k->n) break;
+        at += (size_t)snprintf(out + at, cap - at, "%s%u %s", i ? ", " : "", (unsigned)k->g[best].count, k->g[best].name);
+        k->g[best].count = 0;
+    }
+}
+
+/*
  * Whose a private allocation of the process is, as the core knows it (mg_host_address_census, "addresses by kind"): the Java
  * heap's arenas; an app's mapping by the library that made it, Go's runtime among them (mg_mmap_whose); a native library's
  * image; the runtime's frame stacks; the threads' stacks for system calls; or NULL, not known. A library's image is named
@@ -2537,6 +2614,21 @@ static void meter_census(void)
                     (unsigned)(c_peak >> 10), (unsigned)(s.meta_bytes >> 20), (unsigned)(s.meta_classes >> 20), (unsigned)(s.meta_methods >> 20),
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
                     (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
+            {
+                /* And the threads by name (name_counted): the runtime's, and the native ones native code named. */
+                static name_groups java, native;
+                char java_said[600], native_said[600];
+                memset(&java, 0, sizeof(java));
+                memset(&native, 0, sizeof(native));
+                mg_dvm_thread_names(runtime_named, &java);
+                mg_gthreads_each(native_named, &native);
+                name_groups_said(&java, 14, java_said, sizeof(java_said));
+                name_groups_said(&native, 14, native_said, sizeof(native_said));
+                mg_info("java: threads by name: the runtime's %u: %s; the app's native threads native code named %u (%u not named; those "
+                        "native code attached to the runtime are among both): %s",
+                        (unsigned)(java.all + java.unnamed), java_said[0] ? java_said : "none", (unsigned)native.all, (unsigned)native.unnamed,
+                        native_said[0] ? native_said : "none");
+            }
             {
                 /*
                  * And the views, by whose they are, where the core can tell: X's 758 log had 467 MB of views at its end and
