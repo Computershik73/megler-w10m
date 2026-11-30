@@ -1782,6 +1782,127 @@ static void test_etc1_textures(void)
     mg_gl_standin_reset(true, false);
 }
 
+/* The core's log while test_trace_textures listens: its "textures: trace:" lines, kept (at most eight). */
+static char t_trace_lines[8][400];
+static int t_trace_count;
+
+static void listen_trace(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "textures: trace: ") && t_trace_count < 8) mg_strlcpy(t_trace_lines[t_trace_count++], line, sizeof(t_trace_lines[0]));
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
+/* The first kept trace line with `what` in it, or NULL. */
+static const char *trace_line(const char *what)
+{
+    int i;
+    for (i = 0; i < t_trace_count; i++)
+        if (strstr(t_trace_lines[i], what)) return t_trace_lines[i];
+    return NULL;
+}
+
+/*
+ * The flag trace-textures (mg_gltex.c), through the functions a guest is given on the stand-in: a line for an RGBA4444
+ * texture's first level (internal, format, type, size: as the app asked), one for an ASTC level (decoded here, given
+ * as RGBA8 on the stand-in, which has no DXT), one for its attachment to a framebuffer; and none with the flag away.
+ */
+static void test_trace_textures(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    image_fn image = (image_fn)mg_egl_resolve("glTexImage2D");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    del_fn del_fbos = (del_fn)mg_egl_resolve("glDeleteFramebuffers");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    const char *data = megler_data_dir(), *line;
+    char flags[600], flag[600], want[120];
+    u8 texels[4 * 4 * 2], block[16];
+    u32 tex[2] = { 0, 0 }, fbo = 0;
+    void *d, *ctx;
+    int major = 0, minor = 0, i;
+    FILE *f;
+    say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes");
+    CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && image && compressed && gen_fbos && del_fbos && bind_fbo &&
+          fbo_texture);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !gen || !del || !bind || !image || !compressed || !gen_fbos || !del_fbos ||
+        !bind_fbo || !fbo_texture)
+        return;
+    if (!data || !*data) {
+        say("  (no data folder for the flag: not tried)");
+        return;
+    }
+    for (i = 0; i < (int)sizeof(texels); i++) texels[i] = (u8)(i * 29);
+    astc_one_colour(block, 10, 20, 30, 255);
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx) return;
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/trace-textures", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_gltex_trace_flag_again();
+    t_trace_count = 0;
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    mg_log_set_sink(listen_trace, NULL);
+    gen(2, tex);
+    bind(0x0DE1, tex[0]);
+    image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x8033, texels);
+    bind(0x0DE1, tex[1]);
+    compressed(0x0DE1, 0, 0x93B0, 4, 4, 0, 16, block);
+    gen_fbos(1, &fbo);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex[1], 0);
+    bind_fbo(0x8D40, 0);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    for (i = 0; i < t_trace_count; i++) say("  %s", t_trace_lines[i]);
+    snprintf(want, sizeof(want), "glTexImage2D #%u 2D (0xde1) level 0: internal 0x1908, format 0x1908 type 0x8033, 4x4x1: as the app asked", (unsigned)tex[0]);
+    CHECK(trace_line(want) != NULL);
+    snprintf(want, sizeof(want), "glCompressedTexImage2D #%u 2D (0xde1) level 0: internal 0x93b0", (unsigned)tex[1]);
+    line = trace_line(want);
+    CHECK(line && strstr(line, "ASTC decoded here, given as RGBA8"));
+    snprintf(want, sizeof(want), "glFramebufferTexture2D attachment 0x8ce0: #%u 2D level 0 layer 0", (unsigned)tex[1]);
+    CHECK(trace_line(want) != NULL);
+    CHECK_HEX(t_trace_count, 3);
+    /* The flag away: nothing said. */
+    mg_path_remove(flag, NULL);
+    mg_gltex_trace_flag_again();
+    t_trace_count = 0;
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    mg_log_set_sink(listen_trace, NULL);
+    bind(0x0DE1, tex[0]);
+    image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x8033, texels);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    CHECK_HEX(t_trace_count, 0);
+    del_fbos(1, &fbo);
+    del(2, tex);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+}
+
 /*
  * The WebView's display (mg_egl.c, webview_display): Chromium's code is given a display of its own, so that its GPU thread
  * and an app's drawing threads never have contexts of one ANGLE display current at once. Asked for by the library a call
@@ -3191,6 +3312,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_texture_formats();
     test_astc_textures();
     test_etc1_textures();
+    test_trace_textures();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();

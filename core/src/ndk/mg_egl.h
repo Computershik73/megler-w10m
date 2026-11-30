@@ -152,6 +152,12 @@ bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb);
    renderbuffers, of every share group of the app's contexts, in MB; false where ANGLE cannot say or there is no context. */
 bool mg_egl_objects_memory(u32 *mb);
 void mg_egl_probe(void (*line)(const char *fmt, ...));
+/*
+ * With an OpenGL ES 3 context current: 16-bit textures (RGBA4444, RGB565, RGBA5551) and a shadow map's depth array
+ * (sampler2DArrayShadow) drawn and read back, a line for each to `say`, "right" or "WRONG"; the number wrong, -1 where
+ * nothing could be drawn. The probe runs it (gles-sample-*, gles-shadow-array-*).
+ */
+int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
 
 /*
  * A picture for an "external" texture of the app's (a SurfaceTexture's): on
@@ -228,6 +234,8 @@ void mg_gltex_forget_host(void);
 /* RGBA8 pixels (rows `stride` bytes apart) to DXT5 blocks; a width or height that is not a multiple of four is padded with its edge. */
 /* For the tests: the process taken to be short of addresses (1) or not (0) whatever the host says; -1, as the host says. */
 void mg_gltex_short_of_addresses(int forced);
+/* The flag trace-textures read again at the next texture made (the tests, which set it and take it away). */
+void mg_gltex_trace_flag_again(void);
 size_t mg_gltex_dxt5_size(u32 w, u32 h);
 void mg_gltex_dxt5(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out);
 /* An RGBA8 ETC2 EAC block (sixteen bytes) decoded into sixteen pixels, rows of four, top first; and `blocks` of them packed again as as many DXT5 blocks. */
