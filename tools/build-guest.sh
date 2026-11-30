@@ -32,6 +32,9 @@
 #   libt_svc.so, libt_svc_diag.so, libt_svc_arm.so
 #                      armeabi-v7a: direct ARM EABI system calls (t_svc.c), Thumb and ARM; arm64-v8a: libt_svc.so and
 #                      libt_svc_diag.so, svc 0 led out to the core, and left traps by the flag trap-svc
+#   libt_x18.so, libt_x18_plain.so
+#                      arm64-v8a only: code that uses x18 as a register of its own (t_x18.c), in every form; the tests
+#                      load the first with x18 made virtual (arm64/mg_x18_arm64.c), the second without, as the reference
 #   libt_aaudio.so     AAudio looked up by name
 #   libt_text.so       code and read-only data of many pages, shared by its copies in two scopes and filled as they are
 #                      touched (t_text.c): 96 functions a page each, 128 KB of read-only data, patched sites far into it
@@ -137,6 +140,10 @@ elif [ "$ABI" = arm64-v8a ]; then
   # ARM64's svc 0 led out to the core through pieces of island (arm64/mg_patch_arm64.c), and the flag trap-svc's traps.
   "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both   -Wl,-soname,libt_svc.so -o "$(w "$OUT/libt_svc.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
   "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both   -Wl,-soname,libt_svc_diag.so -o "$(w "$OUT/libt_svc_diag.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
+  # Code that uses x18 as a register (arm64/mg_x18_arm64.c, the virtual x18): one copy loaded with it made, one without.
+  for name in t_x18 t_x18_plain; do
+    "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both -Wl,-soname,lib$name.so -o "$(w "$OUT/lib$name.so")" "$(w "$SRC/t_x18.c")" "${SYS[@]}"
+  done
 fi
 # AAudio looked up by name, as an app that decodes its own sound does (core/src/ndk/mg_aaudio.c).
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_aaudio.so -o "$(w "$OUT/libt_aaudio.so")" "$(w "$SRC/t_aaudio.c")" "${SYS[@]}"

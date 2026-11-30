@@ -9310,6 +9310,366 @@ out:
     free(path);
 }
 
+/* ARM64 under qemu (the POSIX host): x18 clobbered at a timer's signal, as Windows' interrupts put the TEB there. */
+#define X18_CLOBBER (MG_ARCH_ARM64 && !MG_HOST_WINDOWS)
+#if X18_CLOBBER
+#include <signal.h>
+#include <sys/time.h>
+static volatile u32 g_x18_clobbers;
+
+static void on_x18_clobber(int sig, siginfo_t *si, void *ctx)
+{
+    (void)sig;
+    (void)si;
+    ((ucontext_t *)ctx)->uc_mcontext.regs[18] = 0x5E1F000000000000ull | g_x18_clobbers++;
+}
+#endif
+
+unsigned mg_tests_x18_clobber(unsigned us)
+{
+#if X18_CLOBBER
+    static bool set;
+    struct itimerval it;
+    if (!set) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = on_x18_clobber;
+        sa.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGPROF, &sa, NULL);
+        set = true;
+    }
+    memset(&it, 0, sizeof(it));
+    it.it_interval.tv_usec = it.it_value.tv_usec = (long)us;
+    setitimer(ITIMER_PROF, &it, NULL);
+    return g_x18_clobbers;
+#else
+    (void)us;
+    return 0;
+#endif
+}
+
+#if MG_ARCH_ARM64
+/*
+ * x18 made virtual (arm64/mg_x18_arm64.c): code that uses x18 as a register of its own, every instruction of it that names
+ * x18 rewritten as the library is loaded, so that the real x18 -- Windows' TEB -- is never touched. core/tests/guest/t_x18.c
+ * says what each function of libt_x18.so does. Here the POSIX host gives x18 junk behind the code's back at a timer's
+ * signal (mg_tests_x18_clobber), as Windows puts the TEB there at every interrupt, and the rewritten copy must give what the
+ * same code gives untouched: t_x18_forms's every word as g_x18_forms_want has it (the plain copy, libt_x18_plain.so loaded
+ * without the rewriting, gives them run untouched here, and is never run on Windows), every register of t_x18_allregs
+ * kept, the jump table's targets, the traps of br and ret x18, blr x18, a branch into the middle, the exclusive
+ * sequences from four threads at once (and no store between the exclusive load and store in their island), a signal's
+ * handler that writes x18 inside a call, and the core called from rewritten code finding x18 as it was (the TEB on
+ * Windows). And the plain copy, clobbered, goes wrong: the clobbering reaches the code. The cost: FMOD's walk through a
+ * table with x18 its pointer, timed both ways.
+ */
+
+/* The real x18, as the core finds it when rewritten code calls it. */
+static u64 core_x18(void)
+{
+    u64 v;
+    __asm__ volatile("mov %0, x18" : "=r"(v));
+    return v;
+}
+
+/*
+ * t_x18_forms's out[0..127] as the plain copy gives them, run untouched under qemu-aarch64 (0x5a5a... the words it leaves
+ * as they were): what the rewritten copy must give anywhere, Windows among them, where the plain one is never run.
+ */
+static const u64 g_x18_forms_want[128] = {
+    0x0000000056781234ull, 0x0000000056785682ull, 0x000000000008ee93ull, 0x0000000000000005ull,
+    0xffffffffffffeeefull, 0x5555555555552d9cull, 0x0000000007f1b3c3ull, 0xffffffffffff11acull,
+    0xc000000000000022ull, 0x0000000000000119ull, 0x0000000000000031ull, 0x000000000000003aull,
+    0x0000000000000218ull, 0x0000000000001111ull, 0x0000000000001111ull, 0x5a5a5a5a5a5a5a5aull,
+    0x0000000000001111ull, 0xfffffffffffffff9ull, 0x0000000000000011ull, 0x0000000000001111ull,
+    0x000011115a5a5a5aull, 0x0000000056785682ull, 0x0000000000000005ull, 0x000000000008ee93ull,
+    0x5a5a5affffffffffull, 0xffffffffffffffffull, 0x0000000000005151ull, 0x0000000000005151ull,
+    0x0000000000001111ull, 0x0000000000000020ull, 0x0000000000001111ull, 0x0000000000000001ull,
+    0x000000000000c4c4ull, 0x0000000000000028ull, 0x000000000000c4c4ull, 0x000000000000000eull,
+    0x0000000000000000ull, 0x0000000000000000ull, 0x0123456789abcdefull, 0x0000000089abcdefull,
+    0xffffffff89abcdefull, 0x0000000000000001ull, 0x0000000000000001ull, 0x0000000060000000ull,
+    0x0000000000000000ull, 0x0000000000000000ull, 0x4000000000000000ull, 0x0000000000000077ull,
+    0x0000000000004242ull, 0xfffffffffffffff4ull, 0x0000000000000077ull, 0x0000000000000000ull,
+    0x0000000000000005ull, 0x0000000000000008ull, 0x0000000000000028ull, 0x000000000000000dull,
+    0x0000000000000028ull, 0x0000000000000001ull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0xfffffffffffffff9ull, 0x0000000000001111ull, 0x5a5a5a5a5a5a5a5aull, 0x0000000000001111ull,
+    0xfffffffffffffff9ull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x0000000000000001ull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+};
+
+static u64 x18_spin_want(u64 n)
+{
+    u64 x = 0;
+    for (; n; n--) x = (x + 3) ^ n;
+    return x;
+}
+
+static u64 x18_mark(int n) { return (u64)(0xA500 + n) << 48 | (u64)(0x0101 * n) << 8 | (u64)n; }
+
+/* What t_x18_allregs leaves in io[18], from the marks. */
+static u64 x18_allregs_want(const u64 *r)
+{
+    u64 x = r[0];
+    x += r[1];
+    x ^= r[2];
+    x += r[3] << 1;
+    x ^= r[4] >> 3;
+    x += r[5];
+    x -= r[6];
+    x ^= r[7];
+    x += r[8];
+    x = x * r[9] + r[10];
+    x ^= r[11];
+    x += r[12];
+    x |= r[13] << 2;
+    x += r[14];
+    x ^= r[15];
+    x += r[16];
+    x -= r[17];
+    x += r[19];
+    x ^= r[20];
+    x += r[21];
+    x ^= r[22];
+    x += r[23];
+    x ^= r[24];
+    x += r[25];
+    x ^= r[26];
+    x += r[27];
+    x ^= r[28];
+    x += r[29];
+    x ^= r[30];
+    x = x >> 13 | x << 51;
+    return x == r[5] ? r[6] : x;
+}
+
+/* t_x18_allregs through `lib`: 0, or 100 + the register not kept, 200 for x18's result. */
+static long x18_allregs(mg_lib *lib)
+{
+    u64 io[31];
+    int n;
+    for (n = 0; n < 31; n++) io[n] = n == 18 ? 0 : x18_mark(n);
+    FN(lib, void (*)(u64 *), "t_x18_allregs")(io);
+    for (n = 0; n < 31; n++) {
+        if (n == 18) continue;
+        if (io[n] != x18_mark(n)) return 100 + n;
+    }
+    {
+        u64 marks[31];
+        for (n = 0; n < 31; n++) marks[n] = x18_mark(n);
+        if (io[18] != x18_allregs_want(marks)) return 200;
+    }
+    return 0;
+}
+
+/* t_x18_forms through `lib` into out: 0, or 1 + the first word that is not as want says. */
+static int x18_forms(mg_lib *lib, u64 *out, const u64 *want)
+{
+    int n;
+    memset(out, 0x5A, 128 * sizeof(u64));
+    FN(lib, void (*)(u64 *), "t_x18_forms")(out);
+    if (!want) return 0;
+    for (n = 0; n < 128; n++)
+        if (out[n] != want[n]) return 1 + n;
+    return 0;
+}
+
+typedef struct x18_racer {
+    mg_lib *lib;
+    long *counter;
+    long n;
+} x18_racer;
+
+static MG_HOSTCB void x18_atomic_racer(void *arg)
+{
+    x18_racer *r = (x18_racer *)arg;
+    mg_tls_thread_pointer();                    /* (the thread's block, where its virtual x18 is: every guest thread has one) */
+    FN(r->lib, void (*)(long *, long), "t_x18_atomic_add")(r->counter, r->n);
+    mg_tls_thread_exit();
+}
+
+/* Whether `w` writes memory (a store, a store-exclusive's or an atomic's), for the island of an exclusive sequence. */
+static bool x18_is_store(u32 w)
+{
+    if ((w & 0x0A000000u) != 0x08000000u) return false;                       /* not a load or store */
+    if ((w & 0x3F000000u) == 0x08000000u) return !((w >> 22) & 1u);           /* exclusive and ordered: L clear */
+    if ((w & 0x38000000u) == 0x28000000u) return !((w >> 22) & 1u);           /* pairs */
+    if ((w & 0x38000000u) == 0x38000000u) {
+        if (((w >> 21) & 1u) && !((w >> 24) & 1u) && ((w >> 10) & 3u) == 0) return true;   /* atomics */
+        return ((w >> 22) & 3u) == 0;                                         /* opc 00: a store */
+    }
+    if ((w & 0x3B000000u) == 0x18000000u) return false;                       /* a literal */
+    return !((w >> 22) & 1u);                                                 /* vector structures: L clear */
+}
+
+/* The island of the exclusive sequence whose head (its branch now) is at `head`: the words from its ldaxr to its stlxr hold no store. */
+static bool x18_seq_clean(const u8 *head)
+{
+    u32 b = mg_rd32(head), w;
+    const u8 *p;
+    int i, k = -1;
+    if ((b & 0xFC000000u) != 0x14000000u) return false;
+    p = head + (i64)((i32)(b << 6) >> 6) * 4;
+    for (i = 0; i < 64; i++) {
+        w = mg_rd32(p + 4 * i);
+        if ((w & 0x3FC00000u) == 0x08400000u) k = i;                          /* the exclusive load */
+        else if (k >= 0 && (w & 0x3FC00000u) == 0x08000000u) return true;     /* the exclusive store */
+        else if (k >= 0 && x18_is_store(w)) return false;
+    }
+    return false;
+}
+
+static void test_virtual_x18(void)
+{
+    mg_lib *vx, *plain = NULL;
+    mg_ld_stats st;
+    u64 out[128], want[128];
+    int i;
+    say("guest library: x18 made virtual -- code that uses it as a register rewritten to a word of the thread's block");
+    mg_patch_set_virtual_x18(1);
+    vx = mg_ld_load("libt_x18.so");
+    mg_patch_set_virtual_x18(-1);
+    CHECK(vx && mg_ld_init(vx));
+    if (!vx) return;
+    mg_ld_get_stats(vx, &st);
+    say("  %u instructions rewritten (%u only read x18), %u exclusive sequences, %u jump tables, %u traps, %u leading runs of "
+        "neighbours in one piece, %u left, %u in doubt, %u bytes of island", st.x18_rewritten, st.x18_reads, st.x18_seqs, st.x18_tables,
+        st.x18_traps, st.x18_runs, st.x18_left, st.x18_doubt, st.x18_island);
+    CHECK_INT(st.x18_rewritten, 215);
+    CHECK_INT(st.x18_rewritten - st.x18_reads, 119);
+    CHECK_INT(st.x18_seqs, 2);
+    CHECK_INT(st.x18_tables, 1);
+    CHECK_INT(st.x18_traps, 2);
+    CHECK(st.x18_runs > 100);
+    CHECK_INT(st.x18_left, 0);
+    CHECK_INT(st.x18_doubt, 0);
+    CHECK(x18_seq_clean((const u8 *)SYM(vx, "t_x18_atomic_add") + 4));
+    CHECK(x18_seq_clean((const u8 *)SYM(vx, "t_x18_cas")));
+#if !MG_HOST_WINDOWS
+    mg_patch_set_virtual_x18(0);
+    plain = mg_ld_load("libt_x18_plain.so");
+    mg_patch_set_virtual_x18(-1);
+    CHECK(plain && mg_ld_init(plain));
+    if (plain) {
+        mg_ld_get_stats(plain, &st);
+        CHECK_INT(st.x18_rewritten, 0);
+        /* The reference, untouched: the plain copy gives the table's words (what the processor itself makes of the code). */
+        CHECK_INT(x18_forms(plain, out, g_x18_forms_want), 0);
+        CHECK_INT(x18_allregs(plain), 0);
+    }
+#endif
+    memcpy(want, g_x18_forms_want, sizeof(want));
+    /* Untouched, the rewritten copy as the plain one. */
+    CHECK_INT(x18_forms(vx, out, want), 0);
+    CHECK_INT(x18_allregs(vx), 0);
+    for (i = -1; i < 6; i++) CHECK_INT(FN(vx, long (*)(long), "t_x18_switch")(i), i >= 0 && i <= 4 ? 100 + i : -1);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_jump")(0), 7);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_jump")(1), 8);
+    CHECK_INT(FN(vx, long (*)(void *, long), "t_x18_call")(SYM(vx, "t_x18_twice"), 21), 42);
+    CHECK_INT(FN(vx, long (*)(void *, long), "t_x18_tail")(SYM(vx, "t_x18_twice"), 33), 66);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_middle")(0), 101);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_middle")(1), 111);
+    CHECK_INT(FN(vx, long (*)(void), "t_x18_signal")(), 0);
+    {
+        /* The core called by blr x18 finds x18 as it was: Windows' TEB there, the host's own value here. */
+        u64 before = core_x18();
+        CHECK(FN(vx, u64 (*)(void *, long), "t_x18_call")((void *)core_x18, 0) == before);
+        CHECK(core_x18() == before);
+    }
+    {
+        long counter = 5, seen;
+        CHECK_INT(FN(vx, long (*)(long *, long, long), "t_x18_cas")(&counter, 5, 9), 1);
+        CHECK_INT(counter, 9);
+        seen = FN(vx, long (*)(long *, long, long), "t_x18_cas")(&counter, 5, 11);
+        CHECK_INT(seen, 9);
+        CHECK_INT(counter, 9);
+    }
+    CHECK(FN(vx, u64 (*)(u64), "t_x18_spin")(100000) == x18_spin_want(100000));
+    {
+        /*
+         * Clobbered: every 100 us of the process's time, x18 given junk wherever the thread is (on Windows the kernel puts
+         * the TEB there at every interrupt by itself: the same checks).
+         */
+        unsigned c0 = mg_tests_x18_clobber(100), c1, c2, c3;
+        u64 spun;
+        int bad = 0, k;
+        mg_thread *t[4];
+        x18_racer racer[4];
+        long counter = 0;
+        for (k = 0; k < 40; k++) {
+            if (x18_forms(vx, out, want)) bad++;
+            if (x18_allregs(vx)) bad++;
+            if (FN(vx, long (*)(long), "t_x18_switch")(k % 5) != 100 + k % 5) bad++;
+            if (FN(vx, long (*)(long), "t_x18_jump")(k & 1) != 7 + (k & 1)) bad++;
+            if (FN(vx, long (*)(void *, long), "t_x18_call")(SYM(vx, "t_x18_twice"), k) != 2 * k) bad++;
+            if (FN(vx, long (*)(long), "t_x18_middle")(k & 1) != ((k & 1) ? 111 : 101)) bad++;
+            if (FN(vx, long (*)(void), "t_x18_signal")()) bad++;
+        }
+        spun = FN(vx, u64 (*)(u64), "t_x18_spin")(30000000);
+        c1 = mg_tests_x18_clobber(100);
+        for (k = 0; k < 4; k++) {
+            racer[k].lib = vx;
+            racer[k].counter = &counter;
+            racer[k].n = 20000;
+            t[k] = mg_thread_start(x18_atomic_racer, &racer[k], 256u * 1024u, "x18-racer");
+        }
+        for (k = 0; k < 4; k++)
+            if (t[k]) mg_thread_join(t[k]);
+        c2 = mg_tests_x18_clobber(100);
+        say("  rewritten, x18 clobbered %u times: %d of 280 calls wrong; the spin %s; four threads' exclusive adds came to %ld (%u "
+            "clobbers among them)", c1 - c0, bad, spun == x18_spin_want(30000000) ? "right" : "WRONG", counter, c2 - c1);
+        CHECK_INT(bad, 0);
+        CHECK(!X18_CLOBBER || c1 - c0 > 0);
+        CHECK(spun == x18_spin_want(30000000));
+        CHECK_INT(counter, 80000);
+        /* The plain copy, clobbered, goes wrong: the clobbering reaches code that keeps x18 live. */
+        if (plain) {
+            c2 = mg_tests_x18_clobber(100);
+            spun = FN(plain, u64 (*)(u64), "t_x18_spin")(30000000);
+            c3 = mg_tests_x18_clobber(0);
+            say("  not rewritten, x18 clobbered %u times: the spin %s", c3 - c2, spun == x18_spin_want(30000000) ? "right" : "wrong, as it must be");
+            /* (A clobber or two may fall outside the loop; three cannot all.) */
+            CHECK(c3 - c2 < 3 || spun != x18_spin_want(30000000));
+        } else {
+            mg_tests_x18_clobber(0);
+        }
+    }
+    {
+        /* The cost: FMOD's walk through 64 entries of 0x38 bytes with x18 its pointer, 20000 times, rewritten and not. */
+        static u8 table[64 * 0x38];
+        u64 t0, t1, t2, a, b = 0;
+        for (i = 0; i < (int)sizeof(table); i++) table[i] = (u8)(i * 7);
+        t0 = mg_time_monotonic_ns();
+        a = FN(vx, u64 (*)(const u8 *, long, long), "t_x18_walk")(table, 64, 20000);
+        t1 = mg_time_monotonic_ns();
+#if !MG_HOST_WINDOWS
+        if (plain) b = FN(plain, u64 (*)(const u8 *, long, long), "t_x18_walk")(table, 64, 20000);
+        t2 = mg_time_monotonic_ns();
+        CHECK(!plain || a == b);
+        say("  FMOD's walk, 1.28 million entries: %llu ms rewritten, %llu ms not", (unsigned long long)((t1 - t0) / 1000000ull),
+            (unsigned long long)((t2 - t1) / 1000000ull));
+#else
+        (void)t2;
+        (void)b;
+        say("  FMOD's walk, 1.28 million entries: %llu ms rewritten (%llx)", (unsigned long long)((t1 - t0) / 1000000ull), (unsigned long long)a);
+#endif
+    }
+}
+#endif
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -9611,6 +9971,9 @@ static void test_guest(const char *libdir, const char *scratch)
     test_go_far();
 #endif
     test_go_reserve();
+#if MG_ARCH_ARM64
+    test_virtual_x18();
+#endif
 }
 
 #if MG_ARCH_ARM32
