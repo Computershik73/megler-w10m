@@ -6280,6 +6280,33 @@ static MG_HOSTCB void malloc_leaver_main(void *arg)
     mg_g_malloc_caches(&lv->caches, &lv->cached);
 }
 
+/*
+ * Who made the app's malloc's blocks, and of what sizes (mg_libc_mem.c, made_marked), as the memory lines say it: nothing
+ * said under the least asked for, and nothing counted afresh then; 4 MB in blocks of 64 KB said as made, all of them to
+ * 128 KB, and counted afresh after.
+ */
+static void test_malloc_made(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    void *p[64];
+    char out[800];
+    int i;
+    if (!m || !f) return;
+    mg_g_malloc_made(out, sizeof(out), 0);
+    for (i = 0; i < 64; i++) p[i] = m(65536);
+    CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)64 << 20));
+    for (i = 0; i < 64; i++) f(p[i]);
+    CHECK(mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
+    say("the app's malloc: %s", out);
+    {
+        unsigned made_mb = 0;
+        /* (4 MB and the thread's last quarter of a megabyte; another thread's blocks meanwhile would be more.) */
+        CHECK(sscanf(out, "%u MB made since the last line (sampled every 256 KB)", &made_mb) == 1 && made_mb >= 4 && strstr(out, "by size: to 128 KB"));
+    }
+    CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
+}
+
 static void test_malloc_threads(void)
 {
     malloc_fns fn;
@@ -11704,6 +11731,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_network();
     test_libc_odds();
     test_malloc_threads();
+    test_malloc_made();
     test_appx_manifest();
     test_appx_pri();
     test_arsc(libdir);

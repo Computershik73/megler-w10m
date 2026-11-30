@@ -2476,6 +2476,11 @@ static void meter_census(void)
         char libs[600];
         if (mg_ld_text_describe(libs, sizeof(libs))) mg_info("java: memory: libraries' code: %s", libs);
     }
+    /* And who made the app's malloc's blocks since the last line, and of what sizes, when that was 8 MB or more (mg_libc_mem.c, made_marked). */
+    if (process) {
+        char made[800];
+        if (mg_g_malloc_made(made, sizeof(made), (u64)8 << 20)) mg_info("java: memory: the app's malloc: %s", made);
+    }
     /* And under the flag address-map, the whole map once a minute (host/mg_host_win32.c, mg_host_address_map). */
     {
         static int flagged = -1;

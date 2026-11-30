@@ -683,6 +683,115 @@ static void *plain_block(size_t n, bool zero, mg_addr caller)
     return raw + G_ALIGN;
 }
 
+/*
+ * Who makes the app's malloc's blocks, and of what sizes: whenever a thread has asked for another MADE_SAMPLE bytes, the
+ * block that crossed the mark is counted, once for each mark it crossed, for the library that asked (asker) and for its
+ * size's class -- the segment heap's ways: its low-fragmentation heap to 16 KB, its blocks of variable size to 128 KB, its
+ * pages in a segment to 508 KB, larger ones mapped each alone. The memory lines say it (mg_g_malloc_made), and start
+ * again. World of Tanks Blitz's malloc grew from 107 MB to 270 MB in ten seconds on 0.1.0.843, after the WebView of its
+ * ads came (whose Chromium allocates in its own mappings and never calls malloc), and nothing said whose. What is made,
+ * not what is kept: blocks freed meanwhile count too.
+ */
+#define MADE_SAMPLE ((u32)256 * 1024)
+#define MADE_LIBS 24
+static MG_THREAD_LOCAL u32 t_made;     /* bytes asked for since the thread's last mark */
+static struct {
+    const mg_lib *lib, *via;            /* via: C++'s runtime it was asked for through, or NULL */
+    u32 marks;
+} g_made[MADE_LIBS];
+static u32 g_made_platform, g_made_more, g_made_size[5];
+static mg_lock g_made_lock = MG_LOCK_INIT;
+
+static MG_NOINLINE void made_marked(size_t n, mg_addr caller)
+{
+    const u32 marks = t_made / MADE_SAMPLE;
+    const mg_lib *via, *lib;
+    int i;
+    t_made %= MADE_SAMPLE;
+    lib = asker(caller, &via, stack_top());
+    mg_lock_acquire(&g_made_lock);
+    g_made_size[n <= 16384 ? 0 : n <= 131072 ? 1 : n <= 520192 ? 2 : n <= ((size_t)4 << 20) ? 3 : 4] += marks;
+    if (!lib && !via) {
+        g_made_platform += marks;
+    } else {
+        for (i = 0; i < MADE_LIBS && g_made[i].marks && (g_made[i].lib != lib || g_made[i].via != via); i++) {}
+        if (i == MADE_LIBS) {
+            g_made_more += marks;
+        } else {
+            g_made[i].lib = lib;
+            g_made[i].via = via;
+            g_made[i].marks += marks;
+        }
+    }
+    mg_lock_release(&g_made_lock);
+}
+
+/* `n` bytes asked for by the code at `caller`: a mark crossed is counted (made_marked). */
+static inline void made(size_t n, mg_addr caller)
+{
+    t_made += n > ((size_t)1 << 30) ? (u32)1 << 30 : (u32)n;
+    if (t_made >= MADE_SAMPLE) made_marked(n, caller);
+}
+
+bool mg_g_malloc_made(char *out, size_t cap, u64 least)
+{
+    u32 all = 0, size[5], platform, more, marks[MADE_LIBS];
+    const mg_lib *lib[MADE_LIBS], *via[MADE_LIBS];
+    static const char *const k_size[5] = { "to 16 KB", "to 128 KB", "to 508 KB", "to 4 MB", "more" };
+    size_t at;
+    int i, j, n = 0;
+    mg_lock_acquire(&g_made_lock);
+    for (i = 0; i < 5; i++) all += g_made_size[i];
+    if ((u64)all * MADE_SAMPLE < least || !all) {
+        mg_lock_release(&g_made_lock);
+        return false;
+    }
+    memcpy(size, g_made_size, sizeof(size));
+    platform = g_made_platform;
+    more = g_made_more;
+    for (i = 0; i < MADE_LIBS && g_made[i].marks; i++, n++) {
+        lib[i] = g_made[i].lib;
+        via[i] = g_made[i].via;
+        marks[i] = g_made[i].marks;
+    }
+    memset(g_made, 0, sizeof(g_made));
+    memset(g_made_size, 0, sizeof(g_made_size));
+    g_made_platform = g_made_more = 0;
+    mg_lock_release(&g_made_lock);
+    if (!cap) return true;
+    out[0] = 0;
+    at = 0;
+    /* (Each piece written while there is room; `at` stays inside `out`.) */
+#define MADE_ADD(...)                                                   \
+    do {                                                                \
+        int w_ = snprintf(out + at, cap - at, __VA_ARGS__);             \
+        if (w_ > 0) at = at + (size_t)w_ < cap ? at + (size_t)w_ : cap - 1; \
+    } while (0)
+    MADE_ADD("%u MB made since the last line (sampled every %u KB); by who asked:", (unsigned)(((u64)all * MADE_SAMPLE) >> 20),
+             (unsigned)(MADE_SAMPLE >> 10));
+    /* (The most first, to the first eight; and the rest together.) */
+    for (j = 0; j < 8; j++) {
+        int best = -1;
+        for (i = 0; i < n; i++)
+            if (marks[i] && (best < 0 || marks[i] > marks[best])) best = i;
+        if (best < 0) break;
+        if (lib[best] && via[best])
+            MADE_ADD("%s %s through %s %u%%", j ? "," : "", mg_ld_lib_name(lib[best]), mg_ld_lib_name(via[best]),
+                     (unsigned)((u64)marks[best] * 100 / all));
+        else
+            MADE_ADD("%s %s %u%%", j ? "," : "", mg_ld_lib_name(lib[best] ? lib[best] : via[best]), (unsigned)((u64)marks[best] * 100 / all));
+        marks[best] = 0;
+    }
+    for (i = 0; i < n; i++) more += marks[i];
+    if (platform) MADE_ADD("%s the platform's code %u%%", j ? "," : "", (unsigned)((u64)platform * 100 / all));
+    if (more) MADE_ADD("%s others %u%%", j || platform ? "," : "", (unsigned)((u64)more * 100 / all));
+    MADE_ADD("; by size:");
+    for (i = 0, j = 0; i < 5; i++)
+        if (size[i]) MADE_ADD("%s %s %u%%", j++ ? "," : "", k_size[i], (unsigned)((u64)size[i] * 100 / all));
+#undef MADE_ADD
+    return true;
+}
+
 void *mg_g_malloc(size_t n)
 {
     tcache *tc;
@@ -690,6 +799,7 @@ void *mg_g_malloc(size_t n)
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    made(n, (mg_addr)CALLER());
     if ((tc = thread_cache()) != NULL) {
         void *p = cache_take(tc, n);
         if (p) return p;
@@ -705,6 +815,7 @@ void *mg_g_calloc(size_t n, size_t m)
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    made((size_t)total, (mg_addr)CALLER());
     if ((tc = thread_cache()) != NULL) {
         void *p = cache_take(tc, (size_t)total);
         if (p) return memset(p, 0, USABLE((size_t)total));
@@ -740,6 +851,7 @@ static void *g_memalign(size_t align, size_t n)
 {
     if (align <= G_ALIGN) return mg_g_malloc(n);
     if (align < block_align(n)) align = block_align(n);
+    made(n, (mg_addr)CALLER());
     return aligned_block(align, n, false, (mg_addr)CALLER());
 }
 
@@ -756,6 +868,8 @@ void *mg_g_realloc(void *p, size_t n)
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    /* (What it grows by is made: made_marked.) */
+    if (n > HDR(p)->size) made(n - HDR(p)->size, (mg_addr)CALLER());
     /* The host's bytes behind it the same, and its place what its new size asks for: it stays, the host not asked. */
     if (!guarding() && host_usable(USABLE(n)) == host_usable(USABLE(HDR(p)->size)) && !((mg_addr)p & (block_align(n) - 1))) {
         counted((i32)((u32)n - HDR(p)->size));

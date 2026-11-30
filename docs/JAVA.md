@@ -7510,6 +7510,21 @@ then), and the fault's report three seconds later 556 MB reserved, 229 more, and
 freed meanwhile, their addresses still the heap's, and the next block that needed
 a stretch of its own found none.
 
+So the census says the heap's part apart: of the private memory reserved and not
+committed, "the heap's N MB (of its M segments of 1 MB ...)" -- the allocations of
+exactly 1 MB no owner the core knows has, which on the phone are the segment
+heap's. And who makes the app's malloc's blocks, and of what sizes, is sampled
+(`made_marked`): whenever a thread has asked for another 256 KB, the block that
+crossed the mark is counted for the library that asked (as the no-room line names
+it) and for its size's class, the segment heap's ways of keeping it -- to 16 KB,
+to 128 KB, to 508 KB in a segment's pages, and larger ones each mapped alone. The
+memory lines say it when 8 MB or more was made since the last ("java: memory: the
+app's malloc: 163 MB made since the last line (sampled every 256 KB); by who asked:
+libfoo.so through libc++_shared.so 71%, ...; by size: to 16 KB 12%, ..."), and
+`mg_tests` checks it (`test_malloc_made`). Chromium's WebView never calls malloc
+(`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
+in mappings of its own), so its memory is among the app's mappings, not here.
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks
