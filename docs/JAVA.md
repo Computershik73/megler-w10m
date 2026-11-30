@@ -3497,7 +3497,20 @@ and destroys the old. `eglMakeCurrent`, `eglQuerySurface`,
 `eglSurfaceAttrib`, `eglSwapBuffers` and `eglDestroySurface` are given the
 pbuffer for the app's surface, and `eglGetCurrentSurface` gives the app's
 back. A swap of a surface that is not current on the calling thread is
-`EGL_BAD_SURFACE`, as EGL has it. A surface destroyed while it is current on
+`EGL_BAD_SURFACE`, as EGL has it. Where EGL shares the pbuffers' textures
+without a keyed mutex (Mesa's), the frames go to the shell from three
+pbuffers in turn (`mg_java_gl.c`, the ring, from the second swap on), and each
+swap makes the next pbuffer current with the app's context: the layer's own
+make-current of the pbuffer the app's surface stands for, which keeps the
+app's surface current on the thread (`mg_egl.c`, `stood_for`). Up to package
+841 it let the app's surface go from the thread's books instead, and an engine
+that makes its surface current once and swaps on and on -- DAVA's, World of
+Tanks Blitz's render thread -- had its third swap and every one after
+refused as not current there: one frame of the game shown on Mesa, then a
+frozen screen while it went on loading. Android's EGL loader checks no such
+thing at a swap (it asks only that the surface is one); the driver's EGL does,
+as Mesa's and ANGLE's do, and the app's surface is current there.
+A surface destroyed while it is current on
 some thread ends only when the last thread that has it current lets it go, as
 EGL defers it: the layer counts the threads each surface is current on. HERE
 WeGo's UI thread destroys its map's surface and makes a new one while its
@@ -3578,7 +3591,15 @@ docs/ARCHITECTURE.md, "Surfaces over the window".)
 *Tested* by the app `natives` under qemu, the window steps, twice (the shell
 composing, and the core), with `trace-surfaces` on and its lines checked (the
 frames' grids the quarters drawn, the views' alpha `00` over the hole): "A Java
-app with native libraries" above.
+app with native libraries" above. And by `mg_gl_tests.c`'s `test_dava_window`,
+under qemu, on PC and on the desktop's x64: DAVA's render loop
+(`core/tests/guest/t_eglswap.c`, from guest code where the build runs it) on
+a SurfaceView's window shown by a shell that takes the frames, its surface
+made current once on a render thread that swaps twelve frames, a loader
+thread's shared context beside it, the window made smaller halfway; with the
+stand-in's surfaces shared as Mesa's are (no keyed mutex: the ring) and as
+ANGLE's (a keyed mutex). Every swap goes through, the app's surface is still
+the thread's current one after, the shell has the frames in order.
 
 ### Split APKs and bundles
 
