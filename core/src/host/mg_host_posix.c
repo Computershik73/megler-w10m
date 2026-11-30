@@ -2457,37 +2457,99 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     return false;
 }
 
-/* (The addresses kept in reserve, mg_host.h: anywhere here, the tests' own; reserved with no access, and given back once.) */
-static void *volatile g_reserve;
-static volatile i32 g_reserve_mb;
+/* (The addresses kept in reserve, mg_host.h: anywhere here, the tests' own -- the space is not walked -- reserved with no access.) */
+#define RESERVES 4
+static struct {
+    void *at;
+    u32 mb;
+} g_reserves[RESERVES];
+static u32 g_reserve_count, g_reserve_mb;
+static pthread_mutex_t g_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool reserve_take_locked(u32 mb, bool again)
+{
+    void *p;
+    int i;
+    if (!mb || mb >= 1024) return false;
+    for (i = 0; i < RESERVES && g_reserves[i].at; i++) { }
+    if (i == RESERVES) return false;
+    p = mmap(NULL, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return false;
+    g_reserves[i].at = p;
+    g_reserves[i].mb = mb;
+    mg_info("host: %u MB of addresses kept in reserve%s at %p: given to an allocation that finds no room, and it is tried again there",
+            (unsigned)mb, again ? " again" : "", p);
+    return true;
+}
+
+void mg_host_reserve_want(u32 count, u32 mb)
+{
+    pthread_mutex_lock(&g_reserve_lock);
+    g_reserve_count = count > RESERVES ? RESERVES : count;
+    g_reserve_mb = mb;
+    pthread_mutex_unlock(&g_reserve_lock);
+}
+
+u32 mg_host_reserve_refill(void)
+{
+    static bool given_once;
+    u32 held = 0, taken = 0;
+    int i;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) held += g_reserves[i].at != NULL;
+    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once)) taken++;
+    given_once = true;
+    pthread_mutex_unlock(&g_reserve_lock);
+    return taken;
+}
 
 bool mg_host_reserve_take(u32 mb)
 {
-    void *p;
-    if (!mb || mb >= 1024 || g_reserve) return false;
-    p = mmap(NULL, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) return false;
-    g_reserve = p;
-    g_reserve_mb = (i32)mb;
-    mg_info("host: %u MB of addresses kept in reserve at %p: given back when something finds no room or the addresses run low", (unsigned)mb, p);
-    return true;
+    bool ok;
+    pthread_mutex_lock(&g_reserve_lock);
+    ok = reserve_take_locked(mb, false);
+    pthread_mutex_unlock(&g_reserve_lock);
+    return ok;
 }
 
-bool mg_host_reserve_free(const char *why)
+bool mg_host_reserve_free_for(u64 bytes, const char *why)
 {
-    void *p = __atomic_exchange_n(&g_reserve, NULL, __ATOMIC_SEQ_CST);
-    i32 mb;
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    u32 mb = 0, left = 0;
+    int i, pick = -1;
+    void *p = NULL;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        p = g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        munmap(p, (size_t)mb << 20);
+        g_reserves[pick].at = NULL;
+        g_reserves[pick].mb = 0;
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    pthread_mutex_unlock(&g_reserve_lock);
     if (!p) return false;
-    mb = __atomic_exchange_n(&g_reserve_mb, 0, __ATOMIC_SEQ_CST);
-    munmap(p, (size_t)mb << 20);
-    mg_info("host: the %u MB of addresses kept in reserve are given back (%s)", (unsigned)mb, why ? why : "asked");
+    mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB); %u MB still kept", (unsigned)mb, why ? why : "an allocation",
+            (unsigned long long)(bytes >> 10), (unsigned)left);
     return true;
 }
 
-u32 mg_host_reserve_held(void **base)
+u32 mg_host_reserve_held(u32 *count)
 {
-    if (base) *base = g_reserve;
-    return (u32)g_reserve_mb;
+    u32 mb = 0, n = 0;
+    int i;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at) {
+            mb += g_reserves[i].mb;
+            n++;
+        }
+    pthread_mutex_unlock(&g_reserve_lock);
+    if (count) *count = n;
+    return mb;
 }
 
 u32 mg_thread_live_count(void) { return 0; }

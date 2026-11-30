@@ -102,6 +102,14 @@ LV, who sent the first build of these DLLs (pull request #34), as its author pub
   on its first submit (below, "A lost device, and the Adreno 430"). Set where the screen learns the GPU, before
   `ir3_screen_init`. Not tried on an Adreno 430 yet: the flag `mesa-probe` (`docs/ARCHITECTURE.md`) draws with the default
   and, on another start, with `mesa-gmem`.
+  The core's allocation (`fd_kmt.c`, `kmt_bo_alloc_i`): a buffer that finds no room even after the cached ones are given
+  back asks Megler for one of the reserves of addresses it keeps (the function `FDKMT_RESERVE_FN` names, its address in
+  hexadecimal, which Megler sets before the DLLs load: `core/src/ndk/mg_egl.c`, `mg_egl_mesa_reserve_for`; docs/JAVA.md,
+  "Addresses kept in reserve") and, where one was given back, asks the kernel once more ("fdkmt: alloc retry OK: ... in the
+  addresses Megler kept in reserve", else "alloc FAIL reserve"): the Qualcomm KMD's buffers are ranges of the process's
+  addresses, and Asphalt 9's 32 MB buffer found none in a 32-bit process with 250 MB free in pieces (0.1.0.840). Without
+  the variable (LV's own runs) nothing changes. The DLLs here have it (libgallium_wgl.dll linked again with
+  the core: its other objects are those of the build before).
   The core says each kind of failure 20 times, then every 1000th with its count. And the core submits each submit's
   command buffers as one: freedreno's growable primary ring comes in pieces, which the core gave the kernel one
   `D3DKMTSubmitCommand` each, and the kernel's scheduler ran the compositor's work between them, in the middle of a GMEM
@@ -195,12 +203,13 @@ files of their names in the app's `%TEMP%`, `fd_tc_off.on` and the like), Mesa's
 `IR3_SHADER_DEBUG`, `mesa_glthread`, ... (printing a shader as text
 makes a temporary file in `%TEMP%`, Mesa's way on Windows, and removes it).
 
-SHA-256 (with `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)"):
+SHA-256 (with `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)"; libgallium_wgl.dll linked again with the core that asks for Megler's
+reserves of addresses, its other objects those of the build before):
 
 ```
 bd4988eb2e0003c4bbeefc8c936c3e3e0e6d3522bb2bc89083e5ac0a126c7a82  libEGL.dll
 8b5c99b9a143cbd2c266667150e0af93ce85b98963fddc7356fc0d49a80ac5b3  libGLESv2.dll
-d886e2388d13d57760f14d034786a8d383ab1a2d83d3b6dc9494e336f6715c4b  libgallium_wgl.dll
+e5745c0f657bb5cc78293adca424a6be37d2752edac4b253503b9a2625fc924c  libgallium_wgl.dll
 ```
 
 Licences: `LICENSES/`, whose `README.md` says which code in the DLLs is under which; the package carries it beside them,

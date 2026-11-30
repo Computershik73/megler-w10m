@@ -156,6 +156,17 @@ void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
     (void)mg_path_list_stat(dir, cache_entry, &w, NULL);
 }
 
+/*
+ * What Mesa's core calls, from its own thread, when an allocation of `bytes` found no room and its cache given back made none
+ * either (drivers/mesa-arm32, fd_kmt.c): one of the reserves of addresses given back for it (mg_host_reserve_free_for), 1
+ * where one was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
+ * as fd_kmt.c declares it: int (*)(unsigned long long).
+ */
+int mg_egl_mesa_reserve_for(unsigned long long bytes)
+{
+    return mg_host_reserve_free_for((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+}
+
 static bool mesa_load(char *why, size_t size)
 {
     static const char *const files[] = { "libgallium_wgl.dll", "libGLESv2_mesa.dll", "libEGL_mesa.dll" };
@@ -278,6 +289,17 @@ static bool mesa_load(char *why, size_t size)
      * the phone (FD_MESA_DEBUG, FD_D3DKMT_GMEM, FDKMT_DEBUG, FD_MAX_BATCH_DRAWS...; drivers/mesa-arm32/README.md).
      */
     mg_flags_each("mesa-env-", mesa_env, NULL);
+    /*
+     * The function Mesa's core asks for a reserve of addresses through (mg_egl_mesa_reserve_for), its address in hexadecimal:
+     * after an allocation of its found no room and its cache given back did not make room either, one of the reserves is
+     * given back for it and the core asks the kernel once more, which can then put the buffer there (drivers/mesa-arm32,
+     * fd_kmt.c, kmt_bo_alloc_i; "fdkmt: alloc retry OK: ... in the addresses Megler kept in reserve").
+     */
+    {
+        char fn[32];
+        snprintf(fn, sizeof(fn), "%p", (void *)mg_egl_mesa_reserve_for);
+        if (!mg_host_setenv("FDKMT_RESERVE_FN", fn)) mg_warn("egl: Mesa is not given the reserves of addresses (the process's environment refused it)");
+    }
     /* (And each of those lines read for a device lost: "a lost device", below.) */
     mg_host_stderr_watch(mg_egl_mesa_said);
     caught = mg_host_stderr_to_log_begin("mesa: ");
@@ -1330,11 +1352,7 @@ void mg_egl_mesa_said(const char *line)
      * driver's is a range of the process's addresses on the phones', and Asphalt 9 ended for want of 40 MB of them in one
      * stretch with 238 MB free (0.1.0.836), where nothing said what lay between the stretches.
      */
-    if (strstr(line, "fdkmt: alloc FAIL")) {
-        /* (And the addresses kept in reserve given back for its next try: mg_host_reserve_take. The core tries once more at once.) */
-        mg_host_reserve_free("Mesa's core found no room for a buffer");
-        mg_host_address_map("Mesa's core found no room for a buffer", false);
-    }
+    if (strstr(line, "fdkmt: alloc FAIL")) mg_host_address_map("Mesa's core found no room for a buffer", false);
     if (g_lost) return;
     /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
        core (megler-0031's side) gives the device up. */
@@ -1470,8 +1488,7 @@ static u32 w_get_error(void)
             mg_gltex_recent(recent, sizeof(recent));
             mg_warn("gl:   the app's last allocations of graphics memory, the newest first: %s", recent[0] ? recent : "none seen");
         }
-        /* (And what holds the addresses, where it was for want of them: the map, at most twice a minute; and the addresses kept in reserve given back.) */
-        mg_host_reserve_free("the app was told GL_OUT_OF_MEMORY");
+        /* (And what holds the addresses, where it was for want of them: the map, at most twice a minute.) */
         mg_host_address_map("the app told GL_OUT_OF_MEMORY", false);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
         mg_warn("gl: the app has been told GL_OUT_OF_MEMORY %d times", (int)n);

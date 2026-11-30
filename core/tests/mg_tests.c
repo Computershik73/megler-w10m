@@ -5127,27 +5127,41 @@ static void test_free_stretches(void)
 }
 
 /*
- * The addresses kept in reserve (mg_host_reserve_take): taken once, said held with where, not taken twice; given back once,
- * with its reason, and the range then free for what comes next -- a mapping of most of its size goes there or elsewhere.
- * Not where the app runs: these are the test's own megabytes, given back before the apps' runs take theirs.
+ * The reserves of addresses (mg_host.h): taken as wanted, two of 8 MB, said held; given back one at a time to an allocation
+ * of their size or less, the smallest first, none to one bigger than every reserve; an allocation bigger than them makes the
+ * reserves taken after it its size and 8 MB, in 8 MB steps; and refilled to what is wanted. Not where an app runs: these
+ * are the test's own, given back before the apps' runs take theirs.
  */
 static void test_address_reserve(void)
 {
-    void *at = NULL, *again = NULL;
-    u8 *p;
-    if (mg_host_reserve_held(NULL)) mg_host_reserve_free("the test's start");
-    CHECK(mg_host_reserve_take(8));
-    CHECK_INT(mg_host_reserve_held(&at), 8);
-    CHECK(at != NULL);
-    CHECK(!mg_host_reserve_take(8));
-    CHECK(mg_host_reserve_free("the test"));
-    CHECK_INT(mg_host_reserve_held(&again), 0);
-    CHECK(again == NULL);
-    CHECK(!mg_host_reserve_free("the test, again"));
-    /* (Its range free again: reserved here at once.) */
-    p = at ? (u8 *)mg_mem_reserve_at(at, 4u << 20) : NULL;
-    CHECK(p == (u8 *)at);
-    if (p) mg_mem_release(p, 4u << 20);
+    u32 count = 9;
+    while (mg_host_reserve_free_for(0, "the test's start")) { }
+    mg_host_reserve_want(2, 8);
+    CHECK_INT(mg_host_reserve_refill(), 2);
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    CHECK_INT(count, 2);
+    CHECK_INT(mg_host_reserve_refill(), 0);
+    CHECK(!mg_host_reserve_free_for((u64)9 << 20, "an allocation bigger than every reserve"));
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    CHECK(mg_host_reserve_free_for((u64)5 << 20, "the test"));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK_INT(count, 1);
+    /* (The 9 MB asked for before: what is taken again now holds 9 MB and 8 more, 24 MB in 8 MB steps -- 17 rounded up.) */
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    CHECK_INT(mg_host_reserve_held(&count), 8 + 24);
+    CHECK(mg_host_reserve_free_for((u64)20 << 20, "the test, a bigger one"));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    /* What Mesa's core calls (FDKMT_RESERVE_FN, fd_kmt.c): 0 for a buffer bigger than the one left, 1 for one it holds. */
+    CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)32 << 20), 0);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    mg_host_reserve_take(8);
+    CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK(mg_host_reserve_free_for(0, "the test's end"));
+    CHECK(!mg_host_reserve_free_for(0, "the test's end, again"));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    CHECK_INT(count, 0);
+    mg_host_reserve_want(0, 0);
 }
 
 /*

@@ -7417,30 +7417,40 @@ the levels and `onLowMemory` with the measures set by the test
 (`mg_java_memory_measures_test`), and `mg_tests` checks the levels on X's
 measures (`test_trim_level`).
 
-**Addresses kept in reserve** (`mg_host_reserve_take`, `mg_host_reserve_free`).
+**Addresses kept in reserve** (`mg_host_reserve_want`, `mg_host_reserve_free_for`).
 What comes and goes cuts up a 32-bit process's free addresses as it runs, and a
 big allocation late in it finds no stretch long enough with hundreds of megabytes
 free: Asphalt 9 (0.1.0.836, Mesa) asked for a vertex buffer of 37 MB in its first
 race ("Cannot map skynet vertex buffer"), which the kernel driver makes a range of
 the process's addresses of 40 MB, and there were 238 MB free in stretches of 16 MB
 at most; the game wrote through the null it got. So as an app starts in a 32-bit
-process (`mg_run_start`, before any of its code) 64 MB of addresses are reserved
-at the top of the largest free stretch -- between what Windows hands out from the
-bottom up and what the core puts at the top ("the two ends", docs/ARCHITECTURE.md's
-mmap row), the stretch below them left whole -- and given back, once, where an
-allocation finds no room: an app's mapping (and it is tried again there, unless it
-is a probe bigger than the reserve), a library's image (likewise), an arena of the
-Java heap, a buffer of Mesa's core ("fdkmt: alloc FAIL", which the core tries again
-at once), a context told `GL_OUT_OF_MEMORY`; and where the memory lines find the
-addresses critically low (under 160 MB free, or no stretch of 24 MB). Until then the
-levels count it as free, as they did before there was a reserve. The log says
-both ("host: 64 MB of addresses kept in reserve at ..., at the top of the largest
-free stretch (1180 MB)"; "host: the 64 MB of addresses kept in reserve are given
-back (Mesa's core found no room for a buffer): 302 MB free now, the largest
-stretch 64 MB"), the memory line "(64 MB of it kept in reserve)" while it is held,
-and the address map names it. The flag `address-reserve-<MB>` reserves another
-size (to 512), `no-address-reserve` none. `mg_tests` takes, says and gives one
-back (`test_address_reserve`).
+process (`mg_run_start`, before any of its code) two stretches of 48 MB are
+reserved, each at the top of the largest free stretch -- between what Windows
+hands out from the bottom up and what the core puts at the top ("the two ends",
+docs/ARCHITECTURE.md's mmap row), the stretch below them left whole -- and one is
+given back to an allocation that has just found no room, which is then tried again
+at once: an app's mapping (none for a probe bigger than every reserve), a library's
+image, an arena of the Java heap, and a buffer of Mesa's core, which calls the
+core's `mg_egl_mesa_reserve_for` (its address in `FDKMT_RESERVE_FN`) after the
+buffers it caches, given back, did not make room either, and asks the kernel once
+more (drivers/mesa-arm32, `fd_kmt.c`, `kmt_bo_alloc_i`). On 0.1.0.840 the one
+reserve of 64 MB was given back when the addresses ran low, before the buffer that
+needed it asked, and within two seconds 14 of Mesa's own 4 MB blocks had taken
+56 MB of it; the 32 MB buffer that came three seconds later found no room. So a
+reserve goes only to the allocation that needs it, the smallest that holds it,
+none to one bigger than every reserve; an allocation bigger than they are makes the
+reserves taken after it its size and 8 MB, in steps of 8 MB; and one given back is
+taken again by the memory lines (`memory_look`, every 2 to 10 seconds) once a
+free stretch three times its size is there. They are not counted as free in the
+levels the app is told. The log says each ("host: 48 MB of addresses kept in
+reserve at ..., at the top of the largest free stretch (1321 MB)"; "host: 48 MB of
+addresses kept in reserve given back for a buffer of Mesa's core that found no room
+(32768 KB): 297 MB free now, the largest stretch 48 MB; 48 MB still kept";
+"mesa: fdkmt: alloc retry OK: 32.00MB in the addresses Megler kept in reserve"), the
+memory line "(96 MB of it kept in reserve, 2 stretches)", and the address map names
+them. The flag `address-reserve-<MB>` makes each another size (to 512),
+`address-reserves-<N>` another number (to 4), `no-address-reserve` none. `mg_tests`
+takes, gives back and refills them (`test_address_reserve`).
 
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation

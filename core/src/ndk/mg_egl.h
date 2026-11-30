@@ -138,6 +138,8 @@ void mg_egl_webview_own_display(bool on);
  * mg_egl_set_provider forgets a loss (the tests).
  */
 void mg_egl_mesa_said(const char *line);
+/* What Mesa's core calls for a reserve of addresses when an allocation of its found no room (mg_egl.c; fd_kmt.c). */
+int mg_egl_mesa_reserve_for(unsigned long long bytes);
 u32 mg_egl_lost(void);
 bool mg_egl_lost_take_current(void);
 void mg_egl_lost_refused(const char *what);

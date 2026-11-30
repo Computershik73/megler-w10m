@@ -823,11 +823,18 @@ static bool install_for_adb(void *user, const char *host_path, const char *name)
     return g_config.system.install_apk && g_config.system.install_apk(g_config.system.user, host_path, name);
 }
 
-/* The flag address-reserve-<MB>: the addresses kept in reserve, that many megabytes (1 to 512). */
+/* The flag address-reserve-<MB>: each reserve of addresses that many megabytes (1 to 512); address-reserves-<N>: N of them (0 to 4). */
 static void reserve_size_flag(const char *rest, void *user)
 {
     long n = strtol(rest, NULL, 10);
     if (n > 0 && n <= 512) *(int *)user = (int)n;
+}
+
+static void reserve_count_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 4) *(int *)user = (int)n;
 }
 
 bool mg_run_start(const megler_run_config *config)
@@ -954,13 +961,18 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_flag("fast-cores") || (!mg_flag("no-fast-cores") && mg_host_has_fast_cores())) mg_bionic_fast_cores_start();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
-     * Addresses kept in reserve for when they run short, in a 32-bit process (mg_host.h, mg_host_reserve_take): 64 MB, before the
-     * app has made anything; the flag address-reserve-<MB> takes another size, no-address-reserve none.
+     * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
+     * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
+     * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
      */
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
-        int mb = 64;
+        int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
-        if (mb > 0) mg_host_reserve_take((u32)mb);
+        mg_flags_each("address-reserves-", reserve_count_flag, &count);
+        if (mb > 0 && count > 0) {
+            mg_host_reserve_want((u32)count, (u32)mb);
+            mg_host_reserve_refill();
+        }
     }
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);

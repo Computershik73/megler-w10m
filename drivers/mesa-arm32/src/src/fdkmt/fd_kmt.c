@@ -1370,6 +1370,29 @@ spare_start(struct fd_kmt *k)
       SetThreadPriority(k->spare_thread, THREAD_PRIORITY_BELOW_NORMAL);
 }
 
+/* Megler: the addresses Megler keeps in reserve for when they run short, given back for an allocation that found no room,
+ * so that the kernel can put it there when it is asked again. A buffer of the Qualcomm kernel driver's is a range of the
+ * process's own addresses, and in a 32-bit process a big one late in a run finds no stretch long enough with hundreds of
+ * megabytes free in pieces (Asphalt 9's 32 and 40 MB buffers, 0.1.0.836 and 840). The process names the function in the
+ * environment, FDKMT_RESERVE_FN, its address in hexadecimal (core/src/ndk/mg_egl.c, mg_egl_mesa_reserve_for): called with
+ * the allocation's bytes, nonzero when it gave a stretch back. None where the variable is not set (LV's own runs).
+ */
+typedef int (*fdkmt_reserve_fn)(unsigned long long bytes);
+
+static fdkmt_reserve_fn
+megler_reserve_fn(void)
+{
+   static fdkmt_reserve_fn fn;
+   static volatile LONG looked;
+   if (!looked) {
+      const char *e = getenv("FDKMT_RESERVE_FN");
+      if (e && *e)
+         fn = (fdkmt_reserve_fn)(uintptr_t)strtoull(e, NULL, 16);
+      InterlockedExchange(&looked, 1);
+   }
+   return fn;
+}
+
 static int
 kmt_bo_alloc_i(struct fd_kmt *k, uint64_t size, uint32_t flags,
                 uint32_t *out_handle, uint64_t *out_iova)
@@ -1422,6 +1445,16 @@ kmt_bo_alloc_i(struct fd_kmt *k, uint64_t size, uint32_t flags,
          return 0;
       }
       log_alloc_failure(k, bytes, stage, st, "retry");
+   }
+   /* Megler: still no room: the addresses Megler keeps in reserve given back for this allocation, and it asked once more. */
+   fdkmt_reserve_fn reserve = megler_reserve_fn();
+   if (reserve && reserve((unsigned long long)bytes)) {
+      st = kmt_bo_create(k, bytes, kflags, out_handle, out_iova, &stage);
+      if (!st) {
+         err("alloc retry OK: %.2fMB in the addresses Megler kept in reserve\n", bytes / (1024.0 * 1024.0));
+         return 0;
+      }
+      log_alloc_failure(k, bytes, stage, st, "reserve");
    }
    InterlockedIncrement(&k->nr_alloc_fails);
    InterlockedExchange(&k->last_fail_status, (LONG)st);
