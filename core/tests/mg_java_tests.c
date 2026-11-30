@@ -120,6 +120,7 @@
 #include "../src/drivers/mg_java_gl.h"
 #include "../src/dvm/mg_dvm.h"
 #include "../src/mg_base.h"
+#include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
 #include "../src/ndk/mg_egl.h"
 #include "../src/run/mg_run.h"
@@ -2798,7 +2799,7 @@ static int run_hello(void)
             (unsigned)(framework + app), (unsigned)framework, (unsigned)app, first >= 0 ? "; " : "", first >= 0 ? strstr(line_at(first), "jit: ") : "");
         CHECK(first >= 0);
         /* (Written as it ended, or before: as it went to the background, when nothing was compiled after that.) */
-        if (compiled) CHECK(find_line("jit: its caches written (", 0) >= 0);
+        if (compiled && !mg_flag("no-jit-cache")) CHECK(find_line("jit: its caches written (", 0) >= 0);
         if (again) {
             CHECK(find_line("jit: the framework's cache ", 0) >= 0 && find_line(" DEX files, written ", 0) >= 0);
             CHECK(framework + app > 0);
