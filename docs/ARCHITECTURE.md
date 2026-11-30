@@ -1066,8 +1066,11 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   `fd_kmt_submit failed: -5` three times. From then on (`ndk/mg_egl.c`, "a lost device") the app's contexts are lost as
   Android's after a GPU reset: `eglSwapBuffers` and `eglMakeCurrent` of a context say `EGL_CONTEXT_LOST`,
   `glGetGraphicsResetStatus` `GL_UNKNOWN_CONTEXT_RESET`, `glGetError` `GL_CONTEXT_LOST` once to a thread whose context
-  went; a thread's context is let go of at its next call of EGL's or OpenGL ES's (`turn_begin`), so that its calls go
-  nowhere (Mesa's functions with no context do nothing) and nothing more is submitted; a new context is refused
+  went; a thread's context is let go of at its next `eglSwapBuffers`, `eglMakeCurrent`, `glGetError` or
+  `glGetGraphicsResetStatus` (`mg_egl_lost_take_current`: the calls that run through Megler's own code on Mesa, where the
+  rest may go to Mesa straight, through no thunk), so that its calls go nowhere from then on (Mesa's functions with no
+  context do nothing) and nothing more is submitted -- a frame's draws until its swap still reach Mesa, and are refused
+  there; a new context is refused
   (`EGL_BAD_ALLOC`: it could only draw into the same device). The app's Java says the same (MeglerEGL, through
   `EGLNative.error`), and a GLSurfaceView's thread lets its surface and context go and throws, as Android's GLThread
   does when it cannot make a context again. The log says it once (`egl: Mesa's graphics device is lost (...)`, with the
