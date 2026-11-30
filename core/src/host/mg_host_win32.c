@@ -3179,6 +3179,63 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     return (u8 *)v + delta;
 }
 
+/*
+ * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
+ * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
+ * once by the system call under MapViewOfFile, which takes a base. Another thread may take some of it in between: then again.)
+ */
+void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    const u64 aligned = offset & ~(u64)0xFFFF;
+    const size_t delta = (size_t)(offset - aligned), whole = size + delta;
+    size_t head, head_room, tail_at;
+    const bool high = g_views_high < 0 ? sizeof(void *) == 4 : g_views_high > 0;
+    HANDLE m;
+    u8 *result = NULL;
+    int tries;
+    if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size || !nt_map_view()) return NULL;
+    head = delta + *hole_lo;
+    head_room = (head + 0xFFFF) & ~(size_t)0xFFFF;
+    tail_at = (delta + *hole_hi) & ~(size_t)0xFFFF;
+    if (tail_at <= head_room || tail_at >= whole) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_READONLY, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    for (tries = 0; tries < 3 && !result; tries++) {
+        u8 *at = (u8 *)valloc(NULL, whole, MEM_RESERVE | (high ? MEM_TOP_DOWN : 0), PAGE_READWRITE);
+        PVOID b0, b1;
+        SIZE_T s0 = head, s1 = whole - tail_at;
+        LARGE_INTEGER o0, o1;
+        if (!at) break;
+        VirtualFree(at, 0, MEM_RELEASE);
+        b0 = at;
+        b1 = at + tail_at;
+        o0.QuadPart = (LONGLONG)aligned;
+        o1.QuadPart = (LONGLONG)(aligned + tail_at);
+        /* (2: ViewUnmap, the view not handed to a child process. A base given, the view is there or not at all.) */
+        if (g_nt_map_view(m, GetCurrentProcess(), &b0, 0, 0, &o0, &s0, 2, 0, PAGE_READONLY) < 0) continue;
+        if (g_nt_map_view(m, GetCurrentProcess(), &b1, 0, 0, &o1, &s1, 2, 0, PAGE_READONLY) < 0) {
+            UnmapViewOfFile(b0);
+            continue;
+        }
+        result = at + delta;
+    }
+    CloseHandle(m);                    /* the views keep the mapping */
+    if (!result) return NULL;
+    views_count(head, 1);
+    views_count(whole - tail_at, 1);
+    bases[0] = result - delta;
+    sizes[0] = head;
+    bases[1] = result - delta + tail_at;
+    sizes[1] = whole - tail_at;
+    *hole_lo = ((head + MG_PAGE - 1) & ~(size_t)(MG_PAGE - 1)) - delta;
+    *hole_hi = tail_at - delta;
+    return result;
+}
+
 static int err_of(DWORD e)
 {
     switch (e) {
@@ -6506,6 +6563,64 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     return true;
 }
 
+/*
+ * The addresses kept in reserve (mg_host.h): at the top of the largest free stretch as the app starts -- the middle of the
+ * space, between what Windows hands out from the bottom up and what the core puts at the top (mg_libc_mem.c, "the two ends"),
+ * so that the stretch below it stays whole -- reserved, never committed, and given back once.
+ */
+static void *volatile g_reserve;
+static volatile LONG g_reserve_mb;
+
+bool mg_host_reserve_take(u32 mb)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    const size_t size = (size_t)mb << 20;
+    mg_addr at, end, best = 0;
+    SIZE_T best_size = 0;
+    void *p = NULL;
+    if (!mb || mb >= 1024 || g_reserve) return false;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE && info.RegionSize > best_size) {
+            best = (mg_addr)info.BaseAddress;
+            best_size = info.RegionSize;
+        }
+        at = (mg_addr)info.BaseAddress + info.RegionSize;
+    }
+    if (best_size < (SIZE_T)size * 4) return false;
+    p = valloc((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size, MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return false;
+    g_reserve = p;
+    InterlockedExchange(&g_reserve_mb, (LONG)mb);
+    mg_info("host: %u MB of addresses kept in reserve at %p, at the top of the largest free stretch (%u MB): given back when something "
+            "finds no room or the addresses run low, a stretch that long for what comes then (the flag no-address-reserve keeps none)",
+            (unsigned)mb, p, (unsigned)(best_size >> 20));
+    return true;
+}
+
+bool mg_host_reserve_free(const char *why)
+{
+    void *p = InterlockedExchangePointer((PVOID volatile *)&g_reserve, NULL);
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    LONG mb;
+    if (!p) return false;
+    VirtualFree(p, 0, MEM_RELEASE);
+    mb = InterlockedExchange(&g_reserve_mb, 0);
+    mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+    mg_info("host: the %u MB of addresses kept in reserve are given back (%s): %u MB free now, the largest stretch %u MB", (unsigned)mb,
+            why ? why : "asked", (unsigned)free_mb, (unsigned)largest);
+    return true;
+}
+
+u32 mg_host_reserve_held(void **base)
+{
+    if (base) *base = g_reserve;
+    return (u32)g_reserve_mb;
+}
+
 /* A private allocation's owner counted in its size's entry of the census: the first few owners each by name, the rest as none. */
 #define CENSUS_OWNERS 6
 typedef struct census_size {
@@ -6660,6 +6775,7 @@ typedef struct map_run {
 static const char *map_label(DWORD type, void *base, u64 size, bool guarded)
 {
     const char *owner = g_map_whose && type != MEM_IMAGE ? g_map_whose(base, (size_t)size) : NULL;
+    if (base && base == g_reserve) return "the addresses kept in reserve";
     if (owner) return owner;
     if (type == MEM_IMAGE) return "DLLs";
     if (type == MEM_MAPPED) return "views";

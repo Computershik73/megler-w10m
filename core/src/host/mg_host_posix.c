@@ -1083,6 +1083,37 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     return (u8 *)v + delta;
 }
 
+/* (The whole range reserved, the two views put in it, and the stretch between them given back: nothing else can come between.) */
+void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const u64 aligned = offset & ~(u64)(page - 1);
+    const size_t delta = (size_t)(offset - aligned), whole = size + delta;
+    size_t head, tail_at;
+    u8 *r;
+    if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    head = (delta + *hole_lo + page - 1) & ~(page - 1);
+    tail_at = (delta + *hole_hi) & ~(page - 1);
+    if (tail_at <= head || tail_at >= whole) return NULL;
+    r = (u8 *)mmap(NULL, whole, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (r == (u8 *)MAP_FAILED) return NULL;
+    if (mmap(r, head, PROT_READ, MAP_SHARED | MAP_FIXED, f->fd, (off_t)aligned) == MAP_FAILED
+        || mmap(r + tail_at, whole - tail_at, PROT_READ, MAP_SHARED | MAP_FIXED, f->fd, (off_t)(aligned + tail_at)) == MAP_FAILED) {
+        munmap(r, whole);
+        return NULL;
+    }
+    munmap(r + head, tail_at - head);
+    views_count(head, 1);
+    views_count(whole - tail_at, 1);
+    bases[0] = r;
+    sizes[0] = head;
+    bases[1] = r + tail_at;
+    sizes[1] = whole - tail_at;
+    *hole_lo = head - delta;
+    *hole_hi = tail_at - delta;
+    return r + delta;
+}
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
     struct stat st;
@@ -2424,6 +2455,39 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
 {
     (void)free_mb; (void)largest_free_mb; (void)reserved_mb; (void)committed_mb;
     return false;
+}
+
+/* (The addresses kept in reserve, mg_host.h: anywhere here, the tests' own; reserved with no access, and given back once.) */
+static void *volatile g_reserve;
+static volatile i32 g_reserve_mb;
+
+bool mg_host_reserve_take(u32 mb)
+{
+    void *p;
+    if (!mb || mb >= 1024 || g_reserve) return false;
+    p = mmap(NULL, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return false;
+    g_reserve = p;
+    g_reserve_mb = (i32)mb;
+    mg_info("host: %u MB of addresses kept in reserve at %p: given back when something finds no room or the addresses run low", (unsigned)mb, p);
+    return true;
+}
+
+bool mg_host_reserve_free(const char *why)
+{
+    void *p = __atomic_exchange_n(&g_reserve, NULL, __ATOMIC_SEQ_CST);
+    i32 mb;
+    if (!p) return false;
+    mb = __atomic_exchange_n(&g_reserve_mb, 0, __ATOMIC_SEQ_CST);
+    munmap(p, (size_t)mb << 20);
+    mg_info("host: the %u MB of addresses kept in reserve are given back (%s)", (unsigned)mb, why ? why : "asked");
+    return true;
+}
+
+u32 mg_host_reserve_held(void **base)
+{
+    if (base) *base = g_reserve;
+    return (u32)g_reserve_mb;
 }
 
 u32 mg_thread_live_count(void) { return 0; }

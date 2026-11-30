@@ -6912,6 +6912,37 @@ whole (the desktop build's test program running the app natively on the
 x86_64 WebView, the same release, which takes seconds where qemu takes
 minutes: `mg_tests.exe --java webview ... root-x86_64 ...`).
 
+**The graphics memory Chromium may take, in a 32-bit process.** On the phones'
+driver a buffer or a texture of Direct3D's (as a buffer of Mesa's) is a range of
+the process's own 2 GB of addresses, and Chromium's budgets for the graphics
+processor's memory are a phone's whose graphics memory lies apart: its tiles may
+take twenty times the WebView's visible area in bytes, rounded up to 5 MB
+(`BrowserViewRenderer::CalculateDesiredMemoryPolicy`, `kMemoryMultiplier`) --
+255 MB for a WebView of 1440x2196 on the HP Elite x3 -- and its cache of
+decoded images 128 MB on a phone of less than 4 GB
+(`ServiceDiscardableManager`, `DiscardableCacheSizeLimit`). T-Bank's WebView
+(0.1.0.836) took the process's graphics memory from 134 MB to 289 in twenty
+seconds as its page was drawn, Chromium said "tile memory limits exceeded", and
+the addresses ran out: 115 MB free, none of the stretches over 7 MB, and
+Chromium's own out-of-memory end. Neither budget has a flag of the developer
+mode's list, but both have Chromium's switches, which the WebView reads:
+`force-gpu-mem-available-mb` and `force-gpu-mem-discardable-limit-mb`. So in a
+32-bit process Megler puts them on the WebView's command line itself, 64 MB for
+the tiles (some five screens of that WebView) and 32 MB for the images
+(`megler.WebViewFlags.switches`): when the WebView asks for its developer mode's
+flags its command line is made (`CommandLineUtil.initCommandLine`, in the
+provider's constructor) and Chromium, which copies it to its native side, is not
+started yet. The command line's class is obfuscated -- `WV.id` in the WebView
+of the Android root, 128.0.6613.88 for every processor, whose static `c()` is
+its instance, `b(String, String)` `appendSwitchWithValue` and `d(String)`
+`getSwitchValue` -- so the switches are put only on that version, and read
+back; the log says "the WebView's command line has
+--force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", or why
+not. The flag `webview-gpu-full` leaves Chromium's own budgets; a 64-bit
+process has them always. The WebView test app checks the line under qemu
+(pages are drawn in software there: what the budgets change is seen only on a
+phone, in the "graphics processor's memory" of the memory lines).
+
 **Resources.** The WebView APK's `resources.arsc` is a shared library's:
 package id 0, its own references through that id. `AssetManager.
 addAssetPathAsSharedLibrary` (the overlay's) has the core open the APK as one
@@ -7289,6 +7320,45 @@ the app's limit:
   for two scopes (a service's or a process's over the app's own APK) share one
   view, as the bytes read for the app's own served such a scope before ("N of
   its DEX files are the ones read before, shared").
+**The code left out of a DEX file's view** (`mg_dvm_dex.c`). A file's section
+of code items is half of it and more -- 65 of Google Play services' 121 MB in
+seventeen files, which a game's process links a little of -- and was viewed whole
+with the rest: T-Bank's DEX files, its own 31 and the Play services' it hosts,
+took 376 MB of its 2 GB of addresses, Asphalt 9's 130, and both apps ended for
+want of addresses (0.1.0.836). Now a file of an APK, or inflated from one, is
+viewed when its first class is linked as two views at one place
+(`mg_file_map_holed`): its header and tables, which come before its code, and
+its data after the code (strings, class data, debug information, annotations),
+each byte where a whole view would have it, and the addresses of its code free
+-- not reserved: what is made next may go there. Windows wants a view to begin
+on 64 KB, so what is left out is the code less the 64 KB granules it shares with
+the rest. Each method's code item is copied from the file as its class is linked
+(`mg_dvm_dex_code`, from `read_method`), through a window of 1 MB onto the file
+(four kept, until another is wanted), into blocks of the file's own; the copy is
+the method's code from then on, its length in the word before it, which bounds
+the method's tries and handlers (`mg_dvm_code_end`, where they were bounded by
+the file's end). Nothing else reads the code section, and nothing else is in it
+in a file d8 or dx made: what the file's tables point at in the data -- the
+strings, the prototypes' parameters, each class's interfaces, annotations,
+members and static values, the call sites -- is checked to lie outside it, else
+the file is viewed whole ("viewed whole: a string lies in its code ..."); an
+annotation or a line table that a file puts there anyway is taken for none. The
+checksum is still taken over the whole file, its code through the window. On by
+default in a 32-bit process whose memory limit, if it has one, is 1.5 GB or more
+-- where the addresses run out before the memory: the HP Elite x3's 2 GB of both,
+a PC's 32-bit process -- for a file of 1 MB of code or more; where the limit is
+lower (a Lumia 930's 900 MB) the copies would count against it where the views do
+not, and the whole view stays. The flag `dex-whole-views` keeps every file whole;
+`dex-code-out` leaves out what the host can of any file (the tests). Each file
+says it as it is viewed ("dvm: GmsCore.apk!classes3.dex is viewed now, for the
+first of its classes, without its code: 3140 KB of its 8936 KB left out"), and the
+memory line, on the phone: "DEX files 0 MB in memory, 180 MB viewed in their APKs (46 of them
+without their code: 196 MB left out, 42 MB of it copied for the methods linked)".
+The runtime's tests run the java.util program (lib.dex) from an APK that stores
+it, its file viewed without its code (a page is the granule under qemu): its
+twenty tests, its methods' line numbers through the copies; and the data app's
+second run has the flag on.
+
 The log says it per APK ("N of its DEX files are views of files, each viewed
 once a class of it is needed: ... of the APK, ... inflated into the data
 folder's dex (... of them now)"), and after
@@ -7346,6 +7416,31 @@ seventy seconds and ended in V8's out-of-memory crash, never told; on a Lumia
 the levels and `onLowMemory` with the measures set by the test
 (`mg_java_memory_measures_test`), and `mg_tests` checks the levels on X's
 measures (`test_trim_level`).
+
+**Addresses kept in reserve** (`mg_host_reserve_take`, `mg_host_reserve_free`).
+What comes and goes cuts up a 32-bit process's free addresses as it runs, and a
+big allocation late in it finds no stretch long enough with hundreds of megabytes
+free: Asphalt 9 (0.1.0.836, Mesa) asked for a vertex buffer of 37 MB in its first
+race ("Cannot map skynet vertex buffer"), which the kernel driver makes a range of
+the process's addresses of 40 MB, and there were 238 MB free in stretches of 16 MB
+at most; the game wrote through the null it got. So as an app starts in a 32-bit
+process (`mg_run_start`, before any of its code) 64 MB of addresses are reserved
+at the top of the largest free stretch -- between what Windows hands out from the
+bottom up and what the core puts at the top ("the two ends", docs/ARCHITECTURE.md's
+mmap row), the stretch below them left whole -- and given back, once, where an
+allocation finds no room: an app's mapping (and it is tried again there, unless it
+is a probe bigger than the reserve), a library's image (likewise), an arena of the
+Java heap, a buffer of Mesa's core ("fdkmt: alloc FAIL", which the core tries again
+at once), a context told `GL_OUT_OF_MEMORY`; and where the memory lines find the
+addresses critically low (under 160 MB free, or no stretch of 24 MB). Until then the
+levels count it as free, as they did before there was a reserve. The log says
+both ("host: 64 MB of addresses kept in reserve at ..., at the top of the largest
+free stretch (1180 MB)"; "host: the 64 MB of addresses kept in reserve are given
+back (Mesa's core found no room for a buffer): 302 MB free now, the largest
+stretch 64 MB"), the memory line "(64 MB of it kept in reserve)" while it is held,
+and the address map names it. The flag `address-reserve-<MB>` reserves another
+size (to 512), `no-address-reserve` none. `mg_tests` takes, says and gives one
+back (`test_address_reserve`).
 
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation

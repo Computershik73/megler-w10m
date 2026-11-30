@@ -38,6 +38,9 @@ import java.util.Map;
  *   webview-layer-borders        show-composited-layer-borders: a border round each of Chromium's layers
  *   webview-verbose-logging      webview-verbose-logging: the WebView's command line and its variations' state in the log
  *   webview-hit-test-opaqueness  HitTestOpaqueness left as the field trial testing config has it (on)
+ *
+ * And switches no flag of the list has, put on the WebView's command line by Megler itself (switches(), below): the
+ * graphics processor's memory Chromium may take, in a 32-bit process.
  */
 public final class WebViewFlags {
     private WebViewFlags() {}
@@ -46,6 +49,92 @@ public final class WebViewFlags {
     public static final String STATE = "org.chromium.android_webview.devui.DeveloperModeState";
     private static final String AUTHORITY_SUFFIX = ".DeveloperModeContentProvider", PATH = "/flag-overrides";
     private static Map<String, Boolean> sFlags;
+
+    /**
+     * The WebView's switches Megler puts on its command line, by name, with their values; empty when there are none.
+     *
+     * In a 32-bit process the graphics processor's memory is addresses of the process's own on the phones' driver (a buffer
+     * or a texture Direct3D makes is a range of the app's 2 GB, as Mesa's are), and Chromium's budgets are a phone's that has
+     * the graphics memory apart: its tiles may take twenty times the WebView's visible area in bytes, rounded up to 5 MB
+     * (android_webview's BrowserViewRenderer, kMemoryMultiplier) -- 255 MB for a WebView of 1440x2196 on the HP Elite x3 --
+     * and its cache of decoded images 128 MB on a phone of less than 4 GB (gpu's ServiceDiscardableManager). T-Bank's WebView
+     * (0.1.0.836) took the process's graphics memory from 134 MB to 289 in twenty seconds, Chromium said "tile memory limits
+     * exceeded", the addresses ran out (115 MB free, none of the stretches over 7 MB) and Chromium ended on its own
+     * out-of-memory crash. So in a 32-bit process the tiles have 64 MB at most (some five screens of that WebView) and the
+     * images 32 MB: Chromium's own switches force-gpu-mem-available-mb and force-gpu-mem-discardable-limit-mb, which the
+     * WebView reads (they are not among its developer mode's flags, hence put on its command line here). The flag
+     * webview-gpu-full leaves Chromium's own budgets; a 64-bit process has them always.
+     */
+    public static synchronized Map<String, String> switches() {
+        if (sSwitches == null) {
+            LinkedHashMap<String, String> s = new LinkedHashMap<>();
+            if (!Abis.IS_64 && !Native.flag("webview-gpu-full")) {
+                s.put("force-gpu-mem-available-mb", "64");
+                s.put("force-gpu-mem-discardable-limit-mb", "32");
+            }
+            sSwitches = s;
+        }
+        return sSwitches;
+    }
+
+    private static Map<String, String> sSwitches;
+    private static volatile ClassLoader sLoader;
+    private static boolean sSwitchesPut;
+
+    /** The WebView's class loader, as WebViewFactory makes it, before the WebView's provider is made. */
+    public static void loaderMade(ClassLoader loader) { sLoader = loader; }
+
+    /**
+     * The WebView's command line (org.chromium.base.CommandLine), which its code obfuscates: in the WebView of the Android
+     * root, 128.0.6613.88 for every processor, it is WV.id -- c() its instance, b(String, String) appendSwitchWithValue,
+     * d(String) getSwitchValue -- and nothing is put on another version's. The switches go on when the WebView asks for its
+     * developer mode's flags (the provider's query, below): its command line is made by then (CommandLineUtil.initCommandLine,
+     * in WebViewChromiumFactoryProvider's constructor) and Chromium is not started yet, which copies it to its native side; the
+     * developer mode's flags are put on it at that moment too (FlagOverrideHelper).
+     */
+    private static final String COMMAND_LINE_VERSION = "128.0.6613.88", COMMAND_LINE_CLASS = "WV.id";
+
+    private static synchronized void putSwitches() {
+        if (sSwitchesPut) return;
+        sSwitchesPut = true;
+        Map<String, String> s = switches();
+        if (s.isEmpty()) return;
+        android.content.pm.PackageInfo p = android.webkit.WebView.getCurrentWebViewPackage();
+        String version = p != null && p.versionName != null ? p.versionName : "";
+        if (!COMMAND_LINE_VERSION.equals(version) || sLoader == null) {
+            android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: its class is known in the WebView "
+                    + COMMAND_LINE_VERSION + " alone, and it is " + version + (sLoader == null ? ", its class loader not known" : ""));
+            return;
+        }
+        try {
+            Class<?> c = Class.forName(COMMAND_LINE_CLASS, false, sLoader);
+            java.lang.reflect.Method get = c.getDeclaredMethod("c"), put = c.getDeclaredMethod("b", String.class, String.class),
+                    value = c.getDeclaredMethod("d", String.class);
+            if (!java.lang.reflect.Modifier.isStatic(get.getModifiers()) || get.getReturnType() != c || put.getReturnType() != void.class
+                    || value.getReturnType() != String.class) {
+                android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: " + c + " is not the command line");
+                return;
+            }
+            get.setAccessible(true);
+            put.setAccessible(true);
+            value.setAccessible(true);
+            Object line = get.invoke(null);
+            if (line == null) {
+                android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: it is not made yet");
+                return;
+            }
+            StringBuilder said = new StringBuilder();
+            for (Map.Entry<String, String> e : s.entrySet()) {
+                put.invoke(line, e.getKey(), e.getValue());
+                Object back = value.invoke(line, e.getKey());
+                said.append(said.length() > 0 ? " " : "").append("--").append(e.getKey()).append('=').append(back);
+            }
+            android.util.Log.i("Megler", "the WebView's command line has " + said + " (Megler's, in a 32-bit process: Chromium's graphics memory, "
+                    + "the tiles and the decoded images, is the process's addresses here; the flag webview-gpu-full leaves Chromium's own)");
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: " + t);
+        }
+    }
 
     /**
      * The WebView's flags Megler sets, by name, in the order given; empty when there are none. Only for the WebView these names
@@ -77,11 +166,12 @@ public final class WebViewFlags {
 
     /**
      * PackageManager.getComponentEnabledSetting of the WebView's developer mode: enabled while Megler sets flags, as the DevTools
-     * app enables it once a flag is set; -1 for any other component.
+     * app enables it once a flag is set, or puts switches on the command line (which it does as the flags are asked for); -1
+     * for any other component.
      */
     public static int state(ComponentName c) {
         if (c == null || !STATE.equals(c.getClassName()) || !webView(c.getPackageName())) return -1;
-        return flags().isEmpty() ? PackageManager.COMPONENT_ENABLED_STATE_DEFAULT : PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        return flags().isEmpty() && switches().isEmpty() ? PackageManager.COMPONENT_ENABLED_STATE_DEFAULT : PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
     }
 
     /** The developer mode's provider for its authority, the WebView package's name and ".DeveloperModeContentProvider"; null for any other. */
@@ -94,8 +184,10 @@ public final class WebViewFlags {
         @Override public boolean onCreate() { return true; }
         @Override public Cursor query(Uri u, String[] proj, String sel, String[] args, String sort) {
             MatrixCursor c = new MatrixCursor(new String[] { "flagName", "flagState" });
-            if (u != null && PATH.equals(u.getPath()))
+            if (u != null && PATH.equals(u.getPath())) {
                 for (Map.Entry<String, Boolean> e : flags().entrySet()) c.addRow(new Object[] { e.getKey(), e.getValue() ? 1 : 0 });
+                putSwitches();
+            }
             return c;
         }
         @Override public String getType(Uri u) { return null; }

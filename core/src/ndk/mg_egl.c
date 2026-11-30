@@ -1323,7 +1323,19 @@ void mg_egl_mesa_said(const char *line)
 {
     const char *at;
     u32 status = 0;
-    if (!line || g_lost) return;
+    if (!line) return;
+    /*
+     * Mesa's core found no room for a buffer ("fdkmt: alloc FAIL first" and "... retry", with the kernel's status): the address
+     * map, what holds the addresses and what cut them up, at most twice a minute (mg_host_address_map). A buffer of the kernel
+     * driver's is a range of the process's addresses on the phones', and Asphalt 9 ended for want of 40 MB of them in one
+     * stretch with 238 MB free (0.1.0.836), where nothing said what lay between the stretches.
+     */
+    if (strstr(line, "fdkmt: alloc FAIL")) {
+        /* (And the addresses kept in reserve given back for its next try: mg_host_reserve_take. The core tries once more at once.) */
+        mg_host_reserve_free("Mesa's core found no room for a buffer");
+        mg_host_address_map("Mesa's core found no room for a buffer", false);
+    }
+    if (g_lost) return;
     /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
        core (megler-0031's side) gives the device up. */
     if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
@@ -1458,7 +1470,8 @@ static u32 w_get_error(void)
             mg_gltex_recent(recent, sizeof(recent));
             mg_warn("gl:   the app's last allocations of graphics memory, the newest first: %s", recent[0] ? recent : "none seen");
         }
-        /* (And what holds the addresses, where it was for want of them: the map, at most twice a minute.) */
+        /* (And what holds the addresses, where it was for want of them: the map, at most twice a minute; and the addresses kept in reserve given back.) */
+        mg_host_reserve_free("the app was told GL_OUT_OF_MEMORY");
         mg_host_address_map("the app told GL_OUT_OF_MEMORY", false);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
         mg_warn("gl: the app has been told GL_OUT_OF_MEMORY %d times", (int)n);

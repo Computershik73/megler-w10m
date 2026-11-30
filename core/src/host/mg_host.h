@@ -617,6 +617,16 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  */
 MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
+ * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have
+ * it, and the addresses between them free -- not reserved: what is made next may go there. The stretch asked for,
+ * [*hole_lo, *hole_hi) from `offset`, is narrowed to the host's granularity (MG_VIEW_GRANULE: a view begins on it), and
+ * *hole_lo and *hole_hi say then what is not mapped; a byte outside that is. NULL where what is left of the stretch is under
+ * a granule, or the place was taken by another thread between finding it and mapping there, three times: the caller then
+ * makes a whole view. `bases` and `sizes`: each view's, for mg_section_unmap.
+ */
+MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
+/*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
@@ -1027,6 +1037,19 @@ MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
  * system's included -- can be made. False where it cannot be walked.
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
+/*
+ * Addresses kept in reserve, for when they run short: `mb` megabytes reserved as the app starts, at the top of the largest
+ * free stretch, and given back at once when something finds no room or the addresses run low (mg_host_reserve_free, from
+ * where that is seen: an app's mapping, a library, a buffer of the graphics driver's, the memory lines). What comes and goes
+ * cuts up the free stretches of a 32-bit process as it runs, and a big allocation late in it finds none long enough with
+ * hundreds of megabytes free (Asphalt 9's 40 MB buffer of Mesa's, 238 MB free in stretches of 16 MB at most, 0.1.0.836):
+ * the reserve is a stretch of `mb` megabytes then. False where it could not be had, or is held already.
+ * mg_host_reserve_free: true where it was held and is given back now; `why` is said in the log.
+ */
+MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
+MG_HOSTAPI bool mg_host_reserve_free(const char *why);
+/* The megabytes of it held now (0 once given back), and where. */
+MG_HOSTAPI u32 mg_host_reserve_held(void **base);
 /*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared
  * memory, and the private memory, committed and reserved; and the sizes of private allocation that hold the most of it,

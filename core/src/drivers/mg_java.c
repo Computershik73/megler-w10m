@@ -2389,15 +2389,16 @@ static void meter_census(void)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
-    char mem[1200];
+    char mem[1500];
     mg_dvm_get_stats(&s);
     mem[0] = 0;
     if (process) {
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
-        u32 caches = 0, compactions = 0;
-        char code[160], commit[120], compacted[64];
+        u32 caches = 0, compactions = 0, dex_out_files = 0;
+        u64 dex_left_out = 0, dex_copied = 0;
+        char code[160], commit[120], compacted[64], dex_out[120];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2428,12 +2429,18 @@ static void meter_census(void)
         mg_dvm_gc_compacted(&compactions, &compacted_bytes);
         if (compactions)
             snprintf(compacted, sizeof(compacted), ", %u compactions so far moving %.1f MB", (unsigned)compactions, (double)compacted_bytes / 1048576.0);
+        /* (And the code left out of their views, the addresses of which are free, with the copies made of it: mg_dvm_dex.c.) */
+        dex_out[0] = 0;
+        mg_dvm_dex_code_out(&dex_left_out, &dex_copied, &dex_out_files);
+        if (dex_out_files)
+            snprintf(dex_out, sizeof(dex_out), " (%u of them without their code: %u MB left out, %u MB of it copied for the methods linked)",
+                     (unsigned)dex_out_files, (unsigned)(dex_left_out >> 20), (unsigned)(dex_copied >> 20));
         snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far%s, and large objects "
-                 "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
+                 "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
                  "of it touched again)", (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released, compacted,
-                 (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), (unsigned)(mg_ld_image_bytes() >> 20), code,
+                 (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
                  (unsigned)(given >> 20), (unsigned)(again >> 20));
         /*
@@ -2444,9 +2451,14 @@ static void meter_census(void)
         {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
             size_t used = strlen(mem);
-            if (mg_host_address_space(&free_mb, &largest, &reserved, &committed))
+            if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) {
+                const u32 held = mg_host_reserve_held(NULL);
                 snprintf(mem + used, sizeof(mem) - used, "; addresses %u MB free (the largest stretch %u), %u reserved, %u committed", (unsigned)free_mb,
                          (unsigned)largest, (unsigned)reserved, (unsigned)committed);
+                /* (Of what is reserved, the addresses kept in reserve: mg_host_reserve_take.) */
+                used = strlen(mem);
+                if (held) snprintf(mem + used, sizeof(mem) - used, " (%u MB of it kept in reserve)", (unsigned)held);
+            }
         }
         /* And the machine's free memory, by which the collector sizes its budget (mg_dvm_gc.c, memory_pressed). */
         {
@@ -2796,6 +2808,22 @@ static void memory_look(u64 now)
         used = (u64)(u32)(P.test_used >= 0 ? P.test_used : 0) << 20;
         limit = (u64)(u32)P.test_limit << 20;
     }
+    /*
+     * The addresses kept in reserve (mg_host_reserve_take): given back once they run critically low -- under 160 MB free, or
+     * no stretch of 24 MB -- for what comes next, the stretch they were; until then counted as free, as the levels were
+     * before there was a reserve.
+     */
+    if (addresses && P.test_free < 0) {
+        const u32 held = mg_host_reserve_held(NULL);
+        if (held && (free_mb < 160 || largest < 24)) {
+            char said[120];
+            snprintf(said, sizeof(said), "the addresses run low: %u MB free, the largest stretch %u MB", (unsigned)free_mb, (unsigned)largest);
+            if (mg_host_reserve_free(said)) mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+        } else if (held) {
+            free_mb += held;
+            if (largest < held) largest = held;
+        }
+    }
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
@@ -2836,6 +2864,8 @@ static void memory_look(u64 now)
         else
             mg_info("memory: still short (%s): the app is told onLowMemory again", why[0] ? why : "as measured");
         if (tell) P.told = tell;
+        /* (And at the critical level, for want of addresses, the address map: what holds them before something finds no room.) */
+        if (tell == 15 && addresses) mg_host_address_map("memory running short", false);
         push_event(EV_MEMORY, tell, low ? 1 : 0, 0);
     }
 }

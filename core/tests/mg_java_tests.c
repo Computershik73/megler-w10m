@@ -5767,6 +5767,8 @@ static int run_data(void)
             CHECK(find_line(": closed by the app after ", 0) >= 0 && find_line(" calls (first 1603", 0) >= 0 && find_line(": the first bytes sent, ", 0) >= 0 &&
                   find_line(": the first bytes received, ", 0) >= 0);
         CHECK(find_line("dvm: thrown on thread ", 0) >= 0 && find_line("android/database/sqlite/SQLiteConstraintException: UNIQUE constraint failed", 0) >= 0);
+        /* dex-code-out: the app's DEX file viewed without its code, its methods run from copies of their code items (mg_dvm_dex.c). */
+        CHECK(find_line("dvm: DEX files are viewed without their code", 0) >= 0);
         /* trace-cpu: the processor the app had, every five seconds, and its busiest threads. */
         CHECK(find_line("cpu: every five seconds", 0) >= 0 && find_line("of the phone's ", 0) >= 0 && find_line("threads that ran guest code, the most: ", 0) >= 0);
         /* trace-native-stacks: every ten seconds a round; on a host where threads are stopped by signals (this one) it says at its start that it does
@@ -7520,6 +7522,15 @@ static int run_webview(void)
     CHECK(find_line("webview: the platform's software table is handed over", 0) >= 0);
     CHECK(find_line("webview: Chromium draws straight into a canvas's pixels", 0) >= 0);
     CHECK(find_line("Error allocating bitmap", 0) < 0 && find_line("Error unlocking java bitmap pixels", 0) < 0);
+    /*
+     * In a 32-bit process Chromium's budgets for the graphics processor's memory are Megler's, which are the process's
+     * addresses on the phones' driver (megler.WebViewFlags.switches): put on the WebView's command line as it starts, and read
+     * back from it there. A 64-bit process keeps Chromium's own.
+     */
+    if (sizeof(void *) == 4)
+        CHECK(find_line("I/Megler: the WebView's command line has --force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", 0) >= 0);
+    else
+        CHECK(find_line("I/Megler: the WebView's command line has", 0) < 0);
     /* A tap on the field gives it the focus and asks for the keyboard. */
     shown = K.shown;
     tap(x, y);

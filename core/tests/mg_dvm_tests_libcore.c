@@ -314,10 +314,27 @@ void test_libcore(const mg_dvm_test_config *config, u64 started_ns, const mg_dvm
         CHECK_INT(registered, 569);
         CHECK_INT(unknown, 0);
     }
-    /* The two programs' own classes, after the boot class path. */
+    /*
+     * The two programs' own classes, after the boot class path. The second's (lib.dex) from an APK that stores it, as an app's
+     * are, viewed once its first class is linked and then without its code wherever the host can leave a stretch of it out
+     * (mg_dvm_dex.c, "The code left out of a DEX file's view"): every method of that program is run, compiled, and throws and
+     * catches from a copy of its code item.
+     */
     for (ran = 0; ran < 2; ran++) {
         char *dex = mg_sprintf("%s/%s", fixtures, ran ? "lib.dex" : "d8t.dex");
-        CHECK(mg_dvm_add_dex_file(dex));
+        size_t size = 0, at = 0;
+        u8 *bytes = ran && scratch ? mg_file_read_all(dex, &size) : NULL;
+        char *apk = bytes ? mg_sprintf("%s/lib-code-out.apk", scratch) : NULL;
+        if (apk) {
+            mg_path_mkdirs(scratch);
+            CHECK(write_stored_apk(apk, "classes.dex", bytes, size, &at));
+            mg_dvm_dex_set_code_out(1);
+            CHECK_INT(mg_dvm_add_apk(apk), 1);
+        } else {
+            CHECK(mg_dvm_add_dex_file(dex));
+        }
+        free(apk);
+        free(bytes);
         free(dex);
     }
 
@@ -407,6 +424,27 @@ void test_libcore(const mg_dvm_test_config *config, u64 started_ns, const mg_dvm
     run_expected(fixtures, "lib-expected.txt", "lib-android.txt", "d8t/Lib", natives ? NULL : "lib_", &ran, &skipped);
     CHECK_INT(ran + skipped, 20);
     if (skipped) say("  (%d of its 20 tests left out: they need libcore's native libraries)", skipped);
+    if (scratch) {
+        /*
+         * Its file was viewed without its code where the host's granularity leaves a stretch of its 25 KB of code out (a page
+         * here; Windows' 64 KB is more than it has): the methods' code items copied, their line numbers read through the copy.
+         */
+        u64 left_out = 0, copied = 0;
+        u32 files = 0;
+        mg_dvm_class *lib = mg_dvm_find_class("d8t/Lib");
+        mg_dvm_method *m = lib ? mg_dvm_find_method(lib, "pure_lists", "()Ljava/lang/String;", true) : NULL;
+        mg_dvm_dex_code_out(&left_out, &copied, &files);
+        say("  lib.dex from its APK: %u file(s) viewed without their code, %u KB of it left out, %u KB copied for the methods linked",
+            (unsigned)files, (unsigned)(left_out >> 10), (unsigned)(copied >> 10));
+        CHECK(m && m->code && m->insns);
+        if (MG_VIEW_GRANULE < 16384) {
+            CHECK(files >= 1 && left_out >= MG_VIEW_GRANULE && copied > 0);
+            CHECK(m && m->cls->dex->hole_hi > m->cls->dex->hole_lo && (m->code < m->cls->dex->b || m->code >= m->cls->dex->b + m->cls->dex->size));
+            CHECK(m && mg_dvm_dex_line(m, 0) > 0);
+            CHECK(m && mg_dvm_code_end(m) > m->code && mg_dvm_code_end(m) <= m->code + 16 + 2 * (size_t)m->ninsns + 8 * (size_t)m->ntries + 4096);
+        }
+        mg_dvm_dex_set_code_out(-1);
+    }
     if (natives) {
         /* java.nio.file's native half is in no table: libopenjdk exports it as Java_sun_nio_fs_... and it is found by those names. */
         mg_jni_native_counts(&registered, &unknown, &by_name);
