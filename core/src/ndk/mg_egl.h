@@ -155,6 +155,8 @@ void mg_egl_probe(void (*line)(const char *fmt, ...));
 /* The name a call of OpenGL ES 3.2's `name` goes to ANGLE under: its extension's (glDrawElementsBaseVertexEXT), which ANGLE
  * takes in a context of 3.0 or 3.1, where it refuses 3.2's own; `name` itself otherwise, and on Mesa. */
 const char *mg_egl_as_angle_has_it(const char *name);
+/* The flag dump-shaders read again at the next glShaderSource or glAttachShader resolved (the tests, which set it and take it away). */
+void mg_egl_dump_shaders_again(void);
 /*
  * With an OpenGL ES 3 context current: 16-bit textures (RGBA4444, RGB565, RGBA5551) and a shadow map's depth array
  * (sampler2DArrayShadow) drawn and read back, a line for each to `say`, "right" or "WRONG"; the number wrong, -1 where

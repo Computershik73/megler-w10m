@@ -5255,11 +5255,81 @@ static const struct {
 /* The name an app's call of `name` goes to ANGLE under: its extension's, where it is one of 3.2's and ANGLE has that. */
 const char *mg_egl_as_angle_has_it(const char *name)
 {
+    static volatile i32 said[MG_COUNT(k_es32_aliases)];
     size_t i;
     if (mg_egl_is_mesa()) return name;
-    for (i = 0; i < MG_COUNT(k_es32_aliases); i++)
-        if (!strcmp(k_es32_aliases[i].core, name)) return angle(k_es32_aliases[i].alias) ? k_es32_aliases[i].alias : name;
+    for (i = 0; i < MG_COUNT(k_es32_aliases); i++) {
+        if (strcmp(k_es32_aliases[i].core, name)) continue;
+        if (!angle(k_es32_aliases[i].alias)) return name;
+        /* Said once a name: whether an app asks for 3.2's names at all is in the log. */
+        if (!mg_atomic_xchg(&said[i], 1))
+            mg_info("egl: OpenGL ES 3.2's %s is given as %s (ANGLE refuses 3.2's own names in a context below 3.2)", name, k_es32_aliases[i].alias);
+        return k_es32_aliases[i].alias;
+    }
     return name;
+}
+
+/*
+ * The flag dump-shaders: every shader's source an app gives (glShaderSource) written once into the data folder's
+ * shaders\<FNV-1a hash>.glsl, and a line for each source given and each shader attached to a program, at most 4000 --
+ * what a game draws with, to draw it again elsewhere (World of Tanks Blitz's landscape, black on the HP Elite x3's ANGLE).
+ */
+typedef void (*fn_shader_source)(u32, i32, const char *const *, const i32 *);
+typedef void (*fn_attach_shader)(u32, u32);
+static fn_shader_source h_shader_source;
+static fn_attach_shader h_attach_shader;
+static int g_dump_shaders = -1;
+static volatile i32 g_dump_lines;
+
+void mg_egl_dump_shaders_again(void)
+{
+    g_dump_shaders = -1;
+    g_dump_lines = 0;
+}
+
+static bool dump_shaders_wanted(void)
+{
+    if (g_dump_shaders < 0) g_dump_shaders = mg_flag("dump-shaders") ? 1 : 0;
+    return g_dump_shaders > 0;
+}
+
+static void w_shader_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    size_t total = 0, at = 0, n;
+    u32 hash = 2166136261u;
+    char *all, *dir, *path;
+    mg_stat st;
+    i32 i;
+    h_shader_source(shader, count, strings, lengths);
+    if (count <= 0 || !strings) return;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    for (n = 0; n < at; n++) hash = (hash ^ (u8)all[n]) * 16777619u;
+    dir = mg_sprintf("%s/shaders", megler_data_dir());
+    path = mg_sprintf("%s/shaders/%08x.glsl", megler_data_dir(), (unsigned)hash);
+    if (dir && path) {
+        mg_path_mkdirs(dir);
+        if (!mg_path_stat(path, &st, NULL)) mg_file_write_all(path, all, at);
+    }
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl", (unsigned)shader, (unsigned)hash, (unsigned)at, (unsigned)hash);
+    free(dir);
+    free(path);
+    free(all);
+}
+
+static void w_attach_shader(u32 program, u32 shader)
+{
+    h_attach_shader(program, shader);
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: program %u has shader %u", (unsigned)program, (unsigned)shader);
 }
 
 static void *resolve(const char *name)
@@ -5274,6 +5344,14 @@ static void *resolve(const char *name)
         return angle(name);
     }
     name = mg_egl_as_angle_has_it(name);
+    if (dump_shaders_wanted() && !strcmp(name, "glShaderSource")) {
+        if (!h_shader_source) h_shader_source = (fn_shader_source)angle(name);
+        return h_shader_source ? (void *)w_shader_source : NULL;
+    }
+    if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
+        if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
+        return h_attach_shader ? (void *)w_attach_shader : NULL;
+    }
     if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
         return h_compile_shader ? (void *)w_compile_shader : NULL;
