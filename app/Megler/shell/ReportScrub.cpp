@@ -288,13 +288,21 @@ void applyEcho(const Engine& e, std::string& line, const std::vector<std::pair<s
 
 std::string lineWith(const Engine& e, std::string_view text, unsigned& removed, std::map<std::string, std::string>* learned, bool prefilter) {
     std::string line(text);
-    if (e.isProtected(line)) return line;
-    std::string lower = lowered(line);
-    for (const Compiled& c : e.rules) {
-        if (prefilter && !mayChange(c, line, lower)) continue;
-        if (applyRule(e, c, line, removed, learned)) lower = lowered(line);
+    try {
+        if (e.isProtected(line)) return line;
+        std::string lower = lowered(line);
+        for (const Compiled& c : e.rules) {
+            if (prefilter && !mayChange(c, line, lower)) continue;
+            if (applyRule(e, c, line, removed, learned)) lower = lowered(line);
+        }
+        return line;
+    } catch (const std::exception&) {
+        // A line std::regex gave up on (its stack or its complexity limit: none of the tests' lines of a megabyte reached
+        // either) goes whole, but for its time: nothing of it is sent unscrubbed.
+        removed++;
+        const size_t keep = text.size() >= 15 && text[2] == ':' && text[5] == ':' && text[8] == '.' ? 15 : 0;
+        return std::string(text.substr(0, keep)) + "[removed:line]";
     }
-    return line;
 }
 
 } // namespace
