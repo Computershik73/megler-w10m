@@ -49,6 +49,7 @@
 #include <wincrypt.h>
 #include <bcrypt.h>
 #include <ncrypt.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -219,6 +220,7 @@ static rc_text rc(u32 code)
         { 0x8028400Fu, "TBS: no TPM" },
         { 0x80284010u, "TBS: service disabled" },
         { 0x80284012u, "TBS: access denied" },
+        { 0x80280400u, "TBS blocks that TPM command for this caller" },
         { 0x80290403u, "PCP: invalid parameter" },
         { 0x80290404u, "PCP: flag not supported" },
         { 0x80290405u, "PCP: not supported" },
@@ -247,23 +249,30 @@ static void narrow_into(const wchar_t *w, char *out, size_t size)
 
 /*
  * A name of a certificate of the device's own with what could tell one device from another taken out: any run of 12 hex
- * digits or more, and any run of 16 base64 characters or more with digits in it, "<id left out>".
+ * digits or more, and any run of 16 base64 characters or more with two digits and both cases in it (and its padding):
+ * "<id left out>".
  */
 static void scrub(char *s)
 {
     char out[600];
     size_t i = 0, o = 0, n = strlen(s);
     while (i < n && o + 20 < sizeof(out)) {
-        size_t hex = 0, b64 = 0, digits = 0;
-        while (i + hex < n && strchr("0123456789abcdefABCDEF", s[i + hex]) && s[i + hex]) hex++;
-        while (i + b64 < n && s[i + b64] && strchr("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/=_-", s[i + b64])) {
-            if (s[i + b64] >= '0' && s[i + b64] <= '9') digits++;
-            b64++;
+        size_t hex = 0, b64 = 0, digits = 0, upper = 0, lower = 0;
+        char c;
+        while (i + hex < n && isxdigit((unsigned char)s[i + hex])) hex++;
+        for (; i + b64 < n && (isalnum((unsigned char)(c = s[i + b64])) || c == '+' || c == '/'); b64++) {
+            digits += c >= '0' && c <= '9';
+            upper += c >= 'A' && c <= 'Z';
+            lower += c >= 'a' && c <= 'z';
         }
-        if (hex >= 12 || (b64 >= 16 && digits >= 2)) {
-            size_t run = hex >= b64 ? hex : b64;
+        if (hex >= 12) {
             o += (size_t)snprintf(out + o, sizeof(out) - o, "<id left out>");
-            i += run;
+            i += hex;
+        } else if (b64 >= 16 && digits >= 2 && upper && lower) {
+            int pad;
+            o += (size_t)snprintf(out + o, sizeof(out) - o, "<id left out>");
+            i += b64;
+            for (pad = 0; pad < 2 && i < n && s[i] == '='; pad++) i++; /* its padding */
         } else {
             out[o++] = s[i++];
         }
@@ -480,7 +489,7 @@ static void describe_cert(tpm_probe *t, const char *what, PCCERT_CONTEXT c, bool
 }
 
 /* The chain this device builds for a certificate with `pool`'s certificates beside its own stores, nothing fetched. */
-static void describe_chain(tpm_probe *t, PCCERT_CONTEXT leaf, HCERTSTORE pool)
+static void describe_chain(tpm_probe *t, const char *what, PCCERT_CONTEXT leaf, HCERTSTORE pool)
 {
     CERT_CHAIN_PARA para;
     PCCERT_CHAIN_CONTEXT chain = NULL;
@@ -489,7 +498,7 @@ static void describe_chain(tpm_probe *t, PCCERT_CONTEXT leaf, HCERTSTORE pool)
     memset(&para, 0, sizeof(para));
     para.cbSize = sizeof(para);
     if (!t->CertGetCertificateChain(NULL, leaf, NULL, pool, &para, flags, NULL, &chain) || !chain || !chain->cChain) {
-        say(t, "     its chain could not be built: %s", rc((u32)GetLastError()).s);
+        say(t, "   %s: its chain could not be built: %s", what, rc((u32)GetLastError()).s);
         if (chain) t->CertFreeCertificateChain(chain);
         return;
     } else {
@@ -497,7 +506,7 @@ static void describe_chain(tpm_probe *t, PCCERT_CONTEXT leaf, HCERTSTORE pool)
         DWORD n = simple->cElement, i, status = chain->TrustStatus.dwErrorStatus;
         PCCERT_CONTEXT last = simple->rgpElement[n - 1]->pCertContext;
         bool rooted = t->CertCompareCertificateName(X509_ASN_ENCODING, &last->pCertInfo->Issuer, &last->pCertInfo->Subject) != FALSE;
-        say(t, "     its chain here, nothing fetched (%u ms): %u certificate%s, %s; Windows' verdict 0x%X%s%s", ms_since(t, t0), (unsigned)n,
+        say(t, "   %s: its chain here, nothing fetched (%u ms): %u certificate%s, %s; Windows' verdict 0x%X%s%s", what, ms_since(t, t0), (unsigned)n,
             n == 1 ? "" : "s", rooted ? "COMPLETE to a self-signed root" : "INCOMPLETE: the issuer's certificate is not on the device",
             (unsigned)status, (status & CERT_TRUST_IS_UNTRUSTED_ROOT) ? " (a root Windows does not trust)" : "",
             (status & CERT_TRUST_IS_PARTIAL_CHAIN) ? " (partial chain)" : "");
@@ -693,7 +702,12 @@ static void step_ek_certificates(tpm_probe *t)
     property_certs(t, t->prov, L"PCP_INTERMEDIATE_CA_EKCERT", "intermediate CA certificate", false, pool, NULL);
     tpm_stores(t, pool);
     say(t, "   %u endorsement certificate%s (%u ms)", count, count == 1 ? "" : "s", ms_since(t, t0));
-    while ((c = t->CertEnumCertificatesInStore(leaves, c)) != NULL) describe_chain(t, c, pool);
+    count = 0;
+    while ((c = t->CertEnumCertificatesInStore(leaves, c)) != NULL) {
+        char what[48];
+        snprintf(what, sizeof(what), "endorsement certificate %u", ++count);
+        describe_chain(t, what, c, pool);
+    }
     t->CertCloseStore(leaves, 0);
     t->CertCloseStore(pool, 0);
 }
@@ -740,8 +754,12 @@ static bool use_alternate(tpm_probe *t)
     return true;
 }
 
-/* A key made and finalized; 0 where it could not be, said. `usage`: PCP_KEY_USAGE_POLICY, `bits`: 0 for the curve's. */
-static NCRYPT_KEY_HANDLE make_key(tpm_probe *t, const wchar_t *alg, const wchar_t *name, DWORD usage, DWORD bits, const char *what)
+/*
+ * A key made and finalized; 0 where it could not be, said, and `*why` what Windows answered. `usage`: PCP_KEY_USAGE_POLICY,
+ * `bits`: 0 for the curve's.
+ */
+static NCRYPT_KEY_HANDLE make_key(tpm_probe *t, const wchar_t *alg, const wchar_t *name, DWORD usage, DWORD bits, const char *what,
+                                  SECURITY_STATUS *why)
 {
     NCRYPT_KEY_HANDLE k = 0;
     LARGE_INTEGER t0 = clock_now();
@@ -759,6 +777,7 @@ static NCRYPT_KEY_HANDLE make_key(tpm_probe *t, const wchar_t *alg, const wchar_
         s = t->NCryptFinalizeKey(k, NCRYPT_SILENT_FLAG);
         step = "NCryptFinalizeKey";
     }
+    *why = s;
     if (s) {
         say(t, "   %s: %s %s (%u ms)%s", what, step, rc((u32)s).s, ms_since(t, t0), t->alternate ? " in the app's data folder" : "");
         if (k) t->NCryptFreeObject(k);
@@ -769,10 +788,13 @@ static NCRYPT_KEY_HANDLE make_key(tpm_probe *t, const wchar_t *alg, const wchar_
     return k;
 }
 
+/* A key made, and where Windows' folder for it was closed to the app (a file's error, access denied), made in the app's. */
 static NCRYPT_KEY_HANDLE make_key_anywhere(tpm_probe *t, const wchar_t *alg, const wchar_t *name, DWORD usage, DWORD bits, const char *what)
 {
-    NCRYPT_KEY_HANDLE k = make_key(t, alg, name, usage, bits, what);
-    if (!k && use_alternate(t)) k = make_key(t, alg, name, usage, bits, what);
+    SECURITY_STATUS why = 0;
+    NCRYPT_KEY_HANDLE k = make_key(t, alg, name, usage, bits, what, &why);
+    bool storage = why == (SECURITY_STATUS)0x80070005 || why == (SECURITY_STATUS)NTE_PERM || ((u32)why & 0xFFFF0000u) == 0x80070000u;
+    if (!k && storage && use_alternate(t)) k = make_key(t, alg, name, usage, bits, what, &why);
     return k;
 }
 
@@ -894,7 +916,8 @@ static void claim(tpm_probe *t, NCRYPT_KEY_HANDLE k, NCRYPT_KEY_HANDLE aik, bool
     params.cBuffers = 1;
     params.pBuffers = &buffer;
     s = t->NCryptCreateClaim(k, aik, NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT, &params, NULL, 0, &size, 0);
-    if (s) {
+    /* (A provider that takes no nonce says the parameter is wrong: asked again without one. Not for other refusals.) */
+    if (s == (SECURITY_STATUS)NTE_INVALID_PARAMETER || s == (SECURITY_STATUS)NTE_NOT_SUPPORTED || s == (SECURITY_STATUS)0x80290403) {
         say(t, "   %s: NCryptCreateClaim(AUTHORITY_AND_SUBJECT) with a nonce %s (%u ms); again without one", what, rc((u32)s).s, ms_since(t, t0));
         with_nonce = false;
         t0 = clock_now();
@@ -918,7 +941,8 @@ static void claim(tpm_probe *t, NCRYPT_KEY_HANDLE k, NCRYPT_KEY_HANDLE aik, bool
             snprintf(inner, sizeof(inner), " ('KADS': the TPM's statement %u bytes, its signature %u, the key's blob %u)", (unsigned)k[3],
                      (unsigned)k[4], (unsigned)k[5]);
             if (k[2] <= h[5] && k[3] <= h[5] - k[2]) {
-                signer = signer_of(t, blob + at + k[2], k[3], blob + h[3], h[4], our_aik, "the key in the claim's binding, not the AIK given");
+                signer = signer_of(t, blob + at + k[2], k[3], blob + h[3], h[4], our_aik,
+                                   our_aik ? "the key in the claim's binding, not the AIK given" : "the key in the claim's binding");
                 binder = binding_signer(t, blob + h[3], h[4], our_aik);
             }
         }
@@ -1196,7 +1220,7 @@ static void step_windows_aik(tpm_probe *t, NCRYPT_KEY_HANDLE key)
         if (pool && leaves) {
             PCCERT_CONTEXT c = NULL;
             property_certs(t, wa, NCRYPT_CERTIFICATE_PROPERTY, "Windows AIK's certificate", true, pool, leaves);
-            while ((c = t->CertEnumCertificatesInStore(leaves, c)) != NULL) describe_chain(t, c, pool);
+            while ((c = t->CertEnumCertificatesInStore(leaves, c)) != NULL) describe_chain(t, "Windows AIK's certificate", c, pool);
         }
         if (pool) t->CertCloseStore(pool, 0);
         if (leaves) t->CertCloseStore(leaves, 0);
@@ -1251,11 +1275,13 @@ void mg_host_tpm_probe(const char *data_dir, void(MG_HOSTCB *line)(const char *t
         if (rsa) {
             sign_with(t, rsa, true, "the RSA key");
             if (aik) claim(t, rsa, aik, true, "the RSA key by the AIK");
+            else claim(t, rsa, 0, false, "the RSA key, no AIK given");
         }
         ecc = make_key_anywhere(t, BCRYPT_ECDSA_P256_ALGORITHM, KEY_ECC, NCRYPT_PCP_SIGNATURE_KEY, 0, "the P-256 key");
         if (ecc) {
             sign_with(t, ecc, false, "the P-256 key");
             if (aik) claim(t, ecc, aik, true, "the P-256 key by the AIK");
+            else claim(t, ecc, 0, false, "the P-256 key, no AIK given");
         }
         step_windows_aik(t, rsa);
         say(t, "6. the keys deleted");
