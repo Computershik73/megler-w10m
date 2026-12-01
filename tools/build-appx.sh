@@ -433,6 +433,12 @@ if [ "$(cat "$AUTO_CONFIG/AutoConfig.h" 2>/dev/null)" != "$AUTO_HEADER" ]; then
   echo "$AUTO_HEADER" > "$AUTO_CONFIG/AutoConfig.h"
   rm -f "$OBJ/shell/AutoRun.obj"
 fi
+# The compatibility reports' public key and the bot's token, in a header of this build's own (tools/report-config.py, read
+# by shell/ReportConfig.cpp; docs/REPORTS.md): MEGLER_REPORT_KEY=test|project, MEGLER_REPORT_TOKEN or build/report-token.txt.
+# Never in the repository; a change recompiles the one file that reads it.
+REPORT_BEFORE="$(cat "$AUTO_CONFIG/ReportBuild.h" 2> /dev/null || true)"
+python "$(w "$ROOT/tools/report-config.py")" "$(w "$AUTO_CONFIG/ReportBuild.h")" || exit 1
+[ "$(cat "$AUTO_CONFIG/ReportBuild.h")" != "$REPORT_BEFORE" ] && rm -f "$OBJ/shell/ReportConfig.obj"
 SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" "/I$(w "$AUTO_CONFIG")"
              "/Fp$(w "$OBJ/shell/pch.pch")")
 # (Desktop: the shell loads the core's ELF before it calls it, shell/Platform.cpp. Xbox: it installs through the console's
