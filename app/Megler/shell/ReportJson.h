@@ -1,4 +1,4 @@
-// A small JSON value for the compatibility reports (shell/Report.h): the report's summary, its manifest, the queue's state.
+// A small JSON value for the compatibility reports (shell/Report.h): report.json, the public header, the queue's state.
 // Written in protocol v1's canonical form (RFC 8785, JCS, for what a report holds: strings, integers, booleans, nulls,
 // arrays, objects with ASCII keys): keys sorted, no space anywhere, strings in UTF-8 as they are but for '"', '\' and the
 // control characters (\b \t \n \f \r, the others \u00xx), a byte that begins no valid UTF-8 character written as U+FFFD --

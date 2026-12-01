@@ -117,6 +117,10 @@
 #       package reads and which go (SharedApks.cpp), and the phone's network
 #       as an app's ConnectivityManager is told of it (player/
 #       NetworkState.cpp: Windows' profiles, and this PC's own network).
+#       And, in another (mg_report_tests.exe, tools/report-test.sh), the
+#       compatibility reports (docs/REPORTS.md): their scrubbing, CNG's
+#       encryption, the summary, the inbox's sample reports, and their
+#       sending against a GitHub of the tests' own (tools/report-inbox-mock.py).
 #
 # The arm and win builds unpack bundles of split APKs as the shell does (mg_tests
 # --bundles, core/tests/mg_bundle_tests.c): the test app `splits` as an .apks
@@ -831,6 +835,10 @@ PY
     # the start's steps and watch, the plan of the copies of the package's Google APKs and their making after the start.
     rm -rf "$OUT/scratch-shell"
     "$OUT/mg_shell_tests.exe" "$(w "$OUT/scratch-shell")" || STATUS=1
+    # The compatibility reports (docs/REPORTS.md): their program of their own, against a GitHub of its own, what it sealed
+    # checked with Python's cryptography (tools/report-test.sh; MEGLER_REPORTS_INBOX, an inbox checkout, adds the worker's
+    # own checks).
+    MEGLER_REPORT_TEST_OUT="$OUT/report-test" bash "$ROOT/tools/report-test.sh" || STATUS=1
     # The shell's decoders: the core's codec for MediaCodec over Media Foundation's own decoder transforms, fed the data
     # app's streams (H.264 and H.265 with B-pictures, AAC, MP3) and checked against what they hold; and timed on longer
     # streams of 720p and 1080p, made once into build/media-speed where Python and ffmpeg are (they are not kept in the
