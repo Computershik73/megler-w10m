@@ -845,6 +845,50 @@ static void test_host(const char *scratch)
             mg_section_unmap(base_b, 2 * 65536 + (size_t)(b - (u8 *)base_b));
         }
     }
+    /*
+     * A library's code as the loader lays it (ld/mg_ld_text.c): a copy-on-write view of a section, read-execute, and the
+     * rest of its image after it, memory of its own. An unpacker asks for both at once, writable, then read-execute again
+     * (Ark ReCode's libil2cpp.so, its init function's packer): each call over the two is the access of every page of both,
+     * the view's written as copies of their own (the section keeps its bytes). On Windows a range over two allocations was
+     * refused whole, the pages were written one fault at a time, and each fault's VirtualQuery walked the rest of the view
+     * (96 s for 51 MB on the HP Elite x3).
+     */
+    {
+        enum { VIEW = 2 * 65536, REST = 65536 };
+        mg_section *s = mg_section_create(VIEW);
+        void *base_w = NULL;
+        u8 *w = s ? (u8 *)mg_section_map(s, 0, VIEW, true, &base_w) : NULL, *at = (u8 *)mg_mem_reserve(VIEW + REST), *v = NULL, *rest = NULL;
+        CHECK(s != NULL && w != NULL && at != NULL);
+        if (w && at) {
+            memset(w, 0x11, VIEW);
+            mg_mem_release(at, VIEW + REST);
+            v = (u8 *)mg_section_map_private(s, 0, VIEW, at);
+            rest = v ? (u8 *)mg_mem_reserve_at(at + VIEW, REST) : NULL;
+            CHECK(v == at && rest == at + VIEW);
+        }
+        if (v && rest) {
+            CHECK(mg_mem_protect(v, VIEW, MG_PROT_RX));
+            CHECK(mg_mem_commit(rest, REST, MG_PROT_RW));
+            rest[0] = 0x22;
+            CHECK(mg_mem_protect(rest, REST, MG_PROT_RX));
+            CHECK(v[0] == 0x11 && v[VIEW - 1] == 0x11);
+            /* Writable, over both: every page of each, at once. */
+            CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RW));
+            CHECK(mg_mem_writable(v) == 1 && mg_mem_writable(v + VIEW - 1) == 1 && mg_mem_writable(rest + REST - 1) == 1);
+            if (mg_mem_writable(v + VIEW - 1) == 1 && mg_mem_writable(rest) == 1) {
+                v[VIEW - 1] = 0x33;
+                rest[0] = 0x44;
+            }
+            /* Read-execute again, over both: written as copies, the section's own pages as they were. */
+            CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RX));
+            CHECK(mg_mem_writable(v) == 0 && mg_mem_writable(rest) == 0);
+            CHECK(v[VIEW - 1] == 0x33 && rest[0] == 0x44 && v[0] == 0x11 && w[VIEW - 1] == 0x11);
+        }
+        if (rest) mg_mem_release(rest, REST);
+        if (v) mg_section_unmap(v, VIEW);
+        if (w) mg_section_unmap(base_w, VIEW);
+        if (s) mg_section_close(s);
+    }
 #if defined(__arm__) || defined(_M_ARM)
     /* Code written through one view of a section and run through another, which may be run (mg_section_map_code): a hook's
        two mappings of one memfd (Facebook's). Thumb: movs r0, #42; bx lr. */
