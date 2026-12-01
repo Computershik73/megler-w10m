@@ -18,6 +18,12 @@ typedef void (MEGLER_CB *mg_test_sink)(const char *line, void *user);
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user);
 
 /*
+ * Whether mg_tests_run also runs the Probe's TPM step (host/mg_tpm_probe.c: keys made in this machine's TPM, attested and
+ * deleted, some seconds): the test program asks for it on its first run; the phone's Self-test does not.
+ */
+void mg_tests_set_tpm(int on);
+
+/*
  * ARM64 under qemu (the POSIX host): x18 given junk behind the code's back at a signal every `us` microseconds of the
  * process's time (ITIMER_PROF), as Windows puts the TEB there at every interrupt -- what code whose x18 is made virtual
  * (arm64/mg_x18_arm64.c) must not notice; 0 stops it. How many times x18 was clobbered so far. Nothing elsewhere.

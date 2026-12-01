@@ -987,6 +987,17 @@ MG_HOSTAPI int mg_host_kmt_trace_start(const char *path, char *why, size_t size)
 enum { MG_KMT_PROBE_SUBMIT = 1, MG_KMT_PROBE_MESA = 2, MG_KMT_PROBE_SYSMEM = 4, MG_KMT_PROBE_ANGLE = 8, MG_KMT_PROBE_GMEM = 16 };
 MG_HOSTAPI bool mg_host_kmt_probe(const char *package_dir, const char *data_dir, unsigned what);
 /*
+ * The TPM's step of megler_probe (mg_diag.c): whether this device's TPM makes a key for the app and attests it, without
+ * asking the user or showing anything -- TPM Base Services' word on the TPM, the Platform Crypto Provider's endorsement
+ * key (its kind) and certificates (their names and chains here, nothing fetched), an attestation identity key made and its
+ * credential activated, an RSA and a P-256 key made, used and attested by it, Windows' own AIK if the app may open it, and
+ * every key made deleted and looked for again (host/mg_tpm_probe.c). Each line ("tpm: ...") to `line` as it is found, on
+ * the calling thread; the last says how many keys were made and how many are gone. `data_dir`: where a key goes when
+ * Windows' own folder for keys is closed to the app (NULL: nowhere else). Nothing is sent anywhere; no serial number,
+ * public key or id is written. Windows alone: elsewhere one line says so.
+ */
+MG_HOSTAPI void mg_host_tpm_probe(const char *data_dir, void (MG_HOSTCB *line)(const char *text, void *user), void *user);
+/*
  * The linker's time stamp of the module an address is in (a PE file's TimeDateStamp), which its build's map says at its top
  * ("Timestamp is ..."): which build a report's module+offset addresses are of. False where there is none (an ELF, POSIX).
  */
