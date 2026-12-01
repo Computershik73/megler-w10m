@@ -995,5 +995,17 @@
   "session.running": "An app is running.",
   "session.alreadyRan": "An app has already run since Megler was opened.",
   "session.selfTest": "The self-test has run its own small app since Megler was opened, and one app is all a start of Megler can run.",
-  "session.notStarted": "The app could not be started."
+  "session.notStarted": "The app could not be started.",
+  "checks.probe": "Probe",
+  "checks.selfTest": "Self-test",
+  "checks.about": "Probe: how Android code can run on this phone, measured; it ends with a tone that should be heard. Self-test: the core's own tests, with real Android libraries loaded and called and a small app started -- the one app a start of Megler can run, so nothing can be played after it until Megler is opened again.",
+  "checks.running.probe": "Running the probe… It takes a few seconds; the screen stays on.",
+  "checks.running.selfTest": "Running the self-test… It takes a few seconds; the screen stays on.",
+  "checks.appRunning": "An app is running: the checks wait until it has ended.",
+  "checks.saved": "Saved as {file}.",
+  "checks.selfTestSpent": "The self-test has had its one run: it can run again, and apps can be played, once Megler has been closed and opened.",
+  "checks.appSpent": "An app has run since Megler was opened: the self-test, which starts a small app of its own, can run once Megler has been closed and opened again.",
+  "checks.selfTest.title": "Run the Self-test?",
+  "checks.selfTest.message": "It starts a small app of its own, and one app is all a start of Megler can run: afterwards Megler has to be closed and opened again before anything can be played.",
+  "checks.run": "Run"
 }
