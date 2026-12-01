@@ -5576,20 +5576,20 @@ static void td_state(u32 program, const td_call *c)
     fn_get_booleanv get_booleanv = A(fn_get_booleanv, "glGetBooleanv");
     fn_get_floatv get_floatv = A(fn_get_floatv, "glGetFloatv");
     i32 n = 0, i, vao = 0, element = 0, fb = 0, vp[4] = { 0, 0, 0, 0 }, sc[4] = { 0, 0, 0, 0 };
-    char line[900];
+    char line[900], inst[32] = "";
     size_t used;
     if (!get || !attrib_iv || !attrib_fv || !attrib_pointer || !program_iv || !active_attrib || !attrib_location || !fb_param || !is_enabled ||
         !get_booleanv || !get_floatv)
         return;
     get(0x85B5, &vao);
     get(0x8895, &element);
+    if (c->instances >= 0) snprintf(inst, sizeof(inst), ", instances %d", (int)c->instances);
     if (c->elements)
-        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, %d indices of type 0x%x at %p%s%d; vertex array #%d, element buffer #%d", (unsigned)program,
-                 c->name, (unsigned)c->mode, (int)c->count, (unsigned)c->type, c->indices, c->instances >= 0 ? ", instances " : "", (int)(c->instances >= 0 ? c->instances : 0),
-                 (int)vao, (int)element);
+        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, %d indices of type 0x%x at %p%s; vertex array #%d, element buffer #%d", (unsigned)program,
+                 c->name, (unsigned)c->mode, (int)c->count, (unsigned)c->type, c->indices, inst, (int)vao, (int)element);
     else
-        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, first %d, %d vertices%s%d; vertex array #%d", (unsigned)program, c->name,
-                 (unsigned)c->mode, (int)c->first, (int)c->count, c->instances >= 0 ? ", instances " : "", (int)(c->instances >= 0 ? c->instances : 0), (int)vao);
+        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, first %d, %d vertices%s; vertex array #%d", (unsigned)program, c->name,
+                 (unsigned)c->mode, (int)c->first, (int)c->count, inst, (int)vao);
     if (td_say()) mg_info("%s", line);
     /* The attributes the program reads, each as its array or its constant value. */
     program_iv(program, 0x8B89, &n);
