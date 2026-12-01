@@ -7508,6 +7508,17 @@ stood ("malloc: a block of N KB that libfoo.so (through libc++_shared.so) asked
 for found no room in the host's heap: M MB of addresses free, the largest stretch
 S MB, ...").
 
+The core's own allocations get one too (`mg_alloc`, `mg_realloc` in `mg_base.c`,
+and the desktop host's in `host/win32/mg_host_base.c`): where the heap gives NULL a
+reserve is given and the allocation tried once more before the process ends ("out
+of memory (N bytes)"). South Park: Phone Destroyer (0.1.0.844, ANGLE) ended so,
+the core's 8 MB for a 1920x1080 picture of a film of Unity's, with both reserves
+kept. And what the core can do without asks `mg_try_alloc`, which says NULL
+instead of ending: the NDK's codec's pictures (`ndk/mg_media.c`, `codec_failed`:
+the codec fails, as Android's does that cannot go on), and an ASTC or ETC1 level
+decoded on its way to ANGLE (`ndk/mg_gltex.c`: packed a band of rows at a time
+where it goes block-compressed, `dec_banded`).
+
 A heap never gives the addresses of its segments back: what is freed in them is
 decommitted and stays reserved, the heap's to use again for blocks it keeps there,
 no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks
