@@ -5363,8 +5363,10 @@ static void w_tex_parameteri(u32 target, u32 pname, i32 value)
 /*
  * The flag trace-draws: at a program's 1st, 100th and 1000th draw, what it draws with -- each uniform's value
  * (glGetUniformfv, glGetUniformiv, every element of an array) and, for each sampler, the texture on its unit: its name, its
- * levels (sizes and internal formats, through GL_ANGLE_get_tex_level_parameter), filters, wraps, base and max level -- at
- * most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
+ * levels (sizes and internal formats, through GL_ANGLE_get_tex_level_parameter), filters, wraps, base and max level; the
+ * draw call's own arguments, each vertex attribute the program reads (its array's size, type, stride, divisor, buffer and
+ * offset, or its constant value), the framebuffer drawn into and its attachments, the viewport and scissor, and the
+ * depth, stencil, blending, culling and colour-mask state -- at most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
  * HP Elite x3's ANGLE). The layer's own queries are all ones the context answers without an error.
  */
 typedef void (*fn_td_arrays)(u32, i32, i32);
@@ -5541,7 +5543,153 @@ static void td_program(u32 program, const char *call, int nth)
     }
 }
 
-static void td_draw(const char *call)
+/* The draw's own arguments, the vertex attributes the program reads, the framebuffer drawn into and the fixed-function state. */
+typedef struct td_call {
+    const char *name;
+    u32 mode, type;
+    i32 first, count, instances;
+    const void *indices;
+    bool elements;
+} td_call;
+
+static void td_state(u32 program, const td_call *c)
+{
+    typedef void (*fn_attrib_iv)(u32, u32, i32 *);
+    typedef void (*fn_attrib_fv)(u32, u32, float *);
+    typedef void (*fn_attrib_pointer)(u32, u32, void **);
+    typedef void (*fn_program_iv)(u32, u32, i32 *);
+    typedef void (*fn_active_attrib)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_attrib_location)(u32, const char *);
+    typedef void (*fn_fb_param)(u32, u32, u32, i32 *);
+    typedef u8 (*fn_is_enabled)(u32);
+    typedef void (*fn_get_booleanv)(u32, u8 *);
+    typedef void (*fn_get_floatv)(u32, float *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_attrib_iv attrib_iv = A(fn_attrib_iv, "glGetVertexAttribiv");
+    fn_attrib_fv attrib_fv = A(fn_attrib_fv, "glGetVertexAttribfv");
+    fn_attrib_pointer attrib_pointer = A(fn_attrib_pointer, "glGetVertexAttribPointerv");
+    fn_program_iv program_iv = A(fn_program_iv, "glGetProgramiv");
+    fn_active_attrib active_attrib = A(fn_active_attrib, "glGetActiveAttrib");
+    fn_attrib_location attrib_location = A(fn_attrib_location, "glGetAttribLocation");
+    fn_fb_param fb_param = A(fn_fb_param, "glGetFramebufferAttachmentParameteriv");
+    fn_is_enabled is_enabled = A(fn_is_enabled, "glIsEnabled");
+    fn_get_booleanv get_booleanv = A(fn_get_booleanv, "glGetBooleanv");
+    fn_get_floatv get_floatv = A(fn_get_floatv, "glGetFloatv");
+    i32 n = 0, i, vao = 0, element = 0, fb = 0, vp[4] = { 0, 0, 0, 0 }, sc[4] = { 0, 0, 0, 0 };
+    char line[900];
+    size_t used;
+    if (!get || !attrib_iv || !attrib_fv || !attrib_pointer || !program_iv || !active_attrib || !attrib_location || !fb_param || !is_enabled ||
+        !get_booleanv || !get_floatv)
+        return;
+    get(0x85B5, &vao);
+    get(0x8895, &element);
+    if (c->elements)
+        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, %d indices of type 0x%x at %p%s%d; vertex array #%d, element buffer #%d", (unsigned)program,
+                 c->name, (unsigned)c->mode, (int)c->count, (unsigned)c->type, c->indices, c->instances >= 0 ? ", instances " : "", (int)(c->instances >= 0 ? c->instances : 0),
+                 (int)vao, (int)element);
+    else
+        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, first %d, %d vertices%s%d; vertex array #%d", (unsigned)program, c->name,
+                 (unsigned)c->mode, (int)c->first, (int)c->count, c->instances >= 0 ? ", instances " : "", (int)(c->instances >= 0 ? c->instances : 0), (int)vao);
+    if (td_say()) mg_info("%s", line);
+    /* The attributes the program reads, each as its array or its constant value. */
+    program_iv(program, 0x8B89, &n);
+    for (i = 0; i < n && i < 32; i++) {
+        char name[96];
+        i32 len = 0, size = 0, loc, enabled = 0;
+        u32 type = 0;
+        active_attrib(program, (u32)i, (i32)sizeof(name), &len, &size, &type, name);
+        if (len <= 0) continue;
+        name[len < (i32)sizeof(name) ? len : (i32)sizeof(name) - 1] = 0;
+        loc = attrib_location(program, name);
+        if (loc < 0) continue;
+        attrib_iv((u32)loc, 0x8622, &enabled);
+        if (enabled) {
+            i32 asize = 0, stride = 0, atype = 0, norm = 0, buffer = 0, divisor = 0, integer = 0;
+            void *pointer = NULL;
+            attrib_iv((u32)loc, 0x8623, &asize);
+            attrib_iv((u32)loc, 0x8624, &stride);
+            attrib_iv((u32)loc, 0x8625, &atype);
+            attrib_iv((u32)loc, 0x886A, &norm);
+            attrib_iv((u32)loc, 0x889F, &buffer);
+            attrib_iv((u32)loc, 0x88FE, &divisor);
+            attrib_iv((u32)loc, 0x88FD, &integer);
+            attrib_pointer((u32)loc, 0x8645, &pointer);
+            snprintf(line, sizeof(line), "gl: draw: program %u attribute %s (type 0x%x) at %d: an array of %d of type 0x%x%s%s, stride %d, divisor %d, buffer #%d at %p",
+                     (unsigned)program, name, (unsigned)type, (int)loc, (int)asize, (unsigned)atype, norm ? " normalized" : "", integer ? " integer" : "", (int)stride,
+                     (int)divisor, (int)buffer, pointer);
+        } else {
+            float f[4] = { 0, 0, 0, 0 };
+            attrib_fv((u32)loc, 0x8626, f);
+            snprintf(line, sizeof(line), "gl: draw: program %u attribute %s (type 0x%x) at %d: no array, the value (%g %g %g %g)", (unsigned)program, name, (unsigned)type,
+                     (int)loc, (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
+        }
+        if (td_say()) mg_info("%s", line);
+    }
+    /* The framebuffer drawn into, its attachments. */
+    get(0x8CA6, &fb);
+    used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u framebuffer #%d", (unsigned)program, (int)fb);
+    if (fb) {
+        static const struct { u32 at; const char *name; } k_at[] = { { 0x8CE0, "colour 0" }, { 0x8CE1, "colour 1" }, { 0x8CE2, "colour 2" },
+                                                                     { 0x8CE3, "colour 3" }, { 0x8D00, "depth" }, { 0x8D20, "stencil" } };
+        size_t k;
+        for (k = 0; k < MG_COUNT(k_at) && used + 80 < sizeof(line); k++) {
+            i32 type = 0, obj = 0, level = 0;
+            fb_param(0x8CA9, k_at[k].at, 0x8CD0, &type);
+            if (!type) continue;
+            fb_param(0x8CA9, k_at[k].at, 0x8CD1, &obj);
+            if (type == 0x1702) fb_param(0x8CA9, k_at[k].at, 0x8CD2, &level);
+            used += (size_t)snprintf(line + used, sizeof(line) - used, "; %s: %s #%d%s", k_at[k].name, type == 0x1702 ? "texture" : type == 0x8D41 ? "renderbuffer" : "?",
+                                     (int)obj, type == 0x1702 ? (level ? " (not level 0)" : "") : "");
+        }
+        {
+            i32 db = 0;
+            get(0x8825, &db);
+            used += (size_t)snprintf(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
+        }
+    }
+    get(0x0BA2, vp);
+    get(0x0C10, sc);
+    snprintf(line + used, sizeof(line) - used, "; viewport %d,%d %dx%d; scissor %s %d,%d %dx%d", (int)vp[0], (int)vp[1], (int)vp[2], (int)vp[3],
+             is_enabled(0x0C11) ? "on" : "off", (int)sc[0], (int)sc[1], (int)sc[2], (int)sc[3]);
+    if (td_say()) mg_info("%s", line);
+    /* Depth, stencil, blending, culling, colour mask. */
+    {
+        i32 df = 0, sf = 0, sref = 0, smask = 0, swmask = 0, sfail = 0, szfail = 0, szpass = 0, bsrc = 0, bdst = 0, bsrca = 0, bdsta = 0, beq = 0, beqa = 0, cull = 0,
+            front = 0;
+        u8 dmask = 0, cmask[4] = { 0, 0, 0, 0 };
+        float range[2] = { 0, 0 };
+        get(0x0B74, &df);
+        get_booleanv(0x0B72, &dmask);
+        get_floatv(0x0B70, range);
+        get(0x0B92, &sf);
+        get(0x0B97, &sref);
+        get(0x0B93, &smask);
+        get(0x0B98, &swmask);
+        get(0x0B94, &sfail);
+        get(0x0B95, &szfail);
+        get(0x0B96, &szpass);
+        get(0x80C9, &bsrc);
+        get(0x80C8, &bdst);
+        get(0x80CB, &bsrca);
+        get(0x80CA, &bdsta);
+        get(0x8009, &beq);
+        get(0x883D, &beqa);
+        get(0x0B45, &cull);
+        get(0x0B46, &front);
+        get_booleanv(0x0C23, cmask);
+        snprintf(line, sizeof(line),
+                 "gl: draw: program %u depth %s func 0x%x write %d range %g-%g; stencil %s func 0x%x ref %d mask 0x%x write 0x%x ops 0x%x 0x%x 0x%x; blend %s 0x%x 0x%x / 0x%x 0x%x "
+                 "eq 0x%x 0x%x; cull %s 0x%x front 0x%x; colour mask %d%d%d%d; polygon offset %s; alpha to coverage %s; rasterizer discard %s",
+                 (unsigned)program, is_enabled(0x0B71) ? "on" : "off", (unsigned)df, (int)dmask, (double)range[0], (double)range[1], is_enabled(0x0B90) ? "on" : "off",
+                 (unsigned)sf, (int)sref, (unsigned)smask, (unsigned)swmask, (unsigned)sfail, (unsigned)szfail, (unsigned)szpass, is_enabled(0x0BE2) ? "on" : "off",
+                 (unsigned)bsrc, (unsigned)bdst, (unsigned)bsrca, (unsigned)bdsta, (unsigned)beq, (unsigned)beqa, is_enabled(0x0B44) ? "on" : "off", (unsigned)cull,
+                 (unsigned)front, cmask[0], cmask[1], cmask[2], cmask[3], is_enabled(0x8037) ? "on" : "off", is_enabled(0x809E) ? "on" : "off",
+                 is_enabled(0x8C89) ? "on" : "off");
+        if (td_say()) mg_info("%s", line);
+    }
+}
+
+static void td_draw(const td_call *c)
 {
     fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
     i32 program = 0;
@@ -5551,36 +5699,46 @@ static void td_draw(const char *call)
     if (program <= 0 || program >= (i32)MG_COUNT(g_draws_seen)) return;
     seen = g_draws_seen[program];
     if (seen < 65535) g_draws_seen[program] = (u16)++seen;
-    if (seen == 1 || seen == 100 || seen == 1000) td_program((u32)program, call, (int)seen);
+    if (seen == 1 || seen == 100 || seen == 1000) {
+        td_program((u32)program, c->name, (int)seen);
+        td_state((u32)program, c);
+    }
 }
 
 static void w_td_arrays(u32 mode, i32 first, i32 count)
 {
-    td_draw("glDrawArrays");
+    td_call c = { "glDrawArrays", mode, 0, first, count, -1, NULL, false };
+    td_draw(&c);
     h_td_arrays(mode, first, count);
 }
 
 static void w_td_elements(u32 mode, i32 count, u32 type, const void *indices)
 {
-    td_draw("glDrawElements");
+    td_call c = { "glDrawElements", mode, type, 0, count, -1, indices, true };
+    td_draw(&c);
     h_td_elements(mode, count, type, indices);
 }
 
 static void w_td_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
 {
-    td_draw("glDrawRangeElements");
+    td_call c = { "glDrawRangeElements", mode, type, 0, count, -1, indices, true };
+    (void)start;
+    (void)end;
+    td_draw(&c);
     h_td_range(mode, start, end, count, type, indices);
 }
 
 #define TD_INSTANCED(n, name)                                                                         \
     static void w_td_arrays_inst##n(u32 mode, i32 first, i32 count, i32 instances)                    \
     {                                                                                                 \
-        td_draw("glDrawArraysInstanced" name);                                                        \
+        td_call c = { "glDrawArraysInstanced" name, mode, 0, first, count, instances, NULL, false };  \
+        td_draw(&c);                                                                                  \
         h_td_arrays_inst[n](mode, first, count, instances);                                           \
     }                                                                                                 \
     static void w_td_elements_inst##n(u32 mode, i32 count, u32 type, const void *indices, i32 inst)   \
     {                                                                                                 \
-        td_draw("glDrawElementsInstanced" name);                                                      \
+        td_call c = { "glDrawElementsInstanced" name, mode, type, 0, count, inst, indices, true };     \
+        td_draw(&c);                                                                                  \
         h_td_elements_inst[n](mode, count, type, indices, inst);                                      \
     }
 TD_INSTANCED(0, "")
