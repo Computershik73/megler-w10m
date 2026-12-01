@@ -2866,6 +2866,23 @@ static void hex_of(char *out, const u8 *b, size_t n)
     *out = 0;
 }
 
+/*
+ * The library and symbol of a changed place in the app's code, for what the log says of it. A walk of the library's symbols
+ * (mg_ld_symbol_at), asked only for what is said: once for every halfword the app changed, as it was asked before, it
+ * took minutes -- Ark ReCode's libil2cpp.so unpacks 51 MB of its code in place (its init function's packer, 0.1.0.844),
+ * and each of some 25 million changed halfwords walked its 5400 symbols as the page went back to executable. Counted for
+ * the tests (mg_mmap_code_change_lookups).
+ */
+static volatile i32 g_change_lookups;
+
+static const char *change_symbol_at(const void *at, const char **lib, const void **sym_addr, const void **base)
+{
+    mg_atomic_add(&g_change_lookups, 1);
+    return mg_ld_symbol_at(at, lib, sym_addr, base);
+}
+
+u32 mg_mmap_code_change_lookups(void) { return (u32)mg_atomic_add(&g_change_lookups, 0); }
+
 /* Says the spans that differ between what the page held (before) and what it holds; changes fewer than 8 bytes apart are one span. */
 static void wx_code_say(const u8 *lo, const u8 *before, size_t size)
 {
@@ -2886,7 +2903,7 @@ static void wx_code_say(const u8 *lo, const u8 *before, size_t size)
             if (lo[k] != before[k]) end = k + 1;
         hex_of(was, before + start, end - start);
         hex_of(now, lo + start, end - start);
-        sym = mg_ld_symbol_at(lo + start, &lib, &sym_addr, &base);
+        sym = change_symbol_at(lo + start, &lib, &sym_addr, &base);
         mg_info("mprotect: the app changed %u bytes of its code at %p (%s+0x%x %s+0x%x): %s, was %s", (unsigned)(end - start),
                 (void *)(lo + start), lib ? lib : "?", (unsigned)(lo + start - (const u8 *)base), sym ? sym : "?",
                 sym ? (unsigned)(lo + start - (const u8 *)sym_addr) : 0u, now, was);
@@ -2995,7 +3012,7 @@ static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_
             mg_note_once("mprotect: more traps in the app's code than are kept; %p is left as it is", (void *)(lo + i));
             continue;
         }
-        mg_ld_symbol_at(lo + i, &lib, NULL, &base);
+        change_symbol_at(lo + i, &lib, NULL, &base);
         mg_info("mprotect: a trap the app wrote at %p (%s+0x%x), %s, is its %s", (void *)(lo + i), lib ? lib : "?",
                 (unsigned)(lo + i - (const u8 *)base), len == 2 ? "ud2" : b == 0xFA ? "cli" : b == 0xFB ? "sti" : "hlt",
                 len == 2 ? "SIGILL" : "SIGSEGV");
@@ -3009,13 +3026,13 @@ static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_
         const char *lib = NULL;
         const void *base = NULL;
         if (same16(lo, before, i, n)) continue;
-        mg_ld_symbol_at(lo + i, &lib, NULL, &base);
         if ((now & 0xff00u) == 0xde00u && (i < 2 || same16(lo, before, i - 2, n)) && same16(lo, before, i + 2, n)) {
             u16 put = (now & 0xfff8u) == 0xdef8u ? (u16)APP_TRAP_THUMB : now;
             if (!app_trap_add((mg_addr)(lo + i), put, 2)) {
                 mg_note_once("mprotect: more traps in the app's code than are kept; %p is left as it is", (void *)(lo + i));
                 continue;
             }
+            change_symbol_at(lo + i, &lib, NULL, &base);
             if (put != now) {
                 mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
                 *(volatile u16 *)(lo + i) = put;
@@ -3032,6 +3049,7 @@ static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_
             word = (u32)now | (u32)(lo[i + 2] | lo[i + 3] << 8) << 16;
             if ((word & 0xfff000f0u) == 0xe7f000f0u && (i < 4 || (same16(lo, before, i - 4, n) && same16(lo, before, i - 2, n))) &&
                 same16(lo, before, i + 4, n) && same16(lo, before, i + 6, n) && app_trap_add((mg_addr)(lo + i), word, 4)) {
+                change_symbol_at(lo + i, &lib, NULL, &base);
                 mg_info("mprotect: a trap the app wrote at %p (%s+0x%x), an ARM udf, is its SIGILL", (void *)(lo + i), lib ? lib : "?",
                         (unsigned)(lo + i - (const u8 *)base));
                 i += 2;

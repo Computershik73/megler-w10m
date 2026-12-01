@@ -10000,6 +10000,112 @@ out:
     free(path);
 }
 
+/* The instructions of a function that answers 42, for the guest's processor, into `bytes`; how many. `fn` loses its Thumb bit. */
+static size_t answer_42(mg_addr *fn, u8 bytes[8])
+{
+#if MG_ARCH_ARM32
+    if (*fn & 1) {
+        static const u8 thumb[4] = { 0x2a, 0x20, 0x70, 0x47 };                          /* movs r0, #42; bx lr */
+        *fn &= ~(mg_addr)1;
+        memcpy(bytes, thumb, sizeof(thumb));
+        return sizeof(thumb);
+    } else {
+        static const u8 arm[8] = { 0x2a, 0x00, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1 };    /* mov r0, #42; bx lr */
+        memcpy(bytes, arm, sizeof(arm));
+        return sizeof(arm);
+    }
+#elif MG_ARCH_ARM64
+    static const u8 a64[8] = { 0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6 };        /* mov w0, #42; ret */
+    (void)fn;
+    memcpy(bytes, a64, sizeof(a64));
+    return sizeof(a64);
+#else
+    static const u8 x86[4] = { 0x6a, 0x2a, 0x58, 0xc3 };                                /* push 42; pop eax/rax; ret */
+    (void)fn;
+    memcpy(bytes, x86, sizeof(x86));
+    return sizeof(x86);
+#endif
+}
+
+/*
+ * A library that unpacks its code in place as it loads, as a packer's init function does. Ark ReCode's libil2cpp.so asks
+ * for its first 63 MB writable and executable at once -- its code and read-only data, from its first page, in the span its
+ * copies share (ld/mg_ld_text.c), to its last code page, past it -- writes 51 MB of code there, and asks for it all back as
+ * read-execute. Here libt_text.so, deflated in its APK as libil2cpp.so is (its text filled whole): between one mprotect over
+ * all of it and one back, its 128 KB table is rewritten (each word XORed) and tx_ctr made to answer 42. Both calls answer
+ * 0, the code runs as rewritten, and the log's account of what changed looks the library's symbols up for what it says
+ * alone: it looked them up for every halfword that changed, and on the phone the 25 million of libil2cpp.so's took minutes
+ * past the unpacking (0.1.0.844; under qemu the program stood in it).
+ */
+static void test_unpack_in_place(const char *libdir, const char *scratch)
+{
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    char *apk = mg_sprintf("%s/unpack.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0, n42 = 0;
+    u8 *file = mg_file_read_all(path, &size), code42[8];
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    mg_lib *lib = NULL, *libs[4];
+    mg_addr end = 0, ctr = 0;
+    unsigned *table = NULL, expected = 0, i;
+    u32 lookups = 0;
+    int previous, n, rwx = -1, rx = -1;
+    say("guest library: its code and read-only data rewritten in place between two mprotects over all of it, as a packer's init function unpacks them");
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    CHECK(mprotect_ != NULL);
+    CHECK(deflated_apk(apk, "lib/" MG_GUEST_ABI "/libt_text.so", file, (u32)size));
+    CHECK(mg_ld_add_service_apk(apk, 67));
+    previous = mg_ld_set_scope(67);
+    lib = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib || !mprotect_) goto unload;
+    /* (Its image up to the end of its last segment that is not writable: the first page, in the span, to the last code page.) */
+    for (i = 0; i < (unsigned)lib->phnum; i++) {
+        const ElfW(Phdr) *p = &lib->phdr[i];
+        if (p->p_type == PT_LOAD && !(p->p_flags & PF_W) && p->p_vaddr + p->p_memsz > end) end = p->p_vaddr + p->p_memsz;
+    }
+    end = MG_ALIGN_UP(end, (mg_addr)MG_PAGE);
+    table = (unsigned *)SYM(lib, "tx_table");
+    ctr = (mg_addr)SYM(lib, "tx_ctr");
+    CHECK(table && ctr && end > lib->vmin);
+    if (!table || !ctr) goto unload;
+    n42 = answer_42(&ctr, code42);
+    for (i = 0; i < 32768; i++) expected += ((i + 7u) ^ 0x5a5a5a5au) * (i & 7u);
+    lookups = mg_mmap_code_change_lookups();
+    rwx = mprotect_(lib->base + lib->vmin, (size_t)(end - lib->vmin), 7);
+    if (!rwx) {
+        for (i = 0; i < 32768; i++) table[i] ^= 0x5a5a5a5au;
+        memcpy((void *)ctr, code42, n42);
+        rx = mprotect_(lib->base + lib->vmin, (size_t)(end - lib->vmin), 5);
+    }
+    lookups = mg_mmap_code_change_lookups() - lookups;
+    say("  mprotect over +0x%llx..0x%llx (the span its text holds to +0x%llx): read-write-execute %d, read-execute again %d; %u lookups of "
+        "its symbols for the log", (unsigned long long)lib->vmin, (unsigned long long)end, (unsigned long long)lib->thi, rwx, rx, (unsigned)lookups);
+    CHECK_INT(rwx, 0);
+    CHECK_INT(rx, 0);
+    CHECK(lookups <= 8);
+    if (!rx) {
+        CHECK(FN(lib, unsigned (*)(void), "tx_table_sum")() == expected);
+        CHECK_INT((int)FN(lib, unsigned long (*)(void), "tx_ctr")(), 42);
+        CHECK_INT(FN(lib, int (*)(int), "tx_walk")(5), text_walk_expected(5));
+    }
+unload:
+    if (lib) {
+        n = mg_ld_unload_scope(67, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+    }
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+
 /* ARM64 under qemu (the POSIX host): x18 clobbered at a timer's signal, as Windows' interrupts put the TEB there. */
 #define X18_CLOBBER (MG_ARCH_ARM64 && !MG_HOST_WINDOWS)
 #if X18_CLOBBER
@@ -10471,6 +10577,7 @@ static void test_guest(const char *libdir, const char *scratch)
         test_shared_text(libdir, scratch);
         test_text_gap(libdir, scratch);
         test_linking_patch(libdir, scratch);
+        test_unpack_in_place(libdir, scratch);
         test_tls_places_again();
     }
 
