@@ -243,6 +243,9 @@ void mg_gltex_short_of_addresses(int forced);
 /* The flag trace-textures read again at the next texture made (the tests, which set it and take it away). */
 void mg_gltex_trace_flag_again(void);
 size_t mg_gltex_dxt5_size(u32 w, u32 h);
+/* One slice of ASTC (internal 0x93B0-0x93DD) or ETC1 (0x8D64) packed as DXT5, or BC1, a strip at a time (no RGBA8 of the
+ * whole level); *opaque whether every pixel was. False where there was no memory for a strip. */
+bool mg_gltex_dec_packed(u32 internal, const u8 *in, u32 w, u32 h, u8 *out, bool bc1, bool *opaque);
 void mg_gltex_dxt5(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out);
 /* An RGBA8 ETC2 EAC block (sixteen bytes) decoded into sixteen pixels, rows of four, top first; and `blocks` of them packed again as as many DXT5 blocks. */
 void mg_gltex_etc2_eac_decode(const u8 block[16], u8 px[16][4]);

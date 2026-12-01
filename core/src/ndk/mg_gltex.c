@@ -1053,6 +1053,42 @@ static void dec_dropped(u32 internal, const char *why, i32 w, i32 h, i32 level)
 }
 
 /*
+ * One slice of ASTC or ETC1 decoded and packed as DXT5 (bc1: BC1) a strip at a time: as many rows as make whole blocks of
+ * both formats (the least common multiple of the source's block height and four), decoded into RGBA8 and packed, so that
+ * no buffer of the whole level's RGBA8 is needed -- a 1024x1024 level's is 4 MB, and a 32-bit process short of addresses
+ * may have no free stretch that long (World of Tanks Blitz on the HP Elite x3, 0.1.0.844: 156 MB of addresses free in
+ * stretches of 3 MB at most, its 1024x1024 ASTC stickers dropped, "no memory to decode it in", and the game ended at the
+ * next allocation of its own). The blocks come out as packing the whole level gives them: each is packed from its own
+ * pixels, and a strip's last rows are the level's last. *opaque, where asked, says whether every pixel was opaque.
+ * False where there was no memory for a strip.
+ */
+bool mg_gltex_dec_packed(u32 internal, const u8 *in, u32 w, u32 h, u8 *out, bool bc1, bool *opaque)
+{
+    u32 bw = 4, bh = 4, strip, y, sh;
+    size_t in_row, out_row;
+    bool astc = is_astc(internal);
+    u8 *rgba;
+    if (opaque) *opaque = true;
+    if (!w || !h) return true;
+    if (astc && !mg_astc_footprint(internal, &bw, &bh)) return false;
+    for (strip = bh; strip % 4; strip += bh) {}
+    rgba = (u8 *)malloc((size_t)w * strip * 4);
+    if (!rgba) return false;
+    in_row = astc ? (size_t)((w + bw - 1) / bw) * 16 : (size_t)((w + 3) / 4) * 8;
+    out_row = (size_t)((w + 3) / 4) * (bc1 ? 8 : 16);
+    for (y = 0; y < h; y += strip) {
+        sh = h - y < strip ? h - y : strip;
+        if (astc) mg_astc_image(internal, in + (size_t)(y / bh) * in_row, w, sh, rgba, (size_t)w * 4);
+        else etc1_image(in + (size_t)(y / 4) * in_row, w, sh, rgba, (size_t)w * 4);
+        if (opaque && *opaque && !all_opaque(rgba, w, sh, (size_t)w * 4)) *opaque = false;
+        if (bc1) mg_gltex_bc1(rgba, w, sh, (size_t)w * 4, out + (size_t)(y / 4) * out_row);
+        else mg_gltex_dxt5(rgba, w, sh, (size_t)w * 4, out + (size_t)(y / 4) * out_row);
+    }
+    free(rgba);
+    return true;
+}
+
+/*
  * An ASTC or ETC1 upload decoded on its way to ANGLE: a level (glCompressedTexImage2D/3D) or a part of one (`part`:
  * glCompressedTexSubImage2D/3D, at x, y, z), `d` slices. From the app's memory, or from the unpack buffer bound, where `data`
  * is an offset; with no data, the level is made without its pixels. A size that is not the blocks' goes to ANGLE as the app
@@ -1070,6 +1106,7 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
     void *mapped = NULL;
     u8 *rgba = NULL, *out = NULL;
     u32 to;
+    bool packed = false, opaque = true;
     if (!in_slice || size < 0 || (size_t)size != in_slice * slices) {
         if (part && three) h_compressed_sub_3d(target, level, x, y, z, w, h, d, internal, size, data);
         else if (part) h_compressed_sub_2d(target, level, x, y, w, h, internal, size, data);
@@ -1088,7 +1125,20 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
         }
         in = (const u8 *)mapped;
     }
-    if (in) {
+    if (in && how != DEC_PLAIN) {
+        /* Block-compressed: packed from the app's blocks a strip at a time (mg_gltex_dec_packed), no RGBA8 of the whole level. */
+        size_t slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
+        out = (u8 *)malloc(slice * slices + 1);
+        for (k = 0; out && k < slices; k++) {
+            bool all = true;
+            if (!mg_gltex_dec_packed(internal, in + k * in_slice, (u32)w, (u32)h, out + k * slice, how == DEC_BC1, &all)) {
+                free(out);
+                out = NULL;
+            }
+            if (!all) opaque = false;
+        }
+        packed = out != NULL;
+    } else if (in) {
         rgba = (u8 *)malloc(px_slice * slices + 1);
         for (k = 0; rgba && k < slices; k++) {
             if (kind) etc1_image(in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
@@ -1096,7 +1146,7 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
         }
     }
     if (mapped) h_unmap(GL_PIXEL_UNPACK_BUFFER);
-    if (in && !rgba) {
+    if (in && !rgba && !packed) {
         dec_dropped(internal, "no memory to decode it in", w, h, level);
         return;
     }
@@ -1104,15 +1154,20 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
      * A 2D texture's first level, opaque throughout: BC1, half of DXT5, and its other levels with it -- unless levels after
      * it came first and went as DXT5 (a texture's levels are of one format).
      */
-    if (how == DEC_DXT5 && !part && !three && level == 0 && target == GL_TEXTURE_2D && !(before & DEC_LATER) && rgba &&
-        all_opaque(rgba, (u32)w, (u32)h, (size_t)w * 4)) {
+    if (how == DEC_DXT5 && !part && !three && level == 0 && target == GL_TEXTURE_2D && !(before & DEC_LATER) &&
+        (packed ? opaque : rgba && all_opaque(rgba, (u32)w, (u32)h, (size_t)w * 4))) {
         how = DEC_BC1;
         if (name && name < MG_COUNT(g_dec)) g_dec[name] = DEC_BC1;
+        if (packed) {
+            /* A BC1 block is its DXT5 block's colour half, as mg_gltex_bc1 packs it: the blocks moved down in place. */
+            size_t blocks = mg_gltex_dxt5_size((u32)w, (u32)h) / 16, b;
+            for (b = 0; b < blocks; b++) memmove(out + b * 8, out + b * 16 + 8, 8);
+        }
     }
     to = dec_to(internal, how);
     if (how != DEC_PLAIN) {
         out_slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
-        if (rgba) {
+        if (rgba && !packed) {
             out = (u8 *)malloc(out_slice * slices);
             if (!out) {
                 free(rgba);
