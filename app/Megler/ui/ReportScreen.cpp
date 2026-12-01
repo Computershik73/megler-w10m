@@ -183,6 +183,8 @@ public:
         comment_.MinHeight(96);
         comment_.VerticalAlignment(VerticalAlignment::Stretch);
         comment_.Padding(ThicknessHelper::FromLengths(16, 12, 16, 12));
+        // Caveats and Partly Works say what does not work: the table shows it in the cell (megler-reports README).
+        comment_.TextChanged([this](auto&&, auto&&) { updateSend(); });
         field.MinHeight(96);
         add(column, field);
         auto commentNote = wrapped(t("comment.footer"), font::bodySmall, p.onSurfaceVariant);
@@ -323,6 +325,7 @@ private:
         else if (!prepared_ || !prepared_->done()) why = t("log.preparing");
         else if (!prepared_->error().empty()) why = t("log.footer");
         else if (status_.empty()) why = t("send.chooseStatus");
+        else if ((status_ == "caveats" || status_ == "partial") && comment().find_first_not_of(" \t\r\n") == std::string::npos) why = t("send.sayWhat");
         if (sending_) why = t("send.signing");
         sendButton_.IsEnabled(why.empty() && !sending_);
         sendNote_.Text(hs(why));
