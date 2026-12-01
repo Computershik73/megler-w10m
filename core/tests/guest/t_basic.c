@@ -3384,7 +3384,7 @@ int dl_iterate_phdr(int (*cb)(t_phdr_info *, size_t, void *), void *data);
 
 typedef struct t_iterate_seen {
     int n, libc_at, self_at;
-    const char *first;
+    const char *first, *self_name;
     t_phdr_info libc;
     t_word self_base;
 } t_iterate_seen;
@@ -3399,7 +3399,10 @@ static int iterate_seen(t_phdr_info *info, size_t size, void *data)
         s->libc = *info;
         s->libc_at = s->n;
     }
-    if (info->addr == s->self_base && info->name && strstr(info->name, "libt_basic")) s->self_at = s->n;
+    if (info->addr == s->self_base && info->name && strstr(info->name, "libt_basic")) {
+        s->self_at = s->n;
+        s->self_name = info->name;
+    }
     return 0;
 }
 
@@ -3431,6 +3434,11 @@ int t_iterate_phdr_libc(void)
     if (!seen.first || !strstr(seen.first, "/system/bin/app_process")) return 2;
     if (!seen.libc_at) return 3;
     if (!seen.self_at || seen.self_at < seen.libc_at) return 4;
+    /* This library is named by its path in both, the same path, as Android's linker names it (its realpath): Facebook's
+       libdexload.so takes the folder of its own file from dladdr, and the bare name it was given had none (0.1.0.826). */
+    if (!info.fname || info.fname[0] != '/' || !strrchr(info.fname, '/') || strncmp(strrchr(info.fname, '/'), "/libt_basic", 11) ||
+        !seen.self_name || strcmp(seen.self_name, info.fname))
+        return 30;
     ph = (const t_phdr *)seen.libc.phdr;
     for (i = 0; i < seen.libc.phnum; i++)
         if (ph[i].type == 2) d = (const t_dyn *)(size_t)(seen.libc.addr + ph[i].vaddr);

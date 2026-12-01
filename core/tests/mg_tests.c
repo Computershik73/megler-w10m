@@ -8850,6 +8850,36 @@ static void test_guest_kinds(const char *libdir)
         CHECK(mg_ld_find_lib("libt_same.so") == same && mg_ld_sym_among(false, "t_same_which", &in) != NULL && in == same);
         free(same_path); free(user_path);
     }
+    /*
+     * A library loaded by the path the app named it by (System.load of a file in its data folder, as Facebook's SoLoader loads
+     * what it unpacked into lib-compressed) is named by that path, as Android's linker names it: dladdr's dli_fname, which
+     * libdexload.so takes the folder of to find its siblings there (it crashed in strlen on the bare name, 0.1.0.826); and an
+     * app's library from the APK by its path in the app's library folder, as maps says.
+     */
+    {
+        typedef struct { const char *fname; const void *fbase; const char *sname; const void *saddr; } dl_info_t;
+        int (*dl_addr)(const void *, dl_info_t *) = (int (*)(const void *, dl_info_t *))mg_bionic_find("dladdr");
+        static const char guest[] = "/data/data/megler.test/lib-compressed/libt_user.so";
+        char *user_path = mg_sprintf("%s/libt_user.so", libdir), *same_path = mg_sprintf("%s/libt_same.so", libdir);
+        int previous = mg_ld_set_scope(16);
+        mg_lib *by_path = mg_ld_load_file(same_path) ? mg_ld_load_file_at(user_path, guest) : NULL;
+        dl_info_t di;
+        mg_ld_set_scope(previous);
+        CHECK(dl_addr != NULL && by_path != NULL);
+        if (dl_addr && by_path) {
+            void *fn = mg_ld_sym_deep(by_path, "t_user_which", NULL);
+            CHECK(!strcmp(mg_ld_lib_path(by_path), guest));
+            memset(&di, 0, sizeof(di));
+            CHECK(fn && dl_addr(fn, &di) && di.fname && !strcmp(di.fname, guest) && di.fbase == mg_ld_lib_base(by_path));
+            say("  a library loaded by its path is named %s by dladdr", di.fname ? di.fname : "(nothing)");
+            memset(&di, 0, sizeof(di));
+            fn = mg_ld_sym_deep(user, "t_user_which", NULL);
+            CHECK(fn && dl_addr(fn, &di) && di.fname && di.fname[0] == '/' && strstr(di.fname, "/lib/") && !strcmp(strrchr(di.fname, '/'), "/libt_user.so"));
+            say("  and one of the APK's %s", di.fname ? di.fname : "(nothing)");
+        }
+        free(user_path);
+        free(same_path);
+    }
 }
 
 #if !MG_ARCH_X86

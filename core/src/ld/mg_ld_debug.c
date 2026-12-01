@@ -289,7 +289,7 @@ static void add_lib(mg_lib *lib)
         rtld_db_dlactivity();
         return;
     }
-    add_entry((mg_addr)lib->base, mg_fs_lib_path(lib->name, lib->runtime), lib->dyn);
+    add_entry((mg_addr)lib->base, mg_ld_lib_path(lib), lib->dyn);
 }
 
 /* The system's libc.so where it is loaded and linked, without loading it: NULL for none. */

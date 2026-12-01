@@ -117,6 +117,8 @@ public final class Installs {
         /** SessionParams.MODE_INHERIT_EXISTING: what the session holds is added to the APKs the app is installed with. */
         final boolean inherit;
         boolean committed;
+        /** Whether the app asked for its preapproval (preapprove): Android takes one request a session. */
+        boolean preapproval;
         /*
          * The names the app wrote its files under (openWrite), and the file each is in the folder: getNames gives the names
          * back as they were written, as Android's does. Play Store checks them against the artifacts it wrote
@@ -314,6 +316,37 @@ public final class Installs {
             return;
         }
         new Thread(() -> await(s, status, pkg, name, want, hadVersion, told), "Megler install " + id).start();
+    }
+
+    /*
+     * Android 14's preapproval of a session (Session.requestUserPreapproval): the app asks, before it downloads, whether the
+     * user lets it install the app it names, and is told through `status` -- STATUS_SUCCESS with EXTRA_PRE_APPROVAL, as Android
+     * tells it once the user has said yes. Here the user is asked when the session's files are committed, by Megler's
+     * installer, as for every session, so the preapproval is given at once; asked twice, it is refused, as Android refuses
+     * it (IllegalStateException). Uptodown asks before each download, and went no further while nothing answered.
+     */
+    public static void preapprove(int id, String pkg, android.content.IntentSender status) {
+        Session s = session(id);
+        if (s == null) throw new SecurityException("Session " + id + " is not there");
+        synchronized (s) {
+            if (s.committed || s.preapproval) throw new IllegalStateException("Session " + id + " has already been preapproved or committed");
+            s.preapproval = true;
+        }
+        String name = s.packageName != null ? s.packageName : pkg;
+        android.util.Log.i("Megler", "install: session " + id + " preapproved" + (name != null ? " for " + name : "") + ": the user is asked when it is committed");
+        if (status == null) return;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            Intent result = new Intent();
+            result.putExtra("android.content.pm.extra.SESSION_ID", id);
+            result.putExtra("android.content.pm.extra.STATUS", 0 /* STATUS_SUCCESS */);
+            result.putExtra("android.content.pm.extra.PRE_APPROVAL", true);
+            if (name != null) result.putExtra("android.content.pm.extra.PACKAGE_NAME", name);
+            try {
+                status.sendIntent(AppRunner.application(), 0, result, null, null);
+            } catch (Exception e) {
+                android.util.Log.w("Megler", "install: a status could not be sent: " + e);
+            }
+        });
     }
 
     /* How long a session waits for its outcome: the user's yes in Megler, then the install of an app of the phone's own. */

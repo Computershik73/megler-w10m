@@ -39,6 +39,7 @@ typedef struct lib_source {
     u64 at;                     /* and where the entry's bytes begin in it */
     size_t size;
     const char *path;           /* the APK's or the file's path; NULL where not known */
+    char *guest;                /* an app's file's path as the app knows it (a folder of mg_ld_load_file_at's), or NULL: the loader frees it */
     u32 crc;
     bool keyed, refill;
 } lib_source;
@@ -107,7 +108,7 @@ struct mg_lib {
     bool debug_listed;         /* in the linker's list of libraries (mg_ld_debug.c) */
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
-    char *android_path;        /* the runtime's: its path as Android's has it, /system/lib64/<name> (mg_ld_lib_path), made once */
+    char *android_path;        /* its path as Android's has it, /system/lib64/<name> or the app's file (mg_ld_lib_path), made once */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
     /*
      * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
