@@ -2282,12 +2282,29 @@ static const char *td_line(const char *what)
     return NULL;
 }
 
+/* A file dump-draws wrote: whether it is these bytes, taken away after. */
+static bool td_file_is(const char *data, u32 program, const char *name, const void *want, size_t want_size)
+{
+    char path[700];
+    size_t size = 0;
+    u8 *got;
+    bool same;
+    snprintf(path, sizeof(path), "%s/draws/p%u-1/%s", data, (unsigned)program, name);
+    got = mg_file_read_all(path, &size);
+    same = got && size == want_size && !memcmp(got, want, size);
+    free(got);
+    mg_path_remove(path, NULL);
+    return same;
+}
+
 /*
  * The flag trace-draws (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a program with a vec4 array and a
  * sampler drawn once, and the lines its first draw gives: the array's values element by element, the texture on the
  * sampler's unit with its levels (three, from 4x4), filters and wraps; the call's arguments, the attribute's array, the
- * framebuffer and its colour attachment, and the depth and blending state. glDrawArrays given while the flag is away is
- * ANGLE's.
+ * framebuffer and its colour attachment, and the depth and blending state, and that its samples passed. An instanced draw
+ * off the target next: that no sample passed, and with the flag dump-draws its vertex buffer and its vertex shader's
+ * texture written as they were given, what is bound left as it was. With a query of the app's own begun, none is asked
+ * and the app's counts its draw. glDrawArrays given while the flag is away is ANGLE's.
  */
 static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
 {
@@ -2300,7 +2317,26 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     static const char *const fs = "#version 300 es\nprecision mediump float; uniform vec4 u[2]; uniform sampler2D t; out vec4 o;\n"
                                   "void main() { o = u[0] + u[1] * texture(t, vec2(0.5)); }";
     static const float values[8] = { 0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f };
-    static const u8 texels[16 * 4] = { 0 };
+    static const char *const vs2 = "#version 300 es\nin vec2 p; uniform sampler2D VertexTexture0;\n"
+                                   "void main() { gl_Position = vec4(p + textureLod(VertexTexture0, vec2(0.5), 0.0).xy * 0.001, 0.0, 1.0); }";
+    static const char *const fs2 = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0); }";
+    static const float off[12] = { 5, -1, 6, -1, 6, 1, 5, -1, 6, 1, 5, 1 };
+    typedef void (*fn_instanced)(u32, i32, i32, i32);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_begin)(u32, u32);
+    typedef void (*fn_end)(u32);
+    typedef void (*fn_result)(u32, u32, u32 *);
+    typedef void (*fn_get)(u32, i32 *);
+    fn_instanced instanced;
+    fn_names gen_queries, del_queries;
+    fn_begin begin_query;
+    fn_end end_query;
+    fn_result query_result;
+    fn_get get_integerv;
+    u8 texels[16 * 4];
+    u32 program2 = 0, program3 = 0, query = 0, counted = 0;
+    char dump_flag[600];
+    i32 unit_now = 0, read_now = 0, pack_now = 0, copy_now = 0;
     fn_create create = (fn_create)mg_egl_host("eglCreateContext");
     fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
     fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
@@ -2328,14 +2364,25 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     mg_path_mkdirs(flags);
     f = fopen(flag, "w");
     if (f) fclose(f);
+    snprintf(dump_flag, sizeof(dump_flag), "%s/flags/dump-draws", data);
+    f = fopen(dump_flag, "w");
+    if (f) fclose(f);
+    for (i = 0; i < sizeof(texels); i++) texels[i] = (u8)(i * 3 + 1);
     mg_egl_dump_shaders_again();
     all = create && make_current && destroy_context;
     memset(&g, 0, sizeof(g));
     for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
         if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
     uniform4fv = (fn_uniform4fv)mg_egl_resolve("glUniform4fv");
+    instanced = (fn_instanced)mg_egl_resolve("glDrawArraysInstanced");
+    gen_queries = (fn_names)mg_egl_resolve("glGenQueries");
+    del_queries = (fn_names)mg_egl_resolve("glDeleteQueries");
+    begin_query = (fn_begin)mg_egl_resolve("glBeginQuery");
+    end_query = (fn_end)mg_egl_resolve("glEndQuery");
+    query_result = (fn_result)mg_egl_resolve("glGetQueryObjectuiv");
+    get_integerv = (fn_get)mg_egl_resolve("glGetIntegerv");
     wrapped = (void *)g.DrawArrays;
-    if (!all || !uniform4fv) {
+    if (!all || !uniform4fv || !instanced || !gen_queries || !del_queries || !begin_query || !end_query || !query_result || !get_integerv) {
         gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
         goto away;
     }
@@ -2389,8 +2436,54 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     snprintf(want, sizeof(want), "gl: draw: program %u depth off", (unsigned)program);
     line = td_line(want);
     gl1_check(r, line && strstr(line, "; blend off ") != NULL && strstr(line, "colour mask 1111") != NULL, "no line with the depth, blending and colour mask");
+    snprintf(want, sizeof(want), "gl: draw: program %u, its draw 1: samples passed", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line that the draw's samples passed");
     gl1_check(r, g.GetError() == 0, "the layer's queries left an error in the app's context");
+    /* Instanced, off the target, its vertex shader reading the texture on unit 1; its buffers and that texture written. */
+    program2 = sa_program(r, &g, vs2, fs2);
+    program3 = sa_program(r, &g, vs, fs2);
+    gl1_check(r, program2 && program3, "the second or the third program did not link");
+    if (!program2 || !program3) goto done;
+    g.UseProgram(program2);
+    g.Uniform1i(g.GetUniformLocation(program2, "VertexTexture0"), 1);
+    g.BindBuffer(0x8892, buffer);
+    g.BufferData(0x8892, (intptr_t)sizeof(off), off, 0x88E8);
+    g.PixelStorei(0x0D05, 2);
+    while (g.GetError()) {}
+    g_td_count = 0;
+    mg_log_set_sink(td_listen, NULL);
+    instanced(0x0004, 0, 6, 3);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    for (l = 0; l < g_td_count; l++) gl1_say(r, "  %s", g_td_lines[l]);
+    snprintf(want, sizeof(want), "gl: draw: program %u, its draw 1: NO sample passed", (unsigned)program2);
+    gl1_check(r, td_line(want) != NULL, "no line that no sample of a draw off the target passed");
+    snprintf(want, sizeof(want), "buffer-%u.bin", (unsigned)buffer);
+    gl1_check(r, td_file_is(data, program2, want, off, sizeof(off)), "dump-draws did not write the vertex buffer as it was given");
+    gl1_check(r, td_file_is(data, program2, "texture-1-0-4x4.rgba", texels, 64) && td_file_is(data, program2, "texture-1-1-2x2.rgba", texels, 16) &&
+                     td_file_is(data, program2, "texture-1-2-1x1.rgba", texels, 4),
+              "dump-draws did not write the three levels of the vertex shader's texture as they were given");
+    get_integerv(0x84E0, &unit_now);
+    get_integerv(0x8CAA, &read_now);
+    get_integerv(0x0D05, &pack_now);
+    get_integerv(0x8F36, &copy_now);
+    gl1_check(r, unit_now == 0x84C0 && read_now == (i32)fbo && pack_now == 2 && copy_now == 0, "dump-draws left something else bound, or another pack alignment");
+    gl1_check(r, g.GetError() == 0, "dump-draws left an error in the app's context");
+    /* A query of the app's own begun: left to the app, which hears of its draw. */
+    g.UseProgram(program3);
+    gen_queries(1, &query);
+    begin_query(0x8C2F, query);
+    g_td_count = 0;
+    mg_log_set_sink(td_listen, NULL);
+    sa_quad(&g, buffer, -1.0f, 1.0f);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    end_query(0x8C2F);
+    query_result(query, 0x8866, &counted);
+    gl1_check(r, td_line("sample") == NULL || strstr(td_line("sample"), "sampler") != NULL, "a query was asked while the app had its own begun");
+    gl1_check(r, counted != 0 && g.GetError() == 0, "the app's own query did not count its draw, or an error was left");
+    del_queries(1, &query);
 done:
+    if (program2) g.DeleteProgram(program2);
+    if (program3) g.DeleteProgram(program3);
     if (buffer) g.DeleteBuffers(1, &buffer);
     if (tex) g.DeleteTextures(1, &tex);
     if (fbo) g.DeleteFramebuffers(1, &fbo);
@@ -2402,6 +2495,7 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 away:
     mg_path_remove(flag, NULL);
+    mg_path_remove(dump_flag, NULL);
     mg_egl_dump_shaders_again();
     gl1_check(r, mg_egl_resolve("glDrawArrays") != wrapped, "glDrawArrays given with the flag away is still the traced one");
 }

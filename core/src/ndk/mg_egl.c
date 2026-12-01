@@ -5348,7 +5348,7 @@ static volatile i32 g_dump_lines;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
-static int g_trace_draws = -1;
+static int g_trace_draws = -1, g_dump_draws = -1;
 static volatile i32 g_draw_lines;
 static u16 g_draws_seen[8192];
 
@@ -5359,6 +5359,7 @@ void mg_egl_dump_shaders_again(void)
     g_trace_params = -1;
     g_param_lines = 0;
     g_trace_draws = -1;
+    g_dump_draws = -1;
     g_draw_lines = 0;
     memset(g_draws_seen, 0, sizeof(g_draws_seen));
 }
@@ -5431,7 +5432,8 @@ static void w_tex_parameteri(u32 target, u32 pname, i32 value)
  * levels (sizes and internal formats, through GL_ANGLE_get_tex_level_parameter), filters, wraps, base and max level; the
  * draw call's own arguments, each vertex attribute the program reads (its array's size, type, stride, divisor, buffer and
  * offset, or its constant value), the framebuffer drawn into and its attachments, the viewport and scissor, and the
- * depth, stencil, blending, culling and colour-mask state -- at most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
+ * depth, stencil, blending, culling and colour-mask state; and whether any of its samples passed (an occlusion query,
+ * where the app has none begun) -- at most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
  * HP Elite x3's ANGLE). The layer's own queries are all ones the context answers without an error.
  */
 typedef void (*fn_td_arrays)(u32, i32, i32);
@@ -5615,6 +5617,8 @@ typedef struct td_call {
     i32 first, count, instances;
     const void *indices;
     bool elements;
+    u32 program, query;                /* a logged draw's, filled by td_draw for td_done */
+    int nth;
 } td_call;
 
 static void td_state(u32 program, const td_call *c)
@@ -5754,7 +5758,212 @@ static void td_state(u32 program, const td_call *c)
     }
 }
 
-static void td_draw(const td_call *c)
+/* Whether the context current is of OpenGL ES 3: what trace-draws asks beyond version 2's is an error in an older one, and the app's to find. */
+static bool td_es3(void)
+{
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    const char *version = get_string ? (const char *)get_string(0x1F02) : NULL;
+    const char *at = version ? strstr(version, "OpenGL ES ") : NULL;
+    return at && at[10] >= '3' && at[10] <= '9';
+}
+
+/*
+ * The flag dump-draws: at an instanced draw's program's 1st and 100th draw, what the draw reads, into the data folder's
+ * draws\p<program>-<nth>: each buffer its attributes and its indices are in (buffer-<name>.bin, at most 8 MB), and each
+ * level of the 2D textures of samplers named Vertex... that a framebuffer can read (texture-<unit>-<level>-<w>x<h>.rgba),
+ * with a line for each in the log. Beside trace-draws' lines of the call, the attributes and the uniforms it is the whole
+ * of the draw, to be drawn again elsewhere. Everything bound for it is put back.
+ */
+static bool dump_draws_wanted(void)
+{
+    if (g_dump_draws < 0) g_dump_draws = mg_flag("dump-draws") ? 1 : 0;
+    return g_dump_draws > 0;
+}
+
+static void dd_buffer(const char *dir, u32 program, u32 name)
+{
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_param)(u32, u32, i32 *);
+    typedef void *(*fn_map)(u32, intptr_t, intptr_t, u32);
+    typedef u8 (*fn_unmap)(u32);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindBuffer");
+    fn_param param = A(fn_param, "glGetBufferParameteriv");
+    fn_map map = A(fn_map, "glMapBufferRange");
+    fn_unmap unmap = A(fn_unmap, "glUnmapBuffer");
+    i32 was = 0, size = 0, usage = 0, mapped = 0;
+    bool written = false;
+    char *path;
+    void *data;
+    if (!name || !get || !bind || !param || !map || !unmap) return;
+    get(0x8F36, &was);
+    bind(0x8F36, name);
+    param(0x8F36, 0x8764, &size);
+    param(0x8F36, 0x8765, &usage);
+    param(0x8F36, 0x88BC, &mapped);
+    path = mg_sprintf("%s/buffer-%u.bin", dir, (unsigned)name);
+    if (path && !mapped && size > 0 && size <= 8 << 20 && (data = map(0x8F36, 0, size, 1)) != NULL) {
+        written = mg_file_write_all(path, data, (size_t)size);
+        unmap(0x8F36);
+    }
+    bind(0x8F36, (u32)was);
+    if (td_say())
+        mg_info("gl: draw: program %u buffer #%u: %d bytes, usage 0x%x%s%s", (unsigned)program, (unsigned)name, (int)size, (unsigned)usage,
+                mapped ? ", mapped by the app" : "", written ? ", written" : ", not written");
+    free(path);
+}
+
+static void dd_texture(const char *dir, u32 program, int unit)
+{
+    typedef void (*fn_u)(u32);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_fb_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_status)(u32);
+    typedef void (*fn_read)(i32, i32, i32, i32, u32, u32, void *);
+    typedef void (*fn_store)(u32, i32);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    static const u32 k_pack[4] = { 0x0D05, 0x0D02, 0x0D03, 0x0D04 }; /* alignment, row length, skipped rows and pixels */
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_u active = A(fn_u, "glActiveTexture");
+    fn_bind bind_fb = A(fn_bind, "glBindFramebuffer"), bind_buffer = A(fn_bind, "glBindBuffer");
+    fn_names gen = A(fn_names, "glGenFramebuffers"), del = A(fn_names, "glDeleteFramebuffers");
+    fn_fb_texture attach = A(fn_fb_texture, "glFramebufferTexture2D");
+    fn_status status = A(fn_status, "glCheckFramebufferStatus");
+    fn_read read = A(fn_read, "glReadPixels");
+    fn_store store = A(fn_store, "glPixelStorei");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    i32 unit_was = 0, tex = 0, read_was = 0, pack_was = 0, pack[4] = { 4, 0, 0, 0 }, level, levels = 0, written = 0;
+    u32 fb = 0;
+    int i;
+    if (!get || !get_string || !active || !bind_fb || !bind_buffer || !gen || !del || !attach || !status || !read || !store || !level_param || unit < 0 ||
+        unit > 31 || !has_ext((const char *)get_string(GL_EXTENSIONS), "GL_ANGLE_get_tex_level_parameter"))
+        return;
+    get(0x84E0, &unit_was);
+    get(0x8CAA, &read_was);
+    get(0x88ED, &pack_was);
+    for (i = 0; i < 4; i++) get(k_pack[i], &pack[i]);
+    active(0x84C0 + (u32)unit);
+    get(0x8069, &tex);
+    if (tex) {
+        bind_buffer(0x88EB, 0);
+        store(k_pack[0], 1);
+        for (i = 1; i < 4; i++) store(k_pack[i], 0);
+        gen(1, &fb);
+        bind_fb(0x8CA8, fb);
+        for (level = 0; level < 14; level++) {
+            i32 w = 0, h = 0;
+            level_param(0x0DE1, level, 0x1000, &w);
+            level_param(0x0DE1, level, 0x1001, &h);
+            if (w <= 0 || h <= 0) break;
+            levels++;
+            attach(0x8CA8, 0x8CE0, 0x0DE1, (u32)tex, level);
+            if (w <= 2048 && h <= 2048 && status(0x8CA8) == 0x8CD5) {
+                u8 *px = (u8 *)malloc((size_t)w * (size_t)h * 4);
+                char *path = mg_sprintf("%s/texture-%d-%d-%dx%d.rgba", dir, unit, (int)level, (int)w, (int)h);
+                if (px && path) {
+                    read(0, 0, w, h, 0x1908, 0x1401, px);
+                    if (mg_file_write_all(path, px, (size_t)w * (size_t)h * 4)) written++;
+                }
+                free(path);
+                free(px);
+            }
+        }
+        bind_fb(0x8CA8, (u32)read_was);
+        del(1, &fb);
+        for (i = 0; i < 4; i++) store(k_pack[i], pack[i]);
+        bind_buffer(0x88EB, (u32)pack_was);
+    }
+    active((u32)unit_was);
+    if (td_say()) mg_info("gl: draw: program %u unit %d: texture #%d, %d of its %d levels written", (unsigned)program, unit, (int)tex, (int)written, (int)levels);
+}
+
+static void dd_dump(u32 program, int nth)
+{
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_active)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_location)(u32, const char *);
+    typedef void (*fn_uniform_iv)(u32, i32, i32 *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_iv attrib_iv = A(fn_iv, "glGetVertexAttribiv"), program_iv = A(fn_iv, "glGetProgramiv");
+    fn_active active_uniform = A(fn_active, "glGetActiveUniform");
+    fn_location location = A(fn_location, "glGetUniformLocation");
+    fn_uniform_iv uniform_iv = A(fn_uniform_iv, "glGetUniformiv");
+    u32 done[18], count = 0, k;
+    i32 a, n = 0, name = 0;
+    char *dir = mg_sprintf("%s/draws/p%u-%d", megler_data_dir(), (unsigned)program, nth);
+    if (!dir || !get || !attrib_iv || !program_iv || !active_uniform || !location || !uniform_iv || !mg_path_mkdirs(dir)) {
+        free(dir);
+        return;
+    }
+    for (a = -1; a < 16; a++) {
+        i32 enabled = 1;
+        name = 0;
+        if (a < 0) get(0x8895, &name);
+        else {
+            attrib_iv((u32)a, 0x8622, &enabled);
+            if (enabled) attrib_iv((u32)a, 0x889F, &name);
+        }
+        for (k = 0; k < count && done[k] != (u32)name; k++) {}
+        if (!name || k < count) continue;
+        done[count++] = (u32)name;
+        dd_buffer(dir, program, (u32)name);
+    }
+    program_iv(program, 0x8B86, &n);
+    for (a = 0; a < n && a < 64; a++) {
+        char uniform[128];
+        i32 len = 0, size = 0, unit = -1, loc;
+        u32 type = 0;
+        active_uniform(program, (u32)a, (i32)sizeof(uniform), &len, &size, &type, uniform);
+        if (type != 0x8B5E || strncmp(uniform, "Vertex", 6) || (loc = location(program, uniform)) < 0) continue;
+        uniform_iv(program, loc, &unit);
+        dd_texture(dir, program, (int)unit);
+    }
+    free(dir);
+}
+
+/*
+ * Whether any sample of a logged draw passes: an occlusion query (GL_ANY_SAMPLES_PASSED) begun before it and waited for
+ * after it, where the app has none of its own begun. 0 where there is none, or its name.
+ */
+static u32 td_query_begin(void)
+{
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_begin)(u32, u32);
+    fn_iv query_iv = A(fn_iv, "glGetQueryiv");
+    fn_names gen = A(fn_names, "glGenQueries");
+    fn_begin begin = A(fn_begin, "glBeginQuery");
+    i32 any = 0, conservative = 0;
+    u32 query = 0;
+    if (!query_iv || !gen || !begin) return 0;
+    query_iv(0x8C2F, 0x8865, &any);
+    query_iv(0x8D6A, 0x8865, &conservative);
+    if (any || conservative) return 0;
+    gen(1, &query);
+    if (query) begin(0x8C2F, query);
+    return query;
+}
+
+static void td_query_end(u32 program, int nth, u32 query)
+{
+    typedef void (*fn_end)(u32);
+    typedef void (*fn_result)(u32, u32, u32 *);
+    typedef void (*fn_names)(i32, const u32 *);
+    fn_end end = A(fn_end, "glEndQuery");
+    fn_result result = A(fn_result, "glGetQueryObjectuiv");
+    fn_names del = A(fn_names, "glDeleteQueries");
+    u32 passed = 0;
+    if (!query || !end || !result || !del) return;
+    end(0x8C2F);
+    result(query, 0x8866, &passed);
+    del(1, &query);
+    if (td_say()) mg_info("gl: draw: program %u, its draw %d: %s", (unsigned)program, nth, passed ? "samples passed" : "NO sample passed");
+}
+
+/* Before a draw: what a logged one draws with is said, and its query begun; what td_done needs is kept in the call. */
+static void td_draw(td_call *c)
 {
     fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
     i32 program = 0;
@@ -5766,45 +5975,61 @@ static void td_draw(const td_call *c)
     if (seen < 65535) g_draws_seen[program] = (u16)++seen;
     if (seen == 1 || seen == 100 || seen == 1000) {
         td_program((u32)program, c->name, (int)seen);
+        if (!td_es3()) return;
         td_state((u32)program, c);
+        if (c->instances >= 0 && seen != 1000 && dump_draws_wanted()) dd_dump((u32)program, (int)seen);
+        c->program = (u32)program;
+        c->nth = (int)seen;
+        c->query = td_query_begin();
     }
+}
+
+/* After a draw: whether a logged one's samples passed. */
+static void td_done(const td_call *c)
+{
+    if (c->query) td_query_end(c->program, c->nth, c->query);
 }
 
 static void w_td_arrays(u32 mode, i32 first, i32 count)
 {
-    td_call c = { "glDrawArrays", mode, 0, first, count, -1, NULL, false };
+    td_call c = { "glDrawArrays", mode, 0, first, count, -1, NULL, false, 0, 0, 0 };
     td_draw(&c);
     h_td_arrays(mode, first, count);
+    td_done(&c);
 }
 
 static void w_td_elements(u32 mode, i32 count, u32 type, const void *indices)
 {
-    td_call c = { "glDrawElements", mode, type, 0, count, -1, indices, true };
+    td_call c = { "glDrawElements", mode, type, 0, count, -1, indices, true, 0, 0, 0 };
     td_draw(&c);
     h_td_elements(mode, count, type, indices);
+    td_done(&c);
 }
 
 static void w_td_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
 {
-    td_call c = { "glDrawRangeElements", mode, type, 0, count, -1, indices, true };
+    td_call c = { "glDrawRangeElements", mode, type, 0, count, -1, indices, true, 0, 0, 0 };
     (void)start;
     (void)end;
     td_draw(&c);
     h_td_range(mode, start, end, count, type, indices);
+    td_done(&c);
 }
 
 #define TD_INSTANCED(n, name)                                                                         \
     static void w_td_arrays_inst##n(u32 mode, i32 first, i32 count, i32 instances)                    \
     {                                                                                                 \
-        td_call c = { "glDrawArraysInstanced" name, mode, 0, first, count, instances, NULL, false };  \
+        td_call c = { "glDrawArraysInstanced" name, mode, 0, first, count, instances, NULL, false, 0, 0, 0 };  \
         td_draw(&c);                                                                                  \
         h_td_arrays_inst[n](mode, first, count, instances);                                           \
+        td_done(&c);                                                                                  \
     }                                                                                                 \
     static void w_td_elements_inst##n(u32 mode, i32 count, u32 type, const void *indices, i32 inst)   \
     {                                                                                                 \
-        td_call c = { "glDrawElementsInstanced" name, mode, type, 0, count, inst, indices, true };     \
+        td_call c = { "glDrawElementsInstanced" name, mode, type, 0, count, inst, indices, true, 0, 0, 0 };     \
         td_draw(&c);                                                                                  \
         h_td_elements_inst[n](mode, count, type, indices, inst);                                      \
+        td_done(&c);                                                                                  \
     }
 TD_INSTANCED(0, "")
 TD_INSTANCED(1, "EXT")
@@ -6349,6 +6574,13 @@ typedef struct dc_gl {
     void (*DrawElementsInstanced)(u32, i32, u32, const void *, i32);
     void (*VertexAttrib4f)(u32, float, float, float, float);
     void (*DrawElements)(u32, i32, u32, const void *);
+    void (*GenRenderbuffers)(i32, u32 *);
+    void (*DeleteRenderbuffers)(i32, const u32 *);
+    void (*BindRenderbuffer)(u32, u32);
+    void (*RenderbufferStorage)(u32, u32, i32, i32);
+    void (*FramebufferRenderbuffer)(u32, u32, u32, u32);
+    void (*CullFace)(u32);
+    void (*FrontFace)(u32);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -6361,7 +6593,8 @@ static const char *const k_dc_names[] = {
     "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
     "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
     "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog", "glVertexAttribDivisor", "glDrawElementsInstanced",
-    "glVertexAttrib4f", "glDrawElements",
+    "glVertexAttrib4f", "glDrawElements", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer", "glRenderbufferStorage",
+    "glFramebufferRenderbuffer", "glCullFace", "glFrontFace",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -6901,6 +7134,297 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
 }
 
 /*
+ * A height texture's levels read in a vertex shader (textureLod at LOD 0 to 9): an RGBA8 texture of 512x512, every level
+ * of its own colour, nearest within and between levels, clamped -- as World of Tanks Blitz's landscape reads its heights
+ * (VertexTexture0, unit 0), a patch of a farther LOD at a level past the first. Its ground is not drawn on the HP Elite
+ * x3's ANGLE ("transparent" in a battle, black in the hangar where the clear colour shows) while the probe's draws of
+ * the same arithmetic at LOD 0 are right. "right" where every level reads its own colour; 1 wrong where any does not.
+ */
+static int vtf_lod_check(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const char vs[] = "#version 300 es\nin vec2 p; uniform lowp sampler2D t; uniform highp float lod; out highp vec4 c;\n"
+                             "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char fs[] = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    u8 *level_px = (u8 *)malloc(512 * 512 * 4);
+    u32 tex = 0, target = 0, fbo = 0, buffer = 0, prog, l, n, size;
+    char text[600];
+    size_t used;
+    bool bad = false;
+    if (!level_px) return 0;
+    prog = dc_program(g, vs, fs);
+    if (!prog) {
+        say(user, "gles-vtf-lod: not drawn (the program did not link)");
+        free(level_px);
+        return 1;
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &tex);
+    g->BindTexture(0x0DE1, tex);
+    for (l = 0, size = 512; l < 10; l++, size /= 2) {
+        for (n = 0; n < size * size; n++) {
+            level_px[n * 4] = (u8)(l * 25);
+            level_px[n * 4 + 1] = (u8)(250 - l * 25);
+            level_px[n * 4 + 2] = (u8)(40 + l * 20);
+            level_px[n * 4 + 3] = 255;
+        }
+        g->TexImage2D(0x0DE1, (i32)l, 0x1908, (i32)size, (i32)size, 0, 0x1908, 0x1401, level_px);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->GenBuffers(1, &buffer);
+    g->Viewport(0, 0, 8, 8);
+    g->UseProgram(prog);
+    g->BindTexture(0x0DE1, tex);
+    g->Uniform1i(g->GetUniformLocation(prog, "t"), 0);
+    used = (size_t)snprintf(text, sizeof(text), "levels 0-9 read in the vertex shader:");
+    for (l = 0; l < 10; l++) {
+        u8 px4[4] = { 0, 0, 0, 0 };
+        g->Uniform1f(g->GetUniformLocation(prog, "lod"), (float)l);
+        dc_quad(g, buffer, -1.0f, 1.0f);
+        g->ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px4);
+        {
+            const int want[3] = { (int)(l * 25), (int)(250 - l * 25), (int)(40 + l * 20) };
+            int c;
+            for (c = 0; c < 3; c++)
+                if (px4[c] + 2 < want[c] || px4[c] > want[c] + 2) bad = true;
+        }
+        used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
+    }
+    {
+        char line[700];
+        u32 e = g->GetError();
+        snprintf(line, sizeof(line), "gles-vtf-lod: %s (%s; glGetError 0x%x)", bad || e ? "WRONG" : "right", text, (unsigned)e);
+        say(user, line);
+        if (e) bad = true;
+    }
+    g->UseProgram(0);
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &tex);
+    g->DeleteBuffers(1, &buffer);
+    g->DeleteProgram(prog);
+    free(level_px);
+    return bad ? 1 : 0;
+}
+
+/*
+ * And the landscape drawn with the game's own draw state, from World of Tanks Blitz's battle on the HP Elite x3
+ * (0.1.0.846, trace-draws): its camera (VP_Buffer0, a perspective with depth reversed), into 640x360 with a depth and
+ * stencil buffer cleared to 0, depth test GREATER and written, front faces clockwise and culled, 256 patches of 8x8
+ * quads (384 indices each, 247 in the battle) drawn instanced, their LODs 0 to 3 by distance (the heights read at those
+ * levels). How much of the picture it covers, and again with all its patches at LOD 0, with no culling, with no depth
+ * test: where only the game's state covers nothing, the line names what the driver draws nothing for.
+ */
+static int land_state(const dc_gl *g, void (*say)(void *user, const char *line), void *user, const u32 tex[4], const char *own_vs, const char *own_fs,
+                      const float fp[28])
+{
+    static const float k_vp0[40] = { 1.44983f, -0.344322f, 0.442958f, -0.442958f, 0.748176f, 0.667233f, -0.858371f, 0.858371f, 0, 2.80215f, 0.25882f, -0.25882f,
+                                     133.777f, 7.42451f, -160.394f, 164.394f, 600, 600, 135, 0, 0.888651f, -0.118691f, 0.442958f, 0, 0.458584f, 0.230001f,
+                                     -0.858371f, 0, 0, 0.965925f, 0.25882f, 0, 81.9967f, 2.5593f, -164.394f, 1, -0.239128f, 0.641452f, -0.728943f, 0 };
+    static const float k_vp1[4] = { 50, 50, 0, 0 };
+    static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
+    static const struct { const char *name; bool lods, cull, depth; } k_ways[] = {
+        { "state", true, true, true }, { "state-lod0", false, true, true }, { "state-nocull", true, false, true }, { "state-nodepth", true, true, false },
+    };
+    enum { W = 640, H = 360, GRID = 16 };
+    float verts[9 * 9 * 10], inst[GRID * GRID * 14];
+    u16 idx[8 * 8 * 6];
+    u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4), *px = (u8 *)malloc((size_t)W * H * 4);
+    u32 height = 0, target = 0, depth = 0, fbo = 0, vb = 0, ib = 0, ibuf = 0, prog, level, n, i;
+    int way, wrong = 0, a;
+    double covered[4] = { 0, 0, 0, 0 };
+    char text[500], log[300];
+    if (!hm || !half || !px) {
+        free(hm);
+        free(half);
+        free(px);
+        return 0;
+    }
+    prog = land_game_program(g, own_vs ? own_vs : k_land_game_vs, own_fs ? own_fs : k_land_fs, log, sizeof(log));
+    if (!prog) {
+        snprintf(text, sizeof(text), "gles-landscape-state: not drawn (the program did not link%s%s)", log[0] ? ": " : "", log);
+        say(user, text);
+        free(hm);
+        free(half);
+        free(px);
+        return 1;
+    }
+    /* Heights: gentle hills, every level made from the one above. */
+    for (n = 0; n < 512 * 512; n++) {
+        u32 x = n % 512, y = n / 512, h16 = 8000 + ((x * 23 + y * 17) % 512) * 16 + (((x / 32) ^ (y / 32)) & 7) * 1200;
+        hm[n * 4] = hm[n * 4 + 2] = (u8)(h16 & 255);
+        hm[n * 4 + 1] = hm[n * 4 + 3] = (u8)(h16 >> 8);
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &height);
+    g->BindTexture(0x0DE1, height);
+    for (level = 0, n = 512;; level++, n /= 2) {
+        g->TexImage2D(0x0DE1, (i32)level, 0x1908, (i32)n, (i32)n, 0, 0x1908, 0x1401, hm);
+        if (n == 1) break;
+        land_halve(hm, n, n, half);
+        memcpy(hm, half, (size_t)(n / 2) * (n / 2) * 4);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    /* The target: RGBA8 with a depth and stencil buffer, as the game's. */
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, NULL);
+    g->GenRenderbuffers(1, &depth);
+    g->BindRenderbuffer(0x8D41, depth);
+    g->RenderbufferStorage(0x8D41, 0x88F0, W, H);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->FramebufferRenderbuffer(0x8D40, 0x821A, 0x8D41, depth);
+    /* A patch of 8x8 quads; the patches 16x16 over the grid. */
+    for (n = 0; n < 9 * 9; n++) {
+        float *v = verts + n * 10;
+        memset(v, 0, 10 * sizeof(float));
+        v[0] = (float)(n % 9) / 8.0f;
+        v[1] = (float)(n / 9) / 8.0f;
+    }
+    for (n = 0; n < 8 * 8; n++) {
+        u16 c = (u16)((n / 8) * 9 + n % 8);
+        u16 *q = idx + n * 6;
+        q[0] = c, q[1] = (u16)(c + 1), q[2] = (u16)(c + 10), q[3] = c, q[4] = (u16)(c + 10), q[5] = (u16)(c + 9);
+    }
+    g->GenBuffers(1, &vb);
+    g->BindBuffer(0x8892, vb);
+    g->BufferData(0x8892, (intptr_t)sizeof(verts), verts, 0x88E4);
+    g->GenBuffers(1, &ib);
+    g->BindBuffer(0x8893, ib);
+    g->BufferData(0x8893, (intptr_t)sizeof(idx), idx, 0x88E4);
+    g->BindBuffer(0x8893, 0);
+    g->GenBuffers(1, &ibuf);
+    g->UseProgram(prog);
+    g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), 0);
+    for (a = 0; a < 4; a++) {
+        char name[32];
+        snprintf(name, sizeof(name), "FragmentTexture%d", a);
+        g->ActiveTexture(0x84C1 + (u32)a);
+        g->BindTexture(0x0DE1, tex[a]);
+        g->Uniform1i(g->GetUniformLocation(prog, name), a + 1);
+    }
+    g->ActiveTexture(0x84C0);
+    g->BindTexture(0x0DE1, height);
+    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer0"), 10, k_vp0);
+    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer1"), 1, k_vp1);
+    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer2"), 2, k_vp2);
+    g->Uniform4fv(g->GetUniformLocation(prog, "FP_Buffer0"), 7, fp);
+    for (way = 0; way < (int)MG_COUNT(k_ways); way++) {
+        double sum[3] = { 0, 0, 0 }, count = 0;
+        u32 e;
+        for (n = 0; n < GRID * GRID; n++) {
+            float *in = inst + n * 14;
+            u32 gx = n % GRID, gy = n / GRID, lod = k_ways[way].lods ? (gx + gy) / 8 : 0;
+            memset(in, 0, 14 * sizeof(float));
+            in[0] = (float)gx / GRID;
+            in[1] = (float)gy / GRID;
+            in[2] = 1.0f / GRID;
+            in[11] = (float)lod;
+            in[13] = 0.5f / (float)(512 >> lod);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+        g->BindFramebuffer(0x8D40, fbo);
+        g->Viewport(0, 0, W, H);
+        g->Disable(0x0BE2);
+        g->DepthMask(1);
+        g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        g->ClearDepthf(0.0f);
+        g->Clear(0x4000 | 0x0100 | 0x0400);
+        if (k_ways[way].depth) {
+            g->Enable(0x0B71);
+            g->DepthFunc(0x0204);
+        } else {
+            g->Disable(0x0B71);
+        }
+        g->FrontFace(0x0900);
+        g->CullFace(0x0404);
+        if (k_ways[way].cull) g->Enable(0x0B44);
+        else g->Disable(0x0B44);
+        g->BindBuffer(0x8892, vb);
+        for (a = 0; a < 3; a++) {
+            static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 0);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        for (a = 3; a < 7; a++) {
+            static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 1);
+        }
+        g->BindBuffer(0x8893, ib);
+        g->DrawElementsInstanced(0x0004, 8 * 8 * 6, 0x1403, NULL, GRID * GRID);
+        for (a = 0; a < 7; a++) {
+            g->VertexAttribDivisor((u32)a, 0);
+            g->DisableVertexAttribArray((u32)a);
+        }
+        g->BindBuffer(0x8893, 0);
+        g->BindBuffer(0x8892, 0);
+        g->Disable(0x0B71);
+        g->Disable(0x0B44);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+        e = g->GetError();
+        for (i = 0; i < (u32)W * H; i++) {
+            const u8 *q = px + i * 4;
+            if (q[0] == 255 && q[1] == 0 && q[2] == 255) continue;
+            sum[0] += q[0], sum[1] += q[1], sum[2] += q[2], count++;
+        }
+        covered[way] = count / ((double)W * H);
+        snprintf(text, sizeof(text), "gles-landscape-%s: covers %.1f%% of the picture, its mean %.0f %.0f %.0f; glGetError 0x%x", k_ways[way].name, covered[way] * 100.0,
+                 count ? sum[0] / count : 0.0, count ? sum[1] / count : 0.0, count ? sum[2] / count : 0.0, (unsigned)e);
+        say(user, text);
+        if (e) wrong++;
+    }
+    /* The game's state is wrong where it covers much less than the same draw with no depth test (which covers what culling keeps). */
+    if (covered[3] > 0.05 && covered[0] < covered[3] * 0.5) wrong++;
+    snprintf(text, sizeof(text), "gles-landscape-state: %s (the game's state covers %.1f%%, with no depth test %.1f%%, no culling %.1f%%, all at LOD 0 %.1f%%)",
+             covered[3] > 0.05 && covered[0] < covered[3] * 0.5 ? "WRONG" : covered[3] <= 0.05 ? "WRONG (nothing drawn even without the depth test)" : "right",
+             covered[0] * 100.0, covered[3] * 100.0, covered[2] * 100.0, covered[1] * 100.0);
+    if (covered[3] <= 0.05) wrong++;
+    say(user, text);
+    g->UseProgram(0);
+    g->DeleteProgram(prog);
+    for (a = 4; a >= 0; a--) {
+        g->ActiveTexture(0x84C0 + (u32)a);
+        g->BindTexture(0x0DE1, 0);
+    }
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteRenderbuffers(1, &depth);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &height);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &ib);
+    g->DeleteBuffers(1, &ibuf);
+    g->ClearDepthf(1.0f);
+    g->DepthFunc(0x0201);
+    g->CullFace(0x0405);
+    g->FrontFace(0x0901);
+    free(hm);
+    free(half);
+    free(px);
+    return wrong;
+}
+
+/*
  * A file of the landscape check's, from probe-draw\ or else the data folder's root, as text (its size in *size); NULL where
  * neither has it -- and where one is there but could not be read, a line says why: the HP Elite x3's Device Portal put
  * probe-draw-vs.glsl and probe-draw-fs.glsl in LocalState with its answer "Update file access failed ... denied"
@@ -7132,6 +7656,8 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
         int game = land_game(g, say, user, tex, fbo, px, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp, dir,
                              folder && (own_fs || own_uniforms || vs));
         black += game < 0 ? 1 : game;
+        black += vtf_lod_check(g, say, user);
+        black += land_state(g, say, user, tex, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp);
     }
 done:
     for (u = 4; u >= 0; u--) {
