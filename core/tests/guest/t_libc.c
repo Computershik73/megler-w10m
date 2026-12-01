@@ -147,8 +147,10 @@ int t_libc_real(void)
     /* An import's GOT entry: the address of open as this library takes it (through its GOT), in libc.so's code. */
     if (!in_line(lines, n, (const void *)open, 'x')) return 6;
     if (!in_line(lines, n, (const void *)strlen, 'x') || strlen("libc") != 4) return 7;
-    if (!dladdr((const void *)open, &info) || !info.fname || strcmp(info.fname, LIBC_PATH) || !info.sname || strcmp(info.sname, "open") ||
-        info.saddr != (void *)open || (t_word)(size_t)info.fbase != lines[base_line].lo)
+    /* (open64 is open's other name, as in bionic: dladdr may give either.) */
+    if (!dladdr((const void *)open, &info) || !info.fname || strcmp(info.fname, LIBC_PATH) || !info.sname ||
+        (strcmp(info.sname, "open") && strcmp(info.sname, "open64")) || info.saddr != (void *)open ||
+        (t_word)(size_t)info.fbase != lines[base_line].lo)
         return 8;
     found.addr = 0;
     found.at = found.n = 0;
@@ -195,9 +197,16 @@ extern void *memset(void *, int, size_t);
 
 static int (*internal_close)(int);
 static int (*internal_openat)(int, const char *, int, int);
-static int close_hooked, openat_hooked;
+static int close_hooked, openat_hooked, last_dirfd, last_flags, last_mode;
 static int hook_close(int fd) { close_hooked++; return internal_close(fd); }
-static int hook_openat(int dirfd, const char *path, int flags, int mode) { openat_hooked++; return internal_openat(dirfd, path, flags, mode); }
+static int hook_openat(int dirfd, const char *path, int flags, int mode)
+{
+    openat_hooked++;
+    last_dirfd = dirfd;
+    last_flags = flags;
+    last_mode = mode;
+    return internal_openat(dirfd, path, flags, mode);
+}
 
 static void code_flush(unsigned char *start, unsigned char *end)
 {
@@ -285,17 +294,17 @@ static int unhook_at(size_t fn, const unsigned char *saved, size_t n)
     return mprotect(page, 4096, 5) ? 1 : 0;
 }
 
-int t_libc_internal_hooks(void)
+/* ___close and __openat where AppGuard finds them: in the file's SYMTAB, at libc.so's base in maps plus their values. 0,
+   or the step that failed (1-7). */
+static int libc_internals(size_t *close_out, size_t *openat_out)
 {
     static unsigned char file[1 << 20];
     t_map_line lines[16];
-    unsigned char *tramp, saved_close[16], saved_openat[16], magic[4];
-    size_t total = 0, shoff, shnum, shentsize, symoff = 0, symsize = 0, strtaboff = 0, i, n_close = 0, n_openat = 0;
+    size_t total = 0, shoff, shnum, shentsize, symoff = 0, symsize = 0, strtaboff = 0, i;
     size_t close_at = 0, openat_at = 0;
-    int close_local = 0, nlines, fd, result = 0, k;
+    int close_local = 0, nlines, fd, k;
     t_word base = 0;
     ssize_t got;
-    void *libc = dlopen("libc.so", 0);
     /* The file, whole. */
     fd = open(LIBC_PATH, 0);
     if (fd < 0) return 1;
@@ -357,8 +366,18 @@ int t_libc_internal_hooks(void)
     for (k = 0; k < nlines; k++)
         if (!lines[k].offset && (!base || lines[k].lo < base)) base = lines[k].lo;
     if (!base) return 7;
-    close_at += (size_t)base;
-    openat_at += (size_t)base;
+    *close_out = close_at + (size_t)base;
+    *openat_out = openat_at + (size_t)base;
+    return 0;
+}
+
+int t_libc_internal_hooks(void)
+{
+    unsigned char *tramp, saved_close[16], saved_openat[16], magic[4];
+    size_t n_close = 0, n_openat = 0, close_at = 0, openat_at = 0;
+    int fd, result = libc_internals(&close_at, &openat_at);
+    void *libc = dlopen("libc.so", 0);
+    if (result) return result;
     /* Neither is dlsym's where Android has it local. */
     if (!libc || dlsym(libc, "___close")) return 8;
 #if defined(__LP64__)
@@ -390,4 +409,127 @@ int t_libc_internal_hooks(void)
     }
     munmap(tramp, 4096);
     return result;
+}
+
+/*
+ * bionic's call graph through those two, as an app's hooks on them see it: with __openat and ___close hooked as above,
+ * the app's open, openat, __open_2, __openat_2 and creat each reach __openat once (AT_FDCWD where it named none, the mode
+ * where the flags ask for one, O_LARGEFILE on the 32-bit ABIs), fopen's open too -- the core's stdio opens through
+ * libc.so's open -- and close and fclose reach ___close; what was written is read back through each, the originals
+ * working under the hooks. Put back, nothing more reaches them. `path`: a file the test may make. 0, or the step.
+ */
+extern int openat(int, const char *, int, ...);
+extern int __open_2(const char *, int);
+extern int __openat_2(int, const char *, int);
+extern int creat(const char *, int);
+extern ssize_t write(int, const void *, size_t);
+extern void *fopen(const char *, const char *);
+extern size_t fread(void *, size_t, size_t, void *);
+extern size_t fwrite(const void *, size_t, size_t, void *);
+extern int fclose(void *);
+extern int unlink(const char *);
+
+#if defined(__LP64__)
+#define T_O_LARGEFILE 0
+#elif defined(__arm__)
+#define T_O_LARGEFILE 0400000
+#else
+#define T_O_LARGEFILE 0100000
+#endif
+
+/* What the last open that reached the hook was asked with, against what bionic's open() passes on. */
+static int opened_as(int count, int dirfd, int flags, int mode)
+{
+    return openat_hooked == count && last_dirfd == dirfd && last_flags == (flags | T_O_LARGEFILE) && last_mode == mode;
+}
+
+/* `fd` read back from its start: `want`'s n bytes. */
+static int reads(int fd, const char *want, size_t n)
+{
+    char got[16];
+    return fd >= 0 && n <= sizeof(got) && read(fd, got, n) == (ssize_t)n && !memcmp(got, want, n);
+}
+
+int t_libc_hooks_see_opens(const char *path)
+{
+    unsigned char *tramp, saved_close[16], saved_openat[16];
+    size_t n_close = 0, n_openat = 0, close_at = 0, openat_at = 0;
+    int fd, result = libc_internals(&close_at, &openat_at);
+    void *f;
+    char got[8];
+    if (result) return result;
+    tramp = mmap(0, 4096, 3, 0x22, -1, 0);
+    if (tramp == (void *)-1) return 9;
+    memset(tramp, 0, 4096);
+    if (hook_at(close_at, (size_t)hook_close, (void **)&internal_close, tramp, saved_close, &n_close) ||
+        hook_at(openat_at, (size_t)hook_openat, (void **)&internal_openat, tramp + 64, saved_openat, &n_openat))
+        result = 10;
+    if (!result && mprotect(tramp, 4096, 5)) result = 11;
+    close_hooked = openat_hooked = 0;
+    /* open with a mode (O_RDWR | O_CREAT | O_TRUNC), written, closed. */
+    if (!result) {
+        fd = open(path, 02 | 0100 | 01000, 0600);
+        if (fd < 0 || !opened_as(1, -100, 02 | 0100 | 01000, 0600)) result = 20;
+        else if (write(fd, "megler", 6) != 6) result = 21;
+        if (fd >= 0 && (close(fd) != 0 || close_hooked != 1)) result = result ? result : 22;
+    }
+    /* openat of its directory's descriptor's kind (AT_FDCWD), no mode where none is asked for; __open_2, __openat_2. */
+    if (!result) {
+        fd = openat(-100, path, 0);
+        if (!opened_as(2, -100, 0, 0) || !reads(fd, "megler", 6)) result = 23;
+        if (fd >= 0 && (close(fd) != 0 || close_hooked != 2)) result = result ? result : 24;
+    }
+    if (!result) {
+        fd = __open_2(path, 0);
+        if (!opened_as(3, -100, 0, 0) || !reads(fd, "megler", 6)) result = 25;
+        if (fd >= 0 && (close(fd) != 0 || close_hooked != 3)) result = result ? result : 26;
+    }
+    if (!result) {
+        fd = __openat_2(-100, path, 0);
+        if (!opened_as(4, -100, 0, 0) || !reads(fd, "megler", 6)) result = 27;
+        if (fd >= 0 && (close(fd) != 0 || close_hooked != 4)) result = result ? result : 28;
+    }
+    /* creat: open's O_CREAT | O_TRUNC | O_WRONLY. */
+    if (!result) {
+        fd = creat(path, 0600);
+        if (fd < 0 || !opened_as(5, -100, 0100 | 01000 | 01, 0600)) result = 29;
+        else if (write(fd, "stdio", 5) != 5) result = 30;
+        if (fd >= 0 && (close(fd) != 0 || close_hooked != 5)) result = result ? result : 31;
+    }
+    /* fopen and fclose: the C library's own open and close, through the same two. */
+    if (!result) {
+        f = fopen(path, "r");
+        if (!f || !opened_as(6, -100, 0, 0)) result = 32;
+        else if (fread(got, 1, 5, f) != 5 || memcmp(got, "stdio", 5)) result = 33;
+        if (f && (fclose(f) != 0 || close_hooked != 6)) result = result ? result : 34;
+    }
+    if (!result) {
+        f = fopen(path, "w");
+        if (!f || openat_hooked != 7) result = 35;
+        else if (fwrite("hooked", 1, 6, f) != 6) result = 36;
+        if (f && (fclose(f) != 0 || close_hooked != 7)) result = result ? result : 37;
+    }
+    if (n_close && unhook_at(close_at, saved_close, n_close)) result = result ? result : 15;
+    if (n_openat && unhook_at(openat_at, saved_openat, n_openat)) result = result ? result : 15;
+    /* Put back: what was written is there, and nothing more reaches the hooks. */
+    if (!result) {
+        fd = open(path, 0);
+        if (!reads(fd, "hooked", 6)) result = 38;
+        if (fd >= 0) close(fd);
+        if (!result && (openat_hooked != 7 || close_hooked != 7)) result = 39;
+    }
+    unlink(path);
+    munmap(tramp, 4096);
+    return result;
+}
+
+/* `n` opens and closes of `path` through `op` and `cl` (libc.so's, or the core's own): how many opened (the tests time it). */
+long t_libc_open_close(int (*op)(const char *, int, ...), int (*cl)(int), const char *path, long n)
+{
+    long i, ok = 0;
+    for (i = 0; i < n; i++) {
+        int fd = op(path, 0);
+        if (fd >= 0) ok += cl(fd) == 0;
+    }
+    return ok;
 }

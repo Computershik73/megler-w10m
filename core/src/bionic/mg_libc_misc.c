@@ -2609,7 +2609,6 @@ static char *g_dirname(const char *path)
 
 static int g_mkstemp(char *tmpl)
 {
-    typedef int (*open_fn)(const char *, int, int);
     static const char chars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
     size_t n = strlen(tmpl);
     int tries, i, fd;
@@ -2621,7 +2620,7 @@ static int g_mkstemp(char *tmpl)
         u8 r[6];
         mg_random(r, 6);
         for (i = 0; i < 6; i++) tmpl[n - 6 + i] = chars[r[i] % 36];
-        fd = ((open_fn)mg_bionic_find("open"))(tmpl, 2 | 0100 | 0200, 0600);
+        fd = mg_guest_open(tmpl, 2 | 0100 | 0200, 0600);           /* (bionic's mkstemp opens through open: mg_guest_open) */
         if (fd >= 0) return fd;
         if (*mg_errno_ptr() != GE_EXIST) return -1;
     }

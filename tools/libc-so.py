@@ -15,7 +15,8 @@ function of the C library takes an argument in -- ___tls_get_addr takes its own 
 
 Two stubs an app hooks inline, __openat and ___close, begin with a pad of nops a hook copies as it is (HOOKABLE), and
 ___close, which Android 9's libc.so has in its .symtab and does not export, is a local function of libc.so's too
-(INTERNAL).
+(INTERNAL). open() and openat() and their kin, and close(), are not stubs but bionic's own code, in C, which goes on
+through those two as bionic's does (tools/libc-calls.c, CALLS): an app's hook there sees every open and close.
 
 Each export keeps its version (LIBC, LIBC_N, LIBC_O, LIBC_P, LIBC_DEPRECATED), as the version script libc.map gives it.
 Android's data objects (environ, __sF, __progname, optind...) are not defined here: they stay the core's, and an import
@@ -106,6 +107,9 @@ HOOKABLE = {"__openat", "___close"}
 # the table, through the string table, and ended in strcmp with a pointer it made of those bytes (0.1.0.844's core under
 # qemu). An INTERNAL name that the ABI's libc.so exports is its export.
 INTERNAL = ["___close", "__openat"]
+# Exports that are functions of tools/libc-calls.c rather than stubs: bionic 9's open.cpp and close.cpp, which make their
+# system calls through __openat and ___close. tools/build-libc.sh compiles it and links it with libc.S.
+CALLS = {"open", "open64", "__open_2", "openat", "openat64", "__openat_2", "creat", "creat64", "close"}
 # What each goes on to: the core's function of the system call's own name (its GOT entry's import), so that no name an app
 # could not find on Android -- dlsym("___close") is NULL there -- becomes the core's.
 TARGET = {"___close": "close", "__openat": "openat"}
@@ -118,12 +122,14 @@ PAD = {
 
 
 def stub_text(abi, name, local=False):
-    """`name`'s stub: STUB's, padded at its start where it is HOOKABLE, not .globl where it is INTERNAL, on to its TARGET."""
+    """`name`'s stub: STUB's, padded at its start where it is HOOKABLE, hidden where it is INTERNAL, on to its TARGET."""
     s = STUB[abi] % {"n": name}
     if name in TARGET:
         s = s.replace("__megler_%s" % name, "__megler_%s" % TARGET[name])
     if local:
-        s = s.replace("    .globl %s\n" % name, "")
+        # (Global and hidden: tools/libc-calls.c calls it, and the linker makes a hidden symbol local in the library -- in
+        # its .symtab, not among its exports -- as bionic's own build has it.)
+        s = s.replace("    .globl %s\n" % name, "    .globl %s\n    .hidden %s\n" % (name, name))
     if name in HOOKABLE:
         label = "%s:\n" % name
         s = s.replace(label, label + PAD[abi], 1)
@@ -151,7 +157,8 @@ def main():
         f.write("/* Made by tools/libc-so.py from the NDK's libc.so of API level 28 (%s): %d functions. */\n" % (abi, len(funcs)))
         f.write(HEAD[abi])
         for n in funcs:
-            f.write(stub_text(abi, n))
+            if n not in CALLS:
+                f.write(stub_text(abi, n))
         for n in INTERNAL:
             if n not in funcs:
                 f.write(stub_text(abi, n, local=True))
