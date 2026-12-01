@@ -9002,6 +9002,41 @@ static void test_system_libc(const char *libdir)
     }
     /* The linker as a file and a line of maps, its own functions in its .symtab, do_dlopen hooked (AppGuard's way). */
     CHECK_INT(FN(lib, int (*)(void), "t_linker_real")(), 0);
+    {
+        /*
+         * libart.so as a protector finds it (t_art.cpp): ART's entry points in the file maps names, IsVerificationEnabled's
+         * offset and answer; OpenCommon hooked inline, ArtDexFileLoader::Open called from guest code with a DEX header
+         * enciphered by the hook's key, which the hook deciphers into its own buffer and opens through the original: the
+         * art::DexFile handed back holds the hook's bytes. (The runtime's own opens through it: the libcore tests.)
+         */
+        enum { KEY = 0x5a };
+        mg_lib *art_test = mg_ld_find_runtime_lib("libart.so") ? mg_ld_load("libt_art.so") : NULL;
+        if (art_test && mg_ld_init(art_test)) {
+            u8 sealed[0x70];
+            const u8 *got = NULL, *plain;
+            size_t i, size = 0;
+            const void *art;
+            memset(sealed, 0, sizeof(sealed));
+            memcpy(sealed, "dex\n035", 8);
+            sealed[0x20] = (u8)sizeof(sealed);                                       /* file_size */
+            for (i = 0; i < sizeof(sealed); i++) sealed[i] ^= KEY;
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_symbols")(), 0);
+            CHECK_INT(FN(art_test, int (*)(int), "t_art_hook")(KEY), 0);
+            art = FN(art_test, const void *(*)(const void *, size_t, const char *), "t_art_loader_open")(sealed, sizeof(sealed), "t_art_sealed");
+            plain = FN(art_test, const u8 *(*)(void), "t_art_plain")();
+            if (art) {
+                memcpy(&got, (const u8 *)art + (MG_GUEST_LP64 ? 8 : 4), MG_GUEST_LP64 ? 8 : 4);
+                memcpy(&size, (const u8 *)art + 2 * (MG_GUEST_LP64 ? 8 : 4), MG_GUEST_LP64 ? 8 : 4);
+            }
+            CHECK(art != NULL && plain != NULL && got == plain && size == sizeof(sealed) && plain[0] == 'd');
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_calls")(), 1);
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_deciphered")(), 1);
+            CHECK(!strcmp(FN(art_test, const char *(*)(void), "t_art_location")(), "t_art_sealed"));
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_unhook")(), 0);
+        } else {
+            say("  (libart.so's entry points are not tried: no system libart.so, or no libt_art.so)");
+        }
+    }
     /* /proc/self/task and /proc/self/fd: the process's threads and descriptors. */
     CHECK_INT(FN(lib, int (*)(void), "t_proc_tasks")(), 0);
     /* bionic's call graph: open and its kin, fopen, close and fclose through the hooks on __openat and ___close. */
