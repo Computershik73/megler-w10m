@@ -685,6 +685,15 @@ void Library::queue(const std::string& id) {
     std::thread([this] { work(); }).detach();
 }
 
+void Library::readNext(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::find(queue_.begin(), queue_.end(), id);
+    if (it == queue_.end() || it == queue_.begin()) return;
+    queue_.erase(it);
+    queue_.push_front(id);
+    shellLog::write("library: " + id + " is read next, for a job that waits for it");
+}
+
 void Library::work() {
     for (;;) {
         std::string id;

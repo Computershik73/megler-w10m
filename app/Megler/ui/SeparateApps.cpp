@@ -503,6 +503,9 @@ void run(Job& job, int number, int total) {
                 found = true;
                 entry = *now;
                 if (entry.analysed && !entry.analysing) break;
+                // After a new build every APK is read again, in the library's order: Update All's first app (2GIS, read
+                // among the last) waited 40 s for the 73 before it on the HP's 847.
+                if (i == 0) Library::instance().readNext(job.id);
                 if (i == 0 && !job.whenRead) setStep(package, stepOf("Reading the APK…"));
                 Sleep(500);
             }
