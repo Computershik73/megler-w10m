@@ -745,5 +745,27 @@
     "other": "{n} apps installed on this phone were added to the library."
   },
   "separate.rescanned.failed": "The apps installed on this phone that the library lacked could not be added: Megler › Log says why.",
-  "separate.rescanned.none": "Every app of Megler's installed on this phone is in the library already."
+  "separate.rescanned.none": "Every app of Megler's installed on this phone is in the library already.",
+  "afterUpdate.waitsForPower": {
+    "one": "An app on the phone is to be updated with this Megler. Update All starts by itself once the phone is charging, or charged past {minimum}% (it is at {percent}%): a phone that runs flat while Windows replaces the apps' packages can be left with apps that do not start.",
+    "other": "{n} of the apps on the phone are to be updated with this Megler. Update All starts by itself once the phone is charging, or charged past {minimum}% (it is at {percent}%): a phone that runs flat while Windows replaces the apps' packages can be left with apps that do not start."
+  },
+  "afterUpdate.waitsForApp": {
+    "one": "An app on the phone is to be updated with this Megler. Update All starts by itself once the app running in Megler is closed.",
+    "other": "{n} of the apps on the phone are to be updated with this Megler. Update All starts by itself once the app running in Megler is closed."
+  },
+  "googlePlay.title": "Google Play?",
+  "googlePlay.message": "Megler brings Google Play services and Google Play Store. With them, apps sign in with Google and install from Google Play. Megler installs both now, and apps run with microG until Google Play services is installed.\n\nWithout them, apps run with microG, which takes far less memory. Google Play services can still be installed from the Library later.",
+  "googlePlay.slow": "On phones with 1 GB of memory or less, Google Play Store can be slow. A store such as Aurora Store installs apps from Google Play without it.",
+  "googlePlay.memory": "This phone has {size}.",
+  "googlePlay.microg": "Use microG",
+  "googlePlay.install": "Install Google Play",
+  "googlePlay.pending.untrusted": "Google Play was chosen, but Windows does not trust the certificate Megler signs its apps' packages with, and refused them. Trust it once, as administrator (Google Play services' page below says how), then install Google Play services there. Apps run with microG until Google Play services is installed.",
+  "googlePlay.pending.accessDenied": "Google Play was chosen, but Windows does not let Megler install apps yet (above). Once it does, Megler installs Google Play services and Google Play Store when it is opened again. Until then, apps run with microG.",
+  "googlePlay.pending.place": "Google Play was chosen: Megler installs its Google Play services and Google Play Store once it is told where to keep its apps -- in Settings (Apps' Storage), or when an app is installed. Until then, apps run with microG.",
+  "googlePlay.pending": "Google Play was chosen: Megler installs its Google Play services, then Google Play Store. Apps run with microG until Google Play services is installed.",
+  "sharedFolders.offer": "Megler gives Android apps {folder} as {name}. Windows lets {app} into it only once you choose it yourself: the folder picker opens next, choose {folder} there.",
+  "sharedFolders.offer.any": "Megler gives Android apps a folder as {name}. Windows lets {app} into it only once you choose it yourself: the folder picker opens next, choose a folder there.",
+  "sharedFolders.choose": "Choose the Folder",
+  "start.cannotStart": "Can't Start"
 }
