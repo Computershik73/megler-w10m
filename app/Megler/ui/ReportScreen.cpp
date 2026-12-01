@@ -101,8 +101,8 @@ std::vector<std::string> previewLines(const report::Draft& draft, const reports:
 
 class ReportPreviewScreen final : public Page {
 public:
-    ReportPreviewScreen(AppShell& shell, std::shared_ptr<report::Preparation> prepared, reports::Json report)
-        : Page(shell), prepared_(std::move(prepared)), report_(std::move(report)) {}
+    ReportPreviewScreen(AppShell& shell, std::shared_ptr<report::Preparation> prepared, std::string status, std::string comment)
+        : Page(shell), prepared_(std::move(prepared)), status_(std::move(status)), comment_(std::move(comment)) {}
 
     std::string title() override { return t("view.title"); }
 
@@ -112,13 +112,14 @@ public:
         lines_->setFollowing(false);
         lines_->append({t("log.preparing")});
         view_ = lines_->view();
-        // Read off the UI thread, shown at once.
+        // Made and read off the UI thread (every log is read and hashed), shown at once.
         auto lines = std::make_shared<std::vector<std::string>>();
         auto prepared = prepared_;
-        auto report = report_;
+        const std::string status = status_, comment = comment_;
         const std::weak_ptr<Page> weak = shared_from_this();
-        shell_.runInBackground([lines, prepared, report] {
-                                   *lines = previewLines(prepared->draft(), report::headerPreview(prepared->draft(), report), report);
+        shell_.runInBackground([lines, prepared, status, comment] {
+                                   const reports::Json full = report::reportOf(prepared->draft(), status, comment);
+                                   *lines = previewLines(prepared->draft(), report::headerPreview(prepared->draft(), full), full);
                                },
                                [this, weak, lines] {
                                    if (!weak.lock()) return;
@@ -130,7 +131,7 @@ public:
 
 private:
     std::shared_ptr<report::Preparation> prepared_;
-    reports::Json report_;
+    std::string status_, comment_;
     UIElement view_{nullptr};
     std::unique_ptr<LineList> lines_;
 };
@@ -140,9 +141,6 @@ public:
     ReportScreen(AppShell& shell, report::Subject subject) : Page(shell), subject_(std::move(subject)) {
         if (!subject_.crash.empty()) status_ = "broken";
         prepared_ = report::prepare(subject_);
-    }
-    ~ReportScreen() override {
-        if (prepared_) prepared_->discard();
     }
 
     std::string title() override { return t("form.title"); }
@@ -326,8 +324,8 @@ private:
 
     void preview() {
         if (!prepared_ || !prepared_->done() || !prepared_->error().empty()) return;
-        shell_.push(std::make_shared<ReportPreviewScreen>(shell_, prepared_,
-                                                         report::reportOf(prepared_->draft(), status_.empty() ? "untested" : status_, comment())));
+        // (Without an answer yet, its status is empty there: Send waits for one.)
+        shell_.push(std::make_shared<ReportPreviewScreen>(shell_, prepared_, status_, comment()));
     }
 
     void useHello() {
@@ -338,7 +336,6 @@ private:
             shell_.alert(t("settings.hello"), *said);
             // The draft's key is the one it was made with: the form made ready again with the new one.
             if (prepared_ && prepared_->done()) {
-                prepared_->discard();
                 prepared_ = report::prepare(subject_);
                 shownDraft_ = false;
                 setVisible(logBar_, true);

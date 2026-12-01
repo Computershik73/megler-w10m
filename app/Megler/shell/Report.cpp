@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <set>
 
 namespace megler::app::report {
 
@@ -284,6 +285,10 @@ const Reseal resealQuietly = [](const std::wstring& dir, Outgoing& fresh, bool& 
     return resealEntry(dir, fresh, needsUser, error, false);
 };
 
+/// The folders of the drafts this run holds (Preparation).
+std::mutex gDraftsMutex;
+std::set<std::wstring> gDrafts;
+
 // MARK: The sender
 
 std::mutex gSender;
@@ -361,16 +366,19 @@ std::string Preparation::error() const {
     return error_;
 }
 
-void Preparation::discard() {
-    if (sent_ || !done_) return;
-    if (!draft_.folder.empty()) files::removeTree(draft_.folder);
+Preparation::~Preparation() {
+    if (draft_.folder.empty()) return;
+    if (!sent_) files::removeTree(draft_.folder);
+    std::lock_guard<std::mutex> lock(gDraftsMutex);
+    gDrafts.erase(draft_.folder);
 }
 
 std::shared_ptr<Preparation> prepare(Subject subject) {
     auto p = std::make_shared<Preparation>();
     p->draft_.subject = subject;
     p->step_ = t("log.preparing");
-    std::thread([p] {
+    // (4 MB of stack: std::regex, which scrubs the logs, calls itself over a line.)
+    const bool started = platform::startThread([p] {
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (...) {
@@ -378,10 +386,15 @@ std::shared_ptr<Preparation> prepare(Subject subject) {
         Draft& d = p->draft_;
         std::string error;
         try {
-            // Drafts a form left behind (Megler ended with it open) go first.
-            for (const std::wstring& old : files::listFolders(draftsFolder(), L"*")) files::removeTree(draftsFolder() + L"\\" + old);
-            d.reportId = newReportId();
-            d.folder = draftsFolder() + L"\\" + widen(d.reportId);
+            // Drafts an earlier run left behind (Megler ended with a form open) go first: not those of this run's other forms.
+            {
+                std::lock_guard<std::mutex> lock(gDraftsMutex);
+                for (const std::wstring& old : files::listFolders(draftsFolder(), L"*"))
+                    if (!gDrafts.count(draftsFolder() + L"\\" + old)) files::removeTree(draftsFolder() + L"\\" + old);
+                d.reportId = newReportId();
+                d.folder = draftsFolder() + L"\\" + widen(d.reportId);
+                gDrafts.insert(d.folder);
+            }
             d.facts = gatherFacts();
             d.key = deviceKey::current();
             std::vector<LogInput> logs;
@@ -429,10 +442,16 @@ std::shared_ptr<Preparation> prepare(Subject subject) {
             p->step_.clear();
         }
         p->done_ = true;
-    }).detach();
+    }, 4u << 20);
+    if (!started) {
+        p->error_ = t("log.failed", {{"why", "no thread could be started"}});
+        p->step_.clear();
+        p->done_ = true;
+    }
     return p;
 }
 
+/// (Reads and hashes every log: off the UI thread.)
 Json reportOf(const Draft& d, const std::string& status, const std::string& comment) {
     ReportInput in;
     in.reportId = d.reportId;
@@ -515,11 +534,12 @@ void retryAll() {
 }
 
 void startSender() {
+    // Whatever waits is tried at start; nothing is queued but by the form, so there is no thread until something has been.
+    if (!files::exists(queueFolder())) return;
     std::lock_guard<std::mutex> lock(gSender);
     if (gStarted) return;
-    gStarted = true;
-    // Whatever waits is tried at start; nothing is queued but by the form.
-    platform::startThread(senderLoop, 256 * 1024);
+    // (1 MB: a report made afresh is sealed on it.)
+    gStarted = platform::startThread(senderLoop, 1u << 20);
 }
 
 void sendNow() {

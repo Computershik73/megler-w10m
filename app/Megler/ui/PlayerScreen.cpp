@@ -1014,8 +1014,10 @@ private:
         subject.crash = endReason_ ? narrow(std::wstring(endReason_.Text())) : std::string();
         if (subject.crash.empty()) subject.crash = "-";
         shellLog::write("player: Send the Log for " + subject.package);
+        // (Over the Log screen, as Show the Log goes there: it says where the report stands once it is sent.)
         AppShell& shell = shell_;
         shell.pop();
+        shell.selectTab(2);
         shell.push(makeReportScreen(shell, subject));
     }
 

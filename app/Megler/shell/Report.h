@@ -63,9 +63,11 @@ struct Draft {
     unsigned removed() const;
 };
 
-/// The making ready, on a thread of its own: poll it.
+/// The making ready, on a thread of its own: poll it. Its files (the scrubbed logs) are kept as long as someone holds it --
+/// the form, its preview, a Send under way -- and go with the last, unless it was sent.
 class Preparation {
 public:
+    ~Preparation();
     bool done() const { return done_; }
     /// What it does now, for the form.
     std::string step() const;
@@ -73,9 +75,6 @@ public:
     std::string error() const;
     /// The draft, once done without an error.
     const Draft& draft() const { return draft_; }
-    /// Its files removed, unless it was sent (the form closed).
-    void discard();
-
 private:
     friend std::shared_ptr<Preparation> prepare(Subject subject);
     friend bool send(const std::shared_ptr<Preparation>&, const std::string&, const std::string&, std::string&);
