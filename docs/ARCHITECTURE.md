@@ -921,6 +921,48 @@ The guest test `t_trap_hook` hooks a function so, Thumb's `udf #0xfa` in the Thu
 library and an ARM `udf` in the ARM one, with a handler that moves the pc as
 libdistract's does, calls it twice and restores it.
 
+**A library that unpacks its code in place.** A packer's stub can be a library's
+init function: UPX's layout for a shared library, and that of Ark ReCode's
+`libil2cpp.so` (Bangcle's mark in its stub; its `libAppGuard.so` and
+`libappsec_hg.so` are packed the same way), an executable segment of its own past
+the library's data, named its `DT_INIT`. Until it has run, the library's other code
+is the packer's bytes; the stub (ARM code, its own `svc 0` stubs: mmap2, mprotect,
+cacheflush, munmap) copies 1.4 MB of them out, asks for the whole image up to its
+last code page writable and executable (63 MB), inflates 5 MB of code in place,
+XORs 46 MB past it with a key, and asks for it all back as read-execute. Three things
+here went wrong with it on 0.1.0.844, where the game stood on "Starting…" for good:
+
+- the loader walked those bytes as code and made two of them traps (a Thumb
+  `svc 0` with `r7` set before it), one in what the stub inflates and one in what
+  it XORs, which garbled the unpacked code. Now the executable segments before such
+  an init function's are not walked as the library loads: their pages are marked
+  packed (`mg_lib`'s `packed`, as x86's code that reads as enciphered is) and walked
+  when the app makes them executable again (`mg_patch_unpacked`) -- by mprotect, or
+  at a page's first run where the stub never asks for its code back as
+  read-execute, as `libAppGuard.so`'s does -- as code an app writes into memory of
+  its own is: its system calls with a stub's shape made traps, kept by address
+  (`arm/mg_patch.c`, `mg_patch_packed_by_init`);
+- on Windows the first mprotect was refused whole -- the range runs from the
+  library's text, a copy-on-write view its copies share, into the image's own
+  memory past it, two allocations -- and mprotect said nothing of it; each page the
+  stub then wrote faulted and was made writable alone, and each fault asked
+  VirtualQuery about its page, which Windows answers by walking the page tables to
+  the end of the run of pages like it: the rest of the view. 13000 faults, each a
+  walk of what was left: 96 s on the HP Elite x3 in Windows' kernel before the stub
+  ran on. `mg_mem_protect` now gives such a range its access an allocation at a time,
+  the view's as copies (`PAGE_WRITECOPY`) (`host/mg_host_win32.c`, `by_allocation`);
+- the account of what the app changed looked the library's symbols up (a walk of
+  its 5400) for each of the 25 million halfwords that changed, as it looked for
+  traps among them: minutes in Megler's code after the unpacking. It looks them up
+  for what it says alone now.
+
+`test_unpack_in_place` (every guest processor) rewrites `libt_text.so`'s table and a
+function between one mprotect over all its code and read-only data and one back,
+and counts the lookups; `test_packed_by_init` (32-bit ARM) checks the rule on
+`libil2cpp.so`'s program headers and walks `libt_text.so`'s code, loaded as a
+packer's, once it is made executable again; the host's test makes a view and the
+memory after it writable and read-execute again in one call each.
+
 ## Graphics
 
 ANGLE turns OpenGL ES into Direct3D 11, and most GLES calls are bound straight to
