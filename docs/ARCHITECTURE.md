@@ -2855,11 +2855,16 @@ ELF header, walks the program headers to its dynamic section and that to its
 `.dynsym` and `.dynstr`, reads each symbol's name with `process_vm_readv` on its
 own process (by number: 376 on 32-bit ARM, which Megler now answers, copying what
 can be read and saying EFAULT where nothing could; a library's text not yet filled
-is filled first), and calls `abort()` where a name it needs is not there; on
-Android 9 those are `art::DexFileLoader::OpenCommon` and
-`art::ArtDexFileLoader::Open` (which it hooks), `art::Runtime::instance_` and
+is filled first), and calls `abort()` where a name it needs is not there. Which
+names it asks for follow the API level (the greater of `ro.build.version.sdk`
+and the ART module's version): on Android 9 `art::ArtDexFileLoader::Open` and
+`art::OatFileManager::OpenDexFilesFromOat` in libart.so (it hooks the latter,
+ART's open of an APK's DEX files), `art::DexFileLoader::OpenCommon` in
+`libdexfile.so`, `art::Runtime::instance_` and
 `art::Runtime::IsVerificationEnabled` (whose code it reads for the offset of
-`verify_`). Megler's `libart.so` is such a file (`tools/libc-so.py`'s art mode and
+`verify_`); on Android 10 and later `ArtDexFileLoader::Open` is libdexfile.so's
+too, and OpenCommon that version's -- Android 14's at the level Megler's
+framework says, 34 (docs/STATUS.md, Ark ReCode). Megler's `libart.so` is such a file (`tools/libc-so.py`'s art mode and
 `tools/libart-calls.cpp`, linked by `tools/build-libc.sh` beside libc.so; the
 Android root's `lib/libart.so` and the guest tests' `system/libart.so`), which the
 loader maps beside libc.so and the linker (`system_libc`), its pages asked
@@ -2875,7 +2880,8 @@ writable and executable so at once, as theirs:
   anonymous mapping and the core's page leave maps then. A JNI call costs the
   same jump it did;
 - `art::DexFileLoader::OpenCommon` and `art::ArtDexFileLoader::Open` under
-  Android 9's names, each a hookable entry (the pad, then a jump) into C++ with
+  Android 9's names (OpenCommon here, where Android 9 has it in libdexfile.so,
+  which Megler has not yet), each a hookable entry (the pad, then a jump) into C++ with
   ART's signatures: libc++'s `std::string const&`, the `std::unique_ptr` result
   returned through the hidden pointer (r0 on 32-bit ARM, x8 on ARM64, rdi on
   x86_64, the stack on x86), `error_msg` a `std::string*`, the container a
