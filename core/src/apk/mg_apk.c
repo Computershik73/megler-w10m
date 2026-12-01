@@ -918,6 +918,77 @@ static int native_entry(mg_zip *const *zips, int nzips, const mg_apk_info *info)
 }
 
 /*
+ * Whether any DEX file of the app's APKs names the class `cls` (dotted, as the manifest says it): its descriptor among their
+ * bytes up to the end of each one's data section (the header's data_off and data_size), inflated a piece at a time
+ * (mg_zip_stream) until it is found. A DEX that defines a class has its descriptor in its strings; one that names it nowhere
+ * does not have it, and the class comes from code that something else makes. What lies past a DEX's data is no part of it:
+ * Ark ReCode's classes.dex is AppGuard's shell, 2.9 MB of DEX, with 6.4 MB of the app's own code after it (its header's
+ * file_size counts them), where Unity's player is named in the clear.
+ */
+typedef struct class_scan {
+    char want[208];
+    size_t len;
+    u8 seam[416];          /* the end of the piece before and the start of this one: a name across two pieces */
+    size_t ntail;
+    u64 at, end;           /* the bytes of this DEX seen so far; where its data ends (0 until its header is seen) */
+    bool found;
+} class_scan;
+
+static bool bytes_name(const u8 *data, size_t n, const char *name, size_t len)
+{
+    const u8 *at = data, *end = data + n;
+    while (at + len <= end && (at = (const u8 *)memchr(at, name[0], (size_t)(end - at - len + 1))) != NULL) {
+        if (!memcmp(at, name, len)) return true;
+        at++;
+    }
+    return false;
+}
+
+static bool class_piece(void *user, const u8 *data, size_t n)
+{
+    class_scan *s = (class_scan *)user;
+    size_t keep = sizeof(s->seam) / 2, head;
+    if (!s->at) {
+        /* (The header's data_size and data_off; a header not whole in the first piece, or one that makes no sense: the whole file.) */
+        u32 size = n >= 112 ? mg_rd32(data + 104) : 0, off = n >= 112 ? mg_rd32(data + 108) : 0;
+        s->end = n >= 112 && off >= 112 && size ? (u64)off + size : (u64)-1;
+    }
+    if (s->at >= s->end) return false;
+    if (s->at + n > s->end) n = (size_t)(s->end - s->at);
+    s->at += n;
+    head = n < keep ? n : keep;
+    memcpy(s->seam + s->ntail, data, head);
+    if (bytes_name(s->seam, s->ntail + head, s->want, s->len) || bytes_name(data, n, s->want, s->len)) s->found = true;
+    s->ntail = n < keep ? n : keep;
+    memcpy(s->seam, data + n - s->ntail, s->ntail);
+    return !s->found;
+}
+
+static bool dex_names_class(mg_zip *const *zips, int nzips, const char *cls)
+{
+    class_scan s;
+    size_t i;
+    int k;
+    memset(&s, 0, sizeof(s));
+    s.len = strlen(cls) + 2;
+    if (s.len >= sizeof(s.want) || s.len > sizeof(s.seam) / 2) return true;
+    s.want[0] = 'L';
+    for (i = 0; cls[i]; i++) s.want[i + 1] = cls[i] == '.' ? '/' : cls[i];
+    s.want[s.len - 1] = ';';
+    for (k = 0; k < nzips && !s.found; k++) {
+        static const char *const names[] = { "classes.dex", "classes2.dex", "classes3.dex", "classes4.dex", "classes5.dex", "classes6.dex" };
+        size_t d;
+        for (d = 0; d < MG_COUNT(names) && !s.found; d++) {
+            const mg_zip_entry *e = mg_zip_find(zips[k], names[d]);
+            s.ntail = 0;
+            s.at = s.end = 0;
+            if (e) mg_zip_stream(zips[k], e, class_piece, &s, NULL, 0);
+        }
+    }
+    return s.found;
+}
+
+/*
  * What the app is and whether it runs, from its manifest and the native libraries of all its APKs (zips[0] the base, the
  * rest its splits). `bundle_abis` are the ABIs of the splits that the unpacking of a bundle left out: they are the app's,
  * and say what it has besides what is here, but are never the one used.
@@ -928,7 +999,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     char prefix[40], others[120];
     int i, k;
     bool v7 = false, v5 = false, any64 = false, in_parts = info->nsplits > 0 || info->nleft_out > 0, abi_split_missing;
-    bool unity_own_activity = false, java_driver = false;
+    bool unity_own_activity = false, unity_shell = false, java_driver = false;
     info->native_entry = -2;
     for (k = 0; k < nzips; k++) mg_zip_each(zips[k], "lib/", abi_seen, info);
     /* (The processor's own ABI elsewhere than on 32-bit ARM: MG_APK_ABI_ARM.) */
@@ -989,10 +1060,8 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
      * The flag java-driver, first: an app with bytecode and an activity runs in the Java driver whatever engine it carries --
      * its Application, providers, activity and SDKs as Android runs them, and Unity's player (or the framework's
      * NativeActivity) starting its engine -- for one whose engine's own driver is the wrong one for it, which no rule here
-     * tells yet. Ark ReCode (com.nerversoft.ark.recode, Unity's own UnityPlayerActivity as its launcher) is one to try it on:
-     * its Application is AppGuard's (com.AppGuard.AppGuard.ENILG), which decrypts the rest of its DEX -- Unity's player,
-     * Erolabs' SDK, UniWebView, Google Play Billing -- from classes.dex's tail as it attaches, none of which the Unity driver
-     * runs.
+     * tells yet. Ark ReCode (com.nerversoft.ark.recode, Unity's own UnityPlayerActivity as its launcher) was the first tried
+     * so, before the rule below for a Unity game whose Application makes the rest of its Java took it.
      */
     if (info->activity[0] && mg_zip_find(zips[0], "classes.dex") && mg_flag("java-driver")) {
         strcpy(info->engine, "java");
@@ -1007,6 +1076,23 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         unity_own_activity = true;
         mg_info("apk: %s is a Unity game with an activity of its own (%s): the Java driver runs it (its activity's Java and its SDKs', which "
                 "its C# calls); the flag unity-driver keeps the Unity driver", info->package, info->activity);
+    } else if (w.has[L_UNITY] && info->activity[0] && info->application[0] && strcmp(info->application, "android.app.Application") &&
+               mg_zip_find(zips[0], "classes.dex") && !mg_flag("unity-driver") && !dex_names_class(zips, nzips, info->activity)) {
+        /*
+         * And so is one whose Application, a class of its own, makes the rest of its Java: none of its DEX files names even its
+         * launcher activity, Unity's own. A protection's shell, which Android runs before any activity: Ark ReCode's
+         * (com.nerversoft.ark.recode, 5.0.0) is AppGuard's com.AppGuard.AppGuard.ENILG, whose classes.dex holds AppGuard's
+         * five classes and androidx's and, past its end, the rest enciphered -- Unity's player, Erolabs' SDK, UniWebView,
+         * Google Play Billing -- which ENILG's attachBaseContext and libAppGuard.so decipher. Its IL2CPP metadata
+         * (global-metadata.dat) is enciphered too: in the Unity driver, which runs no Java and so no AppGuard, IL2CPP read its
+         * sizes from the enciphered bytes and Unity's start ended asking for 3.4 GB (under qemu, once its libil2cpp.so
+         * unpacked as on Android, arm/mg_patch.c). The flag unity-driver keeps such a game in the Unity driver.
+         */
+        strcpy(info->engine, "java");
+        unity_shell = true;
+        mg_info("apk: %s is a Unity game whose Application (%s) makes the rest of its Java (no DEX file of its names its activity %s): the "
+                "Java driver runs it, that Application first, as Android does; the flag unity-driver keeps the Unity driver", info->package,
+                info->application, info->activity);
     } else if (w.has[L_UNITY]) strcpy(info->engine, "unity");
     else if (w.has[L_UE4]) strcpy(info->engine, "unreal");
     else if (w.has[L_GODOT]) strcpy(info->engine, "godot");
@@ -1139,6 +1225,8 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         note(info, "The Unity driver is new and unfinished: the engine and the game's code start, and no Unity game has been seen to draw on a phone yet.");
     if (java_driver)
         note(info, "The flag java-driver is set: it runs as a Java app, its own Java and its engine started as on Android, whatever driver its engine would have.");
+    else if (unity_shell)
+        note(info, "A Unity game whose own Application makes the rest of its Java (a protection's, which deciphers it): it runs as a Java app, that Application first, as on Android, because the Unity driver runs none of it.");
     else if (w.has[L_UNITY] && !strcmp(info->engine, "java") && unity_own_activity)
         note(info, "A Unity game with an activity of its own: it runs as a Java app, its activity and Unity's player starting the engine, because the game's code calls that activity's Java and its SDKs', which the Unity driver does not run.");
     else if (w.has[L_UNITY] && !strcmp(info->engine, "java"))
@@ -1512,6 +1600,18 @@ bool mg_apk_gms_name(const char *package)
 }
 
 /* Whether the APK is microG's Google Play services: it has files under org/microg/ (its address formats, among others). */
+bool mg_apk_dex_names_class(const char *path, const char *cls)
+{
+    mg_zip z, *zips[1];
+    char err[160];
+    bool named;
+    if (!mg_zip_open(&z, path, err, sizeof(err))) return false;
+    zips[0] = &z;
+    named = dex_names_class(zips, 1, cls);
+    mg_zip_close(&z);
+    return named;
+}
+
 bool mg_apk_is_microg(const char *path)
 {
     mg_zip z;
