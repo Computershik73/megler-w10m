@@ -1730,6 +1730,65 @@ static void *f_astc_resolve(const char *name)
     return f_tex_resolve(name);
 }
 
+/*
+ * A slice decoded and packed a band of rows at a time (mg_gltex.c, dec_banded), as an upload that has no room to be decoded
+ * whole is: the very blocks of the slice decoded whole and packed -- ASTC footprints whose height is not DXT's 4 (5, 6,
+ * 10), sizes that are not whole blocks, a slice taller than a band, BC1 and DXT5, and ETC1.
+ */
+static void test_astc_banded(void)
+{
+    static const u32 formats[] = { 0x93B0, 0x93B2, 0x93B4, 0x93B9, 0x93BC, 0x8D64 };
+    static const u32 sizes[][2] = { { 100, 77 }, { 64, 200 }, { 33, 45 } };
+    u32 f, s, seed = 12345;
+    say("textures: ASTC and ETC1 decoded and packed a band of rows at a time, where there is no room for a level whole");
+    for (f = 0; f < MG_COUNT(formats); f++)
+        for (s = 0; s < MG_COUNT(sizes); s++) {
+            const u32 w = sizes[s][0], h = sizes[s][1];
+            const bool bc1 = (f + s) % 2 == 1, etc1 = formats[f] == 0x8D64;
+            u32 bw = 4, bh = 4, i;
+            size_t in_size, out_size = mg_gltex_dxt5_size(w, h) / (bc1 ? 2 : 1);
+            u8 *in, *rgba, *want, *got;
+            if (!etc1) CHECK(mg_astc_footprint(formats[f], &bw, &bh));
+            in_size = (size_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh) * (etc1 ? 8 : 16);
+            in = (u8 *)malloc(in_size);
+            rgba = (u8 *)malloc((size_t)w * h * 4);
+            want = (u8 *)malloc(out_size);
+            got = (u8 *)malloc(out_size);
+            if (!in || !rgba || !want || !got) {
+                CHECK(false);
+                break;
+            }
+            for (i = 0; i < in_size; i++) {
+                seed = seed * 1103515245u + 12345u;
+                in[i] = (u8)(seed >> 16);
+            }
+            /* (Whole: what an upload with room does.) */
+            if (etc1) {
+                u32 bx, by, x, y;
+                u8 px[16][4];
+                for (by = 0; by < (h + 3) / 4; by++)
+                    for (bx = 0; bx < (w + 3) / 4; bx++) {
+                        mg_gltex_etc_decode(0x8D64, in + ((size_t)by * ((w + 3) / 4) + bx) * 8, px);
+                        for (y = 0; y < 4 && by * 4 + y < h; y++)
+                            for (x = 0; x < 4 && bx * 4 + x < w; x++) memcpy(rgba + (size_t)(by * 4 + y) * w * 4 + (size_t)(bx * 4 + x) * 4, px[y * 4 + x], 4);
+                    }
+            } else {
+                mg_astc_image(formats[f], in, w, h, rgba, (size_t)w * 4);
+            }
+            if (bc1) mg_gltex_bc1(rgba, w, h, (size_t)w * 4, want);
+            else mg_gltex_dxt5(rgba, w, h, (size_t)w * 4, want);
+            memset(got, 0xEE, out_size);
+            CHECK(mg_gltex_banded_test(formats[f], bc1, in, w, h, got));
+            if (memcmp(got, want, out_size)) say("  format 0x%X, %ux%u, %s: the bands' blocks are not the whole's", (unsigned)formats[f], (unsigned)w,
+                                                 (unsigned)h, bc1 ? "BC1" : "DXT5");
+            CHECK(!memcmp(got, want, out_size));
+            free(in);
+            free(rgba);
+            free(want);
+            free(got);
+        }
+}
+
 static void test_astc_uploads(void)
 {
     typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
@@ -2118,6 +2177,7 @@ static void test_textures(void)
     test_textures_pressed();
     test_astc();
     test_astc_uploads();
+    test_astc_banded();
     test_etc1();
     test_astc_decode_flag();
 }
