@@ -26,6 +26,7 @@ Back. No real app has been tried.
 | PLT entries rewritten; the rescue of an entry entered in Thumb state | **passes on the phone** |
 | A library that checks its own code (ByteDance's `libmetasec_ov.so` in TikTok Lite) left as the file has it: no PLT rewritten, its `svc`s and thread-pointer reads stopped at the processor's hardware breakpoints, every guest thread given them (docs/ARCHITECTURE.md, "Libraries left as the file has them") | **works on the phone** (HP Elite x3, 0.1.0.606 to 0.1.0.609): TikTok Lite starts and plays its feed, video after video, with unbroken sound |
 | A library whose init function unpacks its code in place (a packer's stub in an executable segment of its own past its data, its DT_INIT: Ark ReCode's `libil2cpp.so` and `libAppGuard.so`): the packed code not walked as it loads but once unpacked and made executable again; its mprotect over the text's view and the image's own memory past it given at once on Windows; what it changed looked up among its symbols only for the log's lines (docs/ARCHITECTURE.md, "A library that unpacks its code in place") | **passes under qemu** (`test_unpack_in_place`, `test_packed_by_init`; Ark ReCode's 64680 KB unpacked in 0.12 s, Unity starting after it) and **on PC** (the host's view and private memory in one call). **Not tried on a phone**: there the unpacking took 96 s and then minutes (0.1.0.844) |
+| The JNIEnv and JavaVM functions as code an app may hook, as ART's in libart.so: a stub for each slot in memory of the app's (listed as libart.so's code), which `mprotect` makes writable, in front of the core's function; the flag `jni-direct` keeps the core's own (docs/ARCHITECTURE.md, "JNI functions an app may hook") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_jni_hook`: GetVersion hooked as a hook installer does, its original called through the trampoline; a call 1.2 ns through the stub, 1.6 ns direct on desktop x64). Ark ReCode's AppGuard hooks `FatalError` so under qemu. **Not tried on a phone** |
 | A library of Go's: its runtime's ARM `svc 0` led out of its code to the core, the calls made on a stack of the thread's for them where the caller is on a goroutine's stack, never a trap whose handler runs below it (docs/ARCHITECTURE.md, "Direct system calls") | **passes under qemu** (`test_go_stack`: 1305 calls by number from a Go-like library, 501 of them on goroutines' stacks of 2 KB with no memory below, registers, flags and VFP registers kept, here and on four threads; MCO Advanced's `libgojni.so`, Go 1.27.2, started and called through its own gomobile binding, `status`, `storage_info`, `network`, `refresh` and `start` answered). The Self-test runs the same checks on a phone. **Not tried on a phone**: there, as traps, MCO Advanced ended as its runtime started (package 669) |
 | Real libraries: OpenSSL `libcrypto.so`/`libssl.so` (ARM mode), CPU-Z's `libcpuid.so` | **load under qemu**; SHA-256, AES and bignum results correct. Not tried on the phone |
 | A NativeActivity app through `megler_run`: manifest, JNI, assets, looper, EGL, frames, touch, focus, pause, Back, teardown | **passes on the phone**, with a stand-in for OpenGL ES |
@@ -447,14 +448,20 @@ of its own made traps there: getpid, readlink of `/proc/<pid>/fd/...`). It says
 that it found no ART it knows ("[init_art_sdk] art sdk version is : 0"), reads
 `/system/lib/libc.so` and `/proc/self/maps`, asks for the page of JNIEnv's
 `FatalError` -- Megler's own code (`j_FatalError`), where on a phone it is ART's
-`libart.so` -- writable and executable (refused, as host memory is), and writes
-its inline hook into it anyway: an access violation in `libAppGuard.so`. That is
-where Ark ReCode ends now under qemu, in its own driver, the Java one; in the
-Unity driver (the flag `unity-driver`) at the metadata above. What is left: JNI
-functions an app may hook as it hooks ART's, guest code of their own in front of
-the core's. **Not run on a phone** since: with this build the owner should see
-the app end with a crash report (`libAppGuard.so`) instead of "Starting…" for
-good.
+`libart.so` -- writable and executable (refused, as host memory is), and wrote
+its inline hook into it anyway: an access violation in `libAppGuard.so`. **So
+the JNIEnv and JavaVM functions are code an app may hook, as ART's are**
+(docs/ARCHITECTURE.md, "JNI functions an app may hook"): a stub for each slot in
+memory of the app's, listed as `libart.so`'s code, in front of the core's
+function. AppGuard then gets its window (16 KB from the 16 KB boundary below the
+function), hooks `FatalError`, reads `/proc/self/cmdline`, looks for its oat
+file, writes its `.cache/classes.dve` (24 bytes of it) and reads its APK; after
+reading `/proc/<pid>/maps` and `/system/lib/libc.so` it calls `strcmp` with a
+pointer it made (0xbaabe189) and ends there. That is where Ark ReCode ends now
+under qemu, in its own driver, the Java one; in the Unity driver (the flag
+`unity-driver`) at the metadata above. **Not run on a phone** since: with this
+build the owner should see the app end with a crash report (`libAppGuard.so`)
+instead of "Starting…" for good.
 
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any

@@ -2295,7 +2295,9 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   Discord Phoenix's runtime looks for that page in maps before it patches the
   table, and said "JNI table patch failed: ... is not in any mapping". The page
   is the core's own, writable already; `mprotect` of it is said to work and
-  changes nothing (`t_jni_table_in_maps`);
+  changes nothing (`t_jni_table_in_maps`); and the JNI functions' stubs in a
+  line of `libart.so`'s, `r-xp`, as its code ("JNI functions an app may hook",
+  below);
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes
@@ -2683,6 +2685,37 @@ only in C), every object is the runtime's, and there is one pending exception.
 It starts either on a small java.lang of its own (the tests') or on Android 9's
 libcore, whose native libraries are guest libraries like an app's, loaded by the
 same linker. [JAVA.md](JAVA.md) is its design, what is proven, and the plan.
+
+**JNI functions an app may hook.** On Android the JNIEnv and JavaVM functions are
+libart.so's code, and an app may hook them as any code: make the page writable
+with `mprotect`, write a jump to its own function over the first instructions,
+and call the original on through a trampoline that runs the instructions it
+overwrote and jumps back past them. AppGuard (Ark ReCode's protection) hooks
+`FatalError` so as it starts. Here the functions are the core's, in Megler.exe,
+whose pages are no app's: `mprotect` refused the page, AppGuard wrote its hook
+there all the same, and the app ended. So each slot of the two tables points to a
+stub of its own in memory of the app's (an anonymous mapping made with the
+tables, listed in `/proc/self/maps` as `libart.so`'s `r-xp` code), which puts the
+core's function's address in the intra-procedure scratch register and jumps there
+(`jni/mg_jni.c`, `stub_write`): on 32-bit ARM `movw ip; movt ip; bx ip` (Thumb,
+16 bytes), on ARM64 `movz`/`movk x16` four times and `br x16` (32 bytes), on
+x86_64 `movabs r11; jmp r11`, on x86 `mov eax; jmp eax`, padded with `nop`. Its
+first instructions use no pc-relative operand, so a hook that copies them into its
+trampoline without looking at them runs them there as they are. The stubs share
+pages, as libart.so's functions do, in the middle of a read-execute mapping of
+192 KB: a hook asks `mprotect` for a window round the function lined up as it
+takes pages to be -- AppGuard for the 16 KB from the 16 KB boundary below
+`FatalError` -- and with the stubs on a page of their own that window began on
+memory of no one's, which `mprotect` refuses whole (as Linux refuses a range with
+a hole), and AppGuard wrote into the stubs all the same. Any window lined up on up
+to 64 KB round a stub, and the block before it, is the mapping's. `mprotect` gives
+it what it is asked as it does any mapping of the app's, writable and executable
+at once where the phone allows it. A JNI call costs one jump more; the flag
+`jni-direct` puts the core's functions in the tables, as before. The guest test
+`t_jni_hook` hooks `GetVersion` so on each processor (8, 16, 14 and 5 bytes
+overwritten, copied as they are; AppGuard's 16 KB window), calls it through the
+table and the original through the trampoline, and puts it back; `t_jni_calls`
+times a call through the stub and through the core's function.
 
 *Proven:* `native-test.apk`, a NativeActivity app written like the glue, goes
 through `megler_run` under qemu: manifest, library from the APK, JNI questions,

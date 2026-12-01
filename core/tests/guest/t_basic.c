@@ -3052,6 +3052,10 @@ int t_jni_table_in_maps(void *const *env, void *const *vm)
     if (n < 10 || strcmp(line + n - 10, "/libart.so") || !strstr(line, " r--p ")) return 3;
     if (!maps_line_of((t_word)(size_t)*env + 239 * sizeof(void *), line, sizeof(line))) return 4;
     if (!maps_line_of((t_word)(size_t)*vm, line, sizeof(line)) || !strstr(line, "/libart.so")) return 5;
+    /* A function's code (GetVersion's stub, jni/mg_jni.c) in libart.so's code, r-xp. */
+    if (!maps_line_of((t_word)(size_t)((void *const *)*env)[4] & ~(t_word)1, line, sizeof(line)) || !strstr(line, " r-xp ") ||
+        !strstr(line, "/libart.so"))
+        return 6;
     return 0;
 }
 
@@ -5196,4 +5200,129 @@ int t_realm_view(const char *dir)
     close(fd);
     unlink(path);
     return 7;
+}
+
+/*
+ * An inline hook on a JNIEnv function, as an app puts one on ART's in libart.so (AppGuard's on FatalError, Ark ReCode's
+ * protection): GetVersion's first instructions -- 8 bytes on 32-bit ARM, 16 on ARM64, 14 on x86_64, 5 on x86, what a hook
+ * writes there -- copied into a trampoline that runs them and jumps back past them, as a hook that does not look at them
+ * copies them; the 16 KB from the 16 KB boundary below made writable by mprotect, as AppGuard asks for FatalError's, and
+ * the jump to the hook written over them; the hook calls the original
+ * through the trampoline and adds 0x100000. Then GetVersion through the table (the hook's answer, counted), the original
+ * through the trampoline, the code put back and GetVersion again. 0 when all went as on Android, a negative step else.
+ */
+static int (*jni_original)(void **env);
+static int jni_hook_calls;
+static int jni_hook(void **env)
+{
+    jni_hook_calls++;
+    return jni_original(env) + 0x100000;
+}
+
+static void jni_flush(unsigned char *start, unsigned char *end)
+{
+#if defined(__arm__)
+    void *libc = dlopen("libc.so", 0);
+    int (*flush)(long, long, long) = libc ? dlsym(libc, "cacheflush") : 0;
+    if (flush) flush((long)start, (long)end, 0);
+#elif defined(__aarch64__)
+    unsigned char *p;
+    for (p = (unsigned char *)((size_t)start & ~(size_t)63); p < end; p += 64) __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish" : : : "memory");
+    for (p = (unsigned char *)((size_t)start & ~(size_t)63); p < end; p += 64) __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish\n isb" : : : "memory");
+#else
+    (void)start;
+    (void)end;
+#endif
+}
+
+/* The jump to `to` a hook writes at `at` (`thumb`: in Thumb state, with `to` a Thumb address); its length. */
+static size_t jni_jump(unsigned char *at, size_t to, int thumb)
+{
+#if defined(__arm__)
+    unsigned op = 0xe51ff004u;                                      /* ldr pc, [pc, #-4] */
+    unsigned short op16[2] = { 0xf8df, 0xf000 };                    /* ldr.w pc, [pc, #0] */
+    unsigned addr = (unsigned)to;
+    if (thumb) memcpy(at, op16, 4);
+    else memcpy(at, &op, 4);
+    memcpy(at + 4, &addr, 4);
+    return 8;
+#elif defined(__aarch64__)
+    static const unsigned op[2] = { 0x58000051u, 0xd61f0220u };     /* ldr x17, #8; br x17; the address after them */
+    (void)thumb;
+    memcpy(at, op, 8);
+    memcpy(at + 8, &to, 8);
+    return 16;
+#elif defined(__x86_64__)
+    (void)thumb;
+    at[0] = 0xff;                                                   /* jmp *0(%rip), the address after it */
+    at[1] = 0x25;
+    memset(at + 2, 0, 4);
+    memcpy(at + 6, &to, 8);
+    return 14;
+#else
+    int rel = (int)(to - ((size_t)at + 5));                         /* jmp rel32 */
+    (void)thumb;
+    at[0] = 0xe9;
+    memcpy(at + 1, &rel, 4);
+    return 5;
+#endif
+}
+
+int t_jni_hook(void **env)
+{
+    int (*volatile get_version)(void **) = (int (*)(void **))((void **)*env)[4];
+    size_t at = (size_t)get_version, n;
+    int thumb = 0, result = 0, want;
+    unsigned char *code, *tramp, saved[16], jump[16];
+    void *page;
+#if defined(__arm__)
+    thumb = (int)(at & 1);
+#endif
+    code = (unsigned char *)(at & ~(size_t)1);
+    page = (void *)((size_t)code & ~(size_t)16383);
+    want = get_version(env);
+    if (want != 0x10006) return -1;
+    /* The trampoline: the instructions the jump will cover, then a jump back past them. */
+    n = jni_jump(jump, (size_t)jni_hook, thumb);
+    if (((size_t)code & 4095) + n > 4096 || (thumb && ((size_t)code & 3))) return -2;
+    tramp = mmap(0, 4096, 3, 0x22, -1, 0);
+    if (tramp == (void *)-1) return -3;
+    memcpy(saved, code, n);
+    memcpy(tramp, saved, n);
+    jni_jump(tramp + n, ((size_t)(code + n)) | (size_t)thumb, thumb);
+    jni_flush(tramp, tramp + 32);
+    if (mprotect(tramp, 4096, 5)) result = -4;
+    jni_original = (int (*)(void **))((size_t)tramp | (size_t)thumb);
+    if (!result && jni_original(env) != want) result = -5;
+    /* The hook: the page writable, the jump written, made executable again. */
+    if (!result && mprotect(page, 16384, 7)) result = -6;
+    if (!result) {
+        memcpy(code, jump, n);
+        jni_flush(code, code + n);
+        if (mprotect(page, 16384, 5)) result = -7;
+    }
+    jni_hook_calls = 0;
+    if (!result && get_version(env) != want + 0x100000) result = -8;
+    if (!result && ((int (*)(void **))((void **)*env)[4])(env) != want + 0x100000) result = -9;
+    if (!result && (jni_hook_calls != 2 || jni_original(env) != want)) result = -10;
+    /* Put back as the file had it, and called as before. */
+    if (!result) {
+        if (mprotect(page, 16384, 7)) return -11;
+        memcpy(code, saved, n);
+        jni_flush(code, code + n);
+        if (mprotect(page, 16384, 5)) return -12;
+        if (get_version(env) != want || jni_hook_calls != 2) result = -13;
+    }
+    munmap(tramp, 4096);
+    return result;
+}
+
+/* GetVersion through the table `times` times, for its cost: how many answered JNI 1.6. */
+int t_jni_calls(void **env, int times)
+{
+    int (*get_version)(void **) = (int (*)(void **))((void **)*env)[4], sum = 0, i;
+    for (i = 0; i < times; i++) sum += get_version(env) == 0x10006;
+    return sum;
 }
