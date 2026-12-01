@@ -5348,7 +5348,7 @@ static volatile i32 g_dump_lines;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
-static int g_trace_draws = -1, g_dump_draws = -1;
+static int g_trace_draws = -1, g_dump_draws = -1, g_vtf_fetch = -1;
 static volatile i32 g_draw_lines;
 static u16 g_draws_seen[8192];
 
@@ -5360,6 +5360,7 @@ void mg_egl_dump_shaders_again(void)
     g_param_lines = 0;
     g_trace_draws = -1;
     g_dump_draws = -1;
+    g_vtf_fetch = -1;
     g_draw_lines = 0;
     memset(g_draws_seen, 0, sizeof(g_draws_seen));
 }
@@ -6090,6 +6091,51 @@ static bool dump_shaders_wanted(void)
     return g_dump_shaders > 0;
 }
 
+static bool vtf_fetch_wanted(void)
+{
+    if (g_vtf_fetch < 0) g_vtf_fetch = mg_flag("vtf-fetch") ? 1 : 0;
+    return g_vtf_fetch > 0;
+}
+
+/*
+ * The flag vtf-fetch: a vertex shader's textureLod given to ANGLE as a texel fetch (mg_egl_vtf_fetch), its whole source
+ * joined first; said once a shader. Where the shader is not a vertex shader, has no textureLod, or the rewriting fails, the
+ * app's source as it is.
+ */
+static bool vtf_fetch_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    typedef void (*fn_shader_iv)(u32, u32, i32 *);
+    fn_shader_iv shader_iv = A(fn_shader_iv, "glGetShaderiv");
+    i32 type = 0, i;
+    size_t total = 0, at = 0, n;
+    char *all, *rewritten;
+    static volatile i32 said;
+    if (!shader_iv || count <= 0 || !strings) return false;
+    shader_iv(shader, 0x8B4F, &type);
+    if (type != 0x8B31) return false;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return false;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    rewritten = mg_egl_vtf_fetch(all);
+    free(all);
+    if (!rewritten) return false;
+    {
+        const char *one = rewritten;
+        h_shader_source(shader, 1, &one, NULL);
+    }
+    if (mg_atomic_add(&said, 1) < 200) mg_info("gl: shader %u: its textureLod read as texel fetches (the flag vtf-fetch)", (unsigned)shader);
+    free(rewritten);
+    return true;
+}
+
 static void w_shader_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
 {
     size_t total = 0, at = 0, n;
@@ -6097,8 +6143,8 @@ static void w_shader_source(u32 shader, i32 count, const char *const *strings, c
     char *all, *dir, *path;
     mg_stat st;
     i32 i;
-    h_shader_source(shader, count, strings, lengths);
-    if (count <= 0 || !strings) return;
+    if (!(vtf_fetch_wanted() && vtf_fetch_source(shader, count, strings, lengths))) h_shader_source(shader, count, strings, lengths);
+    if (count <= 0 || !strings || !dump_shaders_wanted()) return;
     for (i = 0; i < count; i++)
         if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
     all = (char *)malloc(total + 1);
@@ -6153,7 +6199,7 @@ static void *resolve(const char *name)
         if (!h_tex_parameteri) h_tex_parameteri = (fn_param_i)angle(name);
         return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
     }
-    if (dump_shaders_wanted() && !strcmp(name, "glShaderSource")) {
+    if ((dump_shaders_wanted() || vtf_fetch_wanted()) && !strcmp(name, "glShaderSource")) {
         if (!h_shader_source) h_shader_source = (fn_shader_source)angle(name);
         return h_shader_source ? (void *)w_shader_source : NULL;
     }
@@ -7285,6 +7331,222 @@ static int stream_checks(const dc_gl *g, void (*say)(void *user, const char *lin
 }
 
 /*
+ * A vertex shader's textureLod as a nearest texel fetch: each call textureLod(s, uv, lod) becomes mg_vtfLod(s, uv, lod),
+ * a function put after the #version line that picks the level as GL_NEAREST_MIPMAP_NEAREST does (the base level up to a
+ * LOD of 0.5, then ceil(lod + 0.5) - 1, at most the last level) and the texel as GL_NEAREST with GL_CLAMP_TO_EDGE does,
+ * and reads it with texelFetch -- the same texel, through Direct3D's Load and not through a sampler's level of detail.
+ * On the HP Elite x3's Adreno (0.1.0.847) a vertex shader's textureLod at a LOD past 0 read nothing usable when the LOD came
+ * from the vertex's data: World of Tanks Blitz's landscape patches of a farther LOD were not drawn (gles-landscape-state).
+ * It is only the same where the texture is sampled nearest and clamped, as the game's heights are. NULL where the source
+ * has no textureLod (or no memory); else a new source, the caller's to free.
+ */
+static const char k_vtf_fetch[] =
+    "highp vec4 mg_vtfLod(lowp sampler2D s, highp vec2 uv, highp float lod)\n"
+    "{\n"
+    "    highp ivec2 base = textureSize(s, 0);\n"
+    "    int last = int(floor(log2(float(max(base.x, base.y))) + 0.5));\n"
+    "    int l = lod <= 0.5 ? 0 : min(int(ceil(lod + 0.5)) - 1, last);\n"
+    "    highp ivec2 size = max(ivec2(base.x >> l, base.y >> l), ivec2(1, 1));\n"
+    "    highp ivec2 p = clamp(ivec2(floor(uv * vec2(size))), ivec2(0, 0), size - ivec2(1, 1));\n"
+    "    return texelFetch(s, p, l);\n"
+    "}\n";
+
+char *mg_egl_vtf_fetch(const char *src)
+{
+    const char *at, *line_end;
+    size_t n = 0, len;
+    char *out, *o;
+    if (!src || !strstr(src, "textureLod(") || strncmp(src, "#version 3", 10)) return NULL;
+    for (at = src; (at = strstr(at, "textureLod(")) != NULL; at += 11) n++;
+    len = strlen(src);
+    out = (char *)malloc(len + n * 2 + sizeof(k_vtf_fetch) + 2);
+    if (!out) return NULL;
+    line_end = strchr(src, '\n');
+    if (!line_end) line_end = src + len;
+    else line_end++;
+    memcpy(out, src, (size_t)(line_end - src));
+    o = out + (line_end - src);
+    memcpy(o, k_vtf_fetch, sizeof(k_vtf_fetch) - 1);
+    o += sizeof(k_vtf_fetch) - 1;
+    for (at = line_end; *at;) {
+        if (!strncmp(at, "textureLod(", 11)) {
+            memcpy(o, "mg_vtfLod(", 10);
+            o += 10;
+            at += 11;
+        } else {
+            *o++ = *at++;
+        }
+    }
+    *o = 0;
+    return out;
+}
+
+/*
+ * Where a vertex shader's textureLod goes wrong: the level of a 512x512 RGBA8 texture, every level its own colour, read at
+ * LOD 0 to 9 with the LOD from a vertex's attribute, from an instance's (instanced, divisor 1), both with fixed and with
+ * varying coordinates, and computed from an instance's as World of Tanks Blitz computes it ((base + offset) * edge); and
+ * the same rewritten as texel fetches (mg_egl_vtf_fetch). A line for each: the colour each level came out.
+ */
+static int vtf_attr_checks(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const struct { const char *name, *vs; bool instanced; } k_ways[] = {
+        { "vertex", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                    "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }", false },
+        { "instance", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                      "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }", true },
+        { "instance-uv", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                         "void main() { c = textureLod(t, vec2(0.3, 0.6) + p * 0.01, lod); gl_Position = vec4(p, 0.0, 1.0); }", true },
+        { "instance-computed", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                               "void main() { highp vec2 rel = vec2(0.3, 0.6) + p * 0.01; highp vec2 z = step(vec2(1.0), rel);\n"
+                               " highp float zm = 1.0 - min(1.0, z.x + z.y); highp float l = (lod + dot(vec4(0.0), vec4(1.0))) * zm;\n"
+                               " c = textureLod(t, rel + vec2(0.5 / 512.0 * pow(2.0, 0.0) * zm), l); gl_Position = vec4(p, 0.0, 1.0); }", true },
+    };
+    static const char fs[] = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    u8 *level_px = (u8 *)malloc(512 * 512 * 4);
+    u32 tex = 0, target = 0, fbo = 0, vb = 0, lb = 0, l, n, size;
+    int wrong = 0, way, fetch;
+    float quads[10 * 12], lods[10 * 6];
+    if (!level_px) return 0;
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &tex);
+    g->BindTexture(0x0DE1, tex);
+    for (l = 0, size = 512; l < 10; l++, size /= 2) {
+        for (n = 0; n < size * size; n++) {
+            level_px[n * 4] = (u8)(l * 25);
+            level_px[n * 4 + 1] = (u8)(250 - l * 25);
+            level_px[n * 4 + 2] = (u8)(40 + l * 20);
+            level_px[n * 4 + 3] = 255;
+        }
+        g->TexImage2D(0x0DE1, (i32)l, 0x1908, (i32)size, (i32)size, 0, 0x1908, 0x1401, level_px);
+    }
+    free(level_px);
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 10, 1, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->Viewport(0, 0, 10, 1);
+    /* Ten quads, one a pixel; quad k at LOD k (each vertex's, or the instance's). */
+    for (l = 0; l < 10; l++) {
+        float x0 = -1.0f + l * 0.2f, x1 = x0 + 0.2f;
+        const float q[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+        memcpy(quads + l * 12, q, sizeof(q));
+        for (n = 0; n < 6; n++) lods[l * 6 + n] = (float)l;
+    }
+    g->GenBuffers(1, &vb);
+    g->GenBuffers(1, &lb);
+    for (fetch = 0; fetch < 2; fetch++)
+        for (way = 0; way < (int)MG_COUNT(k_ways); way++) {
+            char *vs = fetch ? mg_egl_vtf_fetch(k_ways[way].vs) : NULL, text[400];
+            u32 prog, v, f, e;
+            i32 ok = 0;
+            u8 px[10 * 4];
+            size_t used;
+            bool bad = false;
+            v = g->CreateShader(0x8B31);
+            f = g->CreateShader(0x8B30);
+            {
+                const char *vsrc = vs ? vs : k_ways[way].vs, *fsrc = fs;
+                g->ShaderSource(v, 1, &vsrc, NULL);
+                g->ShaderSource(f, 1, &fsrc, NULL);
+            }
+            free(vs);
+            g->CompileShader(v);
+            g->CompileShader(f);
+            prog = g->CreateProgram();
+            g->AttachShader(prog, v);
+            g->AttachShader(prog, f);
+            g->BindAttribLocation(prog, 0, "p");
+            g->BindAttribLocation(prog, 1, "lod");
+            g->LinkProgram(prog);
+            g->GetProgramiv(prog, 0x8B82, &ok);
+            g->DeleteShader(v);
+            g->DeleteShader(f);
+            if (!ok) {
+                snprintf(text, sizeof(text), "gles-vtf-lod-%s%s: not drawn (the program did not link)", k_ways[way].name, fetch ? "-fetch" : "");
+                say(user, text);
+                g->DeleteProgram(prog);
+                wrong++;
+                continue;
+            }
+            g->UseProgram(prog);
+            g->BindTexture(0x0DE1, tex);
+            g->Uniform1i(g->GetUniformLocation(prog, "t"), 0);
+            g->ClearColor(1, 0, 1, 1);
+            g->Clear(0x4000);
+            g->EnableVertexAttribArray(0);
+            g->EnableVertexAttribArray(1);
+            if (k_ways[way].instanced) {
+                /* One quad's vertices, drawn ten times, each instance its quad's place and LOD. */
+                for (l = 0; l < 10; l++) {
+                    float inst[2] = { (float)l, 0 };
+                    float one[12];
+                    for (n = 0; n < 12; n++) one[n] = quads[l * 12 + n];
+                    g->BindBuffer(0x8892, vb);
+                    g->BufferData(0x8892, (intptr_t)sizeof(one), one, 0x88E8);
+                    g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                    g->VertexAttribDivisor(0, 0);
+                    g->BindBuffer(0x8892, lb);
+                    g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+                    g->VertexAttribPointer(1, 1, 0x1406, 0, 4, NULL);
+                    g->VertexAttribDivisor(1, 1);
+                    {
+                        typedef void (*fn_arrays_inst)(u32, i32, i32, i32);
+                        fn_arrays_inst inst_draw = (fn_arrays_inst)angle("glDrawArraysInstanced");
+                        if (inst_draw) inst_draw(0x0004, 0, 6, 1);
+                    }
+                }
+                g->VertexAttribDivisor(1, 0);
+            } else {
+                g->BindBuffer(0x8892, vb);
+                g->BufferData(0x8892, (intptr_t)sizeof(quads), quads, 0x88E8);
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                g->BindBuffer(0x8892, lb);
+                g->BufferData(0x8892, (intptr_t)sizeof(lods), lods, 0x88E8);
+                g->VertexAttribPointer(1, 1, 0x1406, 0, 0, NULL);
+                g->DrawArrays(0x0004, 0, 60);
+            }
+            g->DisableVertexAttribArray(0);
+            g->DisableVertexAttribArray(1);
+            g->BindBuffer(0x8892, 0);
+            g->PixelStorei(0x0D05, 1);
+            g->ReadPixels(0, 0, 10, 1, 0x1908, 0x1401, px);
+            e = g->GetError();
+            used = (size_t)snprintf(text, sizeof(text), "levels 0-9:");
+            for (l = 0; l < 10; l++) {
+                const int want[3] = { (int)(l * 25), (int)(250 - l * 25), (int)(40 + l * 20) };
+                int c;
+                for (c = 0; c < 3; c++)
+                    if (px[l * 4 + c] + 2 < want[c] || px[l * 4 + c] > want[c] + 2) bad = true;
+                used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px[l * 4], px[l * 4 + 1], px[l * 4 + 2], px[l * 4 + 3]);
+            }
+            if (e) bad = true;
+            if (bad) wrong++;
+            {
+                char line[500];
+                snprintf(line, sizeof(line), "gles-vtf-lod-%s%s: %s (%s; glGetError 0x%x)", k_ways[way].name, fetch ? "-fetch" : "", bad ? "WRONG" : "right", text,
+                         (unsigned)e);
+                say(user, line);
+            }
+            g->UseProgram(0);
+            g->DeleteProgram(prog);
+        }
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &tex);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &lb);
+    while (g->GetError()) {}
+    return wrong;
+}
+
+/*
  * A height texture's levels read in a vertex shader (textureLod at LOD 0 to 9): an RGBA8 texture of 512x512, every level
  * of its own colour, nearest within and between levels, clamped -- as World of Tanks Blitz's landscape reads its heights
  * (VertexTexture0, unit 0), a patch of a farther LOD at a level past the first. Its ground is not drawn on the HP Elite
@@ -7383,16 +7645,17 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
                                      -0.858371f, 0, 0, 0.965925f, 0.25882f, 0, 81.9967f, 2.5593f, -164.394f, 1, -0.239128f, 0.641452f, -0.728943f, 0 };
     static const float k_vp1[4] = { 50, 50, 0, 0 };
     static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
-    static const struct { const char *name; bool lods, cull, depth; } k_ways[] = {
-        { "state", true, true, true }, { "state-lod0", false, true, true }, { "state-nocull", true, false, true }, { "state-nodepth", true, true, false },
+    static const struct { const char *name; bool lods, cull, depth, fetch; } k_ways[] = {
+        { "state", true, true, true, false }, { "state-lod0", false, true, true, false }, { "state-nocull", true, false, true, false },
+        { "state-nodepth", true, true, false, false }, { "state-fetch", true, true, true, true },
     };
     enum { W = 640, H = 360, GRID = 16 };
     float verts[9 * 9 * 10], inst[GRID * GRID * 14];
     u16 idx[8 * 8 * 6];
     u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4), *px = (u8 *)malloc((size_t)W * H * 4);
-    u32 height = 0, target = 0, depth = 0, fbo = 0, vb = 0, ib = 0, ibuf = 0, prog, level, n, i;
+    u32 height = 0, target = 0, depth = 0, fbo = 0, vb = 0, ib = 0, ibuf = 0, prog, fetch_prog = 0, level, n, i;
     int way, wrong = 0, a;
-    double covered[4] = { 0, 0, 0, 0 };
+    double covered[5] = { 0, 0, 0, 0, 0 };
     char text[500], log[300];
     if (!hm || !half || !px) {
         free(hm);
@@ -7401,6 +7664,12 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
         return 0;
     }
     prog = land_game_program(g, own_vs ? own_vs : k_land_game_vs, own_fs ? own_fs : k_land_fs, log, sizeof(log));
+    {
+        char *fetched = mg_egl_vtf_fetch(own_vs ? own_vs : k_land_game_vs);
+        char flog[300];
+        if (fetched) fetch_prog = land_game_program(g, fetched, own_fs ? own_fs : k_land_fs, flog, sizeof(flog));
+        free(fetched);
+    }
     if (!prog) {
         snprintf(text, sizeof(text), "gles-landscape-state: not drawn (the program did not link%s%s)", log[0] ? ": " : "", log);
         say(user, text);
@@ -7459,24 +7728,39 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
     g->BufferData(0x8893, (intptr_t)sizeof(idx), idx, 0x88E4);
     g->BindBuffer(0x8893, 0);
     g->GenBuffers(1, &ibuf);
-    g->UseProgram(prog);
-    g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), 0);
     for (a = 0; a < 4; a++) {
-        char name[32];
-        snprintf(name, sizeof(name), "FragmentTexture%d", a);
         g->ActiveTexture(0x84C1 + (u32)a);
         g->BindTexture(0x0DE1, tex[a]);
-        g->Uniform1i(g->GetUniformLocation(prog, name), a + 1);
     }
     g->ActiveTexture(0x84C0);
     g->BindTexture(0x0DE1, height);
-    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer0"), 10, k_vp0);
-    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer1"), 1, k_vp1);
-    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer2"), 2, k_vp2);
-    g->Uniform4fv(g->GetUniformLocation(prog, "FP_Buffer0"), 7, fp);
+    {
+        const u32 progs[2] = { prog, fetch_prog };
+        int k;
+        for (k = 0; k < 2; k++) {
+            if (!progs[k]) continue;
+            g->UseProgram(progs[k]);
+            g->Uniform1i(g->GetUniformLocation(progs[k], "VertexTexture0"), 0);
+            for (a = 0; a < 4; a++) {
+                char name[32];
+                snprintf(name, sizeof(name), "FragmentTexture%d", a);
+                g->Uniform1i(g->GetUniformLocation(progs[k], name), a + 1);
+            }
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "VP_Buffer0"), 10, k_vp0);
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "VP_Buffer1"), 1, k_vp1);
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "VP_Buffer2"), 2, k_vp2);
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "FP_Buffer0"), 7, fp);
+        }
+    }
     for (way = 0; way < (int)MG_COUNT(k_ways); way++) {
         double sum[3] = { 0, 0, 0 }, count = 0;
         u32 e;
+        if (k_ways[way].fetch && !fetch_prog) {
+            say(user, "gles-landscape-state-fetch: not drawn (the vertex shader rewritten as texel fetches did not link)");
+            wrong++;
+            continue;
+        }
+        g->UseProgram(k_ways[way].fetch ? fetch_prog : prog);
         for (n = 0; n < GRID * GRID; n++) {
             float *in = inst + n * 14;
             u32 gx = n % GRID, gy = n / GRID, lod = k_ways[way].lods ? (gx + gy) / 8 : 0;
@@ -7544,15 +7828,26 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
         say(user, text);
         if (e) wrong++;
     }
-    /* The game's state is wrong where it covers much less than the same draw with no depth test (which covers what culling keeps). */
-    if (covered[3] > 0.05 && covered[0] < covered[3] * 0.5) wrong++;
-    snprintf(text, sizeof(text), "gles-landscape-state: %s (the game's state covers %.1f%%, with no depth test %.1f%%, no culling %.1f%%, all at LOD 0 %.1f%%)",
-             covered[3] > 0.05 && covered[0] < covered[3] * 0.5 ? "WRONG" : covered[3] <= 0.05 ? "WRONG (nothing drawn even without the depth test)" : "right",
-             covered[0] * 100.0, covered[3] * 100.0, covered[2] * 100.0, covered[1] * 100.0);
-    if (covered[3] <= 0.05) wrong++;
-    say(user, text);
+    /*
+     * The game's state is wrong where it covers much less than its patches all at LOD 0 do, or than no depth test does (the
+     * Adreno, 0.1.0.847: 32.8% against 97.5% at LOD 0, the no-depth-test draw as short as the game's). And the rewrite to
+     * texel fetches is right where it covers what LOD 0 does.
+     */
+    {
+        bool short_lod = covered[1] > 0.05 && covered[0] < covered[1] * 0.8, short_depth = covered[3] > 0.05 && covered[0] < covered[3] * 0.5;
+        bool fetch_short = covered[1] > 0.05 && covered[4] < covered[1] * 0.8;
+        if (short_lod || short_depth || covered[1] <= 0.05) wrong++;
+        if (fetch_short) wrong++;
+        snprintf(text, sizeof(text),
+                 "gles-landscape-state: %s (the game's state covers %.1f%%, all at LOD 0 %.1f%%, with no depth test %.1f%%, no culling %.1f%%; "
+                 "its heights read as texel fetches %.1f%%, %s)",
+                 covered[1] <= 0.05 ? "WRONG (nothing drawn even at LOD 0)" : short_lod ? "WRONG (the patches past LOD 0 are short)" : short_depth ? "WRONG" : "right",
+                 covered[0] * 100.0, covered[1] * 100.0, covered[3] * 100.0, covered[2] * 100.0, covered[4] * 100.0, fetch_short ? "WRONG" : "right");
+        say(user, text);
+    }
     g->UseProgram(0);
     g->DeleteProgram(prog);
+    if (fetch_prog) g->DeleteProgram(fetch_prog);
     for (a = 4; a >= 0; a--) {
         g->ActiveTexture(0x84C0 + (u32)a);
         g->BindTexture(0x0DE1, 0);
@@ -7808,6 +8103,7 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
                              folder && (own_fs || own_uniforms || vs));
         black += game < 0 ? 1 : game;
         black += vtf_lod_check(g, say, user);
+        black += vtf_attr_checks(g, say, user);
         black += stream_checks(g, say, user);
         black += land_state(g, say, user, tex, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp);
     }

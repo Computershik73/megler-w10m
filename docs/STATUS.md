@@ -626,6 +626,9 @@ unit: its levels, sizes and formats, filters, wraps, base and max level; the cal
 framebuffer and the fixed-function state; and whether any sample passed; at most 3000 lines; `ndk/mg_egl.c`); and
 `dump-draws` (with `trace-draws`: at an instanced draw's program's 1st and 100th draw, its vertex, instance and index
 buffers and its vertex shader's textures written into the data folder's `draws\p<program>-<nth>`; `ndk/mg_egl.c`); and
+`vtf-fetch` (a vertex shader's `textureLod` given to ANGLE as a nearest texel fetch, the level and texel
+`GL_NEAREST_MIPMAP_NEAREST` and `GL_CLAMP_TO_EDGE` pick: the HP Elite x3's Adreno drew World of Tanks Blitz's landscape
+patches past LOD 0 as nothing, the probe's `gles-landscape-state` too; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
