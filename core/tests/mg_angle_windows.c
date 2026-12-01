@@ -2433,6 +2433,7 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     snprintf(want, sizeof(want), "gl: draw: program %u framebuffer #%u; colour 0: texture #%u", (unsigned)program, (unsigned)fbo, (unsigned)target);
     line = td_line(want);
     gl1_check(r, line && strstr(line, "viewport 0,0 8x8") != NULL, "no line with the framebuffer, its colour attachment and the viewport");
+    gl1_check(r, line && strstr(line, "; 0 bits of depth, 0 of stencil, depth cleared to 1;") != NULL, "the framebuffer's line does not say it has no depth or stencil");
     snprintf(want, sizeof(want), "gl: draw: program %u depth off", (unsigned)program);
     line = td_line(want);
     gl1_check(r, line && strstr(line, "; blend off ") != NULL && strstr(line, "colour mask 1111") != NULL, "no line with the depth, blending and colour mask");

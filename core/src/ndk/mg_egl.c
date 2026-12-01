@@ -5716,6 +5716,19 @@ static void td_state(u32 program, const td_call *c)
             used += (size_t)snprintf(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
         }
     }
+    {
+        /* The bits of depth and stencil drawn into, the default framebuffer's among them, and what depth is cleared to. */
+        i32 dtype = 0, dbits = 0, sbits = 0;
+        float clear = -1;
+        u32 dat = fb ? 0x8D00 : 0x1801, sat = fb ? 0x8D20 : 0x1802;
+        fb_param(0x8CA9, dat, 0x8CD0, &dtype);
+        if (dtype) fb_param(0x8CA9, dat, 0x2216, &dbits);
+        dtype = 0;
+        fb_param(0x8CA9, sat, 0x8CD0, &dtype);
+        if (dtype) fb_param(0x8CA9, sat, 0x2217, &sbits);
+        get_floatv(0x0B73, &clear);
+        used += (size_t)snprintf(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
+    }
     get(0x0BA2, vp);
     get(0x0C10, sc);
     snprintf(line + used, sizeof(line) - used, "; viewport %d,%d %dx%d; scissor %s %d,%d %dx%d", (int)vp[0], (int)vp[1], (int)vp[2], (int)vp[3],
@@ -6581,6 +6594,10 @@ typedef struct dc_gl {
     void (*FramebufferRenderbuffer)(u32, u32, u32, u32);
     void (*CullFace)(u32);
     void (*FrontFace)(u32);
+    void (*BufferSubData)(u32, intptr_t, intptr_t, const void *);
+    void *(*MapBufferRange)(u32, intptr_t, intptr_t, u32);
+    void (*FlushMappedBufferRange)(u32, intptr_t, intptr_t);
+    u8 (*UnmapBuffer)(u32);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -6594,7 +6611,8 @@ static const char *const k_dc_names[] = {
     "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
     "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog", "glVertexAttribDivisor", "glDrawElementsInstanced",
     "glVertexAttrib4f", "glDrawElements", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer", "glRenderbufferStorage",
-    "glFramebufferRenderbuffer", "glCullFace", "glFrontFace",
+    "glFramebufferRenderbuffer", "glCullFace", "glFrontFace", "glBufferSubData", "glMapBufferRange", "glFlushMappedBufferRange",
+    "glUnmapBuffer",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -7134,6 +7152,139 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
 }
 
 /*
+ * A dynamic buffer filled a range at a time between draws, each way a game fills one, each range drawn from as soon as it
+ * is written: sixteen quads, each a strip of its own of a 64x8 target, the vertices of quad i written at byte 48 i of a
+ * GL_DYNAMIC_DRAW buffer -- glBufferSubData; glMapBufferRange writing that range alone, invalidating it, unsynchronized,
+ * flushed explicitly (glFlushMappedBufferRange); the buffer orphaned (glBufferData) before each -- and drawn from it by
+ * the attribute's offset, by the draw's first vertex, and through an index buffer filled the same way. World of Tanks
+ * Blitz on the HP Elite x3's ANGLE (0.1.0.847) draws a quad of 2D at its buffer's byte 0xC0 that no sample of comes out of
+ * (its minimap, black) and only some of its landscape's instanced patches, whose data it writes again every frame, while
+ * the same draws' state drawn from data made once is right. A line for each way: which strips came out.
+ */
+static int stream_checks(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const char vs[] = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char fs[] = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0, 1.0, 1.0, 1.0); }";
+    enum { QUADS = 16, BYTES = 48 };
+    static const struct { const char *name; int how; int from; } k_ways[] = {
+        /* how: 0 glBufferSubData, 1 map the range, 2 map it invalidated, 3 map it unsynchronized, 4 map it flushed explicitly, 5 orphan
+           from: 0 the attribute's offset, 1 the first vertex, 2 indices written the same way */
+        { "subdata-offset", 0, 0 }, { "subdata-first", 0, 1 }, { "subdata-indices", 0, 2 }, { "map-offset", 1, 0 }, { "map-first", 1, 1 },
+        { "map-invalidate-offset", 2, 0 }, { "map-unsync-offset", 3, 0 }, { "map-unsync-first", 3, 1 }, { "map-unsync-indices", 3, 2 },
+        { "map-flush-offset", 4, 0 }, { "map-flush-first", 4, 1 }, { "orphan-first", 5, 1 },
+    };
+    u32 prog = dc_program(g, vs, fs), target = 0, fbo = 0, vb = 0, ib = 0;
+    u8 px[64 * 8 * 4];
+    size_t w;
+    int wrong = 0;
+    if (!prog) {
+        say(user, "gles-stream: not drawn (the program did not link)");
+        return 1;
+    }
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 64, 8, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->Viewport(0, 0, 64, 8);
+    g->UseProgram(prog);
+    for (w = 0; w < MG_COUNT(k_ways); w++) {
+        int how = k_ways[w].how, from = k_ways[w].from, q, x;
+        char strips[QUADS + 1], line[300];
+        u32 e;
+        bool bad = false;
+        g->GenBuffers(1, &vb);
+        g->BindBuffer(0x8892, vb);
+        g->BufferData(0x8892, QUADS * BYTES, NULL, 0x88E8);
+        if (from == 2) {
+            g->GenBuffers(1, &ib);
+            g->BindBuffer(0x8893, ib);
+            g->BufferData(0x8893, QUADS * 12, NULL, 0x88E8);
+        }
+        g->ClearColor(0, 0, 0, 0);
+        g->Clear(0x4000);
+        g->EnableVertexAttribArray(0);
+        for (q = 0; q < QUADS; q++) {
+            float x0 = -1.0f + q * (2.0f / QUADS), x1 = x0 + 2.0f / QUADS;
+            const float quad[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+            const u16 idx[6] = { (u16)(q * 6), (u16)(q * 6 + 1), (u16)(q * 6 + 2), (u16)(q * 6 + 3), (u16)(q * 6 + 4), (u16)(q * 6 + 5) };
+            const intptr_t at = (intptr_t)q * BYTES;
+            g->BindBuffer(0x8892, vb);
+            if (how == 0) {
+                g->BufferSubData(0x8892, at, BYTES, quad);
+            } else if (how == 5) {
+                /* Orphaned, then this quad and those before it written again (a first vertex past the start must be there). */
+                float all[QUADS * 12];
+                int k;
+                for (k = 0; k <= q; k++) {
+                    float a0 = -1.0f + k * (2.0f / QUADS), a1 = a0 + 2.0f / QUADS;
+                    const float one[12] = { a0, -1, a1, -1, a1, 1, a0, -1, a1, 1, a0, 1 };
+                    memcpy(all + k * 12, one, sizeof(one));
+                }
+                g->BufferData(0x8892, QUADS * BYTES, NULL, 0x88E8);
+                g->BufferSubData(0x8892, 0, (intptr_t)(q + 1) * BYTES, all);
+            } else {
+                u32 access = 0x0002 | (how == 2 ? 0x0004 : 0) | (how == 3 ? 0x0020 : 0) | (how == 4 ? 0x0010 : 0);
+                void *m = g->MapBufferRange(0x8892, at, BYTES, access);
+                if (m) {
+                    memcpy(m, quad, BYTES);
+                    if (how == 4) g->FlushMappedBufferRange(0x8892, 0, BYTES);
+                    g->UnmapBuffer(0x8892);
+                }
+            }
+            if (from == 2) {
+                g->BindBuffer(0x8893, ib);
+                if (how == 0) g->BufferSubData(0x8893, q * 12, 12, idx);
+                else {
+                    void *m = g->MapBufferRange(0x8893, q * 12, 12, 0x0002 | 0x0020);
+                    if (m) {
+                        memcpy(m, idx, 12);
+                        g->UnmapBuffer(0x8893);
+                    }
+                }
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                g->DrawElements(0x0004, 6, 0x1403, (const void *)(intptr_t)(q * 12));
+            } else if (from == 1) {
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                g->DrawArrays(0x0004, q * 6, 6);
+            } else {
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, (const void *)at);
+                g->DrawArrays(0x0004, 0, 6);
+            }
+        }
+        g->DisableVertexAttribArray(0);
+        g->BindBuffer(0x8892, 0);
+        g->BindBuffer(0x8893, 0);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, 64, 8, 0x1908, 0x1401, px);
+        e = g->GetError();
+        for (q = 0; q < QUADS; q++) {
+            bool drawn = true;
+            for (x = 0; x < 4; x++)
+                if (px[(4 * 64 + q * 4 + x) * 4] < 250) drawn = false;
+            strips[q] = drawn ? '1' : '0';
+            if (!drawn) bad = true;
+        }
+        strips[QUADS] = 0;
+        if (e) bad = true;
+        if (bad) wrong++;
+        snprintf(line, sizeof(line), "gles-stream-%s: %s (strips drawn %s; glGetError 0x%x)", k_ways[w].name, bad ? "WRONG" : "right", strips, (unsigned)e);
+        say(user, line);
+        g->DeleteBuffers(1, &vb);
+        if (ib) g->DeleteBuffers(1, &ib);
+        vb = ib = 0;
+    }
+    g->UseProgram(0);
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteProgram(prog);
+    while (g->GetError()) {}
+    return wrong;
+}
+
+/*
  * A height texture's levels read in a vertex shader (textureLod at LOD 0 to 9): an RGBA8 texture of 512x512, every level
  * of its own colour, nearest within and between levels, clamped -- as World of Tanks Blitz's landscape reads its heights
  * (VertexTexture0, unit 0), a patch of a farther LOD at a level past the first. Its ground is not drawn on the HP Elite
@@ -7657,6 +7808,7 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
                              folder && (own_fs || own_uniforms || vs));
         black += game < 0 ? 1 : game;
         black += vtf_lod_check(g, say, user);
+        black += stream_checks(g, say, user);
         black += land_state(g, say, user, tex, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp);
     }
 done:
