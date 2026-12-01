@@ -9303,6 +9303,20 @@ public class Main extends Activity {
             // (SearchView.SearchAutoComplete is hidden from the SDK: the field is told by its public class.)
             return field instanceof android.widget.AutoCompleteTextView && button instanceof android.widget.ImageView && typed;
         });
+        // An AutoCompleteTextView made with its drop-down's own theme (Android 7's constructor), as Instagram's Direct composer
+        // makes its field: the app ended on a NoSuchMethodError at each opening of its messages. By reflection: the app is
+        // built against an older SDK.
+        step("autocomplete-popup-theme", () -> {
+            android.content.res.Resources.Theme popup = getResources().newTheme();
+            popup.applyStyle(android.R.style.Theme_Material_Light, true);
+            Object made = android.widget.AutoCompleteTextView.class
+                .getConstructor(android.content.Context.class, android.util.AttributeSet.class, int.class, int.class, android.content.res.Resources.Theme.class)
+                .newInstance(this, null, android.R.attr.autoCompleteTextViewStyle, 0, popup);
+            android.widget.AutoCompleteTextView field = (android.widget.AutoCompleteTextView) made;
+            field.setText("cat");
+            detail = "threshold " + field.getThreshold() + ", text " + field.getText();
+            return field.getThreshold() > 0 && "cat".contentEquals(field.getText());
+        });
         // The framework's own numbers of the platform's internal resources (megler.IR, read here by reflection) are those of the
         // platform's table that is read, as getIdentifier finds them by name: they were another release's, and DecorView's
         // title frame, TabActivity's tab_content and Html's unknown_image named nothing in this table. And IR's tab_content
