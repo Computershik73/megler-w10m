@@ -29,6 +29,9 @@ Back. No real app has been tried.
 | The JNIEnv and JavaVM functions as code an app may hook, as ART's in libart.so: a stub for each slot in memory of the app's (listed as libart.so's code), which `mprotect` makes writable, in front of the core's function; the flag `jni-direct` keeps the core's own (docs/ARCHITECTURE.md, "JNI functions an app may hook") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_jni_hook`: GetVersion hooked as a hook installer does, its original called through the trampoline; a call 1.2 ns through the stub, 1.6 ns direct on desktop x64). Ark ReCode's AppGuard hooks `FatalError` so under qemu. **Not tried on a phone** |
 | bionic's own `___close` and `__openat` in libc.so's `.symtab`, where Android 9's has them (`___close` local; `__openat` exported on the 32-bit ABIs, local on the 64-bit ones), hookable: 32 bytes of `nop`s before the jump to the core's `close` and `openat`, and a page of libc.so asked writable and executable is so at once where the host allows it (docs/ARCHITECTURE.md, "The system's libc.so") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_libc_internal_hooks`: both found in the file's SYMTAB as AppGuard finds them, hooked at libc's base in maps plus their values, called through the hooks and their originals, put back; `dlsym` finds no `___close`). Ark ReCode's AppGuard hooks both so under qemu. **Not tried on a phone** |
 | An app's opens and closes through libc.so's `__openat` and `___close`, by bionic 9's call graph: libc.so's `open`, `open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and `close` bionic's code in C (`tools/libc-calls.c`), and the core's `fopen`, `freopen`, `fclose`, `tmpfile`, `mkstemp`, `gzopen` and `gzclose` through them; the core's own files not (docs/ARCHITECTURE.md, "The system's libc.so") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_libc_hooks_see_opens`: each reaches the hook on `__openat` once with what bionic passes, `close` and `fclose` the hook on `___close`, the originals working; an open and a close of `/dev/null` 4.48 µs through libc.so against 4.37 µs to the core's own under qemu on 32-bit ARM, 4.72 against 4.58 µs on ARM64, 230 against 231 ns on desktop x64). Ark ReCode's AppGuard sees the app's opens so under qemu. **Not tried on a phone** |
+| `DexFile.mCookie` as ART 9 makes it: `[0]` no oat file, `[1..n]` an `art::DexFile` of each DEX file in Android 9's layout, of its own bytes (`begin_` the runtime's view, or a whole view where that leaves the code out; `size_`, `location_`, `location_checksum_` the CRC-32, `header_` and the id tables), made when an app's code first reads the cookie (docs/ARCHITECTURE.md, "ART's own objects an app reads") | **passes under qemu** (arm: the natives app's step `art-dexfile`, native code and reflection). Ark ReCode's AppGuard reads its APK's DEX file through it under qemu. **Not tried on a phone** |
+| `/system/bin/linker` (`linker64`) a file and a line of maps, its own functions (`do_dlopen`, `dlsym_impl`, the failure guard, `__openat`, `read`, `__mmap2`) in its `.symtab`, hookable, going on to the core's; its `__loader_*` exports through them (docs/ARCHITECTURE.md, "The system's linker") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_linker_real`: found as AppGuard finds it, `do_dlopen` hooked, `__loader_dlopen` through the hook). libdl's `dlopen` and `System.loadLibrary` do not go through it yet. **Not tried on a phone** |
+| `/proc/self/task` (a folder per thread of the process, with `comm`, `stat`, `status`) and `/proc/self/fd` (a link per open descriptor) | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_proc_tasks`). **Not tried on a phone** |
 | A library of Go's: its runtime's ARM `svc 0` led out of its code to the core, the calls made on a stack of the thread's for them where the caller is on a goroutine's stack, never a trap whose handler runs below it (docs/ARCHITECTURE.md, "Direct system calls") | **passes under qemu** (`test_go_stack`: 1305 calls by number from a Go-like library, 501 of them on goroutines' stacks of 2 KB with no memory below, registers, flags and VFP registers kept, here and on four threads; MCO Advanced's `libgojni.so`, Go 1.27.2, started and called through its own gomobile binding, `status`, `storage_info`, `network`, `refresh` and `start` answered). The Self-test runs the same checks on a phone. **Not tried on a phone**: there, as traps, MCO Advanced ended as its runtime started (package 669) |
 | Real libraries: OpenSSL `libcrypto.so`/`libssl.so` (ARM mode), CPU-Z's `libcpuid.so` | **load under qemu**; SHA-256, AES and bignum results correct. Not tried on the phone |
 | A NativeActivity app through `megler_run`: manifest, JNI, assets, looper, EGL, frames, touch, focus, pause, Back, teardown | **passes on the phone**, with a stand-in for OpenGL ES |
@@ -473,14 +476,26 @@ null pointer (address 4, at `libAppGuard.so+0x2c23a`): it walks the app's class
 loader's `dexElements` to the one whose `path` ends with `base.apk`, takes its
 `DexFile`'s `mCookie` -- on Android 6 and later an array of native pointers,
 `[1]` the first `art::DexFile` -- and reads that object's `begin_`, where ART has
-the DEX's bytes in memory. Megler's cookie is `{1}`, no `art::DexFile` behind it:
-that is ART's own C++ object, not Android's API. (Meanwhile another of its threads
-looks in maps for `/system/bin/linker`, whose `.symtab` it reads elsewhere for
-`__dl__Z10dlsym_impl...` and `__loader_dlopen`, finds no such line and opens a file
-by an empty name; and `stat("/system/lib/libart.so")`, the name maps gives the JNI
-functions' stubs, finds no file.) That is where Ark ReCode ends now under qemu, in
-its own driver, the Java one; in the Unity driver (the flag `unity-driver`) at the
-metadata above. **Not run on a phone** since: with this
+the DEX's bytes in memory. **So the cookie is ART 9's, its `art::DexFile`
+objects of the DEX files' own bytes** (docs/ARCHITECTURE.md, "ART's own objects
+an app reads"), **`/system/bin/linker` is a file and a line of maps with its own
+functions in its `.symtab`** ("The system's linker"), and `/proc/self/task` and
+`/proc/self/fd` list the process's threads and descriptors. AppGuard then reads
+the DEX at `begin_` (its trailer and payload), finds the linker's `do_dlopen`
+and the rest and hooks them, writes its own code (under qemu, after a write the
+host took for a read was told as one: docs/ARCHITECTURE.md), and looks up ART's
+and the framework's C++ internals: `dlsym(RTLD_DEFAULT, ...)` first, then the
+dynamic symbols of the `libart.so` that maps names, calling `abort()` where one
+is missing. Those it asks for on Android 9: `art::DexFileLoader::OpenCommon`
+(the function that makes an `art::DexFile`, to hook DEX files as ART opens them),
+`art::ArtDexFileLoader::Open`, `art::Runtime::instance_` (the runtime's own
+object, whose fields it writes by the offsets it reads out of
+`Runtime::IsVerificationEnabled`'s code), and in `libandroidfw.so`
+`android::AssetManager::open` and `android::ApkAssets::Load`/`Open` (the asset
+reads it hooks). Megler's `libart.so` in maps is the JNI functions' stubs, no ELF,
+and no such symbol is anywhere: AppGuard aborts (`libAppGuard.so+0x2f222`). That
+is where Ark ReCode ends now under qemu, in its own driver, the Java one; in the
+Unity driver (the flag `unity-driver`) at the metadata above. **Not run on a phone** since: with this
 build the owner should see the app end with a crash report (`libAppGuard.so`)
 instead of "Starting…" for good.
 

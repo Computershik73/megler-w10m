@@ -929,8 +929,14 @@ own code is still refused (above).
 
 The guest test `t_own_code_hook` hooks a function of its library on a page of its
 own, runs it, restores it and runs it again. Code that writes to its own page
-needs a write fault told from an execute fault: Windows tells them apart, qemu
-does not, so the test keeps the writer off the patched page.
+needs a write fault told from an execute fault: Windows tells them apart, and a
+real ARM Linux kernel by the fault status in the signal's context; qemu-user
+leaves that status 0, so the Linux host takes a fault there that is no fetch,
+at an address `write(2)` can read out of, for a write (`host/mg_host_posix.c`):
+libAppGuard.so (Ark ReCode's) makes its own code writable and executable and
+writes it, and the write, taken for a read, ended the app under qemu. A 32-bit
+Thumb instruction whose second halfword is on the next page faults at that
+page's first byte, the pc 2 bytes before it: a fetch too.
 
 **What a hook changed.** What such a page held when the app asked for it writable
 is kept until the app makes it not writable again; then the log says each span the
@@ -2347,6 +2353,12 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   changes nothing (`t_jni_table_in_maps`); and the JNI functions' stubs in a
   line of `libart.so`'s, `r-xp`, as its code ("JNI functions an app may hook",
   below);
+- `/proc/self/task` (a folder for each guest thread of the calling thread's
+  process, by the id `gettid()` gives it, with its `comm`, `stat` and
+  `status`: the process's, with the thread's id and name) and `/proc/self/fd`
+  (a link for each descriptor open now); `status` and `stat` say the
+  process's real number of threads. AppGuard (Ark ReCode's protection) lists
+  both (`t_proc_tasks`);
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes
@@ -2765,6 +2777,69 @@ at once where the phone allows it. A JNI call costs one jump more; the flag
 overwritten, copied as they are; AppGuard's 16 KB window), calls it through the
 table and the original through the trampoline, and puts it back; `t_jni_calls`
 times a call through the stub and through the core's function.
+
+**ART's own objects an app reads: DexFile.mCookie.** On Android 6 and later
+`dalvik.system.DexFile`'s cookie (`mCookie`, the same array in
+`mInternalCookie`) is a `long[]` of native pointers that ART makes
+(`dalvik_system_DexFile.cc`, `ConvertDexFilesToJavaArray`): `[0]` the
+`OatFile` the DEX files were opened from, `[1..n]` each DEX file's
+`art::DexFile`. libcore hands it only to the runtime's natives; protection
+code reads it: AppGuard (Ark ReCode's) walks the app's class loader's
+`pathList.dexElements` to the element whose `path` ends with `base.apk`,
+reads that `DexFile`'s `mCookie` through JNI, takes `[1]` and the object's
+`begin_`, and parses the DEX there (an "fdex" trailer inside the header's
+`file_size`, a table of payloads it names). Here (`dvm/mg_dvm_artdex.c`) the
+cookie is `long[1 + n]`: `[0]` is 0 -- no oat file: Megler serves no `.odex`
+or `.oat` of the app's, and ART 9 leaves the slot null when it opened the DEX
+files from the APK itself -- and `[1..n]` hold the runtime's indices of the
+file's DEX files (negative, `-(index + 1)`) until an app's code reads the
+cookie: JNI's `GetObjectField` or `Field.get` of `mCookie` or
+`mInternalCookie` (`mg_dvm_cookie_seen`; two pointer compares on that path).
+Then each becomes an `art::DexFile` in Android 9's layout
+(`art/libdexfile/dex/dex_file.h`), made once per DEX file and kept, as ART
+keeps a DEX file open. In words W of the guest's pointer size:
+
+| at | field | what it holds here |
+|---|---|---|
+| 0 | vtable | 0: no virtual method of ART's runs here |
+| W | `begin_` | the DEX file's bytes as the runtime has them: its view, or a view of the whole file where the runtime's leaves its code out ("The code left out of a DEX file's view") |
+| 2W | `size_` | its size (the header's `file_size`) |
+| 3W, 4W | `data_begin_`, `data_size_` | `begin_` and `size_`: a standard DEX file's data is the file |
+| 5W..8W | `location_` | libc++'s `std::string`, its long form (capacity \| 1, size, data): the file's path, `<apk>!classes<N>.dex` for an APK's later DEX files, `Anonymous-DexFile@<begin>-<end>` for one from memory |
+| 8W | `location_checksum_` | the CRC-32 of its bytes: for a DEX file of an APK, its zip entry's CRC |
+| 9W..15W | `header_`, `string_ids_`, `type_ids_`, `field_ids_`, `method_ids_`, `proto_ids_`, `class_defs_` | where the header puts them in `begin_`'s bytes |
+| 16W..19W | `method_handles_`, `num_method_handles_`, `call_site_ids_`, `num_call_site_ids_` | from the file's map list, 0 where it has none |
+| 20W | `oat_dex_file_` | null: no oat file |
+| 21W | `container_` | null: the view is the runtime's own |
+| 22W | `is_compact_dex_`, `is_platform_dex_` | false, false |
+
+The DEX files of a cookie are those its open added, else those registered
+under its file's name; `defineClassNative` finds an in-memory DEX file by the
+cookie's slot as before. The natives test app's step `art-dexfile` reads it
+as AppGuard does, from native code and by reflection.
+
+**The system's linker.** Android's `/system/bin/linker` (`linker64`) is a file
+mapped from itself, whose `.symtab` names its own functions with the prefix
+`__dl_`. Protection code finds them there: AppGuard looks in maps for an
+executable line of `/linker`, reads the file, and hooks
+`__dl__Z9do_dlopenPKciPK17android_dlextinfoPKv` (it looks for
+`__dl__Z10dlsym_implPvPKcS1_PKv`, do_dlopen's failure guard and the linker's
+`__openat`, `read` and `__mmap2` too). Megler's linker is such a file
+(`tools/libc-so.py`'s linker mode, `tools/linker-calls.c`, built beside
+libc.so by `tools/build-libc.sh`): those functions under their names, local
+and hidden, each with the pad of `nop`s a hook copies as it is; `__openat`,
+`read` and `__mmap2` (`mmap64` on the 64-bit ABIs) go on to the core's,
+`do_dlopen` and `dlsym_impl` to the core's `__loader_android_dlopen_ext` and
+`__loader_dlsym`/`__loader_dlvsym`, the failure guard runs where a dlopen
+fails; its exports `__loader_dlopen`, `__loader_android_dlopen_ext`,
+`__loader_dlsym` and `__loader_dlvsym` go through `do_dlopen` and
+`dlsym_impl` as bionic's `dlfcn.cpp` does, the other `__loader_*` straight to
+the core's. The loader maps it beside libc.so (`system_libc`), under the
+linker's path in maps and as a file; its pages asked writable and executable
+are so at once, as libc.so's. libdl.so's `dlopen` and `dlsym` (the core's) do
+not go through it yet, nor does `System.loadLibrary`: a hook on `do_dlopen`
+sees the linker's own exports' calls only. `t_linker_real` finds it as
+AppGuard does and hooks `do_dlopen`.
 
 *Proven:* `native-test.apk`, a NativeActivity app written like the glue, goes
 through `megler_run` under qemu: manifest, library from the APK, JNI questions,
