@@ -1751,13 +1751,14 @@ int t_ffcalls(const char *dir)
     close(fd);
     unlink(path);
     if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != 7 || strcmp(dst, "copied") != 0) return -7;
-    /* And by number, as AppGuard (Ark ReCode's) reads its own process's memory: two pieces into one; another process ESRCH. */
+    /* And by number, as AppGuard (Ark ReCode's) reads its own process's memory: two pieces into one; another process ESRCH.
+       (Each argument a long, as the kernel takes it: the seventh goes on x86_64's stack, where an int leaves half the word.) */
     {
         struct { void *base; size_t len; } pieces[2] = { { src + 3, 4 }, { src, 3 } };
         memset(dst, 0, sizeof(dst));
         local.len = 7;
-        if (syscall(NR_process_vm_readv, getpid(), &local, 1, pieces, 2, 0) != 7 || memcmp(dst, "ied\0cop", 7) != 0) return -7;
-        if (syscall(NR_process_vm_readv, getpid() + 1, &local, 1, pieces, 2, 0) != -1 || *__errno() != 3) return -7;
+        if (syscall(NR_process_vm_readv, (long)getpid(), &local, 1L, pieces, 2L, 0L) != 7 || memcmp(dst, "ied\0cop", 7) != 0) return -7;
+        if (syscall(NR_process_vm_readv, (long)getpid() + 1, &local, 1L, pieces, 2L, 0L) != -1 || *__errno() != 3) return -7;
     }
     /* munmap by number (91 on ARM), as Gecko's allocator calls it */
     {
