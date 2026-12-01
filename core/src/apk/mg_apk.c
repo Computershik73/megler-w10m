@@ -928,7 +928,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     char prefix[40], others[120];
     int i, k;
     bool v7 = false, v5 = false, any64 = false, in_parts = info->nsplits > 0 || info->nleft_out > 0, abi_split_missing;
-    bool unity_own_activity = false;
+    bool unity_own_activity = false, java_driver = false;
     info->native_entry = -2;
     for (k = 0; k < nzips; k++) mg_zip_each(zips[k], "lib/", abi_seen, info);
     /* (The processor's own ABI elsewhere than on 32-bit ARM: MG_APK_ABI_ARM.) */
@@ -985,8 +985,20 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
      * all Java of its DEX; and Unity 6's own Java the driver plays in C grew (PlayAssetDeliveryUnityWrapper,
      * UnityAccessibilityDelegate, HFPStatus, the game state's hints). The flag unity-driver keeps such a game in the
      * Unity driver. A game whose launcher is Unity's own activity keeps the Unity driver.
+     *
+     * The flag java-driver, first: an app with bytecode and an activity runs in the Java driver whatever engine it carries --
+     * its Application, providers, activity and SDKs as Android runs them, and Unity's player (or the framework's
+     * NativeActivity) starting its engine -- for one whose engine's own driver is the wrong one for it, which no rule here
+     * tells yet. Ark ReCode (com.nerversoft.ark.recode, Unity's own UnityPlayerActivity as its launcher) is one to try it on:
+     * its Application is AppGuard's (com.AppGuard.AppGuard.ENILG), which decrypts the rest of its DEX -- Unity's player,
+     * Erolabs' SDK, UniWebView, Google Play Billing -- from classes.dex's tail as it attaches, none of which the Unity driver
+     * runs.
      */
-    if (w.has[L_UNITY] && w.has[L_FIREBASE] && info->activity[0] && mg_zip_find(zips[0], "classes.dex")) {
+    if (info->activity[0] && mg_zip_find(zips[0], "classes.dex") && mg_flag("java-driver")) {
+        strcpy(info->engine, "java");
+        java_driver = true;
+        mg_info("apk: %s: the flag java-driver: the Java driver runs it (its activity %s)", info->package, info->activity);
+    } else if (w.has[L_UNITY] && w.has[L_FIREBASE] && info->activity[0] && mg_zip_find(zips[0], "classes.dex")) {
         strcpy(info->engine, "java");
         mg_info("apk: %s is a Unity game with Firebase's C++ SDK: the Java driver runs it (its own UnityPlayer, and Firebase's Java)", info->package);
     } else if (w.has[L_UNITY] && info->activity[0] && strncmp(info->activity, "com.unity3d.player.", 19) && mg_zip_find(zips[0], "classes.dex") &&
@@ -1125,7 +1137,9 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     if (w.has[L_MONO] && mg_core_arm_state() < 0) note(info, "Unity with Mono: its JIT writes ARM-mode code at run time, which this phone does not keep running.");
     if (!strcmp(info->engine, "unity"))
         note(info, "The Unity driver is new and unfinished: the engine and the game's code start, and no Unity game has been seen to draw on a phone yet.");
-    if (w.has[L_UNITY] && !strcmp(info->engine, "java") && unity_own_activity)
+    if (java_driver)
+        note(info, "The flag java-driver is set: it runs as a Java app, its own Java and its engine started as on Android, whatever driver its engine would have.");
+    else if (w.has[L_UNITY] && !strcmp(info->engine, "java") && unity_own_activity)
         note(info, "A Unity game with an activity of its own: it runs as a Java app, its activity and Unity's player starting the engine, because the game's code calls that activity's Java and its SDKs', which the Unity driver does not run.");
     else if (w.has[L_UNITY] && !strcmp(info->engine, "java"))
         note(info, "A Unity game with Firebase: it runs as a Java app, the game's own Unity player starting the engine, because Firebase needs its Java part, which the Unity driver does not run.");

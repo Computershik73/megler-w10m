@@ -1210,6 +1210,15 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
             f = fopen(flag, "w");
             if (f) fclose(f);
             test_engine_app_as(java_dir, scratch, "Unity-driver", unity, (int)MG_COUNT(unity), "unity", "The Unity driver", NULL);
+            /* The flag java-driver goes first: the Java driver whatever the engine's own (Ark ReCode's, to try). */
+            {
+                char *java = mg_sprintf("%s/flags/java-driver", megler_data_dir());
+                f = fopen(java, "w");
+                if (f) fclose(f);
+                test_engine_app_as(java_dir, scratch, "Unity-java-driver", unity, (int)MG_COUNT(unity), "java", "The flag java-driver is set", NULL);
+                mg_path_remove(java, NULL);
+                free(java);
+            }
             mg_path_remove(flag, NULL);
             free(flags);
             free(flag);
