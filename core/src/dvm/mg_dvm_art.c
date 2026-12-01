@@ -1486,6 +1486,38 @@ static u32 source_dexes(const char *source, u32 first, u32 *out, u32 cap)
     return n;
 }
 
+/*
+ * A .dex file the app opens by its path, opened as ART 9 opens it (DexFileLoader::OpenDexFile, then OpenCommon): its bytes
+ * through libart.so's art::DexFileLoader::OpenCommon, named by its path, its location checksum its header's, and the bytes
+ * of the art::DexFile that hands back are what the runtime loads (dvm/mg_dvm_artdex.c, mg_dvm_art_open).
+ */
+static bool dex_file_through_art(const char *host, const char *source)
+{
+    size_t size = 0, n = 0;
+    u8 *data = mg_file_read_all(host, &size);
+    const char *slash = strrchr(source, '/');
+    const u8 *b;
+    void *art;
+    u32 index;
+    bool added;
+    if (!data || size < 0x70) {
+        free(data);
+        return false;
+    }
+    art = mg_dvm_art_open(data, size, source, mg_dvm_rd32(data + 8));
+    b = mg_dvm_art_dexfile_bytes(art, &n);
+    if (!b) {
+        free(data);
+        return false;
+    }
+    mg_dvm_lock();
+    index = mg_dvm_dex_count();
+    added = mg_dvm_add_dex(b, n, slash ? slash + 1 : source);
+    mg_dvm_unlock();
+    if (added) mg_dvm_dex_set_art(index, art);
+    return added;
+}
+
 N(DexFile_openDexFileNative)
 {
     const char *source = mg_dvm_string_utf8(c->args[0].l);
@@ -1577,7 +1609,7 @@ N(DexFile_openDexFileNative)
         u32 before = mg_dvm_dex_count(), j;
         host = mg_fs_host_path(source);
         n = strlen(source);
-        if (host && n > 4 && !strcmp(source + n - 4, ".dex")) there = mg_dvm_add_dex_file(host);
+        if (host && n > 4 && !strcmp(source + n - 4, ".dex")) there = dex_file_through_art(host, source);
         else if (host) there = mg_dvm_add_apk(host) > 0;
         free(host);
         if (!there) {
@@ -1614,6 +1646,7 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
     u8 *copy;
     size_t n;
     u32 index;
+    bool added;
     if (!bytes || start < 0 || end <= start || end > limit) {
         mg_dvm_throw("java/io/IOException", "no DEX file in the buffer given (%d to %d)", (int)start, (int)end);
         return;
@@ -1628,12 +1661,34 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
         if (mg_file_write_all(path, copy, n)) mg_info("dvm: diagnostic DEX saved as memory-%d.dex", number);
         free(path);
     }
-    mg_dvm_lock();
-    index = mg_dvm_dex_count();
-    bool added = mg_dvm_add_dex(copy, n, label);
-    mg_dvm_unlock();
+    /*
+     * Opened as ART 9 opens it (DexFile_createCookieWithDirectBuffer, CreateDexFile): through libart.so's
+     * art::DexFileLoader::OpenCommon, its location "Anonymous-DexFile@<begin>-<end>", its location checksum 0 -- so that a
+     * hook there sees it, and the bytes the art::DexFile it hands back holds (its own, where it gave others) are what the
+     * runtime loads (dvm/mg_dvm_artdex.c, mg_dvm_art_open). No lock of the runtime's is held: the hook is the app's code.
+     */
+    {
+        char location[64];
+        const u8 *opened;
+        size_t opened_size = 0;
+        void *art;
+        snprintf(location, sizeof(location), "Anonymous-DexFile@%p-%p", (void *)copy, (void *)(copy + n));
+        art = mg_dvm_art_open(copy, n, location, 0);
+        opened = mg_dvm_art_dexfile_bytes(art, &opened_size);
+        if (!art || !opened) {
+            free(copy);
+            mg_dvm_throw("java/io/IOException", "Failed to open dex files from memory: no DEX file came of %s (%u bytes)", label, (unsigned)n);
+            return;
+        }
+        mg_dvm_lock();
+        index = mg_dvm_dex_count();
+        added = mg_dvm_add_dex(opened, opened_size, label);
+        mg_dvm_unlock();
+        if (added) mg_dvm_dex_set_art(index, art);
+        if (added && opened != copy) mg_info("dvm: %s: its bytes as libart.so's OpenCommon handed them back, not the buffer's (%u bytes)", label,
+                                             (unsigned)opened_size);
+    }
     if (!added) {
-        free(copy);
         mg_dvm_throw("java/io/IOException", "the buffer is not a DEX file this runtime can read (%s, %u bytes)", label, (unsigned)n);
         return;
     }

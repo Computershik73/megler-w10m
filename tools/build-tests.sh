@@ -268,10 +268,11 @@ mapfile -t SRCS < <(cd "$ROOT" && find core/src core/tests -maxdepth 3 -name '*.
 mapfile -t ZSRCS < <(cd "$ROOT" && find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
 
 if [ "$MODE" = arm ]; then
-  # The guest libraries again when any of their sources is newer than the first of them build-guest.sh makes.
+  # The guest libraries again when any of their sources is newer than the first of them build-guest.sh makes (the
+  # system's libc.so, linker and libart.so among them, which it builds and copies).
   { [ -f "$ROOT/build/guest/armeabi-v7a/libt_basic.so" ] \
     && [ -f "$ROOT/build/guest/armeabi-v7a/libt_pristine.so" ] \
-    && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$ROOT/build/guest/armeabi-v7a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" > /dev/null
+    && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/armeabi-v7a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" > /dev/null
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"
   cat > "$ROOT/build/tests-arm.sh" <<EOF
 set -e
@@ -496,9 +497,10 @@ EOF
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --gfx-windows - 2>&1" || STATUS=1
   fi
 elif [ "$MODE" = linux64 ]; then
-  # x86_64's guest libraries again when any of their sources is newer than the first of them build-guest.sh makes.
+  # x86_64's guest libraries again when any of their sources is newer than the first of them build-guest.sh makes (the
+  # system's libraries among them).
   { [ -f "$ROOT/build/guest/x86_64/libt_basic.so" ] \
-    && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
+    && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"
   WB="$WB-x64"
   cat > "$ROOT/build/tests-linux64.sh" <<EOF
@@ -546,7 +548,7 @@ elif [ "$MODE" = arm64 ]; then
   { [ -f "$LIBDIR/libc.a" ] && [ -f "$BUILTINS" ]; } || { echo "no static bionic or compiler-rt for aarch64 in $NDK (set MEGLER_NDK)" >&2; exit 1; }
   [ -x "$LLVM/clang.exe" ] || { echo "no clang in $LLVM (set MEGLER_LLVM)" >&2; exit 1; }
   { [ -f "$ROOT/build/guest/arm64-v8a/libt_basic.so" ] \
-    && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$ROOT/build/guest/arm64-v8a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" arm64-v8a > /dev/null
+    && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/arm64-v8a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" arm64-v8a > /dev/null
   OUT="$ROOT/build/tests-arm64"
   mkdir -p "$OUT/obj"
   cd "$ROOT"

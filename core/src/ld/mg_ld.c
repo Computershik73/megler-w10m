@@ -466,6 +466,14 @@ static bool local_group_lookup(const mg_lib *lib, const char *name, u32 gh, u32 
 }
 
 static void *system_function(const char *name, bool load);
+/* What only Megler's own libraries import from the core, by no name of the registry's (jni/mg_jni.c, dvm/mg_dvm_artdex.c). */
+static void *mg_runtime_private(const char *name)
+{
+    void *mg_jni_private(const char *name);
+    void *mg_dvm_art_private(const char *name);
+    void *p = mg_jni_private(name);
+    return p ? p : mg_dvm_art_private(name);
+}
 
 /*
  * Who defines `name` for an import of `lib`, as bionic's linker looks: the global group (libraries opened RTLD_GLOBAL or
@@ -513,7 +521,9 @@ static bool resolve(mg_lib *lib, const char *name, bool weak, mg_addr *addr, con
     }
     /* The system's libc.so's own imports, each a function of the core's by the rest of its name (tools/libc-so.py). */
     if (!strncmp(name, "__megler_", 9)) {
-        sys = mg_bionic_find(name + 9);
+        /* (Or a function or table of the core's that only Megler's own libraries import, by no name dlsym knows: libart.so's.) */
+        sys = mg_runtime_private(name + 9);
+        if (!sys) sys = mg_bionic_find(name + 9);
         *addr = (mg_addr)sys;
         return sys != NULL;
     }
@@ -1736,7 +1746,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
  * to the core. The rest is as it was: data objects (environ, __sF...) are the core's, and a function the core has not is
  * an import nothing provides, said as before. The flag libc-direct binds every import to the core's function, as before.
  */
-static mg_lib *g_libc, *g_linker;
+static mg_lib *g_libc, *g_linker, *g_art;
+static char *g_art_file;               /* libart.so's file, whose .symtab the core reads (file_symbols) */
+void mg_jni_runtime_tables(void *env_table, void *vm_table);
 static volatile i32 g_libc_state;      /* 0 not tried, 1 being loaded, 2 done (g_libc NULL: none, or the flag) */
 
 /* A file that begins as an ELF does. */
@@ -1750,6 +1762,64 @@ static bool is_elf_file(const char *path)
     elf = mg_file_read(f, magic, 4, &err) == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
     mg_file_close(f);
     return elf;
+}
+
+/*
+ * The values of the `n` symbols `names` in the .symtab of the ELF file `file` (a library of Megler's own, read again from
+ * its file: libart.so), as addresses in `lib`'s image, in `out` (0 for one it has not). For the library's own symbols the
+ * core uses and no app is to find among its exports (the JNI tables, the runtime's open of a DEX file). One read of the file.
+ */
+static void file_symbols(const mg_lib *lib, const char *file, const char *const *names, mg_addr *out, u32 n)
+{
+    size_t size = 0, i, k;
+    u8 *f = mg_file_read_all(file, &size);
+    const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)f;
+    u32 j;
+    for (j = 0; j < n; j++) out[j] = 0;
+    if (!f || size < sizeof(*eh) || eh->e_shoff + (u64)eh->e_shnum * sizeof(ElfW(Shdr)) > size) {
+        free(f);
+        return;
+    }
+    for (i = 0; i < eh->e_shnum; i++) {
+        const ElfW(Shdr) *sh = (const ElfW(Shdr) *)(f + eh->e_shoff) + i, *strs;
+        if (sh->sh_type != SHT_SYMTAB || sh->sh_link >= eh->e_shnum || sh->sh_offset + sh->sh_size > size) continue;
+        strs = (const ElfW(Shdr) *)(f + eh->e_shoff) + sh->sh_link;
+        for (k = 1; k < sh->sh_size / sizeof(ElfW(Sym)); k++) {
+            const ElfW(Sym) *s = (const ElfW(Sym) *)(f + sh->sh_offset) + k;
+            if (s->st_shndx == SHN_UNDEF || strs->sh_offset + s->st_name >= size) continue;
+            for (j = 0; j < n; j++)
+                if (!out[j] && !strcmp((const char *)f + strs->sh_offset + s->st_name, names[j])) out[j] = (mg_addr)lib->base + (mg_addr)s->st_value;
+        }
+    }
+    free(f);
+}
+
+/* A library of Megler's own beside libc.so in its folder, mounted at `guest` and loaded as the runtime's; its file in *file. */
+static mg_lib *beside_libc(const char *libc_path, const char *name, const char *guest, char **file)
+{
+    const char *slash = strrchr(libc_path, '/');
+    char *path;
+    mg_lib *lib = NULL;
+    if (!slash) return NULL;
+    path = mg_sprintf("%.*s/%s", (int)(slash - libc_path), libc_path, name);
+    if (is_elf_file(path)) {
+        mg_fs_mount_host_file(guest, path);
+        lib = load_lib_as(name, true, NULL);
+        if (lib) mg_info("ld: %s, the system's, at %p (%s)", name, (void *)lib->base, guest);
+        else mg_warn("ld: %s did not load: it is in no line of maps", path);
+    }
+    if (lib && file) *file = path;
+    else free(path);
+    return lib;
+}
+
+bool mg_ld_runtime_libs_loaded(void) { return g_libc_state == 2; }
+
+void *mg_ld_art_symbol(const char *name)
+{
+    mg_addr a = 0;
+    if (g_libc_state == 2 && g_art && g_art_file) file_symbols(g_art, g_art_file, &name, &a, 1);
+    return (void *)a;
 }
 
 static mg_lib *system_libc(void)
@@ -1795,17 +1865,25 @@ static mg_lib *system_libc(void)
          * maps for want of the line, and went on with no file.
          */
         if (g_libc) {
-            char *lpath = mg_sprintf("%s", path), *slash = strrchr(lpath, '/');
-            if (slash) strcpy(slash + 1, "linker");
-            if (slash && is_elf_file(lpath)) {
-                mg_fs_mount_host_file(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker", lpath);
-                g_linker = load_lib_as("linker", true, NULL);
-                if (g_linker)
-                    mg_info("ld: the linker, the system's, at %p (%s)", (void *)g_linker->base, MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker");
-                else
-                    mg_warn("ld: %s did not load: the linker is in no line of maps", lpath);
+            g_linker = beside_libc(path, "linker", MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker", NULL);
+            /*
+             * And libart.so (tools/build-libc.sh, `libart.so`): the runtime's library, mapped where maps says, its JNI functions'
+             * stubs and tables, ART's entry points (art::DexFileLoader::OpenCommon...) and Runtime::instance_. AppGuard looks up
+             * those among its dynamic symbols in the file's mapping and aborts where one is missing. The JNI tables move to it
+             * (jni/mg_jni.c, mg_jni_runtime_tables), the runtime opens the app's DEX files through it (dvm/mg_dvm_artdex.c).
+             */
+            {
+                char *art_guest = mg_fs_lib_path("libart.so", true);
+                g_art = beside_libc(path, "libart.so", art_guest, &g_art_file);
+                free(art_guest);
+                if (g_art && g_art_file) {
+                    static const char *const tables[] = { "megler_art_env_table", "megler_art_vm_table" };
+                    mg_addr at[2];
+                    file_symbols(g_art, g_art_file, tables, at, 2);
+                    if (at[0] && at[1]) mg_jni_runtime_tables((void *)at[0], (void *)at[1]);
+                    mg_info("ld: libart.so, the runtime's, at %p: the JNI functions' tables and stubs, ART's entry points", (void *)g_art->base);
+                }
             }
-            free(lpath);
         }
         free(path);
     }
@@ -1817,6 +1895,11 @@ mg_lib *mg_ld_system_libc(void) { return system_libc(); }
 /* (By what it is, not by g_libc, which is set once its load is over: the linker's list takes it in while it loads.) */
 bool mg_ld_is_system_libc(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "libc.so"); }
 bool mg_ld_is_system_linker(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "linker"); }
+bool mg_ld_is_megler_runtime_lib(const mg_lib *lib)
+{
+    return lib && lib->runtime && (!strcmp(lib->name, "libc.so") || !strcmp(lib->name, "linker") || !strcmp(lib->name, "libart.so") ||
+                                   !strcmp(lib->name, "libandroidfw.so"));
+}
 void *mg_ld_linker_function(const char *name)
 {
     mg_lib *linker = g_libc_state == 2 ? g_linker : NULL;

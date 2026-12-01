@@ -2392,8 +2392,77 @@ static bool stubs_make(void)
     return true;
 }
 
+/*
+ * libart.so's tables (tools/libc-so.py's art mode): once the runtime's library is loaded, every JNIEnv and the JavaVM point
+ * at its tables, in its RELRO as ART's are, each slot a stub of its code (the pad of nops, then a jump through the core's
+ * table of its functions, g_env_direct: the GOT entry __megler_jni_env_core); the anonymous block's stubs and the core's
+ * tables leave maps, where libart.so's own lines are now. A slot the core has no function for is null in them, as ART's
+ * reserved ones are. Until then (or with no libart.so, or the flag jni-direct), as before.
+ */
+static void **g_art_env, **g_art_vm;
+static volatile i32 g_jni_ready;
+/* The table each JNIEnv's cell holds and the one the JavaVM is, and every cell made (to point them all at libart.so's). */
+static void **volatile g_env_active = g_env_table;
+static void ***g_cells;
+static size_t g_ncells, g_cells_cap;
+static mg_lock g_cells_lock = MG_LOCK_INIT;
+
+void *mg_jni_private(const char *name)
+{
+    if (!strcmp(name, "jni_env_core")) return g_env_direct;
+    if (!strcmp(name, "jni_vm_core")) return g_vm_direct;
+    return NULL;
+}
+
+/* Every cell that holds one of the runtime's tables (not one native code put there itself, as Chrome does) points at `env`. */
+static void tables_point(void **env, void **vm)
+{
+    size_t i;
+    mg_lock_acquire(&g_cells_lock);
+    for (i = 0; i < g_ncells; i++) {
+        void **t = *g_cells[i];
+        if (t == g_env_table || t == g_env_direct || (g_art_env && t == g_art_env)) *g_cells[i] = env;
+    }
+    g_env_active = env;
+    g_vm = vm;
+    mg_lock_release(&g_cells_lock);
+}
+
+/* libart.so's tables made the runtime's: the slots the core has no function for made null, the cells pointed at them. */
+static void art_tables_switch(void)
+{
+    size_t i;
+    void *lo = (void *)MG_ALIGN_DOWN((mg_addr)g_art_env, (mg_addr)MG_PAGE);
+    void *hi = (void *)MG_ALIGN_UP((mg_addr)(g_art_vm + MG_COUNT(g_vm_table)), (mg_addr)MG_PAGE);
+    size_t span = (size_t)((u8 *)hi - (u8 *)lo);
+    if (mg_mem_protect(lo, span, MG_PROT_RW)) {
+        for (i = 0; i < MG_COUNT(g_env_table); i++)
+            if (!g_env_direct[i]) g_art_env[i] = NULL;
+        for (i = 0; i < MG_COUNT(g_vm_table); i++)
+            if (!g_vm_direct[i]) g_art_vm[i] = NULL;
+        mg_mem_protect(lo, span, MG_PROT_R);
+    }
+    if (mg_flag("jni-direct")) return;
+    tables_point(g_art_env, g_art_vm);
+    mg_fs_maps_drop_system("libart.so");
+    mg_info("jni: the JNIEnv and JavaVM functions are libart.so's code now, its tables at %p and %p, each slot a stub that an app may "
+            "hook in front of the core's function (the flag jni-direct: the core's own)", (void *)g_art_env, (void *)g_art_vm);
+}
+
+void mg_jni_runtime_tables(void *env_table, void *vm_table)
+{
+    g_art_env = (void **)env_table;
+    g_art_vm = (void **)vm_table;
+    if (g_jni_ready) art_tables_switch();
+}
+
 void mg_jni_stubs_for_tests(bool on)
 {
+    if (g_art_env && !mg_flag("jni-direct")) {
+        if (on) tables_point(g_art_env, g_art_vm);
+        else tables_point(g_env_direct, g_vm_direct);
+        return;
+    }
     if (!g_stubs) return;
     memcpy(g_env_table, on ? g_env_stub : g_env_direct, sizeof(g_env_table));
     memcpy(g_vm_table, on ? g_vm_stub : g_vm_direct, sizeof(g_vm_table));
@@ -2401,6 +2470,12 @@ void mg_jni_stubs_for_tests(bool on)
 
 bool mg_jni_stubs(const void **lo, size_t *size)
 {
+    mg_lib *art = g_art_env ? mg_ld_lib_of(g_art_env) : NULL;
+    if (art && !mg_flag("jni-direct")) {
+        if (lo) *lo = mg_ld_lib_base(art);
+        if (size) *size = mg_ld_lib_extent(art);
+        return true;
+    }
     if (lo) *lo = g_stubs;
     if (size) *size = g_stubs_size;
     return g_stubs != NULL;
@@ -2423,7 +2498,14 @@ void *mg_jni_env(void)
     void **env = t_env;
     if (!env) {
         env = (void **)mg_alloc(sizeof(void *));
-        *env = g_env_table;
+        mg_lock_acquire(&g_cells_lock);
+        *env = (void *)g_env_active;
+        if (g_ncells == g_cells_cap) {
+            g_cells_cap = g_cells_cap ? g_cells_cap * 2 : 64;
+            g_cells = (void ***)mg_realloc(g_cells, g_cells_cap * sizeof(*g_cells));
+        }
+        g_cells[g_ncells++] = env;
+        mg_lock_release(&g_cells_lock);
         t_env = env;
     }
     return env;
@@ -2590,9 +2672,13 @@ void mg_jni_init(void)
 
     /* (After the tables are whole: each slot then points to its stub, which an app may hook, as ART's functions.) */
     if (stubs_make()) {
-        mg_jni_stubs_for_tests(true);
+        memcpy(g_env_table, g_env_stub, sizeof(g_env_table));
+        memcpy(g_vm_table, g_vm_stub, sizeof(g_vm_table));
         mg_info("jni: the JNIEnv and JavaVM functions are code of the app's memory at %p (%u KB, libart.so's in maps), a stub each in "
                 "front of the core's: an app may hook them as ART's (the flag jni-direct: the core's own)", (void *)g_stubs,
                 (unsigned)(g_stubs_size >> 10));
     }
+    /* (And libart.so's tables, where it was loaded before the tables were whole: mg_jni_runtime_tables.) */
+    mg_atomic_xchg(&g_jni_ready, 1);
+    if (g_art_env) art_tables_switch();
 }

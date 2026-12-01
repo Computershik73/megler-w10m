@@ -853,6 +853,11 @@ static void syscall_unanswered(long nr, long a, long b, long c, long d, const vo
                  (unsigned long)d, lib ? lib : "the layer", lib ? (unsigned)((const u8 *)from - (const u8 *)base) : 0u);
 }
 
+/* (process_vm_readv and process_vm_writev, below.) */
+typedef struct g_vm_iovec g_vm_iovec;
+static gssize g_process_vm_readv(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags);
+static gssize g_process_vm_writev(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags);
+
 /*
  * syscall(): the handful that code calls by number. ARM EABI numbers. Gecko's mozglue installs its signal handlers with
  * syscall(__NR_sigaction) (67), past libc's sigaction, whose old struct is bionic's 32-bit one.
@@ -963,6 +968,8 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 192: return (long)(mg_addr)mg_g_mmap2((void *)(mg_addr)a, (size_t)b, (int)c, (int)d, (int)e, (u32)f);   /* mmap2 */
     case 91: return ((munmap_fn)mg_bionic_find("munmap"))((void *)(mg_addr)a, (size_t)b);                         /* munmap */
     case 384: mg_random((void *)(mg_addr)a, (size_t)b); return b;          /* getrandom */
+    case 376: return (long)g_process_vm_readv((int)a, (const g_vm_iovec *)(mg_addr)b, (gulong)c, (const g_vm_iovec *)(mg_addr)d, (gulong)e, (gulong)f);   /* process_vm_readv */
+    case 377: return (long)g_process_vm_writev((int)a, (const g_vm_iovec *)(mg_addr)b, (gulong)c, (const g_vm_iovec *)(mg_addr)d, (gulong)e, (gulong)f);  /* process_vm_writev */
     case 158: mg_thread_yield(); return 0;                                 /* sched_yield */
     case 238: case 268: return 0;                                          /* tkill, tgkill */
     case 0xF0002: return g_cacheflush(a, b, c);                            /* __ARM_NR_cacheflush */
@@ -3254,12 +3261,33 @@ static void g_syslog(int priority, const char *fmt, ...)
 
 /*
  * process_vm_readv and process_vm_writev: this process's own memory only (getpid() is 4242 here), copied between the two
- * lists of pieces (struct iovec: a base and a length); another process is ESRCH.
+ * lists of pieces (struct iovec: a base and a length); another process is ESRCH. As Linux's, a piece of the process's that
+ * cannot be read (or written) ends the copy there: what was copied before it is the answer, or EFAULT where nothing was.
+ * Protection code reads its own process's memory so, as a read that cannot fault: AppGuard (Ark ReCode's) reads each
+ * symbol's name of the libraries it looks into with process_vm_readv, by number (376 on 32-bit ARM), and gave up -- abort()
+ * -- when the call was not answered. A library's text this layer fills as it is touched is filled first (mg_ld_text_page_in);
+ * a page of no mapping is said so where the host says a page's access (Windows), and taken for readable where it does not.
  */
-typedef struct g_vm_iovec {
+struct g_vm_iovec {
     u8 *base;
     size_t len;
-} g_vm_iovec;
+};
+
+/* Whether the process's [p, p + n) can be read (`write`: written) now, as the kernel's copy finds out page by page. */
+static bool vm_piece_ok(u8 *p, size_t n, bool write)
+{
+    u8 *page;
+    if (!n) return true;
+    if ((mg_addr)p + n < (mg_addr)p) return false;
+    if (write) return mg_mmap_writable(p, n);
+    if (!mg_ld_text_page_in(p, n)) return false;
+    for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < p + n; page += MG_PAGE) {
+        bool committed = true;
+        int prot = MG_PROT_R;
+        if (mg_mem_page_state(page, &committed, &prot) && (!committed || !(prot & MG_PROT_R))) return false;
+    }
+    return true;
+}
 
 static gssize vm_copy(int pid, const g_vm_iovec *local, gulong nlocal, const g_vm_iovec *remote, gulong nremote, bool read)
 {
@@ -3270,9 +3298,19 @@ static gssize vm_copy(int pid, const g_vm_iovec *local, gulong nlocal, const g_v
         mg_set_errno(GE_SRCH);
         return -1;
     }
+    if ((nlocal && !local) || (nremote && !remote)) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
     while (li < nlocal && ri < nremote) {
         size_t lleft = local[li].len - loff, rleft = remote[ri].len - roff, n = lleft < rleft ? lleft : rleft;
         u8 *l = local[li].base + loff, *rm = remote[ri].base + roff;
+        /* (Each remote piece looked at as it is begun, and the local one likewise: a piece that cannot be ends the copy.) */
+        if ((!roff && !vm_piece_ok(remote[ri].base, remote[ri].len, !read)) || (!loff && !vm_piece_ok(local[li].base, local[li].len, read))) {
+            if (done) return done;
+            mg_set_errno(GE_FAULT);
+            return -1;
+        }
         if (n) {
             if (read) memcpy(l, rm, n);
             else memcpy(rm, l, n);
@@ -3287,12 +3325,18 @@ static gssize vm_copy(int pid, const g_vm_iovec *local, gulong nlocal, const g_v
 }
 static gssize g_process_vm_readv(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags)
 {
-    (void)flags;
+    if (flags) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     return vm_copy(pid, local, nl, remote, nr, true);
 }
 static gssize g_process_vm_writev(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags)
 {
-    (void)flags;
+    if (flags) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     return vm_copy(pid, local, nl, remote, nr, false);
 }
 

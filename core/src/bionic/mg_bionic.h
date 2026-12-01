@@ -469,6 +469,8 @@ char *mg_fs_lib_path(const char *name, bool system);
 void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name);
 /* The same for code of that library's (r-xp): the JNI functions' stubs (jni/mg_jni.c), libart.so's code on Android. */
 void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name);
+/* The lines of `name` added so, gone from maps (a library file of that name has taken their place). */
+void mg_fs_maps_drop_system(const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
 

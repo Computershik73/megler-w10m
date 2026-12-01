@@ -228,6 +228,10 @@ if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
   # And the linker beside it, which the loader maps as /system/bin/linker (linker64) when it maps libc.so.
   LINKER="$(dirname "$LIBC")/linker"
   [ -f "$LINKER" ] && { cmp -s "$LINKER" "$OUT/lib/linker" || cp "$LINKER" "$OUT/lib/linker"; }
+  # And libart.so, the runtime's library, which the loader maps as /system/lib/libart.so (lib64) with them: the JNI
+  # functions' tables and stubs, ART's entry points (art::DexFileLoader::OpenCommon...), Runtime::instance_.
+  ART="$(dirname "$LIBC")/libart.so"
+  [ -f "$ART" ] && { cmp -s "$ART" "$OUT/lib/libart.so" || cp "$ART" "$OUT/lib/libart.so"; }
 else
   echo "  (no libc.so of the system's own: tools/build-libc.sh $ABI could not build it -- is the NDK there?)"
 fi

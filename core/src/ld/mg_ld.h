@@ -234,6 +234,12 @@ void *mg_ld_libc_function(const char *name);
 /* The system's linker (/system/bin/linker, loaded beside libc.so: tools/libc-so.py's linker mode), and its export `name`. */
 bool mg_ld_is_system_linker(const mg_lib *lib);
 void *mg_ld_linker_function(const char *name);
+/* Megler's own runtime libraries, whose code nothing walks or patches (libc.so, the linker, libart.so, libandroidfw.so). */
+bool mg_ld_is_megler_runtime_lib(const mg_lib *lib);
+/* Whether the runtime's own libraries are loaded by now (libc.so and those beside it), or known to be none. */
+bool mg_ld_runtime_libs_loaded(void);
+/* A symbol of libart.so's .symtab (its own, no export), as an address in it; NULL where it is not loaded. */
+void *mg_ld_art_symbol(const char *name);
 /* A library's path as Android's linker has it for the runtime's (/system/lib64/libc.so), its name for the app's. */
 const char *mg_ld_lib_path(mg_lib *lib);
 /* How far a library's image reaches from its base: the end of its last segment. */

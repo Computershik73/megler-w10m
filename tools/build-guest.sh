@@ -24,6 +24,9 @@
 #                      global-dynamic TLS -- the loader's paths libt_basic_arm.so takes on ARM, here on RELA (and x86's REL)
 #   libt_dep.so        needs libt_basic.so: its calls go through a PLT
 #   libt_jni.so        native methods of a class the Dalvik runtime's tests have in DEX
+#   libt_art.so        a protector's view of libart.so, as AppGuard (Ark ReCode's) has it: ART 9's entry points found in
+#                      the file maps names, art::DexFileLoader::OpenCommon hooked inline, enciphered DEX files deciphered
+#                      there (t_art.cpp, C++ with ART's signatures)
 #   libt_xposed.so     stands in for Aliucord's libaliuhook.so: XposedBridge's natives by their JNI names, a JNI_OnLoad
 #                      that fails (t_xposed.c); the runtime loads it without the one and answers the others itself
 #   libt_onload.so, libt_onload_dep.so
@@ -130,6 +133,8 @@ fi
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_jni.so -o "$(w "$OUT/libt_jni.so")" "$(w "$SRC/t_jni.c")" "${SYS[@]}"
 # And one that stands in for Aliucord's libaliuhook.so: loaded without its JNI_OnLoad, its natives the runtime's own.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_xposed.so -o "$(w "$OUT/libt_xposed.so")" "$(w "$SRC/t_xposed.c")" "${SYS[@]}"
+# And a protector's hooks on libart.so (t_art.cpp): C++ with ART's signatures, freestanding, no C++ library.
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -std=c++17 -fno-exceptions -fno-rtti -ffreestanding -Wl,--hash-style=both   -Wl,-soname,libt_art.so -o "$(w "$OUT/libt_art.so")" "$(w "$SRC/t_art.cpp")" "${SYS[@]}"
 # And a pair like Microsoft OneDrive's libcore.so and libQt.so: the one Java loads has no JNI_OnLoad, the one it needs has.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DDEP -Wl,-soname,libt_onload_dep.so -o "$(w "$OUT/libt_onload_dep.so")" "$(w "$SRC/t_onload.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_onload.so -o "$(w "$OUT/libt_onload.so")" "$(w "$SRC/t_onload.c")" "-L$(w "$OUT")" -lt_onload_dep "${SYS[@]}"
@@ -199,6 +204,9 @@ if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
   # (And the linker beside it, mapped as /system/bin/linker with it: ld/mg_ld.c, "the system's libc.so".)
   LINKER="$(dirname "$LIBC")/linker"
   [ -f "$LINKER" ] && { cmp -s "$LINKER" "$OUT/system/linker" || cp "$LINKER" "$OUT/system/linker"; }
+  # (And libart.so, the runtime's, mapped as /system/lib/libart.so with them: its JNI tables, ART's entry points.)
+  ART="$(dirname "$LIBC")/libart.so"
+  [ -f "$ART" ] && { cmp -s "$ART" "$OUT/system/libart.so" || cp "$ART" "$OUT/system/libart.so"; }
 else
   echo "(no libc.so of the system's own for $ABI: tools/build-libc.sh could not build it -- the tests bind the C library to the core)" >&2
   rm -f "$OUT/system/libc.so"
