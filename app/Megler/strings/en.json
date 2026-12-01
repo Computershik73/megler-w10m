@@ -6,7 +6,7 @@
   "report.all.label": "all logs",
   "report.form.title": "Report",
   "report.form.intro.app": "A report tells the Megler project how {app} works on this device. It needs no account: the facts below, your answer and comment, and the app's log go, with personal data taken out first, and the log encrypted so that only the project can read it. Nothing is sent until you press Send.",
-  "report.form.intro.all": "A report of every log Megler and its apps keep, as Save All Logs gathers them. It needs no account: the facts below, your answer and comment, and the logs go, with personal data taken out first, and the logs encrypted so that only the project can read them. Nothing is sent until you press Send.",
+  "report.form.intro.all": "A report of every log Megler and its apps keep, as Save All Logs gathers them. It needs no account: the facts below, your comment, and the logs go, with personal data taken out first, and the logs encrypted so that only the project can read them. Nothing is sent until you press Send.",
   "report.form.crash": "{app} ended with a fault. Its log says why; say what you were doing, if you like.",
   "report.form.testKey": "This build encrypts with the TEST key (not the project's): its reports are for trying the reports out, and the project's worker cannot read them.",
   "report.facts.title": "What Is Sent About This Device",

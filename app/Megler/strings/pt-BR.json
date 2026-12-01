@@ -6,7 +6,7 @@
   "report.all.label": "todos os logs",
   "report.form.title": "Relatório",
   "report.form.intro.app": "Um relatório informa ao projeto Megler como {app} funciona neste dispositivo. Não precisa de conta: vão os dados abaixo, sua resposta e comentário e o log do app, com os dados pessoais removidos antes e o log criptografado para que só o projeto possa lê-lo. Nada é enviado até você tocar em “Enviar”.",
-  "report.form.intro.all": "Um relatório de todos os logs que o Megler e seus apps mantêm, reunidos como em “Salvar todos os logs”. Não precisa de conta: vão os dados abaixo, sua resposta e comentário e os logs, com os dados pessoais removidos antes e os logs criptografados para que só o projeto possa lê-los. Nada é enviado até você tocar em “Enviar”.",
+  "report.form.intro.all": "Um relatório de todos os logs que o Megler e seus apps mantêm, reunidos como em “Salvar todos os logs”. Não precisa de conta: vão os dados abaixo, seu comentário e os logs, com os dados pessoais removidos antes e os logs criptografados para que só o projeto possa lê-los. Nada é enviado até você tocar em “Enviar”.",
   "report.form.crash": "{app} terminou com uma falha. O log diz o motivo; conte o que você estava fazendo, se quiser.",
   "report.form.testKey": "Esta versão criptografa com a chave de TESTE (não a do projeto): seus relatórios servem para testar os relatórios, e o servidor do projeto não consegue lê-los.",
   "report.facts.title": "O que é enviado sobre este dispositivo",

@@ -6,7 +6,7 @@
   "report.all.label": "alle Protokolle",
   "report.form.title": "Bericht",
   "report.form.intro.app": "Ein Bericht teilt dem Megler-Projekt mit, wie {app} auf diesem Gerät läuft. Ein Konto ist nicht nötig: Gesendet werden die Angaben unten, Ihre Antwort und Ihr Kommentar sowie das Protokoll der App – persönliche Daten werden vorher entfernt, und das Protokoll wird so verschlüsselt, dass nur das Projekt es lesen kann. Gesendet wird erst, wenn Sie auf „Senden“ tippen.",
-  "report.form.intro.all": "Ein Bericht mit allen Protokollen, die Megler und seine Apps führen, so wie „Alle Protokolle speichern“ sie sammelt. Ein Konto ist nicht nötig: Gesendet werden die Angaben unten, Ihre Antwort und Ihr Kommentar sowie die Protokolle – persönliche Daten werden vorher entfernt, und die Protokolle werden so verschlüsselt, dass nur das Projekt sie lesen kann. Gesendet wird erst, wenn Sie auf „Senden“ tippen.",
+  "report.form.intro.all": "Ein Bericht mit allen Protokollen, die Megler und seine Apps führen, so wie „Alle Protokolle speichern“ sie sammelt. Ein Konto ist nicht nötig: Gesendet werden die Angaben unten, Ihr Kommentar sowie die Protokolle – persönliche Daten werden vorher entfernt, und die Protokolle werden so verschlüsselt, dass nur das Projekt sie lesen kann. Gesendet wird erst, wenn Sie auf „Senden“ tippen.",
   "report.form.crash": "{app} wurde mit einem Fehler beendet. Das Protokoll zeigt, warum; wenn Sie möchten, beschreiben Sie, was Sie gerade getan haben.",
   "report.form.testKey": "Dieser Build verschlüsselt mit dem TEST-Schlüssel (nicht dem des Projekts): Seine Berichte dienen nur zum Ausprobieren, und der Dienst des Projekts kann sie nicht lesen.",
   "report.facts.title": "Was über dieses Gerät gesendet wird",

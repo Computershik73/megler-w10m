@@ -6,7 +6,7 @@
   "report.all.label": "tất cả nhật ký",
   "report.form.title": "Báo cáo",
   "report.form.intro.app": "Báo cáo cho dự án Megler biết {app} hoạt động thế nào trên thiết bị này. Không cần tài khoản: các thông tin bên dưới, câu trả lời và bình luận của bạn cùng nhật ký của ứng dụng được gửi đi, sau khi đã loại bỏ dữ liệu cá nhân, và nhật ký được mã hóa để chỉ dự án mới đọc được. Không có gì được gửi cho đến khi bạn nhấn “Gửi”.",
-  "report.form.intro.all": "Báo cáo gồm mọi nhật ký mà Megler và các ứng dụng của nó lưu giữ, như “Lưu tất cả nhật ký” thu thập. Không cần tài khoản: các thông tin bên dưới, câu trả lời và bình luận của bạn cùng các nhật ký được gửi đi, sau khi đã loại bỏ dữ liệu cá nhân, và các nhật ký được mã hóa để chỉ dự án mới đọc được. Không có gì được gửi cho đến khi bạn nhấn “Gửi”.",
+  "report.form.intro.all": "Báo cáo gồm mọi nhật ký mà Megler và các ứng dụng của nó lưu giữ, như “Lưu tất cả nhật ký” thu thập. Không cần tài khoản: các thông tin bên dưới, bình luận của bạn cùng các nhật ký được gửi đi, sau khi đã loại bỏ dữ liệu cá nhân, và các nhật ký được mã hóa để chỉ dự án mới đọc được. Không có gì được gửi cho đến khi bạn nhấn “Gửi”.",
   "report.form.crash": "{app} đã kết thúc do lỗi. Nhật ký của nó cho biết lý do; nếu muốn, hãy cho biết bạn đang làm gì.",
   "report.form.testKey": "Bản dựng này mã hóa bằng khóa THỬ NGHIỆM (không phải khóa của dự án): báo cáo của nó chỉ để thử tính năng báo cáo, và trình xử lý của dự án không đọc được chúng.",
   "report.facts.title": "Thông tin được gửi về thiết bị này",

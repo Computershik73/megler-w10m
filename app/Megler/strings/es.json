@@ -6,7 +6,7 @@
   "report.all.label": "todos los registros",
   "report.form.title": "Informe",
   "report.form.intro.app": "Un informe le cuenta al proyecto Megler cómo funciona {app} en este dispositivo. No necesita cuenta: se envían los datos de abajo, tu respuesta y tu comentario, y el registro de la aplicación, primero sin datos personales, y el registro cifrado para que solo el proyecto pueda leerlo. No se envía nada hasta que pulses «Enviar».",
-  "report.form.intro.all": "Un informe con todos los registros que guardan Megler y sus aplicaciones, tal como los reúne «Guardar todos los registros». No necesita cuenta: se envían los datos de abajo, tu respuesta y tu comentario, y los registros, primero sin datos personales, y los registros cifrados para que solo el proyecto pueda leerlos. No se envía nada hasta que pulses «Enviar».",
+  "report.form.intro.all": "Un informe con todos los registros que guardan Megler y sus aplicaciones, tal como los reúne «Guardar todos los registros». No necesita cuenta: se envían los datos de abajo, tu comentario y los registros, primero sin datos personales, y los registros cifrados para que solo el proyecto pueda leerlos. No se envía nada hasta que pulses «Enviar».",
   "report.form.crash": "{app} terminó con un error. Su registro dice por qué; si quieres, cuenta qué estabas haciendo.",
   "report.form.testKey": "Esta compilación cifra con la clave de PRUEBA (no la del proyecto): sus informes sirven para probar los informes, y el servicio del proyecto no puede leerlos.",
   "report.facts.title": "Qué se envía de este dispositivo",

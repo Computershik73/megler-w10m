@@ -141,6 +141,8 @@ class ReportScreen final : public Page {
 public:
     ReportScreen(AppShell& shell, report::Subject subject) : Page(shell), subject_(std::move(subject)) {
         if (!subject_.crash.empty()) status_ = "broken";
+        // All logs: no status is asked (one for every app in them would say nothing); the protocol's "none".
+        if (subject_.kind != report::Kind::app) status_ = "none";
         prepared_ = report::prepare(subject_);
     }
 
@@ -169,10 +171,12 @@ public:
         factsHost_.Content(listSection(t("facts.title"), {listItem(t("log.preparing"), "")}));
         add(column, factsHost_);
 
-        statusHost_ = ContentControl();
-        statusHost_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-        add(column, statusHost_);
-        showStatus();
+        if (app) {
+            statusHost_ = ContentControl();
+            statusHost_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            add(column, statusHost_);
+            showStatus();
+        }
 
         auto commentHeader = sectionHeader(t("comment.title"));
         add(column, commentHeader);
