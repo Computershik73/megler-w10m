@@ -933,19 +933,24 @@ static int map_order(const void *a, const void *b)
 typedef struct maps_system {
     mg_addr lo, hi;
     const char *name;
+    const char *perms;
 } maps_system;
-static maps_system g_maps_system[4];
+static maps_system g_maps_system[8];
 static volatile i32 g_nmaps_system;
 
-void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name)
+static void maps_add_system(const void *lo, const void *hi, const char *name, const char *perms)
 {
     i32 n = g_nmaps_system;
     if (n >= (i32)MG_COUNT(g_maps_system) || !lo || hi <= lo) return;
     g_maps_system[n].lo = (mg_addr)MG_ALIGN_DOWN((mg_addr)lo, MG_PAGE);
     g_maps_system[n].hi = (mg_addr)MG_ALIGN_UP((mg_addr)hi, MG_PAGE);
     g_maps_system[n].name = name;
+    g_maps_system[n].perms = perms;
     mg_atomic_xchg(&g_nmaps_system, n + 1);
 }
+
+void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name) { maps_add_system(lo, hi, name, "r--p"); }
+void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name) { maps_add_system(lo, hi, name, "r-xp"); }
 
 /* The mappings of files there are, in the order of their addresses (see map_entry). */
 static void maps_collect(map_list *l)
@@ -987,7 +992,7 @@ static void maps_collect(map_list *l)
         for (k = 0; k < l->n && !overlaps; k++) overlaps = l->e[k].lo < (u64)m->hi && (u64)m->lo < l->e[k].hi;
         if (overlaps) continue;
         path = mg_fs_lib_path(m->name, true);
-        map_add(l, (u64)m->lo, (u64)m->hi, "r--p", 0x400000u + ((u64)m->lo & 0xff000u), path_hash(path), path);
+        map_add(l, (u64)m->lo, (u64)m->hi, m->perms, 0x400000u + ((u64)m->lo & 0xff000u), path_hash(path), path);
     }
     if (l->n > 1) qsort(l->e, l->n, sizeof(*l->e), map_order);
 }

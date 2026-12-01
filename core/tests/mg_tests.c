@@ -8368,6 +8368,36 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_libc_inline_hook")(), 0);
 #endif
     CHECK_INT(FN(lib, int (*)(void), "t_own_code_hook")(), 0);
+    {
+        /*
+         * A JNIEnv function hooked as an app hooks ART's (jni/mg_jni.c, the functions' stubs): GetVersion's page made writable
+         * by mprotect, a jump to the hook written over its first instructions, the original called through a trampoline of
+         * them; AppGuard's hook of FatalError (Ark ReCode) wrote into the core's own code. And what the stub costs a call:
+         * GetVersion through the table, stubs and the core's own functions in it by turns.
+         */
+        enum { CALLS = 200000 };
+        const void *lo = NULL;
+        size_t size = 0;
+        void **env;
+        mg_addr get_version;
+        u64 t0, t1, t2;
+        int stubbed, direct;
+        mg_jni_init();
+        env = (void **)mg_jni_env();
+        get_version = (mg_addr)((void **)*env)[4] & ~(mg_addr)1;
+        CHECK(mg_jni_stubs(&lo, &size) && get_version >= (mg_addr)lo && get_version < (mg_addr)lo + size);
+        CHECK_INT(FN(lib, int (*)(void *), "t_jni_hook")(env), 0);
+        t0 = mg_time_monotonic_ns();
+        stubbed = FN(lib, int (*)(void *, int), "t_jni_calls")(env, CALLS);
+        t1 = mg_time_monotonic_ns();
+        mg_jni_stubs_for_tests(false);
+        direct = FN(lib, int (*)(void *, int), "t_jni_calls")(env, CALLS);
+        t2 = mg_time_monotonic_ns();
+        mg_jni_stubs_for_tests(true);
+        CHECK(stubbed == CALLS && direct == CALLS);
+        say("  a JNI call (GetVersion) through its stub %.1f ns, the core's function in the table %.1f ns", (double)(t1 - t0) / CALLS,
+            (double)(t2 - t1) / CALLS);
+    }
 #if MG_ARCH_ARM32 || MG_ARCH_X86_64 || MG_ARCH_X86
     /* (An app's trap delivered to its handler: a udf's SIGILL on 32-bit ARM, sti's SIGSEGV and ud2's SIGILL on the x86s.) */
     CHECK_INT(FN(lib, int (*)(void), "t_trap_hook")(), 0);
@@ -8485,7 +8515,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_map_files")(buf), 0);
-    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it. */
+    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it; a function's stub in libart.so's code. */
     mg_jni_init();
     CHECK_INT(FN(lib, int (*)(void *const *, void *const *), "t_jni_table_in_maps")((void *const *)mg_jni_env(), (void *const *)mg_jni_vm()), 0);
 #if MG_ARCH_X86_64

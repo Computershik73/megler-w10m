@@ -6,6 +6,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
+#include "../mg_core.h"
 
 /*
  * Two Java worlds meet in this file. One is the layer's own: classes that
@@ -2262,6 +2263,146 @@ static void *g_vm_table[8];
 static void **g_vm = g_vm_table;
 
 /*
+ * The tables' functions are code an app may hook, as ART's are. On Android each JNIEnv and JavaVM function is code of
+ * libart.so: an app may make its page writable with mprotect and write an inline hook over its first instructions -- a
+ * jump to code of its own, which calls the function on through a trampoline that runs the instructions it overwrote and
+ * jumps back past them -- and every call through the table reaches the hook. Here they were the core's own functions,
+ * in Megler.exe: mprotect refused their page as host memory, and AppGuard (Ark ReCode's protection, libAppGuard.so) wrote
+ * its hook of FatalError there all the same, which ended the app (under qemu, 0.1.0.844's core).
+ *
+ * So each slot of the tables points into code of the app's own memory instead (an anonymous mapping, mmap's, which
+ * mprotect gives the access it asks for as any other; /proc/self/maps lists it as libart.so's code, as it lists the
+ * tables in libart.so): a stub per slot, which puts the core's function's address into the intra-procedure scratch
+ * register and jumps there. Its first instructions have no pc-relative operand, so that a hook that copies them into its
+ * trampoline runs them there as they are; the rest of the stub is padding a longer hook may write over, never run
+ * otherwise. Slots that hold the same function (the eight Get<Type>ArrayElements...) have a stub each, as ART's have
+ * functions of their own, and the stubs share pages, as libart.so's text does.
+ *
+ *   32-bit ARM, Thumb (16 bytes):  movw ip, #lo; movt ip, #hi; bx ip; nop x3
+ *   ARM64 (32 bytes):              movz x16, #0; movk x16, #16; movk x16, #32; movk x16, #48; br x16; nop x3
+ *   x86_64 (16 bytes):             movabs r11, imm64; jmp r11; nop x3
+ *   x86 (16 bytes):                mov eax, imm32; jmp eax; nop x9   (eax: no argument, cdecl)
+ *
+ * Each JNI call is one jump more (the tests time it: mg_jni_stubs_for_tests). The flag jni-direct keeps the core's
+ * functions in the tables, as before.
+ */
+#if MG_ARCH_ARM64
+enum { JNI_STUB = 32 };
+#else
+enum { JNI_STUB = 16 };
+#endif
+static void *g_env_direct[MG_COUNT(g_env_table)], *g_vm_direct[MG_COUNT(g_vm_table)];
+static void *g_env_stub[MG_COUNT(g_env_table)], *g_vm_stub[MG_COUNT(g_vm_table)];
+static u8 *g_stubs;
+static size_t g_stubs_size;
+
+#if MG_ARCH_ARM32
+/* Thumb-2's movw (top false) or movt of `rd`, #imm16 (encoding T3/T1). */
+static void t32_mov16(u8 *at, bool top, unsigned rd, u16 imm)
+{
+    mg_wr16(at, (u16)((top ? 0xF2C0u : 0xF240u) | (((imm >> 11) & 1u) << 10) | (imm >> 12)));
+    mg_wr16(at + 2, (u16)((((imm >> 8) & 7u) << 12) | (rd << 8) | (imm & 0xFFu)));
+}
+#endif
+
+/* The stub at `s` that goes on to `to` (on 32-bit ARM with its Thumb bit, as a pointer to a Thumb function has it). */
+static void stub_write(u8 *s, mg_addr to)
+{
+#if MG_ARCH_ARM32
+    int k;
+    t32_mov16(s, false, 12, (u16)(u32)to);
+    t32_mov16(s + 4, true, 12, (u16)((u32)to >> 16));
+    mg_wr16(s + 8, 0x4760);                                 /* bx ip */
+    for (k = 10; k < JNI_STUB; k += 2) mg_wr16(s + k, 0xBF00);
+#elif MG_ARCH_ARM64
+    int k;
+    u64 v = (u64)to;
+    mg_wr32(s, 0xD2800010u | (u32)((v & 0xFFFFu) << 5));                         /* movz x16, #v0 */
+    for (k = 1; k < 4; k++) mg_wr32(s + 4 * k, 0xF2800010u | ((u32)k << 21) | (u32)(((v >> (16 * k)) & 0xFFFFu) << 5));   /* movk x16, #vk, lsl 16k */
+    mg_wr32(s + 16, 0xD61F0200u);                                                 /* br x16 */
+    for (k = 20; k < JNI_STUB; k += 4) mg_wr32(s + k, 0xD503201Fu);
+#elif MG_ARCH_X86_64
+    u64 v = (u64)to;
+    s[0] = 0x49;                                            /* movabs r11, imm64 */
+    s[1] = 0xBB;
+    memcpy(s + 2, &v, 8);
+    s[10] = 0x41;                                           /* jmp r11 */
+    s[11] = 0xFF;
+    s[12] = 0xE3;
+    memset(s + 13, 0x90, JNI_STUB - 13);
+#elif MG_ARCH_X86
+    u32 v = (u32)to;
+    s[0] = 0xB8;                                            /* mov eax, imm32 */
+    memcpy(s + 1, &v, 4);
+    s[5] = 0xFF;                                            /* jmp eax */
+    s[6] = 0xE0;
+    memset(s + 7, 0x90, JNI_STUB - 7);
+#else
+    (void)s;
+    (void)to;
+#endif
+}
+
+/*
+ * The stubs made, once the tables are filled: false where there are none (the flag jni-direct, no memory), the tables as they
+ * were. They lie in the middle of a mapping of 192 KB, read-execute all of it, as a function of libart.so's lies in the middle
+ * of its code: a hook asks mprotect for a window around the function, the pages it would write lined up as it thinks pages
+ * are -- AppGuard asks for the 16 KB from the 16 KB boundary below FatalError -- and with the stubs on a page of their own the
+ * window began on memory of no one's (mprotect refused it whole, as Linux refuses a range with a hole), and AppGuard wrote
+ * into the stubs' page all the same. Here any window lined up on up to 64 KB round a stub, and the block of that size
+ * before it, is the mapping's.
+ */
+enum { STUBS_ROUND = 64 * 1024 };
+
+static bool stubs_make(void)
+{
+    size_t n = 0, i, k = 0, block = 3 * STUBS_ROUND;
+    u8 *s, *b;
+    for (i = 0; i < MG_COUNT(g_env_table); i++) n += g_env_table[i] != NULL;
+    for (i = 0; i < MG_COUNT(g_vm_table); i++) n += g_vm_table[i] != NULL;
+    memcpy(g_env_direct, g_env_table, sizeof(g_env_table));
+    memcpy(g_vm_direct, g_vm_table, sizeof(g_vm_table));
+    if (!(MG_ARCH_ARM32 || MG_ARCH_ARM64 || MG_ARCH_X86_64 || MG_ARCH_X86) || mg_flag("jni-direct")) return false;
+    g_stubs_size = MG_ALIGN_UP(n * JNI_STUB, (size_t)MG_PAGE);
+    b = (u8 *)mg_g_mmap2(NULL, block, 3, 0x22, -1, 0);           /* PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS */
+    if (!b || b == (u8 *)(mg_addr)-1 || g_stubs_size > STUBS_ROUND) {
+        mg_warn("jni: no memory for the JNI functions' stubs: the tables hold the core's own functions, which no app can hook");
+        return false;
+    }
+    s = (u8 *)MG_ALIGN_UP((mg_addr)(b + STUBS_ROUND), (mg_addr)STUBS_ROUND);
+    for (i = 0; i < MG_COUNT(g_env_table) + MG_COUNT(g_vm_table); i++) {
+        void *fn = i < MG_COUNT(g_env_table) ? g_env_table[i] : g_vm_table[i - MG_COUNT(g_env_table)];
+        void **stub = i < MG_COUNT(g_env_table) ? &g_env_stub[i] : &g_vm_stub[i - MG_COUNT(g_env_table)];
+        if (!fn) continue;
+        stub_write(s + k * JNI_STUB, (mg_addr)fn);
+        *stub = (void *)((mg_addr)(s + k * JNI_STUB) | (MG_ARCH_ARM32 ? 1u : 0u));
+        k++;
+    }
+    if (!mg_mem_protect(b, block, MG_PROT_RX)) {
+        mg_warn("jni: the JNI functions' stubs could not be made executable: the tables hold the core's own functions");
+        return false;
+    }
+    mg_icache_flush(b, block);
+    g_stubs = s;
+    mg_fs_maps_add_system_code(b, b + block, "libart.so");
+    return true;
+}
+
+void mg_jni_stubs_for_tests(bool on)
+{
+    if (!g_stubs) return;
+    memcpy(g_env_table, on ? g_env_stub : g_env_direct, sizeof(g_env_table));
+    memcpy(g_vm_table, on ? g_vm_stub : g_vm_direct, sizeof(g_vm_table));
+}
+
+bool mg_jni_stubs(const void **lo, size_t *size)
+{
+    if (lo) *lo = g_stubs;
+    if (size) *size = g_stubs_size;
+    return g_stubs != NULL;
+}
+
+/*
  * A JNIEnv is a pointer to the table pointer, and each thread has its own, as each of ART's threads has its JNIEnvExt: native
  * code may put a table of its own in its thread's JNIEnv, and the other threads keep the runtime's. Chrome 158 does: its
  * table's FindClass asks its isolated splits' class loaders first, then the FindClass of the table it replaced, which it
@@ -2442,4 +2583,12 @@ void mg_jni_init(void)
     g_vm_table[5] = (void *)vm_Detach;
     g_vm_table[6] = (void *)vm_GetEnv;
     g_vm_table[7] = (void *)vm_AttachAsDaemon;
+
+    /* (After the tables are whole: each slot then points to its stub, which an app may hook, as ART's functions.) */
+    if (stubs_make()) {
+        mg_jni_stubs_for_tests(true);
+        mg_info("jni: the JNIEnv and JavaVM functions are code of the app's memory at %p (%u KB, libart.so's in maps), a stub each in "
+                "front of the core's: an app may hook them as ART's (the flag jni-direct: the core's own)", (void *)g_stubs,
+                (unsigned)(g_stubs_size >> 10));
+    }
 }

@@ -87,6 +87,13 @@ mg_jclass *mg_jni_class(const char *name, const char *super);
 const char *mg_jni_class_name(const mg_jobj *o);
 
 void *mg_jni_vm(void);                 /* JavaVM * */
+/*
+ * The JNIEnv and JavaVM functions' stubs, which an app may hook as ART's functions (mg_jni.c): where they are, false where
+ * the tables hold the core's own functions. For the tests: mg_jni_stubs_for_tests(false) puts the core's functions in the
+ * tables, (true) the stubs again.
+ */
+bool mg_jni_stubs(const void **lo, size_t *size);
+void mg_jni_stubs_for_tests(bool on);
 void *mg_jni_env(void);                /* JNIEnv * */
 
 mg_jobj *mg_jni_new_object(const char *cls);
