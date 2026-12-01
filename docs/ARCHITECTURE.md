@@ -448,6 +448,32 @@ linker has protected it. The flag `libc-direct` binds every import to the
 core's function, as before. A call through the stub costs one indirect jump
 more (`test_system_libc` times strlen through it and to the core).
 
+Android 9's libc.so has more functions than it exports: its `.symtab` lists
+bionic's own system calls behind the C library's -- `___close`, the one
+`close()` makes, local on every ABI, and `__openat`, `open()`'s and
+`openat()`'s, exported on the 32-bit ABIs and local on the 64-bit ones.
+Protection code that hooks below the exports finds them there: AppGuard (Ark
+ReCode's) reads `/system/lib/libc.so` into memory, takes its SYMTAB section and
+the last STRTAB section, looks among the FUNCs for `___close` (or `__close`) and
+`__openat` (or `__open`), and hooks each inline at libc.so's base in maps plus
+its value. Its search has no end: with no such name in the table it went on past
+it, through the strings, and ended in `strcmp` with a pointer made of their
+bytes. So Megler's libc.so has both where Android's has them (`tools/libc-so.py`,
+INTERNAL): `___close` a local function on every ABI, which `dlsym` does not find;
+`__openat` an export on the 32-bit ABIs, a name of the core's there, and local on
+the 64-bit ones. Each stub jumps on through the GOT entry of the core's `close`
+or `openat`, behind 32 bytes of `nop`s that a hook copies into its trampoline as
+they are, as the core's own hookable entries are made (`make_hookable_exports`).
+A page of libc.so that an app makes writable and executable is so at once
+where the host allows it (`rwx_on`), as Android's runs while it is written:
+the other stubs on it run on meanwhile (`__aeabi_memcpy` shares `__openat`'s
+page on 32-bit ARM, and a hook's own memcpy runs from it); another library's
+pages are made writable and executable by turns, a fault flipping them.
+A hook there sees what is called through them; on Android `close()` and
+`open()` call them too, here those are the core's and do not. The guest test
+`t_libc_internal_hooks` finds both as AppGuard does, hooks each (8, 16, 14 and 5
+bytes overwritten), calls them through the addresses found, and puts them back.
+
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
 `runtime/vdso_linux.go` parses one, the clock called), `t_go_calls`,
