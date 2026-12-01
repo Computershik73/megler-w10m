@@ -29,6 +29,7 @@
 #include "shell/ReportFacts.h"
 #include "shell/ReportJson.h"
 #include "shell/ReportKey.h"
+#include "shell/ReportLogCheck.h"
 #include "shell/ReportPackage.h"
 #include "shell/ReportQueue.h"
 #include "shell/ReportScrub.h"
@@ -657,6 +658,60 @@ void testEndToEnd(const std::wstring& root, const std::wstring& fixtures, const 
     }
 }
 
+/// What the worker asks of a log, asked by Megler first (shell/ReportLogCheck.h): the inbox's sample log, made-up logs
+/// the worker refuses, and real logs (--log, --check-log), whose verdicts tools/report-check.py holds against the worker's
+/// own worker/logcheck.py.
+void testLogCheck(const std::wstring& fixtures, const std::vector<std::wstring>& logs, const std::wstring& out) {
+    printf("the worker's log checks, asked first\n");
+    const std::string sample = readText(fixtures + L"\\sample-log\\megler.log");
+    const LogHeader h = logHeader(sample);
+    check(meglerLogProblem(sample).empty() && h.found && h.version == "0.1.0.844" && h.arch == "ARM" && h.family == "Windows.Mobile" &&
+              h.osVersion == "10.0.15254.603",
+          "the inbox's sample log passes; its header: Megler " + h.version + " " + h.arch + ", " + h.family + " " + h.osVersion);
+    check(logHasDevice(sample, "HP", "Elite x3", 3276) && !logHasDevice(sample, "HP", "Elite x3", 2000) && !logHasDevice(sample, "HP", "Elite", 3276) &&
+              logHasDevice(sample, "HP", "Elite x3", 3150),
+          "its phone: line is the HP Elite x3 of 3.20 GB (within 6 %), no other");
+    check(logOpensApp(sample, "com.example.notes") && !logOpensApp(sample, "com.example") && !logOpensApp(sample, "com.example.notesx"),
+          "it opens com.example.notes, and nothing else by a part of its name");
+    std::string lines;
+    const std::string header = "10:00:00.100 I shell: Megler for Windows 10 Mobile 0.1.0.844 (ARM, Windows.Mobile 10.0.15254.603)\n";
+    for (int i = 1; i <= 6; i++) lines += format("10:00:0%d.000 I shell: line %d\n", i, i);
+    check(meglerLogProblem(header + lines).empty(), "a header and six timed lines: taken");
+    check(!meglerLogProblem("a line without a time\n" + header + lines).empty(), "a first line without a time: refused");
+    check(!meglerLogProblem(header + "10:00:01.000 I x\n").empty(), "two timed lines: too few");
+    std::string untimed = header + lines;
+    for (int i = 0; i < 20; i++) untimed += "\tat a.b.C.d(C.java:1)\n";
+    check(!meglerLogProblem(untimed).empty(), "seven timed lines of 27: too few with a time");
+    check(!meglerLogProblem(header + lines + "09:00:00.000 I shell: back an hour\n").empty(), "the time going back an hour: refused");
+    check(meglerLogProblem(header + lines + "10:00:02.000 I shell: back four seconds\n").empty(), "... four seconds: taken (threads)");
+    check(meglerLogProblem(header + lines + "10:00:06.500 I shell: app: suspending\n09:00:00.000 I shell: app: resuming\n").empty(),
+          "back an hour beside a suspension: taken");
+    check(meglerLogProblem("23:59:58.000 I shell: Megler for Windows 10 Mobile 0.1.0.844 (ARM, Windows.Mobile 10.0.15254.603)\n"
+                           "23:59:59.000 I a\n00:00:01.000 I b\n00:00:02.000 I c\n00:00:03.000 I d\n00:00:04.000 I e\n")
+                  .empty(),
+          "over midnight: taken");
+    check(meglerLogProblem(lines + "10:00:06.500 I shell: Megler for Windows 10 Mobile 0.1.0.844 (ARM, Windows.Mobile 10.0.15254.603)\n").empty(),
+          "the header on the seventh line: taken");
+    check(!meglerLogProblem(lines + header).empty(), "... six seconds before the line above it: refused (the time goes back)");
+    std::string late = lines;
+    for (int i = 0; i < 20; i++) late += "10:00:07.000 I shell: more\n";
+    check(!meglerLogProblem(late + header).empty(), "the header after the first 20 lines: refused");
+    check(!meglerLogProblem("25:00:00.000 I x\n" + header + lines).empty(), "hour 25: no time of day");
+    check(isMeglerLog("megler.log") && isMeglerLog("megler.prev.log") && isMeglerLog("megler.prev2.log") && isMeglerLog("MeglerApp.x/megler.prev.log") &&
+              !isMeglerLog("megler-boot.txt") && !isMeglerLog("package.txt") && !isMeglerLog("megler.prev.x.log"),
+          "which files are Megler's logs");
+    // Real logs: their verdicts, for the worker's own (tools/report-check.py).
+    std::string verdicts;
+    for (const std::wstring& path : logs) {
+        std::string text;
+        if (!files::read(path, text)) continue;
+        const LogHeader lh = logHeader(text);
+        verdicts += narrow(path) + "\t" + meglerLogProblem(text) + "\t" + (lh.found ? lh.version + " " + lh.arch + " " + lh.family + " " + lh.osVersion : "") + "\n";
+    }
+    if (!out.empty() && !verdicts.empty()) files::write(out + L"\\log-checks.txt", verdicts);
+    printf("    %u real logs' verdicts written for the worker's\n", unsigned(logs.size()));
+}
+
 // MARK: The queue
 
 /// A call of the mock's own (its plan, its state).
@@ -931,7 +986,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring root = argv[1], data = argv[2];
     std::wstring fixtures = data + L"\\fixtures", out, mock;
     std::string token;
-    std::vector<std::wstring> logs;
+    std::vector<std::wstring> logs, checked;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::wstring k = argv[i], v = argv[i + 1];
         if (k == L"--fixtures") fixtures = v;
@@ -939,6 +994,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--mock") mock = v;
         else if (k == L"--token") token = narrow(v);
         else if (k == L"--log") logs.push_back(v);
+        else if (k == L"--check-log") checked.push_back(v);
     }
     files::removeTree(root);
     gLocal = root + L"\\LocalState";
@@ -959,6 +1015,8 @@ int wmain(int argc, wchar_t** argv) {
         else check(false, std::string("the inbox's fixture ") + which + " is in " + narrow(fixtures));
     }
     testEndToEnd(root, fixtures, out);
+    checked.insert(checked.end(), logs.begin(), logs.end());
+    testLogCheck(fixtures, checked, out);
     if (!mock.empty()) testQueue(root, mock, token);
     else printf("(no --mock: the queue was not run against a GitHub of the tests' own)\n");
     testDeviceKey();

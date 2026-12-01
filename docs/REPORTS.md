@@ -73,6 +73,17 @@ the worker, which has the private key (the inbox's secret `LOG_PRIVATE_KEY`), ca
   refused, with what to do instead (one app's log, or Save All Logs and Share). An "all" report names the apps whose
   logs it holds; one without any is refused too.
 
+## The worker's checks, asked first
+
+The worker answers nothing in the inbox, so what it would refuse a report for is asked before Send is offered
+(`shell/ReportLogCheck.cpp`, as its `worker/logcheck.py` asks it, and held against it on real logs by the tests): every
+log of Megler's in a report (`megler.log`, `megler.prev*.log`) must begin with a timed line, have a time on three lines in
+ten and five at the least, times that go back only over midnight or a suspension, and Megler's header among its first 20
+lines. An older run's log that fails is left out; a main log that fails means no report ("The log is not whole"). The
+main log's header, not the running Megler, says report.json's Megler version and processor and Windows' family and
+version: an app's log may be of a Megler before this one. Its `phone:` line must be this device's, and an app's log must
+open the app. A log cut to fit is looked at again.
+
 ## Scrubbing
 
 Every file and the comment go through the inbox's rules (`shared/scrub-rules.json`, copied to
@@ -178,7 +189,13 @@ built from (core/tests/mg_report_windows.cpp) and runs it against `tools/report-
   a part tried again within the run; parts past the 15 minutes and an issue deleted by the inbox (made afresh under a
   new report_id); Windows Hello's case waiting for Send Again; a token refused; an answer slower than the timeout; a
   second between posts;
+- the worker's log checks asked first: made-up logs it refuses and takes, and real logs (`--check-log FILE`) whose
+  verdicts and headers the worker's own `worker/logcheck.py` must give alike (33 of 33 logs of release 758's users);
 - the build's configuration: `ReportBuild.h` with a made-up token, which is not in it as text, read back.
+
+`app/Megler/reports/` holds Megler's copies of the inbox's `shared/`: `protocol-v1.md`, `scrub-rules.json`,
+`scrub-cases.json` and the fixtures the tests use (`fixtures/`, kept byte for byte by `.gitattributes`: their keys are
+TEST-ONLY and public). When the inbox's change, copy them again.
 
 Not tested on a PC: the screens themselves, Windows Hello's dialog and its attestation (no Windows Hello here), the
 system id inside a package.

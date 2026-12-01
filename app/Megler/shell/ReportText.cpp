@@ -106,6 +106,11 @@ const Text table[] = {
     {"log.noApp", "No log of {app} was found: open the app once, then report how it works.",
      "Журнал {app} не найден: откройте приложение хотя бы раз, потом сообщите, как оно работает."},
     {"log.noAll", "No logs were found.", "Журналы не найдены."},
+    {"log.notWhole",
+     "The log is not whole, and the project could not tell it is Megler's (its beginning, or its times, are not there): open "
+     "the app again, then report.",
+     "Журнал неполный, и проект не сможет убедиться, что он от Megler (нет его начала или времени строк): откройте "
+     "приложение ещё раз, потом отправьте отчёт."},
     {"log.noApps", "No app's log is among them: open an app once, then send all logs, or report one app from its page.",
      "Среди них нет журнала ни одного приложения: откройте приложение хотя бы раз, потом отправьте все журналы или сообщите "
      "о приложении с его страницы."},

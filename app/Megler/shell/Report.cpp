@@ -9,6 +9,7 @@
 #include "shell/LogMirror.h"
 #include "shell/Platform.h"
 #include "shell/ReportConfig.h"
+#include "shell/ReportLogCheck.h"
 #include "shell/ReportScrub.h"
 #include "shell/ReportText.h"
 #include "shell/Settings.h"
@@ -157,6 +158,56 @@ std::vector<LogInput> allLogs(std::vector<std::string>& packages, std::vector<st
     packages.erase(std::remove_if(packages.begin(), packages.end(), [](const std::string& p) { return !packageName(p); }), packages.end());
     if (packages.size() > v1::maxAllPackages) packages.resize(v1::maxAllPackages);
     return logs;
+}
+
+/// The scrubbed logs looked at as the inbox's worker will (shell/ReportLogCheck.h), which answers nothing: one of Megler's
+/// that it would refuse the report for is left out, a run before this one's as a rule, and report.json says of Megler and
+/// Windows what the main log's own header does -- an app's log may be of an older Megler than this one. Empty, or why there
+/// is no report, for the user.
+std::string checkLogs(Draft& d) {
+    const bool app = d.subject.kind == Kind::app;
+    const auto notWhole = [&](const std::string& name, const std::string& why) {
+        shellLog::write("reports: " + name + " would not be taken: " + why);
+        return t("log.notWhole");
+    };
+    for (size_t i = 0; i < d.files.size();) {
+        std::string text;
+        const ScrubbedFile& f = d.files[i];
+        const std::string problem = !isMeglerLog(f.name) ? std::string() : !files::read(f.path, text) ? "it could not be read back" : meglerLogProblem(text);
+        if (problem.empty()) {
+            i++;
+            continue;
+        }
+        if (app && f.name == "megler.log") return notWhole(f.name, problem);
+        shellLog::write("reports: " + f.name + " left out: " + problem);
+        files::remove(f.path);
+        d.files.erase(d.files.begin() + ptrdiff_t(i));
+    }
+    // The main log, as the worker picks it: the app's, or Megler's own, or else the first package's by its name.
+    const ScrubbedFile* main = nullptr;
+    for (const ScrubbedFile& f : d.files) {
+        const bool named = f.name == "megler.log" || (f.name.size() > 11 && f.name.compare(f.name.size() - 11, 11, "/megler.log") == 0);
+        if (!named) continue;
+        if (f.name == (app ? "megler.log" : "Megler/megler.log")) {
+            main = &f;
+            break;
+        }
+        if (!main || f.name < main->name) main = &f;
+    }
+    if (!main) return app ? t("log.noApp", {{"app", d.subject.label}}) : t("log.noAll");
+    std::string text;
+    if (!files::read(main->path, text)) return notWhole(main->name, "it could not be read back");
+    const LogHeader header = logHeader(text);
+    d.facts.meglerVersion = header.version;
+    d.facts.meglerArch = header.arch;
+    const size_t dot = header.version.rfind('.');
+    d.facts.meglerBuild = dot == std::string::npos ? header.version : header.version.substr(dot + 1);
+    d.facts.family = header.family;
+    d.facts.osVersion = header.osVersion;
+    if (!logHasDevice(text, d.facts.manufacturer, d.facts.model, int64_t(d.facts.ramBytes >> 20)))
+        return notWhole(main->name, "it does not name this device");
+    if (app && !logOpensApp(text, d.subject.package)) return t("log.noApp", {{"app", d.subject.label}});
+    return std::string();
 }
 
 Endpoint endpoint() {
@@ -420,11 +471,16 @@ std::shared_ptr<Preparation> prepare(Subject subject) {
                 std::string why;
                 if (!key.bits()) {
                     error = t("send.notSetUp");
+                } else if (!(error = checkLogs(d)).empty()) {
+                    // (Said already.)
                 } else if (!fit(d.files, key, d.folder + L"\\payload.zip", d.subject.kind == Kind::app, d.fitted, why)) {
                     // (All logs that do not fit are refused, with what to do instead; one app's are cut to fit.)
                     error = d.fitted.tooBig ? t("log.tooBig", {{"size", formattedByteCount(d.fitted.blobBytes)},
                                                                {"limit", formattedByteCount(maxBlobBytes())}})
                                             : t("log.failed", {{"why", why}});
+                } else if (d.fitted.trimmed) {
+                    // (What was cut to fit looked at again: its times may go back over the cut.)
+                    error = checkLogs(d);
                 }
             }
         } catch (const winrt::hresult_error& e) {

@@ -173,6 +173,36 @@ def check_end_to_end(check_dir, inbox):
         check(ok, "%s: the worker says \"%s\" (%s wanted)" % (name, first[:160], want))
 
 
+def check_log_verdicts(check_dir, inbox):
+    """Megler's verdicts on real logs (shell/ReportLogCheck.cpp) against the worker's own (worker/logcheck.py): the same
+    logs taken and refused, the same header read."""
+    path = os.path.join(check_dir, "log-checks.txt")
+    if not os.path.exists(path):
+        return
+    sys.path.insert(0, inbox)
+    from worker import archive, logcheck  # megler-reports/inbox's worker
+    agree = 0
+    total = 0
+    with open(path, encoding="utf-8") as f:
+        rows = [line.rstrip("\n").split("\t") for line in f if line.strip()]
+    for log, problem, header in rows:
+        with open(log, "rb") as f:
+            text, _ = archive.text_of(f.read())
+        try:
+            logcheck.check_timestamps(os.path.basename(log), text)
+            h = logcheck.header_of(os.path.basename(log), text)
+            worker_ok, worker_header = True, " ".join((h.version, h.arch, h.family, h.os_version))
+        except Exception as e:  # the worker's Reject
+            worker_ok, worker_header = False, str(e)
+        total += 1
+        same = worker_ok == (problem == "") and (not worker_ok or worker_header == header)
+        if same:
+            agree += 1
+        else:
+            print("    %s: Megler says %r (%s), the worker %s" % (log, problem, header, worker_header))
+    check(agree == total, "Megler's log checks agree with the worker's on %d of %d real logs" % (agree, total))
+
+
 def check_worker(check_dir, inbox):
     sys.path.insert(0, inbox)
     from worker import scrub  # the inbox's own scrubber (megler-reports/inbox, worker/scrub.py)
@@ -221,6 +251,7 @@ def main():
         if os.path.exists(issue):
             check_with_worker_code(issue, args.fixtures, args.worker)
         check_end_to_end(args.check_dir, args.worker)
+        check_log_verdicts(args.check_dir, args.worker)
         check_worker(args.check_dir, args.worker)
     print("report-check: %d checks, %d failed" % (CHECKS, FAILED))
     return 1 if FAILED else 0
