@@ -617,5 +617,31 @@
   "settings.thanks.testers.names": "{names}, and everyone who sends logs",
   "settings.files.title": "Files",
   "settings.files.app": "apps: the app's private files · megler.log: the log",
-  "settings.files": "apks: the library · apps: each app's files and saves · megler.log, megler-probe.log, megler-selftest.log: the logs"
+  "settings.files": "apks: the library · apps: each app's files and saves · megler.log, megler-probe.log, megler-selftest.log: the logs",
+  "app.startFailed": "Megler could not start: {why}\n\nIts log, megler.log in Megler's LocalState folder, says more.",
+  "log.files": "LocalState\\megler.log · the run before: megler.prev.log",
+  "log.saveAll": "Save All Logs",
+  "log.saveAll.detail": "Megler's logs and every app's in one ZIP file, for a problem report.",
+  "log.share": "Share",
+  "log.follow.name": "Follow the log",
+  "log.hold": "Hold",
+  "log.follow": "Follow",
+  "log.where.pictures": "Pictures\\Megler\\logs",
+  "log.saved": {
+    "one": "Saved in {where}: {name}, {size}, {n} file.",
+    "other": "Saved in {where}: {name}, {size}, {n} files."
+  },
+  "log.saved.phone": "The phone's file manager finds it there, and a PC over USB in the phone's Pictures.",
+  "log.saved.pc": "That is this PC's Pictures folder.",
+  "log.share.failed.title": "Couldn't Share",
+  "log.share.failed": "Windows did not open Share: {why}",
+  "logs.step.looking": "Looking for the logs…",
+  "logs.step.saving": "Saving the logs: {index} of {count} files…",
+  "logs.step.copying": "Copying the ZIP to Pictures\\Megler\\logs…",
+  "logs.notSaved": "The logs were not saved: {why}.",
+  "logs.notSaved.failed": "The logs were not saved: something failed on the way (the log says what).",
+  "logs.notSaved.noThread": "The logs were not saved: no thread could be started for it.",
+  "logs.note.xbox": "An Xbox gives apps no Pictures folder: the ZIP is in Megler's LocalState\\logs, which the console's Device Portal shows (File explorer, LocalAppData).",
+  "logs.note.appPackage": "This app's own package may not write to the Pictures folder, so the ZIP is in its LocalState\\logs: Share sends it. Megler's own Log screen saves all logs to Pictures\\Megler\\logs.",
+  "logs.note.notCopied": "The ZIP could not be copied to Pictures\\Megler\\logs ({why}), so it is in LocalState\\logs: Share sends it."
 }

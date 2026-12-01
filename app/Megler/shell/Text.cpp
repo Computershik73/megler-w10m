@@ -2,7 +2,6 @@
 
 #include "shell/Text.h"
 
-#include "shell/Settings.h"
 #include "shell/Strings.h"
 
 #include <winrt/Windows.System.UserProfile.h>
@@ -55,6 +54,7 @@ std::vector<std::string> subtags(std::string_view tag) {
 }
 
 std::string gLanguage;
+std::string gSetting; // Settings' choice, as choose() was told it
 std::mutex gLanguageMutex;
 thread_local int tEnglish = 0;
 
@@ -131,8 +131,14 @@ std::vector<std::string> windowsLanguages() {
 
 const std::string& language() {
     std::lock_guard<std::mutex> lock(gLanguageMutex);
-    if (gLanguage.empty()) gLanguage = pick(settings::get(settings::uiLanguage, ""), windowsLanguages());
+    if (gLanguage.empty()) gLanguage = pick(gSetting, windowsLanguages());
     return gLanguage;
+}
+
+void choose(const std::string& setting) {
+    std::lock_guard<std::mutex> lock(gLanguageMutex);
+    gSetting = setting;
+    gLanguage.clear();
 }
 
 void setLanguage(const std::string& tag) {

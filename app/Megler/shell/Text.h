@@ -2,9 +2,11 @@
 // each language in app/Megler/strings/<tag>.json, compiled in (tools/strings-gen.py). English is the source and the
 // fallback of a key a language lacks; a key no language has shows as itself, a mistake that is seen.
 //
-// The language: Settings' choice (settings::uiLanguage) where it names one Megler has, else the first of Windows' preferred
-// languages (GlobalizationPreferences.Languages) that Megler has, else English. Chosen once a process: a change in Settings
-// counts from Megler's next start.
+// The language: Settings' choice (settings::uiLanguage, told by App.cpp through choose() once the settings are read) where it
+// names one Megler has, else the first of Windows' preferred languages (GlobalizationPreferences.Languages) that Megler has,
+// else English. Chosen once a process: a change in Settings counts from Megler's next start. Plain C++ and WinRT's
+// GlobalizationPreferences, nothing else of the shell's: any of the shell's files a test program builds can say its texts
+// through it.
 //
 // Not through here: the log, which stays English (it is read by the project and the report worker), Android apps' own
 // texts, and the report texts the protocol fixes (report.json, the public header: docs/REPORTS.md).
@@ -25,8 +27,11 @@ const std::vector<std::string>& languages();
 /// A language's name in itself ("Русский"), as its file has it (language.name).
 std::string nativeName(const std::string& tag);
 
-/// The language of this process's texts (one of languages()). Chosen at its first use.
+/// The language of this process's texts (one of languages()): Settings' choice as choose() was told it, else Windows'.
 const std::string& language();
+/// Settings' choice (settings::uiLanguage: a tag, "" or "system" for Windows'), told once the settings are read (App.cpp):
+/// the language is chosen again with it. A text asked for before goes by Windows' languages alone.
+void choose(const std::string& setting);
 /// For the tests: the language set; "" chooses it again.
 void setLanguage(const std::string& tag);
 
