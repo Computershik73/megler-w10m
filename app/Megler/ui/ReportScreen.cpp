@@ -3,6 +3,7 @@
 #include "ui/ReportScreen.h"
 
 #include "shell/Files.h"
+#include "shell/Platform.h"
 #include "shell/ReportText.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
@@ -263,6 +264,14 @@ private:
         rows.push_back(listItem(t("facts.class") + ": " + tier, reports::tierDescription(tier, reportText::russian())));
         rows.push_back(labeledContent(t("facts.windows"), reports::osName(f) + " " + f.osVersion + " (" + f.osArch + ")"));
         rows.push_back(labeledContent(t("facts.megler"), f.meglerVersion + " (" + f.meglerArch + ")"));
+        // An app's log is of its last run, which may have been on an older Megler: the report says that version (the worker
+        // holds the log to it), and the table counts it there. Said here, with how to send one of this Megler's.
+        if (subject_.kind == report::Kind::app && !f.meglerVersion.empty() && f.meglerVersion != platform::packageVersion()) {
+            auto older = wrapped(t("log.olderMegler", {{"old", f.meglerVersion}, {"now", platform::packageVersion()}, {"app", subject_.label}}),
+                                 font::bodySmall, p.onSurfaceVariant);
+            older.Margin(ThicknessHelper::FromLengths(16, 0, 24, 8));
+            rows.push_back(older);
+        }
         if (subject_.kind == report::Kind::app) {
             rows.push_back(labeledContent(t("facts.app"), subject_.label + " (" + subject_.package + ")"));
             std::string version = subject_.versionName.empty() ? std::string("—") : subject_.versionName;

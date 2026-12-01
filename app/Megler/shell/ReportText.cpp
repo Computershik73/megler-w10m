@@ -105,6 +105,11 @@ const Text table[] = {
     {"log.trimmed", "The oldest lines were left out to fit a report.", "Самые старые строки не вошли, чтобы отчёт уместился."},
     {"log.noApp", "No log of {app} was found: open the app once, then report how it works.",
      "Журнал {app} не найден: откройте приложение хотя бы раз, потом сообщите, как оно работает."},
+    {"log.olderMegler",
+     "The log is of {app}'s last run, on Megler {old}, so the report counts for {old}. To report how it works on Megler {now}, "
+     "open {app} once, then report.",
+     "Журнал — от последнего запуска {app}, на Megler {old}, поэтому отчёт засчитается для {old}. Чтобы сообщить, как оно "
+     "работает на Megler {now}, откройте {app} хотя бы раз, потом отправьте отчёт."},
     {"log.noAll", "No logs were found.", "Журналы не найдены."},
     {"log.notWhole",
      "The log is not whole, and the project could not tell it is Megler's (its beginning, or its times, are not there): open "
