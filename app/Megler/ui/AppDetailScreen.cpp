@@ -399,7 +399,7 @@ private:
         // An APK that was the installed app's, which went (uninstalled elsewhere than here), is nowhere now.
         // (Gone from the library, deleted to make room, an installed app is still made again from its copy in the shared folder.)
         const bool apkThere = files::exists(entry.path) || (installed && appPackage::hasKeptCopy(package));
-        auto buttons = hstack(8);
+        auto buttons = flow(8);
         auto install = primaryButton(installed ? (s.outdated ? t("app.update") : t("app.installAgain")) : t("install.button"), installed ? glyphs::refresh : glyphs::download,
                                      [this, id] { separateApps::install(shell_, id); });
         install.IsEnabled(r.ready() && apkThere && !s.queued);
@@ -414,7 +414,7 @@ private:
         add(column, text(state, font::bodyMedium, weightNormal(), s.outdated ? p.orange : p.onSurfaceVariant));
         // How it works here, told to the Megler project with its log (ui/ReportScreen.h): once it is installed, and has run.
         if (installed && report::available() && !package.empty()) {
-            auto reportRow = hstack(0);
+            auto reportRow = flow(0);
             reportRow.Margin(ThicknessHelper::FromLengths(-12, -8, 0, 0));
             report::Subject subject;
             subject.package = package;
@@ -440,7 +440,7 @@ private:
         // Android's App info: its permissions (ui/PermissionsScreen.cpp), Clear cache and Clear storage -- the core clears the
         // app's cache or data when it next starts (megler_ask_clear_cache, megler_ask_clear_data). A row of their own: with
         // Uninstall they are wider than a phone.
-        auto manage = hstack(0);
+        auto manage = flow(0);
         manage.Margin(ThicknessHelper::FromLengths(-12, -4, 0, 0));
         if (!package.empty()) {
             add(manage, textButton(t("app.permissions"), [this, package, title] { shell_.push(makePermissionsScreen(shell_, package, title)); }));
@@ -459,7 +459,7 @@ private:
         if (manage.Children().Size()) add(column, manage);
         if (!package.empty()) {
             // The app's data from a ZIP file (installDataZip): a game's OBB, or its files in Android/data.
-            auto data = hstack(0);
+            auto data = flow(0);
             data.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
             add(data, textButton(t("app.dataZip"), [this, package, title] {
                 shell_.confirm(t("app.dataZip.title", {{"app", title}}), t("app.dataZip.message", {{"package", package}}), t("app.pickZip"), false,
@@ -468,7 +468,7 @@ private:
             // A ZIP as it is into /sdcard: data a game looks for outside its own folders (gameloft/games/<code>/main/...).
             add(column, data);
             // A ZIP into a folder of /sdcard (data a game looks for outside its own folders), and that folder taken away again.
-            auto sdcard = hstack(0);
+            auto sdcard = flow(0);
             sdcard.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
             add(sdcard, textButton(t("app.sdcardZip"), [this, package, title] {
                 AppShell::DialogSpec spec;
@@ -499,7 +499,7 @@ private:
                 add(column, storage);
             }
         }
-        auto more = hstack(0);
+        auto more = flow(0);
         more.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
         if (installed) {
             add(more, textButton(t("uninstall.button"), [this, package, title] {
@@ -507,7 +507,7 @@ private:
                                [this, package] { separateApps::uninstall(shell_, package); });
             }, p.error));
         }
-        auto trust = hstack(0);
+        auto trust = flow(0);
         trust.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
         // The package made, when the deployment engine did not install it: Windows's own installer, as a file manager opens a
         // package, and its certificate, which Windows has to trust (shell/AppPackage.h, untrustedCertificate). (Not on an Xbox,

@@ -437,7 +437,7 @@ UIElement reportsSettingsSection(AppShell& shell, std::function<void()> rebuild)
         const std::string queue = report::queueText();
         rows.push_back(listItem(queue.empty() ? t("queue.none") : queue, "", glyphs::send));
         if (report::waiting()) {
-            auto actions = hstack(0);
+            auto actions = flow(0);
             actions.Margin(ThicknessHelper::FromLengths(4, -8, 0, 0));
             if (report::needsUser()) {
                 add(actions, textButton(t("queue.sendAgain"), [shellPtr, rebuild] {

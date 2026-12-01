@@ -385,7 +385,13 @@ void AppShell::buildTabBar() {
         auto t = text(tabs[i].first, font::labelMedium, weightMedium());
         t.HorizontalAlignment(HorizontalAlignment::Center);
         t.TextWrapping(TextWrapping::NoWrap);
-        add(content, t);
+        // A longer language's word ("Einstellungen", "Configurações") made smaller to fit a phone's quarter of the width,
+        // never larger.
+        Viewbox fit;
+        fit.StretchDirection(StretchDirection::DownOnly);
+        fit.Margin(ThicknessHelper::FromLengths(2, 0, 2, 0));
+        fit.Child(t);
+        add(content, fit);
         auto b = button(content, [this, i] { selectTab(i); }, ButtonKind::plain, tabs[i].first);
         b.VerticalAlignment(VerticalAlignment::Stretch);
         b.Padding(ThicknessHelper::FromLengths(0, 12, 0, 16));
@@ -873,7 +879,16 @@ void AppShell::dialog(DialogSpec spec, std::function<void(int, std::string)> don
     }
     // Three buttons side by side are wider than a phone's window lets the sheet be, and the row would cut its last one off,
     // the confirming one: there they stand one under the other, as Material stacks them, in the same order.
-    const bool stacked = spec.buttons.size() >= 3 && root_.ActualWidth() < 420;
+    // So too two buttons whose words are longer than the sheet is wide, as a longer language's may be (shell/Text.h): their
+    // width reckoned at 9 DIPs a character of label large and 24 of a text button's padding, against the sheet's inside.
+    double wanted = 0;
+    for (const std::string& b : spec.buttons) {
+        size_t letters = 0;
+        for (const char c : b) letters += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+        wanted += letters * 9.0 + 24 + 8;
+    }
+    const double room = std::min(root_.ActualWidth() - 48, 560.0) - 36;
+    const bool stacked = (spec.buttons.size() >= 3 && root_.ActualWidth() < 420) || (root_.ActualWidth() > 0 && wanted > room);
     auto actions = stacked ? vstack(0) : hstack(8);
     actions.HorizontalAlignment(HorizontalAlignment::Right);
     actions.Margin(ThicknessHelper::FromLengths(24, 24, 12, -8));

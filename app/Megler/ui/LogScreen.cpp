@@ -65,7 +65,7 @@ public:
         auto top = vstack(8);
         top.Margin(ThicknessHelper::FromLengths(16, 6, 16, 8));
         add(top, text(t("log.files"), font::caption, weightNormal(), p.secondaryLabel));
-        auto buttons = hstack(8);
+        auto buttons = flow(8);
         saveButton_ = tonalButton(t("log.saveAll"), glyphs::download, [this] { save(); });
         add(buttons, saveButton_);
         shareButton_ = textButton(t("log.share"), [this] { share(); });
