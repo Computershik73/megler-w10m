@@ -43,11 +43,14 @@
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Platform.h"
+#include "shell/Report.h"
+#include "shell/ReportText.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
+#include "ui/ReportScreen.h"
 
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Globalization.h>
@@ -938,6 +941,12 @@ private:
         }, p.fill);
         save.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
         add(column, save);
+        // An app that ended with a fault: its log to the Megler project, from a report's form (ui/ReportScreen.h), which
+        // shows what goes and sends nothing until its Send.
+        endReport_ = primaryButton(reportText::t("crash.send"), glyphs::send, [this] { reportTheEnd(); }, p.fill);
+        endReport_.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
+        setVisible(endReport_, false);
+        add(column, endReport_);
         auto box = card(column, 18, 20);
         box.HorizontalAlignment(HorizontalAlignment::Center);
         box.VerticalAlignment(VerticalAlignment::Center);
@@ -965,6 +974,8 @@ private:
         else
             heading = title_ + " has ended";
         endTitle_.Text(hs(heading));
+        // (A fault's end, or a start that failed: not a stop the user asked for, nor a restart.)
+        setVisible(endReport_, report::available() && !snap.stopRequested && !snap.restart && (neverStarted || !snap.reason.empty()));
         // ("stopped" is all there is to say about a stop the user asked for.)
         const bool showReason = !snap.reason.empty() && !(snap.stopRequested && snap.reason.size() < 16);
         setVisible(endReasonHost_, showReason);
@@ -988,6 +999,26 @@ private:
             setVisible(endPrimary_, true);
         }
         setVisible(endOverlay_, true);
+    }
+
+    /// The end's Send the Log: the report's form for this app, the fault's reason given to it, over the library.
+    void reportTheEnd() {
+        report::Subject subject;
+        subject.label = title_;
+        if (const auto entry = Library::instance().find(id_)) {
+            subject.package = entry->report.package;
+            subject.versionName = entry->report.versionName;
+            subject.versionCode = entry->report.versionCode;
+        }
+        if (subject.package.empty() && appPackage::isSingleApp()) subject.package = appPackage::single().package;
+        subject.crash = endReason_ ? narrow(std::wstring(endReason_.Text())) : std::string();
+        if (subject.crash.empty()) subject.crash = "-";
+        shellLog::write("player: Send the Log for " + subject.package);
+        // (Over the Log screen, as Show the Log goes there: it says where the report stands once it is sent.)
+        AppShell& shell = shell_;
+        shell.pop();
+        shell.selectTab(2);
+        shell.push(makeReportScreen(shell, subject));
     }
 
     // MARK: The keyboard
@@ -1740,6 +1771,7 @@ private:
     TextBlock endNote_{nullptr};
     Button endPrimary_{nullptr};
     Button endSecondary_{nullptr};
+    Button endReport_{nullptr};
     winrt::event_token keyToken_{};
 
     bool started_ = false;

@@ -3,14 +3,18 @@
 // same lines are in LocalState\megler.log, the run before in megler.prev.log.
 // Above them, Save All Logs: every package's logs, Megler's and each app's
 // own package's, in one ZIP for a problem report (shell/LogArchive.h), with
-// where it went and Share, which sends it from the phone itself.
+// where it went and Share, which sends it from the phone itself; and Send All Logs, the same logs scrubbed and sent to the
+// Megler project from a report's form (ui/ReportScreen.h), with where the reports sent stand.
 #include "pch.h"
 
 #include "shell/LogArchive.h"
 #include "shell/Platform.h"
+#include "shell/Report.h"
+#include "shell/ReportText.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "ui/AppShell.h"
+#include "ui/ReportScreen.h"
 #include "ui/Theme.h"
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
@@ -65,6 +69,32 @@ public:
         setVisible(shareButton_, false);
         add(buttons, shareButton_);
         add(top, buttons);
+        // Every log to the Megler project, from a report's form (ui/ReportScreen.h): what Save All Logs gathers, scrubbed.
+        sendAllButton_ = textButton(reportText::t("log.sendAll"), [this] {
+            report::Subject subject;
+            subject.kind = report::Kind::all;
+            subject.label = reportText::t("all.label");
+            shell_.push(makeReportScreen(shell_, subject));
+        });
+        sendAllButton_.Margin(ThicknessHelper::FromLengths(-12, -8, 0, 0));
+        add(top, sendAllButton_);
+        queueText_ = text("", font::bodySmall, weightNormal(), p.onSurfaceVariant);
+        queueText_.TextWrapping(TextWrapping::Wrap);
+        add(top, queueText_);
+        // A report that must go again under a new report_id, which Windows Hello signs: only with the user there.
+        sendAgainButton_ = textButton(reportText::t("queue.sendAgain"), [this] {
+            sendAgainButton_.IsEnabled(false);
+            auto said = std::make_shared<std::string>();
+            const std::weak_ptr<Page> weak = shared_from_this();
+            shell_.runInBackground([said] { report::sendAgain(*said); }, [this, weak, said] {
+                if (!weak.lock()) return;
+                sendAgainButton_.IsEnabled(true);
+                if (!said->empty()) shell_.alert(reportText::t("send.failedTitle"), *said);
+            });
+        });
+        sendAgainButton_.Margin(ThicknessHelper::FromLengths(-12, -8, 0, 0));
+        setVisible(sendAgainButton_, false);
+        add(top, sendAgainButton_);
         saveText_ = text("Megler's logs and every app's in one ZIP file, for a problem report.", font::bodySmall, weightNormal(),
                          p.onSurfaceVariant);
         saveText_.TextWrapping(TextWrapping::Wrap);
@@ -103,6 +133,7 @@ public:
         cursor_ = shellLog::take(cursor_, fresh);
         lines_->append(fresh);
         showSaving();
+        showReports();
     }
 
 private:
@@ -142,6 +173,20 @@ private:
                 said += " That is this PC's Pictures folder.";
             setSaveText(said, false);
         }
+    }
+
+    /// Send All Logs where reports are on, and where the reports sent from here stand (shell/Report.h), looked at every
+    /// two seconds and whenever the queue changes.
+    void showReports() {
+        const bool on = report::available();
+        setVisible(sendAllButton_, on);
+        const unsigned generation = report::queueGeneration();
+        if (generation == reportsGeneration_ && ++reportTicks_ % 8 != 0) return;
+        reportsGeneration_ = generation;
+        const std::string said = on ? report::queueText() : std::string();
+        if (narrow(std::wstring(queueText_.Text())) != said) queueText_.Text(hs(said));
+        setVisible(queueText_, !said.empty());
+        setVisible(sendAgainButton_, on && report::needsUser());
     }
 
     void setSaveText(const std::string& said, bool error) {
@@ -186,6 +231,10 @@ private:
     TextBlock followGlyph_{nullptr};
     Button saveButton_{nullptr};
     Button shareButton_{nullptr};
+    Button sendAllButton_{nullptr};
+    Button sendAgainButton_{nullptr};
+    TextBlock queueText_{nullptr};
+    unsigned reportsGeneration_ = 0, reportTicks_ = 0;
     TextBlock saveText_{nullptr};
     ProgressBar saveBar_{nullptr};
     unsigned shownGeneration_ = 0;

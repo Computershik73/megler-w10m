@@ -28,6 +28,7 @@
 #include "ui/AppShell.h"
 #include "ui/GooglePlay.h"
 #include "ui/Ota.h"
+#include "ui/ReportScreen.h"
 #include "ui/SeparateApps.h"
 #include "ui/SharedFolders.h"
 #include "ui/Theme.h"
@@ -1063,6 +1064,8 @@ private:
         if (!forApp()) add(column, themeSection());
         if (!forApp()) add(column, screenSaverSection());
         if (!forApp() && !appPackage::isSingleApp()) add(column, updatesSection());
+        // Compatibility reports (ui/ReportScreen.h): on or off, the Windows Hello key, the queue.
+        if (!forApp() && !appPackage::isSingleApp()) add(column, reportsSettingsSection(shell_, [this] { rebuild(); }));
         storageNow_ = nullptr;
         if (showsAppsStorage()) add(column, appsStorageSection());
 

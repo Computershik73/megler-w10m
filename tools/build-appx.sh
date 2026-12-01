@@ -101,7 +101,8 @@
 # The output: app/Megler/AppPackages/Megler_<version>_<ARCH>.appx (_RT_ARM
 # with --rt), the certificate to trust (Megler.cer) beside it, the staged
 # folder under build/appx-<arch>/stage (build/appx-arm for --rt too: the
-# same objects), and the linker map kept as build/maps/Megler_<version>.map.
+# same objects), and the linker map kept as build/maps/Megler_<version>_<ARCH>.map
+# (one for each package of a version, named as the package is).
 #
 # Why a script and not MSBuild (podium-w10m's and gecko-w10m's tools/build-appx.sh
 # learned it first): MSBuild's appx signing fails here with APPX0107, so the
@@ -432,6 +433,12 @@ if [ "$(cat "$AUTO_CONFIG/AutoConfig.h" 2>/dev/null)" != "$AUTO_HEADER" ]; then
   echo "$AUTO_HEADER" > "$AUTO_CONFIG/AutoConfig.h"
   rm -f "$OBJ/shell/AutoRun.obj"
 fi
+# The compatibility reports' public key and the bot's token, in a header of this build's own (tools/report-config.py, read
+# by shell/ReportConfig.cpp; docs/REPORTS.md): MEGLER_REPORT_KEY=test|project, MEGLER_REPORT_TOKEN or build/report-token.txt.
+# Never in the repository; a change recompiles the one file that reads it.
+REPORT_BEFORE="$(cat "$AUTO_CONFIG/ReportBuild.h" 2> /dev/null || true)"
+python "$(w "$ROOT/tools/report-config.py")" "$(w "$AUTO_CONFIG/ReportBuild.h")" || exit 1
+[ "$(cat "$AUTO_CONFIG/ReportBuild.h")" != "$REPORT_BEFORE" ] && rm -f "$OBJ/shell/ReportConfig.obj"
 SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" "/I$(w "$AUTO_CONFIG")"
              "/Fp$(w "$OBJ/shell/pch.pch")")
 # (Desktop: the shell loads the core's ELF before it calls it, shell/Platform.cpp. Xbox: it installs through the console's
@@ -627,12 +634,20 @@ if [ "$RT" = 1 ]; then
     { echo "--rt: the manifest made is not well-formed XML" >&2; exit 1; }
 fi
 echo "=== stage: version $VERSION ($PKGARCH$([ "$RT" = 1 ] && echo ", Windows.Desktop from 10.0.15035.0")) ==="
-# The map of this very build, to put names to addresses in a phone's log, and
-# what it was built as.
+# The package's name for its processor and Windows (docs/RELEASES.md): _ARM, _ARM64, _x64, _x86, _RT_ARM, _Xbox_x64.
+case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
+# (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
+[ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
+# (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
+[ "$RT" = 1 ] && ARCHNAME=RT_ARM
+# The map of this very build, to put names to addresses in a log, and what it was built as: one for each package of a
+# version, named as the package is (Megler_<version>_<ARCH>.map), for the compatibility reports' worker checks a
+# crash's offsets against the map of the package that sent the report (megler-reports/inbox's tools/make-map-index.py;
+# docs/REPORTS.md). (One Megler_<version>.map for them all kept the last processor's alone.)
 mkdir -p "$ROOT/build/maps"
-cp "$BUILD/link/Megler.map" "$ROOT/build/maps/Megler_$VERSION.map"
-echo "arch=$PKGARCH xbox=$XBOX auto=${AUTO_MODES:-none} java=$JAVA libcore=$LIBCORE$([ "$RT" = 1 ] && echo " rt=1")" > "$ROOT/build/maps/Megler_$VERSION.txt"
-echo "    map: build/maps/Megler_$VERSION.map"
+cp "$BUILD/link/Megler.map" "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.map"
+echo "arch=$PKGARCH xbox=$XBOX auto=${AUTO_MODES:-none} java=$JAVA libcore=$LIBCORE$([ "$RT" = 1 ] && echo " rt=1")" > "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.txt"
+echo "    map: build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 
 cp "$BUILD/link/Megler.exe" "$STAGE/"
 if [ "$DESKTOP" = 1 ]; then
@@ -1107,11 +1122,7 @@ echo "    appx-template: resources.pri for app packages, the name's tails $PRI_T
 echo "    staged $(find "$STAGE" -type f | wc -l) files, $(du -sk "$STAGE" | cut -f1) KB"
 
 if [ "$PACK" = 1 ]; then
-  case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
-  # (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
-  [ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
-  # (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
-  [ "$RT" = 1 ] && ARCHNAME=RT_ARM
+  # (ARCHNAME: the stage's, above.)
   PKG="$OUT/Megler_${VERSION}_${ARCHNAME}.appx"
   echo "=== pack ==="
   rm -f "$PKG"

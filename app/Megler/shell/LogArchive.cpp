@@ -30,14 +30,6 @@ std::mutex gMutex;
 State gState;
 StorageFile gFile{nullptr};
 
-/// A file of the ZIP: one read where it is (`path`), or a text made here.
-struct Item {
-    std::string name;   // in the ZIP: "<identity>/megler.log"
-    std::wstring path;  // empty for `text`
-    std::string text;
-    uint64_t size = 0;  // what is to be read of it
-};
-
 void setStep(const std::string& step) {
     std::lock_guard<std::mutex> lock(gMutex);
     gState.step = step;
@@ -390,6 +382,14 @@ void save() {
 }
 
 } // namespace
+
+std::vector<Item> items() {
+    shellLog::flush();
+    std::vector<Item> found = gather();
+    const std::string about = summary(found);
+    found.insert(found.begin(), Item{"summary.txt", {}, about, about.size()});
+    return found;
+}
 
 State state() {
     std::lock_guard<std::mutex> lock(gMutex);
