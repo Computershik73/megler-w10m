@@ -389,6 +389,21 @@ void testText() {
               en.rfind("No log of Telegram", 0) == 0,
           "a report text in each language, its name put in: " + en);
     check(t("no.such.key") == "no.such.key", "a key no language has shows as itself");
+    // In each language a text of its own and a plural's form with its count; English for a page's title in the log.
+    std::string each;
+    for (const std::string& tag : tags) {
+        setLanguage(tag);
+        const std::string tab = t("tab.library"), five = plural("settings.saver.minutes", 5), one = plural("settings.saver.minutes", 1);
+        setLanguage("en");
+        const std::string english = t("tab.library");
+        setLanguage(tag);
+        if (tab.empty() || (tag != "en" && tab == english) || five.find('5') == std::string::npos || one.empty() ||
+            five.find("settings.") != std::string::npos)
+            each += " " + tag;
+        InEnglish inEnglish;
+        if (t("tab.library") != english) each += " " + tag + "(InEnglish)";
+    }
+    check(each.empty(), "every language says its own Library and its 5 minutes, and InEnglish says English" + each);
     setLanguage("ru");
     check(t("language.name") == "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9", "the language's own name: " + t("language.name"));
     setLanguage("");
