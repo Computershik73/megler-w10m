@@ -524,6 +524,9 @@ typedef struct mg_fault {
     u32 code;              /* the OS's own number: an NTSTATUS, or a signal */
     mg_addr address;       /* for MG_FAULT_ACCESS: what was touched */
     bool write, exec;
+    /* No fetch and not said to be a write, by a host that cannot say a write (qemu-user: no fault status), at an address
+       that can be read: a write, where the page is one written and run by turns (mg_core.c). */
+    bool write_unknown;
     mg_addr *regs;         /* MG_REG_COUNT of them, writable; NULL where the host cannot say */
     u32 *cpsr;             /* the flags (CPSR, EFLAGS, PSTATE), writable */
 } mg_fault;

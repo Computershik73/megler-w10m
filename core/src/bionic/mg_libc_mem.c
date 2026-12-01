@@ -3339,6 +3339,19 @@ static bool rwx_on(void)
 
 static bool rwx_known(void) { return g_rwx > 0; }
 
+/* Whether `address` is on a page written and run by turns: a region asked writable and executable, or a library's page so. */
+bool mg_mmap_wx_page(mg_addr address)
+{
+    region *r;
+    bool wx;
+    u8 *page = (u8 *)MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE);
+    mg_lock_acquire(&g_region_lock);
+    r = region_of((const void *)address);
+    wx = r ? r->wx : wx_code_has(page);
+    mg_lock_release(&g_region_lock);
+    return wx;
+}
+
 static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
 {
     region *r;
