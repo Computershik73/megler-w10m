@@ -439,6 +439,14 @@ fi
 REPORT_BEFORE="$(cat "$AUTO_CONFIG/ReportBuild.h" 2> /dev/null || true)"
 python "$(w "$ROOT/tools/report-config.py")" "$(w "$AUTO_CONFIG/ReportBuild.h")" || exit 1
 [ "$(cat "$AUTO_CONFIG/ReportBuild.h")" != "$REPORT_BEFORE" ] && rm -f "$OBJ/shell/ReportConfig.obj"
+# Megler's own texts in every language it has (tools/strings-gen.py, from app/Megler/strings/*.json: docs/I18N.md), in a
+# header of this build's own that shell/Text.cpp alone includes: written only when a text changed, which compiles that one
+# file again.
+TEXT_BEFORE="$(stat -c %Y "$AUTO_CONFIG/TextData.h" 2> /dev/null || echo 0)"
+python "$(w "$ROOT/tools/strings-gen.py")" "$(w "$AUTO_CONFIG/TextData.h")" || exit 1
+[ "$(stat -c %Y "$AUTO_CONFIG/TextData.h")" != "$TEXT_BEFORE" ] && rm -f "$OBJ/shell/Text.obj"
+# (shell/ReportText.cpp, the report screens' table before it, is gone: an object of it left in the folder goes too.)
+rm -f "$OBJ/shell/ReportText.obj"
 SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" "/I$(w "$AUTO_CONFIG")"
              "/Fp$(w "$OBJ/shell/pch.pch")")
 # (Desktop: the shell loads the core's ELF before it calls it, shell/Platform.cpp. Xbox: it installs through the console's

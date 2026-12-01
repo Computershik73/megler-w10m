@@ -2,6 +2,8 @@
 
 #include "shell/ReportFacts.h"
 
+#include "shell/Text.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -111,14 +113,10 @@ std::string tierFor(const Facts& f) {
     return mb <= 1024 ? "T1" : mb <= 2048 ? "T2" : mb <= 3072 ? "T3" : "T4";
 }
 
-std::string tierDescription(const std::string& tier, bool russian) {
-    if (tier == "T1") return russian ? "1 ГБ, Snapdragon 200–400 (Lumia 435–830, 650)" : "1 GB, Snapdragon 200-400 (Lumia 435 to 830, 650)";
-    if (tier == "T2") return russian ? "2 ГБ, Snapdragon 800/801/617 (Lumia 930, Icon, 1520)" : "2 GB, Snapdragon 800/801/617 (Lumia 930, Icon, 1520)";
-    if (tier == "T3") return russian ? "3 ГБ, Snapdragon 808/810/617 (Lumia 950, 950 XL)" : "3 GB, Snapdragon 808/810/617 (Lumia 950, 950 XL)";
-    if (tier == "T4") return russian ? "4 ГБ, Snapdragon 820 (HP Elite x3, Idol 4S)" : "4 GB, Snapdragon 820 (HP Elite x3, Idol 4S)";
-    if (tier == "A64") return russian ? "Windows 10 Mobile для ARM64" : "Windows 10 Mobile's ARM64 build";
+std::string tierDescription(const std::string& tier) {
+    if (tier == "T1" || tier == "T2" || tier == "T3" || tier == "T4" || tier == "A64") return i18n::t("report.tier." + tier);
     if (tier == "xbox") return "Xbox";
-    return russian ? "компьютер (в таблице телефонов его нет)" : "a PC (the table is of phones)";
+    return i18n::t("report.tier.pc");
 }
 
 std::string cleanText(std::string_view text, size_t maxChars, bool lines) {

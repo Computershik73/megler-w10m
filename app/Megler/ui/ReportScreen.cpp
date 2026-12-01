@@ -261,7 +261,7 @@ private:
         const reports::Facts& f = d.facts;
         const std::string tier = reports::tierFor(f);
         rows.push_back(labeledContent(t("facts.device"), (f.manufacturer.empty() ? "" : f.manufacturer + " ") + f.model));
-        rows.push_back(listItem(t("facts.class") + ": " + tier, reports::tierDescription(tier, reportText::russian())));
+        rows.push_back(listItem(t("facts.class") + ": " + tier, reports::tierDescription(tier)));
         rows.push_back(labeledContent(t("facts.windows"), reports::osName(f) + " " + f.osVersion + " (" + f.osArch + ")"));
         rows.push_back(labeledContent(t("facts.megler"), f.meglerVersion + " (" + f.meglerArch + ")"));
         // An app's log is of its last run, which may have been on an older Megler: the report says that version (the worker
