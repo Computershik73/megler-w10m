@@ -3190,14 +3190,24 @@ static int g_mprotect(void *addr, size_t len, int prot)
     }
     if ((prot & G_PROT_WRITE) && (prot & G_PROT_EXEC)) {
         region *r;
-        bool kept, rwx = rwx_on();
+        bool kept, rwx = rwx_on(), libc_code;
+        /*
+         * The system's libc.so's own pages (tools/libc-so.py: stubs, nothing of them walked or patched), as Android's libc.so's
+         * are once an app asks so: run while they are written. An app hooks its functions inline -- AppGuard, Ark ReCode's
+         * protection, ___close and __openat -- and the stubs a page shares with the one hooked (__aeabi_memcpy with __openat on
+         * 32-bit ARM) run on, in the hook's own thread and in others, while the page is writable. By turns, each was a fault
+         * and a flip, and under qemu, whose faults do not say a write, the hook's write to a page flipped back to executable
+         * ended the process.
+         */
+        libc_code = rwx && mg_ld_is_system_libc(mg_ld_lib_of(p)) && mg_ld_lib_of(p + size - 1) == mg_ld_lib_of(p);
         mg_lock_acquire(&g_region_lock);
         r = region_of(p);
         if (r) r->wx = true;
         kept = r || wx_code_add(p, size);
-        /* (A library's pages, which an inline hook patches, are written and run by turns still: what the app writes into its
-           code is looked at as the page goes back to executable, for the traps it sets, wx_code_written.) */
-        rwx = rwx && r && !r->view;
+        /* (Another library's pages, which an inline hook patches, are written and run by turns still: what the app writes
+           into its code is looked at as the page goes back to executable, for the traps it sets, wx_code_written; and a page
+           of code a library unpacked is walked as it first runs, mg_ld_code_unpacked.) */
+        rwx = rwx && (r ? !r->view : libc_code);
         mg_lock_release(&g_region_lock);
         if (!kept) mg_note_once("mprotect: writable and executable at once, more library pages than are kept (%p); it stays as it is", addr);
         else if (rwx && mg_mem_protect(p, size, MG_PROT_RWX)) mg_icache_flush(p, size);
