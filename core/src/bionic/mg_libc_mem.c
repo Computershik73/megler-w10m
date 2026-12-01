@@ -3412,6 +3412,13 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
         return true;
     }
     if (exec) {
+        /*
+         * (A library's page of the code its init function unpacked, run without an mprotect back to executable: walked now,
+         * while it is still writable, as that mprotect would have had it. libAppGuard.so's stub, Ark ReCode's, asks for its
+         * code read-write-execute twice and never for read-execute; a library's page asked for so is writable here until it
+         * runs.)
+         */
+        if (!r) mg_ld_code_unpacked(page, MG_PAGE);
         if (!mg_mem_protect(page, MG_PAGE, MG_PROT_RX)) return false;
         mg_icache_flush(page, MG_PAGE);
         return true;
