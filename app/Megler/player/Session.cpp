@@ -35,6 +35,7 @@
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 #include "megler.h"
 
@@ -314,15 +315,13 @@ void forget() {
 }
 
 std::string unavailable() {
-    const char* const reopen = " Android libraries cannot be unloaded: close Megler and open it again to play.";
+    const std::string reopen = " " + i18n::t("session.reopen");
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        if (gSnapshot.state == State::starting || gSnapshot.state == State::running) return "An app is running.";
-        if (gSnapshot.state == State::exited) return std::string("An app has already run since Megler was opened.") + reopen;
+        if (gSnapshot.state == State::starting || gSnapshot.state == State::running) return i18n::t("session.running");
+        if (gSnapshot.state == State::exited) return i18n::t("session.alreadyRan") + reopen;
     }
-    if (checks::selfTestStarted())
-        return std::string("The self-test has run its own small app since Megler was opened, and one app is all a start of "
-                           "Megler can run.") + reopen;
+    if (checks::selfTestStarted()) return i18n::t("session.selfTest") + reopen;
     return std::string();
 }
 
@@ -551,8 +550,8 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
             if (!started) {
                 const char* error = megler_last_error();
                 gSnapshot.state = State::failed;
-                gSnapshot.reason = error && *error ? error : "The app could not be started.";
-                shellLog::write("session: megler_run failed: " + gSnapshot.reason);
+                gSnapshot.reason = error && *error ? error : i18n::t("session.notStarted");
+                shellLog::write("session: megler_run failed: " + (error && *error ? std::string(error) : std::string("the app could not be started")));
                 return;
             }
             // (on_exit may already have come: an app that ends at once.)

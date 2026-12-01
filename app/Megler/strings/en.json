@@ -959,5 +959,41 @@
   "permissions.ask.windowsToo": "Windows asks too, the first time.",
   "permissions.ask.deny": "Don't Allow",
   "permissions.gms.question": "Allow Google Play services to use this phone's location for its own features?",
-  "permissions.gms.question.detail": "Location accuracy, personal safety, place suggestions: Google Play services' own features follow where the phone is, in every app Windows lets have the location, apart from what the app itself asks for. One answer for every app: Megler's Settings (Google Services) and any app's App Permissions change it."
+  "permissions.gms.question.detail": "Location accuracy, personal safety, place suggestions: Google Play services' own features follow where the phone is, in every app Windows lets have the location, apart from what the app itself asks for. One answer for every app: Megler's Settings (Google Services) and any app's App Permissions change it.",
+  "player.logNotSaved": "Couldn't Save the Log",
+  "player.logSaved.title": "Log Saved",
+  "player.logSaved": {
+    "one": "{n} file in {where}.",
+    "other": "{n} files in {where}."
+  },
+  "player.closeMegler": "Close Megler",
+  "player.starting": "Starting {app}…",
+  "player.stopping": "Stopping {app}…",
+  "player.fps": {
+    "one": "{n} frame a second",
+    "other": "{n} frames a second"
+  },
+  "player.sound": "sound: {status}",
+  "player.alreadyRan": "An app has already run since Megler was opened. Close Megler and open it again to play.",
+  "player.resume": "Resume",
+  "player.quit": "Quit",
+  "player.menuHint": "Three quick taps in the top left corner open this menu. Back goes to the app.",
+  "player.done": "Done",
+  "player.showLog": "Show the Log",
+  "player.saveLog": "Save the Log to Documents",
+  "player.end.couldNotStart": "{app} couldn't start",
+  "player.end.restarts": "{app} starts again",
+  "player.end.quit": "You quit {app}",
+  "player.end.stopped": "{app} has stopped",
+  "player.end.ended": "{app} has ended",
+  "player.end.nothingStarted": "Nothing was started. The log has the details.",
+  "player.end.restart": "It ended its process to be started again, as apps do on Android, and comes back in a moment.",
+  "player.end.restartFailed": "It ended its process to be started again, and could not be: {why}. Close Megler and open it again to play.",
+  "player.end.status": "It exited with status {status}.",
+  "player.end.oneApp": "One app runs each time Megler is opened: close Megler and open it again to play.",
+  "session.reopen": "Android libraries cannot be unloaded: close Megler and open it again to play.",
+  "session.running": "An app is running.",
+  "session.alreadyRan": "An app has already run since Megler was opened.",
+  "session.selfTest": "The self-test has run its own small app since Megler was opened, and one app is all a start of Megler can run.",
+  "session.notStarted": "The app could not be started."
 }

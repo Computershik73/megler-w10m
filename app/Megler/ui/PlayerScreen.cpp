@@ -48,6 +48,7 @@
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
 #include "ui/ReportScreen.h"
@@ -143,9 +144,9 @@ winrt::fire_and_forget saveTheLog(std::weak_ptr<AppShell> weakShell, std::string
     auto shell = weakShell.lock();
     if (!shell) co_return;
     if (!error.empty())
-        shell->alert("Couldn't Save the Log", error);
+        shell->alert(i18n::t("player.logNotSaved"), error);
     else
-        shell->alert("Log Saved", format("%u files in %s.", saved, where.c_str()));
+        shell->alert(i18n::t("player.logSaved.title"), i18n::plural("player.logSaved", saved, {{"where", where}}));
 }
 
 class PlayerScreen final : public Page {
@@ -274,8 +275,8 @@ public:
         busyText_.HorizontalAlignment(HorizontalAlignment::Center);
         busyText_.TextAlignment(TextAlignment::Center);
         add(busy, busyText_);
-        closeWhileBusy_ = button(text("Close Megler", font::subheadline, weightSemibold(), p.label),
-                                 [] { Application::Current().Exit(); }, ButtonKind::pill, "Close Megler");
+        closeWhileBusy_ = button(text(i18n::t("player.closeMegler"), font::subheadline, weightSemibold(), p.label),
+                                 [] { Application::Current().Exit(); }, ButtonKind::pill, i18n::t("player.closeMegler"));
         closeWhileBusy_.Background(brush(p.card));
         closeWhileBusy_.Padding(ThicknessHelper::FromLengths(20, 9, 20, 9));
         closeWhileBusy_.HorizontalAlignment(HorizontalAlignment::Center);
@@ -342,7 +343,7 @@ public:
         if (snap.state == session::State::idle && !started_) {
             turnWindow();
             waitForShape();
-            busyText_.Text(hs("Starting " + title_ + "…"));
+            busyText_.Text(hs(i18n::t("player.starting", {{"app", title_}})));
         }
         const auto window = session::window();
         const uint32_t frames = window ? window->presented() : 0, pictures = window ? window->pictures() : 0;
@@ -377,8 +378,8 @@ public:
         if (ended && !endShown_) showEnd(snap);
         if (menuShown_ && window) {
             const auto audio = session::audio();
-            menuStatus_.Text(hs(window->description() + format(" · %d frames a second", framesPerSecond_) +
-                                (audio ? " · sound: " + audio->status() : std::string())));
+            menuStatus_.Text(hs(window->description() + " · " + i18n::plural("player.fps", framesPerSecond_) +
+                                (audio ? " · " + i18n::t("player.sound", {{"status", audio->status()}}) : std::string())));
         }
     }
 
@@ -605,7 +606,7 @@ private:
         started_ = true;
         const auto entry = Library::instance().find(id_);
         if (!entry) {
-            failBeforeStart("This app is no longer in the library.");
+            failBeforeStart(i18n::t("app.gone"));
             return;
         }
         if (const std::string blocked = session::unavailable(); !blocked.empty()) {
@@ -679,7 +680,7 @@ private:
         surfaceDpi_ = density;
         rotation_ = rotation;
         if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation)) {
-            failBeforeStart("An app has already run since Megler was opened. Close Megler and open it again to play.");
+            failBeforeStart(i18n::t("player.alreadyRan"));
             return;
         }
         playAt_ = std::chrono::steady_clock::now();
@@ -741,7 +742,7 @@ private:
                                    how, first.ms, first.width, first.height, first.came ? WindowHost::wayName(first.way) : "?", shown.c_str(), panel.c_str()));
         }
         if (stopping) {
-            busyText_.Text(hs("Stopping " + title_ + "…"));
+            busyText_.Text(hs(i18n::t("player.stopping", {{"app", title_}})));
             // An app that does not answer the stop: the process can still be ended.
             setVisible(closeWhileBusy_, std::chrono::steady_clock::now() - stopAsked_ > std::chrono::seconds(4));
         }
@@ -803,18 +804,18 @@ private:
         menuStatus_.HorizontalAlignment(HorizontalAlignment::Center);
         menuStatus_.Margin(ThicknessHelper::FromLengths(0, 4, 0, 16));
         add(column, menuStatus_);
-        auto resume = primaryButton("Resume", glyphs::play, [this] { showMenu(false); });
+        auto resume = primaryButton(i18n::t("player.resume"), glyphs::play, [this] { showMenu(false); });
         add(column, resume);
         // An app's own package: its own settings, and its folders (SettingsScreen.cpp).
         if (appPackage::isSingleApp()) {
-            auto settings = primaryButton("Settings", glyphs::settings, [this] { showSettings(true); }, p.fill);
+            auto settings = primaryButton(i18n::t("tab.settings"), glyphs::settings, [this] { showSettings(true); }, p.fill);
             settings.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
             add(column, settings);
         }
-        auto quitButton = primaryButton("Quit", glyphs::close, [this] { quit(); }, p.fill);
+        auto quitButton = primaryButton(i18n::t("player.quit"), glyphs::close, [this] { quit(); }, p.fill);
         quitButton.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
         add(column, quitButton);
-        auto hint = text("Three quick taps in the top left corner open this menu. Back goes to the app.", font::caption,
+        auto hint = text(i18n::t("player.menuHint"), font::caption,
                          weightNormal(), p.tertiaryLabel);
         hint.TextAlignment(TextAlignment::Center);
         hint.Margin(ThicknessHelper::FromLengths(0, 14, 0, 0));
@@ -850,10 +851,11 @@ private:
         c1.Width(GridLengthHelper::Auto());
         bar.ColumnDefinitions().Append(c0);
         bar.ColumnDefinitions().Append(c1);
-        auto heading = text("Settings", font::headline, weightSemibold(), p.label);
+        auto heading = text(i18n::t("tab.settings"), font::headline, weightSemibold(), p.label);
         heading.VerticalAlignment(VerticalAlignment::Center);
         bar.Children().Append(heading);
-        auto done = button(text("Done", font::body, weightSemibold(), p.accentText), [this] { showSettings(false); }, ButtonKind::plain, "Done");
+        auto done = button(text(i18n::t("player.done"), font::body, weightSemibold(), p.accentText), [this] { showSettings(false); }, ButtonKind::plain,
+                           i18n::t("player.done"));
         Grid::SetColumn(done, 1);
         bar.Children().Append(done);
         bar.Padding(ThicknessHelper::FromLengths(16, 10, 12, 10));
@@ -923,11 +925,11 @@ private:
         endNote_.TextAlignment(TextAlignment::Center);
         endNote_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 16));
         add(column, endNote_);
-        endPrimary_ = primaryButton("Close Megler", glyphs::close, [] { Application::Current().Exit(); });
+        endPrimary_ = primaryButton(i18n::t("player.closeMegler"), glyphs::close, [] { Application::Current().Exit(); });
         add(column, endPrimary_);
         // The log says more than a dialog can; the library and the other
         // tabs stay usable, only Play is gone until Megler is opened again.
-        auto log = primaryButton("Show the Log", glyphs::log, [this] {
+        auto log = primaryButton(i18n::t("player.showLog"), glyphs::log, [this] {
             AppShell& shell = shell_;
             shell.pop();
             shell.selectTab(2);
@@ -936,7 +938,7 @@ private:
         endSecondary_ = log;
         add(column, log);
         // The log to the phone's Documents, to be sent on from there (saveTheLog).
-        auto save = primaryButton("Save the Log to Documents", glyphs::download, [this] {
+        auto save = primaryButton(i18n::t("player.saveLog"), glyphs::download, [this] {
             saveTheLog(shell_.weak_from_this(), title_);
         }, p.fill);
         save.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
@@ -963,16 +965,17 @@ private:
         releaseAllTouches();
         const bool neverStarted = snap.state == session::State::failed;
         std::string heading;
+        const i18n::Values app = {{"app", title_}};
         if (neverStarted)
-            heading = title_ + " couldn't start";
+            heading = i18n::t("player.end.couldNotStart", app);
         else if (snap.restart && snap.restartFailed.empty())
-            heading = title_ + " starts again";
+            heading = i18n::t("player.end.restarts", app);
         else if (snap.stopRequested)
-            heading = "You quit " + title_;
+            heading = i18n::t("player.end.quit", app);
         else if (!snap.reason.empty())
-            heading = title_ + " has stopped";
+            heading = i18n::t("player.end.stopped", app);
         else
-            heading = title_ + " has ended";
+            heading = i18n::t("player.end.ended", app);
         endTitle_.Text(hs(heading));
         // (A fault's end, or a start that failed: not a stop the user asked for, nor a restart.)
         setVisible(endReport_, report::available() && !snap.stopRequested && !snap.restart && (neverStarted || !snap.reason.empty()));
@@ -982,18 +985,18 @@ private:
         endReason_.Text(hs(showReason ? snap.reason : std::string()));
         if (neverStarted) {
             // Nothing ran: the session is as it was, and Back leads back.
-            endNote_.Text(L"Nothing was started. The log has the details.");
+            endNote_.Text(hs(i18n::t("player.end.nothingStarted")));
             setVisible(endPrimary_, false);
         } else {
             std::string note;
             if (snap.restart && snap.restartFailed.empty()) {
                 // (Its process ended to be started again, as Android starts an app's process anew: ProcessPhoenix's way.)
-                note = "It ended its process to be started again, as apps do on Android, and comes back in a moment.";
+                note = i18n::t("player.end.restart");
             } else if (snap.restart) {
-                note = "It ended its process to be started again, and could not be: " + snap.restartFailed + ". Close Megler and open it again to play.";
+                note = i18n::t("player.end.restartFailed", {{"why", snap.restartFailed}});
             } else {
-                if (snap.reason.empty() && !snap.stopRequested) note = format("It exited with status %d. ", snap.exitStatus);
-                note += "One app runs each time Megler is opened: close Megler and open it again to play.";
+                if (snap.reason.empty() && !snap.stopRequested) note = i18n::t("player.end.status", {{"status", std::to_string(snap.exitStatus)}}) + " ";
+                note += i18n::t("player.end.oneApp");
             }
             endNote_.Text(hs(note));
             setVisible(endPrimary_, true);
@@ -1751,7 +1754,7 @@ private:
     }
 
     std::string id_;
-    std::string title_ = "App";
+    std::string title_ = i18n::t("app.title");
     UIElement view_{nullptr};
     Grid host_{nullptr};
     SwapChainPanel panel_{nullptr};
