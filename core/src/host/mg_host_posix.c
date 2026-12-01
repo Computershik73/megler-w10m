@@ -956,7 +956,16 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
         f.cpsr = (u32 *)&uc->uc_mcontext.arm_cpsr;
         /* error_code is the fault status register: bit 11 says the access was a write. */
         f.write = (uc->uc_mcontext.error_code & (1u << 11)) != 0;
-        f.exec = sig == SIGSEGV && f.address == (uc->uc_mcontext.arm_pc & ~1u);
+        /*
+         * An instruction fetch: at the pc, or -- a 32-bit Thumb instruction across the end of a page, its second halfword on
+         * the next -- at that page's first byte, the pc 2 bytes before it. libAppGuard.so (Ark ReCode's) ran one at +0x2affe
+         * while the page after it, code it had unpacked and not yet run, was writable alone: a read, as this said, which no
+         * one repairs, and the app ended where the page would have been walked and made executable (mg_mmap_fix_fault).
+         */
+        {
+            u32 pc = (u32)uc->uc_mcontext.arm_pc & ~1u;
+            f.exec = sig == SIGSEGV && (f.address == pc || ((uc->uc_mcontext.arm_cpsr & 0x20) && f.address == pc + 2 && !(f.address & 0xFFF)));
+        }
     }
     if (g_fault_handler && g_fault_handler(&f)) return;
 #elif defined(__x86_64__) || defined(__i386__)
