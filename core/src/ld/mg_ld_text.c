@@ -376,7 +376,8 @@ undo:
  *
  * A run never goes from a view into a run of granules of the copy's own, nor back: they are allocations of their own
  * (map_span), and Windows' VirtualProtect takes one allocation at a time -- a range over a view and private memory is
- * refused whole (mg_mem_protect does not split one that runs into a view). A run of 32-bit ARM's code went on from the
+ * refused whole (mg_mem_protect splits one at its allocations now, for an app's mprotect over both; a run here still stops
+ * at one). A run of 32-bit ARM's code went on from the
  * views into its PLT's granule: none of its pages was given its access, the views stayed no-access and the copy's own
  * granule writable, and relocation's first read of the library's symbols ended the app -- Facebook Messenger and every app
  * with a library deflated in its APK (filled whole) on Windows 10 Mobile, 0.1.0.825 (libbreakpad.so). Under the tests'

@@ -544,8 +544,27 @@ void mg_section_close(mg_section *s)
  * made of pieces, each an allocation of its own (bionic/mg_libc_mem.c, "pieces"), and what is done to its pages -- a
  * library's segments placed in it, Chrome's libchrome.so over a hundred of them -- may cross from one to the next. Only
  * after the call over the whole range failed and where the range does span several: a failure within one is the call's own.
+ *
+ * With `views`, a part that is a copy-on-write view of the loader's (mg_section_map_private: a library's code its copies
+ * share, ld/mg_ld_text.c) is given the access too, as such a view takes it (copy_how: writable only as copies), where
+ * the rest of the library's image follows it as memory of its own. An unpacker asks for its library's whole code so: Ark
+ * ReCode's libil2cpp.so (its init function's packer) for its first 63 MB, from its first page, in the view, to its last
+ * code page, past it (0.1.0.844). The call was refused whole and mprotect said nothing of it; each page the unpacker
+ * then wrote (51 MB) faulted and was made writable alone, and each fault asked VirtualQuery of its page five times, which
+ * Windows answers by walking the page tables to the end of the run of pages like it -- what was left of the view: some
+ * 13000 faults, each a walk of the rest, 96 s on the HP Elite x3 before the unpacked code ran. (On a PC's Windows 11, a
+ * view of 16 MB written so takes 0.5 s, of 32 MB 2.0 s, of 64 MB 9.8 s; with its access given once, 0.03 s.)
  */
-static bool by_allocation(void *p, size_t size, bool (*fn)(u8 *at, size_t n, DWORD how), DWORD how)
+static bool copy_view_part(const MEMORY_BASIC_INFORMATION *a)
+{
+    DWORD kind = a->AllocationProtect & 0xFF;
+    return a->Type == MEM_MAPPED && a->State == MEM_COMMIT &&
+           (kind == PAGE_WRITECOPY || kind == PAGE_EXECUTE_WRITECOPY || copy_view_known(a->AllocationBase));
+}
+
+static DWORD copy_how(DWORD how) { return how == PAGE_READWRITE ? PAGE_WRITECOPY : how == PAGE_EXECUTE_READWRITE ? PAGE_EXECUTE_WRITECOPY : how; }
+
+static bool by_allocation(void *p, size_t size, bool (*fn)(u8 *at, size_t n, DWORD how), DWORD how, bool views)
 {
     u8 *at = (u8 *)p, *end = at + size;
     MEMORY_BASIC_INFORMATION a, b;
@@ -554,14 +573,17 @@ static bool by_allocation(void *p, size_t size, bool (*fn)(u8 *at, size_t n, DWO
         return false;
     while (at < end) {
         u8 *stop;
-        /* (Private memory alone, as the pieces are: never a DLL's image or a view the range runs into.) */
-        if (VirtualQuery(at, &a, sizeof(a)) != sizeof(a) || a.State == MEM_FREE || a.Type != MEM_PRIVATE) return false;
+        bool view;
+        /* (Private memory, as the pieces are, and the loader's copy-on-write views where asked: never a DLL's image or another view.) */
+        if (VirtualQuery(at, &a, sizeof(a)) != sizeof(a) || a.State == MEM_FREE) return false;
+        view = a.Type != MEM_PRIVATE;
+        if (view && !(views && copy_view_part(&a))) return false;
         stop = (u8 *)a.BaseAddress + a.RegionSize;
         /* (The allocation's regions that follow this one: its pages of other states.) */
         while (stop < end && VirtualQuery(stop, &b, sizeof(b)) == sizeof(b) && b.State != MEM_FREE && b.AllocationBase == a.AllocationBase)
             stop = (u8 *)b.BaseAddress + b.RegionSize;
         if (stop > end) stop = end;
-        if (!fn(at, (size_t)(stop - at), how)) return false;
+        if (view ? !vprotect(at, (size_t)(stop - at), copy_how(how)) : !fn(at, (size_t)(stop - at), how)) return false;
         at = stop;
     }
     return true;
@@ -592,18 +614,18 @@ bool mg_mem_commit(void *p, size_t size, int prot)
 {
     /* An executable commit is never allowed: commit writable, flip later. */
     if (prot == MG_PROT_RX) prot = MG_PROT_RW;
-    if (valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL || by_allocation(p, size, commit_one, prot_of(prot))) return true;
+    if (valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL || by_allocation(p, size, commit_one, prot_of(prot), true)) return true;
     /* (A copy-on-write view's pages are committed: given the access, as a commit would.) */
     return copy_view(p, size) && vprotect(p, size, copy_prot(prot));
 }
 
 bool mg_mem_protect(void *p, size_t size, int prot)
 {
-    if (vprotect(p, size, prot_of(prot)) || by_allocation(p, size, protect_one, prot_of(prot))) return true;
+    if (vprotect(p, size, prot_of(prot)) || by_allocation(p, size, protect_one, prot_of(prot), true)) return true;
     return (prot == MG_PROT_RW || prot == MG_PROT_RWX) && copy_view(p, size) && vprotect(p, size, copy_prot(prot));
 }
 
-bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0); }
+bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0, false); }
 
 /* Each run of pages of one state in [p, p + size), in turn: `fn` with the run, whether it is committed, and whether it is the process's own (not a view of a file or a section). */
 static bool mem_runs(const void *p, size_t size, bool (*fn)(u8 *at, size_t n, bool committed, bool own, void *user), void *user)

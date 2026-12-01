@@ -323,7 +323,7 @@ typedef struct mg_ld_stats {
     u32 x18_writes;        /* ARM64: instructions of its code that write x18, Windows' TEB (arm64/mg_patch_arm64.c), less words its mapping symbols mark as data */
     u32 ctr_reads;         /* ARM64: reads of CTR_EL0 made MG_ARM64_CTR_EL0's (Windows refuses them in user mode) */
     u32 far_sites;         /* 32-bit ARM: of tp_reads and svc_led_out, those with no island in reach, made a jump by address (arm/mg_patch.c) */
-    u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them */
+    u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them; 32-bit ARM: those of the code its init function unpacks (arm/mg_patch.c) */
     u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
     u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
     u32 tp_native;         /* ARM64 on Windows: accesses of TPIDR_EL0 left as they are, the register the guest's own (mg_guest_tp_native) */

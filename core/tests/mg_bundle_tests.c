@@ -1210,6 +1210,50 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
             f = fopen(flag, "w");
             if (f) fclose(f);
             test_engine_app_as(java_dir, scratch, "Unity-driver", unity, (int)MG_COUNT(unity), "unity", "The Unity driver", NULL);
+            /*
+             * A Unity game whose Application makes the rest of its Java -- no DEX file of its names even its launcher activity
+             * (Ark ReCode's AppGuard) -- runs in the Java driver: what tells it, on the natives app's DEX, which names its own
+             * activity and no Unity player's.
+             */
+            {
+                char *natives = mg_sprintf("%s/natives.apk", java_dir), *shell = mg_sprintf("%s/shell.apk", scratch);
+                static const char named[] = "Lmegler/test/Shell;", after[] = "Lcom/unity3d/player/UnityPlayerActivity;";
+                u8 dex[512];
+                zip_out z;
+                int ferr = 0;
+                if (exists(natives)) {
+                    CHECK(mg_apk_dex_names_class(natives, "megler.test.natives.Main"));
+                    CHECK(!mg_apk_dex_names_class(natives, "com.unity3d.player.UnityPlayerActivity"));
+                }
+                /* A shell's DEX (AppGuard's, as Ark ReCode's): the player named past its data's end, which is no part of it. */
+                memset(dex, 0, sizeof(dex));
+                memcpy(dex, "dex\n035", 8);
+                mg_wr32(dex + 32, (u32)sizeof(dex));
+                mg_wr32(dex + 104, 200);
+                mg_wr32(dex + 108, 112);
+                memcpy(dex + 150, named, sizeof(named) - 1);
+                memcpy(dex + 400, after, sizeof(after) - 1);
+                memset(&z, 0, sizeof(z));
+                z.f = mg_file_open(shell, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+                CHECK(z.f != NULL);
+                if (z.f) {
+                    zip_add(&z, "classes.dex", dex, (u32)sizeof(dex));
+                    zip_end(&z);
+                    CHECK(mg_apk_dex_names_class(shell, "megler.test.Shell"));
+                    CHECK(!mg_apk_dex_names_class(shell, "com.unity3d.player.UnityPlayerActivity"));
+                }
+                free(natives);
+                free(shell);
+            }
+            /* The flag java-driver goes first: the Java driver whatever the engine's own (Ark ReCode's, to try). */
+            {
+                char *java = mg_sprintf("%s/flags/java-driver", megler_data_dir());
+                f = fopen(java, "w");
+                if (f) fclose(f);
+                test_engine_app_as(java_dir, scratch, "Unity-java-driver", unity, (int)MG_COUNT(unity), "java", "The flag java-driver is set", NULL);
+                mg_path_remove(java, NULL);
+                free(java);
+            }
             mg_path_remove(flag, NULL);
             free(flags);
             free(flag);

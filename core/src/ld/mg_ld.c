@@ -2145,7 +2145,7 @@ bool mg_ld_wait_linked(const void *p)
 
 void mg_ld_code_unpacked(void *p, size_t size)
 {
-#if MG_ARCH_X86_64 || MG_ARCH_X86
+#if MG_ARCH_X86_64 || MG_ARCH_X86 || MG_ARCH_ARM32
     mg_lib *lib = mg_ld_lib_of(p);
     if (lib && lib->packed) mg_patch_unpacked(lib, (u8 *)p, size);
 #else

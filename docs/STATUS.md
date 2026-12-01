@@ -25,6 +25,7 @@ Back. No real app has been tried.
 | The same library built in ARM mode | **passes on the phone** |
 | PLT entries rewritten; the rescue of an entry entered in Thumb state | **passes on the phone** |
 | A library that checks its own code (ByteDance's `libmetasec_ov.so` in TikTok Lite) left as the file has it: no PLT rewritten, its `svc`s and thread-pointer reads stopped at the processor's hardware breakpoints, every guest thread given them (docs/ARCHITECTURE.md, "Libraries left as the file has them") | **works on the phone** (HP Elite x3, 0.1.0.606 to 0.1.0.609): TikTok Lite starts and plays its feed, video after video, with unbroken sound |
+| A library whose init function unpacks its code in place (a packer's stub in an executable segment of its own past its data, its DT_INIT: Ark ReCode's `libil2cpp.so` and `libAppGuard.so`): the packed code not walked as it loads but once unpacked and made executable again; its mprotect over the text's view and the image's own memory past it given at once on Windows; what it changed looked up among its symbols only for the log's lines (docs/ARCHITECTURE.md, "A library that unpacks its code in place") | **passes under qemu** (`test_unpack_in_place`, `test_packed_by_init`; Ark ReCode's 64680 KB unpacked in 0.12 s, Unity starting after it) and **on PC** (the host's view and private memory in one call). **Not tried on a phone**: there the unpacking took 96 s and then minutes (0.1.0.844) |
 | A library of Go's: its runtime's ARM `svc 0` led out of its code to the core, the calls made on a stack of the thread's for them where the caller is on a goroutine's stack, never a trap whose handler runs below it (docs/ARCHITECTURE.md, "Direct system calls") | **passes under qemu** (`test_go_stack`: 1305 calls by number from a Go-like library, 501 of them on goroutines' stacks of 2 KB with no memory below, registers, flags and VFP registers kept, here and on four threads; MCO Advanced's `libgojni.so`, Go 1.27.2, started and called through its own gomobile binding, `status`, `storage_info`, `network`, `refresh` and `start` answered). The Self-test runs the same checks on a phone. **Not tried on a phone**: there, as traps, MCO Advanced ended as its runtime started (package 669) |
 | Real libraries: OpenSSL `libcrypto.so`/`libssl.so` (ARM mode), CPU-Z's `libcpuid.so` | **load under qemu**; SHA-256, AES and bignum results correct. Not tried on the phone |
 | A NativeActivity app through `megler_run`: manifest, JNI, assets, looper, EGL, frames, touch, focus, pause, Back, teardown | **passes on the phone**, with a stand-in for OpenGL ES |
@@ -409,6 +410,51 @@ five minutes -- Erolabs' SDK, "Platform selected: Erolabs", FMOD's AAudio
 output, 61 frames a second, the stand-in's R16G16B16A16_SFloat -- and the
 process took 1.240 cores at the menu against 1.243 untouched. The flag
 `no-virtual-x18` leaves such libraries as they were. Not run on a phone.
+
+**Ark ReCode** (com.nerversoft.ark.recode 5.0.0.116271, Unity 2022.3.62f2,
+il2cpp, armeabi-v7a; its launcher Unity's own `UnityPlayerActivity`) stood on
+"Starting Ark ReCode…" on the HP Elite x3 with 0.1.0.844, in the Unity driver: one
+thread at a core, in Windows' kernel for 96 s, then in Megler's code, no picture.
+Its `libil2cpp.so` is packed -- its init function a packer's stub (Bangcle's
+mark), in a segment of its own past the data, which inflates 5 MB of code and
+XORs 46 MB in place between an mprotect of 63 MB read-write-execute and one back
+-- and Megler did three things wrong with it (docs/ARCHITECTURE.md, "A library
+that unpacks its code in place"): it patched two of the packed bytes as system
+calls, which garbled what was unpacked; on Windows it refused the first mprotect
+whole (its range runs from the text's view into the image's own memory) and the
+stub then wrote 51 MB a page and a fault at a time, each fault's VirtualQuery
+walking the rest of the view (the 96 s); and it looked the library's symbols up
+for each of the 25 million halfwords that changed (minutes). All three are mended;
+under qemu the stub unpacks in 0.12 s, IL2CPP's JNI_OnLoad runs and Unity starts.
+It then reads its IL2CPP metadata, `global-metadata.dat`, which the game ships
+enciphered, takes its sizes from the enciphered bytes and ends asking for 3.4 GB
+("Could not allocate memory", then an access violation in libunity.so): nothing
+of the Unity driver's deciphers it. The game's protection is AppGuard: its
+Application (`com.AppGuard.AppGuard.ENILG`) is the APK's, its classes.dex holds
+AppGuard's five classes and androidx's and, past the end of its data (the
+header's file_size counts it), the rest -- Unity's player, Erolabs' SDK,
+UniWebView, Google Play Billing -- which ENILG and its `libAppGuard.so` load as
+the app starts, on Android before any activity. The Unity driver runs no Java,
+so none of it. **So a Unity game whose own Application makes the rest of its
+Java -- none of its DEX files names even its launcher activity within its data --
+runs in the Java driver** (`apk/mg_apk.c`, the flag `unity-driver` keeps the
+Unity driver), and **the flag `java-driver` runs any app with bytecode and an
+activity in the Java driver**, whatever its engine. Under qemu (`mg_tests --java
+app`, no flag) the Java driver makes ENILG; its `libAppGuard.so`, packed the same
+way, unpacks as on Android, and its stub never asks for its code back as
+read-execute, so each page is walked as it first runs (seven system calls by svc
+of its own made traps there: getpid, readlink of `/proc/<pid>/fd/...`). It says
+that it found no ART it knows ("[init_art_sdk] art sdk version is : 0"), reads
+`/system/lib/libc.so` and `/proc/self/maps`, asks for the page of JNIEnv's
+`FatalError` -- Megler's own code (`j_FatalError`), where on a phone it is ART's
+`libart.so` -- writable and executable (refused, as host memory is), and writes
+its inline hook into it anyway: an access violation in `libAppGuard.so`. That is
+where Ark ReCode ends now under qemu, in its own driver, the Java one; in the
+Unity driver (the flag `unity-driver`) at the metadata above. What is left: JNI
+functions an app may hook as it hooks ART's, guest code of their own in front of
+the core's. **Not run on a phone** since: with this build the owner should see
+the app end with a crash report (`libAppGuard.so`) instead of "Starting…" for
+good.
 
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any

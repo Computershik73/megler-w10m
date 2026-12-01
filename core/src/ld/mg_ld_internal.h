@@ -140,8 +140,9 @@ struct mg_lib {
     int ndata;
     /*
      * x86_64, x86: its code's pages, a bit each by address from base, whose bytes were as even as enciphered ones when it
-     * was loaded (x86/mg_patch_x86.c: code it unpacks as it runs, not walked then); a bit is cleared as the page is walked
-     * once the app has written it and made it executable again (mg_patch_unpacked). NULL where it has none.
+     * was loaded (x86/mg_patch_x86.c: code it unpacks as it runs, not walked then); 32-bit ARM: those of the code its init
+     * function unpacks, a packer's (arm/mg_patch.c). A bit is cleared as the page is walked once the app has written it and
+     * made it executable again (mg_patch_unpacked). NULL where it has none.
      */
     u8 *packed;
     /*
@@ -225,11 +226,22 @@ u32 mg_x18_writes(const mg_x18_pass *c);
 void mg_x18_rewrite(mg_x18_pass *c, u32 where, u32 offset);
 void mg_x18_free(mg_x18_pass *c);
 #endif
-#if MG_ARCH_X86_64 || MG_ARCH_X86
-/* x86/mg_patch_x86.c: the library's packed pages among [p, p + size), written by the app and being made executable, walked now. */
+#if MG_ARCH_X86_64 || MG_ARCH_X86 || MG_ARCH_ARM32
+/*
+ * x86/mg_patch_x86.c, arm/mg_patch.c: the library's packed pages among [p, p + size), written by the app and being made
+ * executable, walked now.
+ */
 void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
 #endif
 #if MG_ARCH_ARM32
+/*
+ * arm/mg_patch.c: whether the executable PT_LOAD at `vaddr` of a library with these program headers and DT_INIT `init` (0:
+ * none) is a packer's bytes, its init function in an executable segment of its own past the library's data, which unpacks
+ * them as the library loads (not walked as it loads; mg_patch_unpacked walks them once unpacked). For the tests:
+ * mg_patch_set_packed_test makes every executable segment of the library of that name so (NULL: none).
+ */
+bool mg_patch_packed_by_init(const ElfW(Phdr) *phdr, int phnum, mg_addr init, mg_addr vaddr);
+void mg_patch_set_packed_test(const char *name);
 /* A defined function of this ELF alone. Does not run an IFUNC resolver. */
 bool mg_ld_exports_function(const mg_lib *lib, const char *name);
 bool mg_patch_lib_pristine(const mg_lib *lib);
