@@ -6669,6 +6669,12 @@ static g_dir *g_opendir_said(const char *path) { g_dir *d = g_opendir(path); FIL
 const mg_sym mg_tab_io[] = {
     IO("open", g_open_said), IO("open64", g_open_said), IO("__open_2", g_open_2_said), IO("openat", g_openat_said), IO("openat64", g_openat_said),
     IO("__openat_2", g_openat_2_said), IO("creat", g_creat), IO("creat64", g_creat), IO("close", g_close),
+#if !MG_GUEST_LP64
+    /* bionic's own system call behind open() and openat(), which the 32-bit ABIs' libc.so exports and dlsym finds there (the
+       64-bit ABIs' has it local, in its .symtab only, and so does Megler's: tools/libc-so.py, INTERNAL). Its sibling ___close,
+       local on every ABI, is no name of the core's: dlsym finds nothing of that name on Android. */
+    IO("__openat", g_openat_said),
+#endif
     IO("read", g_read), IO("write", g_write), IO("__read_chk", g_read), IO("__write_chk", g_write),
     IO("pread", g_pread), IO("pread64", g_pread64), IO("pwrite", g_pwrite), IO("pwrite64", g_pwrite64),
     IO("__pread_chk", g_pread_chk), IO("__pread64_chk", g_pread64_chk), IO("__umask_chk", g_umask_chk),

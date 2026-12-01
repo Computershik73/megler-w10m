@@ -13,6 +13,10 @@ register are the caller's, as they would be in Android's own function, and only 
 change is used (r12 on ARM, x16 on ARM64, none on x86_64, whose jump is through memory; ecx on x86, which no
 function of the C library takes an argument in -- ___tls_get_addr takes its own in eax).
 
+Two stubs an app hooks inline, __openat and ___close, begin with a pad of nops a hook copies as it is (HOOKABLE), and
+___close, which Android 9's libc.so has in its .symtab and does not export, is a local function of libc.so's too
+(INTERNAL).
+
 Each export keeps its version (LIBC, LIBC_N, LIBC_O, LIBC_P, LIBC_DEPRECATED), as the version script libc.map gives it.
 Android's data objects (environ, __sF, __progname, optind...) are not defined here: they stay the core's, and an import
 of one is bound to the core's object as before (docs/ARCHITECTURE.md, "The system's libc.so").
@@ -88,6 +92,44 @@ STUB = {
     "x86": "    .globl %(n)s\n    .type %(n)s, @function\n    .p2align 3\n%(n)s:\n    calll __megler_pc_ecx\n"
            "    addl $_GLOBAL_OFFSET_TABLE_, %%ecx\n    jmpl *__megler_%(n)s@GOT(%%ecx)\n    .size %(n)s, . - %(n)s\n",
 }
+
+# Functions an app hooks inline where it finds them in libc.so's .symtab: the start of their stubs a pad of nops a hook may
+# copy into its trampoline as it is, the jump through the GOT after it (run in place, its pc-relative operands with it), as
+# the core's own hookable entries are (core/src/bionic/mg_bionic.c, make_hookable_exports). AppGuard (Ark ReCode's
+# protection, libAppGuard.so) reads /system/lib/libc.so's section headers, looks for __openat and ___close (or __open and
+# __close) among the FUNCs of its SYMTAB, and hooks them at libc's base from maps plus their value.
+HOOKABLE = {"__openat", "___close"}
+# bionic's own functions that Android 9's libc.so has in its .symtab and not among its exports (local, as `static` in C
+# would make them): ___close, the system call close() makes (SYSCALLS.TXT's `int ___close:close(int) all`), and on the
+# 64-bit ABIs __openat, open()'s and openat()'s (`int __openat:openat(int, const char*, int, mode_t) all`), which the
+# 32-bit ABIs' libc.so exports. AppGuard's search for ___close in the SYMTAB has no end: with no such name it went on past
+# the table, through the string table, and ended in strcmp with a pointer it made of those bytes (0.1.0.844's core under
+# qemu). An INTERNAL name that the ABI's libc.so exports is its export.
+INTERNAL = ["___close", "__openat"]
+# What each goes on to: the core's function of the system call's own name (its GOT entry's import), so that no name an app
+# could not find on Android -- dlsym("___close") is NULL there -- becomes the core's.
+TARGET = {"___close": "close", "__openat": "openat"}
+PAD = {
+    "x86_64": "    .rept 32\n    nop\n    .endr\n",
+    "arm64-v8a": "    .rept 8\n    nop\n    .endr\n",
+    "armeabi-v7a": "    .rept 16\n    nop\n    .endr\n",
+    "x86": "    .rept 32\n    nop\n    .endr\n",
+}
+
+
+def stub_text(abi, name, local=False):
+    """`name`'s stub: STUB's, padded at its start where it is HOOKABLE, not .globl where it is INTERNAL, on to its TARGET."""
+    s = STUB[abi] % {"n": name}
+    if name in TARGET:
+        s = s.replace("__megler_%s" % name, "__megler_%s" % TARGET[name])
+    if local:
+        s = s.replace("    .globl %s\n" % name, "")
+    if name in HOOKABLE:
+        label = "%s:\n" % name
+        s = s.replace(label, label + PAD[abi], 1)
+    return s
+
+
 HEAD = {
     "x86_64": "    .text\n",
     "arm64-v8a": "    .text\n",
@@ -109,7 +151,10 @@ def main():
         f.write("/* Made by tools/libc-so.py from the NDK's libc.so of API level 28 (%s): %d functions. */\n" % (abi, len(funcs)))
         f.write(HEAD[abi])
         for n in funcs:
-            f.write(STUB[abi] % {"n": n})
+            f.write(stub_text(abi, n))
+        for n in INTERNAL:
+            if n not in funcs:
+                f.write(stub_text(abi, n, local=True))
         # The code to the end of its last page: the linker pads an executable segment's last page with traps in the file,
         # which the loader, reading a segment's own bytes and zeroing the rest of its pages, would not have in memory.
         # Padded here, they are the segment's, and its pages in memory are the file's whole.

@@ -8974,6 +8974,13 @@ static void test_system_libc(const char *libdir)
     CHECK(lib && mg_ld_init(lib));
     if (!lib) return;
     CHECK_INT(FN(lib, int (*)(void), "t_libc_real")(), 0);
+    /* ___close and __openat found in libc.so's .symtab, hooked inline and called through, as AppGuard does (Ark ReCode). */
+    CHECK_INT(FN(lib, int (*)(void), "t_libc_internal_hooks")(), 0);
+    CHECK(mg_ld_system_function("___close") == NULL && mg_bionic_find("___close") == NULL);
+    {
+        void *openat_export = mg_ld_system_function("__openat");
+        CHECK(MG_GUEST_LP64 ? openat_export == NULL : openat_export != NULL && mg_ld_lib_of(openat_export) == libc);
+    }
     CHECK(FN(lib, void *(*)(void), "t_libc_strlen")() == stub);
     {
         size_t (*calls)(void *, long) = (size_t (*)(void *, long))mg_ld_sym(lib, "t_libc_calls");

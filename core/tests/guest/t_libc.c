@@ -176,3 +176,218 @@ size_t t_libc_calls(size_t (*fn)(const char *), long n)
 
 /* The address this library's import of strlen is bound to: libc.so's export, or the core's function with libc-direct. */
 void *t_libc_strlen(void) { return (void *)strlen; }
+
+/*
+ * bionic's own system calls behind open() and close(), hooked where an app finds them: AppGuard (Ark ReCode's protection)
+ * reads /system/lib/libc.so into memory, takes its SYMTAB section and the last STRTAB section, looks among the FUNCs for
+ * __openat and ___close (Android 9's names; ___close is local, no export), and hooks each at libc.so's base in maps plus
+ * its value. Done so here: both found, ___close local; each hooked as a hook installer does -- the bytes its jump covers
+ * (8 on 32-bit ARM, 16 on ARM64, 14 on x86_64, 5 on x86) copied as they are into a trampoline that jumps back past them,
+ * the page made writable, the jump written -- and called through the address found: openat of libc.so itself and close of
+ * that descriptor, each reaching its hook, which calls the original through its trampoline. Then put back. dlsym finds
+ * neither ___close nor, where Android has it local, __openat. 0, or the step that failed.
+ */
+extern int mprotect(void *, size_t, int);
+extern void *mmap(void *, size_t, int, int, int, long);
+extern int munmap(void *, size_t);
+extern void *memcpy(void *, const void *, size_t);
+extern void *memset(void *, int, size_t);
+
+static int (*internal_close)(int);
+static int (*internal_openat)(int, const char *, int, int);
+static int close_hooked, openat_hooked;
+static int hook_close(int fd) { close_hooked++; return internal_close(fd); }
+static int hook_openat(int dirfd, const char *path, int flags, int mode) { openat_hooked++; return internal_openat(dirfd, path, flags, mode); }
+
+static void code_flush(unsigned char *start, unsigned char *end)
+{
+#if defined(__arm__)
+    void *libc = dlopen("libc.so", 0);
+    int (*flush)(long, long, long) = libc ? (int (*)(long, long, long))dlsym(libc, "cacheflush") : 0;
+    if (flush) flush((long)start, (long)end, 0);
+#elif defined(__aarch64__)
+    unsigned char *p;
+    for (p = (unsigned char *)((size_t)start & ~(size_t)63); p < end; p += 64) __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish" : : : "memory");
+    for (p = (unsigned char *)((size_t)start & ~(size_t)63); p < end; p += 64) __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish\n isb" : : : "memory");
+#else
+    (void)start;
+    (void)end;
+#endif
+}
+
+/* The jump to `to` a hook writes at `at` (`thumb`: Thumb state, `to` with its bit); its length. */
+static size_t code_jump(unsigned char *at, size_t to, int thumb)
+{
+#if defined(__arm__)
+    unsigned op = 0xe51ff004u;                                      /* ldr pc, [pc, #-4] */
+    unsigned short op16[2] = { 0xf8df, 0xf000 };                    /* ldr.w pc, [pc, #0] */
+    unsigned addr = (unsigned)to;
+    if (thumb) memcpy(at, op16, 4);
+    else memcpy(at, &op, 4);
+    memcpy(at + 4, &addr, 4);
+    return 8;
+#elif defined(__aarch64__)
+    static const unsigned op[2] = { 0x58000051u, 0xd61f0220u };     /* ldr x17, #8; br x17; the address after them */
+    (void)thumb;
+    memcpy(at, op, 8);
+    memcpy(at + 8, &to, 8);
+    return 16;
+#elif defined(__x86_64__)
+    (void)thumb;
+    at[0] = 0xff;                                                   /* jmp *0(%rip), the address after it */
+    at[1] = 0x25;
+    memset(at + 2, 0, 4);
+    memcpy(at + 6, &to, 8);
+    return 14;
+#else
+    int rel = (int)(to - ((size_t)at + 5));                         /* jmp rel32 */
+    (void)thumb;
+    at[0] = 0xe9;
+    memcpy(at + 1, &rel, 4);
+    return 5;
+#endif
+}
+
+/* The hook at `fn` (a function's address, Thumb bit and all) to `to`: the trampoline made, its original in *orig, the jump written. 0, or a step. */
+static int hook_at(size_t fn, size_t to, void **orig, unsigned char *tramp, unsigned char *saved, size_t *n)
+{
+    int thumb = 0;
+    unsigned char *code, jump[16];
+    void *page;
+#if defined(__arm__)
+    thumb = (int)(fn & 1);
+#endif
+    code = (unsigned char *)(fn & ~(size_t)1);
+    page = (void *)((size_t)code & ~(size_t)4095);
+    *n = code_jump(jump, to, thumb);
+    if (((size_t)code & 4095) + *n > 4096 || (thumb && ((size_t)code & 3))) return 1;
+    memcpy(saved, code, *n);
+    memcpy(tramp, saved, *n);
+    code_jump(tramp + *n, ((size_t)(code + *n)) | (size_t)thumb, thumb);
+    code_flush(tramp, tramp + 32);
+    *orig = (void *)((size_t)tramp | (size_t)thumb);
+    if (mprotect(page, 4096, 7)) return 2;
+    memcpy(code, jump, *n);
+    code_flush(code, code + *n);
+    if (mprotect(page, 4096, 5)) return 3;
+    return 0;
+}
+
+static int unhook_at(size_t fn, const unsigned char *saved, size_t n)
+{
+    unsigned char *code = (unsigned char *)(fn & ~(size_t)1);
+    void *page = (void *)((size_t)code & ~(size_t)4095);
+    if (mprotect(page, 4096, 7)) return 1;
+    memcpy(code, saved, n);
+    code_flush(code, code + n);
+    return mprotect(page, 4096, 5) ? 1 : 0;
+}
+
+int t_libc_internal_hooks(void)
+{
+    static unsigned char file[1 << 20];
+    t_map_line lines[16];
+    unsigned char *tramp, saved_close[16], saved_openat[16], magic[4];
+    size_t total = 0, shoff, shnum, shentsize, symoff = 0, symsize = 0, strtaboff = 0, i, n_close = 0, n_openat = 0;
+    size_t close_at = 0, openat_at = 0;
+    int close_local = 0, nlines, fd, result = 0, k;
+    t_word base = 0;
+    ssize_t got;
+    void *libc = dlopen("libc.so", 0);
+    /* The file, whole. */
+    fd = open(LIBC_PATH, 0);
+    if (fd < 0) return 1;
+    while (total < sizeof(file) && (got = read(fd, file + total, sizeof(file) - total)) > 0) total += (size_t)got;
+    close(fd);
+    if (total < 64 || memcmp(file, "\177ELF", 4)) return 2;
+    /* Its section headers: the SYMTAB, and the last STRTAB, as AppGuard takes them. */
+#if defined(__LP64__)
+    shoff = (size_t)*(const unsigned long long *)(file + 0x28);
+    shentsize = *(const unsigned short *)(file + 0x3a);
+    shnum = *(const unsigned short *)(file + 0x3c);
+#else
+    shoff = *(const unsigned *)(file + 0x20);
+    shentsize = *(const unsigned short *)(file + 0x2e);
+    shnum = *(const unsigned short *)(file + 0x30);
+#endif
+    if (!shoff || shoff + shnum * shentsize > total) return 3;
+    for (i = 0; i < shnum; i++) {
+        const unsigned char *sh = file + shoff + i * shentsize;
+        unsigned type = *(const unsigned *)(sh + 4);
+#if defined(__LP64__)
+        size_t off = (size_t)*(const unsigned long long *)(sh + 0x18), size = (size_t)*(const unsigned long long *)(sh + 0x20);
+#else
+        size_t off = *(const unsigned *)(sh + 0x10), size = *(const unsigned *)(sh + 0x14);
+#endif
+        if (type == 2) {
+            symoff = off;
+            symsize = size;
+        } else if (type == 3) {
+            strtaboff = off;
+        }
+    }
+    if (!symoff || !strtaboff || symoff + symsize > total) return 4;
+    /* The FUNCs of those names, ___close local. */
+#if defined(__LP64__)
+    for (i = 0; i + 24 <= symsize; i += 24) {
+        const unsigned char *s = file + symoff + i;
+        unsigned name = *(const unsigned *)s, info = s[4];
+        size_t value = (size_t)*(const unsigned long long *)(s + 8);
+#else
+    for (i = 0; i + 16 <= symsize; i += 16) {
+        const unsigned char *s = file + symoff + i;
+        unsigned name = *(const unsigned *)s, info = s[12];
+        size_t value = *(const unsigned *)(s + 4);
+#endif
+        const char *sname = (const char *)file + strtaboff + name;
+        if ((info & 15) != 2 || strtaboff + name >= total) continue;
+        if (!strcmp(sname, "___close")) {
+            close_at = value;
+            close_local = (info >> 4) == 0;
+        } else if (!strcmp(sname, "__openat")) {
+            openat_at = value;
+        }
+    }
+    if (!close_at || !openat_at) return 5;
+    if (!close_local) return 6;
+    /* libc.so's base, its line at offset 0 in maps. */
+    nlines = libc_lines(lines, 16);
+    for (k = 0; k < nlines; k++)
+        if (!lines[k].offset && (!base || lines[k].lo < base)) base = lines[k].lo;
+    if (!base) return 7;
+    close_at += (size_t)base;
+    openat_at += (size_t)base;
+    /* Neither is dlsym's where Android has it local. */
+    if (!libc || dlsym(libc, "___close")) return 8;
+#if defined(__LP64__)
+    if (dlsym(libc, "__openat")) return 8;
+#else
+    if (dlsym(libc, "__openat") != (void *)openat_at) return 8;
+#endif
+    /* Hooked, called through the addresses found, and put back. */
+    tramp = mmap(0, 4096, 3, 0x22, -1, 0);
+    if (tramp == (void *)-1) return 9;
+    memset(tramp, 0, 4096);
+    if (hook_at(close_at, (size_t)hook_close, (void **)&internal_close, tramp, saved_close, &n_close) ||
+        hook_at(openat_at, (size_t)hook_openat, (void **)&internal_openat, tramp + 64, saved_openat, &n_openat))
+        result = 10;
+    if (!result && mprotect(tramp, 4096, 5)) result = 11;
+    close_hooked = openat_hooked = 0;
+    if (!result) {
+        fd = ((int (*)(int, const char *, int, int))openat_at)(-100, LIBC_PATH, 0, 0);     /* AT_FDCWD, O_RDONLY */
+        if (fd < 0 || openat_hooked != 1) result = 12;
+        else if (read(fd, magic, 4) != 4 || memcmp(magic, "\177ELF", 4)) result = 13;
+        if (fd >= 0 && (((int (*)(int))close_at)(fd) != 0 || close_hooked != 1)) result = result ? result : 14;
+    }
+    if (n_close && unhook_at(close_at, saved_close, n_close)) result = result ? result : 15;
+    if (n_openat && unhook_at(openat_at, saved_openat, n_openat)) result = result ? result : 15;
+    /* Unhooked, as before. */
+    if (!result) {
+        fd = ((int (*)(int, const char *, int, int))openat_at)(-100, LIBC_PATH, 0, 0);
+        if (fd < 0 || ((int (*)(int))close_at)(fd) != 0 || openat_hooked != 1 || close_hooked != 1) result = 16;
+    }
+    munmap(tramp, 4096);
+    return result;
+}
