@@ -6668,6 +6668,47 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
     return black;
 }
 
+/*
+ * A file of the landscape check's, from probe-draw\ or else the data folder's root, as text (its size in *size); NULL where
+ * neither has it -- and where one is there but could not be read, a line says why: the HP Elite x3's Device Portal put
+ * probe-draw-vs.glsl and probe-draw-fs.glsl in LocalState with its answer "Update file access failed ... denied"
+ * (0.1.0.844), and the probe drew its own shaders without a word.
+ */
+static char *land_read(const char *dir, const char *data, const char *name, size_t *size, void (*say)(void *user, const char *line), void *user)
+{
+    int at;
+    for (at = 0; at < 2; at++) {
+        char *path = at ? mg_sprintf("%s/probe-draw-%s", data, name) : dir ? mg_sprintf("%s/%s", dir, name) : NULL, *text;
+        u8 *got;
+        mg_stat st;
+        if (!path) continue;
+        got = mg_file_read_all(path, size);
+        if (got) {
+            text = (char *)realloc(got, *size + 1);
+            if (!text) {
+                free(got);
+                free(path);
+                return NULL;
+            }
+            text[*size] = 0;
+            free(path);
+            return text;
+        }
+        if (mg_path_stat(path, &st, NULL)) {
+            int err = 0;
+            mg_file *f = mg_file_open(path, MG_O_READ, &err);
+            u32 windows = f ? 0 : mg_host_last_error();
+            char line[900];
+            if (f) mg_file_close(f);
+            snprintf(line, sizeof(line), "gles-landscape: %s is there (%llu bytes) but was not read: %s (error %d, Windows error %u)", path,
+                     (unsigned long long)st.size, f ? "it opens, but reading it whole failed" : "it does not open", err, (unsigned)windows);
+            say(user, line);
+        }
+        free(path);
+    }
+    return NULL;
+}
+
 /* The landscape check (above): how many of its terms came out black, -1 where it could not be drawn. */
 static int land_check(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
 {
@@ -6699,48 +6740,14 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
     folder = dir && mg_path_stat(dir, &st, NULL);
     if (data) {
         size_t size = 0;
-        char *got;
-        path = folder ? mg_sprintf("%s/fs.glsl", dir) : NULL;
-        got = path ? (char *)mg_file_read_all(path, &fs_size) : NULL;
-        if (!got) {
-            free(path);
-            path = mg_sprintf("%s/probe-draw-fs.glsl", data);
-            got = path ? (char *)mg_file_read_all(path, &fs_size) : NULL;
-        }
-        if (got) {
-            fs = (char *)realloc(got, fs_size + 1);
-            if (fs) {
-                fs[fs_size] = 0;
-                own_fs = true;
-            } else {
-                free(got);
-            }
-        }
-        free(path);
-        path = folder ? mg_sprintf("%s/vs.glsl", dir) : NULL;
-        got = path ? (char *)mg_file_read_all(path, &size) : NULL;
-        if (!got) {
-            free(path);
-            path = mg_sprintf("%s/probe-draw-vs.glsl", data);
-            got = path ? (char *)mg_file_read_all(path, &size) : NULL;
-        }
-        if (got) {
-            vs = (char *)realloc(got, size + 1);
-            if (vs) vs[size] = 0;
-            else free(got);
-        }
-        free(path);
-        path = folder ? mg_sprintf("%s/uniforms.txt", dir) : NULL;
-        got = path ? (char *)mg_file_read_all(path, &size) : NULL;
-        if (!got) {
-            free(path);
-            path = mg_sprintf("%s/probe-draw-uniforms.txt", data);
-            got = path ? (char *)mg_file_read_all(path, &size) : NULL;
-        }
-        if (got) {
-            char *text_u = (char *)realloc(got, size + 1), *at, *end;
-            if (text_u) {
-                text_u[size] = 0;
+        char *text_u;
+        fs = land_read(folder ? dir : NULL, data, "fs.glsl", &fs_size, say, user);
+        own_fs = fs != NULL;
+        vs = land_read(folder ? dir : NULL, data, "vs.glsl", &size, say, user);
+        text_u = land_read(folder ? dir : NULL, data, "uniforms.txt", &size, say, user);
+        if (text_u) {
+            char *at, *end;
+            {
                 at = strstr(text_u, "FP_Buffer0");
                 for (u = 0, at = at ? at + 10 : NULL; at && u < 28; u++) {
                     float v = strtof(at, &end);
@@ -6757,12 +6764,8 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
                 }
                 own_uniforms = true;
                 free(text_u);
-            } else {
-                free(got);
             }
         }
-        free(path);
-        path = NULL;
     }
     if (!own_fs) {
         fs = mg_strdup(k_land_fs);
