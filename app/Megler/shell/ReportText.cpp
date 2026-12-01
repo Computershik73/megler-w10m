@@ -35,10 +35,10 @@ const Text table[] = {
      "что прочесть его может только проект. Пока вы не нажмёте «Отправить», ничего не отправляется."},
     {"form.intro.all",
      "A report of every log Megler and its apps keep, as Save All Logs gathers them. It needs no account: the facts below, "
-     "your answer and comment, and the logs go, with personal data taken out first, and the logs encrypted so that only the "
+     "your comment, and the logs go, with personal data taken out first, and the logs encrypted so that only the "
      "project can read them. Nothing is sent until you press Send.",
      "Отчёт со всеми журналами Megler и его приложений, как их собирает «Save All Logs». Учётная запись не нужна: "
-     "отправляются сведения ниже, ваш ответ и комментарий и журналы, из которых сначала убираются личные данные; журналы "
+     "отправляются сведения ниже, ваш комментарий и журналы, из которых сначала убираются личные данные; журналы "
      "шифруются так, что прочесть их может только проект. Пока вы не нажмёте «Отправить», ничего не отправляется."},
     {"form.crash", "{app} ended with a fault. Its log says why; say what you were doing, if you like.",
      "{app} завершилось с ошибкой. Журнал говорит почему; если хотите, напишите, что вы делали."},
