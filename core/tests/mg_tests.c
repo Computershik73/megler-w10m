@@ -9000,6 +9000,32 @@ static void test_system_libc(const char *libdir)
         say("  strlen(\"abc\") from guest code through a pointer: %.2f ns a call through libc.so's stub, %.2f ns to the core's own "
             "(the best of 5 rounds of %ld)", best_stub, best_core, n);
     }
+    /* bionic's call graph: open and its kin, fopen, close and fclose through the hooks on __openat and ___close. */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_libc_hooks_see_opens")("/scratch/t_libc_hooks"), 0);
+    CHECK(mg_ld_libc_function("open") != NULL && mg_ld_lib_of(mg_ld_libc_function("open")) == libc &&
+          mg_ld_libc_function("close") == mg_ld_system_function("close") && mg_ld_libc_function("___close") == NULL);
+    {
+        /* What an open and a close cost now: libc.so's open (its code, then __openat's stub) against the core's own; of
+           /dev/null, which no host file is behind (a host file's open is the most of the time, under qemu 0.6 ms). */
+        long (*oc)(void *, void *, const char *, long) = (long (*)(void *, void *, const char *, long))mg_ld_sym(lib, "t_libc_open_close");
+        void *lib_open = mg_ld_system_function("open"), *lib_close = mg_ld_system_function("close");
+        void *core_open = mg_bionic_find("open"), *core_close = mg_bionic_find("close");
+        long n = 20000;
+        u64 t0, t1, t2;
+        int round;
+        double best_lib = 1e30, best_core = 1e30;
+        for (round = 0; oc && round < 3; round++) {
+            t0 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(long (*)(void *, void *, const char *, long), oc)(lib_open, lib_close, "/dev/null", n), n);
+            t1 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(long (*)(void *, void *, const char *, long), oc)(core_open, core_close, "/dev/null", n), n);
+            t2 = mg_time_monotonic_ns();
+            if ((double)(t1 - t0) / n < best_lib) best_lib = (double)(t1 - t0) / n;
+            if ((double)(t2 - t1) / n < best_core) best_core = (double)(t2 - t1) / n;
+        }
+        say("  open and close of /dev/null from guest code: %.0f ns the pair through libc.so's open and close (__openat, "
+            "___close), %.0f ns to the core's own (the best of 3 rounds of %ld)", best_lib, best_core, n);
+    }
 }
 
 #if MG_ARCH_X86_64 || MG_ARCH_X86

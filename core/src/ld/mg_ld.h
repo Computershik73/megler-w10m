@@ -229,6 +229,8 @@ bool mg_ld_is_system_libc(const mg_lib *lib);
  * has it and the core has the function, else the core's own (or ANGLE's); NULL where nothing has it.
  */
 void *mg_ld_system_function(const char *name);
+/* libc.so's export `name` where the system's libc.so is loaded, else NULL (it is never loaded for this). */
+void *mg_ld_libc_function(const char *name);
 /* A library's path as Android's linker has it for the runtime's (/system/lib64/libc.so), its name for the app's. */
 const char *mg_ld_lib_path(mg_lib *lib);
 /* How far a library's image reaches from its base: the end of its last segment. */

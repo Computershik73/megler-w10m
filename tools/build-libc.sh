@@ -26,12 +26,18 @@ STUB="$NDK/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/$TRIPLE/28/li
 OUT="$ROOT/build/libc/$ABI"
 mkdir -p "$OUT"
 w() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
-if [ ! -f "$OUT/libc.so" ] || [ "$ROOT/tools/libc-so.py" -nt "$OUT/libc.so" ] || [ "$0" -nt "$OUT/libc.so" ]; then
+if [ ! -f "$OUT/libc.so" ] || [ "$ROOT/tools/libc-so.py" -nt "$OUT/libc.so" ] || [ "$ROOT/tools/libc-calls.c" -nt "$OUT/libc.so" ] ||
+   [ "$0" -nt "$OUT/libc.so" ]; then
   python -I "$(w "$ROOT/tools/libc-so.py")" "$ABI" "$(w "$STUB")" "$(w "$OUT")" >&2
   # (No libraries at all: its imports, __megler_*, are the core's, bound by Megler's loader. BIND_NOW, both hash tables,
-  # separate read-only and executable segments as an NDK build of the platform's makes them.)
+  # separate read-only and executable segments as an NDK build of the platform's makes them. tools/libc-calls.c, bionic's
+  # open() and close() in C, freestanding: no stack protector, no unwind tables, nothing of a C library's; its calls of
+  # libc.so's own functions direct, never through a PLT entry (-Bsymbolic-functions). It comes first in the text: libc.S
+  # ends it, padded to its last page's end.)
   MSYS2_ARG_CONV_EXCL="*" "$BIN/clang.exe" "${TARGET[@]}" -shared -nostdlib -fuse-ld=lld -Wl,-soname,libc.so \
     "-Wl,--version-script=$(w "$OUT/libc.map")" -Wl,-z,now -Wl,-z,relro -Wl,--hash-style=both -Wl,-z,max-page-size=4096 \
-    -Wl,--build-id=sha1 -o "$(w "$OUT/libc.so")" "$(w "$OUT/libc.S")"
+    -Wl,--build-id=sha1 -Wl,-Bsymbolic-functions -O2 -fPIC -ffreestanding -fno-builtin -fno-stack-protector \
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -o "$(w "$OUT/libc.so")" "$(w "$ROOT/tools/libc-calls.c")" \
+    "$(w "$OUT/libc.S")"
 fi
 echo "$OUT/libc.so"

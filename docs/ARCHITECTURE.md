@@ -469,10 +469,33 @@ where the host allows it (`rwx_on`), as Android's runs while it is written:
 the other stubs on it run on meanwhile (`__aeabi_memcpy` shares `__openat`'s
 page on 32-bit ARM, and a hook's own memcpy runs from it); another library's
 pages are made writable and executable by turns, a fault flipping them.
-A hook there sees what is called through them; on Android `close()` and
-`open()` call them too, here those are the core's and do not. The guest test
-`t_libc_internal_hooks` finds both as AppGuard does, hooks each (8, 16, 14 and 5
-bytes overwritten), calls them through the addresses found, and puts them back.
+The guest test `t_libc_internal_hooks` finds both as AppGuard does, hooks each
+(8, 16, 14 and 5 bytes overwritten), calls them through the addresses found, and
+puts them back.
+
+A hook there sees every open and close of the app's code, as on Android, by
+bionic 9's call graph (`libc/bionic/open.cpp`, `close.cpp`): libc.so's `open`,
+`open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and
+`close` are no stubs but bionic's code, in C (`tools/libc-calls.c`, which
+`tools/build-libc.sh` compiles with the NDK's clang, freestanding, first in the
+text): `open` goes on to `__openat` with `AT_FDCWD`, `O_LARGEFILE` added on the
+32-bit ABIs and the mode only where the flags ask for one; `close` calls
+`___close` and takes `EINTR` for done. Their mode is taken as a named argument --
+every ABI here passes a variadic int as a named one -- so that `open` reaches
+`__openat` by a jump, the return address the core's function sees the app's (the
+flags `trace-files-<library>`; not on x86, whose `open` must push a fourth
+argument). Calls inside the libc.so are direct (`-Bsymbolic-functions`): no PLT
+entry, nothing for the walks to change. And what bionic's C library opens and
+closes inside itself for an app's call goes there too: the core's `fopen`,
+`freopen`, `fclose`, `tmpfile`, `mkstemp` and zlib's `gzopen` and `gzclose`
+open and close through libc.so's `open` and `close` (`mg_guest_open`,
+`mg_guest_close`, with no lock of the core's held: the hook is the app's code,
+and may open files of its own). The core's own files -- the APKs, the Android
+root, its logs -- stay the core's. `t_libc_hooks_see_opens` hooks both and sees
+`open`, `openat`, `__open_2`, `__openat_2`, `creat` and `fopen` reach `__openat`
+once each with what bionic passes, and `close` and `fclose` reach `___close`;
+`test_system_libc` times an open and a close of `/dev/null` through libc.so and
+to the core.
 
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as

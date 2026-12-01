@@ -49,6 +49,10 @@ int mg_fd_install(void *ref, bool cloexec);
 void mg_fd_moved(void *held);
 i64 mg_fd_seek(int fd, i64 offset, int whence);
 int mg_fd_close(int fd);
+/* An open and a close that bionic makes inside its C library for an app's call (fopen's, fclose's...): through libc.so's
+   open and close, and so through __openat and ___close, where an app may hook them (mg_libc_io.c). */
+int mg_guest_open(const char *path, int flags, int mode);
+int mg_guest_close(int fd);
 /* The guest path a regular file open as `fd` was opened by (malloc'd), and its inode; NULL for any other descriptor. */
 char *mg_fd_file_path(int fd, u32 *ino);
 /*

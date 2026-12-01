@@ -901,6 +901,7 @@ static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned p
 
 static int g_open(const char *path, int flags, int mode);
 static int g_close(int fd);
+static int g_open_said(const char *path, int flags, int mode);
 
 /*
  * The app's APK as maps shows it on Android, where the runtime maps its base.apk to read its resources and code: the first
@@ -2382,6 +2383,27 @@ static int g_close(int fd)
     }
     fd_put(o);
     return 0;
+}
+
+/*
+ * An open or a close that bionic makes inside its C library for an app's call -- fopen's open, fclose's close, mkstemp's,
+ * zlib's gzopen's -- made through libc.so's open and close as there (tools/libc-calls.c), which go on through __openat and
+ * ___close: an inline hook an app put there (AppGuard's, Ark ReCode's) sees it, as on Android. The core's own files are
+ * not opened so. With no libc.so of the system's (or the flag libc-direct), the core's functions. No lock of the core's is
+ * held around the call: the hook is the app's code, which may open, close and read files of its own.
+ */
+int mg_guest_open(const char *path, int flags, int mode)
+{
+    void *fn = mg_ld_libc_function("open");
+    if (fn) return MG_GFN(int (*)(const char *, int, int), fn)(path, flags, mode);
+    return g_open_said(path, flags, mode);
+}
+
+int mg_guest_close(int fd)
+{
+    void *fn = mg_ld_libc_function("close");
+    if (fn) return MG_GFN(int (*)(int), fn)(fd);
+    return g_close(fd);
 }
 
 /* ------------------------------------------------------------ read, write */

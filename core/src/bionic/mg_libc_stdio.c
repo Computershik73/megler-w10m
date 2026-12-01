@@ -287,8 +287,6 @@ static bool parse_mode(const char *mode, int *flags, bool *r, bool *w)
     return true;
 }
 
-typedef int (*open_fn)(const char *, int, int);
-
 static void *g_fopen(const char *path, const char *mode)
 {
     int flags = 0, fd;
@@ -298,7 +296,8 @@ static void *g_fopen(const char *path, const char *mode)
         mg_set_errno(GE_INVAL);
         return NULL;
     }
-    fd = ((open_fn)mg_bionic_find("open"))(path, flags, 0666);
+    /* (Through libc.so's open, as bionic's fopen opens: an app's hook on __openat sees it. mg_guest_open.) */
+    fd = mg_guest_open(path, flags, 0666);
     if (fd < 0) return NULL;
     return file_new(fd, r, w);
 }
@@ -332,7 +331,7 @@ static int g_fclose(void *fp)
     if (f->has_cookie) {
         if (f->fn_close) MG_GFN(int (*)(void *), f->fn_close)(f->cookie);
     } else if (!f->is_memstream) {
-        mg_fd_close(f->fd);
+        mg_guest_close(f->fd);
     }
     free(f->rbuf);
     free(f->wbuf);
@@ -347,9 +346,9 @@ static void *g_freopen(const char *path, const char *mode, void *fp)
     bool r = false, w = false;
     if (!path || !parse_mode(mode, &flags, &r, &w)) return NULL;
     if (f->wlen) flush_write(fp, f);
-    fd = ((open_fn)mg_bionic_find("open"))(path, flags, 0666);
+    fd = mg_guest_open(path, flags, 0666);
     if (fd < 0) return NULL;
-    if (f->fd > 2) mg_fd_close(f->fd);
+    if (f->fd > 2) mg_guest_close(f->fd);
     f->fd = fd;
     f->readable = r;
     f->writable = w;

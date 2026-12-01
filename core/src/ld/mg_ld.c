@@ -1816,6 +1816,15 @@ static void *system_function(const char *name, bool load)
 
 void *mg_ld_system_function(const char *name) { return system_function(name, true); }
 
+/* libc.so's export `name` where the system's libc.so is loaded, else NULL; never loads it (bionic/mg_libc_io.c,
+   mg_guest_open: the core's stdio opens files through libc.so's open, as bionic's fopen does). */
+void *mg_ld_libc_function(const char *name)
+{
+    mg_lib *libc = g_libc_state == 2 ? g_libc : NULL;
+    const ElfW(Sym) *s = libc ? lib_lookup(libc, name, gnu_hash(name), sysv_hash(name)) : NULL;
+    return s && s->st_shndx != SHN_UNDEF && ELF_ST_TYPE(s->st_info) == STT_FUNC ? (void *)sym_address(libc, s) : NULL;
+}
+
 mg_lib *mg_ld_load(const char *name) { return load_lib(name, false, NULL); }
 
 bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi)
