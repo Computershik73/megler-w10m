@@ -3225,7 +3225,8 @@ static int g_mprotect(void *addr, size_t len, int prot)
         }
         mg_lock_release(&g_region_lock);
         if (code) mg_patch_code_written(p, n);
-        /* A library's own pages that it wrote (an unpacker's): what of them was packed when it was loaded, walked now (x86). */
+        /* A library's own pages that it wrote (an unpacker's): what of them was packed when it was loaded, walked now (x86; 32-bit
+           ARM: the code its init function unpacked, arm/mg_patch.c). */
         if (!r && (prot & G_PROT_EXEC)) mg_ld_code_unpacked(p, size);
         if (wx && (prot & G_PROT_EXEC)) wx_region_say(p);
     }

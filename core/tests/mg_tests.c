@@ -10106,6 +10106,107 @@ out:
     free(path);
 }
 
+#if MG_ARCH_ARM32
+/*
+ * A library whose init function is a packer's (arm/mg_patch.c, mg_patch_packed_by_init): its stub in an executable segment
+ * of its own past the library's data, named its DT_INIT, the rest of its code the packer's bytes till the stub has run.
+ * Those bytes are not walked as it loads: two of Ark ReCode's libil2cpp.so's were taken for Thumb system calls and made
+ * traps, in what its stub then inflated and XORed, and what it unpacked was garbled (0.1.0.844). Its program headers are
+ * the file's here (5.0.0.116271); libt_text.so's own layout is no packer's. Then libt_text.so loaded as one (the tests'
+ * switch, its code segments the packer's bytes): its system call by number (tx_getpid_svc: push {r7}; movw r7, #20;
+ * svc 0; pop {r7}) is as the file has it once loaded, and a trap the core answers once the library has written its code and
+ * made it executable again, and tx_svc then gives what libc's getpid gives.
+ */
+static void test_packed_by_init(const char *libdir, const char *scratch)
+{
+    static const ElfW(Phdr) ark[6] = {
+        { PT_LOAD, 0x0, 0x0, 0x0, 0x3f29640, 0x3f29640, PF_R | PF_X, 0x4000 },
+        { PT_LOAD, 0x3f29640, 0x3f2d640, 0x3f2d640, 0x189a5c, 0x189a5c, PF_R | PF_W, 0x4000 },
+        { PT_LOAD, 0x40b30a0, 0x40bb0a0, 0x40bb0a0, 0x18c4bc, 0x21ac0d, PF_R | PF_W, 0x4000 },
+        { PT_DYNAMIC, 0x4240140, 0x406ae30, 0x406ae30, 0xe8, 0xe8, PF_R | PF_W, 4 },
+        { PT_ARM_EXIDX, 0x45d100, 0x45d100, 0x45d100, 0x1ca3e0, 0x1ca3e0, PF_R, 4 },
+        { PT_LOAD, 0x423f55c, 0x42db55c, 0x42db55c, 0xbcc, 0xbcc, PF_R | PF_X, 0x4000 },
+    };
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    char *apk = mg_sprintf("%s/packed.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    mg_lib *lib = NULL, *libs[4];
+    mg_addr fn = 0;
+    const u8 *svc = NULL;
+    int previous, n, i;
+    say("guest library: a packer's init function in a segment of its own past the data; the code it unpacks walked once unpacked");
+    /* Ark ReCode's libil2cpp.so: its DT_INIT 0x42db56c, in the stub's segment; the code before the data is the packer's bytes. */
+    CHECK(mg_patch_packed_by_init(ark, 6, 0x42db56c, 0x0));
+    CHECK(!mg_patch_packed_by_init(ark, 6, 0x42db56c, 0x42db55c));
+    CHECK(!mg_patch_packed_by_init(ark, 6, 0, 0x0));
+    /* An init function in the code before the data (a linker's layout): nothing is a packer's. */
+    CHECK(!mg_patch_packed_by_init(ark, 6, 0xecc938, 0x0));
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    {
+        const u8 *data[1];
+        u32 sizes[1];
+        static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+        data[0] = file;
+        sizes[0] = (u32)size;
+        CHECK(stored_apk(apk, names, data, sizes, 1));
+    }
+    CHECK(mg_ld_add_service_apk(apk, 68));
+    previous = mg_ld_set_scope(68);
+    mg_patch_set_packed_test("libt_text.so");
+    lib = mg_ld_load("libt_text.so");
+    mg_patch_set_packed_test(NULL);
+    mg_ld_set_scope(previous);
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib || !mprotect_) goto unload;
+    fn = (mg_addr)SYM(lib, "tx_getpid_svc") & ~(mg_addr)1;
+    /* Its own layout is a linker's: an init function anywhere in its code makes none of it a packer's. */
+    for (i = 0; fn && i < lib->phnum; i++) {
+        const ElfW(Phdr) *p = &lib->phdr[i];
+        if (p->p_type == PT_LOAD && (p->p_flags & PF_X)) CHECK(!mg_patch_packed_by_init(lib->phdr, lib->phnum, fn - (mg_addr)lib->base, p->p_vaddr));
+    }
+    CHECK(fn != 0);
+    if (!fn) goto unload;
+    for (i = 0; i + 2 <= 16 && !svc; i += 2)
+        if (mg_rd16((const u8 *)fn + i) == 0xDF00 || mg_rd16((const u8 *)fn + i) == 0xDEA6) svc = (const u8 *)fn + i;
+    say("  loaded: %u packed pages; its svc %s", (unsigned)lib->stats.packed_pages,
+        !svc ? "not found" : mg_rd16(svc) == 0xDF00 ? "as the file has it" : "made a trap");
+    CHECK(lib->stats.packed_pages > 0);
+    CHECK(svc && mg_rd16(svc) == 0xDF00);
+    if (!svc) goto unload;
+    {
+        /* Its code page "unpacked" (written as it was) and made executable again: walked, its svc the core's. */
+        u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)svc, (mg_addr)MG_PAGE);
+        u16 was = mg_rd16(page);
+        CHECK_INT(mprotect_(page, MG_PAGE, 7), 0);
+        *(volatile u16 *)page = was;
+        CHECK_INT(mprotect_(page, MG_PAGE, 5), 0);
+    }
+    say("  unpacked and made executable again: %u of its %u packed pages walked; its svc %s", (unsigned)lib->stats.unpacked_pages,
+        (unsigned)lib->stats.packed_pages, mg_rd16(svc) == 0xDEA6 ? "a trap" : "as it was");
+    CHECK(lib->stats.unpacked_pages >= 1);
+    CHECK(mg_rd16(svc) == 0xDEA6);
+    CHECK_INT(FN(lib, int (*)(void), "tx_svc")(), 0);
+    CHECK_INT(FN(lib, int (*)(int), "tx_walk")(5), text_walk_expected(5));
+unload:
+    if (lib) {
+        n = mg_ld_unload_scope(68, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+    }
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+#endif
+
 /* ARM64 under qemu (the POSIX host): x18 clobbered at a timer's signal, as Windows' interrupts put the TEB there. */
 #define X18_CLOBBER (MG_ARCH_ARM64 && !MG_HOST_WINDOWS)
 #if X18_CLOBBER
@@ -10578,6 +10679,9 @@ static void test_guest(const char *libdir, const char *scratch)
         test_text_gap(libdir, scratch);
         test_linking_patch(libdir, scratch);
         test_unpack_in_place(libdir, scratch);
+#if MG_ARCH_ARM32
+        test_packed_by_init(libdir, scratch);
+#endif
         test_tls_places_again();
     }
 
