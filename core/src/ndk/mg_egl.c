@@ -5348,7 +5348,7 @@ static volatile i32 g_dump_lines;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
-static int g_trace_draws = -1;
+static int g_trace_draws = -1, g_dump_draws = -1;
 static volatile i32 g_draw_lines;
 static u16 g_draws_seen[8192];
 
@@ -5359,6 +5359,7 @@ void mg_egl_dump_shaders_again(void)
     g_trace_params = -1;
     g_param_lines = 0;
     g_trace_draws = -1;
+    g_dump_draws = -1;
     g_draw_lines = 0;
     memset(g_draws_seen, 0, sizeof(g_draws_seen));
 }
@@ -5431,7 +5432,8 @@ static void w_tex_parameteri(u32 target, u32 pname, i32 value)
  * levels (sizes and internal formats, through GL_ANGLE_get_tex_level_parameter), filters, wraps, base and max level; the
  * draw call's own arguments, each vertex attribute the program reads (its array's size, type, stride, divisor, buffer and
  * offset, or its constant value), the framebuffer drawn into and its attachments, the viewport and scissor, and the
- * depth, stencil, blending, culling and colour-mask state -- at most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
+ * depth, stencil, blending, culling and colour-mask state; and whether any of its samples passed (an occlusion query,
+ * where the app has none begun) -- at most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
  * HP Elite x3's ANGLE). The layer's own queries are all ones the context answers without an error.
  */
 typedef void (*fn_td_arrays)(u32, i32, i32);
@@ -5615,6 +5617,8 @@ typedef struct td_call {
     i32 first, count, instances;
     const void *indices;
     bool elements;
+    u32 program, query;                /* a logged draw's, filled by td_draw for td_done */
+    int nth;
 } td_call;
 
 static void td_state(u32 program, const td_call *c)
@@ -5754,7 +5758,212 @@ static void td_state(u32 program, const td_call *c)
     }
 }
 
-static void td_draw(const td_call *c)
+/* Whether the context current is of OpenGL ES 3: what trace-draws asks beyond version 2's is an error in an older one, and the app's to find. */
+static bool td_es3(void)
+{
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    const char *version = get_string ? (const char *)get_string(0x1F02) : NULL;
+    const char *at = version ? strstr(version, "OpenGL ES ") : NULL;
+    return at && at[10] >= '3' && at[10] <= '9';
+}
+
+/*
+ * The flag dump-draws: at an instanced draw's program's 1st and 100th draw, what the draw reads, into the data folder's
+ * draws\p<program>-<nth>: each buffer its attributes and its indices are in (buffer-<name>.bin, at most 8 MB), and each
+ * level of the 2D textures of samplers named Vertex... that a framebuffer can read (texture-<unit>-<level>-<w>x<h>.rgba),
+ * with a line for each in the log. Beside trace-draws' lines of the call, the attributes and the uniforms it is the whole
+ * of the draw, to be drawn again elsewhere. Everything bound for it is put back.
+ */
+static bool dump_draws_wanted(void)
+{
+    if (g_dump_draws < 0) g_dump_draws = mg_flag("dump-draws") ? 1 : 0;
+    return g_dump_draws > 0;
+}
+
+static void dd_buffer(const char *dir, u32 program, u32 name)
+{
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_param)(u32, u32, i32 *);
+    typedef void *(*fn_map)(u32, intptr_t, intptr_t, u32);
+    typedef u8 (*fn_unmap)(u32);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindBuffer");
+    fn_param param = A(fn_param, "glGetBufferParameteriv");
+    fn_map map = A(fn_map, "glMapBufferRange");
+    fn_unmap unmap = A(fn_unmap, "glUnmapBuffer");
+    i32 was = 0, size = 0, usage = 0, mapped = 0;
+    bool written = false;
+    char *path;
+    void *data;
+    if (!name || !get || !bind || !param || !map || !unmap) return;
+    get(0x8F36, &was);
+    bind(0x8F36, name);
+    param(0x8F36, 0x8764, &size);
+    param(0x8F36, 0x8765, &usage);
+    param(0x8F36, 0x88BC, &mapped);
+    path = mg_sprintf("%s/buffer-%u.bin", dir, (unsigned)name);
+    if (path && !mapped && size > 0 && size <= 8 << 20 && (data = map(0x8F36, 0, size, 1)) != NULL) {
+        written = mg_file_write_all(path, data, (size_t)size);
+        unmap(0x8F36);
+    }
+    bind(0x8F36, (u32)was);
+    if (td_say())
+        mg_info("gl: draw: program %u buffer #%u: %d bytes, usage 0x%x%s%s", (unsigned)program, (unsigned)name, (int)size, (unsigned)usage,
+                mapped ? ", mapped by the app" : "", written ? ", written" : ", not written");
+    free(path);
+}
+
+static void dd_texture(const char *dir, u32 program, int unit)
+{
+    typedef void (*fn_u)(u32);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_fb_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_status)(u32);
+    typedef void (*fn_read)(i32, i32, i32, i32, u32, u32, void *);
+    typedef void (*fn_store)(u32, i32);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    static const u32 k_pack[4] = { 0x0D05, 0x0D02, 0x0D03, 0x0D04 }; /* alignment, row length, skipped rows and pixels */
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_u active = A(fn_u, "glActiveTexture");
+    fn_bind bind_fb = A(fn_bind, "glBindFramebuffer"), bind_buffer = A(fn_bind, "glBindBuffer");
+    fn_names gen = A(fn_names, "glGenFramebuffers"), del = A(fn_names, "glDeleteFramebuffers");
+    fn_fb_texture attach = A(fn_fb_texture, "glFramebufferTexture2D");
+    fn_status status = A(fn_status, "glCheckFramebufferStatus");
+    fn_read read = A(fn_read, "glReadPixels");
+    fn_store store = A(fn_store, "glPixelStorei");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    i32 unit_was = 0, tex = 0, read_was = 0, pack_was = 0, pack[4] = { 4, 0, 0, 0 }, level, levels = 0, written = 0;
+    u32 fb = 0;
+    int i;
+    if (!get || !get_string || !active || !bind_fb || !bind_buffer || !gen || !del || !attach || !status || !read || !store || !level_param || unit < 0 ||
+        unit > 31 || !has_ext((const char *)get_string(GL_EXTENSIONS), "GL_ANGLE_get_tex_level_parameter"))
+        return;
+    get(0x84E0, &unit_was);
+    get(0x8CAA, &read_was);
+    get(0x88ED, &pack_was);
+    for (i = 0; i < 4; i++) get(k_pack[i], &pack[i]);
+    active(0x84C0 + (u32)unit);
+    get(0x8069, &tex);
+    if (tex) {
+        bind_buffer(0x88EB, 0);
+        store(k_pack[0], 1);
+        for (i = 1; i < 4; i++) store(k_pack[i], 0);
+        gen(1, &fb);
+        bind_fb(0x8CA8, fb);
+        for (level = 0; level < 14; level++) {
+            i32 w = 0, h = 0;
+            level_param(0x0DE1, level, 0x1000, &w);
+            level_param(0x0DE1, level, 0x1001, &h);
+            if (w <= 0 || h <= 0) break;
+            levels++;
+            attach(0x8CA8, 0x8CE0, 0x0DE1, (u32)tex, level);
+            if (w <= 2048 && h <= 2048 && status(0x8CA8) == 0x8CD5) {
+                u8 *px = (u8 *)malloc((size_t)w * (size_t)h * 4);
+                char *path = mg_sprintf("%s/texture-%d-%d-%dx%d.rgba", dir, unit, (int)level, (int)w, (int)h);
+                if (px && path) {
+                    read(0, 0, w, h, 0x1908, 0x1401, px);
+                    if (mg_file_write_all(path, px, (size_t)w * (size_t)h * 4)) written++;
+                }
+                free(path);
+                free(px);
+            }
+        }
+        bind_fb(0x8CA8, (u32)read_was);
+        del(1, &fb);
+        for (i = 0; i < 4; i++) store(k_pack[i], pack[i]);
+        bind_buffer(0x88EB, (u32)pack_was);
+    }
+    active((u32)unit_was);
+    if (td_say()) mg_info("gl: draw: program %u unit %d: texture #%d, %d of its %d levels written", (unsigned)program, unit, (int)tex, (int)written, (int)levels);
+}
+
+static void dd_dump(u32 program, int nth)
+{
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_active)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_location)(u32, const char *);
+    typedef void (*fn_uniform_iv)(u32, i32, i32 *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_iv attrib_iv = A(fn_iv, "glGetVertexAttribiv"), program_iv = A(fn_iv, "glGetProgramiv");
+    fn_active active_uniform = A(fn_active, "glGetActiveUniform");
+    fn_location location = A(fn_location, "glGetUniformLocation");
+    fn_uniform_iv uniform_iv = A(fn_uniform_iv, "glGetUniformiv");
+    u32 done[18], count = 0, k;
+    i32 a, n = 0, name = 0;
+    char *dir = mg_sprintf("%s/draws/p%u-%d", megler_data_dir(), (unsigned)program, nth);
+    if (!dir || !get || !attrib_iv || !program_iv || !active_uniform || !location || !uniform_iv || !mg_path_mkdirs(dir)) {
+        free(dir);
+        return;
+    }
+    for (a = -1; a < 16; a++) {
+        i32 enabled = 1;
+        name = 0;
+        if (a < 0) get(0x8895, &name);
+        else {
+            attrib_iv((u32)a, 0x8622, &enabled);
+            if (enabled) attrib_iv((u32)a, 0x889F, &name);
+        }
+        for (k = 0; k < count && done[k] != (u32)name; k++) {}
+        if (!name || k < count) continue;
+        done[count++] = (u32)name;
+        dd_buffer(dir, program, (u32)name);
+    }
+    program_iv(program, 0x8B86, &n);
+    for (a = 0; a < n && a < 64; a++) {
+        char uniform[128];
+        i32 len = 0, size = 0, unit = -1, loc;
+        u32 type = 0;
+        active_uniform(program, (u32)a, (i32)sizeof(uniform), &len, &size, &type, uniform);
+        if (type != 0x8B5E || strncmp(uniform, "Vertex", 6) || (loc = location(program, uniform)) < 0) continue;
+        uniform_iv(program, loc, &unit);
+        dd_texture(dir, program, (int)unit);
+    }
+    free(dir);
+}
+
+/*
+ * Whether any sample of a logged draw passes: an occlusion query (GL_ANY_SAMPLES_PASSED) begun before it and waited for
+ * after it, where the app has none of its own begun. 0 where there is none, or its name.
+ */
+static u32 td_query_begin(void)
+{
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_begin)(u32, u32);
+    fn_iv query_iv = A(fn_iv, "glGetQueryiv");
+    fn_names gen = A(fn_names, "glGenQueries");
+    fn_begin begin = A(fn_begin, "glBeginQuery");
+    i32 any = 0, conservative = 0;
+    u32 query = 0;
+    if (!query_iv || !gen || !begin) return 0;
+    query_iv(0x8C2F, 0x8865, &any);
+    query_iv(0x8D6A, 0x8865, &conservative);
+    if (any || conservative) return 0;
+    gen(1, &query);
+    if (query) begin(0x8C2F, query);
+    return query;
+}
+
+static void td_query_end(u32 program, int nth, u32 query)
+{
+    typedef void (*fn_end)(u32);
+    typedef void (*fn_result)(u32, u32, u32 *);
+    typedef void (*fn_names)(i32, const u32 *);
+    fn_end end = A(fn_end, "glEndQuery");
+    fn_result result = A(fn_result, "glGetQueryObjectuiv");
+    fn_names del = A(fn_names, "glDeleteQueries");
+    u32 passed = 0;
+    if (!query || !end || !result || !del) return;
+    end(0x8C2F);
+    result(query, 0x8866, &passed);
+    del(1, &query);
+    if (td_say()) mg_info("gl: draw: program %u, its draw %d: %s", (unsigned)program, nth, passed ? "samples passed" : "NO sample passed");
+}
+
+/* Before a draw: what a logged one draws with is said, and its query begun; what td_done needs is kept in the call. */
+static void td_draw(td_call *c)
 {
     fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
     i32 program = 0;
@@ -5766,45 +5975,61 @@ static void td_draw(const td_call *c)
     if (seen < 65535) g_draws_seen[program] = (u16)++seen;
     if (seen == 1 || seen == 100 || seen == 1000) {
         td_program((u32)program, c->name, (int)seen);
+        if (!td_es3()) return;
         td_state((u32)program, c);
+        if (c->instances >= 0 && seen != 1000 && dump_draws_wanted()) dd_dump((u32)program, (int)seen);
+        c->program = (u32)program;
+        c->nth = (int)seen;
+        c->query = td_query_begin();
     }
+}
+
+/* After a draw: whether a logged one's samples passed. */
+static void td_done(const td_call *c)
+{
+    if (c->query) td_query_end(c->program, c->nth, c->query);
 }
 
 static void w_td_arrays(u32 mode, i32 first, i32 count)
 {
-    td_call c = { "glDrawArrays", mode, 0, first, count, -1, NULL, false };
+    td_call c = { "glDrawArrays", mode, 0, first, count, -1, NULL, false, 0, 0, 0 };
     td_draw(&c);
     h_td_arrays(mode, first, count);
+    td_done(&c);
 }
 
 static void w_td_elements(u32 mode, i32 count, u32 type, const void *indices)
 {
-    td_call c = { "glDrawElements", mode, type, 0, count, -1, indices, true };
+    td_call c = { "glDrawElements", mode, type, 0, count, -1, indices, true, 0, 0, 0 };
     td_draw(&c);
     h_td_elements(mode, count, type, indices);
+    td_done(&c);
 }
 
 static void w_td_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
 {
-    td_call c = { "glDrawRangeElements", mode, type, 0, count, -1, indices, true };
+    td_call c = { "glDrawRangeElements", mode, type, 0, count, -1, indices, true, 0, 0, 0 };
     (void)start;
     (void)end;
     td_draw(&c);
     h_td_range(mode, start, end, count, type, indices);
+    td_done(&c);
 }
 
 #define TD_INSTANCED(n, name)                                                                         \
     static void w_td_arrays_inst##n(u32 mode, i32 first, i32 count, i32 instances)                    \
     {                                                                                                 \
-        td_call c = { "glDrawArraysInstanced" name, mode, 0, first, count, instances, NULL, false };  \
+        td_call c = { "glDrawArraysInstanced" name, mode, 0, first, count, instances, NULL, false, 0, 0, 0 };  \
         td_draw(&c);                                                                                  \
         h_td_arrays_inst[n](mode, first, count, instances);                                           \
+        td_done(&c);                                                                                  \
     }                                                                                                 \
     static void w_td_elements_inst##n(u32 mode, i32 count, u32 type, const void *indices, i32 inst)   \
     {                                                                                                 \
-        td_call c = { "glDrawElementsInstanced" name, mode, type, 0, count, inst, indices, true };     \
+        td_call c = { "glDrawElementsInstanced" name, mode, type, 0, count, inst, indices, true, 0, 0, 0 };     \
         td_draw(&c);                                                                                  \
         h_td_elements_inst[n](mode, count, type, indices, inst);                                      \
+        td_done(&c);                                                                                  \
     }
 TD_INSTANCED(0, "")
 TD_INSTANCED(1, "EXT")

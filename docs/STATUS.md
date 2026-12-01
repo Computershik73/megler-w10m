@@ -509,7 +509,10 @@ with a line for each source given and each shader attached to a program, at most
 fragment shader put in the probe's data folder as `probe-draws.glsl` is drawn by the probe on the device, term by
 term, as its `gles-landscape-*` lines); and
 `trace-draws` (at a program's 1st, 100th and 1000th draw, every uniform's value and, for each sampler, the texture on its
-unit: its levels, sizes and formats, filters, wraps, base and max level; at most 3000 lines; `ndk/mg_egl.c`); and
+unit: its levels, sizes and formats, filters, wraps, base and max level; the call, the vertex attributes, the
+framebuffer and the fixed-function state; and whether any sample passed; at most 3000 lines; `ndk/mg_egl.c`); and
+`dump-draws` (with `trace-draws`: at an instanced draw's program's 1st and 100th draw, its vertex, instance and index
+buffers and its vertex shader's textures written into the data folder's `draws\p<program>-<nth>`; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
