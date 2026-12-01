@@ -40,4 +40,15 @@ if [ ! -f "$OUT/libc.so" ] || [ "$ROOT/tools/libc-so.py" -nt "$OUT/libc.so" ] ||
     -fno-unwind-tables -fno-asynchronous-unwind-tables -o "$(w "$OUT/libc.so")" "$(w "$ROOT/tools/libc-calls.c")" \
     "$(w "$OUT/libc.S")"
 fi
+# And the linker, /system/bin/linker (linker64), beside it as `linker` (tools/libc-so.py's linker mode, tools/linker-calls.c):
+# a library as libc.so is, which the loader maps under the linker's path.
+if [ ! -f "$OUT/linker" ] || [ "$ROOT/tools/libc-so.py" -nt "$OUT/linker" ] || [ "$ROOT/tools/linker-calls.c" -nt "$OUT/linker" ] ||
+   [ "$0" -nt "$OUT/linker" ]; then
+  python -I "$(w "$ROOT/tools/libc-so.py")" "$ABI" linker "$(w "$OUT")" >&2
+  MSYS2_ARG_CONV_EXCL="*" "$BIN/clang.exe" "${TARGET[@]}" -shared -nostdlib -fuse-ld=lld -Wl,-soname,ld-android.so \
+    "-Wl,--version-script=$(w "$OUT/linker.map")" -Wl,-z,now -Wl,-z,relro -Wl,--hash-style=both -Wl,-z,max-page-size=4096 \
+    -Wl,--build-id=sha1 -Wl,-Bsymbolic-functions -O2 -fPIC -ffreestanding -fno-builtin -fno-stack-protector \
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -o "$(w "$OUT/linker")" "$(w "$ROOT/tools/linker-calls.c")" \
+    "$(w "$OUT/linker.S")"
+fi
 echo "$OUT/libc.so"

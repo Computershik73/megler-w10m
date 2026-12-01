@@ -145,7 +145,90 @@ HEAD = {
 }
 
 
+# Megler's linker, /system/bin/linker (linker64 on the 64-bit ABIs): `python tools/libc-so.py ABI linker OUT_DIR` writes
+# linker.S and linker.map, which tools/build-libc.sh links with tools/linker-calls.c. Android's linker is a file mapped from
+# itself; its .symtab names its own functions with the prefix __dl_, and protection code finds them there and hooks them
+# inline: AppGuard (Ark ReCode's) looks in maps for /linker, reads the file, and hooks do_dlopen (dlsym_impl and the
+# linker's __openat, read and __mmap2 it looks for too). Here those functions are this file's, each where its .symtab says,
+# hookable as libc.so's internals are (a pad of nops first), and each goes on to what the core does for it.
+#
+# The linker's internals that go straight to the core's function of the same work (local, hidden): (symbol, core import).
+LINKER_SYSCALLS = {
+    32: [("__dl___openat", "openat"), ("__dl_read", "read"), ("__dl___mmap2", "__mmap2")],
+    64: [("__dl___openat", "openat"), ("__dl_read", "read"), ("__dl_mmap64", "mmap64")],
+}
+# Its internals that are tools/linker-calls.c's code (local, hidden): (symbol, the C function the entry jumps to).
+LINKER_ENTRIES = [
+    ("__dl__Z9do_dlopenPKciPK17android_dlextinfoPKv", "megler_linker_do_dlopen"),
+    ("__dl__Z10dlsym_implPvPKcS1_PKv", "megler_linker_dlsym_impl"),
+    # do_dlopen's failure guard (its sixth lambda, android::base::make_scope_guard's): run when a dlopen fails.
+    ("__dl__ZZ9do_dlopenPKciPK17android_dlextinfoPKvENK3$_5clEv", "megler_linker_dlopen_failed"),
+]
+# Its exports, which libdl.so calls on Android 8 and later: tools/linker-calls.c's where the work goes through do_dlopen
+# or dlsym_impl, else a jump to the core's function of that name.
+LINKER_CALLS = ["__loader_dlopen", "__loader_android_dlopen_ext", "__loader_dlsym", "__loader_dlvsym"]
+LINKER_EXPORTS = {
+    32: ["__loader_dlclose", "__loader_dlerror", "__loader_dladdr", "__loader_dl_iterate_phdr", "__loader_dl_unwind_find_exidx",
+         "__loader_android_get_application_target_sdk_version", "__loader_android_set_application_target_sdk_version",
+         "__loader_android_get_exported_namespace", "__loader_android_update_LD_LIBRARY_PATH"],
+    64: ["__loader_dlclose", "__loader_dlerror", "__loader_dladdr", "__loader_dl_iterate_phdr",
+         "__loader_android_get_application_target_sdk_version", "__loader_android_set_application_target_sdk_version",
+         "__loader_android_get_exported_namespace", "__loader_android_update_LD_LIBRARY_PATH"],
+}
+# The core's functions tools/linker-calls.c calls, each through a stub of its own (local, hidden, no pad): never through a
+# PLT entry, which the loader would rewrite.
+LINKER_CORE = ["__loader_android_dlopen_ext", "__loader_dlsym", "__loader_dlvsym"]
+BRANCH = {"x86_64": "    jmp %s\n", "arm64-v8a": "    b %s\n", "armeabi-v7a": "    b.w %s\n", "x86": "    jmp %s\n"}
+
+
+def named_stub(abi, name, target, local, pad):
+    """A stub `name` jumping through the GOT entry of the core's `target`; hidden where `local`, padded where `pad`."""
+    s = STUB[abi] % {"n": name}
+    s = s.replace("__megler_%s" % name, "__megler_%s" % target)
+    if local:
+        s = s.replace("    .globl %s\n" % name, "    .globl %s\n    .hidden %s\n" % (name, name))
+    if pad:
+        s = s.replace("%s:\n" % name, "%s:\n%s" % (name, PAD[abi]), 1)
+    return s
+
+
+def entry_text(abi, name, target):
+    """A hookable entry `name` (hidden): the pad, then a jump to tools/linker-calls.c's `target`."""
+    kind = "%function" if abi in ("arm64-v8a", "armeabi-v7a") else "@function"
+    thumb = "    .thumb_func\n" if abi == "armeabi-v7a" else ""
+    q = '"%s"' % name if "$" in name else name          # (a lambda's name has a '$', which the assembler takes quoted)
+    return ("    .globl %s\n    .hidden %s\n    .type %s, %s\n    .p2align 2\n%s%s:\n%s%s    .size %s, . - %s\n" %
+            (q, q, q, kind, thumb, q, PAD[abi], BRANCH[abi] % target, q, q))
+
+
+def linker_main(abi, out):
+    bits = 64 if abi in ("arm64-v8a", "x86_64") else 32
+    with open(out + "/linker.S", "w", newline="\n") as f:
+        f.write("/* Made by tools/libc-so.py: Megler's linker (%s). */\n" % abi)
+        f.write(HEAD[abi])
+        for name, target in LINKER_SYSCALLS[bits]:
+            f.write(named_stub(abi, name, target, True, True))
+        for name, target in LINKER_ENTRIES:
+            f.write(entry_text(abi, name, target))
+        for name in LINKER_EXPORTS[bits]:
+            f.write(named_stub(abi, name, name, False, False))
+        for name in LINKER_CORE:
+            f.write(named_stub(abi, "megler_core_" + name, name, True, False))
+        f.write("    .p2align 12\n")
+        f.write('    .section .note.GNU-stack, "", %progbits\n')
+    with open(out + "/linker.map", "w", newline="\n") as f:
+        f.write("{\n  global:\n")
+        for name in sorted(LINKER_CALLS + LINKER_EXPORTS[bits]):
+            f.write("    %s;\n" % name)
+        f.write("  local:\n    *;\n};\n")
+    print("linker for %s: %d internals, %d exports" % (abi, len(LINKER_SYSCALLS[bits]) + len(LINKER_ENTRIES),
+                                                       len(LINKER_CALLS) + len(LINKER_EXPORTS[bits])))
+
+
 def main():
+    if sys.argv[2] == "linker":
+        linker_main(sys.argv[1], sys.argv[3])
+        return
     abi, stub, out = sys.argv[1], sys.argv[2], sys.argv[3]
     exports = elf_exports(stub)
     funcs = sorted({n for n, t, v in exports if t == "FUNC"})

@@ -196,6 +196,9 @@ done
 mkdir -p "$OUT/system"
 if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
   cmp -s "$LIBC" "$OUT/system/libc.so" || cp "$LIBC" "$OUT/system/libc.so"
+  # (And the linker beside it, mapped as /system/bin/linker with it: ld/mg_ld.c, "the system's libc.so".)
+  LINKER="$(dirname "$LIBC")/linker"
+  [ -f "$LINKER" ] && { cmp -s "$LINKER" "$OUT/system/linker" || cp "$LINKER" "$OUT/system/linker"; }
 else
   echo "(no libc.so of the system's own for $ABI: tools/build-libc.sh could not build it -- the tests bind the C library to the core)" >&2
   rm -f "$OUT/system/libc.so"

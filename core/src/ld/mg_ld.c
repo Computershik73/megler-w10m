@@ -1736,7 +1736,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
  * to the core. The rest is as it was: data objects (environ, __sF...) are the core's, and a function the core has not is
  * an import nothing provides, said as before. The flag libc-direct binds every import to the core's function, as before.
  */
-static mg_lib *g_libc;
+static mg_lib *g_libc, *g_linker;
 static volatile i32 g_libc_state;      /* 0 not tried, 1 being loaded, 2 done (g_libc NULL: none, or the flag) */
 
 /* A file that begins as an ELF does. */
@@ -1787,6 +1787,26 @@ static mg_lib *system_libc(void)
         else
             mg_err("ld: %s did not load: imports of the C library are bound to the core's functions", path);
         free(guest);
+        /*
+         * And the linker beside it (tools/build-libc.sh, `linker`): Android's /system/bin/linker (linker64) is a file mapped
+         * from itself, there in maps, whose .symtab names its own functions (do_dlopen, dlsym_impl, its __openat, read and
+         * __mmap2), each of which goes on to the core here (tools/libc-so.py's linker mode). Protection code reads the file
+         * by its line in maps and hooks those functions: AppGuard (Ark ReCode's) opened a file by the empty name it took from
+         * maps for want of the line, and went on with no file.
+         */
+        if (g_libc) {
+            char *lpath = mg_sprintf("%s", path), *slash = strrchr(lpath, '/');
+            if (slash) strcpy(slash + 1, "linker");
+            if (slash && is_elf_file(lpath)) {
+                mg_fs_mount_host_file(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker", lpath);
+                g_linker = load_lib_as("linker", true, NULL);
+                if (g_linker)
+                    mg_info("ld: the linker, the system's, at %p (%s)", (void *)g_linker->base, MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker");
+                else
+                    mg_warn("ld: %s did not load: the linker is in no line of maps", lpath);
+            }
+            free(lpath);
+        }
         free(path);
     }
     mg_atomic_xchg(&g_libc_state, 2);
@@ -1796,6 +1816,13 @@ static mg_lib *system_libc(void)
 mg_lib *mg_ld_system_libc(void) { return system_libc(); }
 /* (By what it is, not by g_libc, which is set once its load is over: the linker's list takes it in while it loads.) */
 bool mg_ld_is_system_libc(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "libc.so"); }
+bool mg_ld_is_system_linker(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "linker"); }
+void *mg_ld_linker_function(const char *name)
+{
+    mg_lib *linker = g_libc_state == 2 ? g_linker : NULL;
+    const ElfW(Sym) *s = linker ? lib_lookup(linker, name, gnu_hash(name), sysv_hash(name)) : NULL;
+    return s && s->st_shndx != SHN_UNDEF && ELF_ST_TYPE(s->st_info) == STT_FUNC ? (void *)sym_address(linker, s) : NULL;
+}
 
 /*
  * What an import of a system function `name` is bound to, and what dlsym answers for one: libc.so's export where it is
@@ -2181,7 +2208,9 @@ const char *mg_ld_lib_path(mg_lib *lib)
     if (!lib->runtime) return lib->name;
     /* (Made once and kept: a reader may hold it as long as the library is there, which is for good.) */
     if (!lib->android_path) {
-        char *path = mg_fs_lib_path(lib->name, true);
+        /* (The linker's is its own: /system/bin/linker, linker64 on the 64-bit ABIs.) */
+        char *path = mg_ld_is_system_linker(lib) ? mg_strdup(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+                                                 : mg_fs_lib_path(lib->name, true);
         if (mg_atomic_cas_ptr((void *volatile *)&lib->android_path, NULL, path) != NULL) free(path);
     }
     return lib->android_path;

@@ -862,7 +862,8 @@ static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned p
     unsigned i;
     for (i = 0; i < phnum && !lib; i++)
         if (ph[i].p_type == PT_LOAD) lib = mg_ld_lib_of((const void *)(bias + (mg_addr)ph[i].p_vaddr));
-    path = mg_fs_lib_path(name, lib && mg_ld_lib_is_runtime(lib));
+    /* (A runtime library's path as its loader names it: the system's lib folder's, the linker's /system/bin/linker.) */
+    path = lib && mg_ld_lib_is_runtime(lib) ? mg_strdup(mg_ld_lib_path((mg_lib *)lib)) : mg_fs_lib_path(name, false);
     /* Its RELRO, made read-only once relocated (ld/mg_ld.c, seal_protect: the whole pages inside it), [rlo, rhi). */
     for (i = 0; i < phnum; i++)
         if (ph[i].p_type == PT_GNU_RELRO) {
