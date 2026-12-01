@@ -182,7 +182,12 @@
 # (docs/PLAY-FEATURE-DELIVERY.md): an app that asks the Play Store for a
 # feature module as Play Core does, and a stand-in for the Play Store, run in
 # turn over one data folder as a phone's two processes have a folder in common
-# (eight runs; mg_java_tests.c, run_playclient). And `crossapp` with `plugin`,
+# (eight runs; mg_java_tests.c, run_playclient). And `lvlclient` with
+# `playstore`, Google Play licensing (docs/PLAY-LICENSING.md): an app that
+# checks its licence as the License Verification Library does, on a phone
+# without the Play Store and on one with it, whose side the test plays; and
+# the Play Store answering the checks it left (three runs; run_lvlclient).
+# And `crossapp` with `plugin`,
 # two apps that work together as Total Commander and its plug-ins do: the
 # first asks for an activity of the second with a whole Intent, the second is
 # started for it and reads it. And `procs`, an app's activities, services and
@@ -408,14 +413,30 @@ EOF
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java $app $WB/$app.apk $WB/java-data-play $WB/android-root - 0 480x800@160 $script 2>&1" || STATUS=1
         done
       fi
+      # Google Play licensing: the app that checks its licence as Google's License Verification Library does (lvlclient) on a
+      # phone without the Play Store, then on one with the stand-in Play Store among its apps -- whose side of the files the
+      # test plays -- and that Play Store, its licensing service answering the checks the client left (run_lvlclient). Each
+      # run has the other app among the phone's apps (MG_JAVA_OTHER_APKS), described as the shell describes it.
+      if [ -f "$ROOT/build/guest/java/lvlclient.apk" ] && [ -f "$ROOT/build/guest/java/playstore.apk" ]; then
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/lvlclient.apk' $WB/lvlclient.apk && cp -u '$WROOT/build/guest/java/playstore.apk' $WB/playstore.apk && rm -rf $WB/java-data-lvl" || STATUS=1
+        for run in lvlclient:no-store lvlclient playstore:licensing; do
+          app=${run%%:*}
+          script=; [ "$run" != "$app" ] && script=${run#*:}
+          other=
+          [ "$run" = lvlclient ] && other="MG_JAVA_OTHER_APKS=$WB/playstore.apk"
+          [ "$app" = playstore ] && other="MG_JAVA_OTHER_APKS=$WB/lvlclient.apk"
+          echo "the Java test app $app (build/guest/java/$app.apk), through megler_run: Google Play licensing, ${script:-with the Play Store on the phone}"
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "$other qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java $app $WB/$app.apk $WB/java-data-lvl $WB/android-root - 0 480x800@160 $script 2>&1" || STATUS=1
+        done
+      fi
       # The database app, twice: the second run on the data folder the first left, to find what it wrote. Only where the core has SQLite in it.
       if [ -n "$SQLITE_GCC" ] && [ -f "$ROOT/build/guest/java/data.apk" ]; then
         for run in 1 2; do
           echo "the Java test app data (build/guest/java/data.apk), through megler_run: run $run on its database"
           CLEAN=""
           [ "$run" = 1 ] && CLEAN="rm -rf $WB/java-data-data &&"
-          # The second run with the flags trace-net, trace-exceptions, trace-stacks, trace-cpu, trace-native-stacks, trace-profile, two trace-calls, a trace-calls-within- and a trace-files- on, which mg_java_tests.c finds the lines of.
-          [ "$run" = 2 ] && CLEAN="mkdir -p $WB/java-data-data/flags && touch $WB/java-data-data/flags/trace-net $WB/java-data-data/flags/trace-exceptions $WB/java-data-data/flags/trace-stacks $WB/java-data-data/flags/trace-cpu $WB/java-data-data/flags/trace-native-stacks $WB/java-data-data/flags/trace-profile $WB/java-data-data/flags/trace-calls-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-within-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-megler.test.data.Bytes $WB/java-data-data/flags/trace-files-libjavacore &&"
+          # The second run with the flags trace-net, trace-exceptions, trace-stacks, trace-cpu, trace-native-stacks, trace-profile, two trace-calls, a trace-calls-within- and a trace-files- on, which mg_java_tests.c finds the lines of; and dex-code-out, the app's DEX file viewed without its code.
+          [ "$run" = 2 ] && CLEAN="mkdir -p $WB/java-data-data/flags && touch $WB/java-data-data/flags/trace-net $WB/java-data-data/flags/trace-exceptions $WB/java-data-data/flags/trace-stacks $WB/java-data-data/flags/trace-cpu $WB/java-data-data/flags/trace-native-stacks $WB/java-data-data/flags/trace-profile $WB/java-data-data/flags/trace-calls-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-within-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-megler.test.data.Bytes $WB/java-data-data/flags/trace-files-libjavacore $WB/java-data-data/flags/dex-code-out &&"
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/data.apk' $WB/data.apk && $CLEAN qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java data $WB/data.apk $WB/java-data-data $WB/android-root '$WROOT/build/java-pictures' 0 480x800@160 run:$run 2>&1" || STATUS=1
         done
       else

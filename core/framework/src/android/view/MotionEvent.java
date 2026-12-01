@@ -352,7 +352,7 @@ public final class MotionEvent extends InputEvent {
     public static final int CLASSIFICATION_NONE = 0;
     public static final int CLASSIFICATION_PINCH = 5;
     public static final int CLASSIFICATION_TWO_FINGER_SWIPE = 3;
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.MotionEvent.class);
     public static final int FLAG_CANCELED = 32;
     public static final int FLAG_HOVER_EXIT_PENDING = 4;
     public static final int FLAG_INJECTED_FROM_ACCESSIBILITY_TOOL = 4096;
@@ -427,6 +427,6 @@ public final class MotionEvent extends InputEvent {
     public void setHoverExitPending(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "HoverExitPending", Boolean.valueOf(p0)); }
     public void setTainted(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "Tainted", Boolean.valueOf(p0)); }
     public void setTargetAccessibilityFocus(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "TargetAccessibilityFocus", Boolean.valueOf(p0)); }
-    public void writeToParcel(android.os.Parcel p0, int p1) {}
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, obtain(this)); }
     // ---- end of generated members
 }

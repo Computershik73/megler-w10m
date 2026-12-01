@@ -3179,6 +3179,63 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     return (u8 *)v + delta;
 }
 
+/*
+ * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
+ * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
+ * once by the system call under MapViewOfFile, which takes a base. Another thread may take some of it in between: then again.)
+ */
+void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    const u64 aligned = offset & ~(u64)0xFFFF;
+    const size_t delta = (size_t)(offset - aligned), whole = size + delta;
+    size_t head, head_room, tail_at;
+    const bool high = g_views_high < 0 ? sizeof(void *) == 4 : g_views_high > 0;
+    HANDLE m;
+    u8 *result = NULL;
+    int tries;
+    if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size || !nt_map_view()) return NULL;
+    head = delta + *hole_lo;
+    head_room = (head + 0xFFFF) & ~(size_t)0xFFFF;
+    tail_at = (delta + *hole_hi) & ~(size_t)0xFFFF;
+    if (tail_at <= head_room || tail_at >= whole) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_READONLY, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    for (tries = 0; tries < 3 && !result; tries++) {
+        u8 *at = (u8 *)valloc(NULL, whole, MEM_RESERVE | (high ? MEM_TOP_DOWN : 0), PAGE_READWRITE);
+        PVOID b0, b1;
+        SIZE_T s0 = head, s1 = whole - tail_at;
+        LARGE_INTEGER o0, o1;
+        if (!at) break;
+        VirtualFree(at, 0, MEM_RELEASE);
+        b0 = at;
+        b1 = at + tail_at;
+        o0.QuadPart = (LONGLONG)aligned;
+        o1.QuadPart = (LONGLONG)(aligned + tail_at);
+        /* (2: ViewUnmap, the view not handed to a child process. A base given, the view is there or not at all.) */
+        if (g_nt_map_view(m, GetCurrentProcess(), &b0, 0, 0, &o0, &s0, 2, 0, PAGE_READONLY) < 0) continue;
+        if (g_nt_map_view(m, GetCurrentProcess(), &b1, 0, 0, &o1, &s1, 2, 0, PAGE_READONLY) < 0) {
+            UnmapViewOfFile(b0);
+            continue;
+        }
+        result = at + delta;
+    }
+    CloseHandle(m);                    /* the views keep the mapping */
+    if (!result) return NULL;
+    views_count(head, 1);
+    views_count(whole - tail_at, 1);
+    bases[0] = result - delta;
+    sizes[0] = head;
+    bases[1] = result - delta + tail_at;
+    sizes[1] = whole - tail_at;
+    *hole_lo = ((head + MG_PAGE - 1) & ~(size_t)(MG_PAGE - 1)) - delta;
+    *hole_hi = tail_at - delta;
+    return result;
+}
+
 static int err_of(DWORD e)
 {
     switch (e) {
@@ -6506,6 +6563,146 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     return true;
 }
 
+/*
+ * The addresses kept in reserve (mg_host.h): each at the top of the largest free stretch when it is taken -- the middle of the
+ * space, between what Windows hands out from the bottom up and what the core puts at the top (mg_libc_mem.c, "the two ends"),
+ * so that the stretch below it stays whole -- reserved, never committed, given back to an allocation that found no room.
+ */
+#define RESERVES 4
+static struct {
+    void *at;
+    u32 mb;
+} g_reserves[RESERVES];
+static u32 g_reserve_count, g_reserve_mb;          /* wanted: how many, of what size */
+static SRWLOCK g_reserve_lock = SRWLOCK_INIT;
+
+/* The largest free stretch, where it is. */
+static SIZE_T largest_free(mg_addr *where)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end;
+    SIZE_T best = 0;
+    *where = 0;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE && info.RegionSize > best) {
+            *where = (mg_addr)info.BaseAddress;
+            best = info.RegionSize;
+        }
+        at = (mg_addr)info.BaseAddress + info.RegionSize;
+    }
+    return best;
+}
+
+/* One more reserve of `mb`, with the lock held: false where there is no slot or no free stretch three times its size. */
+static bool reserve_take_locked(u32 mb, bool again)
+{
+    const size_t size = (size_t)mb << 20;
+    mg_addr best = 0;
+    SIZE_T best_size;
+    void *p;
+    int i;
+    if (!mb || mb >= 1024) return false;
+    for (i = 0; i < RESERVES && g_reserves[i].at; i++) { }
+    if (i == RESERVES) return false;
+    best_size = largest_free(&best);
+    if (best_size < (SIZE_T)size * 3) return false;
+    p = valloc((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size, MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return false;
+    g_reserves[i].at = p;
+    g_reserves[i].mb = mb;
+    mg_info("host: %u MB of addresses kept in reserve%s at %p, at the top of the largest free stretch (%u MB): given to an allocation that "
+            "finds no room, and it is tried again there (the flag no-address-reserve keeps none)", (unsigned)mb, again ? " again" : "", p,
+            (unsigned)(best_size >> 20));
+    return true;
+}
+
+void mg_host_reserve_want(u32 count, u32 mb)
+{
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    g_reserve_count = count > RESERVES ? RESERVES : count;
+    g_reserve_mb = mb;
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+}
+
+u32 mg_host_reserve_refill(void)
+{
+    static bool given_once;
+    u32 held = 0, taken = 0;
+    int i;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) held += g_reserves[i].at != NULL;
+    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once)) taken++;
+    given_once = true;
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    return taken;
+}
+
+bool mg_host_reserve_take(u32 mb)
+{
+    bool ok;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    ok = reserve_take_locked(mb, false);
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    return ok;
+}
+
+bool mg_host_reserve_free_for(u64 bytes, const char *why)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, left = 0, mb = 0;
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;   /* its size and 8 MB, in 8 MB steps */
+    int i, pick = -1;
+    void *p = NULL;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    /* (The reserves taken from now on hold an allocation of that size, whether one was given or not.) */
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        p = g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        VirtualFree(p, 0, MEM_RELEASE);
+        g_reserves[pick].at = NULL;
+        g_reserves[pick].mb = 0;
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    if (!p) return false;
+    mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+    mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB): %u MB free now, the largest stretch %u MB; %u MB still kept",
+            (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)free_mb, (unsigned)largest, (unsigned)left);
+    return true;
+}
+
+u32 mg_host_reserve_held(u32 *count)
+{
+    u32 mb = 0, n = 0;
+    int i;
+    AcquireSRWLockShared(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at) {
+            mb += g_reserves[i].mb;
+            n++;
+        }
+    ReleaseSRWLockShared(&g_reserve_lock);
+    if (count) *count = n;
+    return mb;
+}
+
+/* Whether `base` is one of them (the address map names it). */
+static bool reserve_at(const void *base)
+{
+    bool found = false;
+    int i;
+    AcquireSRWLockShared(&g_reserve_lock);
+    for (i = 0; i < RESERVES && !found; i++) found = base && g_reserves[i].at == base;
+    ReleaseSRWLockShared(&g_reserve_lock);
+    return found;
+}
+
 /* A private allocation's owner counted in its size's entry of the census: the first few owners each by name, the rest as none. */
 #define CENSUS_OWNERS 6
 typedef struct census_size {
@@ -6522,13 +6719,21 @@ static void census_owner(census_size *s, const char *whose)
     s->by[i].count++;
 }
 
+/*
+ * Memory mapped write-combined or uncached (PAGE_WRITECOMBINE, PAGE_NOCACHE) that no owner the core knows has: what a graphics
+ * driver maps for the processor of the buffers it makes, the kernel's allocations of Mesa's core (D3DKMTCreateAllocation2) and
+ * Direct3D's among them where the driver maps them so -- said apart from the rest of the private memory ("others") in the census
+ * and on the address map, to see on a phone how much of the addresses they hold.
+ */
+static const char k_combined[] = "write-combined (a graphics driver's)";
+
 bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
 {
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
-    u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0;
+    u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0, current_reserved = 0, others_1mb_reserved = 0;
     void *base = NULL;
-    bool guarded = false;
+    bool guarded = false, combined = false;
     /* The private allocations by size (64 KB steps), how many of each, and whose. */
     census_size seen[96];
     int nseen = 0, i, j, o;
@@ -6546,6 +6751,13 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             const char *owner = whose ? whose(base, (size_t)current) : NULL;
             /* (A guard page in it and no owner the core knows: a thread's stack, which Windows hands out a page at a time.) */
             if (!owner && guarded) owner = "thread stacks";
+            /* (Write-combined or uncached, and no owner the core knows: memory a graphics driver maps for the processor, k_combined.) */
+            if (!owner && combined) owner = k_combined;
+            /* (One of exactly 1 MB that no one has: the segment heap's segments, where it is the process's heap.) */
+            if (!owner && current == ((u64)1 << 20)) {
+                k->others_1mb++;
+                others_1mb_reserved += current_reserved;
+            }
             for (i = 0; i < nseen && seen[i].kb != kb; i++) {}
             if (i == nseen && nseen < (int)MG_COUNT(seen)) seen[nseen++].kb = kb;
             if (i < nseen) {
@@ -6554,7 +6766,9 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             }
             base = NULL;
             current = 0;
+            current_reserved = 0;
             guarded = false;
+            combined = false;
         }
         if (!more) break;
         if (info.State == MEM_COMMIT) {
@@ -6567,7 +6781,9 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
         if (info.State != MEM_FREE && info.Type == MEM_PRIVATE) {
             base = info.AllocationBase;
             current += info.RegionSize;
+            if (info.State == MEM_RESERVE) current_reserved += info.RegionSize;
             if (info.State == MEM_COMMIT && (info.Protect & PAGE_GUARD)) guarded = true;
+            if (((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE))) combined = true;
         }
         at = (mg_addr)info.BaseAddress + info.RegionSize;
     }
@@ -6575,6 +6791,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     k->views_mb = (u32)(views >> 20);
     k->private_mb = (u32)(priv >> 20);
     k->private_reserved_mb = (u32)(priv_reserved >> 20);
+    k->others_1mb_reserved_mb = (u32)(others_1mb_reserved >> 20);
     /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL, said as "others"). */
     for (j = 0; j < 4 && nseen; j++) {
         int best = -1;
@@ -6657,13 +6874,14 @@ typedef struct map_run {
     u32 count;
 } map_run;
 
-static const char *map_label(DWORD type, void *base, u64 size, bool guarded)
+static const char *map_label(DWORD type, void *base, u64 size, bool guarded, bool combined)
 {
     const char *owner = g_map_whose && type != MEM_IMAGE ? g_map_whose(base, (size_t)size) : NULL;
+    if (reserve_at(base)) return "the addresses kept in reserve";
     if (owner) return owner;
     if (type == MEM_IMAGE) return "DLLs";
     if (type == MEM_MAPPED) return "views";
-    return guarded ? "thread stacks" : "others";
+    return guarded ? "thread stacks" : combined ? k_combined : "others";
 }
 
 void mg_host_address_map(const char *why, bool always)
@@ -6675,7 +6893,7 @@ void mg_host_address_map(const char *why, bool always)
     u64 free_bytes = 0, current = 0;
     void *base = NULL;
     DWORD type = 0;
-    bool guarded = false;
+    bool guarded = false, combined = false;
     mg_addr at, end;
     char line[1100];
     size_t used;
@@ -6696,12 +6914,13 @@ void mg_host_address_map(const char *why, bool always)
         u64 size = 0;
         /* An allocation ends where the next region is not of it; a free region is a run of its own kind. */
         if (base && (!more || info.State == MEM_FREE || info.AllocationBase != base)) {
-            label = map_label(type, base, current, guarded);
+            label = map_label(type, base, current, guarded, combined);
             start = (mg_addr)base;
             size = current;
             base = NULL;
             current = 0;
             guarded = false;
+            combined = false;
         }
         if (label) {
             if (nruns && runs[nruns - 1].label == label && runs[nruns - 1].at + runs[nruns - 1].size == start) {
@@ -6734,6 +6953,7 @@ void mg_host_address_map(const char *why, bool always)
             }
             current += info.RegionSize;
             if (info.State == MEM_COMMIT && (info.Protect & PAGE_GUARD)) guarded = true;
+            if (((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE))) combined = true;
         }
         at = (mg_addr)info.BaseAddress + info.RegionSize;
     }

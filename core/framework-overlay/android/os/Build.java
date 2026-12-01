@@ -21,7 +21,8 @@ public class Build {
      * The flag device-midrange (an app's own): a phone of the middle instead, Motorola's Moto G5 Plus of 2017 (potter: a
      * Snapdragon 625 with an Adreno 506), for a game that chooses its detail by the device and draws too much for the
      * processor at the Pixel's (Asphalt 9's main thread bound by its own work). The system properties
-     * (bionic/mg_bionic.c) and OpenGL's renderer (ndk/mg_egl.c) say the same then.
+     * (bionic/mg_bionic.c) say the same then; OpenGL ES still names the graphics processor the app runs on
+     * (ndk/mg_gpuname.c).
      */
     private static final boolean MIDRANGE = midrange();
 

@@ -138,6 +138,8 @@ void mg_egl_webview_own_display(bool on);
  * mg_egl_set_provider forgets a loss (the tests).
  */
 void mg_egl_mesa_said(const char *line);
+/* What Mesa's core calls for a reserve of addresses when an allocation of its found no room (mg_egl.c; fd_kmt.c). */
+int mg_egl_mesa_reserve_for(unsigned long long bytes);
 u32 mg_egl_lost(void);
 bool mg_egl_lost_take_current(void);
 void mg_egl_lost_refused(const char *what);
@@ -252,6 +254,11 @@ void mg_gltex_etc2_eac_decode(const u8 block[16], u8 px[16][4]);
 void mg_gltex_etc2_eac_to_dxt5(const u8 *in, size_t blocks, u8 *out);
 /* RGBA8 pixels to BC1 blocks (opaque, four colours), as mg_gltex_dxt5 does DXT5. */
 void mg_gltex_bc1(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out);
+/*
+ * For the tests: a slice of ASTC or ETC1 blocks decoded and packed as BC1 or DXT5 a band of rows at a time, as every upload
+ * that goes to ANGLE block-compressed is (mg_gltex_dec_packed); false where there was no room for a band.
+ */
+bool mg_gltex_banded_test(u32 internal, bool bc1, const u8 *in, u32 w, u32 h, u8 *out);
 /* One block of an ETC format (ETC1, ETC2 RGB8, its punch-through kind, RGBA8 EAC, and their sRGB twins) decoded; false for another format. */
 bool mg_gltex_etc_decode(u32 format, const u8 *block, u8 px[16][4]);
 /*

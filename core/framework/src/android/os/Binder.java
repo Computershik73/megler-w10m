@@ -11,37 +11,45 @@ public class Binder implements IBinder {
      * The app's uid, the one process's -- or, for the length of a call made as another's: Google Play services', for a call
      * their hosted code makes into a provider of the app's (megler.Callers: Files by Google's shared folder); another app's,
      * for a call passed on from its process (megler.PlaySplits gives the Play Store's split install service the request an
-     * app made of it, meglerCallingUid) -- until the callee clears the identity, as Binder tells a service on Android.
+     * app made of it, megler.PlayLicensing its licensing service an app's licence check; meglerCallingUid) -- until the callee
+     * clears the identity, as Binder tells a service on Android.
      */
     public static final int getCallingUid() {
-        if (Thread.currentThread() == sMeglerCaller && !sMeglerCallerCleared) return sMeglerCallerUid;
+        if (!sMeglerRelayed.isEmpty()) {
+            int[] relayed = sMeglerRelayed.get(Thread.currentThread());
+            if (relayed != null && relayed[1] == 0) return relayed[0];
+        }
         return megler.Callers.callingUid();
     }
-    // Megler: the call passed on from another app's process (megler.PlaySplits), on the thread that makes it, until
-    // meglerCallingUid(-1). One such call at a time.
-    private static volatile Thread sMeglerCaller;
-    private static volatile int sMeglerCallerUid;
-    private static volatile boolean sMeglerCallerCleared;
+    /*
+     * Megler: the calls passed on from other apps' processes, each on the thread that makes it, until meglerCallingUid(-1)
+     * there: by thread, the caller's uid and whether the callee cleared it. Each thread its own, as each binder thread is on
+     * Android: a split install request is passed on the Play Store's main thread while a licence check is passed on a thread
+     * of its own (the Play Store's licensing service blocks its caller while its libraries load), and each is the call of
+     * the app that made it -- with one slot for both, one could be told the other's caller, or its own process.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Thread, int[]> sMeglerRelayed = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long RELAYED = 0x4D45474C52450001L, RELAYED_CLEARED = 0x4D45474C52450002L;
     /** @hide */
     public static void meglerCallingUid(int uid) {
-        sMeglerCallerUid = uid;
-        sMeglerCallerCleared = false;
-        sMeglerCaller = uid < 0 ? null : Thread.currentThread();
+        if (uid < 0) sMeglerRelayed.remove(Thread.currentThread());
+        else sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0 });
     }
     public static final int getCallingUidOrThrow() { return getCallingUid(); }
     public static final UserHandle getCallingUserHandle() { return UserHandle.getUserHandleForUid(getCallingUid()); }
     public static final long clearCallingIdentity() {
-        if (Thread.currentThread() == sMeglerCaller) {
-            boolean was = sMeglerCallerCleared;
-            sMeglerCallerCleared = true;
+        int[] relayed = sMeglerRelayed.isEmpty() ? null : sMeglerRelayed.get(Thread.currentThread());
+        if (relayed != null) {
+            boolean was = relayed[1] != 0;
+            relayed[1] = 1;
             return was ? RELAYED_CLEARED : RELAYED;
         }
         return megler.Callers.clear(false);
     }
     public static final void restoreCallingIdentity(long token) {
         if (token == RELAYED || token == RELAYED_CLEARED) {
-            if (Thread.currentThread() == sMeglerCaller) sMeglerCallerCleared = token == RELAYED_CLEARED;
+            int[] relayed = sMeglerRelayed.get(Thread.currentThread());
+            if (relayed != null) relayed[1] = token == RELAYED_CLEARED ? 1 : 0;
             return;
         }
         megler.Callers.restore(token);

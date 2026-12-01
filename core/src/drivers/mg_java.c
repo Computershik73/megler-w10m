@@ -2342,6 +2342,100 @@ static void meter_advance(const meter_sum *now)
 static double per_frame_ms(u64 ns, u32 frames) { return frames ? (double)ns / 1e6 / frames : 0; }
 
 /*
+ * The threads by their names, with the numbers in them made '#' ("pool-#-thread-#"), how many of each: the runtime's by
+ * their java.lang.Thread's, and the app's native threads by theirs (pthread_setname_np, prctl), those native code gave
+ * one. World of Tanks Blitz had 211 threads the core started and the runtime 161 when it ended on 0.1.0.843, a stack of
+ * addresses each, and nothing said whose: its own, Chromium's (the WebView of its ads), Google Play services' in its
+ * process (their modules' boot work: the flag gms-no-boot).
+ */
+#define NAME_GROUPS 96
+typedef struct name_groups {
+    struct { char name[28]; u32 count; } g[NAME_GROUPS];
+    u32 n, all, unnamed, more;
+} name_groups;
+
+static void name_counted(name_groups *k, const char *name)
+{
+    char key[28];
+    size_t i = 0, j;
+    if (!name[0]) {
+        k->unnamed++;
+        return;
+    }
+    k->all++;
+    /* (Quoted as the runtime says a name: the quotes left out; each run of digits one '#'.) */
+    if (*name == '"') name++;
+    for (; *name && *name != '"' && i + 1 < sizeof(key); name++) {
+        if (*name >= '0' && *name <= '9') {
+            if (i && key[i - 1] == '#') continue;
+            key[i++] = '#';
+        } else {
+            key[i++] = *name;
+        }
+    }
+    key[i] = 0;
+    for (j = 0; j < k->n && strcmp(k->g[j].name, key); j++) {}
+    if (j == k->n) {
+        if (k->n == NAME_GROUPS) {
+            k->more++;
+            return;
+        }
+        memcpy(k->g[j].name, key, i + 1);
+        k->g[j].count = 0;
+        k->n++;
+    }
+    k->g[j].count++;
+}
+
+static void runtime_named(const char *name, bool attached, void *user)
+{
+    (void)attached;
+    name_counted((name_groups *)user, name);
+}
+
+static void native_named(mg_gthread *t, void *user)
+{
+    char name[sizeof(t->name)];
+    /* (Copied whole first: its own thread may name it again meanwhile.) */
+    memcpy(name, t->name, sizeof(name));
+    name[sizeof(name) - 1] = 0;
+    name_counted((name_groups *)user, name);
+}
+
+/* The groups with the most threads, the most first, up to `most`: "30 pool-#-thread-#, 12 GoogleApiHandler". */
+static void name_groups_said(name_groups *k, int most, char *out, size_t cap)
+{
+    size_t at = 0;
+    int i;
+    out[0] = 0;
+    for (i = 0; i < most && at + 40 < cap; i++) {
+        u32 j, best = k->n;
+        for (j = 0; j < k->n; j++)
+            if (k->g[j].count && (best == k->n || k->g[j].count > k->g[best].count)) best = j;
+        if (best == k->n) break;
+        at += (size_t)snprintf(out + at, cap - at, "%s%u %s", i ? ", " : "", (unsigned)k->g[best].count, k->g[best].name);
+        k->g[best].count = 0;
+    }
+}
+
+bool mg_java_threads_by_name(char *out, size_t cap)
+{
+    /* (Not on the stack: 6 KB.) */
+    name_groups *groups = (name_groups *)calloc(2, sizeof(name_groups));
+    char java_said[600], native_said[600];
+    if (!groups) return false;
+    mg_dvm_thread_names(runtime_named, &groups[0]);
+    mg_gthreads_each(native_named, &groups[1]);
+    name_groups_said(&groups[0], 14, java_said, sizeof(java_said));
+    name_groups_said(&groups[1], 14, native_said, sizeof(native_said));
+    snprintf(out, cap, "the runtime's %u: %s; the app's native threads native code named %u (%u not named; those native code attached "
+             "to the runtime are among both): %s", (unsigned)(groups[0].all + groups[0].unnamed), java_said[0] ? java_said : "none",
+             (unsigned)groups[1].all, (unsigned)groups[1].unnamed, native_said[0] ? native_said : "none");
+    free(groups);
+    return true;
+}
+
+/*
  * Whose a private allocation of the process is, as the core knows it (mg_host_address_census, "addresses by kind"): the Java
  * heap's arenas; an app's mapping by the library that made it, Go's runtime among them (mg_mmap_whose); a native library's
  * image; the runtime's frame stacks; the threads' stacks for system calls; or NULL, not known. A library's image is named
@@ -2389,15 +2483,16 @@ static void meter_census(void)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
-    char mem[1200];
+    char mem[1500];
     mg_dvm_get_stats(&s);
     mem[0] = 0;
     if (process) {
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
-        u32 caches = 0, compactions = 0;
-        char code[160], commit[120], compacted[64];
+        u32 caches = 0, compactions = 0, dex_out_files = 0;
+        u64 dex_left_out = 0, dex_copied = 0;
+        char code[160], commit[120], compacted[64], dex_out[120];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2428,12 +2523,18 @@ static void meter_census(void)
         mg_dvm_gc_compacted(&compactions, &compacted_bytes);
         if (compactions)
             snprintf(compacted, sizeof(compacted), ", %u compactions so far moving %.1f MB", (unsigned)compactions, (double)compacted_bytes / 1048576.0);
+        /* (And the code left out of their views, the addresses of which are free, with the copies made of it: mg_dvm_dex.c.) */
+        dex_out[0] = 0;
+        mg_dvm_dex_code_out(&dex_left_out, &dex_copied, &dex_out_files);
+        if (dex_out_files)
+            snprintf(dex_out, sizeof(dex_out), " (%u of them without their code: %u MB left out, %u MB of it copied for the methods linked)",
+                     (unsigned)dex_out_files, (unsigned)(dex_left_out >> 20), (unsigned)(dex_copied >> 20));
         snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far%s, and large objects "
-                 "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
+                 "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
                  "of it touched again)", (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released, compacted,
-                 (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), (unsigned)(mg_ld_image_bytes() >> 20), code,
+                 (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
                  (unsigned)(given >> 20), (unsigned)(again >> 20));
         /*
@@ -2444,9 +2545,16 @@ static void meter_census(void)
         {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
             size_t used = strlen(mem);
-            if (mg_host_address_space(&free_mb, &largest, &reserved, &committed))
+            if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) {
+                u32 reserves = 0;
+                const u32 held = mg_host_reserve_held(&reserves);
                 snprintf(mem + used, sizeof(mem) - used, "; addresses %u MB free (the largest stretch %u), %u reserved, %u committed", (unsigned)free_mb,
                          (unsigned)largest, (unsigned)reserved, (unsigned)committed);
+                /* (Of what is reserved, the reserves of addresses kept for an allocation that finds no room: mg_host.h.) */
+                used = strlen(mem);
+                if (held) snprintf(mem + used, sizeof(mem) - used, " (%u MB of it kept in reserve, %u stretch%s)", (unsigned)held, (unsigned)reserves,
+                                   reserves == 1 ? "" : "es");
+            }
         }
         /* And the machine's free memory, by which the collector sizes its budget (mg_dvm_gc.c, memory_pressed). */
         {
@@ -2461,6 +2569,11 @@ static void meter_census(void)
     if (process) {
         char libs[600];
         if (mg_ld_text_describe(libs, sizeof(libs))) mg_info("java: memory: libraries' code: %s", libs);
+    }
+    /* And who made the app's malloc's blocks since the last line, and of what sizes, when that was 8 MB or more (mg_libc_mem.c, made_marked). */
+    if (process) {
+        char made[800];
+        if (mg_g_malloc_made(made, sizeof(made), (u64)8 << 20)) mg_info("java: memory: the app's malloc: %s", made);
     }
     /* And under the flag address-map, the whole map once a minute (host/mg_host_win32.c, mg_host_address_map). */
     {
@@ -2519,6 +2632,11 @@ static void meter_census(void)
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
                     (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
             {
+                /* And the threads by name (mg_java_threads_by_name). */
+                char names[1300];
+                if (mg_java_threads_by_name(names, sizeof(names))) mg_info("java: threads by name: %s", names);
+            }
+            {
                 /*
                  * And the views, by whose they are, where the core can tell: X's 758 log had 467 MB of views at its end and
                  * said only that 294 of them were its DEX files'. What is left is Windows' own (DirectWrite's fonts, the
@@ -2544,17 +2662,24 @@ static void meter_census(void)
                 mg_dvm_frame_census(&frames_reserved, &frames_committed, &deepest);
                 mg_g_mapped_addresses(&spanned, &mapped_reserved);
                 mg_mmap_hints(&followed, &lined_up, &passed);
-                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved;
-                /* (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.) */
+                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved + ((u64)k.others_1mb_reserved_mb << 20);
+                /*
+                 * (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.
+                 * And the allocations of 1 MB no one else has: the segment heap's segments on the phone, where what the host's
+                 * malloc and the app's freed stays reserved, the heap's alone -- World of Tanks Blitz's 229 MB more reserved in
+                 * its last three seconds on 0.1.0.843, which nothing said whose.)
+                 */
                 mg_info("java: of the private memory reserved and not committed: the frame stacks' %u MB (of the %u MB their segments reserve; "
                         "the deepest thread's frames %u KB now), the app's mappings' %u MB (of the %u MB they span, %u MB of it unmapped by the "
                         "app and kept until the rest goes, %u MB given back a megabyte at a time so far; addresses asked for followed %u times, "
                         "taken for how to line up %u, neither %u), "
-                        "its libraries' %u MB, the rest %u MB (thread stacks, the shell's and the system's DLLs')",
+                        "its libraries' %u MB, the heap's %u MB (of its %u segments of 1 MB, where they are the segment heap's: what the host's "
+                        "malloc and the app's freed there), the rest %u MB (thread stacks, the shell's and the system's DLLs')",
                         (unsigned)((frames_reserved - frames_committed) >> 20), (unsigned)(frames_reserved >> 20), (unsigned)(deepest >> 10),
                         (unsigned)(mapped_reserved >> 20), (unsigned)(spanned >> 20), (unsigned)(mg_mmap_kept_unmapped() >> 20),
                         (unsigned)(mg_mmap_pieces_given() >> 20), (unsigned)followed,
-                        (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20),
+                        (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20), (unsigned)k.others_1mb_reserved_mb,
+                        (unsigned)k.others_1mb,
                         (unsigned)(((u64)k.private_reserved_mb << 20) > known ? (((u64)k.private_reserved_mb << 20) - known) >> 20 : 0));
             }
         }
@@ -2796,6 +2921,12 @@ static void memory_look(u64 now)
         used = (u64)(u32)(P.test_used >= 0 ? P.test_used : 0) << 20;
         limit = (u64)(u32)P.test_limit << 20;
     }
+    /*
+     * The reserves of addresses (mg_host.h): given only to an allocation that found no room, never because the addresses run
+     * low -- one given back so went to whatever came next (Mesa's 4 MB blocks took the 64 MB in two seconds on 0.1.0.840) --
+     * and taken again here once a free stretch three times one's size is there again. They are not counted as free.
+     */
+    if (addresses && P.test_free < 0 && mg_host_reserve_refill()) mg_host_address_space(&free_mb, &largest, &reserved, &committed);
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
@@ -2836,6 +2967,8 @@ static void memory_look(u64 now)
         else
             mg_info("memory: still short (%s): the app is told onLowMemory again", why[0] ? why : "as measured");
         if (tell) P.told = tell;
+        /* (And at the critical level, for want of addresses, the address map: what holds them before something finds no room.) */
+        if (tell == 15 && addresses) mg_host_address_map("memory running short", false);
         push_event(EV_MEMORY, tell, low ? 1 : 0, 0);
     }
 }

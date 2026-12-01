@@ -1088,6 +1088,9 @@ bool mg_gltex_dec_packed(u32 internal, const u8 *in, u32 w, u32 h, u8 *out, bool
     return true;
 }
 
+/* (The tests' name for it, test_astc_banded: packed a band of rows -- a strip -- at a time.) */
+bool mg_gltex_banded_test(u32 internal, bool bc1, const u8 *in, u32 w, u32 h, u8 *out) { return mg_gltex_dec_packed(internal, in, w, h, out, bc1, NULL); }
+
 /*
  * An ASTC or ETC1 upload decoded on its way to ANGLE: a level (glCompressedTexImage2D/3D) or a part of one (`part`:
  * glCompressedTexSubImage2D/3D, at x, y, z), `d` slices. From the app's memory, or from the unpack buffer bound, where `data`
@@ -1129,6 +1132,8 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
         /* Block-compressed: packed from the app's blocks a strip at a time (mg_gltex_dec_packed), no RGBA8 of the whole level. */
         size_t slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
         out = (u8 *)malloc(slice * slices + 1);
+        /* (No room for it: asked for once more with a reserve of addresses given, mg_try_alloc.) */
+        if (!out) out = (u8 *)mg_try_alloc(slice * slices + 1);
         for (k = 0; out && k < slices; k++) {
             bool all = true;
             if (!mg_gltex_dec_packed(internal, in + k * in_slice, (u32)w, (u32)h, out + k * slice, how == DEC_BC1, &all)) {
@@ -1140,6 +1145,8 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
         packed = out != NULL;
     } else if (in) {
         rgba = (u8 *)malloc(px_slice * slices + 1);
+        /* (No room for it whole as RGBA8, which it goes to ANGLE as: asked for once more with a reserve of addresses given.) */
+        if (!rgba) rgba = (u8 *)mg_try_alloc(px_slice * slices + 1);
         for (k = 0; rgba && k < slices; k++) {
             if (kind) etc1_image(in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
             else mg_astc_image(internal, in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
@@ -1169,6 +1176,7 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
         out_slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
         if (rgba && !packed) {
             out = (u8 *)malloc(out_slice * slices);
+            if (!out) out = (u8 *)mg_try_alloc(out_slice * slices);
             if (!out) {
                 free(rgba);
                 dec_dropped(internal, "no memory to pack it in", w, h, level);

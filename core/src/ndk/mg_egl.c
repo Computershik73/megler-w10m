@@ -9,6 +9,7 @@
 #include "../ld/mg_ld.h"
 #include "../run/mg_run.h"
 #include "mg_ahb.h"
+#include "mg_gpuname.h"
 #include "mg_ndk.h"
 
 /* Where the function this is written in returns to: called by a guest, an address in the guest's code. */
@@ -156,6 +157,17 @@ void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
     (void)mg_path_list_stat(dir, cache_entry, &w, NULL);
 }
 
+/*
+ * What Mesa's core calls, from its own thread, when an allocation of `bytes` found no room and its cache given back made none
+ * either (drivers/mesa-arm32, fd_kmt.c): one of the reserves of addresses given back for it (mg_host_reserve_free_for), 1
+ * where one was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
+ * as fd_kmt.c declares it: int (*)(unsigned long long).
+ */
+int mg_egl_mesa_reserve_for(unsigned long long bytes)
+{
+    return mg_host_reserve_free_for((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+}
+
 static bool mesa_load(char *why, size_t size)
 {
     static const char *const files[] = { "libgallium_wgl.dll", "libGLESv2_mesa.dll", "libEGL_mesa.dll" };
@@ -278,6 +290,17 @@ static bool mesa_load(char *why, size_t size)
      * the phone (FD_MESA_DEBUG, FD_D3DKMT_GMEM, FDKMT_DEBUG, FD_MAX_BATCH_DRAWS...; drivers/mesa-arm32/README.md).
      */
     mg_flags_each("mesa-env-", mesa_env, NULL);
+    /*
+     * The function Mesa's core asks for a reserve of addresses through (mg_egl_mesa_reserve_for), its address in hexadecimal:
+     * after an allocation of its found no room and its cache given back did not make room either, one of the reserves is
+     * given back for it and the core asks the kernel once more, which can then put the buffer there (drivers/mesa-arm32,
+     * fd_kmt.c, kmt_bo_alloc_i; "fdkmt: alloc retry OK: ... in the addresses Megler kept in reserve").
+     */
+    {
+        char fn[32];
+        snprintf(fn, sizeof(fn), "%p", (void *)mg_egl_mesa_reserve_for);
+        if (!mg_host_setenv("FDKMT_RESERVE_FN", fn)) mg_warn("egl: Mesa is not given the reserves of addresses (the process's environment refused it)");
+    }
     /* (And each of those lines read for a device lost: "a lost device", below.) */
     mg_host_stderr_watch(mg_egl_mesa_said);
     caught = mg_host_stderr_to_log_begin("mesa: ");
@@ -1323,7 +1346,15 @@ void mg_egl_mesa_said(const char *line)
 {
     const char *at;
     u32 status = 0;
-    if (!line || g_lost) return;
+    if (!line) return;
+    /*
+     * Mesa's core found no room for a buffer ("fdkmt: alloc FAIL first" and "... retry", with the kernel's status): the address
+     * map, what holds the addresses and what cut them up, at most twice a minute (mg_host_address_map). A buffer of the kernel
+     * driver's is a range of the process's addresses on the phones', and Asphalt 9 ended for want of 40 MB of them in one
+     * stretch with 238 MB free (0.1.0.836), where nothing said what lay between the stretches.
+     */
+    if (strstr(line, "fdkmt: alloc FAIL")) mg_host_address_map("Mesa's core found no room for a buffer", false);
+    if (g_lost) return;
     /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
        core (megler-0031's side) gives the device up. */
     if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
@@ -3240,20 +3271,25 @@ static const u8 *webview_extensions(const u8 *all)
     return (const u8 *)found;
 }
 
+/*
+ * Whether the code a guest's call came from (`pc`, its return address) is told of the graphics processor as Android names
+ * it (mg_gpuname.c): everyone's but Chromium's -- the WebView's and Chrome's GPU code and their ANGLE choose their ways and
+ * their driver's workarounds by the host's strings -- and code of no guest library's.
+ */
+static bool gpu_named_for(const void *pc)
+{
+    mg_lib *lib = pc ? mg_ld_lib_of(pc) : NULL;
+    return mg_gpu_told_to_library(lib ? mg_ld_lib_name(lib) : NULL);
+}
+
 static const u8 *w_get_string(u32 name)
 {
-    static int midrange = -1;
     const u8 *s;
     if (!h_get_string) h_get_string = (const u8 *(*)(u32))angle("glGetString");
     if (!h_get_string) return NULL;
-    /*
-     * The flag device-midrange-gpu (with device-midrange): the Moto G5 Plus's graphics processor too. Apart, for Asphalt 9 told
-     * of an Adreno 506 made some 900 MB of 4 MB buffers as a race loaded, and ran out of addresses.
-     */
-    if (midrange < 0) midrange = mg_flag("device-midrange") && mg_flag("device-midrange-gpu") ? 1 : 0;
-    if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
-    if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
+    /* (GL_RENDERER and GL_VENDOR as Android names the graphics processor, "Adreno (TM) 530" by "Qualcomm": mg_gpuname.c.) */
+    if ((name == GL_RENDERER || name == GL_VENDOR) && s && gpu_named_for(guest_return(CALLER()))) return mg_gpu_told(name, s, h_get_string);
     /* (ASTC, decoded where this OpenGL has none: mg_gltex.c.) */
     if (name == GL_EXTENSIONS && s) s = mg_gltex_extensions(s);
     if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && webview_code(guest_return(CALLER()))) return webview_extensions(s);
@@ -3299,13 +3335,34 @@ bool mg_egl_lost_take_current(void)
     return !t_turn.ctx;
 }
 
+/*
+ * The window's own surface `mine` (what the calling thread has current as draw or as read, t_draw or t_read) where `real`
+ * is the surface of EGL's it stands for now; NULL for anything else. The layer's own code makes that one current in the
+ * middle of the app's swap: a SurfaceView's window on Mesa goes to the shell from three pbuffers in turn, and the swap makes
+ * the next one current with the app's context (mg_java_gl.c, ring_frame) through this eglMakeCurrent. That is still the
+ * app's window surface current on the thread, and so it stays here. Taken for a surface of no window's, it let the app's
+ * window surface go from the thread's books, and the app's next swap of it was refused as not current there
+ * (window_swap): World of Tanks Blitz, which makes its surface current once on its render thread and swaps on and on, had
+ * its third swap and every one after refused on Mesa, EGL_BAD_SURFACE, and showed nothing more while it went on loading
+ * behind the frozen screen (0.1.0.836 to 841). The app itself never names that surface: it has only its window surface's
+ * handle, and eglGetCurrentSurface gives it that (g_eglGetCurrentSurface).
+ */
+static surface *stood_for(surface *mine, EGLSurface real)
+{
+    return mine && real && window_surface(mine->handle) == mine && window_real(mine, NULL, NULL) == real ? mine : NULL;
+}
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
     fn_make_current real = A(fn_make_current, "eglMakeCurrent");
     surface *wd = window_surface(draw), *wr = window_surface(read);
-    EGLSurface real_draw = wd ? window_real(wd, NULL, NULL) : draw, real_read = wr ? window_real(wr, NULL, NULL) : read;
+    EGLSurface real_draw, real_read;
     EGLBoolean ok;
+    if (!wd && ctx) wd = stood_for(t_draw, draw);
+    if (!wr && ctx) wr = stood_for(t_read, read);
+    real_draw = wd ? window_real(wd, NULL, NULL) : draw;
+    real_read = wr ? window_real(wr, NULL, NULL) : read;
     if (!real) return 0;
     if (g_lost && ctx) {
         /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */
@@ -5129,7 +5186,15 @@ static const adapter g_adapters[] = { GL_FLOAT_FUNCTIONS(X) };
         return g_##name args;             \
     }
 FRESH(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
-FRESH(const char *, eglQueryString, (EGLDisplay d, EGLint name), (d, name))
+/* (And EGL_VENDOR as Android's EGL says it on every device, "Android", for everyone's code but Chromium's: mg_gpuname.c.) */
+static const char *e_eglQueryString(EGLDisplay d, EGLint name)
+{
+    const void *pc = CALLER();
+    const char *s;
+    g_error = EGL_SUCCESS;
+    s = g_eglQueryString(d, name);
+    return name == EGL_VENDOR && s && ours(d) && gpu_named_for(guest_return(pc)) ? mg_gpu_told_egl_vendor(s) : s;
+}
 FRESH(void *, eglGetNativeClientBufferANDROID, (const void *buffer), (buffer))
 FRESH(void *, eglCreateImageKHR, (EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs), (d, ctx, target, buffer, attribs))
 FRESH(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, void *image), (d, image))
@@ -5881,10 +5946,19 @@ static void *resolve(const char *name)
     }
 #if MG_GUEST_SOFTFP
     for (i = 0; i < MG_COUNT(g_adapters); i++) {
+        void *host;
         if (strcmp(g_adapters[i].name, name)) continue;
-        if (!*g_adapters[i].host) *g_adapters[i].host = angle(name);
         /* ANGLE may not have it (an OpenGL ES 1 function): then the guest gets "no such function", not an adapter to nothing. */
-        return *g_adapters[i].host ? g_adapters[i].wrapper : NULL;
+        host = angle(name);
+        if (!host) return NULL;
+        /*
+         * (Set again where it differs, as mg_gl_adapters.c's are on x86: a test that gives the core another OpenGL ES,
+         * mg_egl_set_provider. Kept from the first one asked, a library loaded later called the first OpenGL ES's
+         * function: the tests' DAVA loop, run after the app test's stand-in, had its glClearColor go to that one, and its
+         * frames in mg_gl_standin.c cleared to nothing.)
+         */
+        if (*g_adapters[i].host != host) *g_adapters[i].host = host;
+        return g_adapters[i].wrapper;
     }
 #endif
     return mg_gltex_wrap(name, image_target_wrap(name, angle(name)));

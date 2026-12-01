@@ -278,6 +278,13 @@ public final class WebViewFactory {
         }
     }
 
+    /** Megler: whether the WebView's provider is made in this process (its library loaded): megler.LazyWebView. */
+    static boolean meglerLoaded() {
+        synchronized (sProviderLock) {
+            return sProviderInstance != null;
+        }
+    }
+
     /**
      * Megler: WebSettings.getDefaultUserAgent, without loading the WebView when it is not loaded yet. Apps and their SDKs
      * ask for the string at their start (an ad's or a statistics' request carries it), and the WebView's provider is all of
@@ -495,6 +502,8 @@ public final class WebViewFactory {
             try {
                 sTimestamps.mGetClassLoaderStart = SystemClock.uptimeMillis();
                 ClassLoader clazzLoader = makeClassLoader(initialApplication);
+                /* (Megler: for the switches it puts on the WebView's command line, megler.WebViewFlags.) */
+                megler.WebViewFlags.loaderMade(clazzLoader);
                 Trace.traceBegin(Trace.TRACE_TAG_WEBVIEW, "WebViewFactory.loadNativeLibrary()");
                 sTimestamps.mGetClassLoaderEnd = sTimestamps.mNativeLoadStart =
                         SystemClock.uptimeMillis();

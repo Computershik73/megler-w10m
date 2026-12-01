@@ -3497,7 +3497,20 @@ and destroys the old. `eglMakeCurrent`, `eglQuerySurface`,
 `eglSurfaceAttrib`, `eglSwapBuffers` and `eglDestroySurface` are given the
 pbuffer for the app's surface, and `eglGetCurrentSurface` gives the app's
 back. A swap of a surface that is not current on the calling thread is
-`EGL_BAD_SURFACE`, as EGL has it. A surface destroyed while it is current on
+`EGL_BAD_SURFACE`, as EGL has it. Where EGL shares the pbuffers' textures
+without a keyed mutex (Mesa's), the frames go to the shell from three
+pbuffers in turn (`mg_java_gl.c`, the ring, from the second swap on), and each
+swap makes the next pbuffer current with the app's context: the layer's own
+make-current of the pbuffer the app's surface stands for, which keeps the
+app's surface current on the thread (`mg_egl.c`, `stood_for`). Up to package
+841 it let the app's surface go from the thread's books instead, and an engine
+that makes its surface current once and swaps on and on -- DAVA's, World of
+Tanks Blitz's render thread -- had its third swap and every one after
+refused as not current there: one frame of the game shown on Mesa, then a
+frozen screen while it went on loading. Android's EGL loader checks no such
+thing at a swap (it asks only that the surface is one); the driver's EGL does,
+as Mesa's and ANGLE's do, and the app's surface is current there.
+A surface destroyed while it is current on
 some thread ends only when the last thread that has it current lets it go, as
 EGL defers it: the layer counts the threads each surface is current on. HERE
 WeGo's UI thread destroys its map's surface and makes a new one while its
@@ -3578,7 +3591,15 @@ docs/ARCHITECTURE.md, "Surfaces over the window".)
 *Tested* by the app `natives` under qemu, the window steps, twice (the shell
 composing, and the core), with `trace-surfaces` on and its lines checked (the
 frames' grids the quarters drawn, the views' alpha `00` over the hole): "A Java
-app with native libraries" above.
+app with native libraries" above. And by `mg_gl_tests.c`'s `test_dava_window`,
+under qemu, on PC and on the desktop's x64: DAVA's render loop
+(`core/tests/guest/t_eglswap.c`, from guest code where the build runs it) on
+a SurfaceView's window shown by a shell that takes the frames, its surface
+made current once on a render thread that swaps twelve frames, a loader
+thread's shared context beside it, the window made smaller halfway; with the
+stand-in's surfaces shared as Mesa's are (no keyed mutex: the ring) and as
+ANGLE's (a keyed mutex). Every swap goes through, the app's surface is still
+the thread's current one after, the shell has the frames in order.
 
 ### Split APKs and bundles
 
@@ -6912,6 +6933,61 @@ whole (the desktop build's test program running the app natively on the
 x86_64 WebView, the same release, which takes seconds where qemu takes
 minutes: `mg_tests.exe --java webview ... root-x86_64 ...`).
 
+**A WebView made for its user agent alone** (`megler.LazyWebView`). Gameloft's
+games make a WebView at their start only to read its user agent and drop it
+(`GLUtils.Device`: `new WebView(context).getSettings().getUserAgentString()`),
+and Asphalt 9 had all of Chromium loaded for that while its races ran out of
+addresses (0.1.0.840, 841): the library's 72 MB, its mappings and its threads'
+stacks. So in a 32-bit process, while the WebView is loaded nowhere, a WebView's
+provider is a stand-in (a `Proxy` of `WebViewProvider`) until something is asked
+of the WebView but its user agent. What its constructor hands the provider and
+the view delegate that returns nothing (`init`, Megler's chrome client, the
+over-scroll mode and the scroll bars' style the View's constructor sets) is kept
+and handed to the real provider, in its order, once that is made; after the
+constructor, any other call makes the real provider and goes to it.
+`getSettings()` gives settings (`megler.LazyWebSettings`, every public method of
+`WebSettings` forwarded, written by a script from the overlay's
+`WebSettings.java`) whose `getUserAgentString` is the WebView's default user
+agent (`WebSettings.getDefaultUserAgent`, which loads nothing, the same string)
+until the provider is made, and any other call of which makes it.
+`WebView.getWebViewProvider()` makes it too and gives the real one (androidx.webkit
+casts it to Chromium's). The log says when one is made ("a WebView made 214 ms ago
+has its provider now, for ..."). The flag `webview-eager` makes every WebView's
+provider at once, as before; a 64-bit process always does. The WebView test app
+makes one for its agent first: Chromium's library is loaded only after it, for the
+WebView it shows.
+
+**The graphics memory Chromium may take, in a 32-bit process.** On the phones'
+driver a buffer or a texture of Direct3D's (as a buffer of Mesa's) is a range of
+the process's own 2 GB of addresses, and Chromium's budgets for the graphics
+processor's memory are a phone's whose graphics memory lies apart: its tiles may
+take twenty times the WebView's visible area in bytes, rounded up to 5 MB
+(`BrowserViewRenderer::CalculateDesiredMemoryPolicy`, `kMemoryMultiplier`) --
+255 MB for a WebView of 1440x2196 on the HP Elite x3 -- and its cache of
+decoded images 128 MB on a phone of less than 4 GB
+(`ServiceDiscardableManager`, `DiscardableCacheSizeLimit`). T-Bank's WebView
+(0.1.0.836) took the process's graphics memory from 134 MB to 289 in twenty
+seconds as its page was drawn, Chromium said "tile memory limits exceeded", and
+the addresses ran out: 115 MB free, none of the stretches over 7 MB, and
+Chromium's own out-of-memory end. Neither budget has a flag of the developer
+mode's list, but both have Chromium's switches, which the WebView reads:
+`force-gpu-mem-available-mb` and `force-gpu-mem-discardable-limit-mb`. So in a
+32-bit process Megler puts them on the WebView's command line itself, 64 MB for
+the tiles (some five screens of that WebView) and 32 MB for the images
+(`megler.WebViewFlags.switches`): when the WebView asks for its developer mode's
+flags its command line is made (`CommandLineUtil.initCommandLine`, in the
+provider's constructor) and Chromium, which copies it to its native side, is not
+started yet. The command line's class is obfuscated -- `WV.id` in the WebView
+of the Android root, 128.0.6613.88 for every processor, whose static `c()` is
+its instance, `b(String, String)` `appendSwitchWithValue` and `d(String)`
+`getSwitchValue` -- so the switches are put only on that version, and read
+back; the log says "the WebView's command line has
+--force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", or why
+not. The flag `webview-gpu-full` leaves Chromium's own budgets; a 64-bit
+process has them always. The WebView test app checks the line under qemu
+(pages are drawn in software there: what the budgets change is seen only on a
+phone, in the "graphics processor's memory" of the memory lines).
+
 **Resources.** The WebView APK's `resources.arsc` is a shared library's:
 package id 0, its own references through that id. `AssetManager.
 addAssetPathAsSharedLibrary` (the overlay's) has the core open the APK as one
@@ -7252,7 +7328,12 @@ what was done:
   runtime's frame stacks; the threads' stacks for system calls; and, of what
   none of those is, an allocation with a guard page in it is a thread's
   stack. WhatsApp's log said "1 of 528384 KB" and "599 of 1024 KB", and whose
-  they were took a disassembly and a guess (0.1.0.671).
+  they were took a disassembly and a guess (0.1.0.671). Private memory mapped
+  write-combined or uncached that has no such owner is said apart, on the address
+  map too, as "write-combined (a graphics driver's)": what a graphics driver maps
+  for the processor of its buffers. On Mesa its buffers are most of what holds a
+  game's addresses (Asphalt 9 and World of Tanks Blitz on 0.1.0.841: 493 and 555 MB
+  of them), and the census had them among "others", with the heaps.
 
 **An app's DEX files are views of files where they can be**
 (`mg_dvm_apk.c`), not memory of the process's, which Windows counts against
@@ -7289,6 +7370,45 @@ the app's limit:
   for two scopes (a service's or a process's over the app's own APK) share one
   view, as the bytes read for the app's own served such a scope before ("N of
   its DEX files are the ones read before, shared").
+**The code left out of a DEX file's view** (`mg_dvm_dex.c`). A file's section
+of code items is half of it and more -- 65 of Google Play services' 121 MB in
+seventeen files, which a game's process links a little of -- and was viewed whole
+with the rest: T-Bank's DEX files, its own 31 and the Play services' it hosts,
+took 376 MB of its 2 GB of addresses, Asphalt 9's 130, and both apps ended for
+want of addresses (0.1.0.836). Now a file of an APK, or inflated from one, is
+viewed when its first class is linked as two views at one place
+(`mg_file_map_holed`): its header and tables, which come before its code, and
+its data after the code (strings, class data, debug information, annotations),
+each byte where a whole view would have it, and the addresses of its code free
+-- not reserved: what is made next may go there. Windows wants a view to begin
+on 64 KB, so what is left out is the code less the 64 KB granules it shares with
+the rest. Each method's code item is copied from the file as its class is linked
+(`mg_dvm_dex_code`, from `read_method`), through a window of 1 MB onto the file
+(four kept, until another is wanted), into blocks of the file's own; the copy is
+the method's code from then on, its length in the word before it, which bounds
+the method's tries and handlers (`mg_dvm_code_end`, where they were bounded by
+the file's end). Nothing else reads the code section, and nothing else is in it
+in a file d8 or dx made: what the file's tables point at in the data -- the
+strings, the prototypes' parameters, each class's interfaces, annotations,
+members and static values, the call sites -- is checked to lie outside it, else
+the file is viewed whole ("viewed whole: a string lies in its code ..."); an
+annotation or a line table that a file puts there anyway is taken for none. The
+checksum is still taken over the whole file, its code through the window. On by
+default in a 32-bit process whose memory limit, if it has one, is 1.5 GB or more
+-- where the addresses run out before the memory: the HP Elite x3's 2 GB of both,
+a PC's 32-bit process -- for a file of 1 MB of code or more; where the limit is
+lower (a Lumia 930's 900 MB) the copies would count against it where the views do
+not, and the whole view stays. The flag `dex-whole-views` keeps every file whole;
+`dex-code-out` leaves out what the host can of any file (the tests). Each file
+says it as it is viewed ("dvm: GmsCore.apk!classes3.dex is viewed now, for the
+first of its classes, without its code: 3140 KB of its 8936 KB left out"), and the
+memory line, on the phone: "DEX files 0 MB in memory, 180 MB viewed in their APKs (46 of them
+without their code: 196 MB left out, 42 MB of it copied for the methods linked)".
+The runtime's tests run the java.util program (lib.dex) from an APK that stores
+it, its file viewed without its code (a page is the granule under qemu): its
+twenty tests, its methods' line numbers through the copies; and the data app's
+second run has the flag on.
+
 The log says it per APK ("N of its DEX files are views of files, each viewed
 once a class of it is needed: ... of the APK, ... inflated into the data
 folder's dex (... of them now)"), and after
@@ -7318,6 +7438,16 @@ fonts, the graphics driver's, the locale tables). X's log on 0.1.0.758 had 467
 MB of views at its end and could say only that 294 MB of them were its DEX
 files', those of X itself and of the Google Play services it hosts.
 
+**The threads, by their names.** And a line "java: threads by name" counts the
+threads by name, each run of digits in a name made `#` ("pool-#-thread-#"): the
+runtime's by their `java.lang.Thread`'s names (`mg_dvm_thread_names`), and the
+app's native threads by the names native code gave them (`pthread_setname_np`,
+`prctl`), with how many have none; one that native code attached to the runtime
+is among both. Each thread holds a stack of addresses, 1 MB for most, and World of
+Tanks Blitz ended on 0.1.0.843 with 211 threads the core started and 161 of the
+runtime's, its own, Chromium's (the WebView of its ads) and Google Play services'
+in its process together, and nothing said how many were whose.
+
 **Memory running short is told as Android tells it** (`drivers/mg_java.c`,
 `memory_look`; `megler.AppRunner.memoryShort`). Android's ActivityManager tells
 a process whose memory runs low `onTrimMemory` -- `TRIM_MEMORY_RUNNING_MODERATE`
@@ -7346,6 +7476,102 @@ seventy seconds and ended in V8's out-of-memory crash, never told; on a Lumia
 the levels and `onLowMemory` with the measures set by the test
 (`mg_java_memory_measures_test`), and `mg_tests` checks the levels on X's
 measures (`test_trim_level`).
+
+**Addresses kept in reserve** (`mg_host_reserve_want`, `mg_host_reserve_free_for`).
+What comes and goes cuts up a 32-bit process's free addresses as it runs, and a
+big allocation late in it finds no stretch long enough with hundreds of megabytes
+free: Asphalt 9 (0.1.0.836, Mesa) asked for a vertex buffer of 37 MB in its first
+race ("Cannot map skynet vertex buffer"), which the kernel driver makes a range of
+the process's addresses of 40 MB, and there were 238 MB free in stretches of 16 MB
+at most; the game wrote through the null it got. So as an app starts in a 32-bit
+process (`mg_run_start`, before any of its code) two stretches of 48 MB are
+reserved, each at the top of the largest free stretch -- between what Windows
+hands out from the bottom up and what the core puts at the top ("the two ends",
+docs/ARCHITECTURE.md's mmap row), the stretch below them left whole -- and one is
+given back to an allocation that has just found no room, which is then tried again
+at once: an app's mapping (none for a probe bigger than every reserve), a library's
+image, an arena of the Java heap, and a buffer of Mesa's core, which calls the
+core's `mg_egl_mesa_reserve_for` (its address in `FDKMT_RESERVE_FN`) after the
+buffers it caches, given back, did not make room either, and asks the kernel once
+more (drivers/mesa-arm32, `fd_kmt.c`, `kmt_bo_alloc_i`). On 0.1.0.840 the one
+reserve of 64 MB was given back when the addresses ran low, before the buffer that
+needed it asked, and within two seconds 14 of Mesa's own 4 MB blocks had taken
+56 MB of it; the 32 MB buffer that came three seconds later found no room. So a
+reserve goes only to the allocation that needs it, the smallest that holds it,
+none to one bigger than every reserve; an allocation bigger than they are makes the
+reserves taken after it its size and 8 MB, in steps of 8 MB; and one given back is
+taken again by the memory lines (`memory_look`, every 2 to 10 seconds) once a
+free stretch three times its size is there. They are not counted as free in the
+levels the app is told. The log says each ("host: 48 MB of addresses kept in
+reserve at ..., at the top of the largest free stretch (1321 MB)"; "host: 48 MB of
+addresses kept in reserve given back for a buffer of Mesa's core that found no room
+(32768 KB): 297 MB free now, the largest stretch 48 MB; 48 MB still kept";
+"mesa: fdkmt: alloc retry OK: 32.00MB in the addresses Megler kept in reserve"), the
+memory line "(96 MB of it kept in reserve, 2 stretches)", and the address map names
+them. The flag `address-reserve-<MB>` makes each another size (to 512),
+`address-reserves-<N>` another number (to 4), `no-address-reserve` none. `mg_tests`
+takes, gives back and refills them (`test_address_reserve`).
+
+A block of the app's malloc gets one too (`mg_libc_mem.c`, `no_room`). The app's
+malloc is the host's heap's (the segment heap on the phone), and in a 32-bit
+process its malloc giving NULL is a want of addresses: the heap needs a free
+stretch for a segment of its own (1 MB on the phone) or, for a block of more than
+about half a megabyte, one of the block's size, which it maps alone. World of Tanks
+Blitz (0.1.0.843, Mesa) ended so in its hangar after a WebView of its ads came:
+an `operator new` of its C++ refused (`std::terminate`, then the game's own write
+at 0), with both reserves still kept -- they went to mappings, libraries, the Java
+heap and Mesa's buffers, never to malloc. Now malloc, calloc, realloc and memalign
+ask for one when the host's heap gives NULL and ask the heap once more; the first
+eight such blocks are said, with who asked -- the library of the code that called
+malloc, or, where that is C++'s runtime (an `operator new` of `libc++_shared.so`),
+the first library of the app's on the stack above it -- and how the addresses
+stood ("malloc: a block of N KB that libfoo.so (through libc++_shared.so) asked
+for found no room in the host's heap: M MB of addresses free, the largest stretch
+S MB, ...").
+
+The core's own allocations get one too (`mg_alloc`, `mg_realloc` in `mg_base.c`,
+and the desktop host's in `host/win32/mg_host_base.c`): where the heap gives NULL a
+reserve is given and the allocation tried once more before the process ends ("out
+of memory (N bytes)"). South Park: Phone Destroyer (0.1.0.844, ANGLE) ended so,
+the core's 8 MB for a 1920x1080 picture of a film of Unity's, with both reserves
+kept. And what the core can do without asks `mg_try_alloc`, which says NULL
+instead of ending: the NDK's codec's pictures (`ndk/mg_media.c`, `codec_failed`:
+the codec fails, as Android's does that cannot go on), and an ASTC or ETC1 level
+decoded on its way to ANGLE (`ndk/mg_gltex.c`: where it goes block-compressed it is
+packed a band of rows at a time anyway, `mg_gltex_dec_packed`, and only its DXT5 or
+BC1 buffer is asked for so).
+
+A heap never gives the addresses of its segments back: what is freed in them is
+decommitted and stays reserved, the heap's to use again for blocks it keeps there,
+no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks
+of 1 KB to 200 KB and freed them all had 315 MB fewer addresses free after as
+before, 336 MB more reserved; `HeapCompact` and `HeapOptimizeResources` only
+decommit. On 0.1.0.843 the census at 23:47:01 counted 559 allocations of 1 MB
+among "others" (302 before the WebView came, with the app's malloc 98 MB; 270 MB
+then), and the fault's report three seconds later 556 MB reserved, 229 more, and
+1355 committed, 208 fewer, with 20 MB fewer free: some 200 MB of blocks had been
+freed meanwhile, their addresses still the heap's, and the next block that needed
+a stretch of its own found none.
+
+So the census says the heap's part apart: of the private memory reserved and not
+committed, "the heap's N MB (of its M segments of 1 MB ...)" -- the allocations of
+exactly 1 MB no owner the core knows has, which on the phone are the segment
+heap's. And who makes the app's malloc's blocks, and of what sizes, is sampled
+(`made_marked`): whenever a thread has asked for another 256 KB, the block that
+crossed the mark is counted for the library that asked (as the no-room line names
+it) and for its size's class, the segment heap's ways of keeping it -- to 16 KB,
+to 128 KB, to 508 KB in a segment's pages, and larger ones each mapped alone. The
+memory lines say it when 8 MB or more was made since the last ("java: memory: the
+app's malloc: N MB made since the last line (sampled every 256 KB); by who asked:
+libfoo.so through libc++_shared.so P%, ...; by size: to 16 KB P%, ..."), and
+`mg_tests` checks it (`test_malloc_made`). The flag `malloc-map-from-<KB>` (16
+to 4096; off by default, to compare on a phone) makes every block of the app's
+malloc of that size or more a mapping of its own (`mapped_block`), given back
+whole when it is freed, its addresses free again for anyone; what it costs is each
+such block's size rounded up to 64 KB of addresses while it lives, and a system
+call to make it and one to free it (`test_malloc_map_from`). Chromium's WebView never calls malloc
+(`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
+in mappings of its own), so its memory is among the app's mappings, not here.
 
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
@@ -8423,6 +8649,43 @@ on a looper thread of its own and takes it back with `next()`.
   object reference" in the module's `m6.ev.a`) as it put a bus route on its
   map (0.1.0.675). The data app's step "bitmap-parcel" writes two so and
   reads them back.
+- The framework's other Parcelables with a null `CREATOR` -- 712 of them in
+  the generated members and stubs (`core/framework/src`, `gen-src` and the
+  overlay), `ResultReceiver`, `ComponentName`, `UserHandle`, `PackageInfo`,
+  `KeyEvent`, `Notification.Action` and `CellInfoLte` among them -- have one
+  (`megler/Parcels.java`), but for the three of Bluetooth's GATT, whose
+  `writeToParcel` writes part of Android's layout. A value class writes Android's layout and reads it
+  back: `ComponentName` (its two names, and the static `writeToParcel` and
+  `readFromParcel` with null as Android writes it), `UserHandle` (its id),
+  `Rect`, `RectF`, `PointF`, `Insets` and `SizeF` (their numbers; they are
+  `Parcelable` now, as Android's are), so their bytes go through `marshall`
+  and `unmarshall`. `ResultReceiver` is Android's: written into a parcel it is
+  a binder made once, and the one read back is not local and sends through
+  that binder to the first one's `onReceiveResult`, on its handler.
+  `AbsSavedState`, `View.BaseSavedState`, `Preference.BaseSavedState` and
+  `TextView.SavedState` read what their `writeToParcel` writes, the state
+  before theirs first. Every other one writes itself into the parcel's table
+  (`Parcel.writeValue`, as `Intent` does) where its `writeToParcel` was an
+  empty stub or missing, and its `CREATOR` (`Parcels.kept`) reads it back
+  from there; a `MotionEvent` writes a copy of itself, the framework
+  recycling its own. Code outside the framework reads them with the
+  `CREATOR`: androidx's credentials library copies the `ResultReceiver` it
+  hands Google Play services' hidden activity
+  (`CredentialProviderBaseController.toIpcFriendlyResultReceiver`), and
+  WhatsApp ended as it offered to make a passkey while Aether Gazer's Google
+  sign-in failed at once ("Failed to launch the selector UI"); Google Play
+  services' binders read a `ComponentName` as an AIDL stub does (a non-zero
+  word, then the `CREATOR`), and Play Store's registration of apps with their
+  `AppImportanceApiService` failed ("GUIL: Failed to register apps",
+  0.1.0.836). The data app's step "framework-creators" reads them back so.
+- `android/media/audiofx/AudioEffect.java`, the effect types
+  (`EFFECT_TYPE_EQUALIZER` and the twelve others): Android's UUIDs, Android
+  9's and, for the haptic generator and the spatializer, Android 14's, where
+  the generated members had left them null. An app compares a descriptor's
+  type with them, and Kotlin checks that a platform constant it takes as one
+  that is never null is not: PCRADIO stopped at its main screen on
+  "EFFECT_TYPE_EQUALIZER must not be null" (0.1.0.836). The data app's step
+  "audio-effect-types".
 - `android/view/ViewPropertyAnimator.java`, as Android's in what it tells
   and what it cancels. The properties asked for since a start get a
   `ValueAnimator` of their own; a property asked for again is taken from the

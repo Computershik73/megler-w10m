@@ -213,6 +213,18 @@ void mg_dvm_thread_census(u32 *threads, u32 *attached, u64 *frame_bytes, u64 *c_
     }
     mg_dvm_unlock();
 }
+void mg_dvm_thread_names(void (*fn)(const char *name, bool attached, void *user), void *user)
+{
+    mg_dvm_thread *t;
+    char name[48];
+    mg_dvm_lock();
+    for (t = g_threads; t; t = t->next) {
+        mg_dvm_thread_label(t, name, sizeof(name));
+        fn(name, t->stack_max == DVM_STACK_ATTACHED_WORDS, user);
+    }
+    mg_dvm_unlock();
+}
+
 void mg_dvm_frame_census(u64 *reserved, u64 *committed, u64 *deepest)
 {
     mg_dvm_thread *t;

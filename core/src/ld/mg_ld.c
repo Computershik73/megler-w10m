@@ -81,6 +81,16 @@ typedef struct interposed {
 static interposed g_interposed[64];
 static int g_ninterposed;
 
+/* For the tests (mg_ld_set_linking_hook): called on the loading thread once a library is listed, before it is linked. */
+static void (*volatile g_linking_hook)(mg_lib *lib, void *user);
+static void *volatile g_linking_user;
+
+void mg_ld_set_linking_hook(void (*fn)(mg_lib *lib, void *user), void *user)
+{
+    g_linking_user = user;
+    g_linking_hook = fn;
+}
+
 static void load_lock(void)
 {
     u32 me = mg_thread_self_id();
@@ -1342,6 +1352,12 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         }
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
         if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
+        if (!lib->map && mg_host_reserve_held(NULL)) {
+            char why[160];
+            snprintf(why, sizeof(why), "%s, whose image found no room", name);
+            if (mg_host_reserve_free_for(lib->map_size, why)) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        }
         if (!lib->map) {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, stretch[4] = { 0, 0, 0, 0 };
             mg_err("ld: %s: no address space for %u MB", name, (unsigned)(lib->map_size >> 20));
@@ -1639,6 +1655,8 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
             if (!mg_tls_register(lib)) mg_err("ld: %s: no room for %u bytes of thread-local data", lib->name, (unsigned)lib->tls_memsz);
         }
     }
+    /* (For the tests: listed, and so in maps, and not linked yet -- mg_ld_wait_linked's case.) */
+    if (g_linking_hook) g_linking_hook(lib, g_linking_user);
     /*
      * Relocate, patch, relocate again: the IFUNC resolvers (relocate's second pass) run on text that seal_text has just
      * made executable, which a device enforcing W^X needs (see relocate). seal_protect is last, once the resolvers have
@@ -2082,6 +2100,47 @@ bool mg_ld_is_guest_code(mg_addr pc)
     for (i = 0; i < n; i++)
         if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
     return false;
+}
+
+/*
+ * A library is listed -- named in /proc/self/maps, dl_iterate_phdr and the linker's list -- from the moment it is mapped
+ * (load_lib_as lists it before its dependencies load), and its code is guest code only once it is linked: relocated,
+ * patched and protected (note_code_range). A thread of the app's may act on it in between. Asphalt 9's mod menu
+ * (libXaViewMenu.so) reads maps every second from a thread of its own until libAsphalt9.so is there, and then patches its
+ * code -- mprotect(PROT_READ | PROT_WRITE | PROT_EXEC) and memcpy -- while the main thread is still linking it; mprotect
+ * took the page for the host's and refused it, and the memcpy ended the game at its start (0.1.0.836), where Android's
+ * mprotect does as asked. Such a thread waits here for the linking to end, as the loader's own protections would undo
+ * what it did meanwhile, up to ten seconds; never the loading thread itself (an IFUNC resolver), nor for a library no
+ * thread is loading any more (one whose loading failed half way). Whether `p` is in a library's image, linked or listed.
+ */
+bool mg_ld_wait_linked(const void *p)
+{
+    static volatile i32 said;
+    u64 start = 0, now = 0;
+    const char *name = NULL;
+    for (;;) {
+        mg_lib *l;
+        u32 owner;
+        if (mg_ld_is_guest_code((mg_addr)p)) break;
+        mg_lock_acquire(&g_lock);
+        for (l = g_libs; l && !mg_ld_lib_holds(l, (mg_addr)p); l = l->next) { }
+        if (l) name = l->name;
+        mg_lock_release(&g_lock);
+        if (!l) return false;
+        owner = *(volatile u32 *)&g_load_owner;
+        if (!owner || owner == mg_thread_self_id()) break;
+        now = mg_time_monotonic_ns();
+        if (!start) start = now;
+        if (now - start > 10ull * 1000000000ull) {
+            mg_warn("ld: %s: still being linked after 10 s; an app's thread goes on with its pages as they are", name);
+            return true;
+        }
+        mg_sleep_ns(1000000);
+    }
+    if (start && mg_atomic_add(&said, 1) < 8)
+        mg_info("ld: %s was being linked: a thread of the app's that acts on its pages waited %u ms for that to end", name ? name : "?",
+                (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+    return true;
 }
 
 void mg_ld_code_unpacked(void *p, size_t size)

@@ -617,6 +617,16 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  */
 MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
+ * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have
+ * it, and the addresses between them free -- not reserved: what is made next may go there. The stretch asked for,
+ * [*hole_lo, *hole_hi) from `offset`, is narrowed to the host's granularity (MG_VIEW_GRANULE: a view begins on it), and
+ * *hole_lo and *hole_hi say then what is not mapped; a byte outside that is. NULL where what is left of the stretch is under
+ * a granule, or the place was taken by another thread between finding it and mapping there, three times: the caller then
+ * makes a whole view. `bases` and `sizes`: each view's, for mg_section_unmap.
+ */
+MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
+/*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
@@ -1028,6 +1038,28 @@ MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*
+ * Addresses kept in reserve, for when they run short: stretches of addresses reserved as the app starts, each at the top of
+ * the largest free one, and given back one at a time to an allocation that has just found no room, which is then tried again
+ * at once (mg_host_reserve_free_for, from where the allocation is made: an app's mapping, a library's image, an arena of the
+ * Java heap, a buffer of Mesa's core through the function Mesa is given). What comes and goes cuts up the free stretches of a
+ * 32-bit process as it runs, and a big allocation late in it finds none long enough with hundreds of megabytes free (Asphalt
+ * 9's 40 MB buffer of Mesa's, 238 MB free in stretches of 16 MB at most, 0.1.0.836); a reserve given back before such an
+ * allocation asks, when the addresses run low, went to whatever came next (Mesa's 4 MB blocks, 0.1.0.840), so it is given only
+ * to the allocation that needs it.
+ *
+ * mg_host_reserve_want: how many to keep (4 at most) and of what size; mg_host_reserve_refill takes what is missing, each
+ * only from a free stretch three times its size (at the start, and again when such a stretch is free once more), and says so
+ * when it took one again. mg_host_reserve_take: one more of `mb` megabytes, so placed; false where it could not be had.
+ * mg_host_reserve_free_for: one of `bytes` or more given back (the smallest such), true where one was; `why` is said in the
+ * log. An allocation bigger than every reserve gets none, and the reserves taken after it are that size (and 8 MB) at least.
+ * mg_host_reserve_held: the megabytes held in all, and in how many.
+ */
+MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
+MG_HOSTAPI u32 mg_host_reserve_refill(void);
+MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
+MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
+/*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared
  * memory, and the private memory, committed and reserved; and the sizes of private allocation that hold the most of it,
  * with how many of each. Yandex Maps ran out of addresses with 210 MB of the last 340 MB in nothing the core could name
@@ -1043,6 +1075,12 @@ MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *r
 #define MG_ADDRESS_OWNERS 3
 typedef struct mg_host_address_kinds {
     u32 images_mb, views_mb, private_mb, private_reserved_mb;
+    /*
+     * The private allocations of exactly 1 MB no owner has, and the megabytes of them reserved and not committed: where the
+     * process's heap is the segment heap (the phone's), its segments -- the host's malloc's and so the app's -- which it
+     * never gives back; what is freed in them is decommitted and stays its own (mg_libc_mem.c, no_room).
+     */
+    u32 others_1mb, others_1mb_reserved_mb;
     int nsizes;
     struct {
         u32 kb, count;

@@ -549,6 +549,147 @@ void mg_g_malloc_caches(u32 *threads, u64 *bytes)
 
 void mg_g_malloc_caches_allow(int allow) { mg_atomic_xchg(&g_caches_allowed, allow < 0 ? -1 : allow ? 1 : 0); }
 
+/* Whether a library only passes allocations on for its callers: C++'s runtime (its operator new), the C library. */
+static bool relay_lib(const mg_lib *lib)
+{
+    const char *name = mg_ld_lib_name(lib);
+    return !strncmp(name, "libc++", 6) || !strncmp(name, "libstdc++", 9) || !strncmp(name, "libgnustl", 9) || !strcmp(name, "libc.so");
+}
+
+/*
+ * The library whose code asked for a block: the caller's; or, where the caller is C++'s runtime (an operator new) or no
+ * library of the app's (the core's own strdup and the like), the first way back into another library of the app's on the
+ * thread's stack above, up to `hi` -- not an unwinding, but it usually names who asked, as a fault's report does. `via`:
+ * the runtime the block was asked for through, or NULL. NULL: none found (the platform's own code).
+ */
+static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *lo, const void *hi)
+{
+    volatile mg_addr here = 0;
+    const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(caller)), *found;
+    mg_addr at, end;
+    *via = NULL;
+    if (lib && !relay_lib(lib)) return lib;
+    *via = lib;
+    at = MG_ALIGN_DOWN((mg_addr)&here, (mg_addr)sizeof(mg_addr));
+    /* (Only on the thread's own stack: a signal's handler may run on another, of a size of the app's choosing.) */
+    if (!hi || at < (mg_addr)lo || at >= (mg_addr)hi) return NULL;
+    end = (mg_addr)hi - at > 8192 ? at + 8192 : (mg_addr)hi;
+    for (; at + sizeof(mg_addr) <= end; at += sizeof(mg_addr)) {
+        mg_addr word = MG_CODE_ADDR(*(const mg_addr *)at);
+        if (word < 0x10000 || !mg_ld_is_guest_code(word)) continue;
+        found = mg_ld_lib_of((const void *)word);
+        if (found && !relay_lib(found)) return found;
+    }
+    return NULL;
+}
+
+/* The calling thread's own stack, where a thread of Android code says it (none for one that never ran any). */
+static const mg_gthread *stack_of(void)
+{
+    void **tp = (void **)mg_guest_tp_get();
+    return tp ? (const mg_gthread *)tp[1] : NULL;
+}
+#define STACK_LO(g) ((g) ? (g)->stack_lo : NULL)
+#define STACK_HI(g) ((g) ? (g)->stack_hi : NULL)
+
+/* Who asked, for a line: "libwotblitz.so (through libc++_shared.so)", "libfoo.so", "the platform's code". */
+static void asker_said(mg_addr caller, char *out, size_t n)
+{
+    const mg_gthread *g = stack_of();
+    const mg_lib *via, *lib = asker(caller, &via, STACK_LO(g), STACK_HI(g));
+    if (lib && via) snprintf(out, n, "%s (through %s)", mg_ld_lib_name(lib), mg_ld_lib_name(via));
+    else if (lib) snprintf(out, n, "%s", mg_ld_lib_name(lib));
+    else if (via) snprintf(out, n, "%s", mg_ld_lib_name(via));
+    else snprintf(out, n, "the platform's code");
+}
+
+/*
+ * A block the host's heap found no room for: its malloc gave NULL. In a 32-bit process that is a want of addresses, not of
+ * memory -- the heap needs a free stretch of them for a segment of its own, or, for a block of more than about half a
+ * megabyte, one of the block's size (the segment heap maps such a block alone) -- and none was there. World of Tanks Blitz
+ * ended so on the HP Elite x3 (0.1.0.843), an operator new of its C++ refused (std::terminate, then the game's own write
+ * at 0), with both of the reserves of addresses the core keeps (mg_host.h) still kept: they went to mappings, libraries,
+ * the Java heap and Mesa's buffers that found no room, never to malloc. Now one goes to such a block too, which is asked
+ * for once more there (the smallest reserve that holds it; none when it is bigger than every reserve), and the first few
+ * such blocks are said, with who asked and how the addresses stood. True: a reserve was given, ask again.
+ */
+static bool no_room(size_t bytes, mg_addr caller)
+{
+    static volatile i32 said;
+    if (mg_atomic_add(&said, 1) < 8) {
+        u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+        char who[128];
+        asker_said(caller, who, sizeof(who));
+        mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+        mg_warn("malloc: a block of %u KB that %s asked for found no room in the host's heap: %u MB of addresses free, the "
+                "largest stretch %u MB, %u MB reserved and %u committed; the app's malloc %u MB",
+                (unsigned)((bytes + 1023) >> 10), who, (unsigned)free_mb, (unsigned)largest, (unsigned)reserved,
+                (unsigned)committed, (unsigned)(mg_g_malloc_bytes() >> 20));
+    }
+    return mg_host_reserve_held(NULL) && mg_host_reserve_free_for(bytes, "a block of the app's malloc that found no room");
+}
+
+/* For the tests: what a block of `bytes` that found no room does (no_room). */
+bool mg_g_malloc_no_room(size_t bytes) { return no_room(bytes, (mg_addr)CALLER()); }
+
+/*
+ * The flag malloc-map-from-<KB> (16 to 4096; off by default, to compare on a phone): every block of the app's malloc of
+ * that many kilobytes or more is a mapping of its own (mg_mem_alloc), given back whole when it is freed -- its addresses
+ * free again for anyone, where the host's heap keeps those of what is freed in its segments for itself (no_room). What it
+ * costs: each such block takes its size rounded up to the host's 64 KB of addresses while it lives, and a system call to
+ * make and one to free. Its header's offset says so (MAPPED), the mapping's start that far before the block.
+ */
+#define MAPPED 0x80000000u
+static volatile i32 g_map_from = -1;   /* bytes; 0: no block mapped so */
+
+static void map_from_flag(const char *rest, void *user)
+{
+    long kb = strtol(rest, NULL, 10);
+    if (kb >= 16 && kb <= 4096) *(i32 *)user = (i32)(kb << 10);
+}
+
+static size_t map_from(void)
+{
+    if (g_map_from < 0) {
+        i32 bytes = 0;
+        mg_flags_each("malloc-map-from-", map_from_flag, &bytes);
+        if (bytes) mg_info("malloc: every block of %u KB or more is a mapping of its own, given back whole when freed (the flag malloc-map-from-%u)",
+                           (unsigned)(bytes >> 10), (unsigned)(bytes >> 10));
+        g_map_from = bytes;
+    }
+    return g_map_from ? (size_t)g_map_from : (size_t)-1;
+}
+
+/* For the tests: blocks of `bytes` or more mapped each on its own from now on (0: none; -1: as the flag says). */
+void mg_g_malloc_map_from(i32 bytes) { g_map_from = bytes; }
+
+static size_t mapped_span(u32 off, u32 n) { return MG_ALIGN_UP((size_t)off + USABLE(n), (size_t)MG_PAGE); }
+
+static void *mapped_block(size_t align, size_t n, mg_addr caller)
+{
+    const u32 off = (u32)(align > sizeof(ghdr) ? align : sizeof(ghdr));
+    const size_t span = mapped_span(off, (u32)n);
+    u8 *base = (u8 *)mg_mem_alloc(span), *p;
+    if (!base && no_room(span, caller)) base = (u8 *)mg_mem_alloc(span);
+    if (!base) {
+        mg_set_errno(GE_NOMEM);
+        return NULL;
+    }
+    p = base + off;
+    HDR(p)->offset = off | MAPPED;
+    HDR(p)->size = (u32)n;
+    counted((i32)n);
+    return p;
+}
+
+/* The host's part of a block given back: a mapping of its own whole, else the host's heap's block. */
+static void host_free(void *p)
+{
+    const u32 off = HDR(p)->offset;
+    if (off & MAPPED) mg_mem_release((u8 *)p - (off & ~MAPPED), mapped_span(off & ~MAPPED, HDR(p)->size));
+    else free((u8 *)p - off);
+}
+
 /* A block of n bytes at a multiple of align, its header right before it, from a host block made bigger to hold both
    (zeroed by the host for calloc's). */
 static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
@@ -559,8 +700,11 @@ static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
         mg_set_errno(GE_INVAL);
         return NULL;
     }
+    /* (A mapping's pages are zero: calloc's block is made as malloc's.) */
+    if (!extra && n >= map_from() && align <= MG_PAGE) return mapped_block(align, n, caller);
     bytes = host_usable(USABLE(n)) + align + sizeof(ghdr) + extra;
     raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
+    if (!raw && no_room(bytes, caller)) raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
     if (!raw) {
         mg_set_errno(GE_NOMEM);
         return NULL;
@@ -585,6 +729,8 @@ static void *plain_block(size_t n, bool zero, mg_addr caller)
     u8 *raw;
     if (H_ALIGN < G_ALIGN || align > G_ALIGN) return aligned_block(align, n, zero, caller);
     raw = (u8 *)(zero ? calloc(1, USABLE(n) + G_ALIGN + extra) : malloc(USABLE(n) + G_ALIGN + extra));
+    if (!raw && no_room(USABLE(n) + G_ALIGN + extra, caller))
+        raw = (u8 *)(zero ? calloc(1, USABLE(n) + G_ALIGN + extra) : malloc(USABLE(n) + G_ALIGN + extra));
     if (!raw) {
         mg_set_errno(GE_NOMEM);
         return NULL;
@@ -600,6 +746,116 @@ static void *plain_block(size_t n, bool zero, mg_addr caller)
     return raw + G_ALIGN;
 }
 
+/*
+ * Who makes the app's malloc's blocks, and of what sizes: whenever a thread has asked for another MADE_SAMPLE bytes, the
+ * block that crossed the mark is counted, once for each mark it crossed, for the library that asked (asker) and for its
+ * size's class -- the segment heap's ways: its low-fragmentation heap to 16 KB, its blocks of variable size to 128 KB, its
+ * pages in a segment to 508 KB, larger ones mapped each alone. The memory lines say it (mg_g_malloc_made), and start
+ * again. World of Tanks Blitz's malloc grew from 107 MB to 270 MB in ten seconds on 0.1.0.843, after the WebView of its
+ * ads came (whose Chromium allocates in its own mappings and never calls malloc), and nothing said whose. What is made,
+ * not what is kept: blocks freed meanwhile count too.
+ */
+#define MADE_SAMPLE ((u32)256 * 1024)
+#define MADE_LIBS 24
+static MG_THREAD_LOCAL u32 t_made;     /* bytes asked for since the thread's last mark */
+static struct {
+    const mg_lib *lib, *via;            /* via: C++'s runtime it was asked for through, or NULL */
+    u32 marks;
+} g_made[MADE_LIBS];
+static u32 g_made_platform, g_made_more, g_made_size[5];
+static mg_lock g_made_lock = MG_LOCK_INIT;
+
+static MG_NOINLINE void made_marked(size_t n, mg_addr caller)
+{
+    const u32 marks = t_made / MADE_SAMPLE;
+    const mg_gthread *g = stack_of();
+    const mg_lib *via, *lib;
+    int i;
+    t_made %= MADE_SAMPLE;
+    lib = asker(caller, &via, STACK_LO(g), STACK_HI(g));
+    mg_lock_acquire(&g_made_lock);
+    g_made_size[n <= 16384 ? 0 : n <= 131072 ? 1 : n <= 520192 ? 2 : n <= ((size_t)4 << 20) ? 3 : 4] += marks;
+    if (!lib && !via) {
+        g_made_platform += marks;
+    } else {
+        for (i = 0; i < MADE_LIBS && g_made[i].marks && (g_made[i].lib != lib || g_made[i].via != via); i++) {}
+        if (i == MADE_LIBS) {
+            g_made_more += marks;
+        } else {
+            g_made[i].lib = lib;
+            g_made[i].via = via;
+            g_made[i].marks += marks;
+        }
+    }
+    mg_lock_release(&g_made_lock);
+}
+
+/* `n` bytes asked for by the code at `caller`: a mark crossed is counted (made_marked). */
+static inline void made(size_t n, mg_addr caller)
+{
+    t_made += n > ((size_t)1 << 30) ? (u32)1 << 30 : (u32)n;
+    if (t_made >= MADE_SAMPLE) made_marked(n, caller);
+}
+
+bool mg_g_malloc_made(char *out, size_t cap, u64 least)
+{
+    u32 all = 0, size[5], platform, more, marks[MADE_LIBS];
+    const mg_lib *lib[MADE_LIBS], *via[MADE_LIBS];
+    static const char *const k_size[5] = { "to 16 KB", "to 128 KB", "to 508 KB", "to 4 MB", "more" };
+    size_t at;
+    int i, j, n = 0;
+    mg_lock_acquire(&g_made_lock);
+    for (i = 0; i < 5; i++) all += g_made_size[i];
+    if ((u64)all * MADE_SAMPLE < least || !all) {
+        mg_lock_release(&g_made_lock);
+        return false;
+    }
+    memcpy(size, g_made_size, sizeof(size));
+    platform = g_made_platform;
+    more = g_made_more;
+    for (i = 0; i < MADE_LIBS && g_made[i].marks; i++, n++) {
+        lib[i] = g_made[i].lib;
+        via[i] = g_made[i].via;
+        marks[i] = g_made[i].marks;
+    }
+    memset(g_made, 0, sizeof(g_made));
+    memset(g_made_size, 0, sizeof(g_made_size));
+    g_made_platform = g_made_more = 0;
+    mg_lock_release(&g_made_lock);
+    if (!cap) return true;
+    out[0] = 0;
+    at = 0;
+    /* (Each piece written while there is room; `at` stays inside `out`.) */
+#define MADE_ADD(...)                                                   \
+    do {                                                                \
+        int w_ = snprintf(out + at, cap - at, __VA_ARGS__);             \
+        if (w_ > 0) at = at + (size_t)w_ < cap ? at + (size_t)w_ : cap - 1; \
+    } while (0)
+    MADE_ADD("%u MB made since the last line (sampled every %u KB); by who asked:", (unsigned)(((u64)all * MADE_SAMPLE) >> 20),
+             (unsigned)(MADE_SAMPLE >> 10));
+    /* (The most first, to the first eight; and the rest together.) */
+    for (j = 0; j < 8; j++) {
+        int best = -1;
+        for (i = 0; i < n; i++)
+            if (marks[i] && (best < 0 || marks[i] > marks[best])) best = i;
+        if (best < 0) break;
+        if (lib[best] && via[best])
+            MADE_ADD("%s %s through %s %u%%", j ? "," : "", mg_ld_lib_name(lib[best]), mg_ld_lib_name(via[best]),
+                     (unsigned)((u64)marks[best] * 100 / all));
+        else
+            MADE_ADD("%s %s %u%%", j ? "," : "", mg_ld_lib_name(lib[best] ? lib[best] : via[best]), (unsigned)((u64)marks[best] * 100 / all));
+        marks[best] = 0;
+    }
+    for (i = 0; i < n; i++) more += marks[i];
+    if (platform) MADE_ADD("%s the platform's code %u%%", j ? "," : "", (unsigned)((u64)platform * 100 / all));
+    if (more) MADE_ADD("%s others %u%%", j || platform ? "," : "", (unsigned)((u64)more * 100 / all));
+    MADE_ADD("; by size:");
+    for (i = 0, j = 0; i < 5; i++)
+        if (size[i]) MADE_ADD("%s %s %u%%", j++ ? "," : "", k_size[i], (unsigned)((u64)size[i] * 100 / all));
+#undef MADE_ADD
+    return true;
+}
+
 void *mg_g_malloc(size_t n)
 {
     tcache *tc;
@@ -607,6 +863,7 @@ void *mg_g_malloc(size_t n)
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    made(n, (mg_addr)CALLER());
     if ((tc = thread_cache()) != NULL) {
         void *p = cache_take(tc, n);
         if (p) return p;
@@ -622,6 +879,7 @@ void *mg_g_calloc(size_t n, size_t m)
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    made((size_t)total, (mg_addr)CALLER());
     if ((tc = thread_cache()) != NULL) {
         void *p = cache_take(tc, (size_t)total);
         if (p) return memset(p, 0, USABLE((size_t)total));
@@ -646,7 +904,7 @@ void mg_g_free(void *p)
     } else {
         mg_atomic_add(&g_malloced, -(i32)size);
     }
-    free((u8 *)p - HDR(p)->offset);
+    host_free(p);
 }
 
 /*
@@ -657,6 +915,7 @@ static void *g_memalign(size_t align, size_t n)
 {
     if (align <= G_ALIGN) return mg_g_malloc(n);
     if (align < block_align(n)) align = block_align(n);
+    made(n, (mg_addr)CALLER());
     return aligned_block(align, n, false, (mg_addr)CALLER());
 }
 
@@ -673,6 +932,8 @@ void *mg_g_realloc(void *p, size_t n)
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    /* (What it grows by is made: made_marked.) */
+    if (n > HDR(p)->size) made(n - HDR(p)->size, (mg_addr)CALLER());
     /* The host's bytes behind it the same, and its place what its new size asks for: it stays, the host not asked. */
     if (!guarding() && host_usable(USABLE(n)) == host_usable(USABLE(HDR(p)->size)) && !((mg_addr)p & (block_align(n) - 1))) {
         counted((i32)((u32)n - HDR(p)->size));
@@ -680,8 +941,9 @@ void *mg_g_realloc(void *p, size_t n)
         return p;
     }
     /* The host's realloc, in place where it can: a block at the quantum or at BIG_ALIGN (or a memalign's of no more) stays
-       one, at what its new size asks for (block_align); where the host's new block puts it elsewhere, it is moved inside. */
-    if (!guarding() && H_ALIGN >= G_ALIGN && HDR(p)->offset >= G_ALIGN && HDR(p)->offset <= BIG_ALIGN + sizeof(ghdr)) {
+       one, at what its new size asks for (block_align); where the host's new block puts it elsewhere, it is moved inside.
+       (Not a block that grows to what is mapped on its own, malloc-map-from: made anew below, as a mapping is not the heap's.) */
+    if (!guarding() && H_ALIGN >= G_ALIGN && HDR(p)->offset >= G_ALIGN && HDR(p)->offset <= BIG_ALIGN + sizeof(ghdr) && n < map_from()) {
         u32 was = HDR(p)->size, off = HDR(p)->offset;
         size_t align = block_align(n), keep = USABLE(was) < USABLE(n) ? USABLE(was) : USABLE(n), need;
         u8 *raw = (u8 *)p - off, *grown;
@@ -689,6 +951,7 @@ void *mg_g_realloc(void *p, size_t n)
             /* (Its contents first where the smaller block keeps them, G_ALIGN in, and back if the host cannot.) */
             if (off != G_ALIGN) memmove(raw + G_ALIGN, p, keep);
             grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
+            if (!grown && no_room(USABLE(n) + G_ALIGN, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
             if (!grown) {
                 if (off != G_ALIGN) memmove(p, raw + G_ALIGN, keep);
                 mg_set_errno(GE_NOMEM);
@@ -699,6 +962,7 @@ void *mg_g_realloc(void *p, size_t n)
             need = host_usable(USABLE(n)) + align + sizeof(ghdr);
             if (need < off + keep) need = off + keep;
             grown = (u8 *)realloc(raw, need);
+            if (!grown && no_room(need, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, need);
             if (!grown) {
                 mg_set_errno(GE_NOMEM);
                 return NULL;
@@ -2155,6 +2419,10 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
         /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
         if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
+        /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
+           for a probe bigger than every reserve.) */
+        if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
+            p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;
@@ -2843,11 +3111,13 @@ static int g_mprotect(void *addr, size_t len, int prot)
     owned = region_of(p) != NULL;
     mg_lock_release(&g_region_lock);
     if (!owned) {
-        owned = mg_ld_is_guest_code((mg_addr)p);
         /*
-         * A library's own pages (an inline hook's, an unpacker's): what of them is in a text its copies share, or filled as
-         * touched (ld/mg_ld_text.c), is filled now and the app's from now on; written, a page becomes a copy of its own.
+         * A library's own pages (an inline hook's, an unpacker's), once it is linked: one another thread is still linking
+         * is in maps already, and an app's thread that found it there is made to wait for that (mg_ld_wait_linked: Asphalt
+         * 9's mod menu patches libAsphalt9.so so). What of them is in a text its copies share, or filled as touched
+         * (ld/mg_ld_text.c), is filled now and the app's from now on; written, a page becomes a copy of its own.
          */
+        owned = mg_ld_wait_linked(p);
         if (owned) mg_ld_text_settle(p, size);
     }
     mg_trace("mprotect(%p, %u, prot %d)%s", addr, (unsigned)len, prot, owned ? "" : " -- not the app's memory, left alone");

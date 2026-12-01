@@ -100,7 +100,8 @@ public final class NetworkCapabilities implements android.os.Parcelable {
     public NetworkCapabilities() {}
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     public static final long CONNECTIVITY_MANAGED_CAPABILITIES = 17498112L;
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.net.NetworkCapabilities.class);
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     public static final int LINK_BANDWIDTH_UNSPECIFIED = 0;
     public static final int MAX_TRANSPORT = 10;
     public static final int MIN_TRANSPORT = 0;

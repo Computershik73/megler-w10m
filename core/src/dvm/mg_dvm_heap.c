@@ -174,6 +174,8 @@ static bool add_arena(bool fixed)
         unwatched = true;
     }
     if (!a) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
+    /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
+    if (!a && mg_host_reserve_free_for(ARENA_SIZE, "an arena of the Java heap that found no room")) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
     if (!a) return false;
     marks = (u32 *)calloc(ARENA_BLOCKS, MARK_BYTES);
     if (!marks) {

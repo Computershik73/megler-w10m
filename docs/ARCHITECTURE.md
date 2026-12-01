@@ -806,6 +806,20 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   the app takes over (`mprotect` of its library's pages, an `mmap` over them:
   `mg_ld_text_settle`) is filled first, and from then on its access and its
   faults are the app's; written, it becomes a copy of its own.
+- **A library another thread is still linking.** A library is in
+  `/proc/self/maps` from the moment it is mapped (the loader lists it before
+  its dependencies load), and its code is the app's only once it is relocated,
+  patched and protected. An app's thread that changes the access of its pages
+  in between waits in `mprotect` for that (`mg_ld_wait_linked`, ten seconds at
+  most; never the loading thread itself), and then gets what it asked as for
+  any library: Asphalt 9's mod menu (`libXaViewMenu.so`) reads maps every
+  second from a thread of its own until `libAsphalt9.so` is there, then
+  patches its code with `mprotect(PROT_READ | PROT_WRITE | PROT_EXEC)` and
+  `memcpy`, the answer unread; `mprotect` had taken the page for the host's and
+  refused it, and the `memcpy` ended the game at its start whenever its
+  second came while the main thread was linking (0.1.0.836). The log says
+  "ld: libX.so was being linked: a thread of the app's that acts on its pages
+  waited N ms for that to end".
 - **Commit.** Windows 10 Mobile has no pagefile, and what an app commits is
   what it may use. A text's section is committed whole when it is made, and
   charged to the process that makes it (its "shared commit": a 200 MB section,
@@ -1167,6 +1181,49 @@ drawing OpenGL ES 1's scenes as ever (`mg_tests --angle-windows ... mesa-missing
 nothing setting them without them; and the standard error the DLLs take as they load, a pipe whose lines the log has as `mesa: <line>`,
 put back after. *Not proven here*: anything of Mesa itself, which drives an Adreno alone -- the phone (nor whether its
 DLLs' C runtime takes the pipe as it loads, which a test DLL with a C runtime of its own would show).
+
+### What an app is told of the graphics processor
+
+A game chooses its detail, its shaders and its driver's workarounds by the name OpenGL ES gives the graphics processor,
+and its tables of devices hold the names Android's drivers give. The host's are not those: on the HP Elite x3 ANGLE's
+`GL_RENDERER` is "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)" by
+"Google Inc. (Qualcomm)", which World of Tanks Blitz logged as its GPU model and put in its Medium tier as a device it did
+not know, and Mesa's is "FD530" by "freedreno". Android on the same Snapdragon 820 says "Adreno (TM) 530" by "Qualcomm".
+So an app is told what Android would tell it (`ndk/mg_gpuname.c`):
+
+- **A Qualcomm Adreno**, found in ANGLE's renderer or Windows' name of the adapter ("Qualcomm Adreno 530" on Windows 10
+  Mobile, "Qualcomm(R) Adreno(TM) 690 GPU" on a PC) or in Mesa's "FDnnn": "Adreno (TM) nnn" by "Qualcomm", as Qualcomm's
+  Android driver names every Adreno -- the Lumia 650's "Adreno (TM) 304", the Lumia 950 XL's "Adreno (TM) 430". A
+  Snapdragon X's is "Adreno (TM) X1-85" or "X1-45" in the same form (no Android device has one); where Windows' name
+  has no model ("Snapdragon(R) X Elite - X1E78100 - Qualcomm(R) Adreno(TM) GPU") it is told by the chip's part number.
+- **Any other adapter** (a desktop's Intel, NVIDIA or AMD, Microsoft's WARP): its name as Windows gives it, "Intel(R)
+  UHD Graphics 620", by its vendor as that vendor's own drivers name themselves to OpenGL on Android and Linux --
+  "Intel", "NVIDIA Corporation", "AMD". Their Android and Linux renderers carry what Windows does not say (Mesa's
+  "Mesa Intel(R) UHD Graphics 620 (KBL GT2)" a chip's code name, radeonsi's LLVM and kernel versions, NVIDIA's
+  "/PCIe/SSE2"), so the adapter's own name stands for them.
+- **A renderer this does not know** (the tests' stand-in): the host's strings, as before.
+
+That is `GL_RENDERER` and `GL_VENDOR` from native code however it reaches `glGetString` (an import of libGLESv2.so's or
+libGLESv3.so's, `eglGetProcAddress`, `dlsym`: everything goes through `mg_egl.c`'s `w_get_string`) and from Java's
+`GLES10`, `GLES20` and on (`drivers/mg_java_gl.c`), on ANGLE and on Mesa alike; and `EGL_VENDOR`, "Android", as Android's
+EGL loader says on every device (`eglQueryString`; Java's EGL10 too), where ANGLE said "Google Inc. (Qualcomm)".
+`GL_VERSION` and `GL_SHADING_LANGUAGE_VERSION` are never changed: the version is what the OpenGL ES in use is. The first
+time, the log says what apps are told: `gl: apps are told of "Adreno (TM) 530" by "Qualcomm", as Android names this
+graphics processor (the host's OpenGL ES says "..." by "...")`.
+
+Not told so: Chromium's code -- the WebView's (`libwebviewchromium.so`) and Chrome's and its kin's (`libchrome.so`,
+`libmonochrome.so`) -- whose GPU code and ANGLE choose their ways and their driver bug workarounds by these strings and
+were made to work on what they say now (a Qualcomm driver's workarounds would be taken for ANGLE over Direct3D 11);
+which code called is told by where the call returns to, as for the extensions the WebView is not told at feature level
+9_3. Nor the core's own drawing and logs (the shell's Direct2D, the device probe's and `mesa-probe`'s `gles-renderer`
+lines, the `stand-in` the probe looks for), which ask the host's OpenGL directly. And an app with the flag
+`gpu-host-name` is told the host's strings, as before, said once in its log.
+
+*Proven* under qemu and on the PC: the names from ANGLE's, Mesa's and Windows' (`test_gpu_names`); glGetString through a
+guest library's import, an app's told "Adreno (TM) 530" by "Qualcomm" with the host's version strings and one named as
+the WebView's the host's (`test_gpu_name_guest`, `guest/t_gpuname.c`); Java's GLES20 and GLES10 and EGL_VENDOR (the GL
+tests' `test_gpu_name`); the flag; and on this PC's own ANGLE, an app told the name of its graphics processor
+(`mg_tests --angle-windows`). *Not proven*: what a game then chooses, on a phone.
 
 ### A Java app's views, on the graphics processor
 
