@@ -160,6 +160,8 @@ const char *mg_egl_as_angle_has_it(const char *name);
 /* The flags dump-shaders, trace-draws and trace-textures (its lines of sampler and texture parameters) read again at the next
  * function resolved that they wrap (the tests, which set them and take them away). */
 void mg_egl_dump_shaders_again(void);
+/* A vertex shader's textureLod calls as nearest texel fetches (the flag vtf-fetch); NULL where there is none. The caller frees. */
+char *mg_egl_vtf_fetch(const char *src);
 /*
  * With an OpenGL ES 3 context current: 16-bit textures (RGBA4444, RGB565, RGBA5551) and a shadow map's depth array
  * (sampler2DArrayShadow) drawn and read back, a line for each to `say`, "right" or "WRONG"; the number wrong, -1 where

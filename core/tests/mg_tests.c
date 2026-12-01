@@ -1933,6 +1933,34 @@ static void test_astc_banded(void)
         }
 }
 
+/*
+ * A vertex shader's textureLod rewritten as texel fetches (mg_egl_vtf_fetch, the flag vtf-fetch): every call renamed,
+ * the function put after the #version line and nowhere else, the rest as it was; nothing for a source without a call or
+ * of OpenGL ES 2 (texelFetch is version 3's).
+ */
+static void test_vtf_fetch(void)
+{
+    static const char src[] = "#version 300 es\nprecision highp float;\nuniform lowp sampler2D t; in vec2 p;\n"
+                              "void main() { vec4 a = textureLod(t, p, 1.0); vec4 b = textureLod(t,p,2.0); gl_Position = a + b; }";
+    char *out = mg_egl_vtf_fetch(src);
+    const char *body;
+    say("gl: a vertex shader's textureLod as texel fetches (the flag vtf-fetch)");
+    CHECK(out != NULL);
+    if (!out) return;
+    {
+        static const char head[] = "#version 300 es\nhighp vec4 mg_vtfLod(lowp sampler2D s, highp vec2 uv, highp float lod)\n";
+        CHECK(!strncmp(out, head, sizeof(head) - 1));
+    }
+    CHECK(strstr(out, "texelFetch(s, p, l)") != NULL);
+    body = strstr(out, "precision highp float;");
+    CHECK(body && !strcmp(body, "precision highp float;\nuniform lowp sampler2D t; in vec2 p;\n"
+                                "void main() { vec4 a = mg_vtfLod(t, p, 1.0); vec4 b = mg_vtfLod(t,p,2.0); gl_Position = a + b; }"));
+    CHECK(strstr(out, "textureLod(") == NULL);
+    free(out);
+    CHECK(mg_egl_vtf_fetch("#version 300 es\nvoid main() { gl_Position = vec4(0.0); }") == NULL);
+    CHECK(mg_egl_vtf_fetch("#version 100\nuniform sampler2D t; void main() { gl_Position = texture2DLod(t, vec2(0.0), 1.0); }") == NULL);
+}
+
 static void test_astc_uploads(void)
 {
     typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
@@ -2322,6 +2350,7 @@ static void test_textures(void)
     test_astc();
     test_astc_uploads();
     test_astc_banded();
+    test_vtf_fetch();
     test_etc1();
     test_astc_decode_flag();
 }

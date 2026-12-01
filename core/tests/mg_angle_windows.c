@@ -2501,6 +2501,109 @@ away:
     gl1_check(r, mg_egl_resolve("glDrawArrays") != wrapped, "glDrawArrays given with the flag away is still the traced one");
 }
 
+/*
+ * The flag vtf-fetch (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a vertex shader with textureLod
+ * given to glShaderSource is compiled rewritten as texel fetches (its line in the log) and draws the level asked for; a
+ * fragment shader is given as it is.
+ */
+static char g_vf_line[300];
+
+static void vf_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (!g_vf_line[0] && strstr(line, "read as texel fetches")) mg_strlcpy(g_vf_line, line, sizeof(g_vf_line));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+static void gl3_vtf_fetch(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; uniform lowp sampler2D t; out highp vec4 c;\n"
+                                  "void main() { c = textureLod(t, vec2(0.5), 2.0); gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    const char *data = megler_data_dir();
+    char flags[600], flag[600];
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, tex = 0, target = 0, fbo = 0, buffer = 0, l;
+    u8 level[16 * 16 * 4], px[4] = { 0, 0, 0, 0 };
+    size_t i;
+    bool all;
+    FILE *f;
+    snprintf(r->scene, sizeof(r->scene), "the flag vtf-fetch");
+    if (level_9_3 || !data || !*data) return;
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/vtf-fetch", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    all = create && make_current && destroy_context;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        goto away;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    g_vf_line[0] = 0;
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    mg_log_set_sink(vf_listen, NULL);
+    program = sa_program(r, &g, vs, fs);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    gl1_say(r, "  the log: %s", g_vf_line[0] ? g_vf_line : "(nothing said)");
+    gl1_check(r, program != 0, "the program with its vertex shader rewritten did not link");
+    gl1_check(r, strstr(g_vf_line, "its textureLod read as texel fetches") != NULL, "no line that the vertex shader was rewritten");
+    if (!program) goto done;
+    /* Levels of 16x16 to 1x1, each its own grey; LOD 2 asked: level 2's. */
+    g.GenTextures(1, &tex);
+    g.BindTexture(0x0DE1, tex);
+    for (l = 0; l < 5; l++) {
+        memset(level, (int)(40 * l + 20), sizeof(level));
+        g.TexImage2D(0x0DE1, (i32)l, 0x1908, 16 >> l, 16 >> l, 0, 0x1908, 0x1401, level);
+    }
+    g.TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, 4, 4);
+    g.UseProgram(program);
+    g.ActiveTexture(0x84C0);
+    g.BindTexture(0x0DE1, tex);
+    g.Uniform1i(g.GetUniformLocation(program, "t"), 0);
+    g.GenBuffers(1, &buffer);
+    sa_quad(&g, buffer, -1.0f, 1.0f);
+    g.ReadPixels(2, 2, 1, 1, 0x1908, 0x1401, px);
+    gl1_say(r, "  level 2 read through the rewritten vertex shader: %02x%02x%02x%02x", px[0], px[1], px[2], px[3]);
+    gl1_check(r, px[0] == 100 && px[1] == 100 && px[2] == 100 && g.GetError() == 0, "the rewritten vertex shader did not read level 2");
+done:
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (tex) g.DeleteTextures(1, &tex);
+    if (program) g.DeleteProgram(program);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+away:
+    mg_path_remove(flag, NULL);
+    mg_egl_dump_shaders_again();
+}
+
 /* ------------------------------------------------ OpenGL ES 3.2's names */
 
 /* The core's log while gl3_es32_names asks for 3.2's names: its first line of a name given as its extension's, kept. */
@@ -3163,6 +3266,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_shadow_array(&r, d, ctx, pb, level_9_3);
     gl3_es32_names(&r, d, ctx, pb, level_9_3);
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);
+    gl3_vtf_fetch(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
