@@ -192,13 +192,14 @@ def named_stub(abi, name, target, local, pad):
     return s
 
 
-def entry_text(abi, name, target):
-    """A hookable entry `name` (hidden): the pad, then a jump to tools/linker-calls.c's `target`."""
+def entry_text(abi, name, target, hidden=True):
+    """A hookable entry `name` (hidden, or exported): the pad, then a jump to the C code's `target`."""
     kind = "%function" if abi in ("arm64-v8a", "armeabi-v7a") else "@function"
     thumb = "    .thumb_func\n" if abi == "armeabi-v7a" else ""
     q = '"%s"' % name if "$" in name else name          # (a lambda's name has a '$', which the assembler takes quoted)
-    return ("    .globl %s\n    .hidden %s\n    .type %s, %s\n    .p2align 2\n%s%s:\n%s%s    .size %s, . - %s\n" %
-            (q, q, q, kind, thumb, q, PAD[abi], BRANCH[abi] % target, q, q))
+    vis = "    .hidden %s\n" % q if hidden else ""
+    return ("    .globl %s\n%s    .type %s, %s\n    .p2align 2\n%s%s:\n%s%s    .size %s, . - %s\n" %
+            (q, vis, q, kind, thumb, q, PAD[abi], BRANCH[abi] % target, q, q))
 
 
 def linker_main(abi, out):
@@ -225,7 +226,119 @@ def linker_main(abi, out):
                                                        len(LINKER_CALLS) + len(LINKER_EXPORTS[bits])))
 
 
+# Megler's libart.so, /system/lib/libart.so (lib64 on the 64-bit ABIs): `python tools/libc-so.py ABI art OUT_DIR` writes
+# art.S and art.map, which tools/build-libc.sh links with tools/libart-calls.cpp. Android's libart.so is the runtime: the
+# JNI functions are its code and their tables its data, and protection code reads it as a file mapped where maps says --
+# AppGuard (Ark ReCode's) finds art::DexFileLoader::OpenCommon, art::ArtDexFileLoader::Open, art::Runtime::instance_ and
+# art::Runtime::IsVerificationEnabled among its dynamic symbols, calls abort() where one is missing, hooks the first two and
+# reads the code of the last. Here (docs/ARCHITECTURE.md, "The system's libart.so"):
+#
+#   - a stub for each slot of the JNIEnv table (240) and the JavaVM table (8): the pad of nops a hook copies as it is,
+#     then a jump through the core's table of its functions (one GOT entry, __megler_jni_env_core / __megler_jni_vm_core,
+#     and the slot's word in it), in the middle of 192 KB of the library's code as before (jni/mg_jni.c: a hook asks
+#     mprotect for a window around a function, lined up on as much as 64 KB);
+#   - the two tables, in the library's RELRO as ART's (megler_art_env_table, megler_art_vm_table), each slot the stub's,
+#     which the core points every JNIEnv and the JavaVM at once the library is loaded;
+#   - ART's entry points as hookable entries (the pad, then a jump to tools/libart-calls.cpp's code), under Android 9's
+#     names (ART_ENTRIES);
+#   - Runtime::instance_, pointing at a Runtime object in the library's .bss, and Runtime::IsVerificationEnabled, written
+#     here as ART's compiler writes it, reading verify_ where the object has it (RUNTIME_VERIFY).
+ART_ENTRIES = [
+    ("_ZN3art13DexFileLoader10OpenCommonEPKhjS2_jRKNSt3__112basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEEjPKNS_"
+     "10OatDexFileEbbPS9_NS3_10unique_ptrINS_16DexFileContainerENS3_14default_deleteISH_EEEEPNS0_12VerifyResultE",
+     "megler_art_open_common"),
+    ("_ZNK3art16ArtDexFileLoader4OpenEPKhjRKNSt3__112basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEEjPKNS_10OatDexFileEbbPS9_",
+     "megler_art_loader_open"),
+]
+# Where Runtime::verify_ is in the Runtime object (a byte, verifier::VerifyMode): an offset of Android 9's Runtime's order,
+# past its first half kilobyte of fields. RUNTIME_SIZE: the object's size, of the same order as Android 9's.
+RUNTIME_VERIFY = 0x2F8
+RUNTIME_SIZE = 0x800
+# Runtime::IsVerificationEnabled(): verify_ == kEnable || verify_ == kSoftFail, as ART 9 compiles it.
+VERIFY_CODE = {
+    "armeabi-v7a": "    ldrb.w r0, [r0, #%(v)d]\n    subs r0, #1\n    cmp r0, #1\n    ite ls\n    movls r0, #1\n    movhi r0, #0\n    bx lr\n",
+    "arm64-v8a": "    ldrb w8, [x0, #%(v)d]\n    sub w8, w8, #1\n    cmp w8, #2\n    cset w0, lo\n    ret\n",
+    "x86_64": "    movb %(v)d(%%rdi), %%al\n    decb %%al\n    cmpb $2, %%al\n    setb %%al\n    retq\n",
+    "x86": "    movl 4(%%esp), %%eax\n    movb %(v)d(%%eax), %%al\n    decb %%al\n    cmpb $2, %%al\n    setb %%al\n    retl\n",
+}
+# The JNI stubs: a jump through slot `i` of the core's table whose address the GOT entry of __megler_<table> holds.
+JNI_STUB = {
+    "x86_64": "    movq __megler_%(t)s@GOTPCREL(%%rip), %%r11\n    jmpq *%(off)d(%%r11)\n",
+    "arm64-v8a": "    adrp x16, :got:__megler_%(t)s\n    ldr x16, [x16, :got_lo12:__megler_%(t)s]\n    ldr x16, [x16, #%(off)d]\n    br x16\n",
+    "armeabi-v7a": "    ldr r12, 1f\n0:  add r12, pc\n    ldr r12, [r12]\n    ldr.w r12, [r12, #%(off)d]\n    bx r12\n    .p2align 2\n"
+                   "1:  .long __megler_%(t)s(GOT_PREL) - ((0b + 4) - 1b)\n",
+    "x86": "    calll __megler_pc_ecx\n    addl $_GLOBAL_OFFSET_TABLE_, %%ecx\n    movl __megler_%(t)s@GOT(%%ecx), %%ecx\n    jmpl *%(off)d(%%ecx)\n",
+}
+JNI_ENV_SLOTS, JNI_VM_SLOTS = 240, 8
+
+
+def art_name(name, bits):
+    """`name` as the ABI mangles it: size_t is `j` (unsigned int) on the 32-bit ABIs, `m` (unsigned long) on the 64-bit ones."""
+    if bits == 64:
+        name = name.replace("EPKhjS2_j", "EPKhmS2_m").replace("4OpenEPKhj", "4OpenEPKhm")
+    return name
+
+
+def jni_stub_text(abi, name, table, index):
+    kind = "%function" if abi in ("arm64-v8a", "armeabi-v7a") else "@function"
+    thumb = "    .thumb_func\n" if abi == "armeabi-v7a" else ""
+    word = 8 if abi in ("arm64-v8a", "x86_64") else 4
+    body = JNI_STUB[abi] % {"t": table, "off": index * word}
+    return ("    .globl %s\n    .hidden %s\n    .type %s, %s\n    .p2align 3\n%s%s:\n%s%s    .size %s, . - %s\n" %
+            (name, name, name, kind, thumb, name, PAD[abi], body, name, name))
+
+
+def art_main(abi, out):
+    bits = 64 if abi in ("arm64-v8a", "x86_64") else 32
+    word = ".quad" if bits == 64 else ".long"
+    kind = "%function" if abi in ("arm64-v8a", "armeabi-v7a") else "@function"
+    thumb = "    .thumb_func\n" if abi == "armeabi-v7a" else ""
+    with open(out + "/art.S", "w", newline="\n") as f:
+        f.write("/* Made by tools/libc-so.py: Megler's libart.so (%s). */\n" % abi)
+        f.write(HEAD[abi])
+        # 64 KB of the library's code before the stubs and after them: a hook's window around a JNI function is the library's.
+        f.write("    .p2align 12\n    .space 65536\n")
+        for i in range(JNI_ENV_SLOTS):
+            f.write(jni_stub_text(abi, "megler_jni_env_%d" % i, "jni_env_core", i))
+        for i in range(JNI_VM_SLOTS):
+            f.write(jni_stub_text(abi, "megler_jni_vm_%d" % i, "jni_vm_core", i))
+        f.write("    .p2align 12\n    .space 65536\n")
+        for name, target in ART_ENTRIES:
+            f.write(entry_text(abi, art_name(name, bits), target, hidden=False))
+        f.write("    .globl _ZNK3art7Runtime21IsVerificationEnabledEv\n    .type _ZNK3art7Runtime21IsVerificationEnabledEv, %s\n"
+                "    .p2align 3\n%s_ZNK3art7Runtime21IsVerificationEnabledEv:\n%s"
+                "    .size _ZNK3art7Runtime21IsVerificationEnabledEv, . - _ZNK3art7Runtime21IsVerificationEnabledEv\n" %
+                (kind, thumb, VERIFY_CODE[abi] % {"v": RUNTIME_VERIFY}))
+        for name in ("art_open_common",):
+            f.write(named_stub(abi, "megler_core_" + name, name, True, False))
+        f.write("    .p2align 12\n")
+        # The tables, in the RELRO: the stubs' addresses (on 32-bit ARM with their Thumb bit, as a pointer to one has it).
+        f.write('    .section .data.rel.ro, "aw"\n    .p2align 3\n')
+        for table, count, prefix in (("megler_art_env_table", JNI_ENV_SLOTS, "megler_jni_env_"),
+                                     ("megler_art_vm_table", JNI_VM_SLOTS, "megler_jni_vm_")):
+            f.write("    .globl %s\n    .hidden %s\n    .type %s, %%object\n%s:\n" % (table, table, table, table))
+            for i in range(count):
+                f.write("    %s %s%d\n" % (word, prefix, i))
+            f.write("    .size %s, . - %s\n" % (table, table))
+        # Runtime::instance_ and the Runtime object it points at.
+        f.write("    .data\n    .p2align 3\n    .globl _ZN3art7Runtime9instance_E\n    .type _ZN3art7Runtime9instance_E, %%object\n"
+                "_ZN3art7Runtime9instance_E:\n    %s megler_art_runtime\n    .size _ZN3art7Runtime9instance_E, %d\n" % (word, bits // 8))
+        f.write("    .bss\n    .p2align 4\n    .globl megler_art_runtime\n    .hidden megler_art_runtime\n"
+                "    .type megler_art_runtime, %%object\nmegler_art_runtime:\n    .space %d\n    .size megler_art_runtime, %d\n" %
+                (RUNTIME_SIZE, RUNTIME_SIZE))
+        f.write('    .section .note.GNU-stack, "", %progbits\n')
+    with open(out + "/art.map", "w", newline="\n") as f:
+        f.write("{\n  global:\n")
+        for name in sorted([art_name(n, bits) for n, t in ART_ENTRIES] + ["_ZNK3art7Runtime21IsVerificationEnabledEv", "_ZN3art7Runtime9instance_E"]):
+            f.write("    %s;\n" % name)
+        f.write("  local:\n    *;\n};\n")
+    print("libart.so for %s: %d JNI stubs, %d of ART's entry points" % (abi, JNI_ENV_SLOTS + JNI_VM_SLOTS, len(ART_ENTRIES) + 2))
+
+
 def main():
+    if sys.argv[2] == "art":
+        art_main(sys.argv[1], sys.argv[3])
+        return
     if sys.argv[2] == "linker":
         linker_main(sys.argv[1], sys.argv[3])
         return

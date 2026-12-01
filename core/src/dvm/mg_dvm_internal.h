@@ -737,6 +737,14 @@ bool mg_dvm_cookie_field(const mg_dvm_field *f);
 void mg_dvm_cookie_seen(mg_jobj *dexfile, mg_jobj *cookie);
 /* The runtime's DEX file in a cookie's `slot` (1 for its first), whether the slot holds its index or its art::DexFile. */
 mg_dvm_dex *mg_dvm_cookie_dex(mg_jobj *cookie, i32 slot);
+/* A DEX file the app opens while it runs, opened through libart.so's art::DexFileLoader::OpenCommon as ART opens it: the
+   art::DexFile it handed back (mg_dvm_artdex.c), whose bytes (mg_dvm_art_dexfile_bytes) the runtime loads; NULL for none. */
+void *mg_dvm_art_open(const u8 *base, size_t size, const char *location, u32 checksum);
+/* The core's functions libart.so's imports __megler_<name> are bound to (ld/mg_ld.c): "art_open_common", OpenCommon's work. */
+void *mg_dvm_art_private(const char *name);
+const u8 *mg_dvm_art_dexfile_bytes(const void *art, size_t *size);
+/* The runtime's DEX file of `index` made from `art` (its cookie's art::DexFile is that one). */
+void mg_dvm_dex_set_art(u32 index, void *art);
 const char *mg_dvm_defined_name(u32 i, mg_dvm_dex **dex);
 
 /* -------------------------------------------------------- mg_dvm_object.c */

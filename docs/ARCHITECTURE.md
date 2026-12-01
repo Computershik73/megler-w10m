@@ -2348,11 +2348,14 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   JNI function table's page (and the JavaVM's) in a line of
   `/system/lib/libart.so`'s, `r--p`, where Android's ART has it (its RELRO):
   Discord Phoenix's runtime looks for that page in maps before it patches the
-  table, and said "JNI table patch failed: ... is not in any mapping". The page
-  is the core's own, writable already; `mprotect` of it is said to work and
-  changes nothing (`t_jni_table_in_maps`); and the JNI functions' stubs in a
-  line of `libart.so`'s, `r-xp`, as its code ("JNI functions an app may hook",
-  below);
+  table, and said "JNI table patch failed: ... is not in any mapping"
+  (`t_jni_table_in_maps`); and the JNI functions' stubs in a line of
+  `libart.so`'s, `r-xp`, as its code ("JNI functions an app may hook", below).
+  Where the system's `libart.so` is loaded ("The system's libart.so", below)
+  those are its own lines, from its file; before it is (or with no such file)
+  the tables are the core's own page and the stubs an anonymous mapping, each
+  listed under its name, and `mprotect` of the tables' page is said to work and
+  changes nothing;
 - `/proc/self/task` (a folder for each guest thread of the calling thread's
   process, by the id `gettid()` gives it, with its `comm`, `stat` and
   `status`: the process's, with the thread's id and name) and `/proc/self/fd`
@@ -2755,9 +2758,12 @@ overwrote and jumps back past them. AppGuard (Ark ReCode's protection) hooks
 `FatalError` so as it starts. Here the functions are the core's, in Megler.exe,
 whose pages are no app's: `mprotect` refused the page, AppGuard wrote its hook
 there all the same, and the app ended. So each slot of the two tables points to a
-stub of its own in memory of the app's (an anonymous mapping made with the
-tables, listed in `/proc/self/maps` as `libart.so`'s `r-xp` code), which puts the
-core's function's address in the intra-procedure scratch register and jumps there
+stub of its own in memory of the app's: the system's `libart.so`'s, once the
+loader has it ("The system's libart.so", below: its stubs jump through the core's
+table of the functions, and its tables are in its RELRO), and until then (or with
+no such file) an anonymous mapping made with the tables, listed in
+`/proc/self/maps` as `libart.so`'s `r-xp` code, whose stubs put the
+core's function's address in the intra-procedure scratch register and jump there
 (`jni/mg_jni.c`, `stub_write`): on 32-bit ARM `movw ip; movt ip; bx ip` (Thumb,
 16 bytes), on ARM64 `movz`/`movk x16` four times and `br x16` (32 bytes), on
 x86_64 `movabs r11; jmp r11`, on x86 `mov eax; jmp eax`, padded with `nop`. Its
@@ -2806,7 +2812,7 @@ keeps a DEX file open. In words W of the guest's pointer size:
 | 2W | `size_` | its size (the header's `file_size`) |
 | 3W, 4W | `data_begin_`, `data_size_` | `begin_` and `size_`: a standard DEX file's data is the file |
 | 5W..8W | `location_` | libc++'s `std::string`, its long form (capacity \| 1, size, data): the file's path, `<apk>!classes<N>.dex` for an APK's later DEX files, `Anonymous-DexFile@<begin>-<end>` for one from memory |
-| 8W | `location_checksum_` | the CRC-32 of its bytes: for a DEX file of an APK, its zip entry's CRC |
+| 8W | `location_checksum_` | the CRC-32 of its bytes: for a DEX file of an APK, its zip entry's CRC; for one the app opened while it ran, what `OpenCommon` was given ("The system's libart.so", below): a `.dex` file's header checksum, 0 for one from memory |
 | 9W..15W | `header_`, `string_ids_`, `type_ids_`, `field_ids_`, `method_ids_`, `proto_ids_`, `class_defs_` | where the header puts them in `begin_`'s bytes |
 | 16W..19W | `method_handles_`, `num_method_handles_`, `call_site_ids_`, `num_call_site_ids_` | from the file's map list, 0 where it has none |
 | 20W | `oat_dex_file_` | null: no oat file |
@@ -2840,6 +2846,71 @@ are so at once, as libc.so's. libdl.so's `dlopen` and `dlsym` (the core's) do
 not go through it yet, nor does `System.loadLibrary`: a hook on `do_dlopen`
 sees the linker's own exports' calls only. `t_linker_real` finds it as
 AppGuard does and hooks `do_dlopen`.
+
+**The system's libart.so.** Android's runtime is a library, `/system/lib/libart.so`
+(`lib64`), mapped from its file where maps says: the JNI functions are its code
+and their tables its data, and protection code looks ART's own C++ entry points
+up in it. AppGuard (Ark ReCode's) takes the library's first line in maps for its
+ELF header, walks the program headers to its dynamic section and that to its
+`.dynsym` and `.dynstr`, reads each symbol's name with `process_vm_readv` on its
+own process (by number: 376 on 32-bit ARM, which Megler now answers, copying what
+can be read and saying EFAULT where nothing could; a library's text not yet filled
+is filled first), and calls `abort()` where a name it needs is not there; on
+Android 9 those are `art::DexFileLoader::OpenCommon` and
+`art::ArtDexFileLoader::Open` (which it hooks), `art::Runtime::instance_` and
+`art::Runtime::IsVerificationEnabled` (whose code it reads for the offset of
+`verify_`). Megler's `libart.so` is such a file (`tools/libc-so.py`'s art mode and
+`tools/libart-calls.cpp`, linked by `tools/build-libc.sh` beside libc.so; the
+Android root's `lib/libart.so` and the guest tests' `system/libart.so`), which the
+loader maps beside libc.so and the linker (`system_libc`), its pages asked
+writable and executable so at once, as theirs:
+
+- the JNIEnv's 240 stubs and the JavaVM's 8, each the pad of `nop`s a hook copies
+  as it is and a jump through the core's table of the functions (one GOT entry,
+  `__megler_jni_env_core` or `__megler_jni_vm_core`, and the slot's word in it), in
+  the middle of 192 KB of the library's code; and the two tables in its RELRO,
+  each slot its stub's. The core reads where the tables are from the file's
+  `.symtab` (local symbols, no export), nulls the slots of functions it has not,
+  and points every JNIEnv and the JavaVM at them (`mg_jni_runtime_tables`); the
+  anonymous mapping and the core's page leave maps then. A JNI call costs the
+  same jump it did;
+- `art::DexFileLoader::OpenCommon` and `art::ArtDexFileLoader::Open` under
+  Android 9's names, each a hookable entry (the pad, then a jump) into C++ with
+  ART's signatures: libc++'s `std::string const&`, the `std::unique_ptr` result
+  returned through the hidden pointer (r0 on 32-bit ARM, x8 on ARM64, rdi on
+  x86_64, the stack on x86), `error_msg` a `std::string*`, the container a
+  `unique_ptr` passed by its address. OpenCommon's work is the core's: the
+  `art::DexFile` of the bytes it is given, in Android 9's layout ("ART's own
+  objects an app reads", above), named and checksummed as asked;
+  `ArtDexFileLoader::Open` goes through OpenCommon as ART 9's does (no data
+  section of its own, no container);
+- `art::Runtime::instance_`, pointing at a Runtime object of 2 KB in the
+  library's data, and `Runtime::IsVerificationEnabled`, written as ART's compiler
+  writes it (`ldrb.w r0, [r0, #0x2f8]` first on 32-bit ARM): `verify_` is a byte
+  at 0x2f8, `verifier::kNone`, which is what Megler's runtime does -- it verifies
+  no bytecode --, and the function answers false.
+
+The runtime opens the DEX files an app opens while it runs as ART 9 opens them,
+through OpenCommon (`dvm/mg_dvm_artdex.c`, `mg_dvm_art_open`, which calls the
+library's own `megler_art_open_dex`, a local symbol the core finds in the
+`.symtab`): a buffer handed to `InMemoryDexClassLoader` (its location
+`Anonymous-DexFile@<begin>-<end>`, checksum 0, as `CreateDexFile` names it) and a
+`.dex` file by its path (the path, the header's checksum). The bytes of the
+`art::DexFile` it hands back are what the runtime loads -- a hook that opened
+bytes of its own through the original in place of the ones it was given has
+those loaded -- and that object is the cookie's. No lock of the runtime's is
+held meanwhile: the hook is the app's code. The APK's DEX files the runtime
+opens at the app's start (before any code of the app's runs), and APKs and JARs
+an app's class loader opens later, are not opened through it yet. A DEX file
+opened before the library is loaded is made by the core as before. `t_art.cpp`
+(the guest test) finds the four entry points as AppGuard finds them, checks
+IsVerificationEnabled's offset and answer, hooks OpenCommon inline, and the
+libcore tests (`test_dex_opens_hooked`) hand an enciphered DEX file to
+`InMemoryDexClassLoader`: the hook sees it, deciphers it into a buffer of its
+own and opens that through the original, and the class loads from it; a `.dex`
+file through a `DexClassLoader`, and `ArtDexFileLoader::Open` called from guest
+code, reach the hook too. An open through libart.so costs 0.94 µs against
+0.76 µs for the core's own making of the object (under qemu, 32-bit ARM).
 
 *Proven:* `native-test.apk`, a NativeActivity app written like the glue, goes
 through `megler_run` under qemu: manifest, library from the APK, JNI questions,

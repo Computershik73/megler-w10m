@@ -3199,7 +3199,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
          * and a flip, and under qemu, whose faults do not say a write, the hook's write to a page flipped back to executable
          * ended the process.
          */
-        libc_code = rwx && (mg_ld_is_system_libc(mg_ld_lib_of(p)) || mg_ld_is_system_linker(mg_ld_lib_of(p))) &&
+        libc_code = rwx && mg_ld_is_megler_runtime_lib(mg_ld_lib_of(p)) &&
                     mg_ld_lib_of(p + size - 1) == mg_ld_lib_of(p);
         mg_lock_acquire(&g_region_lock);
         r = region_of(p);

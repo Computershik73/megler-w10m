@@ -30,6 +30,7 @@
 #include "zlib.h"
 
 #include "../mg_core.h"
+#include "../ld/mg_ld.h"
 
 #define W ((size_t)(MG_GUEST_LP64 ? 8 : 4))
 #define ART_DEXFILE_SIZE (23 * W)
@@ -102,26 +103,24 @@ static char *location_of(const mg_dvm_dex *d, const char *source, const u8 *b)
     return mg_strdup(source);
 }
 
-/* The art::DexFile of `d`, made once (above); NULL where its bytes cannot be had. Called with g_art_lock held. */
-static void *art_dexfile(mg_dvm_dex *d, const char *source)
+/*
+ * An art::DexFile of the `size` bytes at `b`, named `location`, its location checksum `checksum`: what ART 9's OpenCommon
+ * makes (above, the fields). Kept for good, as ART keeps a DEX file open. NULL where the bytes are no DEX file's.
+ */
+static void *dexfile_object(const u8 *b, size_t size, const char *location, size_t len, u32 checksum)
 {
-    const u8 *b;
     u8 *obj;
-    char *location, *text;
-    size_t len, cap;
+    char *text;
+    size_t cap;
     u32 mh_off = 0, mh_n = 0, cs_off = 0, cs_n = 0;
-    if (d->art_dexfile) return d->art_dexfile;
-    b = whole_bytes(d);
-    if (!b) return NULL;
+    if (!b || size < 0x70 || memcmp(b, "dex\n", 4)) return NULL;
     obj = (u8 *)mg_alloc(ART_DEXFILE_SIZE);
     memset(obj, 0, ART_DEXFILE_SIZE);
     put_word(obj, 1 * W, (u64)(mg_addr)b);
-    put_word(obj, 2 * W, d->size);
+    put_word(obj, 2 * W, size);
     put_word(obj, 3 * W, (u64)(mg_addr)b);
-    put_word(obj, 4 * W, d->size);
+    put_word(obj, 4 * W, size);
     /* location_: libc++'s long form, its data on the heap as std::string allocates it (capacity a multiple of 16). */
-    location = location_of(d, source, b);
-    len = strlen(location);
     cap = (len + 16) & ~(size_t)15;
     text = (char *)mg_alloc(cap);
     memset(text, 0, cap);
@@ -129,10 +128,7 @@ static void *art_dexfile(mg_dvm_dex *d, const char *source)
     put_word(obj, 5 * W, cap | 1);
     put_word(obj, 6 * W, len);
     put_word(obj, 7 * W, (u64)(mg_addr)text);
-    {
-        u32 crc = (u32)crc32(0, b, (uInt)d->size);
-        memcpy(obj + 8 * W, &crc, 4);
-    }
+    memcpy(obj + 8 * W, &checksum, 4);
     put_word(obj, 9 * W, (u64)(mg_addr)b);
     put_word(obj, 10 * W, (u64)(mg_addr)(b + mg_dvm_rd32(b + 0x3c)));
     put_word(obj, 11 * W, (u64)(mg_addr)(b + mg_dvm_rd32(b + 0x44)));
@@ -140,19 +136,94 @@ static void *art_dexfile(mg_dvm_dex *d, const char *source)
     put_word(obj, 13 * W, (u64)(mg_addr)(b + mg_dvm_rd32(b + 0x5c)));
     put_word(obj, 14 * W, (u64)(mg_addr)(b + mg_dvm_rd32(b + 0x4c)));
     put_word(obj, 15 * W, (u64)(mg_addr)(b + mg_dvm_rd32(b + 0x64)));
-    if (map_item(b, d->size, 0x0008, &mh_off, &mh_n)) {
+    if (map_item(b, size, 0x0008, &mh_off, &mh_n)) {
         put_word(obj, 16 * W, (u64)(mg_addr)(b + mh_off));
         put_word(obj, 17 * W, mh_n);
     }
-    if (map_item(b, d->size, 0x0007, &cs_off, &cs_n)) {
+    if (map_item(b, size, 0x0007, &cs_off, &cs_n)) {
         put_word(obj, 18 * W, (u64)(mg_addr)(b + cs_off));
         put_word(obj, 19 * W, cs_n);
     }
-    mg_info("dvm: %s: its art::DexFile made for an app that reads DexFile.mCookie: at %p, begin_ %p, %u bytes, location %s", d->name,
-            (void *)obj, (const void *)b, (unsigned)d->size, location);
+    return obj;
+}
+
+/* The art::DexFile of `d`, made once (above); NULL where its bytes cannot be had. Called with g_art_lock held. */
+static void *art_dexfile(mg_dvm_dex *d, const char *source)
+{
+    const u8 *b;
+    char *location;
+    void *obj;
+    if (d->art_dexfile) return d->art_dexfile;
+    b = whole_bytes(d);
+    if (!b) return NULL;
+    location = location_of(d, source, b);
+    obj = dexfile_object(b, d->size, location, strlen(location), (u32)crc32(0, b, (uInt)d->size));
+    if (obj)
+        mg_info("dvm: %s: its art::DexFile made for an app that reads DexFile.mCookie: at %p, begin_ %p, %u bytes, location %s", d->name,
+                obj, (const void *)b, (unsigned)d->size, location);
     free(location);
     d->art_dexfile = obj;
     return obj;
+}
+
+/*
+ * The core's part of libart.so's art::DexFileLoader::OpenCommon (tools/libart-calls.cpp): the art::DexFile of the bytes
+ * it was given -- by the runtime's open of a DEX file the app opens (mg_dvm_art_open), or by a hook that called it with
+ * bytes of its own, or by an app's code that called it.
+ */
+static void *art_open_common(const u8 *base, size_t size, const char *location, size_t length, u32 checksum)
+{
+    return dexfile_object(base, size, location ? location : "", location ? length : 0, checksum);
+}
+
+void *mg_dvm_art_private(const char *name)
+{
+    if (!strcmp(name, "art_open_common")) return (void *)art_open_common;
+    return NULL;
+}
+
+/*
+ * A DEX file the app opens while it runs (an in-memory one, a .dex file by its path) opened as ART 9 opens it: through
+ * libart.so's art::DexFileLoader::OpenCommon (its megler_art_open_dex, the runtime's call), so that a hook there sees the
+ * bytes, location and checksum, and what it hands back is what the runtime loads -- its begin_ and size_, which may be
+ * bytes of the hook's own. Without libart.so, the object made here as OpenCommon would. Never with a lock of the
+ * runtime's held: the hook is the app's code. NULL where no DEX file came of it.
+ */
+void *mg_dvm_art_open(const u8 *base, size_t size, const char *location, u32 checksum)
+{
+    static void *volatile open_dex;
+    static volatile i32 looked;
+    /* (Looked up once the runtime's libraries are loaded: a DEX file opened before then is opened here.) */
+    if (!looked && mg_ld_runtime_libs_loaded()) {
+        open_dex = mg_ld_art_symbol("megler_art_open_dex");
+        mg_atomic_xchg(&looked, 1);
+    }
+    if (open_dex)
+        return MG_GFN(void *(*)(const u8 *, size_t, const char *, size_t, u32), open_dex)(base, size, location, strlen(location), checksum);
+    return art_open_common(base, size, location, strlen(location), checksum);
+}
+
+/* An art::DexFile's begin_ and size_ (Android 9's layout, above). */
+const u8 *mg_dvm_art_dexfile_bytes(const void *art, size_t *size)
+{
+    const u8 *obj = (const u8 *)art;
+    mg_addr b = 0;
+    size_t n = 0;
+    if (!obj) return NULL;
+    memcpy(&b, obj + 1 * W, W == 8 ? 8 : 4);
+    memcpy(&n, obj + 2 * W, W == 8 ? 8 : 4);
+    if (size) *size = n;
+    return (const u8 *)b;
+}
+
+void mg_dvm_dex_set_art(u32 index, void *art)
+{
+    mg_dvm_dex *d = mg_dvm_dex_at(index);
+    if (d && art) {
+        mg_lock_acquire(&g_art_lock);
+        if (!d->art_dexfile) d->art_dexfile = art;
+        mg_lock_release(&g_art_lock);
+    }
 }
 
 mg_jobj *mg_dvm_cookie_new(const u32 *dex_index, u32 n)

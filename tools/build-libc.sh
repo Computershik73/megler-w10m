@@ -51,4 +51,16 @@ if [ ! -f "$OUT/linker" ] || [ "$ROOT/tools/libc-so.py" -nt "$OUT/linker" ] || [
     -fno-unwind-tables -fno-asynchronous-unwind-tables -o "$(w "$OUT/linker")" "$(w "$ROOT/tools/linker-calls.c")" \
     "$(w "$OUT/linker.S")"
 fi
+# And libart.so, /system/lib/libart.so (lib64), beside them (tools/libc-so.py's art mode, tools/libart-calls.cpp): the JNI
+# functions' stubs and tables, ART's entry points under Android 9's names, Runtime::instance_. Its C++ freestanding: no
+# exceptions, no RTTI, no C++ library.
+if [ ! -f "$OUT/libart.so" ] || [ "$ROOT/tools/libc-so.py" -nt "$OUT/libart.so" ] || [ "$ROOT/tools/libart-calls.cpp" -nt "$OUT/libart.so" ] ||
+   [ "$0" -nt "$OUT/libart.so" ]; then
+  python -I "$(w "$ROOT/tools/libc-so.py")" "$ABI" art "$(w "$OUT")" >&2
+  MSYS2_ARG_CONV_EXCL="*" "$BIN/clang++.exe" "${TARGET[@]}" -shared -nostdlib -fuse-ld=lld -Wl,-soname,libart.so \
+    "-Wl,--version-script=$(w "$OUT/art.map")" -Wl,-z,now -Wl,-z,relro -Wl,--hash-style=both -Wl,-z,max-page-size=4096 \
+    -Wl,--build-id=sha1 -Wl,-Bsymbolic-functions -O2 -fPIC -ffreestanding -fno-builtin -fno-stack-protector -std=c++14 \
+    -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -o "$(w "$OUT/libart.so")" \
+    "$(w "$ROOT/tools/libart-calls.cpp")" "$(w "$OUT/art.S")"
+fi
 echo "$OUT/libc.so"

@@ -953,6 +953,14 @@ static void maps_add_system(const void *lo, const void *hi, const char *name, co
 
 void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name) { maps_add_system(lo, hi, name, "r--p"); }
 void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name) { maps_add_system(lo, hi, name, "r-xp"); }
+/* The lines of `name` added so, gone from maps: the runtime's own memory that a library file of its name has taken over
+   (libart.so's: jni/mg_jni.c, mg_jni_runtime_tables). */
+void mg_fs_maps_drop_system(const char *name)
+{
+    i32 i;
+    for (i = 0; i < g_nmaps_system; i++)
+        if (g_maps_system[i].name && !strcmp(g_maps_system[i].name, name)) g_maps_system[i].name = NULL;
+}
 
 /* The mappings of files there are, in the order of their addresses (see map_entry). */
 static void maps_collect(map_list *l)
@@ -991,6 +999,7 @@ static void maps_collect(map_list *l)
         u32 k;
         bool overlaps = false;
         char *path;
+        if (!m->name) continue;                    /* (dropped: mg_fs_maps_drop_system) */
         for (k = 0; k < l->n && !overlaps; k++) overlaps = l->e[k].lo < (u64)m->hi && (u64)m->lo < l->e[k].hi;
         if (overlaps) continue;
         path = mg_fs_lib_path(m->name, true);

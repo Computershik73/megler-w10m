@@ -177,10 +177,11 @@ if [ "$RUN" = 1 ]; then
     x64:AMD64|x86:AMD64|x86:x86|arm64:ARM64|x64:ARM64|x86:ARM64) ;;
     *) echo "(not run: this machine's processor is $PROCESSOR_ARCHITECTURE)"; exit 0 ;;
   esac
-  # The guest test libraries of the processor's ABI, built again when any of their sources is newer than the first of them.
+  # The guest test libraries of the processor's ABI, built again when any of their sources is newer than the first of them
+  # (the system's libc.so, linker and libart.so among them).
   case "$ARCH" in x64) GUEST_ABI=x86_64 ;; arm64) GUEST_ABI=arm64-v8a ;; *) GUEST_ABI=x86 ;; esac
   GUEST="$ROOT/build/guest/$GUEST_ABI"
-  { [ -f "$GUEST/libt_basic.so" ] && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$GUEST/libt_basic.so" -print -quit)" ]; } \
+  { [ -f "$GUEST/libt_basic.so" ] && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$GUEST/libt_basic.so" -print -quit)" ]; } \
     || bash "$ROOT/tools/build-guest.sh" "$GUEST_ABI" > /dev/null
   rm -rf "$OUT/scratch"
   STATUS=0
