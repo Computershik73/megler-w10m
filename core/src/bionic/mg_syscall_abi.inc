@@ -122,6 +122,8 @@ static const u16 g_abi_nr[][2] = {
     {306, 373},    /* syncfs */
     {307, 374},    /* sendmmsg */
     {309, 345},    /* getcpu */
+    {310, 376},    /* process_vm_readv */
+    {311, 377},    /* process_vm_writev */
     {318, 384},    /* getrandom */
     {319, 385},    /* memfd_create */
 };
@@ -229,6 +231,8 @@ static const u16 g_abi_nr[][2] = {
     {261, 369},    /* prlimit64 */
     {267, 373},    /* syncfs */
     {269, 374},    /* sendmmsg */
+    {270, 376},    /* process_vm_readv */
+    {271, 377},    /* process_vm_writev */
     {278, 384},    /* getrandom */
     {279, 385},    /* memfd_create */
 };
@@ -346,6 +350,8 @@ static const u16 g_abi_nr[][2] = {
     {340, 369},    /* prlimit64 */
     {344, 373},    /* syncfs */
     {345, 374},    /* sendmmsg */
+    {347, 376},    /* process_vm_readv */
+    {348, 377},    /* process_vm_writev */
     {355, 384},    /* getrandom */
     {356, 385},    /* memfd_create */
     {359, 281},    /* socket */
