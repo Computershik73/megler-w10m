@@ -240,7 +240,7 @@ bool mg_ld_is_megler_runtime_lib(const mg_lib *lib);
 bool mg_ld_runtime_libs_loaded(void);
 /* A symbol of libart.so's .symtab (its own, no export), as an address in it; NULL where it is not loaded. */
 void *mg_ld_art_symbol(const char *name);
-/* A library's path as Android's linker has it for the runtime's (/system/lib64/libc.so), its name for the app's. */
+/* A library's path as Android's linker has it: the runtime's /system/lib64/libc.so, an app's the file it was loaded from (mg_ld.c). */
 const char *mg_ld_lib_path(mg_lib *lib);
 /* How far a library's image reaches from its base: the end of its last segment. */
 size_t mg_ld_lib_span(const mg_lib *lib);
@@ -254,6 +254,8 @@ void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in);
  * name it is known by is the file's; what it needs comes from the APKs.
  */
 mg_lib *mg_ld_load_file(const char *host_path);
+/* The same, with the path the app named the file by (guest_path, or NULL): the library's path for dladdr and the rest. */
+mg_lib *mg_ld_load_file_at(const char *host_path, const char *guest_path);
 
 /* Imports that nothing provided, bound to a stub that logs when called. */
 size_t mg_ld_unresolved_count(void);

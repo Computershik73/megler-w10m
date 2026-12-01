@@ -52,7 +52,11 @@ bool mg_ld_add_service_apk(const char *path, int scope) {
     return true;
 }
 static char *g_dirs[32];
+/* Each folder's path as the app knows it, where it is known (a folder of a library loaded by its path): NULL otherwise. */
+static char *g_dir_guests[32];
 static int g_ndirs;
+/* While mg_ld_load_file_at loads its file (under the load lock): that file's path as the app knows it, or NULL. */
+static const char *g_load_guest;
 static char *g_runtime_dirs[4];            /* where the runtime's own libraries are: never searched for an app's */
 static int g_nruntime_dirs;
 static const char *g_abi;
@@ -142,16 +146,25 @@ bool mg_ld_add_apk(const char *path)
 
 const struct mg_zip *mg_ld_apk_at(int index) { return index >= 0 && index < g_napks ? &g_apks[index] : NULL; }
 
-void mg_ld_add_search_dir(const char *dir)
+static void add_search_dir(const char *dir, const char *guest)
 {
     int i;
     if (!dir || !dir[0]) return;
     load_lock();
     for (i = 0; i < g_ndirs; i++)
-        if (!strcmp(g_dirs[i], dir)) { load_unlock(); return; }
-    if (g_ndirs < (int)MG_COUNT(g_dirs)) g_dirs[g_ndirs++] = mg_strdup(dir);
+        if (!strcmp(g_dirs[i], dir)) {
+            if (guest && !g_dir_guests[i]) g_dir_guests[i] = mg_strdup(guest);
+            load_unlock();
+            return;
+        }
+    if (g_ndirs < (int)MG_COUNT(g_dirs)) {
+        g_dir_guests[g_ndirs] = guest ? mg_strdup(guest) : NULL;
+        g_dirs[g_ndirs++] = mg_strdup(dir);
+    }
     load_unlock();
 }
+
+void mg_ld_add_search_dir(const char *dir) { add_search_dir(dir, NULL); }
 
 void mg_ld_add_runtime_dir(const char *dir)
 {
@@ -316,6 +329,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
                 src->refill = true;
             } else {
                 free(p);
+                if (g_dir_guests[i]) src->guest = mg_sprintf("%s/%s", g_dir_guests[i], name);
             }
             return true;
         }
@@ -1622,6 +1636,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         src.file = mg_file_read_all(host_path, &size);
         src.size = size;
         owned = found = src.file != NULL;
+        if (found && g_load_guest) src.guest = mg_strdup(g_load_guest);
     } else {
         found = read_lib_file(name, runtime, &src, &owned);
     }
@@ -1634,6 +1649,12 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     lib = map_library(name, &src);
     if (owned) free((void *)src.file);
     if (runtime && src.path) free((void *)src.path);
+    /* (An app's file by the path the app knows it by: dladdr, dl_iterate_phdr and maps name it so -- mg_ld_lib_path.) */
+    if (lib && !runtime && src.guest) {
+        lib->android_path = src.guest;
+        src.guest = NULL;
+    }
+    free(src.guest);
     if (!lib) {
         load_unlock();
         return NULL;
@@ -1979,23 +2000,45 @@ mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bo
 }
 mg_lib *mg_ld_load_runtime(const char *name) { return load_lib(name, true, NULL); }
 
-mg_lib *mg_ld_load_file(const char *host_path)
+mg_lib *mg_ld_load_file(const char *host_path) { return mg_ld_load_file_at(host_path, NULL); }
+
+/*
+ * `guest_path`: the file's path as the app named it (System.load, dlopen), which Android's linker keeps as the library's
+ * realpath and gives back -- dladdr's dli_fname, dl_iterate_phdr's dlpi_name, the line of /proc/self/maps; the libraries
+ * it needs from the same folder are named by that folder. Facebook's libdexload.so takes the folder of its own file from
+ * dladdr to find the libraries it fadvises in lib-compressed; given the bare name, it found no '/' and made a string of a
+ * null pointer: an access violation in strlen at every start (0.1.0.826).
+ */
+mg_lib *mg_ld_load_file_at(const char *host_path, const char *guest_path)
 {
     const char *slash = strrchr(host_path, '/'), *back = strrchr(host_path, '\\');
     const char *name = back && (!slash || back > slash) ? back + 1 : slash ? slash + 1 : host_path;
+    const char *gslash = guest_path && guest_path[0] == '/' ? strrchr(guest_path, '/') : NULL;
+    const char *was = g_load_guest;
     mg_lib *lib;
+    /* (Only a path whose file is this one: the same name after its last '/'.) */
+    if (gslash && strcmp(gslash + 1, name)) gslash = NULL;
     load_lock();
     /* Libraries unpacked by an app's native loader need their siblings too.
      * Keep this in the app namespace; service scopes must not inherit it. */
     if (!g_service_scope && name > host_path) {
         size_t n = (size_t)(name - host_path - 1);
-        char *dir = (char *)mg_alloc(n + 1);
+        char *dir = (char *)mg_alloc(n + 1), *guest_dir = NULL;
         memcpy(dir, host_path, n);
         dir[n] = 0;
-        mg_ld_add_search_dir(dir);
+        if (gslash && gslash > guest_path) {
+            size_t g = (size_t)(gslash - guest_path);
+            guest_dir = (char *)mg_alloc(g + 1);
+            memcpy(guest_dir, guest_path, g);
+            guest_dir[g] = 0;
+        }
+        add_search_dir(dir, guest_dir);
         free(dir);
+        free(guest_dir);
     }
+    g_load_guest = gslash ? guest_path : NULL;
     lib = load_lib(name, false, host_path);
+    g_load_guest = was;
     load_unlock();
     return lib;
 }
@@ -2286,14 +2329,20 @@ mg_lib *mg_ld_lib_of(const void *addr)
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
 size_t mg_ld_lib_span(const mg_lib *lib) { return (size_t)lib->vmax; }
 
+/*
+ * A library's path as Android's linker has it (its realpath): the runtime's in the system's folder, the linker's
+ * /system/bin/linker; an app's own file loaded by its path (mg_ld_load_file_at) that path, or its folder's when it was
+ * found beside one; any other app library in the app's library folder, /data/app/<package>-1/lib/<isa>/<name>, as maps
+ * names it (mg_fs_lib_path). An app's library was its bare file name in dladdr and dl_iterate_phdr.
+ */
 const char *mg_ld_lib_path(mg_lib *lib)
 {
-    if (!lib->runtime) return lib->name;
     /* (Made once and kept: a reader may hold it as long as the library is there, which is for good.) */
     if (!lib->android_path) {
         /* (The linker's is its own: /system/bin/linker, linker64 on the 64-bit ABIs.) */
-        char *path = mg_ld_is_system_linker(lib) ? mg_strdup(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
-                                                 : mg_fs_lib_path(lib->name, true);
+        char *path = !lib->runtime ? mg_fs_lib_path(lib->name, false)
+                     : mg_ld_is_system_linker(lib) ? mg_strdup(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+                                                   : mg_fs_lib_path(lib->name, true);
         if (mg_atomic_cas_ptr((void *volatile *)&lib->android_path, NULL, path) != NULL) free(path);
     }
     return lib->android_path;

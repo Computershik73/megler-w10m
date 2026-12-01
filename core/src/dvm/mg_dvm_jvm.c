@@ -333,7 +333,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     } else if ((own = mg_dl_own_library(name_or_path, &other)) != NULL) {
         /* The app's own file, whatever library of its name the APK has (see above). */
         if (other) mg_info("dvm: %s is a build of the app's own, not the APK's %s: it is loaded from that file", name_or_path, base);
-        lib = mg_ld_load_file(own);
+        lib = mg_ld_load_file_at(own, name_or_path);
         free(own);
     } else if (mg_ld_has_lib(base)) {
         lib = mg_ld_load(base);
@@ -341,7 +341,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
         char *host = slash ? mg_fs_host_path(name_or_path) : NULL;
         mg_stat st;
         if (host && mg_path_stat(host, &st, NULL) && !st.is_dir && st.size > 0) {
-            lib = mg_ld_load_file(host);
+            lib = mg_ld_load_file_at(host, name_or_path);
         } else {
             snprintf(why, why_size, "dlopen failed: library \"%s\" not found", name_or_path);
             free(host);
