@@ -656,3 +656,64 @@ int t_linker_real(void)
     munmap(tramp, 4096);
     return result;
 }
+
+/*
+ * /proc/self/task and /proc/self/fd as Linux has them: a folder for each of the process's threads, this one's among them
+ * by gettid(), with its comm and its status (Pid its id); a link for each descriptor open, `fd` among them. 0, or the step.
+ */
+typedef struct t_dirent {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[256];
+} t_dirent;
+extern void *opendir(const char *);
+extern t_dirent *readdir(void *);
+extern int closedir(void *);
+extern int gettid(void);
+extern int snprintf(char *, size_t, const char *, ...);
+extern int atoi(const char *);
+
+static int listed(const char *dir, const char *name)
+{
+    void *d = opendir(dir);
+    t_dirent *e;
+    int found = 0;
+    if (!d) return -1;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->d_name, name)) found = 1;
+    closedir(d);
+    return found;
+}
+
+int t_proc_tasks(void)
+{
+    char tid[16], path[64], text[2048];
+    int fd, mine, n;
+    snprintf(tid, sizeof(tid), "%d", gettid());
+    if (listed("/proc/self/task", tid) != 1) return 1;
+    snprintf(path, sizeof(path), "/proc/self/task/%s", tid);
+    if (listed(path, "status") != 1 || listed(path, "comm") != 1) return 2;
+    snprintf(path, sizeof(path), "/proc/self/task/%s/comm", tid);
+    fd = open(path, 0);
+    n = fd >= 0 ? (int)read(fd, text, sizeof(text) - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 1 || text[n - 1] != '\n') return 3;
+    snprintf(path, sizeof(path), "/proc/self/task/%s/status", tid);
+    fd = open(path, 0);
+    n = fd >= 0 ? (int)read(fd, text, sizeof(text) - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 0) return 4;
+    text[n] = 0;
+    snprintf(path, sizeof(path), "\nPid:\t%s\n", tid);
+    if (!strstr(text, path) || !strstr(text, "\nTgid:\t")) return 5;
+    if (listed("/proc/self/task/999999", "comm") != -1) return 6;
+    mine = open(LIBC_PATH, 0);
+    if (mine < 0) return 7;
+    snprintf(tid, sizeof(tid), "%d", mine);
+    n = listed("/proc/self/fd", tid);
+    close(mine);
+    if (n != 1) return 8;
+    return listed("/proc/self/fd", tid) == 0 ? 0 : 9;
+}
