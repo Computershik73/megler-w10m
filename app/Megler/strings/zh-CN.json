@@ -614,6 +614,7 @@
   "log.saved.pc": "即此电脑的「图片」文件夹。",
   "log.share.failed.title": "无法共享",
   "log.share.failed": "Windows 没有打开「共享」：{why}",
+  "log.share.none": "尚未保存任何日志。",
   "logs.step.looking": "正在查找日志…",
   "logs.step.saving": "正在保存日志：第 {index} 个文件，共 {count} 个…",
   "logs.step.copying": "正在将 ZIP 复制到 Pictures\\Megler\\logs…",

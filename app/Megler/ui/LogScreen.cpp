@@ -212,7 +212,7 @@ private:
                     const auto saved = logArchive::file();
                     auto request = e.Request();
                     if (!saved) {
-                        request.FailWithDisplayText(L"No logs have been saved yet.");
+                        request.FailWithDisplayText(hs(t("log.share.none")));
                         return;
                     }
                     request.Data().Properties().Title(L"Megler's logs");

@@ -636,6 +636,7 @@
   "log.saved.pc": "Essa é a pasta Imagens deste PC.",
   "log.share.failed.title": "Não foi possível compartilhar",
   "log.share.failed": "O Windows não abriu o Compartilhar: {why}",
+  "log.share.none": "Nenhum log foi salvo ainda.",
   "logs.step.looking": "Procurando os logs…",
   "logs.step.saving": "Salvando os logs: {index} de {count} arquivos…",
   "logs.step.copying": "Copiando o ZIP para Imagens\\Megler\\logs…",

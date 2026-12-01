@@ -636,6 +636,7 @@
   "log.saved.pc": "C'est le dossier Images de ce PC.",
   "log.share.failed.title": "Partage impossible",
   "log.share.failed": "Windows n'a pas ouvert « Partager » : {why}",
+  "log.share.none": "Aucun journal n'a encore été enregistré.",
   "logs.step.looking": "Recherche des journaux…",
   "logs.step.saving": "Enregistrement des journaux : fichier {index} sur {count}…",
   "logs.step.copying": "Copie du ZIP dans Images\\Megler\\logs…",

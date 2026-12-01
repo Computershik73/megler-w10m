@@ -636,6 +636,7 @@
   "log.saved.pc": "Das ist der Ordner Bilder dieses PCs.",
   "log.share.failed.title": "Teilen nicht möglich",
   "log.share.failed": "Windows hat „Teilen“ nicht geöffnet: {why}",
+  "log.share.none": "Es wurden noch keine Protokolle gespeichert.",
   "logs.step.looking": "Protokolle werden gesucht…",
   "logs.step.saving": "Protokolle werden gespeichert: {index} von {count} Dateien…",
   "logs.step.copying": "ZIP wird nach Bilder\\Megler\\logs kopiert…",

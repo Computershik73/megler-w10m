@@ -636,6 +636,7 @@
   "log.saved.pc": "That is this PC's Pictures folder.",
   "log.share.failed.title": "Couldn't Share",
   "log.share.failed": "Windows did not open Share: {why}",
+  "log.share.none": "No logs have been saved yet.",
   "logs.step.looking": "Looking for the logs…",
   "logs.step.saving": "Saving the logs: {index} of {count} files…",
   "logs.step.copying": "Copying the ZIP to Pictures\\Megler\\logs…",

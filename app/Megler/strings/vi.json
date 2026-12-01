@@ -614,6 +614,7 @@
   "log.saved.pc": "Đó là thư mục Ảnh của máy tính này.",
   "log.share.failed.title": "Không thể chia sẻ",
   "log.share.failed": "Windows không mở được “Chia sẻ”: {why}",
+  "log.share.none": "Chưa có nhật ký nào được lưu.",
   "logs.step.looking": "Đang tìm các nhật ký…",
   "logs.step.saving": "Đang lưu nhật ký: tệp {index} / {count}…",
   "logs.step.copying": "Đang sao chép tệp ZIP vào Ảnh\\Megler\\logs…",

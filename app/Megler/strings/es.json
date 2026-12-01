@@ -636,6 +636,7 @@
   "log.saved.pc": "Es la carpeta Imágenes de este PC.",
   "log.share.failed.title": "No se pudo compartir",
   "log.share.failed": "Windows no abrió «Compartir»: {why}",
+  "log.share.none": "Todavía no se ha guardado ningún registro.",
   "logs.step.looking": "Buscando los registros…",
   "logs.step.saving": "Guardando los registros: {index} de {count} archivos…",
   "logs.step.copying": "Copiando el ZIP a Imágenes\\Megler\\logs…",

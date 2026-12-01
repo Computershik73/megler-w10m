@@ -658,6 +658,7 @@
   "log.saved.pc": "Это папка «Изображения» этого компьютера.",
   "log.share.failed.title": "Не удалось поделиться",
   "log.share.failed": "Windows не открыл «Поделиться»: {why}",
+  "log.share.none": "Журналы ещё не сохранялись.",
   "logs.step.looking": "Ищу журналы…",
   "logs.step.saving": "Сохраняю журналы: файл {index} из {count}…",
   "logs.step.copying": "Копирую ZIP в «Изображения\\Megler\\logs»…",
