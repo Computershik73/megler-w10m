@@ -5716,6 +5716,19 @@ static void td_state(u32 program, const td_call *c)
             used += (size_t)snprintf(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
         }
     }
+    {
+        /* The bits of depth and stencil drawn into, the default framebuffer's among them, and what depth is cleared to. */
+        i32 dtype = 0, dbits = 0, sbits = 0;
+        float clear = -1;
+        u32 dat = fb ? 0x8D00 : 0x1801, sat = fb ? 0x8D20 : 0x1802;
+        fb_param(0x8CA9, dat, 0x8CD0, &dtype);
+        if (dtype) fb_param(0x8CA9, dat, 0x2216, &dbits);
+        dtype = 0;
+        fb_param(0x8CA9, sat, 0x8CD0, &dtype);
+        if (dtype) fb_param(0x8CA9, sat, 0x2217, &sbits);
+        get_floatv(0x0B73, &clear);
+        used += (size_t)snprintf(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
+    }
     get(0x0BA2, vp);
     get(0x0C10, sc);
     snprintf(line + used, sizeof(line) - used, "; viewport %d,%d %dx%d; scissor %s %d,%d %dx%d", (int)vp[0], (int)vp[1], (int)vp[2], (int)vp[3],
