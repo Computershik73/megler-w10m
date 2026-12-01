@@ -150,5 +150,88 @@
   "defaults.kind.scheme": "{scheme}: addresses",
   "defaults.kind.schemeType": "{scheme}: addresses ({type})",
   "defaults.kind.type": "{type} files",
-  "defaults.kind.others": "Others"
+  "defaults.kind.others": "Others",
+  "common.tryAgain": "Try Again",
+  "common.sizeOf": "{done} of {total}",
+  "portal.signIn": "Sign In to the Device Portal",
+  "library.installApk": "Install APK",
+  "library.installed": "Installed",
+  "library.installed.otherMegler": "Installed, made by Megler {version}: to update",
+  "library.installed.graphicsChanged": "Installed, its Graphics changed: to update",
+  "library.notInstalled": "Not installed",
+  "library.ota.download": "Megler's download",
+  "library.ota.downloading": "Downloading Megler {version}",
+  "library.ota.browser": "Megler {version} with the browser",
+  "library.ota.tapToStop": "{progress}. Tap for more, or to stop it.",
+  "library.ota.tapForHow": "{state}. Tap for how to get it.",
+  "library.ota.looksFor": "Megler looks for {file} in Pictures\\Megler",
+  "library.import.unpacking": "Unpacking {name}",
+  "library.import.copying": "Copying {name}",
+  "library.import.opening": "Opening {name}",
+  "library.bundled.copying": "Copying {name}",
+  "library.bundled.saving": "Saving {name}",
+  "library.bundled.checking": "Checking the copy of {name}",
+  "library.bundled.detail": "{done} of {total}, from Megler's own package",
+  "library.bundled.detailCopies": "{done} of {total}, copy {index} of {count}, from Megler's own package",
+  "library.selfUpdate.installing": "Megler {version} is being installed. Windows closes Megler when it takes it, as a rule within a minute: leave the phone on, then open Megler again.",
+  "library.empty.title": "No Apps Yet",
+  "library.empty": "Pick an Android app's APK on this phone, or a bundle of split APKs (.apks, .xapk, .apkm): Megler reads it where it is, tells you whether it can run here, and installs it as an app of the phone's own.",
+  "library.addDemo": "Add the Demo",
+  "library.addDemo.failed": "Couldn't Add the Demo",
+  "library.addJavaApps": "Add the Java Test Apps",
+  "library.addJavaApps.detail": "hello, demos and gl, which the package carries",
+  "library.addJavaApps.failed": "Couldn't Add the Java Test Apps",
+  "library.copyFailed": "The copy into Megler's library failed.",
+  "library.addStray": {
+    "one": "Add the App Installed on This Phone",
+    "other": "Add the {n} Apps Installed on This Phone"
+  },
+  "library.checking": "Please wait: checking whether the apps installed on the phone carry this Megler…",
+  "library.accessDenied.each": "each app's page has Open the Package: Windows's own installer installs it.",
+  "library.outdated.graphics": {
+    "one": "{n} of the apps on the phone is to be updated: made by another Megler (a package carries the Megler that made it), or with other Graphics than it is set to now (Mesa's freedreno is in an app's package only while the app draws with it). Update All makes and installs it again with this one.",
+    "other": "{n} of the apps on the phone are to be updated: made by another Megler (a package carries the Megler that made it), or with other Graphics than they are set to now (Mesa's freedreno is in an app's package only while the app draws with it). Update All makes and installs each again with this one."
+  },
+  "library.outdated": {
+    "one": "{n} of the apps on the phone was made by another Megler. A package carries the Megler that made it: Update All makes and installs it again with this one.",
+    "other": "{n} of the apps on the phone were made by another Megler. A package carries the Megler that made it: Update All makes and installs each again with this one."
+  },
+  "library.updateAll": "Update All",
+  "library.stray": {
+    "one": "An app of Megler's is installed on this phone and not in the library: moved from another phone, or installed while Megler had another library.",
+    "other": "{n} apps of Megler's are installed on this phone and not in the library: moved from another phone, or installed while Megler had another library."
+  },
+  "library.addToLibrary": "Add to Library",
+  "library.noList": "Megler can't tell which apps are installed: {why}",
+  "time.lessThanMinute": "less than a minute",
+  "time.moreThanDay": "more than a day",
+  "time.aboutMinutes": {
+    "one": "about a minute",
+    "other": "about {n} minutes"
+  },
+  "time.aboutHours": {
+    "one": "about an hour",
+    "other": "about {n} hours"
+  },
+  "time.andMinutes": {
+    "one": "{n} minute",
+    "other": "{n} minutes"
+  },
+  "time.hoursAndMinutes": "{hours} {minutes}",
+  "download.ofTotal": "{got} of {total} ({percent}%)",
+  "download.speed": "{size}/s",
+  "download.left": "{time} left",
+  "download.nothingComing": "nothing coming now",
+  "ownUpdate.folder": "the folder Megler in Pictures",
+  "ownUpdate.folderOnPhone": "{root} › Pictures › Megler",
+  "ownUpdate.thisDevice": "This device",
+  "ownUpdate.sdCard": "SD card",
+  "ownUpdate.browser.link": "{file} by its direct link:\n{url}",
+  "ownUpdate.browser.step1": "1. Download opens the link in the browser, which saves the file to Downloads. Copy Link is for another browser, a download manager or a computer.",
+  "ownUpdate.browser.step2.phone": "2. In File Explorer, move the file from Downloads to {place}: hold it, then Move to.",
+  "ownUpdate.browser.step2.computer": "2. Move the file from Downloads to {place}, or save it there at once.",
+  "ownUpdate.browser.step3": "3. Come back to Megler, or open it again: it finds the file there and has Windows install it. Megler closes meanwhile: open it again after that.",
+  "ownUpdate.browser.usb": "Downloaded on a computer, the file goes to the phone's Pictures\\Megler over USB.",
+  "ownUpdate.browser.looks": "Megler looks there for two hours after Download or Copy Link, and whenever it starts; it removes the file once that Megler is installed.",
+  "ownUpdate.waitsForPower": "Megler {version} is not installed while the battery is at {percent}% and the phone is not charging: a phone that runs flat while Windows replaces Megler can be left with no Megler that starts. Plug the phone in, or charge it past {minimum}%, and open Megler again: it installs the update then."
 }

@@ -326,7 +326,15 @@ void testText() {
             const bool isPlural = key.find('#') != std::string::npos;
             if (isPlural != englishPlural[b]) formsOff += " " + b;
             if (isPlural) forms[b].push_back(key.substr(key.find('#') + 1));
-            if (placeholders(value) != englishPlaceholders[b]) placeholdersOff += " " + key;
+            // A plural's form may leave the count out where its category is one number alone (English's "one": "Add the
+            // App"); every other form says it.
+            std::vector<std::string> have = placeholders(value), want = englishPlaceholders[b];
+            if (isPlural && key.substr(key.find('#') + 1) == "one" && std::string(pluralCategory(tag, 0)) != "one" &&
+                std::string(pluralCategory(tag, 21)) != "one") {
+                have.erase(std::remove(have.begin(), have.end(), "n"), have.end());
+                want.erase(std::remove(want.begin(), want.end(), "n"), want.end());
+            }
+            if (have != want) placeholdersOff += " " + key;
         }
         for (const auto& [b, unused] : englishPlaceholders)
             if (!keys.count(b)) missing += " " + b;
