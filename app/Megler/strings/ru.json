@@ -135,5 +135,20 @@
   "playStore.needsServices.title": "Сначала установите сервисы Google Play",
   "playStore.needsServices.single": "Google Play Маркет работает с сервисами Google Play, которые встроены в Megler. Откройте Megler, установите сервисы Google Play из его библиотеки, затем снова запустите Google Play Маркет.",
   "playStore.needsServices.library": "Google Play Маркет работает с сервисами Google Play, которые встроены в Megler: сначала установите их из библиотеки, затем запустите Google Play Маркет.",
-  "playStore.needsServices.show": "Показать сервисы Google Play"
+  "playStore.needsServices.show": "Показать сервисы Google Play",
+  "library.reading": "Читаю…",
+  "library.status.ready": "Готово",
+  "library.status.unreadable": "Не удалось прочитать",
+  "library.status.cannotRun": "Здесь не запустится",
+  "library.status.engine": "Приложения на {engine} пока не поддерживаются",
+  "library.engine.unknown": "Неизвестно",
+  "warning.noCodeGeneration.phone": "Этот телефон не разрешил Megler делать код исполняемым (возможность codeGeneration, которую даёт телефон с Interop Unlock). APK можно добавлять и просматривать, но ни один не запустится.",
+  "warning.noCodeGeneration.desktop": "Ядро Megler не загрузилось, или Windows не разрешил ему делать код исполняемым (возможность codeGeneration): что именно, сказано в журнале. APK можно добавлять и просматривать, но ни один не запустится.",
+  "warning.notArm": "Эта сборка не для телефона на ARM: код Android в ней не запустится. APK можно добавлять и просматривать.",
+  "warning.noAngle": "{why}. В этой сборке нечем переводить OpenGL ES в Direct3D, поэтому ни одно приложение не сможет рисовать.",
+  "defaults.kind.links": "Ссылки на {host}",
+  "defaults.kind.scheme": "Адреса {scheme}:",
+  "defaults.kind.schemeType": "Адреса {scheme}: ({type})",
+  "defaults.kind.type": "Файлы {type}",
+  "defaults.kind.others": "Другое"
 }

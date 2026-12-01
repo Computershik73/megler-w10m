@@ -135,5 +135,20 @@
   "playStore.needsServices.title": "Install Google Play Services First",
   "playStore.needsServices.single": "Google Play Store runs with Google Play services, which Megler has built in. Open Megler, install Google Play services from its Library, then start Google Play Store again.",
   "playStore.needsServices.library": "Google Play Store runs with Google Play services, which Megler has built in: install them from the Library first, then start Google Play Store.",
-  "playStore.needsServices.show": "Show Google Play Services"
+  "playStore.needsServices.show": "Show Google Play Services",
+  "library.reading": "Reading…",
+  "library.status.ready": "Ready",
+  "library.status.unreadable": "Couldn't be read",
+  "library.status.cannotRun": "Can't run here",
+  "library.status.engine": "{engine} apps aren't supported yet",
+  "library.engine.unknown": "Unknown",
+  "warning.noCodeGeneration.phone": "This phone has not let Megler make code executable (the codeGeneration capability, which an interop-unlocked phone grants). APKs can be added and looked at, but none can run.",
+  "warning.noCodeGeneration.desktop": "Megler's core did not load, or Windows has not let it make code executable (the codeGeneration capability): the log says which. APKs can be added and looked at, but none can run.",
+  "warning.notArm": "This build is not for an ARM phone: Android code cannot run in it. APKs can be added and looked at.",
+  "warning.noAngle": "{why}. This build has nothing to turn OpenGL ES into Direct3D with, so no app can draw.",
+  "defaults.kind.links": "Links to {host}",
+  "defaults.kind.scheme": "{scheme}: addresses",
+  "defaults.kind.schemeType": "{scheme}: addresses ({type})",
+  "defaults.kind.type": "{type} files",
+  "defaults.kind.others": "Others"
 }

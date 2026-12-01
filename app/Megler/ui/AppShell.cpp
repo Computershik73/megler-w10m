@@ -1368,7 +1368,7 @@ void AppShell::tellAskedInstalls() {
     for (auto it = askedInstalls_.begin(); it != askedInstalls_.end();) {
         const auto entry = Library::instance().find(it->first);
         if (entry && entry->analysed) {
-            if (!entry->report.ready()) phoneAppsList::installOutcome(it->second, "incompatible", entry->report.status());
+            if (!entry->report.ready()) phoneAppsList::installOutcome(it->second, "incompatible", i18n::english([&] { return entry->report.status(); }));
             it = askedInstalls_.erase(it);
         } else {
             ++it;
