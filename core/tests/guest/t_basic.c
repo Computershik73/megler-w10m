@@ -3436,7 +3436,7 @@ int t_iterate_phdr_libc(void)
     if (!seen.self_at || seen.self_at < seen.libc_at) return 4;
     /* This library is named by its path in both, the same path, as Android's linker names it (its realpath): Facebook's
        libdexload.so takes the folder of its own file from dladdr, and the bare name it was given had none (0.1.0.826). */
-    if (!info.fname || info.fname[0] != '/' || !strrchr(info.fname, '/') || strcmp(strrchr(info.fname, '/'), "/libt_basic.so") ||
+    if (!info.fname || info.fname[0] != '/' || !strrchr(info.fname, '/') || strncmp(strrchr(info.fname, '/'), "/libt_basic", 11) ||
         !seen.self_name || strcmp(seen.self_name, info.fname))
         return 30;
     ph = (const t_phdr *)seen.libc.phdr;
