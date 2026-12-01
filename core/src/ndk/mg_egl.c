@@ -6349,6 +6349,13 @@ typedef struct dc_gl {
     void (*DrawElementsInstanced)(u32, i32, u32, const void *, i32);
     void (*VertexAttrib4f)(u32, float, float, float, float);
     void (*DrawElements)(u32, i32, u32, const void *);
+    void (*GenRenderbuffers)(i32, u32 *);
+    void (*DeleteRenderbuffers)(i32, const u32 *);
+    void (*BindRenderbuffer)(u32, u32);
+    void (*RenderbufferStorage)(u32, u32, i32, i32);
+    void (*FramebufferRenderbuffer)(u32, u32, u32, u32);
+    void (*CullFace)(u32);
+    void (*FrontFace)(u32);
 } dc_gl;
 
 static const char *const k_dc_names[] = {
@@ -6361,7 +6368,8 @@ static const char *const k_dc_names[] = {
     "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
     "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
     "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog", "glVertexAttribDivisor", "glDrawElementsInstanced",
-    "glVertexAttrib4f", "glDrawElements",
+    "glVertexAttrib4f", "glDrawElements", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer", "glRenderbufferStorage",
+    "glFramebufferRenderbuffer", "glCullFace", "glFrontFace",
 };
 
 /* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
@@ -6901,6 +6909,297 @@ static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), 
 }
 
 /*
+ * A height texture's levels read in a vertex shader (textureLod at LOD 0 to 9): an RGBA8 texture of 512x512, every level
+ * of its own colour, nearest within and between levels, clamped -- as World of Tanks Blitz's landscape reads its heights
+ * (VertexTexture0, unit 0), a patch of a farther LOD at a level past the first. Its ground is not drawn on the HP Elite
+ * x3's ANGLE ("transparent" in a battle, black in the hangar where the clear colour shows) while the probe's draws of
+ * the same arithmetic at LOD 0 are right. "right" where every level reads its own colour; 1 wrong where any does not.
+ */
+static int vtf_lod_check(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const char vs[] = "#version 300 es\nin vec2 p; uniform lowp sampler2D t; uniform highp float lod; out highp vec4 c;\n"
+                             "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char fs[] = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    u8 *level_px = (u8 *)malloc(512 * 512 * 4);
+    u32 tex = 0, target = 0, fbo = 0, buffer = 0, prog, l, n, size;
+    char text[600];
+    size_t used;
+    bool bad = false;
+    if (!level_px) return 0;
+    prog = dc_program(g, vs, fs);
+    if (!prog) {
+        say(user, "gles-vtf-lod: not drawn (the program did not link)");
+        free(level_px);
+        return 1;
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &tex);
+    g->BindTexture(0x0DE1, tex);
+    for (l = 0, size = 512; l < 10; l++, size /= 2) {
+        for (n = 0; n < size * size; n++) {
+            level_px[n * 4] = (u8)(l * 25);
+            level_px[n * 4 + 1] = (u8)(250 - l * 25);
+            level_px[n * 4 + 2] = (u8)(40 + l * 20);
+            level_px[n * 4 + 3] = 255;
+        }
+        g->TexImage2D(0x0DE1, (i32)l, 0x1908, (i32)size, (i32)size, 0, 0x1908, 0x1401, level_px);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->GenBuffers(1, &buffer);
+    g->Viewport(0, 0, 8, 8);
+    g->UseProgram(prog);
+    g->BindTexture(0x0DE1, tex);
+    g->Uniform1i(g->GetUniformLocation(prog, "t"), 0);
+    used = (size_t)snprintf(text, sizeof(text), "levels 0-9 read in the vertex shader:");
+    for (l = 0; l < 10; l++) {
+        u8 px4[4] = { 0, 0, 0, 0 };
+        g->Uniform1f(g->GetUniformLocation(prog, "lod"), (float)l);
+        dc_quad(g, buffer, -1.0f, 1.0f);
+        g->ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px4);
+        {
+            const int want[3] = { (int)(l * 25), (int)(250 - l * 25), (int)(40 + l * 20) };
+            int c;
+            for (c = 0; c < 3; c++)
+                if (px4[c] + 2 < want[c] || px4[c] > want[c] + 2) bad = true;
+        }
+        used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
+    }
+    {
+        char line[700];
+        u32 e = g->GetError();
+        snprintf(line, sizeof(line), "gles-vtf-lod: %s (%s; glGetError 0x%x)", bad || e ? "WRONG" : "right", text, (unsigned)e);
+        say(user, line);
+        if (e) bad = true;
+    }
+    g->UseProgram(0);
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &tex);
+    g->DeleteBuffers(1, &buffer);
+    g->DeleteProgram(prog);
+    free(level_px);
+    return bad ? 1 : 0;
+}
+
+/*
+ * And the landscape drawn with the game's own draw state, from World of Tanks Blitz's battle on the HP Elite x3
+ * (0.1.0.846, trace-draws): its camera (VP_Buffer0, a perspective with depth reversed), into 640x360 with a depth and
+ * stencil buffer cleared to 0, depth test GREATER and written, front faces clockwise and culled, 256 patches of 8x8
+ * quads (384 indices each, 247 in the battle) drawn instanced, their LODs 0 to 3 by distance (the heights read at those
+ * levels). How much of the picture it covers, and again with all its patches at LOD 0, with no culling, with no depth
+ * test: where only the game's state covers nothing, the line names what the driver draws nothing for.
+ */
+static int land_state(const dc_gl *g, void (*say)(void *user, const char *line), void *user, const u32 tex[4], const char *own_vs, const char *own_fs,
+                      const float fp[28])
+{
+    static const float k_vp0[40] = { 1.44983f, -0.344322f, 0.442958f, -0.442958f, 0.748176f, 0.667233f, -0.858371f, 0.858371f, 0, 2.80215f, 0.25882f, -0.25882f,
+                                     133.777f, 7.42451f, -160.394f, 164.394f, 600, 600, 135, 0, 0.888651f, -0.118691f, 0.442958f, 0, 0.458584f, 0.230001f,
+                                     -0.858371f, 0, 0, 0.965925f, 0.25882f, 0, 81.9967f, 2.5593f, -164.394f, 1, -0.239128f, 0.641452f, -0.728943f, 0 };
+    static const float k_vp1[4] = { 50, 50, 0, 0 };
+    static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
+    static const struct { const char *name; bool lods, cull, depth; } k_ways[] = {
+        { "state", true, true, true }, { "state-lod0", false, true, true }, { "state-nocull", true, false, true }, { "state-nodepth", true, true, false },
+    };
+    enum { W = 640, H = 360, GRID = 16 };
+    float verts[9 * 9 * 10], inst[GRID * GRID * 14];
+    u16 idx[8 * 8 * 6];
+    u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4), *px = (u8 *)malloc((size_t)W * H * 4);
+    u32 height = 0, target = 0, depth = 0, fbo = 0, vb = 0, ib = 0, ibuf = 0, prog, level, n, i;
+    int way, wrong = 0, a;
+    double covered[4] = { 0, 0, 0, 0 };
+    char text[500], log[300];
+    if (!hm || !half || !px) {
+        free(hm);
+        free(half);
+        free(px);
+        return 0;
+    }
+    prog = land_game_program(g, own_vs ? own_vs : k_land_game_vs, own_fs ? own_fs : k_land_fs, log, sizeof(log));
+    if (!prog) {
+        snprintf(text, sizeof(text), "gles-landscape-state: not drawn (the program did not link%s%s)", log[0] ? ": " : "", log);
+        say(user, text);
+        free(hm);
+        free(half);
+        free(px);
+        return 1;
+    }
+    /* Heights: gentle hills, every level made from the one above. */
+    for (n = 0; n < 512 * 512; n++) {
+        u32 x = n % 512, y = n / 512, h16 = 8000 + ((x * 23 + y * 17) % 512) * 16 + (((x / 32) ^ (y / 32)) & 7) * 1200;
+        hm[n * 4] = hm[n * 4 + 2] = (u8)(h16 & 255);
+        hm[n * 4 + 1] = hm[n * 4 + 3] = (u8)(h16 >> 8);
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &height);
+    g->BindTexture(0x0DE1, height);
+    for (level = 0, n = 512;; level++, n /= 2) {
+        g->TexImage2D(0x0DE1, (i32)level, 0x1908, (i32)n, (i32)n, 0, 0x1908, 0x1401, hm);
+        if (n == 1) break;
+        land_halve(hm, n, n, half);
+        memcpy(hm, half, (size_t)(n / 2) * (n / 2) * 4);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    /* The target: RGBA8 with a depth and stencil buffer, as the game's. */
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, NULL);
+    g->GenRenderbuffers(1, &depth);
+    g->BindRenderbuffer(0x8D41, depth);
+    g->RenderbufferStorage(0x8D41, 0x88F0, W, H);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->FramebufferRenderbuffer(0x8D40, 0x821A, 0x8D41, depth);
+    /* A patch of 8x8 quads; the patches 16x16 over the grid. */
+    for (n = 0; n < 9 * 9; n++) {
+        float *v = verts + n * 10;
+        memset(v, 0, 10 * sizeof(float));
+        v[0] = (float)(n % 9) / 8.0f;
+        v[1] = (float)(n / 9) / 8.0f;
+    }
+    for (n = 0; n < 8 * 8; n++) {
+        u16 c = (u16)((n / 8) * 9 + n % 8);
+        u16 *q = idx + n * 6;
+        q[0] = c, q[1] = (u16)(c + 1), q[2] = (u16)(c + 10), q[3] = c, q[4] = (u16)(c + 10), q[5] = (u16)(c + 9);
+    }
+    g->GenBuffers(1, &vb);
+    g->BindBuffer(0x8892, vb);
+    g->BufferData(0x8892, (intptr_t)sizeof(verts), verts, 0x88E4);
+    g->GenBuffers(1, &ib);
+    g->BindBuffer(0x8893, ib);
+    g->BufferData(0x8893, (intptr_t)sizeof(idx), idx, 0x88E4);
+    g->BindBuffer(0x8893, 0);
+    g->GenBuffers(1, &ibuf);
+    g->UseProgram(prog);
+    g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), 0);
+    for (a = 0; a < 4; a++) {
+        char name[32];
+        snprintf(name, sizeof(name), "FragmentTexture%d", a);
+        g->ActiveTexture(0x84C1 + (u32)a);
+        g->BindTexture(0x0DE1, tex[a]);
+        g->Uniform1i(g->GetUniformLocation(prog, name), a + 1);
+    }
+    g->ActiveTexture(0x84C0);
+    g->BindTexture(0x0DE1, height);
+    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer0"), 10, k_vp0);
+    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer1"), 1, k_vp1);
+    g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer2"), 2, k_vp2);
+    g->Uniform4fv(g->GetUniformLocation(prog, "FP_Buffer0"), 7, fp);
+    for (way = 0; way < (int)MG_COUNT(k_ways); way++) {
+        double sum[3] = { 0, 0, 0 }, count = 0;
+        u32 e;
+        for (n = 0; n < GRID * GRID; n++) {
+            float *in = inst + n * 14;
+            u32 gx = n % GRID, gy = n / GRID, lod = k_ways[way].lods ? (gx + gy) / 8 : 0;
+            memset(in, 0, 14 * sizeof(float));
+            in[0] = (float)gx / GRID;
+            in[1] = (float)gy / GRID;
+            in[2] = 1.0f / GRID;
+            in[11] = (float)lod;
+            in[13] = 0.5f / (float)(512 >> lod);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+        g->BindFramebuffer(0x8D40, fbo);
+        g->Viewport(0, 0, W, H);
+        g->Disable(0x0BE2);
+        g->DepthMask(1);
+        g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        g->ClearDepthf(0.0f);
+        g->Clear(0x4000 | 0x0100 | 0x0400);
+        if (k_ways[way].depth) {
+            g->Enable(0x0B71);
+            g->DepthFunc(0x0204);
+        } else {
+            g->Disable(0x0B71);
+        }
+        g->FrontFace(0x0900);
+        g->CullFace(0x0404);
+        if (k_ways[way].cull) g->Enable(0x0B44);
+        else g->Disable(0x0B44);
+        g->BindBuffer(0x8892, vb);
+        for (a = 0; a < 3; a++) {
+            static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 0);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        for (a = 3; a < 7; a++) {
+            static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 1);
+        }
+        g->BindBuffer(0x8893, ib);
+        g->DrawElementsInstanced(0x0004, 8 * 8 * 6, 0x1403, NULL, GRID * GRID);
+        for (a = 0; a < 7; a++) {
+            g->VertexAttribDivisor((u32)a, 0);
+            g->DisableVertexAttribArray((u32)a);
+        }
+        g->BindBuffer(0x8893, 0);
+        g->BindBuffer(0x8892, 0);
+        g->Disable(0x0B71);
+        g->Disable(0x0B44);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+        e = g->GetError();
+        for (i = 0; i < (u32)W * H; i++) {
+            const u8 *q = px + i * 4;
+            if (q[0] == 255 && q[1] == 0 && q[2] == 255) continue;
+            sum[0] += q[0], sum[1] += q[1], sum[2] += q[2], count++;
+        }
+        covered[way] = count / ((double)W * H);
+        snprintf(text, sizeof(text), "gles-landscape-%s: covers %.1f%% of the picture, its mean %.0f %.0f %.0f; glGetError 0x%x", k_ways[way].name, covered[way] * 100.0,
+                 count ? sum[0] / count : 0.0, count ? sum[1] / count : 0.0, count ? sum[2] / count : 0.0, (unsigned)e);
+        say(user, text);
+        if (e) wrong++;
+    }
+    /* The game's state is wrong where it covers much less than the same draw with no depth test (which covers what culling keeps). */
+    if (covered[3] > 0.05 && covered[0] < covered[3] * 0.5) wrong++;
+    snprintf(text, sizeof(text), "gles-landscape-state: %s (the game's state covers %.1f%%, with no depth test %.1f%%, no culling %.1f%%, all at LOD 0 %.1f%%)",
+             covered[3] > 0.05 && covered[0] < covered[3] * 0.5 ? "WRONG" : covered[3] <= 0.05 ? "WRONG (nothing drawn even without the depth test)" : "right",
+             covered[0] * 100.0, covered[3] * 100.0, covered[2] * 100.0, covered[1] * 100.0);
+    if (covered[3] <= 0.05) wrong++;
+    say(user, text);
+    g->UseProgram(0);
+    g->DeleteProgram(prog);
+    for (a = 4; a >= 0; a--) {
+        g->ActiveTexture(0x84C0 + (u32)a);
+        g->BindTexture(0x0DE1, 0);
+    }
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteRenderbuffers(1, &depth);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &height);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &ib);
+    g->DeleteBuffers(1, &ibuf);
+    g->ClearDepthf(1.0f);
+    g->DepthFunc(0x0201);
+    g->CullFace(0x0405);
+    g->FrontFace(0x0901);
+    free(hm);
+    free(half);
+    free(px);
+    return wrong;
+}
+
+/*
  * A file of the landscape check's, from probe-draw\ or else the data folder's root, as text (its size in *size); NULL where
  * neither has it -- and where one is there but could not be read, a line says why: the HP Elite x3's Device Portal put
  * probe-draw-vs.glsl and probe-draw-fs.glsl in LocalState with its answer "Update file access failed ... denied"
@@ -7132,6 +7431,8 @@ static int land_check(const dc_gl *g, void (*say)(void *user, const char *line),
         int game = land_game(g, say, user, tex, fbo, px, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp, dir,
                              folder && (own_fs || own_uniforms || vs));
         black += game < 0 ? 1 : game;
+        black += vtf_lod_check(g, say, user);
+        black += land_state(g, say, user, tex, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp);
     }
 done:
     for (u = 4; u >= 0; u--) {
