@@ -144,6 +144,12 @@ struct mg_dvm_dex {
      */
     const struct mg_dvm_jit_cached_dex *volatile jit_cached;
     volatile i32 jit_known;
+    /*
+     * ART's art::DexFile of it, made the first time an app's code reads a cookie that holds it (mg_dvm_artdex.c), and the
+     * file viewed whole for it where the runtime's view leaves its code out; NULL until then.
+     */
+    void *art_dexfile;
+    const u8 *art_whole;
 };
 
 /*
@@ -719,6 +725,18 @@ void mg_dvm_each_linked_locked(void (*fn)(mg_dvm_class *c, void *user), void *us
 void mg_dvm_each_linked_part(u32 from, u32 to, void (*fn)(mg_dvm_class *c, void *user), void *user);
 u32 mg_dvm_class_buckets(void);
 mg_dvm_dex *mg_dvm_dex_at(u32 i);
+
+/*
+ * DexFile's cookie as Android 9's ART makes it (mg_dvm_artdex.c): a long[] of 1 + n, [0] no oat file, [1..n] the DEX files
+ * of runtime indices `dex_index`, each an art::DexFile once an app's code reads the cookie (mg_dvm_cookie_seen, called
+ * where JNI's GetObjectField and Field.get read a field that mg_dvm_cookie_field says is mCookie or mInternalCookie).
+ */
+mg_jobj *mg_dvm_cookie_new(const u32 *dex_index, u32 n);
+void mg_dvm_cookie_fields_known(void);
+bool mg_dvm_cookie_field(const mg_dvm_field *f);
+void mg_dvm_cookie_seen(mg_jobj *dexfile, mg_jobj *cookie);
+/* The runtime's DEX file in a cookie's `slot` (1 for its first), whether the slot holds its index or its art::DexFile. */
+mg_dvm_dex *mg_dvm_cookie_dex(mg_jobj *cookie, i32 slot);
 const char *mg_dvm_defined_name(u32 i, mg_dvm_dex **dex);
 
 /* -------------------------------------------------------- mg_dvm_object.c */
