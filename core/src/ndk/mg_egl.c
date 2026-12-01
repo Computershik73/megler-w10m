@@ -7647,7 +7647,7 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
     static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
     static const struct { const char *name; bool lods, cull, depth, fetch; } k_ways[] = {
         { "state", true, true, true, false }, { "state-lod0", false, true, true, false }, { "state-nocull", true, false, true, false },
-        { "state-nodepth", true, true, false, false }, { "state-fetch", true, true, true, true },
+        { "state-nodepth", true, true, false, false }, { "state-fetch", true, true, true, true }, { "state-nodepth-again", true, true, false, false },
     };
     enum { W = 640, H = 360, GRID = 16 };
     float verts[9 * 9 * 10], inst[GRID * GRID * 14];
@@ -7655,7 +7655,8 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
     u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4), *px = (u8 *)malloc((size_t)W * H * 4);
     u32 height = 0, target = 0, depth = 0, fbo = 0, vb = 0, ib = 0, ibuf = 0, prog, fetch_prog = 0, level, n, i;
     int way, wrong = 0, a;
-    double covered[5] = { 0, 0, 0, 0, 0 };
+    double covered[6] = { 0, 0, 0, 0, 0, 0 };
+    u32 zprog = 0;
     char text[500], log[300];
     if (!hm || !half || !px) {
         free(hm);
@@ -7664,6 +7665,25 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
         return 0;
     }
     prog = land_game_program(g, own_vs ? own_vs : k_land_game_vs, own_fs ? own_fs : k_land_fs, log, sizeof(log));
+    {
+        /*
+         * And the depth each LOD's patches come out at: the built-in vertex shader passing on its patch's LOD and its
+         * gl_Position, and a fragment shader writing the LOD, then the depth -- the vertex shader's z/w taken to [0,1]
+         * ("vs") or gl_FragCoord.z ("frag") -- in two bytes. The patches past LOD 0 fail the battle's depth test (GREATER,
+         * cleared to 0) on the HP Elite x3's Adreno and draw without it (0.1.0.849).
+         */
+        static const char zfs[] = "#version 300 es\nprecision highp float; flat in highp float var_lod; in highp vec4 var_clip; uniform int what;\n"
+                                  "layout(location = 0) out vec4 out_FragColor0;\n"
+                                  "void main() { float z = clamp(what == 0 ? var_clip.z / var_clip.w * 0.5 + 0.5 : gl_FragCoord.z, 0.0, 1.0);\n"
+                                  " float hi = floor(z * 255.0) / 255.0; out_FragColor0 = vec4(var_lod / 4.0, hi, (z - hi) * 255.0, 1.0); }";
+        const char *mark = strstr(k_land_game_vs, "uniform lowp sampler2D VertexTexture0;"), *end = strrchr(k_land_game_vs, '}');
+        char *zvs = mark && end ? mg_sprintf("%.*sflat out highp float var_lod; out highp vec4 var_clip;\n%.*s    var_lod = attr_texcoord6.x; var_clip = gl_Position;\n}\n",
+                                             (int)(mark - k_land_game_vs), k_land_game_vs, (int)(end - mark), mark)
+                                : NULL;
+        char zlog[300];
+        if (zvs) zprog = land_game_program(g, zvs, zfs, zlog, sizeof(zlog));
+        free(zvs);
+    }
     {
         char *fetched = mg_egl_vtf_fetch(own_vs ? own_vs : k_land_game_vs);
         char flog[300];
@@ -7735,9 +7755,9 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
     g->ActiveTexture(0x84C0);
     g->BindTexture(0x0DE1, height);
     {
-        const u32 progs[2] = { prog, fetch_prog };
+        const u32 progs[3] = { prog, fetch_prog, zprog };
         int k;
-        for (k = 0; k < 2; k++) {
+        for (k = 0; k < 3; k++) {
             if (!progs[k]) continue;
             g->UseProgram(progs[k]);
             g->Uniform1i(g->GetUniformLocation(progs[k], "VertexTexture0"), 0);
@@ -7828,6 +7848,80 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
         say(user, text);
         if (e) wrong++;
     }
+    for (way = 0; zprog && way < 2; way++) {
+        double count[4] = { 0, 0, 0, 0 }, sum[4] = { 0, 0, 0, 0 }, lo[4] = { 2, 2, 2, 2 }, hi[4] = { -1, -1, -1, -1 }, zero[4] = { 0, 0, 0, 0 };
+        char line[600];
+        size_t used;
+        int lod;
+        for (n = 0; n < GRID * GRID; n++) {
+            float *in = inst + n * 14;
+            u32 gx = n % GRID, gy = n / GRID, l = (gx + gy) / 8;
+            memset(in, 0, 14 * sizeof(float));
+            in[0] = (float)gx / GRID;
+            in[1] = (float)gy / GRID;
+            in[2] = 1.0f / GRID;
+            in[11] = (float)l;
+            in[13] = 0.5f / (float)(512 >> l);
+        }
+        g->UseProgram(zprog);
+        g->Uniform1i(g->GetUniformLocation(zprog, "what"), way);
+        g->BindBuffer(0x8892, ibuf);
+        g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+        g->BindFramebuffer(0x8D40, fbo);
+        g->Viewport(0, 0, W, H);
+        g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        g->Clear(0x4000 | 0x0100 | 0x0400);
+        g->Disable(0x0B71);
+        g->FrontFace(0x0900);
+        g->CullFace(0x0404);
+        g->Enable(0x0B44);
+        g->BindBuffer(0x8892, vb);
+        for (a = 0; a < 3; a++) {
+            static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 0);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        for (a = 3; a < 7; a++) {
+            static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 1);
+        }
+        g->BindBuffer(0x8893, ib);
+        g->DrawElementsInstanced(0x0004, 8 * 8 * 6, 0x1403, NULL, GRID * GRID);
+        for (a = 0; a < 7; a++) {
+            g->VertexAttribDivisor((u32)a, 0);
+            g->DisableVertexAttribArray((u32)a);
+        }
+        g->BindBuffer(0x8893, 0);
+        g->BindBuffer(0x8892, 0);
+        g->Disable(0x0B44);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+        for (i = 0; i < (u32)W * H; i++) {
+            const u8 *q = px + i * 4;
+            double z;
+            if (q[0] == 255 && q[1] == 0 && q[2] == 255) continue;
+            lod = (q[0] * 4 + 127) / 255;
+            if (lod > 3) lod = 3;
+            z = q[1] / 255.0 + q[2] / 255.0 / 255.0;
+            count[lod]++;
+            sum[lod] += z;
+            if (z < lo[lod]) lo[lod] = z;
+            if (z > hi[lod]) hi[lod] = z;
+            if (q[1] == 0 && q[2] == 0) zero[lod]++;
+        }
+        used = (size_t)snprintf(line, sizeof(line), "gles-landscape-state-depth-%s: no depth test, the depth by LOD:", way ? "frag" : "vs");
+        for (lod = 0; lod < 4; lod++)
+            used += (size_t)snprintf(line + used, sizeof(line) - used, " LOD %d %.1f%% of the picture, depth %.5f to %.5f (mean %.5f), at 0 %.0f;", lod,
+                                     count[lod] * 100.0 / ((double)W * H), count[lod] ? lo[lod] : 0.0, count[lod] ? hi[lod] : 0.0,
+                                     count[lod] ? sum[lod] / count[lod] : 0.0, zero[lod]);
+        snprintf(line + used, sizeof(line) - used, " glGetError 0x%x", (unsigned)g->GetError());
+        say(user, line);
+    }
+    if (zprog) g->DeleteProgram(zprog);
     /*
      * The game's state is wrong where it covers much less than its patches all at LOD 0 do, or than no depth test does (the
      * Adreno, 0.1.0.847: 32.8% against 97.5% at LOD 0, the no-depth-test draw as short as the game's). And the rewrite to
