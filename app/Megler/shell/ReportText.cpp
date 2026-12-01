@@ -94,7 +94,8 @@ const Text table[] = {
     {"status.broken.detail", "Does not start, ends, or cannot be used", "Не запускается, закрывается или пользоваться нельзя"},
 
     {"comment.title", "Comment", "Комментарий"},
-    {"comment.placeholder", "What works, what doesn't (optional)", "Что работает, что нет (необязательно)"},
+    {"comment.placeholder", "What doesn't work (needed for Caveats and Partly Works)",
+     "Что не работает (нужно для «с оговорками» и «частично»)"},
     {"comment.footer", "Up to 1000 characters. Personal data is taken out of it too.",
      "До 1000 символов. Личные данные убираются и из него."},
 
@@ -144,6 +145,8 @@ const Text table[] = {
     {"send.notSetUp.detail", "It was built without the reports' token. Save All Logs and share the ZIP instead.",
      "Она собрана без токена для отчётов. Сохраните все журналы («Save All Logs») и поделитесь ZIP-файлом."},
     {"send.off", "Reports are turned off in Settings.", "Отчёты выключены в настройках."},
+    {"send.sayWhat", "Say in the comment what does not work: the table shows it beside the status.",
+     "Напишите в комментарии, что не работает: таблица покажет это рядом со статусом."},
     {"send.chooseStatus", "Choose how it works first.", "Сначала выберите, как работает."},
     {"send.signing", "Signing the report…", "Подписываю отчёт…"},
     {"send.queuedTitle", "Report Queued", "Отчёт в очереди"},
