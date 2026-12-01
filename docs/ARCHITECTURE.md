@@ -2782,6 +2782,54 @@ Several things above cannot be known from a PC. **Device checks** in the app run
 | `arm-one-instruction`, `plt-rescue` | whether rewritten PLT entries work, and what a rescue costs |
 | `arm-state` | whether ARM-mode libraries can run as they are |
 | `angle`, `d3d-feature-level`, `gles*` | which OpenGL ES the phone gives, and which texture formats |
+| `tpm:`, `tpm-winrt:` | whether the TPM makes a key for the app and attests it without asking the user (below) |
 
 **Self-test** runs the core's tests on the phone itself, with the same guest
 libraries the qemu run uses.
+
+### The TPM's lines
+
+Compatibility reports sent from Megler itself, anonymous, would want each install to sign them with a key that only that
+device's TPM holds, and the TPM's word for that key, so that a verifier can count and ban by device. Whether Windows gives
+an app such a key is what the Probe's `tpm:` lines find out (`host/mg_tpm_probe.c`, called by `megler_probe`), asking
+nobody and showing nothing, each step with the code Windows answered and how long it took:
+
+1. TPM Base Services (`tbs.dll`): `Tbsi_GetDeviceInfo`'s version and interface (firmware in TrustZone, a chip, an
+   emulator), and through a TBS context `TPM2_GetCapability`'s maker, vendor string, firmware and specification revision.
+2. The Platform Crypto Provider (`ncrypt.dll`, `MS_PLATFORM_CRYPTO_PROVIDER`): its platform type; the RSA and ECC
+   endorsement keys' kind and size (never the keys); their certificates (`PCP_EKCERT`, `PCP_ECC_EKCERT`, the NV ones),
+   each one's issuer, subject and where its issuer's certificate is said to be (scheme and host only), and the chain
+   Windows builds for it with nothing fetched (`CERT_CHAIN_DISABLE_AIA`, no root update): complete to a self-signed root,
+   or not; Windows' `TrustedTpm_RootCA` and `TrustedTpm_IntermediateCA` stores are used where they were installed.
+3. An attestation identity key (RSA 2048, `NCRYPT_PCP_IDENTITY_KEY`), its identity binding, and a credential for it made
+   on the device with an endorsement key's public half -- `TPM2_MakeCredential`'s steps, RSA-OAEP or ECDH, KDFa, AES-CFB,
+   the HMAC -- given to the TPM to open (`PCP_TPM12_IDACTIVATION`). The secret coming back ties the AIK to that
+   endorsement key, as a verifier's own challenge would. Windows 11 on an AMD firmware TPM opened neither key's
+   credential (0x80280084), as go-attestation found on some STM and Nuvoton chips (its issue 479).
+4. A key of the app's, RSA 2048 and then P-256, a digest signed with it, and its claim by the AIK (`NCryptCreateClaim`,
+   `NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT`, with a nonce): a key attestation statement 'KAST' (a binding, the key's 'KADS'
+   attestation -- `TPM2_Certify`'s statement, its signature, the key's blob -- and an opaque blob), and who signed its
+   statements, told apart by qualified names under the storage root key 0x81000001 that TBS reads: on the PC a key the
+   claim carries in its binding, not the AIK given.
+5. Windows' own AIK (the machine key "Windows AIK", whose certificate Microsoft issues), if the app may open it.
+6. Every key made deleted and looked for again; the last line counts them ("3 keys made, 3 deleted and gone"). Keys a
+   probe that did not end left are deleted first; where Windows' own folder for keys is closed to the app (a file's
+   error), the keys go to `LocalState\tpm-probe` (`PCP_ALTERNATE_KEY_STORAGE_LOCATION`).
+
+Of a certificate of the device's own only its issuer and its subject are written, with any run of 12 hex digits or of 16
+base64 characters left out; no serial number, public key, thumbprint or id. Nothing is sent anywhere.
+
+Then the shell's `tpm-winrt:` lines (`shell/TpmHello.cpp`): where the system's id for the publisher comes from
+(`SystemIdentification`: the TPM, UEFI, the registry; never the id), whether Windows Hello is set up
+(`UserConsentVerifier`) and whether `KeyCredentialManager` keeps keys. A Windows Hello key is the one key Windows itself
+attests for an app, through its broker (`KeyCredential.GetAttestationAsync`: the attestation, and a certificate chain
+up to Microsoft's AIK root where Windows' AIK certificate has been issued), but making one shows Windows Hello's
+dialog: the Probe does not, and says so. The flag `probe-tpm-hello` (`LocalState\flags`) makes one
+(`RequestCreateAsync`, the dialog on the UI thread, five minutes at the most), writes the attestation's status, kind
+and size and its chain's issuer and subject names and whether it reaches a self-signed root, and deletes the key
+(`KeyCredentialManager.DeleteAsync`), for the owner to try by hand.
+
+On the PC, in an app container with Megler's capabilities (`host/mg_tpm_probe.c` in a program of its own), TBS still
+answered and RSA and P-256 keys were made, used and deleted in the TPM, but the endorsement certificates were refused
+(0x80090010), the AIK and every claim blocked by TBS (`TPM_E_COMMAND_BLOCKED`, 0x80280400) and Windows' AIK not
+permitted. A phone's lines are still to be read.

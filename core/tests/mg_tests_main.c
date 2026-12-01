@@ -2385,14 +2385,19 @@ int main(int argc, char **argv)
     }
     {
         const char *fixtures = NULL, *apk = NULL;
-        int trace = 0, i;
+        int trace = 0, i, again = 0;
         for (i = 3; i + 1 < argc; i += 2) {
             if (!strcmp(argv[i], "--dvm")) fixtures = argv[i + 1];
             else if (!strcmp(argv[i], "--dvm-apk")) apk = argv[i + 1];
             else if (!strcmp(argv[i], "--dvm-trace")) trace = atoi(argv[i + 1]);
-            else if (!strcmp(argv[i], "--dvm-android")) mg_tests_set_dvm_android(argv[i + 1]);
+            else if (!strcmp(argv[i], "--dvm-android")) {
+                mg_tests_set_dvm_android(argv[i + 1]);
+                again = 1;
+            }
         }
         mg_tests_set_dvm(fixtures, apk, trace);
+        /* (The TPM's step once: not again in the run on Android's libcore, which is about the runtime.) */
+        mg_tests_set_tpm(!again);
     }
     {
         /* The app's data lives under the scratch directory, as it lives under LocalState on the phone. */

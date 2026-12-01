@@ -11342,6 +11342,62 @@ void mg_tests_set_dvm(const char *fixtures, const char *apk, int trace)
     g_dvm_trace = trace;
 }
 
+/*
+ * The Probe's TPM step (host/mg_tpm_probe.c) on this machine, as megler_probe runs it: on Windows it says what TPM Base
+ * Services and the Platform Crypto Provider answer, makes its keys and deletes them, and its last line says every key it
+ * made is gone -- a probe that left a key in the TPM's store of a phone would leave it there for good; elsewhere one line
+ * says it is Windows' alone. No line carries a run of 64 hex digits or more: no key, hash or id is written. On a PC with
+ * a TPM it takes some seconds; the test program asks for it (mg_tests_set_tpm), the phone's Self-test leaves the TPM to
+ * the Probe.
+ */
+static int g_tpm_wanted;
+
+void mg_tests_set_tpm(int on) { g_tpm_wanted = on; }
+
+typedef struct tpm_seen {
+    int lines, long_hex, done, made, gone, left, windows_alone;
+} tpm_seen;
+
+static MG_HOSTCB void tpm_line_seen(const char *text, void *user)
+{
+    tpm_seen *t = (tpm_seen *)user;
+    const char *p, *at;
+    int run = 0;
+    t->lines++;
+    say("  %s", text);
+    for (p = text; *p; p++) {
+        run = ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) ? run + 1 : 0;
+        if (run == 64) t->long_hex++;
+    }
+    if (!strcmp(text, "tpm: the TPM's probe is Windows' alone")) t->windows_alone = 1;
+    if (!strncmp(text, "tpm: done in ", 13) && (at = strstr(text, " ms: ")) != NULL) {
+        t->done = 1;
+        t->made = atoi(at + 5);
+        at = strstr(at, " made, ");
+        t->gone = at ? atoi(at + 7) : -1;
+        t->left = strstr(text, "LEFT BEHIND") != NULL;
+    }
+}
+
+static void test_tpm_probe(const char *scratch)
+{
+    tpm_seen seen;
+    if (!g_tpm_wanted) return;
+    say("the Probe's TPM step: what Windows says of the TPM, keys made, attested and deleted, nobody asked");
+    memset(&seen, 0, sizeof(seen));
+    mg_host_tpm_probe(scratch, tpm_line_seen, &seen);
+#if MG_HOST_WINDOWS
+    CHECK(seen.lines >= 3);
+    CHECK(seen.done);
+    CHECK_INT(seen.gone, seen.made);
+    CHECK(!seen.left);
+#else
+    CHECK_INT(seen.lines, 1);
+    CHECK(seen.windows_alone);
+#endif
+    CHECK_INT(seen.long_hex, 0);
+}
+
 /* A path beside a folder: its last part replaced (not ".." on the end, which not every way of opening a file here resolves). */
 static char *beside_folder(const char *dir, const char *name)
 {
@@ -12346,6 +12402,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #if defined(MG_DL_TESTS)
     test_dl_open_why();
 #endif
+    test_tpm_probe(scratch);
     g_failed += mg_storage_tests_run(scratch, g_sink, g_sink_user, &g_checks);
     g_failed += mg_net_tests_run(g_sink, g_sink_user, &g_checks);
     g_failed += mg_adbd_tests_run(scratch, g_sink, g_sink_user, &g_checks);

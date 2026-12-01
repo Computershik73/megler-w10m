@@ -283,6 +283,13 @@ static void probe_memory(void)
 
 #endif /* MG_HOST_ARM32 */
 
+/* A line of the TPM's probe (host/mg_tpm_probe.c), which says "tpm: ..." itself. */
+static MG_HOSTCB void probe_tpm_line(const char *text, void *user)
+{
+    (void)user;
+    line("%s", text);
+}
+
 void megler_probe(megler_line_fn out, void *user)
 {
     g_out = out;
@@ -301,6 +308,8 @@ void megler_probe(megler_line_fn out, void *user)
     }
 #endif
     mg_egl_probe(line);
+    /* Whether the TPM makes and attests a key for the app: a key made, attested and deleted, nobody asked. */
+    mg_host_tpm_probe(megler_data_dir()[0] ? megler_data_dir() : NULL, probe_tpm_line, NULL);
 #if MG_HOST_ARM32
     if (mg_core_can_run()) probe_arm_fault();
 #endif

@@ -52,6 +52,9 @@
 //   - an app's own package that ends to be started again where Windows restarts no package (shell/Relaunch.h): the file its
 //     process holds while it ends, unshared, and Megler's wait for its end -- not over while the file is held, over at once
 //     when it is let go of (as at the process's end), the file removed then -- and names that are no package's refused.
+//   - the Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp) without its flag: what it says of the system's
+//     id and of Windows Hello's keys, and that it makes no key and shows no dialog; and a device's own certificate names
+//     with their long runs of hex or base64 taken out.
 //
 // A Lumia 630's Megler 0.1.0.671 was ended at every start while it made those copies on its UI thread before its window
 // was shown (library/Library.cpp); what is tested here is the way they are made since.
@@ -80,6 +83,7 @@
 #include "shell/ShellLog.h"
 #include "shell/Startup.h"
 #include "shell/Strings.h"
+#include "shell/TpmHello.h"
 
 #include "megler.h"
 
@@ -1761,6 +1765,38 @@ void testAfterUpdate() {
  * app again. Viber restarted its process at every start (0.1.0.758), on a Windows 10 Mobile whose API has no
  * RequestRestartAsync.
  */
+/// The Probe's TPM step, its Windows Runtime half (shell/TpmHello.h), as the Probe runs it without the flag probe-tpm-hello:
+/// every line is a "tpm-winrt:" one, the system id's source is asked (the id never written), and no Windows Hello key is
+/// made -- the dialog is never shown, the step says it did not ask. And the names of a device's own certificates lose what
+/// could tell one device from another.
+void testTpmHello() {
+    printf("the Probe's TPM step through the Windows Runtime, without its flag\n");
+    std::vector<std::string> lines;
+    tpmHello::probe(
+        [&lines](const std::string& line) {
+            lines.push_back(line);
+            printf("    %s\n", line.c_str());
+        },
+        false);
+    bool prefixed = !lines.empty(), asked = false, made = false, notAsked = false, noKeys = false;
+    for (const std::string& line : lines) {
+        prefixed = prefixed && line.rfind("tpm-winrt: ", 0) == 0;
+        asked = asked || line.find("SystemIdentification.GetSystemIdForPublisher") != std::string::npos;
+        made = made || line.find("RequestCreateAsync (") != std::string::npos || line.find("the flag probe-tpm-hello:") != std::string::npos;
+        notAsked = notAsked || line.find("not asked; the flag probe-tpm-hello asks") != std::string::npos;
+        noKeys = noKeys || line.find("NO keys of Windows Hello's") != std::string::npos || line.find("tpm-winrt: KeyCredentialManager: 0x") == 0;
+    }
+    check(prefixed, "every line of the step is a tpm-winrt: line");
+    check(asked, "the system id's source is asked");
+    check(!made, "no Windows Hello key is made without the flag: no dialog");
+    check(notAsked || noKeys, "the step says it did not ask for a Windows Hello key (or that there are none to ask for)");
+    const std::string keyId = tpmHello::scrubbed("CN=EUS-NTC-KEYID-1A2B3C4D5E6F7A8B9C0D1E2F, serialNumber=Zm9vYmFyYmF6MTIzNDU2Nzg5MA==");
+    check(keyId == "CN=EUS-NTC-KEYID-<id left out>, serialNumber=<id left out>", "a long hex run and a base64 run left out: " + keyId);
+    check(tpmHello::scrubbed("CN=Nuvoton TPM Root CA 2010, O=Nuvoton Technology Corporation, C=TW") ==
+              "CN=Nuvoton TPM Root CA 2010, O=Nuvoton Technology Corporation, C=TW",
+          "a maker's name left as it is");
+}
+
 void testRelaunch(const std::wstring& root) {
     const std::wstring shared = root + L"\\relaunch-shared";
     files::makeDirectories(shared);
@@ -1892,6 +1928,7 @@ int wmain(int argc, wchar_t** argv) {
     testAfterUpdate();
     testNetwork();
     testRelaunch(root);
+    testTpmHello();
     shellLog::flush();
     printf("shell: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;
