@@ -514,6 +514,8 @@ static void test_dl_open_why(void)
  * descriptor's link so, and had EINVAL (issue #36).
  */
 static u32 guest_stat_mode(const void *st);
+static u32 guest_stat_uid(const void *st);
+static u32 guest_stat_gid(const void *st);
 
 static void test_fd_links(const char *scratch)
 {
@@ -579,6 +581,116 @@ static void test_fd_links(const char *scratch)
         close_(ends[1]);
     }
     free(dir);
+}
+
+/*
+ * stat/access/open/unlink/mkdir report and enforce the real Android owner and writability of a path, not one owner for
+ * everything. The read-only system image (/system) is root:root and a write there is EROFS; the installed package under
+ * /data/app is system:system, world-readable and read-only to the app (an Android app cannot write its own base.apk), a
+ * write EACCES; the app's own data under /data/data is the app's uid and writable. What stat says a role is, open and
+ * access and unlink and mkdir back up (fs_owner_of / fs_write_denied in bionic/mg_libc_io.c). Expected values from AOSP:
+ * android_filesystem_config.h (AID_ROOT 0, AID_SYSTEM 1000, AID_SDCARD_RW 1015, the app 10000 + appid), init mounting the
+ * system partitions read-only, and installd/PackageManagerService leaving /data/app system:system 0644 and /data/data the
+ * app's.
+ */
+static void test_fs_ownership(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, ...);
+    typedef int (*close_fn)(int);
+    typedef int (*stat_fn)(const char *, void *);
+    typedef int (*access_fn)(const char *, int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*mkdir_fn)(const char *, unsigned);
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    stat_fn stat_ = (stat_fn)mg_bionic_find("stat64");
+    access_fn access_ = (access_fn)mg_bionic_find("access");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    mkdir_fn mkdir_ = (mkdir_fn)mg_bionic_find("mkdir");
+    char *sysd = mg_sprintf("%s/fsmodel-sys", scratch);
+    char *apkd = mg_sprintf("%s/fsmodel-apk", scratch);
+    char *datad = mg_sprintf("%s/fsmodel-data", scratch);
+    char *f;
+    u32 st[64];
+    int fd;
+    /* The guest paths each host dir stands for; fs_owner_of decides by the guest path, whatever the mount is. The sdcard
+       role (the app's uid, the sdcard_rw group, writable) is left to the model and the docs: a mount under
+       /storage/emulated/0 would persist (there is no unmount) and change the shared-storage listing counts the storage
+       tests check. The system image, the APK and the app's own data -- the owners this change corrects and enforces -- are
+       on mounts no other test lists, so they are exercised here in full. */
+    const char *sys_file = "/system/megler-fsmodel/ro.txt";
+    const char *apk_file = "/data/app/megler.fsmodel.test-1/base.apk";
+    const char *own_file = "/data/data/megler.fsmodel.test/own.txt";
+    const int O_RD = 0, O_WR = 1, O_CREAT_ = 0x40;
+    const int R_OK_ = 4, W_OK_ = 2;
+    const int EROFS_ = 30, EACCES_ = 13;
+    say("stat, access, open, unlink and mkdir report and enforce the real Android owner and writability of each path");
+    CHECK(open_ && close_ && stat_ && access_ && unlink_ && mkdir_);
+    if (!open_ || !close_ || !stat_ || !access_ || !unlink_ || !mkdir_) goto done;
+    CHECK(mg_path_mkdirs(sysd) && mg_path_mkdirs(apkd) && mg_path_mkdirs(datad));
+    mg_fs_mount("/system/megler-fsmodel", sysd);
+    mg_fs_mount("/data/app/megler.fsmodel.test-1", apkd);
+    mg_fs_mount("/data/data/megler.fsmodel.test", datad);
+    f = mg_sprintf("%s/ro.txt", sysd);
+    CHECK(mg_file_write_all(f, "s", 1));
+    free(f);
+    f = mg_sprintf("%s/base.apk", apkd);
+    CHECK(mg_file_write_all(f, "a", 1));
+    free(f);
+    f = mg_sprintf("%s/own.txt", datad);
+    CHECK(mg_file_write_all(f, "d", 1));
+    free(f);
+
+    /* The system image: root:root, world-readable, read-only (init mounts the partitions ro; a write is EROFS). */
+    memset(st, 0, sizeof(st));
+    CHECK(stat_(sys_file, st) == 0 && guest_stat_uid(st) == 0 && guest_stat_gid(st) == 0 && (guest_stat_mode(st) & 07777u) == 0644u);
+    fd = open_(sys_file, O_RD, 0);
+    CHECK(fd >= 0);                                                   /* world-readable: the app may read it */
+    if (fd >= 0) close_(fd);
+    *mg_errno_ptr() = 0;
+    CHECK(open_(sys_file, O_WR, 0) == -1 && *mg_errno_ptr() == EROFS_);
+    *mg_errno_ptr() = 0;
+    CHECK(open_("/system/megler-fsmodel/made.txt", O_WR | O_CREAT_, 0600) == -1 && *mg_errno_ptr() == EROFS_);
+    CHECK(access_(sys_file, R_OK_) == 0);
+    *mg_errno_ptr() = 0;
+    CHECK(access_(sys_file, W_OK_) == -1 && *mg_errno_ptr() == EROFS_);
+    *mg_errno_ptr() = 0;
+    CHECK(unlink_(sys_file) == -1 && *mg_errno_ptr() == EROFS_);
+    *mg_errno_ptr() = 0;
+    CHECK(mkdir_("/system/megler-fsmodel/sub", 0755) == -1 && *mg_errno_ptr() == EROFS_);
+
+    /* The installed APK: system:system, world-readable, read-only to the app (an app cannot write its own APK: EACCES). */
+    memset(st, 0, sizeof(st));
+    CHECK(stat_(apk_file, st) == 0 && guest_stat_uid(st) == 1000 && guest_stat_gid(st) == 1000 && (guest_stat_mode(st) & 07777u) == 0644u);
+    fd = open_(apk_file, O_RD, 0);
+    CHECK(fd >= 0);                                                   /* the app reads its base.apk constantly */
+    if (fd >= 0) close_(fd);
+    *mg_errno_ptr() = 0;
+    CHECK(open_(apk_file, O_WR, 0) == -1 && *mg_errno_ptr() == EACCES_);
+    *mg_errno_ptr() = 0;
+    CHECK(open_("/data/app/megler.fsmodel.test-1/x.apk", O_WR | O_CREAT_, 0600) == -1 && *mg_errno_ptr() == EACCES_);
+    CHECK(access_(apk_file, R_OK_) == 0);
+    *mg_errno_ptr() = 0;
+    CHECK(access_(apk_file, W_OK_) == -1 && *mg_errno_ptr() == EACCES_);
+    *mg_errno_ptr() = 0;
+    CHECK(unlink_(apk_file) == -1 && *mg_errno_ptr() == EACCES_);
+
+    /* The app's own data: the app's uid, writable -- read, write, create, access(W_OK) and unlink all work. */
+    memset(st, 0, sizeof(st));
+    CHECK(stat_(own_file, st) == 0 && guest_stat_uid(st) == 10100 && guest_stat_gid(st) == 10100 && (guest_stat_mode(st) & 0200u));
+    fd = open_(own_file, O_WR, 0);
+    CHECK(fd >= 0);
+    if (fd >= 0) close_(fd);
+    fd = open_("/data/data/megler.fsmodel.test/made.txt", O_WR | O_CREAT_, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) close_(fd);
+    CHECK(access_(own_file, R_OK_) == 0 && access_(own_file, W_OK_) == 0);
+    CHECK(mkdir_("/data/data/megler.fsmodel.test/sub", 0700) == 0);
+    CHECK(unlink_("/data/data/megler.fsmodel.test/made.txt") == 0);
+done:
+    free(sysd);
+    free(apkd);
+    free(datad);
 }
 
 /* Mesa's shader cache (LV's kind, a file a key in folders named by its first byte) is emptied once over its limit. */
@@ -5760,6 +5872,20 @@ static u32 guest_stat_mode(const void *st)
     u32 mode;
     memcpy(&mode, (const u8 *)st + (MG_ARCH_X86_64 ? 24 : 16), 4);
     return mode;
+}
+
+/* st_uid and st_gid where each ABI's struct stat64 puts them (the layout in bionic/mg_libc_io.c): after st_mode. */
+static u32 guest_stat_uid(const void *st)
+{
+    u32 uid;
+    memcpy(&uid, (const u8 *)st + (MG_ARCH_X86_64 ? 28 : 24), 4);
+    return uid;
+}
+static u32 guest_stat_gid(const void *st)
+{
+    u32 gid;
+    memcpy(&gid, (const u8 *)st + (MG_ARCH_X86_64 ? 32 : 28), 4);
+    return gid;
 }
 
 /* search.h's callbacks for test_libc_odds: ints compared, a walk's order noted, the keys handed back counted. */
@@ -12438,6 +12564,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_mesa_cache_bound(scratch);
     test_gpu_names();
     test_fd_links(scratch);
+    test_fs_ownership(scratch);
 #if defined(MG_DL_TESTS)
     test_dl_open_why();
 #endif

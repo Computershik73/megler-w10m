@@ -2323,6 +2323,43 @@ there is left as it is), so `File.setLastModified` changes the time. `test_file_
 and `test_file_exec_bits` (`mg_storage_tests.c`), and the data app's steps
 `file-read-only` and `file-execute` through `java.io.File`.
 
+### The Android filesystem's owners and permissions
+
+On a real Android device the owner and the writability of a file depend on
+where it is, not on which app looks at it. The core once gave every path one
+owner (uid 10100) and let the app write anything it could reach, its own
+installed APK and `/system` included; that is wrong emulation, and it is now a
+path/role-aware model (`fs_owner_of` and `fs_write_denied` in
+`bionic/mg_libc_io.c`), applied the same way to every app. The owner the app
+runs as is `u0_a100`, uid 10100, as `getuid()` and the rest report it
+(`bionic/mg_libc_misc.c`). What `stat`, `lstat`, `fstat`, `statx`, `access` and
+`faccessat` report, the core enforces: a path reported read-only is refused the
+app's writes with the same errno the kernel would give.
+
+| Where (the guest path) | Owner | Mode | A write by the app | AOSP source |
+|---|---|---|---|---|
+| `/system`, `/system_ext`, `/vendor`, `/product`, `/apex`, `/odm`, `/oem`, `/vendor_dlkm`, `/system_dlkm` | `root:root` (0:0) | dir 0755, file 0644 (0755 with an execute bit), world-readable | `EROFS` | the read-only system image: init mounts these partitions `ro` from the device fstab (`system/core/rootdir`, `system/core/fs_mgr`); ids in `android_filesystem_config.h` (`AID_ROOT` 0) |
+| `/data/app/<pkg>-*/` — `base.apk`, `split_*.apk`, `lib/<abi>/*.so`, `oat` | `system:system` (1000:1000) | dir 0755, `base.apk` 0644, libraries 0755, world-readable | `EACCES` | the installed package, left owned `system:system` and world-readable by `PackageManagerService` + `installd` (`frameworks/base`, `frameworks/native/cmds/installd`); `AID_SYSTEM` 1000. The app is not the owner and `/data` is read-write, so the refusal is `EACCES`, not `EROFS` — an Android app cannot write its own APK |
+| `/data/data/<pkg>`, `/data/user/0/<pkg>`, `/data/user_de/0/<pkg>`, and `/data/local/tmp`, `/tmp` | the app (10100:10100) | the host file's own writability (`mg_path_set_writable`) and execute bit (`exec_bit`); dir 0771, file 0660/0440 | allowed | the app's own data, created by `installd` owned `appuid:appuid` (`frameworks/native/cmds/installd`, `create_app_data`); the app owns and writes it |
+| `/storage/emulated/0` (and its other names) | the app (10100), group `sdcard_rw` (1015) | writable; dir 0771, file 0660/0440 | allowed | the emulated external storage (sdcardfs on Android 9, `fs/sdcardfs`); the app holds `WRITE_EXTERNAL_STORAGE` on API 28. `AID_SDCARD_RW` 1015. A deliberate simplification of sdcardfs's gid derivation — the app owns the files it makes here either way |
+| `/proc/self/*` (and the app's own pid, rewritten to `/proc/self`) | the app | as the virtual file is | — | `/proc/<pid>` is the process's own |
+| other `/proc`, `/sys`, `/dev`, and the structural roots `/`, `/data`, `/storage`, `/mnt` | `root:root` | as the node/dir is | — | these are root's on Android |
+
+Other packages' data under `/data/data` and `/data/user` is not mounted at all
+and so is unreachable (`ENOENT`), as the app isolation already gives — no such
+path reads as owned by this app's uid. The enforcement is in the guest syscall
+layer only (`g_open` for create/truncate/write, `unlink`/`rmdir`/`mkdir`,
+`rename` on either name, `chmod`, `utimensat`, and `access`/`faccessat` with
+`W_OK`); the core's own opens that load the APK, a library or a log go through
+the host layer (`mg_file_*`, `mg_path_*`) and are not the app, so placing an
+app's libraries and staging its splits still work. Reads are never restricted —
+the system image and the APK are world-readable, as the app reads its `base.apk`
+and `.so`s constantly. The debug flag `files-writable-apk` (off by default)
+lifts the refusal on `/data/app` only, to trace an app that wrongly relies on
+writing its own files; the default is Android-truthful. `test_fs_ownership`
+(`core/tests/mg_tests.c`) checks each owner and mode against the AOSP value and
+that `access(W_OK)`, `open`, `unlink` and `mkdir` agree with what `stat` reports.
+
 A rename is Linux's where Windows' would refuse it (`mg_host_win32.c`). Over a
 file that is open or mapped, the file in the way is put aside and removed
 when its last handle goes, and whoever had it keeps it (Google Play

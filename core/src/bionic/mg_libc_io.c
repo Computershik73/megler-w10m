@@ -721,6 +721,87 @@ static bool in_fixed_file(const char *g)
     return m && m->read_only && !m->link;
 }
 
+/* --------------------------------------------- the Android filesystem's owners
+ *
+ * On a real Android device the owner and the writability of a file depend on where it is, not on which app looks at it.
+ * Megler ran each app as one owner (10100) for every path and let the app write anything it could reach, including the
+ * installed APK and /system; that is wrong emulation. The model below gives each resolved guest path the owner and mode
+ * AOSP actually sets, and the writes the model calls read-only are refused to the app as Linux refuses them. The app's
+ * identity is u0_a100, uid 10100, as getuid() and the rest already report it (bionic/mg_libc_misc.c).
+ *
+ * The owners (system/core/include/private/android_filesystem_config.h):
+ *  - AID_ROOT 0, AID_SYSTEM 1000, AID_SDCARD_RW 1015, the app 10000 + appid (AID_APP_START 10000).
+ * Where each kind of path lives and who owns it:
+ *  - /system, /system_ext, /vendor, /product, /apex, /odm, /oem, /vendor_dlkm, /system_dlkm: the read-only system image,
+ *    root:root, mounted read-only by init from the device fstab (system/core/rootdir, the partitions are `ro`); dirs 0755,
+ *    files 0644 (executables and .so 0755). A write is refused EROFS, as on a read-only filesystem.
+ *  - /data/app/<pkg>-N/ (base.apk, split_<name>.apk, lib/<abi>/, oat): the installed package, left by PackageManagerService
+ *    and installd owned system:system, world-readable, read-only to the app (frameworks/base PackageManagerService +
+ *    frameworks/native/cmds/installd): dir 0755, base.apk 0644, libraries 0755. The app is not the owner and the data
+ *    filesystem is read-write, so a write is refused EACCES, not EROFS -- an Android app cannot write its own APK.
+ *  - /data/data/<pkg>, /data/user/0/<pkg>, /data/user_de/0/<pkg>: the app's own data, created by installd owned
+ *    appuid:appuid (frameworks/native/cmds/installd, create_app_data); the app owns and may write it. /data/local/tmp and
+ *    /tmp (the app's scratch here) are the app's too.
+ *  - /storage/emulated/0 (the emulated external storage, sdcardfs on Android 9: fs/sdcardfs): presented to the owning app
+ *    with the app's uid and the sdcard_rw group, writable (the app holds WRITE_EXTERNAL_STORAGE on API 28). This is a
+ *    deliberate simplification of sdcardfs's gid derivation; the app owns the files it makes here either way.
+ *  - /proc/self/* (and the app's own pid, which normalize() rewrites to /proc/self): owned by the app, as /proc/<pid> is
+ *    the process's. Other /proc, /sys, /dev entries and the structural root directories (/, /data, /storage, /mnt): root.
+ * Other packages' data under /data/data or /data/user is not mounted at all and so is unreachable (ENOENT), as on Android.
+ */
+#define AID_ROOT 0u
+#define AID_SYSTEM 1000u
+#define AID_SDCARD_RW 1015u
+#define AID_APP 10100u                     /* this app, u0_a100: getuid(), getgrgid and the rest say it (mg_libc_misc.c) */
+
+typedef enum {
+    FS_OWN_APP = 0,                        /* the app's own files: uid/gid the app, writable where the host file is */
+    FS_OWN_SYSTEM,                         /* the read-only system image: root:root, read-only (EROFS on a write) */
+    FS_OWN_APK,                            /* the installed package under /data/app: system:system, read-only (EACCES) */
+    FS_OWN_SDCARD,                         /* emulated external storage: the app's uid, sdcard_rw group, writable */
+    FS_OWN_ROOT                            /* /proc, /sys, /dev and the structural root directories: root:root */
+} fs_own;
+
+/* Whether `g` is `base` or lies below it: `base` has no trailing slash, and the match ends on a whole component. */
+static bool fs_under(const char *g, const char *base)
+{
+    size_t n = strlen(base);
+    return !strncmp(g, base, n) && (g[n] == 0 || g[n] == '/');
+}
+
+/* Which Android owner a normalized guest path has. The longest, most specific role wins, so /data/app and the app's own
+   /proc/self are decided before the broad /data and /proc fall-throughs. */
+static fs_own fs_owner_of(const char *g)
+{
+    if (!g || g[0] != '/') return FS_OWN_APP;                       /* a pipe, an ashmem region and the like: the app's */
+    if (fs_under(g, EXTERNAL)) return FS_OWN_SDCARD;
+    if (fs_under(g, "/data/app")) return FS_OWN_APK;
+    if (fs_under(g, "/system") || fs_under(g, "/system_ext") || fs_under(g, "/vendor") || fs_under(g, "/product") ||
+        fs_under(g, "/apex") || fs_under(g, "/odm") || fs_under(g, "/oem") || fs_under(g, "/vendor_dlkm") || fs_under(g, "/system_dlkm"))
+        return FS_OWN_SYSTEM;
+    if (fs_under(g, "/proc/self")) return FS_OWN_APP;
+    if (fs_under(g, "/proc") || fs_under(g, "/sys") || fs_under(g, "/dev") || fs_under(g, "/acct") || fs_under(g, "/config") ||
+        fs_under(g, "/sbin") || fs_under(g, "/storage") || fs_under(g, "/mnt") || fs_under(g, "/cache") || !strcmp(g, "/") || !strcmp(g, "/data"))
+        return FS_OWN_ROOT;
+    return FS_OWN_APP;                                              /* /data/data/<pkg>, /data/user/0/<pkg>, /data/local/tmp, /tmp */
+}
+
+/*
+ * The errno with which the app's attempt to write (create, truncate, unlink, rename, chmod, set times at) the path `g` is
+ * refused by its real Android ownership, or 0 when ownership does not stand in the way (the host file's own mode then
+ * decides, as before). The system image is a read-only filesystem (EROFS); the installed package is the system's on a
+ * read-write filesystem, which the app does not own (EACCES). The debug flag files-writable-apk lifts only the APK, for
+ * tracing an app that wrongly relies on writing its own files; the default is Android-truthful.
+ */
+static int fs_write_denied(const char *g)
+{
+    switch (fs_owner_of(g)) {
+    case FS_OWN_SYSTEM: return GE_ROFS;
+    case FS_OWN_APK: return mg_flag("files-writable-apk") ? 0 : GE_ACCES;
+    default: return 0;
+    }
+}
+
 char *mg_fs_host_path(const char *guest_path)
 {
     char *g = normalize(guest_path), *h = host_of_normal(g);
@@ -2383,6 +2464,15 @@ static int g_open(const char *path, int flags, int mode)
         }
         /* Nor is a file of the host's own, which Android has on a file system mounted read-only (/system). */
         if (!why && !fifo && !is_dir && (acc || (flags & G_O_TRUNC)) && in_fixed_file(g)) why = GE_ROFS;
+        /*
+         * Nor is the system image or the installed APK, by its real Android owner: the app owns neither, and cannot write,
+         * create or truncate there (fs_write_denied, "the Android filesystem's owners" above). EROFS for /system, EACCES
+         * for the APK -- an Android app cannot write its own base.apk. Reads are left alone (both are world-readable).
+         */
+        if (!why && !fifo && !is_dir && (acc || (flags & (G_O_CREAT | G_O_TRUNC)))) {
+            int denied = fs_write_denied(g);
+            if (denied) why = denied;
+        }
         if (!why && !fifo && !is_dir) {
             if (acc == 0) hf = MG_O_READ;
             else if (acc == 1) hf = MG_O_WRITE;
@@ -3490,18 +3580,45 @@ static void file_renamed(const char *a, const char *b, const char *ga, const cha
         mg_warn("files: the database %s was replaced by a rename of %s while %d descriptor(s) of it are open", gb, ga, replaced);
 }
 
-static void fill_stat(g_stat *out, const mg_stat *st, u32 ino, bool exec)
+static void fill_stat(g_stat *out, const mg_stat *st, u32 ino, bool exec, const char *gpath)
 {
+    fs_own own = fs_owner_of(gpath);
     memset(out, 0, sizeof(*out));
     out->st_dev = 0x801;
     out->st_ino = ino;
 #if !MG_GUEST_LP64
     out->st_ino32 = (u32)out->st_ino;              /* (the kernel's stat64 has it twice) */
 #endif
-    /* (A file made read-only by chmod -- its write bits taken away, mg_path_set_writable -- says so; one given an execute bit too, exec_bit.) */
-    out->st_mode = st->is_dir ? (G_S_IFDIR | 0771) : (G_S_IFREG | (st->read_only ? 0440 : 0660) | (exec ? 0110 : 0));
+    /*
+     * The owner and the mode by where the file is (fs_owner_of, "the Android filesystem's owners" above). The system image
+     * and the installed APK read as root:root / system:system, world-readable and read-only to the app, whatever the host's
+     * own attribute; the app's own files keep the host's writability (a file made read-only by chmod -- its write bits taken
+     * away, mg_path_set_writable -- says so) and the owner's execute bit (exec_bit).
+     */
+    switch (own) {
+    case FS_OWN_SYSTEM:
+        out->st_uid = out->st_gid = AID_ROOT;
+        out->st_mode = st->is_dir ? (G_S_IFDIR | 0755) : (G_S_IFREG | 0644 | (exec ? 0111 : 0));
+        break;
+    case FS_OWN_APK:
+        out->st_uid = out->st_gid = AID_SYSTEM;
+        out->st_mode = st->is_dir ? (G_S_IFDIR | 0755) : (G_S_IFREG | 0644 | (exec ? 0111 : 0));
+        break;
+    case FS_OWN_ROOT:
+        out->st_uid = out->st_gid = AID_ROOT;
+        out->st_mode = st->is_dir ? (G_S_IFDIR | 0755) : (G_S_IFREG | (st->read_only ? 0444 : 0644) | (exec ? 0111 : 0));
+        break;
+    case FS_OWN_SDCARD:
+        out->st_uid = AID_APP;
+        out->st_gid = AID_SDCARD_RW;
+        out->st_mode = st->is_dir ? (G_S_IFDIR | 0771) : (G_S_IFREG | (st->read_only ? 0440 : 0660) | (exec ? 0110 : 0));
+        break;
+    default:                                       /* FS_OWN_APP */
+        out->st_uid = out->st_gid = AID_APP;
+        out->st_mode = st->is_dir ? (G_S_IFDIR | 0771) : (G_S_IFREG | (st->read_only ? 0440 : 0660) | (exec ? 0110 : 0));
+        break;
+    }
     out->st_nlink = 1;
-    out->st_uid = out->st_gid = 10100;
     out->st_size = (i64)st->size;
     out->st_blksize = 4096;
     out->st_blocks = (st->size + 511) / 512;
@@ -3519,7 +3636,7 @@ static void fill_special(g_stat *out, u32 mode, u64 size, const char *gpath)
     memset(&st, 0, sizeof(st));
     st.size = size;
     st.mtime_ns = st.atime_ns = st.ctime_ns = (i64)mg_time_realtime_ns();
-    fill_stat(out, &st, path_hash(gpath), false);
+    fill_stat(out, &st, path_hash(gpath), false, gpath);
     out->st_mode = mode;
 }
 
@@ -3606,7 +3723,7 @@ static int g_stat_path(const char *path, g_stat *out)
         return -1;
     }
     /* (A directory's is its guest path's, as fstat of one opened has it.) */
-    fill_stat(out, &st, st.is_dir ? path_hash(g) : file_ino(h), !st.is_dir && exec_bit(h));
+    fill_stat(out, &st, st.is_dir ? path_hash(g) : file_ino(h), !st.is_dir && exec_bit(h), g);
     /* A named pipe's node ("Named pipes" below): no size, whatever its file holds. */
     if (!st.is_dir && fifo_marked(h, st.size)) fill_fifo(out, st.read_only);
     free(h);
@@ -3695,7 +3812,7 @@ static int g_fstat(int fd, g_stat *out)
             mg_set_errno(GE_IO);
             r = -1;
         } else {
-            fill_stat(out, &st, o->ino ? o->ino : path_hash(o->path), !st.is_dir && exec_bit_of(o->path));
+            fill_stat(out, &st, o->ino ? o->ino : path_hash(o->path), !st.is_dir && exec_bit_of(o->path), o->path);
         }
         break;
     case OBJ_MEM:
@@ -3760,10 +3877,14 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
     }
     if (r == 0 && (mode & 2)) {
         char *g = normalize(path);
-        bool no = in_read_only(g) || (st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0222u));
+        /* The system image and the installed APK report an owner-writable mode (0644/0755) but a root/system owner the app
+           is not, so the mode bits alone would call them writable; fs_write_denied is what keeps access(W_OK) in step with
+           open and the rest -- EROFS for /system, EACCES for the APK. */
+        int denied = fs_write_denied(g);
+        bool no = denied || in_read_only(g) || (st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0222u));
         free(g);
         if (no) {
-            mg_set_errno(GE_ACCES);
+            mg_set_errno(denied ? denied : GE_ACCES);
             return -1;
         }
     }
@@ -3893,6 +4014,7 @@ static int fixed_name(const char *g, int why) { return is_mount_point(g) || lead
         }                                           \
         g = normalize(path);                        \
         why = fixed_name(g, fixed);                 \
+        if (!why) why = fs_write_denied(g);         \
         h = why ? NULL : host_of_normal(g);         \
         if (!h) {                                   \
             free(g);                                \
@@ -3954,6 +4076,10 @@ static int g_rename(const char *from, const char *to)
     gb = normalize(to);
     why = fixed_name(ga, GE_BUSY);
     if (!why) why = fixed_name(gb, GE_BUSY);
+    /* Neither out of the system image or the APK (removing the old name) nor into it (making the new one): the app owns
+       neither (fs_write_denied). EROFS for /system, EACCES for /data/app, as the write would be. */
+    if (!why) why = fs_write_denied(ga);
+    if (!why) why = fs_write_denied(gb);
     a = why ? NULL : host_of_normal(ga);
     b = why ? NULL : host_of_normal(gb);
     /* (Whether a name is replaced, for the watches of what it named: asked only when there are watches.) */
@@ -6590,6 +6716,15 @@ static int chmod_normal(const char *g, unsigned mode)
         mg_set_errno(GE_NOENT);
         return -1;
     }
+    /* The system image and the installed APK are not the app's to chmod: it does not own them (fs_write_denied). */
+    {
+        int denied = fs_write_denied(g);
+        if (denied) {
+            free(h);
+            mg_set_errno(denied);
+            return -1;
+        }
+    }
     /* (The owner's write bit: the app owns its files, and Linux gives an owner without it no writing, whatever the group's.) */
     ok = in_read_only(g) || mg_path_set_writable(h, (mode & 0200u) != 0, &err);
     /* And its execute bit, the owner's too (exec_bit): a directory's is its own. */
@@ -6680,6 +6815,15 @@ static int times_normal(const char *g, i64 a, i64 m)
         if (leads_to_mount(g)) return 0;
         mg_set_errno(GE_NOENT);
         return -1;
+    }
+    /* The system image and the installed APK are not the app's to touch: it owns neither (fs_write_denied). */
+    {
+        int denied = fs_write_denied(g);
+        if (denied) {
+            free(h);
+            mg_set_errno(denied);
+            return -1;
+        }
     }
     if (in_read_only(g)) {
         ok = false;
