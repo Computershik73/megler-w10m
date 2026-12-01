@@ -2263,14 +2263,14 @@ back:
 
 /* ------------------------------------------------ the flag trace-draws */
 
-/* The core's log while gl3_trace_draws draws: its "gl: draw: " lines, kept (at most eight). */
-static char g_td_lines[8][700];
+/* The core's log while gl3_trace_draws draws: its "gl: draw: " lines, kept (at most sixteen). */
+static char g_td_lines[16][900];
 static int g_td_count;
 
 static void td_listen(int level, const char *line, void *user)
 {
     (void)user;
-    if (strstr(line, "gl: draw: ") && g_td_count < 8) mg_strlcpy(g_td_lines[g_td_count++], line, sizeof(g_td_lines[0]));
+    if (strstr(line, "gl: draw: ") && g_td_count < 16) mg_strlcpy(g_td_lines[g_td_count++], line, sizeof(g_td_lines[0]));
     if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
 }
 
@@ -2284,8 +2284,10 @@ static const char *td_line(const char *what)
 
 /*
  * The flag trace-draws (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a program with a vec4 array and a
- * sampler drawn once, and the lines its first draw gives: the array's values element by element, and the texture on the
- * sampler's unit with its levels (three, from 4x4), filters and wraps. glDrawArrays given while the flag is away is ANGLE's.
+ * sampler drawn once, and the lines its first draw gives: the array's values element by element, the texture on the
+ * sampler's unit with its levels (three, from 4x4), filters and wraps; the call's arguments, the attribute's array, the
+ * framebuffer and its colour attachment, and the depth and blending state. glDrawArrays given while the flag is away is
+ * ANGLE's.
  */
 static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
 {
@@ -2376,6 +2378,17 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     gl1_check(r, line != NULL, "no line with the texture on the sampler's unit");
     gl1_check(r, line && strstr(line, "min 0x2703 mag 0x2601") != NULL, "the texture's line does not have its filters");
     gl1_check(r, line && strstr(line, "3 levels from 4x4") != NULL, "the texture's line does not say its three levels from 4x4");
+    snprintf(want, sizeof(want), "gl: draw: program %u call glDrawArrays: mode 0x4, first 0, 6 vertices", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line with the draw call's arguments");
+    snprintf(want, sizeof(want), "gl: draw: program %u attribute p (type 0x8b50) at 0: an array of 2 of type 0x1406, stride 0, divisor 0, buffer #%u", (unsigned)program,
+             (unsigned)buffer);
+    gl1_check(r, td_line(want) != NULL, "no line with the attribute's array");
+    snprintf(want, sizeof(want), "gl: draw: program %u framebuffer #%u; colour 0: texture #%u", (unsigned)program, (unsigned)fbo, (unsigned)target);
+    line = td_line(want);
+    gl1_check(r, line && strstr(line, "viewport 0,0 8x8") != NULL, "no line with the framebuffer, its colour attachment and the viewport");
+    snprintf(want, sizeof(want), "gl: draw: program %u depth off", (unsigned)program);
+    line = td_line(want);
+    gl1_check(r, line && strstr(line, "; blend off ") != NULL && strstr(line, "colour mask 1111") != NULL, "no line with the depth, blending and colour mask");
     gl1_check(r, g.GetError() == 0, "the layer's queries left an error in the app's context");
 done:
     if (buffer) g.DeleteBuffers(1, &buffer);

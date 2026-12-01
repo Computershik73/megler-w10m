@@ -1875,8 +1875,8 @@ static void *f_astc_resolve(const char *name)
 }
 
 /*
- * A slice decoded and packed a band of rows at a time (mg_gltex.c, dec_banded), as an upload that has no room to be decoded
- * whole is: the very blocks of the slice decoded whole and packed -- ASTC footprints whose height is not DXT's 4 (5, 6,
+ * A slice decoded and packed a band of rows at a time (mg_gltex_dec_packed), as every upload that goes to ANGLE
+ * block-compressed is: the very blocks of the slice decoded whole and packed -- ASTC footprints whose height is not DXT's 4 (5, 6,
  * 10), sizes that are not whole blocks, a slice taller than a band, BC1 and DXT5, and ETC1.
  */
 static void test_astc_banded(void)

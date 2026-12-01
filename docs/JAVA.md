@@ -7537,8 +7537,9 @@ the core's 8 MB for a 1920x1080 picture of a film of Unity's, with both reserves
 kept. And what the core can do without asks `mg_try_alloc`, which says NULL
 instead of ending: the NDK's codec's pictures (`ndk/mg_media.c`, `codec_failed`:
 the codec fails, as Android's does that cannot go on), and an ASTC or ETC1 level
-decoded on its way to ANGLE (`ndk/mg_gltex.c`: packed a band of rows at a time
-where it goes block-compressed, `dec_banded`).
+decoded on its way to ANGLE (`ndk/mg_gltex.c`: where it goes block-compressed it is
+packed a band of rows at a time anyway, `mg_gltex_dec_packed`, and only its DXT5 or
+BC1 buffer is asked for so).
 
 A heap never gives the addresses of its segments back: what is freed in them is
 decommitted and stays reserved, the heap's to use again for blocks it keeps there,

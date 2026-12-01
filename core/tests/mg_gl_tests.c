@@ -1517,6 +1517,94 @@ static void astc_one_colour(u8 b[16], u8 r, u8 g, u8 bl, u8 a)
 }
 
 /*
+ * ASTC and ETC1 packed as DXT5 and BC1 a strip at a time (mg_gltex_dec_packed, which spares a 32-bit process short of
+ * addresses the whole level's RGBA8): for footprints of every block height and levels of sizes that are and are not
+ * whole blocks, from blocks of random bits (whatever they decode to, error blocks among them) and of one colour each,
+ * every packed block as the whole level decoded with mg_astc_image or ETC1's decoding and packed with mg_gltex_dxt5 or
+ * mg_gltex_bc1 gives it, and the level said opaque exactly where every pixel is.
+ */
+static void test_dec_packed(void)
+{
+    static const struct { u32 internal, w, h; } k_levels[] = {
+        { 0x93B4, 1024, 1024 }, { 0x93B0, 4, 4 }, { 0x93B1, 23, 17 }, { 0x93B2, 512, 512 }, { 0x93B2, 17, 9 }, { 0x93B3, 31, 33 },
+        { 0x93B5, 40, 21 }, { 0x93B6, 64, 37 }, { 0x93B7, 64, 64 }, { 0x93B8, 50, 11 }, { 0x93B9, 100, 37 }, { 0x93BA, 100, 37 },
+        { 0x93BB, 30, 30 }, { 0x93BC, 30, 30 }, { 0x93BD, 1, 1 }, { 0x93B4, 2, 2 }, { 0x93D4, 36, 18 }, { 0x8D64, 36, 20 }, { 0x8D64, 2, 2 },
+        { 0x8D64, 256, 64 },
+    };
+    size_t i;
+    u32 seed = 12345;
+    say("textures: ASTC and ETC1 packed as DXT5 and BC1 a strip at a time, as the whole level decoded and packed gives them");
+    for (i = 0; i < MG_COUNT(k_levels); i++) {
+        u32 internal = k_levels[i].internal, w = k_levels[i].w, h = k_levels[i].h, bw = 4, bh = 4, kind;
+        bool astc = internal != 0x8D64;
+        size_t in_size, px = (size_t)w * h * 4, dxt = mg_gltex_dxt5_size(w, h), n;
+        u8 *in, *rgba, *whole, *strips;
+        if (astc) mg_astc_footprint(internal, &bw, &bh);
+        in_size = astc ? (size_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh) * 16 : (size_t)((w + 3) / 4) * ((h + 3) / 4) * 8;
+        in = (u8 *)malloc(in_size);
+        rgba = (u8 *)malloc(px);
+        whole = (u8 *)malloc(dxt);
+        strips = (u8 *)malloc(dxt);
+        CHECK(in && rgba && whole && strips);
+        if (!in || !rgba || !whole || !strips) {
+            free(in);
+            free(rgba);
+            free(whole);
+            free(strips);
+            return;
+        }
+        /* Random blocks, then (ASTC) blocks of one colour each, opaque or not. */
+        for (kind = 0; kind < (astc ? 3u : 1u); kind++) {
+            bool opaque_whole = true, opaque = false, all;
+            for (n = 0; n < in_size; n++) {
+                seed = seed * 1103515245u + 12345u;
+                in[n] = (u8)(seed >> 16);
+            }
+            if (kind)
+                for (n = 0; n + 16 <= in_size; n += 16) {
+                    astc_one_colour(in + n, in[n + 3], in[n + 5], in[n + 7], kind == 1 ? 255 : (u8)(in[n + 9] | 1));
+                }
+            if (astc) mg_astc_image(internal, in, w, h, rgba, (size_t)w * 4);
+            else {
+                /* ETC1 decoded block by block, as the layer's whole-level path does. */
+                u32 bx, by, x, y;
+                u8 blk[16][4];
+                for (by = 0; by < (h + 3) / 4; by++)
+                    for (bx = 0; bx < (w + 3) / 4; bx++) {
+                        mg_gltex_etc_decode(0x8D64, in + ((size_t)by * ((w + 3) / 4) + bx) * 8, blk);
+                        for (y = 0; y < 4 && by * 4 + y < h; y++)
+                            for (x = 0; x < 4 && bx * 4 + x < w; x++) memcpy(rgba + ((size_t)(by * 4 + y) * w + bx * 4 + x) * 4, blk[y * 4 + x], 4);
+                    }
+            }
+            for (n = 0; n < (size_t)w * h; n++)
+                if (rgba[n * 4 + 3] != 255) opaque_whole = false;
+            mg_gltex_dxt5(rgba, w, h, (size_t)w * 4, whole);
+            memset(strips, 0xA5, dxt);
+            all = mg_gltex_dec_packed(internal, in, w, h, strips, false, &opaque);
+            CHECK(all);
+            if (memcmp(whole, strips, dxt) || opaque != opaque_whole) {
+                say("  0x%x %ux%u (%s): DXT5 a strip at a time differs from the whole level's, or its opacity (%d, %d)", (unsigned)internal, (unsigned)w,
+                    (unsigned)h, kind ? "blocks of one colour" : "random blocks", (int)opaque, (int)opaque_whole);
+                CHECK(false);
+            }
+            mg_gltex_bc1(rgba, w, h, (size_t)w * 4, whole);
+            memset(strips, 0x5A, dxt);
+            CHECK(mg_gltex_dec_packed(internal, in, w, h, strips, true, NULL));
+            if (memcmp(whole, strips, dxt / 2)) {
+                say("  0x%x %ux%u (%s): BC1 a strip at a time differs from the whole level's", (unsigned)internal, (unsigned)w, (unsigned)h,
+                    kind ? "blocks of one colour" : "random blocks");
+                CHECK(false);
+            }
+        }
+        free(in);
+        free(rgba);
+        free(whole);
+        free(strips);
+    }
+    say("  %u levels compared", (unsigned)MG_COUNT(k_levels));
+}
+
+/*
  * ASTC as an app uploads it, through the functions a guest is given (mg_egl_resolve) on the stand-in for OpenGL ES, which
  * has no ASTC and no DXT: the app told GL_KHR_texture_compression_astc_ldr beside the stand-in's own extensions, and the
  * ASTC formats among the compressed ones; a level of 2x2 blocks in each of six footprints (4x4, 5x4, 6x6, 8x8, 10x5,
@@ -3756,6 +3844,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_texture_images_kept();
     test_texture_formats();
     test_astc_textures();
+    test_dec_packed();
     test_etc1_textures();
     test_trace_textures();
     test_dump_shaders();
