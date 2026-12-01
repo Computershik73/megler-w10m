@@ -11,7 +11,7 @@ package android.net.wifi;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class WifiInfo implements android.net.TransportInfo, android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.net.wifi.WifiInfo.class);
     public static final java.lang.String DEFAULT_MAC_ADDRESS = "02:00:00:00:00:00";
     public static final int DPM_SECURITY_TYPE_UNKNOWN = -1;
     public static final java.lang.String FREQUENCY_UNITS = "MHz";
@@ -155,7 +155,7 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
     public void setWifiStandard(int p0) { meglerProps.put("WifiStandard", Integer.valueOf(p0)); }
     public boolean updateMloLinkStaAddress(int p0, android.net.MacAddress p1) { return false; }
     public boolean updateMloLinkState(int p0, int p1) { return false; }
-    public void writeToParcel(android.os.Parcel p0, int p1) {}
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Builder() {}

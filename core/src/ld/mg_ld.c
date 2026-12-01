@@ -3,6 +3,8 @@
 #include <stdio.h>
 
 #include "../bionic/mg_bionic.h"
+#include "../bionic/mg_fd.h"
+#include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
 #include "../zip/mg_zip.h"
@@ -50,7 +52,11 @@ bool mg_ld_add_service_apk(const char *path, int scope) {
     return true;
 }
 static char *g_dirs[32];
+/* Each folder's path as the app knows it, where it is known (a folder of a library loaded by its path): NULL otherwise. */
+static char *g_dir_guests[32];
 static int g_ndirs;
+/* While mg_ld_load_file_at loads its file (under the load lock): that file's path as the app knows it, or NULL. */
+static const char *g_load_guest;
 static char *g_runtime_dirs[4];            /* where the runtime's own libraries are: never searched for an app's */
 static int g_nruntime_dirs;
 static const char *g_abi;
@@ -78,6 +84,16 @@ typedef struct interposed {
 } interposed;
 static interposed g_interposed[64];
 static int g_ninterposed;
+
+/* For the tests (mg_ld_set_linking_hook): called on the loading thread once a library is listed, before it is linked. */
+static void (*volatile g_linking_hook)(mg_lib *lib, void *user);
+static void *volatile g_linking_user;
+
+void mg_ld_set_linking_hook(void (*fn)(mg_lib *lib, void *user), void *user)
+{
+    g_linking_user = user;
+    g_linking_hook = fn;
+}
 
 static void load_lock(void)
 {
@@ -130,16 +146,25 @@ bool mg_ld_add_apk(const char *path)
 
 const struct mg_zip *mg_ld_apk_at(int index) { return index >= 0 && index < g_napks ? &g_apks[index] : NULL; }
 
-void mg_ld_add_search_dir(const char *dir)
+static void add_search_dir(const char *dir, const char *guest)
 {
     int i;
     if (!dir || !dir[0]) return;
     load_lock();
     for (i = 0; i < g_ndirs; i++)
-        if (!strcmp(g_dirs[i], dir)) { load_unlock(); return; }
-    if (g_ndirs < (int)MG_COUNT(g_dirs)) g_dirs[g_ndirs++] = mg_strdup(dir);
+        if (!strcmp(g_dirs[i], dir)) {
+            if (guest && !g_dir_guests[i]) g_dir_guests[i] = mg_strdup(guest);
+            load_unlock();
+            return;
+        }
+    if (g_ndirs < (int)MG_COUNT(g_dirs)) {
+        g_dir_guests[g_ndirs] = guest ? mg_strdup(guest) : NULL;
+        g_dirs[g_ndirs++] = mg_strdup(dir);
+    }
     load_unlock();
 }
+
+void mg_ld_add_search_dir(const char *dir) { add_search_dir(dir, NULL); }
 
 void mg_ld_add_runtime_dir(const char *dir)
 {
@@ -304,6 +329,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
                 src->refill = true;
             } else {
                 free(p);
+                if (g_dir_guests[i]) src->guest = mg_sprintf("%s/%s", g_dir_guests[i], name);
             }
             return true;
         }
@@ -453,6 +479,16 @@ static bool local_group_lookup(const mg_lib *lib, const char *name, u32 gh, u32 
     return false;
 }
 
+static void *system_function(const char *name, bool load);
+/* What only Megler's own libraries import from the core, by no name of the registry's (jni/mg_jni.c, dvm/mg_dvm_artdex.c). */
+static void *mg_runtime_private(const char *name)
+{
+    void *mg_jni_private(const char *name);
+    void *mg_dvm_art_private(const char *name);
+    void *p = mg_jni_private(name);
+    return p ? p : mg_dvm_art_private(name);
+}
+
 /*
  * Who defines `name` for an import of `lib`, as bionic's linker looks: the global group (libraries opened RTLD_GLOBAL or
  * marked DF_1_GLOBAL), then its own scope, then the system -- and for an import that is not weak, then any library of its
@@ -497,9 +533,17 @@ static bool resolve(mg_lib *lib, const char *name, bool weak, mg_addr *addr, con
             return true;
         }
     }
-    sys = mg_bionic_find(name);
-    /* EGL and OpenGL ES are ANGLE's, found (and ANGLE loaded) only when something asks for them. */
-    if (!sys) sys = mg_egl_resolve(name);
+    /* The system's libc.so's own imports, each a function of the core's by the rest of its name (tools/libc-so.py). */
+    if (!strncmp(name, "__megler_", 9)) {
+        /* (Or a function or table of the core's that only Megler's own libraries import, by no name dlsym knows: libart.so's.) */
+        sys = mg_runtime_private(name + 9);
+        if (!sys) sys = mg_bionic_find(name + 9);
+        *addr = (mg_addr)sys;
+        return sys != NULL;
+    }
+    /* A system function: libc.so's export where it has it (system_function); EGL and OpenGL ES are ANGLE's, found (and
+       ANGLE loaded) only when something asks for them. */
+    sys = system_function(name, false);
     if (sys) {
         *addr = (mg_addr)sys;
         return true;
@@ -614,6 +658,10 @@ static bool reloc_symbol(reloc_ctx *c, u32 index, bool want_fn, mg_addr *addr, c
         } else if (c->phase != 1) {
             /* Counted, said and given its stub on the first pass: the second applies only what resolvers give, which this is not. */
             *addr = 0;
+        } else if (!strncmp(name, "__megler_", 9)) {
+            /* libc.so's entry for a function the core has not: a stub that says the function's name when it is called (the
+               load says how many: system_libc). */
+            *addr = mg_patch_unresolved_stub(lib, name + 9);
         } else {
             /* (Each name counted once, and said with the others in the library's line as it loads: mg_ld_load.) */
             bool first = keep_unresolved(lib, name);
@@ -1328,6 +1376,12 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         }
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
         if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
+        if (!lib->map && mg_host_reserve_held(NULL)) {
+            char why[160];
+            snprintf(why, sizeof(why), "%s, whose image found no room", name);
+            if (mg_host_reserve_free_for(lib->map_size, why)) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        }
         if (!lib->map) {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, stretch[4] = { 0, 0, 0, 0 };
             mg_err("ld: %s: no address space for %u MB", name, (unsigned)(lib->map_size >> 20));
@@ -1551,7 +1605,19 @@ mg_lib *mg_ld_find_runtime_lib(const char *name) { return find_lib(name, true); 
 bool mg_ld_lib_is_runtime(const mg_lib *lib) { return lib && lib->runtime; }
 
 /* `host_path`: the library is that file (an app's own, loaded by its path); otherwise it is looked for by name where its kind is kept. */
+static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path);
+static mg_lib *system_libc(void);
+
 static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
+{
+    if (mg_bionic_is_system_lib(base_name(name))) return NULL;
+    /* (The system's libc.so first, once the runtime's folders are known: every import of the C library is bound to it.) */
+    system_libc();
+    return load_lib_as(name, runtime, host_path);
+}
+
+/* A library loaded, whatever its name: load_lib's, and the system's libc.so's (system_libc). */
+static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
     lib_source src;
@@ -1559,7 +1625,6 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     bool owned = false, found;
     int i;
     name = base_name(name);
-    if (mg_bionic_is_system_lib(name)) return NULL;
     load_lock();
     lib = find_lib(name, runtime);
     if (lib) {
@@ -1571,6 +1636,7 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
         src.file = mg_file_read_all(host_path, &size);
         src.size = size;
         owned = found = src.file != NULL;
+        if (found && g_load_guest) src.guest = mg_strdup(g_load_guest);
     } else {
         found = read_lib_file(name, runtime, &src, &owned);
     }
@@ -1583,6 +1649,12 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
     lib = map_library(name, &src);
     if (owned) free((void *)src.file);
     if (runtime && src.path) free((void *)src.path);
+    /* (An app's file by the path the app knows it by: dladdr, dl_iterate_phdr and maps name it so -- mg_ld_lib_path.) */
+    if (lib && !runtime && src.guest) {
+        lib->android_path = src.guest;
+        src.guest = NULL;
+    }
+    free(src.guest);
     if (!lib) {
         load_unlock();
         return NULL;
@@ -1614,6 +1686,8 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
             if (!mg_tls_register(lib)) mg_err("ld: %s: no room for %u bytes of thread-local data", lib->name, (unsigned)lib->tls_memsz);
         }
     }
+    /* (For the tests: listed, and so in maps, and not linked yet -- mg_ld_wait_linked's case.) */
+    if (g_linking_hook) g_linking_hook(lib, g_linking_user);
     /*
      * Relocate, patch, relocate again: the IFUNC resolvers (relocate's second pass) run on text that seal_text has just
      * made executable, which a device enforcing W^X needs (see relocate). seal_protect is last, once the resolvers have
@@ -1669,10 +1743,217 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
                     "(data among the code reads as such, too)", lib->name, lib->stats.tp_reads_failed);
 #else
         if (lib->stats.tp_reads_failed) mg_err("ld: %s: %u accesses of the thread pointer are left as they are", lib->name, lib->stats.tp_reads_failed);
+        if (lib->stats.tp_native)
+            mg_info("ld: %s: %u accesses of TPIDR_EL0 left as Android has them: the register holds the guest's thread pointer here", lib->name,
+                    lib->stats.tp_native);
 #endif
     }
     load_unlock();
     return lib;
+}
+
+/* ---------------------------------------------------------------- the system's libc.so */
+
+/*
+ * The system's libc.so: a library of its own in the Android root's lib (tools/libc-so.py), each of Android 9's exports a
+ * stub that jumps through its GOT entry for __megler_<name> to the core's function, as Android's libc.so is a file mapped
+ * from itself, named so in maps, in dl_iterate_phdr and in the linker's list, its functions where an app's GOT points.
+ *
+ * Loaded once, as the runtime's, from the first runtime folder that has it as an ELF (the Android root's lib; the tests'
+ * system folder), the first time a library loads after one is known; /system/lib/libc.so (lib64 on the 64-bit ABIs) is
+ * that file. Its imports __megler_* are bound to the core's functions (resolve), and one the core has not to a stub that
+ * says so when it is called, under the function's own name. An import of a function of the C library that the core has
+ * is bound to libc.so's export from then on (system_function): the app's GOT entry points into libc.so, whose stub goes on
+ * to the core. The rest is as it was: data objects (environ, __sF...) are the core's, and a function the core has not is
+ * an import nothing provides, said as before. The flag libc-direct binds every import to the core's function, as before.
+ */
+static mg_lib *g_libc, *g_linker, *g_art;
+static char *g_art_file;               /* libart.so's file, whose .symtab the core reads (file_symbols) */
+void mg_jni_runtime_tables(void *env_table, void *vm_table);
+static volatile i32 g_libc_state;      /* 0 not tried, 1 being loaded, 2 done (g_libc NULL: none, or the flag) */
+
+/* A file that begins as an ELF does. */
+static bool is_elf_file(const char *path)
+{
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    u8 magic[4] = { 0, 0, 0, 0 };
+    bool elf;
+    if (!f) return false;
+    elf = mg_file_read(f, magic, 4, &err) == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
+    mg_file_close(f);
+    return elf;
+}
+
+/*
+ * The values of the `n` symbols `names` in the .symtab of the ELF file `file` (a library of Megler's own, read again from
+ * its file: libart.so), as addresses in `lib`'s image, in `out` (0 for one it has not). For the library's own symbols the
+ * core uses and no app is to find among its exports (the JNI tables, the runtime's open of a DEX file). One read of the file.
+ */
+static void file_symbols(const mg_lib *lib, const char *file, const char *const *names, mg_addr *out, u32 n)
+{
+    size_t size = 0, i, k;
+    u8 *f = mg_file_read_all(file, &size);
+    const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)f;
+    u32 j;
+    for (j = 0; j < n; j++) out[j] = 0;
+    if (!f || size < sizeof(*eh) || eh->e_shoff + (u64)eh->e_shnum * sizeof(ElfW(Shdr)) > size) {
+        free(f);
+        return;
+    }
+    for (i = 0; i < eh->e_shnum; i++) {
+        const ElfW(Shdr) *sh = (const ElfW(Shdr) *)(f + eh->e_shoff) + i, *strs;
+        if (sh->sh_type != SHT_SYMTAB || sh->sh_link >= eh->e_shnum || sh->sh_offset + sh->sh_size > size) continue;
+        strs = (const ElfW(Shdr) *)(f + eh->e_shoff) + sh->sh_link;
+        for (k = 1; k < sh->sh_size / sizeof(ElfW(Sym)); k++) {
+            const ElfW(Sym) *s = (const ElfW(Sym) *)(f + sh->sh_offset) + k;
+            if (s->st_shndx == SHN_UNDEF || strs->sh_offset + s->st_name >= size) continue;
+            for (j = 0; j < n; j++)
+                if (!out[j] && !strcmp((const char *)f + strs->sh_offset + s->st_name, names[j])) out[j] = (mg_addr)lib->base + (mg_addr)s->st_value;
+        }
+    }
+    free(f);
+}
+
+/* A library of Megler's own beside libc.so in its folder, mounted at `guest` and loaded as the runtime's; its file in *file. */
+static mg_lib *beside_libc(const char *libc_path, const char *name, const char *guest, char **file)
+{
+    const char *slash = strrchr(libc_path, '/');
+    char *path;
+    mg_lib *lib = NULL;
+    if (!slash) return NULL;
+    path = mg_sprintf("%.*s/%s", (int)(slash - libc_path), libc_path, name);
+    if (is_elf_file(path)) {
+        mg_fs_mount_host_file(guest, path);
+        lib = load_lib_as(name, true, NULL);
+        if (lib) mg_info("ld: %s, the system's, at %p (%s)", name, (void *)lib->base, guest);
+        else mg_warn("ld: %s did not load: it is in no line of maps", path);
+    }
+    if (lib && file) *file = path;
+    else free(path);
+    return lib;
+}
+
+bool mg_ld_runtime_libs_loaded(void) { return g_libc_state == 2; }
+
+void *mg_ld_art_symbol(const char *name)
+{
+    mg_addr a = 0;
+    if (g_libc_state == 2 && g_art && g_art_file) file_symbols(g_art, g_art_file, &name, &a, 1);
+    return (void *)a;
+}
+
+static mg_lib *system_libc(void)
+{
+    char *path = NULL;
+    int i;
+    if (g_libc_state == 2 || !g_nruntime_dirs) return g_libc;
+    /* (Being loaded, by this thread -- its own load -- or another: the core's functions meanwhile.) */
+    if (mg_atomic_cas(&g_libc_state, 0, 1) != 0) return NULL;
+    if (mg_flag("libc-direct")) {
+        mg_info("ld: the flag libc-direct: imports of the C library are bound to the core's functions, not to libc.so's");
+    } else {
+        for (i = 0; i < g_nruntime_dirs && !path; i++) {
+            path = mg_sprintf("%s/libc.so", g_runtime_dirs[i]);
+            if (!is_elf_file(path)) {
+                free(path);
+                path = NULL;
+            }
+        }
+    }
+    if (path) {
+        u32 funcs = 0, missing = 0, k;
+        char *guest = mg_fs_lib_path("libc.so", true);
+        mg_fs_mount_host_file(guest, path);
+        g_libc = load_lib_as("libc.so", true, NULL);
+        for (k = 1; g_libc && k < g_libc->nsyms; k++) {
+            const ElfW(Sym) *s = &g_libc->symtab[k];
+            if (s->st_shndx == SHN_UNDEF || ELF_ST_TYPE(s->st_info) != STT_FUNC || !sym_exported(s)) continue;
+            funcs++;
+            if (!mg_bionic_find(g_libc->strtab + s->st_name)) missing++;
+        }
+        if (g_libc)
+            mg_info("ld: libc.so, the system's, at %p (%s): %u functions, %u of them not the core's (each says so when called); "
+                    "imports of the C library are bound to it", (void *)g_libc->base, guest, (unsigned)funcs, (unsigned)missing);
+        else
+            mg_err("ld: %s did not load: imports of the C library are bound to the core's functions", path);
+        free(guest);
+        /*
+         * And the linker beside it (tools/build-libc.sh, `linker`): Android's /system/bin/linker (linker64) is a file mapped
+         * from itself, there in maps, whose .symtab names its own functions (do_dlopen, dlsym_impl, its __openat, read and
+         * __mmap2), each of which goes on to the core here (tools/libc-so.py's linker mode). Protection code reads the file
+         * by its line in maps and hooks those functions: AppGuard (Ark ReCode's) opened a file by the empty name it took from
+         * maps for want of the line, and went on with no file.
+         */
+        if (g_libc) {
+            g_linker = beside_libc(path, "linker", MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker", NULL);
+            /*
+             * And libart.so (tools/build-libc.sh, `libart.so`): the runtime's library, mapped where maps says, its JNI functions'
+             * stubs and tables, ART's entry points (art::DexFileLoader::OpenCommon...) and Runtime::instance_. AppGuard looks up
+             * those among its dynamic symbols in the file's mapping and aborts where one is missing. The JNI tables move to it
+             * (jni/mg_jni.c, mg_jni_runtime_tables), the runtime opens the app's DEX files through it (dvm/mg_dvm_artdex.c).
+             */
+            {
+                char *art_guest = mg_fs_lib_path("libart.so", true);
+                g_art = beside_libc(path, "libart.so", art_guest, &g_art_file);
+                free(art_guest);
+                if (g_art && g_art_file) {
+                    static const char *const tables[] = { "megler_art_env_table", "megler_art_vm_table" };
+                    mg_addr at[2];
+                    file_symbols(g_art, g_art_file, tables, at, 2);
+                    if (at[0] && at[1]) mg_jni_runtime_tables((void *)at[0], (void *)at[1]);
+                    mg_info("ld: libart.so, the runtime's, at %p: the JNI functions' tables and stubs, ART's entry points", (void *)g_art->base);
+                }
+            }
+        }
+        free(path);
+    }
+    mg_atomic_xchg(&g_libc_state, 2);
+    return g_libc;
+}
+
+mg_lib *mg_ld_system_libc(void) { return system_libc(); }
+/* (By what it is, not by g_libc, which is set once its load is over: the linker's list takes it in while it loads.) */
+bool mg_ld_is_system_libc(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "libc.so"); }
+bool mg_ld_is_system_linker(const mg_lib *lib) { return lib && lib->runtime && !strcmp(lib->name, "linker"); }
+bool mg_ld_is_megler_runtime_lib(const mg_lib *lib)
+{
+    return lib && lib->runtime && (!strcmp(lib->name, "libc.so") || !strcmp(lib->name, "linker") || !strcmp(lib->name, "libart.so") ||
+                                   !strcmp(lib->name, "libandroidfw.so"));
+}
+void *mg_ld_linker_function(const char *name)
+{
+    mg_lib *linker = g_libc_state == 2 ? g_linker : NULL;
+    const ElfW(Sym) *s = linker ? lib_lookup(linker, name, gnu_hash(name), sysv_hash(name)) : NULL;
+    return s && s->st_shndx != SHN_UNDEF && ELF_ST_TYPE(s->st_info) == STT_FUNC ? (void *)sym_address(linker, s) : NULL;
+}
+
+/*
+ * What an import of a system function `name` is bound to, and what dlsym answers for one: libc.so's export where it is
+ * loaded and exports the function and the core has it; else the core's own (EGL's and OpenGL ES's through ANGLE); NULL
+ * where nothing has it. `load`: libc.so loaded first where it can be (not from inside another library's relocation).
+ */
+static void *system_function(const char *name, bool load)
+{
+    void *sys = mg_bionic_find(name);
+    mg_lib *libc = load ? system_libc() : g_libc_state == 2 ? g_libc : NULL;
+    if (!sys) return mg_egl_resolve(name);
+    if (libc) {
+        const ElfW(Sym) *s = lib_lookup(libc, name, gnu_hash(name), sysv_hash(name));
+        if (s && ELF_ST_TYPE(s->st_info) == STT_FUNC) return (void *)sym_address(libc, s);
+    }
+    return sys;
+}
+
+void *mg_ld_system_function(const char *name) { return system_function(name, true); }
+
+/* libc.so's export `name` where the system's libc.so is loaded, else NULL; never loads it (bionic/mg_libc_io.c,
+   mg_guest_open: the core's stdio opens files through libc.so's open, as bionic's fopen does). */
+void *mg_ld_libc_function(const char *name)
+{
+    mg_lib *libc = g_libc_state == 2 ? g_libc : NULL;
+    const ElfW(Sym) *s = libc ? lib_lookup(libc, name, gnu_hash(name), sysv_hash(name)) : NULL;
+    return s && s->st_shndx != SHN_UNDEF && ELF_ST_TYPE(s->st_info) == STT_FUNC ? (void *)sym_address(libc, s) : NULL;
 }
 
 mg_lib *mg_ld_load(const char *name) { return load_lib(name, false, NULL); }
@@ -1719,23 +2000,45 @@ mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bo
 }
 mg_lib *mg_ld_load_runtime(const char *name) { return load_lib(name, true, NULL); }
 
-mg_lib *mg_ld_load_file(const char *host_path)
+mg_lib *mg_ld_load_file(const char *host_path) { return mg_ld_load_file_at(host_path, NULL); }
+
+/*
+ * `guest_path`: the file's path as the app named it (System.load, dlopen), which Android's linker keeps as the library's
+ * realpath and gives back -- dladdr's dli_fname, dl_iterate_phdr's dlpi_name, the line of /proc/self/maps; the libraries
+ * it needs from the same folder are named by that folder. Facebook's libdexload.so takes the folder of its own file from
+ * dladdr to find the libraries it fadvises in lib-compressed; given the bare name, it found no '/' and made a string of a
+ * null pointer: an access violation in strlen at every start (0.1.0.826).
+ */
+mg_lib *mg_ld_load_file_at(const char *host_path, const char *guest_path)
 {
     const char *slash = strrchr(host_path, '/'), *back = strrchr(host_path, '\\');
     const char *name = back && (!slash || back > slash) ? back + 1 : slash ? slash + 1 : host_path;
+    const char *gslash = guest_path && guest_path[0] == '/' ? strrchr(guest_path, '/') : NULL;
+    const char *was = g_load_guest;
     mg_lib *lib;
+    /* (Only a path whose file is this one: the same name after its last '/'.) */
+    if (gslash && strcmp(gslash + 1, name)) gslash = NULL;
     load_lock();
     /* Libraries unpacked by an app's native loader need their siblings too.
      * Keep this in the app namespace; service scopes must not inherit it. */
     if (!g_service_scope && name > host_path) {
         size_t n = (size_t)(name - host_path - 1);
-        char *dir = (char *)mg_alloc(n + 1);
+        char *dir = (char *)mg_alloc(n + 1), *guest_dir = NULL;
         memcpy(dir, host_path, n);
         dir[n] = 0;
-        mg_ld_add_search_dir(dir);
+        if (gslash && gslash > guest_path) {
+            size_t g = (size_t)(gslash - guest_path);
+            guest_dir = (char *)mg_alloc(g + 1);
+            memcpy(guest_dir, guest_path, g);
+            guest_dir[g] = 0;
+        }
+        add_search_dir(dir, guest_dir);
         free(dir);
+        free(guest_dir);
     }
+    g_load_guest = gslash ? guest_path : NULL;
     lib = load_lib(name, false, host_path);
+    g_load_guest = was;
     load_unlock();
     return lib;
 }
@@ -1793,10 +2096,7 @@ void *mg_ld_sym(mg_lib *lib, const char *name)
         s = l->runtime || l->service_scope != g_service_scope ? NULL : lib_lookup(l, name, gh, sh);
         if (s) return (void *)sym_address(l, s);
     }
-    {
-        void *sys = mg_bionic_find(name);
-        return sys ? sys : mg_egl_resolve(name);
-    }
+    return system_function(name, true);
 }
 
 void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in)
@@ -1964,9 +2264,50 @@ bool mg_ld_is_guest_code(mg_addr pc)
     return false;
 }
 
+/*
+ * A library is listed -- named in /proc/self/maps, dl_iterate_phdr and the linker's list -- from the moment it is mapped
+ * (load_lib_as lists it before its dependencies load), and its code is guest code only once it is linked: relocated,
+ * patched and protected (note_code_range). A thread of the app's may act on it in between. Asphalt 9's mod menu
+ * (libXaViewMenu.so) reads maps every second from a thread of its own until libAsphalt9.so is there, and then patches its
+ * code -- mprotect(PROT_READ | PROT_WRITE | PROT_EXEC) and memcpy -- while the main thread is still linking it; mprotect
+ * took the page for the host's and refused it, and the memcpy ended the game at its start (0.1.0.836), where Android's
+ * mprotect does as asked. Such a thread waits here for the linking to end, as the loader's own protections would undo
+ * what it did meanwhile, up to ten seconds; never the loading thread itself (an IFUNC resolver), nor for a library no
+ * thread is loading any more (one whose loading failed half way). Whether `p` is in a library's image, linked or listed.
+ */
+bool mg_ld_wait_linked(const void *p)
+{
+    static volatile i32 said;
+    u64 start = 0, now = 0;
+    const char *name = NULL;
+    for (;;) {
+        mg_lib *l;
+        u32 owner;
+        if (mg_ld_is_guest_code((mg_addr)p)) break;
+        mg_lock_acquire(&g_lock);
+        for (l = g_libs; l && !mg_ld_lib_holds(l, (mg_addr)p); l = l->next) { }
+        if (l) name = l->name;
+        mg_lock_release(&g_lock);
+        if (!l) return false;
+        owner = *(volatile u32 *)&g_load_owner;
+        if (!owner || owner == mg_thread_self_id()) break;
+        now = mg_time_monotonic_ns();
+        if (!start) start = now;
+        if (now - start > 10ull * 1000000000ull) {
+            mg_warn("ld: %s: still being linked after 10 s; an app's thread goes on with its pages as they are", name);
+            return true;
+        }
+        mg_sleep_ns(1000000);
+    }
+    if (start && mg_atomic_add(&said, 1) < 8)
+        mg_info("ld: %s was being linked: a thread of the app's that acts on its pages waited %u ms for that to end", name ? name : "?",
+                (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+    return true;
+}
+
 void mg_ld_code_unpacked(void *p, size_t size)
 {
-#if MG_ARCH_X86_64 || MG_ARCH_X86
+#if MG_ARCH_X86_64 || MG_ARCH_X86 || MG_ARCH_ARM32
     mg_lib *lib = mg_ld_lib_of(p);
     if (lib && lib->packed) mg_patch_unpacked(lib, (u8 *)p, size);
 #else
@@ -1986,6 +2327,26 @@ mg_lib *mg_ld_lib_of(const void *addr)
 }
 
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
+size_t mg_ld_lib_span(const mg_lib *lib) { return (size_t)lib->vmax; }
+
+/*
+ * A library's path as Android's linker has it (its realpath): the runtime's in the system's folder, the linker's
+ * /system/bin/linker; an app's own file loaded by its path (mg_ld_load_file_at) that path, or its folder's when it was
+ * found beside one; any other app library in the app's library folder, /data/app/<package>-1/lib/<isa>/<name>, as maps
+ * names it (mg_fs_lib_path). An app's library was its bare file name in dladdr and dl_iterate_phdr.
+ */
+const char *mg_ld_lib_path(mg_lib *lib)
+{
+    /* (Made once and kept: a reader may hold it as long as the library is there, which is for good.) */
+    if (!lib->android_path) {
+        /* (The linker's is its own: /system/bin/linker, linker64 on the 64-bit ABIs.) */
+        char *path = !lib->runtime ? mg_fs_lib_path(lib->name, false)
+                     : mg_ld_is_system_linker(lib) ? mg_strdup(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+                                                   : mg_fs_lib_path(lib->name, true);
+        if (mg_atomic_cas_ptr((void *volatile *)&lib->android_path, NULL, path) != NULL) free(path);
+    }
+    return lib->android_path;
+}
 size_t mg_ld_lib_extent(const mg_lib *lib) { return lib->map_size + (lib->placed ? lib->island_size[0] : 0); }
 
 u64 mg_ld_scope_bytes(int scope)
@@ -2033,7 +2394,23 @@ u64 mg_ld_image_bytes(void)
     return n;
 }
 
+static const char *symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base, bool value);
+
 const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base)
+{
+    return symbol_at(addr, lib_name, sym_addr, lib_base, false);
+}
+
+/*
+ * As dladdr answers: the symbol's address as bionic's gives it, its value and the load bias -- a Thumb function's with
+ * bit 0 set, the address a pointer to it holds (a crash report's mg_ld_symbol_at gives where its code begins).
+ */
+const char *mg_ld_dladdr(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base)
+{
+    return symbol_at(addr, lib_name, sym_addr, lib_base, true);
+}
+
+static const char *symbol_at(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base, bool value)
 {
     mg_lib *lib = mg_ld_lib_of(addr);
     const ElfW(Sym) *best = NULL;
@@ -2057,7 +2434,7 @@ const char *mg_ld_symbol_at(const void *addr, const char **lib_name, const void 
     /* A symbol with a size only names addresses inside it. */
     if (best->st_size && off >= MG_CODE_ADDR((mg_addr)best->st_value) + best->st_size) return NULL;
     if (lib->text && !mg_ld_text_page_in(lib->strtab + best->st_name, 256)) return NULL;
-    if (sym_addr) *sym_addr = lib->base + MG_CODE_ADDR((mg_addr)best->st_value);
+    if (sym_addr) *sym_addr = lib->base + (value ? (mg_addr)best->st_value : MG_CODE_ADDR((mg_addr)best->st_value));
     return lib->strtab + best->st_name;
 }
 

@@ -117,6 +117,10 @@
 #       package reads and which go (SharedApks.cpp), and the phone's network
 #       as an app's ConnectivityManager is told of it (player/
 #       NetworkState.cpp: Windows' profiles, and this PC's own network).
+#       And, in another (mg_report_tests.exe, tools/report-test.sh), the
+#       compatibility reports (docs/REPORTS.md): their scrubbing, CNG's
+#       encryption, the summary, the inbox's sample reports, and their
+#       sending against a GitHub of the tests' own (tools/report-inbox-mock.py).
 #
 # The arm and win builds unpack bundles of split APKs as the shell does (mg_tests
 # --bundles, core/tests/mg_bundle_tests.c): the test app `splits` as an .apks
@@ -182,7 +186,12 @@
 # (docs/PLAY-FEATURE-DELIVERY.md): an app that asks the Play Store for a
 # feature module as Play Core does, and a stand-in for the Play Store, run in
 # turn over one data folder as a phone's two processes have a folder in common
-# (eight runs; mg_java_tests.c, run_playclient). And `crossapp` with `plugin`,
+# (eight runs; mg_java_tests.c, run_playclient). And `lvlclient` with
+# `playstore`, Google Play licensing (docs/PLAY-LICENSING.md): an app that
+# checks its licence as the License Verification Library does, on a phone
+# without the Play Store and on one with it, whose side the test plays; and
+# the Play Store answering the checks it left (three runs; run_lvlclient).
+# And `crossapp` with `plugin`,
 # two apps that work together as Total Commander and its plug-ins do: the
 # first asks for an activity of the second with a whole Intent, the second is
 # started for it and reads it. And `procs`, an app's activities, services and
@@ -263,10 +272,11 @@ mapfile -t SRCS < <(cd "$ROOT" && find core/src core/tests -maxdepth 3 -name '*.
 mapfile -t ZSRCS < <(cd "$ROOT" && find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
 
 if [ "$MODE" = arm ]; then
-  # The guest libraries again when any of their sources is newer than the first of them build-guest.sh makes.
+  # The guest libraries again when any of their sources is newer than the first of them build-guest.sh makes (the
+  # system's libc.so, linker and libart.so among them, which it builds and copies).
   { [ -f "$ROOT/build/guest/armeabi-v7a/libt_basic.so" ] \
     && [ -f "$ROOT/build/guest/armeabi-v7a/libt_pristine.so" ] \
-    && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$ROOT/build/guest/armeabi-v7a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" > /dev/null
+    && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/armeabi-v7a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" > /dev/null
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"
   cat > "$ROOT/build/tests-arm.sh" <<EOF
 set -e
@@ -408,14 +418,30 @@ EOF
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java $app $WB/$app.apk $WB/java-data-play $WB/android-root - 0 480x800@160 $script 2>&1" || STATUS=1
         done
       fi
+      # Google Play licensing: the app that checks its licence as Google's License Verification Library does (lvlclient) on a
+      # phone without the Play Store, then on one with the stand-in Play Store among its apps -- whose side of the files the
+      # test plays -- and that Play Store, its licensing service answering the checks the client left (run_lvlclient). Each
+      # run has the other app among the phone's apps (MG_JAVA_OTHER_APKS), described as the shell describes it.
+      if [ -f "$ROOT/build/guest/java/lvlclient.apk" ] && [ -f "$ROOT/build/guest/java/playstore.apk" ]; then
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/lvlclient.apk' $WB/lvlclient.apk && cp -u '$WROOT/build/guest/java/playstore.apk' $WB/playstore.apk && rm -rf $WB/java-data-lvl" || STATUS=1
+        for run in lvlclient:no-store lvlclient playstore:licensing; do
+          app=${run%%:*}
+          script=; [ "$run" != "$app" ] && script=${run#*:}
+          other=
+          [ "$run" = lvlclient ] && other="MG_JAVA_OTHER_APKS=$WB/playstore.apk"
+          [ "$app" = playstore ] && other="MG_JAVA_OTHER_APKS=$WB/lvlclient.apk"
+          echo "the Java test app $app (build/guest/java/$app.apk), through megler_run: Google Play licensing, ${script:-with the Play Store on the phone}"
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "$other qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java $app $WB/$app.apk $WB/java-data-lvl $WB/android-root - 0 480x800@160 $script 2>&1" || STATUS=1
+        done
+      fi
       # The database app, twice: the second run on the data folder the first left, to find what it wrote. Only where the core has SQLite in it.
       if [ -n "$SQLITE_GCC" ] && [ -f "$ROOT/build/guest/java/data.apk" ]; then
         for run in 1 2; do
           echo "the Java test app data (build/guest/java/data.apk), through megler_run: run $run on its database"
           CLEAN=""
           [ "$run" = 1 ] && CLEAN="rm -rf $WB/java-data-data &&"
-          # The second run with the flags trace-net, trace-exceptions, trace-stacks, trace-cpu, trace-native-stacks, trace-profile, two trace-calls, a trace-calls-within- and a trace-files- on, which mg_java_tests.c finds the lines of.
-          [ "$run" = 2 ] && CLEAN="mkdir -p $WB/java-data-data/flags && touch $WB/java-data-data/flags/trace-net $WB/java-data-data/flags/trace-exceptions $WB/java-data-data/flags/trace-stacks $WB/java-data-data/flags/trace-cpu $WB/java-data-data/flags/trace-native-stacks $WB/java-data-data/flags/trace-profile $WB/java-data-data/flags/trace-calls-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-within-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-megler.test.data.Bytes $WB/java-data-data/flags/trace-files-libjavacore &&"
+          # The second run with the flags trace-net, trace-exceptions, trace-stacks, trace-cpu, trace-native-stacks, trace-profile, two trace-calls, a trace-calls-within- and a trace-files- on, which mg_java_tests.c finds the lines of; and dex-code-out, the app's DEX file viewed without its code.
+          [ "$run" = 2 ] && CLEAN="mkdir -p $WB/java-data-data/flags && touch $WB/java-data-data/flags/trace-net $WB/java-data-data/flags/trace-exceptions $WB/java-data-data/flags/trace-stacks $WB/java-data-data/flags/trace-cpu $WB/java-data-data/flags/trace-native-stacks $WB/java-data-data/flags/trace-profile $WB/java-data-data/flags/trace-calls-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-within-android.media.session.PlaybackState $WB/java-data-data/flags/trace-calls-megler.test.data.Bytes $WB/java-data-data/flags/trace-files-libjavacore $WB/java-data-data/flags/dex-code-out &&"
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/data.apk' $WB/data.apk && $CLEAN qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java data $WB/data.apk $WB/java-data-data $WB/android-root '$WROOT/build/java-pictures' 0 480x800@160 run:$run 2>&1" || STATUS=1
         done
       else
@@ -460,8 +486,10 @@ EOF
         done
       fi
       # And an upright surface, as a phone held upright gives an app that does not ask for landscape: the same app, the same checks.
-      echo "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi)"
-      MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/hello.apk' $WB/hello.apk && rm -rf $WB/java-data-hello && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java hello $WB/hello.apk $WB/java-data-hello $WB/android-root '$WROOT/build/java-pictures-upright' 0 720x1280@320 2>&1" || STATUS=1
+      # On the data folder the first run left (`again`): the code the JIT compiled then is taken from its caches in this
+      # process (dvm/mg_dvm_jit_cache.c), and the checks pass with it.
+      echo "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi), on the JIT's caches of its first run"
+      MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/hello.apk' $WB/hello.apk && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java hello $WB/hello.apk $WB/java-data-hello $WB/android-root '$WROOT/build/java-pictures-upright' 0 720x1280@320 again 2>&1" || STATUS=1
       # Each of them once more, with every call it makes of the shell's drawing written to build/gfx-records/<app>.rec
       # (core/tests/mg_gfx_record.c): what `tools/build-tests.sh win` draws again with Direct2D and DirectWrite.
       mkdir -p "$ROOT/build/gfx-records"
@@ -473,9 +501,10 @@ EOF
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --gfx-windows - 2>&1" || STATUS=1
   fi
 elif [ "$MODE" = linux64 ]; then
-  # x86_64's guest libraries again when any of their sources is newer than the first of them build-guest.sh makes.
+  # x86_64's guest libraries again when any of their sources is newer than the first of them build-guest.sh makes (the
+  # system's libraries among them).
   { [ -f "$ROOT/build/guest/x86_64/libt_basic.so" ] \
-    && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
+    && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"
   WB="$WB-x64"
   cat > "$ROOT/build/tests-linux64.sh" <<EOF
@@ -523,7 +552,7 @@ elif [ "$MODE" = arm64 ]; then
   { [ -f "$LIBDIR/libc.a" ] && [ -f "$BUILTINS" ]; } || { echo "no static bionic or compiler-rt for aarch64 in $NDK (set MEGLER_NDK)" >&2; exit 1; }
   [ -x "$LLVM/clang.exe" ] || { echo "no clang in $LLVM (set MEGLER_LLVM)" >&2; exit 1; }
   { [ -f "$ROOT/build/guest/arm64-v8a/libt_basic.so" ] \
-    && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$ROOT/build/guest/arm64-v8a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" arm64-v8a > /dev/null
+    && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/arm64-v8a/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" arm64-v8a > /dev/null
   OUT="$ROOT/build/tests-arm64"
   mkdir -p "$OUT/obj"
   cd "$ROOT"
@@ -700,6 +729,7 @@ elif [ "$MODE" = win ]; then
     [ -f "$OUT/mg-dl-$src.dll" ] || { echo "mg-dl-$src.dll was not made" >&2; exit 1; }
   done
   # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), the
+  # Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp: no Windows Hello key without its flag), the
   # package volume Megler installs onto (shell/Placement.cpp), the apps' APKs in the shared folder (shell/SharedApks.cpp),
   # the phone's picker and camera for an app without a user (player/PickerHost.cpp: its filters, its flags, its copies), and
   # an app's permissions as the shell keeps and decides them (player/PermissionRules.cpp, shell/Settings.cpp), the very
@@ -711,13 +741,14 @@ elif [ "$MODE" = win ]; then
              "$(w "$ROOT/app/Megler/shell/Startup.cpp")" "$(w "$ROOT/app/Megler/shell/BundledApks.cpp")" "$(w "$ROOT/app/Megler/shell/Placement.cpp")"
              "$(w "$ROOT/app/Megler/shell/SharedApks.cpp")" "$(w "$ROOT/app/Megler/shell/Settings.cpp")" "$(w "$ROOT/app/Megler/player/PermissionRules.cpp")"
              "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")"
-             "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
+             "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
+             "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
   mkdir -p "$OUT/shellobj"
   rm -f "$OUT/shellobj/"*.obj
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     "$VC/bin/Hostx64/x64/cl.exe" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/Fo$(w "$OUT/shellobj")\\" "${SHELL_SRC[@]}" \
     | grep -v -E '^[A-Za-z0-9_]+\.cpp$' || true
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   "$VC/bin/Hostx64/x64/link.exe" /nologo "/OUT:$(w "$OUT/mg_shell_tests.exe")" "$(w "$OUT/shellobj")\\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib
@@ -806,6 +837,10 @@ PY
     # the start's steps and watch, the plan of the copies of the package's Google APKs and their making after the start.
     rm -rf "$OUT/scratch-shell"
     "$OUT/mg_shell_tests.exe" "$(w "$OUT/scratch-shell")" || STATUS=1
+    # The compatibility reports (docs/REPORTS.md): their program of their own, against a GitHub of its own, what it sealed
+    # checked with Python's cryptography (tools/report-test.sh; MEGLER_REPORTS_INBOX, an inbox checkout, adds the worker's
+    # own checks).
+    MEGLER_REPORT_TEST_OUT="$OUT/report-test" bash "$ROOT/tools/report-test.sh" || STATUS=1
     # The shell's decoders: the core's codec for MediaCodec over Media Foundation's own decoder transforms, fed the data
     # app's streams (H.264 and H.265 with B-pictures, AAC, MP3) and checked against what they hold; and timed on longer
     # streams of 720p and 1080p, made once into build/media-speed where Python and ffmpeg are (they are not kept in the

@@ -9,6 +9,7 @@
 #include "../ld/mg_ld.h"
 #include "../run/mg_run.h"
 #include "mg_ahb.h"
+#include "mg_gpuname.h"
 #include "mg_ndk.h"
 
 /* Where the function this is written in returns to: called by a guest, an address in the guest's code. */
@@ -40,6 +41,7 @@ static int g_no_config = -1;
 static const u8 *(*h_get_string)(u32 name);
 static void kept_forget(void);
 static void reset_status_forget(void);
+static void lost_forget(void);
 
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
@@ -48,6 +50,9 @@ void mg_egl_set_provider(void *(*resolve)(const char *name))
     h_get_string = NULL;
     kept_forget();
     reset_status_forget();
+    /* (And the texture policy's: the functions it calls are the new OpenGL's, found again at the next name resolved.) */
+    mg_gltex_forget_host();
+    lost_forget();
 }
 
 /* On x86_64 and x86 ANGLE's function is given as its adapter (mg_gl_adapters.c), of the core's convention, which is the guest's. */
@@ -101,6 +106,68 @@ static void mesa_env(const char *rest, void *user)
  * display, and a function of Mesa's bound then could not become ANGLE's after. False, with why in `why`, where it cannot
  * be: then the process draws with ANGLE. Under g_angle_lock, once.
  */
+/* Mesa's shader cache's files, counted (mg_egl_mesa_cache_bound): the folder's, and its folders' (one level, as the cache has them). */
+typedef struct cache_walk {
+    const char *dir;
+    u64 bytes;
+    unsigned files;
+    bool remove, top;
+} cache_walk;
+
+static MG_HOSTCB void cache_entry(const char *name, const mg_stat *st, void *user)
+{
+    cache_walk *w = (cache_walk *)user;
+    char *path;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return;
+    path = mg_sprintf("%s/%s", w->dir, name);
+    if (!path) return;
+    if (st->is_dir && w->top) {
+        cache_walk sub = *w;
+        sub.dir = path;
+        sub.top = false;
+        (void)mg_path_list_stat(path, cache_entry, &sub, NULL);
+        w->bytes = sub.bytes;
+        w->files = sub.files;
+        if (w->remove) (void)mg_path_rmdir(path, NULL);
+    } else if (!st->is_dir) {
+        w->bytes += st->size;
+        w->files++;
+        if (w->remove) (void)mg_path_remove(path, NULL);
+    }
+    free(path);
+}
+
+/*
+ * Mesa's shader cache in `dir` kept under `limit` bytes: where its files add up to more, they are all removed, and Mesa
+ * fills it again with the shaders the app compiles from then on. LV's kind of cache (0037) never evicts an entry.
+ */
+void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
+{
+    cache_walk w;
+    memset(&w, 0, sizeof(w));
+    w.dir = dir;
+    w.top = true;
+    if (!mg_path_list_stat(dir, cache_entry, &w, NULL) || w.bytes <= limit) return;
+    mg_info("egl: Mesa's shader cache holds %u files, %.1f MB, over %.0f MB: emptied", w.files, (double)w.bytes / 1048576.0,
+            (double)limit / 1048576.0);
+    memset(&w, 0, sizeof(w));
+    w.dir = dir;
+    w.top = true;
+    w.remove = true;
+    (void)mg_path_list_stat(dir, cache_entry, &w, NULL);
+}
+
+/*
+ * What Mesa's core calls, from its own thread, when an allocation of `bytes` found no room and its cache given back made none
+ * either (drivers/mesa-arm32, fd_kmt.c): one of the reserves of addresses given back for it (mg_host_reserve_free_for), 1
+ * where one was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
+ * as fd_kmt.c declares it: int (*)(unsigned long long).
+ */
+int mg_egl_mesa_reserve_for(unsigned long long bytes)
+{
+    return mg_host_reserve_free_for((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+}
+
 static bool mesa_load(char *why, size_t size)
 {
     static const char *const files[] = { "libgallium_wgl.dll", "libGLESv2_mesa.dll", "libEGL_mesa.dll" };
@@ -169,24 +236,28 @@ static bool mesa_load(char *why, size_t size)
      */
     diag = mg_flag("mesa-diag");
     if (diag) {
-        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir());
-        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log) in %s", megler_data_dir());
+        /* (And a hung GPU's command buffers, the core's dump_hang, there too: fdkmt_hang_<n>.bin, which the log copies take.) */
+        bool set = mg_host_setenv("MESA_CRASH_HANDLERS", "1") && mg_host_setenv("MESA_LOG_DIR", megler_data_dir())
+                   && mg_host_setenv("FDKMT_DUMP_HANG", "1");
+        if (set) mg_info("egl: the flag mesa-diag: Mesa's crash handlers on, and its log files (fdkmt.log, fd_egl_share.log, a hung GPU's fdkmt_hang_<n>.bin) in %s", megler_data_dir());
         else mg_warn("egl: the flag mesa-diag: Mesa's diagnosis could not be asked for (the process's environment refused it)");
     }
     /*
-     * The flag mesa-gmem: Mesa renders in GMEM tiles where its autotune finds it worth it, as freedreno does on Linux,
-     * instead of every batch in system memory (bypass), which the project's patch 0017 makes its default on D3DKMT:
-     * GMEM hung the GPU in some 25-35 % of dEQP's color_clear runs there, the KMD ending the packet after 2.5 s
-     * (drivers/mesa-arm32/src/ISSUES.md, 1). For trying it on a game the GPU keeps waiting on at a high resolution --
-     * GTA: Vice City at 2560x1440, 22-35 frames a second on Mesa where ANGLE has 30-44 -- whose bypass costs memory
-     * bandwidth. Read when Mesa's screen is made, from the environment its DLLs take as they load.
+     * GMEM or system memory. Mesa renders in GMEM tiles by default since LV's patch 0036 (always with hardware binning on
+     * Windows, whose lack had hung the GPU: dEQP's color_clear 7 runs of 16; a5xx's autotune sends a pass to system memory
+     * where that is worth more, 0045 to 0058); before it, patch 0017 had every batch in system memory (bypass). The flag
+     * mesa-sysmem has every batch in system memory again (FD_D3DKMT_GMEM=0), for telling a GMEM fault from another; the
+     * flag mesa-gmem sets FD_D3DKMT_GMEM=1: GMEM where it is not the default, an a4xx's (Megler's megler-0032 has an Adreno
+     * 4xx render in system memory: its small passes would be GMEM without binning, which hung LV's a5xx). Read when Mesa's
+     * screen is made, from the environment its DLLs take as they load.
      */
-    if (mg_flag("mesa-gmem")) {
-        if (mg_host_setenv("FD_D3DKMT_GMEM", "1"))
-            mg_info("egl: the flag mesa-gmem: Mesa renders in GMEM tiles (FD_D3DKMT_GMEM=1; may hang the GPU, see "
-                    "drivers/mesa-arm32/src/ISSUES.md)");
+    if (mg_flag("mesa-sysmem") || mg_flag("mesa-gmem")) {
+        const bool sysmem = mg_flag("mesa-sysmem");
+        if (mg_host_setenv("FD_D3DKMT_GMEM", sysmem ? "0" : "1"))
+            mg_info("egl: the flag %s: Mesa renders %s (FD_D3DKMT_GMEM=%s)", sysmem ? "mesa-sysmem" : "mesa-gmem",
+                    sysmem ? "every batch in system memory" : "in GMEM tiles, an Adreno 4xx too", sysmem ? "0" : "1");
         else
-            mg_warn("egl: the flag mesa-gmem: GMEM could not be asked for (the process's environment refused it)");
+            mg_warn("egl: the flag %s: it could not be asked for (the process's environment refused it)", sysmem ? "mesa-sysmem" : "mesa-gmem");
     }
     /*
      * What Mesa says of its errors -- on its C runtime's stderr (mesa_log, fd_kmt's failures with their NTSTATUS, EGL's
@@ -197,16 +268,21 @@ static bool mesa_load(char *why, size_t size)
      */
     if (!diag) mg_host_setenv("MESA_LOG_LEVEL", "warning");
     /*
-     * Mesa's shader cache (drivers/mesa-arm32, megler-0029: its database kind, ported to Windows, where Mesa had no cache at
-     * all): in the data folder's mesa-cache, 256 MB at most, its entries kept as they are (the build has no zlib). With it
-     * Mesa compiles a shader once, not at every start, and offers a program binary format, so a game's own cache of its
-     * programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start, 40 to 70 s of it. The
-     * flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after, change the rest.
+     * Mesa's shader cache (drivers/mesa-arm32, LV's patches 0037 and 0047: a file a key, keyed by a hash of the compiler's
+     * sources, where Mesa had no cache on Windows at all): in the data folder's mesa-cache, its entries kept as they are (the
+     * build has no zlib). With it Mesa compiles a shader once, not at every start, and offers a program binary format, so a
+     * game's own cache of its programs works too (glGetProgramBinary): Asphalt 9 compiled every shader again at every start,
+     * 40 to 70 s of it. That kind of cache never evicts (MESA_SHADER_CACHE_MAX_SIZE is not read), and a build of Mesa with
+     * another compiler leaves the old entries behind: so the folder is emptied here once it holds more than 256 MB
+     * (mg_egl_mesa_cache_bound). The flag mesa-env-MESA_SHADER_CACHE_DISABLE=true turns it off; mesa-env- flags, set after,
+     * change the rest.
      */
     {
         char *cache = mg_sprintf("%s/mesa-cache", megler_data_dir());
-        if (cache && mg_host_setenv("MESA_SHADER_CACHE_DIR", cache) && mg_host_setenv("MESA_SHADER_CACHE_MAX_SIZE", "256M"))
-            mg_info("egl: Mesa's shader cache is %s (256 MB at most)", cache);
+        if (cache) {
+            mg_egl_mesa_cache_bound(cache, 256ull << 20);
+            if (mg_host_setenv("MESA_SHADER_CACHE_DIR", cache)) mg_info("egl: Mesa's shader cache is %s (emptied when over 256 MB)", cache);
+        }
         free(cache);
     }
     /*
@@ -214,6 +290,19 @@ static bool mesa_load(char *why, size_t size)
      * the phone (FD_MESA_DEBUG, FD_D3DKMT_GMEM, FDKMT_DEBUG, FD_MAX_BATCH_DRAWS...; drivers/mesa-arm32/README.md).
      */
     mg_flags_each("mesa-env-", mesa_env, NULL);
+    /*
+     * The function Mesa's core asks for a reserve of addresses through (mg_egl_mesa_reserve_for), its address in hexadecimal:
+     * after an allocation of its found no room and its cache given back did not make room either, one of the reserves is
+     * given back for it and the core asks the kernel once more, which can then put the buffer there (drivers/mesa-arm32,
+     * fd_kmt.c, kmt_bo_alloc_i; "fdkmt: alloc retry OK: ... in the addresses Megler kept in reserve").
+     */
+    {
+        char fn[32];
+        snprintf(fn, sizeof(fn), "%p", (void *)mg_egl_mesa_reserve_for);
+        if (!mg_host_setenv("FDKMT_RESERVE_FN", fn)) mg_warn("egl: Mesa is not given the reserves of addresses (the process's environment refused it)");
+    }
+    /* (And each of those lines read for a device lost: "a lost device", below.) */
+    mg_host_stderr_watch(mg_egl_mesa_said);
     caught = mg_host_stderr_to_log_begin("mesa: ");
     if (local) {
         /* (The driver first, by its path: the other two import it by name, which is then the one loaded.) */
@@ -1054,11 +1143,27 @@ void *mg_egl_webview_display(void) { return webview_display(); }
  * changed makes a new one, as Android's next buffer has the window's new size), so every EGL call that takes one is given the
  * one it stands for now (real_of), and eglGetCurrentSurface gives the app's back.
  */
+/*
+ * A window surface of native code's on Mesa whose frames go to the shell by their textures (megler_gfx_host.window_frame,
+ * mesa_ring_swap): three pbuffers taking turns under the app's one handle, as a window's own surface stands for one of EGL's.
+ */
+typedef struct mesa_ring {
+    EGLDisplay d;
+    EGLSurface pb[3];
+    void *share[3];                    /* each one's Direct3D texture, as a DXGI shared handle */
+    void *fence[3];                    /* EGL_KHR_fence_sync after the frame drawn in it; NULL: none */
+    int cur, prev;                     /* drawn into now; swapped last (-1: none yet) */
+    int width, height;
+    bool shell;                        /* the shell takes the frames; false: read back (mesa_present) from the current one */
+    u64 frames;
+} mesa_ring;
+
 typedef struct surface {
     EGLSurface handle;                 /* what the app was given: EGL's own surface, or this entry for a window's own */
     mg_nwindow *window;
     int width, height;
     bool from_host;                    /* its texture is the shell's */
+    mesa_ring *ring;                   /* a NativeActivity's window on Mesa, shown from the pbuffers' textures; then native is it too */
     void *native;                      /* the window's own surface (mg_nwindow_ops.egl_create); NULL for one of EGL's */
     int current;                       /* a window's own: the threads it is current on, as draw and as read, each counted */
     bool doomed;                       /* eglDestroySurface came while it was current: it ends once the last thread lets it go */
@@ -1067,6 +1172,10 @@ static surface g_surfaces[16];
 static mg_lock g_surfaces_lock = MG_LOCK_INIT;
 /* The windows' own surfaces current on this thread, as the app named them (eglMakeCurrent's draw and read). */
 static MG_THREAD_LOCAL surface *t_draw, *t_read;
+static void mesa_ring_free(mesa_ring *r);
+static bool mesa_ring_swap(mesa_ring *r);
+static mesa_ring *mesa_ring_make(EGLDisplay d, EGLConfig config, int width, int height);
+static bool has_ext(const char *list, const char *name);
 
 static surface *surface_of(EGLSurface s)
 {
@@ -1091,7 +1200,15 @@ static surface *window_surface(EGLSurface h)
 }
 
 /* The surface of EGL's that a window's own stands for now, and its size. */
-static EGLSurface window_real(surface *s, int *width, int *height) { return (EGLSurface)s->window->ops->egl_handle(s->native, width, height); }
+static EGLSurface window_real(surface *s, int *width, int *height)
+{
+    if (s->ring) {
+        if (width) *width = s->ring->width;
+        if (height) *height = s->ring->height;
+        return s->ring->pb[s->ring->cur];
+    }
+    return (EGLSurface)s->window->ops->egl_handle(s->native, width, height);
+}
 
 /*
  * What there was as a call was refused for want of memory (EGL_BAD_ALLOC) or with the context lost, said the first few
@@ -1122,6 +1239,161 @@ static void refused_state(EGLint e)
     if ((e != EGL_BAD_ALLOC && e != EGL_CONTEXT_LOST) || mg_atomic_add(&said, 1) > 5) return;
     state_text(text, sizeof(text));
     mg_warn("egl: as it was refused, %s", text);
+}
+
+/* ------------------------------------------------------------ a lost device
+ *
+ * Mesa's freedreno (mesa_load) draws through one D3DKMT device a process, its D3DKMT core's (drivers/mesa-arm32/src/src/
+ * fdkmt). When the kernel resets it -- the GPU hung on a submit, or faulted -- every submit after is refused, and Mesa knows
+ * nothing of it: its GL goes on, its fences of the refused submits never pass, so nothing those submits used is ever free
+ * for use again, and each frame takes new memory. Royal Revolt 2 on a Lumia 950 XL's Adreno 430 (0.1.0.826): the GPU hung
+ * on the game's first frame, the kernel reset the device 2.6 s later, and the game went on at 55 frames a second into it,
+ * every submit refused, the process 100 MB larger every 10 s -- 4 MB heap blocks of Mesa's, 240 of them -- until it had no
+ * addresses left. Mesa says nothing to the app either: its d3dkmt backend counts no faults (glGetGraphicsResetStatus says
+ * none).
+ *
+ * So what Mesa writes on its standard error is watched (mesa_load, mg_host_stderr_watch): the core's line "device lost"
+ * (Megler's, at the first refused submit, with the device's execution state), a SubmitCommand it says the kernel refused with
+ * the device gone, or -- the core saying neither -- Mesa's own "fd_kmt_submit failed: -5" three times. From then on the app's
+ * contexts are lost, as Android's are after a reset of the graphics processor: eglSwapBuffers and eglMakeCurrent of a
+ * context say EGL_CONTEXT_LOST, glGetGraphicsResetStatus GL_UNKNOWN_CONTEXT_RESET, and a thread's context is let go of at
+ * its next eglSwapBuffers, eglMakeCurrent, glGetError or glGetGraphicsResetStatus (mg_egl_lost_take_current), so that its
+ * calls go nowhere from then on -- Mesa's functions with no context do nothing -- and nothing more is submitted; glGetError
+ * says GL_CONTEXT_LOST once to such a thread. Those are the calls the app makes through Megler's own code on Mesa: its other
+ * calls may go to Mesa straight -- the thunks (turns, below) are left out by the flag no-gl-turns, in a build without guest
+ * code, and on Mesa itself as LV has it (lv-1130, cbea0b5e) -- so a frame's draws until its swap still reach Mesa, and are
+ * refused there. A new context would draw
+ * into the same device (Mesa has no other to make: its screen is the process's), so it is refused (EGL_BAD_ALLOC), and the
+ * app, which cannot draw again, is ended mg_egl_lost_grace_ns later with the reason, unless it has ended itself (a
+ * GLSurfaceView's thread throws as Android's does when its context cannot be made again: mg_java_gl.c).
+ */
+static volatile i32 g_lost;             /* the NTSTATUS that told of it, or 1; 0 while nothing is lost */
+static volatile i32 g_lost_state = -1;  /* the device's execution state then (D3DKMT_DEVICEEXECUTION_*), -1 not said */
+static volatile i32 g_lost_eio;         /* Mesa's refused submits seen, where the core said nothing more */
+static volatile i32 g_lost_core_said;   /* the core said what the kernel said of a refused submit: its word goes */
+static volatile i32 g_lost_refused;     /* calls of the app's refused since */
+static volatile i32 g_lost_gen;         /* counted up as a loss is forgotten (mg_egl_set_provider): an older end is not done */
+static char g_lost_why[200];
+static MG_THREAD_LOCAL bool t_lost_error; /* glGetError owes this thread GL_CONTEXT_LOST: its context was let go of for the loss */
+u64 mg_egl_lost_grace_ns = 10000000000ull;
+
+u32 mg_egl_lost(void) { return (u32)g_lost; }
+
+static const char *execution_state_text(int state)
+{
+    switch (state) {
+    case 1: return "active";
+    case 2: return "reset";
+    case 3: return "hung";
+    case 4: return "stopped";
+    case 5: return "out of memory";
+    case 6: return "a DMA fault";
+    case 7: return "a page fault in its DMA";
+    default: return "its state not said";
+    }
+}
+
+/* The number in hexadecimal after `key` in `line`; false where there is none. */
+static bool hex_after(const char *line, const char *key, u32 *out)
+{
+    const char *p = strstr(line, key);
+    char *end;
+    unsigned long v;
+    if (!p) return false;
+    p += strlen(key);
+    v = strtoul(p, &end, 16);
+    if (end == p) return false;
+    *out = (u32)v;
+    return true;
+}
+
+/* The app ended once the loss has been a while: whatever it does, nothing more is drawn in this process. */
+static MG_HOSTCB void lost_end_main(void *arg)
+{
+    const i32 gen = (i32)(mg_addr)arg;
+    char why[400];
+    mg_sleep_ns(mg_egl_lost_grace_ns);
+    if (g_lost_gen != gen || !g_lost) return;
+    snprintf(why, sizeof(why), "Mesa's graphics device was lost (%s) and nothing more can be drawn with it in this process: the app was told "
+             "(EGL_CONTEXT_LOST) and is ended. With its Graphics setting on ANGLE it draws through Direct3D instead.", g_lost_why);
+    mg_warn("egl: %.1f s after Mesa's device was lost, %d call%s of the app's refused since: %s%s", (double)mg_egl_lost_grace_ns / 1e9,
+            (int)g_lost_refused, g_lost_refused == 1 ? "" : "s", why, mg_run_active() ? "" : " (no app runs here: nothing to end)");
+    mg_run_stop_because(why);
+}
+
+static void lost_found(u32 status, int state, const char *how)
+{
+    char text[320];
+    if (mg_atomic_cas(&g_lost, 0, (i32)(status ? status : 1u)) != 0) return;
+    g_lost_state = state;
+    if (state >= 0) snprintf(g_lost_why, sizeof(g_lost_why), "%s: 0x%08x, the device %s", how, (unsigned)status, execution_state_text(state));
+    else if (status) snprintf(g_lost_why, sizeof(g_lost_why), "%s: 0x%08x", how, (unsigned)status);
+    else snprintf(g_lost_why, sizeof(g_lost_why), "%s", how);
+    state_text(text, sizeof(text));
+    mg_warn("egl: Mesa's graphics device is lost (%s): nothing it submits runs, and what a refused submit used is never free again. "
+            "The app's contexts are lost, as on Android after a GPU reset: EGL_CONTEXT_LOST at the next eglSwapBuffers or eglMakeCurrent, "
+            "GL_UNKNOWN_CONTEXT_RESET from glGetGraphicsResetStatus; a thread's context is let go of at its next swap or glGetError, "
+            "a new one is refused (Mesa has no other device in this process), and the app is ended in %.0f s unless it ends itself; %s", g_lost_why,
+            (double)mg_egl_lost_grace_ns / 1e9, text);
+    {
+        mg_thread *t = mg_thread_start(lost_end_main, (void *)(mg_addr)g_lost_gen, 256 * 1024, "graphics-lost");
+        if (t) mg_thread_detach(t);
+        else mg_warn("egl: no thread to end the app with Mesa's device lost: it runs on, drawing nothing");
+    }
+}
+
+void mg_egl_mesa_said(const char *line)
+{
+    const char *at;
+    u32 status = 0;
+    if (!line) return;
+    /*
+     * Mesa's core found no room for a buffer ("fdkmt: alloc FAIL first" and "... retry", with the kernel's status): the address
+     * map, what holds the addresses and what cut them up, at most twice a minute (mg_host_address_map). A buffer of the kernel
+     * driver's is a range of the process's addresses on the phones', and Asphalt 9 ended for want of 40 MB of them in one
+     * stretch with 238 MB free (0.1.0.836), where nothing said what lay between the stretches.
+     */
+    if (strstr(line, "fdkmt: alloc FAIL")) mg_host_address_map("Mesa's core found no room for a buffer", false);
+    if (g_lost) return;
+    /* "device lost (<status>): execution state <n> ...", at the first refused submit, and "device lost for good (...)" as the
+       core (megler-0031's side) gives the device up. */
+    if ((at = strstr(line, "fdkmt: device lost")) != NULL && (at = strchr(at, '(')) != NULL && hex_after(at, "(", &status)) {
+        const char *st = strstr(line, "execution state ");
+        const int state = st ? atoi(st + 16) : -1;
+        g_lost_core_said = 1;
+        /* (Active: the submit was refused for something else, and the device runs on.) */
+        if (state != 1) lost_found(status, state, "a submit of Mesa's refused");
+        return;
+    }
+    if (strstr(line, "fdkmt: ") && strstr(line, "SubmitCommand(") && hex_after(line, ") failed: ", &status)) {
+        g_lost_core_said = 1;
+        /* STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE, STATUS_DEVICE_REMOVED. */
+        if (status == 0xC01E0200u || status == 0xC00002B6u) lost_found(status, -1, "a submit of Mesa's refused");
+        return;
+    }
+    /* (Only where the core says nothing of its refused submits -- LV's own, without Megler's report: a refusal the core
+       found the device active through, out of memory say, is no loss.) */
+    if (strstr(line, "fd_kmt_submit failed: -5") && !g_lost_core_said && mg_atomic_add(&g_lost_eio, 1) == 3)
+        lost_found(0, -1, "Mesa's submits refused three times (EIO)");
+}
+
+void mg_egl_lost_refused(const char *what)
+{
+    const i32 n = mg_atomic_add(&g_lost_refused, 1);
+    if (n == 1 || n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000)
+        mg_warn("egl: %d call%s of the app's refused since Mesa's device was lost (the last: %s)", (int)n, n == 1 ? "" : "s", what);
+}
+
+static void lost_forget(void)
+{
+    mg_atomic_add(&g_lost_gen, 1);
+    g_lost_state = -1;
+    g_lost_eio = 0;
+    g_lost_core_said = 0;
+    g_lost_refused = 0;
+    g_lost_why[0] = 0;
+    t_lost_error = false;
+    mg_atomic_xchg(&g_lost, 0);
 }
 
 /*
@@ -1155,17 +1427,30 @@ static u32 reset_said(u32 status)
         state_text(text, sizeof(text));
         live_said(which, sizeof(which));
         mg_warn("gl: a context of the app's says it was reset (glGetGraphicsResetStatus 0x%x: %s); %s; %s", (unsigned)status,
-                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or "
-                "a GL_OUT_OF_MEMORY of a context lost on a reset" : "?", text, which);
+                status == 0x8253 ? "guilty" : status == 0x8254 ? "innocent" : status == 0x8255 && g_lost ? "unknown: Mesa's device was lost, which "
+                "its driver does not count" : status == 0x8255 ? "unknown, as ANGLE says after a device removed or a GL_OUT_OF_MEMORY of a "
+                "context lost on a reset" : "?", text, which);
     } else if (n == 10 || n == 100 || n == 1000 || n == 10000 || n == 100000) {
         live_said(which, sizeof(which));
         mg_warn("gl: contexts of the app's have said %d times that they were reset (the last: %s)", (int)n, which);
     }
     return status;
 }
-static u32 w_reset_status0(void) { return reset_said(h_reset_status[0]()); }
-static u32 w_reset_status1(void) { return reset_said(h_reset_status[1]()); }
-static u32 w_reset_status2(void) { return reset_said(h_reset_status[2]()); }
+/*
+ * With Mesa's device lost ("a lost device", above) the calling thread's context is let go of first -- this wrapper is Megler's
+ * own code the app's call runs through on Mesa too, where its other calls go to Mesa straight -- and a reset is said where
+ * Mesa says none (its d3dkmt backend counts no faults).
+ */
+static u32 reset_or_lost(fn_gl_reset_status fn)
+{
+    u32 status;
+    if (g_lost) mg_egl_lost_take_current();
+    status = fn();
+    return !status && g_lost ? 0x8255u : status;
+}
+static u32 w_reset_status0(void) { return reset_said(reset_or_lost(h_reset_status[0])); }
+static u32 w_reset_status1(void) { return reset_said(reset_or_lost(h_reset_status[1])); }
+static u32 w_reset_status2(void) { return reset_said(reset_or_lost(h_reset_status[2])); }
 static void *const k_reset_status_wrappers[3] = { (void *)w_reset_status0, (void *)w_reset_status1, (void *)w_reset_status2 };
 
 /*
@@ -1180,8 +1465,18 @@ static u32 w_get_error(void)
 {
     static volatile i32 said;
     char text[320], which[160];
-    u32 e = h_get_error();
+    u32 e;
     i32 n;
+    /*
+     * (With Mesa's device lost the thread's context let go of first, as by glGetGraphicsResetStatus above, and a thread whose
+     * context was let go of so is told once: "a lost device", above.)
+     */
+    if (g_lost) mg_egl_lost_take_current();
+    e = h_get_error();
+    if (!e && t_lost_error) {
+        t_lost_error = false;
+        return 0x0507;                   /* GL_CONTEXT_LOST */
+    }
     if (e != 0x0505) return e;           /* GL_OUT_OF_MEMORY */
     n = mg_atomic_add(&said, 1);
     if (n <= 3) {
@@ -1773,6 +2068,12 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
     EGLint es2[32];
     mg_trace("eglCreateContext(share %p)", (void *)share);
     if (!real) return NULL;
+    if (g_lost) {
+        /* (It would draw into the same lost device: Mesa makes no other in this process. "a lost device".) */
+        g_error = EGL_BAD_ALLOC;
+        mg_egl_lost_refused("eglCreateContext: EGL_BAD_ALLOC, no device to draw into");
+        return NULL;
+    }
     if (g_no_config < 0) {
         fn_query_string qs = A(fn_query_string, "eglQueryString");
         const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
@@ -1899,6 +2200,24 @@ static EGLSurface g_eglCreateWindowSurface(EGLDisplay d, EGLConfig config, mg_nw
                 if (texture && run->window.release_target) shell_release_target();
             }
         }
+        if (!h && mg_egl_is_mesa()) {
+            /* Mesa: pbuffers taking turns, whose textures the shell shows (mesa_ring_swap), where it and EGL can; else one read back. */
+            mesa_ring *ring = mesa_ring_make(d, config, width, height);
+            if (ring) {
+                mg_nwindow_acquire(window);
+                mg_lock_acquire(&g_surfaces_lock);
+                s->window = window;
+                s->width = width;
+                s->height = height;
+                s->ring = ring;
+                s->native = ring;
+                s->handle = (EGLSurface)s;
+                mg_lock_release(&g_surfaces_lock);
+                mg_info("egl: window surface %dx%d: Mesa's frames go to the shell by their shared textures, three pbuffers in turn, each once "
+                        "its fence has passed (nothing read back)", width, height);
+                return s->handle;
+            }
+        }
         if (!h) {
             /* No shell behind us (the tests), or its texture was refused: an off-screen buffer keeps the app running. */
             EGLint size[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
@@ -1928,7 +2247,13 @@ static void window_surface_end(surface *w)
 {
     mg_nwindow *window = w->window;
     void *native = w->native;
+    mesa_ring *ring = w->ring;
     free_entry(w);
+    if (ring) {
+        mesa_ring_free(ring);
+        mg_nwindow_release(window);
+        return;
+    }
     window->ops->egl_destroy(native);
     mg_nwindow_release(window);
 }
@@ -2309,8 +2634,8 @@ static void w_link_program(u32 program)
  * pays the thunk alone. From then on every call of that display's threads holds the display's lock (a thread's calls inside
  * its own nest in its turn), and a call of a thread whose context is not the one ANGLE last had current first makes it
  * current again -- none, then its own --, which is what has ANGLE set its whole state again. The app's display and the
- * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa the turns never begin
- * (turn_before): its contexts need none.
+ * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa there are neither thunks
+ * (turn_thunk) nor turns (turn_before): its contexts need none; the flag gl-turns has them there too.
  *
  * The layer's own code that calls ANGLE on an app's thread takes the turn too (mg_egl_external_upload), and so does a job of
  * a hardware buffers' thread (buffer_job_run); a job for a thread that holds the display's turn and waits for it runs in
@@ -2466,10 +2791,10 @@ static void turn_before(EGLDisplay d, EGLContext ctx)
     /*
      * Not on Mesa. Its contexts are each the driver's own -- a Gallium context apiece, what their screen shares locked -- so
      * two threads drawing at once need no turns, and a turn's making current again had Mesa flush the context it left at
-     * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without (LV's advice; the flag
-     * no-gl-turns, which leaves the thunks out altogether, then).
+     * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without. (On Mesa the thunks are left
+     * out altogether as a rule, turn_thunk; the flag gl-turns has them, and the turns, there too.)
      */
-    if (others > 0 && mg_egl_is_mesa()) {
+    if (others > 0 && mg_egl_is_mesa() && !mg_flag("gl-turns")) {
         static volatile i32 said;
         if (!mg_atomic_xchg(&said, 1))
             mg_info("egl: two threads have contexts of %s display current at once; on Mesa their calls take no turns", g->whose);
@@ -2831,7 +3156,15 @@ static void *turn_thunk(void *target, bool host)
     static int off = -1;
     int base = host ? TURN_GUEST : 0, n = host ? TURN_HOST : TURN_GUEST, i;
     void *out = target;
-    if (off < 0) off = mg_flag("no-gl-turns") ? 1 : 0;
+    /*
+     * Mesa's contexts are its own each, not one device's state shared as ANGLE's are: its threads need no turns, and each
+     * turn cost Mesa a flush it waited for (stw_make_current), a third of Asphalt 9's GL thread. The flag gl-turns keeps
+     * them there too.
+     */
+    if (off < 0) {
+        off = mg_flag("no-gl-turns") || (mg_egl_is_mesa() && !mg_flag("gl-turns")) ? 1 : 0;
+        if (off && mg_egl_is_mesa()) mg_info("egl: Mesa's contexts take no turns (the flag gl-turns would have them)");
+    }
     if (!target || off) return target;
     mg_lock_acquire(&g_turn_slots_lock);
     if (!g_turn_tried) {
@@ -2938,31 +3271,106 @@ static const u8 *webview_extensions(const u8 *all)
     return (const u8 *)found;
 }
 
+/*
+ * Whether the code a guest's call came from (`pc`, its return address) is told of the graphics processor as Android names
+ * it (mg_gpuname.c): everyone's but Chromium's -- the WebView's and Chrome's GPU code and their ANGLE choose their ways and
+ * their driver's workarounds by the host's strings -- and code of no guest library's.
+ */
+static bool gpu_named_for(const void *pc)
+{
+    mg_lib *lib = pc ? mg_ld_lib_of(pc) : NULL;
+    return mg_gpu_told_to_library(lib ? mg_ld_lib_name(lib) : NULL);
+}
+
 static const u8 *w_get_string(u32 name)
 {
-    static int midrange = -1;
     const u8 *s;
     if (!h_get_string) h_get_string = (const u8 *(*)(u32))angle("glGetString");
     if (!h_get_string) return NULL;
-    /* The flag device-midrange: the Moto G5 Plus's graphics processor, as Build and the system properties name its phone. */
-    if (midrange < 0) midrange = mg_flag("device-midrange") ? 1 : 0;
-    if (midrange && name == GL_RENDERER) return (const u8 *)"Adreno (TM) 506";
-    if (midrange && name == 0x1F00 /* GL_VENDOR */) return (const u8 *)"Qualcomm";
     s = h_get_string(name);
+    /* (GL_RENDERER and GL_VENDOR as Android names the graphics processor, "Adreno (TM) 530" by "Qualcomm": mg_gpuname.c.) */
+    if ((name == GL_RENDERER || name == GL_VENDOR) && s && gpu_named_for(guest_return(CALLER()))) return mg_gpu_told(name, s, h_get_string);
+    /* (ASTC, decoded where this OpenGL has none: mg_gltex.c.) */
+    if (name == GL_EXTENSIONS && s) s = mg_gltex_extensions(s);
     if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && webview_code(guest_return(CALLER()))) return webview_extensions(s);
     return s;
 }
 
 static void kept_sweep(void);
 
+/*
+ * The calling thread's context let go of for a lost device ("a lost device", above): Mesa's eglMakeCurrent of nothing, and
+ * the layer's own record of what the thread has current. Its calls go nowhere from then on. In the thread's turn.
+ */
+static bool lost_take_current(EGLDisplay d)
+{
+    static volatile i32 said;
+    fn_make_current real = A(fn_make_current, "eglMakeCurrent");
+    turn_thread *t = &t_turn;
+    surface *was_draw = t_draw, *was_read = t_read;
+    EGLContext ctx = t->ctx;
+    i32 n;
+    if (!ctx || !real) return false;
+    if (!d) d = t->dpy;
+    if (!real(d, NULL, NULL, NULL)) {
+        if (mg_atomic_add(&said, 1) <= 3) mg_warn("egl: a thread's context could not be let go of with Mesa's device lost: it goes on submitting");
+        return false;
+    }
+    t_draw = t_read = NULL;
+    surface_let_go(was_draw);
+    surface_let_go(was_read);
+    turn_bound(d, NULL, NULL, NULL);
+    t_lost_error = true;
+    n = mg_atomic_add(&said, 1);
+    if (n <= 5) mg_info("egl: thread %u's context %p let go of, Mesa's device lost: its calls go nowhere from now on", (unsigned)mg_thread_self_id(), ctx);
+    return true;
+}
+
+bool mg_egl_lost_take_current(void)
+{
+    if (!g_lost || !t_turn.ctx) return false;
+    turn_begin();
+    lost_take_current(NULL);
+    turn_end();
+    return !t_turn.ctx;
+}
+
+/*
+ * The window's own surface `mine` (what the calling thread has current as draw or as read, t_draw or t_read) where `real`
+ * is the surface of EGL's it stands for now; NULL for anything else. The layer's own code makes that one current in the
+ * middle of the app's swap: a SurfaceView's window on Mesa goes to the shell from three pbuffers in turn, and the swap makes
+ * the next one current with the app's context (mg_java_gl.c, ring_frame) through this eglMakeCurrent. That is still the
+ * app's window surface current on the thread, and so it stays here. Taken for a surface of no window's, it let the app's
+ * window surface go from the thread's books, and the app's next swap of it was refused as not current there
+ * (window_swap): World of Tanks Blitz, which makes its surface current once on its render thread and swaps on and on, had
+ * its third swap and every one after refused on Mesa, EGL_BAD_SURFACE, and showed nothing more while it went on loading
+ * behind the frozen screen (0.1.0.836 to 841). The app itself never names that surface: it has only its window surface's
+ * handle, and eglGetCurrentSurface gives it that (g_eglGetCurrentSurface).
+ */
+static surface *stood_for(surface *mine, EGLSurface real)
+{
+    return mine && real && window_surface(mine->handle) == mine && window_real(mine, NULL, NULL) == real ? mine : NULL;
+}
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
     fn_make_current real = A(fn_make_current, "eglMakeCurrent");
     surface *wd = window_surface(draw), *wr = window_surface(read);
-    EGLSurface real_draw = wd ? window_real(wd, NULL, NULL) : draw, real_read = wr ? window_real(wr, NULL, NULL) : read;
+    EGLSurface real_draw, real_read;
     EGLBoolean ok;
+    if (!wd && ctx) wd = stood_for(t_draw, draw);
+    if (!wr && ctx) wr = stood_for(t_read, read);
+    real_draw = wd ? window_real(wd, NULL, NULL) : draw;
+    real_read = wr ? window_real(wr, NULL, NULL) : read;
     if (!real) return 0;
+    if (g_lost && ctx) {
+        /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */
+        mg_egl_lost_take_current();
+        g_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglMakeCurrent of a context: EGL_CONTEXT_LOST");
+        return 0;
+    }
     turn_begin();
     turn_before(d, ctx);
     ok = real(d, real_draw, real_read, ctx);
@@ -3018,7 +3426,7 @@ static EGLBoolean window_swap(EGLDisplay d, surface *w)
         return 0;
     }
     before = window_real(w, NULL, NULL);
-    shown = w->window->ops->egl_swap(w->native);
+    shown = w->ring ? mesa_ring_swap(w->ring) : w->window->ops->egl_swap(w->native);
     after = window_real(w, &w->width, &w->height);
     if (after != before) {
         fn_make_current make = A(fn_make_current, "eglMakeCurrent");
@@ -3121,10 +3529,141 @@ static void mesa_present(int width, int height)
     mg_lock_release(&g_readback_lock);
 }
 
+/*
+ * A NativeActivity's window on Mesa without the read-back: three pbuffers whose Direct3D textures Mesa shares
+ * (EGL_ANGLE_surface_d3d_texture_2d_share_handle), behind the app's one handle as a window's own surface is (window_real);
+ * at each swap the frame just drawn is fenced (EGL_KHR_fence_sync), the one before is handed to the shell by its texture once
+ * its fence has passed (megler_gfx_host.window_frame: it is drawn there into the swap chain, R8G8B8A8 into B8G8R8A8, turned
+ * over), and the app goes on in the next pbuffer (window_swap makes it current). A frame later on the screen than a read-back,
+ * and neither glReadPixels' wait nor its copies: the screen's picture never comes through memory. Where the shell or EGL cannot
+ * -- no window_frame, no shared textures or fences, the flag mesa-window-readback -- one pbuffer is read back at each swap, as
+ * before (mesa_present); where the shell refuses a frame, from then on.
+ */
+typedef u32 (*fn_query_pointer)(EGLDisplay, EGLSurface, EGLint, void **);
+typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
+typedef EGLint (*fn_client_wait)(EGLDisplay, void *, EGLint, u64);
+typedef EGLBoolean (*fn_destroy_sync)(EGLDisplay, void *);
+#define EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_ 0x3200
+#define EGL_SYNC_FENCE_KHR_ 0x30F9
+#define EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_ 1
+
+static void mesa_ring_free(mesa_ring *r)
+{
+    fn_destroy_surface destroy = A(fn_destroy_surface, "eglDestroySurface");
+    fn_destroy_sync destroy_sync = A(fn_destroy_sync, "eglDestroySyncKHR");
+    int i;
+    if (!r) return;
+    for (i = 0; i < 3; i++) {
+        if (r->fence[i] && destroy_sync) destroy_sync(r->d, r->fence[i]);
+        if (r->pb[i] && destroy) destroy(r->d, r->pb[i]);
+    }
+    free(r);
+}
+
+static mesa_ring *mesa_ring_make(EGLDisplay d, EGLConfig config, int width, int height)
+{
+    const megler_run_config *run = mg_run_config();
+    fn_query_string qs = A(fn_query_string, "eglQueryString");
+    fn_query_pointer query = A(fn_query_pointer, "eglQuerySurfacePointerANGLE");
+    const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+    const char *why = NULL;
+    EGLint size[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
+    mesa_ring *r;
+    int i;
+    if (width <= 0 || height <= 0) return NULL;
+    if (mg_flag("mesa-window-readback")) why = "the flag mesa-window-readback";
+    else if (!run->gfx.window_frame) why = "the shell does not take them (no window_frame)";
+    else if (!query || !ext || !has_ext(ext, "EGL_ANGLE_surface_d3d_texture_2d_share_handle")) why = "EGL shares no textures";
+    else if (!has_ext(ext, "EGL_KHR_fence_sync") || !A(fn_create_sync, "eglCreateSyncKHR") || !A(fn_client_wait, "eglClientWaitSyncKHR"))
+        why = "no EGL_KHR_fence_sync";
+    if (why) {
+        mg_info("egl: a %dx%d window surface on Mesa: its frames are read back and handed over as pixels (%s)", width, height, why);
+        return NULL;
+    }
+    r = (mesa_ring *)calloc(1, sizeof(*r));
+    if (!r) return NULL;
+    r->d = d;
+    r->width = width;
+    r->height = height;
+    r->prev = -1;
+    r->shell = true;
+    size[1] = width;
+    size[3] = height;
+    for (i = 0; i < 3; i++) {
+        void *handle = NULL;
+        r->pb[i] = g_eglCreatePbufferSurface(d, config, size);
+        if (!r->pb[i] || !query(d, r->pb[i], EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_, &handle) || !handle) {
+            mg_warn("egl: a %dx%d window surface on Mesa: pbuffer %d of 3 %s: its frames are read back", width, height, i + 1,
+                    r->pb[i] ? "has no shared texture" : "could not be made");
+            mesa_ring_free(r);
+            return NULL;
+        }
+        r->share[i] = handle;
+    }
+    return r;
+}
+
+/* A swap of a ring's surface, with the app's context current on its pbuffer: true always (EGL's swap succeeds). */
+static bool mesa_ring_swap(mesa_ring *r)
+{
+    const megler_run_config *run = mg_run_config();
+    fn_gl_void flush = A(fn_gl_void, "glFlush");
+    fn_create_sync create_sync = A(fn_create_sync, "eglCreateSyncKHR");
+    fn_client_wait client_wait = A(fn_client_wait, "eglClientWaitSyncKHR");
+    fn_destroy_sync destroy_sync = A(fn_destroy_sync, "eglDestroySyncKHR");
+    int cur = r->cur, prev = r->prev, i;
+    bool taken;
+    void *paused;
+    if (!r->shell) {
+        mesa_present(r->width, r->height);
+        mg_run_count_frame();
+        return true;
+    }
+    if (flush) flush();
+    r->fence[cur] = create_sync ? create_sync(r->d, EGL_SYNC_FENCE_KHR_, NULL) : NULL;
+    if (prev >= 0) {
+        if (r->fence[prev]) {
+            /* (A second at the most; it has passed as a rule: the frame was flushed a swap ago.) */
+            if (client_wait) client_wait(r->d, r->fence[prev], EGL_SYNC_FLUSH_COMMANDS_BIT_KHR_, 1000000000ull);
+            if (destroy_sync) destroy_sync(r->d, r->fence[prev]);
+            r->fence[prev] = NULL;
+        }
+        /* (Not in the display's turn: the shell draws on its own device, and may wait for the screen.) */
+        paused = mg_egl_turn_pause();
+        taken = run->gfx.window_frame(run->gfx.user, r->share[prev], r->width, r->height);
+        mg_egl_turn_resume(paused);
+        if (!taken) {
+            mg_warn("egl: the shell did not take a frame of the window from Mesa's shared texture: from now on its frames are read back");
+            r->shell = false;
+            for (i = 0; i < 3; i++)
+                if (r->fence[i] && destroy_sync) {
+                    destroy_sync(r->d, r->fence[i]);
+                    r->fence[i] = NULL;
+                }
+            /* (This frame, in the current pbuffer, which the app goes on drawing into.) */
+            mesa_present(r->width, r->height);
+            mg_run_count_frame();
+            return true;
+        }
+        if (r->frames++ == 0) mg_info("egl: the window's first frame from Mesa went to the shell by its shared texture");
+        mg_run_count_frame();
+    }
+    r->prev = cur;
+    r->cur = (cur + 1) % 3;
+    return true;
+}
+
 static EGLBoolean g_eglSwapBuffers(EGLDisplay d, EGLSurface handle)
 {
     surface *w = window_surface(handle), *s;
     mg_trace("eglSwapBuffers(%p)", (void *)handle);
+    if (g_lost) {
+        /* Nothing flushed or shown: the context is lost with Mesa's device, and let go of ("a lost device"). */
+        mg_egl_lost_take_current();
+        g_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglSwapBuffers: EGL_CONTEXT_LOST");
+        return 0;
+    }
     if (w) return window_swap(d, w);
     s = surface_of(handle);
     if (!s) {
@@ -4304,8 +4843,6 @@ typedef struct fence {
     u64 made_ns;                       /* when it was made (CLOCK_MONOTONIC): when its sync files say it signalled */
 } fence;
 
-typedef void *(*fn_create_sync)(EGLDisplay, EGLenum, const EGLint *);
-typedef EGLBoolean (*fn_destroy_sync)(EGLDisplay, void *);
 typedef EGLint (*fn_client_wait_sync)(EGLDisplay, void *, EGLint, u64);
 typedef EGLBoolean (*fn_get_sync_attrib)(EGLDisplay, void *, EGLint, EGLint *);
 typedef EGLint (*fn_wait_sync)(EGLDisplay, void *, EGLint);
@@ -4331,12 +4868,33 @@ static void fence_gl(const char *name)
     if (current && current() && gl) gl();
 }
 
+/*
+ * Whether the host's EGL has fences of its own (EGL_KHR_fence_sync: Mesa's has, ANGLE's as gecko-w10m builds it has not).
+ * Then a fence is its: waited for, it waits for the commands before it alone. Ours stands in where there are none, and a
+ * wait on it is a glFinish -- every command of the context, the frame just drawn with them: the window ring's swap
+ * (mg_java_gl.c) waiting for the frame before through it waited for its own, some 13 ms a frame of Asphalt 9's race.
+ */
+static bool host_fences(EGLDisplay d)
+{
+    static int has = -1;
+    if (has < 0) {
+        typedef const char *(*fn_query_string)(EGLDisplay, EGLint);
+        fn_query_string query = A(fn_query_string, "eglQueryString");
+        const char *ext = query ? query(d, 0x3055 /* EGL_EXTENSIONS */) : NULL;
+        has = ext && strstr(ext, "EGL_KHR_fence_sync") && A(fn_create_sync, "eglCreateSyncKHR") ? 1 : 0;
+        mg_info("egl: %s", has ? "the host's EGL has fences of its own (EGL_KHR_fence_sync): an app's are its"
+                               : "the host's EGL has no fences: an app's stand in, a wait on one finishing every command");
+    }
+    return has == 1;
+}
+
 static void *g_eglCreateSyncKHR(EGLDisplay d, EGLenum type, const EGLint *attribs)
 {
     fn_create_sync real = A(fn_create_sync, "eglCreateSyncKHR");
     fence *f;
     int i;
     if (type != EGL_SYNC_FENCE_KHR && type != EGL_SYNC_NATIVE_FENCE_ANDROID) return real ? real(d, type, attribs) : NULL;
+    if (type == EGL_SYNC_FENCE_KHR && ours(d) && host_fences(d)) return real(d, type, attribs);
     if (!ours(d)) {
         g_error = EGL_BAD_DISPLAY;
         return NULL;
@@ -4609,34 +5167,87 @@ static const adapter g_adapters[] = { GL_FLOAT_FUNCTIONS(X) };
 #undef X
 #endif
 
+/*
+ * The app's own EGL calls, each of which leaves its thread's error as it ends (EGL 1.4, 3.1: eglGetError says "the error
+ * of the last called EGL function in the current thread"; a call that succeeds leaves EGL_SUCCESS). An error this layer
+ * took from ANGLE as it refused a call (refused, context_refused: reading it is what clears it in ANGLE) or made itself
+ * was the app's until it next asked, however many calls later: Unity 6 asks for an OpenGL ES 3.2 context, is refused
+ * (EGL_BAD_MATCH: this display makes 3.0), asks for 3.0 and gets it, and later asks eglGetError after an eglGetConfigAttrib
+ * that answered -- and logged that call refused, "[EGL] eglGetConfigAttrib(): EGL_BAD_MATCH", twice (Muv-Luv Girls Garden
+ * X on the Lumia 950 XL). So each of these entries starts its call with EGL_SUCCESS, and an error of the call's own is the
+ * app's until its next one, as on Android. The layer's own calls of the g_ functions leave the error to the caller.
+ * (eglGetDisplay, which looks at whose code called it, starts its own; eglGetError and eglGetProcAddress are no calls that
+ * change it.)
+ */
+#define FRESH(ret, name, params, args)  \
+    static ret e_##name params            \
+    {                                     \
+        g_error = EGL_SUCCESS;            \
+        return g_##name args;             \
+    }
+FRESH(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
+/* (And EGL_VENDOR as Android's EGL says it on every device, "Android", for everyone's code but Chromium's: mg_gpuname.c.) */
+static const char *e_eglQueryString(EGLDisplay d, EGLint name)
+{
+    const void *pc = CALLER();
+    const char *s;
+    g_error = EGL_SUCCESS;
+    s = g_eglQueryString(d, name);
+    return name == EGL_VENDOR && s && ours(d) && gpu_named_for(guest_return(pc)) ? mg_gpu_told_egl_vendor(s) : s;
+}
+FRESH(void *, eglGetNativeClientBufferANDROID, (const void *buffer), (buffer))
+FRESH(void *, eglCreateImageKHR, (EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs), (d, ctx, target, buffer, attribs))
+FRESH(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, void *image), (d, image))
+FRESH(void *, eglCreateSyncKHR, (EGLDisplay d, EGLenum type, const EGLint *attribs), (d, type, attribs))
+FRESH(EGLBoolean, eglDestroySyncKHR, (EGLDisplay d, void *sync), (d, sync))
+FRESH(EGLint, eglClientWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags, u64 timeout), (d, sync, flags, timeout))
+FRESH(EGLBoolean, eglGetSyncAttribKHR, (EGLDisplay d, void *sync, EGLint attribute, EGLint *value), (d, sync, attribute, value))
+FRESH(EGLint, eglWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags), (d, sync, flags))
+FRESH(EGLint, eglDupNativeFenceFDANDROID, (EGLDisplay d, void *sync), (d, sync))
+FRESH(EGLBoolean, eglTerminate, (EGLDisplay d), (d))
+FRESH(EGLBoolean, eglChooseConfig, (EGLDisplay d, const EGLint *attribs, EGLConfig *configs, EGLint size, EGLint *num), (d, attribs, configs, size, num))
+FRESH(EGLBoolean, eglGetConfigAttrib, (EGLDisplay d, EGLConfig c, EGLint attrib, EGLint *value), (d, c, attrib, value))
+FRESH(EGLSurface, eglCreateWindowSurface, (EGLDisplay d, EGLConfig config, mg_nwindow *window, const EGLint *attribs), (d, config, window, attribs))
+FRESH(EGLSurface, eglCreatePbufferSurface, (EGLDisplay d, EGLConfig config, const EGLint *attribs), (d, config, attribs))
+FRESH(EGLContext, eglCreateContext, (EGLDisplay d, EGLConfig config, EGLContext share, const EGLint *attribs), (d, config, share, attribs))
+FRESH(EGLBoolean, eglDestroySurface, (EGLDisplay d, EGLSurface handle), (d, handle))
+FRESH(EGLBoolean, eglDestroyContext, (EGLDisplay d, EGLContext ctx), (d, ctx))
+FRESH(EGLBoolean, eglQuerySurface, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint *value), (d, handle, attrib, value))
+FRESH(EGLBoolean, eglSwapBuffers, (EGLDisplay d, EGLSurface handle), (d, handle))
+FRESH(EGLBoolean, eglMakeCurrent, (EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx), (d, draw, read, ctx))
+FRESH(EGLSurface, eglGetCurrentSurface, (EGLint which), (which))
+FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint value), (d, handle, attrib, value))
+FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
+#undef FRESH
+
 static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetError", g_eglGetError),
     MG_WRAP("eglGetDisplay", g_eglGetDisplay),
-    MG_WRAP("eglInitialize", g_eglInitialize),
-    MG_WRAP("eglQueryString", g_eglQueryString),
-    MG_WRAP("eglGetNativeClientBufferANDROID", g_eglGetNativeClientBufferANDROID),
-    MG_WRAP("eglCreateImageKHR", g_eglCreateImageKHR),
-    MG_WRAP("eglDestroyImageKHR", g_eglDestroyImageKHR),
-    MG_WRAP("eglCreateSyncKHR", g_eglCreateSyncKHR),
-    MG_WRAP("eglDestroySyncKHR", g_eglDestroySyncKHR),
-    MG_WRAP("eglClientWaitSyncKHR", g_eglClientWaitSyncKHR),
-    MG_WRAP("eglGetSyncAttribKHR", g_eglGetSyncAttribKHR),
-    MG_WRAP("eglWaitSyncKHR", g_eglWaitSyncKHR),
-    MG_WRAP("eglDupNativeFenceFDANDROID", g_eglDupNativeFenceFDANDROID),
-    MG_WRAP("eglTerminate", g_eglTerminate),
-    MG_WRAP("eglChooseConfig", g_eglChooseConfig),
-    MG_WRAP("eglGetConfigAttrib", g_eglGetConfigAttrib),
-    MG_WRAP("eglCreateWindowSurface", g_eglCreateWindowSurface),
-    MG_WRAP("eglCreatePbufferSurface", g_eglCreatePbufferSurface),
-    MG_WRAP("eglCreateContext", g_eglCreateContext),
-    MG_WRAP("eglDestroySurface", g_eglDestroySurface),
-    MG_WRAP("eglDestroyContext", g_eglDestroyContext),
-    MG_WRAP("eglQuerySurface", g_eglQuerySurface),
-    MG_WRAP("eglSwapBuffers", g_eglSwapBuffers),
-    MG_WRAP("eglMakeCurrent", g_eglMakeCurrent),
-    MG_WRAP("eglGetCurrentSurface", g_eglGetCurrentSurface),
-    MG_WRAP("eglSurfaceAttrib", g_eglSurfaceAttrib),
-    MG_WRAP("eglSwapInterval", g_eglSwapInterval),
+    MG_WRAP("eglInitialize", e_eglInitialize),
+    MG_WRAP("eglQueryString", e_eglQueryString),
+    MG_WRAP("eglGetNativeClientBufferANDROID", e_eglGetNativeClientBufferANDROID),
+    MG_WRAP("eglCreateImageKHR", e_eglCreateImageKHR),
+    MG_WRAP("eglDestroyImageKHR", e_eglDestroyImageKHR),
+    MG_WRAP("eglCreateSyncKHR", e_eglCreateSyncKHR),
+    MG_WRAP("eglDestroySyncKHR", e_eglDestroySyncKHR),
+    MG_WRAP("eglClientWaitSyncKHR", e_eglClientWaitSyncKHR),
+    MG_WRAP("eglGetSyncAttribKHR", e_eglGetSyncAttribKHR),
+    MG_WRAP("eglWaitSyncKHR", e_eglWaitSyncKHR),
+    MG_WRAP("eglDupNativeFenceFDANDROID", e_eglDupNativeFenceFDANDROID),
+    MG_WRAP("eglTerminate", e_eglTerminate),
+    MG_WRAP("eglChooseConfig", e_eglChooseConfig),
+    MG_WRAP("eglGetConfigAttrib", e_eglGetConfigAttrib),
+    MG_WRAP("eglCreateWindowSurface", e_eglCreateWindowSurface),
+    MG_WRAP("eglCreatePbufferSurface", e_eglCreatePbufferSurface),
+    MG_WRAP("eglCreateContext", e_eglCreateContext),
+    MG_WRAP("eglDestroySurface", e_eglDestroySurface),
+    MG_WRAP("eglDestroyContext", e_eglDestroyContext),
+    MG_WRAP("eglQuerySurface", e_eglQuerySurface),
+    MG_WRAP("eglSwapBuffers", e_eglSwapBuffers),
+    MG_WRAP("eglMakeCurrent", e_eglMakeCurrent),
+    MG_WRAP("eglGetCurrentSurface", e_eglGetCurrentSurface),
+    MG_WRAP("eglSurfaceAttrib", e_eglSurfaceAttrib),
+    MG_WRAP("eglSwapInterval", e_eglSwapInterval),
     MG_WRAP("eglGetProcAddress", g_eglGetProcAddress),
     MG_END
 };
@@ -4646,19 +5257,955 @@ bool mg_egl_is_gl_name(const char *name)
     return (name[0] == 'g' && name[1] == 'l' && name[2] >= 'A' && name[2] <= 'Z') || (name[0] == 'e' && name[1] == 'g' && name[2] == 'l' && name[3] >= 'A' && name[3] <= 'Z');
 }
 
+/*
+ * OpenGL ES 3.2's functions where ANGLE's context is of 3.0 or 3.1 (ANGLE over Direct3D 11 makes no 3.2): ANGLE has an
+ * entry point for each under its core name, and refuses every call of it with GL_INVALID_OPERATION ("OpenGL ES 3.2
+ * required") -- the draw not done -- while the same function under its extension's name works wherever the extension is
+ * named. An app that finds GL_EXT_draw_elements_base_vertex named and asks eglGetProcAddress for glDrawElementsBaseVertex
+ * gets a function that works on Android's drivers. So it is given the extension's: World of Tanks Blitz draws its
+ * landscape's patches with glDrawElementsInstancedBaseVertex (its loader asks for 3.2's names alone), and on ANGLE every
+ * one was refused -- the ground black, with the sky showing between its other draws (HP Elite x3, 0.1.0.836 to 840).
+ * Not on Mesa, whose names of either kind are one function.
+ */
+static const struct {
+    const char *core, *alias;
+} k_es32_aliases[] = {
+    { "glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT" },
+    { "glDrawRangeElementsBaseVertex", "glDrawRangeElementsBaseVertexEXT" },
+    { "glDrawElementsInstancedBaseVertex", "glDrawElementsInstancedBaseVertexEXT" },
+    { "glMultiDrawElementsBaseVertex", "glMultiDrawElementsBaseVertexEXT" },
+    { "glBlendBarrier", "glBlendBarrierKHR" },
+    { "glCopyImageSubData", "glCopyImageSubDataEXT" },
+    { "glDebugMessageControl", "glDebugMessageControlKHR" },
+    { "glDebugMessageInsert", "glDebugMessageInsertKHR" },
+    { "glDebugMessageCallback", "glDebugMessageCallbackKHR" },
+    { "glGetDebugMessageLog", "glGetDebugMessageLogKHR" },
+    { "glPushDebugGroup", "glPushDebugGroupKHR" },
+    { "glPopDebugGroup", "glPopDebugGroupKHR" },
+    { "glObjectLabel", "glObjectLabelKHR" },
+    { "glGetObjectLabel", "glGetObjectLabelKHR" },
+    { "glObjectPtrLabel", "glObjectPtrLabelKHR" },
+    { "glGetObjectPtrLabel", "glGetObjectPtrLabelKHR" },
+    { "glGetPointerv", "glGetPointervKHR" },
+    { "glEnablei", "glEnableiEXT" },
+    { "glDisablei", "glDisableiEXT" },
+    { "glBlendEquationi", "glBlendEquationiEXT" },
+    { "glBlendEquationSeparatei", "glBlendEquationSeparateiEXT" },
+    { "glBlendFunci", "glBlendFunciEXT" },
+    { "glBlendFuncSeparatei", "glBlendFuncSeparateiEXT" },
+    { "glColorMaski", "glColorMaskiEXT" },
+    { "glIsEnabledi", "glIsEnablediEXT" },
+    { "glFramebufferTexture", "glFramebufferTextureEXT" },
+    { "glPrimitiveBoundingBox", "glPrimitiveBoundingBoxEXT" },
+    { "glGetGraphicsResetStatus", "glGetGraphicsResetStatusKHR" },
+    { "glReadnPixels", "glReadnPixelsKHR" },
+    { "glGetnUniformfv", "glGetnUniformfvKHR" },
+    { "glGetnUniformiv", "glGetnUniformivKHR" },
+    { "glGetnUniformuiv", "glGetnUniformuivKHR" },
+    { "glMinSampleShading", "glMinSampleShadingOES" },
+    { "glPatchParameteri", "glPatchParameteriEXT" },
+    { "glTexParameterIiv", "glTexParameterIivEXT" },
+    { "glTexParameterIuiv", "glTexParameterIuivEXT" },
+    { "glGetTexParameterIiv", "glGetTexParameterIivEXT" },
+    { "glGetTexParameterIuiv", "glGetTexParameterIuivEXT" },
+    { "glSamplerParameterIiv", "glSamplerParameterIivEXT" },
+    { "glSamplerParameterIuiv", "glSamplerParameterIuivEXT" },
+    { "glGetSamplerParameterIiv", "glGetSamplerParameterIivEXT" },
+    { "glGetSamplerParameterIuiv", "glGetSamplerParameterIuivEXT" },
+    { "glTexBuffer", "glTexBufferEXT" },
+    { "glTexBufferRange", "glTexBufferRangeEXT" },
+    { "glTexStorage3DMultisample", "glTexStorage3DMultisampleOES" },
+};
+
+/* The name an app's call of `name` goes to ANGLE under: its extension's, where it is one of 3.2's and ANGLE has that. */
+const char *mg_egl_as_angle_has_it(const char *name)
+{
+    static volatile i32 said[MG_COUNT(k_es32_aliases)];
+    size_t i;
+    if (mg_egl_is_mesa()) return name;
+    for (i = 0; i < MG_COUNT(k_es32_aliases); i++) {
+        if (strcmp(k_es32_aliases[i].core, name)) continue;
+        if (!angle(k_es32_aliases[i].alias)) return name;
+        /* Said once a name: whether an app asks for 3.2's names at all is in the log. */
+        if (!mg_atomic_xchg(&said[i], 1))
+            mg_info("egl: OpenGL ES 3.2's %s is given as %s (ANGLE refuses 3.2's own names in a context below 3.2)", name, k_es32_aliases[i].alias);
+        return k_es32_aliases[i].alias;
+    }
+    return name;
+}
+
+/*
+ * The flag dump-shaders: every shader's source an app gives (glShaderSource) written once into the data folder's
+ * shaders\<FNV-1a hash>.glsl, and a line for each source given and each shader attached to a program, at most 4000 --
+ * what a game draws with, to draw it again elsewhere (World of Tanks Blitz's landscape, black on the HP Elite x3's ANGLE).
+ */
+typedef void (*fn_shader_source)(u32, i32, const char *const *, const i32 *);
+typedef void (*fn_attach_shader)(u32, u32);
+static fn_shader_source h_shader_source;
+static fn_attach_shader h_attach_shader;
+static int g_dump_shaders = -1;
+static volatile i32 g_dump_lines;
+/* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
+static int g_trace_params = -1;
+static volatile i32 g_param_lines;
+static int g_trace_draws = -1, g_dump_draws = -1, g_vtf_fetch = -1;
+static volatile i32 g_draw_lines;
+static u16 g_draws_seen[8192];
+
+void mg_egl_dump_shaders_again(void)
+{
+    g_dump_shaders = -1;
+    g_dump_lines = 0;
+    g_trace_params = -1;
+    g_param_lines = 0;
+    g_trace_draws = -1;
+    g_dump_draws = -1;
+    g_vtf_fetch = -1;
+    g_draw_lines = 0;
+    memset(g_draws_seen, 0, sizeof(g_draws_seen));
+}
+
+/*
+ * And with the flag trace-textures (beside mg_gltex.c's lines of the textures made): every parameter an app sets on a
+ * sampler object (glSamplerParameteri), and those of a texture's that change how it reads -- its comparison, swizzle,
+ * levels and level of detail (glTexParameteri) -- with the texture bound or the sampler, at most 3000 lines. A sampler a
+ * game shares between its textures may carry a comparison, which OpenGL ES applies to depth textures alone and ANGLE
+ * gives Direct3D's sampler whatever the texture.
+ */
+typedef void (*fn_param_i)(u32, u32, i32);
+static fn_param_i h_tex_parameteri, h_sampler_parameteri;
+
+static bool trace_params_wanted(void)
+{
+    if (g_trace_params < 0) g_trace_params = mg_flag("trace-textures") ? 1 : 0;
+    return g_trace_params > 0;
+}
+
+static const char *param_name(u32 pname)
+{
+    switch (pname) {
+    case 0x2800: return "MAG_FILTER";
+    case 0x2801: return "MIN_FILTER";
+    case 0x2802: return "WRAP_S";
+    case 0x2803: return "WRAP_T";
+    case 0x8072: return "WRAP_R";
+    case 0x813A: return "MIN_LOD";
+    case 0x813B: return "MAX_LOD";
+    case 0x813C: return "BASE_LEVEL";
+    case 0x813D: return "MAX_LEVEL";
+    case 0x884C: return "COMPARE_MODE";
+    case 0x884D: return "COMPARE_FUNC";
+    case 0x84FE: return "MAX_ANISOTROPY";
+    case 0x8E42: return "SWIZZLE_R";
+    case 0x8E43: return "SWIZZLE_G";
+    case 0x8E44: return "SWIZZLE_B";
+    case 0x8E45: return "SWIZZLE_A";
+    case 0x90EA: return "DEPTH_STENCIL_TEXTURE_MODE";
+    case 0x8A48: return "SRGB_DECODE";
+    default: return NULL;
+    }
+}
+
+static void w_sampler_parameteri(u32 sampler, u32 pname, i32 value)
+{
+    const char *what = param_name(pname);
+    h_sampler_parameteri(sampler, pname, value);
+    if (mg_atomic_add(&g_param_lines, 1) < 3000)
+        mg_info("textures: trace: glSamplerParameteri sampler %u %s (0x%x) 0x%x", (unsigned)sampler, what ? what : "?", (unsigned)pname, (unsigned)value);
+}
+
+static void w_tex_parameteri(u32 target, u32 pname, i32 value)
+{
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    i32 bound = 0;
+    h_tex_parameteri(target, pname, value);
+    /* (The common ones -- filters, wraps -- left out: a texture's own reading is what is looked for.) */
+    if (pname <= 0x2803 || pname == 0x8072 || pname == 0x84FE) return;
+    if (get) get(target == 0x8C1A ? 0x8C1D : target == 0x8513 ? 0x8514 : target == 0x806F ? 0x806A : 0x8069, &bound);
+    if (mg_atomic_add(&g_param_lines, 1) < 3000)
+        mg_info("textures: trace: glTexParameteri #%d (0x%x) %s (0x%x) 0x%x", (int)bound, (unsigned)target, param_name(pname) ? param_name(pname) : "?",
+                (unsigned)pname, (unsigned)value);
+}
+
+/*
+ * The flag trace-draws: at a program's 1st, 100th and 1000th draw, what it draws with -- each uniform's value
+ * (glGetUniformfv, glGetUniformiv, every element of an array) and, for each sampler, the texture on its unit: its name, its
+ * levels (sizes and internal formats, through GL_ANGLE_get_tex_level_parameter), filters, wraps, base and max level; the
+ * draw call's own arguments, each vertex attribute the program reads (its array's size, type, stride, divisor, buffer and
+ * offset, or its constant value), the framebuffer drawn into and its attachments, the viewport and scissor, and the
+ * depth, stencil, blending, culling and colour-mask state; and whether any of its samples passed (an occlusion query,
+ * where the app has none begun) -- at most 3000 lines. What a draw that comes out black with no error was given (World of Tanks Blitz's hangar ground on the
+ * HP Elite x3's ANGLE). The layer's own queries are all ones the context answers without an error.
+ */
+typedef void (*fn_td_arrays)(u32, i32, i32);
+typedef void (*fn_td_elements)(u32, i32, u32, const void *);
+typedef void (*fn_td_arrays_inst)(u32, i32, i32, i32);
+typedef void (*fn_td_elements_inst)(u32, i32, u32, const void *, i32);
+typedef void (*fn_td_range)(u32, u32, u32, i32, u32, const void *);
+static fn_td_arrays h_td_arrays;
+static fn_td_elements h_td_elements;
+static fn_td_arrays_inst h_td_arrays_inst[3];
+static fn_td_elements_inst h_td_elements_inst[3];
+static fn_td_range h_td_range;
+static bool trace_draws_wanted(void)
+{
+    if (g_trace_draws < 0) g_trace_draws = mg_flag("trace-draws") ? 1 : 0;
+    return g_trace_draws > 0;
+}
+
+/* A uniform's type as ESSL names it, how many numbers an element of it has, whether they are integers, and a sampler's target. */
+static const char *td_type(u32 type, int *numbers, bool *ints, u32 *target)
+{
+    static const struct { u32 type; const char *name; u8 numbers, ints; u32 target; } k[] = {
+        { 0x1406, "float", 1, 0, 0 }, { 0x8B50, "vec2", 2, 0, 0 }, { 0x8B51, "vec3", 3, 0, 0 }, { 0x8B52, "vec4", 4, 0, 0 },
+        { 0x1404, "int", 1, 1, 0 }, { 0x8B53, "ivec2", 2, 1, 0 }, { 0x8B54, "ivec3", 3, 1, 0 }, { 0x8B55, "ivec4", 4, 1, 0 },
+        { 0x1405, "uint", 0, 1, 0 }, { 0x8DC6, "uvec2", 0, 1, 0 }, { 0x8DC7, "uvec3", 0, 1, 0 }, { 0x8DC8, "uvec4", 0, 1, 0 },
+        { 0x8B56, "bool", 1, 1, 0 }, { 0x8B57, "bvec2", 2, 1, 0 }, { 0x8B58, "bvec3", 3, 1, 0 }, { 0x8B59, "bvec4", 4, 1, 0 },
+        { 0x8B5A, "mat2", 4, 0, 0 }, { 0x8B5B, "mat3", 9, 0, 0 }, { 0x8B5C, "mat4", 16, 0, 0 },
+        { 0x8B5E, "sampler2D", 1, 1, 0x0DE1 }, { 0x8B60, "samplerCube", 1, 1, 0x8513 }, { 0x8B5F, "sampler3D", 1, 1, 0x806F },
+        { 0x8B62, "sampler2DShadow", 1, 1, 0x0DE1 }, { 0x8DC1, "sampler2DArray", 1, 1, 0x8C1A }, { 0x8DC4, "sampler2DArrayShadow", 1, 1, 0x8C1A },
+        { 0x8DC5, "samplerCubeShadow", 1, 1, 0x8513 }, { 0x8DCA, "isampler2D", 1, 1, 0x0DE1 }, { 0x8DD2, "usampler2D", 1, 1, 0x0DE1 },
+        { 0x8DCF, "isampler2DArray", 1, 1, 0x8C1A }, { 0x8DD7, "usampler2DArray", 1, 1, 0x8C1A }, { 0x8DCB, "isampler3D", 1, 1, 0x806F },
+        { 0x8DD3, "usampler3D", 1, 1, 0x806F }, { 0x8D66, "samplerExternalOES", 1, 1, 0x8D65 },
+    };
+    size_t i;
+    for (i = 0; i < MG_COUNT(k); i++)
+        if (k[i].type == type) {
+            *numbers = k[i].numbers;
+            *ints = k[i].ints != 0;
+            *target = k[i].target;
+            return k[i].name;
+        }
+    *numbers = 0;
+    *ints = false;
+    *target = 0;
+    return "?";
+}
+
+static bool td_say(void)
+{
+    return mg_atomic_add(&g_draw_lines, 1) < 3000;
+}
+
+/* The texture on a sampler's unit, said: its name, levels, filters, wraps, base and max level. */
+static void td_texture(u32 program, const char *uname, const char *tname, int unit, u32 target)
+{
+    typedef void (*fn_active)(u32);
+    typedef void (*fn_tex_param)(u32, u32, i32 *);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_active active = A(fn_active, "glActiveTexture");
+    fn_tex_param tex_param = A(fn_tex_param, "glGetTexParameteriv");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    const char *ext = get_string ? (const char *)get_string(GL_EXTENSIONS) : NULL;
+    u32 binding = target == 0x8513 ? 0x8514 : target == 0x806F ? 0x806A : target == 0x8C1A ? 0x8C1D : target == 0x8D65 ? 0x8D67 : 0x8069;
+    i32 was = 0, tex = 0, minf = 0, magf = 0, ws = 0, wt = 0, base = 0, max = 0, l, w0 = 0, h0 = 0, f0 = 0, levels = 0;
+    char lv[160] = "levels not asked (no GL_ANGLE_get_tex_level_parameter)";
+    if (!get || !active || unit < 0 || unit > 31) return;
+    get(0x84E0, &was);
+    active(0x84C0 + (u32)unit);
+    get(binding, &tex);
+    if (tex && tex_param) {
+        tex_param(target, 0x2801, &minf);
+        tex_param(target, 0x2800, &magf);
+        tex_param(target, 0x2802, &ws);
+        tex_param(target, 0x2803, &wt);
+        tex_param(target, 0x813C, &base);
+        tex_param(target, 0x813D, &max);
+    }
+    if (tex && level_param && target != 0x8D65 && has_ext(ext, "GL_ANGLE_get_tex_level_parameter")) {
+        u32 face = target == 0x8513 ? 0x8515 : target;
+        int odd = -1;
+        for (l = 0; l < 16; l++) {
+            i32 w = 0, h = 0, f = 0;
+            level_param(face, l, 0x1000, &w);
+            if (!w) break;
+            level_param(face, l, 0x1001, &h);
+            level_param(face, l, 0x1003, &f);
+            if (!l) {
+                w0 = w;
+                h0 = h;
+                f0 = f;
+            } else if (odd < 0 && (f != f0 || w != (w0 >> l ? w0 >> l : 1) || h != (h0 >> l ? h0 >> l : 1))) {
+                odd = l;
+            }
+            levels++;
+        }
+        if (!levels) snprintf(lv, sizeof(lv), "no level 0");
+        else if (odd < 0) snprintf(lv, sizeof(lv), "%d levels from %dx%d, 0x%x", (int)levels, (int)w0, (int)h0, (unsigned)f0);
+        else snprintf(lv, sizeof(lv), "%d levels from %dx%d, 0x%x; level %d is not of that format or the size it should be", (int)levels, (int)w0, (int)h0,
+                      (unsigned)f0, odd);
+    }
+    active((u32)was);
+    if (!td_say()) return;
+    if (!tex) mg_info("gl: draw: program %u %s (%s) = unit %d: no texture bound", (unsigned)program, uname, tname, unit);
+    else
+        mg_info("gl: draw: program %u %s (%s) = unit %d: texture #%d, %s; min 0x%x mag 0x%x, wrap 0x%x 0x%x, base %d max %d", (unsigned)program, uname, tname, unit,
+                (int)tex, lv, (unsigned)minf, (unsigned)magf, (unsigned)ws, (unsigned)wt, (int)base, (int)max);
+}
+
+/* A program's uniforms and textures, said, at one of its draws. */
+static void td_program(u32 program, const char *call, int nth)
+{
+    typedef void (*fn_program_iv)(u32, u32, i32 *);
+    typedef void (*fn_active_uniform)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_location)(u32, const char *);
+    typedef void (*fn_uniform_fv)(u32, i32, float *);
+    typedef void (*fn_uniform_iv)(u32, i32, i32 *);
+    fn_program_iv program_iv = A(fn_program_iv, "glGetProgramiv");
+    fn_active_uniform active_uniform = A(fn_active_uniform, "glGetActiveUniform");
+    fn_location location = A(fn_location, "glGetUniformLocation");
+    fn_uniform_fv uniform_fv = A(fn_uniform_fv, "glGetUniformfv");
+    fn_uniform_iv uniform_iv = A(fn_uniform_iv, "glGetUniformiv");
+    i32 n = 0, i;
+    if (!program_iv || !active_uniform || !location || !uniform_fv || !uniform_iv) return;
+    program_iv(program, 0x8B86, &n);
+    if (td_say()) mg_info("gl: draw: program %u, its draw %d (%s): %d uniforms", (unsigned)program, nth, call, (int)n);
+    for (i = 0; i < n && i < 64; i++) {
+        char name[128], el[160], line[900];
+        i32 len = 0, size = 0, e;
+        u32 type = 0, target;
+        int numbers, k;
+        bool ints;
+        const char *tname;
+        size_t used;
+        active_uniform(program, (u32)i, (i32)sizeof(name), &len, &size, &type, name);
+        if (len <= 0) continue;
+        name[len < (i32)sizeof(name) ? len : (i32)sizeof(name) - 1] = 0;
+        if (len > 3 && !strcmp(name + len - 3, "[0]")) name[len - 3] = 0;
+        tname = td_type(type, &numbers, &ints, &target);
+        used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u %s%s (%s)%s", (unsigned)program, name, size > 1 ? "[]" : "", tname, target ? "" : ":");
+        for (e = 0; e < size && e < 32; e++) {
+            i32 loc;
+            if (size > 1) snprintf(el, sizeof(el), "%s[%d]", name, (int)e);
+            else mg_strlcpy(el, name, sizeof(el));
+            loc = location(program, el);
+            if (loc < 0) continue;
+            if (target) {
+                i32 unit = -1;
+                uniform_iv(program, loc, &unit);
+                td_texture(program, el, tname, (int)unit, target);
+                continue;
+            }
+            if (numbers <= 0) continue;
+            if (used + 200 > sizeof(line)) {
+                if (td_say()) mg_info("%s ...", line);
+                used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u %s (%s), on:", (unsigned)program, name, tname);
+            }
+            used += (size_t)snprintf(line + used, sizeof(line) - used, " (");
+            if (ints) {
+                i32 v[16];
+                memset(v, 0, sizeof(v));
+                uniform_iv(program, loc, v);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%d", k ? " " : "", (int)v[k]);
+            } else {
+                float v[16];
+                memset(v, 0, sizeof(v));
+                uniform_fv(program, loc, v);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%g", k ? " " : "", (double)v[k]);
+            }
+            used += (size_t)snprintf(line + used, sizeof(line) - used, ")");
+        }
+        if (!target && td_say()) mg_info("%s", line);
+    }
+}
+
+/* The draw's own arguments, the vertex attributes the program reads, the framebuffer drawn into and the fixed-function state. */
+typedef struct td_call {
+    const char *name;
+    u32 mode, type;
+    i32 first, count, instances;
+    const void *indices;
+    bool elements;
+    u32 program, query;                /* a logged draw's, filled by td_draw for td_done */
+    int nth;
+} td_call;
+
+static void td_state(u32 program, const td_call *c)
+{
+    typedef void (*fn_attrib_iv)(u32, u32, i32 *);
+    typedef void (*fn_attrib_fv)(u32, u32, float *);
+    typedef void (*fn_attrib_pointer)(u32, u32, void **);
+    typedef void (*fn_program_iv)(u32, u32, i32 *);
+    typedef void (*fn_active_attrib)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_attrib_location)(u32, const char *);
+    typedef void (*fn_fb_param)(u32, u32, u32, i32 *);
+    typedef u8 (*fn_is_enabled)(u32);
+    typedef void (*fn_get_booleanv)(u32, u8 *);
+    typedef void (*fn_get_floatv)(u32, float *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_attrib_iv attrib_iv = A(fn_attrib_iv, "glGetVertexAttribiv");
+    fn_attrib_fv attrib_fv = A(fn_attrib_fv, "glGetVertexAttribfv");
+    fn_attrib_pointer attrib_pointer = A(fn_attrib_pointer, "glGetVertexAttribPointerv");
+    fn_program_iv program_iv = A(fn_program_iv, "glGetProgramiv");
+    fn_active_attrib active_attrib = A(fn_active_attrib, "glGetActiveAttrib");
+    fn_attrib_location attrib_location = A(fn_attrib_location, "glGetAttribLocation");
+    fn_fb_param fb_param = A(fn_fb_param, "glGetFramebufferAttachmentParameteriv");
+    fn_is_enabled is_enabled = A(fn_is_enabled, "glIsEnabled");
+    fn_get_booleanv get_booleanv = A(fn_get_booleanv, "glGetBooleanv");
+    fn_get_floatv get_floatv = A(fn_get_floatv, "glGetFloatv");
+    i32 n = 0, i, vao = 0, element = 0, fb = 0, vp[4] = { 0, 0, 0, 0 }, sc[4] = { 0, 0, 0, 0 };
+    char line[900], inst[32] = "";
+    size_t used;
+    if (!get || !attrib_iv || !attrib_fv || !attrib_pointer || !program_iv || !active_attrib || !attrib_location || !fb_param || !is_enabled ||
+        !get_booleanv || !get_floatv)
+        return;
+    get(0x85B5, &vao);
+    get(0x8895, &element);
+    if (c->instances >= 0) snprintf(inst, sizeof(inst), ", instances %d", (int)c->instances);
+    if (c->elements)
+        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, %d indices of type 0x%x at %p%s; vertex array #%d, element buffer #%d", (unsigned)program,
+                 c->name, (unsigned)c->mode, (int)c->count, (unsigned)c->type, c->indices, inst, (int)vao, (int)element);
+    else
+        snprintf(line, sizeof(line), "gl: draw: program %u call %s: mode 0x%x, first %d, %d vertices%s; vertex array #%d", (unsigned)program, c->name,
+                 (unsigned)c->mode, (int)c->first, (int)c->count, inst, (int)vao);
+    if (td_say()) mg_info("%s", line);
+    /* The attributes the program reads, each as its array or its constant value. */
+    program_iv(program, 0x8B89, &n);
+    for (i = 0; i < n && i < 32; i++) {
+        char name[96];
+        i32 len = 0, size = 0, loc, enabled = 0;
+        u32 type = 0;
+        active_attrib(program, (u32)i, (i32)sizeof(name), &len, &size, &type, name);
+        if (len <= 0) continue;
+        name[len < (i32)sizeof(name) ? len : (i32)sizeof(name) - 1] = 0;
+        loc = attrib_location(program, name);
+        if (loc < 0) continue;
+        attrib_iv((u32)loc, 0x8622, &enabled);
+        if (enabled) {
+            i32 asize = 0, stride = 0, atype = 0, norm = 0, buffer = 0, divisor = 0, integer = 0;
+            void *pointer = NULL;
+            attrib_iv((u32)loc, 0x8623, &asize);
+            attrib_iv((u32)loc, 0x8624, &stride);
+            attrib_iv((u32)loc, 0x8625, &atype);
+            attrib_iv((u32)loc, 0x886A, &norm);
+            attrib_iv((u32)loc, 0x889F, &buffer);
+            attrib_iv((u32)loc, 0x88FE, &divisor);
+            attrib_iv((u32)loc, 0x88FD, &integer);
+            attrib_pointer((u32)loc, 0x8645, &pointer);
+            snprintf(line, sizeof(line), "gl: draw: program %u attribute %s (type 0x%x) at %d: an array of %d of type 0x%x%s%s, stride %d, divisor %d, buffer #%d at %p",
+                     (unsigned)program, name, (unsigned)type, (int)loc, (int)asize, (unsigned)atype, norm ? " normalized" : "", integer ? " integer" : "", (int)stride,
+                     (int)divisor, (int)buffer, pointer);
+        } else {
+            float f[4] = { 0, 0, 0, 0 };
+            attrib_fv((u32)loc, 0x8626, f);
+            snprintf(line, sizeof(line), "gl: draw: program %u attribute %s (type 0x%x) at %d: no array, the value (%g %g %g %g)", (unsigned)program, name, (unsigned)type,
+                     (int)loc, (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
+        }
+        if (td_say()) mg_info("%s", line);
+    }
+    /* The framebuffer drawn into, its attachments. */
+    get(0x8CA6, &fb);
+    used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u framebuffer #%d", (unsigned)program, (int)fb);
+    if (fb) {
+        static const struct { u32 at; const char *name; } k_at[] = { { 0x8CE0, "colour 0" }, { 0x8CE1, "colour 1" }, { 0x8CE2, "colour 2" },
+                                                                     { 0x8CE3, "colour 3" }, { 0x8D00, "depth" }, { 0x8D20, "stencil" } };
+        size_t k;
+        for (k = 0; k < MG_COUNT(k_at) && used + 80 < sizeof(line); k++) {
+            i32 type = 0, obj = 0, level = 0;
+            fb_param(0x8CA9, k_at[k].at, 0x8CD0, &type);
+            if (!type) continue;
+            fb_param(0x8CA9, k_at[k].at, 0x8CD1, &obj);
+            if (type == 0x1702) fb_param(0x8CA9, k_at[k].at, 0x8CD2, &level);
+            used += (size_t)snprintf(line + used, sizeof(line) - used, "; %s: %s #%d%s", k_at[k].name, type == 0x1702 ? "texture" : type == 0x8D41 ? "renderbuffer" : "?",
+                                     (int)obj, type == 0x1702 ? (level ? " (not level 0)" : "") : "");
+        }
+        {
+            i32 db = 0;
+            get(0x8825, &db);
+            used += (size_t)snprintf(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
+        }
+    }
+    {
+        /* The bits of depth and stencil drawn into, the default framebuffer's among them, and what depth is cleared to. */
+        i32 dtype = 0, dbits = 0, sbits = 0;
+        float clear = -1;
+        u32 dat = fb ? 0x8D00 : 0x1801, sat = fb ? 0x8D20 : 0x1802;
+        fb_param(0x8CA9, dat, 0x8CD0, &dtype);
+        if (dtype) fb_param(0x8CA9, dat, 0x2216, &dbits);
+        dtype = 0;
+        fb_param(0x8CA9, sat, 0x8CD0, &dtype);
+        if (dtype) fb_param(0x8CA9, sat, 0x2217, &sbits);
+        get_floatv(0x0B73, &clear);
+        used += (size_t)snprintf(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
+    }
+    get(0x0BA2, vp);
+    get(0x0C10, sc);
+    snprintf(line + used, sizeof(line) - used, "; viewport %d,%d %dx%d; scissor %s %d,%d %dx%d", (int)vp[0], (int)vp[1], (int)vp[2], (int)vp[3],
+             is_enabled(0x0C11) ? "on" : "off", (int)sc[0], (int)sc[1], (int)sc[2], (int)sc[3]);
+    if (td_say()) mg_info("%s", line);
+    /* Depth, stencil, blending, culling, colour mask. */
+    {
+        i32 df = 0, sf = 0, sref = 0, smask = 0, swmask = 0, sfail = 0, szfail = 0, szpass = 0, bsrc = 0, bdst = 0, bsrca = 0, bdsta = 0, beq = 0, beqa = 0, cull = 0,
+            front = 0;
+        u8 dmask = 0, cmask[4] = { 0, 0, 0, 0 };
+        float range[2] = { 0, 0 };
+        get(0x0B74, &df);
+        get_booleanv(0x0B72, &dmask);
+        get_floatv(0x0B70, range);
+        get(0x0B92, &sf);
+        get(0x0B97, &sref);
+        get(0x0B93, &smask);
+        get(0x0B98, &swmask);
+        get(0x0B94, &sfail);
+        get(0x0B95, &szfail);
+        get(0x0B96, &szpass);
+        get(0x80C9, &bsrc);
+        get(0x80C8, &bdst);
+        get(0x80CB, &bsrca);
+        get(0x80CA, &bdsta);
+        get(0x8009, &beq);
+        get(0x883D, &beqa);
+        get(0x0B45, &cull);
+        get(0x0B46, &front);
+        get_booleanv(0x0C23, cmask);
+        snprintf(line, sizeof(line),
+                 "gl: draw: program %u depth %s func 0x%x write %d range %g-%g; stencil %s func 0x%x ref %d mask 0x%x write 0x%x ops 0x%x 0x%x 0x%x; blend %s 0x%x 0x%x / 0x%x 0x%x "
+                 "eq 0x%x 0x%x; cull %s 0x%x front 0x%x; colour mask %d%d%d%d; polygon offset %s; alpha to coverage %s; rasterizer discard %s",
+                 (unsigned)program, is_enabled(0x0B71) ? "on" : "off", (unsigned)df, (int)dmask, (double)range[0], (double)range[1], is_enabled(0x0B90) ? "on" : "off",
+                 (unsigned)sf, (int)sref, (unsigned)smask, (unsigned)swmask, (unsigned)sfail, (unsigned)szfail, (unsigned)szpass, is_enabled(0x0BE2) ? "on" : "off",
+                 (unsigned)bsrc, (unsigned)bdst, (unsigned)bsrca, (unsigned)bdsta, (unsigned)beq, (unsigned)beqa, is_enabled(0x0B44) ? "on" : "off", (unsigned)cull,
+                 (unsigned)front, cmask[0], cmask[1], cmask[2], cmask[3], is_enabled(0x8037) ? "on" : "off", is_enabled(0x809E) ? "on" : "off",
+                 is_enabled(0x8C89) ? "on" : "off");
+        if (td_say()) mg_info("%s", line);
+    }
+}
+
+/* Whether the context current is of OpenGL ES 3: what trace-draws asks beyond version 2's is an error in an older one, and the app's to find. */
+static bool td_es3(void)
+{
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    const char *version = get_string ? (const char *)get_string(0x1F02) : NULL;
+    const char *at = version ? strstr(version, "OpenGL ES ") : NULL;
+    return at && at[10] >= '3' && at[10] <= '9';
+}
+
+/*
+ * The flag dump-draws: at an instanced draw's program's 1st and 100th draw, what the draw reads, into the data folder's
+ * draws\p<program>-<nth>: each buffer its attributes and its indices are in (buffer-<name>.bin, at most 8 MB), and each
+ * level of the 2D textures of samplers named Vertex... that a framebuffer can read (texture-<unit>-<level>-<w>x<h>.rgba),
+ * with a line for each in the log. Beside trace-draws' lines of the call, the attributes and the uniforms it is the whole
+ * of the draw, to be drawn again elsewhere. Everything bound for it is put back.
+ */
+static bool dump_draws_wanted(void)
+{
+    if (g_dump_draws < 0) g_dump_draws = mg_flag("dump-draws") ? 1 : 0;
+    return g_dump_draws > 0;
+}
+
+static void dd_buffer(const char *dir, u32 program, u32 name)
+{
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_param)(u32, u32, i32 *);
+    typedef void *(*fn_map)(u32, intptr_t, intptr_t, u32);
+    typedef u8 (*fn_unmap)(u32);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindBuffer");
+    fn_param param = A(fn_param, "glGetBufferParameteriv");
+    fn_map map = A(fn_map, "glMapBufferRange");
+    fn_unmap unmap = A(fn_unmap, "glUnmapBuffer");
+    i32 was = 0, size = 0, usage = 0, mapped = 0;
+    bool written = false;
+    char *path;
+    void *data;
+    if (!name || !get || !bind || !param || !map || !unmap) return;
+    get(0x8F36, &was);
+    bind(0x8F36, name);
+    param(0x8F36, 0x8764, &size);
+    param(0x8F36, 0x8765, &usage);
+    param(0x8F36, 0x88BC, &mapped);
+    path = mg_sprintf("%s/buffer-%u.bin", dir, (unsigned)name);
+    if (path && !mapped && size > 0 && size <= 8 << 20 && (data = map(0x8F36, 0, size, 1)) != NULL) {
+        written = mg_file_write_all(path, data, (size_t)size);
+        unmap(0x8F36);
+    }
+    bind(0x8F36, (u32)was);
+    if (td_say())
+        mg_info("gl: draw: program %u buffer #%u: %d bytes, usage 0x%x%s%s", (unsigned)program, (unsigned)name, (int)size, (unsigned)usage,
+                mapped ? ", mapped by the app" : "", written ? ", written" : ", not written");
+    free(path);
+}
+
+static void dd_texture(const char *dir, u32 program, int unit)
+{
+    typedef void (*fn_u)(u32);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_fb_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_status)(u32);
+    typedef void (*fn_read)(i32, i32, i32, i32, u32, u32, void *);
+    typedef void (*fn_store)(u32, i32);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    static const u32 k_pack[4] = { 0x0D05, 0x0D02, 0x0D03, 0x0D04 }; /* alignment, row length, skipped rows and pixels */
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_u active = A(fn_u, "glActiveTexture");
+    fn_bind bind_fb = A(fn_bind, "glBindFramebuffer"), bind_buffer = A(fn_bind, "glBindBuffer");
+    fn_names gen = A(fn_names, "glGenFramebuffers"), del = A(fn_names, "glDeleteFramebuffers");
+    fn_fb_texture attach = A(fn_fb_texture, "glFramebufferTexture2D");
+    fn_status status = A(fn_status, "glCheckFramebufferStatus");
+    fn_read read = A(fn_read, "glReadPixels");
+    fn_store store = A(fn_store, "glPixelStorei");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    i32 unit_was = 0, tex = 0, read_was = 0, pack_was = 0, pack[4] = { 4, 0, 0, 0 }, level, levels = 0, written = 0;
+    u32 fb = 0;
+    int i;
+    if (!get || !get_string || !active || !bind_fb || !bind_buffer || !gen || !del || !attach || !status || !read || !store || !level_param || unit < 0 ||
+        unit > 31 || !has_ext((const char *)get_string(GL_EXTENSIONS), "GL_ANGLE_get_tex_level_parameter"))
+        return;
+    get(0x84E0, &unit_was);
+    get(0x8CAA, &read_was);
+    get(0x88ED, &pack_was);
+    for (i = 0; i < 4; i++) get(k_pack[i], &pack[i]);
+    active(0x84C0 + (u32)unit);
+    get(0x8069, &tex);
+    if (tex) {
+        bind_buffer(0x88EB, 0);
+        store(k_pack[0], 1);
+        for (i = 1; i < 4; i++) store(k_pack[i], 0);
+        gen(1, &fb);
+        bind_fb(0x8CA8, fb);
+        for (level = 0; level < 14; level++) {
+            i32 w = 0, h = 0;
+            level_param(0x0DE1, level, 0x1000, &w);
+            level_param(0x0DE1, level, 0x1001, &h);
+            if (w <= 0 || h <= 0) break;
+            levels++;
+            attach(0x8CA8, 0x8CE0, 0x0DE1, (u32)tex, level);
+            if (w <= 2048 && h <= 2048 && status(0x8CA8) == 0x8CD5) {
+                u8 *px = (u8 *)malloc((size_t)w * (size_t)h * 4);
+                char *path = mg_sprintf("%s/texture-%d-%d-%dx%d.rgba", dir, unit, (int)level, (int)w, (int)h);
+                if (px && path) {
+                    read(0, 0, w, h, 0x1908, 0x1401, px);
+                    if (mg_file_write_all(path, px, (size_t)w * (size_t)h * 4)) written++;
+                }
+                free(path);
+                free(px);
+            }
+        }
+        bind_fb(0x8CA8, (u32)read_was);
+        del(1, &fb);
+        for (i = 0; i < 4; i++) store(k_pack[i], pack[i]);
+        bind_buffer(0x88EB, (u32)pack_was);
+    }
+    active((u32)unit_was);
+    if (td_say()) mg_info("gl: draw: program %u unit %d: texture #%d, %d of its %d levels written", (unsigned)program, unit, (int)tex, (int)written, (int)levels);
+}
+
+static void dd_dump(u32 program, int nth)
+{
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_active)(u32, u32, i32, i32 *, i32 *, u32 *, char *);
+    typedef i32 (*fn_location)(u32, const char *);
+    typedef void (*fn_uniform_iv)(u32, i32, i32 *);
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_iv attrib_iv = A(fn_iv, "glGetVertexAttribiv"), program_iv = A(fn_iv, "glGetProgramiv");
+    fn_active active_uniform = A(fn_active, "glGetActiveUniform");
+    fn_location location = A(fn_location, "glGetUniformLocation");
+    fn_uniform_iv uniform_iv = A(fn_uniform_iv, "glGetUniformiv");
+    u32 done[18], count = 0, k;
+    i32 a, n = 0, name = 0;
+    char *dir = mg_sprintf("%s/draws/p%u-%d", megler_data_dir(), (unsigned)program, nth);
+    if (!dir || !get || !attrib_iv || !program_iv || !active_uniform || !location || !uniform_iv || !mg_path_mkdirs(dir)) {
+        free(dir);
+        return;
+    }
+    for (a = -1; a < 16; a++) {
+        i32 enabled = 1;
+        name = 0;
+        if (a < 0) get(0x8895, &name);
+        else {
+            attrib_iv((u32)a, 0x8622, &enabled);
+            if (enabled) attrib_iv((u32)a, 0x889F, &name);
+        }
+        for (k = 0; k < count && done[k] != (u32)name; k++) {}
+        if (!name || k < count) continue;
+        done[count++] = (u32)name;
+        dd_buffer(dir, program, (u32)name);
+    }
+    program_iv(program, 0x8B86, &n);
+    for (a = 0; a < n && a < 64; a++) {
+        char uniform[128];
+        i32 len = 0, size = 0, unit = -1, loc;
+        u32 type = 0;
+        active_uniform(program, (u32)a, (i32)sizeof(uniform), &len, &size, &type, uniform);
+        if (type != 0x8B5E || strncmp(uniform, "Vertex", 6) || (loc = location(program, uniform)) < 0) continue;
+        uniform_iv(program, loc, &unit);
+        dd_texture(dir, program, (int)unit);
+    }
+    free(dir);
+}
+
+/*
+ * Whether any sample of a logged draw passes: an occlusion query (GL_ANY_SAMPLES_PASSED) begun before it and waited for
+ * after it, where the app has none of its own begun. 0 where there is none, or its name.
+ */
+static u32 td_query_begin(void)
+{
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_begin)(u32, u32);
+    fn_iv query_iv = A(fn_iv, "glGetQueryiv");
+    fn_names gen = A(fn_names, "glGenQueries");
+    fn_begin begin = A(fn_begin, "glBeginQuery");
+    i32 any = 0, conservative = 0;
+    u32 query = 0;
+    if (!query_iv || !gen || !begin) return 0;
+    query_iv(0x8C2F, 0x8865, &any);
+    query_iv(0x8D6A, 0x8865, &conservative);
+    if (any || conservative) return 0;
+    gen(1, &query);
+    if (query) begin(0x8C2F, query);
+    return query;
+}
+
+static void td_query_end(u32 program, int nth, u32 query)
+{
+    typedef void (*fn_end)(u32);
+    typedef void (*fn_result)(u32, u32, u32 *);
+    typedef void (*fn_names)(i32, const u32 *);
+    fn_end end = A(fn_end, "glEndQuery");
+    fn_result result = A(fn_result, "glGetQueryObjectuiv");
+    fn_names del = A(fn_names, "glDeleteQueries");
+    u32 passed = 0;
+    if (!query || !end || !result || !del) return;
+    end(0x8C2F);
+    result(query, 0x8866, &passed);
+    del(1, &query);
+    if (td_say()) mg_info("gl: draw: program %u, its draw %d: %s", (unsigned)program, nth, passed ? "samples passed" : "NO sample passed");
+}
+
+/* Before a draw: what a logged one draws with is said, and its query begun; what td_done needs is kept in the call. */
+static void td_draw(td_call *c)
+{
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    i32 program = 0;
+    u32 seen;
+    if (!get) return;
+    get(0x8B8D, &program);
+    if (program <= 0 || program >= (i32)MG_COUNT(g_draws_seen)) return;
+    seen = g_draws_seen[program];
+    if (seen < 65535) g_draws_seen[program] = (u16)++seen;
+    if (seen == 1 || seen == 100 || seen == 1000) {
+        td_program((u32)program, c->name, (int)seen);
+        if (!td_es3()) return;
+        td_state((u32)program, c);
+        if (c->instances >= 0 && seen != 1000 && dump_draws_wanted()) dd_dump((u32)program, (int)seen);
+        c->program = (u32)program;
+        c->nth = (int)seen;
+        c->query = td_query_begin();
+    }
+}
+
+/* After a draw: whether a logged one's samples passed. */
+static void td_done(const td_call *c)
+{
+    if (c->query) td_query_end(c->program, c->nth, c->query);
+}
+
+static void w_td_arrays(u32 mode, i32 first, i32 count)
+{
+    td_call c = { "glDrawArrays", mode, 0, first, count, -1, NULL, false, 0, 0, 0 };
+    td_draw(&c);
+    h_td_arrays(mode, first, count);
+    td_done(&c);
+}
+
+static void w_td_elements(u32 mode, i32 count, u32 type, const void *indices)
+{
+    td_call c = { "glDrawElements", mode, type, 0, count, -1, indices, true, 0, 0, 0 };
+    td_draw(&c);
+    h_td_elements(mode, count, type, indices);
+    td_done(&c);
+}
+
+static void w_td_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
+{
+    td_call c = { "glDrawRangeElements", mode, type, 0, count, -1, indices, true, 0, 0, 0 };
+    (void)start;
+    (void)end;
+    td_draw(&c);
+    h_td_range(mode, start, end, count, type, indices);
+    td_done(&c);
+}
+
+#define TD_INSTANCED(n, name)                                                                         \
+    static void w_td_arrays_inst##n(u32 mode, i32 first, i32 count, i32 instances)                    \
+    {                                                                                                 \
+        td_call c = { "glDrawArraysInstanced" name, mode, 0, first, count, instances, NULL, false, 0, 0, 0 };  \
+        td_draw(&c);                                                                                  \
+        h_td_arrays_inst[n](mode, first, count, instances);                                           \
+        td_done(&c);                                                                                  \
+    }                                                                                                 \
+    static void w_td_elements_inst##n(u32 mode, i32 count, u32 type, const void *indices, i32 inst)   \
+    {                                                                                                 \
+        td_call c = { "glDrawElementsInstanced" name, mode, type, 0, count, inst, indices, true, 0, 0, 0 };     \
+        td_draw(&c);                                                                                  \
+        h_td_elements_inst[n](mode, count, type, indices, inst);                                      \
+        td_done(&c);                                                                                  \
+    }
+TD_INSTANCED(0, "")
+TD_INSTANCED(1, "EXT")
+TD_INSTANCED(2, "ANGLE")
+#undef TD_INSTANCED
+
+/* The draw named, wrapped for trace-draws; NULL for another name (or one ANGLE has not). */
+static void *td_wrap(const char *name)
+{
+    static const char *const suffix[3] = { "", "EXT", "ANGLE" };
+    static void *const arrays_inst[3] = { (void *)w_td_arrays_inst0, (void *)w_td_arrays_inst1, (void *)w_td_arrays_inst2 };
+    static void *const elements_inst[3] = { (void *)w_td_elements_inst0, (void *)w_td_elements_inst1, (void *)w_td_elements_inst2 };
+    int i;
+    if (!strcmp(name, "glDrawArrays")) {
+        if (!h_td_arrays) h_td_arrays = (fn_td_arrays)angle(name);
+        return h_td_arrays ? (void *)w_td_arrays : NULL;
+    }
+    if (!strcmp(name, "glDrawElements")) {
+        if (!h_td_elements) h_td_elements = (fn_td_elements)angle(name);
+        return h_td_elements ? (void *)w_td_elements : NULL;
+    }
+    if (!strcmp(name, "glDrawRangeElements")) {
+        if (!h_td_range) h_td_range = (fn_td_range)angle(name);
+        return h_td_range ? (void *)w_td_range : NULL;
+    }
+    for (i = 0; i < 3; i++) {
+        char want[48];
+        snprintf(want, sizeof(want), "glDrawArraysInstanced%s", suffix[i]);
+        if (!strcmp(name, want)) {
+            if (!h_td_arrays_inst[i]) h_td_arrays_inst[i] = (fn_td_arrays_inst)angle(name);
+            return h_td_arrays_inst[i] ? arrays_inst[i] : NULL;
+        }
+        snprintf(want, sizeof(want), "glDrawElementsInstanced%s", suffix[i]);
+        if (!strcmp(name, want)) {
+            if (!h_td_elements_inst[i]) h_td_elements_inst[i] = (fn_td_elements_inst)angle(name);
+            return h_td_elements_inst[i] ? elements_inst[i] : NULL;
+        }
+    }
+    return NULL;
+}
+
+static bool dump_shaders_wanted(void)
+{
+    if (g_dump_shaders < 0) g_dump_shaders = mg_flag("dump-shaders") ? 1 : 0;
+    return g_dump_shaders > 0;
+}
+
+static bool vtf_fetch_wanted(void)
+{
+    if (g_vtf_fetch < 0) g_vtf_fetch = mg_flag("vtf-fetch") ? 1 : 0;
+    return g_vtf_fetch > 0;
+}
+
+/*
+ * The flag vtf-fetch: a vertex shader's textureLod given to ANGLE as a texel fetch (mg_egl_vtf_fetch), its whole source
+ * joined first; said once a shader. Where the shader is not a vertex shader, has no textureLod, or the rewriting fails, the
+ * app's source as it is.
+ */
+static bool vtf_fetch_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    typedef void (*fn_shader_iv)(u32, u32, i32 *);
+    fn_shader_iv shader_iv = A(fn_shader_iv, "glGetShaderiv");
+    i32 type = 0, i;
+    size_t total = 0, at = 0, n;
+    char *all, *rewritten;
+    static volatile i32 said;
+    if (!shader_iv || count <= 0 || !strings) return false;
+    shader_iv(shader, 0x8B4F, &type);
+    if (type != 0x8B31) return false;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return false;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    rewritten = mg_egl_vtf_fetch(all);
+    free(all);
+    if (!rewritten) return false;
+    {
+        const char *one = rewritten;
+        h_shader_source(shader, 1, &one, NULL);
+    }
+    if (mg_atomic_add(&said, 1) < 200) mg_info("gl: shader %u: its textureLod read as texel fetches (the flag vtf-fetch)", (unsigned)shader);
+    free(rewritten);
+    return true;
+}
+
+static void w_shader_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    size_t total = 0, at = 0, n;
+    u32 hash = 2166136261u;
+    char *all, *dir, *path;
+    mg_stat st;
+    i32 i;
+    if (!(vtf_fetch_wanted() && vtf_fetch_source(shader, count, strings, lengths))) h_shader_source(shader, count, strings, lengths);
+    if (count <= 0 || !strings || !dump_shaders_wanted()) return;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    for (n = 0; n < at; n++) hash = (hash ^ (u8)all[n]) * 16777619u;
+    dir = mg_sprintf("%s/shaders", megler_data_dir());
+    path = mg_sprintf("%s/shaders/%08x.glsl", megler_data_dir(), (unsigned)hash);
+    if (dir && path) {
+        mg_path_mkdirs(dir);
+        if (!mg_path_stat(path, &st, NULL)) mg_file_write_all(path, all, at);
+    }
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl", (unsigned)shader, (unsigned)hash, (unsigned)at, (unsigned)hash);
+    free(dir);
+    free(path);
+    free(all);
+}
+
+static void w_attach_shader(u32 program, u32 shader)
+{
+    h_attach_shader(program, shader);
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: program %u has shader %u", (unsigned)program, (unsigned)shader);
+}
+
 static void *resolve(const char *name)
 {
-    static bool told;
     size_t i;
     if (!mg_egl_is_gl_name(name)) return NULL;
-    if (!told) {
-        told = true;
-        mg_gltex_set_host(angle);
-    }
+    /* (Where mg_gltex.c finds what it calls itself: again after the tests' mg_gltex_reset.) */
+    if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
     if (name[0] == 'e') {
         for (i = 0; g_egl_overrides[i].name; i++)
             if (!strcmp(g_egl_overrides[i].name, name)) return g_egl_overrides[i].addr;
         return angle(name);
+    }
+    name = mg_egl_as_angle_has_it(name);
+    if (trace_draws_wanted() && !strncmp(name, "glDraw", 6)) {
+        void *wrapped = td_wrap(name);
+        if (wrapped) return wrapped;
+    }
+    if (trace_params_wanted() && !strcmp(name, "glSamplerParameteri")) {
+        if (!h_sampler_parameteri) h_sampler_parameteri = (fn_param_i)angle(name);
+        return h_sampler_parameteri ? (void *)w_sampler_parameteri : NULL;
+    }
+    if (trace_params_wanted() && !strcmp(name, "glTexParameteri")) {
+        if (!h_tex_parameteri) h_tex_parameteri = (fn_param_i)angle(name);
+        return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
+    }
+    if ((dump_shaders_wanted() || vtf_fetch_wanted()) && !strcmp(name, "glShaderSource")) {
+        if (!h_shader_source) h_shader_source = (fn_shader_source)angle(name);
+        return h_shader_source ? (void *)w_shader_source : NULL;
+    }
+    if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
+        if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
+        return h_attach_shader ? (void *)w_attach_shader : NULL;
     }
     if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
@@ -4683,10 +6230,19 @@ static void *resolve(const char *name)
     }
 #if MG_GUEST_SOFTFP
     for (i = 0; i < MG_COUNT(g_adapters); i++) {
+        void *host;
         if (strcmp(g_adapters[i].name, name)) continue;
-        if (!*g_adapters[i].host) *g_adapters[i].host = angle(name);
         /* ANGLE may not have it (an OpenGL ES 1 function): then the guest gets "no such function", not an adapter to nothing. */
-        return *g_adapters[i].host ? g_adapters[i].wrapper : NULL;
+        host = angle(name);
+        if (!host) return NULL;
+        /*
+         * (Set again where it differs, as mg_gl_adapters.c's are on x86: a test that gives the core another OpenGL ES,
+         * mg_egl_set_provider. Kept from the first one asked, a library loaded later called the first OpenGL ES's
+         * function: the tests' DAVA loop, run after the app test's stand-in, had its glClearColor go to that one, and its
+         * frames in mg_gl_standin.c cleared to nothing.)
+         */
+        if (*g_adapters[i].host != host) *g_adapters[i].host = host;
+        return g_adapters[i].wrapper;
     }
 #endif
     return mg_gltex_wrap(name, image_target_wrap(name, angle(name)));
@@ -4885,14 +6441,10 @@ void *mg_egl_resolve(const char *name)
 
 void *mg_egl_host(const char *name)
 {
-    static bool told;
     if (!mg_egl_is_gl_name(name)) return NULL;
     /* The EGL functions above take no floats: the same ones guests get. */
     if (name[0] == 'e') return turn_thunk(resolve(name), true);
-    if (!told) {
-        told = true;
-        mg_gltex_set_host(angle);
-    }
+    if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
     return turn_thunk(mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
 }
 
@@ -5006,6 +6558,2022 @@ bool mg_egl_external_upload(u32 external, u32 *helper, void **image, int *helper
     return ok;
 }
 
+/* ---------------------------------------------------------- draw checks */
+
+/*
+ * What this OpenGL ES 3 draws from formats a game's textures and shadows are in, checked by drawing them and reading
+ * back, with a context current (the probe's, the Windows tests'): the 16-bit texel formats -- RGBA4444, RGB565,
+ * RGBA5551, which ANGLE over Direct3D 11 keeps in B4G4R4A4, B5G6R5 and B5G5R5A1 where the driver says it can -- each a
+ * texture of 2x2 texels of known colours, drawn texel for pixel into RGBA8 and compared (RGBA8 itself first, to tell
+ * the check's own failing from a format's); and a shadow map's depth array, as World of Tanks Blitz's cascades have it
+ * (sampler2DArrayShadow): three layers of DEPTH_COMPONENT16, 24, 32F and DEPTH24_STENCIL8, each cleared to its own
+ * depth through glFramebufferTextureLayer, one half of the middle one drawn nearer, then compared with
+ * GL_COMPARE_REF_TO_TEXTURE and GL_LEQUAL. A line for each, "right" or "WRONG" with what came back; the number wrong,
+ * -1 where it could not be drawn at all. The hangar's ground of World of Tanks Blitz drew black on the HP Elite x3's
+ * ANGLE (0.1.0.836), its RGBA4444 tile textures and its cascades under it: the probe says which, on the phone.
+ */
+typedef struct dc_gl {
+    void (*GenTextures)(i32, u32 *);
+    void (*DeleteTextures)(i32, const u32 *);
+    void (*BindTexture)(u32, u32);
+    void (*TexImage2D)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*CompressedTexImage2D)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    void (*TexImage3D)(u32, i32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*TexParameteri)(u32, u32, i32);
+    void (*GenFramebuffers)(i32, u32 *);
+    void (*DeleteFramebuffers)(i32, const u32 *);
+    void (*BindFramebuffer)(u32, u32);
+    void (*FramebufferTexture2D)(u32, u32, u32, u32, i32);
+    void (*FramebufferTextureLayer)(u32, u32, u32, i32, i32);
+    u32 (*CheckFramebufferStatus)(u32);
+    void (*DrawBuffers)(i32, const u32 *);
+    void (*Viewport)(i32, i32, i32, i32);
+    void (*ClearColor)(float, float, float, float);
+    void (*ClearDepthf)(float);
+    void (*Clear)(u32);
+    void (*Enable)(u32);
+    void (*Disable)(u32);
+    void (*DepthFunc)(u32);
+    void (*DepthMask)(u8);
+    u32 (*CreateShader)(u32);
+    void (*ShaderSource)(u32, i32, const char *const *, const i32 *);
+    void (*CompileShader)(u32);
+    u32 (*CreateProgram)(void);
+    void (*AttachShader)(u32, u32);
+    void (*BindAttribLocation)(u32, u32, const char *);
+    void (*LinkProgram)(u32);
+    void (*GetProgramiv)(u32, u32, i32 *);
+    void (*UseProgram)(u32);
+    void (*DeleteProgram)(u32);
+    void (*DeleteShader)(u32);
+    i32 (*GetUniformLocation)(u32, const char *);
+    void (*Uniform1f)(i32, float);
+    void (*Uniform1i)(i32, i32);
+    void (*ActiveTexture)(u32);
+    void (*GenBuffers)(i32, u32 *);
+    void (*DeleteBuffers)(i32, const u32 *);
+    void (*BindBuffer)(u32, u32);
+    void (*BufferData)(u32, intptr_t, const void *, u32);
+    void (*VertexAttribPointer)(u32, i32, u32, u8, i32, const void *);
+    void (*EnableVertexAttribArray)(u32);
+    void (*DisableVertexAttribArray)(u32);
+    void (*DrawArrays)(u32, i32, i32);
+    void (*ReadPixels)(i32, i32, i32, i32, u32, u32, void *);
+    void (*PixelStorei)(u32, i32);
+    u32 (*GetError)(void);
+    void (*GenSamplers)(i32, u32 *);
+    void (*DeleteSamplers)(i32, const u32 *);
+    void (*BindSampler)(u32, u32);
+    void (*SamplerParameteri)(u32, u32, i32);
+    void (*Uniform2f)(i32, float, float);
+    void (*Uniform4fv)(i32, i32, const float *);
+    void (*GetShaderiv)(u32, u32, i32 *);
+    void (*GetShaderInfoLog)(u32, i32, i32 *, char *);
+    void (*VertexAttribDivisor)(u32, u32);
+    void (*DrawElementsInstanced)(u32, i32, u32, const void *, i32);
+    void (*VertexAttrib4f)(u32, float, float, float, float);
+    void (*DrawElements)(u32, i32, u32, const void *);
+    void (*GenRenderbuffers)(i32, u32 *);
+    void (*DeleteRenderbuffers)(i32, const u32 *);
+    void (*BindRenderbuffer)(u32, u32);
+    void (*RenderbufferStorage)(u32, u32, i32, i32);
+    void (*FramebufferRenderbuffer)(u32, u32, u32, u32);
+    void (*CullFace)(u32);
+    void (*FrontFace)(u32);
+    void (*BufferSubData)(u32, intptr_t, intptr_t, const void *);
+    void *(*MapBufferRange)(u32, intptr_t, intptr_t, u32);
+    void (*FlushMappedBufferRange)(u32, intptr_t, intptr_t);
+    u8 (*UnmapBuffer)(u32);
+} dc_gl;
+
+static const char *const k_dc_names[] = {
+    "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage2D", "glCompressedTexImage2D", "glTexImage3D", "glTexParameteri", "glGenFramebuffers",
+    "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D", "glFramebufferTextureLayer", "glCheckFramebufferStatus",
+    "glDrawBuffers", "glViewport", "glClearColor", "glClearDepthf", "glClear", "glEnable", "glDisable", "glDepthFunc", "glDepthMask",
+    "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram",
+    "glGetProgramiv", "glUseProgram", "glDeleteProgram", "glDeleteShader", "glGetUniformLocation", "glUniform1f", "glUniform1i",
+    "glActiveTexture", "glGenBuffers", "glDeleteBuffers", "glBindBuffer", "glBufferData", "glVertexAttribPointer",
+    "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError",
+    "glGenSamplers", "glDeleteSamplers", "glBindSampler", "glSamplerParameteri",
+    "glUniform2f", "glUniform4fv", "glGetShaderiv", "glGetShaderInfoLog", "glVertexAttribDivisor", "glDrawElementsInstanced",
+    "glVertexAttrib4f", "glDrawElements", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer", "glRenderbufferStorage",
+    "glFramebufferRenderbuffer", "glCullFace", "glFrontFace", "glBufferSubData", "glMapBufferRange", "glFlushMappedBufferRange",
+    "glUnmapBuffer",
+};
+
+/* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link. */
+static u32 dc_program(const dc_gl *g, const char *vs, const char *fs)
+{
+    u32 v = g->CreateShader(0x8B31), f = g->CreateShader(0x8B30), p;
+    i32 linked = 0;
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(f, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(f);
+    p = g->CreateProgram();
+    g->AttachShader(p, v);
+    g->AttachShader(p, f);
+    g->BindAttribLocation(p, 0, "p");
+    g->LinkProgram(p);
+    g->GetProgramiv(p, 0x8B82, &linked);
+    g->DeleteShader(v);
+    g->DeleteShader(f);
+    if (linked) return p;
+    g->DeleteProgram(p);
+    return 0;
+}
+
+/* Two triangles over x from x0 to x1, the whole height, with the program in use. */
+static void dc_quad(const dc_gl *g, u32 buffer, float x0, float x1)
+{
+    const float quad[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+    g->BindBuffer(0x8892, buffer);
+    g->BufferData(0x8892, (intptr_t)sizeof(quad), quad, 0x88E8);
+    g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+    g->EnableVertexAttribArray(0);
+    g->DrawArrays(0x0004, 0, 6);
+    g->DisableVertexAttribArray(0);
+    g->BindBuffer(0x8892, 0);
+}
+
+/*
+ * The landscape check: World of Tanks Blitz's hangar ground drawn as the game draws it, which came out black on the HP
+ * Elite x3's ANGLE with no GL error while the game's own shader and textures draw it on a PC's ANGLE. Four textures of
+ * the kinds the game gives (Materials/Shaders/Landscape/tilemask-fp.sl, its non-PBR variant with height blending):
+ * a mask of 512x512 and a colour map of 1024x1024 with light in its alpha, both ASTC (one colour a block) decoded here
+ * and packed as DXT5 level by level as mg_gltex.c does an app's, and two tile textures of 256x256 RGBA4444, every level
+ * down to 1x1, trilinear, repeated. Drawn through a fragment shader of the same arithmetic -- or the game's own, where
+ * the data folder's probe-draw\fs.glsl has it (dump-shaders writes it: shaders\aefb7999.glsl in 11.22), or its root's
+ * probe-draw-fs.glsl, and with the uniform values of probe-draw\uniforms.txt or probe-draw-uniforms.txt where there is
+ * one ("FP_Buffer0" and 28 numbers, "fog" and 4) -- into four quarters of 256x256, the tiled coordinates 1, 8, 64 and
+ * 512 times; then again with the output each of its terms in turn. A line for each: "right", or "BLACK" where every
+ * quarter came out black (each term is far from black in these textures), with the quarters' means; and where the
+ * shader or the values were given, pictures into probe-draw\. The folder is made here if it is not there: the Device
+ * Portal of a W10M phone uploads into a folder but makes none (POST /api/filesystem/apps/folder: 404, HP Elite x3).
+ */
+static const char k_land_vs[] = "#version 300 es\nin vec2 p; uniform vec2 tiling; uniform vec4 fog;\n"
+                                "out highp vec2 var_texCoord; out highp vec2 var_texCoordTiled; out highp vec4 var_varFog;\n"
+                                "void main() { var_texCoord = p * 0.5 + 0.5; var_texCoordTiled = var_texCoord * tiling; var_varFog = fog;"
+                                " gl_Position = vec4(p, 0.0, 1.0); }";
+static const char k_land_fs[] =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in highp vec2 var_texCoord;\n"
+    "in highp vec2 var_texCoordTiled;\n"
+    "in highp vec4 var_varFog;\n"
+    "layout(location = 0) out vec4 out_FragColor0;\n"
+    "uniform lowp sampler2D FragmentTexture0;\n"
+    "uniform lowp sampler2D FragmentTexture1;\n"
+    "uniform lowp sampler2D FragmentTexture2;\n"
+    "uniform lowp sampler2D FragmentTexture3;\n"
+    "uniform highp vec4 FP_Buffer0[7];\n"
+    "void main()\n"
+    "{\n"
+    "    mediump vec4 mask = vec4(texture(FragmentTexture0, var_texCoord));\n"
+    "    mediump vec4 colorMapFetch = vec4(texture(FragmentTexture3, var_texCoord));\n"
+    "    mediump vec3 shadowColor = colorMapFetch.rgb * colorMapFetch.a;\n"
+    "    mediump vec4 tileColor = vec4(texture(FragmentTexture2, var_texCoordTiled));\n"
+    "    mediump vec4 hMap = vec4(texture(FragmentTexture1, var_texCoordTiled));\n"
+    "    mediump vec4 mask2 = clamp(FP_Buffer0[0].w * (mask * 2.0 - vec4(1.0)) + hMap * FP_Buffer0[4] + FP_Buffer0[5], 0.0, 1.0);\n"
+    "    mediump vec4 top = vec4(max(max(mask2.x, mask2.y), max(mask2.z, mask2.w))) - FP_Buffer0[6];\n"
+    "    mediump vec4 b = max(mask2 - top, vec4(0.001));\n"
+    "    mediump vec3 blend = (tileColor.r * FP_Buffer0[0].xyz * b.x + tileColor.g * FP_Buffer0[1].xyz * b.y +\n"
+    "                          tileColor.b * FP_Buffer0[2].xyz * b.z + tileColor.a * FP_Buffer0[3].xyz * b.w) / (b.x + b.y + b.z + b.w);\n"
+    "    mediump vec4 outColor = vec4(1.0);\n"
+    "    outColor.rgb = blend * shadowColor * 2.0;\n"
+    "    outColor.rgb = mix(outColor.rgb, var_varFog.rgb, vec3(var_varFog.a));\n"
+    "    (out_FragColor0 = vec4(outColor));\n"
+    "}\n";
+
+/* A level's pixels made from the one above it, 2x2 averaged (an odd edge repeated). */
+static void land_halve(const u8 *in, u32 w, u32 h, u8 *out)
+{
+    u32 ow = w > 1 ? w / 2 : 1, oh = h > 1 ? h / 2 : 1, x, y, c;
+    for (y = 0; y < oh; y++)
+        for (x = 0; x < ow; x++)
+            for (c = 0; c < 4; c++) {
+                u32 x0 = x * 2 < w ? x * 2 : w - 1, x1 = x * 2 + 1 < w ? x * 2 + 1 : w - 1;
+                u32 y0 = y * 2 < h ? y * 2 : h - 1, y1 = y * 2 + 1 < h ? y * 2 + 1 : h - 1;
+                out[(y * ow + x) * 4 + c] = (u8)((in[(y0 * w + x0) * 4 + c] + in[(y0 * w + x1) * 4 + c] + in[(y1 * w + x0) * 4 + c] +
+                                                  in[(y1 * w + x1) * 4 + c] + 2) / 4);
+            }
+}
+
+/*
+ * A texture of `size` square as the game gives it: kind 0 ASTC of the footprint fw x fh, one colour a block (k = 0 the
+ * mask, 1 the colour map), decoded and packed as DXT5 level by level; kind 1 RGBA4444 (k = 2 the tile heights, 3 the
+ * tiles). Every level down to 1x1, trilinear, repeated or clamped. 0 where there was no memory.
+ */
+static u32 land_texture(const dc_gl *g, int k, u32 size, u32 fw, u32 fh, bool repeat)
+{
+    u32 bw = fw ? (size + fw - 1) / fw : 0, bh = fh ? (size + fh - 1) / fh : 0, x, y, w = size, level = 0, tex = 0;
+    u8 *rgba = (u8 *)malloc((size_t)size * size * 4), *next = (u8 *)malloc((size_t)size * size * 2), *astc = NULL, *out = NULL;
+    bool ok = rgba && next;
+    if (ok && k < 2) {
+        astc = (u8 *)malloc((size_t)bw * bh * 16);
+        out = (u8 *)malloc(mg_gltex_dxt5_size(size, size));
+        ok = astc && out;
+        for (y = 0; ok && y < bh; y++)
+            for (x = 0; x < bw; x++) {
+                u8 *b = astc + ((size_t)y * bw + x) * 16;
+                u8 c[4];
+                if (k == 0) {
+                    c[0] = (u8)(40 + (x * 37 + y * 11) % 180);
+                    c[1] = (u8)(30 + (x * 13 + y * 29) % 160);
+                    c[2] = (u8)(20 + (x * 7 + y * 41) % 140);
+                    c[3] = (u8)(10 + (x + y) % 20);
+                } else {
+                    c[0] = (u8)(100 + (x * 97) % 120);
+                    c[1] = (u8)(90 + (y * 53) % 120);
+                    c[2] = (u8)(60 + ((x + y) * 31) % 100);
+                    c[3] = (u8)(120 + (x * y) % 130);
+                }
+                b[0] = 0xFC;
+                b[1] = 0xFD;
+                memset(b + 2, 0xFF, 6);
+                b[8] = b[9] = c[0];
+                b[10] = b[11] = c[1];
+                b[12] = b[13] = c[2];
+                b[14] = b[15] = c[3];
+            }
+        if (ok) ok = mg_astc_image(0x93B0 + (fw == 5 ? 2 : 4), astc, size, size, rgba, (size_t)size * 4);
+    } else if (ok) {
+        for (y = 0; y < size; y++)
+            for (x = 0; x < size; x++) {
+                u8 *px = rgba + ((size_t)y * size + x) * 4;
+                u32 v = (x * 7 + y * 3) ^ (k == 2 ? x * y : x + y * 5);
+                px[0] = (u8)(48 + (v * 5) % 200);
+                px[1] = (u8)(48 + (v * 11) % 200);
+                px[2] = (u8)(48 + (v * 13) % 200);
+                px[3] = (u8)(48 + (v * 17) % 200);
+            }
+    }
+    if (!ok) {
+        free(rgba);
+        free(next);
+        free(astc);
+        free(out);
+        return 0;
+    }
+    g->GenTextures(1, &tex);
+    g->BindTexture(0x0DE1, tex);
+    for (;;) {
+        u32 n = w * w, i;
+        if (k < 2) {
+            mg_gltex_dxt5(rgba, w, w, (size_t)w * 4, out);
+            g->CompressedTexImage2D(0x0DE1, (i32)level, 0x83F3, (i32)w, (i32)w, 0, (i32)mg_gltex_dxt5_size(w, w), out);
+        } else {
+            u16 *t = (u16 *)next;
+            for (i = 0; i < n; i++)
+                t[i] = (u16)((rgba[i * 4] >> 4) << 12 | (rgba[i * 4 + 1] >> 4) << 8 | (rgba[i * 4 + 2] >> 4) << 4 | rgba[i * 4 + 3] >> 4);
+            g->TexImage2D(0x0DE1, (i32)level, 0x1908, (i32)w, (i32)w, 0, 0x1908, 0x8033, t);
+        }
+        if (w == 1) break;
+        land_halve(rgba, w, w, next);
+        memcpy(rgba, next, (size_t)(w / 2) * (w / 2) * 4);
+        w /= 2;
+        level++;
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2703);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2601);
+    g->TexParameteri(0x0DE1, 0x2802, repeat ? 0x2901 : 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, repeat ? 0x2901 : 0x812F);
+    free(rgba);
+    free(next);
+    free(astc);
+    free(out);
+    return tex;
+}
+
+/* The picture of a term, as a BMP of 32 bits, rows from the bottom as OpenGL reads them. */
+static void land_bmp(const char *path, const u8 *rgba, u32 w, u32 h)
+{
+    u8 head[54], *file = (u8 *)malloc(54 + (size_t)w * h * 4);
+    u32 v, i;
+    if (!file) return;
+    memset(head, 0, sizeof(head));
+    head[0] = 'B';
+    head[1] = 'M';
+    v = 54 + w * h * 4;
+    memcpy(head + 2, &v, 4);
+    v = 54;
+    memcpy(head + 10, &v, 4);
+    v = 40;
+    memcpy(head + 14, &v, 4);
+    memcpy(head + 18, &w, 4);
+    memcpy(head + 22, &h, 4);
+    head[26] = 1;
+    head[28] = 32;
+    memcpy(file, head, 54);
+    for (i = 0; i < w * h; i++) {
+        file[54 + i * 4] = rgba[i * 4 + 2];
+        file[54 + i * 4 + 1] = rgba[i * 4 + 1];
+        file[54 + i * 4 + 2] = rgba[i * 4];
+        file[54 + i * 4 + 3] = rgba[i * 4 + 3];
+    }
+    mg_file_write_all(path, file, 54 + (size_t)w * h * 4);
+    free(file);
+}
+
+/*
+ * And the landscape drawn the game's way: the only program of the hangar that draws instanced and reads a texture in its
+ * vertex shader. Patches (17x17 vertices) drawn with glDrawElementsInstanced, four instances, their offsets and scale
+ * per instance (attr_texcoord3-6, divisor 1) and the vertex's place and edge data per vertex (attr_texcoord0-2); the
+ * vertex shader reads the heights from an RGBA8 texture of 512x512, every level, on unit 0 (textureLod, nearest), and
+ * the fragment shader's four textures are on units 1 to 4 -- as the trace-draws lines of World of Tanks Blitz's program
+ * have them on the HP Elite x3 (0.1.0.843), with the uniform values they read there (FP_Buffer0, the tiling 50, the fog)
+ * and an orthographic view in place of the camera's. A vertex shader of the same arithmetic as the game's
+ * (tilemask-vp.sl's instanced, morphing variant), or the game's own where probe-draw\vs.glsl or probe-draw-vs.glsl has
+ * it; each of the two given with the built-in other where both are, then both. And the built-in way three times more,
+ * each with one of its differences from the plain draw taken away, to tell which one a driver draws black: the vertex
+ * shader reading no texture ("game-novtf"), one patch drawn without instancing, its per-instance data as constant
+ * attributes ("game-noinst"), and the fragment shader's textures on units 0 to 3, the heights on unit 4
+ * ("game-units"). The game draws its ground black there with every texture complete and every uniform as it should
+ * be, where the same fragment shader drawn the plain way (above) is right.
+ */
+static const char k_land_game_vs[] =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in highp vec4 attr_texcoord0;\n"
+    "in highp vec4 attr_texcoord1;\n"
+    "in highp vec2 attr_texcoord2;\n"
+    "in highp vec3 attr_texcoord3;\n"
+    "in highp vec4 attr_texcoord4;\n"
+    "in highp vec4 attr_texcoord5;\n"
+    "in highp vec3 attr_texcoord6;\n"
+    "out highp vec2 var_texCoord;\n"
+    "out highp vec2 var_texCoordTiled;\n"
+    "out highp vec4 var_varFog;\n"
+    "uniform lowp sampler2D VertexTexture0;\n"
+    "uniform highp vec4 VP_Buffer0[10];\n"
+    "uniform highp vec4 VP_Buffer1[1];\n"
+    "uniform highp vec4 VP_Buffer2[2];\n"
+    "void main()\n"
+    "{\n"
+    "    highp vec2 pos = attr_texcoord0.xy;\n"
+    "    highp float lodOffset = dot(attr_texcoord1, attr_texcoord4);\n"
+    "    highp float shift = pow(2.0, lodOffset);\n"
+    "    pos += attr_texcoord0.zw * mod(attr_texcoord2.x, shift);\n"
+    "    highp vec2 rel = attr_texcoord3.xy + pos * attr_texcoord3.z;\n"
+    "    highp vec2 edge = step(vec2(1.0), rel);\n"
+    "    highp float inside = 1.0 - min(1.0, edge.x + edge.y);\n"
+    "    highp float lod = (attr_texcoord6.x + lodOffset) * inside;\n"
+    "    highp float offset = attr_texcoord6.z * shift * inside;\n"
+    "    highp vec4 heights = textureLod(VertexTexture0, rel + vec2(offset), lod);\n"
+    "    highp float morph = dot(attr_texcoord1, attr_texcoord5) + attr_texcoord6.y * attr_texcoord2.y;\n"
+    "    highp vec2 h = mix(heights.zw, heights.xy, vec2(morph));\n"
+    "    highp float height = dot(h, vec2(3.891051e-03, 9.961089e-01));\n"
+    "    highp vec3 v = vec3(rel - vec2(0.5), height) * VP_Buffer0[4].xyz;\n"
+    "    gl_Position = mat4(VP_Buffer0[0], VP_Buffer0[1], VP_Buffer0[2], VP_Buffer0[3]) * vec4(v, 1.0);\n"
+    "    var_texCoord = vec2(rel.x, 1.0 - rel.y);\n"
+    "    var_texCoordTiled = var_texCoord * VP_Buffer1[0].xy;\n"
+    "    highp vec3 view = (mat4(VP_Buffer0[5], VP_Buffer0[6], VP_Buffer0[7], VP_Buffer0[8]) * vec4(v, 1.0)).xyz;\n"
+    "    highp float fog = clamp((length(view) - VP_Buffer2[0].y) / (VP_Buffer2[0].z - VP_Buffer2[0].y), 0.0, VP_Buffer2[0].x);\n"
+    "    var_varFog = vec4(VP_Buffer2[1].xyz, fog);\n"
+    "}\n";
+
+/* A program of the game's way from its two shaders, the attributes attr_texcoord0-6 at 0-6; 0 where it does not link (why, into log). */
+static u32 land_game_program(const dc_gl *g, const char *vs, const char *fs, char *log, size_t log_size)
+{
+    u32 v = g->CreateShader(0x8B31), f = g->CreateShader(0x8B30), prog;
+    i32 ok = 0, a;
+    log[0] = 0;
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(f, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(f);
+    g->GetShaderiv(v, 0x8B81, &ok);
+    if (!ok) g->GetShaderInfoLog(v, (i32)log_size, NULL, log);
+    g->GetShaderiv(f, 0x8B81, &ok);
+    if (!ok && !log[0]) g->GetShaderInfoLog(f, (i32)log_size, NULL, log);
+    prog = g->CreateProgram();
+    g->AttachShader(prog, v);
+    g->AttachShader(prog, f);
+    for (a = 0; a < 7; a++) {
+        char name[24];
+        snprintf(name, sizeof(name), "attr_texcoord%d", (int)a);
+        g->BindAttribLocation(prog, (u32)a, name);
+    }
+    g->LinkProgram(prog);
+    g->GetProgramiv(prog, 0x8B82, &ok);
+    g->DeleteShader(v);
+    g->DeleteShader(f);
+    if (ok) return prog;
+    g->DeleteProgram(prog);
+    return 0;
+}
+
+/* The game's way (above): how many of its draws came out black, -1 where it could not be drawn. */
+static int land_game(const dc_gl *g, void (*say)(void *user, const char *line), void *user, const u32 tex[4], u32 fbo, u8 *px, const char *own_vs,
+                     const char *own_fs, const float fp[28], const char *dir, bool pictures)
+{
+    /* The values the game's program read on the HP Elite x3 (trace-draws), the camera's matrices put aside: an orthographic
+       view of the 600x600 patch grid, no fog (the view's place at the eye). */
+    static const float k_vp0[40] = { 1.0f / 300, 0, 0, 0, 0, 1.0f / 300, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 1, 600, 600, 135, 0,
+                                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, -0.275094f, 0.585846f, -0.762304f, 0 };
+    static const float k_vp1[4] = { 50, 50, 0, 0 };
+    static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
+    static const char k_out[] = "(out_FragColor0 = vec4(outColor));";
+    static const struct { const char *name, *expr, *alt; } k_terms[] = {
+        { "outColor", NULL, NULL },
+        { "colorMap", "vec4(colorMapFetch.rgb, 1.0)", NULL },
+        { "colorMapAlpha", "vec4(colorMapFetch.aaa, 1.0)", NULL },
+        { "tileColor", "vec4(tileColor.rgb, 1.0)", NULL },
+        { "hMap", "vec4(hMap.rgb, 1.0)", NULL },
+        { "mask", "vec4(mask.rgb, 1.0)", NULL },
+        { "shadowColor", "vec4(shadowColor, 1.0)", NULL },
+        { "blend", "vec4(inliner_7_result, 1.0)", "vec4(blend, 1.0)" },
+        { "texCoord", "vec4(fract(var_texCoord), 0.0, 1.0)", NULL },
+        { "texCoordTiled", "vec4(fract(var_texCoordTiled), 0.0, 1.0)", NULL },
+    };
+    const char *vss[8], *fss[8], *names[8];
+    int ways = 0, w, t, black = 0, how[8], terms_way;
+    char *novtf = NULL;
+    u32 height = 0, vb = 0, ib = 0, ibuf = 0, level, n;
+    float *verts = (float *)malloc(17 * 17 * 10 * sizeof(float)), inst[4 * 14];
+    u16 *idx = (u16 *)malloc(16 * 16 * 6 * sizeof(u16));
+    u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4);
+    char text[400];
+    if (!verts || !idx || !hm || !half) {
+        say(user, "gles-landscape-game: not run (no memory)");
+        free(verts);
+        free(idx);
+        free(hm);
+        free(half);
+        return -1;
+    }
+    {
+        /* The built-in vertex shader with its texture read put aside: a constant for the heights. */
+        static const char read[] = "textureLod(VertexTexture0, rel + vec2(offset), lod)";
+        const char *at = strstr(k_land_game_vs, read);
+        if (at) novtf = mg_sprintf("%.*svec4(0.5, 0.5, 0.5, 0.5)%s", (int)(at - k_land_game_vs), k_land_game_vs, at + strlen(read));
+    }
+    memset(how, 0, sizeof(how));
+    vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, names[ways++] = "game-builtin";
+    if (novtf) vss[ways] = novtf, fss[ways] = k_land_fs, names[ways++] = "game-novtf";
+    vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, how[ways] = 2, names[ways++] = "game-noinst";
+    vss[ways] = k_land_game_vs, fss[ways] = k_land_fs, how[ways] = 4, names[ways++] = "game-units";
+    terms_way = 0;
+    if (own_vs) vss[ways] = own_vs, fss[ways] = k_land_fs, names[ways++] = "game-vs";
+    if (own_fs) vss[ways] = k_land_game_vs, fss[ways] = own_fs, names[ways++] = "game-fs";
+    if (own_vs && own_fs) vss[ways] = own_vs, fss[ways] = own_fs, names[ways++] = "game-own";
+    if (own_vs || own_fs) terms_way = ways - 1;
+    /* The heights: low and high bytes of a gentle slope, every level made from the one above. */
+    for (n = 0; n < 512 * 512; n++) {
+        u32 x = n % 512, y = n / 512, h16 = (x * 40 + y * 60) & 0xFFFF;
+        hm[n * 4] = hm[n * 4 + 2] = (u8)(h16 & 255);
+        hm[n * 4 + 1] = hm[n * 4 + 3] = (u8)(h16 >> 8);
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &height);
+    g->BindTexture(0x0DE1, height);
+    for (level = 0, n = 512;; level++, n /= 2) {
+        g->TexImage2D(0x0DE1, (i32)level, 0x1908, (i32)n, (i32)n, 0, 0x1908, 0x1401, hm);
+        if (n == 1) break;
+        land_halve(hm, n, n, half);
+        memcpy(hm, half, (size_t)(n / 2) * (n / 2) * 4);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    /* A patch: 17x17 vertices over [0,1], no edges to fuse; four instances, a quarter each. */
+    for (n = 0; n < 17 * 17; n++) {
+        float *v = verts + n * 10;
+        memset(v, 0, 10 * sizeof(float));
+        v[0] = (float)(n % 17) / 16.0f;
+        v[1] = (float)(n / 17) / 16.0f;
+    }
+    for (n = 0; n < 16 * 16; n++) {
+        u16 a = (u16)((n / 16) * 17 + n % 16);
+        u16 *q = idx + n * 6;
+        q[0] = a, q[1] = (u16)(a + 1), q[2] = (u16)(a + 18), q[3] = a, q[4] = (u16)(a + 18), q[5] = (u16)(a + 17);
+    }
+    memset(inst, 0, sizeof(inst));
+    for (n = 0; n < 4; n++) {
+        float *i = inst + n * 14;
+        i[0] = (n & 1) ? 0.5f : 0.0f;
+        i[1] = (n >> 1) ? 0.5f : 0.0f;
+        i[2] = 0.5f;
+        i[13] = 0.5f / 512.0f;
+    }
+    g->GenBuffers(1, &vb);
+    g->BindBuffer(0x8892, vb);
+    g->BufferData(0x8892, (intptr_t)(17 * 17 * 10 * sizeof(float)), verts, 0x88E4);
+    g->GenBuffers(1, &ibuf);
+    g->BindBuffer(0x8892, ibuf);
+    g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E4);
+    g->BindBuffer(0x8892, 0);
+    g->GenBuffers(1, &ib);
+    g->BindBuffer(0x8893, ib);
+    g->BufferData(0x8893, (intptr_t)(16 * 16 * 6 * sizeof(u16)), idx, 0x88E4);
+    g->BindBuffer(0x8893, 0);
+    for (w = 0; w < ways; w++) {
+        const char *fs = fss[w];
+        size_t fs_size = strlen(fs);
+        for (t = 0; t < (int)MG_COUNT(k_terms); t++) {
+            const char *expr = k_terms[t].expr, *at = strstr(fs, k_out);
+            char *src, log[300];
+            u32 prog, i, e;
+            int u, a, q;
+            double sum[4][4];
+            bool dark = true;
+            /* Each way's picture as it is; its terms only for the built-in way, or the game's own where given. */
+            if (t && w != terms_way) break;
+            if (expr && k_terms[t].alt && !strstr(fs, "inliner_7_result")) expr = k_terms[t].alt;
+            if (expr && !at) continue;
+            src = (char *)malloc(fs_size + 200);
+            if (!src) break;
+            if (expr) {
+                memcpy(src, fs, (size_t)(at - fs));
+                snprintf(src + (at - fs), fs_size + 200 - (size_t)(at - fs), "(out_FragColor0 = %s);%s", expr, at + strlen(k_out));
+            } else {
+                memcpy(src, fs, fs_size + 1);
+            }
+            prog = land_game_program(g, vss[w], src, log, sizeof(log));
+            free(src);
+            if (!prog) {
+                snprintf(text, sizeof(text), "gles-landscape-%s-%s: not drawn (the program did not link%s%s)", names[w], k_terms[t].name, log[0] ? ": " : "", log);
+                say(user, text);
+                black++;
+                continue;
+            }
+            g->UseProgram(prog);
+            {
+                /* The heights on unit 0 and the fragment shader's textures on 1 to 4, as the game; or the other way round. */
+                int first = how[w] & 4 ? 0 : 1, heights = how[w] & 4 ? 4 : 0;
+                g->Uniform1i(g->GetUniformLocation(prog, "VertexTexture0"), heights);
+                for (u = 0; u < 4; u++) {
+                    char name[32];
+                    snprintf(name, sizeof(name), "FragmentTexture%d", u);
+                    g->ActiveTexture(0x84C0 + (u32)(first + u));
+                    g->BindTexture(0x0DE1, tex[u]);
+                    g->Uniform1i(g->GetUniformLocation(prog, name), first + u);
+                }
+                g->ActiveTexture(0x84C0 + (u32)heights);
+                g->BindTexture(0x0DE1, height);
+                g->ActiveTexture(0x84C0);
+            }
+            g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer0"), 10, k_vp0);
+            g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer1"), 1, k_vp1);
+            g->Uniform4fv(g->GetUniformLocation(prog, "VP_Buffer2"), 2, k_vp2);
+            g->Uniform4fv(g->GetUniformLocation(prog, "FP_Buffer0"), 7, fp);
+            g->BindFramebuffer(0x8D40, fbo);
+            g->Viewport(0, 0, 256, 256);
+            g->Disable(0x0B71);
+            g->Disable(0x0BE2);
+            g->Disable(0x0B44);
+            g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+            g->Clear(0x4000);
+            g->BindBuffer(0x8892, vb);
+            for (a = 0; a < 3; a++) {
+                static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+                g->EnableVertexAttribArray((u32)a);
+                g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+                g->VertexAttribDivisor((u32)a, 0);
+            }
+            g->BindBuffer(0x8893, ib);
+            if (how[w] & 2) {
+                /* One patch over the whole grid, its per-instance data as constant attributes, drawn without instancing. */
+                for (a = 3; a < 7; a++) g->DisableVertexAttribArray((u32)a);
+                g->VertexAttrib4f(3, 0.0f, 0.0f, 1.0f, 1.0f);
+                g->VertexAttrib4f(4, 0.0f, 0.0f, 0.0f, 0.0f);
+                g->VertexAttrib4f(5, 0.0f, 0.0f, 0.0f, 0.0f);
+                g->VertexAttrib4f(6, 0.0f, 0.0f, 0.5f / 512.0f, 1.0f);
+                g->DrawElements(0x0004, 16 * 16 * 6, 0x1403, NULL);
+            } else {
+                g->BindBuffer(0x8892, ibuf);
+                for (a = 3; a < 7; a++) {
+                    static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+                    g->EnableVertexAttribArray((u32)a);
+                    g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+                    g->VertexAttribDivisor((u32)a, 1);
+                }
+                g->DrawElementsInstanced(0x0004, 16 * 16 * 6, 0x1403, NULL, 4);
+            }
+            for (a = 0; a < 7; a++) {
+                g->VertexAttribDivisor((u32)a, 0);
+                g->DisableVertexAttribArray((u32)a);
+            }
+            g->BindBuffer(0x8893, 0);
+            g->BindBuffer(0x8892, 0);
+            memset(px, 0, 256 * 256 * 4);
+            g->PixelStorei(0x0D05, 1);
+            g->ReadPixels(0, 0, 256, 256, 0x1908, 0x1401, px);
+            e = g->GetError();
+            memset(sum, 0, sizeof(sum));
+            for (i = 0; i < 256 * 256; i++) {
+                int quarter = (i % 256 >= 128) + (i / 256 >= 128) * 2, c;
+                for (c = 0; c < 4; c++) sum[quarter][c] += px[i * 4 + c];
+            }
+            for (q = 0; q < 4; q++)
+                if (sum[q][0] / 16384 >= 3 || sum[q][1] / 16384 >= 3 || sum[q][2] / 16384 >= 3) dark = false;
+            if (dark || e) black++;
+            snprintf(text, sizeof(text), "gles-landscape-%s-%s: %s (means by quarter: %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f; glGetError 0x%x)",
+                     names[w], k_terms[t].name, dark ? "BLACK" : e ? "WRONG" : "right", sum[0][0] / 16384, sum[0][1] / 16384, sum[0][2] / 16384,
+                     sum[1][0] / 16384, sum[1][1] / 16384, sum[1][2] / 16384, sum[2][0] / 16384, sum[2][1] / 16384, sum[2][2] / 16384, sum[3][0] / 16384,
+                     sum[3][1] / 16384, sum[3][2] / 16384, (unsigned)e);
+            say(user, text);
+            if (pictures && dir) {
+                char *path = mg_sprintf("%s/probe-landscape-%s-%s.bmp", dir, names[w], k_terms[t].name);
+                if (path) land_bmp(path, px, 256, 256);
+                free(path);
+            }
+            g->UseProgram(0);
+            g->DeleteProgram(prog);
+        }
+    }
+    g->ActiveTexture(0x84C0);
+    g->BindTexture(0x0DE1, 0);
+    g->DeleteTextures(1, &height);
+    free(novtf);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &ibuf);
+    g->DeleteBuffers(1, &ib);
+    free(verts);
+    free(idx);
+    free(hm);
+    free(half);
+    return black;
+}
+
+/*
+ * A dynamic buffer filled a range at a time between draws, each way a game fills one, each range drawn from as soon as it
+ * is written: sixteen quads, each a strip of its own of a 64x8 target, the vertices of quad i written at byte 48 i of a
+ * GL_DYNAMIC_DRAW buffer -- glBufferSubData; glMapBufferRange writing that range alone, invalidating it, unsynchronized,
+ * flushed explicitly (glFlushMappedBufferRange); the buffer orphaned (glBufferData) before each -- and drawn from it by
+ * the attribute's offset, by the draw's first vertex, and through an index buffer filled the same way. World of Tanks
+ * Blitz on the HP Elite x3's ANGLE (0.1.0.847) draws a quad of 2D at its buffer's byte 0xC0 that no sample of comes out of
+ * (its minimap, black) and only some of its landscape's instanced patches, whose data it writes again every frame, while
+ * the same draws' state drawn from data made once is right. A line for each way: which strips came out.
+ */
+static int stream_checks(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const char vs[] = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char fs[] = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0, 1.0, 1.0, 1.0); }";
+    enum { QUADS = 16, BYTES = 48 };
+    static const struct { const char *name; int how; int from; } k_ways[] = {
+        /* how: 0 glBufferSubData, 1 map the range, 2 map it invalidated, 3 map it unsynchronized, 4 map it flushed explicitly, 5 orphan
+           from: 0 the attribute's offset, 1 the first vertex, 2 indices written the same way */
+        { "subdata-offset", 0, 0 }, { "subdata-first", 0, 1 }, { "subdata-indices", 0, 2 }, { "map-offset", 1, 0 }, { "map-first", 1, 1 },
+        { "map-invalidate-offset", 2, 0 }, { "map-unsync-offset", 3, 0 }, { "map-unsync-first", 3, 1 }, { "map-unsync-indices", 3, 2 },
+        { "map-flush-offset", 4, 0 }, { "map-flush-first", 4, 1 }, { "orphan-first", 5, 1 },
+    };
+    u32 prog = dc_program(g, vs, fs), target = 0, fbo = 0, vb = 0, ib = 0;
+    u8 px[64 * 8 * 4];
+    size_t w;
+    int wrong = 0;
+    if (!prog) {
+        say(user, "gles-stream: not drawn (the program did not link)");
+        return 1;
+    }
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 64, 8, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->Viewport(0, 0, 64, 8);
+    g->UseProgram(prog);
+    for (w = 0; w < MG_COUNT(k_ways); w++) {
+        int how = k_ways[w].how, from = k_ways[w].from, q, x;
+        char strips[QUADS + 1], line[300];
+        u32 e;
+        bool bad = false;
+        g->GenBuffers(1, &vb);
+        g->BindBuffer(0x8892, vb);
+        g->BufferData(0x8892, QUADS * BYTES, NULL, 0x88E8);
+        if (from == 2) {
+            g->GenBuffers(1, &ib);
+            g->BindBuffer(0x8893, ib);
+            g->BufferData(0x8893, QUADS * 12, NULL, 0x88E8);
+        }
+        g->ClearColor(0, 0, 0, 0);
+        g->Clear(0x4000);
+        g->EnableVertexAttribArray(0);
+        for (q = 0; q < QUADS; q++) {
+            float x0 = -1.0f + q * (2.0f / QUADS), x1 = x0 + 2.0f / QUADS;
+            const float quad[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+            const u16 idx[6] = { (u16)(q * 6), (u16)(q * 6 + 1), (u16)(q * 6 + 2), (u16)(q * 6 + 3), (u16)(q * 6 + 4), (u16)(q * 6 + 5) };
+            const intptr_t at = (intptr_t)q * BYTES;
+            g->BindBuffer(0x8892, vb);
+            if (how == 0) {
+                g->BufferSubData(0x8892, at, BYTES, quad);
+            } else if (how == 5) {
+                /* Orphaned, then this quad and those before it written again (a first vertex past the start must be there). */
+                float all[QUADS * 12];
+                int k;
+                for (k = 0; k <= q; k++) {
+                    float a0 = -1.0f + k * (2.0f / QUADS), a1 = a0 + 2.0f / QUADS;
+                    const float one[12] = { a0, -1, a1, -1, a1, 1, a0, -1, a1, 1, a0, 1 };
+                    memcpy(all + k * 12, one, sizeof(one));
+                }
+                g->BufferData(0x8892, QUADS * BYTES, NULL, 0x88E8);
+                g->BufferSubData(0x8892, 0, (intptr_t)(q + 1) * BYTES, all);
+            } else {
+                u32 access = 0x0002 | (how == 2 ? 0x0004 : 0) | (how == 3 ? 0x0020 : 0) | (how == 4 ? 0x0010 : 0);
+                void *m = g->MapBufferRange(0x8892, at, BYTES, access);
+                if (m) {
+                    memcpy(m, quad, BYTES);
+                    if (how == 4) g->FlushMappedBufferRange(0x8892, 0, BYTES);
+                    g->UnmapBuffer(0x8892);
+                }
+            }
+            if (from == 2) {
+                g->BindBuffer(0x8893, ib);
+                if (how == 0) g->BufferSubData(0x8893, q * 12, 12, idx);
+                else {
+                    void *m = g->MapBufferRange(0x8893, q * 12, 12, 0x0002 | 0x0020);
+                    if (m) {
+                        memcpy(m, idx, 12);
+                        g->UnmapBuffer(0x8893);
+                    }
+                }
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                g->DrawElements(0x0004, 6, 0x1403, (const void *)(intptr_t)(q * 12));
+            } else if (from == 1) {
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                g->DrawArrays(0x0004, q * 6, 6);
+            } else {
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, (const void *)at);
+                g->DrawArrays(0x0004, 0, 6);
+            }
+        }
+        g->DisableVertexAttribArray(0);
+        g->BindBuffer(0x8892, 0);
+        g->BindBuffer(0x8893, 0);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, 64, 8, 0x1908, 0x1401, px);
+        e = g->GetError();
+        for (q = 0; q < QUADS; q++) {
+            bool drawn = true;
+            for (x = 0; x < 4; x++)
+                if (px[(4 * 64 + q * 4 + x) * 4] < 250) drawn = false;
+            strips[q] = drawn ? '1' : '0';
+            if (!drawn) bad = true;
+        }
+        strips[QUADS] = 0;
+        if (e) bad = true;
+        if (bad) wrong++;
+        snprintf(line, sizeof(line), "gles-stream-%s: %s (strips drawn %s; glGetError 0x%x)", k_ways[w].name, bad ? "WRONG" : "right", strips, (unsigned)e);
+        say(user, line);
+        g->DeleteBuffers(1, &vb);
+        if (ib) g->DeleteBuffers(1, &ib);
+        vb = ib = 0;
+    }
+    g->UseProgram(0);
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteProgram(prog);
+    while (g->GetError()) {}
+    return wrong;
+}
+
+/*
+ * A vertex shader's textureLod as a nearest texel fetch: each call textureLod(s, uv, lod) becomes mg_vtfLod(s, uv, lod),
+ * a function put after the #version line that picks the level as GL_NEAREST_MIPMAP_NEAREST does (the base level up to a
+ * LOD of 0.5, then ceil(lod + 0.5) - 1, at most the last level) and the texel as GL_NEAREST with GL_CLAMP_TO_EDGE does,
+ * and reads it with texelFetch -- the same texel, through Direct3D's Load and not through a sampler's level of detail.
+ * On the HP Elite x3's Adreno (0.1.0.847) a vertex shader's textureLod at a LOD past 0 read nothing usable when the LOD came
+ * from the vertex's data: World of Tanks Blitz's landscape patches of a farther LOD were not drawn (gles-landscape-state).
+ * It is only the same where the texture is sampled nearest and clamped, as the game's heights are. NULL where the source
+ * has no textureLod (or no memory); else a new source, the caller's to free.
+ */
+static const char k_vtf_fetch[] =
+    "highp vec4 mg_vtfLod(lowp sampler2D s, highp vec2 uv, highp float lod)\n"
+    "{\n"
+    "    highp ivec2 base = textureSize(s, 0);\n"
+    "    int last = int(floor(log2(float(max(base.x, base.y))) + 0.5));\n"
+    "    int l = lod <= 0.5 ? 0 : min(int(ceil(lod + 0.5)) - 1, last);\n"
+    "    highp ivec2 size = max(ivec2(base.x >> l, base.y >> l), ivec2(1, 1));\n"
+    "    highp ivec2 p = clamp(ivec2(floor(uv * vec2(size))), ivec2(0, 0), size - ivec2(1, 1));\n"
+    "    return texelFetch(s, p, l);\n"
+    "}\n";
+
+char *mg_egl_vtf_fetch(const char *src)
+{
+    const char *at, *line_end;
+    size_t n = 0, len;
+    char *out, *o;
+    if (!src || !strstr(src, "textureLod(") || strncmp(src, "#version 3", 10)) return NULL;
+    for (at = src; (at = strstr(at, "textureLod(")) != NULL; at += 11) n++;
+    len = strlen(src);
+    out = (char *)malloc(len + n * 2 + sizeof(k_vtf_fetch) + 2);
+    if (!out) return NULL;
+    line_end = strchr(src, '\n');
+    if (!line_end) line_end = src + len;
+    else line_end++;
+    memcpy(out, src, (size_t)(line_end - src));
+    o = out + (line_end - src);
+    memcpy(o, k_vtf_fetch, sizeof(k_vtf_fetch) - 1);
+    o += sizeof(k_vtf_fetch) - 1;
+    for (at = line_end; *at;) {
+        if (!strncmp(at, "textureLod(", 11)) {
+            memcpy(o, "mg_vtfLod(", 10);
+            o += 10;
+            at += 11;
+        } else {
+            *o++ = *at++;
+        }
+    }
+    *o = 0;
+    return out;
+}
+
+/*
+ * Where a vertex shader's textureLod goes wrong: the level of a 512x512 RGBA8 texture, every level its own colour, read at
+ * LOD 0 to 9 with the LOD from a vertex's attribute, from an instance's (instanced, divisor 1), both with fixed and with
+ * varying coordinates, and computed from an instance's as World of Tanks Blitz computes it ((base + offset) * edge); and
+ * the same rewritten as texel fetches (mg_egl_vtf_fetch). A line for each: the colour each level came out.
+ */
+static int vtf_attr_checks(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const struct { const char *name, *vs; bool instanced; } k_ways[] = {
+        { "vertex", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                    "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }", false },
+        { "instance", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                      "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }", true },
+        { "instance-uv", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                         "void main() { c = textureLod(t, vec2(0.3, 0.6) + p * 0.01, lod); gl_Position = vec4(p, 0.0, 1.0); }", true },
+        { "instance-computed", "#version 300 es\nin vec2 p; in float lod; uniform lowp sampler2D t; out highp vec4 c;\n"
+                               "void main() { highp vec2 rel = vec2(0.3, 0.6) + p * 0.01; highp vec2 z = step(vec2(1.0), rel);\n"
+                               " highp float zm = 1.0 - min(1.0, z.x + z.y); highp float l = (lod + dot(vec4(0.0), vec4(1.0))) * zm;\n"
+                               " c = textureLod(t, rel + vec2(0.5 / 512.0 * pow(2.0, 0.0) * zm), l); gl_Position = vec4(p, 0.0, 1.0); }", true },
+    };
+    static const char fs[] = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    u8 *level_px = (u8 *)malloc(512 * 512 * 4);
+    u32 tex = 0, target = 0, fbo = 0, vb = 0, lb = 0, l, n, size;
+    int wrong = 0, way, fetch;
+    float quads[10 * 12], lods[10 * 6];
+    if (!level_px) return 0;
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &tex);
+    g->BindTexture(0x0DE1, tex);
+    for (l = 0, size = 512; l < 10; l++, size /= 2) {
+        for (n = 0; n < size * size; n++) {
+            level_px[n * 4] = (u8)(l * 25);
+            level_px[n * 4 + 1] = (u8)(250 - l * 25);
+            level_px[n * 4 + 2] = (u8)(40 + l * 20);
+            level_px[n * 4 + 3] = 255;
+        }
+        g->TexImage2D(0x0DE1, (i32)l, 0x1908, (i32)size, (i32)size, 0, 0x1908, 0x1401, level_px);
+    }
+    free(level_px);
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 10, 1, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->Viewport(0, 0, 10, 1);
+    /* Ten quads, one a pixel; quad k at LOD k (each vertex's, or the instance's). */
+    for (l = 0; l < 10; l++) {
+        float x0 = -1.0f + l * 0.2f, x1 = x0 + 0.2f;
+        const float q[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+        memcpy(quads + l * 12, q, sizeof(q));
+        for (n = 0; n < 6; n++) lods[l * 6 + n] = (float)l;
+    }
+    g->GenBuffers(1, &vb);
+    g->GenBuffers(1, &lb);
+    for (fetch = 0; fetch < 2; fetch++)
+        for (way = 0; way < (int)MG_COUNT(k_ways); way++) {
+            char *vs = fetch ? mg_egl_vtf_fetch(k_ways[way].vs) : NULL, text[400];
+            u32 prog, v, f, e;
+            i32 ok = 0;
+            u8 px[10 * 4];
+            size_t used;
+            bool bad = false;
+            v = g->CreateShader(0x8B31);
+            f = g->CreateShader(0x8B30);
+            {
+                const char *vsrc = vs ? vs : k_ways[way].vs, *fsrc = fs;
+                g->ShaderSource(v, 1, &vsrc, NULL);
+                g->ShaderSource(f, 1, &fsrc, NULL);
+            }
+            free(vs);
+            g->CompileShader(v);
+            g->CompileShader(f);
+            prog = g->CreateProgram();
+            g->AttachShader(prog, v);
+            g->AttachShader(prog, f);
+            g->BindAttribLocation(prog, 0, "p");
+            g->BindAttribLocation(prog, 1, "lod");
+            g->LinkProgram(prog);
+            g->GetProgramiv(prog, 0x8B82, &ok);
+            g->DeleteShader(v);
+            g->DeleteShader(f);
+            if (!ok) {
+                snprintf(text, sizeof(text), "gles-vtf-lod-%s%s: not drawn (the program did not link)", k_ways[way].name, fetch ? "-fetch" : "");
+                say(user, text);
+                g->DeleteProgram(prog);
+                wrong++;
+                continue;
+            }
+            g->UseProgram(prog);
+            g->BindTexture(0x0DE1, tex);
+            g->Uniform1i(g->GetUniformLocation(prog, "t"), 0);
+            g->ClearColor(1, 0, 1, 1);
+            g->Clear(0x4000);
+            g->EnableVertexAttribArray(0);
+            g->EnableVertexAttribArray(1);
+            if (k_ways[way].instanced) {
+                /* One quad's vertices, drawn ten times, each instance its quad's place and LOD. */
+                for (l = 0; l < 10; l++) {
+                    float inst[2] = { (float)l, 0 };
+                    float one[12];
+                    for (n = 0; n < 12; n++) one[n] = quads[l * 12 + n];
+                    g->BindBuffer(0x8892, vb);
+                    g->BufferData(0x8892, (intptr_t)sizeof(one), one, 0x88E8);
+                    g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                    g->VertexAttribDivisor(0, 0);
+                    g->BindBuffer(0x8892, lb);
+                    g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+                    g->VertexAttribPointer(1, 1, 0x1406, 0, 4, NULL);
+                    g->VertexAttribDivisor(1, 1);
+                    {
+                        typedef void (*fn_arrays_inst)(u32, i32, i32, i32);
+                        fn_arrays_inst inst_draw = (fn_arrays_inst)angle("glDrawArraysInstanced");
+                        if (inst_draw) inst_draw(0x0004, 0, 6, 1);
+                    }
+                }
+                g->VertexAttribDivisor(1, 0);
+            } else {
+                g->BindBuffer(0x8892, vb);
+                g->BufferData(0x8892, (intptr_t)sizeof(quads), quads, 0x88E8);
+                g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+                g->BindBuffer(0x8892, lb);
+                g->BufferData(0x8892, (intptr_t)sizeof(lods), lods, 0x88E8);
+                g->VertexAttribPointer(1, 1, 0x1406, 0, 0, NULL);
+                g->DrawArrays(0x0004, 0, 60);
+            }
+            g->DisableVertexAttribArray(0);
+            g->DisableVertexAttribArray(1);
+            g->BindBuffer(0x8892, 0);
+            g->PixelStorei(0x0D05, 1);
+            g->ReadPixels(0, 0, 10, 1, 0x1908, 0x1401, px);
+            e = g->GetError();
+            used = (size_t)snprintf(text, sizeof(text), "levels 0-9:");
+            for (l = 0; l < 10; l++) {
+                const int want[3] = { (int)(l * 25), (int)(250 - l * 25), (int)(40 + l * 20) };
+                int c;
+                for (c = 0; c < 3; c++)
+                    if (px[l * 4 + c] + 2 < want[c] || px[l * 4 + c] > want[c] + 2) bad = true;
+                used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px[l * 4], px[l * 4 + 1], px[l * 4 + 2], px[l * 4 + 3]);
+            }
+            if (e) bad = true;
+            if (bad) wrong++;
+            {
+                char line[500];
+                snprintf(line, sizeof(line), "gles-vtf-lod-%s%s: %s (%s; glGetError 0x%x)", k_ways[way].name, fetch ? "-fetch" : "", bad ? "WRONG" : "right", text,
+                         (unsigned)e);
+                say(user, line);
+            }
+            g->UseProgram(0);
+            g->DeleteProgram(prog);
+        }
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &tex);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &lb);
+    while (g->GetError()) {}
+    return wrong;
+}
+
+/*
+ * A height texture's levels read in a vertex shader (textureLod at LOD 0 to 9): an RGBA8 texture of 512x512, every level
+ * of its own colour, nearest within and between levels, clamped -- as World of Tanks Blitz's landscape reads its heights
+ * (VertexTexture0, unit 0), a patch of a farther LOD at a level past the first. Its ground is not drawn on the HP Elite
+ * x3's ANGLE ("transparent" in a battle, black in the hangar where the clear colour shows) while the probe's draws of
+ * the same arithmetic at LOD 0 are right. "right" where every level reads its own colour; 1 wrong where any does not.
+ */
+static int vtf_lod_check(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const char vs[] = "#version 300 es\nin vec2 p; uniform lowp sampler2D t; uniform highp float lod; out highp vec4 c;\n"
+                             "void main() { c = textureLod(t, vec2(0.5, 0.5), lod); gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char fs[] = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    u8 *level_px = (u8 *)malloc(512 * 512 * 4);
+    u32 tex = 0, target = 0, fbo = 0, buffer = 0, prog, l, n, size;
+    char text[600];
+    size_t used;
+    bool bad = false;
+    if (!level_px) return 0;
+    prog = dc_program(g, vs, fs);
+    if (!prog) {
+        say(user, "gles-vtf-lod: not drawn (the program did not link)");
+        free(level_px);
+        return 1;
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &tex);
+    g->BindTexture(0x0DE1, tex);
+    for (l = 0, size = 512; l < 10; l++, size /= 2) {
+        for (n = 0; n < size * size; n++) {
+            level_px[n * 4] = (u8)(l * 25);
+            level_px[n * 4 + 1] = (u8)(250 - l * 25);
+            level_px[n * 4 + 2] = (u8)(40 + l * 20);
+            level_px[n * 4 + 3] = 255;
+        }
+        g->TexImage2D(0x0DE1, (i32)l, 0x1908, (i32)size, (i32)size, 0, 0x1908, 0x1401, level_px);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->GenBuffers(1, &buffer);
+    g->Viewport(0, 0, 8, 8);
+    g->UseProgram(prog);
+    g->BindTexture(0x0DE1, tex);
+    g->Uniform1i(g->GetUniformLocation(prog, "t"), 0);
+    used = (size_t)snprintf(text, sizeof(text), "levels 0-9 read in the vertex shader:");
+    for (l = 0; l < 10; l++) {
+        u8 px4[4] = { 0, 0, 0, 0 };
+        g->Uniform1f(g->GetUniformLocation(prog, "lod"), (float)l);
+        dc_quad(g, buffer, -1.0f, 1.0f);
+        g->ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px4);
+        {
+            const int want[3] = { (int)(l * 25), (int)(250 - l * 25), (int)(40 + l * 20) };
+            int c;
+            for (c = 0; c < 3; c++)
+                if (px4[c] + 2 < want[c] || px4[c] > want[c] + 2) bad = true;
+        }
+        used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
+    }
+    {
+        char line[700];
+        u32 e = g->GetError();
+        snprintf(line, sizeof(line), "gles-vtf-lod: %s (%s; glGetError 0x%x)", bad || e ? "WRONG" : "right", text, (unsigned)e);
+        say(user, line);
+        if (e) bad = true;
+    }
+    g->UseProgram(0);
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &tex);
+    g->DeleteBuffers(1, &buffer);
+    g->DeleteProgram(prog);
+    free(level_px);
+    return bad ? 1 : 0;
+}
+
+/*
+ * And the landscape drawn with the game's own draw state, from World of Tanks Blitz's battle on the HP Elite x3
+ * (0.1.0.846, trace-draws): its camera (VP_Buffer0, a perspective with depth reversed), into 640x360 with a depth and
+ * stencil buffer cleared to 0, depth test GREATER and written, front faces clockwise and culled, 256 patches of 8x8
+ * quads (384 indices each, 247 in the battle) drawn instanced, their LODs 0 to 3 by distance (the heights read at those
+ * levels). How much of the picture it covers, and again with all its patches at LOD 0, with no culling, with no depth
+ * test: where only the game's state covers nothing, the line names what the driver draws nothing for.
+ */
+static int land_state(const dc_gl *g, void (*say)(void *user, const char *line), void *user, const u32 tex[4], const char *own_vs, const char *own_fs,
+                      const float fp[28])
+{
+    static const float k_vp0[40] = { 1.44983f, -0.344322f, 0.442958f, -0.442958f, 0.748176f, 0.667233f, -0.858371f, 0.858371f, 0, 2.80215f, 0.25882f, -0.25882f,
+                                     133.777f, 7.42451f, -160.394f, 164.394f, 600, 600, 135, 0, 0.888651f, -0.118691f, 0.442958f, 0, 0.458584f, 0.230001f,
+                                     -0.858371f, 0, 0, 0.965925f, 0.25882f, 0, 81.9967f, 2.5593f, -164.394f, 1, -0.239128f, 0.641452f, -0.728943f, 0 };
+    static const float k_vp1[4] = { 50, 50, 0, 0 };
+    static const float k_vp2[8] = { 0.75f, 0, 750, 0, 0.635294f, 0.694118f, 0.729412f, 0 };
+    static const struct { const char *name; bool lods, cull, depth, fetch; } k_ways[] = {
+        { "state", true, true, true, false }, { "state-lod0", false, true, true, false }, { "state-nocull", true, false, true, false },
+        { "state-nodepth", true, true, false, false }, { "state-fetch", true, true, true, true }, { "state-nodepth-again", true, true, false, false },
+    };
+    enum { W = 640, H = 360, GRID = 16 };
+    float verts[9 * 9 * 10], inst[GRID * GRID * 14];
+    u16 idx[8 * 8 * 6];
+    u8 *hm = (u8 *)malloc(512 * 512 * 4), *half = (u8 *)malloc(256 * 256 * 4), *px = (u8 *)malloc((size_t)W * H * 4);
+    u32 height = 0, target = 0, depth = 0, fbo = 0, vb = 0, ib = 0, ibuf = 0, prog, fetch_prog = 0, level, n, i;
+    int way, wrong = 0, a;
+    double covered[6] = { 0, 0, 0, 0, 0, 0 };
+    u32 zprog = 0;
+    char text[500], log[300];
+    if (!hm || !half || !px) {
+        free(hm);
+        free(half);
+        free(px);
+        return 0;
+    }
+    prog = land_game_program(g, own_vs ? own_vs : k_land_game_vs, own_fs ? own_fs : k_land_fs, log, sizeof(log));
+    {
+        /*
+         * And the depth each LOD's patches come out at: the built-in vertex shader passing on its patch's LOD and its
+         * gl_Position, and a fragment shader writing the LOD, then the depth -- the vertex shader's z/w taken to [0,1]
+         * ("vs") or gl_FragCoord.z ("frag") -- in two bytes. The patches past LOD 0 fail the battle's depth test (GREATER,
+         * cleared to 0) on the HP Elite x3's Adreno and draw without it (0.1.0.849).
+         */
+        static const char zfs[] = "#version 300 es\nprecision highp float; flat in highp float var_lod; in highp vec4 var_clip; uniform int what;\n"
+                                  "layout(location = 0) out vec4 out_FragColor0;\n"
+                                  "void main() { float z = clamp(what == 0 ? var_clip.z / var_clip.w * 0.5 + 0.5 : gl_FragCoord.z, 0.0, 1.0);\n"
+                                  " float hi = floor(z * 255.0) / 255.0; out_FragColor0 = vec4(var_lod / 4.0, hi, (z - hi) * 255.0, 1.0); }";
+        const char *mark = strstr(k_land_game_vs, "uniform lowp sampler2D VertexTexture0;"), *end = strrchr(k_land_game_vs, '}');
+        char *zvs = mark && end ? mg_sprintf("%.*sflat out highp float var_lod; out highp vec4 var_clip;\n%.*s    var_lod = attr_texcoord6.x; var_clip = gl_Position;\n}\n",
+                                             (int)(mark - k_land_game_vs), k_land_game_vs, (int)(end - mark), mark)
+                                : NULL;
+        char zlog[300];
+        if (zvs) zprog = land_game_program(g, zvs, zfs, zlog, sizeof(zlog));
+        free(zvs);
+    }
+    {
+        char *fetched = mg_egl_vtf_fetch(own_vs ? own_vs : k_land_game_vs);
+        char flog[300];
+        if (fetched) fetch_prog = land_game_program(g, fetched, own_fs ? own_fs : k_land_fs, flog, sizeof(flog));
+        free(fetched);
+    }
+    if (!prog) {
+        snprintf(text, sizeof(text), "gles-landscape-state: not drawn (the program did not link%s%s)", log[0] ? ": " : "", log);
+        say(user, text);
+        free(hm);
+        free(half);
+        free(px);
+        return 1;
+    }
+    /* Heights: gentle hills, every level made from the one above. */
+    for (n = 0; n < 512 * 512; n++) {
+        u32 x = n % 512, y = n / 512, h16 = 8000 + ((x * 23 + y * 17) % 512) * 16 + (((x / 32) ^ (y / 32)) & 7) * 1200;
+        hm[n * 4] = hm[n * 4 + 2] = (u8)(h16 & 255);
+        hm[n * 4 + 1] = hm[n * 4 + 3] = (u8)(h16 >> 8);
+    }
+    g->ActiveTexture(0x84C0);
+    g->GenTextures(1, &height);
+    g->BindTexture(0x0DE1, height);
+    for (level = 0, n = 512;; level++, n /= 2) {
+        g->TexImage2D(0x0DE1, (i32)level, 0x1908, (i32)n, (i32)n, 0, 0x1908, 0x1401, hm);
+        if (n == 1) break;
+        land_halve(hm, n, n, half);
+        memcpy(hm, half, (size_t)(n / 2) * (n / 2) * 4);
+    }
+    g->TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g->TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g->TexParameteri(0x0DE1, 0x2802, 0x812F);
+    g->TexParameteri(0x0DE1, 0x2803, 0x812F);
+    /* The target: RGBA8 with a depth and stencil buffer, as the game's. */
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, NULL);
+    g->GenRenderbuffers(1, &depth);
+    g->BindRenderbuffer(0x8D41, depth);
+    g->RenderbufferStorage(0x8D41, 0x88F0, W, H);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->FramebufferRenderbuffer(0x8D40, 0x821A, 0x8D41, depth);
+    /* A patch of 8x8 quads; the patches 16x16 over the grid. */
+    for (n = 0; n < 9 * 9; n++) {
+        float *v = verts + n * 10;
+        memset(v, 0, 10 * sizeof(float));
+        v[0] = (float)(n % 9) / 8.0f;
+        v[1] = (float)(n / 9) / 8.0f;
+    }
+    for (n = 0; n < 8 * 8; n++) {
+        u16 c = (u16)((n / 8) * 9 + n % 8);
+        u16 *q = idx + n * 6;
+        q[0] = c, q[1] = (u16)(c + 1), q[2] = (u16)(c + 10), q[3] = c, q[4] = (u16)(c + 10), q[5] = (u16)(c + 9);
+    }
+    g->GenBuffers(1, &vb);
+    g->BindBuffer(0x8892, vb);
+    g->BufferData(0x8892, (intptr_t)sizeof(verts), verts, 0x88E4);
+    g->GenBuffers(1, &ib);
+    g->BindBuffer(0x8893, ib);
+    g->BufferData(0x8893, (intptr_t)sizeof(idx), idx, 0x88E4);
+    g->BindBuffer(0x8893, 0);
+    g->GenBuffers(1, &ibuf);
+    for (a = 0; a < 4; a++) {
+        g->ActiveTexture(0x84C1 + (u32)a);
+        g->BindTexture(0x0DE1, tex[a]);
+    }
+    g->ActiveTexture(0x84C0);
+    g->BindTexture(0x0DE1, height);
+    {
+        const u32 progs[3] = { prog, fetch_prog, zprog };
+        int k;
+        for (k = 0; k < 3; k++) {
+            if (!progs[k]) continue;
+            g->UseProgram(progs[k]);
+            g->Uniform1i(g->GetUniformLocation(progs[k], "VertexTexture0"), 0);
+            for (a = 0; a < 4; a++) {
+                char name[32];
+                snprintf(name, sizeof(name), "FragmentTexture%d", a);
+                g->Uniform1i(g->GetUniformLocation(progs[k], name), a + 1);
+            }
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "VP_Buffer0"), 10, k_vp0);
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "VP_Buffer1"), 1, k_vp1);
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "VP_Buffer2"), 2, k_vp2);
+            g->Uniform4fv(g->GetUniformLocation(progs[k], "FP_Buffer0"), 7, fp);
+        }
+    }
+    for (way = 0; way < (int)MG_COUNT(k_ways); way++) {
+        double sum[3] = { 0, 0, 0 }, count = 0;
+        u32 e;
+        if (k_ways[way].fetch && !fetch_prog) {
+            say(user, "gles-landscape-state-fetch: not drawn (the vertex shader rewritten as texel fetches did not link)");
+            wrong++;
+            continue;
+        }
+        g->UseProgram(k_ways[way].fetch ? fetch_prog : prog);
+        for (n = 0; n < GRID * GRID; n++) {
+            float *in = inst + n * 14;
+            u32 gx = n % GRID, gy = n / GRID, lod = k_ways[way].lods ? (gx + gy) / 8 : 0;
+            memset(in, 0, 14 * sizeof(float));
+            in[0] = (float)gx / GRID;
+            in[1] = (float)gy / GRID;
+            in[2] = 1.0f / GRID;
+            in[11] = (float)lod;
+            in[13] = 0.5f / (float)(512 >> lod);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+        g->BindFramebuffer(0x8D40, fbo);
+        g->Viewport(0, 0, W, H);
+        g->Disable(0x0BE2);
+        g->DepthMask(1);
+        g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        g->ClearDepthf(0.0f);
+        g->Clear(0x4000 | 0x0100 | 0x0400);
+        if (k_ways[way].depth) {
+            g->Enable(0x0B71);
+            g->DepthFunc(0x0204);
+        } else {
+            g->Disable(0x0B71);
+        }
+        g->FrontFace(0x0900);
+        g->CullFace(0x0404);
+        if (k_ways[way].cull) g->Enable(0x0B44);
+        else g->Disable(0x0B44);
+        g->BindBuffer(0x8892, vb);
+        for (a = 0; a < 3; a++) {
+            static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 0);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        for (a = 3; a < 7; a++) {
+            static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 1);
+        }
+        g->BindBuffer(0x8893, ib);
+        g->DrawElementsInstanced(0x0004, 8 * 8 * 6, 0x1403, NULL, GRID * GRID);
+        for (a = 0; a < 7; a++) {
+            g->VertexAttribDivisor((u32)a, 0);
+            g->DisableVertexAttribArray((u32)a);
+        }
+        g->BindBuffer(0x8893, 0);
+        g->BindBuffer(0x8892, 0);
+        g->Disable(0x0B71);
+        g->Disable(0x0B44);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+        e = g->GetError();
+        for (i = 0; i < (u32)W * H; i++) {
+            const u8 *q = px + i * 4;
+            if (q[0] == 255 && q[1] == 0 && q[2] == 255) continue;
+            sum[0] += q[0], sum[1] += q[1], sum[2] += q[2], count++;
+        }
+        covered[way] = count / ((double)W * H);
+        snprintf(text, sizeof(text), "gles-landscape-%s: covers %.1f%% of the picture, its mean %.0f %.0f %.0f; glGetError 0x%x", k_ways[way].name, covered[way] * 100.0,
+                 count ? sum[0] / count : 0.0, count ? sum[1] / count : 0.0, count ? sum[2] / count : 0.0, (unsigned)e);
+        say(user, text);
+        if (e) wrong++;
+    }
+    for (way = 0; zprog && way < 2; way++) {
+        double count[4] = { 0, 0, 0, 0 }, sum[4] = { 0, 0, 0, 0 }, lo[4] = { 2, 2, 2, 2 }, hi[4] = { -1, -1, -1, -1 }, zero[4] = { 0, 0, 0, 0 };
+        char line[600];
+        size_t used;
+        int lod;
+        for (n = 0; n < GRID * GRID; n++) {
+            float *in = inst + n * 14;
+            u32 gx = n % GRID, gy = n / GRID, l = (gx + gy) / 8;
+            memset(in, 0, 14 * sizeof(float));
+            in[0] = (float)gx / GRID;
+            in[1] = (float)gy / GRID;
+            in[2] = 1.0f / GRID;
+            in[11] = (float)l;
+            in[13] = 0.5f / (float)(512 >> l);
+        }
+        g->UseProgram(zprog);
+        g->Uniform1i(g->GetUniformLocation(zprog, "what"), way);
+        g->BindBuffer(0x8892, ibuf);
+        g->BufferData(0x8892, (intptr_t)sizeof(inst), inst, 0x88E8);
+        g->BindFramebuffer(0x8D40, fbo);
+        g->Viewport(0, 0, W, H);
+        g->ClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        g->Clear(0x4000 | 0x0100 | 0x0400);
+        g->Disable(0x0B71);
+        g->FrontFace(0x0900);
+        g->CullFace(0x0404);
+        g->Enable(0x0B44);
+        g->BindBuffer(0x8892, vb);
+        for (a = 0; a < 3; a++) {
+            static const int sizes[3] = { 4, 4, 2 }, offsets[3] = { 0, 4, 8 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 40, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 0);
+        }
+        g->BindBuffer(0x8892, ibuf);
+        for (a = 3; a < 7; a++) {
+            static const int sizes[7] = { 0, 0, 0, 3, 4, 4, 3 }, offsets[7] = { 0, 0, 0, 0, 3, 7, 11 };
+            g->EnableVertexAttribArray((u32)a);
+            g->VertexAttribPointer((u32)a, sizes[a], 0x1406, 0, 56, (const void *)(intptr_t)(offsets[a] * 4));
+            g->VertexAttribDivisor((u32)a, 1);
+        }
+        g->BindBuffer(0x8893, ib);
+        g->DrawElementsInstanced(0x0004, 8 * 8 * 6, 0x1403, NULL, GRID * GRID);
+        for (a = 0; a < 7; a++) {
+            g->VertexAttribDivisor((u32)a, 0);
+            g->DisableVertexAttribArray((u32)a);
+        }
+        g->BindBuffer(0x8893, 0);
+        g->BindBuffer(0x8892, 0);
+        g->Disable(0x0B44);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+        for (i = 0; i < (u32)W * H; i++) {
+            const u8 *q = px + i * 4;
+            double z;
+            if (q[0] == 255 && q[1] == 0 && q[2] == 255) continue;
+            lod = (q[0] * 4 + 127) / 255;
+            if (lod > 3) lod = 3;
+            z = q[1] / 255.0 + q[2] / 255.0 / 255.0;
+            count[lod]++;
+            sum[lod] += z;
+            if (z < lo[lod]) lo[lod] = z;
+            if (z > hi[lod]) hi[lod] = z;
+            if (q[1] == 0 && q[2] == 0) zero[lod]++;
+        }
+        used = (size_t)snprintf(line, sizeof(line), "gles-landscape-state-depth-%s: no depth test, the depth by LOD:", way ? "frag" : "vs");
+        for (lod = 0; lod < 4; lod++)
+            used += (size_t)snprintf(line + used, sizeof(line) - used, " LOD %d %.1f%% of the picture, depth %.5f to %.5f (mean %.5f), at 0 %.0f;", lod,
+                                     count[lod] * 100.0 / ((double)W * H), count[lod] ? lo[lod] : 0.0, count[lod] ? hi[lod] : 0.0,
+                                     count[lod] ? sum[lod] / count[lod] : 0.0, zero[lod]);
+        snprintf(line + used, sizeof(line) - used, " glGetError 0x%x", (unsigned)g->GetError());
+        say(user, line);
+    }
+    if (zprog) g->DeleteProgram(zprog);
+    /*
+     * The game's state is wrong where it covers much less than its patches all at LOD 0 do, or than no depth test does (the
+     * Adreno, 0.1.0.847: 32.8% against 97.5% at LOD 0, the no-depth-test draw as short as the game's). And the rewrite to
+     * texel fetches is right where it covers what LOD 0 does.
+     */
+    {
+        bool short_lod = covered[1] > 0.05 && covered[0] < covered[1] * 0.8, short_depth = covered[3] > 0.05 && covered[0] < covered[3] * 0.5;
+        bool fetch_short = covered[1] > 0.05 && covered[4] < covered[1] * 0.8;
+        if (short_lod || short_depth || covered[1] <= 0.05) wrong++;
+        if (fetch_short) wrong++;
+        snprintf(text, sizeof(text),
+                 "gles-landscape-state: %s (the game's state covers %.1f%%, all at LOD 0 %.1f%%, with no depth test %.1f%%, no culling %.1f%%; "
+                 "its heights read as texel fetches %.1f%%, %s)",
+                 covered[1] <= 0.05 ? "WRONG (nothing drawn even at LOD 0)" : short_lod ? "WRONG (the patches past LOD 0 are short)" : short_depth ? "WRONG" : "right",
+                 covered[0] * 100.0, covered[1] * 100.0, covered[3] * 100.0, covered[2] * 100.0, covered[4] * 100.0, fetch_short ? "WRONG" : "right");
+        say(user, text);
+    }
+    g->UseProgram(0);
+    g->DeleteProgram(prog);
+    if (fetch_prog) g->DeleteProgram(fetch_prog);
+    for (a = 4; a >= 0; a--) {
+        g->ActiveTexture(0x84C0 + (u32)a);
+        g->BindTexture(0x0DE1, 0);
+    }
+    g->BindFramebuffer(0x8D40, 0);
+    g->DeleteFramebuffers(1, &fbo);
+    g->DeleteRenderbuffers(1, &depth);
+    g->DeleteTextures(1, &target);
+    g->DeleteTextures(1, &height);
+    g->DeleteBuffers(1, &vb);
+    g->DeleteBuffers(1, &ib);
+    g->DeleteBuffers(1, &ibuf);
+    g->ClearDepthf(1.0f);
+    g->DepthFunc(0x0201);
+    g->CullFace(0x0405);
+    g->FrontFace(0x0901);
+    free(hm);
+    free(half);
+    free(px);
+    return wrong;
+}
+
+/*
+ * A file of the landscape check's, from probe-draw\ or else the data folder's root, as text (its size in *size); NULL where
+ * neither has it -- and where one is there but could not be read, a line says why: the HP Elite x3's Device Portal put
+ * probe-draw-vs.glsl and probe-draw-fs.glsl in LocalState with its answer "Update file access failed ... denied"
+ * (0.1.0.844), and the probe drew its own shaders without a word.
+ */
+static char *land_read(const char *dir, const char *data, const char *name, size_t *size, void (*say)(void *user, const char *line), void *user)
+{
+    int at;
+    for (at = 0; at < 2; at++) {
+        char *path = at ? mg_sprintf("%s/probe-draw-%s", data, name) : dir ? mg_sprintf("%s/%s", dir, name) : NULL, *text;
+        u8 *got;
+        mg_stat st;
+        if (!path) continue;
+        got = mg_file_read_all(path, size);
+        if (got) {
+            text = (char *)realloc(got, *size + 1);
+            if (!text) {
+                free(got);
+                free(path);
+                return NULL;
+            }
+            text[*size] = 0;
+            free(path);
+            return text;
+        }
+        if (mg_path_stat(path, &st, NULL)) {
+            int err = 0;
+            mg_file *f = mg_file_open(path, MG_O_READ, &err);
+            u32 windows = f ? 0 : mg_host_last_error();
+            char line[900];
+            if (f) mg_file_close(f);
+            snprintf(line, sizeof(line), "gles-landscape: %s is there (%llu bytes) but was not read: %s (error %d, Windows error %u)", path,
+                     (unsigned long long)st.size, f ? "it opens, but reading it whole failed" : "it does not open", err, (unsigned)windows);
+            say(user, line);
+        }
+        free(path);
+    }
+    return NULL;
+}
+
+/* The landscape check (above): how many of its terms came out black, -1 where it could not be drawn. */
+static int land_check(const dc_gl *g, void (*say)(void *user, const char *line), void *user)
+{
+    static const char k_out[] = "(out_FragColor0 = vec4(outColor));";
+    static const struct { const char *name, *expr, *alt; } k_terms[] = {
+        { "outColor", NULL, NULL },
+        { "colorMap", "vec4(colorMapFetch.rgb, 1.0)", NULL },
+        { "colorMapAlpha", "vec4(colorMapFetch.aaa, 1.0)", NULL },
+        { "tileColor", "vec4(tileColor.rgb, 1.0)", NULL },
+        { "hMap", "vec4(hMap.rgb, 1.0)", NULL },
+        { "mask", "vec4(mask.rgb, 1.0)", NULL },
+        { "mask2", "vec4(mask2.rgb, 1.0)", NULL },
+        { "shadowColor", "vec4(shadowColor, 1.0)", NULL },
+        { "blend", "vec4(inliner_7_result, 1.0)", "vec4(blend, 1.0)" },
+    };
+    static const float k_tiling[4] = { 1.0f, 8.0f, 64.0f, 512.0f };
+    float buffer[28] = { 0.5f, 0.45f, 0.4f, 0.15f, 0.45f, 0.5f, 0.4f, 0.0f, 0.4f, 0.45f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f,
+                         1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, 0.1f };
+    float fog[4] = { 0.5f, 0.6f, 0.7f, 0.0f };
+    const char *data = megler_data_dir();
+    char *dir = data ? mg_sprintf("%s/probe-draw", data) : NULL, *path = NULL, *fs = NULL, *vs = NULL, text[400];
+    mg_stat st;
+    bool folder, own_fs = false, own_uniforms = false;
+    size_t fs_size = 0, t;
+    u32 tex[4] = { 0, 0, 0, 0 }, target = 0, fbo = 0, buffer_name = 0;
+    u8 *px = (u8 *)malloc(256 * 256 * 4);
+    int black = 0, q, u;
+    if (dir && !mg_path_stat(dir, &st, NULL)) mg_path_mkdirs(dir);
+    folder = dir && mg_path_stat(dir, &st, NULL);
+    if (data) {
+        size_t size = 0;
+        char *text_u;
+        fs = land_read(folder ? dir : NULL, data, "fs.glsl", &fs_size, say, user);
+        own_fs = fs != NULL;
+        vs = land_read(folder ? dir : NULL, data, "vs.glsl", &size, say, user);
+        text_u = land_read(folder ? dir : NULL, data, "uniforms.txt", &size, say, user);
+        if (text_u) {
+            char *at, *end;
+            {
+                at = strstr(text_u, "FP_Buffer0");
+                for (u = 0, at = at ? at + 10 : NULL; at && u < 28; u++) {
+                    float v = strtof(at, &end);
+                    if (end == at) break;
+                    buffer[u] = v;
+                    at = end;
+                }
+                at = strstr(text_u, "fog");
+                for (u = 0, at = at ? at + 3 : NULL; at && u < 4; u++) {
+                    float v = strtof(at, &end);
+                    if (end == at) break;
+                    fog[u] = v;
+                    at = end;
+                }
+                own_uniforms = true;
+                free(text_u);
+            }
+        }
+    }
+    if (!own_fs) {
+        fs = mg_strdup(k_land_fs);
+        fs_size = fs ? strlen(fs) : 0;
+    }
+    snprintf(text, sizeof(text), "gles-landscape: the fragment shader %s, the vertex shader of the game's way %s, the uniforms %s",
+             own_fs ? "given (probe-draw\\fs.glsl or probe-draw-fs.glsl)" : "built in", vs ? "given (probe-draw\\vs.glsl or probe-draw-vs.glsl)" : "built in",
+             own_uniforms ? "given (probe-draw\\uniforms.txt or probe-draw-uniforms.txt)" : "built in");
+    say(user, text);
+    if (!fs || !px) {
+        say(user, "gles-landscape: not run (no memory)");
+        free(fs);
+        free(px);
+        free(dir);
+        return -1;
+    }
+    tex[0] = land_texture(g, 0, 512, 5, 5, false);
+    tex[1] = land_texture(g, 2, 256, 0, 0, true);
+    tex[2] = land_texture(g, 3, 256, 0, 0, true);
+    tex[3] = land_texture(g, 1, 1024, 6, 6, false);
+    if (!tex[0] || !tex[1] || !tex[2] || !tex[3]) {
+        say(user, "gles-landscape: not run (no memory for its textures)");
+        black = -1;
+        goto done;
+    }
+    g->GenTextures(1, &target);
+    g->BindTexture(0x0DE1, target);
+    g->TexImage2D(0x0DE1, 0, 0x8058, 256, 256, 0, 0x1908, 0x1401, NULL);
+    g->GenFramebuffers(1, &fbo);
+    g->BindFramebuffer(0x8D40, fbo);
+    g->FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g->GenBuffers(1, &buffer_name);
+    for (t = 0; t < MG_COUNT(k_terms); t++) {
+        const char *expr = k_terms[t].expr, *at = strstr(fs, k_out), *src_c;
+        char *src, log[300] = "";
+        u32 vsh, fsh, prog;
+        i32 ok = 0;
+        double sum[4][4];
+        u32 i, e;
+        bool dark = true;
+        if (expr && k_terms[t].alt && !strstr(fs, "inliner_7_result")) expr = k_terms[t].alt;
+        if (expr && !at) {
+            snprintf(text, sizeof(text), "gles-landscape-%s: not drawn (the shader's last line is not \"%s\")", k_terms[t].name, k_out);
+            say(user, text);
+            continue;
+        }
+        src = (char *)malloc(fs_size + 200);
+        if (!src) break;
+        if (expr) {
+            memcpy(src, fs, (size_t)(at - fs));
+            snprintf(src + (at - fs), fs_size + 200 - (size_t)(at - fs), "(out_FragColor0 = %s);%s", expr, at + strlen(k_out));
+        } else {
+            memcpy(src, fs, fs_size + 1);
+        }
+        src_c = src;
+        vsh = g->CreateShader(0x8B31);
+        fsh = g->CreateShader(0x8B30);
+        {
+            const char *vs = k_land_vs;
+            g->ShaderSource(vsh, 1, &vs, NULL);
+        }
+        g->ShaderSource(fsh, 1, &src_c, NULL);
+        g->CompileShader(vsh);
+        g->CompileShader(fsh);
+        g->GetShaderiv(fsh, 0x8B81, &ok);
+        if (!ok) g->GetShaderInfoLog(fsh, (i32)sizeof(log), NULL, log);
+        prog = g->CreateProgram();
+        g->AttachShader(prog, vsh);
+        g->AttachShader(prog, fsh);
+        g->BindAttribLocation(prog, 0, "p");
+        g->LinkProgram(prog);
+        g->GetProgramiv(prog, 0x8B82, &ok);
+        g->DeleteShader(vsh);
+        g->DeleteShader(fsh);
+        free(src);
+        if (!ok) {
+            snprintf(text, sizeof(text), "gles-landscape-%s: not drawn (the program did not link%s%s)", k_terms[t].name, log[0] ? ": " : "", log);
+            say(user, text);
+            g->DeleteProgram(prog);
+            black++;
+            continue;
+        }
+        g->UseProgram(prog);
+        for (u = 0; u < 4; u++) {
+            char name[32];
+            snprintf(name, sizeof(name), "FragmentTexture%d", u);
+            g->ActiveTexture(0x84C0 + (u32)u);
+            g->BindTexture(0x0DE1, tex[u]);
+            g->Uniform1i(g->GetUniformLocation(prog, name), u);
+        }
+        g->ActiveTexture(0x84C0);
+        g->Uniform4fv(g->GetUniformLocation(prog, "FP_Buffer0"), 7, buffer);
+        g->Uniform4fv(g->GetUniformLocation(prog, "fog"), 1, fog);
+        g->BindFramebuffer(0x8D40, fbo);
+        for (q = 0; q < 4; q++) {
+            g->Viewport((q & 1) * 128, (q >> 1) * 128, 128, 128);
+            g->Uniform2f(g->GetUniformLocation(prog, "tiling"), k_tiling[q], k_tiling[q]);
+            dc_quad(g, buffer_name, -1.0f, 1.0f);
+        }
+        memset(px, 0, 256 * 256 * 4);
+        g->PixelStorei(0x0D05, 1);
+        g->ReadPixels(0, 0, 256, 256, 0x1908, 0x1401, px);
+        e = g->GetError();
+        memset(sum, 0, sizeof(sum));
+        for (i = 0; i < 256 * 256; i++) {
+            int quarter = (i % 256 >= 128) + (i / 256 >= 128) * 2, c;
+            for (c = 0; c < 4; c++) sum[quarter][c] += px[i * 4 + c];
+        }
+        for (q = 0; q < 4; q++)
+            if (sum[q][0] / 16384 >= 3 || sum[q][1] / 16384 >= 3 || sum[q][2] / 16384 >= 3) dark = false;
+        if (dark || e) black++;
+        snprintf(text, sizeof(text),
+                 "gles-landscape-%s: %s (means by tiling 1/8/64/512: %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f; glGetError 0x%x)",
+                 k_terms[t].name, dark ? "BLACK" : e ? "WRONG" : "right", sum[0][0] / 16384, sum[0][1] / 16384, sum[0][2] / 16384, sum[1][0] / 16384,
+                 sum[1][1] / 16384, sum[1][2] / 16384, sum[2][0] / 16384, sum[2][1] / 16384, sum[2][2] / 16384, sum[3][0] / 16384, sum[3][1] / 16384,
+                 sum[3][2] / 16384, (unsigned)e);
+        say(user, text);
+        if (folder && (own_fs || own_uniforms)) {
+            path = mg_sprintf("%s/probe-landscape-%s.bmp", dir, k_terms[t].name);
+            if (path) land_bmp(path, px, 256, 256);
+            free(path);
+            path = NULL;
+        }
+        g->UseProgram(0);
+        g->DeleteProgram(prog);
+    }
+    {
+        /* The game's way with the values the game's own draw read on the phone, or those given. */
+        static const float k_game_fp[28] = { 0.64f, 0.59904f, 0.384f, 0.15f, 1.0f, 0.870588f, 0.694118f, 0.0f, 0.898039f, 0.827451f, 0.729412f, 0.0f,
+                                             1.0f, 0.898039f, 0.729412f, 0.0f, 0.480117f, 0.295f, 0.121144f, 0.28f, 0.35f, 0.365f, 0.35f, 0.35f,
+                                             0.0625933f, 0.08f, 0.12f, 0.184855f };
+        int game = land_game(g, say, user, tex, fbo, px, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp, dir,
+                             folder && (own_fs || own_uniforms || vs));
+        black += game < 0 ? 1 : game;
+        black += vtf_lod_check(g, say, user);
+        black += vtf_attr_checks(g, say, user);
+        black += stream_checks(g, say, user);
+        black += land_state(g, say, user, tex, vs, own_fs ? fs : NULL, own_uniforms ? buffer : k_game_fp);
+    }
+done:
+    for (u = 4; u >= 0; u--) {
+        g->ActiveTexture(0x84C0 + (u32)u);
+        g->BindTexture(0x0DE1, 0);
+    }
+    g->BindFramebuffer(0x8D40, 0);
+    if (fbo) g->DeleteFramebuffers(1, &fbo);
+    if (target) g->DeleteTextures(1, &target);
+    if (buffer_name) g->DeleteBuffers(1, &buffer_name);
+    g->DeleteTextures(4, tex);
+    g->PixelStorei(0x0CF5, 1);
+    g->PixelStorei(0x0D05, 4);
+    while (g->GetError()) {}
+    free(fs);
+    free(vs);
+    free(px);
+    free(dir);
+    return black;
+}
+
+/* The colours of the mip checks' five levels: red, green, blue, white, grey, as RGB 4-bit, 5/6/5-bit and 8-bit. */
+static const u8 k_mip_rgb[5][3] = { { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 255 }, { 132, 130, 132 } };
+
+/* A level's texel in a 16-bit format (kind 1 RGBA4444, 2 RGB565, 3 RGBA5551), opaque. */
+static u16 mip_texel(int kind, const u8 rgb[3])
+{
+    if (kind == 1) return (u16)((rgb[0] >> 4) << 12 | (rgb[1] >> 4) << 8 | (rgb[2] >> 4) << 4 | 15);
+    if (kind == 2) return (u16)((rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | (rgb[2] >> 3));
+    return (u16)((rgb[0] >> 3) << 11 | (rgb[1] >> 3) << 6 | (rgb[2] >> 3) << 1 | 1);
+}
+
+/* What a level's texel reads back as, 0xRRGGBBAA, by the format (kind 0 RGBA8, 1-3 as mip_texel, 4 DXT5, 5 BC1: 5/6/5). */
+static u32 mip_want(int kind, const u8 rgb[3])
+{
+    u32 r = rgb[0], g = rgb[1], b = rgb[2];
+    if (kind == 1) {
+        r = (r >> 4) * 17;
+        g = (g >> 4) * 17;
+        b = (b >> 4) * 17;
+    } else if (kind >= 2) {
+        r = (r >> 3) << 3 | (r >> 3) >> 2;
+        g = kind == 3 ? ((g >> 3) << 3 | (g >> 3) >> 2) : ((g >> 2) << 2 | (g >> 2) >> 4);
+        b = (b >> 3) << 3 | (b >> 3) >> 2;
+    }
+    return r << 24 | g << 16 | b << 8 | 255;
+}
+
+int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
+{
+    static const char *const quad_vs = "#version 300 es\nin vec2 p; out vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const texel_fs = "#version 300 es\nprecision highp float; uniform sampler2D t; in vec2 uv; out vec4 o; void main() { o = texture(t, uv); }";
+    static const char *const lod_fs = "#version 300 es\nprecision highp float; uniform sampler2D t; uniform float lod; out vec4 o;\n"
+                                      "void main() { o = textureLod(t, vec2(0.5, 0.5), lod); }";
+    static const char *const k_mip_names[6] = { "rgba8", "rgba4444", "rgb565", "rgba5551", "dxt5", "bc1" };
+    static const char *const depth_vs = "#version 300 es\nin vec2 p; uniform float z; void main() { gl_Position = vec4(p, z, 1.0); }";
+    static const char *const depth_fs = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0); }";
+    static const char *const shadow_fs = "#version 300 es\nprecision highp float; precision highp sampler2DArrayShadow;\n"
+                                         "uniform sampler2DArrayShadow s; uniform float layer; uniform float ref; in vec2 uv; out vec4 o;\n"
+                                         "void main() { float v = texture(s, vec4(uv, layer, ref)); o = vec4(v, v, v, 1.0); }";
+    /* The texel formats: four texels each, as the app's bytes, and the colours they are (0xRRGGBBAA). */
+    static const struct { const char *name; u32 format, type; u16 texels[4]; u32 want[4]; } k_texels[] = {
+        { "rgba4444", 0x1908, 0x8033, { 0xF00F, 0x0F0F, 0x00FF, 0x842C }, { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x884422CC } },
+        { "rgb565", 0x1907, 0x8363, { 0xF800, 0x07E0, 0x001F, 0x8410 }, { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x848284FF } },
+        { "rgba5551", 0x1908, 0x8034, { 0xF801, 0x07C1, 0x003F, 0x8420 }, { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x848484 << 8 } },
+    };
+    static const struct { u32 internal, format, type, attachment; const char *name; } k_depths[] = {
+        { 0x81A5, 0x1902, 0x1403, 0x8D00, "DEPTH_COMPONENT16" },
+        { 0x81A6, 0x1902, 0x1405, 0x8D00, "DEPTH_COMPONENT24" },
+        { 0x8CAC, 0x1902, 0x1406, 0x8D00, "DEPTH_COMPONENT32F" },
+        { 0x88F0, 0x84F9, 0x84FA, 0x821A, "DEPTH24_STENCIL8" },
+    };
+    /* Each layer read at a reference, left and right: whether the comparison holds (ref <= the depth). */
+    static const struct { int layer; float ref; int left, right; } k_reads[] = {
+        { 0, 0.1f, 1, 1 }, { 0, 0.4f, 0, 0 }, { 1, 0.4f, 0, 1 }, { 1, 0.2f, 1, 1 }, { 2, 0.7f, 1, 1 }, { 2, 0.9f, 0, 0 },
+    };
+    static const float k_clear[3] = { 0.2f, 0.5f, 0.8f };
+    static const u8 k_rgba8[16] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0x88, 0x44, 0x22, 0xCC };
+    dc_gl g;
+    void **slots = (void **)&g;
+    u32 texel_program, depth_program, shadow_program, lod_program, buffer = 0, target = 0, fbo = 0, tex;
+    char text[300];
+    size_t i;
+    int wrong = 0, k, n, layer;
+    for (i = 0; i < MG_COUNT(k_dc_names); i++)
+        if (!(slots[i] = angle(k_dc_names[i]))) {
+            snprintf(text, sizeof(text), "gles-draw-checks: not run (no %s)", k_dc_names[i]);
+            say(user, text);
+            return -1;
+        }
+    while (g.GetError()) {}
+    texel_program = dc_program(&g, quad_vs, texel_fs);
+    depth_program = dc_program(&g, depth_vs, depth_fs);
+    shadow_program = dc_program(&g, quad_vs, shadow_fs);
+    lod_program = dc_program(&g, quad_vs, lod_fs);
+    if (!texel_program || !depth_program || !shadow_program || !lod_program) {
+        say(user, "gles-draw-checks: not run (its programs of OpenGL ES 3.00 did not link)");
+        if (texel_program) g.DeleteProgram(texel_program);
+        if (depth_program) g.DeleteProgram(depth_program);
+        if (shadow_program) g.DeleteProgram(shadow_program);
+        if (lod_program) g.DeleteProgram(lod_program);
+        return -1;
+    }
+    g.GenBuffers(1, &buffer);
+    g.GenFramebuffers(1, &fbo);
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 16, 16, 0, 0x1908, 0x1401, NULL);
+    g.PixelStorei(0x0CF5, 1);
+    g.PixelStorei(0x0D05, 1);
+
+    /* The texel formats, RGBA8 first: each texel of 2x2 drawn into a pixel of 2x2. */
+    for (k = -1; k < (int)MG_COUNT(k_texels); k++) {
+        u8 px[16];
+        u32 got[4];
+        bool bad = false;
+        memset(px, 7, sizeof(px));
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        if (k < 0) g.TexImage2D(0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, k_rgba8);
+        else g.TexImage2D(0x0DE1, 0, (i32)k_texels[k].format, 2, 2, 0, k_texels[k].format, k_texels[k].type, k_texels[k].texels);
+        g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+        g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.Viewport(0, 0, 2, 2);
+        g.UseProgram(texel_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        g.Uniform1i(g.GetUniformLocation(texel_program, "t"), 0);
+        dc_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(0, 0, 2, 2, 0x1908, 0x1401, px);
+        for (n = 0; n < 4; n++) {
+            u32 want = k < 0 ? (u32)k_rgba8[n * 4] << 24 | (u32)k_rgba8[n * 4 + 1] << 16 | (u32)k_rgba8[n * 4 + 2] << 8 | k_rgba8[n * 4 + 3] : k_texels[k].want[n];
+            int c;
+            got[n] = (u32)px[n * 4] << 24 | (u32)px[n * 4 + 1] << 16 | (u32)px[n * 4 + 2] << 8 | px[n * 4 + 3];
+            for (c = 0; c < 4; c++) {
+                int d = (int)((got[n] >> (24 - 8 * c)) & 255) - (int)((want >> (24 - 8 * c)) & 255);
+                if (d > 3 || d < -3) bad = true;
+            }
+        }
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-sample-%s: %s (texels read back %08x %08x %08x %08x)", k < 0 ? "rgba8" : k_texels[k].name, bad ? "WRONG" : "right",
+                 (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3]);
+        say(user, text);
+        g.DeleteTextures(1, &tex);
+    }
+
+    /*
+     * A colour texture sampled through sampler2D with a comparison set (GL_TEXTURE_COMPARE_MODE GL_COMPARE_REF_TO_TEXTURE,
+     * GL_LEQUAL): on the texture itself, then on a sampler object bound to its unit, as a game's shared sampler states
+     * may carry one. OpenGL ES applies a comparison to depth textures alone: a colour texture reads its texels all the same.
+     * ANGLE over Direct3D 11 gives the comparison to Direct3D's sampler whatever the texture is, and a driver may read a
+     * colour texture through a comparison sampler as nothing.
+     */
+    for (k = 0; k < 2; k++) {
+        u8 px[16];
+        u32 got[4], sampler = 0;
+        bool bad = false;
+        memset(px, 7, sizeof(px));
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        g.TexImage2D(0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, k_rgba8);
+        g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+        g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+        if (k == 0) {
+            g.TexParameteri(0x0DE1, 0x884C, 0x884E);
+            g.TexParameteri(0x0DE1, 0x884D, 0x0203);
+        } else {
+            g.GenSamplers(1, &sampler);
+            g.SamplerParameteri(sampler, 0x2801, 0x2600);
+            g.SamplerParameteri(sampler, 0x2800, 0x2600);
+            g.SamplerParameteri(sampler, 0x884C, 0x884E);
+            g.SamplerParameteri(sampler, 0x884D, 0x0203);
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.Viewport(0, 0, 2, 2);
+        g.UseProgram(texel_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        if (sampler) g.BindSampler(0, sampler);
+        g.Uniform1i(g.GetUniformLocation(texel_program, "t"), 0);
+        dc_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(0, 0, 2, 2, 0x1908, 0x1401, px);
+        if (sampler) {
+            g.BindSampler(0, 0);
+            g.DeleteSamplers(1, &sampler);
+        }
+        for (n = 0; n < 4; n++) {
+            got[n] = (u32)px[n * 4] << 24 | (u32)px[n * 4 + 1] << 16 | (u32)px[n * 4 + 2] << 8 | px[n * 4 + 3];
+            if (memcmp(px + n * 4, k_rgba8 + n * 4, 4)) bad = true;
+        }
+        if (g.GetError()) bad = true;
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-sample-compare-%s: %s (an RGBA8 texture with a comparison set%s, read back %08x %08x %08x %08x)",
+                 k ? "sampler" : "texture", bad ? "WRONG" : "right", k ? " on its sampler object" : "", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2],
+                 (unsigned)got[3]);
+        say(user, text);
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
+    }
+
+    /*
+     * Each format's mip levels: 16x16 down to 1x1, five levels each of one colour of its own (the app's own levels, as a
+     * game uploads them -- DXT5 and BC1 as the core gives decoded ASTC to ANGLE), sampled at each level by textureLod with
+     * NEAREST_MIPMAP_NEAREST. A level that reads back wrong is what a game sees where that level is drawn: far away.
+     */
+    for (k = 0; k < 6; k++) {
+        u32 got[5];
+        bool bad = false;
+        int level;
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x0DE1, tex);
+        for (level = 0; level < 5; level++) {
+            int side = 16 >> level, t;
+            u8 data[16 * 16 * 4];
+            if (k == 0) {
+                for (t = 0; t < side * side; t++) {
+                    memcpy(data + t * 4, k_mip_rgb[level], 3);
+                    data[t * 4 + 3] = 255;
+                }
+                g.TexImage2D(0x0DE1, level, 0x1908, side, side, 0, 0x1908, 0x1401, data);
+            } else if (k <= 3) {
+                u16 v = mip_texel(k, k_mip_rgb[level]);
+                for (t = 0; t < side * side; t++) memcpy(data + t * 2, &v, 2);
+                g.TexImage2D(0x0DE1, level, k == 2 ? 0x1907 : 0x1908, side, side, 0, k == 2 ? 0x1907 : 0x1908, k == 1 ? 0x8033 : k == 2 ? 0x8363 : 0x8034,
+                             data);
+            } else {
+                /* One colour a block: both ends that colour, every index 0 (DXT5's alpha 255 throughout). */
+                u16 c = mip_texel(2, k_mip_rgb[level]);
+                int blocks = side >= 4 ? (side / 4) * (side / 4) : 1, size = k == 4 ? 16 : 8;
+                for (t = 0; t < blocks; t++) {
+                    u8 *b = data + t * size;
+                    memset(b, 0, (size_t)size);
+                    if (k == 4) {
+                        b[0] = b[1] = 255;
+                        b += 8;
+                    }
+                    b[0] = b[2] = (u8)c;
+                    b[1] = b[3] = (u8)(c >> 8);
+                }
+                g.CompressedTexImage2D(0x0DE1, level, k == 4 ? 0x83F3 : 0x83F0, side, side, 0, blocks * size, data);
+            }
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.UseProgram(lod_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, tex);
+        g.Uniform1i(g.GetUniformLocation(lod_program, "t"), 0);
+        /* Point sampled (NEAREST_MIPMAP_NEAREST), then filtered (LINEAR_MIPMAP_LINEAR, as a game's ground is): a level of one colour reads as it either way. */
+        for (int filtered = 0; filtered < 2; filtered++) {
+            bad = false;
+            g.TexParameteri(0x0DE1, 0x2801, filtered ? 0x2703 : 0x2700);
+            g.TexParameteri(0x0DE1, 0x2800, filtered ? 0x2601 : 0x2600);
+            for (level = 0; level < 5; level++) {
+                u8 px[4] = { 7, 7, 7, 7 };
+                u32 want = mip_want(k, k_mip_rgb[level]);
+                int c;
+                g.Viewport(0, 0, 16, 16);
+                g.Uniform1f(g.GetUniformLocation(lod_program, "lod"), (float)level);
+                dc_quad(&g, buffer, -1.0f, 1.0f);
+                g.ReadPixels(8, 8, 1, 1, 0x1908, 0x1401, px);
+                got[level] = (u32)px[0] << 24 | (u32)px[1] << 16 | (u32)px[2] << 8 | px[3];
+                for (c = 0; c < 4; c++) {
+                    int d = (int)((got[level] >> (24 - 8 * c)) & 255) - (int)((want >> (24 - 8 * c)) & 255);
+                    if (d > 4 || d < -4) bad = true;
+                }
+            }
+            if (g.GetError()) bad = true;
+            if (bad) wrong++;
+            snprintf(text, sizeof(text), "gles-mips-%s%s: %s (levels 16x16 to 1x1 read back %08x %08x %08x %08x %08x)", k_mip_names[k], filtered ? "-linear" : "",
+                     bad ? "WRONG" : "right", (unsigned)got[0], (unsigned)got[1], (unsigned)got[2], (unsigned)got[3], (unsigned)got[4]);
+            say(user, text);
+        }
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
+    }
+
+    /* The depth arrays: each layer its own depth, the middle one's left half nearer; then compared, left and right. */
+    for (k = 0; k < (int)MG_COUNT(k_depths); k++) {
+        u32 layers[3] = { 0, 0, 0 };
+        u32 status[3] = { 0, 0, 0 }, made, e;
+        char got[80] = "";
+        bool bad = false;
+        g.GenTextures(1, &tex);
+        g.BindTexture(0x8C1A, tex);
+        g.TexImage3D(0x8C1A, 0, (i32)k_depths[k].internal, 16, 16, 3, 0, k_depths[k].format, k_depths[k].type, NULL);
+        g.TexParameteri(0x8C1A, 0x2801, 0x2601);
+        g.TexParameteri(0x8C1A, 0x2800, 0x2601);
+        g.TexParameteri(0x8C1A, 0x2802, 0x812F);
+        g.TexParameteri(0x8C1A, 0x2803, 0x812F);
+        g.TexParameteri(0x8C1A, 0x884C, 0x884E);
+        g.TexParameteri(0x8C1A, 0x884D, 0x0203);
+        made = g.GetError();
+        g.GenFramebuffers(3, layers);
+        for (layer = 0; layer < 3; layer++) {
+            static const u32 none = 0;
+            g.BindFramebuffer(0x8D40, layers[layer]);
+            g.FramebufferTextureLayer(0x8D40, k_depths[k].attachment, tex, 0, layer);
+            g.DrawBuffers(1, &none);
+            status[layer] = g.CheckFramebufferStatus(0x8D40);
+            g.Viewport(0, 0, 16, 16);
+            g.DepthMask(1);
+            g.ClearDepthf(k_clear[layer]);
+            g.Clear(0x0100 | (k_depths[k].attachment == 0x821A ? 0x0400 : 0));
+            if (layer == 1) {
+                g.Enable(0x0B71);
+                g.DepthFunc(0x0201);
+                g.UseProgram(depth_program);
+                g.Uniform1f(g.GetUniformLocation(depth_program, "z"), -0.4f);
+                dc_quad(&g, buffer, -1.0f, 0.0f);
+                g.Disable(0x0B71);
+            }
+        }
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.UseProgram(shadow_program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x8C1A, tex);
+        g.Uniform1i(g.GetUniformLocation(shadow_program, "s"), 0);
+        for (n = 0; n < (int)MG_COUNT(k_reads); n++) {
+            u8 left[4] = { 7, 7, 7, 7 }, right[4] = { 7, 7, 7, 7 };
+            size_t used = strlen(got);
+            g.Viewport(0, 0, 16, 16);
+            g.ClearColor(0.5f, 0.5f, 0.5f, 1.0f);
+            g.Clear(0x4000);
+            g.Uniform1f(g.GetUniformLocation(shadow_program, "layer"), (float)k_reads[n].layer);
+            g.Uniform1f(g.GetUniformLocation(shadow_program, "ref"), k_reads[n].ref);
+            dc_quad(&g, buffer, -1.0f, 1.0f);
+            g.ReadPixels(3, 8, 1, 1, 0x1908, 0x1401, left);
+            g.ReadPixels(12, 8, 1, 1, 0x1908, 0x1401, right);
+            if (left[0] != (k_reads[n].left ? 255 : 0) || right[0] != (k_reads[n].right ? 255 : 0)) bad = true;
+            snprintf(got + used, sizeof(got) - used, "%s%02x/%02x", n ? " " : "", left[0], right[0]);
+        }
+        e = g.GetError();
+        if (made || e || status[0] != 0x8CD5 || status[1] != 0x8CD5 || status[2] != 0x8CD5) bad = true;
+        if (bad) wrong++;
+        snprintf(text, sizeof(text), "gles-shadow-array-%s: %s (layers %x %x %x; compared, left/right: %s, should be ff/ff 00/00 00/ff ff/ff ff/ff 00/00; "
+                 "glGetError 0x%x, 0x%x)", k_depths[k].name, bad ? "WRONG" : "right", (unsigned)status[0], (unsigned)status[1], (unsigned)status[2], got,
+                 (unsigned)made, (unsigned)e);
+        say(user, text);
+        g.BindFramebuffer(0x8D40, 0);
+        g.DeleteFramebuffers(3, layers);
+        g.DeleteTextures(1, &tex);
+        while (g.GetError()) {}
+    }
+    g.BindFramebuffer(0x8D40, 0);
+    g.UseProgram(0);
+    {
+        int black = land_check(&g, say, user);
+        wrong += black < 0 ? 1 : black;
+    }
+    g.DeleteFramebuffers(1, &fbo);
+    g.DeleteTextures(1, &target);
+    g.DeleteBuffers(1, &buffer);
+    g.DeleteProgram(texel_program);
+    g.DeleteProgram(depth_program);
+    g.DeleteProgram(shadow_program);
+    g.DeleteProgram(lod_program);
+    g.PixelStorei(0x0CF5, 4);
+    g.PixelStorei(0x0D05, 4);
+    while (g.GetError()) {}
+    return wrong;
+}
+
+static void (*g_probe_line)(const char *fmt, ...);
+static void probe_said(void *user, const char *text)
+{
+    (void)user;
+    g_probe_line("%s", text);
+}
+
 /* ------------------------------------------------------------------ probe */
 
 void mg_egl_probe(void (*line)(const char *fmt, ...))
@@ -5063,6 +8631,11 @@ void mg_egl_probe(void (*line)(const char *fmt, ...))
                 line("gles-astc: %s", strstr(ext, "GL_KHR_texture_compression_astc_ldr") ? "yes" : "no");
                 line("gles-depth-texture: %s", strstr(ext, "GL_OES_depth_texture") || version >= 3 ? "yes" : "no");
                 line("gles-npot: %s", strstr(ext, "GL_OES_texture_npot") || version >= 3 ? "yes" : "no");
+            }
+            /* What it draws from 16-bit textures and a shadow map's depth array (mg_egl_draw_checks): not on the tests' stand-in, which draws no shaders. */
+            if (version >= 3 && gs(GL_RENDERER) && !strstr((const char *)gs(GL_RENDERER), "stand-in")) {
+                g_probe_line = line;
+                line("gles-draw-checks: %d wrong", mg_egl_draw_checks(probe_said, NULL));
             }
             current(d, NULL, NULL, NULL);
             if (destroy_surface) destroy_surface(d, surf);

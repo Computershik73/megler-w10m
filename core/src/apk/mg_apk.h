@@ -106,6 +106,8 @@ typedef struct mg_apk_info {
 bool mg_apk_read_info(const char *apk_path, mg_apk_info *info);
 /* Whether the APK is microG's Google Play services (it has files under org/microg/), not Google's own. */
 bool mg_apk_is_microg(const char *path);
+/* Whether a DEX file of the APK names the class `cls` (dotted): the engine's choice for a Unity game whose Application makes the rest of its Java. */
+bool mg_apk_dex_names_class(const char *path, const char *cls);
 /* Whether `package` is a name Google Play services go by: com.google.android.gms, or another ending in .android.gms, as
  * ReVanced's MicroG RE is app.revanced.android.gms (with mg_apk_is_microg, a microG the shell hosts for the apps that ask for it). */
 bool mg_apk_gms_name(const char *package);

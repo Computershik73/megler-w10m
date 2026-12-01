@@ -131,7 +131,8 @@
  *       only the adb daemon's tests (mg_adbd_tests.c), which the first form runs with the rest
  *   mg_tests --load <dir> <library>...
  *       load real Android libraries from a folder, say what each needed and what was done to it,
- *       run their constructors, and try the few functions known by name (OpenSSL's)
+ *       run their constructors, and try the few functions known by name (OpenSSL's); with MG_TESTS_LOAD_LIBS=<apk>, from
+ *       that APK's lib/<abi>/ first, as an app's are (their code shared between copies, ld/mg_ld_text.c)
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -247,8 +248,20 @@ static int load_mode(int argc, char **argv)
         free(external);
         free(guest);
     }
+    /* MG_TESTS_LOAD_RUNTIME=DIR: a folder of the runtime's libraries, as the Android root's lib -- the system's libc.so there. */
+    if (getenv("MG_TESTS_LOAD_RUNTIME")) mg_ld_add_runtime_dir(getenv("MG_TESTS_LOAD_RUNTIME"));
+    /*
+     * MG_TESTS_LOAD_LIBS=FILE: an APK whose lib/<abi>/ the libraries are taken from before the folder, as an app's are: known
+     * by the APK's path and the entry's CRC-32, their code and read-only data a text its copies share (ld/mg_ld_text.c) --
+     * filled whole on x86_64 Windows, as the app has them there. A library from the folder alone has no text there.
+     */
+    if (getenv("MG_TESTS_LOAD_LIBS") && !mg_ld_add_apk(getenv("MG_TESTS_LOAD_LIBS")))
+        printf("%s: not an APK the libraries can be taken from\n", getenv("MG_TESTS_LOAD_LIBS"));
     mg_ld_set_verbosity(2);
     mg_ld_add_search_dir(argv[2]);
+    /* MG_TESTS_LOAD_JNI=1: a Dalvik runtime of the core's own classes alone started first, and each library's JNI_OnLoad run
+       after its constructors, as System.loadLibrary runs it, with that runtime's JavaVM (a protection unpacks its code there). */
+    if (getenv("MG_TESTS_LOAD_JNI") && !mg_dvm_start(NULL, 0)) printf("the Dalvik runtime did not start: JNI_OnLoad is not run\n");
     for (i = 3; i < argc; i++) {
         mg_lib *lib = mg_ld_load(argv[i]);
         mg_ld_stats st;
@@ -270,6 +283,27 @@ static int load_mode(int argc, char **argv)
 #endif
         mg_ld_init(lib);
         last = lib;
+        /* MG_TESTS_LOAD_DUMP=FILE: its image as its constructors left it -- what a library that unpacks its own code made of
+           it -- from its base to the end of its last segment, written to FILE (pages that cannot be read as zeros). */
+        if (getenv("MG_TESTS_LOAD_DUMP")) {
+            FILE *f = fopen(getenv("MG_TESTS_LOAD_DUMP"), "wb");
+            static u8 zeros[MG_PAGE];
+            u8 *page, *base = (u8 *)mg_ld_lib_base(lib);
+            size_t size = mg_ld_lib_span(lib);
+            for (page = base; f && page < base + size; page += MG_PAGE) {
+                bool committed = false;
+                int prot = -1;
+                fwrite(mg_mem_page_state(page, &committed, &prot) && committed && prot != MG_PROT_NONE ? page : zeros, 1, MG_PAGE, f);
+            }
+            if (f) fclose(f);
+            printf("%s: its image after its constructors written to %s, %u KB\n", argv[i], getenv("MG_TESTS_LOAD_DUMP"), (unsigned)(size >> 10));
+            fflush(stdout);
+        }
+        if (getenv("MG_TESTS_LOAD_JNI") && mg_dvm_running()) {
+            bool loaded = mg_dvm_load_library(argv[i]);
+            printf("%s: System.loadLibrary %s\n", argv[i], loaded ? "ran its JNI_OnLoad" : "failed (the log says why)");
+            fflush(stdout);
+        }
         mg_ld_get_stats(lib, &st);
         printf("%s: %u Thumb, %u ARM functions; %u unresolved, %u weak imports nobody provides; %u thread-pointer reads (%u failed), %u "
                "accesses through a register led out, %u PLT entries, %u direct system calls (%u led out), %u writes of x18, %u reads of "
@@ -2139,6 +2173,11 @@ MEGLER_API int mg_tests_main(int argc, char **argv)
 int main(int argc, char **argv)
 #endif
 {
+    /* (x18 clobbered behind the code's back, as Windows' interrupts do, for any mode: ARM64 under qemu alone. Its function
+       is among the guest code's tests, which a build without guest code -- the Windows tests' -- does not have.) */
+#if MG_GUEST_CODE
+    if (getenv("MG_TESTS_X18_CLOBBER")) mg_tests_x18_clobber((unsigned)atoi(getenv("MG_TESTS_X18_CLOBBER")));
+#endif
     if (argc >= 3 && !strcmp(argv[1], "--gfx-windows")) return gfx_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--storage-windows")) return storage_windows_mode(argv);
     if (argc >= 4 && !strcmp(argv[1], "--codec-windows")) return codec_windows_mode(argc, argv);
@@ -2346,14 +2385,19 @@ int main(int argc, char **argv)
     }
     {
         const char *fixtures = NULL, *apk = NULL;
-        int trace = 0, i;
+        int trace = 0, i, again = 0;
         for (i = 3; i + 1 < argc; i += 2) {
             if (!strcmp(argv[i], "--dvm")) fixtures = argv[i + 1];
             else if (!strcmp(argv[i], "--dvm-apk")) apk = argv[i + 1];
             else if (!strcmp(argv[i], "--dvm-trace")) trace = atoi(argv[i + 1]);
-            else if (!strcmp(argv[i], "--dvm-android")) mg_tests_set_dvm_android(argv[i + 1]);
+            else if (!strcmp(argv[i], "--dvm-android")) {
+                mg_tests_set_dvm_android(argv[i + 1]);
+                again = 1;
+            }
         }
         mg_tests_set_dvm(fixtures, apk, trace);
+        /* (The TPM's step once: not again in the run on Android's libcore, which is about the runtime.) */
+        mg_tests_set_tpm(!again);
     }
     {
         /* The app's data lives under the scratch directory, as it lives under LocalState on the phone. */

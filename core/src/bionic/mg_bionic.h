@@ -294,6 +294,20 @@ static inline bool mg_signals_ready(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
 }
+/*
+ * signalfd's side of the signals (mg_libc_io.c reads them, mg_libc_misc.c keeps them). Masks are of signals 1 to 64, bit
+ * n-1 for signal n. mg_signalfd_watch: a signalfd's mask set or changed (0 when it closes), so that a signal the app sends
+ * itself while it blocks it waits for the process, where a signalfd reads it. mg_signal_waiting: whether one of `mask` waits
+ * for the calling thread or the process. mg_signal_take: takes the first that does off, the thread's before the process's,
+ * as Linux's dequeue_signal does; fills info with ssi_signo, ssi_code, ssi_pid, ssi_uid; false when none waits.
+ * mg_fd_signals_changed: those waiting on a signalfd look again.
+ */
+void mg_signalfd_watch(u64 old_mask, u64 new_mask);
+bool mg_signal_waiting(u64 mask);
+bool mg_signal_take(u64 mask, i32 info[4]);
+void mg_fd_signals_changed(void);
+/* The signalfd4 system call: the kernel's set of 64 signals and its size (8). */
+int mg_fd_signalfd4(int fd, const void *mask, size_t size, int flags);
 /* mg_futex_wait for a guest thread: a signal for it ends the wait, and its handler has run by the time this returns. */
 bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
 /* mg_sleep_ns likewise; the handlers run, and the sleep goes on for the time that is left. */
@@ -318,6 +332,12 @@ void mg_bionic_native_stacks_start(void);
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
 void mg_bionic_fast_cores_start(void);
+/* memcpy, memmove and memset as the app's code has them (mg_libc_str.c): small copies with NEON on the phone. */
+void *mg_guest_memcpy(void *d, const void *s, size_t n);
+void *mg_guest_memmove(void *d, const void *s, size_t n);
+void *mg_guest_memset(void *d, int c, size_t n);
+/* The flag trace-waits: each thread's sleeps and futex waits, asked and taken, every ten seconds. */
+void mg_bionic_waits_start(void);
 /* The thread is ending: nothing more is sent its way. */
 void mg_signals_thread_gone(mg_gthread *t);
 
@@ -330,6 +350,17 @@ void mg_g_malloc_caches(u32 *threads, u64 *bytes);
 /* Whether threads that have none yet may make one (1 or 0; -1 as the flag no-malloc-cache says): for the tests, which race
    threads with caches and without. */
 void mg_g_malloc_caches_allow(int allow);
+/* For the tests: what a block of `bytes` the host's heap found no room for does -- said, and given one of the reserves of
+   addresses (mg_host.h) if one holds it. True: given, and the block would be asked for again. */
+bool mg_g_malloc_no_room(size_t bytes);
+/*
+ * What the app's malloc made since the last call, sampled (mg_libc_mem.c, made_marked): by the library that asked -- past
+ * C++'s runtime, the one that called it -- and by size, in `out`; false (and nothing counted afresh) while less than
+ * `least` bytes were made.
+ */
+bool mg_g_malloc_made(char *out, size_t cap, u64 least);
+/* For the tests: blocks of `bytes` or more are mappings of their own from now on (the flag malloc-map-from-<KB>); 0: none, -1: as the flag says. */
+void mg_g_malloc_map_from(i32 bytes);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved);
 /* Of what they span, the addresses the app unmapped or never had, kept reserved until the rest of their mapping goes. */
@@ -436,6 +467,10 @@ char *mg_fs_lib_path(const char *name, bool system);
  * page by page; a span that overlaps a mapping listed already is left out.
  */
 void mg_fs_maps_add_system(const void *lo, const void *hi, const char *name);
+/* The same for code of that library's (r-xp): the JNI functions' stubs (jni/mg_jni.c), libart.so's code on Android. */
+void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name);
+/* The lines of `name` added so, gone from maps (a library file of that name has taken their place). */
+void mg_fs_maps_drop_system(const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
 
@@ -459,6 +494,8 @@ bool mg_mem_file_copies(void);
 void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n);
 /* What madvise has given back to the host so far, and how much of it was touched (committed) again since. */
 void mg_mmap_given_back(u64 *given, u64 *again);
+/* For the tests: how many places of the app's changed code were looked up among its library's symbols for the log so far. */
+u32 mg_mmap_code_change_lookups(void);
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);

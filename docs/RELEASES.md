@@ -107,3 +107,9 @@ processor's libraries. An older one never replaces a later one.
    than the phone's screen its buttons are below the screen: no Update, no Later (699's notes, a user's report of
    2026-11-16). Since 690 the text scrolls and the buttons stay, and since 0.1.0.718 a `### ` sub-heading in it is shown
    as a line "Fixed:" rather than as written.
+6. Each package's linker map is kept by its build as `build/maps/Megler_<version>_<ARCH>.map`, named as the package is
+   (`_ARM`, `_ARM64`, `_x64`, `_x86`, `_RT_ARM`, `_Xbox_x64`), with what it was built as in the `.txt` beside it; before
+   2026-12-01 there was one `Megler_<version>.map` a version, the last processor's. The compatibility reports' worker
+   checks a crash's `Megler.exe+0x...` offsets against the map of the package that sent the report
+   ([REPORTS.md](REPORTS.md)): make each package's map index with megler-reports/inbox's `tools/make-map-index.py`
+   (`--map build/maps/Megler_<version>_<ARCH>.map`) and put it into megler-reports/logs as `maps/<version>/<arch>.json`.

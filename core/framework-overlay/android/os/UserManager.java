@@ -470,12 +470,12 @@ public class UserManager {
     }
     public static final class EnforcingUser implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.os.UserManager.EnforcingUser.class);
         public EnforcingUser(int p0, int p1) {}
         public int describeContents() { return 0; }
         public android.os.UserHandle getUserHandle() { return (android.os.UserHandle) meglerProps.get("UserHandle"); }
         public int getUserRestrictionSource() { return (meglerProps.get("UserRestrictionSource") instanceof Integer ? (Integer) meglerProps.get("UserRestrictionSource") : 0); }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         EnforcingUser() { this((int) 0, (int) 0); }
     }
     public static class UserOperationException extends java.lang.RuntimeException {

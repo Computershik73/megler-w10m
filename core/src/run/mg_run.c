@@ -21,6 +21,7 @@
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
 #include "mg_bluetooth.h"
+#include "mg_cpu.h"
 #include "mg_nfc.h"
 
 static megler_run_config g_config;
@@ -114,9 +115,14 @@ void mg_run_count_frame(void) { mg_atomic_add(&g_frames, 1); }
  * megler_storage_check would refuse a shell that went to it on being told. Whoever polls megler_running instead has to wait
  * for on_exit before reading what on_exit stores; that is the one moment this order leaves open.
  */
+/* A crash's report ends the run: nothing more of the core's is asked for then (the processor's profile's last lines). */
+static volatile i32 g_crashing;
+
 void mg_run_ended(int status, const char *reason)
 {
     if (mg_atomic_xchg(&g_ended, 1)) return;
+    /* The processor's profile's last window and the whole run's line (run/mg_cpu.c). */
+    if (!g_crashing) mg_cpu_end();
     /* What the app wrote into shared file mappings reaches the files (bionic/mg_libc_mem.c). */
     mg_mem_write_back();
     mg_atomic_xchg(&g_active, 0);
@@ -250,7 +256,11 @@ void mg_run_restart_asked(const char *activity)
 bool mg_run_restart_wanted(void) { return g_restart != 0; }
 
 static void on_guest_exit(int status) { mg_run_ended(status, NULL); }
-static void on_crash(const char *report) { mg_run_ended(-1, report); }
+static void on_crash(const char *report)
+{
+    mg_atomic_xchg(&g_crashing, 1);
+    mg_run_ended(-1, report);
+}
 
 /* ------------------------------------------------- the app's files
  *
@@ -709,7 +719,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package)
 {
-    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[3];
+    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[4];
     struct tree t;
     mg_stat st;
     size_t i;
@@ -722,6 +732,8 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     dirs[0] = mg_sprintf("%s/cache", internal);
     dirs[1] = mg_sprintf("%s/code_cache", internal);
     dirs[2] = mg_sprintf("%s/Android/data/%s/cache", own, package);
+    /* And the code the JIT kept of its last runs (dvm/mg_dvm_jit_cache.c): Android's Clear cache takes its compiled code too. */
+    dirs[3] = mg_sprintf("%s/apps/%s/jit-cache", data_dir, package);
     memset(&t, 0, sizeof(t));
     for (i = 0; i < MG_COUNT(dirs); i++) {
         if (mg_path_stat(dirs[i], &st, NULL) && st.is_dir) {
@@ -732,7 +744,7 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     }
     mg_path_remove(ask, NULL);
     if (t.failed) mg_warn("run: the app's cache was cleared, as asked, but for %d file(s) or folder(s) that could not be removed (%d files removed)", t.failed, t.files);
-    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2]);
+    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2], dirs[3]);
     free(ask);
     free(internal);
     free(own);
@@ -809,6 +821,20 @@ static bool install_for_adb(void *user, const char *host_path, const char *name)
 {
     (void)user;
     return g_config.system.install_apk && g_config.system.install_apk(g_config.system.user, host_path, name);
+}
+
+/* The flag address-reserve-<MB>: each reserve of addresses that many megabytes (1 to 512); address-reserves-<N>: N of them (0 to 4). */
+static void reserve_size_flag(const char *rest, void *user)
+{
+    long n = strtol(rest, NULL, 10);
+    if (n > 0 && n <= 512) *(int *)user = (int)n;
+}
+
+static void reserve_count_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 4) *(int *)user = (int)n;
 }
 
 bool mg_run_start(const megler_run_config *config)
@@ -925,10 +951,29 @@ bool mg_run_start(const megler_run_config *config)
     mg_info("run: %s (%s) with the %s driver, %dx%d at %d dpi, turned %d degrees", info.package, info.label[0] ? info.label : "no label", g_driver->name,
             config->width, config->height, config->density_dpi, (config->rotation & 3) * 90);
     mg_bionic_hang_watch_start();
+    /* Where the process's time goes, every thread of it, always (run/mg_cpu.c; the flag no-cpu leaves it off). */
+    mg_cpu_start();
     if (mg_flag("trace-cpu")) mg_bionic_cpu_trace_start();
     if (mg_flag("trace-native-stacks")) mg_bionic_native_stacks_start();
     if (mg_flag("trace-profile")) mg_bionic_profile_start();
-    if (mg_flag("fast-cores")) mg_bionic_fast_cores_start();
+    /* (On by itself where some cores are faster than others -- a phone's big and little clusters --, the flag no-fast-cores
+       keeping it off; the flag fast-cores starts it anyway.) */
+    if (mg_flag("fast-cores") || (!mg_flag("no-fast-cores") && mg_host_has_fast_cores())) mg_bionic_fast_cores_start();
+    if (mg_flag("trace-waits")) mg_bionic_waits_start();
+    /*
+     * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
+     * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
+     * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
+     */
+    if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
+        int mb = 48, count = 2;
+        mg_flags_each("address-reserve-", reserve_size_flag, &mb);
+        mg_flags_each("address-reserves-", reserve_count_flag, &count);
+        if (mb > 0 && count > 0) {
+            mg_host_reserve_want((u32)count, (u32)mb);
+            mg_host_reserve_refill();
+        }
+    }
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);
         if (!g_error[0]) mg_run_set_error("the app did not start");
@@ -974,5 +1019,22 @@ void mg_run_stop(void)
 {
     if (!g_active) return;
     if (g_driver && g_driver->stop) g_driver->stop();
-    else mg_run_ended(0, "stopped");
+    else mg_run_ended(0, mg_run_stopped_reason());
 }
+
+/* mg_run_stop_because's reason: written once (g_stop_reason_set 1 while it is, 2 after). */
+static char g_stop_reason[400];
+static volatile i32 g_stop_reason_set;
+
+void mg_run_stop_because(const char *why)
+{
+    if (!g_active) return;
+    if (mg_atomic_cas(&g_stop_reason_set, 0, 1) == 0) {
+        mg_strlcpy(g_stop_reason, why && why[0] ? why : "stopped", sizeof(g_stop_reason));
+        mg_atomic_xchg(&g_stop_reason_set, 2);
+        mg_run_set_error("%s", g_stop_reason);
+    }
+    mg_run_stop();
+}
+
+const char *mg_run_stopped_reason(void) { return g_stop_reason_set == 2 ? g_stop_reason : "stopped"; }

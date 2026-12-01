@@ -15,10 +15,13 @@
 #include "shell/Files.h"
 #include "shell/PickedFile.h"
 #include "shell/Platform.h"
+#include "shell/Report.h"
+#include "shell/ReportText.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
+#include "ui/ReportScreen.h"
 #include "ui/SeparateApps.h"
 
 #include <atomic>
@@ -388,7 +391,8 @@ private:
         const std::string id = id_, package = r.package, title = entry.title();
         const bool installed = s.installed == separateApps::Installed::yes;
         // An APK that was the installed app's, which went (uninstalled elsewhere than here), is nowhere now.
-        const bool apkThere = files::exists(entry.path);
+        // (Gone from the library, deleted to make room, an installed app is still made again from its copy in the shared folder.)
+        const bool apkThere = files::exists(entry.path) || (installed && appPackage::hasKeptCopy(package));
         auto buttons = hstack(8);
         auto install = primaryButton(installed ? (s.outdated ? "Update" : "Install Again") : "Install", installed ? glyphs::refresh : glyphs::download,
                                      [this, id] { separateApps::install(shell_, id); });
@@ -402,6 +406,18 @@ private:
         add(column, buttons);
 
         add(column, text(state, font::bodyMedium, weightNormal(), s.outdated ? p.orange : p.onSurfaceVariant));
+        // How it works here, told to the Megler project with its log (ui/ReportScreen.h): once it is installed, and has run.
+        if (installed && report::available() && !package.empty()) {
+            auto reportRow = hstack(0);
+            reportRow.Margin(ThicknessHelper::FromLengths(-12, -8, 0, 0));
+            report::Subject subject;
+            subject.package = package;
+            subject.label = title;
+            subject.versionName = r.versionName;
+            subject.versionCode = r.versionCode;
+            add(reportRow, textButton(reportText::t("app.report"), [this, subject] { shell_.push(makeReportScreen(shell_, subject)); }));
+            add(column, reportRow);
+        }
         const std::string step = opened_.empty() ? s.step : opened_;
         if (!step.empty()) {
             auto progress = vstack(8);

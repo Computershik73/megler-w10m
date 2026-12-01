@@ -7,6 +7,7 @@
  * collector's design, and everything here goes through alloc_raw.
  */
 #include "mg_dvm_internal.h"
+#include "../run/mg_cpu.h"
 
 #include <stdio.h>
 
@@ -20,6 +21,38 @@ static mg_dvm_thread *g_threads;
  * totals went hugely negative.
  */
 static u64 g_gone_objects, g_gone_bytes, g_gone_executed;
+
+/*
+ * The timed kinds of what threads do (DVM_DOING_TIMED: class loading, DEX files, the collector, the JIT), summed over every
+ * thread in the host's ticks: added to as a thread leaves one, an interlocked addition (a thread that is in one now has
+ * its time so far added only as it leaves).
+ */
+static volatile i64 g_doing_ticks[DVM_DOING_COUNT];
+
+void mg_dvm_doing_switch(mg_dvm_thread *t, u8 was, u8 now)
+{
+    const u64 at = mg_time_ticks();
+    (void)now;
+    if (DVM_DOING_TIMED(was) && at > t->doing_since) {
+        i64 d = (i64)(at - t->doing_since), old;
+        do old = g_doing_ticks[was];
+        while (mg_atomic_cas64(&g_doing_ticks[was], old, old + d) != old);
+    }
+    t->doing_since = at;
+}
+
+void mg_dvm_doing_totals(u64 ns[DVM_DOING_COUNT])
+{
+    int i;
+    for (i = 0; i < DVM_DOING_COUNT; i++) {
+        /* (Read whole: an interlocked compare that changes nothing.) */
+        i64 v = mg_atomic_cas64(&g_doing_ticks[i], 0, 0);
+        ns[i] = v > 0 ? mg_ticks_ns((u64)v) : 0;
+    }
+}
+
+int mg_dvm_drawing_begins(void) { return mg_dvm_doing_self(DVM_DOING_GFX); }
+void mg_dvm_drawing_ends(int was) { mg_dvm_done_self((u8)was); }
 
 void mg_dvm_thread_costs(mg_dvm_costs *out)
 {
@@ -73,6 +106,10 @@ static MG_HOSTCB void thread_ends(void)
     }
     if (t->spare.base) mg_mem_release(t->spare.base, sizeof(mg_dvm_reg) * t->spare.words);
     t->spare.base = NULL;
+    /* (Off the list of threads, under the runtime's lock: no collection reads it from here on.) */
+    free(t->jni_held);
+    t->jni_held = NULL;
+    t->jni_held_at = 0;
     t->stack = t->sp = t->stack_end = NULL;
     t->stack_committed = 0;
 }
@@ -151,6 +188,8 @@ static mg_dvm_thread *make_self(size_t words)
     g_threads = t;
     mg_dvm_unlock();
     t_self = t;
+    /* (The processor's profile reads what it does from here: run/mg_cpu.c.) */
+    mg_cpu_java_thread(t->host, t);
     return t;
 }
 
@@ -174,6 +213,18 @@ void mg_dvm_thread_census(u32 *threads, u32 *attached, u64 *frame_bytes, u64 *c_
     }
     mg_dvm_unlock();
 }
+void mg_dvm_thread_names(void (*fn)(const char *name, bool attached, void *user), void *user)
+{
+    mg_dvm_thread *t;
+    char name[48];
+    mg_dvm_lock();
+    for (t = g_threads; t; t = t->next) {
+        mg_dvm_thread_label(t, name, sizeof(name));
+        fn(name, t->stack_max == DVM_STACK_ATTACHED_WORDS, user);
+    }
+    mg_dvm_unlock();
+}
+
 void mg_dvm_frame_census(u64 *reserved, u64 *committed, u64 *deepest)
 {
     mg_dvm_thread *t;
@@ -307,7 +358,8 @@ void mg_dvm_made_say(void)
     if (all) mg_info("%s", line);
 }
 
-static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
+/* `fixed`: in the space of objects that never move (mg_dvm_heap_alloc_fixed), as a Class object, a string constant, and the objects of a class that never moves (gc_fixed) are. */
+static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body, bool fixed)
 {
     mg_dvm_obj *o = NULL;
     size_t size = MG_DVM_HEADER + (size_t)body;
@@ -319,6 +371,8 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
      */
     bool bytecode = self->native_depth == 0, sampled = bytecode && (self->allocs & 31) == 0, due = false;
     u64 started = 0;
+    /* (What it does, for the processor's profile: put back at each return below.) */
+    const u8 was = mg_dvm_doing(self, DVM_DOING_ALLOC);
     self->allocs++;
     /* What the collector will follow in objects of the class, known before the first of them exists (it may allocate nothing). */
     if (kind != MG_J_PRIM_ARRAY && kind != MG_J_OBJ_ARRAY && kind != MG_J_STRING && !c->ref_slots_ready) mg_dvm_gc_class_ready(c);
@@ -338,17 +392,19 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
         if (started) self->alloc_ticks += mg_time_ticks() - started;
     }
     if (sampled) started = mg_time_ticks();
-    if (body <= 0x7FFF0000u) o = (mg_dvm_obj *)mg_dvm_heap_alloc(size);
+    fixed = fixed || c->gc_fixed;
+    if (body <= 0x7FFF0000u) o = (mg_dvm_obj *)(fixed ? mg_dvm_heap_alloc_fixed(size) : mg_dvm_heap_alloc(size));
     if (sampled) self->alloc_ticks += (mg_time_ticks() - started) * 32;
     if (!o && body <= 0x7FFF0000u) {
         /* Nothing more to be had: a collection that clears soft references, and once more. */
         started = bytecode ? mg_time_ticks() : 0;
         mg_dvm_gc("out of memory", NULL);
-        o = (mg_dvm_obj *)mg_dvm_heap_alloc(size);
+        o = (mg_dvm_obj *)(fixed ? mg_dvm_heap_alloc_fixed(size) : mg_dvm_heap_alloc(size));
         if (started) self->alloc_ticks += mg_time_ticks() - started;
     }
     if (!o) {
         if (!g_out_of_memory) mg_fatal("dvm: out of memory (%u bytes for a %s)", (unsigned)body, c->name);
+        mg_dvm_doing(self, was);
         mg_dvm_throw_object(g_out_of_memory);
         return NULL;
     }
@@ -376,6 +432,7 @@ static mg_jobj *alloc_raw(mg_dvm_class *c, int kind, u64 body)
         self->made_sample %= MADE_SAMPLE;
     }
     if (c->finalizable || c->gc_ref) mg_dvm_gc_born(&o->j);
+    mg_dvm_doing(self, was);
     return &o->j;
 }
 
@@ -419,7 +476,7 @@ mg_jobj *mg_dvm_alloc_object(mg_dvm_class *c)
         return NULL;
     }
     if (c == g_dvm.c_string) return mg_dvm_alloc_string(NULL, 0);
-    o = alloc_raw(c, MG_J_OBJECT, (u64)c->nslots * sizeof(mg_jvalue));
+    o = alloc_raw(c, MG_J_OBJECT, (u64)c->nslots * sizeof(mg_jvalue), false);
     return o;
 }
 
@@ -442,7 +499,7 @@ mg_jobj *mg_dvm_alloc_array(mg_dvm_class *array_class, i32 len)
         mg_dvm_throw("java/lang/NegativeArraySizeException", "%d", (int)len);
         return NULL;
     }
-    a = alloc_raw(array_class, array_class->elem == 'L' ? MG_J_OBJ_ARRAY : MG_J_PRIM_ARRAY, (u64)(u32)len * esz);
+    a = alloc_raw(array_class, array_class->elem == 'L' ? MG_J_OBJ_ARRAY : MG_J_PRIM_ARRAY, (u64)(u32)len * esz, false);
     if (!a) return NULL;
     if (array_class->elem == 'L') {
         a->u.oarr.v = (mg_jobj **)(void *)mg_dvm_slots(a);
@@ -468,7 +525,8 @@ mg_jobj *mg_dvm_new_array(const char *array_class, i32 len)
 
 /* ------------------------------------------------------------------ strings */
 
-mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len)
+/* A string; `fixed`: in the space of objects that never move (a string constant, which is interned and so fixed). */
+static mg_jobj *alloc_string_in(const u16 *chars, i32 len, bool fixed)
 {
     mg_dvm_class *c = g_dvm.c_string ? g_dvm.c_string : mg_dvm_find_class("java/lang/String");
     mg_jobj *s;
@@ -478,13 +536,15 @@ mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len)
      * The class's slots first (libcore's String has one, its hash), then the text. One unit more than the text, zero:
      * nothing here needs it, and a debugger or a careless reader is the better for it.
      */
-    s = alloc_raw(c, MG_J_STRING, (u64)c->nslots * sizeof(mg_jvalue) + ((u64)(u32)len + 1) * 2);
+    s = alloc_raw(c, MG_J_STRING, (u64)c->nslots * sizeof(mg_jvalue) + ((u64)(u32)len + 1) * 2, fixed);
     if (!s) return NULL;
     s->u.str.u16 = (u16 *)(void *)(mg_dvm_slots(s) + c->nslots);
     s->u.str.len16 = len;
     if (chars && len) memcpy(s->u.str.u16, chars, (size_t)len * 2);
     return s;
 }
+
+mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len) { return alloc_string_in(chars, len, false); }
 
 mg_jobj *mg_dvm_new_string_utf16(const u16 *chars, i32 len) { return mg_dvm_alloc_string(chars, len); }
 
@@ -639,6 +699,8 @@ mg_jobj *mg_dvm_intern_string(mg_jobj *s)
         }
     }
     if (!found) {
+        /* (Never moved by the compaction: the JIT's code holds string constants' addresses, mg_dvm_jit.c.) */
+        mg_dvm_obj_fix(s);
         g_interned[k].hash = h;
         g_interned[k].s = s;
         g_intern_n++;
@@ -683,7 +745,8 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = d->scache[idx];
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
-    s = mg_dvm_alloc_string(NULL, (i32)len16);
+    /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
+    s = alloc_string_in(NULL, (i32)len16, true);
     if (!s) return NULL;
     out = s->u.str.u16;
     /* A DEX file's strings are modified UTF-8: one to three bytes a UTF-16 unit, surrogates each on their own, U+0000 as two bytes. */
@@ -700,6 +763,8 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     }
     s->u.str.len16 = (i32)k;
     s = mg_dvm_intern_string(s);
+    /* (Fixed when interned; one the table had no room for is kept here and in the JIT's code all the same.) */
+    mg_dvm_obj_fix(s);
     d->scache[idx] = s;
     return s;
 }
@@ -746,7 +811,7 @@ mg_jobj *mg_dvm_mirror(mg_dvm_class *c)
     if (m) return m;
     cc = g_dvm.c_class ? g_dvm.c_class : mg_dvm_find_class("java/lang/Class");
     if (!cc) return NULL;
-    m = alloc_raw(cc, MG_J_CLASS, (u64)cc->nslots * sizeof(mg_jvalue));
+    m = alloc_raw(cc, MG_J_CLASS, (u64)cc->nslots * sizeof(mg_jvalue), true);
     if (!m) return NULL;
     m->native = c;
     m->u.klass.jc = c->jc;
@@ -762,11 +827,38 @@ mg_jobj *mg_dvm_mirror(mg_dvm_class *c)
     return c->mirror;
 }
 
+/*
+ * The hash of the address the object had when its hash was first asked for. An object's address is its identity while it
+ * stays; the compaction (mg_dvm_gc.c) moves objects, and one it moves after its hash was asked for (HASHED) keeps that
+ * hash in the collector's table (HASH_KEPT). A thread here holds the object, so it is not moved while this runs.
+ */
 u32 mg_dvm_identity_hash(const mg_jobj *o)
 {
-    /* Objects do not move, so an object's address is its identity. */
-    u64 a = (u64)(mg_addr)o >> 3;
-    return (u32)((a ^ (a >> 29)) * 2654435761u);
+    if (o->dvm) {
+        const u8 f = o->gc;
+        if (f & MG_JOBJ_HASH_KEPT) return mg_dvm_gc_kept_hash(o);
+        if (!(f & MG_JOBJ_HASHED)) mg_dvm_obj_flag((mg_jobj *)o, MG_JOBJ_HASHED);
+    }
+    return mg_dvm_address_hash(o);
+}
+
+/*
+ * The flags are one byte of the word that holds kind, permanent and dvm too, which are written once, before the object is
+ * anyone else's: an interlocked OR on that word sets one without losing another set at the same time.
+ */
+_Static_assert(offsetof(mg_jobj, kind) % 4 == 0 && offsetof(mg_jobj, gc) == offsetof(mg_jobj, kind) + 3, "the flags share kind's word");
+void mg_dvm_obj_flag(mg_jobj *o, u32 flag)
+{
+    volatile i32 *word = (volatile i32 *)(void *)((u8 *)o + offsetof(mg_jobj, kind));
+    union {
+        i32 w;
+        u8 b[4];
+    } bits;
+    i32 old;
+    bits.w = 0;
+    bits.b[offsetof(mg_jobj, gc) - offsetof(mg_jobj, kind)] = (u8)flag;
+    do old = *word;
+    while ((old & bits.w) != bits.w && mg_atomic_cas(word, old, old | bits.w) != old);
 }
 
 /* ----------------------------------------------------------------- monitors */
@@ -1280,6 +1372,8 @@ void mg_dvm_object_dying(void *p)
     }
     /* (A reference object no longer counts toward the collector's list of those it finds while marking.) */
     if (o->cls && o->cls->gc_ref && o->j.kind == MG_J_OBJECT) mg_dvm_gc_reference_gone();
+    /* (Moved after its identity hash was asked for: the hash kept for it goes too.) */
+    if (o->j.gc & MG_JOBJ_HASH_KEPT) mg_dvm_gc_hash_gone(&o->j);
 }
 
 static monitor *monitor_of(mg_jobj *o)
@@ -1309,10 +1403,12 @@ void mg_dvm_monitor_enter(mg_jobj *o)
         u32 observed_owner = m->owner;
         /* (Published always, not for trace-monitors alone: a report of the main thread standing in a wait names the threads
            waiting to enter a monitor, mg_dvm_stuck_say.) */
+        const u8 was = mg_dvm_doing(self, DVM_DOING_MONITOR);
         self->monitor_wait_ns = mg_time_monotonic_ns();
         self->waiting_monitor = o;
         mg_lock_acquire(&m->mu);
         self->waiting_monitor = NULL;
+        mg_dvm_doing(self, was);
         if (g_monitor_trace && me == g_monitor_trace_main)
             monitor_count_wait(o, observed_owner, mg_time_monotonic_ns() - self->monitor_wait_ns, self);
         if (started) self->blocked_ticks += mg_time_ticks() - started;

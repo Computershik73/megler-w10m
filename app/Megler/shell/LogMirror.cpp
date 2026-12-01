@@ -220,7 +220,7 @@ const std::vector<std::wstring>& names() {
                                                    L"megler-boot.txt",     L"megler-selftest.log",       L"megler-selftest-steps.log",
                                                    L"megler-probe.log",    L"settings.ini",              L"flags-from-pictures.txt",
                                                    L"storage-in-shared.txt", L"install-refusal.txt", L"fdkmt.log",
-                                                   L"fd_egl_share.log"};
+                                                   L"fd_egl_share.log",    L"fdkmt_hang_1.bin",          L"fdkmt_hang_2.bin"};
     return list;
 }
 

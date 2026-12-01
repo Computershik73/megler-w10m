@@ -296,6 +296,37 @@ public class Main extends Activity {
                 && SERVICE.equals(byClass.name) && PLUGIN.equals(byClass.packageName) && PLUGIN.equals(byClass.applicationInfo.packageName)
                 && names.contains("PluginService") && names.contains("Guarded") && !names.contains("Private") && others == 0;
         });
+        /*
+         * The other app's resources, its own and not this app's, before its service runs here: its Resources from the package
+         * manager, a string of them by its number (getText, and the label of an item of that package), and an XML of them by
+         * its number in an item's meta-data, as Android's Settings reads Google Play services' injected location settings
+         * (loadXmlMetaData, getXml). A number it has not is null, as Android's getXml answers.
+         */
+        step("resources", () -> {
+            android.content.res.Resources r = pm.getResourcesForApplication(PLUGIN);
+            int name = r.getIdentifier("app_name", "string", PLUGIN), xml = r.getIdentifier("plugin_info", "xml", PLUGIN);
+            android.content.pm.PackageItemInfo item = new android.content.pm.PackageItemInfo();
+            item.packageName = PLUGIN;
+            item.name = PLUGIN + ".Info";
+            item.labelRes = name;
+            item.metaData = new Bundle();
+            item.metaData.putInt("megler.test.plugin.info", xml);
+            CharSequence text = pm.getText(PLUGIN, name, null), label = item.loadLabel(pm);
+            android.content.res.XmlResourceParser p = item.loadXmlMetaData(pm, "megler.test.plugin.info");
+            String tag = null, kind = null;
+            if (p != null) {
+                int type;
+                while ((type = p.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT && type != org.xmlpull.v1.XmlPullParser.START_TAG) {}
+                tag = p.getName();
+                kind = p.getAttributeValue(null, "kind");
+                p.close();
+            }
+            android.content.res.XmlResourceParser none = pm.getXml(PLUGIN, 0x7f7f0001, null);
+            detail = "name=" + Integer.toHexString(name) + " xml=" + Integer.toHexString(xml) + " text=" + text + " label=" + label + " tag=" + tag
+                + " kind=" + kind + " none=" + none;
+            return name != 0 && xml != 0 && "Megler Plug-in".contentEquals(r.getText(name)) && text != null && "Megler Plug-in".contentEquals(text)
+                && "Megler Plug-in".contentEquals(label) && "plugin-info".equals(tag) && "transfer".equals(kind) && none == null;
+        });
         /* That service bound as Total Commander binds a plug-in's, by the action and the class: the connection hears of it on the main thread. */
         step("bind", () -> {
             first = new Conn();

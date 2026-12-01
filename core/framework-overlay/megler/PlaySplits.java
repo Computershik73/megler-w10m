@@ -89,10 +89,10 @@ public final class PlaySplits {
         return sMain;
     }
 
-    // ---- the files both sides share
+    // ---- the files both sides share (and megler.PlayLicensing's, in a folder `licensing` of each app's)
 
     /** A package's name as a folder's: nothing but what a package name has. */
-    private static boolean named(String s) {
+    static boolean named(String s) {
         if (s == null || s.isEmpty() || s.length() > 200 || s.charAt(0) == '.' || s.contains("..")) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -105,13 +105,13 @@ public final class PlaySplits {
     private static final String SHARED = "/data/megler-play-splits";
 
     /** The folder of `app`'s requests, or null where the shared folder is not there. */
-    private static File folder(String app) {
+    static File folder(String app) {
         File shared = new File(SHARED);
         return shared.isDirectory() && named(app) ? new File(shared, app) : null;
     }
 
     /** The number of the app's latest request, 0 with none. */
-    private static int latest(File dir) {
+    static int latest(File dir) {
         int n = 0;
         String[] names = dir.list();
         if (names != null) for (String name : names) {
@@ -121,7 +121,7 @@ public final class PlaySplits {
         return n;
     }
 
-    private static String read(File f) {
+    static String read(File f) {
         try (FileInputStream in = new FileInputStream(f)) {
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -133,7 +133,7 @@ public final class PlaySplits {
     }
 
     /** A file written whole or not at all: the other process never reads half of it. */
-    private static boolean write(File f, String text) {
+    static boolean write(File f, String text) {
         File tmp = new File(f.getPath() + "." + android.os.Process.myPid() + ".new");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
@@ -146,7 +146,7 @@ public final class PlaySplits {
     }
 
     /** One more line of a request's events. */
-    private static synchronized boolean append(File events, JSONObject line) {
+    static synchronized boolean append(File events, JSONObject line) {
         try (FileOutputStream out = new FileOutputStream(events, true)) {
             out.write((line.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             return true;
@@ -157,7 +157,7 @@ public final class PlaySplits {
     }
 
     /** A request's events so far, whole lines only (the last may be half written). */
-    private static ArrayList<JSONObject> events(File events) {
+    static ArrayList<JSONObject> events(File events) {
         ArrayList<JSONObject> all = new ArrayList<>();
         String text = events.isFile() ? read(events) : null;
         if (text == null) return all;

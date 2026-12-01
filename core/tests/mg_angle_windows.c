@@ -43,6 +43,7 @@
 #include "../src/mg_core.h"
 #include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
 #include "mg_tests.h"
@@ -2001,6 +2002,758 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* ------------------------------------------- a shadow map's depth array */
+
+/* What gl3_shadow_array calls: OpenGL ES 3's, as an app's native code is given them (mg_egl_resolve: the core's layer over ANGLE). */
+typedef struct sa_gl {
+    void (*GenTextures)(i32, u32 *);
+    void (*DeleteTextures)(i32, const u32 *);
+    void (*BindTexture)(u32, u32);
+    void (*TexImage3D)(u32, i32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*TexStorage3D)(u32, i32, u32, i32, i32, i32);
+    void (*TexImage2D)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*TexParameteri)(u32, u32, i32);
+    void (*GenFramebuffers)(i32, u32 *);
+    void (*DeleteFramebuffers)(i32, const u32 *);
+    void (*BindFramebuffer)(u32, u32);
+    void (*FramebufferTextureLayer)(u32, u32, u32, i32, i32);
+    void (*FramebufferTexture2D)(u32, u32, u32, u32, i32);
+    u32 (*CheckFramebufferStatus)(u32);
+    void (*DrawBuffers)(i32, const u32 *);
+    void (*ClearDepthf)(float);
+    void (*ClearColor)(float, float, float, float);
+    void (*Clear)(u32);
+    void (*Enable)(u32);
+    void (*Disable)(u32);
+    void (*DepthFunc)(u32);
+    void (*DepthMask)(u8);
+    void (*Viewport)(i32, i32, i32, i32);
+    u32 (*CreateShader)(u32);
+    void (*ShaderSource)(u32, i32, const char *const *, const i32 *);
+    void (*CompileShader)(u32);
+    u32 (*CreateProgram)(void);
+    void (*AttachShader)(u32, u32);
+    void (*BindAttribLocation)(u32, u32, const char *);
+    void (*LinkProgram)(u32);
+    void (*GetProgramiv)(u32, u32, i32 *);
+    void (*GetProgramInfoLog)(u32, i32, i32 *, char *);
+    void (*UseProgram)(u32);
+    void (*DeleteProgram)(u32);
+    void (*DeleteShader)(u32);
+    i32 (*GetUniformLocation)(u32, const char *);
+    void (*Uniform1f)(i32, float);
+    void (*Uniform1i)(i32, i32);
+    void (*ActiveTexture)(u32);
+    void (*GenBuffers)(i32, u32 *);
+    void (*DeleteBuffers)(i32, const u32 *);
+    void (*BindBuffer)(u32, u32);
+    void (*BufferData)(u32, intptr_t, const void *, u32);
+    void (*VertexAttribPointer)(u32, i32, u32, u8, i32, const void *);
+    void (*EnableVertexAttribArray)(u32);
+    void (*DrawArrays)(u32, i32, i32);
+    void (*ReadPixels)(i32, i32, i32, i32, u32, u32, void *);
+    void (*PixelStorei)(u32, i32);
+    u32 (*GetError)(void);
+} sa_gl;
+
+static const char *const k_sa_names[] = {
+    "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage3D", "glTexStorage3D", "glTexImage2D", "glTexParameteri", "glGenFramebuffers",
+    "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTextureLayer", "glFramebufferTexture2D", "glCheckFramebufferStatus", "glDrawBuffers",
+    "glClearDepthf", "glClearColor", "glClear", "glEnable", "glDisable", "glDepthFunc", "glDepthMask", "glViewport", "glCreateShader", "glShaderSource",
+    "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram", "glGetProgramiv", "glGetProgramInfoLog",
+    "glUseProgram", "glDeleteProgram", "glDeleteShader", "glGetUniformLocation", "glUniform1f", "glUniform1i", "glActiveTexture", "glGenBuffers",
+    "glDeleteBuffers", "glBindBuffer", "glBufferData", "glVertexAttribPointer", "glEnableVertexAttribArray", "glDrawArrays", "glReadPixels",
+    "glPixelStorei", "glGetError",
+};
+
+/* A line of mg_egl_draw_checks', said in the run. */
+static void sa_said(void *user, const char *line) { gl1_say((gl1_run *)user, "  %s", line); }
+
+/* A program of OpenGL ES 3.00 from its two shaders, the attribute "p" at 0; 0 where it does not link (its log said). */
+static u32 sa_program(gl1_run *r, const sa_gl *g, const char *vs, const char *fs)
+{
+    u32 v = g->CreateShader(0x8B31), f = g->CreateShader(0x8B30), p;
+    i32 linked = 0;
+    char log[400] = "";
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(f, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(f);
+    p = g->CreateProgram();
+    g->AttachShader(p, v);
+    g->AttachShader(p, f);
+    g->BindAttribLocation(p, 0, "p");
+    g->LinkProgram(p);
+    g->GetProgramiv(p, 0x8B82, &linked);
+    g->DeleteShader(v);
+    g->DeleteShader(f);
+    if (linked) return p;
+    g->GetProgramInfoLog(p, (i32)sizeof(log), NULL, log);
+    gl1_say(r, "  a program did not link: %s", log);
+    g->DeleteProgram(p);
+    return 0;
+}
+
+/* A quad over x from x0 to x1, the whole height, drawn with the program in use (the attribute at 0). */
+static void sa_quad(const sa_gl *g, u32 buffer, float x0, float x1)
+{
+    const float quad[12] = { x0, -1, x1, -1, x1, 1, x0, -1, x1, 1, x0, 1 };
+    g->BindBuffer(0x8892, buffer);
+    g->BufferData(0x8892, (intptr_t)sizeof(quad), quad, 0x88E8);
+    g->VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+    g->EnableVertexAttribArray(0);
+    g->DrawArrays(0x0004, 0, 6);
+}
+
+/*
+ * A shadow map as World of Tanks Blitz's cascades have it (Materials/Shaders/shadow-mapping.slh: uniform sampler2DArrayShadow
+ * dynamicShadowMap; tex2DarrayCmp), through the core's OpenGL ES layer over this PC's ANGLE: a depth 2D array of three
+ * layers, 16x16, made with glTexImage3D and no pixels or with glTexStorage3D, in each depth format an app has
+ * (DEPTH_COMPONENT16, 24, 32F, DEPTH24_STENCIL8); each layer attached alone to a framebuffer (glFramebufferTextureLayer)
+ * and cleared to its own depth (0.2, 0.5, 0.8), the middle one's left half drawn nearer (0.3); then read through
+ * texture(sampler2DArrayShadow, vec4(uv, layer, ref)) with GL_COMPARE_REF_TO_TEXTURE and GL_LEQUAL into a target of RGBA8:
+ * 1 where ref <= the depth, 0 where not, layer by layer, left and right. The hangar's ground on the HP Elite x3 (0.1.0.836,
+ * ANGLE) was black where the cascades reach.
+ */
+static void gl3_shadow_array(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    static const struct { u32 internal, format, type, attachment; const char *name; } k_formats[] = {
+        { 0x81A5, 0x1902, 0x1403, 0x8D00, "DEPTH_COMPONENT16" },
+        { 0x81A6, 0x1902, 0x1405, 0x8D00, "DEPTH_COMPONENT24" },
+        { 0x8CAC, 0x1902, 0x1406, 0x8D00, "DEPTH_COMPONENT32F" },
+        { 0x88F0, 0x84F9, 0x84FA, 0x821A, "DEPTH24_STENCIL8" },
+    };
+    /* Each layer read at a reference, left and right: what the comparison gives (ref <= depth). */
+    static const struct { int layer; float ref; int left, right; } k_reads[] = {
+        { 0, 0.1f, 1, 1 }, { 0, 0.4f, 0, 0 }, { 1, 0.4f, 0, 1 }, { 1, 0.2f, 1, 1 }, { 2, 0.7f, 1, 1 }, { 2, 0.9f, 0, 0 },
+    };
+    static const char *const depth_vs = "#version 300 es\nin vec2 p; uniform float z; void main() { gl_Position = vec4(p, z, 1.0); }";
+    static const char *const depth_fs = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0); }";
+    static const char *const read_vs = "#version 300 es\nin vec2 p; out vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const read_fs = "#version 300 es\nprecision highp float; precision highp sampler2DArrayShadow;\n"
+                                       "uniform sampler2DArrayShadow s; uniform float layer; uniform float ref; in vec2 uv; out vec4 o;\n"
+                                       "void main() { float v = texture(s, vec4(uv, layer, ref)); o = vec4(v, v, v, 1.0); }";
+    static const float k_clear[3] = { 0.2f, 0.5f, 0.8f };
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 depth_program = 0, read_program = 0, buffer = 0, target = 0, target_fbo = 0, e;
+    size_t i;
+    int k, way, layer, n;
+    bool all = create && make_current && destroy_context;
+    char what[300];
+    snprintf(r->scene, sizeof(r->scene), "a shadow map's depth array");
+    if (level_9_3) {
+        gl1_say(r, "  (a depth 2D array read as sampler2DArrayShadow is OpenGL ES 3's: not at 9_3)");
+        return;
+    }
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    /* The probe's own checks first (mg_egl_draw_checks, on ANGLE as it is): what it says on a phone must be right here. */
+    n = mg_egl_draw_checks(sa_said, r);
+    snprintf(what, sizeof(what), "the probe's draw checks found %d wrong on this PC's ANGLE (16-bit textures, a shadow map's depth array)", n);
+    gl1_check(r, n == 0, what);
+    depth_program = sa_program(r, &g, depth_vs, depth_fs);
+    read_program = sa_program(r, &g, read_vs, read_fs);
+    gl1_check(r, depth_program && read_program, "the programs (one writing depth, one reading a sampler2DArrayShadow) did not link");
+    if (!depth_program || !read_program) goto done;
+    g.GenBuffers(1, &buffer);
+    /* The target the comparisons are drawn into. */
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 16, 16, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &target_fbo);
+    while (g.GetError()) {}
+    for (k = 0; k < (int)(sizeof(k_formats) / sizeof(k_formats[0])); k++)
+        for (way = 0; way < 2; way++) {
+            u32 tex = 0, fbos[3] = { 0, 0, 0 }, status[3] = { 0, 0, 0 }, made;
+            int wrong = 0;
+            char got[64] = "";
+            g.GenTextures(1, &tex);
+            g.BindTexture(0x8C1A, tex);
+            if (way) g.TexStorage3D(0x8C1A, 1, k_formats[k].internal, 16, 16, 3);
+            else g.TexImage3D(0x8C1A, 0, (i32)k_formats[k].internal, 16, 16, 3, 0, k_formats[k].format, k_formats[k].type, NULL);
+            g.TexParameteri(0x8C1A, 0x2801, 0x2601);                    /* MIN_FILTER LINEAR: PCF, as the game's sampler */
+            g.TexParameteri(0x8C1A, 0x2800, 0x2601);
+            g.TexParameteri(0x8C1A, 0x2802, 0x812F);
+            g.TexParameteri(0x8C1A, 0x2803, 0x812F);
+            g.TexParameteri(0x8C1A, 0x884C, 0x884E);                    /* COMPARE_MODE: COMPARE_REF_TO_TEXTURE */
+            g.TexParameteri(0x8C1A, 0x884D, 0x0203);                    /* COMPARE_FUNC: LEQUAL */
+            made = g.GetError();
+            /* Each layer its own depth; the middle one's left half nearer. */
+            g.GenFramebuffers(3, fbos);
+            for (layer = 0; layer < 3; layer++) {
+                static const u32 none = 0;
+                g.BindFramebuffer(0x8D40, fbos[layer]);
+                g.FramebufferTextureLayer(0x8D40, k_formats[k].attachment, tex, 0, layer);
+                g.DrawBuffers(1, &none);
+                status[layer] = g.CheckFramebufferStatus(0x8D40);
+                g.Viewport(0, 0, 16, 16);
+                g.DepthMask(1);
+                g.ClearDepthf(k_clear[layer]);
+                g.Clear(0x0100 | (k_formats[k].attachment == 0x821A ? 0x0400 : 0));
+                if (layer == 1) {
+                    g.Enable(0x0B71);
+                    g.DepthFunc(0x0201);                                /* LESS */
+                    g.UseProgram(depth_program);
+                    g.Uniform1f(g.GetUniformLocation(depth_program, "z"), -0.4f);   /* window depth 0.3 */
+                    sa_quad(&g, buffer, -1.0f, 0.0f);
+                    g.Disable(0x0B71);
+                }
+            }
+            /* Read through the comparison, layer by layer, left and right. */
+            g.BindFramebuffer(0x8D40, target_fbo);
+            g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+            g.UseProgram(read_program);
+            g.ActiveTexture(0x84C0);
+            g.BindTexture(0x8C1A, tex);
+            g.Uniform1i(g.GetUniformLocation(read_program, "s"), 0);
+            for (n = 0; n < (int)(sizeof(k_reads) / sizeof(k_reads[0])); n++) {
+                u8 left[4] = { 7, 7, 7, 7 }, right[4] = { 7, 7, 7, 7 };
+                g.Viewport(0, 0, 16, 16);
+                g.ClearColor(0.5f, 0.5f, 0.5f, 1.0f);
+                g.Clear(0x4000);
+                g.Uniform1f(g.GetUniformLocation(read_program, "layer"), (float)k_reads[n].layer);
+                g.Uniform1f(g.GetUniformLocation(read_program, "ref"), k_reads[n].ref);
+                sa_quad(&g, buffer, -1.0f, 1.0f);
+                g.PixelStorei(0x0D05, 1);
+                g.ReadPixels(3, 8, 1, 1, 0x1908, 0x1401, left);
+                g.ReadPixels(12, 8, 1, 1, 0x1908, 0x1401, right);
+                if (left[0] != (k_reads[n].left ? 255 : 0) || right[0] != (k_reads[n].right ? 255 : 0)) wrong++;
+                snprintf(got + strlen(got), sizeof(got) - strlen(got), "%s%02x/%02x", n ? " " : "", left[0], right[0]);
+            }
+            e = g.GetError();
+            gl1_say(r, "  %s by %s: made 0x%x, layers %s %x %x %x; read (layer 0, 0, 1, 1, 2, 2; left/right) %s; glGetError 0x%x", k_formats[k].name,
+                    way ? "glTexStorage3D" : "glTexImage3D", (unsigned)made, status[0] == 0x8CD5 && status[1] == 0x8CD5 && status[2] == 0x8CD5 ? "complete" : "NOT complete",
+                    (unsigned)status[0], (unsigned)status[1], (unsigned)status[2], got, (unsigned)e);
+            snprintf(what, sizeof(what), "a %s depth array made by %s: layers not complete, or its comparisons read wrong (%s), or GL error 0x%x",
+                     k_formats[k].name, way ? "glTexStorage3D" : "glTexImage3D", got, (unsigned)e);
+            gl1_check(r, made == 0 && status[0] == 0x8CD5 && status[1] == 0x8CD5 && status[2] == 0x8CD5 && !wrong && e == 0, what);
+            g.BindFramebuffer(0x8D40, 0);
+            g.DeleteFramebuffers(3, fbos);
+            g.DeleteTextures(1, &tex);
+            while (g.GetError()) {}
+        }
+done:
+    if (target_fbo) g.DeleteFramebuffers(1, &target_fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (depth_program) g.DeleteProgram(depth_program);
+    if (read_program) g.DeleteProgram(read_program);
+    while (g.GetError()) {}
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
+/* ------------------------------------------------ the flag trace-draws */
+
+/* The core's log while gl3_trace_draws draws: its "gl: draw: " lines, kept (at most sixteen). */
+static char g_td_lines[16][900];
+static int g_td_count;
+
+static void td_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "gl: draw: ") && g_td_count < 16) mg_strlcpy(g_td_lines[g_td_count++], line, sizeof(g_td_lines[0]));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+static const char *td_line(const char *what)
+{
+    int i;
+    for (i = 0; i < g_td_count; i++)
+        if (strstr(g_td_lines[i], what)) return g_td_lines[i];
+    return NULL;
+}
+
+/* A file dump-draws wrote: whether it is these bytes, taken away after. */
+static bool td_file_is(const char *data, u32 program, const char *name, const void *want, size_t want_size)
+{
+    char path[700];
+    size_t size = 0;
+    u8 *got;
+    bool same;
+    snprintf(path, sizeof(path), "%s/draws/p%u-1/%s", data, (unsigned)program, name);
+    got = mg_file_read_all(path, &size);
+    same = got && size == want_size && !memcmp(got, want, size);
+    free(got);
+    mg_path_remove(path, NULL);
+    return same;
+}
+
+/*
+ * The flag trace-draws (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a program with a vec4 array and a
+ * sampler drawn once, and the lines its first draw gives: the array's values element by element, the texture on the
+ * sampler's unit with its levels (three, from 4x4), filters and wraps; the call's arguments, the attribute's array, the
+ * framebuffer and its colour attachment, and the depth and blending state, and that its samples passed. An instanced draw
+ * off the target next: that no sample passed, and with the flag dump-draws its vertex buffer and its vertex shader's
+ * texture written as they were given, what is bound left as it was. With a query of the app's own begun, none is asked
+ * and the app's counts its draw. glDrawArrays given while the flag is away is ANGLE's.
+ */
+static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_uniform4fv)(i32, i32, const float *);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; uniform vec4 u[2]; uniform sampler2D t; out vec4 o;\n"
+                                  "void main() { o = u[0] + u[1] * texture(t, vec2(0.5)); }";
+    static const float values[8] = { 0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f };
+    static const char *const vs2 = "#version 300 es\nin vec2 p; uniform sampler2D VertexTexture0;\n"
+                                   "void main() { gl_Position = vec4(p + textureLod(VertexTexture0, vec2(0.5), 0.0).xy * 0.001, 0.0, 1.0); }";
+    static const char *const fs2 = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0); }";
+    static const float off[12] = { 5, -1, 6, -1, 6, 1, 5, -1, 6, 1, 5, 1 };
+    typedef void (*fn_instanced)(u32, i32, i32, i32);
+    typedef void (*fn_names)(i32, u32 *);
+    typedef void (*fn_begin)(u32, u32);
+    typedef void (*fn_end)(u32);
+    typedef void (*fn_result)(u32, u32, u32 *);
+    typedef void (*fn_get)(u32, i32 *);
+    fn_instanced instanced;
+    fn_names gen_queries, del_queries;
+    fn_begin begin_query;
+    fn_end end_query;
+    fn_result query_result;
+    fn_get get_integerv;
+    u8 texels[16 * 4];
+    u32 program2 = 0, program3 = 0, query = 0, counted = 0;
+    char dump_flag[600];
+    i32 unit_now = 0, read_now = 0, pack_now = 0, copy_now = 0;
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_uniform4fv uniform4fv;
+    const char *data = megler_data_dir(), *line;
+    char flags[600], flag[600], want[200];
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL, *wrapped;
+    u32 program = 0, buffer = 0, tex = 0, target = 0, fbo = 0;
+    size_t i;
+    int l;
+    bool all;
+    FILE *f;
+    snprintf(r->scene, sizeof(r->scene), "the flag trace-draws");
+    if (level_9_3) {
+        gl1_say(r, "  (the flag trace-draws is tried in a context of OpenGL ES 3.0: not at 9_3)");
+        return;
+    }
+    if (!data || !*data) {
+        gl1_say(r, "  (no data folder for the flag: not tried)");
+        return;
+    }
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/trace-draws", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    snprintf(dump_flag, sizeof(dump_flag), "%s/flags/dump-draws", data);
+    f = fopen(dump_flag, "w");
+    if (f) fclose(f);
+    for (i = 0; i < sizeof(texels); i++) texels[i] = (u8)(i * 3 + 1);
+    mg_egl_dump_shaders_again();
+    all = create && make_current && destroy_context;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    uniform4fv = (fn_uniform4fv)mg_egl_resolve("glUniform4fv");
+    instanced = (fn_instanced)mg_egl_resolve("glDrawArraysInstanced");
+    gen_queries = (fn_names)mg_egl_resolve("glGenQueries");
+    del_queries = (fn_names)mg_egl_resolve("glDeleteQueries");
+    begin_query = (fn_begin)mg_egl_resolve("glBeginQuery");
+    end_query = (fn_end)mg_egl_resolve("glEndQuery");
+    query_result = (fn_result)mg_egl_resolve("glGetQueryObjectuiv");
+    get_integerv = (fn_get)mg_egl_resolve("glGetIntegerv");
+    wrapped = (void *)g.DrawArrays;
+    if (!all || !uniform4fv || !instanced || !gen_queries || !del_queries || !begin_query || !end_query || !query_result || !get_integerv) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        goto away;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program = sa_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the program did not link");
+    if (!program) goto done;
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.ActiveTexture(0x84C1);
+    g.GenTextures(1, &tex);
+    g.BindTexture(0x0DE1, tex);
+    for (l = 0; l < 3; l++) g.TexImage2D(0x0DE1, l, 0x1908, 4 >> l, 4 >> l, 0, 0x1908, 0x1401, texels);
+    g.TexParameteri(0x0DE1, 0x2801, 0x2703);
+    g.TexParameteri(0x0DE1, 0x2800, 0x2601);
+    g.ActiveTexture(0x84C0);
+    g.UseProgram(program);
+    g.Uniform1i(g.GetUniformLocation(program, "t"), 1);
+    uniform4fv(g.GetUniformLocation(program, "u"), 2, values);
+    g.Viewport(0, 0, 8, 8);
+    g.GenBuffers(1, &buffer);
+    g_td_count = 0;
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    mg_log_set_sink(td_listen, NULL);
+    sa_quad(&g, buffer, -1.0f, 1.0f);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    for (l = 0; l < g_td_count; l++) gl1_say(r, "  %s", g_td_lines[l]);
+    snprintf(want, sizeof(want), "gl: draw: program %u, its draw 1 (glDrawArrays): 2 uniforms", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line for the program's first draw, with its two uniforms");
+    snprintf(want, sizeof(want), "gl: draw: program %u u[] (vec4): (0.25 0.5 0.75 1) (2 3 4 5)", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line with the vec4 array's values, element by element");
+    snprintf(want, sizeof(want), "gl: draw: program %u t (sampler2D) = unit 1: texture #%u, ", (unsigned)program, (unsigned)tex);
+    line = td_line(want);
+    gl1_check(r, line != NULL, "no line with the texture on the sampler's unit");
+    gl1_check(r, line && strstr(line, "min 0x2703 mag 0x2601") != NULL, "the texture's line does not have its filters");
+    gl1_check(r, line && strstr(line, "3 levels from 4x4") != NULL, "the texture's line does not say its three levels from 4x4");
+    snprintf(want, sizeof(want), "gl: draw: program %u call glDrawArrays: mode 0x4, first 0, 6 vertices", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line with the draw call's arguments");
+    snprintf(want, sizeof(want), "gl: draw: program %u attribute p (type 0x8b50) at 0: an array of 2 of type 0x1406, stride 0, divisor 0, buffer #%u", (unsigned)program,
+             (unsigned)buffer);
+    gl1_check(r, td_line(want) != NULL, "no line with the attribute's array");
+    snprintf(want, sizeof(want), "gl: draw: program %u framebuffer #%u; colour 0: texture #%u", (unsigned)program, (unsigned)fbo, (unsigned)target);
+    line = td_line(want);
+    gl1_check(r, line && strstr(line, "viewport 0,0 8x8") != NULL, "no line with the framebuffer, its colour attachment and the viewport");
+    gl1_check(r, line && strstr(line, "; 0 bits of depth, 0 of stencil, depth cleared to 1;") != NULL, "the framebuffer's line does not say it has no depth or stencil");
+    snprintf(want, sizeof(want), "gl: draw: program %u depth off", (unsigned)program);
+    line = td_line(want);
+    gl1_check(r, line && strstr(line, "; blend off ") != NULL && strstr(line, "colour mask 1111") != NULL, "no line with the depth, blending and colour mask");
+    snprintf(want, sizeof(want), "gl: draw: program %u, its draw 1: samples passed", (unsigned)program);
+    gl1_check(r, td_line(want) != NULL, "no line that the draw's samples passed");
+    gl1_check(r, g.GetError() == 0, "the layer's queries left an error in the app's context");
+    /* Instanced, off the target, its vertex shader reading the texture on unit 1; its buffers and that texture written. */
+    program2 = sa_program(r, &g, vs2, fs2);
+    program3 = sa_program(r, &g, vs, fs2);
+    gl1_check(r, program2 && program3, "the second or the third program did not link");
+    if (!program2 || !program3) goto done;
+    g.UseProgram(program2);
+    g.Uniform1i(g.GetUniformLocation(program2, "VertexTexture0"), 1);
+    g.BindBuffer(0x8892, buffer);
+    g.BufferData(0x8892, (intptr_t)sizeof(off), off, 0x88E8);
+    g.PixelStorei(0x0D05, 2);
+    while (g.GetError()) {}
+    g_td_count = 0;
+    mg_log_set_sink(td_listen, NULL);
+    instanced(0x0004, 0, 6, 3);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    for (l = 0; l < g_td_count; l++) gl1_say(r, "  %s", g_td_lines[l]);
+    snprintf(want, sizeof(want), "gl: draw: program %u, its draw 1: NO sample passed", (unsigned)program2);
+    gl1_check(r, td_line(want) != NULL, "no line that no sample of a draw off the target passed");
+    snprintf(want, sizeof(want), "buffer-%u.bin", (unsigned)buffer);
+    gl1_check(r, td_file_is(data, program2, want, off, sizeof(off)), "dump-draws did not write the vertex buffer as it was given");
+    gl1_check(r, td_file_is(data, program2, "texture-1-0-4x4.rgba", texels, 64) && td_file_is(data, program2, "texture-1-1-2x2.rgba", texels, 16) &&
+                     td_file_is(data, program2, "texture-1-2-1x1.rgba", texels, 4),
+              "dump-draws did not write the three levels of the vertex shader's texture as they were given");
+    get_integerv(0x84E0, &unit_now);
+    get_integerv(0x8CAA, &read_now);
+    get_integerv(0x0D05, &pack_now);
+    get_integerv(0x8F36, &copy_now);
+    gl1_check(r, unit_now == 0x84C0 && read_now == (i32)fbo && pack_now == 2 && copy_now == 0, "dump-draws left something else bound, or another pack alignment");
+    gl1_check(r, g.GetError() == 0, "dump-draws left an error in the app's context");
+    /* A query of the app's own begun: left to the app, which hears of its draw. */
+    g.UseProgram(program3);
+    gen_queries(1, &query);
+    begin_query(0x8C2F, query);
+    g_td_count = 0;
+    mg_log_set_sink(td_listen, NULL);
+    sa_quad(&g, buffer, -1.0f, 1.0f);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    end_query(0x8C2F);
+    query_result(query, 0x8866, &counted);
+    gl1_check(r, td_line("sample") == NULL || strstr(td_line("sample"), "sampler") != NULL, "a query was asked while the app had its own begun");
+    gl1_check(r, counted != 0 && g.GetError() == 0, "the app's own query did not count its draw, or an error was left");
+    del_queries(1, &query);
+done:
+    if (program2) g.DeleteProgram(program2);
+    if (program3) g.DeleteProgram(program3);
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (tex) g.DeleteTextures(1, &tex);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (program) g.DeleteProgram(program);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+away:
+    mg_path_remove(flag, NULL);
+    mg_path_remove(dump_flag, NULL);
+    mg_egl_dump_shaders_again();
+    gl1_check(r, mg_egl_resolve("glDrawArrays") != wrapped, "glDrawArrays given with the flag away is still the traced one");
+}
+
+/*
+ * The flag vtf-fetch (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a vertex shader with textureLod
+ * given to glShaderSource is compiled rewritten as texel fetches (its line in the log) and draws the level asked for; a
+ * fragment shader is given as it is.
+ */
+static char g_vf_line[300];
+
+static void vf_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (!g_vf_line[0] && strstr(line, "read as texel fetches")) mg_strlcpy(g_vf_line, line, sizeof(g_vf_line));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+static void gl3_vtf_fetch(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; uniform lowp sampler2D t; out highp vec4 c;\n"
+                                  "void main() { c = textureLod(t, vec2(0.5), 2.0); gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; in highp vec4 c; out vec4 o; void main() { o = c; }";
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    const char *data = megler_data_dir();
+    char flags[600], flag[600];
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, tex = 0, target = 0, fbo = 0, buffer = 0, l;
+    u8 level[16 * 16 * 4], px[4] = { 0, 0, 0, 0 };
+    size_t i;
+    bool all;
+    FILE *f;
+    snprintf(r->scene, sizeof(r->scene), "the flag vtf-fetch");
+    if (level_9_3 || !data || !*data) return;
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/vtf-fetch", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    all = create && make_current && destroy_context;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        goto away;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    g_vf_line[0] = 0;
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    mg_log_set_sink(vf_listen, NULL);
+    program = sa_program(r, &g, vs, fs);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    gl1_say(r, "  the log: %s", g_vf_line[0] ? g_vf_line : "(nothing said)");
+    gl1_check(r, program != 0, "the program with its vertex shader rewritten did not link");
+    gl1_check(r, strstr(g_vf_line, "its textureLod read as texel fetches") != NULL, "no line that the vertex shader was rewritten");
+    if (!program) goto done;
+    /* Levels of 16x16 to 1x1, each its own grey; LOD 2 asked: level 2's. */
+    g.GenTextures(1, &tex);
+    g.BindTexture(0x0DE1, tex);
+    for (l = 0; l < 5; l++) {
+        memset(level, (int)(40 * l + 20), sizeof(level));
+        g.TexImage2D(0x0DE1, (i32)l, 0x1908, 16 >> l, 16 >> l, 0, 0x1908, 0x1401, level);
+    }
+    g.TexParameteri(0x0DE1, 0x2801, 0x2700);
+    g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, 4, 4);
+    g.UseProgram(program);
+    g.ActiveTexture(0x84C0);
+    g.BindTexture(0x0DE1, tex);
+    g.Uniform1i(g.GetUniformLocation(program, "t"), 0);
+    g.GenBuffers(1, &buffer);
+    sa_quad(&g, buffer, -1.0f, 1.0f);
+    g.ReadPixels(2, 2, 1, 1, 0x1908, 0x1401, px);
+    gl1_say(r, "  level 2 read through the rewritten vertex shader: %02x%02x%02x%02x", px[0], px[1], px[2], px[3]);
+    gl1_check(r, px[0] == 100 && px[1] == 100 && px[2] == 100 && g.GetError() == 0, "the rewritten vertex shader did not read level 2");
+done:
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (tex) g.DeleteTextures(1, &tex);
+    if (program) g.DeleteProgram(program);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+away:
+    mg_path_remove(flag, NULL);
+    mg_egl_dump_shaders_again();
+}
+
+/* ------------------------------------------------ OpenGL ES 3.2's names */
+
+/* The core's log while gl3_es32_names asks for 3.2's names: its first line of a name given as its extension's, kept. */
+static void es32_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if (!g_oom_line[0] && strstr(line, "egl: OpenGL ES 3.2's ")) mg_strlcpy(g_oom_line, line, sizeof(g_oom_line));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+/*
+ * OpenGL ES 3.2's functions under their own names in a context of OpenGL ES 3.0, through the functions an app's native code
+ * is given (mg_egl_resolve), as World of Tanks Blitz's loader asks for them: glDrawElementsBaseVertex,
+ * glDrawRangeElementsBaseVertex and glDrawElementsInstancedBaseVertex each draw a quad found by its base vertex (the
+ * indices 0-5 of the second four vertices) into a target of RGBA8 -- green where it lands, the clear's red where the
+ * draw was refused -- with no GL error; glGetGraphicsResetStatus says no reset and leaves no error. ANGLE refuses 3.2's
+ * own entry points in a context below 3.2 (mg_egl_as_angle_has_it gives the extensions'): the game's landscape went
+ * undrawn on the HP Elite x3.
+ */
+static void gl3_es32_names(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_base)(u32, i32, u32, const void *, i32);
+    typedef void (*fn_range_base)(u32, u32, u32, i32, u32, const void *, i32);
+    typedef void (*fn_instanced_base)(u32, i32, u32, const void *, i32, i32);
+    typedef u32 (*fn_status)(void);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(0.0, 1.0, 0.0, 1.0); }";
+    /* Four vertices away from the target, then the quad over it. */
+    static const float verts[16] = { 5, 5, 6, 5, 6, 6, 5, 6, -1, -1, 1, -1, 1, 1, -1, 1 };
+    static const u16 indices[6] = { 0, 1, 2, 0, 2, 3 };
+    static const char *const names[3] = { "glDrawElementsBaseVertex", "glDrawRangeElementsBaseVertex", "glDrawElementsInstancedBaseVertex" };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_base base;
+    fn_range_base range_base;
+    fn_instanced_base instanced_base;
+    fn_status status;
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, vb = 0, ib = 0, target = 0, fbo = 0, e, reset;
+    size_t i;
+    int k;
+    char what[300];
+    bool all;
+    snprintf(r->scene, sizeof(r->scene), "OpenGL ES 3.2's names");
+    if (level_9_3) {
+        gl1_say(r, "  (OpenGL ES 3.2's names in a context of 3.0: not at 9_3)");
+        return;
+    }
+    /* Asked for as an app asks, the log listened to: a line for each name given as its extension's. */
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    g_oom_line[0] = 0;
+    mg_log_set_sink(es32_listen, NULL);
+    base = (fn_base)mg_egl_resolve("glDrawElementsBaseVertex");
+    range_base = (fn_range_base)mg_egl_resolve("glDrawRangeElementsBaseVertex");
+    instanced_base = (fn_instanced_base)mg_egl_resolve("glDrawElementsInstancedBaseVertex");
+    status = (fn_status)mg_egl_resolve("glGetGraphicsResetStatus");
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    gl1_say(r, "  the log: %s", g_oom_line[0] ? g_oom_line : "(nothing said)");
+    gl1_check(r, strstr(g_oom_line, "egl: OpenGL ES 3.2's glDrawElementsBaseVertex is given as glDrawElementsBaseVertexEXT") != NULL,
+              "the log did not say that glDrawElementsBaseVertex was given as glDrawElementsBaseVertexEXT");
+    all = create && make_current && destroy_context && base && range_base && instanced_base && status;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing (the three base-vertex draws, glGetGraphicsResetStatus among them)");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program = sa_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the program did not link");
+    if (!program) goto done;
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 8, 8, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.GenBuffers(1, &vb);
+    g.BindBuffer(0x8892, vb);
+    g.BufferData(0x8892, (intptr_t)sizeof(verts), verts, 0x88E4);
+    g.VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+    g.EnableVertexAttribArray(0);
+    g.GenBuffers(1, &ib);
+    g.BindBuffer(0x8893, ib);
+    g.BufferData(0x8893, (intptr_t)sizeof(indices), indices, 0x88E4);
+    g.UseProgram(program);
+    while (g.GetError()) {}
+    for (k = 0; k < 3; k++) {
+        u8 px[4] = { 7, 7, 7, 7 };
+        g.Viewport(0, 0, 8, 8);
+        g.ClearColor(1, 0, 0, 1);
+        g.Clear(0x4000);
+        if (k == 0) base(0x0004, 6, 0x1403, NULL, 4);
+        else if (k == 1) range_base(0x0004, 0, 3, 6, 0x1403, NULL, 4);
+        else instanced_base(0x0004, 6, 0x1403, NULL, 1, 4);
+        e = g.GetError();
+        g.ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px);
+        gl1_say(r, "  %s in a context of OpenGL ES 3.0: glGetError 0x%x, the target %02x%02x%02x%02x", names[k], (unsigned)e, px[0], px[1], px[2], px[3]);
+        snprintf(what, sizeof(what), "%s was refused or drew nothing in a context of OpenGL ES 3.0 (glGetError 0x%x, read %02x%02x%02x)", names[k], (unsigned)e,
+                 px[0], px[1], px[2]);
+        gl1_check(r, e == 0 && px[0] < 8 && px[1] > 247, what);
+    }
+    reset = status();
+    e = g.GetError();
+    snprintf(what, sizeof(what), "glGetGraphicsResetStatus said 0x%x and left glGetError 0x%x in a context of OpenGL ES 3.0", (unsigned)reset, (unsigned)e);
+    gl1_check(r, reset == 0 && e == 0, what);
+    /* Why: ANGLE's own entry point under 3.2's name, called as it is, refuses the draw (GL_INVALID_OPERATION) and draws nothing. */
+    {
+        HMODULE gles = GetModuleHandleA("libGLESv2.dll");
+        fn_base own = gles ? (fn_base)(void *)GetProcAddress(gles, "glDrawElementsBaseVertex") : NULL;
+        u8 px[4] = { 7, 7, 7, 7 };
+        gl1_check(r, own != NULL, "ANGLE's libGLESv2.dll has no glDrawElementsBaseVertex of its own");
+        if (own) {
+            g.Viewport(0, 0, 8, 8);
+            g.ClearColor(1, 0, 0, 1);
+            g.Clear(0x4000);
+            own(0x0004, 6, 0x1403, NULL, 4);
+            e = g.GetError();
+            g.ReadPixels(4, 4, 1, 1, 0x1908, 0x1401, px);
+            gl1_say(r, "  ANGLE's own glDrawElementsBaseVertex in a context of OpenGL ES 3.0: glGetError 0x%x, the target %02x%02x%02x%02x (refused, as the "
+                    "game's draws were)", (unsigned)e, px[0], px[1], px[2], px[3]);
+            gl1_check(r, e == 0x0502 && px[0] > 247 && px[1] < 8, "ANGLE's own glDrawElementsBaseVertex was not refused in a context of 3.0: "
+                                                                  "the core's names for 3.2's functions may no longer be needed");
+        }
+    }
+done:
+    g.BindFramebuffer(0x8D40, 0);
+    g.BindBuffer(0x8892, 0);
+    g.BindBuffer(0x8893, 0);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (vb) g.DeleteBuffers(1, &vb);
+    if (ib) g.DeleteBuffers(1, &ib);
+    if (program) g.DeleteProgram(program);
+    while (g.GetError()) {}
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /*
  * Surface control's layers composed on the graphics processor (ndk/mg_ndk.c, mg_egl.c's mg_egl_ahb_compose), as Chrome's
  * page is shown: hardware buffers drawn into -- by the CPU (AHardwareBuffer_lock), and one as Chromium draws a buffer for
@@ -2482,6 +3235,26 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_check(&r, gl_version && (!strncmp(gl_version, "OpenGL ES 1.", 12) || !strncmp(gl_version, "OpenGL ES-CM 1.", 15)), "GL_VERSION is not OpenGL ES 1.x");
     if (level_9_3) gl1_check(&r, renderer && strstr(renderer, "level_9_3") != NULL, "ANGLE's renderer is not of feature level 9_3");
     else gl1_check(&r, renderer && strstr(renderer, "level_9") == NULL, "ANGLE's renderer is of feature level 9_x without the flag");
+    {
+        /*
+         * What an app's code is told of this PC's graphics processor (ndk/mg_gpuname.c), through the function it is given
+         * (the test's own call, of no guest library's, is told as an app's is): Android's name of it, where one is known, by
+         * its vendor; ANGLE's version as it is.
+         */
+        typedef const u8 *(*fn_string)(u32);
+        fn_string told = (fn_string)mg_egl_resolve("glGetString");
+        const char *host_vendor = (const char *)f.GetString(0x1F00);
+        const char *told_renderer = told ? (const char *)told(GL_RENDERER_) : NULL, *told_vendor = told ? (const char *)told(0x1F00) : NULL;
+        const char *told_version = told ? (const char *)told(GL_VERSION_) : NULL;
+        char want_renderer[128], want_vendor[64];
+        bool named = renderer && mg_gpu_android_name(renderer, host_vendor, want_renderer, sizeof(want_renderer), want_vendor, sizeof(want_vendor));
+        gl1_say(&r, "  an app is told of \"%s\" by \"%s\"%s", told_renderer ? told_renderer : "(nothing)", told_vendor ? told_vendor : "(nothing)",
+                named ? "" : " (no name of Android's is known for this one: ANGLE's own)");
+        gl1_check(&r, told_renderer && told_vendor && (named ? !strcmp(told_renderer, want_renderer) && !strcmp(told_vendor, want_vendor) && strncmp(told_renderer, "ANGLE", 5)
+                                                                  : !strcmp(told_renderer, renderer)),
+                  "an app is not told Android's name of the graphics processor");
+        gl1_check(&r, told_version && gl_version && !strcmp(told_version, gl_version), "an app is told another GL_VERSION than ANGLE's");
+    }
     gl1_scenes(&r);
     gl1_variants(&r);
     gl1_map_text(&r);
@@ -2490,6 +3263,10 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_compressed_image(&r, d, ctx, pb, level_9_3);
     gl1_images_kept(&r, d, ctx, pb, level_9_3);
     gl1_out_of_memory(&r, d, ctx, pb, level_9_3);
+    gl3_shadow_array(&r, d, ctx, pb, level_9_3);
+    gl3_es32_names(&r, d, ctx, pb, level_9_3);
+    gl3_trace_draws(&r, d, ctx, pb, level_9_3);
+    gl3_vtf_fetch(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,

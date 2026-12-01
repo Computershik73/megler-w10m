@@ -24,6 +24,9 @@
 #                      global-dynamic TLS -- the loader's paths libt_basic_arm.so takes on ARM, here on RELA (and x86's REL)
 #   libt_dep.so        needs libt_basic.so: its calls go through a PLT
 #   libt_jni.so        native methods of a class the Dalvik runtime's tests have in DEX
+#   libt_art.so        a protector's view of libart.so, as AppGuard (Ark ReCode's) has it: ART 9's entry points found in
+#                      the file maps names, art::DexFileLoader::OpenCommon hooked inline, enciphered DEX files deciphered
+#                      there (t_art.cpp, C++ with ART's signatures)
 #   libt_xposed.so     stands in for Aliucord's libaliuhook.so: XposedBridge's natives by their JNI names, a JNI_OnLoad
 #                      that fails (t_xposed.c); the runtime loads it without the one and answers the others itself
 #   libt_onload.so, libt_onload_dep.so
@@ -32,6 +35,11 @@
 #   libt_svc.so, libt_svc_diag.so, libt_svc_arm.so
 #                      armeabi-v7a: direct ARM EABI system calls (t_svc.c), Thumb and ARM; arm64-v8a: libt_svc.so and
 #                      libt_svc_diag.so, svc 0 led out to the core, and left traps by the flag trap-svc
+#   libt_x18.so, libt_x18_plain.so
+#                      arm64-v8a only: code that uses x18 as a register of its own (t_x18.c), in every form; the tests
+#                      load the first with x18 made virtual (arm64/mg_x18_arm64.c), the second without, as the reference
+#   libt_eglswap.so    DAVA's render loop on a SurfaceView's window (t_eglswap.c): its surface made current once on a
+#                      render thread that swaps on and on, as World of Tanks Blitz draws
 #   libt_aaudio.so     AAudio looked up by name
 #   libt_text.so       code and read-only data of many pages, shared by its copies in two scopes and filled as they are
 #                      touched (t_text.c): 96 functions a page each, 128 KB of read-only data, patched sites far into it
@@ -40,6 +48,7 @@
 #                      own system calls (int 0x80) are not led out to the core, only the reservations are tried
 #   libt_sealed.so     x86_64 and x86 only: code it unpacks as it runs, two pages of its .text enciphered in the file and
 #                      deciphered in place, as a protection's loader does (t_sealed.c)
+#   system/libc.so     the system's libc.so (tools/build-libc.sh), which the tests load as the Android root's
 #   libt_sqlite.so     SQLite as an app carries it (Signal's SQLCipher, Telegram's): the amalgamation of build/sqlite with
 #                      its own unix VFS over the layer's file calls, and a driver of it (t_sqlite.c). The one library
 #                      here the NDK builds, against bionic's own headers as an app's is: where there is no NDK it is not
@@ -124,6 +133,8 @@ fi
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_jni.so -o "$(w "$OUT/libt_jni.so")" "$(w "$SRC/t_jni.c")" "${SYS[@]}"
 # And one that stands in for Aliucord's libaliuhook.so: loaded without its JNI_OnLoad, its natives the runtime's own.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_xposed.so -o "$(w "$OUT/libt_xposed.so")" "$(w "$SRC/t_xposed.c")" "${SYS[@]}"
+# And a protector's hooks on libart.so (t_art.cpp): C++ with ART's signatures, freestanding, no C++ library.
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -std=c++17 -fno-exceptions -fno-rtti -ffreestanding -Wl,--hash-style=both   -Wl,-soname,libt_art.so -o "$(w "$OUT/libt_art.so")" "$(w "$SRC/t_art.cpp")" "${SYS[@]}"
 # And a pair like Microsoft OneDrive's libcore.so and libQt.so: the one Java loads has no JNI_OnLoad, the one it needs has.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -DDEP -Wl,-soname,libt_onload_dep.so -o "$(w "$OUT/libt_onload_dep.so")" "$(w "$SRC/t_onload.c")" "${SYS[@]}"
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_onload.so -o "$(w "$OUT/libt_onload.so")" "$(w "$SRC/t_onload.c")" "-L$(w "$OUT")" -lt_onload_dep "${SYS[@]}"
@@ -136,7 +147,21 @@ elif [ "$ABI" = arm64-v8a ]; then
   # ARM64's svc 0 led out to the core through pieces of island (arm64/mg_patch_arm64.c), and the flag trap-svc's traps.
   "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both   -Wl,-soname,libt_svc.so -o "$(w "$OUT/libt_svc.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
   "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both   -Wl,-soname,libt_svc_diag.so -o "$(w "$OUT/libt_svc_diag.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
+  # Code that uses x18 as a register (arm64/mg_x18_arm64.c, the virtual x18): one copy loaded with it made, one without.
+  for name in t_x18 t_x18_plain; do
+    "$CLANG" "${COMMON[@]}" -Wl,--hash-style=both -Wl,-soname,lib$name.so -o "$(w "$OUT/lib$name.so")" "$(w "$SRC/t_x18.c")" "${SYS[@]}"
+  done
 fi
+# What a library's glGetString is told of the graphics processor (core/src/ndk/mg_gpuname.c): one source twice, an app's
+# library and one named as the WebView's Chromium is, which is told the host's name of it.
+for name in t_gpuname webviewchromium_t; do
+  "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,lib$name.so -o "$(w "$OUT/lib$name.so")" "$(w "$SRC/t_gpuname.c")" \
+    "${SYS[@]}" -lGLESv2
+done
+# DAVA's render loop on a SurfaceView's window (World of Tanks Blitz): its surface made current once on a render thread
+# that swaps on and on, a loader thread's shared context beside it (t_eglswap.c; core/tests/mg_gl_tests.c, test_dava_window).
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_eglswap.so -o "$(w "$OUT/libt_eglswap.so")" "$(w "$SRC/t_eglswap.c")" \
+  "${SYS[@]}" -lEGL -lGLESv2
 # AAudio looked up by name, as an app that decodes its own sound does (core/src/ndk/mg_aaudio.c).
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_aaudio.so -o "$(w "$OUT/libt_aaudio.so")" "$(w "$SRC/t_aaudio.c")" "${SYS[@]}"
 # One of Go's, by its build ID note: a goroutine's stack in its heap given back by number (bionic/mg_libc_mem.c, madvise),
@@ -171,6 +196,27 @@ done
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_weakroot.so -o "$(w "$OUT/libt_weakroot.so")" \
   "$(w "$SRC/t_weak.c")" "-L$(w "$OUT")" -lt_weaksib -lt_weakuse "${SYS[@]}"
 
+# The system's libc.so (tools/build-libc.sh), in system/ beside the libraries: the tests load it as the Android root's,
+# and every guest library's imports of the C library are bound to it as an app's are (ld/mg_ld.c, "the system's libc.so").
+mkdir -p "$OUT/system"
+if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
+  cmp -s "$LIBC" "$OUT/system/libc.so" || cp "$LIBC" "$OUT/system/libc.so"
+  # (And the linker beside it, mapped as /system/bin/linker with it: ld/mg_ld.c, "the system's libc.so".)
+  LINKER="$(dirname "$LIBC")/linker"
+  [ -f "$LINKER" ] && { cmp -s "$LINKER" "$OUT/system/linker" || cp "$LINKER" "$OUT/system/linker"; }
+  # (And libart.so, the runtime's, mapped as /system/lib/libart.so with them: its JNI tables, ART's entry points.)
+  ART="$(dirname "$LIBC")/libart.so"
+  [ -f "$ART" ] && { cmp -s "$ART" "$OUT/system/libart.so" || cp "$ART" "$OUT/system/libart.so"; }
+else
+  echo "(no libc.so of the system's own for $ABI: tools/build-libc.sh could not build it -- the tests bind the C library to the core)" >&2
+  rm -f "$OUT/system/libc.so"
+fi
+# What an app finds of that libc.so (t_libc.c), linked against it where it was built, so that its imports carry Android's
+# versions (LIBC, LIBC_N, LIBC_O, LIBC_P) as an NDK build's do.
+LIBC_DIR="$OUT/system"
+[ -f "$LIBC_DIR/libc.so" ] || LIBC_DIR="$STUBS"
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_libc.so -o "$(w "$OUT/libt_libc.so")" \
+  "$(w "$SRC/t_libc.c")" "-L$(w "$LIBC_DIR")" "${SYS[@]}"
 # SQLite itself with its unix VFS (os_unix.c: pread and pwrite, fsync, ftruncate, fcntl's locks, the mapped -shm file of
 # a write-ahead log), and what drives it in the tests (t_sqlite.c). The NDK's clang and sysroot build it, as they build
 # an app's; made again only when it is older than what it is made of -- the amalgamation takes the longest of all here.

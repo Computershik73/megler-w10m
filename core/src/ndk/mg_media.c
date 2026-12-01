@@ -606,15 +606,22 @@ static void frame_notice(void *arg)
         mg_jni_unref(mg_jni_proxy_call(s->listener, SURFACE_TEXTURE "$OnFrameAvailableListener", "onFrameAvailable", "(L" SURFACE_TEXTURE ";)V", &s->object, 1));
 }
 
-/* A decoded frame for a surface: kept until the app's drawing thread takes it (updateTexImage), and the app told. */
-static void surface_push(surface_tex *s, const u8 *rgba, int w, int h, i64 time_us)
+/*
+ * A decoded frame for a surface: kept until the app's drawing thread takes it (updateTexImage), and the app told. False
+ * where there was no memory for it even with a reserve of addresses given (mg_try_alloc): the frame is not there.
+ */
+static bool surface_push(surface_tex *s, const u8 *rgba, int w, int h, i64 time_us)
 {
     mg_lock_acquire(&s->lock);
     if (s->w != w || s->h != h || !s->pending) {
         free(s->pending);
-        s->pending = (u8 *)mg_alloc((size_t)w * (size_t)h * 4);
-        s->w = w;
-        s->h = h;
+        s->pending = (u8 *)mg_try_alloc((size_t)w * (size_t)h * 4);
+        s->w = s->pending ? w : 0;
+        s->h = s->pending ? h : 0;
+        if (!s->pending) {
+            mg_lock_release(&s->lock);
+            return false;
+        }
     }
     memcpy(s->pending, rgba, (size_t)w * (size_t)h * 4);
     s->pending_us = time_us;
@@ -623,6 +630,7 @@ static void surface_push(surface_tex *s, const u8 *rgba, int w, int h, i64 time_
     /* (One notice on its way is enough: the app takes whatever frame is newest when it looks.) */
     if (s->listener && mg_atomic_add(&s->notices, 1) <= 2) mg_jni_loop_call(s->handler, frame_notice, s);
     else mg_atomic_add(&s->notices, -1);
+    return true;
 }
 
 static surface_tex *st_of(const mg_jobj *o) { return o && o->native ? (surface_tex *)o->native : NULL; }
@@ -789,6 +797,8 @@ typedef struct g_codec {
     u32 pending;                       /* samples queued and not yet decoded */
     u32 decoded;                       /* how many have been, for the log */
     bool input_ended, output_ended, format_said, started;
+    /* No memory for a picture (codec_failed): every call that dequeues says AMEDIA_ERROR_UNKNOWN, as Android's codec in its error state. */
+    bool failed;
     out_slot out[OUT_SLOTS];
     u8 input[64];
     g_format *format;
@@ -865,6 +875,8 @@ static int g_AMediaCodec_stop(g_codec *c)
     if (!c) return AMEDIA_ERROR_INVALID_OBJECT;
     codec_reset(c);
     c->started = false;
+    /* (A codec stopped after its error is configured and started anew, as Android's after stop().) */
+    c->failed = false;
     return AMEDIA_OK;
 }
 
@@ -894,6 +906,7 @@ static gssize g_AMediaCodec_dequeueInputBuffer(g_codec *c, i64 timeout_us)
     i32 seen;
     bool full;
     if (!c || !c->started) return INFO_TRY_AGAIN_LATER;
+    if (c->failed) return AMEDIA_ERROR_UNKNOWN;
     limit = c->video ? VIDEO_AHEAD : AUDIO_AHEAD;
     mg_lock_acquire(&c->lock);
     seen = c->room;
@@ -960,6 +973,23 @@ static g_format *output_format(g_codec *c)
 
 static g_format *g_AMediaCodec_getOutputFormat(g_codec *c) { return c ? output_format(c) : NULL; }
 
+/*
+ * No memory for a picture -- a 1920x1080 one is 8 MB, which a 32-bit process short of addresses may not find even with a
+ * reserve of them given (mg_try_alloc): the codec fails as Android's does when it cannot go on, its dequeues answering
+ * AMEDIA_ERROR_UNKNOWN from now on, and the app (Unity's VideoPlayer) stops the film. The core's own allocation ended
+ * the process there before: South Park: Phone Destroyer on 0.1.0.844, a film of 1920x1080 starting with 191 MB of
+ * addresses free in stretches of 16 MB at most. Called with c->lock held.
+ */
+static void codec_failed(g_codec *c, u32 bytes, const char *what)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    c->failed = true;
+    mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+    mg_warn("media: codec: no memory for %s (%u KB) even with a reserve of addresses (%u MB free, the largest stretch %u MB): the codec "
+            "fails, as Android's does that cannot go on (AMEDIA_ERROR_UNKNOWN), after %u samples", what, (unsigned)(bytes >> 10),
+            (unsigned)free_mb, (unsigned)largest, (unsigned)c->decoded);
+}
+
 static gssize g_AMediaCodec_dequeueOutputBuffer(g_codec *c, g_buffer_info *info, i64 timeout_us)
 {
     const megler_media_host *h = host();
@@ -969,6 +999,10 @@ static gssize g_AMediaCodec_dequeueOutputBuffer(g_codec *c, g_buffer_info *info,
     if (!c || !info) return AMEDIA_ERROR_INVALID_PARAMETER;
     memset(info, 0, sizeof(*info));
     mg_lock_acquire(&c->lock);
+    if (c->failed) {
+        mg_lock_release(&c->lock);
+        return AMEDIA_ERROR_UNKNOWN;
+    }
     seen = c->wake;
     if (!c->pending && !c->input_ended && timeout_us != 0) {
         /* Nothing to decode yet: wait for input, as long as asked (and never for good: the caller polls). */
@@ -997,6 +1031,21 @@ static gssize g_AMediaCodec_dequeueOutputBuffer(g_codec *c, g_buffer_info *info,
         mg_lock_release(&c->lock);
         return INFO_TRY_AGAIN_LATER;           /* the app holds every buffer */
     }
+    /* (The buffer for what comes out first, before a sample is taken: none, and the codec fails, codec_failed.) */
+    if (c->pending) {
+        const megler_media_info *in = &c->media->info;
+        const u32 need = c->video ? (u32)in->width * (u32)in->height * 4 : (u32)AUDIO_BLOCK * (u32)in->channels * 2;
+        if (slot->capacity < need) {
+            free(slot->data);
+            slot->data = (u8 *)mg_try_alloc(need);
+            slot->capacity = slot->data ? need : 0;
+            if (!slot->data) {
+                codec_failed(c, need, c->video ? "a picture" : "a block of sound");
+                mg_lock_release(&c->lock);
+                return AMEDIA_ERROR_UNKNOWN;
+            }
+        }
+    }
     if (!c->pending) {
         /* The input has ended and everything queued has been decoded. */
         c->output_ended = true;
@@ -1015,11 +1064,6 @@ static gssize g_AMediaCodec_dequeueOutputBuffer(g_codec *c, g_buffer_info *info,
         const megler_media_info *in = &c->media->info;
         u32 need = c->video ? (u32)in->width * (u32)in->height * 4 : (u32)AUDIO_BLOCK * (u32)in->channels * 2;
         i64 time_us = 0;
-        if (slot->capacity < need) {
-            free(slot->data);
-            slot->data = (u8 *)mg_alloc(need);
-            slot->capacity = need;
-        }
         mg_lock_acquire(&c->media->lock);
         if (c->video) got = h && h->read_video ? h->read_video(h->user, c->media->handle, slot->data, &time_us) : -1;
         else got = h && h->read_audio ? h->read_audio(h->user, c->media->handle, (int16_t *)slot->data, AUDIO_BLOCK, &time_us) : -1;
@@ -1058,7 +1102,14 @@ static int g_AMediaCodec_releaseOutputBuffer(g_codec *c, size_t index, u8 render
     out_slot *slot;
     if (!c || index >= OUT_SLOTS) return AMEDIA_ERROR_INVALID_PARAMETER;
     slot = &c->out[index];
-    if (slot->held && render && c->video && c->surface && slot->size && c->media) surface_push(c->surface, slot->data, c->media->info.width, c->media->info.height, slot->time_us);
+    if (slot->held && render && c->video && c->surface && slot->size && c->media &&
+        !surface_push(c->surface, slot->data, c->media->info.width, c->media->info.height, slot->time_us)) {
+        slot->held = false;
+        mg_lock_acquire(&c->lock);
+        if (!c->failed) codec_failed(c, (u32)c->media->info.width * (u32)c->media->info.height * 4, "a picture for its SurfaceTexture");
+        mg_lock_release(&c->lock);
+        return AMEDIA_ERROR_UNKNOWN;
+    }
     slot->held = false;
     return AMEDIA_OK;
 }

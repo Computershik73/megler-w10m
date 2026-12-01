@@ -184,6 +184,9 @@ public:
     /// The APKs a PC put in Pictures\Megler\apks taken into the library now, on a
     /// thread of their own, as at each start (takeUsbApks): the library rescanned.
     void takeUsbApksNow();
+    /// The APK `id`, waiting to be read, read next: a job that waits for it (Update All's, after a new build has every
+    /// APK read again) is not kept waiting behind the whole library.
+    void readNext(const std::string& id);
 
 private:
     void queue(const std::string& id);

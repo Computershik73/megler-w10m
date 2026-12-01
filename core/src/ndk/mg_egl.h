@@ -83,6 +83,11 @@ void mg_egl_choose(const char *gles);
 bool mg_egl_gpu_is_adreno(const char *name, u32 vendor);
 /* Whether the process's OpenGL ES is Mesa's freedreno rather than ANGLE: a NativeActivity's frames are read back, not shared. */
 bool mg_egl_is_mesa(void);
+/*
+ * Mesa's shader cache in `dir` (the data folder's mesa-cache) kept under `limit` bytes: its files, and its folders' one
+ * level down, all removed where they add up to more. LV's kind of cache (Mesa patch 0037) never evicts an entry.
+ */
+void mg_egl_mesa_cache_bound(const char *dir, u64 limit);
 /* megler_gles: "mesa" or "angle", which the process draws with; NULL before EGL is first used. */
 const char *mg_egl_gles(void);
 
@@ -119,6 +124,27 @@ void *mg_egl_display_for_library(const char *name);
 void *mg_egl_webview_display(void);
 void mg_egl_webview_own_display(bool on);
 
+/*
+ * A lost device under the app's OpenGL ES (mg_egl.c, "a lost device"): Mesa's freedreno has one D3DKMT device a process, and
+ * once the kernel has reset it (the GPU hung, a fault) every submit into it is refused and keeps what it used for good.
+ *   mg_egl_mesa_said    a line Mesa wrote on its standard error (mg_host_stderr_watch): the D3DKMT core's "device lost"
+ *                       line, a submit it says the kernel refused with the device gone, or Mesa's own refused submits, told
+ *                       here as they come; the device is found lost by them, said once in the log, and the app is ended a
+ *                       while later (mg_egl_lost_grace_ns) unless it has ended itself.
+ *   mg_egl_lost         the status that told of it (an NTSTATUS, or 1), 0 while nothing is lost.
+ *   mg_egl_lost_take_current  the calling thread's context let go of for it: its calls go nowhere from then on, so nothing
+ *                       more is submitted. False where it had none.
+ *   mg_egl_lost_refused a call of the app's refused for it (`what`, for the log): counted, said now and then.
+ * mg_egl_set_provider forgets a loss (the tests).
+ */
+void mg_egl_mesa_said(const char *line);
+/* What Mesa's core calls for a reserve of addresses when an allocation of its found no room (mg_egl.c; fd_kmt.c). */
+int mg_egl_mesa_reserve_for(unsigned long long bytes);
+u32 mg_egl_lost(void);
+bool mg_egl_lost_take_current(void);
+void mg_egl_lost_refused(const char *what);
+extern u64 mg_egl_lost_grace_ns;
+
 /* What ANGLE gives on this device -- display, Direct3D feature level, GL version and limits -- a line at a time. */
 /* Why ANGLE's Direct3D device is gone (an HRESULT), or 0 while it is there or there is none. */
 u32 mg_egl_device_removed(void);
@@ -128,6 +154,20 @@ bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb);
    renderbuffers, of every share group of the app's contexts, in MB; false where ANGLE cannot say or there is no context. */
 bool mg_egl_objects_memory(u32 *mb);
 void mg_egl_probe(void (*line)(const char *fmt, ...));
+/* The name a call of OpenGL ES 3.2's `name` goes to ANGLE under: its extension's (glDrawElementsBaseVertexEXT), which ANGLE
+ * takes in a context of 3.0 or 3.1, where it refuses 3.2's own; `name` itself otherwise, and on Mesa. */
+const char *mg_egl_as_angle_has_it(const char *name);
+/* The flags dump-shaders, trace-draws and trace-textures (its lines of sampler and texture parameters) read again at the next
+ * function resolved that they wrap (the tests, which set them and take them away). */
+void mg_egl_dump_shaders_again(void);
+/* A vertex shader's textureLod calls as nearest texel fetches (the flag vtf-fetch); NULL where there is none. The caller frees. */
+char *mg_egl_vtf_fetch(const char *src);
+/*
+ * With an OpenGL ES 3 context current: 16-bit textures (RGBA4444, RGB565, RGBA5551) and a shadow map's depth array
+ * (sampler2DArrayShadow) drawn and read back, a line for each to `say`, "right" or "WRONG"; the number wrong, -1 where
+ * nothing could be drawn. The probe runs it (gles-sample-*, gles-shadow-array-*).
+ */
+int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
 
 /*
  * A picture for an "external" texture of the app's (a SurfaceTexture's): on
@@ -196,18 +236,31 @@ void mg_gltex_report(char *out, size_t size);
 void mg_gltex_recent(char *out, size_t size);
 /* What the app's textures held now come to as ANGLE keeps them (the levels made, less the textures deleted). */
 u64 mg_gltex_held_bytes(void);
-/* Where mg_gltex.c finds the OpenGL functions it calls for itself (ANGLE's own, by name). */
+/* Where mg_gltex.c finds the OpenGL functions it calls for itself (ANGLE's own, by name); whether it has found them (none yet, or reset since). */
 void mg_gltex_set_host(void *(*resolve)(const char *name));
+bool mg_gltex_hosted(void);
+/* Another OpenGL from now on (mg_egl_set_provider): its functions found at the next name resolved, what it has asked again. */
+void mg_gltex_forget_host(void);
 /* RGBA8 pixels (rows `stride` bytes apart) to DXT5 blocks; a width or height that is not a multiple of four is padded with its edge. */
 /* For the tests: the process taken to be short of addresses (1) or not (0) whatever the host says; -1, as the host says. */
 void mg_gltex_short_of_addresses(int forced);
+/* The flag trace-textures read again at the next texture made (the tests, which set it and take it away). */
+void mg_gltex_trace_flag_again(void);
 size_t mg_gltex_dxt5_size(u32 w, u32 h);
+/* One slice of ASTC (internal 0x93B0-0x93DD) or ETC1 (0x8D64) packed as DXT5, or BC1, a strip at a time (no RGBA8 of the
+ * whole level); *opaque whether every pixel was. False where there was no memory for a strip. */
+bool mg_gltex_dec_packed(u32 internal, const u8 *in, u32 w, u32 h, u8 *out, bool bc1, bool *opaque);
 void mg_gltex_dxt5(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out);
 /* An RGBA8 ETC2 EAC block (sixteen bytes) decoded into sixteen pixels, rows of four, top first; and `blocks` of them packed again as as many DXT5 blocks. */
 void mg_gltex_etc2_eac_decode(const u8 block[16], u8 px[16][4]);
 void mg_gltex_etc2_eac_to_dxt5(const u8 *in, size_t blocks, u8 *out);
 /* RGBA8 pixels to BC1 blocks (opaque, four colours), as mg_gltex_dxt5 does DXT5. */
 void mg_gltex_bc1(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out);
+/*
+ * For the tests: a slice of ASTC or ETC1 blocks decoded and packed as BC1 or DXT5 a band of rows at a time, as every upload
+ * that goes to ANGLE block-compressed is (mg_gltex_dec_packed); false where there was no room for a band.
+ */
+bool mg_gltex_banded_test(u32 internal, bool bc1, const u8 *in, u32 w, u32 h, u8 *out);
 /* One block of an ETC format (ETC1, ETC2 RGB8, its punch-through kind, RGBA8 EAC, and their sRGB twins) decoded; false for another format. */
 bool mg_gltex_etc_decode(u32 format, const u8 *block, u8 px[16][4]);
 /*
@@ -218,6 +271,30 @@ size_t mg_gltex_etc_halved_size(u32 format, u32 w, u32 h);
 size_t mg_gltex_etc_halve(u32 format, const u8 *in, u32 w, u32 h, u8 *out);
 /* Back to nothing known (tests): the functions it calls, the formats this OpenGL has, what was counted, the textures held, this thread's bindings. */
 void mg_gltex_reset(void);
+/*
+ * The extensions an app is told: `host`'s, and GL_KHR_texture_compression_astc_ldr where ASTC is decoded here (mg_gltex.c:
+ * this OpenGL has none, and the flag no-astc is not set). A string kept for good; `host` itself where nothing is added.
+ */
+const u8 *mg_gltex_extensions(const u8 *host);
+
+/*
+ * mg_astc.c: ASTC's LDR profile. One block (sixteen bytes) of a bw x bh footprint decoded into RGBA8, rows of bw pixels, top
+ * first (`srgb` for the sRGB formats' endpoints); false where it is an error block of the profile, decoded as magenta.
+ */
+bool mg_astc_block(const u8 block[16], u32 bw, u32 bh, bool srgb, u8 *rgba);
+/* The footprint of an ASTC format (GL_COMPRESSED_RGBA_ASTC_4x4_KHR to 12x12, 0x93B0 to 0x93BD, and their sRGB twins, 0x93D0 to 0x93DD); false for another. */
+bool mg_astc_footprint(u32 internal, u32 *bw, u32 *bh);
+/* The bytes of a w x h level of an ASTC format (0 for another format). */
+size_t mg_astc_size(u32 internal, u32 w, u32 h);
+/* A w x h level of an ASTC format decoded into RGBA8 rows `stride` bytes apart; false where any of its blocks was an error block. */
+bool mg_astc_image(u32 internal, const u8 *data, u32 w, u32 h, u8 *rgba, size_t stride);
+/*
+ * For the tests: five trits from the eight bits of a group of an integer sequence, three quints from seven; and a value of
+ * a range of `levels` unquantized as a weight (0 to 64) or a colour (0 to 255), 0xFFFFFFFF for a range ASTC has not.
+ */
+void mg_astc_unpack_trits(u32 t, u32 out[5]);
+void mg_astc_unpack_quints(u32 q, u32 out[3]);
+u32 mg_astc_unquant(bool weight, u32 levels, u32 v);
 
 #ifdef __cplusplus
 }

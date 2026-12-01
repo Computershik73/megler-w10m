@@ -568,7 +568,18 @@ static inline void native_time(mg_dvm_thread *t, mg_dvm_native_info *m, u64 star
     m->meter_avg = m->meter_calls <= 1 ? (u32)d : (u32)(((u64)m->meter_avg * 7 + d) / 8);
 }
 
+static bool invoke_native_call(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, const mg_dvm_reg *argv, const mg_jvalue *cparams, mg_jvalue *result);
+
+/* (The call's own work is JNI's and the method's the native's, for the processor's profile: put back as it returns.) */
 static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, const mg_dvm_reg *argv, const mg_jvalue *cparams, mg_jvalue *result)
+{
+    const u8 was = mg_dvm_doing(t, DVM_DOING_JNI);
+    const bool ok = invoke_native_call(t, m, self, argv, cparams, result);
+    mg_dvm_doing(t, was);
+    return ok;
+}
+
+static bool invoke_native_call(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, const mg_dvm_reg *argv, const mg_jvalue *cparams, mg_jvalue *result)
 {
     mg_dvm_frame *f;
     mg_dvm_native_info *nat = m->nat;
@@ -640,7 +651,8 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     t->native_target = target;
     t->native_params = params;
     t->native_shorty = m->shorty;
-    u32 outer_locals = t->jni_local_at;
+    u32 outer_locals = t->jni_local_at, outer_held = t->jni_held_at;
+    t->doing = DVM_DOING_NATIVE;
     if (nat->native) {
         mg_jcall c;
         memset(&c, 0, sizeof(c));
@@ -694,6 +706,7 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
     } else {
         mg_dvm_throw("java/lang/UnsatisfiedLinkError", "%s.%s%s is in a library, and the way to it is gone", m->cls->name, m->name, m->sig);
     }
+    t->doing = DVM_DOING_JNI;
     t->native_target = outer_target;
     t->native_params = outer_params;
     t->native_shorty = outer_shorty;
@@ -704,6 +717,8 @@ static bool invoke_native(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self, con
             while (t->jni_local_at != outer_locals) t->jni_locals[--t->jni_local_at & 15] = NULL;
         t->jni_local_at = outer_locals;
     }
+    /* (And what the compaction kept where it was for the method's sake: mg_dvm_thread.jni_held.) */
+    t->jni_held_at = outer_held;
     --t->native_depth;
     if (timed) native_time(t, nat, call_started);
     else if (outermost) t->native_ticks += nat->meter_avg;
@@ -1356,7 +1371,8 @@ static bool find_handler(mg_dvm_thread *t, mg_dvm_method *m, u32 pc, mg_jobj *e,
     tries = (const u8 *)(m->insns + m->ninsns);
     if (m->ninsns & 1) tries += 2;                               /* padding to four bytes */
     handlers = tries + 8 * (size_t)m->ntries;
-    end = m->cls->dex->b + m->cls->dex->size;
+    /* (The code item's own end where it is a copy, from a file viewed without its code: mg_dvm_dex.c.) */
+    end = mg_dvm_code_end(m);
     if (handlers >= end) return false;
     for (i = 0; i < m->ntries && !found; i++) {
         const u8 *ti = tries + 8 * i, *h;
@@ -1625,7 +1641,10 @@ enum { DVM_THREW, DVM_RETURNED, DVM_SWITCH };
 #define JIT_BACK(at)                                                                 \
     {                                                                                \
         u32 next_;                                                                   \
-        int ran_ = mg_dvm_jit_back(t, f, m, regs, (at), &next_, &result);            \
+        int ran_;                                                                    \
+        /* (The loop's copy of arguments cleared before code that may run long: inv_five.) */ \
+        if (!(at) || m->jit) inv_five[0] = inv_five[1] = inv_five[2] = inv_five[3] = inv_five[4] = 0; \
+        ran_ = mg_dvm_jit_back(t, f, m, regs, (at), &next_, &result);                \
         if (ran_) {                                                                  \
             if (ran_ == 3) goto do_return;                                           \
             pc = next_;                                                              \
@@ -1657,10 +1676,13 @@ enum { DVM_THREW, DVM_RETURNED, DVM_SWITCH };
 /* Runs from frame `f` until the frame entered from C returns or throws, in whichever loop is wanted, crossing over when that changes. */
 static bool interpret(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
 {
+    /* (Bytecode interpreted from here, for the processor's profile; what the thread did before put back after.) */
+    const u8 was = mg_dvm_doing(t, DVM_DOING_INTERP);
     for (;;) {
         int r = g_dvm.slow ? mg_dvm_interpret_watched(t, f, ret) : mg_dvm_interpret(t, f, ret);
         if (r != DVM_SWITCH) {
             t->running = t->top ? t->top->m : NULL;
+            mg_dvm_doing(t, was);
             return r == DVM_RETURNED;
         }
         f = t->top;
@@ -1671,17 +1693,28 @@ static bool interpret(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
  * The invoke at `pc` of frame f, done for compiled code (mg_dvm_jit.c, docs/JIT.md "calls"): the method found as do_invoke
  * finds it, then done as do_invoke does it -- a hooked method's hook called, an intrinsic or a trivial body in place, a
  * native method called, bytecode run to its return in a loop of its own on the host's stack (where do_invoke would have
- * gone on in the same loop) -- with the result in *res, for the move-result after it. 0 done; 1 thrown (pending, f->pc the
- * invoke's); 2 the interpreter's to do, nothing having happened yet: instructions watched, the host's stack too low for
- * another loop (deep recursion through compiled code goes on interpreted, without one), new String, a kind compiled code
- * does not ask for.
+ * gone on in the same loop), new String's result put in the object's registers -- with the result in *res, for the
+ * move-result after it. 0 done; 1 thrown (pending, f->pc the invoke's); 2 the interpreter's to do, nothing having happened
+ * yet: instructions watched, the host's stack too low for another loop (deep recursion through compiled code goes on
+ * interpreted, without one), a kind compiled code does not ask for.
  */
+static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res);
+
+/* (The general way of a call is the runtime's work, for the processor's profile, until the callee runs: its own says so.) */
 int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
+{
+    const u8 was = mg_dvm_doing(t, DVM_DOING_CALL);
+    const int r = jit_invoke(t, f, pc, res);
+    mg_dvm_doing(t, was);
+    return r;
+}
+
+static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
 {
     mg_dvm_method *m = f->m, *ref, *target;
     mg_dvm_dex *dex = m->cls->dex;
     const u16 *insns = m->insns;
-    mg_dvm_reg *regs = f->regs, five[5];
+    mg_dvm_reg *regs = f->regs, five[5] = { 0, 0, 0, 0, 0 };
     const mg_dvm_reg *argv;
     u16 w = insns[pc];
     u32 op = w & 0xFF, idx = insns[pc + 1], count;
@@ -1763,7 +1796,26 @@ int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
         if (target->cls->state != DVM_CS_INITIALIZED && !mg_dvm_ensure_init(target->cls)) return 1;
         break;
     default:                                                     /* direct */
-        if (self->kind == MG_J_STRING && ref->cls == g_dvm.c_string && ref->name[0] == '<') return 2;
+        if (self->kind == MG_J_STRING && ref->cls == g_dvm.c_string && ref->name[0] == '<') {
+            /*
+             * new String(...), as the interpreter's invoke does it: the constructor's result replaces the object new-instance
+             * made in every register that holds it, and the compiled code goes on, reading the registers again. (It handed
+             * the frame back here, and a method with no loop after it, ResTable$StringPool.get's, ran interpreted to its end:
+             * perf-1129.)
+             */
+            mg_jvalue args[8];
+            mg_jobj *s;
+            u32 i;
+            if (ref->nparams > MG_COUNT(args)) {
+                mg_dvm_throw("java/lang/InternalError", "String%s", ref->sig);
+                return 1;
+            }
+            marshal(ref, argv, args);
+            if (!mg_dvm_string_init(ref->sig, args, &s)) return 1;
+            for (i = 0; i < m->regs; i++)
+                if (regs[i] == (mg_dvm_reg)self) regs[i] = (mg_dvm_reg)s;
+            return 0;
+        }
         break;
     }
     if (target->hooked) return mg_dvm_hook_call(t, target, self, argv, NULL, res) ? 0 : 1;
@@ -1802,11 +1854,12 @@ int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
     }
     if (g_call_trace) call_trace_enter(t, target, " (compiled)", argv, count);
     /*
-     * Its own compiled code from its start, when it has some there (its calls counted toward compiling it): a return there
-     * is the call's end, with no loop of the interpreter's. Not for a method with handlers, whose exceptions the
-     * interpreter's loop decides about; one without simply passes them to its caller, as the loop would.
+     * Its own compiled code from its start, when it has some there: a return there is the call's end, with no loop of the
+     * interpreter's. Not for a method with handlers, whose exceptions the interpreter's loop decides about; one without
+     * simply passes them to its caller, as the loop would. (Without code, the loop's start counts the call toward
+     * compiling it, and goes into what the caches have: mg_dvm_interp_loop.h.)
      */
-    if (!target->ntries) {
+    if (!target->ntries && (target->jit || target->jit_state == 4)) {
         u32 next;
         int ran;
         t->running = target;
@@ -1833,19 +1886,69 @@ int mg_dvm_jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
  * A call compiled code makes the quick way (mg_dvm_jit.c, fast_invoke; mg_dvm_internal.h): what mg_dvm_jit_invoke does for
  * a call into compiled code, less what the call site and the callee's publishing settled once for all -- the instruction
  * decoded and its method resolved (`m`, `desc`), the method's start entry looked up and whether a call of it needs anything
- * else (its code's `fast`: no handlers, not synchronized, no intrinsic). A call cost some 120 ns under qemu-arm, 25 turns of
+ * else (its code's `fast`: not synchronized, no intrinsic). A method with handlers too -- every synchronized method and
+ * block in a DEX file has one, its monitor given back in a catch-all: Hashtable.put, BufferedInputStream.read,
+ * MessageQueue.enqueue, Choreographer.doFrame (perf-1129) -- whose code, where it throws, hands the frame to the
+ * interpreter's loop to catch the exception there or pass it on. A call cost some 120 ns under qemu-arm, 25 turns of
  * an arithmetic loop, and Compose's code is mostly calls (Spotify's main thread, package 660). Whatever is not plain goes
  * the general way, nothing having happened: a null object (which throws there), a method not compiled at its start or of
  * another shape, a hooked one (mg_dvm_hook.c), instructions watched, the profile or the call trace on, too little left of
  * the host's stack or of the frame stack's segment.
  */
 volatile u64 g_dvm_calls_fast, g_dvm_calls_declined, g_dvm_calls_general;
+volatile u64 g_dvm_calls_declined_why[DVM_DECLINES];
 
-#define FAST_DECLINE                                                                 \
+#define FAST_DECLINE_(why)                                                           \
     {                                                                                \
         g_dvm_calls_declined++;                                                      \
+        g_dvm_calls_declined_why[why]++;                                             \
         return 3;                                                                    \
     }
+#define FAST_DECLINE FAST_DECLINE_(DVM_DECLINE_OTHER)
+
+/*
+ * A call compiled code makes of a native method or an intrinsic the call site names (static, private, or one nothing
+ * overrides: mg_dvm_jit.c, direct_kind): what mg_dvm_jit_invoke does for it, less the decoding of the instruction, the
+ * method's resolution and the kind's look-up, which the call site settled once for all -- the arguments taken from the
+ * registers `desc` packs, the intrinsic done or the native called. A quarter of the calls compiled code made on the users'
+ * phones went the general way (perf-1129), natives and intrinsics (String.equals and hashCode, System.arraycopy) among
+ * them. 0 done, the value in ctx->result; 1 thrown (pending); 3 not done, nothing having happened: the general way -- a
+ * null object (which throws there), a hooked method or a stub, an intrinsic that leaves the call to the method, the
+ * instructions watched, too little of the host's stack left. (The profile and the call trace see a native called this way
+ * as they see it called the general way: invoke_native tells them.)
+ */
+int mg_dvm_jit_direct(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
+{
+    mg_dvm_thread *t = ctx->t;
+    const mg_dvm_reg *regs = ctx->regs, *argv;
+    const bool range = (desc & DVM_FAST_RANGE) != 0;
+    const u32 count = range ? (desc >> 16) & 0xFFu : (desc >> 20) & 0xFu, kind = (desc >> 28) & 3u;
+    mg_dvm_reg five[5] = { 0, 0, 0, 0, 0 };
+    mg_jobj *self = NULL;
+    u32 k;
+    if (m->hooked || m->stub || g_dvm.slow || t->c_depth >= DVM_MAX_C_DEPTH - 8 || (t->c_stack_low && (mg_addr)&five < t->c_stack_low + 32u * 1024u))
+        FAST_DECLINE
+    if (range) {
+        argv = regs + (desc & 0xFFFFu);
+    } else {
+        for (k = 0; k < count && k < 5; k++) five[k] = regs[(desc >> (4 * k)) & 0xFu];
+        argv = five;
+    }
+    if (kind != DVM_FAST_STATIC) {
+        self = count ? (mg_jobj *)argv[0] : NULL;
+        if (!self) FAST_DECLINE_(DVM_DECLINE_NULL)
+    }
+    ctx->f->pc = pc;
+    ctx->result.j = 0;
+    if (m->intrinsic) {
+        if (!intrinsic(t, m->intrinsic, argv, &ctx->result)) FAST_DECLINE
+        g_dvm_calls_fast++;
+        return 0;
+    }
+    if (m->insns || !(m->flags & DVM_ACC_NATIVE)) FAST_DECLINE
+    g_dvm_calls_fast++;
+    return invoke_native(t, m, self, argv, NULL, &ctx->result) ? 0 : 1;
+}
 
 int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
 {
@@ -1862,19 +1965,27 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     int r;
     if (kind != DVM_FAST_STATIC) {
         mg_jobj *self = (mg_jobj *)regs[range ? (desc & 0xFFFFu) : (desc & 0xFu)];
-        if (!self) FAST_DECLINE
+        if (!self) FAST_DECLINE_(DVM_DECLINE_NULL)
         if (kind == DVM_FAST_VIRTUAL) {
             mg_dvm_class *rc = mg_dvm_class_of(self);
-            if ((u32)m->vidx >= (u32)rc->nvtab) FAST_DECLINE
+            if ((u32)m->vidx >= (u32)rc->nvtab) FAST_DECLINE_(DVM_DECLINE_LOOKUP)
             target = rc->vtab[m->vidx];
         } else if (kind == DVM_FAST_INTERFACE) {
             mg_dvm_class *rc = mg_dvm_class_of(self);
             target = rc->icache[(u32)(((mg_addr)m->name >> 3) ^ ((mg_addr)m->sig >> 5)) % DVM_ICACHE];
-            if (!target || target->name != m->name || target->sig != m->sig) FAST_DECLINE
+            if (!target || target->name != m->name || target->sig != m->sig) FAST_DECLINE_(DVM_DECLINE_LOOKUP)
         }
     }
     c = target->jit;
-    if (!c || !c->fast || target->stub || target->hooked || target->shape != SHAPE_REGULAR || count != target->ins) FAST_DECLINE
+    if (!c || !c->fast) {
+        /*
+         * A native method or an intrinsic the object's class has for the call (Throwable.fillInStackTrace on the built-in
+         * java.lang, every exception made): the direct way, as for one the call site names (mg_dvm_jit_direct).
+         */
+        if (target->intrinsic || (!target->insns && (target->flags & DVM_ACC_NATIVE))) return mg_dvm_jit_direct(ctx, target, desc, pc);
+        FAST_DECLINE_(DVM_DECLINE_NO_CODE)
+    }
+    if (target->stub || target->hooked || target->shape != SHAPE_REGULAR || count != target->ins) FAST_DECLINE
     if (g_dvm.slow || g_dvm.profiling || g_call_trace || t->c_depth >= DVM_MAX_C_DEPTH - 8) FAST_DECLINE
     words = target->regs;
     if ((t->c_stack_low && (mg_addr)&callee < t->c_stack_low + 32u * 1024u) || words + FRAME_WORDS > (size_t)(t->stack_end - t->sp)) FAST_DECLINE
@@ -1899,19 +2010,33 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     t->sp += FRAME_WORDS + words;
     t->top = nf;
     t->depth++;
-    t->c_depth++;
+    /*
+     * (Not counted in c_depth, the bound of calls from C into the interpreter, which mg_dvm_invoke holds at 200 -- a quick
+     * call is a few dozen bytes of the host's stack, which the check above bounds. Counted, three a level of Meta's
+     * FlexLayout -- JNI's call into Java, then two quick calls -- once its methods were compiled: the natives app's 150 levels of
+     * native code and Java ended in StackOverflowError at about 70 with every method compiled. Its interpreter's loop is
+     * counted, below.)
+     */
     t->running = target;
     callee.regs = nf->regs;
     callee.slow = ctx->slow;
     callee.pc = 0;
+    callee.result.j = 0;
     callee.t = t;
     callee.f = nf;
-    callee.unused = 0;
+    callee.table = c->table;
+    if (c->unbound && ++c->entered >= c->rebind_at) mg_dvm_jit_rebind(c);
     r = c->run(&callee, c->fast);
-    if (r == 0) {
-        /* Handed back inside it: the interpreter goes on with it to its return (an entry frame, which it pops then). */
+    if (r == 0 || (r == 1 && target->ntries)) {
+        /*
+         * Handed back inside it: the interpreter goes on with it to its return (an entry frame, which it pops then). Or it
+         * threw where it has handlers: the interpreter's loop catches it there, from the pc it threw at (t->throw_at), or
+         * passes it on out of the frame.
+         */
         bool ok;
         nf->pc = callee.pc;
+        if (r == 1) t->throw_at = nf;
+        t->c_depth++;
         ok = interpret(t, nf, &ctx->result);
         t->c_depth--;
         t->running = f->m;
@@ -1919,7 +2044,6 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
     }
     if (r == 2) ctx->result = callee.result;
     pop_frame(t);
-    t->c_depth--;
     t->running = f->m;
     return r == 2 ? 0 : 1;
 }

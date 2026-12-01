@@ -15,6 +15,7 @@ void mg_time_init(void);
 void mg_misc_init(void);
 void mg_env_init(void);
 bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+bool mg_mmap_wx_page(mg_addr address);
 bool mg_mmap_app_trap(mg_addr pc);
 #if MG_HOST_ARM32
 bool mg_probe_fix_fault(mg_fault *f);
@@ -384,8 +385,13 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * 0 here, so it faults at the slot's offset. Rewritten where it is, and the thread runs it again.
      */
     if (f->kind == MG_FAULT_ACCESS && f->regs && !f->exec && pc >= 0x10000 && f->address < 0x10000 &&
-        (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && can_read((const void *)pc, 1) && mg_patch_tp_fault(pc, f->address))
-        return true;
+        (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && can_read((const void *)pc, 1)) {
+        mg_addr go = mg_patch_tp_fault(pc, f->address, f->regs);
+        if (go) {
+            if (go != pc) mg_fault_resume_at(f, go);
+            return true;
+        }
+    }
 #endif
 #if MG_ARCH_ARM64 && MG_HOST_WINDOWS
     if (f->regs && pc && mg_ld_is_guest_code(pc)) stack_room_said(f, pc);
@@ -472,6 +478,11 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, pc + 4);
             return true;
         }
+        /* A br x18 of code whose x18 is made virtual, which no piece of its island answers (arm64/mg_x18_arm64.c): where x18 says. */
+        if (f->kind == MG_FAULT_ILLEGAL && mg_patch_x18_fault(pc, f->regs, &target)) {
+            mg_fault_resume_at(f, target);
+            return true;
+        }
 #endif
         if (f->kind == MG_FAULT_BREAKPOINT) return false;
 #if MG_ARCH_ARM32
@@ -529,6 +540,8 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         return true;
     }
 #endif
+    /* (A host that cannot say a write: one, on a page written and run by turns, where the address can be read. mg_host.h.) */
+    if (f->kind == MG_FAULT_ACCESS && f->write_unknown && !f->write && mg_mmap_wx_page(f->address)) f->write = true;
     if (f->kind == MG_FAULT_ACCESS && mg_mmap_fix_fault(f->address, f->write, f->exec, pc)) {
         mg_atomic_add(&g_wx_flips, 1);
         return true;
@@ -729,7 +742,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         } else {
             mg_err("%s", report);
             {
-                char textures[320];
+                char textures[800];
                 mg_gltex_report(textures, sizeof(textures));
                 mg_err("  %s", textures);
             }

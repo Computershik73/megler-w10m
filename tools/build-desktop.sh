@@ -140,9 +140,12 @@ export INCLUDE="$(w "$MEGLER_VC/include");$(w "$SDK/Include/$SDKV/ucrt");$(w "$S
 export LIB="$(w "$MEGLER_VC/lib/$VCARCH");$(w "$SDK/Lib/$SDKV/ucrt/$VCARCH");$(w "$SDK/Lib/$SDKV/um/$VCARCH")"
 export MSYS2_ARG_CONV_EXCL="*"
 # (mg_kmt_trace.c: the graphics kernel's trace is the phone's alone; on a desktop it is the stub that says so, which
-# mg_egl.c's flag kmt-trace calls: without it the desktop packages did not link once that flag came, 989b31c0.)
+# mg_egl.c's flag kmt-trace calls: without it the desktop packages did not link once that flag came, 989b31c0. And
+# mg_kmt_probe.c, the flag mesa-probe's, which Windows 10 Mobile's ARM64 package runs on the phone's Adreno; and
+# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls.)
 HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_common.c core/src/host/win32/mg_core_loader.c
-           core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c "$GLUE")
+           core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
+           core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "$GLUE")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done
 COFF_FLAGS=(--target=$WIN /nologo /c /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_ELF_HOST=1
@@ -174,10 +177,11 @@ if [ "$RUN" = 1 ]; then
     x64:AMD64|x86:AMD64|x86:x86|arm64:ARM64|x64:ARM64|x86:ARM64) ;;
     *) echo "(not run: this machine's processor is $PROCESSOR_ARCHITECTURE)"; exit 0 ;;
   esac
-  # The guest test libraries of the processor's ABI, built again when any of their sources is newer than the first of them.
+  # The guest test libraries of the processor's ABI, built again when any of their sources is newer than the first of them
+  # (the system's libc.so, linker and libart.so among them).
   case "$ARCH" in x64) GUEST_ABI=x86_64 ;; arm64) GUEST_ABI=arm64-v8a ;; *) GUEST_ABI=x86 ;; esac
   GUEST="$ROOT/build/guest/$GUEST_ABI"
-  { [ -f "$GUEST/libt_basic.so" ] && [ -z "$(find "$ROOT/core/tests/guest" -type f -newer "$GUEST/libt_basic.so" -print -quit)" ]; } \
+  { [ -f "$GUEST/libt_basic.so" ] && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$GUEST/libt_basic.so" -print -quit)" ]; } \
     || bash "$ROOT/tools/build-guest.sh" "$GUEST_ABI" > /dev/null
   rm -rf "$OUT/scratch"
   STATUS=0

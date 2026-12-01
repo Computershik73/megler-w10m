@@ -71,6 +71,16 @@ const char *mg_ld_abi(void);
 bool mg_ld_has_lib(const char *name);
 /* Whether an address is inside a loaded library. Takes no lock: for asking about a thread that has been stopped. */
 bool mg_ld_is_guest_code(mg_addr pc);
+/*
+ * Whether `p` is in a library's image, linked or only listed (in /proc/self/maps from the moment it is mapped): one another
+ * thread is linking is waited for first, up to ten seconds (mprotect of an app's thread that found it in maps; mg_ld.c).
+ */
+bool mg_ld_wait_linked(const void *p);
+/*
+ * For the tests: `fn` called on the thread loading a library once the library is listed and its dependencies loaded, before
+ * it is relocated, patched and protected (NULL: none).
+ */
+void mg_ld_set_linking_hook(void (*fn)(mg_lib *lib, void *user), void *user);
 
 /*
  * The app's libraries as files of their own in `dir`, its ApplicationInfo.nativeLibraryDir (mg_ld_place.c): every
@@ -208,6 +218,34 @@ mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bo
 bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi);
 mg_lib *mg_ld_find_runtime_lib(const char *name);
 bool mg_ld_lib_is_runtime(const mg_lib *lib);
+/*
+ * The system's libc.so (ld/mg_ld.c, "the system's libc.so"): the library, loaded now where a runtime folder has it and it
+ * was not yet; NULL where there is none (no Android root yet, none built, the flag libc-direct). Whether `lib` is it.
+ */
+mg_lib *mg_ld_system_libc(void);
+bool mg_ld_is_system_libc(const mg_lib *lib);
+/*
+ * A system function by name as an app's import of it is bound and dlsym answers for it: libc.so's export where libc.so
+ * has it and the core has the function, else the core's own (or ANGLE's); NULL where nothing has it.
+ */
+void *mg_ld_system_function(const char *name);
+/* libc.so's export `name` where the system's libc.so is loaded, else NULL (it is never loaded for this). */
+void *mg_ld_libc_function(const char *name);
+/* The system's linker (/system/bin/linker, loaded beside libc.so: tools/libc-so.py's linker mode), and its export `name`. */
+bool mg_ld_is_system_linker(const mg_lib *lib);
+void *mg_ld_linker_function(const char *name);
+/* Megler's own runtime libraries, whose code nothing walks or patches (libc.so, the linker, libart.so, libandroidfw.so). */
+bool mg_ld_is_megler_runtime_lib(const mg_lib *lib);
+/* Whether the runtime's own libraries are loaded by now (libc.so and those beside it), or known to be none. */
+bool mg_ld_runtime_libs_loaded(void);
+/* A symbol of libart.so's .symtab (its own, no export), as an address in it; NULL where it is not loaded. */
+void *mg_ld_art_symbol(const char *name);
+/* A library's path as Android's linker has it: the runtime's /system/lib64/libc.so, an app's the file it was loaded from (mg_ld.c). */
+const char *mg_ld_lib_path(mg_lib *lib);
+/* How far a library's image reaches from its base: the end of its last segment. */
+size_t mg_ld_lib_span(const mg_lib *lib);
+/* mg_ld_symbol_at as dladdr answers: the symbol's address its value and the load bias, a Thumb function's with bit 0 set. */
+const char *mg_ld_dladdr(const void *addr, const char **lib_name, const void **sym_addr, const void **lib_base);
 /* A function exported by a loaded library of the one kind or the other, in the order they were loaded; never the shims'. */
 void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in);
 /*
@@ -216,6 +254,8 @@ void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in);
  * name it is known by is the file's; what it needs comes from the APKs.
  */
 mg_lib *mg_ld_load_file(const char *host_path);
+/* The same, with the path the app named the file by (guest_path, or NULL): the library's path for dladdr and the rest. */
+mg_lib *mg_ld_load_file_at(const char *host_path, const char *guest_path);
 
 /* Imports that nothing provided, bound to a stub that logs when called. */
 size_t mg_ld_unresolved_count(void);
@@ -256,7 +296,7 @@ void mg_ld_code_unpacked(void *p, size_t size);
  * x86_64, x86: a fault at `address`, under 64 KB, of the app's instruction at `pc` that reads a thread pointer's slot
  * through the segment as the file has it (code no walk saw): rewritten where it is, true, and the thread runs it again.
  */
-bool mg_patch_tp_fault(mg_addr pc, mg_addr address);
+mg_addr mg_patch_tp_fault(mg_addr pc, mg_addr address, mg_addr *regs);
 /*
  * ARM64: the cache's type that a read of CTR_EL0 gives an app's code (arm64/mg_patch_arm64.c), an ARMv8 core's: 64-byte
  * lines of the instruction cache (IminLine 4) and of the data cache (DminLine 4), PIPT (L1Ip 3), reservations and
@@ -268,6 +308,13 @@ bool mg_patch_tp_fault(mg_addr pc, mg_addr address);
 bool mg_patch_sys_emulate(u32 w, mg_addr *regs);
 /* The same for the instruction at `pc`, where it faulted: the thread then goes on after it. */
 bool mg_patch_sys_fault(mg_addr pc, mg_addr *regs);
+/*
+ * ARM64, the virtual x18 (arm64/mg_x18_arm64.c): the tests' switch (1 made, 0 not, -1 as the flags say: no-virtual-x18 on
+ * Windows, virtual-x18 elsewhere), for libraries loaded from now on; and the trap of a br x18 no piece of island answers
+ * (udf #0xa7), where the thread is sent to the value of its virtual x18 -- true, the target in *target.
+ */
+void mg_patch_set_virtual_x18(int on);
+bool mg_patch_x18_fault(mg_addr pc, mg_addr *regs, mg_addr *target);
 /*
  * 0 quiet, 1 one line per library, one naming its imports nothing provides (the first ones, as many as the line has room
  * for) and one naming its weak imports nothing provides, 2 every unresolved import as it is met as well.
@@ -289,9 +336,21 @@ typedef struct mg_ld_stats {
     u32 x18_writes;        /* ARM64: instructions of its code that write x18, Windows' TEB (arm64/mg_patch_arm64.c), less words its mapping symbols mark as data */
     u32 ctr_reads;         /* ARM64: reads of CTR_EL0 made MG_ARM64_CTR_EL0's (Windows refuses them in user mode) */
     u32 far_sites;         /* 32-bit ARM: of tp_reads and svc_led_out, those with no island in reach, made a jump by address (arm/mg_patch.c) */
-    u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them */
+    u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them; 32-bit ARM: those of the code its init function unpacks (arm/mg_patch.c) */
     u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
     u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
+    u32 tp_native;         /* ARM64 on Windows: accesses of TPIDR_EL0 left as they are, the register the guest's own (mg_guest_tp_native) */
+    /* ARM64, a library that writes x18, its x18 made virtual (arm64/mg_x18_arm64.c): */
+    u32 x18_rewritten;     /* instructions that read or write x18 made branches to pieces of island that work on the thread's slot */
+    u32 x18_reads;         /* of them, those that only read it */
+    u32 x18_seqs;          /* exclusive sequences that name x18, made whole into one piece each */
+    u32 x18_tables;        /* br x18 of a jump table recognised, its targets compared in the island */
+    u32 x18_traps;         /* br x18 and ret x18 made the trap the fault handler sends where x18 says */
+    u32 x18_runs;          /* runs of neighbours among them made one piece each, x18 loaded and stored once a run */
+    u32 x18_left;          /* naming x18, left as they are: x18 into sp, forms not rewritten, no island in reach */
+    u32 x18_doubt;         /* naming x18 outside the unwind tables' functions, among words that do not read as code: left */
+    u32 x18_outside;       /* of x18_rewritten, outside the unwind tables' functions (in stretches that read as code) */
+    u32 x18_island;        /* bytes of island they took */
 } mg_ld_stats;
 void mg_ld_get_stats(const mg_lib *lib, mg_ld_stats *out);
 /* The committed memory of the libraries the loader mapped: their segments, as read from their files. */

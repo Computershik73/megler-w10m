@@ -25,6 +25,7 @@
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
 #include "shell/Platform.h"
+#include "shell/Report.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Startup.h"
@@ -101,6 +102,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // The logs' copies in the shared folder, where Save All Logs finds every package's: the runs before, which the log has
         // just put aside, and this run's as it goes (shell/LogMirror.h).
         logMirror::start();
+        // Compatibility reports that wait to go (shell/Report.h): tried a little after the start, and whenever due.
+        report::startSender();
 
         UnhandledException([](auto&&, UnhandledExceptionEventArgs const& e) {
             /*

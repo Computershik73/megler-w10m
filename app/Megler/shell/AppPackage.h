@@ -42,7 +42,8 @@ const SingleApp& single();
 inline bool isSingleApp() { return !single().package.empty(); }
 
 /// Whether an app's Graphics can be Mesa's freedreno here (shell/Graphics.h), and the setting is shown: Megler's own package
-/// carries Mesa (Windows 10 Mobile's); an app's own package was made by a Megler that does (MeglerApp.ini's gles=).
+/// carries Mesa (Windows 10 Mobile's ARM and ARM64 packages) and runs on a phone (the ARM64 package on a PC: not); an app's
+/// own package was made by a Megler that does (MeglerApp.ini's gles=).
 bool mesaChoosable();
 /// The Graphics `package` goes by now: "mesa" or "angle" -- its own setting, else Megler's, else the package's default
 /// (graphics::resolve); "angle" wherever Mesa cannot be chosen.
@@ -71,6 +72,9 @@ inline const char* singleAppId() { return "app.apk"; }
 
 /// The publisher cache folder "shared", which every package of Megler's publisher has; empty when Windows gives none.
 std::wstring sharedFolder();
+/// Whether the shared folder still has a whole copy of the APK an app's package was made from (apks\<identity>), which an
+/// update can make the package again from when the library's APK has gone.
+bool hasKeptCopy(const std::string& androidPackage);
 /// What a package that declares `capabilities` (megler_appx_capabilities' MEGLER_APPX_CAP_*; -1, all of Megler's) is let
 /// have, in words: "the network, the pictures library, the camera".
 std::string describeCapabilities(int capabilities);

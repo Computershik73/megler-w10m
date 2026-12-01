@@ -216,7 +216,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
-        Manifest.Component first = again != null ? again.first : request != null && !request.startsWith(PlaySplits.MARKER) ? askedFor(request) : null;
+        Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         installClassLoader();
         ClassLoader pathLoader = classLoader();
@@ -240,6 +240,7 @@ public final class AppRunner {
         // below hears of it, it is attached), and its onCreate called by the one that is the process's then: the app may
         // have put its own in ActivityThread.mInstrumentation meanwhile, as TikTok Lite's "mini" app does while it is attached.
         Application app;
+        Native.startStep(1);
         sMakingApplication = true;
         try {
             app = android.app.ActivityThread.meglerInstrumentation().newApplication(classLoader(), appCls != null ? appCls : Application.class.getName(), base);
@@ -259,7 +260,10 @@ public final class AppRunner {
         Pickers.install();
         Looper.setInputSink(AppRunner::deliver);
         applyInsets();
+        // (The steps of the start, for the processor's profile's startup line: Native.startStep.)
+        Native.startStep(2);
         android.app.ActivityThread.meglerInstrumentation().callApplicationOnCreate(app);
+        Native.startStep(3);
         Syncs.started();
         Installs.sweep(app);
         // (the AID groups of its HostApduServices registered with the phone, as Android's NFC service registers an installed
@@ -302,9 +306,10 @@ public final class AppRunner {
         // was taken before the Application was made, which runs in that activity's process; one that came while it was made
         // is taken now, as before, and its activity runs in its own process's scope where that is another.)
         if (request == null) request = Native.requestedActivity();
-        // (An app's requests for its feature modules, which the Play Store is started for, are no activity: taken up from
-        // the main loop after the launcher's activity, as they were before, megler.PlaySplits.)
-        if (request != null && request.startsWith(PlaySplits.MARKER)) {
+        // (An app's requests for its feature modules, or its licence checks, which the Play Store is started for, are no
+        // activity: taken up from the main loop after the launcher's activity, as they were before, megler.PlaySplits and
+        // megler.PlayLicensing.)
+        if (request != null && relayed(request)) {
             final String splits = request;
             sHandler.post(() -> startRequested(splits));
             request = null;
@@ -484,6 +489,8 @@ public final class AppRunner {
      */
     static Activity launch(String cls, Intent intent, Activity caller, int request, Manifest.Component info, Bundle state, String referrer) throws Exception {
         android.util.Log.d("Megler", "launch " + cls);
+        // (The first activity launched, for the processor's profile's startup line: said once.)
+        if (sLaunched == 0) Native.startStep(4);
         Activity prev = top();
         Activity a = make(cls, intent, caller, request, info);
         sLaunched++;
@@ -699,8 +706,9 @@ public final class AppRunner {
      * manifest has the activity and exports it, as Android requires of a component another app starts.
      */
     public static void startRequested(String request) {
-        // (not an activity, but an app's requests for its feature modules, in the Play Store: megler.PlaySplits)
-        if (PlaySplits.requested(request)) return;
+        // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
+        // megler.PlaySplits, megler.PlayLicensing)
+        if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
         Intent i = requested(request);
         if (i == null) return;
         AppResults.requested(i.getComponent().getClassName());
@@ -714,6 +722,11 @@ public final class AppRunner {
      */
     /* The activity of the manifest another app's request names ("<class>" or "<class>~<its intent's file>"), where the app
        exports it (as requested below starts it); null otherwise. Read before the request's intent is. */
+    /* Whether another app's request is no activity's name but the word that an app has requests for the Play Store -- its
+       feature modules (megler.PlaySplits) or its licence checks (megler.PlayLicensing). */
+    private static boolean relayed(String request) {
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
+    }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');
         Manifest.Component c = Manifest.activity(at < 0 ? request : request.substring(0, at));

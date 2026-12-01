@@ -20,8 +20,11 @@
 #include "../src/dvm/mg_dvm_internal.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/host/mg_host.h"
+#include "../src/ld/mg_ld.h"
 #include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_gpuname.h"
+#include "../src/ndk/mg_ndk.h"
 #include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
 
@@ -449,6 +452,52 @@ static void test_context_versions(void)
     if (ctx) destroy(d, ctx);
 }
 
+/*
+ * An error is the app's until its next EGL call, as eglGetError says "the error of the last called EGL function": Unity 6 asks
+ * for a context of OpenGL ES 3.2, is refused (EGL_BAD_MATCH), gets its 3.0, and later asks eglGetError after an
+ * eglGetConfigAttrib that answered -- EGL_NATIVE_VISUAL_ID, which this layer answers itself -- and was told EGL_BAD_MATCH,
+ * which it logged as that call's ("[EGL] eglGetConfigAttrib(): EGL_BAD_MATCH", Muv-Luv Girls Garden X). After the refusal
+ * the error is EGL_BAD_MATCH; after a call that succeeded, whichever, EGL_SUCCESS.
+ */
+static void test_error_last_call(void)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    fn_create create = (fn_create)mg_egl_resolve("eglCreateContext");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    unsigned (*choose)(void *, const int *, void **, int, int *) = (unsigned (*)(void *, const int *, void **, int, int *))mg_egl_resolve("eglChooseConfig");
+    unsigned (*attrib)(void *, void *, int, int *) = (unsigned (*)(void *, void *, int, int *))mg_egl_resolve("eglGetConfigAttrib");
+    int (*get_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    static const int es32[] = { 0x3098, 3, 0x30FB, 2, 0x3038 };
+    static const int want[] = { 0x3033, 0x0004, 0x3040, 0x0004, 0x3038 };     /* a window, OpenGL ES 2 */
+    void *d, *ctx, *config = NULL;
+    int n = 0, visual = -1, after_refusal, after_answer, after_choose;
+    unsigned answered;
+    say("EGL: an error is the app's until its next call -- a refused context's EGL_BAD_MATCH, then eglGetConfigAttrib's EGL_SUCCESS");
+    CHECK(get_display && create && destroy && choose && attrib && get_error);
+    if (!get_display || !create || !destroy || !choose || !attrib || !get_error) return;
+    d = get_display(NULL);
+    CHECK(choose(d, want, &config, 1, &n) && n >= 1 && config);
+    ctx = create(d, NULL, NULL, es32);
+    if (ctx) destroy(d, ctx);
+    after_refusal = get_error();
+    ctx = create(d, NULL, NULL, es32);
+    if (ctx) destroy(d, ctx);
+    answered = attrib(d, config, 0x302E, &visual);              /* EGL_NATIVE_VISUAL_ID: the layer's own answer */
+    after_answer = get_error();
+    ctx = create(d, NULL, NULL, es32);
+    if (ctx) destroy(d, ctx);
+    choose(d, want, &config, 1, &n);
+    after_choose = get_error();
+    say("  after the refusal 0x%x; after eglGetConfigAttrib (%s, visual %d) 0x%x; after eglChooseConfig 0x%x", (unsigned)after_refusal,
+        answered ? "answered" : "refused", visual, (unsigned)after_answer, (unsigned)after_choose);
+    CHECK(ctx == NULL);
+    CHECK_HEX(after_refusal, 0x3009);
+    CHECK(answered && visual == 1);
+    CHECK_HEX(after_answer, 0x3000);
+    CHECK_HEX(after_choose, 0x3000);
+}
+
 /* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept, and of how many. */
 static int t_resets_said, t_reset_counts_said;
 static char t_reset_line[600], t_reset_count_line[600];
@@ -575,6 +624,199 @@ static void test_out_of_memory_said(void)
     CHECK_HEX(got[2], 0x505);
     CHECK(t_oom_said == 1);
     CHECK(strstr(t_oom_line, "memory:") != NULL && strstr(t_oom_line, "; the context is the app's ") != NULL);
+}
+
+/* The core's log while test_device_lost listens: the loss said, the app ended for it, the refused calls counted, contexts let go of. */
+static int t_lost_said, t_lost_counts, t_lost_taken;
+static volatile i32 t_lost_ended;
+static char t_lost_line[1100], t_lost_end_line[900], t_lost_count_line[400];
+static void listen_lost(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "egl: Mesa's graphics device is lost (")) {
+        t_lost_said++;
+        if (!t_lost_line[0]) mg_strlcpy(t_lost_line, line, sizeof(t_lost_line));
+    }
+    if (strstr(line, "after Mesa's device was lost, ")) {
+        mg_strlcpy(t_lost_end_line, line, sizeof(t_lost_end_line));
+        mg_atomic_add(&t_lost_ended, 1);
+    }
+    if (strstr(line, "of the app's refused since Mesa's device was lost")) {
+        t_lost_counts++;
+        if (!t_lost_count_line[0]) mg_strlcpy(t_lost_count_line, line, sizeof(t_lost_count_line));
+    }
+    if (strstr(line, "let go of, Mesa's device lost")) t_lost_taken++;
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
+/*
+ * Mesa's device lost (mg_egl.c, "a lost device"). Royal Revolt 2 on a Lumia 950 XL (0.1.0.826): the GPU hung on the game's
+ * first frame, the kernel reset Mesa's D3DKMT device, every submit after was refused (0xc01e0200) and kept what it used, and
+ * the game went on drawing into it at 55 frames a second, 100 MB more every 10 s, until the process had no addresses left;
+ * Mesa told it nothing. Here the lines Mesa wrote then are given as its standard error gives them: a refused submit of a
+ * device still active is no loss, nor are Mesa's own refused submits below three; the core's "device lost" line of a hung
+ * device is, said once. From then on a call that goes to Mesa straight -- as on Mesa every call but those Megler answers
+ * itself does, through no thunk -- still reaches it (a clear draws), until the thread's next glGetError, which lets its
+ * context go and says GL_CONTEXT_LOST once (the next clear draws nothing, no context is current); the app is told
+ * GL_UNKNOWN_CONTEXT_RESET, EGL_CONTEXT_LOST at eglSwapBuffers and eglMakeCurrent -- the Java natives too, through
+ * EGLNative.error -- a new context is refused (EGL_BAD_ALLOC), and the app is ended a while later (no app runs here: it is
+ * said). The same with the thunks or without them (the arm suite's build has them, the win suite's has none). Without the
+ * change both clears draw, the context stays current and every call goes on as before.
+ */
+static void test_device_lost(void)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef void *(*fn_pbuffer)(void *, void *, const int *);
+    typedef unsigned (*fn_make)(void *, void *, void *, void *);
+    typedef unsigned (*fn_two)(void *, void *);
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    fn_create create = (fn_create)mg_egl_resolve("eglCreateContext");
+    fn_pbuffer pbuffer = (fn_pbuffer)mg_egl_resolve("eglCreatePbufferSurface");
+    fn_make make = (fn_make)mg_egl_resolve("eglMakeCurrent");
+    fn_two destroy = (fn_two)mg_egl_resolve("eglDestroyContext"), destroy_surface = (fn_two)mg_egl_resolve("eglDestroySurface");
+    fn_two swap = (fn_two)mg_egl_resolve("eglSwapBuffers");
+    int (*egl_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    void *(*current)(void) = (void *(*)(void))mg_egl_resolve("eglGetCurrentContext");
+    u32 (*reset)(void) = (u32 (*)(void))mg_egl_resolve("glGetGraphicsResetStatusKHR");
+    u32 (*gl_error)(void) = (u32 (*)(void))mg_egl_resolve("glGetError");
+    void (*clear)(u32) = (void (*)(u32))mg_egl_resolve("glClear");
+    void (*clear_color)(float, float, float, float) = (void (*)(float, float, float, float))mg_egl_resolve("glClearColor");
+    static const int es3[] = { 0x3098, 3, 0x3038 }, size[] = { 0x3057, 8, 0x3056, 8, 0x3038 };
+    const char *lines_before[] = {
+        "fdkmt: device lost (0xc000000d): execution state 1 (GetDeviceState 0x00000000)",
+        "MESA: error: flush_submit_list:73: fd_kmt_submit failed: -5 (nr_cmds=1 nr_bos=6)",
+        "fdkmt: SubmitCommand(iova=0x23165000 len=552 priv=0) failed: 0xc000000d",
+    };
+    const char *eio = "MESA: error: flush_submit_list:73: fd_kmt_submit failed: -5 (nr_cmds=1 nr_bos=6)";
+    const u64 grace_was = mg_egl_lost_grace_ns;
+    mg_gl_standin_stats before, drawn, raw, after;
+    void *d, *ctx, *pb, *cur_before = NULL, *cur = (void *)1, *fresh = (void *)1;
+    i64 jctx, jsurf, jfresh = 1;
+    u32 lost[7], status[2], gl_errors[2];
+    int e_swap = 0, e_make = 0, e_create = 0, je[4] = { 0, 0, 0, 0 }, tries;
+    unsigned swapped = 1, made = 1, released;
+    bool jswapped, jmade;
+    size_t i;
+    say("OpenGL ES: Mesa's device lost is found in what Mesa says, said once; the app's contexts are lost as on Android, nothing more is drawn, and the app is ended a while later");
+    CHECK(get_display && create && pbuffer && make && destroy && destroy_surface && swap && egl_error && current && reset && gl_error && clear && clear_color);
+    if (!get_display || !create || !pbuffer || !make || !destroy || !destroy_surface || !swap || !egl_error || !current || !reset || !gl_error || !clear
+        || !clear_color)
+        return;
+    d = get_display(NULL);
+    ctx = create(d, NULL, NULL, es3);
+    pb = pbuffer(d, NULL, size);
+    CHECK(ctx && pb && make(d, pb, pb, ctx));
+    jctx = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    jsurf = EGL("createSurface", "(II)J", 2, I(8), I(8)).j;
+    CHECK(jctx && jsurf);
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    t_lost_said = t_lost_ended = t_lost_counts = t_lost_taken = 0;
+    t_lost_line[0] = t_lost_end_line[0] = t_lost_count_line[0] = 0;
+    mg_log_set_sink(listen_lost, NULL);
+    mg_egl_lost_grace_ns = 200000000ull;
+    for (i = 0; i < MG_COUNT(lines_before); i++) mg_egl_mesa_said(lines_before[i]);
+    lost[0] = mg_egl_lost();
+    status[0] = reset();
+    clear_color(1, 0, 0, 1);
+    mg_gl_standin_stats_get(&before);
+    clear(0x4000);
+    mg_gl_standin_stats_get(&drawn);
+    /* The line the user's log of 0.1.0.826 has, twice. */
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0200): execution state 3 (GetDeviceState 0x00000000)");
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0200): execution state 3 (GetDeviceState 0x00000000)");
+    lost[1] = mg_egl_lost();
+    clear(0x4000);
+    mg_gl_standin_stats_get(&raw);
+    cur_before = current();
+    gl_errors[0] = gl_error();
+    gl_errors[1] = gl_error();
+    clear(0x4000);
+    mg_gl_standin_stats_get(&after);
+    cur = current();
+    status[1] = reset();
+    swapped = swap(d, pb);
+    e_swap = egl_error();
+    made = make(d, pb, pb, ctx);
+    e_make = egl_error();
+    fresh = create(d, NULL, NULL, es3);
+    e_create = egl_error();
+    released = make(d, NULL, NULL, NULL);
+    /* The app's Java (MeglerEGL over megler.EGLNative): the same answers, and why through EGLNative.error. */
+    jswapped = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
+    je[0] = EGL("error", "()I", 0).i;
+    je[1] = EGL("error", "()I", 0).i;
+    jmade = EGL("makeCurrent", "(JJ)Z", 2, J(jsurf), J(jctx)).z;
+    je[2] = EGL("error", "()I", 0).i;
+    jfresh = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    je[3] = EGL("error", "()I", 0).i;
+    for (tries = 0; tries < 300 && !t_lost_ended; tries++) mg_sleep_ns(10000000ull);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    mg_egl_lost_grace_ns = grace_was;
+    EGL("destroySurface", "(J)V", 1, J(jsurf));
+    EGL("destroyContext", "(J)V", 1, J(jctx));
+    if (fresh) destroy(d, fresh);
+    destroy(d, ctx);
+    destroy_surface(d, pb);
+    /* Forgotten as another OpenGL ES is given; then Mesa's own refused submits, the core saying nothing: the third is a loss. */
+    mg_egl_set_provider(mg_gl_standin);
+    lost[2] = mg_egl_lost();
+    mg_egl_mesa_said(eio);
+    mg_egl_mesa_said(eio);
+    lost[3] = mg_egl_lost();
+    mg_egl_mesa_said(eio);
+    lost[4] = mg_egl_lost();
+    mg_egl_set_provider(mg_gl_standin);
+    /* A core that found the device active through a refusal: Mesa's refused submits are no loss then; the core giving the
+       device up for good is. */
+    mg_egl_mesa_said("fdkmt: device lost (0xc01e0100): execution state 1 (GetDeviceState 0x00000000)");
+    for (i = 0; i < 3; i++) mg_egl_mesa_said(eio);
+    lost[5] = mg_egl_lost();
+    mg_egl_mesa_said("fdkmt: device lost for good (0xc01e0200): execution state 3; every submit is refused from now on");
+    lost[6] = mg_egl_lost();
+    mg_egl_set_provider(mg_gl_standin);
+    say("  lost 0x%x before, 0x%x after the line, 0x%x forgotten, 0x%x and 0x%x after Mesa's refused submits 2 and 3, 0x%x "
+        "and 0x%x where the core said the device was active and then lost for good; reset 0x%x, then 0x%x", (unsigned)lost[0],
+        (unsigned)lost[1], (unsigned)lost[2], (unsigned)lost[3], (unsigned)lost[4], (unsigned)lost[5], (unsigned)lost[6],
+        (unsigned)status[0], (unsigned)status[1]);
+    say("  clears (and dropped) %d -> %d -> %d (current %p) -> %d; current %p; glGetError 0x%x 0x%x; swap %u (0x%x), make %u (0x%x), create %p "
+        "(0x%x), release %u", (int)(before.clears + before.dropped), (int)(drawn.clears + drawn.dropped),
+        (int)(raw.clears + raw.dropped), cur_before, (int)(after.clears + after.dropped), cur, (unsigned)gl_errors[0], (unsigned)gl_errors[1], swapped, (unsigned)e_swap, made,
+        (unsigned)e_make, fresh, (unsigned)e_create, released);
+    say("  Java: swap %d 0x%x 0x%x, make %d 0x%x, create %lld 0x%x; said %d, counts %d, let go %d, ended %d", (int)jswapped,
+        (unsigned)je[0], (unsigned)je[1], (int)jmade, (unsigned)je[2], (long long)jfresh, (unsigned)je[3], t_lost_said,
+        t_lost_counts, t_lost_taken, (int)t_lost_ended);
+    say("  %s", t_lost_line[0] ? t_lost_line : "(the loss not said)");
+    say("  %s", t_lost_count_line[0] ? t_lost_count_line : "(no count said)");
+    say("  %s", t_lost_end_line[0] ? t_lost_end_line : "(the end not said)");
+    CHECK_HEX(lost[0], 0);
+    CHECK_HEX(status[0], 0);
+    CHECK(drawn.clears + drawn.dropped == before.clears + before.dropped + 1);
+    CHECK_HEX(lost[1], 0xC01E0200u);
+    CHECK(t_lost_said == 1);
+    CHECK(strstr(t_lost_line, "(a submit of Mesa's refused: 0xc01e0200, the device hung)") != NULL && strstr(t_lost_line, "memory:") != NULL);
+    CHECK(raw.clears + raw.dropped == drawn.clears + drawn.dropped + 1 && cur_before == ctx);
+    CHECK(after.clears + after.dropped == raw.clears + raw.dropped && cur == NULL && t_lost_taken >= 1);
+    CHECK_HEX(status[1], 0x8255);
+    CHECK_HEX(gl_errors[0], 0x0507);
+    CHECK_HEX(gl_errors[1], 0);
+    CHECK(swapped == 0 && made == 0 && fresh == NULL && released == 1);
+    CHECK_HEX((u32)e_swap, 0x300E);
+    CHECK_HEX((u32)e_make, 0x300E);
+    CHECK_HEX((u32)e_create, 0x3003);
+    CHECK(!jswapped && !jmade && jfresh == 0);
+    CHECK_HEX((u32)je[0], 0x300E);
+    CHECK_HEX((u32)je[1], 0);
+    CHECK_HEX((u32)je[2], 0x300E);
+    CHECK_HEX((u32)je[3], 0x3003);
+    /* (Six calls refused, and the count said at the 1st, 10th, 100th...: once here, at the first, the swap.) */
+    CHECK(t_lost_counts == 1);
+    CHECK(strstr(t_lost_count_line, "1 call of the app's refused since Mesa's device was lost (the last: eglSwapBuffers: EGL_CONTEXT_LOST)") != NULL);
+    CHECK(t_lost_ended == 1 && strstr(t_lost_end_line, "is ended") != NULL && strstr(t_lost_end_line, "(no app runs here: nothing to end)") != NULL);
+    CHECK_HEX(lost[2], 0);
+    CHECK_HEX(lost[3], 0);
+    CHECK_HEX(lost[4], 1);
+    CHECK_HEX(lost[5], 0);
+    CHECK_HEX(lost[6], 0xC01E0200u);
 }
 
 /*
@@ -1263,6 +1505,618 @@ static void test_texture_formats(void)
     free(alpha);
 }
 
+/* An ASTC void-extent block: one colour, its 16-bit channels each the byte twice. */
+static void astc_one_colour(u8 b[16], u8 r, u8 g, u8 bl, u8 a)
+{
+    static const u8 head[8] = { 0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    memcpy(b, head, 8);
+    b[8] = b[9] = r;
+    b[10] = b[11] = g;
+    b[12] = b[13] = bl;
+    b[14] = b[15] = a;
+}
+
+/*
+ * ASTC and ETC1 packed as DXT5 and BC1 a strip at a time (mg_gltex_dec_packed, which spares a 32-bit process short of
+ * addresses the whole level's RGBA8): for footprints of every block height and levels of sizes that are and are not
+ * whole blocks, from blocks of random bits (whatever they decode to, error blocks among them) and of one colour each,
+ * every packed block as the whole level decoded with mg_astc_image or ETC1's decoding and packed with mg_gltex_dxt5 or
+ * mg_gltex_bc1 gives it, and the level said opaque exactly where every pixel is.
+ */
+static void test_dec_packed(void)
+{
+    static const struct { u32 internal, w, h; } k_levels[] = {
+        { 0x93B4, 1024, 1024 }, { 0x93B0, 4, 4 }, { 0x93B1, 23, 17 }, { 0x93B2, 512, 512 }, { 0x93B2, 17, 9 }, { 0x93B3, 31, 33 },
+        { 0x93B5, 40, 21 }, { 0x93B6, 64, 37 }, { 0x93B7, 64, 64 }, { 0x93B8, 50, 11 }, { 0x93B9, 100, 37 }, { 0x93BA, 100, 37 },
+        { 0x93BB, 30, 30 }, { 0x93BC, 30, 30 }, { 0x93BD, 1, 1 }, { 0x93B4, 2, 2 }, { 0x93D4, 36, 18 }, { 0x8D64, 36, 20 }, { 0x8D64, 2, 2 },
+        { 0x8D64, 256, 64 },
+    };
+    size_t i;
+    u32 seed = 12345;
+    say("textures: ASTC and ETC1 packed as DXT5 and BC1 a strip at a time, as the whole level decoded and packed gives them");
+    for (i = 0; i < MG_COUNT(k_levels); i++) {
+        u32 internal = k_levels[i].internal, w = k_levels[i].w, h = k_levels[i].h, bw = 4, bh = 4, kind;
+        bool astc = internal != 0x8D64;
+        size_t in_size, px = (size_t)w * h * 4, dxt = mg_gltex_dxt5_size(w, h), n;
+        u8 *in, *rgba, *whole, *strips;
+        if (astc) mg_astc_footprint(internal, &bw, &bh);
+        in_size = astc ? (size_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh) * 16 : (size_t)((w + 3) / 4) * ((h + 3) / 4) * 8;
+        in = (u8 *)malloc(in_size);
+        rgba = (u8 *)malloc(px);
+        whole = (u8 *)malloc(dxt);
+        strips = (u8 *)malloc(dxt);
+        CHECK(in && rgba && whole && strips);
+        if (!in || !rgba || !whole || !strips) {
+            free(in);
+            free(rgba);
+            free(whole);
+            free(strips);
+            return;
+        }
+        /* Random blocks, then (ASTC) blocks of one colour each, opaque or not. */
+        for (kind = 0; kind < (astc ? 3u : 1u); kind++) {
+            bool opaque_whole = true, opaque = false, all;
+            for (n = 0; n < in_size; n++) {
+                seed = seed * 1103515245u + 12345u;
+                in[n] = (u8)(seed >> 16);
+            }
+            if (kind)
+                for (n = 0; n + 16 <= in_size; n += 16) {
+                    astc_one_colour(in + n, in[n + 3], in[n + 5], in[n + 7], kind == 1 ? 255 : (u8)(in[n + 9] | 1));
+                }
+            if (astc) mg_astc_image(internal, in, w, h, rgba, (size_t)w * 4);
+            else {
+                /* ETC1 decoded block by block, as the layer's whole-level path does. */
+                u32 bx, by, x, y;
+                u8 blk[16][4];
+                for (by = 0; by < (h + 3) / 4; by++)
+                    for (bx = 0; bx < (w + 3) / 4; bx++) {
+                        mg_gltex_etc_decode(0x8D64, in + ((size_t)by * ((w + 3) / 4) + bx) * 8, blk);
+                        for (y = 0; y < 4 && by * 4 + y < h; y++)
+                            for (x = 0; x < 4 && bx * 4 + x < w; x++) memcpy(rgba + ((size_t)(by * 4 + y) * w + bx * 4 + x) * 4, blk[y * 4 + x], 4);
+                    }
+            }
+            for (n = 0; n < (size_t)w * h; n++)
+                if (rgba[n * 4 + 3] != 255) opaque_whole = false;
+            mg_gltex_dxt5(rgba, w, h, (size_t)w * 4, whole);
+            memset(strips, 0xA5, dxt);
+            all = mg_gltex_dec_packed(internal, in, w, h, strips, false, &opaque);
+            CHECK(all);
+            if (memcmp(whole, strips, dxt) || opaque != opaque_whole) {
+                say("  0x%x %ux%u (%s): DXT5 a strip at a time differs from the whole level's, or its opacity (%d, %d)", (unsigned)internal, (unsigned)w,
+                    (unsigned)h, kind ? "blocks of one colour" : "random blocks", (int)opaque, (int)opaque_whole);
+                CHECK(false);
+            }
+            mg_gltex_bc1(rgba, w, h, (size_t)w * 4, whole);
+            memset(strips, 0x5A, dxt);
+            CHECK(mg_gltex_dec_packed(internal, in, w, h, strips, true, NULL));
+            if (memcmp(whole, strips, dxt / 2)) {
+                say("  0x%x %ux%u (%s): BC1 a strip at a time differs from the whole level's", (unsigned)internal, (unsigned)w, (unsigned)h,
+                    kind ? "blocks of one colour" : "random blocks");
+                CHECK(false);
+            }
+        }
+        free(in);
+        free(rgba);
+        free(whole);
+        free(strips);
+    }
+    say("  %u levels compared", (unsigned)MG_COUNT(k_levels));
+}
+
+/*
+ * ASTC as an app uploads it, through the functions a guest is given (mg_egl_resolve) on the stand-in for OpenGL ES, which
+ * has no ASTC and no DXT: the app told GL_KHR_texture_compression_astc_ldr beside the stand-in's own extensions, and the
+ * ASTC formats among the compressed ones; a level of 2x2 blocks in each of six footprints (4x4, 5x4, 6x6, 8x8, 10x5,
+ * 12x12), each block of its own colour, and an sRGB one; a level of 6x6 blocks that is not whole blocks (9x7); a block of
+ * luminance whose sixteen weights make sixteen shades; a block replaced by glCompressedTexSubImage2D. Each read back through
+ * a framebuffer object, every pixel the colour of its block, with no GL error: decoded by the core (mg_astc.c) and given to
+ * the stand-in as RGBA8 (mg_gltex.c).
+ */
+static void test_astc_textures(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*sub_fn)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef const u8 *(*string_fn)(u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    typedef u32 (*error_fn)(void);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*read_fn)(i32, i32, i32, i32, u32, u32, void *);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    sub_fn sub = (sub_fn)mg_egl_resolve("glCompressedTexSubImage2D");
+    string_fn get_string = (string_fn)mg_egl_resolve("glGetString");
+    integerv_fn get_integerv = (integerv_fn)mg_egl_resolve("glGetIntegerv");
+    error_fn get_error = (error_fn)mg_egl_resolve("glGetError");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    read_fn read_pixels = (read_fn)mg_egl_resolve("glReadPixels");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const struct { u32 format, bw, bh; } k_sizes[] = {
+        { 0x93B0, 4, 4 }, { 0x93B1, 5, 4 }, { 0x93B4, 6, 6 }, { 0x93B7, 8, 8 }, { 0x93B8, 10, 5 }, { 0x93BD, 12, 12 }, { 0x93D4, 6, 6 },
+    };
+    u8 blocks[4 * 16], lum[16], *read = (u8 *)malloc(24 * 24 * 4);
+    const char *ext;
+    i32 n = 0, formats[64];
+    u32 tex = 0, fbo = 0, e, k, i, x, y, bad;
+    void *d, *ctx;
+    int major = 0, minor = 0;
+    say("EGL: ASTC textures, told and decoded where the OpenGL has none, read back through a framebuffer object");
+    CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && compressed && sub && get_string && get_integerv &&
+          get_error && gen_fbos && bind_fbo && fbo_texture && read_pixels && read);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !gen || !del || !bind || !compressed || !sub || !get_string ||
+        !get_integerv || !get_error || !gen_fbos || !bind_fbo || !fbo_texture || !read_pixels || !read) {
+        free(read);
+        return;
+    }
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx) {
+        free(read);
+        return;
+    }
+    while (get_error()) {}
+
+    /* Told: the extension after the stand-in's own, the same string each time, and the formats (ETC1's last: test_etc1_textures). */
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && strstr(ext, "GL_OES_EGL_image ") && strstr(ext, " GL_KHR_texture_compression_astc_ldr") && (const char *)get_string(0x1F03) == ext);
+    get_integerv(0x86A2, &n);
+    CHECK(n >= 29 && n <= (i32)MG_COUNT(formats));
+    if (n >= 29 && n <= (i32)MG_COUNT(formats)) {
+        get_integerv(0x86A3, formats);
+        CHECK(formats[n - 29] == 0x93B0 && formats[n - 16] == 0x93BD && formats[n - 15] == 0x93D0 && formats[n - 2] == 0x93DD);
+    }
+
+    gen(1, &tex);
+    gen_fbos(1, &fbo);
+    bind(0x0DE1, tex);
+    /* A level of 2x2 blocks in each footprint, each block a colour of its own, every pixel read back as its block's. */
+    for (k = 0, bad = 0; k < MG_COUNT(k_sizes); k++) {
+        u32 w = 2 * k_sizes[k].bw, h = 2 * k_sizes[k].bh;
+        for (i = 0; i < 4; i++) astc_one_colour(blocks + i * 16, (u8)(40 + i * 50), (u8)(200 - i * 40), (u8)(i * 60 + k), (u8)(255 - i * 30));
+        compressed(0x0DE1, 0, k_sizes[k].format, (i32)w, (i32)h, 0, 64, blocks);
+        bind_fbo(0x8D40, fbo);
+        fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+        memset(read, 0xEE, 24 * 24 * 4);
+        read_pixels(0, 0, (i32)w, (i32)h, 0x1908, 0x1401, read);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                const u8 *p = read + (y * w + x) * 4, *c = blocks + ((y / k_sizes[k].bh) * 2 + x / k_sizes[k].bw) * 16 + 8;
+                if (p[0] != c[0] || p[1] != c[2] || p[2] != c[4] || p[3] != c[6]) bad++;
+            }
+        bind_fbo(0x8D40, 0);
+    }
+    CHECK_HEX(bad, 0);
+    /* 9x7 of 6x6 blocks: the blocks' pixels within the level. */
+    for (i = 0; i < 4; i++) astc_one_colour(blocks + i * 16, (u8)(10 + i * 60), 90, (u8)(250 - i * 60), 255);
+    compressed(0x0DE1, 0, 0x93B4, 9, 7, 0, 64, blocks);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    read_pixels(0, 0, 9, 7, 0x1908, 0x1401, read);
+    CHECK(read[0] == 10 && read[(5 * 9 + 5) * 4] == 10 && read[(0 * 9 + 6) * 4] == 70 && read[(6 * 9 + 0) * 4] == 130 && read[(6 * 9 + 8) * 4] == 190 &&
+          read[(6 * 9 + 8) * 4 + 2] == 70);
+    bind_fbo(0x8D40, 0);
+    /* Luminance between 0x20 and 0xE0 by sixteen weights of 2 bits (as test_astc's block): each column one shade. */
+    memset(lum, 0, sizeof(lum));
+    lum[0] = 0x42;                     /* block mode 0x42: a grid of 4x4 weights of 2 bits */
+    lum[2] = 0x20 << 1;                /* endpoint 0x20 at bit 17 */
+    lum[3] = (u8)(0xE0 << 1);          /* endpoint 0xE0 at bit 25 (its top bit at 32) */
+    lum[4] = 1;
+    for (i = 0; i < 16; i++)
+        for (k = 0; k < 2; k++)
+            if ((i & 3) >> k & 1) lum[(127 - (2 * i + k)) >> 3] |= (u8)(1u << ((127 - (2 * i + k)) & 7));
+    compressed(0x0DE1, 0, 0x93B0, 4, 4, 0, 16, lum);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    read_pixels(0, 0, 4, 4, 0x1908, 0x1401, read);
+    for (i = 0, bad = 0; i < 16; i++) {
+        static const u32 k_w[4] = { 0, 21, 43, 64 };
+        u32 l = ((0x20u * 257 * (64 - k_w[i & 3]) + 0xE0u * 257 * k_w[i & 3] + 32) >> 6) >> 8;
+        if (read[i * 4] != l || read[i * 4 + 1] != l || read[i * 4 + 2] != l || read[i * 4 + 3] != 255) bad++;
+    }
+    CHECK_HEX(bad, 0);
+    bind_fbo(0x8D40, 0);
+    /* An 8x8 level of 4x4 blocks of one colour, and the block at 4,4 replaced by another. */
+    for (i = 0; i < 4; i++) astc_one_colour(blocks + i * 16, 30, 60, 90, 255);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    astc_one_colour(blocks, 222, 111, 0, 128);
+    sub(0x0DE1, 0, 4, 4, 4, 4, 0x93B0, 16, blocks);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+    read_pixels(0, 0, 8, 8, 0x1908, 0x1401, read);
+    CHECK(read[(1 * 8 + 1) * 4] == 30 && read[(1 * 8 + 1) * 4 + 2] == 90 && read[(5 * 8 + 5) * 4] == 222 && read[(5 * 8 + 5) * 4 + 3] == 128 &&
+          read[(3 * 8 + 4) * 4] == 30 && read[(7 * 8 + 7) * 4 + 1] == 111);
+    bind_fbo(0x8D40, 0);
+    e = get_error();
+    CHECK_HEX(e, 0);
+    del(1, &tex);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+    free(read);
+}
+
+/*
+ * ETC1 as an app uploads it, through the functions a guest is given (mg_egl_resolve) on the stand-in for OpenGL ES, which
+ * names no compressed format: in a context of OpenGL ES 2 and one of OpenGL ES 1 (as DAVA's splash view makes, and reads
+ * its family of graphics processor from), GL_OES_compressed_ETC1_RGB8_texture is among the extensions and GL_ETC1_RGB8_OES
+ * the last of the compressed formats, as on every Android graphics processor; an 8x8 level of four blocks, each of a
+ * colour of its own and moved by +2 or +8, read back through a framebuffer object, every pixel its block's colour worked
+ * out by hand from the format, with no GL error: decoded by the core (mg_gltex.c) and given to the stand-in as RGBA8.
+ */
+static void test_etc1_textures(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef const u8 *(*string_fn)(u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    typedef u32 (*error_fn)(void);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*read_fn)(i32, i32, i32, i32, u32, u32, void *);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    choose_fn choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    string_fn get_string = (string_fn)mg_egl_resolve("glGetString");
+    integerv_fn get_integerv = (integerv_fn)mg_egl_resolve("glGetIntegerv");
+    error_fn get_error = (error_fn)mg_egl_resolve("glGetError");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    del_fn del_fbos = (del_fn)mg_egl_resolve("glDeleteFramebuffers");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    read_fn read_pixels = (read_fn)mg_egl_resolve("glReadPixels");
+    static const int want[] = { 0x3040 /* EGL_RENDERABLE_TYPE */, 0x4 /* OpenGL ES 2 */, 0x3038 };
+    static const int es1[] = { 0x3098, 1, 0x3038 }, es2[] = { 0x3098, 2, 0x3038 };
+    /* Each block: its colour of 4 bits a channel, and whether its pixels move by +8 (else +2). */
+    static const u8 k_colours[4][4] = { { 3, 8, 12, 0 }, { 15, 0, 7, 1 }, { 1, 14, 2, 0 }, { 9, 9, 9, 1 } };
+    u8 blocks[32], expect[8 * 8 * 4], read[8 * 8 * 4];
+    const char *ext;
+    i32 n = 0, formats[64];
+    u32 tex = 0, fbo = 0, e, i, bad;
+    void *d, *config = NULL, *ctx;
+    int major = 0, minor = 0, found = 0, version, x, y, c;
+    say("EGL: ETC1 named in contexts of OpenGL ES 1 and 2 where the OpenGL names none, its uploads decoded, read back through a framebuffer object");
+    CHECK(get_display && initialize && choose && create && make && destroy_ctx && gen && del && bind && compressed && get_string && get_integerv &&
+          get_error && gen_fbos && del_fbos && bind_fbo && fbo_texture && read_pixels);
+    if (!get_display || !initialize || !choose || !create || !make || !destroy_ctx || !gen || !del || !bind || !compressed || !get_string ||
+        !get_integerv || !get_error || !gen_fbos || !del_fbos || !bind_fbo || !fbo_texture || !read_pixels)
+        return;
+    /* The blocks (individual mode, table 0: both halves one colour, v * 17; the pixel indices 0, +2, or 1, +8) and their pixels. */
+    for (i = 0; i < 4; i++) {
+        u8 *b = blocks + i * 8;
+        b[0] = (u8)(k_colours[i][0] << 4 | k_colours[i][0]);
+        b[1] = (u8)(k_colours[i][1] << 4 | k_colours[i][1]);
+        b[2] = (u8)(k_colours[i][2] << 4 | k_colours[i][2]);
+        b[3] = b[4] = b[5] = 0;
+        b[6] = b[7] = k_colours[i][3] ? 0xFF : 0;
+    }
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) {
+            const u8 *k = k_colours[(y / 4) * 2 + x / 4];
+            for (c = 0; c < 3; c++) {
+                int v = k[c] * 17 + (k[3] ? 8 : 2);
+                expect[(y * 8 + x) * 4 + c] = (u8)(v > 255 ? 255 : v);
+            }
+            expect[(y * 8 + x) * 4 + 3] = 255;
+        }
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    CHECK(choose(d, want, &config, 1, &found) && found == 1 && config != NULL);
+    /* The stand-in makes contexts of version 1 when asked to, with a configuration (as ANGLE does): test_context_es1. */
+    mg_gl_standin_reset(true, true);
+    for (version = 2; version >= 1; version--) {
+        ctx = create(d, version == 1 ? config : NULL, NULL, version == 1 ? es1 : es2);
+        CHECK(ctx && make(d, NULL, NULL, ctx));
+        if (!ctx) continue;
+        while (get_error()) {}
+        ext = (const char *)get_string(0x1F03);
+        CHECK(ext && strstr(ext, " GL_OES_compressed_ETC1_RGB8_texture") != NULL);
+        n = 0;
+        get_integerv(0x86A2, &n);
+        CHECK(n >= 29 && n <= (i32)MG_COUNT(formats));
+        if (n >= 1 && n <= (i32)MG_COUNT(formats)) {
+            get_integerv(0x86A3, formats);
+            CHECK(formats[n - 1] == 0x8D64);
+        }
+        gen(1, &tex);
+        gen_fbos(1, &fbo);
+        bind(0x0DE1, tex);
+        compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+        bind_fbo(0x8D40, fbo);
+        fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+        memset(read, 0xEE, sizeof(read));
+        read_pixels(0, 0, 8, 8, 0x1908, 0x1401, read);
+        for (i = 0, bad = 0; i < 8 * 8 * 4; i++)
+            if (read[i] != expect[i]) bad++;
+        say("  OpenGL ES %d: ETC1 %s, the format %s; 8x8 of ETC1 read back with %u bytes wrong", version, ext && strstr(ext, "ETC1") ? "named" : "NOT named",
+            n >= 1 && n <= (i32)MG_COUNT(formats) && formats[n - 1] == 0x8D64 ? "listed" : "NOT listed", (unsigned)bad);
+        CHECK_HEX(bad, 0);
+        bind_fbo(0x8D40, 0);
+        e = get_error();
+        CHECK_HEX(e, 0);
+        del_fbos(1, &fbo);
+        del(1, &tex);
+        make(d, NULL, NULL, NULL);
+        destroy_ctx(d, ctx);
+    }
+    mg_gl_standin_reset(true, false);
+}
+
+/* The core's log while test_trace_textures listens: its "textures: trace:" lines, kept (at most eight). */
+static char t_trace_lines[8][400];
+static int t_trace_count;
+
+static void listen_trace(int level, const char *line, void *user)
+{
+    (void)user;
+    if (strstr(line, "textures: trace: ") && t_trace_count < 8) mg_strlcpy(t_trace_lines[t_trace_count++], line, sizeof(t_trace_lines[0]));
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
+/* The core's log while test_dump_shaders listens: its "gl: shader " and "gl: program " lines, kept as listen_trace keeps. */
+static void listen_dump(int level, const char *line, void *user)
+{
+    (void)user;
+    if ((strstr(line, "gl: shader ") || strstr(line, "gl: program ")) && t_trace_count < 8) mg_strlcpy(t_trace_lines[t_trace_count++], line, sizeof(t_trace_lines[0]));
+    if (t_log_was) t_log_was(level, line, t_log_was_user);
+}
+
+/* The first kept trace line with `what` in it, or NULL. */
+static const char *trace_line(const char *what)
+{
+    int i;
+    for (i = 0; i < t_trace_count; i++)
+        if (strstr(t_trace_lines[i], what)) return t_trace_lines[i];
+    return NULL;
+}
+
+/*
+ * The flag trace-textures (mg_gltex.c), through the functions a guest is given on the stand-in: a line for an RGBA4444
+ * texture's first level (internal, format, type, size: as the app asked), one for an ASTC level (decoded here, given
+ * as RGBA8 on the stand-in, which has no DXT), one for its attachment to a framebuffer, one for a comparison set on a
+ * sampler object and one for one set on the texture bound (mg_egl.c), none for its filter; and none with the flag away.
+ */
+static void test_trace_textures(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*del_fn)(i32, const u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*fbo_texture_fn)(u32, u32, u32, u32, i32);
+    typedef void (*param_fn)(u32, u32, i32);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    names_fn gen = (names_fn)mg_egl_resolve("glGenTextures");
+    del_fn del = (del_fn)mg_egl_resolve("glDeleteTextures");
+    bind_fn bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    image_fn image = (image_fn)mg_egl_resolve("glTexImage2D");
+    compressed_fn compressed = (compressed_fn)mg_egl_resolve("glCompressedTexImage2D");
+    names_fn gen_fbos = (names_fn)mg_egl_resolve("glGenFramebuffers");
+    del_fn del_fbos = (del_fn)mg_egl_resolve("glDeleteFramebuffers");
+    bind_fn bind_fbo = (bind_fn)mg_egl_resolve("glBindFramebuffer");
+    fbo_texture_fn fbo_texture = (fbo_texture_fn)mg_egl_resolve("glFramebufferTexture2D");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    const char *data = megler_data_dir(), *line;
+    char flags[600], flag[600], want[120];
+    u8 texels[4 * 4 * 2], block[16];
+    u32 tex[2] = { 0, 0 }, fbo = 0;
+    param_fn tex_param, sampler_param;
+    void *d, *ctx;
+    int major = 0, minor = 0, i;
+    FILE *f;
+    say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes, and for "
+        "a sampler's parameters and a texture's own");
+    CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && image && compressed && gen_fbos && del_fbos && bind_fbo &&
+          fbo_texture);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !gen || !del || !bind || !image || !compressed || !gen_fbos || !del_fbos ||
+        !bind_fbo || !fbo_texture)
+        return;
+    if (!data || !*data) {
+        say("  (no data folder for the flag: not tried)");
+        return;
+    }
+    for (i = 0; i < (int)sizeof(texels); i++) texels[i] = (u8)(i * 29);
+    astc_one_colour(block, 10, 20, 30, 255);
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx) return;
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/trace-textures", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_gltex_trace_flag_again();
+    mg_egl_dump_shaders_again();
+    tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
+    /* (Sampler objects are the stand-in's in its complete mode alone: there a function that does nothing.) */
+    mg_gl_standin_set_complete(true);
+    sampler_param = (param_fn)mg_egl_resolve("glSamplerParameteri");
+    mg_gl_standin_set_complete(false);
+    CHECK(tex_param && sampler_param);
+    t_trace_count = 0;
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    mg_log_set_sink(listen_trace, NULL);
+    gen(2, tex);
+    bind(0x0DE1, tex[0]);
+    image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x8033, texels);
+    bind(0x0DE1, tex[1]);
+    compressed(0x0DE1, 0, 0x93B0, 4, 4, 0, 16, block);
+    gen_fbos(1, &fbo);
+    bind_fbo(0x8D40, fbo);
+    fbo_texture(0x8D40, 0x8CE0, 0x0DE1, tex[1], 0);
+    bind_fbo(0x8D40, 0);
+    if (sampler_param) sampler_param(5, 0x884C, 0x884E);
+    if (tex_param) {
+        bind(0x0DE1, tex[0]);
+        tex_param(0x0DE1, 0x2801, 0x2601);
+        tex_param(0x0DE1, 0x884C, 0x884E);
+    }
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    for (i = 0; i < t_trace_count; i++) say("  %s", t_trace_lines[i]);
+    snprintf(want, sizeof(want), "glTexImage2D #%u 2D (0xde1) level 0: internal 0x1908, format 0x1908 type 0x8033, 4x4x1: as the app asked", (unsigned)tex[0]);
+    CHECK(trace_line(want) != NULL);
+    snprintf(want, sizeof(want), "glCompressedTexImage2D #%u 2D (0xde1) level 0: internal 0x93b0", (unsigned)tex[1]);
+    line = trace_line(want);
+    CHECK(line && strstr(line, "ASTC decoded here, given as RGBA8"));
+    snprintf(want, sizeof(want), "glFramebufferTexture2D attachment 0x8ce0: #%u 2D level 0 layer 0", (unsigned)tex[1]);
+    CHECK(trace_line(want) != NULL);
+    CHECK(trace_line("glSamplerParameteri sampler 5 COMPARE_MODE (0x884c) 0x884e") != NULL);
+    snprintf(want, sizeof(want), "glTexParameteri #%u (0xde1) COMPARE_MODE (0x884c) 0x884e", (unsigned)tex[0]);
+    CHECK(trace_line(want) != NULL);
+    CHECK_HEX(t_trace_count, 5);
+    /* The flag away: nothing said. */
+    mg_path_remove(flag, NULL);
+    mg_gltex_trace_flag_again();
+    mg_egl_dump_shaders_again();
+    tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
+    t_trace_count = 0;
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    mg_log_set_sink(listen_trace, NULL);
+    bind(0x0DE1, tex[0]);
+    image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x8033, texels);
+    if (tex_param) tex_param(0x0DE1, 0x884C, 0x884E);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    CHECK_HEX(t_trace_count, 0);
+    del_fbos(1, &fbo);
+    del(2, tex);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+}
+
+/*
+ * The flag dump-shaders (mg_egl.c): through the functions a guest is given on the stand-in, a vertex shader's source
+ * given in two pieces is written whole into the data folder's shaders\<hash>.glsl, and a line says which shader was given
+ * which source, and one which program has it; with the flag away, nothing.
+ */
+static void test_dump_shaders(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef u32 (*create_shader_fn)(u32);
+    typedef void (*source_fn)(u32, i32, const char *const *, const i32 *);
+    typedef u32 (*create_program_fn)(void);
+    typedef void (*attach_fn)(u32, u32);
+    typedef void (*delete_fn)(u32);
+    display_fn get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    init_fn initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    create_fn create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy_fn destroy_ctx = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    create_shader_fn create_shader = (create_shader_fn)mg_egl_resolve("glCreateShader");
+    create_program_fn create_program = (create_program_fn)mg_egl_resolve("glCreateProgram");
+    delete_fn delete_shader = (delete_fn)mg_egl_resolve("glDeleteShader");
+    delete_fn delete_program = (delete_fn)mg_egl_resolve("glDeleteProgram");
+    source_fn source;
+    attach_fn attach;
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const char *const pieces[2] = { "attribute vec2 p;\n", "void main() { gl_Position = vec4(p, 0.0, 1.0); }  -- not this" };
+    const i32 lengths[2] = { -1, 48 };
+    const char *data = megler_data_dir();
+    char flags[600], flag[600], want[120], path[700];
+    const char *whole = "attribute vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    u32 hash = 2166136261u, shader, program;
+    void *d, *ctx, *got;
+    size_t n, size = 0;
+    int major = 0, minor = 0, i;
+    FILE *f;
+    say("gl: the flag dump-shaders: each shader's source written into the data folder, and which program has which shader");
+    CHECK(get_display && initialize && create && make && destroy_ctx && create_shader && create_program && delete_shader && delete_program);
+    if (!get_display || !initialize || !create || !make || !destroy_ctx || !create_shader || !create_program || !delete_shader || !delete_program) return;
+    if (!data || !*data) {
+        say("  (no data folder for the flag: not tried)");
+        return;
+    }
+    for (n = 0; whole[n]; n++) hash = (hash ^ (u8)whole[n]) * 16777619u;
+    snprintf(path, sizeof(path), "%s/shaders/%08x.glsl", data, (unsigned)hash);
+    mg_path_remove(path, NULL);
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/dump-shaders", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    source = (source_fn)mg_egl_resolve("glShaderSource");
+    attach = (attach_fn)mg_egl_resolve("glAttachShader");
+    CHECK(source && attach);
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor));
+    ctx = create(d, NULL, NULL, es2);
+    CHECK(ctx && make(d, NULL, NULL, ctx));
+    if (!ctx || !source || !attach) goto done;
+    t_trace_count = 0;
+    mg_log_get_sink(&t_log_was, &t_log_was_user);
+    mg_log_set_sink(listen_dump, NULL);
+    shader = create_shader(0x8B31);
+    source(shader, 2, pieces, lengths);
+    program = create_program();
+    attach(program, shader);
+    mg_log_set_sink(t_log_was, t_log_was_user);
+    for (i = 0; i < t_trace_count; i++) say("  %s", t_trace_lines[i]);
+    snprintf(want, sizeof(want), "gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl", (unsigned)shader, (unsigned)hash,
+             (unsigned)strlen(whole), (unsigned)hash);
+    CHECK(trace_line(want) != NULL);
+    snprintf(want, sizeof(want), "gl: program %u has shader %u", (unsigned)program, (unsigned)shader);
+    CHECK(trace_line(want) != NULL);
+    got = mg_file_read_all(path, &size);
+    CHECK(got && size == strlen(whole) && !memcmp(got, whole, size));
+    free(got);
+    delete_shader(shader);
+    delete_program(program);
+    make(d, NULL, NULL, NULL);
+    destroy_ctx(d, ctx);
+done:
+    mg_path_remove(flag, NULL);
+    mg_egl_dump_shaders_again();
+    /* The flag away: glShaderSource as it is again. */
+    source = (source_fn)mg_egl_resolve("glShaderSource");
+    CHECK(source != NULL);
+}
+
 /*
  * The WebView's display (mg_egl.c, webview_display): Chromium's code is given a display of its own, so that its GPU thread
  * and an app's drawing threads never have contexts of one ANGLE display current at once. Asked for by the library a call
@@ -1534,6 +2388,45 @@ static void test_calls(void)
     /* A function this OpenGL ES does not have does nothing and says so once. */
     GL20("glSampleCoverage", "(FZ)V", 2, F(0.5f), Z(true));
     CHECK(!mg_dvm_pending());
+    CHECK(EGL("makeCurrent", "(JJ)Z", 2, J(0), J(0)).z);
+    EGL("destroySurface", "(J)V", 1, J(surf));
+    EGL("destroyContext", "(J)V", 1, J(x));
+}
+
+/*
+ * What an app is told of the graphics processor (ndk/mg_gpuname.c), its OpenGL ES saying what the HP Elite x3's ANGLE says:
+ * GLES20's and GLES10's glGetString "Adreno (TM) 530" by "Qualcomm", and the version and the shading language's version as
+ * the OpenGL's own; the same through the function native code is given (the tests' own call, of no guest library's: told
+ * as an app's code is); EGL_VENDOR "Android", as Android's EGL says it; and the stand-in's own strings, which no name of
+ * Android's is known for, as they are.
+ */
+static void test_gpu_name(void)
+{
+    static const char angle_renderer[] = "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)";
+    const u8 *(*native)(u32) = (const u8 *(*)(u32))mg_egl_resolve("glGetString");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
+    const char *vendor;
+    i64 x, surf;
+    say("OpenGL ES from Java and from native code: the graphics processor named as Android names it");
+    mg_gpu_forget();
+    mg_gl_standin_set_strings("Google Inc. (Qualcomm)", angle_renderer);
+    x = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    surf = EGL("createSurface", "(II)J", 2, I(16), I(16)).j;
+    CHECK(x && surf);
+    CHECK(EGL("makeCurrent", "(JJ)Z", 2, J(surf), J(x)).z);
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "Adreno (TM) 530"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F00)).l), "Qualcomm"));
+    CHECK(!strcmp(text_of(call("GLES10", "glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "Adreno (TM) 530"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F02)).l), "OpenGL ES 2.0 (stand-in)"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x8B8C)).l), "OpenGL ES GLSL ES 1.00 (stand-in)"));
+    CHECK(native && !strcmp((const char *)native(0x1F01), "Adreno (TM) 530") && !strcmp((const char *)native(0x1F00), "Qualcomm"));
+    CHECK(native && !strcmp((const char *)native(0x1F02), "OpenGL ES 2.0 (stand-in)"));
+    vendor = get_display && query ? query(get_display(NULL), 0x3053) : NULL;
+    CHECK(vendor && !strcmp(vendor, "Android"));
+    mg_gl_standin_set_strings(NULL, NULL);
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F01)).l), "stand-in for OpenGL ES"));
+    CHECK(!strcmp(text_of(GL20("glGetString", "(I)Ljava/lang/String;", 1, I(0x1F00)).l), "Megler"));
     CHECK(EGL("makeCurrent", "(JJ)Z", 2, J(0), J(0)).z);
     EGL("destroySurface", "(J)V", 1, J(surf));
     EGL("destroyContext", "(J)V", 1, J(x));
@@ -1901,6 +2794,286 @@ static void test_two_threads(void)
     EGL("destroyContext", "(J)V", 1, J(G.x));
     free(views);
     thrown();
+}
+
+/*
+ * A SurfaceView's window drawn by native code's render thread, DAVA's way: World of Tanks Blitz makes its window's surface
+ * and context on one thread, makes the surface current once on its render thread, and swaps there frame after frame with
+ * nothing made current between (core/tests/guest/t_eglswap.c, run from guest code where the build runs it, and the same
+ * from here where it does not -- MSVC's build). The window is one of a SurfaceView's, as ANativeWindow_fromSurface gives
+ * one (drivers/mg_java_ndk.c): its EGL surfaces are mg_java_gl.c's on the view, shown by a shell that takes the frames.
+ * Twice: with the stand-in's surfaces shared as Mesa's are, without a keyed mutex -- each frame then goes to the shell
+ * from three pbuffers in turn, and every swap from the second on makes the next one current, through the layer's own
+ * eglMakeCurrent -- and as ANGLE's are, with one: each frame handed over from the surface itself. Halfway the window is
+ * made smaller, and the swap after makes the app's surface stand for a new one of that size. Every swap goes through, the
+ * app's surface is still the render thread's current one after, and the shell is given the frames in order -- on Mesa a
+ * frame later, the one at the resize dropped. Before the layer kept its books through its own make-current (mg_egl.c,
+ * stood_for), the third swap on Mesa and every one after were refused, EGL_BAD_SURFACE ("not current on this thread"), and
+ * the shell was given one frame: the frozen screen of World of Tanks Blitz on Mesa (0.1.0.836 to 841).
+ */
+static const char *t_guest_dir;
+
+void mg_gl_tests_set_guest_dir(const char *dir) { t_guest_dir = dir; }
+
+static struct {
+    mg_nwindow window;
+    mg_jobj *view;
+    volatile i32 width, height;
+    volatile i32 frames, reds[64], last_w, last_h, out_of_order;
+    volatile u32 last_px;              /* the last frame's first pixel, 0xRRGGBBAA */
+    void *shares[8];
+    volatile i32 nshares;
+} DV;
+
+static void dv_size(const mg_nwindow *w, int *width, int *height)
+{
+    (void)w;
+    *width = DV.width;
+    *height = DV.height;
+}
+
+static bool dv_valid(const mg_nwindow *w) { (void)w; return true; }
+static void *dv_egl_create(mg_nwindow *w, void *const *configs, int count) { (void)w; return mg_java_gl_window_surface(DV.view, DV.width, DV.height, configs, count); }
+static void *dv_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(p, width, height); }
+
+/* As mg_java_ndk.c's swap of a window on a view: the frame to the view's layer, the surface made again where the window's size changed. */
+static bool dv_egl_swap(void *p)
+{
+    mg_java_gl_window_swap(p, DV.width, DV.height);
+    return true;
+}
+
+static void dv_egl_destroy(void *p) { mg_java_gl_window_destroy(p); }
+
+static const mg_nwindow_ops k_dava_window = { dv_size, dv_valid, NULL, NULL, dv_egl_create, dv_egl_handle, dv_egl_swap, dv_egl_destroy, NULL, NULL };
+
+/* The shell: each frame's red (its number), its size, the textures it came from; keyed where the surface has a mutex. */
+static MEGLER_CB bool dv_gl_frame(void *user, int layer, void *share, int width, int height)
+{
+    const u8 *rgba;
+    int w, h, i;
+    bool keyed;
+    (void)user;
+    (void)layer;
+    if (!share) return true;
+    keyed = mg_gl_standin_keyed(share, true);
+    if (mg_gl_standin_shared(share, &rgba, &w, &h) && w > 0 && h > 0) {
+        i32 n = DV.frames;
+        if (n > 0 && rgba[0] <= (u8)DV.reds[(n - 1) % 64]) DV.out_of_order++;
+        DV.reds[n % 64] = rgba[0];
+        DV.frames = n + 1;
+        DV.last_w = width;
+        DV.last_h = height;
+        DV.last_px = (u32)rgba[0] << 24 | (u32)rgba[1] << 16 | (u32)rgba[2] << 8 | rgba[3];
+    }
+    if (keyed) mg_gl_standin_keyed(share, false);
+    for (i = 0; i < DV.nshares && DV.shares[i] != share; i++) {}
+    if (i == DV.nshares && i < (int)MG_COUNT(DV.shares)) DV.shares[DV.nshares++] = share;
+    return true;
+}
+
+static MEGLER_CB void dv_gl_place(void *user, int layer, int x, int y, int width, int height, int flags)
+{
+    (void)user, (void)layer, (void)x, (void)y, (void)width, (void)height, (void)flags;
+}
+
+static MEGLER_CB bool dv_present(void *user, void *canvas, int x, int y, int width, int height)
+{
+    (void)user, (void)canvas, (void)x, (void)y, (void)width, (void)height;
+    return true;
+}
+
+enum { DAVA_FRAMES = 12, DAVA_RESIZE_AT = 6 };
+
+/* After each swap on the render thread: the window made smaller after the one at DAVA_RESIZE_AT. */
+static void dava_after_swap(int frame)
+{
+    if (frame != DAVA_RESIZE_AT) return;
+    DV.width = 32;
+    DV.height = 24;
+    DV.window.width = 32;
+    DV.window.height = 24;
+}
+
+#if !MG_GUEST_CODE
+/* t_dava_run (core/tests/guest/t_eglswap.c) where no guest code runs: the same calls, through what a guest is given. */
+typedef struct dava_host {
+    void *d, *surf, *ctx, *loader_ctx;
+    volatile i32 loader_up, render_done;
+    int *out;
+} dava_host;
+
+static struct {
+    void *(*get_display)(void *);
+    unsigned (*initialize)(void *, int *, int *);
+    unsigned (*choose)(void *, const int *, void **, int, int *);
+    void *(*window_surface)(void *, void *, void *, const int *);
+    void *(*context)(void *, void *, void *, const int *);
+    unsigned (*make)(void *, void *, void *, void *);
+    unsigned (*swap)(void *, void *);
+    void *(*current)(int);
+    int (*error)(void);
+    unsigned (*destroy_surface)(void *, void *);
+    unsigned (*destroy_context)(void *, void *);
+    void (*clear_color)(float, float, float, float);
+    void (*clear)(u32);
+} DH;
+
+static MG_HOSTCB void dava_host_loader(void *p)
+{
+    dava_host *v = (dava_host *)p;
+    v->out[6] = DH.make(v->d, NULL, NULL, v->loader_ctx) != 0;
+    mg_atomic_xchg(&v->loader_up, 1);
+    while (!v->render_done) mg_sleep_ns(1000000ull);
+    DH.make(v->d, NULL, NULL, NULL);
+}
+
+static MG_HOSTCB void dava_host_render(void *p)
+{
+    dava_host *v = (dava_host *)p;
+    int n;
+    if (!DH.make(v->d, v->surf, v->surf, v->ctx)) {
+        v->out[2] = DH.error();
+        return;
+    }
+    for (n = 1; n <= DAVA_FRAMES; n++) {
+        DH.clear_color((float)n / 255.0f, 128.0f / 255.0f, 0, 1);
+        DH.clear(0x4000);
+        if (!DH.swap(v->d, v->surf)) {
+            v->out[1] = n;
+            v->out[2] = DH.error();
+            break;
+        }
+        v->out[0]++;
+        dava_after_swap(n);
+    }
+    v->out[3] = DH.current(0x3059) == v->surf;
+    v->out[4] = DH.current(0x305A) == v->surf;
+    DH.make(v->d, NULL, NULL, NULL);
+}
+
+static int dava_host_run(void *window, int *out)
+{
+    static const int attribs[] = { 0x3033, 4, 0x3040, 0x40, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3025, 24, 0x3038 };
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    dava_host v;
+    void *config = NULL;
+    mg_thread *loader, *render;
+    int n = 0;
+    memset(&v, 0, sizeof(v));
+    memset(out, 0, 7 * sizeof(int));
+    v.out = out;
+    DH.get_display = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    DH.initialize = (unsigned (*)(void *, int *, int *))mg_egl_resolve("eglInitialize");
+    DH.choose = (unsigned (*)(void *, const int *, void **, int, int *))mg_egl_resolve("eglChooseConfig");
+    DH.window_surface = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateWindowSurface");
+    DH.context = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateContext");
+    DH.make = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    DH.swap = (unsigned (*)(void *, void *))mg_egl_resolve("eglSwapBuffers");
+    DH.current = (void *(*)(int))mg_egl_resolve("eglGetCurrentSurface");
+    DH.error = (int (*)(void))mg_egl_resolve("eglGetError");
+    DH.destroy_surface = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroySurface");
+    DH.destroy_context = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    DH.clear_color = (void (*)(float, float, float, float))mg_egl_resolve("glClearColor");
+    DH.clear = (void (*)(u32))mg_egl_resolve("glClear");
+    v.d = DH.get_display(NULL);
+    DH.initialize(v.d, NULL, NULL);
+    if (!DH.choose(v.d, attribs, &config, 1, &n) || n < 1) return 0;
+    v.surf = DH.window_surface(v.d, config, window, NULL);
+    v.ctx = DH.context(v.d, config, NULL, es3);
+    v.loader_ctx = v.ctx ? DH.context(v.d, config, v.ctx, es3) : NULL;
+    out[5] = v.surf && v.ctx && v.loader_ctx && DH.make(v.d, v.surf, v.surf, v.ctx) && DH.make(v.d, NULL, NULL, NULL);
+    if (!out[5]) return 0;
+    loader = mg_thread_start(dava_host_loader, &v, 1u << 20, "dava-loader");
+    if (!loader) return -1;
+    while (!v.loader_up) mg_sleep_ns(1000000ull);
+    render = mg_thread_start(dava_host_render, &v, 1u << 20, "dava-render");
+    if (render) mg_thread_join(render);
+    mg_atomic_xchg(&v.render_done, 1);
+    mg_thread_join(loader);
+    DH.destroy_surface(v.d, v.surf);
+    DH.destroy_context(v.d, v.loader_ctx);
+    DH.destroy_context(v.d, v.ctx);
+    return render ? 0 : -1;
+}
+#endif
+
+static void dava_window(bool mesa)
+{
+    static megler_gfx_host host;
+    const megler_gfx_host *was = mg_java_gl_shell();
+    int out[7], rc = -2, last;
+    mg_gl_standin_stats before, after;
+    const char *how = "from the tests' own code";
+    memset(&DV, 0, sizeof(DV));
+    memset(out, 0, sizeof(out));
+    memset(&host, 0, sizeof(host));
+    host.gl_frame = dv_gl_frame;
+    host.gl_place = dv_gl_place;
+    host.present = dv_present;
+    mg_gl_standin_reset(true, false);
+    mg_gl_standin_set_mesa_sharing(mesa);
+    mg_java_gl_reset();
+    mg_java_gl_set_shell(&host);
+    mg_java_gl_start(64, 48, shown);
+    DV.view = mg_dvm_new("java/lang/Object", "()V", NULL);
+    DV.width = DV.window.width = 64;
+    DV.height = DV.window.height = 48;
+    DV.window.refs = 1;
+    DV.window.format = 1;
+    DV.window.ops = &k_dava_window;
+    mg_gl_standin_stats_get(&before);
+#if MG_GUEST_CODE
+    {
+        char *path = t_guest_dir ? mg_sprintf("%s/libt_eglswap.so", t_guest_dir) : NULL;
+        mg_stat st;
+        /* (By its name, in the folder the guest tests' loader searches: mg_tests.c, test_guest.) */
+        mg_lib *lib = path && mg_path_stat(path, &st, NULL) ? mg_ld_load("libt_eglswap.so") : NULL;
+        void *run = lib && mg_ld_init(lib) ? mg_ld_sym(lib, "t_dava_run") : NULL;
+        if (!run) say("  (no libt_eglswap.so in %s: tools/build-guest.sh makes it; nothing drawn from guest code)", t_guest_dir ? t_guest_dir : "(no folder)");
+        else rc = MG_GFN(int (*)(void *, int, void (*)(int), int *), run)(&DV.window, DAVA_FRAMES, dava_after_swap, out);
+        how = "from guest code";
+        free(path);
+    }
+#else
+    rc = dava_host_run(&DV.window, out);
+#endif
+    if (rc == -2) goto end;
+    mg_gl_standin_stats_get(&after);
+    say("  the stand-in: %d clears (%d dropped, %d stale), the last clear colour %.3f %.3f %.3f %.3f; the last frame's first pixel %08x",
+        (int)(after.clears - before.clears), (int)(after.dropped - before.dropped), (int)(after.stale - before.stale), (double)after.clear[0],
+        (double)after.clear[1], (double)after.clear[2], (double)after.clear[3], (unsigned)DV.last_px);
+    last = DV.frames > 0 ? DV.reds[(DV.frames - 1) % 64] : 0;
+    say("  %s, %s: %d of %d swaps through (refused at %d, error 0x%x), the window's surface current after %d/%d; the shell given %d frames "
+        "from %d textures, the last %d at %dx%d, %d out of order",
+        mesa ? "Mesa's way (no keyed mutex: three pbuffers in turn)" : "ANGLE's way (a keyed mutex)", how, out[0], DAVA_FRAMES, out[1],
+        (unsigned)out[2], out[3], out[4], (int)DV.frames, (int)DV.nshares, last, (int)DV.last_w, (int)DV.last_h, (int)DV.out_of_order);
+    CHECK(rc == 0 && out[5] && out[6]);
+    CHECK(out[0] == DAVA_FRAMES && out[1] == 0);
+    CHECK_HEX((u32)out[2], 0);
+    CHECK(out[3] && out[4]);
+    CHECK(DV.out_of_order == 0);
+    CHECK(DV.last_w == 32 && DV.last_h == 24);
+    if (mesa) {
+        /* A frame later (the last still in its pbuffer), the one swapped as the window was resized dropped with its pbuffers. */
+        CHECK(DV.frames >= DAVA_FRAMES - 3 && last == DAVA_FRAMES - 1);
+        CHECK(DV.nshares >= 4);
+    } else {
+        CHECK(DV.frames == DAVA_FRAMES && last == DAVA_FRAMES);
+        CHECK(DV.nshares == 2);
+    }
+end:
+    mg_java_gl_set_shell(was);
+    mg_gl_standin_reset(true, false);
+    mg_java_gl_reset();
+    thrown();
+}
+
+static void test_dava_window(void)
+{
+    say("OpenGL ES on a SurfaceView's window from native code: a render thread that makes its surface current once and swaps on and on (DAVA's, World of Tanks Blitz)");
+    dava_window(true);
+    dava_window(false);
 }
 
 /*
@@ -2659,8 +3832,10 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_java_gl_reset();
     test_version();
     test_context_versions();
+    test_error_last_call();
     test_reset_said();
     test_out_of_memory_said();
+    test_device_lost();
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();
@@ -2668,6 +3843,11 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_compressed_images();
     test_texture_images_kept();
     test_texture_formats();
+    test_astc_textures();
+    test_dec_packed();
+    test_etc1_textures();
+    test_trace_textures();
+    test_dump_shaders();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();
@@ -2679,6 +3859,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_turns_keyed_back();
     test_turns_fair();
     test_calls();
+    test_gpu_name();
     test_buffers();
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();
@@ -2686,6 +3867,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();
     test_two_threads();
+    test_dava_window();
     test_cost();
     mg_java_gl_start(0, 0, NULL);
     mg_egl_set_provider(NULL);

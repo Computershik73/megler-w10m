@@ -49,6 +49,10 @@ int mg_fd_install(void *ref, bool cloexec);
 void mg_fd_moved(void *held);
 i64 mg_fd_seek(int fd, i64 offset, int whence);
 int mg_fd_close(int fd);
+/* An open and a close that bionic makes inside its C library for an app's call (fopen's, fclose's...): through libc.so's
+   open and close, and so through __openat and ___close, where an app may hook them (mg_libc_io.c). */
+int mg_guest_open(const char *path, int flags, int mode);
+int mg_guest_close(int fd);
 /* The guest path a regular file open as `fd` was opened by (malloc'd), and its inode; NULL for any other descriptor. */
 char *mg_fd_file_path(int fd, u32 *ino);
 /*
@@ -71,6 +75,13 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
 /* A descriptor on a host file (MG_O_* flags), for handing the guest a file that has no guest path -- the APK itself. */
 int mg_fd_open_host(const char *host_path, int host_flags);
 int mg_fd_eventfd(unsigned initial, int flags);
+/*
+ * A timer descriptor on the monotonic clock (timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)), and its time
+ * set to `when_ns` of mg_time_monotonic_ns (0 disarms it; a time past expires at once): readable from then on, the count of
+ * its expirations read as 8 bytes.
+ */
+int mg_fd_timer(void);
+int mg_fd_timer_at(int fd, u64 when_ns);
 /*
  * Shared memory as a descriptor (ASharedMemory_create, memfd_create): `size` zeroed bytes of a section of the host's, read
  * and written like a file and mapped by mmap (mg_fd_shm_map), every mapping a view of the same pages. The descriptor holds

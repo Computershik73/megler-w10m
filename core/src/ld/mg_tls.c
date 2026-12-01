@@ -142,7 +142,7 @@ void mg_tls_syscall_stacks(void)
         g_syscall_stacks = true;
         /* (Another thread's own stack is not known here: the host's thread block says it, where the entry looks.) */
         for (b = g_blocks; b; b = b->next)
-            if (!b->tcb[MG_TCB_SYSCALL]) b->tcb[MG_TCB_SYSCALL] = mg_patch_syscall_stack_new(NULL, NULL);
+            if (!b->tcb[MG_TCB_SYSCALL]) b->tcb[MG_TCB_SYSCALL] = mg_patch_syscall_stack_new(NULL, NULL, b->tcb[MG_TCB_HOST]);
     }
     mg_lock_release(&g_tls_lock);
 }
@@ -179,6 +179,10 @@ void **mg_tls_thread_pointer(void)
     /* bionic's slot 0 is the thread pointer itself; the others are filled in by the pthread shim as it needs them. */
     b->tcb[0] = b->tcb;
     b->tcb[5] = (void *)stack_guard();
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+    /* The thread's TEB, which x18 holds in the core's code (MG_TCB_HOST: for the system calls led out, mg_patch_arm64.c). */
+    __asm__ volatile("mov %0, x18" : "=r"(b->tcb[MG_TCB_HOST]));
+#endif
     mg_guest_guard_set(stack_guard());
     mg_lock_acquire(&g_tls_lock);
     for (i = 0; i < g_ntls_libs; i++) init_lib_data(b, g_tls_libs[i]);
@@ -189,7 +193,7 @@ void **mg_tls_thread_pointer(void)
     if (g_syscall_stacks) {
         void *lo = NULL, *hi = NULL;
         mg_thread_stack_bounds(&lo, &hi);
-        b->tcb[MG_TCB_SYSCALL] = mg_patch_syscall_stack_new(lo, hi);
+        b->tcb[MG_TCB_SYSCALL] = mg_patch_syscall_stack_new(lo, hi, b->tcb[MG_TCB_HOST]);
     }
 #endif
     mg_lock_release(&g_tls_lock);

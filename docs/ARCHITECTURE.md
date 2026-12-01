@@ -398,6 +398,105 @@ init (Discord Phoenix's) failed with `SHADOWHOOK_ERRNO_INIT_SAFE` ("init-errno:
 `pthread_mutex_lock`, `pthread_mutex_unlock` and `abort` (its `sh_safe_init`;
 `t_iterate_phdr_libc`).
 
+**The system's libc.so.** Android's libc is a file, `/system/lib/libc.so`
+(`lib64` on the 64-bit ABIs), mapped from itself, named so in maps, in
+`dl_iterate_phdr` and in the linker's list; dladdr of any of its functions
+names it, and an app's GOT entries of the C library point into it. Protection
+code checks that these agree, and that libc's code in memory is the file's:
+Clash of Clans' (19.32.4, x86_64) reads maps as its init function starts and
+ends the process (`exit(101)`) where no `/system/lib64/libc.so` is there, and
+with one opens the file next (`exit(102)` when it is not an ELF). So Megler's
+libc is such a library too, for every ABI: `tools/libc-so.py` writes, from the
+NDK's `libc.so` of API level 28 (Android 9's exports and their versions, LIBC,
+LIBC_N, LIBC_O, LIBC_P and LIBC_DEPRECATED: 1300 functions on the 64-bit ABIs,
+1358 on x86, 1378 on 32-bit ARM), a stub for each function, and
+`tools/build-libc.sh` links them with the NDK's clang into a `libc.so` of
+about 300 KB (12 to 32 KB of code, padded to its last page so that the file's
+pages of code are memory's whole). A stub is a jump through its entry of the
+library's GOT, the import `__megler_<name>`, never a call: the caller's return
+address, stack and argument registers reach the core's function as they were,
+and only a register a call's veneer may change is used (`r12` on ARM, `x16` on
+ARM64, `ecx` on x86 -- through a thunk that reads its return address --, none
+on x86_64, whose jump is through memory). It is the Android root's
+`lib/libc.so` (`tools/dvm-android-root.sh`) and the guest tests'
+`system/libc.so`.
+
+The loader (`ld/mg_ld.c`, "the system's libc.so") loads it once, as the
+runtime's, from the first runtime folder that has it as an ELF, the first time
+a library loads after one is known, and mounts `/system/lib64/libc.so` on that
+file. Its imports `__megler_*` are bound to the core's functions by the rest
+of their names; one the core has not becomes a stub that says the function's
+name when it is called (the load says how many: some 300 of Android's). Nothing
+of its code is patched: the walks find nothing to change in the stubs, and the
+text in memory is the file's. From then on an import of a function of the C
+library that the core has is bound to libc.so's export, so the GOT entry
+points into libc.so, whose stub goes on to the core (`system_function`); the
+same for `dlsym(RTLD_DEFAULT)`, `dlsym` on a system library's handle, and
+`dlopen("libc.so")`, which gives the library itself. What stays as it was:
+the data objects (`environ`, `__sF`, `optind`...: the core's, bound to the
+core's objects as before), a function the core has not (an import nothing
+provides, said as before, and `dlsym` gives nothing), and the other system
+libraries (`libm.so`, `libdl.so`, `liblog.so`... still the one image of the
+shims in the list, in `dl_iterate_phdr` and in dladdr). `dl_iterate_phdr` and
+the linker's list give libc.so the image's place right after the executable
+(in place, where the list was made before it loaded), under
+`/system/lib64/libc.so`; dladdr names the runtime's libraries by their paths
+as Android does; maps shows libc.so's `r--p` headers and symbols, `r-xp` code
+and `r--p` RELRO (the GOT), each at its offset in the file -- every library's
+RELRO is a line of its own now, `r--p`, as Android's maps has it once the
+linker has protected it. The flag `libc-direct` binds every import to the
+core's function, as before. A call through the stub costs one indirect jump
+more (`test_system_libc` times strlen through it and to the core).
+
+Android 9's libc.so has more functions than it exports: its `.symtab` lists
+bionic's own system calls behind the C library's -- `___close`, the one
+`close()` makes, local on every ABI, and `__openat`, `open()`'s and
+`openat()`'s, exported on the 32-bit ABIs and local on the 64-bit ones.
+Protection code that hooks below the exports finds them there: AppGuard (Ark
+ReCode's) reads `/system/lib/libc.so` into memory, takes its SYMTAB section and
+the last STRTAB section, looks among the FUNCs for `___close` (or `__close`) and
+`__openat` (or `__open`), and hooks each inline at libc.so's base in maps plus
+its value. Its search has no end: with no such name in the table it went on past
+it, through the strings, and ended in `strcmp` with a pointer made of their
+bytes. So Megler's libc.so has both where Android's has them (`tools/libc-so.py`,
+INTERNAL): `___close` a local function on every ABI, which `dlsym` does not find;
+`__openat` an export on the 32-bit ABIs, a name of the core's there, and local on
+the 64-bit ones. Each stub jumps on through the GOT entry of the core's `close`
+or `openat`, behind 32 bytes of `nop`s that a hook copies into its trampoline as
+they are, as the core's own hookable entries are made (`make_hookable_exports`).
+A page of libc.so that an app makes writable and executable is so at once
+where the host allows it (`rwx_on`), as Android's runs while it is written:
+the other stubs on it run on meanwhile (`__aeabi_memcpy` shares `__openat`'s
+page on 32-bit ARM, and a hook's own memcpy runs from it); another library's
+pages are made writable and executable by turns, a fault flipping them.
+The guest test `t_libc_internal_hooks` finds both as AppGuard does, hooks each
+(8, 16, 14 and 5 bytes overwritten), calls them through the addresses found, and
+puts them back.
+
+A hook there sees every open and close of the app's code, as on Android, by
+bionic 9's call graph (`libc/bionic/open.cpp`, `close.cpp`): libc.so's `open`,
+`open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and
+`close` are no stubs but bionic's code, in C (`tools/libc-calls.c`, which
+`tools/build-libc.sh` compiles with the NDK's clang, freestanding, first in the
+text): `open` goes on to `__openat` with `AT_FDCWD`, `O_LARGEFILE` added on the
+32-bit ABIs and the mode only where the flags ask for one; `close` calls
+`___close` and takes `EINTR` for done. Their mode is taken as a named argument --
+every ABI here passes a variadic int as a named one -- so that `open` reaches
+`__openat` by a jump, the return address the core's function sees the app's (the
+flags `trace-files-<library>`; not on x86, whose `open` must push a fourth
+argument). Calls inside the libc.so are direct (`-Bsymbolic-functions`): no PLT
+entry, nothing for the walks to change. And what bionic's C library opens and
+closes inside itself for an app's call goes there too: the core's `fopen`,
+`freopen`, `fclose`, `tmpfile`, `mkstemp` and zlib's `gzopen` and `gzclose`
+open and close through libc.so's `open` and `close` (`mg_guest_open`,
+`mg_guest_close`, with no lock of the core's held: the hook is the app's code,
+and may open files of its own). The core's own files -- the APKs, the Android
+root, its logs -- stay the core's. `t_libc_hooks_see_opens` hooks both and sees
+`open`, `openat`, `__open_2`, `__openat_2`, `creat` and `fopen` reach `__openat`
+once each with what bionic passes, and `close` and `fclose` reach `___close`;
+`test_system_libc` times an open and a close of `/dev/null` through libc.so and
+to the core.
+
 The guest tests `t_init_auxv` (an init function reading the block as a Linux
 Go library does), `t_vdso` (`/proc/self/auxv` read, the image parsed as
 `runtime/vdso_linux.go` parses one, the clock called), `t_go_calls`,
@@ -645,9 +744,9 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | paths | `/data/data/<pkg>`, `/sdcard`, `/proc/cpuinfo` | a mount table onto folders under `LocalState` (see "Files and the shared storage"); the `/proc` and `/sys` files code reads are made up |
 | signals | delivered asynchronously | between the app's own threads they are: a thread in the middle of Android code is stopped, sent to the handler and put back (`SuspendThread`, `SetThreadContext`, the vectored handler); one that waits or sleeps in this layer is woken for it. Nothing comes from outside the process |
 | a thread's stack | all there from the start; code moves `sp` by any amount and writes | Windows hands a stack out a page at a time, through a guard page that code built for Windows touches in order. Android code does not, and a write beyond the guard page ends the process with no handler run. So the whole stack is committed, down to a guard page of its own, the first time a thread is given a guest thread pointer (`mg_thread_whole_stack`) |
-| `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets. Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's); any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
+| `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets. Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's); any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. So is one mapped with `MAP_FIXED` over memory of the app's, where it begins at the start of that reservation or goes on from where the copy of the file there ends (`fixed_file_join`): Realm reserves 64 MB with no access for its reader's view of a database and maps the file over it page by page, and read its commits there as zeros. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
 | shared memory (ashmem, `memfd_create`, `ASharedMemory`) | every `MAP_SHARED` mapping of a region is the same memory | a section of the host's (`mg_section`: a pagefile-backed file mapping on Windows, `MapViewOfFileFromApp`; a memfd on Linux), of which each mapping is a view at an address of its own; the descriptor holds no view of its own, its read and write mapping what they copy for the copy (a view of its own took a region's size in address space once more while the descriptor was open: Spotify's WebView ended out of memory on an image of 126 MB). Chromium maps a region twice, once where it writes and once where it reads (Mojo's data pipes, which carry everything between its browser and its renderer); with each mapping a copy of the region, as mappings of a file still are, every page the WebView loaded arrived empty |
-| address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, they stop the app while they mark ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks. As they run short (or the phone's limit for the app's memory does), the app is told so as Android tells a process whose memory runs low: onTrimMemory's RUNNING levels, and onLowMemory with a collection at the critical one ([JAVA.md](JAVA.md), "Memory") |
+| address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`); ASTC ones, which it has not at all, are decoded on their way and go as BC1 or DXT5 too (`mg_astc.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, they stop the app while they mark ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks. As they run short (or the phone's limit for the app's memory does), the app is told so as Android tells a process whose memory runs low: onTrimMemory's RUNNING levels, and onLowMemory with a collection at the critical one ([JAVA.md](JAVA.md), "Memory") |
 
 ## Loading a library
 
@@ -731,7 +830,10 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   never commits them (no access, as bionic leaves them), and a text filled whole is
   written from its segments' pages alone, the rest of the section zero; reading the span
   whole ended HŽPP at every start on x86_64 Windows (0.1.0.825), where React Native's
-  `libfbjni.so` needs that `libc++_shared.so`.
+  `libfbjni.so` needs that `libc++_shared.so`. `mg_tests --load` with
+  `MG_TESTS_LOAD_LIBS=<apk>` takes the libraries from that APK's `lib/<abi>/`, as an
+  app's are, their texts made as the app has them (from a folder alone a library has
+  none on x86_64 Windows).
 - **Windows 10 Mobile 1703** has no placeholders and no `MapViewOfFile3`: a view goes
   only where nothing is reserved, and part of a reservation cannot be given back. So
   such a library's addresses are found as one range, given back, and reserved again at
@@ -753,6 +855,20 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   the app takes over (`mprotect` of its library's pages, an `mmap` over them:
   `mg_ld_text_settle`) is filled first, and from then on its access and its
   faults are the app's; written, it becomes a copy of its own.
+- **A library another thread is still linking.** A library is in
+  `/proc/self/maps` from the moment it is mapped (the loader lists it before
+  its dependencies load), and its code is the app's only once it is relocated,
+  patched and protected. An app's thread that changes the access of its pages
+  in between waits in `mprotect` for that (`mg_ld_wait_linked`, ten seconds at
+  most; never the loading thread itself), and then gets what it asked as for
+  any library: Asphalt 9's mod menu (`libXaViewMenu.so`) reads maps every
+  second from a thread of its own until `libAsphalt9.so` is there, then
+  patches its code with `mprotect(PROT_READ | PROT_WRITE | PROT_EXEC)` and
+  `memcpy`, the answer unread; `mprotect` had taken the page for the host's and
+  refused it, and the `memcpy` ended the game at its start whenever its
+  second came while the main thread was linking (0.1.0.836). The log says
+  "ld: libX.so was being linked: a thread of the app's that acts on its pages
+  waited N ms for that to end".
 - **Commit.** Windows 10 Mobile has no pagefile, and what an app commits is
   what it may use. A text's section is committed whole when it is made, and
   charged to the process that makes it (its "shared commit": a 200 MB section,
@@ -813,8 +929,14 @@ own code is still refused (above).
 
 The guest test `t_own_code_hook` hooks a function of its library on a page of its
 own, runs it, restores it and runs it again. Code that writes to its own page
-needs a write fault told from an execute fault: Windows tells them apart, qemu
-does not, so the test keeps the writer off the patched page.
+needs a write fault told from an execute fault: Windows tells them apart, and a
+real ARM Linux kernel by the fault status in the signal's context; qemu-user
+leaves that status 0, so the Linux host takes a fault there that is no fetch,
+at an address `write(2)` can read out of, for a write (`host/mg_host_posix.c`):
+libAppGuard.so (Ark ReCode's) makes its own code writable and executable and
+writes it, and the write, taken for a read, ended the app under qemu. A 32-bit
+Thumb instruction whose second halfword is on the next page faults at that
+page's first byte, the pc 2 bytes before it: a fetch too.
 
 **What a hook changed.** What such a page held when the app asked for it writable
 is kept until the app makes it not writable again; then the log says each span the
@@ -853,6 +975,48 @@ or report (`mg_core.c`). A trap the app writes and later reads back reads `udf #
 The guest test `t_trap_hook` hooks a function so, Thumb's `udf #0xfa` in the Thumb
 library and an ARM `udf` in the ARM one, with a handler that moves the pc as
 libdistract's does, calls it twice and restores it.
+
+**A library that unpacks its code in place.** A packer's stub can be a library's
+init function: UPX's layout for a shared library, and that of Ark ReCode's
+`libil2cpp.so` (Bangcle's mark in its stub; its `libAppGuard.so` and
+`libappsec_hg.so` are packed the same way), an executable segment of its own past
+the library's data, named its `DT_INIT`. Until it has run, the library's other code
+is the packer's bytes; the stub (ARM code, its own `svc 0` stubs: mmap2, mprotect,
+cacheflush, munmap) copies 1.4 MB of them out, asks for the whole image up to its
+last code page writable and executable (63 MB), inflates 5 MB of code in place,
+XORs 46 MB past it with a key, and asks for it all back as read-execute. Three things
+here went wrong with it on 0.1.0.844, where the game stood on "Starting…" for good:
+
+- the loader walked those bytes as code and made two of them traps (a Thumb
+  `svc 0` with `r7` set before it), one in what the stub inflates and one in what
+  it XORs, which garbled the unpacked code. Now the executable segments before such
+  an init function's are not walked as the library loads: their pages are marked
+  packed (`mg_lib`'s `packed`, as x86's code that reads as enciphered is) and walked
+  when the app makes them executable again (`mg_patch_unpacked`) -- by mprotect, or
+  at a page's first run where the stub never asks for its code back as
+  read-execute, as `libAppGuard.so`'s does -- as code an app writes into memory of
+  its own is: its system calls with a stub's shape made traps, kept by address
+  (`arm/mg_patch.c`, `mg_patch_packed_by_init`);
+- on Windows the first mprotect was refused whole -- the range runs from the
+  library's text, a copy-on-write view its copies share, into the image's own
+  memory past it, two allocations -- and mprotect said nothing of it; each page the
+  stub then wrote faulted and was made writable alone, and each fault asked
+  VirtualQuery about its page, which Windows answers by walking the page tables to
+  the end of the run of pages like it: the rest of the view. 13000 faults, each a
+  walk of what was left: 96 s on the HP Elite x3 in Windows' kernel before the stub
+  ran on. `mg_mem_protect` now gives such a range its access an allocation at a time,
+  the view's as copies (`PAGE_WRITECOPY`) (`host/mg_host_win32.c`, `by_allocation`);
+- the account of what the app changed looked the library's symbols up (a walk of
+  its 5400) for each of the 25 million halfwords that changed, as it looked for
+  traps among them: minutes in Megler's code after the unpacking. It looks them up
+  for what it says alone now.
+
+`test_unpack_in_place` (every guest processor) rewrites `libt_text.so`'s table and a
+function between one mprotect over all its code and read-only data and one back,
+and counts the lookups; `test_packed_by_init` (32-bit ARM) checks the rule on
+`libil2cpp.so`'s program headers and walks `libt_text.so`'s code, loaded as a
+packer's, once it is made executable again; the host's test makes a view and the
+memory after it writable and read-execute again in one call each.
 
 ## Graphics
 
@@ -939,7 +1103,10 @@ There is no Vulkan on Windows 10 Mobile, so apps that need it cannot run.
 
 Windows 10 Mobile's package (`tools/build-appx.sh arm`; not Windows RT's, the desktop's or the Xbox's) carries a second
 OpenGL ES beside ANGLE: Mesa's freedreno over D3DKMT (`drivers/mesa-arm32`, built by `tools/build-mesa-arm32.cmd` from
-OpenGLES-For-Windows-Phone's source beside it, `drivers/mesa-arm32/src`, and Mesa 26.2.7), which draws
+OpenGLES-For-Windows-Phone's source beside it, `drivers/mesa-arm32/src`, and Mesa 26.2.7) -- and so does the ARM64
+package, for Windows 10 Mobile's arm64 builds (the Lumia 950 and 950 XL), with the same source built for ARM64
+(`drivers/mesa-arm64`, `tools/build-mesa-arm32.cmd arm64`), offered on a phone alone (the ARM64 PCs that share that
+package have Snapdragons Mesa's D3DKMT core does not know: `shell/AppPackage.cpp`, `mesaChoosable`) -- which draws
 on the phone's Adreno itself through Windows 10 Mobile's kernel-mode graphics driver instead of turning OpenGL ES into
 Direct3D 11. Which of the two an app draws with is a setting, **Graphics** (`megler.gles`, `app/Megler/shell/Graphics.h`,
 `ui/SettingsScreen.cpp`): Megler's for every app, and each app's own over it ("As in Megler" at its top), shown only where
@@ -969,7 +1136,9 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   asks for both as `mesa_load` loads Mesa, in the process's environment before its DLLs load (`MESA_CRASH_HANDLERS=1`,
   `MESA_LOG_DIR` the data folder: `mg_host_setenv`), the log saying so; the driver's `fdkmt.log` (its allocations,
   submits and waits, a line every 2 s) and `fd_egl_share.log` (the shared pbuffers it could not make) then sit beside
-  `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`).
+  `megler.log`, and the package's log copies take them along (`shell/LogMirror.h`: Save All Logs; `shell/PicturesDiag.h`);
+  so do the first two dumps of a hung GPU's command buffers (`FDKMT_DUMP_HANG=1`, which the flag sets too:
+  `fdkmt_hang_1.bin`, `fdkmt_hang_2.bin`, the core's `dump_hang`, written where `MESA_LOG_DIR` is), for whoever reads PM4.
 - **What fits a 32-bit process, LV's patches 0025 to 0035.** A game the size of Asphalt 9 filled the 2 GB of the
   app's process and the Qualcomm kernel driver's allocations on Mesa. LV's patches keep less of it: NIR released once a
   shader is compiled and GLSL's kept serialized between links (some 370 MB of Asphalt 9's), small buffers, rings and
@@ -982,28 +1151,78 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   heap, Mesa's own malloc, shaders and programs. Not without the flag: it walks the process's heap, holding every
   malloc of the app's while it goes. A buffer that cannot be allocated is said in the log in any case, with the kernel's
   video memory budget (`mesa: fdkmt: alloc FAIL ...`).
-- **GMEM tiles, by the flag `mesa-gmem`.** The project's patch 0017 makes Mesa render every batch in system memory
-  (bypass) on D3DKMT: in GMEM, the tiled rendering an Adreno is made for, the GPU hung in some 25-35 % of dEQP's
-  `color_clear` runs, the KMD ending the packet after 2.5 s (a TDR), and GTA: Vice City within half a minute. The cause
-  was the D3DKMT core's: it gave each piece of a pass's growable command stream its own DMA packet, between which the
-  compositor's work ran; it submits them as one now, and GMEM no longer hangs (drivers/mesa-arm32/src/ISSUES.md, 1). It
-  stays off by default: at 2560x1440 it is still slower than bypass for GTA (ISSUES.md, 2). The flag sets
-  `FD_D3DKMT_GMEM=1` before Mesa loads, the log saying `egl: the flag mesa-gmem: Mesa renders in GMEM tiles ...`: for
-  trying it on a game the GPU keeps waiting on at a high resolution, which bypass costs memory bandwidth (GTA: Vice City
-  at 2560x1440, 22-35 frames a second on Mesa against ANGLE's 30-44). With it, depth and stencil textures are linear
-  again (patch 0020 tiles them in sysmem rendering alone), so one a batch rendered in bypass wrote, then sampled or
-  blitted, may come out scrambled as before 0020.
+- **LV's patches 0036 to 0063, with which Asphalt 9 ran at 30 to 50 frames a second on LV's phone.** GMEM (tiled) rendering by default, always
+  with hardware binning on Windows (a GMEM pass without it hung the GPU at random), the tiles kept out of the CCU caches
+  at the top of GMEM, a pass that cannot be binned sent to system memory; a5xx's autotune choosing GMEM or system memory
+  for each render target; `u_threaded_context` for a5xx (Mesa's own work on a thread of its own, constant buffer 0
+  uploaded by the frontend: 15 to 20 % more frames); no wait for the GPU on a context switch or a fence's wait; a shader
+  cache on Windows (0037, 0047: a file a key, keyed by a hash of the compiler's sources, in the app's data folder's
+  `mesa-cache`, which Megler empties at an app's start once it is over 256 MB, as that kind evicts nothing:
+  `mg_egl_mesa_cache_bound`); Mesa's own heap for its allocations (the GL thread had waited for the process heap's lock);
+  and in the D3DKMT core, allocations destroyed on a thread of their own, spare 4 MB blocks made ahead, residency waited
+  for by the GPU rather than the CPU. Their switches are drivers/mesa-arm32/README.md's (`FD5_TC=0`, `FD5_AUTOTUNE=0`,
+  `FD_MESA_HEAP=0`, `FDKMT_ASYNC_RESIDENT=0` ...), and files in the app's `%TEMP%` (`fd_tc_off.on`, `fd_sysmem.on` ...).
+- **GMEM tiles by default, system memory by the flag `mesa-sysmem`.** The project's patch 0017 had Mesa render every
+  batch in system memory (bypass) on D3DKMT: in GMEM, the tiled rendering an Adreno is made for, the GPU hung in some
+  25-35 % of dEQP's `color_clear` runs, the KMD ending the packet after 2.5 s (a TDR), and GTA: Vice City within half a
+  minute. One cause was the D3DKMT core's: it gave each piece of a pass's growable command stream its own DMA packet,
+  between which the compositor's work ran; it submits them as one now (drivers/mesa-arm32/src/ISSUES.md, 1). The other,
+  LV found, was a GMEM pass without hardware binning, which hung the GPU even with one bin: their 0036 bins every pass
+  on Windows and makes GMEM the default again, 0057 sends a pass that still cannot be binned to system memory. The flag
+  `mesa-sysmem` sets `FD_D3DKMT_GMEM=0` before Mesa loads (every batch in system memory, to tell a fault of GMEM's from
+  another), the log saying `egl: the flag mesa-sysmem: ...`; `mesa-gmem` sets `FD_D3DKMT_GMEM=1`. That binning is
+  a5xx's alone: Mesa's a4xx bins only a pass of more than two bins, so its small passes would be GMEM without binning,
+  and the one Adreno 430 that ran Mesa hung the GPU on a game's first submit; Megler's `megler-0032` has an Adreno 4xx
+  render in system memory unless `mesa-gmem` asks for GMEM.
 - **Mesa's errors in the log, always.** What Mesa says of its errors goes to its C runtime's stderr (`mesa_log`, its
   D3DKMT core's failures with their NTSTATUS, EGL's warnings), which an app's process has nowhere to go. Its DLLs, which
   take the standard handles as they load, are given a pipe of the host's as their stderr while `mesa_load` loads them
   (`mg_host_stderr_to_log_begin`, `_end`), whose lines the log takes as `mesa: <line>` (2000 a process at most, then
   counted); warnings and errors (`MESA_LOG_LEVEL=warning`; Mesa's default, information too, under `mesa-diag`). A
   texture GTA: Vice City's map could not be given memory for ended the game, its reason lost (package 745).
+- **A lost device ends the drawing, as on Android, and then the app.** Mesa has one D3DKMT device a process (its WGL
+  screen is the process's), and once the kernel has reset it -- the GPU hung, a fault -- every submit is refused
+  (`0xc01e0200`) and keeps what it used: the refused submits' fences never pass, so their buffers are never free again,
+  and Mesa's d3dkmt backend counts no faults, so the app was told nothing. Royal Revolt 2 on a Lumia 950 XL's Adreno 430
+  (0.1.0.826) hung the GPU at its first frame and went on at 55 frames a second into the lost device, 100 MB more every
+  10 s (4 MiB heap blocks of Mesa's), until the process had no addresses left. Every line Mesa writes on its stderr
+  also goes to `mg_egl_mesa_said` (`mg_host_stderr_watch`): the core's `fdkmt: device lost (...): execution state <n>`
+  (hung, reset, a fault: not 1, active) or `fdkmt: device lost for good (...)`, a `SubmitCommand` refused with
+  `0xc01e0200` or `0xc00002b6`, or -- where the core says nothing of its refused submits -- Mesa's
+  `fd_kmt_submit failed: -5` three times. From then on (`ndk/mg_egl.c`, "a lost device") the app's contexts are lost as
+  Android's after a GPU reset: `eglSwapBuffers` and `eglMakeCurrent` of a context say `EGL_CONTEXT_LOST`,
+  `glGetGraphicsResetStatus` `GL_UNKNOWN_CONTEXT_RESET`, `glGetError` `GL_CONTEXT_LOST` once to a thread whose context
+  went; a thread's context is let go of at its next `eglSwapBuffers`, `eglMakeCurrent`, `glGetError` or
+  `glGetGraphicsResetStatus` (`mg_egl_lost_take_current`: the calls that run through Megler's own code on Mesa, where the
+  rest may go to Mesa straight, through no thunk), so that its calls go nowhere from then on (Mesa's functions with no
+  context do nothing) and nothing more is submitted -- a frame's draws until its swap still reach Mesa, and are refused
+  there; a new context is refused
+  (`EGL_BAD_ALLOC`: it could only draw into the same device). The app's Java says the same (MeglerEGL, through
+  `EGLNative.error`), and a GLSurfaceView's thread lets its surface and context go and throws, as Android's GLThread
+  does when it cannot make a context again. The log says it once (`egl: Mesa's graphics device is lost (...)`, with the
+  memory), then the refused calls at 1, 10, 100...; 10 s later (`mg_egl_lost_grace_ns`) the app is ended with the
+  reason, unless it ended itself (`mg_run_stop_because`: on_exit's reason and `megler_last_error`). What Mesa itself
+  should do -- report the loss (`FD_CTX_FAULTS`), let the refused submits' buffers go, stop submitting --
+  drivers/mesa-arm32/README.md, "A lost device, and the Adreno 430".
 - **Mesa's own switches, by flags `mesa-env-<NAME>=<value>`.** Each sets that variable in the process's environment
   before Mesa's DLLs load (`FD_MESA_DEBUG=gmem`, `FDKMT_DEBUG=1`, `FD_MAX_BATCH_DRAWS=...`: the switches the project's
   patches and Mesa read, drivers/mesa-arm32/README.md), the log saying `egl: Mesa's environment: NAME=value`. Set through
   the Device Portal (`tools/phone-flags.py --app <package> set mesa-env-FD_MESA_DEBUG=gmem`): `=` is not among the
   characters a flag in `Pictures\Megler\diag` may have.
+- **A GPU Mesa was never tried on, by the flag `mesa-probe`.** LV's checks of a new GPU (the D3DKMT core's README:
+  kmtquery, kmtctx, kmtalloc, fdkmt_probe, egltest) are console programs; a phone runs none, so Megler makes them at the
+  core's start, in whatever process has the flag -- Megler's own, opened once, is enough -- on a thread of the host's
+  (`host/mg_kmt_probe.c`): (1) each adapter's type, user-mode driver names (the SoC the core reads from their digits),
+  WDDM version, registry strings, segments, WDDM 2.0 caps, the GPU MMU's address bits and its engines; (2) a device, a
+  virtual context, a paging queue and a monitored fence; (3) an allocation with the core's `kmd_qcom.c` private data,
+  resident, mapped for the GPU and the CPU, written and read, and the private data the driver's own Direct3D 11 gives
+  shared textures, opened on the probe's device; (4) a command buffer of NOPs, then one of CP_MEM_WRITE of 0xC0FFEE01
+  (type-7 packets on an a5xx, type-3 on an a3xx or a4xx), each fenced and waited for 3 s at most; (5) ANGLE and (6) Mesa
+  drawing the same frames into pbuffers -- a clear and a triangle read back, then fill, shading and draw calls timed at
+  720x1280. Each line is in the log as `mesa-probe: ...` as it is found and in `LocalState\mesa-probe.txt`;
+  `mesa-probe-nosubmit`, `mesa-probe-noangle` and `mesa-probe-nomesa` leave steps out, `mesa-sysmem` and `mesa-gmem`
+  choose Mesa's rendering. Mesa's step runs with the core's debugging lines on (`FDKMT_DEBUG=1`) and dumps a hung GPU's
+  command buffers into the data folder.
 - **A build of Mesa tried without a package, by the flag `mesa-local`.** `mesa_load` takes Mesa's three DLLs from the
   data folder's `mesa\` (`LocalState\mesa`) instead of the package's, by their paths (`mg_dl_open_file`, `LoadLibraryExW`;
   the driver first, which the other two import by name), where all three are there; the log says which. They get there
@@ -1024,8 +1243,16 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
 - **The shell's composition follows the choice.** Mesa renders a pbuffer's shared Direct3D texture with its rows top
   first, as Direct3D lays a texture out, where ANGLE's keep OpenGL's bottom row first: the shell turns a frame
   (`gl_frame`) and a picture (`texture_frame`: a TextureView's, the WebView's pages) the other way up where `megler_gles`
-  says `mesa` (`player/GfxHost.cpp`, `glFramesTopFirst`), not by what files the package has -- the phone's has both. A
-  NativeActivity's window on Mesa is read back and handed over as pixels (`mesa_present`), which knows no such difference.
+  says `mesa` (`player/GfxHost.cpp`, `glFramesTopFirst`), not by what files the package has -- the phone's has both.
+  Mesa's shared textures have rows to spare below the frame (`megler-0028`), which the shell leaves out (`framePart`).
+  And on Mesa, LV's ways of showing a frame without copying it: a texture of the core's ring that comes again is drawn
+  from as it is (`directFrame`; the shell's flag `gl-copy-frames` copies it as ANGLE's are), a window whose one layer
+  has a frame and nothing of the views over it has that frame put straight into the swap chain's buffer
+  (`showStraight`), and a NativeActivity's window surface is three pbuffers taking turns whose textures the shell shows
+  (`mesa_ring`, `megler_gfx_host.window_frame`; the flag `mesa-window-readback` reads it back as before, `mesa_present`).
+  An EGL surface on a view's window is the view's size on Mesa, where the size `ANativeWindow_setBuffersGeometry` asked
+  for hung the GPU with LV's DLLs (Asphalt 9's 1198x674 on a 1280x720 view), and the shell shows the part the app asked
+  for (`gl_content`); on ANGLE it is that size, as on Android (the flag `mesa-buffer-size` has Mesa so too).
 - **The WebView follows the app.** Chromium's GPU code runs in the app's process, and its EGL and OpenGL ES calls go to
   the one library the process has; it cannot be given ANGLE while the app has Mesa. What it needs is asked of whichever
   it is at run time: a pbuffer whose texture is shared (`mg_java_webview.c`, `wv_pick`; else its pages are drawn in
@@ -1051,6 +1278,49 @@ drawing OpenGL ES 1's scenes as ever (`mg_tests --angle-windows ... mesa-missing
 nothing setting them without them; and the standard error the DLLs take as they load, a pipe whose lines the log has as `mesa: <line>`,
 put back after. *Not proven here*: anything of Mesa itself, which drives an Adreno alone -- the phone (nor whether its
 DLLs' C runtime takes the pipe as it loads, which a test DLL with a C runtime of its own would show).
+
+### What an app is told of the graphics processor
+
+A game chooses its detail, its shaders and its driver's workarounds by the name OpenGL ES gives the graphics processor,
+and its tables of devices hold the names Android's drivers give. The host's are not those: on the HP Elite x3 ANGLE's
+`GL_RENDERER` is "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)" by
+"Google Inc. (Qualcomm)", which World of Tanks Blitz logged as its GPU model and put in its Medium tier as a device it did
+not know, and Mesa's is "FD530" by "freedreno". Android on the same Snapdragon 820 says "Adreno (TM) 530" by "Qualcomm".
+So an app is told what Android would tell it (`ndk/mg_gpuname.c`):
+
+- **A Qualcomm Adreno**, found in ANGLE's renderer or Windows' name of the adapter ("Qualcomm Adreno 530" on Windows 10
+  Mobile, "Qualcomm(R) Adreno(TM) 690 GPU" on a PC) or in Mesa's "FDnnn": "Adreno (TM) nnn" by "Qualcomm", as Qualcomm's
+  Android driver names every Adreno -- the Lumia 650's "Adreno (TM) 304", the Lumia 950 XL's "Adreno (TM) 430". A
+  Snapdragon X's is "Adreno (TM) X1-85" or "X1-45" in the same form (no Android device has one); where Windows' name
+  has no model ("Snapdragon(R) X Elite - X1E78100 - Qualcomm(R) Adreno(TM) GPU") it is told by the chip's part number.
+- **Any other adapter** (a desktop's Intel, NVIDIA or AMD, Microsoft's WARP): its name as Windows gives it, "Intel(R)
+  UHD Graphics 620", by its vendor as that vendor's own drivers name themselves to OpenGL on Android and Linux --
+  "Intel", "NVIDIA Corporation", "AMD". Their Android and Linux renderers carry what Windows does not say (Mesa's
+  "Mesa Intel(R) UHD Graphics 620 (KBL GT2)" a chip's code name, radeonsi's LLVM and kernel versions, NVIDIA's
+  "/PCIe/SSE2"), so the adapter's own name stands for them.
+- **A renderer this does not know** (the tests' stand-in): the host's strings, as before.
+
+That is `GL_RENDERER` and `GL_VENDOR` from native code however it reaches `glGetString` (an import of libGLESv2.so's or
+libGLESv3.so's, `eglGetProcAddress`, `dlsym`: everything goes through `mg_egl.c`'s `w_get_string`) and from Java's
+`GLES10`, `GLES20` and on (`drivers/mg_java_gl.c`), on ANGLE and on Mesa alike; and `EGL_VENDOR`, "Android", as Android's
+EGL loader says on every device (`eglQueryString`; Java's EGL10 too), where ANGLE said "Google Inc. (Qualcomm)".
+`GL_VERSION` and `GL_SHADING_LANGUAGE_VERSION` are never changed: the version is what the OpenGL ES in use is. The first
+time, the log says what apps are told: `gl: apps are told of "Adreno (TM) 530" by "Qualcomm", as Android names this
+graphics processor (the host's OpenGL ES says "..." by "...")`.
+
+Not told so: Chromium's code -- the WebView's (`libwebviewchromium.so`) and Chrome's and its kin's (`libchrome.so`,
+`libmonochrome.so`) -- whose GPU code and ANGLE choose their ways and their driver bug workarounds by these strings and
+were made to work on what they say now (a Qualcomm driver's workarounds would be taken for ANGLE over Direct3D 11);
+which code called is told by where the call returns to, as for the extensions the WebView is not told at feature level
+9_3. Nor the core's own drawing and logs (the shell's Direct2D, the device probe's and `mesa-probe`'s `gles-renderer`
+lines, the `stand-in` the probe looks for), which ask the host's OpenGL directly. And an app with the flag
+`gpu-host-name` is told the host's strings, as before, said once in its log.
+
+*Proven* under qemu and on the PC: the names from ANGLE's, Mesa's and Windows' (`test_gpu_names`); glGetString through a
+guest library's import, an app's told "Adreno (TM) 530" by "Qualcomm" with the host's version strings and one named as
+the WebView's the host's (`test_gpu_name_guest`, `guest/t_gpuname.c`); Java's GLES20 and GLES10 and EGL_VENDOR (the GL
+tests' `test_gpu_name`); the flag; and on this PC's own ANGLE, an app told the name of its graphics processor
+(`mg_tests --angle-windows`). *Not proven*: what a game then chooses, on a phone.
 
 ### A Java app's views, on the graphics processor
 
@@ -2053,6 +2323,43 @@ there is left as it is), so `File.setLastModified` changes the time. `test_file_
 and `test_file_exec_bits` (`mg_storage_tests.c`), and the data app's steps
 `file-read-only` and `file-execute` through `java.io.File`.
 
+### The Android filesystem's owners and permissions
+
+On a real Android device the owner and the writability of a file depend on
+where it is, not on which app looks at it. The core once gave every path one
+owner (uid 10100) and let the app write anything it could reach, its own
+installed APK and `/system` included; that is wrong emulation, and it is now a
+path/role-aware model (`fs_owner_of` and `fs_write_denied` in
+`bionic/mg_libc_io.c`), applied the same way to every app. The owner the app
+runs as is `u0_a100`, uid 10100, as `getuid()` and the rest report it
+(`bionic/mg_libc_misc.c`). What `stat`, `lstat`, `fstat`, `statx`, `access` and
+`faccessat` report, the core enforces: a path reported read-only is refused the
+app's writes with the same errno the kernel would give.
+
+| Where (the guest path) | Owner | Mode | A write by the app | AOSP source |
+|---|---|---|---|---|
+| `/system`, `/system_ext`, `/vendor`, `/product`, `/apex`, `/odm`, `/oem`, `/vendor_dlkm`, `/system_dlkm` | `root:root` (0:0) | dir 0755, file 0644 (0755 with an execute bit), world-readable | `EROFS` | the read-only system image: init mounts these partitions `ro` from the device fstab (`system/core/rootdir`, `system/core/fs_mgr`); ids in `android_filesystem_config.h` (`AID_ROOT` 0) |
+| `/data/app/<pkg>-*/` — `base.apk`, `split_*.apk`, `lib/<abi>/*.so`, `oat` | `system:system` (1000:1000) | dir 0755, `base.apk` 0644, libraries 0755, world-readable | `EACCES` | the installed package, left owned `system:system` and world-readable by `PackageManagerService` + `installd` (`frameworks/base`, `frameworks/native/cmds/installd`); `AID_SYSTEM` 1000. The app is not the owner and `/data` is read-write, so the refusal is `EACCES`, not `EROFS` — an Android app cannot write its own APK |
+| `/data/data/<pkg>`, `/data/user/0/<pkg>`, `/data/user_de/0/<pkg>`, and `/data/local/tmp`, `/tmp` | the app (10100:10100) | the host file's own writability (`mg_path_set_writable`) and execute bit (`exec_bit`); dir 0771, file 0660/0440 | allowed | the app's own data, created by `installd` owned `appuid:appuid` (`frameworks/native/cmds/installd`, `create_app_data`); the app owns and writes it |
+| `/storage/emulated/0` (and its other names) | the app (10100), group `sdcard_rw` (1015) | writable; dir 0771, file 0660/0440 | allowed | the emulated external storage (sdcardfs on Android 9, `fs/sdcardfs`); the app holds `WRITE_EXTERNAL_STORAGE` on API 28. `AID_SDCARD_RW` 1015. A deliberate simplification of sdcardfs's gid derivation — the app owns the files it makes here either way |
+| `/proc/self/*` (and the app's own pid, rewritten to `/proc/self`) | the app | as the virtual file is | — | `/proc/<pid>` is the process's own |
+| other `/proc`, `/sys`, `/dev`, and the structural roots `/`, `/data`, `/storage`, `/mnt` | `root:root` | as the node/dir is | — | these are root's on Android |
+
+Other packages' data under `/data/data` and `/data/user` is not mounted at all
+and so is unreachable (`ENOENT`), as the app isolation already gives — no such
+path reads as owned by this app's uid. The enforcement is in the guest syscall
+layer only (`g_open` for create/truncate/write, `unlink`/`rmdir`/`mkdir`,
+`rename` on either name, `chmod`, `utimensat`, and `access`/`faccessat` with
+`W_OK`); the core's own opens that load the APK, a library or a log go through
+the host layer (`mg_file_*`, `mg_path_*`) and are not the app, so placing an
+app's libraries and staging its splits still work. Reads are never restricted —
+the system image and the APK are world-readable, as the app reads its `base.apk`
+and `.so`s constantly. The debug flag `files-writable-apk` (off by default)
+lifts the refusal on `/data/app` only, to trace an app that wrongly relies on
+writing its own files; the default is Android-truthful. `test_fs_ownership`
+(`core/tests/mg_tests.c`) checks each owner and mode against the AOSP value and
+that `access(W_OK)`, `open`, `unlink` and `mkdir` agree with what `stat` reports.
+
 A rename is Linux's where Windows' would refuse it (`mg_host_win32.c`). Over a
 file that is open or mapped, the file in the way is put aside and removed
 when its last handle goes, and whoever had it keeps it (Google Play
@@ -2078,9 +2385,20 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   JNI function table's page (and the JavaVM's) in a line of
   `/system/lib/libart.so`'s, `r--p`, where Android's ART has it (its RELRO):
   Discord Phoenix's runtime looks for that page in maps before it patches the
-  table, and said "JNI table patch failed: ... is not in any mapping". The page
-  is the core's own, writable already; `mprotect` of it is said to work and
-  changes nothing (`t_jni_table_in_maps`);
+  table, and said "JNI table patch failed: ... is not in any mapping"
+  (`t_jni_table_in_maps`); and the JNI functions' stubs in a line of
+  `libart.so`'s, `r-xp`, as its code ("JNI functions an app may hook", below).
+  Where the system's `libart.so` is loaded ("The system's libart.so", below)
+  those are its own lines, from its file; before it is (or with no such file)
+  the tables are the core's own page and the stubs an anonymous mapping, each
+  listed under its name, and `mprotect` of the tables' page is said to work and
+  changes nothing;
+- `/proc/self/task` (a folder for each guest thread of the calling thread's
+  process, by the id `gettid()` gives it, with its `comm`, `stat` and
+  `status`: the process's, with the thread's id and name) and `/proc/self/fd`
+  (a link for each descriptor open now); `status` and `stat` say the
+  process's real number of threads. AppGuard (Ark ReCode's protection) lists
+  both (`t_proc_tasks`);
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes
@@ -2182,6 +2500,58 @@ with `ENOSYS` Jetpack Joyride ended in `abort()` at every start (0.1.0.681).
 *Proven:* `mg_tests`' "inotify" (under qemu and on the PC): a thread waiting
 in `read` as Firebase's does while another writes the file and closes it, and
 each kind of event on a file and on its directory.
+
+**Signals read as data (signalfd).** `signalfd`, and `signalfd4` and
+`signalfd` by number, give a descriptor that reads the signals of its mask
+that wait -- the reading thread's and the process's, as Linux's
+`dequeue_signal` takes them -- as 128-byte `struct signalfd_siginfo` records
+(`bionic/mg_libc_io.c`, "signalfd"): its number, `SI_TKILL` for one sent to a
+thread and `SI_USER` for `kill`'s, the app's pid and uid. Readable for `poll`,
+`select` and `epoll` while one waits; `SFD_NONBLOCK` and `SFD_CLOEXEC`; a
+second call with the descriptor changes its mask. A signal waits only where it
+is blocked: a thread that blocks one keeps it, whatever its handler, until it
+unblocks it (then the handler runs) or a signalfd reads it -- `raise`,
+`pthread_kill` and `tgkill` of such a signal leave it so, as Linux does -- and
+`kill` of the app's own process by a thread that blocks the signal, which an
+open signalfd's mask has, leaves it waiting for the process
+(`bionic/mg_libc_misc.c`, "signals"). Apple's libdispatch reads its signal
+sources' signals so (Apple Music's `libdispatch.so` imported it, and it was
+missing, 0.1.0.826). *Proven:* `mg_tests`' `t_signalfd` (under qemu): raise's
+and kill's signals read and seen by `poll` and `epoll`, the mask changed, a
+thread blocked in a read woken by a `pthread_kill`, a waiting signal's handler
+run as it is unblocked, `signalfd4` by number.
+
+**Arguments (getopt).** `getopt`, `getopt_long` and `getopt_long_only`, with
+`optarg`, `optind`, `opterr`, `optopt` and `optreset`, are bionic's -- OpenBSD's
+`getopt_long.c` -- written over (`bionic/mg_libc_misc.c`): GNU's permutation
+of the arguments that are not options (unless the option string begins with
+`+` or `POSIXLY_CORRECT` is set), `-` in front returning them as option 1,
+long options by abbreviation and with `=`, `:` in front for a missing
+argument, `optind` 0 or `optreset` to start over. Libraries parse argument
+vectors of their own with them: Apple Music's `libmediaplatform.so` imports
+`getopt_long` (0.1.0.826). *Proven:* `mg_tests`' `t_getopt`.
+
+**Named pipes (mkfifo).** `mkfifo`, `mkfifoat`, `mknod` and `mknodat` with
+`S_IFIFO` (in the C library and by number) make a named pipe's node: a file on
+the host whose whole content says it is one (`bionic/mg_libc_io.c`, "Named
+pipes"), so that it is there after the process ends, goes with `unlink` and
+`rename` as any file, and `stat`, `lstat`, `fstat` and `readdir` say `S_IFIFO`
+and `DT_FIFO` of it with no size (`opendir` lists a folder with its entries'
+sizes, `mg_path_list_stat`, and reads only a file of the mark's size). Opened,
+it is an end of one pipe of the process's for that node, shared by every
+descriptor of it, as Linux's `fifo_open` gives it: `O_RDWR` never waits,
+`O_RDONLY` waits for a writer and `O_WRONLY` for a reader, `O_WRONLY |
+O_NONBLOCK` with no reader is `ENXIO`; then read, write, `poll`, `select`,
+`epoll` (edge-triggered too), `FIONREAD` and `fcntl` as on any pipe, a reader's
+hang-up only once a writer came, the bytes gone with the last end. An app is
+one process here, so no other process meets its pipe. Not on the shared
+storage or in a folder of the phone's own (`EPERM`, as Android's sdcardfs).
+Realm makes one beside each database for each of its interprocess condition
+variables and one for its notifier, and threw "Failed to create fifo" from
+`Realm.getDefaultInstance` while `mkfifo` was `EPERM`: Friendly For Twitter
+and every app on Realm ended at its first screen (0.1.0.825). *Proven:*
+`mg_tests`' guest library, `t_fifo` (Realm's calls in its order, then the rest
+of Linux's rules; under qemu and on the PC's x64 build).
 
 ## The network
 
@@ -2417,6 +2787,174 @@ It starts either on a small java.lang of its own (the tests') or on Android 9's
 libcore, whose native libraries are guest libraries like an app's, loaded by the
 same linker. [JAVA.md](JAVA.md) is its design, what is proven, and the plan.
 
+**JNI functions an app may hook.** On Android the JNIEnv and JavaVM functions are
+libart.so's code, and an app may hook them as any code: make the page writable
+with `mprotect`, write a jump to its own function over the first instructions,
+and call the original on through a trampoline that runs the instructions it
+overwrote and jumps back past them. AppGuard (Ark ReCode's protection) hooks
+`FatalError` so as it starts. Here the functions are the core's, in Megler.exe,
+whose pages are no app's: `mprotect` refused the page, AppGuard wrote its hook
+there all the same, and the app ended. So each slot of the two tables points to a
+stub of its own in memory of the app's: the system's `libart.so`'s, once the
+loader has it ("The system's libart.so", below: its stubs jump through the core's
+table of the functions, and its tables are in its RELRO), and until then (or with
+no such file) an anonymous mapping made with the tables, listed in
+`/proc/self/maps` as `libart.so`'s `r-xp` code, whose stubs put the
+core's function's address in the intra-procedure scratch register and jump there
+(`jni/mg_jni.c`, `stub_write`): on 32-bit ARM `movw ip; movt ip; bx ip` (Thumb,
+16 bytes), on ARM64 `movz`/`movk x16` four times and `br x16` (32 bytes), on
+x86_64 `movabs r11; jmp r11`, on x86 `mov eax; jmp eax`, padded with `nop`. Its
+first instructions use no pc-relative operand, so a hook that copies them into its
+trampoline without looking at them runs them there as they are. The stubs share
+pages, as libart.so's functions do, in the middle of a read-execute mapping of
+192 KB: a hook asks `mprotect` for a window round the function lined up as it
+takes pages to be -- AppGuard for the 16 KB from the 16 KB boundary below
+`FatalError` -- and with the stubs on a page of their own that window began on
+memory of no one's, which `mprotect` refuses whole (as Linux refuses a range with
+a hole), and AppGuard wrote into the stubs all the same. Any window lined up on up
+to 64 KB round a stub, and the block before it, is the mapping's. `mprotect` gives
+it what it is asked as it does any mapping of the app's, writable and executable
+at once where the phone allows it. A JNI call costs one jump more; the flag
+`jni-direct` puts the core's functions in the tables, as before. The guest test
+`t_jni_hook` hooks `GetVersion` so on each processor (8, 16, 14 and 5 bytes
+overwritten, copied as they are; AppGuard's 16 KB window), calls it through the
+table and the original through the trampoline, and puts it back; `t_jni_calls`
+times a call through the stub and through the core's function.
+
+**ART's own objects an app reads: DexFile.mCookie.** On Android 6 and later
+`dalvik.system.DexFile`'s cookie (`mCookie`, the same array in
+`mInternalCookie`) is a `long[]` of native pointers that ART makes
+(`dalvik_system_DexFile.cc`, `ConvertDexFilesToJavaArray`): `[0]` the
+`OatFile` the DEX files were opened from, `[1..n]` each DEX file's
+`art::DexFile`. libcore hands it only to the runtime's natives; protection
+code reads it: AppGuard (Ark ReCode's) walks the app's class loader's
+`pathList.dexElements` to the element whose `path` ends with `base.apk`,
+reads that `DexFile`'s `mCookie` through JNI, takes `[1]` and the object's
+`begin_`, and parses the DEX there (an "fdex" trailer inside the header's
+`file_size`, a table of payloads it names). Here (`dvm/mg_dvm_artdex.c`) the
+cookie is `long[1 + n]`: `[0]` is 0 -- no oat file: Megler serves no `.odex`
+or `.oat` of the app's, and ART 9 leaves the slot null when it opened the DEX
+files from the APK itself -- and `[1..n]` hold the runtime's indices of the
+file's DEX files (negative, `-(index + 1)`) until an app's code reads the
+cookie: JNI's `GetObjectField` or `Field.get` of `mCookie` or
+`mInternalCookie` (`mg_dvm_cookie_seen`; two pointer compares on that path).
+Then each becomes an `art::DexFile` in Android 9's layout
+(`art/libdexfile/dex/dex_file.h`), made once per DEX file and kept, as ART
+keeps a DEX file open. In words W of the guest's pointer size:
+
+| at | field | what it holds here |
+|---|---|---|
+| 0 | vtable | 0: no virtual method of ART's runs here |
+| W | `begin_` | the DEX file's bytes as the runtime has them: its view, or a view of the whole file where the runtime's leaves its code out ("The code left out of a DEX file's view") |
+| 2W | `size_` | its size (the header's `file_size`) |
+| 3W, 4W | `data_begin_`, `data_size_` | `begin_` and `size_`: a standard DEX file's data is the file |
+| 5W..8W | `location_` | libc++'s `std::string`, its long form (capacity \| 1, size, data): the file's path, `<apk>!classes<N>.dex` for an APK's later DEX files, `Anonymous-DexFile@<begin>-<end>` for one from memory |
+| 8W | `location_checksum_` | the CRC-32 of its bytes: for a DEX file of an APK, its zip entry's CRC; for one the app opened while it ran, what `OpenCommon` was given ("The system's libart.so", below): a `.dex` file's header checksum, 0 for one from memory |
+| 9W..15W | `header_`, `string_ids_`, `type_ids_`, `field_ids_`, `method_ids_`, `proto_ids_`, `class_defs_` | where the header puts them in `begin_`'s bytes |
+| 16W..19W | `method_handles_`, `num_method_handles_`, `call_site_ids_`, `num_call_site_ids_` | from the file's map list, 0 where it has none |
+| 20W | `oat_dex_file_` | null: no oat file |
+| 21W | `container_` | null: the view is the runtime's own |
+| 22W | `is_compact_dex_`, `is_platform_dex_` | false, false |
+
+The DEX files of a cookie are those its open added, else those registered
+under its file's name; `defineClassNative` finds an in-memory DEX file by the
+cookie's slot as before. The natives test app's step `art-dexfile` reads it
+as AppGuard does, from native code and by reflection.
+
+**The system's linker.** Android's `/system/bin/linker` (`linker64`) is a file
+mapped from itself, whose `.symtab` names its own functions with the prefix
+`__dl_`. Protection code finds them there: AppGuard looks in maps for an
+executable line of `/linker`, reads the file, and hooks
+`__dl__Z9do_dlopenPKciPK17android_dlextinfoPKv` (it looks for
+`__dl__Z10dlsym_implPvPKcS1_PKv`, do_dlopen's failure guard and the linker's
+`__openat`, `read` and `__mmap2` too). Megler's linker is such a file
+(`tools/libc-so.py`'s linker mode, `tools/linker-calls.c`, built beside
+libc.so by `tools/build-libc.sh`): those functions under their names, local
+and hidden, each with the pad of `nop`s a hook copies as it is; `__openat`,
+`read` and `__mmap2` (`mmap64` on the 64-bit ABIs) go on to the core's,
+`do_dlopen` and `dlsym_impl` to the core's `__loader_android_dlopen_ext` and
+`__loader_dlsym`/`__loader_dlvsym`, the failure guard runs where a dlopen
+fails; its exports `__loader_dlopen`, `__loader_android_dlopen_ext`,
+`__loader_dlsym` and `__loader_dlvsym` go through `do_dlopen` and
+`dlsym_impl` as bionic's `dlfcn.cpp` does, the other `__loader_*` straight to
+the core's. The loader maps it beside libc.so (`system_libc`), under the
+linker's path in maps and as a file; its pages asked writable and executable
+are so at once, as libc.so's. libdl.so's `dlopen` and `dlsym` (the core's) do
+not go through it yet, nor does `System.loadLibrary`: a hook on `do_dlopen`
+sees the linker's own exports' calls only. `t_linker_real` finds it as
+AppGuard does and hooks `do_dlopen`.
+
+**The system's libart.so.** Android's runtime is a library, `/system/lib/libart.so`
+(`lib64`), mapped from its file where maps says: the JNI functions are its code
+and their tables its data, and protection code looks ART's own C++ entry points
+up in it. AppGuard (Ark ReCode's) takes the library's first line in maps for its
+ELF header, walks the program headers to its dynamic section and that to its
+`.dynsym` and `.dynstr`, reads each symbol's name with `process_vm_readv` on its
+own process (by number: 376 on 32-bit ARM, which Megler now answers, copying what
+can be read and saying EFAULT where nothing could; a library's text not yet filled
+is filled first), and calls `abort()` where a name it needs is not there. Which
+names it asks for follow the API level (the greater of `ro.build.version.sdk`
+and the ART module's version): on Android 9 `art::ArtDexFileLoader::Open` and
+`art::OatFileManager::OpenDexFilesFromOat` in libart.so (it hooks the latter,
+ART's open of an APK's DEX files), `art::DexFileLoader::OpenCommon` in
+`libdexfile.so`, `art::Runtime::instance_` and
+`art::Runtime::IsVerificationEnabled` (whose code it reads for the offset of
+`verify_`); on Android 10 and later `ArtDexFileLoader::Open` is libdexfile.so's
+too, and OpenCommon that version's -- Android 14's at the level Megler's
+framework says, 34 (docs/STATUS.md, Ark ReCode). Megler's `libart.so` is such a file (`tools/libc-so.py`'s art mode and
+`tools/libart-calls.cpp`, linked by `tools/build-libc.sh` beside libc.so; the
+Android root's `lib/libart.so` and the guest tests' `system/libart.so`), which the
+loader maps beside libc.so and the linker (`system_libc`), its pages asked
+writable and executable so at once, as theirs:
+
+- the JNIEnv's 240 stubs and the JavaVM's 8, each the pad of `nop`s a hook copies
+  as it is and a jump through the core's table of the functions (one GOT entry,
+  `__megler_jni_env_core` or `__megler_jni_vm_core`, and the slot's word in it), in
+  the middle of 192 KB of the library's code; and the two tables in its RELRO,
+  each slot its stub's. The core reads where the tables are from the file's
+  `.symtab` (local symbols, no export), nulls the slots of functions it has not,
+  and points every JNIEnv and the JavaVM at them (`mg_jni_runtime_tables`); the
+  anonymous mapping and the core's page leave maps then. A JNI call costs the
+  same jump it did;
+- `art::DexFileLoader::OpenCommon` and `art::ArtDexFileLoader::Open` under
+  Android 9's names (OpenCommon here, where Android 9 has it in libdexfile.so,
+  which Megler has not yet), each a hookable entry (the pad, then a jump) into C++ with
+  ART's signatures: libc++'s `std::string const&`, the `std::unique_ptr` result
+  returned through the hidden pointer (r0 on 32-bit ARM, x8 on ARM64, rdi on
+  x86_64, the stack on x86), `error_msg` a `std::string*`, the container a
+  `unique_ptr` passed by its address. OpenCommon's work is the core's: the
+  `art::DexFile` of the bytes it is given, in Android 9's layout ("ART's own
+  objects an app reads", above), named and checksummed as asked;
+  `ArtDexFileLoader::Open` goes through OpenCommon as ART 9's does (no data
+  section of its own, no container);
+- `art::Runtime::instance_`, pointing at a Runtime object of 2 KB in the
+  library's data, and `Runtime::IsVerificationEnabled`, written as ART's compiler
+  writes it (`ldrb.w r0, [r0, #0x2f8]` first on 32-bit ARM): `verify_` is a byte
+  at 0x2f8, `verifier::kNone`, which is what Megler's runtime does -- it verifies
+  no bytecode --, and the function answers false.
+
+The runtime opens the DEX files an app opens while it runs as ART 9 opens them,
+through OpenCommon (`dvm/mg_dvm_artdex.c`, `mg_dvm_art_open`, which calls the
+library's own `megler_art_open_dex`, a local symbol the core finds in the
+`.symtab`): a buffer handed to `InMemoryDexClassLoader` (its location
+`Anonymous-DexFile@<begin>-<end>`, checksum 0, as `CreateDexFile` names it) and a
+`.dex` file by its path (the path, the header's checksum). The bytes of the
+`art::DexFile` it hands back are what the runtime loads -- a hook that opened
+bytes of its own through the original in place of the ones it was given has
+those loaded -- and that object is the cookie's. No lock of the runtime's is
+held meanwhile: the hook is the app's code. The APK's DEX files the runtime
+opens at the app's start (before any code of the app's runs), and APKs and JARs
+an app's class loader opens later, are not opened through it yet. A DEX file
+opened before the library is loaded is made by the core as before. `t_art.cpp`
+(the guest test) finds the four entry points as AppGuard finds them, checks
+IsVerificationEnabled's offset and answer, hooks OpenCommon inline, and the
+libcore tests (`test_dex_opens_hooked`) hand an enciphered DEX file to
+`InMemoryDexClassLoader`: the hook sees it, deciphers it into a buffer of its
+own and opens that through the original, and the class loads from it; a `.dex`
+file through a `DexClassLoader`, and `ArtDexFileLoader::Open` called from guest
+code, reach the hook too. An open through libart.so costs 0.94 µs against
+0.76 µs for the core's own making of the object (under qemu, 32-bit ARM).
+
 *Proven:* `native-test.apk`, a NativeActivity app written like the glue, goes
 through `megler_run` under qemu: manifest, library from the APK, JNI questions,
 asset, EGL, frames, touches with two fingers, focus and pause, Back, teardown.
@@ -2433,6 +2971,54 @@ Several things above cannot be known from a PC. **Device checks** in the app run
 | `arm-one-instruction`, `plt-rescue` | whether rewritten PLT entries work, and what a rescue costs |
 | `arm-state` | whether ARM-mode libraries can run as they are |
 | `angle`, `d3d-feature-level`, `gles*` | which OpenGL ES the phone gives, and which texture formats |
+| `tpm:`, `tpm-winrt:` | whether the TPM makes a key for the app and attests it without asking the user (below) |
 
 **Self-test** runs the core's tests on the phone itself, with the same guest
 libraries the qemu run uses.
+
+### The TPM's lines
+
+Compatibility reports sent from Megler itself, anonymous, would want each install to sign them with a key that only that
+device's TPM holds, and the TPM's word for that key, so that a verifier can count and ban by device. Whether Windows gives
+an app such a key is what the Probe's `tpm:` lines find out (`host/mg_tpm_probe.c`, called by `megler_probe`), asking
+nobody and showing nothing, each step with the code Windows answered and how long it took:
+
+1. TPM Base Services (`tbs.dll`): `Tbsi_GetDeviceInfo`'s version and interface (firmware in TrustZone, a chip, an
+   emulator), and through a TBS context `TPM2_GetCapability`'s maker, vendor string, firmware and specification revision.
+2. The Platform Crypto Provider (`ncrypt.dll`, `MS_PLATFORM_CRYPTO_PROVIDER`): its platform type; the RSA and ECC
+   endorsement keys' kind and size (never the keys); their certificates (`PCP_EKCERT`, `PCP_ECC_EKCERT`, the NV ones),
+   each one's issuer, subject and where its issuer's certificate is said to be (scheme and host only), and the chain
+   Windows builds for it with nothing fetched (`CERT_CHAIN_DISABLE_AIA`, no root update): complete to a self-signed root,
+   or not; Windows' `TrustedTpm_RootCA` and `TrustedTpm_IntermediateCA` stores are used where they were installed.
+3. An attestation identity key (RSA 2048, `NCRYPT_PCP_IDENTITY_KEY`), its identity binding, and a credential for it made
+   on the device with an endorsement key's public half -- `TPM2_MakeCredential`'s steps, RSA-OAEP or ECDH, KDFa, AES-CFB,
+   the HMAC -- given to the TPM to open (`PCP_TPM12_IDACTIVATION`). The secret coming back ties the AIK to that
+   endorsement key, as a verifier's own challenge would. Windows 11 on an AMD firmware TPM opened neither key's
+   credential (0x80280084), as go-attestation found on some STM and Nuvoton chips (its issue 479).
+4. A key of the app's, RSA 2048 and then P-256, a digest signed with it, and its claim by the AIK (`NCryptCreateClaim`,
+   `NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT`, with a nonce): a key attestation statement 'KAST' (a binding, the key's 'KADS'
+   attestation -- `TPM2_Certify`'s statement, its signature, the key's blob -- and an opaque blob), and who signed its
+   statements, told apart by qualified names under the storage root key 0x81000001 that TBS reads: on the PC a key the
+   claim carries in its binding, not the AIK given.
+5. Windows' own AIK (the machine key "Windows AIK", whose certificate Microsoft issues), if the app may open it.
+6. Every key made deleted and looked for again; the last line counts them ("3 keys made, 3 deleted and gone"). Keys a
+   probe that did not end left are deleted first; where Windows' own folder for keys is closed to the app (a file's
+   error), the keys go to `LocalState\tpm-probe` (`PCP_ALTERNATE_KEY_STORAGE_LOCATION`).
+
+Of a certificate of the device's own only its issuer and its subject are written, with any run of 12 hex digits or of 16
+base64 characters left out; no serial number, public key, thumbprint or id. Nothing is sent anywhere.
+
+Then the shell's `tpm-winrt:` lines (`shell/TpmHello.cpp`): where the system's id for the publisher comes from
+(`SystemIdentification`: the TPM, UEFI, the registry; never the id), whether Windows Hello is set up
+(`UserConsentVerifier`) and whether `KeyCredentialManager` keeps keys. A Windows Hello key is the one key Windows itself
+attests for an app, through its broker (`KeyCredential.GetAttestationAsync`: the attestation, and a certificate chain
+up to Microsoft's AIK root where Windows' AIK certificate has been issued), but making one shows Windows Hello's
+dialog: the Probe does not, and says so. The flag `probe-tpm-hello` (`LocalState\flags`) makes one
+(`RequestCreateAsync`, the dialog on the UI thread, five minutes at the most), writes the attestation's status, kind
+and size and its chain's issuer and subject names and whether it reaches a self-signed root, and deletes the key
+(`KeyCredentialManager.DeleteAsync`), for the owner to try by hand.
+
+On the PC, in an app container with Megler's capabilities (`host/mg_tpm_probe.c` in a program of its own), TBS still
+answered and RSA and P-256 keys were made, used and deleted in the TPM, but the endorsement certificates were refused
+(0x80090010), the AIK and every claim blocked by TBS (`TPM_E_COMMAND_BLOCKED`, 0x80280400) and Windows' AIK not
+permitted. A phone's lines are still to be read.

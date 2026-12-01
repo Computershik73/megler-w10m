@@ -70,6 +70,7 @@ static const u16 g_abi_nr[][2] = {
     {125, 184},    /* capget */
     {126, 185},    /* capset */
     {131, 186},    /* sigaltstack */
+    {133, 14},     /* mknod */
     {137, 266},    /* statfs64, statfs here */
     {138, 267},    /* fstatfs64, fstatfs here */
     {157, 172},    /* prctl */
@@ -91,6 +92,7 @@ static const u16 g_abi_nr[][2] = {
     {255, 318},    /* inotify_rm_watch */
     {257, 322},    /* openat */
     {258, 323},    /* mkdirat */
+    {259, 324},    /* mknodat */
     {260, 325},    /* fchownat */
     {262, 327},    /* fstatat64, newfstatat here */
     {263, 328},    /* unlinkat */
@@ -102,12 +104,14 @@ static const u16 g_abi_nr[][2] = {
     {275, 340},    /* splice */
     {280, 348},    /* utimensat */
     {281, 346},    /* epoll_pwait */
+    {282, 349},    /* signalfd */
     {283, 350},    /* timerfd_create */
     {284, 351},    /* eventfd */
     {285, 352},    /* fallocate */
     {286, 353},    /* timerfd_settime */
     {287, 354},    /* timerfd_gettime */
     {288, 366},    /* accept4 */
+    {289, 355},    /* signalfd4 */
     {290, 356},    /* eventfd2 */
     {291, 357},    /* epoll_create1 */
     {292, 358},    /* dup3 */
@@ -118,6 +122,8 @@ static const u16 g_abi_nr[][2] = {
     {306, 373},    /* syncfs */
     {307, 374},    /* sendmmsg */
     {309, 345},    /* getcpu */
+    {310, 376},    /* process_vm_readv */
+    {311, 377},    /* process_vm_writev */
     {318, 384},    /* getrandom */
     {319, 385},    /* memfd_create */
 };
@@ -136,6 +142,7 @@ static const u16 g_abi_nr[][2] = {
     {28, 318},     /* inotify_rm_watch */
     {29, 54},      /* ioctl */
     {32, 143},     /* flock */
+    {33, 324},     /* mknodat */
     {34, 323},     /* mkdirat */
     {35, 328},     /* unlinkat */
     {38, 329},     /* renameat */
@@ -158,6 +165,7 @@ static const u16 g_abi_nr[][2] = {
     {67, 180},     /* pread64 */
     {68, 181},     /* pwrite64 */
     {73, 336},     /* ppoll */
+    {74, 355},     /* signalfd4 */
     {76, 340},     /* splice */
     {78, 332},     /* readlinkat */
     {79, 327},     /* fstatat64, newfstatat here */
@@ -223,6 +231,8 @@ static const u16 g_abi_nr[][2] = {
     {261, 369},    /* prlimit64 */
     {267, 373},    /* syncfs */
     {269, 374},    /* sendmmsg */
+    {270, 376},    /* process_vm_readv */
+    {271, 377},    /* process_vm_writev */
     {278, 384},    /* getrandom */
     {279, 385},    /* memfd_create */
 };
@@ -233,6 +243,7 @@ static const u16 g_abi_nr[][2] = {
     {5, 5},        /* open */
     {6, 6},        /* close */
     {10, 10},      /* unlink */
+    {14, 14},      /* mknod */
     {19, 19},      /* lseek */
     {20, 20},      /* getpid */
     {24, 24},      /* getuid */
@@ -310,6 +321,7 @@ static const u16 g_abi_nr[][2] = {
     {293, 318},    /* inotify_rm_watch */
     {295, 322},    /* openat */
     {296, 323},    /* mkdirat */
+    {297, 324},    /* mknodat */
     {298, 325},    /* fchownat */
     {300, 327},    /* fstatat64 */
     {301, 328},    /* unlinkat */
@@ -322,11 +334,13 @@ static const u16 g_abi_nr[][2] = {
     {318, 345},    /* getcpu */
     {319, 346},    /* epoll_pwait */
     {320, 348},    /* utimensat */
+    {321, 349},    /* signalfd */
     {322, 350},    /* timerfd_create */
     {323, 351},    /* eventfd */
     {324, 352},    /* fallocate */
     {325, 353},    /* timerfd_settime */
     {326, 354},    /* timerfd_gettime */
+    {327, 355},    /* signalfd4 */
     {328, 356},    /* eventfd2 */
     {329, 357},    /* epoll_create1 */
     {330, 358},    /* dup3 */
@@ -336,6 +350,8 @@ static const u16 g_abi_nr[][2] = {
     {340, 369},    /* prlimit64 */
     {344, 373},    /* syncfs */
     {345, 374},    /* sendmmsg */
+    {347, 376},    /* process_vm_readv */
+    {348, 377},    /* process_vm_writev */
     {355, 384},    /* getrandom */
     {356, 385},    /* memfd_create */
     {359, 281},    /* socket */

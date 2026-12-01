@@ -232,6 +232,8 @@ MG_HOSTAPI u64 mg_thread_cpu_ns(mg_thread *t);
  * asked (no CPU sets, or every core of one class) or on a host that has no such thing.
  */
 MG_HOSTAPI bool mg_thread_prefer_fast_cores(mg_thread *t, bool on);
+/* Whether some cores are faster than others and can be chosen (mg_thread_prefer_fast_cores does something). */
+MG_HOSTAPI bool mg_host_has_fast_cores(void);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
@@ -294,9 +296,21 @@ typedef struct mg_thread_regs {
      */
     int n_was;
     mg_addr was[32];
+    /*
+     * Where Windows stopped it: 1 in the kernel (a system call under way, an exception's dispatch), 0 in user mode, -1 where
+     * the host does not say (Windows on ARM32, which is not asked: see mg_host_win32.c, ASK_WHERE_STOPPED; POSIX).
+     */
+    int kernel;
 } mg_thread_regs;
 MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
+/*
+ * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
+ * return addresses into `out`, the frame's caller first; the number found. `stack` is a copy of the thread's stack taken
+ * while it was stopped -- `len` bytes from the address `at`, which its sp is in --, and only that copy is read (the thread
+ * may run meanwhile). 0 where there is no such unwinding (any other host or processor).
+ */
+MG_HOSTAPI int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max);
 /* For the tests' log: how many stops found a thread whose registers Windows would not give right and stopped it again. */
 MG_HOSTAPI void mg_thread_suspend_report(char *out, size_t size);
 /*
@@ -316,6 +330,33 @@ MG_HOSTAPI int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *word
 MG_HOSTAPI void mg_thread_set_x18_report(void (MG_HOSTCB *fn)(mg_addr pc, mg_addr x18, mg_addr teb, u32 thread, u32 stops));
 /* Called on a thread started by mg_thread_start as it ends (its function returned, or mg_thread_exit): the collector forgets it. */
 MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
+/*
+ * For the processor's profile (run/mg_cpu.c), which follows every thread the layer started:
+ *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now, with the list's lock held: it may stop
+ *                        the thread (mg_thread_suspend) and read it, and takes no other lock -- a thread that starts or ends
+ *                        meanwhile waits for the list. The calling thread among them.
+ *   mg_thread_name       the name mg_thread_start was given ("" for a thread it did not start)
+ *   mg_thread_waiting    whether the thread waits in one of the layer's waits now -- mg_futex_wait, mg_cond_wait and
+ *                        mg_cond_wait_ns, mg_sleep_ns, mg_thread_join, a lock another thread holds (mg_lock_acquire): what
+ *                        every wait of the core's and of an app's (bionic's) goes through. Read as it is, the thread running on.
+ *   mg_thread_note       a word of the profile's own on each thread, NULL until it sets it
+ *   mg_thread_cpu_parts  the processor time a thread has used in user mode and in the kernel, ns (t NULL: the caller's);
+ *                        false where the host cannot tell them apart, all of it then in *user
+ *   mg_thread_set_leave_hook  `fn` called on a thread mg_thread_start started as it ends, before it leaves the list: its
+ *                        last time is counted
+ */
+MG_HOSTAPI void mg_thread_each(void (MG_HOSTCB *fn)(mg_thread *t, void *user), void *user);
+MG_HOSTAPI const char *mg_thread_name(const mg_thread *t);
+MG_HOSTAPI bool mg_thread_waiting(const mg_thread *t);
+MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
+MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
+/*
+ * A count that grows while the thread runs and only then -- Windows' cycles (QueryThreadCycleTime), else the thread's
+ * processor time in ns (POSIX's clock, precise) -- 0 where neither is known: whether it ran at all since it was last read,
+ * which GetThreadTimes, a clock tick's grain, does not say of a short run.
+ */
+MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
+MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
 MG_HOSTAPI int mg_cpu_count(void);
@@ -429,6 +470,15 @@ MG_HOSTAPI void *mg_guest_tp_get(void);
  */
 MG_HOSTAPI bool mg_guest_tp_where(u32 *opc2, u32 *offset);
 /*
+ * Whether the processor's own thread register keeps the guest's thread pointer, each thread its own, as Android's kernel
+ * keeps it -- so that code reads it as it is, nothing rewritten (arm64/mg_patch_arm64.c). Windows ARM64: TPIDR_EL0, which
+ * the kernel saves and restores with each thread (15254's KiSwapContext keeps it at KTHREAD+0x218) and no code of Windows'
+ * writes, tried once as the process starts (a value written stays across waits, on this thread and on another at once);
+ * mg_guest_tp_set then gives the register the value too. False everywhere else: 32-bit ARM's TPIDRURW is the TEB,
+ * x86's segments are the TEB's, glibc's thread pointer is in TPIDR_EL0 on Linux.
+ */
+MG_HOSTAPI bool mg_guest_tp_native(void);
+/*
  * The stack guard beside it, for the processors whose code reads its canary through the thread pointer (x86_64 at
  * %fs:0x28, x86 at %gs:0x14, ARM64 at TPIDR_EL0+0x28: bionic's slot 5): a slot of the host's thread block that holds the
  * guard on every thread that runs guest code, where the patched reads load it from (x86/mg_patch_x86.c). Its place as
@@ -474,6 +524,9 @@ typedef struct mg_fault {
     u32 code;              /* the OS's own number: an NTSTATUS, or a signal */
     mg_addr address;       /* for MG_FAULT_ACCESS: what was touched */
     bool write, exec;
+    /* No fetch and not said to be a write, by a host that cannot say a write (qemu-user: no fault status), at an address
+       that can be read: a write, where the page is one written and run by turns (mg_core.c). */
+    bool write_unknown;
     mg_addr *regs;         /* MG_REG_COUNT of them, writable; NULL where the host cannot say */
     u32 *cpsr;             /* the flags (CPSR, EFLAGS, PSTATE), writable */
 } mg_fault;
@@ -566,6 +619,23 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  * granularity below `offset`).
  */
 MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+/*
+ * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
+ * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have
+ * it, and the addresses between them free -- not reserved: what is made next may go there. The stretch asked for,
+ * [*hole_lo, *hole_hi) from `offset`, is narrowed to the host's granularity (MG_VIEW_GRANULE: a view begins on it), and
+ * *hole_lo and *hole_hi say then what is not mapped; a byte outside that is. NULL where what is left of the stretch is under
+ * a granule, or the place was taken by another thread between finding it and mapping there, three times: the caller then
+ * makes a whole view. `bases` and `sizes`: each view's, for mg_section_unmap.
+ */
+MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
+/*
+ * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
+ * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
+ * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
+ * file is empty. The view stays valid after the file is replaced or removed; mg_section_unmap(view, *size) unmaps it.
+ */
+MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
 
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);
@@ -600,8 +670,9 @@ MG_HOSTAPI bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *er
  * taken from the listing itself, as Windows' directory listings have them: no entry is opened or asked about by its path.
  * Asked by path, an entry of a foreign directory (one of the phone's own folders) is a call to Windows' broker each, and
  * two of them for its size and time; a folder of three thousand photos was minutes of that, its listing a moment. For the
- * media provider (megler.MediaProvider), which indexes the shared storage. A file a rename put aside is left out, and
- * left where it is: mg_path_list deletes those.
+ * media provider (megler.MediaProvider), which indexes the shared storage, and for the C library's opendir (a named
+ * pipe's node is known by its size: bionic/mg_libc_io.c). A file a rename put aside is left out, and deleted once nothing
+ * has it, as mg_path_list deletes those -- but in a foreign directory, where it is left where it is.
  *
  * Before the entries, the directory itself, named ".", with its `id` where the host can tell it (0 where not): the same
  * folder reached by two paths has one id. On a phone the Camera Roll is the shell's /sdcard/DCIM and the pictures
@@ -891,6 +962,12 @@ MG_HOSTAPI bool mg_host_setenv(const char *name, const char *value);
  */
 MG_HOSTAPI bool mg_host_stderr_to_log_begin(const char *prefix);
 MG_HOSTAPI void mg_host_stderr_to_log_end(void);
+/*
+ * Every line of that pipe also given to `fn` (NULL: none), on the thread that reads it, as it comes -- the lines the log
+ * leaves out past its 2000 too -- without the prefix. Mesa's lines that say its device is lost (ndk/mg_egl.c,
+ * mg_egl_mesa_said). Set before the DLLs load; where nothing reads the pipe, fn is never called.
+ */
+MG_HOSTAPI void mg_host_stderr_watch(void (*fn)(const char *line));
 /* Which of the host's own modules (the app, a DLL of the package or of the system) an address is in: its file name and where it is loaded. For a crash report. */
 MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base);
 /*
@@ -900,6 +977,29 @@ MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_a
  * `why` what was done or why nothing was. Windows 10 Mobile's ARM32 alone; once a process.
  */
 MG_HOSTAPI int mg_host_kmt_trace_start(const char *path, char *why, size_t size);
+/*
+ * The flag mesa-probe (mg_api.c): what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step as LV's
+ * README of the core checks a new GPU -- the adapters and their drivers, a device and a virtual context, an allocation of
+ * the core's private data and the driver's own for shared textures, then (MG_KMT_PROBE_SUBMIT) command buffers of NOPs
+ * and of CP_MEM_WRITE, and the same drawing into pbuffers, read back and timed, by ANGLE (MG_KMT_PROBE_ANGLE) and by Mesa's
+ * own EGL (MG_KMT_PROBE_MESA; MG_KMT_PROBE_SYSMEM: in system memory, MG_KMT_PROBE_GMEM: in GMEM tiles, as the flags mesa-sysmem
+ * and mesa-gmem ask). On a thread of its own, its lines in the
+ * log as "mesa-probe: ..." and in <data_dir>/mesa-probe.txt (host/mg_kmt_probe.c). False where it did not start (once a
+ * process; Windows alone).
+ */
+enum { MG_KMT_PROBE_SUBMIT = 1, MG_KMT_PROBE_MESA = 2, MG_KMT_PROBE_SYSMEM = 4, MG_KMT_PROBE_ANGLE = 8, MG_KMT_PROBE_GMEM = 16 };
+MG_HOSTAPI bool mg_host_kmt_probe(const char *package_dir, const char *data_dir, unsigned what);
+/*
+ * The TPM's step of megler_probe (mg_diag.c): whether this device's TPM makes a key for the app and attests it, without
+ * asking the user or showing anything -- TPM Base Services' word on the TPM, the Platform Crypto Provider's endorsement
+ * key (its kind) and certificates (their names and chains here, nothing fetched), an attestation identity key made and its
+ * credential activated, an RSA and a P-256 key made, used and attested by it, Windows' own AIK if the app may open it, and
+ * every key made deleted and looked for again (host/mg_tpm_probe.c). Each line ("tpm: ...") to `line` as it is found, on
+ * the calling thread; the last says how many keys were made and how many are gone. `data_dir`: where a key goes when
+ * Windows' own folder for keys is closed to the app (NULL: nowhere else). Nothing is sent anywhere; no serial number,
+ * public key or id is written. Windows alone: elsewhere one line says so.
+ */
+MG_HOSTAPI void mg_host_tpm_probe(const char *data_dir, void (MG_HOSTCB *line)(const char *text, void *user), void *user);
 /*
  * The linker's time stamp of the module an address is in (a PE file's TimeDateStamp), which its build's map says at its top
  * ("Timestamp is ..."): which build a report's module+offset addresses are of. False where there is none (an ELF, POSIX).
@@ -952,6 +1052,28 @@ MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*
+ * Addresses kept in reserve, for when they run short: stretches of addresses reserved as the app starts, each at the top of
+ * the largest free one, and given back one at a time to an allocation that has just found no room, which is then tried again
+ * at once (mg_host_reserve_free_for, from where the allocation is made: an app's mapping, a library's image, an arena of the
+ * Java heap, a buffer of Mesa's core through the function Mesa is given). What comes and goes cuts up the free stretches of a
+ * 32-bit process as it runs, and a big allocation late in it finds none long enough with hundreds of megabytes free (Asphalt
+ * 9's 40 MB buffer of Mesa's, 238 MB free in stretches of 16 MB at most, 0.1.0.836); a reserve given back before such an
+ * allocation asks, when the addresses run low, went to whatever came next (Mesa's 4 MB blocks, 0.1.0.840), so it is given only
+ * to the allocation that needs it.
+ *
+ * mg_host_reserve_want: how many to keep (4 at most) and of what size; mg_host_reserve_refill takes what is missing, each
+ * only from a free stretch three times its size (at the start, and again when such a stretch is free once more), and says so
+ * when it took one again. mg_host_reserve_take: one more of `mb` megabytes, so placed; false where it could not be had.
+ * mg_host_reserve_free_for: one of `bytes` or more given back (the smallest such), true where one was; `why` is said in the
+ * log. An allocation bigger than every reserve gets none, and the reserves taken after it are that size (and 8 MB) at least.
+ * mg_host_reserve_held: the megabytes held in all, and in how many.
+ */
+MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
+MG_HOSTAPI u32 mg_host_reserve_refill(void);
+MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
+MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
+/*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared
  * memory, and the private memory, committed and reserved; and the sizes of private allocation that hold the most of it,
  * with how many of each. Yandex Maps ran out of addresses with 210 MB of the last 340 MB in nothing the core could name
@@ -967,6 +1089,12 @@ MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *r
 #define MG_ADDRESS_OWNERS 3
 typedef struct mg_host_address_kinds {
     u32 images_mb, views_mb, private_mb, private_reserved_mb;
+    /*
+     * The private allocations of exactly 1 MB no owner has, and the megabytes of them reserved and not committed: where the
+     * process's heap is the segment heap (the phone's), its segments -- the host's malloc's and so the app's -- which it
+     * never gives back; what is freed in them is decommitted and stays its own (mg_libc_mem.c, no_room).
+     */
+    u32 others_1mb, others_1mb_reserved_mb;
     int nsizes;
     struct {
         u32 kb, count;

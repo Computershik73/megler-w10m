@@ -1664,28 +1664,30 @@ enum { NR_sigaction = 67, NR_rt_sigaction = 174, NR_munmap = 91, NR_timerfd_crea
        NR_accept4 = 366, NR_sendto = 290, NR_recvfrom = 292, NR_send = 289, NR_recv = 291, NR_getpeername = 287, NR_getsockopt = 295,
        NR_shutdown = 293, NR_socketpair = 288, NR_sendmsg = 296, NR_recvmsg = 297, NR_splice = 340, NR_flock = 143, NR_ftruncate = 194,
        NR_pwrite64 = 181, NR_pread64 = 180, NR_fdatasync = 148, NR_getdents64 = 217, NR_prlimit64 = 369, NR_uname = 122, NR_getuid = 199,
-       NR_getppid = 64, NR_futex = 240 };
+       NR_getppid = 64, NR_futex = 240, NR_signalfd4 = 355, NR_process_vm_readv = 376 };
 #elif defined(__i386__)
 enum { NR_sigaction = 67, NR_rt_sigaction = 174, NR_munmap = 91, NR_timerfd_create = 322, NR_timerfd_settime = 325, NR_timerfd_gettime = 326,
        NR_nanosleep = 162, NR_rt_sigprocmask = 175, NR_madvise = 219, NR_mincore = 218, NR_epoll_pwait = 319, NR_fcntl = 55, NR_fallocate = 324,
        NR_socket = 359, NR_setsockopt = 366, NR_bind = 361, NR_listen = 363, NR_getsockname = 367, NR_connect = 362, NR_poll = 168,
        NR_accept4 = 364, NR_sendto = 369, NR_recvfrom = 371, NR_getpeername = 368, NR_getsockopt = 365, NR_shutdown = 373, NR_socketpair = 360,
        NR_sendmsg = 370, NR_recvmsg = 372, NR_splice = 313, NR_flock = 143, NR_ftruncate = 194, NR_pwrite64 = 181, NR_pread64 = 180,
-       NR_fdatasync = 148, NR_getdents64 = 220, NR_prlimit64 = 340, NR_uname = 122, NR_getuid = 199, NR_getppid = 64, NR_futex = 240 };
+       NR_fdatasync = 148, NR_getdents64 = 220, NR_prlimit64 = 340, NR_uname = 122, NR_getuid = 199, NR_getppid = 64, NR_futex = 240, NR_signalfd4 = 327,
+       NR_process_vm_readv = 347 };
 #elif defined(__x86_64__)
 enum { NR_rt_sigaction = 13, NR_munmap = 11, NR_timerfd_create = 283, NR_timerfd_settime = 286, NR_timerfd_gettime = 287, NR_nanosleep = 35,
        NR_rt_sigprocmask = 14, NR_madvise = 28, NR_mincore = 27, NR_epoll_pwait = 281, NR_fcntl = 72, NR_fallocate = 285, NR_socket = 41,
        NR_setsockopt = 54, NR_bind = 49, NR_listen = 50, NR_getsockname = 51, NR_connect = 42, NR_poll = 7, NR_accept4 = 288, NR_sendto = 44,
        NR_recvfrom = 45, NR_getpeername = 52, NR_getsockopt = 55, NR_shutdown = 48, NR_socketpair = 53, NR_sendmsg = 46, NR_recvmsg = 47,
        NR_splice = 275, NR_flock = 73, NR_ftruncate = 77, NR_pwrite64 = 18, NR_pread64 = 17, NR_fdatasync = 75, NR_getdents64 = 217,
-       NR_prlimit64 = 302, NR_uname = 63, NR_getuid = 102, NR_getppid = 110, NR_futex = 202 };
+       NR_prlimit64 = 302, NR_uname = 63, NR_getuid = 102, NR_getppid = 110, NR_futex = 202, NR_signalfd4 = 289, NR_process_vm_readv = 310 };
 #else
 enum { NR_rt_sigaction = 134, NR_munmap = 215, NR_timerfd_create = 85, NR_timerfd_settime = 86, NR_timerfd_gettime = 87, NR_nanosleep = 101,
        NR_rt_sigprocmask = 135, NR_madvise = 233, NR_mincore = 232, NR_epoll_pwait = 22, NR_fcntl = 25, NR_fallocate = 47, NR_socket = 198,
        NR_setsockopt = 208, NR_bind = 200, NR_listen = 201, NR_getsockname = 204, NR_connect = 203, NR_ppoll = 73, NR_accept4 = 242,
        NR_sendto = 206, NR_recvfrom = 207, NR_getpeername = 205, NR_getsockopt = 209, NR_shutdown = 210, NR_socketpair = 199, NR_sendmsg = 211,
        NR_recvmsg = 212, NR_splice = 76, NR_flock = 32, NR_ftruncate = 46, NR_pwrite64 = 68, NR_pread64 = 67, NR_fdatasync = 83,
-       NR_getdents64 = 61, NR_prlimit64 = 261, NR_uname = 160, NR_getuid = 174, NR_getppid = 173, NR_futex = 98 };
+       NR_getdents64 = 61, NR_prlimit64 = 261, NR_uname = 160, NR_getuid = 174, NR_getppid = 173, NR_futex = 98, NR_signalfd4 = 74,
+       NR_process_vm_readv = 270 };
 #endif
 
 static void ff_handler(int sig) { (void)sig; }
@@ -1749,6 +1751,15 @@ int t_ffcalls(const char *dir)
     close(fd);
     unlink(path);
     if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != 7 || strcmp(dst, "copied") != 0) return -7;
+    /* And by number, as AppGuard (Ark ReCode's) reads its own process's memory: two pieces into one; another process ESRCH.
+       (Each argument a long, as the kernel takes it: the seventh goes on x86_64's stack, where an int leaves half the word.) */
+    {
+        struct { void *base; size_t len; } pieces[2] = { { src + 3, 4 }, { src, 3 } };
+        memset(dst, 0, sizeof(dst));
+        local.len = 7;
+        if (syscall(NR_process_vm_readv, (long)getpid(), &local, 1L, pieces, 2L, 0L) != 7 || memcmp(dst, "ied\0cop", 7) != 0) return -7;
+        if (syscall(NR_process_vm_readv, (long)getpid() + 1, &local, 1L, pieces, 2L, 0L) != -1 || *__errno() != 3) return -7;
+    }
     /* munmap by number (91 on ARM), as Gecko's allocator calls it */
     {
         void *p = mmap(0, 4096, 3, 0x22, -1, 0);
@@ -1970,6 +1981,230 @@ int t_timerfd_syscall(void)
     if (syscall(NR_timerfd_gettime, fd, &cur) != 0 || cur.value_sec || cur.value_nsec) { close(fd); return -4; }
     close(fd);
     return 4;
+}
+
+/*
+ * signalfd, as Apple's libdispatch reads its signal sources' signals (Apple Music's libdispatch.so imports it): a signal the
+ * thread blocks waits for it, and the signalfd of a mask that has it reads it as a struct signalfd_siginfo -- its number,
+ * SI_TKILL for raise's and SI_USER for kill's -- and is readable for poll and epoll while it waits. Nothing waits: EAGAIN.
+ * Changed by a second call, the mask reads the other signal and leaves the first waiting (sigpending says it). A thread
+ * blocked in a read is woken by a pthread_kill of the signal. The handler of one that waited runs when the thread unblocks
+ * it. Refused: a buffer shorter than a record, a flag of no signalfd's, a descriptor that is no signalfd. And signalfd4 by
+ * number. 12, or the negated step that failed.
+ */
+int signalfd(int, const t_word *, int);
+int raise(int);
+int kill(int, int);
+int sigpending(t_word *);
+pthread_t pthread_self(void);
+enum { SIG_USR1 = 10, SIG_USR2 = 12, SFD_NONBLOCK = 0x800, SFD_CLOEXEC = 0x80000 };
+typedef struct { unsigned signo; int err, code; unsigned pid, uid; int fd; unsigned tid, band, overrun, trapno; int status, value;
+                 unsigned long long ptr, utime, stime, addr; unsigned short addr_lsb; unsigned char pad[46]; } t_signalfd_siginfo;
+static volatile int g_sfd_reader_at, g_sfd_reader_signo, g_sfd_handled;
+static void *sfd_reader(void *arg)
+{
+    t_word usr1 = (t_word)1 << (SIG_USR1 - 1);
+    t_signalfd_siginfo si;
+    int fd;
+    (void)arg;
+    sigprocmask(0 /* SIG_BLOCK */, &usr1, 0);
+    fd = signalfd(-1, &usr1, 0);                     /* a blocking one */
+    g_sfd_reader_at = fd >= 0 ? 1 : -1;
+    if (fd < 0) return 0;
+    if (read(fd, &si, sizeof(si)) == (ssize_t)sizeof(si)) g_sfd_reader_signo = (int)si.signo;
+    close(fd);
+    g_sfd_reader_at = 2;
+    return 0;
+}
+static void on_sfd_usr2(int sig, void *info, void *context)
+{
+    (void)info;
+    (void)context;
+    g_sfd_handled += sig == SIG_USR2 ? 1 : 100;
+}
+
+int t_signalfd(void)
+{
+    t_word usr1 = (t_word)1 << (SIG_USR1 - 1), usr2 = (t_word)1 << (SIG_USR2 - 1), both = usr1 | usr2, old = 0, waiting = 0;
+    unsigned long long kset = usr1;
+    t_signalfd_siginfo si[2];
+    t_pollfd p;
+    t_epoll_event ev;
+    t_sigaction on = T_SIGACTION(on_sfd_usr2, 0, 4), was;      /* SA_SIGINFO */
+    pthread_t reader;
+    long until;
+    int fd, sfd, ep, r = 12;
+    g_sfd_reader_at = g_sfd_reader_signo = g_sfd_handled = 0;
+    if (sigprocmask(0 /* SIG_BLOCK */, &both, &old)) return -1;
+    fd = signalfd(-1, &usr1, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (read(fd, si, sizeof(si[0])) != -1 || *__errno() != 11) { r = -2; goto out; }                  /* EAGAIN */
+    p.fd = fd; p.events = 1; p.revents = 0;
+    if (poll(&p, 1, 0) != 0) { r = -3; goto out; }
+    raise(SIG_USR1);
+    if (poll(&p, 1, 0) != 1 || !(p.revents & 1)) { r = -3; goto out; }
+    memset(si, 0, sizeof(si));
+    if (read(fd, si, 100) != -1 || *__errno() != 22) { r = -4; goto out; }                          /* EINVAL: no record fits */
+    if (read(fd, si, sizeof(si)) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR1 || si[0].code != -6 || si[0].pid != (unsigned)getpid()) {
+        r = -5;
+        goto out;
+    }
+    if (read(fd, si, sizeof(si[0])) != -1 || *__errno() != 11) { r = -5; goto out; }
+    /* The process's: kill of the app's own pid, which the thread blocks, read through the signalfd as SI_USER; and by epoll. */
+    ep = epoll_create1(0);
+    memset(&ev, 0, sizeof(ev));
+    ev.events = 1;
+    ev.data = 55;
+    if (ep < 0 || epoll_ctl(ep, 1, fd, &ev) != 0) { r = -6; goto out; }
+    if (epoll_wait(ep, &ev, 1, 0) != 0) { close(ep); r = -6; goto out; }
+    kill(getpid(), SIG_USR1);
+    if (epoll_wait(ep, &ev, 1, 1000) != 1 || ev.data != 55 || read(fd, si, sizeof(si[0])) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR1
+        || si[0].code != 0) {
+        close(ep);
+        r = -6;
+        goto out;
+    }
+    close(ep);
+    /* The mask changed: USR2 read, USR1 left waiting. */
+    if (signalfd(fd, &usr2, 0) != fd) { r = -7; goto out; }
+    raise(SIG_USR1);
+    if (poll(&p, 1, 0) != 0) { r = -7; goto out; }
+    if (sigpending(&waiting) != 0 || !(waiting & usr1)) { r = -8; goto out; }
+    raise(SIG_USR2);
+    if (read(fd, si, sizeof(si[0])) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR2) { r = -8; goto out; }
+    /* Refused: a flag that is no signalfd's, a descriptor that is no signalfd. */
+    if (signalfd(-1, &usr1, 1) != -1 || *__errno() != 22) { r = -9; goto out; }
+    if (signalfd(1, &usr1, 0) != -1 || *__errno() != 22) { r = -9; goto out; }
+    /* A thread waiting in a read of one, woken by a signal sent to it. */
+    if (pthread_create(&reader, 0, sfd_reader, 0)) { r = -10; goto out; }
+    for (until = now_ms() + 3000; g_sfd_reader_at == 0 && now_ms() < until;) usleep(1000);
+    usleep(30000);                                   /* (in its read) */
+    if (g_sfd_reader_at != 1 || pthread_kill(reader, SIG_USR1)) { r = -10; goto out; }
+    for (until = now_ms() + 3000; g_sfd_reader_at != 2 && now_ms() < until;) usleep(1000);
+    if (g_sfd_reader_at != 2 || g_sfd_reader_signo != SIG_USR1) { r = -10; goto out; }
+    pthread_join(reader, 0);
+    /* signalfd4 by number, with the kernel's set of 64 signals. */
+    sfd = (int)syscall(NR_signalfd4, -1, &kset, 8, SFD_NONBLOCK);
+    if (sfd < 0 || read(sfd, si, sizeof(si[0])) != (ssize_t)sizeof(si[0]) || si[0].signo != SIG_USR1) {   /* the one left waiting */
+        r = -11;
+        if (sfd >= 0) close(sfd);
+        goto out;
+    }
+    if (syscall(NR_signalfd4, -1, &kset, 4, 0) != -1 || *__errno() != 22) r = -11;
+    close(sfd);
+    if (r < 0) goto out;
+    /* A blocked one whose thread unblocks it: its handler runs then, once. */
+    if (sigaction(SIG_USR2, &on, &was)) { r = -12; goto out; }
+    raise(SIG_USR2);
+    if (g_sfd_handled != 0) r = -12;
+    sigprocmask(1 /* SIG_UNBLOCK */, &usr2, 0);
+    if (g_sfd_handled != 1) r = -12;
+    sigaction(SIG_USR2, &was, 0);
+out:
+    close(fd);
+    sigprocmask(2 /* SIG_SETMASK */, &old, 0);
+    return r;
+}
+
+/*
+ * getopt, getopt_long and getopt_long_only, bionic's (OpenBSD's), as Apple Music's libmediaplatform.so parses an argument
+ * vector of its own: short options with and without arguments, joined or apart, an optional one; long ones by name, by
+ * abbreviation, with "=value" and with the value apart, one that sets a flag; the arguments that are not options moved
+ * after the options (optind left on the first of them), "--" ending them, '-' in front returning each as option 1, getopt
+ * stopping at the first; '?' for what is unknown, ':' for a missing argument where the string begins with ':' (optopt
+ * the letter); getopt_long_only's "-name"; optind 0 starting over. 10, or the negated step that failed.
+ */
+typedef struct { const char *name; int has_arg; int *flag; int val; } t_option;
+int getopt(int, char *const *, const char *);
+int getopt_long(int, char *const *, const char *, const t_option *, int *);
+int getopt_long_only(int, char *const *, const char *, const t_option *, int *);
+extern char *optarg;
+extern int opterr, optopt, optreset;
+
+int t_getopt(void)
+{
+    static int verbose;
+    const t_option longs[] = { { "output", 1, 0, 'o' }, { "level", 2, 0, 'l' }, { "verbose", 0, &verbose, 7 }, { "version", 0, 0, 'V' },
+                               { 0, 0, 0, 0 } };
+    char a1[] = "prog", a2[] = "-ab", a3[] = "file1", a4[] = "-o", a5[] = "out.txt", a6[] = "--outp=x.bin", a7[] = "--level",
+         a8[] = "file2", a9[] = "--verbose", a10[] = "--level=3", a11[] = "--", a12[] = "-a", a13[] = "-cfoo";
+    char *v1[] = { a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, 0 };
+    char seen[64];
+    int n = 0, c, index = -1;
+    opterr = 0;
+    optind = 0;                                      /* (starts the parse over, whatever an earlier one left) */
+    verbose = 0;
+    while ((c = getopt_long(12, v1, "abo:l::c:", longs, &index)) != -1 && n < 60) {
+        seen[n++] = (char)c;
+        if (c == 'o' && !(optarg && (!strcmp(optarg, "out.txt") || !strcmp(optarg, "x.bin")))) return -1;
+        if (c == 'l' && optarg && strcmp(optarg, "3")) return -1;
+    }
+    /* a, b, o out.txt, o x.bin (abbreviated), l with none, the flag's 0, l 3; then "--": the rest are not options. */
+    if (n != 7 || seen[0] != 'a' || seen[1] != 'b' || seen[2] != 'o' || seen[3] != 'o' || seen[4] != 'l' || seen[5] != 0 || seen[6] != 'l') return -2;
+    if (verbose != 7 || index != 1) return -2;
+    /* The non-options moved after the options, past "--": optind on the first of them. */
+    if (optind != 9 || strcmp(v1[9], "file1") || strcmp(v1[10], "file2") || strcmp(v1[11], "-a")) return -3;
+    /* getopt stops at the first non-option, and leaves the vector as it was. */
+    {
+        char *v2[] = { a1, a12, a3, a13, 0 };
+        optind = 0;
+        if (getopt(4, v2, "ac:") != 'a' || getopt(4, v2, "ac:") != -1 || optind != 2 || v2[2] != a3) return -4;
+    }
+    /* '-' in front: each non-option as option 1, in its place. */
+    {
+        char b2[] = "x", b3[] = "-a", b4[] = "y";
+        char *v3[] = { a1, b2, b3, b4, 0 };
+        optind = 0;
+        if (getopt_long(4, v3, "-a", longs, 0) != 1 || strcmp(optarg, "x") || getopt_long(4, v3, "-a", longs, 0) != 'a'
+            || getopt_long(4, v3, "-a", longs, 0) != 1 || strcmp(optarg, "y") || getopt_long(4, v3, "-a", longs, 0) != -1)
+            return -5;
+    }
+    /* Unknown options and missing arguments: '?', or ':' where the string begins with ':', optopt the letter. */
+    {
+        char b2[] = "-z", b3[] = "-c";
+        char *v4[] = { a1, b2, b3, 0 };
+        optind = 0;
+        if (getopt_long(3, v4, ":c:", longs, 0) != '?' || optopt != 'z' || getopt_long(3, v4, ":c:", longs, 0) != ':' || optopt != 'c') return -6;
+        optind = 0;
+        if (getopt_long(3, v4, "c:", longs, 0) != '?' || getopt_long(3, v4, "c:", longs, 0) != '?' || optopt != 'c') return -6;
+    }
+    /* An ambiguous abbreviation ("--ver": verbose or version) and an unknown long option are '?'; --output with no value ':'. */
+    {
+        char b2[] = "--ver", b3[] = "--nothing", b4[] = "--output";
+        char *v5[] = { a1, b2, b3, b4, 0 };
+        optind = 0;
+        if (getopt_long(4, v5, ":", longs, 0) != '?' || getopt_long(4, v5, ":", longs, 0) != '?' || getopt_long(4, v5, ":", longs, 0) != ':'
+            || optopt != 'o')
+            return -7;
+    }
+    /* getopt_long_only: "-output name" is the long option, "-a" a short one where no long name begins so. */
+    {
+        char b2[] = "-output", b3[] = "name", b4[] = "-a";
+        char *v6[] = { a1, b2, b3, b4, 0 };
+        optind = 0;
+        if (getopt_long_only(4, v6, "a", longs, &index) != 'o' || strcmp(optarg, "name") || index != 0 || getopt_long_only(4, v6, "a", longs, 0) != 'a'
+            || getopt_long_only(4, v6, "a", longs, 0) != -1)
+            return -8;
+    }
+    /* A value apart for a long option, and a joined short one ("-cfoo"). */
+    {
+        char b2[] = "--output", b3[] = "f.txt";
+        char *v7[] = { a1, b2, b3, a13, 0 };
+        optind = 0;
+        if (getopt_long(4, v7, "c:", longs, 0) != 'o' || strcmp(optarg, "f.txt") || getopt_long(4, v7, "c:", longs, 0) != 'c' || strcmp(optarg, "foo")
+            || getopt_long(4, v7, "c:", longs, 0) != -1 || optind != 4)
+            return -9;
+    }
+    /* optreset starts over too. */
+    {
+        char *v8[] = { a1, a12, 0 };
+        optind = 1;
+        optreset = 1;
+        if (getopt(2, v8, "a") != 'a' || getopt(2, v8, "a") != -1) return -10;
+    }
+    opterr = 1;
+    optind = 1;
+    return 10;
 }
 
 /* A deep enough frame to need the stack protector's cookie, when built with it. */
@@ -2828,6 +3063,10 @@ int t_jni_table_in_maps(void *const *env, void *const *vm)
     if (n < 10 || strcmp(line + n - 10, "/libart.so") || !strstr(line, " r--p ")) return 3;
     if (!maps_line_of((t_word)(size_t)*env + 239 * sizeof(void *), line, sizeof(line))) return 4;
     if (!maps_line_of((t_word)(size_t)*vm, line, sizeof(line)) || !strstr(line, "/libart.so")) return 5;
+    /* A function's code (GetVersion's stub, jni/mg_jni.c) in libart.so's code, r-xp. */
+    if (!maps_line_of((t_word)(size_t)((void *const *)*env)[4] & ~(t_word)1, line, sizeof(line)) || !strstr(line, " r-xp ") ||
+        !strstr(line, "/libart.so"))
+        return 6;
     return 0;
 }
 
@@ -3145,7 +3384,7 @@ int dl_iterate_phdr(int (*cb)(t_phdr_info *, size_t, void *), void *data);
 
 typedef struct t_iterate_seen {
     int n, libc_at, self_at;
-    const char *first;
+    const char *first, *self_name;
     t_phdr_info libc;
     t_word self_base;
 } t_iterate_seen;
@@ -3160,7 +3399,10 @@ static int iterate_seen(t_phdr_info *info, size_t size, void *data)
         s->libc = *info;
         s->libc_at = s->n;
     }
-    if (info->addr == s->self_base && info->name && strstr(info->name, "libt_basic")) s->self_at = s->n;
+    if (info->addr == s->self_base && info->name && strstr(info->name, "libt_basic")) {
+        s->self_at = s->n;
+        s->self_name = info->name;
+    }
     return 0;
 }
 
@@ -3192,6 +3434,11 @@ int t_iterate_phdr_libc(void)
     if (!seen.first || !strstr(seen.first, "/system/bin/app_process")) return 2;
     if (!seen.libc_at) return 3;
     if (!seen.self_at || seen.self_at < seen.libc_at) return 4;
+    /* This library is named by its path in both, the same path, as Android's linker names it (its realpath): Facebook's
+       libdexload.so takes the folder of its own file from dladdr, and the bare name it was given had none (0.1.0.826). */
+    if (!info.fname || info.fname[0] != '/' || !strrchr(info.fname, '/') || strncmp(strrchr(info.fname, '/'), "/libt_basic", 11) ||
+        !seen.self_name || strcmp(seen.self_name, info.fname))
+        return 30;
     ph = (const t_phdr *)seen.libc.phdr;
     for (i = 0; i < seen.libc.phnum; i++)
         if (ph[i].type == 2) d = (const t_dyn *)(size_t)(seen.libc.addr + ph[i].vaddr);
@@ -4739,4 +4986,362 @@ int t_cpu_folders(void)
         if (first_number(path) <= first_number("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")) return -9;
     }
     return 1;
+}
+
+/*
+ * Named pipes, as Realm uses them (librealm-jni.so: its interprocess condition variables' <file>.<name>.cv and its notifier's
+ * <file>.note): mknod(S_IFIFO) beside the database, EEXIST the second time, opened O_RDWR and made non-blocking, a byte
+ * written to wake and read back, poll, and an edge-triggered epoll set. Then what Linux says of them besides: every
+ * descriptor of a name shares its pipe; stat, lstat, fstat and readdir say a FIFO of no size; a read-only open waits for a
+ * writer and a write-only one for a reader, but without blocking a write-only open with no reader is ENXIO; EOF once the
+ * writers are gone, and a hang-up only after a writer came; the bytes go with the last end; rename and unlink take the
+ * name along or away while an open end keeps its pipe; mkfifoat and mknodat by a directory's descriptor; no device made
+ * (EPERM); truncate EINVAL; a write-only end not read (EBADF); mknodat by number. 31, or the negated step that failed.
+ */
+int mknod(const char *, unsigned, unsigned long);
+int mknodat(int, const char *, unsigned, unsigned long);
+int mkfifo(const char *, unsigned);
+int mkfifoat(int, const char *, unsigned);
+int rename(const char *, const char *);
+int truncate(const char *, long);
+/* (struct stat's inode number as a word, where t_ashmem's ST_* find the rest: the 32-bit ABIs' __st_ino, the 64-bit ones' st_ino.) */
+enum { ST_INO = sizeof(long) == 8 ? 2 : 3, FIFO_S_IFMT = 0170000, FIFO_S_IFIFO = 0010000, FIFO_S_IFREG = 0100000 };
+#if defined(__arm__)
+enum { FIFO_NR_mknodat = 324 };
+#elif defined(__aarch64__)
+enum { FIFO_NR_mknodat = 33 };
+#elif defined(__x86_64__)
+enum { FIFO_NR_mknodat = 259 };
+#else
+enum { FIFO_NR_mknodat = 297 };
+#endif
+
+static char g_fifo_path[256];
+static volatile int g_fifo_opened;
+
+/* A read-only open that waits for a writer, then everything until EOF: 1 when that was "hi". */
+static void *fifo_reader(void *arg)
+{
+    char buf[8];
+    int fd, n, total = 0;
+    (void)arg;
+    fd = open(g_fifo_path, 0);
+    if (fd < 0) return (void *)-1L;
+    g_fifo_opened = 1;
+    while (total < (int)sizeof(buf) && (n = (int)read(fd, buf + total, sizeof(buf) - total)) > 0) total += n;
+    close(fd);
+    return (void *)(long)(total == 2 && buf[0] == 'h' && buf[1] == 'i' ? 1 : -2);
+}
+
+/* A write-only open that waits for a reader, then "w". */
+static void *fifo_writer(void *arg)
+{
+    int fd;
+    (void)arg;
+    fd = open(g_fifo_path, 1);
+    if (fd < 0) return (void *)-1L;
+    g_fifo_opened = 1;
+    if (write(fd, "w", 1) != 1) return (void *)-2L;
+    close(fd);
+    return (void *)1L;
+}
+
+static int fifo_mode(const char *path, int follow)
+{
+    unsigned st[40];
+    memset(st, 0, sizeof(st));
+    if ((follow ? stat(path, st) : lstat(path, st)) != 0) return -1;
+    return st[ST_SIZE] || st[ST_SIZE + 1] ? -2 : (int)(st[ST_MODE] & FIFO_S_IFMT);
+}
+
+int t_fifo(const char *dir)
+{
+    char path[256], moved[256], c = 0, buf[4];
+    unsigned st[40], fst[40];
+    int fd, fd2, w, r, ep, dfd, n = 0, found = 0;
+    t_pollfd p;
+    t_epoll_event ev[2];
+    void *d, *res = 0;
+    t_dirent *e;
+    pthread_t t;
+    snprintf(path, sizeof(path), "%s/default.realm.cv", dir);
+    snprintf(moved, sizeof(moved), "%s/moved.cv", dir);
+    unlink(path);
+    unlink(moved);
+    /* As Realm makes it, mkfifo being mknod in the NDK's headers before Android 5. */
+    if (mknod(path, FIFO_S_IFIFO | 0600, 0) != 0) return -1;
+    if (mknod(path, FIFO_S_IFIFO | 0600, 0) != -1 || *__errno() != 17 || mkfifo(path, 0600) != -1 || *__errno() != 17) return -2;   /* EEXIST */
+    if (fifo_mode(path, 1) != FIFO_S_IFIFO || fifo_mode(path, 0) != FIFO_S_IFIFO) return -3;
+    fd = open(path, 2);                                           /* O_RDWR: never waits */
+    if (fd < 0 || fcntl(fd, 4, 04000) != 0 || (fcntl(fd, 3) & 04003) != 04002) return -4;   /* F_SETFL O_NONBLOCK; F_GETFL */
+    memset(st, 0, sizeof(st));
+    memset(fst, 0, sizeof(fst));
+    if (stat(path, st) != 0 || fstat(fd, fst) != 0 || (fst[ST_MODE] & FIFO_S_IFMT) != FIFO_S_IFIFO || fst[ST_INO] != st[ST_INO]) return -5;
+    if (read(fd, &c, 1) != -1 || *__errno() != 11) return -6;   /* empty, a writer there (itself): EAGAIN */
+    /* A second descriptor of the name: the same pipe. */
+    fd2 = open(path, 2 | 04000);
+    if (fd2 < 0 || write(fd2, "x", 1) != 1) return -7;
+    p.fd = fd;
+    p.events = 1;
+    p.revents = 0;
+    if (poll(&p, 1, 0) != 1 || p.revents != 1 || ioctl(fd, 0x541B, &n) != 0 || n != 1) return -8;   /* POLLIN; FIONREAD */
+    if (read(fd, &c, 1) != 1 || c != 'x' || poll(&p, 1, 0) != 0) return -9;
+    /* Realm's notifier: EPOLLIN | EPOLLET, a report for each write. */
+    ep = epoll_create1(0);
+    memset(ev, 0, sizeof(ev));
+    ev[0].events = 0x80000001u;
+    ev[0].data = 5;
+    if (ep < 0 || epoll_ctl(ep, 1, fd, ev) != 0 || epoll_wait(ep, ev, 2, 0) != 0) return -10;
+    if (write(fd2, "y", 1) != 1 || epoll_wait(ep, ev, 2, 1000) != 1 || ev[0].data != 5 || epoll_wait(ep, ev, 2, 0) != 0) return -11;
+    if (write(fd, "z", 1) != 1 || epoll_wait(ep, ev, 2, 1000) != 1) return -12;
+    if (read(fd2, buf, sizeof(buf)) != 2 || buf[0] != 'y' || buf[1] != 'z') return -13;
+    close(ep);
+    /* Opens without blocking: for writing, a reader is there; for reading, always. */
+    w = open(path, 1 | 04000);
+    r = open(path, 0 | 04000);
+    if (w < 0 || r < 0 || read(w, &c, 1) != -1 || *__errno() != 9) return -14;   /* a write-only end: EBADF */
+    close(w);
+    close(r);
+    /* The bytes go with the last end. */
+    if (write(fd, "q", 1) != 1) return -15;
+    close(fd);
+    close(fd2);
+    fd = open(path, 2 | 04000);
+    if (fd < 0 || read(fd, &c, 1) != -1 || *__errno() != 11) return -16;
+    close(fd);
+    if (open(path, 1 | 04000) != -1 || *__errno() != 6) return -17;            /* nobody reads: ENXIO */
+    /* A hang-up only once a writer has come; then EOF. */
+    r = open(path, 0 | 04000);
+    p.fd = r;
+    p.events = 1;
+    p.revents = 0;
+    if (r < 0 || poll(&p, 1, 0) != 0 || read(r, &c, 1) != 0) return -18;
+    w = open(path, 1 | 04000);
+    if (w < 0) return -19;
+    close(w);
+    if (poll(&p, 1, 0) != 1 || !(p.revents & 0x10) || read(r, &c, 1) != 0) return -20;   /* POLLHUP, EOF */
+    close(r);
+    /* Blocking opens wait for the other side. */
+    snprintf(g_fifo_path, sizeof(g_fifo_path), "%s", path);
+    g_fifo_opened = 0;
+    if (pthread_create(&t, 0, fifo_reader, 0) != 0) return -21;
+    usleep(50000);
+    if (g_fifo_opened) return -21;
+    w = open(path, 1);
+    if (w < 0 || write(w, "hi", 2) != 2) return -21;
+    close(w);
+    if (pthread_join(t, &res) != 0 || (long)res != 1) return -21;
+    g_fifo_opened = 0;
+    if (pthread_create(&t, 0, fifo_writer, 0) != 0) return -22;
+    usleep(50000);
+    if (g_fifo_opened) return -22;
+    r = open(path, 0 | 04000);
+    if (r < 0 || pthread_join(t, &res) != 0 || (long)res != 1 || read(r, &c, 1) != 1 || c != 'w') return -22;
+    close(r);
+    /* readdir: DT_FIFO. */
+    d = opendir(dir);
+    if (!d) return -23;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->name, "default.realm.cv")) found = e->type;
+    closedir(d);
+    if (found != 1) return -23;
+    /* rename takes the name along, an open end keeps its pipe; unlink takes it away, and a node made anew there has another. */
+    fd = open(path, 2 | 04000);
+    if (fd < 0 || write(fd, "a", 1) != 1 || rename(path, moved) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || fifo_mode(path, 1) != -1) return -24;
+    fd2 = open(moved, 2 | 04000);
+    if (fd2 < 0 || read(fd2, &c, 1) != 1 || c != 'a' || write(fd, "b", 1) != 1) return -24;
+    close(fd2);
+    if (unlink(moved) != 0 || fifo_mode(moved, 1) != -1 || mkfifo(moved, 0600) != 0) return -25;
+    fd2 = open(moved, 2 | 04000);
+    if (fd2 < 0 || read(fd2, &c, 1) != -1 || read(fd, &c, 1) != 1 || c != 'b') return -25;
+    close(fd2);
+    close(fd);
+    /* By a directory's descriptor, and by AT_FDCWD; a FIFO is no file to cut; no device; a plain file by mknod. */
+    unlink(moved);
+    dfd = open(dir, 0);
+    if (dfd < 0 || mkfifoat(dfd, "moved.cv", 0600) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -26;
+    close(dfd);
+    if (mknodat(-100, moved, FIFO_S_IFIFO | 0600, 0) != 0 || fifo_mode(moved, 0) != FIFO_S_IFIFO) return -27;
+    if (truncate(moved, 0) != -1 || *__errno() != 22 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -28;   /* EINVAL */
+    if (mknod(moved, 0020000 | 0600, 0x0103) != -1 || *__errno() != 1) return -29;                     /* S_IFCHR: EPERM */
+    if (mknod(moved, FIFO_S_IFREG | 0600, 0) != 0 || fifo_mode(moved, 1) != FIFO_S_IFREG || unlink(moved) != 0) return -30;
+    /* And by number, as syscall(__NR_mknodat) makes one. */
+    if (syscall(FIFO_NR_mknodat, -100, moved, FIFO_S_IFIFO | 0600, 0) != 0 || fifo_mode(moved, 1) != FIFO_S_IFIFO || unlink(moved) != 0) return -31;
+    return 31;
+}
+
+/*
+ * Realm's reader view of a database (realm-core's SlabAlloc::update_reader_view): 64 MB reserved with no access, the file's
+ * first page mapped shared and read-only over its start (MAP_FIXED), the next page mapped on after it as the file grows;
+ * its commits are written through another shared mapping of the file, writable, and msync. The view sees each commit, and
+ * what pwrite writes, as a kernel's page cache shows every mapping of a file the same bytes; and a page mapped anonymous over
+ * the view's start is that alone, no longer the file's. 7, or the negated step that failed.
+ */
+int msync(void *, size_t, int);
+int t_realm_view(const char *dir)
+{
+    char path[256];
+    unsigned char page[4096];
+    unsigned char *view, *window, *anon;
+    int fd;
+    snprintf(path, sizeof(path), "%s/view.realm", dir);
+    unlink(path);
+    fd = open(path, 0102, 0600);                                  /* O_RDWR | O_CREAT */
+    memset(page, 0, sizeof(page));
+    memcpy(page, "T-DB", 4);
+    if (fd < 0 || write(fd, page, sizeof(page)) != (long)sizeof(page)) return -1;
+    view = (unsigned char *)mmap(0, 64 << 20, 0, 0x22, -1, 0);    /* PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS */
+    if (view == (unsigned char *)-1) return -2;
+    if (mmap(view, 4096, 1, 0x11, fd, 0) != view || view[0] != 'T' || view[2408] != 0) return -3;   /* PROT_READ, MAP_SHARED | MAP_FIXED */
+    /* A commit through a window of its own: the top array at 2408, synced. */
+    window = (unsigned char *)mmap(0, 4096, 3, 0x01, fd, 0);       /* PROT_READ | PROT_WRITE, MAP_SHARED */
+    if (window == (unsigned char *)-1) return -4;
+    window[2408] = 0x41;
+    window[2409] = 0x42;
+    if (msync(window, 4096, 4) != 0 || view[2408] != 0x41 || view[2409] != 0x42) return -4;          /* MS_SYNC */
+    /* Written through the descriptor. */
+    if (pwrite(fd, "Z", 1, 100) != 1 || view[100] != 'Z') return -5;
+    /* The file grown a page, mapped on after the first; a commit there. */
+    memset(page, 0, sizeof(page));
+    if (pwrite(fd, page, sizeof(page), 4096) != (long)sizeof(page)) return -6;
+    if (mmap(view + 4096, 4096, 1, 0x11, fd, 4096) != view + 4096) return -6;
+    munmap(window, 4096);
+    window = (unsigned char *)mmap(0, 8192, 3, 0x01, fd, 0);
+    if (window == (unsigned char *)-1) return -6;
+    window[4096 + 8] = 0x77;
+    if (msync(window, 8192, 4) != 0 || view[4096 + 8] != 0x77 || view[2408] != 0x41) return -6;
+    /* Anonymous memory mapped over the view's start: its own, zero, and what the file is written after does not reach it. */
+    anon = (unsigned char *)mmap(view, 8192, 3, 0x32, -1, 0);     /* MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS */
+    if (anon != view || view[0] != 0) return -7;
+    if (pwrite(fd, "Y", 1, 0) != 1 || view[0] != 0 || view[4096 + 8] != 0) return -7;
+    munmap(window, 8192);
+    munmap(view, 64 << 20);
+    close(fd);
+    unlink(path);
+    return 7;
+}
+
+/*
+ * An inline hook on a JNIEnv function, as an app puts one on ART's in libart.so (AppGuard's on FatalError, Ark ReCode's
+ * protection): GetVersion's first instructions -- 8 bytes on 32-bit ARM, 16 on ARM64, 14 on x86_64, 5 on x86, what a hook
+ * writes there -- copied into a trampoline that runs them and jumps back past them, as a hook that does not look at them
+ * copies them; the 16 KB from the 16 KB boundary below made writable by mprotect, as AppGuard asks for FatalError's, and
+ * the jump to the hook written over them; the hook calls the original
+ * through the trampoline and adds 0x100000. Then GetVersion through the table (the hook's answer, counted), the original
+ * through the trampoline, the code put back and GetVersion again. 0 when all went as on Android, a negative step else.
+ */
+static int (*jni_original)(void **env);
+static int jni_hook_calls;
+static int jni_hook(void **env)
+{
+    jni_hook_calls++;
+    return jni_original(env) + 0x100000;
+}
+
+static void jni_flush(unsigned char *start, unsigned char *end)
+{
+#if defined(__arm__)
+    void *libc = dlopen("libc.so", 0);
+    int (*flush)(long, long, long) = libc ? dlsym(libc, "cacheflush") : 0;
+    if (flush) flush((long)start, (long)end, 0);
+#elif defined(__aarch64__)
+    unsigned char *p;
+    for (p = (unsigned char *)((size_t)start & ~(size_t)63); p < end; p += 64) __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish" : : : "memory");
+    for (p = (unsigned char *)((size_t)start & ~(size_t)63); p < end; p += 64) __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish\n isb" : : : "memory");
+#else
+    (void)start;
+    (void)end;
+#endif
+}
+
+/* The jump to `to` a hook writes at `at` (`thumb`: in Thumb state, with `to` a Thumb address); its length. */
+static size_t jni_jump(unsigned char *at, size_t to, int thumb)
+{
+#if defined(__arm__)
+    unsigned op = 0xe51ff004u;                                      /* ldr pc, [pc, #-4] */
+    unsigned short op16[2] = { 0xf8df, 0xf000 };                    /* ldr.w pc, [pc, #0] */
+    unsigned addr = (unsigned)to;
+    if (thumb) memcpy(at, op16, 4);
+    else memcpy(at, &op, 4);
+    memcpy(at + 4, &addr, 4);
+    return 8;
+#elif defined(__aarch64__)
+    static const unsigned op[2] = { 0x58000051u, 0xd61f0220u };     /* ldr x17, #8; br x17; the address after them */
+    (void)thumb;
+    memcpy(at, op, 8);
+    memcpy(at + 8, &to, 8);
+    return 16;
+#elif defined(__x86_64__)
+    (void)thumb;
+    at[0] = 0xff;                                                   /* jmp *0(%rip), the address after it */
+    at[1] = 0x25;
+    memset(at + 2, 0, 4);
+    memcpy(at + 6, &to, 8);
+    return 14;
+#else
+    int rel = (int)(to - ((size_t)at + 5));                         /* jmp rel32 */
+    (void)thumb;
+    at[0] = 0xe9;
+    memcpy(at + 1, &rel, 4);
+    return 5;
+#endif
+}
+
+int t_jni_hook(void **env)
+{
+    int (*volatile get_version)(void **) = (int (*)(void **))((void **)*env)[4];
+    size_t at = (size_t)get_version, n;
+    int thumb = 0, result = 0, want;
+    unsigned char *code, *tramp, saved[16], jump[16];
+    void *page;
+#if defined(__arm__)
+    thumb = (int)(at & 1);
+#endif
+    code = (unsigned char *)(at & ~(size_t)1);
+    page = (void *)((size_t)code & ~(size_t)16383);
+    want = get_version(env);
+    if (want != 0x10006) return -1;
+    /* The trampoline: the instructions the jump will cover, then a jump back past them. */
+    n = jni_jump(jump, (size_t)jni_hook, thumb);
+    if (((size_t)code & 4095) + n > 4096 || (thumb && ((size_t)code & 3))) return -2;
+    tramp = mmap(0, 4096, 3, 0x22, -1, 0);
+    if (tramp == (void *)-1) return -3;
+    memcpy(saved, code, n);
+    memcpy(tramp, saved, n);
+    jni_jump(tramp + n, ((size_t)(code + n)) | (size_t)thumb, thumb);
+    jni_flush(tramp, tramp + 32);
+    if (mprotect(tramp, 4096, 5)) result = -4;
+    jni_original = (int (*)(void **))((size_t)tramp | (size_t)thumb);
+    if (!result && jni_original(env) != want) result = -5;
+    /* The hook: the page writable, the jump written, made executable again. */
+    if (!result && mprotect(page, 16384, 7)) result = -6;
+    if (!result) {
+        memcpy(code, jump, n);
+        jni_flush(code, code + n);
+        if (mprotect(page, 16384, 5)) result = -7;
+    }
+    jni_hook_calls = 0;
+    if (!result && get_version(env) != want + 0x100000) result = -8;
+    if (!result && ((int (*)(void **))((void **)*env)[4])(env) != want + 0x100000) result = -9;
+    if (!result && (jni_hook_calls != 2 || jni_original(env) != want)) result = -10;
+    /* Put back as the file had it, and called as before. */
+    if (!result) {
+        if (mprotect(page, 16384, 7)) return -11;
+        memcpy(code, saved, n);
+        jni_flush(code, code + n);
+        if (mprotect(page, 16384, 5)) return -12;
+        if (get_version(env) != want || jni_hook_calls != 2) result = -13;
+    }
+    munmap(tramp, 4096);
+    return result;
+}
+
+/* GetVersion through the table `times` times, for its cost: how many answered JNI 1.6. */
+int t_jni_calls(void **env, int times)
+{
+    int (*get_version)(void **) = (int (*)(void **))((void **)*env)[4], sum = 0, i;
+    for (i = 0; i < times; i++) sum += get_version(env) == 0x10006;
+    return sum;
 }

@@ -1389,7 +1389,8 @@ static const u8 *dex_read_before(const char *host, size_t *size)
     mg_dvm_lock();
     for (i = 0, n = mg_dvm_dex_count(); i < n && !found; i++) {
         mg_dvm_dex *d = mg_dvm_dex_at(i);
-        if (d && d->b && !d->lazy && !d->boot && d->size == st.size && !memcmp(d->b, head, sizeof(head))) found = d->b;
+        /* (Not one viewed without its code, mg_dvm_dex.c: its bytes are not all there.) */
+        if (d && d->b && !d->lazy && !d->boot && !d->hole_hi && d->size == st.size && !memcmp(d->b, head, sizeof(head))) found = d->b;
     }
     mg_dvm_unlock();
     if (found) *size = (size_t)st.size;
@@ -1453,6 +1454,70 @@ static int opening_process_scope(void)
     return 0;
 }
 
+/*
+ * The runtime's DEX files of `source` (a guest path), into `out`: those added since `first` where any were, else those
+ * registered under its file's name -- "<name>!classes<N>.dex" of an APK (mg_dvm_add_apk_scope), "<name>" of a DEX file --
+ * in the scope of the first of them, in their order. How many.
+ */
+static u32 source_dexes(const char *source, u32 first, u32 *out, u32 cap)
+{
+    u32 n = 0, i, count = mg_dvm_dex_count();
+    char *host;
+    const char *name, *slash, *back;
+    size_t len;
+    int scope = -1;
+    if (count > first) {
+        for (i = first; i < count && n < cap; i++) out[n++] = i;
+        return n;
+    }
+    host = mg_fs_host_path(source);
+    if (!host) return 0;
+    slash = strrchr(host, '/');
+    back = strrchr(host, '\\');
+    name = back && (!slash || back > slash) ? back + 1 : slash ? slash + 1 : host;
+    len = strlen(name) < 60 ? strlen(name) : 60;
+    for (i = 0; i < count && n < cap; i++) {
+        mg_dvm_dex *d = mg_dvm_dex_at(i);
+        if (!d || strncmp(d->name, name, len) || (d->name[len] != '!' && d->name[len]) || (scope >= 0 && d->scope != scope)) continue;
+        scope = d->scope;
+        out[n++] = i;
+    }
+    free(host);
+    return n;
+}
+
+/*
+ * A .dex file the app opens by its path, opened as ART 9 opens it (DexFileLoader::OpenDexFile, then OpenCommon): its bytes
+ * through libart.so's art::DexFileLoader::OpenCommon, named by its path, its location checksum its header's, and the bytes
+ * of the art::DexFile that hands back are what the runtime loads (dvm/mg_dvm_artdex.c, mg_dvm_art_open).
+ */
+static bool dex_file_through_art(const char *host, const char *source)
+{
+    size_t size = 0, n = 0;
+    u8 *data = mg_file_read_all(host, &size);
+    const char *slash = strrchr(source, '/');
+    const u8 *b;
+    void *art;
+    u32 index;
+    bool added;
+    if (!data || size < 0x70) {
+        free(data);
+        return false;
+    }
+    art = mg_dvm_art_open(data, size, source, mg_dvm_rd32(data + 8));
+    b = mg_dvm_art_dexfile_bytes(art, &n);
+    if (!b) {
+        free(data);
+        return false;
+    }
+    mg_dvm_lock();
+    index = mg_dvm_dex_count();
+    added = mg_dvm_add_dex(b, n, slash ? slash + 1 : source);
+    mg_dvm_unlock();
+    if (added) mg_dvm_dex_set_art(index, art);
+    return added;
+}
+
 N(DexFile_openDexFileNative)
 {
     const char *source = mg_dvm_string_utf8(c->args[0].l);
@@ -1463,6 +1528,8 @@ N(DexFile_openDexFileNative)
     i32 i, known = g_nsources;
     int own = 0;
     bool there = false;
+    u32 first = mg_dvm_dex_count();
+    mg_dvm_cookie_fields_known();
     if (!source) {
         mg_dvm_throw("java/lang/NullPointerException", "sourceName == null");
         return;
@@ -1542,7 +1609,7 @@ N(DexFile_openDexFileNative)
         u32 before = mg_dvm_dex_count(), j;
         host = mg_fs_host_path(source);
         n = strlen(source);
-        if (host && n > 4 && !strcmp(source + n - 4, ".dex")) there = mg_dvm_add_dex_file(host);
+        if (host && n > 4 && !strcmp(source + n - 4, ".dex")) there = dex_file_through_art(host, source);
         else if (host) there = mg_dvm_add_apk(host) > 0;
         free(host);
         if (!there) {
@@ -1557,9 +1624,11 @@ N(DexFile_openDexFileNative)
             if (d && d->scope == 0) d->loader = c->args[3].l;
         }
     }
-    /* The cookie is opaque to libcore: an array of one long, as Android's is an array of pointers. */
-    cookie = mg_dvm_new_array("[J", 1);
-    if (cookie) ((i64 *)cookie->u.arr.data)[0] = 1;
+    /* The cookie as ART's: no oat file, then the file's DEX files, each an art::DexFile once an app's code reads it (mg_dvm_artdex.c). */
+    {
+        u32 index[64], k = source_dexes(source, first, index, 64);
+        cookie = mg_dvm_cookie_new(index, k);
+    }
     c->ret.l = cookie;
 }
 
@@ -1577,6 +1646,7 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
     u8 *copy;
     size_t n;
     u32 index;
+    bool added;
     if (!bytes || start < 0 || end <= start || end > limit) {
         mg_dvm_throw("java/io/IOException", "no DEX file in the buffer given (%d to %d)", (int)start, (int)end);
         return;
@@ -1591,19 +1661,40 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
         if (mg_file_write_all(path, copy, n)) mg_info("dvm: diagnostic DEX saved as memory-%d.dex", number);
         free(path);
     }
-    mg_dvm_lock();
-    index = mg_dvm_dex_count();
-    bool added = mg_dvm_add_dex(copy, n, label);
-    mg_dvm_unlock();
+    /*
+     * Opened as ART 9 opens it (DexFile_createCookieWithDirectBuffer, CreateDexFile): through libart.so's
+     * art::DexFileLoader::OpenCommon, its location "Anonymous-DexFile@<begin>-<end>", its location checksum 0 -- so that a
+     * hook there sees it, and the bytes the art::DexFile it hands back holds (its own, where it gave others) are what the
+     * runtime loads (dvm/mg_dvm_artdex.c, mg_dvm_art_open). No lock of the runtime's is held: the hook is the app's code.
+     */
+    {
+        char location[64];
+        const u8 *opened;
+        size_t opened_size = 0;
+        void *art;
+        snprintf(location, sizeof(location), "Anonymous-DexFile@%p-%p", (void *)copy, (void *)(copy + n));
+        art = mg_dvm_art_open(copy, n, location, 0);
+        opened = mg_dvm_art_dexfile_bytes(art, &opened_size);
+        if (!art || !opened) {
+            free(copy);
+            mg_dvm_throw("java/io/IOException", "Failed to open dex files from memory: no DEX file came of %s (%u bytes)", label, (unsigned)n);
+            return;
+        }
+        mg_dvm_lock();
+        index = mg_dvm_dex_count();
+        added = mg_dvm_add_dex(opened, opened_size, label);
+        mg_dvm_unlock();
+        if (added) mg_dvm_dex_set_art(index, art);
+        if (added && opened != copy) mg_info("dvm: %s: its bytes as libart.so's OpenCommon handed them back, not the buffer's (%u bytes)", label,
+                                             (unsigned)opened_size);
+    }
     if (!added) {
-        free(copy);
         mg_dvm_throw("java/io/IOException", "the buffer is not a DEX file this runtime can read (%s, %u bytes)", label, (unsigned)n);
         return;
     }
-    cookie = mg_dvm_new_array("[J", 1);
-    /* Negative cookies identify an in-memory file; positive 1 is the original
-       shared file path. Its parent must not define the child's memory classes. */
-    if (cookie) ((i64 *)cookie->u.arr.data)[0] = -(i64)index - 1;
+    /* The cookie as ART's, its one DEX file this one (mg_dvm_artdex.c): defineClassNative knows the in-memory file by it, and
+       its parent must not define the child's memory classes. */
+    cookie = mg_dvm_cookie_new(&index, 1);
     c->ret.l = cookie;
 }
 
@@ -1640,13 +1731,13 @@ N(DexFile_defineClassNative)
     size_t i;
     int scope = mg_dvm_loader_scope(c->args[1].l); /* defineClassNative(name, loader, cookie, dexFile) */
     if (!name || strlen(name) >= sizeof(internal)) return;
-    if (cookie && cookie->kind == MG_J_PRIM_ARRAY && cookie->u.arr.etype == 'J' && cookie->u.arr.len == 1) {
-        i64 id = ((i64 *)cookie->u.arr.data)[0];
-        if (id < 0 && id >= -(i64)mg_dvm_dex_count()) {
-            memory = mg_dvm_dex_at((u32)(-id - 1));
-            if (!memory || strncmp(memory->name, "in-memory DEX ", 14)) return;
+    if (cookie && cookie->kind == MG_J_PRIM_ARRAY && cookie->u.arr.etype == 'J' && cookie->u.arr.len == 2) {
+        memory = mg_dvm_cookie_dex(cookie, 1);
+        if (memory && !strncmp(memory->name, "in-memory DEX ", 14)) {
             if (memory->loader && memory->loader != c->args[1].l) return;
             memory->loader = c->args[1].l;
+        } else {
+            memory = NULL;
         }
     }
     for (i = 0; name[i]; i++) internal[i] = name[i] == '.' ? '/' : name[i];
@@ -1742,7 +1833,10 @@ N(VMRuntime_properties)
 }
 N(VMRuntime_getTargetHeapUtilization) { c->ret.f = 0.75f; }
 
-/* newNonMovableArray and newUnpaddedArray: an array of the class's elements. No array moves here, and none is padded. */
+/*
+ * newNonMovableArray and newUnpaddedArray: an array of the class's elements, none padded. A non-movable one is fixed: the
+ * collector's compaction never moves it (DirectByteBuffer's memory is one, its address taken with addressOf).
+ */
 N(VMRuntime_newArray)
 {
     mg_dvm_class *e = c->args[0].l ? mg_dvm_mirror_class(c->args[0].l) : NULL;
@@ -1757,12 +1851,23 @@ N(VMRuntime_newArray)
     free(name);
     if (a) c->ret.l = mg_dvm_alloc_array(a, c->args[1].i);
 }
+N(VMRuntime_newNonMovableArray)
+{
+    c->ret.l = NULL;
+    VMRuntime_newArray(c);
+    mg_dvm_obj_fix(c->ret.l);
+}
 
+/* The elements' address, which Java keeps as a number (MemoryRef, Buffer.address): the array never moves from now on. */
 N(VMRuntime_addressOf)
 {
     mg_jobj *a = c->args[0].l;
-    if (!a || a->kind != MG_J_PRIM_ARRAY) mg_dvm_throw("java/lang/IllegalArgumentException", "not a primitive array");
-    else c->ret.j = (i64)(mg_addr)a->u.arr.data;
+    if (!a || a->kind != MG_J_PRIM_ARRAY) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "not a primitive array");
+    } else {
+        mg_dvm_obj_fix(a);
+        c->ret.j = (i64)(mg_addr)a->u.arr.data;
+    }
 }
 
 /* A native method that is about something this runtime does not have -- a collector, a JIT, a debugger, a zygote: nothing, and zero. */
@@ -2171,7 +2276,7 @@ static const mg_jhle k_art[] = {
     { "dalvik/system/VMRuntime", "getCurrentInstructionSet", NULL, VMRuntime_instructionSet },
     { "dalvik/system/VMRuntime", "properties", NULL, VMRuntime_properties },
     { "dalvik/system/VMRuntime", "getTargetHeapUtilization", NULL, VMRuntime_getTargetHeapUtilization },
-    { "dalvik/system/VMRuntime", "newNonMovableArray", NULL, VMRuntime_newArray },
+    { "dalvik/system/VMRuntime", "newNonMovableArray", NULL, VMRuntime_newNonMovableArray },
     { "dalvik/system/VMRuntime", "newUnpaddedArray", NULL, VMRuntime_newArray },
     { "dalvik/system/VMRuntime", "addressOf", NULL, VMRuntime_addressOf },
 

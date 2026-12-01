@@ -318,7 +318,7 @@ static MG_HOSTCB void unity_main(void *arg)
                         calls, (unsigned)mg_run_frames(), (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20), (unsigned)free_mb,
                         (unsigned)largest, (unsigned)reserved, (unsigned)committed);
                 {
-                    char textures[320];
+                    char textures[800];
                     mg_gltex_report(textures, sizeof(textures));
                     mg_info("unity: %s", textures);
                 }
@@ -384,7 +384,7 @@ static MG_HOSTCB void unity_main(void *arg)
         call("nativePause", "()Z", NULL);
     }
     if (player_native("nativeDone", NULL)) call("nativeDone", "()Z", NULL);
-    mg_run_ended(0, "stopped");
+    mg_run_ended(0, mg_run_stopped_reason());
 }
 
 /* ------------------------------------------------- the Java the engine calls */
@@ -848,6 +848,9 @@ static const mg_jhle g_unity_java[] = {
     { "android/view/InputDevice", "getDevice", NULL, ret_null },
     { "com/unity3d/player/HFPStatus", "requestHFPStat", NULL, ret_void },
     { "java/lang/Object", "requestHFPStat", NULL, ret_void },
+    /* (Unity 6 clears it as it sets its audio up: there is no Bluetooth hands-free profile to have asked for.) */
+    { "com/unity3d/player/HFPStatus", "clearHFPStat", NULL, ret_void },
+    { "java/lang/Object", "clearHFPStat", NULL, ret_void },
     { "java/lang/StringBuilder", "append", NULL, sb_append },
     { "java/lang/StringBuilder", "toString", NULL, sb_to_string },
     { "android/content/res/AssetManager", "open", NULL, assets_open },

@@ -7,6 +7,7 @@
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
+#include "dvm/mg_dvm.h"
 #include "ndk/mg_egl.h"
 #include "run/mg_run.h"
 #include "sqlite/mg_sqlite.h"
@@ -144,7 +145,23 @@ bool megler_init(const megler_config *config)
     /* (Where a file still open is put as it is deleted: the app's data's disk, and the shared storage's, mg_path_remove.) */
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
-    return mg_core_init();
+    if (!mg_core_init()) return false;
+    /*
+     * The flag mesa-probe: what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step, on a thread of its
+     * own from the start (host/mg_kmt_probe.c): a GPU that Mesa was never tried on (the Lumia 950 XL's Adreno 430), and
+     * the same frames timed on ANGLE and on Mesa. The flags mesa-probe-nosubmit, mesa-probe-noangle and mesa-probe-nomesa
+     * leave out the steps that give the GPU work; mesa-sysmem and mesa-gmem have Mesa's step render in system memory or
+     * in GMEM tiles.
+     */
+    if (mg_flag("mesa-probe")) {
+        unsigned what = (mg_flag("mesa-probe-nosubmit") ? 0u : (unsigned)MG_KMT_PROBE_SUBMIT) |
+                        (mg_flag("mesa-probe-noangle") ? 0u : (unsigned)MG_KMT_PROBE_ANGLE) |
+                        (mg_flag("mesa-probe-nomesa") ? 0u : (unsigned)MG_KMT_PROBE_MESA) |
+                        (mg_flag("mesa-sysmem") ? (unsigned)MG_KMT_PROBE_SYSMEM : 0u) |
+                        (mg_flag("mesa-gmem") ? (unsigned)MG_KMT_PROBE_GMEM : 0u);
+        if (!mg_host_kmt_probe(g_package_dir, g_data_dir, what)) mg_warn("mesa-probe: not started");
+    }
+    return true;
 }
 
 bool megler_webp_size(const void *data, size_t size, int *width, int *height) { return mg_webp_size(data, size, width, height); }
@@ -174,10 +191,24 @@ void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_i
 void megler_set_surface(int width, int height, int density_dpi, int rotation) { mg_run_set_surface(width, height, density_dpi, rotation); }
 void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 
-bool megler_settle_databases(int ms) { return mg_sqlite_settle(ms); }
-void megler_resume_databases(void) { mg_sqlite_resume(); }
+/* (The shell calls these as Windows suspends the app and as it resumes it: the collector counts the time frozen apart.) */
+bool megler_settle_databases(int ms)
+{
+    mg_dvm_gc_app_frozen(true);
+    return mg_sqlite_settle(ms);
+}
+void megler_resume_databases(void)
+{
+    mg_dvm_gc_app_frozen(false);
+    mg_sqlite_resume();
+}
 /* (A second at most for the lock: Windows gives the suspending app little time, and the UI thread is the one asking.) */
-void megler_settle_files(void) { mg_mem_write_back_all_until(mg_time_monotonic_ns() + 1000000000ull); }
+void megler_settle_files(void)
+{
+    mg_mem_write_back_all_until(mg_time_monotonic_ns() + 1000000000ull);
+    /* And the JIT's caches, where it compiled anything since they were written (dvm/mg_dvm_jit_cache.c). */
+    mg_java_suspending();
+}
 void megler_set_focused(bool focused) { mg_run_set_focused(focused); }
 void megler_stop(void) { mg_run_stop(); }
 void megler_start_activity(const char *activity_class) { mg_java_start_activity(activity_class); }

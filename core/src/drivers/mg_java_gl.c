@@ -20,6 +20,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
+#include "../ndk/mg_gpuname.h"
 #include "../run/mg_run.h"
 
 #define N(name) static void name(mg_jcall *c)
@@ -38,8 +39,14 @@ enum {
     EGL_NONE = 0x3038, EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_CONTEXT_CLIENT_VERSION = 0x3098, EGL_RENDERABLE_TYPE = 0x3040,
     EGL_SURFACE_TYPE = 0x3033, EGL_PBUFFER_BIT = 1, EGL_OPENGL_ES2_BIT = 4, EGL_OPENGL_ES3_BIT = 0x40, EGL_RED_SIZE = 0x3024,
     EGL_GREEN_SIZE = 0x3023, EGL_BLUE_SIZE = 0x3022, EGL_ALPHA_SIZE = 0x3021, EGL_DEPTH_SIZE = 0x3025, EGL_STENCIL_SIZE = 0x3026,
-    EGL_EXTENSIONS = 0x3055,
+    EGL_EXTENSIONS = 0x3055, EGL_SUCCESS = 0x3000, EGL_CONTEXT_LOST = 0x300E,
 };
+
+/*
+ * The EGL error of the calling thread's last refused call of megler.EGLNative's (EGLNative.error: MeglerEGL's eglGetError
+ * then), 0 for none: a context lost with Mesa's device (ndk/mg_egl.c, "a lost device") is EGL_CONTEXT_LOST, as on Android.
+ */
+static MG_THREAD_LOCAL i32 t_error;
 
 /* ------------------------------------------- for mg_java_gles.c's natives */
 
@@ -117,8 +124,13 @@ static bool buffer_at(mg_jobj *b, void **out, size_t *left)
         *out = (void *)(mg_addr)(address + ((i64)position << shift));
         return true;
     }
-    /* A buffer over an array (HeapIntBuffer and its kind): the array from arrayOffset + position, as NIOAccess gives it. */
+    /*
+     * A buffer over an array (HeapIntBuffer and its kind): the array from arrayOffset + position, as NIOAccess gives it. GL
+     * may keep the pointer past the call (glVertexAttribPointer's, until a draw): the array never moves from now on (the
+     * collector's compaction).
+     */
     if (mg_dvm_get_field(b, "hb", &hb) && hb.l && mg_dvm_get_field(b, "offset", &offset)) {
+        mg_dvm_obj_fix(hb.l);
         *out = (u8 *)hb.l->u.arr.data + ((size_t)(offset.i + position) << shift);
         return true;
     }
@@ -182,11 +194,16 @@ N(gl_not_yet) { mg_dvm_throw("java/lang/UnsupportedOperationException", "not yet
 
 static mg_jobj *string_or_null(const u8 *s) { return s ? mg_dvm_new_string((const char *)s) : NULL; }
 
-/* glGetString(name): null with no context current, as on Android, whose C function gives NULL then. */
+/*
+ * glGetString(name): null with no context current, as on Android, whose C function gives NULL then. GL_RENDERER and
+ * GL_VENDOR as Android names the graphics processor, "Adreno (TM) 530" by "Qualcomm" (ndk/mg_gpuname.c), as native code is
+ * told them: an app's Java is never Chromium's.
+ */
 N(gl_GetString)
 {
     fn_get_string f = FN(fn_get_string, F_GET_STRING, "glGetString");
-    c->ret.l = f ? string_or_null(f((u32)c->args[0].i)) : NULL;
+    const u32 name = (u32)c->args[0].i;
+    c->ret.l = f ? string_or_null(mg_gpu_told(name, f(name), f)) : NULL;
 }
 
 N(gl_GetStringi)
@@ -525,7 +542,8 @@ static gl_ctx *ctx_new(int version, const gl_ctx *share)
         h = E.create_context(E.display, E.config, share ? share->handle : NULL, attribs);
     }
     if (!h) {
-        mg_warn("java: no OpenGL ES %d context could be made (EGL error 0x%x)", v, (unsigned)E.get_error());
+        t_error = E.get_error();
+        mg_warn("java: no OpenGL ES %d context could be made (EGL error 0x%x)", v, (unsigned)t_error);
         return NULL;
     }
     x = (gl_ctx *)mg_alloc(sizeof(*x));
@@ -549,6 +567,7 @@ typedef struct gl_surf {
     EGLSurface handle;
     EGLConfig config;                  /* what it was made with */
     int width, height;
+    int content_w, content_h;          /* the part the app draws in, from the bottom left (ANativeWindow_setBuffersGeometry); 0: all */
     struct layer *layer;               /* the view it is shown at; NULL for a pbuffer of the app's own */
     u8 *pixels;                        /* where a frame is read back to, rows bottom first */
     size_t pixels_size;
@@ -1566,6 +1585,21 @@ static bool ring_make(gl_surf *s)
 }
 
 /*
+ * The part of the surface the app draws in (mg_java_gl_window_content: what ANativeWindow_setBuffersGeometry asked for, at
+ * the bottom left of a surface that keeps the view's size), told to the shell before each frame (megler_gfx_host.
+ * gl_content; 0, 0: the whole), which shows that part scaled to the view. gl_frame keeps saying the surface's own size:
+ * the shell finds the frame in Mesa's texture by it, which has rows to spare (drivers/mesa-arm32, megler-0028).
+ */
+static void tell_content(gl_surf *s, layer *l)
+{
+    int w = s->content_w > 0 && s->content_w <= s->width ? s->content_w : 0;
+    int h = s->content_h > 0 && s->content_h <= s->height ? s->content_h : 0;
+    if (!g_shell->gl_content) return;
+    if (!w || !h || (w == s->width && h == s->height)) w = h = 0;
+    g_shell->gl_content(g_shell->user, layer_index(l), w, h);
+}
+
+/*
  * A swap of a ring's surface: the frame just drawn fenced; the one before handed to the shell once its fence has passed (it
  * has, as a rule: a frame's time ago); the app's context made current on the next pbuffer. One frame later on the screen
  * than a swap that finishes, and none of the waiting.
@@ -1592,6 +1626,7 @@ static bool ring_frame(gl_surf *s, gl_ctx *x, layer *l, bool *shown, u64 *finish
         mg_lock_release(&g_window_lock);
         if (active) {
             paused = mg_egl_turn_pause();
+            tell_content(s, l);
             taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->ring_share[prev], s->width, s->height);
             mg_egl_turn_resume(paused);
         }
@@ -1636,6 +1671,7 @@ static bool shell_frame(gl_surf *s, layer *l, bool *shown, u64 *finished)
     if (s->mutex) mg_egl_keyed_mutex(s->mutex, false);
     /* (Not in the display's turn: the shell copies on its own device, and may wait for the screen meanwhile.) */
     paused = mg_egl_turn_pause();
+    tell_content(s, l);
     taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->share, s->width, s->height);
     mg_egl_turn_resume(paused);
     /* (And ANGLE made to bind the surface to its device again, which Direct3D unbound with the mutex: mg_egl_keyed_mutex_back.) */
@@ -1657,6 +1693,17 @@ static bool swap(gl_surf *s, gl_ctx *x)
     bool shown = false;
     void *paused;
     if (!s || !x) return false;
+    if (mg_egl_lost()) {
+        /*
+         * Mesa's device is lost (ndk/mg_egl.c, "a lost device"): nothing flushed, fenced or handed to the shell -- each submit
+         * would be refused and keep what it used -- and the context let go of, so that the thread's calls go nowhere; the app
+         * is told EGL_CONTEXT_LOST, as by Android's EGL after a reset.
+         */
+        mg_egl_lost_take_current();
+        t_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglSwapBuffers (the app's Java): EGL_CONTEXT_LOST");
+        return false;
+    }
     l = s->layer;
     if (!l) return true;
     t0 = mg_time_monotonic_ns();
@@ -1776,7 +1823,17 @@ N(EN_createWindowSurface)
 }
 
 N(EN_destroySurface) { surf_free(surf_arg(c, 0)); }
-N(EN_makeCurrent) { c->ret.z = make_current(surf_arg(c, 0), ctx_arg(c, 1)); }
+N(EN_makeCurrent)
+{
+    c->ret.z = make_current(surf_arg(c, 0), ctx_arg(c, 1));
+    if (!c->ret.z && egl_ready()) t_error = E.get_error();
+}
+/* error(): the EGL error of the calling thread's last refused call of these (EGL_CONTEXT_LOST, EGL_BAD_ALLOC...), 0 for none; then 0. */
+N(EN_error)
+{
+    c->ret.i = t_error == EGL_SUCCESS ? 0 : t_error;
+    t_error = 0;
+}
 
 /* swap(long surface, long context, int x, int y, int width, int height): the view's rectangle as the app's thread saw it, for a view that has not said where it is yet. */
 N(EN_swap)
@@ -2002,6 +2059,14 @@ static bool texture_frame(gl_surf *s, int id)
     return taken;
 }
 
+void mg_java_gl_window_content(void *surface, int width, int height)
+{
+    native_surf *n = (native_surf *)surface;
+    if (!n || !n->s) return;
+    n->s->content_w = width;
+    n->s->content_h = height;
+}
+
 void mg_java_gl_window_swap(void *surface, int width, int height) { (void)mg_java_gl_window_swap_texture(surface, width, height, 0); }
 
 bool mg_java_gl_window_swap_texture(void *surface, int width, int height, int texture_id)
@@ -2196,7 +2261,11 @@ static MG_HOSTCB void gl_main(void *arg)
         if (state & FRAME_DRAW) owed = true;
         if (!x) {
             x = ctx_new(g->version, NULL);
-            if (!x) break;
+            if (!x) {
+                /* (Refused for Mesa's lost device: Android's GLThread throws what its EglHelper throws then, and the app ends.) */
+                if (mg_egl_lost()) mg_dvm_throw("java/lang/RuntimeException", "createContext failed: EGL_BAD_ALLOC");
+                break;
+            }
             make_current(NULL, x);
             if (lost) {
                 /* (Direct3D destroys what was let go of when its work is flushed: before the surface is asked for again.) */
@@ -2293,7 +2362,23 @@ static MG_HOSTCB void gl_main(void *arg)
             if (!mg_dvm_call_virtual(g->renderer, "onDrawFrame", "(Ljavax/microedition/khronos/opengles/GL10;)V", args, NULL)) break;
             /* (The renderer may have made another context current: the frame is this one's.) */
             make_current(s, x);
-            swap(s, x);
+            if (!swap(s, x) && mg_egl_lost()) {
+                /*
+                 * EGL_CONTEXT_LOST: Mesa's device is lost (ndk/mg_egl.c, "a lost device"). As Android's GLThread then, the
+                 * surface and the context go and a new context is asked for at the next turn -- which is refused, the
+                 * device being the process's only one, and the thread throws as Android's does.
+                 */
+                mg_warn("java: %s: its context is lost with Mesa's device; the surface and the context go, and a new context is asked for", name);
+                surf_free(s);
+                s = NULL;
+                make_current(NULL, NULL);
+                ctx_free(x);
+                x = NULL;
+                created = false;
+                w = h = 0;
+                tell_egl(g, NULL, NULL);
+                continue;
+            }
         } else {
             gl_wait(seen);
         }
@@ -2385,6 +2470,7 @@ static const mg_jhle k_natives[] = {
     { "megler/EGLNative", "createWindowSurface", "(Ljava/lang/Object;II)J", EN_createWindowSurface },
     { "megler/EGLNative", "destroySurface", "(J)V", EN_destroySurface },
     { "megler/EGLNative", "makeCurrent", "(JJ)Z", EN_makeCurrent },
+    { "megler/EGLNative", "error", "()I", EN_error },
     { "megler/EGLNative", "swap", "(JJIIII)Z", EN_swap },
     { "megler/EGLNative", "resizeSurface", "(JJII)Z", EN_resizeSurface },
     { "megler/EGLNative", "isRenderThread", "()Z", EN_isRenderThread },

@@ -1006,3 +1006,71 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_pingPong(JNIEnv *env, jclass
     if (got) (*env)->ReleaseStringUTFChars(env, mine, got);
     return r + (frame[0] == frame[sizeof(frame) - 1] && same ? 0 : 1000000);
 }
+
+/*
+ * ART's own object of the app's DEX file, as an app's native code reads it -- AppGuard's, Ark ReCode's protection: the
+ * class loader's pathList.dexElements, the element whose path is `apk`, its DexFile's mCookie (long[]: [0] the oat file,
+ * [1] the first art::DexFile), and in that object (Android 9's layout, words of the pointer's size) begin_ at [1],
+ * size_ at [2], data_begin_ [3], data_size_ [4], location_ at [5..8) (libc++'s long string: capacity | 1, size, data),
+ * location_checksum_ at [8], header_ at [9], string_ids_ at [10]. NULL when all of it is the file's (its magic, its size
+ * as its header says, its location `apk`, its checksum `crc`, its header and strings where the header puts them); else
+ * what was not.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_dexFile(JNIEnv *env, jclass cls, jobject loader, jstring apk, jlong crc)
+{
+    char why[200];
+    const char *want = (*env)->GetStringUTFChars(env, apk, NULL);
+    jclass lc = (*env)->GetObjectClass(env, loader), fc = (*env)->FindClass(env, "java/io/File");
+    jfieldID path_list = (*env)->GetFieldID(env, lc, "pathList", "Ldalvik/system/DexPathList;");
+    jobject list = path_list ? (*env)->GetObjectField(env, loader, path_list) : NULL;
+    jclass dpl = list ? (*env)->GetObjectClass(env, list) : NULL;
+    jfieldID elements_f = dpl ? (*env)->GetFieldID(env, dpl, "dexElements", "[Ldalvik/system/DexPathList$Element;") : NULL;
+    jobjectArray elements = elements_f ? (jobjectArray)(*env)->GetObjectField(env, list, elements_f) : NULL;
+    jmethodID get_path = (*env)->GetMethodID(env, fc, "getPath", "()Ljava/lang/String;");
+    jsize n = elements ? (*env)->GetArrayLength(env, elements) : 0, i;
+    snprintf(why, sizeof(why), "no element of %s among %d", want ? want : "?", (int)n);
+    for (i = 0; i < n; i++) {
+        jobject e = (*env)->GetObjectArrayElement(env, elements, i);
+        jclass ec = (*env)->GetObjectClass(env, e);
+        jobject file = (*env)->GetObjectField(env, e, (*env)->GetFieldID(env, ec, "path", "Ljava/io/File;"));
+        jstring ps = file ? (jstring)(*env)->CallObjectMethod(env, file, get_path) : NULL;
+        const char *p = ps ? (*env)->GetStringUTFChars(env, ps, NULL) : NULL;
+        int match = p && want && !strcmp(p, want);
+        jobject dex;
+        jclass dc;
+        jlongArray cookie;
+        jlong *slots;
+        const uintptr_t *obj;
+        const uint8_t *begin;
+        if (p) (*env)->ReleaseStringUTFChars(env, ps, p);
+        if (!match) continue;
+        dex = (*env)->GetObjectField(env, e, (*env)->GetFieldID(env, ec, "dexFile", "Ldalvik/system/DexFile;"));
+        dc = dex ? (*env)->GetObjectClass(env, dex) : NULL;
+        cookie = dc ? (jlongArray)(*env)->GetObjectField(env, dex, (*env)->GetFieldID(env, dc, "mCookie", "Ljava/lang/Object;")) : NULL;
+        if (!cookie || (*env)->GetArrayLength(env, cookie) < 2) {
+            snprintf(why, sizeof(why), "cookie of %d", cookie ? (int)(*env)->GetArrayLength(env, cookie) : -1);
+            break;
+        }
+        slots = (*env)->GetLongArrayElements(env, cookie, NULL);
+        obj = (const uintptr_t *)(uintptr_t)slots[1];
+        why[0] = 0;
+        if (slots[0] != 0) snprintf(why, sizeof(why), "an oat file %llx", (unsigned long long)slots[0]);
+        else if (!obj || ((uintptr_t)obj & 3)) snprintf(why, sizeof(why), "[1] is %llx", (unsigned long long)slots[1]);
+        (*env)->ReleaseLongArrayElements(env, cookie, slots, JNI_ABORT);
+        if (why[0]) break;
+        begin = (const uint8_t *)obj[1];
+        if (!begin || memcmp(begin, "dex\n", 4)) snprintf(why, sizeof(why), "begin_ %p is no DEX file", (const void *)begin);
+        else if (obj[2] != *(const uint32_t *)(begin + 32) || obj[3] != (uintptr_t)begin || obj[4] != obj[2])
+            snprintf(why, sizeof(why), "size_ %lu, header's %u", (unsigned long)obj[2], *(const uint32_t *)(begin + 32));
+        else if ((obj[5] & 1) == 0 || obj[6] != strlen(want) || memcmp((const char *)obj[7], want, obj[6]))
+            snprintf(why, sizeof(why), "location_ %.*s", (int)(obj[6] < 120 ? obj[6] : 120), (const char *)obj[7]);
+        else if (*(const uint32_t *)&obj[8] != (uint32_t)crc)
+            snprintf(why, sizeof(why), "location_checksum_ %08x, the entry's %08x", *(const uint32_t *)&obj[8], (unsigned)crc);
+        else if (obj[9] != (uintptr_t)begin || obj[10] != (uintptr_t)(begin + *(const uint32_t *)(begin + 0x3c)))
+            snprintf(why, sizeof(why), "header_ %p, string_ids_ %p", (const void *)obj[9], (const void *)obj[10]);
+        break;
+    }
+    if (want) (*env)->ReleaseStringUTFChars(env, apk, want);
+    (void)cls;
+    return why[0] ? (*env)->NewStringUTF(env, why) : NULL;
+}

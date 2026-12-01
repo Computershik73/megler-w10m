@@ -520,10 +520,11 @@ static bool lead_out_svc(mg_lib *lib, u8 *at, bool *far)
  */
 enum { SC_STACK = 128 * 1024 };
 
-void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi)
+void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
 {
     u8 *base = (u8 *)mg_mem_reserve(SC_STACK);
     mg_addr *block;
+    (void)host_block;
     if (!base || !mg_mem_commit(base + MG_PAGE, SC_STACK - MG_PAGE, MG_PROT_RW)) {
         if (base) mg_mem_release(base, SC_STACK);
         mg_err("ld: no stack for a thread's system calls: its calls of a library's own are traps on the stack they are made on");
@@ -611,7 +612,8 @@ bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
         *target = (pc + (thumb ? 2 : 4)) | (thumb ? 1u : 0u);
         return true;
     }
-    return false;
+    /* (A site in code its init function unpacked, walked as code an app writes: kept by address, mg_patch_unpacked.) */
+    return lib->packed && written_svc_target(pc, target);
 }
 
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
@@ -1207,12 +1209,110 @@ bool mg_patch_lib_watched(const mg_lib *lib)
     return mg_breakpoints_available() && mg_patch_lib_pristine(lib);
 }
 
+/* ------------------------------------------------ code a library's init function unpacks */
+
+/*
+ * A library whose init function unpacks its code in place as it loads: a packer's stub, in an executable segment of its
+ * own past the library's data, named its DT_INIT -- UPX's layout for a shared library, and that of Ark ReCode's
+ * libil2cpp.so (Bangcle's mark in its stub: "__b_a_n_g_c_l_e__check1234567_"). Until the stub has run, the library's
+ * other code is the packer's bytes: in libil2cpp.so 1.4 MB compressed at +0xc1a730, which the stub copies out and inflates
+ * there into 5 MB of code, and 46 MB past that XORed with a key, all between an mprotect of 63 MB read-write-execute and
+ * one back to read-execute. Walked as code when the library loaded, those bytes held two "system calls" (a Thumb svc 0
+ * with r7 set before it, at +0xcee960 and +0x37c1bfc), which were made traps: the first in the compressed bytes the stub
+ * copies before it asks for anything, the second in what it XORs, and what the unpacking gave was garbled at both (0.1.0.844;
+ * Android's linker writes nothing into a library's code). So such a library's other executable segments are not walked as
+ * it loads: their pages are marked packed (mg_lib's packed) and walked, as code an app writes into memory of its own is
+ * (mg_patch_code_written: its system calls with a stub's shape made traps), once the app has made them executable again
+ * (mg_patch_unpacked, from mprotect). The stub's own segment is walked as any library's. Its thread-pointer reads and PLT
+ * are not looked for in what it unpacks: libil2cpp.so's code (Unity's IL2CPP, built for API 24) reads its thread-local
+ * data through emutls and calls through its PLT as ARM code, which the phones keep running ("ARM mode" in
+ * docs/ARCHITECTURE.md).
+ *
+ * `phdr` the library's program headers, `init` its DT_INIT (0 for none): whether its executable PT_LOAD at `vaddr` is such
+ * a packer's bytes. The tests' mg_patch_set_packed_test makes every executable segment of the library it names so.
+ */
+static char g_packed_test[64];
+void mg_patch_set_packed_test(const char *name) { mg_strlcpy(g_packed_test, name ? name : "", sizeof(g_packed_test)); }
+
+bool mg_patch_packed_by_init(const ElfW(Phdr) *phdr, int phnum, mg_addr init, mg_addr vaddr)
+{
+    int i, stub = -1;
+    bool data_before = false;
+    if (!init) return false;
+    for (i = 0; i < phnum; i++)
+        if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_X) && init >= phdr[i].p_vaddr && init - phdr[i].p_vaddr < phdr[i].p_memsz) stub = i;
+    if (stub < 0 || phdr[stub].p_vaddr <= vaddr) return false;
+    for (i = 0; i < phnum; i++)
+        if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_W) && phdr[i].p_vaddr < phdr[stub].p_vaddr) data_before = true;
+    if (!data_before) return false;
+    for (i = 0; i < phnum; i++)
+        if (i != stub && phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_X) && phdr[i].p_vaddr == vaddr) return true;
+    return false;
+}
+
+static size_t packed_index(const mg_lib *lib, const u8 *p) { return (size_t)(p - lib->base) / MG_PAGE; }
+static bool packed_at(const mg_lib *lib, const u8 *p)
+{
+    size_t i = packed_index(lib, p);
+    return lib->packed && (lib->packed[i >> 3] >> (i & 7)) & 1;
+}
+
+/* The pages of [seg, seg + size) marked packed, and said once for the library: false where they could not be (then walked as before). */
+static bool mark_packed(mg_lib *lib, u8 *seg, size_t size)
+{
+    u8 *page;
+    u32 before = lib->stats.packed_pages;
+    if (!lib->packed && !(lib->packed = (u8 *)calloc((size_t)(lib->vmax / MG_PAGE) / 8 + 1, 1))) return false;
+    for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)seg, (mg_addr)MG_PAGE); page < seg + size; page += MG_PAGE) {
+        size_t i = packed_index(lib, page);
+        if (packed_at(lib, page)) continue;
+        lib->packed[i >> 3] |= (u8)(1u << (i & 7));
+        lib->stats.packed_pages++;
+    }
+    mg_info("ld: %s: its init function (+0x%x) is a packer's, in a segment of its own past its data: the %u KB of code at +0x%x are its "
+            "bytes until it has unpacked them, walked once it makes them executable again", lib->name, (unsigned)lib->init_fn,
+            (unsigned)((lib->stats.packed_pages - before) * (MG_PAGE / 1024)), (unsigned)(seg - lib->base));
+    return true;
+}
+
+void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size)
+{
+    u8 *page, *run = NULL, *lo = lib->base, *hi = lib->base + lib->vmax, *end = p + size;
+    u32 pages = 0, svc = 0;
+    static volatile i32 said;
+    if (!lib->packed || !size) return;
+    if (p < lo) p = lo;
+    if (end > hi) end = hi;
+    for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE);; page += MG_PAGE) {
+        bool packed = page < end && packed_at(lib, page);
+        if (packed) {
+            size_t i = packed_index(lib, page);
+            lib->packed[i >> 3] &= (u8)~(1u << (i & 7));
+            if (!run) run = page;
+            pages++;
+            continue;
+        }
+        if (run) svc += mg_patch_code_written(run, (size_t)(page - run));
+        run = NULL;
+        if (page >= end) break;
+    }
+    lib->stats.unpacked_pages += pages;
+    if (pages && (mg_atomic_add(&said, 1) <= 6 || lib->stats.unpacked_pages == lib->stats.packed_pages))
+        mg_info("ld: %s: %u KB of the code its init function unpacked made executable, walked now: %u system calls by svc made traps "
+                "(%u of its %u packed pages so far)", lib->name, (unsigned)(pages * (MG_PAGE / 1024)), (unsigned)svc,
+                (unsigned)lib->stats.unpacked_pages, (unsigned)lib->stats.packed_pages);
+}
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
     if (mg_patch_lib_watched(lib)) {
         watch_segment(lib, seg, size, mg_breakpoints_stop());
         return;
     }
+    if ((mg_patch_packed_by_init(lib->phdr, lib->phnum, lib->init_fn, (mg_addr)(seg - lib->base)) ||
+         (g_packed_test[0] && !strcmp(lib->name, g_packed_test))) &&
+        mark_packed(lib, seg, size))
+        return;
     patch_plt(lib, seg, size);
     patch_tp_reads(lib, seg, size);
     patch_svc(lib, seg, size);

@@ -755,6 +755,15 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
             link_fail(err, "java/lang/ClassFormatError", "%s.%s: its code lies outside the file", c->name, m->name);
             return false;
         }
+        /* A file viewed without its code (mg_dvm_dex.c, "The code left out"): the method's code item is a copy of the file's. */
+        if (d->hole_hi) {
+            char why[120];
+            ci = mg_dvm_dex_code(d, code_off, why, sizeof(why));
+            if (!ci) {
+                link_fail(err, "java/lang/ClassFormatError", "%s.%s: %s", c->name, m->name, why);
+                return false;
+            }
+        }
         m->code = ci;
         m->regs = mg_dvm_rd16(ci);
         m->ins = mg_dvm_rd16(ci + 2);
@@ -770,6 +779,8 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
                       m->sig, (unsigned)m->regs, (unsigned)m->ins, (unsigned)words, (unsigned)m->ninsns);
             return false;
         }
+        /* Its code taken at its first call or jump back where an earlier run compiled it (the JIT's caches, mg_dvm_jit_cache.c). */
+        mg_dvm_jit_cache_note(m);
     }
     return true;
 }
@@ -993,16 +1004,23 @@ static void throw_link_error(const link_error *err, const char *asked)
     else mg_dvm_throw(err->cls, "%s", err->msg);
 }
 
+/*
+ * (Finding, loading and linking a class, resolving what an instruction names and running a class's initialiser are the
+ * runtime's class loading, for the processor's profile: DVM_DOING_CLASS while they run, a static initialiser's bytecode
+ * excepted, which says so itself.)
+ */
 mg_dvm_class *mg_dvm_find_class_scope(const char *name, int scope)
 {
     link_error err;
     mg_dvm_class *c;
+    const u8 was = mg_dvm_doing_self(DVM_DOING_CLASS);
     err.cls = NULL;
     err.msg[0] = 0;
     mg_dvm_lock();
     c = load_class_scope(name, scope, &err);
     mg_dvm_unlock();
     if (!c) throw_link_error(&err, name);
+    mg_dvm_done_self(was);
     return c;
 }
 
@@ -1011,12 +1029,14 @@ mg_dvm_class *mg_dvm_find_desc_scope(const char *descriptor, int scope)
     link_error err;
     mg_dvm_class *c;
     char name[512];
+    const u8 was = mg_dvm_doing_self(DVM_DOING_CLASS);
     err.cls = NULL;
     err.msg[0] = 0;
     mg_dvm_lock();
     c = load_desc_scope(descriptor, scope, &err);
     mg_dvm_unlock();
     if (!c) throw_link_error(&err, mg_dvm_descriptor_name(descriptor, name, sizeof(name)) ? name : descriptor);
+    mg_dvm_done_self(was);
     return c;
 }
 
@@ -1391,7 +1411,20 @@ static mg_dvm_method *inherited_constructor(mg_dvm_class *c, const char *name, c
     return NULL;
 }
 
+static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind);
+
 mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
+{
+    mg_dvm_method *m = idx < d->nmeth ? d->mcache[idx] : NULL;
+    u8 was;
+    if (m && ((m->flags & DVM_ACC_STATIC) != 0) == (kind == DVM_INVOKE_STATIC)) return m;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
+    m = resolve_method_here(d, idx, kind);
+    mg_dvm_done_self(was);
+    return m;
+}
+
+static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind)
 {
     bool want_static = kind == DVM_INVOKE_STATIC;
     mg_dvm_method *m;
@@ -1433,7 +1466,20 @@ mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
     return m;
 }
 
+static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static);
+
 mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
+{
+    mg_dvm_field *f = idx < d->nfield ? d->fcache[idx] : NULL;
+    u8 was;
+    if (f && ((f->flags & DVM_ACC_STATIC) != 0) == is_static) return f;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
+    f = resolve_field_here(d, idx, is_static);
+    mg_dvm_done_self(was);
+    return f;
+}
+
+static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static)
 {
     mg_dvm_field *f;
     mg_dvm_class *c;
@@ -1630,7 +1676,20 @@ static void failed_first(mg_dvm_class *c)
             shown != e ? "java.lang.ExceptionInInitializerError, of " : "", what, where);
 }
 
+static bool ensure_init_here(mg_dvm_class *c);
+
 bool mg_dvm_ensure_init(mg_dvm_class *c)
+{
+    u8 was;
+    bool ok;
+    if (c->state == DVM_CS_INITIALIZED) return true;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
+    ok = ensure_init_here(c);
+    mg_dvm_done_self(was);
+    return ok;
+}
+
+static bool ensure_init_here(mg_dvm_class *c)
 {
     u32 me;
     bool ok;

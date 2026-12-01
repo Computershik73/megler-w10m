@@ -95,8 +95,20 @@ void mg_gl_standin_displays(int *asked, int *warp);
  * system's: the WebView's Chromium. Off unless asked for, and left as it is by mg_gl_standin_reset.
  */
 void mg_gl_standin_set_complete(bool on);
+/*
+ * The complete mode of OpenGL ES 3.0: contexts of 3.0 made, its limits answered, buffers mapped to memory of their own,
+ * fences signalled as they are made, every other function there doing nothing -- for an engine that refuses a device of
+ * OpenGL ES 2.0 (Unity 6: "Your device does not match the hardware requirements of this application"). Sets the complete
+ * mode too; off unless asked for (mg_tests --run <apk> <data> <ms> complete3, MG_JAVA_GL=complete3 for --java app).
+ */
+void mg_gl_standin_set_complete3(bool on);
 /* What glGetGraphicsResetStatusKHR says from now on (0: no reset, as at first), as ANGLE says it after a context was lost. */
 void mg_gl_standin_set_reset_status(u32 status);
+/*
+ * What glGetString says of the graphics processor from now on, GL_VENDOR and GL_RENDERER, as a real one's OpenGL says them
+ * (ANGLE's "ANGLE (Qualcomm, ...)"); NULL for the stand-in's own, "Megler" and "stand-in for OpenGL ES", as at first.
+ */
+void mg_gl_standin_set_strings(const char *vendor, const char *renderer);
 /* An error for the calling thread's current context to give glGetError next, as if one of its calls had failed so. */
 void mg_gl_standin_set_error(u32 error);
 /* The colour of a pixel of the calling thread's current surface as 0xRRGGBBAA, (0, 0) its bottom left; 0 with none. */
@@ -114,6 +126,13 @@ u32 mg_gl_standin_pixel(int x, int y);
  * false when it is held by the other side.
  */
 bool mg_gl_standin_keyed(void *share_handle, bool acquire);
+/*
+ * Surfaces shared as Mesa's are (freedreno's pbuffers, EGL_ANGLE_surface_d3d_texture_2d_share_handle): no keyed mutex --
+ * eglQuerySurfacePointerANGLE refuses EGL_DXGI_KEYED_MUTEX_ANGLE -- and a surface is cleared, drawn into and read whoever
+ * holds what mg_gl_standin_keyed takes. The core then hands a SurfaceView's frames to the shell from three pbuffers in
+ * turn (mg_java_gl.c, the ring), as it does on Mesa. Off unless asked for; mg_gl_standin_reset ends it.
+ */
+void mg_gl_standin_set_mesa_sharing(bool on);
 /* The display the last EGL image was asked for on. Displays: 0xD15, and 0xD16 for the native display -3 (EGL_D3D11_ONLY_DISPLAY_ANGLE). */
 void *mg_gl_standin_image_display(void);
 /* The features of ANGLE's the app's display was asked to be made without, by name, separated by spaces ("" for none). */

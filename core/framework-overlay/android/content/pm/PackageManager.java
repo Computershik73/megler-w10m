@@ -73,6 +73,10 @@
 // resolveActivity its activities of TextToSpeech.Engine's ACTION_CHECK_TTS_DATA, INSTALL_TTS_DATA and GET_SAMPLE_TEXT;
 // getServiceInfo, getApplicationInfo and getPackageInfo know it. TextToSpeech finds its engine so, as on Android, and found
 // none.
+// And getText, getDrawable and getXml of a package read that package's resources (resourcesOf), and getResourcesForApplication
+// gives those of another app the phone has, read from its APK: Google Play services' injected location settings, which
+// Android's Settings reads through PackageItemInfo.loadXmlMetaData, were looked up in the app's own resources, and Settings >
+// Location ended on Resources$NotFoundException. getXml answers null, as Android's, where the package or the XML is not there.
 package android.content.pm;
 
 import android.content.ComponentName;
@@ -378,7 +382,7 @@ public class PackageManager {
     public CharSequence getApplicationLabel(ApplicationInfo a) { return a.loadLabel(this); }
     public android.graphics.drawable.Drawable getApplicationIcon(ApplicationInfo a) { return a.loadIcon(this); }
     public android.graphics.drawable.Drawable getApplicationIcon(String pkg) throws NameNotFoundException { return getApplicationIcon(getApplicationInfo(pkg, 0)); }
-    public android.graphics.drawable.Drawable getApplicationLogo(ApplicationInfo a) { return null; }
+    public android.graphics.drawable.Drawable getApplicationLogo(ApplicationInfo a) { return a.loadLogo(this); }
     /*
      * Android's hidden loadItemIcon and loadUnbadgedItemIcon (ApplicationPackageManager): an item's icon, else its
      * application's, else the platform's default -- PackageItemInfo.loadIcon's (with no work profile, nothing to badge). They
@@ -403,9 +407,57 @@ public class PackageManager {
     public android.graphics.drawable.Drawable getDrawable(String pkg, int res, ApplicationInfo a) {
         // Another app's picture: one of its icons, as the shell drew it (megler.PhoneApps); this app's resources have none of it.
         if (pkg != null && !mine(pkg) && megler.PhoneApps.find(pkg) != null) return res == 0 ? null : megler.PhoneApps.icon(pkg, res);
-        try { return megler.ContextImpl.app().getResources().getDrawable(res); } catch (Exception e) { return null; }
+        android.content.res.Resources r = res == 0 ? null : resourcesOf(itemPackage(pkg, a));
+        try { return r != null ? r.getDrawable(res) : null; } catch (RuntimeException e) { return null; }
     }
-    public CharSequence getText(String pkg, int res, ApplicationInfo a) { try { return megler.ContextImpl.app().getResources().getText(res); } catch (Exception e) { return null; } }
+    public CharSequence getText(String pkg, int res, ApplicationInfo a) {
+        android.content.res.Resources r = res == 0 ? null : resourcesOf(itemPackage(pkg, a));
+        try { return r != null ? r.getText(res) : null; } catch (RuntimeException e) { return null; }
+    }
+    /*
+     * A package's resources, as getResourcesForApplication gives them, or null where it has none to give: the app's own; the
+     * platform's ("android"); those of Google Play services, Google Services Framework and a package hosted here, their own
+     * Contexts'; and another app's the phone has, read from its APK as megler.HostedApps reads one
+     * (/data/app/<package>-1/base.apk), the last few kept. Android's ApplicationPackageManager reads a package's resources so
+     * for getText, getDrawable and getXml of that package; here they were the app's own whatever the package: Android's
+     * Settings reads Google Play services' injected location settings through PackageItemInfo.loadXmlMetaData, found
+     * their number in its own resources, and Settings > Location ended on "Resources$NotFoundException: Resource ID
+     * #0x7f1900c6" (758).
+     */
+    private static final int OTHER_RESOURCES_KEPT = 4;
+    private static final java.util.LinkedHashMap<String, android.content.res.Resources> sOtherResources =
+        new java.util.LinkedHashMap<String, android.content.res.Resources>(8, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, android.content.res.Resources> e) { return size() > OTHER_RESOURCES_KEPT; }
+        };
+    static android.content.res.Resources resourcesOf(String pkg) {
+        if (pkg == null) return null;
+        if (mine(pkg)) return megler.ContextImpl.app().getResources();
+        android.content.Context external = megler.MicroG.context(pkg);
+        if (external == null) external = megler.Gsf.context(pkg);
+        if (external == null) external = megler.HostedApps.context(pkg);
+        if (external != null) return external.getResources();
+        if ("android".equals(pkg)) return android.content.res.Resources.meglerPlatform();
+        if (megler.PhoneApps.find(pkg) == null) return null;
+        synchronized (sOtherResources) {
+            android.content.res.Resources r = sOtherResources.get(pkg);
+            if (r != null) return r;
+            String apk = "/data/app/" + pkg + "-1/base.apk";
+            if (!new java.io.File(apk).isFile()) return null;
+            try {
+                r = new android.content.res.Resources(android.content.res.AssetManager.meglerForPackage(apk, pkg));
+            } catch (RuntimeException e) {
+                android.util.Log.w("PackageManager", "the resources of " + pkg + " cannot be read from " + apk, e);
+                return null;
+            }
+            sOtherResources.put(pkg, r);
+            return r;
+        }
+    }
+    /* The package an item's resource number is of: the one named, else its application's, else the app's own. */
+    private static String itemPackage(String pkg, ApplicationInfo a) {
+        if (pkg != null) return pkg;
+        return a != null && a.packageName != null ? a.packageName : megler.Native.packageName();
+    }
     /* Another app's service that app lets others bind (megler.PhoneApps), or null. */
     private static ServiceInfo otherService(ComponentName c) {
         if (c == null || mine(c.getPackageName()) || megler.GooglePackages.is(c.getPackageName())) return null;
@@ -413,9 +465,16 @@ public class PackageManager {
         megler.PhoneApps.Service s = a == null ? null : megler.PhoneApps.service(a, new Intent().setComponent(c));
         return s == null ? null : megler.PhoneApps.serviceInfo(a, s);
     }
-    public android.content.res.Resources getResourcesForApplication(String pkg) throws NameNotFoundException { android.content.Context external = megler.MicroG.context(pkg); if (external == null) external = megler.Gsf.context(pkg); if (external == null) external = megler.HostedApps.context(pkg); if (external != null) return external.getResources(); if ("android".equals(pkg)) return android.content.res.Resources.meglerPlatform(); if (!mine(pkg)) throw new NameNotFoundException(pkg); return megler.ContextImpl.app().getResources(); }
+    public android.content.res.Resources getResourcesForApplication(String pkg) throws NameNotFoundException {
+        android.content.res.Resources r = resourcesOf(pkg);
+        if (r == null) throw new NameNotFoundException(pkg);
+        return r;
+    }
     public android.content.res.Resources getResourcesForApplication(ApplicationInfo a) throws NameNotFoundException { return getResourcesForApplication(a.packageName); }
-    public android.content.res.Resources getResourcesForActivity(ComponentName c) { return megler.ContextImpl.app().getResources(); }
+    public android.content.res.Resources getResourcesForActivity(ComponentName c) {
+        android.content.res.Resources r = c != null ? resourcesOf(c.getPackageName()) : null;
+        return r != null ? r : megler.ContextImpl.app().getResources();
+    }
     public String getInstallerPackageName(String pkg) { return "com.android.vending"; }
     public InstallSourceInfo getInstallSourceInfo(String pkg) throws NameNotFoundException { return new InstallSourceInfo(); }
     public List<ResolveInfo> queryIntentActivities(Intent i, int flags) {
@@ -688,7 +747,21 @@ public class PackageManager {
     public boolean isPackageSuspended() { return false; }
     public CharSequence getUserBadgedLabel(CharSequence l, android.os.UserHandle u) { return l; }
     public android.graphics.drawable.Drawable getUserBadgedIcon(android.graphics.drawable.Drawable d, android.os.UserHandle u) { return d; }
-    public android.content.res.XmlResourceParser getXml(String pkg, int res, ApplicationInfo a) { return megler.ContextImpl.app().getResources().getXml(res); }
+    /* (Android's: null, said in the log, where the package or the resource is not there; the caller goes on without it.) */
+    public android.content.res.XmlResourceParser getXml(String pkg, int res, ApplicationInfo a) {
+        String p = itemPackage(pkg, a);
+        android.content.res.Resources r = resourcesOf(p);
+        if (r == null) {
+            android.util.Log.w("PackageManager", "Failure retrieving resources for " + p);
+            return null;
+        }
+        try {
+            return r.getXml(res);
+        } catch (RuntimeException e) {
+            android.util.Log.w("PackageManager", "Failure retrieving xml 0x" + Integer.toHexString(res) + " in package " + p, e);
+            return null;
+        }
+    }
     public android.content.pm.ChangedPackages getChangedPackages(int seq) { return null; }
     public void addPermissionMegler() {}
     public Bundle_ getSuspendedPackageAppExtrasMegler() { return null; }
@@ -1455,7 +1528,7 @@ public class PackageManager {
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class ComponentEnabledSetting implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.PackageManager.ComponentEnabledSetting.class);
         public ComponentEnabledSetting(android.content.ComponentName p0, int p1, int p2) { meglerProps.put("ComponentName", p0); meglerProps.put("EnabledState", p1); meglerProps.put("EnabledFlags", p2); }
         public ComponentEnabledSetting(java.lang.String p0, int p1, int p2) {}
         public int describeContents() { return 0; }
@@ -1465,7 +1538,7 @@ public class PackageManager {
         public int getEnabledState() { return (meglerProps.get("EnabledState") instanceof Integer ? (Integer) meglerProps.get("EnabledState") : 0); }
         public java.lang.String getPackageName() { return (java.lang.String) meglerProps.get("PackageName"); }
         public boolean isComponent() { return (meglerProps.get("Component") instanceof Boolean ? (Boolean) meglerProps.get("Component") : false); }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         ComponentEnabledSetting() { this((android.content.ComponentName) null, (int) 0, (int) 0); }
     }
     public static abstract class DexModuleRegisterCallback {
@@ -1500,7 +1573,7 @@ public class PackageManager {
     }
     public static final class Property implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.PackageManager.Property.class);
         public Property(java.lang.String p0, float p1, java.lang.String p2, java.lang.String p3) {}
         public Property(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) {}
         public Property(java.lang.String p0, int p1, boolean p2, java.lang.String p3, java.lang.String p4) {}
@@ -1522,16 +1595,16 @@ public class PackageManager {
         public boolean isResourceId() { return (meglerProps.get("ResourceId") instanceof Boolean ? (Boolean) meglerProps.get("ResourceId") : false); }
         public boolean isString() { return (meglerProps.get("String") instanceof Boolean ? (Boolean) meglerProps.get("String") : false); }
         public android.os.Bundle toBundle(android.os.Bundle p0) { return null; }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         Property() { this((java.lang.String) null, (float) 0f, (java.lang.String) null, (java.lang.String) null); }
     }
     public static final class UninstallCompleteCallback implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.PackageManager.UninstallCompleteCallback.class);
         public UninstallCompleteCallback(android.os.IBinder p0) {}
         public int describeContents() { return 0; }
         public void onUninstallComplete(java.lang.String p0, int p1, java.lang.String p2) {}
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         UninstallCompleteCallback() { this((android.os.IBinder) null); }
     }
     // ---- end of generated nested classes

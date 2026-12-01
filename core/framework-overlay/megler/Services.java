@@ -13,9 +13,12 @@
 // process, as Android kills an isolated process with no service left, and a process that ends tells its connections
 // onServiceDisconnected (died). And the services of a process that called exit go with it, their clients told
 // (ended). And Megler's text-to-speech engine, the service of a package of the system's that every app's TextToSpeech binds,
-// is bound first (megler.Speech). And an app's service lives as on Android while it is started or bound: a stop (stopService,
-// stopSelf) ends only its started state, and it is destroyed once nothing is bound to it either; the last client's unbind
-// tells it onUnbind and destroys it when it is not started (destroyIfUnused). Everything else is the original's, unchanged.
+// is bound first (megler.Speech). And the Play Store's licensing service, which an app binds for Google Play's licence
+// check, is the stand-in megler.PlayLicensing passes the app's checks through to the Play Store the phone has, its
+// connection told once that Play Store has its own service bound (or the bind refused as Android refuses it). And an app's
+// service lives as on Android while it is started or bound: a stop (stopService, stopSelf) ends only its started state, and
+// it is destroyed once nothing is bound to it either; the last client's unbind tells it onUnbind and destroys it when it is
+// not started (destroyIfUnused). Everything else is the original's, unchanged.
 package megler;
 
 import android.app.Service;
@@ -159,6 +162,9 @@ public final class Services {
         // (Megler's text-to-speech engine, a system package's service made in this process: megler.Speech)
         if (Speech.bind(from, i, conn)) return true;
         if (MicroG.bind(from, i, conn)) return true;
+        // (the Play Store's licensing service, whose checks go to the Play Store the phone has: megler.PlayLicensing)
+        Boolean licensing = PlayLicensing.bind(from, i, conn);
+        if (licensing != null) return licensing;
         final IBinder play = PlayStore.bind(i);
         if (play != null) {
             final ComponentName cn = new ComponentName(GooglePackages.VENDING, i.getAction());
@@ -195,7 +201,7 @@ public final class Services {
             if (last) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
             return;
         }
-        if (Speech.unbind(conn) || MicroG.unbind(conn) || HostedApps.unbind(conn)) return;
+        if (Speech.unbind(conn) || MicroG.unbind(conn) || PlayLicensing.unbind(conn) || HostedApps.unbind(conn)) return;
         final String name;
         final Intent with;
         final boolean last;

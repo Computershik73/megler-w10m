@@ -6,7 +6,7 @@ PROFILE is a profile.txt pulled from the phone; without it the phone's is
 fetched (tools/phone.py's Device Portal). Each sample is an address in a
 module (module, offset); the offsets are put to functions with:
 
-  Megler.exe       build/maps/Megler_<version>.map (--version), else the last
+  Megler.exe       build/maps/Megler_<version>_ARM.map (--version), else the last
                  build's build/appx-arm/link/Megler.map
   libGLESv2.dll  build/angle/maps/... when Megler's own ANGLE is built
   libEGL.dll     (build/angle/dist), else gecko-w10m's (C:/rw-obj)
@@ -103,8 +103,14 @@ def demangle_itanium(names):
 
 def default_maps(version):
     maps = {}
-    megler = os.path.join(ROOT, "build", "maps", "Megler_0.1.0.%s.map" % version) if version else None
-    maps["Megler.exe"] = megler if megler and os.path.exists(megler) else os.path.join(ROOT, "build", "appx-arm", "link", "Megler.map")
+    # (The phone's package's map, Megler_<version>_ARM.map; Megler_<version>.map before the maps were kept per package.)
+    megler = None
+    for name in ("Megler_0.1.0.%s_ARM.map", "Megler_0.1.0.%s.map"):
+        path = os.path.join(ROOT, "build", "maps", name % version) if version else None
+        if path and os.path.exists(path):
+            megler = path
+            break
+    maps["Megler.exe"] = megler or os.path.join(ROOT, "build", "appx-arm", "link", "Megler.map")
     own = os.path.isdir(os.path.join(ROOT, "build", "angle", "dist")) and not os.environ.get("MEGLER_ANGLE")
     for name, sub in (("libGLESv2.dll", "libGLESv2_gn/libGLESv2.map"), ("libEGL.dll", "libEGL_gn/libEGL.map")):
         path = os.path.join(ROOT, "build", "angle", "maps", sub) if own else os.path.join("C:/rw-obj/third_party/angle", sub)

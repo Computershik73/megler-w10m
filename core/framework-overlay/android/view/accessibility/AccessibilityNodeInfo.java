@@ -55,7 +55,7 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
     public static final int CHECKED_STATE_FALSE = 0;
     public static final int CHECKED_STATE_PARTIAL = 2;
     public static final int CHECKED_STATE_TRUE = 1;
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.accessibility.AccessibilityNodeInfo.class);
     public static final int EXPANDED_STATE_COLLAPSED = 1;
     public static final int EXPANDED_STATE_FULL = 3;
     public static final int EXPANDED_STATE_PARTIAL = 2;
@@ -325,7 +325,7 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
     public void setUniqueId(java.lang.String p0) { meglerProps.put("UniqueId", p0); }
     public void setViewIdResourceName(java.lang.String p0) { meglerProps.put("ViewIdResourceName", p0); }
     public void setVisibleToUser(boolean p0) { meglerProps.put("VisibleToUser", Boolean.valueOf(p0)); }
-    public void writeToParcel(android.os.Parcel p0, int p1) {}
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     public void writeToParcelNoRecycle(android.os.Parcel p0, int p1) {}
     public static final class AccessibilityAction implements android.os.Parcelable {
         /** The standard actions, in the order they are made: each one's bit in a node's serialization flags. */
@@ -501,36 +501,36 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
     }
     public static final class Selection implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.accessibility.AccessibilityNodeInfo.Selection.class);
         public Selection(android.view.accessibility.AccessibilityNodeInfo.SelectionPosition p0, android.view.accessibility.AccessibilityNodeInfo.SelectionPosition p1) {}
         public int describeContents() { return 0; }
         public android.view.accessibility.AccessibilityNodeInfo.SelectionPosition getEnd() { return (android.view.accessibility.AccessibilityNodeInfo.SelectionPosition) meglerProps.get("End"); }
         public android.view.accessibility.AccessibilityNodeInfo.SelectionPosition getStart() { return (android.view.accessibility.AccessibilityNodeInfo.SelectionPosition) meglerProps.get("Start"); }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         Selection() { this((android.view.accessibility.AccessibilityNodeInfo.SelectionPosition) null, (android.view.accessibility.AccessibilityNodeInfo.SelectionPosition) null); }
     }
     public static final class SelectionPosition implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.accessibility.AccessibilityNodeInfo.SelectionPosition.class);
         public SelectionPosition(android.view.View p0, int p1) {}
         public SelectionPosition(android.view.View p0, int p1, int p2) {}
         public SelectionPosition(android.view.accessibility.AccessibilityNodeInfo p0, int p1) {}
         public int describeContents() { return 0; }
         public android.view.accessibility.AccessibilityNodeInfo getNode() { return (android.view.accessibility.AccessibilityNodeInfo) meglerProps.get("Node"); }
         public int getOffset() { return (meglerProps.get("Offset") instanceof Integer ? (Integer) meglerProps.get("Offset") : 0); }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         SelectionPosition() { this((android.view.View) null, (int) 0); }
     }
     public static final class TouchDelegateInfo implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.accessibility.AccessibilityNodeInfo.TouchDelegateInfo.class);
         public TouchDelegateInfo(java.util.Map p0) {}
         public int describeContents() { return 0; }
         public long getAccessibilityIdForRegion(android.graphics.Region p0) { return 0L; }
         public android.graphics.Region getRegionAt(int p0) { return null; }
         public int getRegionCount() { return (meglerProps.get("RegionCount") instanceof Integer ? (Integer) meglerProps.get("RegionCount") : 0); }
         public android.view.accessibility.AccessibilityNodeInfo getTargetForRegion(android.graphics.Region p0) { return null; }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         TouchDelegateInfo() { this((java.util.Map) null); }
     }
 }

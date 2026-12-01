@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <strings.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <time.h>
@@ -291,19 +292,80 @@ struct mg_thread {
      */
     mg_thread_regs regs;
     volatile i32 go_on, stopped;
+    /*
+     * For the processor's profile (mg_thread_each): its name, its place in the list of the threads mg_thread_start started,
+     * how deep it is in the layer's waits now (written by the thread alone), and the profile's word.
+     */
+    char name[24];
+    mg_thread *list_prev, *list_next;
+    bool listed;
+    volatile i32 waits;
+    void *volatile note;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
+/* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
+#define WAIT_BEGIN()                   \
+    mg_thread *const waiter_ = t_current; \
+    if (waiter_) waiter_->waits++
+#define WAIT_END()                     \
+    if (waiter_) waiter_->waits--
+
 static void (*volatile g_end_hook)(void);
 void mg_thread_set_end_hook(void (*fn)(void)) { g_end_hook = fn; }
+
+/* The threads mg_thread_start started that run now (mg_thread_each): joined as each starts, left as it ends. */
+static pthread_rwlock_t g_list_lock = PTHREAD_RWLOCK_INITIALIZER;
+static mg_thread *g_list;
+static void (*volatile g_leave_hook)(mg_thread *t);
+
+void mg_thread_set_leave_hook(void (*fn)(mg_thread *t)) { g_leave_hook = fn; }
+
+static void list_join(mg_thread *t)
+{
+    pthread_rwlock_wrlock(&g_list_lock);
+    t->list_prev = NULL;
+    t->list_next = g_list;
+    if (g_list) g_list->list_prev = t;
+    g_list = t;
+    t->listed = true;
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+static void list_leave(mg_thread *t)
+{
+    void (*hook)(mg_thread *) = g_leave_hook;
+    if (!t || !t->listed) return;
+    if (hook) hook(t);
+    pthread_rwlock_wrlock(&g_list_lock);
+    if (t->list_prev) t->list_prev->list_next = t->list_next;
+    else g_list = t->list_next;
+    if (t->list_next) t->list_next->list_prev = t->list_prev;
+    t->listed = false;
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
+{
+    mg_thread *t;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t; t = t->list_next) fn(t, user);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
+bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
 
 static void *thread_main(void *p)
 {
     mg_thread *t = (mg_thread *)p;
     t_current = t;
+    list_join(t);
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
+    list_leave(t);
     return NULL;
 }
 
@@ -322,6 +384,19 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
     return false;
 }
 
+bool mg_host_has_fast_cores(void) { return false; }
+
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    (void)regs;
+    (void)stack;
+    (void)at;
+    (void)len;
+    (void)out;
+    (void)max;
+    return 0;
+}
+
 u64 mg_thread_cpu_ns(mg_thread *t)
 {
     clockid_t c = CLOCK_THREAD_CPUTIME_ID;
@@ -336,6 +411,16 @@ u64 mg_process_cpu_ns(void)
     struct timespec ts;
     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return 0;
     return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+
+u64 mg_thread_cycles(mg_thread *t) { return mg_thread_cpu_ns(t); }
+
+/* (A thread's clock here is user and kernel time together.) */
+bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel)
+{
+    *user = mg_thread_cpu_ns(t);
+    *kernel = 0;
+    return false;
 }
 
 mg_thread *mg_thread_current(void)
@@ -497,6 +582,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     /* (An interlocked read: the registers were saved before the flag was set.) */
     while (mg_atomic_cas(&t->stopped, 1, 1) != 1) sched_yield();
     *out = t->regs;
+    out->kernel = -1;
     return true;
 }
 
@@ -541,7 +627,7 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 {
     mg_thread *t = (mg_thread *)mg_alloc(sizeof(*t));
     pthread_attr_t a;
-    (void)name;
+    if (name) snprintf(t->name, sizeof(t->name), "%s", name);
     t->fn = fn;
     t->arg = arg;
     pthread_attr_init(&a);
@@ -557,7 +643,9 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 
 void mg_thread_join(mg_thread *t)
 {
+    WAIT_BEGIN();
     pthread_join(t->t, NULL);
+    WAIT_END();
     free(t);
 }
 
@@ -570,6 +658,7 @@ void mg_thread_detach(mg_thread *t)
 void mg_thread_exit(void)
 {
     if (g_end_hook) g_end_hook();
+    list_leave(t_current);
     pthread_exit(NULL);
 }
 u32 mg_thread_self_id(void) { return (u32)syscall(SYS_gettid); }
@@ -588,9 +677,11 @@ void mg_thread_yield(void) { sched_yield(); }
 void mg_sleep_ns(u64 ns)
 {
     struct timespec ts;
+    WAIT_BEGIN();
     ts.tv_sec = (time_t)(ns / 1000000000ull);
     ts.tv_nsec = (long)(ns % 1000000000ull);
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+    WAIT_END();
 }
 
 int mg_cpu_count(void)
@@ -606,7 +697,16 @@ bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; 
 #endif
 
 void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }
-void mg_lock_acquire(mg_lock *l) { pthread_mutex_lock(&l->m); }
+
+/* (A lock another thread holds is a wait, mg_thread_waiting.) */
+void mg_lock_acquire(mg_lock *l)
+{
+    if (pthread_mutex_trylock(&l->m) != 0) {
+        WAIT_BEGIN();
+        pthread_mutex_lock(&l->m);
+        WAIT_END();
+    }
+}
 bool mg_lock_try(mg_lock *l) { return pthread_mutex_trylock(&l->m) == 0; }
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
 
@@ -620,17 +720,26 @@ void mg_cond_init(mg_cond *c)
     c->monotonic = true;
 }
 
-void mg_cond_wait(mg_cond *c, mg_lock *l) { pthread_cond_wait(&c->c, &l->m); }
+void mg_cond_wait(mg_cond *c, mg_lock *l)
+{
+    WAIT_BEGIN();
+    pthread_cond_wait(&c->c, &l->m);
+    WAIT_END();
+}
 
 bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
 {
     /* A statically initialised condition waits on the realtime clock; one made by mg_cond_init on the monotonic one. */
     struct timespec ts;
+    int r;
+    WAIT_BEGIN();
     clock_gettime(c->monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
     ts.tv_sec += (time_t)(ns / 1000000000ull);
     ts.tv_nsec += (long)(ns % 1000000000ull);
     if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
-    return pthread_cond_timedwait(&c->c, &l->m, &ts) == 0;
+    r = pthread_cond_timedwait(&c->c, &l->m, &ts);
+    WAIT_END();
+    return r == 0;
 }
 
 void mg_cond_signal(mg_cond *c) { pthread_cond_signal(&c->c); }
@@ -653,10 +762,14 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     struct { long tv_sec, tv_nsec; } ts;
     u64 sec = timeout_ns / 1000000000ull;
     long r;
+    int err;
+    WAIT_BEGIN();
     ts.tv_sec = (long)(sec > 0x7FFFFFFFull ? 0x7FFFFFFFull : sec);
     ts.tv_nsec = (long)(timeout_ns % 1000000000ull);
     r = syscall(SYS_futex, addr, 0 /* FUTEX_WAIT */, expect, timeout_ns ? &ts : NULL, NULL, 0);
-    return !(r < 0 && errno == ETIMEDOUT);
+    err = errno;
+    WAIT_END();
+    return !(r < 0 && err == ETIMEDOUT);
 }
 
 void mg_futex_wake(volatile i32 *addr, bool all)
@@ -806,6 +919,8 @@ static bool slot_where(void *var, u32 *opc2, u32 *offset)
 }
 
 bool mg_guest_tp_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest_tp, opc2, offset); }
+/* (TPIDR_EL0 and the segments are glibc's own here: mg_host.h.) */
+bool mg_guest_tp_native(void) { return false; }
 
 bool mg_guest_guard_where(u32 *opc2, u32 *offset)
 {
@@ -841,7 +956,32 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
         f.cpsr = (u32 *)&uc->uc_mcontext.arm_cpsr;
         /* error_code is the fault status register: bit 11 says the access was a write. */
         f.write = (uc->uc_mcontext.error_code & (1u << 11)) != 0;
-        f.exec = sig == SIGSEGV && f.address == (uc->uc_mcontext.arm_pc & ~1u);
+        /*
+         * An instruction fetch: at the pc, or -- a 32-bit Thumb instruction across the end of a page, its second halfword on
+         * the next -- at that page's first byte, the pc 2 bytes before it. libAppGuard.so (Ark ReCode's) ran one at +0x2affe
+         * while the page after it, code it had unpacked and not yet run, was writable alone: a read, as this said, which no
+         * one repairs, and the app ended where the page would have been walked and made executable (mg_mmap_fix_fault).
+         */
+        {
+            u32 pc = (u32)uc->uc_mcontext.arm_pc & ~1u;
+            f.exec = sig == SIGSEGV && (f.address == pc || ((uc->uc_mcontext.arm_cpsr & 0x20) && f.address == pc + 2 && !(f.address & 0xFFF)));
+        }
+        /*
+         * qemu-user gives no fault status (error_code 0) and so never says a write. A fault that is no fetch at an address
+         * that can be read may be a write: said so (write_unknown), and taken for one where the page is written and run by
+         * turns (mg_core.c) -- not where a page was filled by another thread meanwhile, as eight threads fill a library's
+         * text as they touch it. libAppGuard.so (Ark ReCode's) makes its own code writable and executable and writes it,
+         * its page flipped to executable by then, and the write, taken for a read, ended the app. Readable is as the
+         * kernel finds it for write(2) out of it (async-signal-safe), asked only when the status is 0.
+         */
+        if (sig == SIGSEGV && !f.write && !f.exec && uc->uc_mcontext.error_code == 0) {
+            int fds[2];
+            if (pipe(fds) == 0) {
+                f.write_unknown = write(fds[1], (const void *)f.address, 1) == 1;
+                close(fds[0]);
+                close(fds[1]);
+            }
+        }
     }
     if (g_fault_handler && g_fault_handler(&f)) return;
 #elif defined(__x86_64__) || defined(__i386__)
@@ -966,6 +1106,55 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     *base = v;
     *mapped = size + delta;
     return (u8 *)v + delta;
+}
+
+/* (The whole range reserved, the two views put in it, and the stretch between them given back: nothing else can come between.) */
+void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const u64 aligned = offset & ~(u64)(page - 1);
+    const size_t delta = (size_t)(offset - aligned), whole = size + delta;
+    size_t head, tail_at;
+    u8 *r;
+    if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    head = (delta + *hole_lo + page - 1) & ~(page - 1);
+    tail_at = (delta + *hole_hi) & ~(page - 1);
+    if (tail_at <= head || tail_at >= whole) return NULL;
+    r = (u8 *)mmap(NULL, whole, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (r == (u8 *)MAP_FAILED) return NULL;
+    if (mmap(r, head, PROT_READ, MAP_SHARED | MAP_FIXED, f->fd, (off_t)aligned) == MAP_FAILED
+        || mmap(r + tail_at, whole - tail_at, PROT_READ, MAP_SHARED | MAP_FIXED, f->fd, (off_t)(aligned + tail_at)) == MAP_FAILED) {
+        munmap(r, whole);
+        return NULL;
+    }
+    munmap(r + head, tail_at - head);
+    views_count(head, 1);
+    views_count(whole - tail_at, 1);
+    bases[0] = r;
+    sizes[0] = head;
+    bases[1] = r + tail_at;
+    sizes[1] = whole - tail_at;
+    *hole_lo = head - delta;
+    *hole_hi = tail_at - delta;
+    return r + delta;
+}
+
+void *mg_file_map_code(const char *path, size_t *size)
+{
+    struct stat st;
+    void *v;
+    int fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) || st.st_size <= 0 || (u64)st.st_size > 0x7FFFFFFFu) {
+        close(fd);
+        return NULL;
+    }
+    v = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (v == MAP_FAILED) return NULL;
+    views_count((size_t)st.st_size, 1);
+    *size = (size_t)st.st_size;
+    return v;
 }
 
 static int err_of(int e)
@@ -1873,7 +2062,210 @@ static int eai_of(int e)
     }
 }
 
-int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs, int *count, char **canonical)
+#ifdef __BIONIC__
+/*
+ * Linux's resolution where this host is a program of bionic's: the arm64 tests' (tools/build-tests.sh arm64 links them with
+ * the NDK's static libc and runs them on Linux under qemu-aarch64). Bionic's getaddrinfo asks Android's netd
+ * (/dev/socket/dnsproxyd) and then its own resolver, whose name servers netd would have given it; Linux has neither, and
+ * every name -- "localhost" too, whose file bionic looks for at /system/etc/hosts -- came back EAI_NODATA (ECONNREFUSED):
+ * the DnsResolver test's "localhost" had no A record under arm64 alone, from its first run. Here a name is looked for as
+ * glibc does: /etc/hosts first, then the name servers of /etc/resolv.conf over UDP, an A and an AAAA question as the family
+ * asks; NXDOMAIN is no such name, an answer without addresses no data, and no server that answered "could not tell".
+ */
+static void linux_add(mg_sockaddr **out, int *got, int *cap, int family, const void *addr)
+{
+    mg_sockaddr a;
+    int i;
+    memset(&a, 0, sizeof(a));
+    a.family = family;
+    memcpy(a.addr, addr, family == MG_AF_INET ? 4 : 16);
+    for (i = 0; i < *got; i++)
+        if ((*out)[i].family == a.family && !memcmp((*out)[i].addr, a.addr, sizeof(a.addr))) return;
+    if (*got == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *out = (mg_sockaddr *)mg_realloc(*out, sizeof(**out) * (size_t)*cap);
+    }
+    (*out)[(*got)++] = a;
+}
+
+/* The name without a dot at its end, for comparing. */
+static void linux_bare_name(const char *name, char *out, size_t size)
+{
+    size_t n;
+    mg_strlcpy(out, name, size);
+    n = strlen(out);
+    if (n > 1 && out[n - 1] == '.') out[n - 1] = 0;
+}
+
+/* /etc/hosts: every address of a line that names `name` (any letters' case), of the family asked; whether any line named it. */
+static bool linux_hosts(const char *name, int family, mg_sockaddr **out, int *got, int *cap, char **canonical)
+{
+    char line[512], want[256];
+    bool named = false;
+    FILE *f = fopen("/etc/hosts", "r");
+    if (!f) return false;
+    linux_bare_name(name, want, sizeof(want));
+    while (fgets(line, sizeof(line), f)) {
+        char *save = NULL, *tok, *hash = strchr(line, '#'), *first = NULL;
+        unsigned char bin[16];
+        int fam;
+        bool match = false;
+        if (hash) *hash = 0;
+        tok = strtok_r(line, " \t\r\n", &save);
+        if (!tok) continue;
+        if (inet_pton(AF_INET, tok, bin) == 1) fam = MG_AF_INET;
+        else if (inet_pton(AF_INET6, tok, bin) == 1) fam = MG_AF_INET6;
+        else continue;
+        while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+            if (!first) first = tok;
+            if (!strcasecmp(tok, want)) match = true;
+        }
+        if (!match) continue;
+        named = true;
+        if (canonical && !*canonical && first) *canonical = mg_strdup(first);
+        if (!family || family == fam) linux_add(out, got, cap, fam, bin);
+    }
+    fclose(f);
+    return named;
+}
+
+/* A question of `type` for `name` as a resolver sends it; its length, 0 for a name with no form on the wire. */
+static int linux_dns_question(const char *name, u16 id, u16 type, u8 *q, int cap)
+{
+    int at = 12;
+    const char *s = name;
+    if (cap < 12 + 255 + 4) return 0;
+    memset(q, 0, 12);
+    q[0] = (u8)(id >> 8);
+    q[1] = (u8)id;
+    q[2] = 0x01;                                  /* recursion desired */
+    q[5] = 1;                                     /* one question */
+    while (*s) {
+        const char *dot = strchr(s, '.');
+        int len = dot ? (int)(dot - s) : (int)strlen(s);
+        if (len < 1 || len > 63 || at + 1 + len > 12 + 254) return 0;
+        q[at++] = (u8)len;
+        memcpy(q + at, s, (size_t)len);
+        at += len;
+        s += len;
+        if (*s == '.') s++;
+    }
+    q[at++] = 0;
+    q[at++] = (u8)(type >> 8);
+    q[at++] = (u8)type;
+    q[at++] = 0;
+    q[at++] = 1;                                  /* IN */
+    return at;
+}
+
+/* Past a name in a message (labels, or a pointer that ends it); -1 when it runs off the end. */
+static int linux_dns_skip_name(const u8 *m, int n, int at)
+{
+    while (at < n) {
+        u8 len = m[at];
+        if (!len) return at + 1;
+        if ((len & 0xC0) == 0xC0) return at + 2 <= n ? at + 2 : -1;
+        at += 1 + len;
+    }
+    return -1;
+}
+
+enum { LINUX_DNS_NONE, LINUX_DNS_FOUND, LINUX_DNS_NODATA, LINUX_DNS_NXDOMAIN };
+
+/* One question to the name servers of /etc/resolv.conf in turn, two tries each, two seconds a try: what the first that answered said. */
+static int linux_dns_ask(const char *name, u16 type, mg_sockaddr **out, int *got, int *cap)
+{
+    char servers[4][48];
+    u8 q[300], m[1500];
+    int nservers = mg_net_dns_servers(servers, 4), qlen, s, i, tries;
+    u16 id = (u16)(mg_time_monotonic_ns() ^ (u64)type);
+    qlen = linux_dns_question(name, id, type, q, (int)sizeof(q));
+    if (!qlen) return LINUX_DNS_NXDOMAIN;
+    for (s = 0; s < nservers; s++) {
+        struct sockaddr_storage ss;
+        socklen_t sl;
+        int fd;
+        memset(&ss, 0, sizeof(ss));
+        if (inet_pton(AF_INET, servers[s], &((struct sockaddr_in *)&ss)->sin_addr) == 1) {
+            ((struct sockaddr_in *)&ss)->sin_family = AF_INET;
+            ((struct sockaddr_in *)&ss)->sin_port = htons(53);
+            sl = sizeof(struct sockaddr_in);
+        } else if (inet_pton(AF_INET6, servers[s], &((struct sockaddr_in6 *)&ss)->sin6_addr) == 1) {
+            ((struct sockaddr_in6 *)&ss)->sin6_family = AF_INET6;
+            ((struct sockaddr_in6 *)&ss)->sin6_port = htons(53);
+            sl = sizeof(struct sockaddr_in6);
+        } else {
+            continue;
+        }
+        fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) continue;
+        for (tries = 0; tries < 2; tries++) {
+            struct pollfd p;
+            int n, at, an, rcode;
+            if (sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&ss, sl) != qlen) break;
+            p.fd = fd;
+            p.events = POLLIN;
+            if (poll(&p, 1, 2000) != 1) continue;
+            n = (int)recv(fd, m, sizeof(m), 0);
+            if (n < 12 || m[0] != q[0] || m[1] != q[1] || !(m[2] & 0x80)) continue;
+            close(fd);
+            rcode = m[3] & 0xF;
+            if (rcode == 3) return LINUX_DNS_NXDOMAIN;
+            if (rcode != 0) return LINUX_DNS_NONE;
+            an = (m[6] << 8) | m[7];
+            at = linux_dns_skip_name(m, n, 12);
+            at = at < 0 ? -1 : at + 4;
+            for (i = 0; i < an && at >= 0 && at <= n; i++) {
+                int rtype, rlen;
+                at = linux_dns_skip_name(m, n, at);
+                if (at < 0 || at + 10 > n) break;
+                rtype = (m[at] << 8) | m[at + 1];
+                rlen = (m[at + 8] << 8) | m[at + 9];
+                at += 10;
+                if (at + rlen > n) break;
+                if (rtype == 1 && rlen == 4) linux_add(out, got, cap, MG_AF_INET, m + at);
+                else if (rtype == 28 && rlen == 16) linux_add(out, got, cap, MG_AF_INET6, m + at);
+                at += rlen;
+            }
+            return *got ? LINUX_DNS_FOUND : LINUX_DNS_NODATA;
+        }
+        close(fd);
+    }
+    return LINUX_DNS_NONE;
+}
+
+static int linux_resolve(const char *name, int family, mg_sockaddr **addrs, int *count, char **canonical)
+{
+    mg_sockaddr *out = NULL;
+    int got = 0, cap = 0, a = LINUX_DNS_NODATA, aaaa = LINUX_DNS_NODATA;
+    char bare[256];
+    if (!linux_hosts(name, family, &out, &got, &cap, canonical)) {
+        linux_bare_name(name, bare, sizeof(bare));
+        if (family != MG_AF_INET) aaaa = linux_dns_ask(bare, 28, &out, &got, &cap);
+        if (family != MG_AF_INET6) a = linux_dns_ask(bare, 1, &out, &got, &cap);
+        if (!got) {
+            free(out);
+            if (a == LINUX_DNS_NXDOMAIN || aaaa == LINUX_DNS_NXDOMAIN) return MG_EAI_NONAME;
+            if (a == LINUX_DNS_NONE && aaaa == LINUX_DNS_NONE) return MG_EAI_AGAIN;
+            return MG_EAI_NODATA;
+        }
+        if (canonical && !*canonical) *canonical = mg_strdup(bare);
+    } else if (!got) {
+        free(out);
+        if (canonical) {
+            free(*canonical);
+            *canonical = NULL;
+        }
+        return MG_EAI_NODATA;
+    }
+    *addrs = out;
+    *count = got;
+    return MG_EAI_OK;
+}
+#endif
+
+/* The host's resolver as the C library has it: getaddrinfo (glibc's, on Linux). */
+static int libc_resolve(const char *name, int family, int flags, mg_sockaddr **addrs, int *count, char **canonical)
 {
     struct addrinfo hints, *res = NULL, *ai;
     mg_sockaddr *out = NULL;
@@ -1912,6 +2304,20 @@ int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs,
     *addrs = out;
     *count = got;
     return MG_EAI_OK;
+}
+
+int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs, int *count, char **canonical)
+{
+    *addrs = NULL;
+    *count = 0;
+    if (canonical) *canonical = NULL;
+#ifdef __BIONIC__
+    (void)flags;
+    (void)libc_resolve;
+    return linux_resolve(name, family, addrs, count, canonical);
+#else
+    return libc_resolve(name, family, flags, addrs, count, canonical);
+#endif
 }
 
 int mg_net_name_of(const mg_sockaddr *a, char *name, size_t size)
@@ -2030,6 +2436,7 @@ bool mg_host_setenv(const char *name, const char *value) { return setenv(name, v
 /* (No DLL of the host's own here has a C runtime of its own to give a standard error to.) */
 bool mg_host_stderr_to_log_begin(const char *prefix) { (void)prefix; return false; }
 void mg_host_stderr_to_log_end(void) {}
+void mg_host_stderr_watch(void (*fn)(const char *line)) { (void)fn; }
 
 bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
 {
@@ -2073,6 +2480,101 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
 {
     (void)free_mb; (void)largest_free_mb; (void)reserved_mb; (void)committed_mb;
     return false;
+}
+
+/* (The addresses kept in reserve, mg_host.h: anywhere here, the tests' own -- the space is not walked -- reserved with no access.) */
+#define RESERVES 4
+static struct {
+    void *at;
+    u32 mb;
+} g_reserves[RESERVES];
+static u32 g_reserve_count, g_reserve_mb;
+static pthread_mutex_t g_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool reserve_take_locked(u32 mb, bool again)
+{
+    void *p;
+    int i;
+    if (!mb || mb >= 1024) return false;
+    for (i = 0; i < RESERVES && g_reserves[i].at; i++) { }
+    if (i == RESERVES) return false;
+    p = mmap(NULL, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return false;
+    g_reserves[i].at = p;
+    g_reserves[i].mb = mb;
+    mg_info("host: %u MB of addresses kept in reserve%s at %p: given to an allocation that finds no room, and it is tried again there",
+            (unsigned)mb, again ? " again" : "", p);
+    return true;
+}
+
+void mg_host_reserve_want(u32 count, u32 mb)
+{
+    pthread_mutex_lock(&g_reserve_lock);
+    g_reserve_count = count > RESERVES ? RESERVES : count;
+    g_reserve_mb = mb;
+    pthread_mutex_unlock(&g_reserve_lock);
+}
+
+u32 mg_host_reserve_refill(void)
+{
+    static bool given_once;
+    u32 held = 0, taken = 0;
+    int i;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) held += g_reserves[i].at != NULL;
+    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once)) taken++;
+    given_once = true;
+    pthread_mutex_unlock(&g_reserve_lock);
+    return taken;
+}
+
+bool mg_host_reserve_take(u32 mb)
+{
+    bool ok;
+    pthread_mutex_lock(&g_reserve_lock);
+    ok = reserve_take_locked(mb, false);
+    pthread_mutex_unlock(&g_reserve_lock);
+    return ok;
+}
+
+bool mg_host_reserve_free_for(u64 bytes, const char *why)
+{
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    u32 mb = 0, left = 0;
+    int i, pick = -1;
+    void *p = NULL;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        p = g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        munmap(p, (size_t)mb << 20);
+        g_reserves[pick].at = NULL;
+        g_reserves[pick].mb = 0;
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    pthread_mutex_unlock(&g_reserve_lock);
+    if (!p) return false;
+    mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB); %u MB still kept", (unsigned)mb, why ? why : "an allocation",
+            (unsigned long long)(bytes >> 10), (unsigned)left);
+    return true;
+}
+
+u32 mg_host_reserve_held(u32 *count)
+{
+    u32 mb = 0, n = 0;
+    int i;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at) {
+            mb += g_reserves[i].mb;
+            n++;
+        }
+    pthread_mutex_unlock(&g_reserve_lock);
+    if (count) *count = n;
+    return mb;
 }
 
 u32 mg_thread_live_count(void) { return 0; }

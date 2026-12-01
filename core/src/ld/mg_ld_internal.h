@@ -39,6 +39,7 @@ typedef struct lib_source {
     u64 at;                     /* and where the entry's bytes begin in it */
     size_t size;
     const char *path;           /* the APK's or the file's path; NULL where not known */
+    char *guest;                /* an app's file's path as the app knows it (a folder of mg_ld_load_file_at's), or NULL: the loader frees it */
     u32 crc;
     bool keyed, refill;
 } lib_source;
@@ -107,6 +108,7 @@ struct mg_lib {
     bool debug_listed;         /* in the linker's list of libraries (mg_ld_debug.c) */
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
+    char *android_path;        /* its path as Android's has it, /system/lib64/<name> or the app's file (mg_ld_lib_path), made once */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
     /*
      * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
@@ -139,8 +141,9 @@ struct mg_lib {
     int ndata;
     /*
      * x86_64, x86: its code's pages, a bit each by address from base, whose bytes were as even as enciphered ones when it
-     * was loaded (x86/mg_patch_x86.c: code it unpacks as it runs, not walked then); a bit is cleared as the page is walked
-     * once the app has written it and made it executable again (mg_patch_unpacked). NULL where it has none.
+     * was loaded (x86/mg_patch_x86.c: code it unpacks as it runs, not walked then); 32-bit ARM: those of the code its init
+     * function unpacks, a packer's (arm/mg_patch.c). A bit is cleared as the page is walked once the app has written it and
+     * made it executable again (mg_patch_unpacked). NULL where it has none.
      */
     u8 *packed;
     /*
@@ -202,11 +205,44 @@ u8 *mg_island_alloc(mg_lib *lib, mg_addr near_addr, size_t size, size_t reach);
 
 /* arm/mg_patch.c: everything done to one executable segment before it is made executable. */
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size);
-#if MG_ARCH_X86_64 || MG_ARCH_X86
-/* x86/mg_patch_x86.c: the library's packed pages among [p, p + size), written by the app and being made executable, walked now. */
+#if MG_ARCH_ARM64
+/* arm64/mg_patch_arm64.c: whether `at` (from base) is among the data its mapping symbols mark among a library's code. */
+bool mg_patch_in_data(const mg_lib *lib, mg_addr at);
+/*
+ * arm64/mg_x18_arm64.c, the virtual x18: whether it is made (Windows unless no-virtual-x18; elsewhere virtual-x18, or as
+ * mg_patch_set_virtual_x18 says). A segment's pass, NULL where it is not made: begun; shown each word of its code that
+ * mg_x18_maybe lets through, as the file has it, before the walk patches it (`lo`, `hi` the code range); the count of
+ * those that write x18; each one that names x18 rewritten once the walk is done, the guest's thread pointer at
+ * `where`/`offset` as mg_patch_segment has it; let go.
+ */
+typedef struct mg_x18_pass mg_x18_pass;
+bool mg_x18_on(void);
+mg_x18_pass *mg_x18_begin(mg_lib *lib);
+/* (18 in a field a general register can be in, bits 0, 5, 10, 16; or an exclusive load's top bits, of any size.) */
+#define mg_x18_maybe(w)                                                                                                \
+    (((w) & 31u) == 18u || (((w) >> 5) & 31u) == 18u || (((w) >> 10) & 31u) == 18u || (((w) >> 16) & 31u) == 18u ||   \
+     (((w) >> 22) & 0xFFu) == 0x21u)
+void mg_x18_see(mg_x18_pass *c, u32 at, u32 w, u32 lo, u32 hi);
+u32 mg_x18_writes(const mg_x18_pass *c);
+void mg_x18_rewrite(mg_x18_pass *c, u32 where, u32 offset);
+void mg_x18_free(mg_x18_pass *c);
+#endif
+#if MG_ARCH_X86_64 || MG_ARCH_X86 || MG_ARCH_ARM32
+/*
+ * x86/mg_patch_x86.c, arm/mg_patch.c: the library's packed pages among [p, p + size), written by the app and being made
+ * executable, walked now.
+ */
 void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
 #endif
 #if MG_ARCH_ARM32
+/*
+ * arm/mg_patch.c: whether the executable PT_LOAD at `vaddr` of a library with these program headers and DT_INIT `init` (0:
+ * none) is a packer's bytes, its init function in an executable segment of its own past the library's data, which unpacks
+ * them as the library loads (not walked as it loads; mg_patch_unpacked walks them once unpacked). For the tests:
+ * mg_patch_set_packed_test makes every executable segment of the library of that name so (NULL: none).
+ */
+bool mg_patch_packed_by_init(const ElfW(Phdr) *phdr, int phnum, mg_addr init, mg_addr vaddr);
+void mg_patch_set_packed_test(const char *name);
 /* A defined function of this ELF alone. Does not run an IFUNC resolver. */
 bool mg_ld_exports_function(const mg_lib *lib, const char *name);
 bool mg_patch_lib_pristine(const mg_lib *lib);
@@ -257,11 +293,23 @@ bool mg_bionic_is_system_lib(const char *soname);
  * Go's), once a library has one: every thread's block gets it then (mg_tls_syscall_stacks), the block of a thread made
  * later as it is made.
  * mg_patch_syscall_stack_new makes one (the thread's own stack's bounds where the host's thread block does not say them,
- * NULL where they are not known), _free gives it back.
+ * NULL where they are not known; the host's thread block, NULL where it is not known), _free gives it back.
  */
 #define MG_TCB_SYSCALL 15
+/*
+ * ARM64 on Windows: the slot before it holds the thread's own TEB, as the thread is given its block -- where the entry of a
+ * system call led out finds it to put back into x18 (arm64/mg_patch_arm64.c), which code of before Android 10 may have
+ * used as a register of its own. NULL elsewhere. No bionic has a slot 14 either.
+ */
+#define MG_TCB_HOST 14
+/*
+ * ARM64: the slot before that holds the thread's virtual x18 -- the value code that uses x18 as a register of its own
+ * keeps there once the loader has rewritten it (arm64/mg_x18_arm64.c): on Windows the real x18 is the thread's TEB. No
+ * bionic has a slot 13 either; it starts zero, and a guest signal's handler finds it as the code it interrupted left it.
+ */
+#define MG_TCB_X18 13
 void mg_tls_syscall_stacks(void);
-void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi);
+void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block);
 void mg_patch_syscall_stack_free(void *stack);
 #define MG_TLS_STATIC_MAX 16384u
 /* A library's block given its place and module number, before relocation, which needs both. */

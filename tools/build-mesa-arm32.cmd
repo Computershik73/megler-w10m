@@ -1,20 +1,30 @@
 @echo off
 rem Mesa's freedreno for Windows 10 Mobile (ARM32) -- libEGL.dll, libGLESv2.dll and libgallium_wgl.dll -- built from
-rem drivers\mesa-arm32\src: OpenGLES-For-Windows-Phone's D3DKMT core (src\src\fdkmt) and its 35 patches to Mesa 26.2.7
+rem drivers\mesa-arm32\src: OpenGLES-For-Windows-Phone's D3DKMT core (src\src\fdkmt) and its 63 patches to Mesa 26.2.7
 rem (src\tools\mesa-build), the way that project's own scripts build them (src\tools\mesa-build\build.cmd, which calls
 rem src\src\fdkmt\build.cmd), with this PC's places for the tools.
 rem
 rem   tools\build-mesa-arm32.cmd            the three DLLs into <work>\out
 rem   tools\build-mesa-arm32.cmd install    and into drivers\mesa-arm32, in place of the repository's
+rem   tools\build-mesa-arm32.cmd arm64 [install]
+rem                                         the same for ARM64 (Windows 10 Mobile's arm64 builds, the Lumia 950 XL's
+rem                                         15254, and ARM64 PCs): the same patches, clang-cl for aarch64
+rem                                         (arm64-clang-cl.ini, Megler's), VS 2017's MSVC 14.16 arm64 C runtime and
+rem                                         SDK 10.0.16299's arm64 libraries; into <work>\out-arm64, and with install
+rem                                         drivers\mesa-arm64. Its core in <work>\build\fdkmt-arm64, Mesa in
+rem                                         <work>\build\mesa-arm64: the two builds share the clone and the tools.
 rem
 rem 1. Mesa: its tag mesa-26.2.7 cloned into <work>\third_party\mesa once, and the patches applied with git am as their
-rem    author committed them: the result is that project's own commit 87a4da5c (LV's of 2026-11-25), checked by its
+rem    author committed them: the result is that project's own commit f15763f7 (LV's of 2026-11-29), checked by its
 rem    tree (else no build) and by its hash. Then Megler's own patches, megler-*.patch beside them (megler-0025: Mesa's
 rem    crash handlers and its log files only when asked for; megler-0026: a BO the backend cannot allocate is asked for
 rem    once more with the BO caches emptied; megler-0027: a texture shared from another device is read through a staging
-rem    copy; megler-0028: a shared pbuffer's texture has rows to spare, its height rounded up to 32; megler-0029: the
-rem    shader cache on Windows, of the database kind), and the tree they make checked. Mesa names the commit it is built from in its version
-rem    string: "Mesa 26.2.7 (git-<the last patch's commit>)".
+rem    copy; megler-0028: a shared pbuffer's texture has rows to spare, its height rounded up to 32; megler-0030: a4xx
+rem    takes a 64-byte pitch for imported linear resources; megler-0031: a lost device is a reset Mesa reports, and a
+rem    refused submit lets go of what it used; megler-0032: an a4xx renders in sysmem unless FD_D3DKMT_GMEM=1 asks for
+rem    GMEM), and the tree they make checked. (megler-0029, the shader cache on Windows,
+rem    gave way to the project's own, 0037 and 0047.) Mesa names the commit it is built from in its version string:
+rem    "Mesa 26.2.7 (git-<the last patch's commit>)".
 rem 2. The core: fd_kmt.c, gpu_table.c and kmd_qcom.c into <work>\build\fdkmt\fd_kmt.lib with clang-cl. Its D3DKMT
 rem    declarations are SDK 10.0.19041's d3dkmthk.h and the two headers that includes, copied out alone (SDK 10.0.16299,
 rem    which the rest is built with, has none for an app).
@@ -54,9 +64,9 @@ set "PATCHES=%SRC%\tools\mesa-build"
 rem Mesa's tag and its commit; the commit and the tree the patches make of it (new patches: new values here).
 set MESA_TAG=mesa-26.2.7
 set MESA_BASE=b69adc2adfbfe3eb985bd66cd06c61ca719ae9ae
-set MESA_HEAD=87a4da5ca40b7aa3977ee190ef126b42b129aa02
-set MESA_TREE=0e2c69af2563f20e0a302c7f36e6512dc5641e78
-set MEGLER_TREE=8eafe421a4c619c3fe26695709dd942f38211b6e
+set MESA_HEAD=f15763f75e8f73b50d98de59a7a63007b841e701
+set MESA_TREE=473c97e659c9865daadedbcbd1f03ee0a7a93a19
+set MEGLER_TREE=3222f198dd0e60b0f34a9d05c1e3990c751679d5
 set FLEXBISON_URL=https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip
 set FLEXBISON_SHA256=8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135
 set PYTHON_MODULES=meson==1.12.1 ninja==1.13.2 mako==1.4.3 pyyaml==6.0.3 packaging==26.1
@@ -70,13 +80,36 @@ if not defined MEGLER_FLEXBISON set "MEGLER_FLEXBISON=%WORK%\tools\win_flex_biso
 if not defined MEGLER_PYTHON set MEGLER_PYTHON=python
 if not defined MEGLER_VS2017 if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\2017\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" set "MEGLER_VS2017=%ProgramFiles(x86)%\Microsoft Visual Studio\2017\Enterprise"
 if not defined MEGLER_VS2017 set "MEGLER_VS2017=%ProgramFiles(x86)%\Microsoft Visual Studio\2017\BuildTools"
+rem The processor: ARM32 (Thumb-2), or ARM64 when the first argument is arm64.
+set ARCH=arm
+if /i "%~1"=="arm64" set ARCH=arm64
+if /i "%~1"=="arm64" shift
+if "%ARCH%"=="arm64" goto arch_arm64
+set VCARCH=x64_arm
+set TARGET=arm-pc-windows-msvc
+set MACHINE=arm
+set "ARCHDEFS=-D_ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1"
+set "CROSS=%PATCHES%\arm32-clang-cl.ini"
 set "OUT=%WORK%\out"
-if /i "%~1"=="install" set "OUT=%ROOT%\drivers\mesa-arm32"
-
-set "MESA=%WORK%\third_party\mesa"
+set "INSTALL=%ROOT%\drivers\mesa-arm32"
 set "KMT=%WORK%\build\fdkmt"
 set "BUILD=%WORK%\build\mesa-arm32"
-if not exist "%PATCHES%\arm32-clang-cl.ini" echo build-mesa-arm32: no sources in %SRC% & exit /b 1
+goto arch_set
+:arch_arm64
+set VCARCH=x64_arm64
+set TARGET=aarch64-pc-windows-msvc
+set MACHINE=arm64
+set "ARCHDEFS=-march=armv8-a"
+set "CROSS=%PATCHES%\arm64-clang-cl.ini"
+set "OUT=%WORK%\out-arm64"
+set "INSTALL=%ROOT%\drivers\mesa-arm64"
+set "KMT=%WORK%\build\fdkmt-arm64"
+set "BUILD=%WORK%\build\mesa-arm64"
+:arch_set
+if /i "%~1"=="install" set "OUT=%INSTALL%"
+
+set "MESA=%WORK%\third_party\mesa"
+if not exist "%CROSS%" echo build-mesa-arm32: no sources in %SRC% (%CROSS%) & exit /b 1
 if not exist "%MEGLER_VS2017%\VC\Auxiliary\Build\vcvarsall.bat" echo build-mesa-arm32: no Visual Studio 2017 in %MEGLER_VS2017% [MEGLER_VS2017] & exit /b 1
 if not exist "%MEGLER_KMT_INC%\d3dkmthk.h" echo build-mesa-arm32: no d3dkmthk.h in %MEGLER_KMT_INC% [MEGLER_KMT_INC] & exit /b 1
 if not exist "%WORK%\dl" mkdir "%WORK%\dl" || exit /b 1
@@ -120,7 +153,7 @@ if not exist "%MEGLER_LLVM%\clang-cl.exe" echo build-mesa-arm32: no clang-cl.exe
 
 rem Mesa, and the patches as their author committed them: the committer is the author, at the author's time, but for
 rem the 24th patch, which its author committed again 20 seconds after (its commit's date in e963b78b, the project's
-rem commit of 2026-11-21); the 25th to the 35th follow it, as LV committed them. Then Megler's own patches
+rem commit of 2026-11-21); the 25th to the 63rd follow it, as LV committed them. Then Megler's own patches
 rem (megler-*.patch), each committed at its author's time by the same committer, so that the commit the DLLs' version
 rem string names is the same on every build.
 if exist "%MESA%\.git" goto have_mesa
@@ -154,21 +187,21 @@ if not "%TREE%"=="%MEGLER_TREE%" echo build-mesa-arm32: Mesa's tree is %TREE% wi
 for /f %%h in ('git -C "%MESA%" rev-parse HEAD') do set "HEAD=%%h"
 echo === Mesa at %HEAD%: the project's %MESA_HEAD% and Megler's patches
 
-rem VS 2017's ARM tools (MSVC 14.16) and SDK 10.0.16299: INCLUDE and LIB for clang-cl and lld-link.
-call "%MEGLER_VS2017%\VC\Auxiliary\Build\vcvarsall.bat" x64_arm 10.0.16299.0 -vcvars_ver=14.16 >nul || exit /b 1
+rem VS 2017's ARM or ARM64 tools (MSVC 14.16) and SDK 10.0.16299: INCLUDE and LIB for clang-cl and lld-link.
+call "%MEGLER_VS2017%\VC\Auxiliary\Build\vcvarsall.bat" %VCARCH% 10.0.16299.0 -vcvars_ver=14.16 >nul || exit /b 1
 set "PATH=%MEGLER_MESON%;%MEGLER_LLVM%;%MEGLER_FLEXBISON%;%PATH%"
 if not exist "%MEGLER_MESON%\meson.exe" echo build-mesa-arm32: no meson.exe in %MEGLER_MESON% [MEGLER_MESON] & exit /b 1
 
 echo === The D3DKMT core: %KMT%\fd_kmt.lib
 for %%h in (d3dkmthk.h d3dkmdt.h d3dukmdt.h) do copy /y "%MEGLER_KMT_INC%\%%h" "%KMT%\inc\" >nul || exit /b 1
-set CFLAGS=--target=arm-pc-windows-msvc /nologo /O2 /MT /W3 -D_ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS
+set CFLAGS=--target=%TARGET% /nologo /O2 /MT /W3 %ARCHDEFS% -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS
 for %%f in (fd_kmt gpu_table kmd_qcom) do clang-cl %CFLAGS% /I"%KMT%\inc" /I"%SRC%\src\fdkmt" /I"%MESA%\src\freedreno\drm\d3dkmt" /c "%SRC%\src\fdkmt\%%f.c" /Fo"%KMT%\%%f.obj" || exit /b 1
-llvm-lib /nologo /machine:arm /out:"%KMT%\fd_kmt.lib" "%KMT%\fd_kmt.obj" "%KMT%\gpu_table.obj" "%KMT%\kmd_qcom.obj" || exit /b 1
+llvm-lib /nologo /machine:%MACHINE% /out:"%KMT%\fd_kmt.lib" "%KMT%\fd_kmt.obj" "%KMT%\gpu_table.obj" "%KMT%\kmd_qcom.obj" || exit /b 1
 
 echo === Mesa: %BUILD%
 set "FDKMT_LIB=%KMT:\=/%/fd_kmt.lib"
 if exist "%BUILD%\build.ninja" goto configured
-"%MEGLER_MESON%\meson.exe" setup "%BUILD%" "%MESA%" --cross-file "%PATCHES%\arm32-clang-cl.ini" --buildtype=debugoptimized -Db_vscrt=mt --wrap-mode=nofallback -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dfreedreno-d3dkmt-stub=false "-Dfreedreno-d3dkmt-lib=%FDKMT_LIB%" || exit /b 1
+"%MEGLER_MESON%\meson.exe" setup "%BUILD%" "%MESA%" --cross-file "%CROSS%" --buildtype=debugoptimized -Db_ndebug=true -Db_vscrt=mt --wrap-mode=nofallback -Dplatforms=windows -Dwgl-corewindow=true -Dgallium-drivers=freedreno -Dvulkan-drivers= -Dfreedreno-kmds=d3dkmt -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dshared-glapi=enabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuild-tests=false -Dfreedreno-d3dkmt-stub=false "-Dfreedreno-d3dkmt-lib=%FDKMT_LIB%" || exit /b 1
 :configured
 rem (ninja does not follow fd_kmt.lib, a link argument: the driver is linked again each time.)
 del /q "%BUILD%\src\gallium\targets\wgl\libgallium_wgl.dll" 2>nul

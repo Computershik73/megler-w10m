@@ -82,6 +82,7 @@ struct t_unity_state {
     int found_path, loaded, fb_onload_calls, fb_env, fb_vm_same, loaded_again, fb_calls_after, by_name, fb_calls_by_name;
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
     int current_activity;              /* UnityPlayer.currentActivity: the Context initJni was given (1), null (0), another (-1) */
+    int wm_display;                    /* the activity's getWindowManager().getDefaultDisplay(): a display that says its rate (1), null (0) */
 };
 struct t_unity_state t_unity_state;
 
@@ -151,6 +152,22 @@ static void firebase_steps(JNIEnv *env)
         void *fid = JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, player, "currentActivity", "Landroid/app/Activity;");
         jobject current = fid ? JNI(env, 145, jobject (*)(JNIEnv *, jobject, void *))(env, player, fid) : 0;           /* GetStaticObjectField */
         s->current_activity = !current ? 0 : JNI(env, 24, unsigned char (*)(JNIEnv *, jobject, jobject))(env, current, g_context) ? 1 : -1;
+    }
+    /*
+     * Unity 6's frame pacing: the activity's window manager and its default display, for the refresh rate. getWindowManager()
+     * was answered as getSystemService with a name it has not, a service of no kind, whose getDefaultDisplay() was null.
+     */
+    {
+        jobject act_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/app/Activity");
+        jobject wm_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/view/WindowManager");
+        jobject disp_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/view/Display");
+        void *get_wm = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, act_cls, "getWindowManager", "()Landroid/view/WindowManager;");
+        void *get_disp = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, wm_cls, "getDefaultDisplay", "()Landroid/view/Display;");
+        void *get_rate = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, disp_cls, "getRefreshRate", "()F");
+        jobject wm = g_context ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, g_context, get_wm, 0) : 0;
+        jobject disp = wm ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, wm, get_disp, 0) : 0;
+        float rate = disp ? JNI(env, 57, float (*)(JNIEnv *, jobject, void *, const jvalue *))(env, disp, get_rate, 0) : 0;   /* CallFloatMethodA */
+        s->wm_display = !wm ? -1 : !disp ? 0 : rate > 0 ? 1 : -2;
     }
     a[0].j = 0;
     a[0].l = string(env, "t_unity_fb");

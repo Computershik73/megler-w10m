@@ -101,7 +101,8 @@
 # The output: app/Megler/AppPackages/Megler_<version>_<ARCH>.appx (_RT_ARM
 # with --rt), the certificate to trust (Megler.cer) beside it, the staged
 # folder under build/appx-<arch>/stage (build/appx-arm for --rt too: the
-# same objects), and the linker map kept as build/maps/Megler_<version>.map.
+# same objects), and the linker map kept as build/maps/Megler_<version>_<ARCH>.map
+# (one for each package of a version, named as the package is).
 #
 # Why a script and not MSBuild (podium-w10m's and gecko-w10m's tools/build-appx.sh
 # learned it first): MSBuild's appx signing fails here with APPX0107, so the
@@ -432,6 +433,12 @@ if [ "$(cat "$AUTO_CONFIG/AutoConfig.h" 2>/dev/null)" != "$AUTO_HEADER" ]; then
   echo "$AUTO_HEADER" > "$AUTO_CONFIG/AutoConfig.h"
   rm -f "$OBJ/shell/AutoRun.obj"
 fi
+# The compatibility reports' public key and the bot's token, in a header of this build's own (tools/report-config.py, read
+# by shell/ReportConfig.cpp; docs/REPORTS.md): MEGLER_REPORT_KEY=test|project, MEGLER_REPORT_TOKEN or build/report-token.txt.
+# Never in the repository; a change recompiles the one file that reads it.
+REPORT_BEFORE="$(cat "$AUTO_CONFIG/ReportBuild.h" 2> /dev/null || true)"
+python "$(w "$ROOT/tools/report-config.py")" "$(w "$AUTO_CONFIG/ReportBuild.h")" || exit 1
+[ "$(cat "$AUTO_CONFIG/ReportBuild.h")" != "$REPORT_BEFORE" ] && rm -f "$OBJ/shell/ReportConfig.obj"
 SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" "/I$(w "$AUTO_CONFIG")"
              "/Fp$(w "$OBJ/shell/pch.pch")")
 # (Desktop: the shell loads the core's ELF before it calls it, shell/Platform.cpp. Xbox: it installs through the console's
@@ -627,12 +634,20 @@ if [ "$RT" = 1 ]; then
     { echo "--rt: the manifest made is not well-formed XML" >&2; exit 1; }
 fi
 echo "=== stage: version $VERSION ($PKGARCH$([ "$RT" = 1 ] && echo ", Windows.Desktop from 10.0.15035.0")) ==="
-# The map of this very build, to put names to addresses in a phone's log, and
-# what it was built as.
+# The package's name for its processor and Windows (docs/RELEASES.md): _ARM, _ARM64, _x64, _x86, _RT_ARM, _Xbox_x64.
+case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
+# (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
+[ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
+# (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
+[ "$RT" = 1 ] && ARCHNAME=RT_ARM
+# The map of this very build, to put names to addresses in a log, and what it was built as: one for each package of a
+# version, named as the package is (Megler_<version>_<ARCH>.map), for the compatibility reports' worker checks a
+# crash's offsets against the map of the package that sent the report (megler-reports/inbox's tools/make-map-index.py;
+# docs/REPORTS.md). (One Megler_<version>.map for them all kept the last processor's alone.)
 mkdir -p "$ROOT/build/maps"
-cp "$BUILD/link/Megler.map" "$ROOT/build/maps/Megler_$VERSION.map"
-echo "arch=$PKGARCH xbox=$XBOX auto=${AUTO_MODES:-none} java=$JAVA libcore=$LIBCORE$([ "$RT" = 1 ] && echo " rt=1")" > "$ROOT/build/maps/Megler_$VERSION.txt"
-echo "    map: build/maps/Megler_$VERSION.map"
+cp "$BUILD/link/Megler.map" "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.map"
+echo "arch=$PKGARCH xbox=$XBOX auto=${AUTO_MODES:-none} java=$JAVA libcore=$LIBCORE$([ "$RT" = 1 ] && echo " rt=1")" > "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.txt"
+echo "    map: build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 
 cp "$BUILD/link/Megler.exe" "$STAGE/"
 if [ "$DESKTOP" = 1 ]; then
@@ -678,6 +693,8 @@ if ls "$GUEST"/*.so > /dev/null 2>&1; then
   cp "$GUEST"/*.so "$STAGE/selftest/"
   # The runtime's libt_same.so and libt_ruser.so, in a folder of their own as on the PC (test_guest_kinds in core/tests/mg_tests.c).
   if [ -d "$GUEST/runtime" ]; then mkdir -p "$STAGE/selftest/runtime" && cp "$GUEST"/runtime/*.so "$STAGE/selftest/runtime/"; fi
+  # The system's libc.so, which the tests load as an Android root's (test_system_libc), in system/ as on the PC.
+  if ls "$GUEST"/system/*.so > /dev/null 2>&1; then mkdir -p "$STAGE/selftest/system" && cp "$GUEST"/system/*.so "$STAGE/selftest/system/"; fi
   # Every library tools/build-guest.sh made is where the Self-test looks for it: one left out fails on the phone alone.
   MISSING=""
   for f in $(cd "$GUEST" && find . -name '*.so' | sed 's|^\./||'); do [ -f "$STAGE/selftest/$f" ] || MISSING="$MISSING $f"; done
@@ -953,9 +970,11 @@ fi
 # libGLESv2.dll are staged as libEGL_mesa.dll and libGLESv2_mesa.dll: ANGLE's have their names at the package's root, and a
 # module loaded by a name stands for every DLL of that name in the process (ANGLE's libEGL.dll imports libGLESv2.dll); the two
 # import libgallium_wgl.dll, which Windows finds beside them. Not in Windows RT's package (--rt), the desktop's or the Xbox's:
-# freedreno drives a phone's Adreno through Windows 10 Mobile's kernel-mode graphics driver.
+# freedreno drives a phone's Adreno through Windows 10 Mobile's kernel-mode graphics driver. In the ARM64 package, which
+# Windows 10 Mobile's arm64 builds (the Lumia 950 and 950 XL) share with ARM64 PCs, Mesa's ARM64 build (drivers/mesa-arm64,
+# tools/build-mesa-arm32.cmd arm64): the shell offers it on a phone alone (shell/AppPackage.cpp, mesaChoosable).
 stage_mesa() {
-  local mesa="${MEGLER_MESA:-$ROOT/drivers/mesa-arm32}" src dll need missing="" staged
+  local mesa="${MEGLER_MESA:-$ROOT/drivers/mesa-$([ "$ARCH" = arm64 ] && echo arm64 || echo arm32)}" src dll need missing="" staged
   local -A from=([libEGL.dll]="src/egl" [libGLESv2.dll]="src/mesa/glapi/es2api" [libgallium_wgl.dll]="src/gallium/targets/wgl")
   local -A as=([libEGL.dll]="libEGL_mesa.dll" [libGLESv2.dll]="libGLESv2_mesa.dll" [libgallium_wgl.dll]="libgallium_wgl.dll")
   for dll in libEGL.dll libGLESv2.dll libgallium_wgl.dll; do
@@ -986,7 +1005,7 @@ stage_mesa() {
 # (Nothing of a stage of before: each build stages them anew, or not at all.)
 rm -f "$STAGE"/libEGL_mesa.dll "$STAGE"/libGLESv2_mesa.dll "$STAGE"/libgallium_wgl.dll "$STAGE"/gles-default.txt
 rm -rf "$STAGE/mesa-licenses"
-if [ "$ARCH" = arm ] && [ "$RT" = 0 ]; then
+if { [ "$ARCH" = arm ] && [ "$RT" = 0 ]; } || [ "$ARCH" = arm64 ]; then
   case "${MEGLER_GLES:-}" in
     ""|mesa)
       echo "=== Mesa (beside ANGLE; each app chooses: Settings, Graphics) ==="
@@ -1059,7 +1078,9 @@ fi
 if [ "$ARCH" = arm64 ]; then
   echo "=== unwind data for Windows 10 Mobile's ARM64 (tools/arm64-unwind-1703.py) ==="
   UNWIND_FILES=()
-  for f in Megler.exe libEGL.dll libGLESv2.dll; do [ -f "$STAGE/$f" ] && UNWIND_FILES+=("$(w "$STAGE/$f")"); done
+  for f in Megler.exe libEGL.dll libGLESv2.dll libEGL_mesa.dll libGLESv2_mesa.dll libgallium_wgl.dll; do
+    [ -f "$STAGE/$f" ] && UNWIND_FILES+=("$(w "$STAGE/$f")")
+  done
   UNWIND_SAID="$(python "$(w "$ROOT/tools/arm64-unwind-1703.py")" "${UNWIND_FILES[@]}")" ||
     { echo "the unwind data or a system register read could not be rewritten: the package would end on a Windows 10 Mobile ARM64 phone" >&2; exit 1; }
   printf '%s\n' "$UNWIND_SAID" | sed 's|^.*[\\/]||; s|^|    |'
@@ -1101,11 +1122,7 @@ echo "    appx-template: resources.pri for app packages, the name's tails $PRI_T
 echo "    staged $(find "$STAGE" -type f | wc -l) files, $(du -sk "$STAGE" | cut -f1) KB"
 
 if [ "$PACK" = 1 ]; then
-  case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
-  # (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
-  [ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
-  # (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
-  [ "$RT" = 1 ] && ARCHNAME=RT_ARM
+  # (ARCHNAME: the stage's, above.)
   PKG="$OUT/Megler_${VERSION}_${ARCHNAME}.appx"
   echo "=== pack ==="
   rm -f "$PKG"

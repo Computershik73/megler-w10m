@@ -335,7 +335,10 @@ const SingleApp& single() {
 }
 
 bool mesaChoosable() {
-    static const bool choosable = isSingleApp() ? !single().gles.empty() : graphics::hasMesaFiles(platform::installDirectory());
+    // (A phone's alone: the ARM64 package, which Windows 10 Mobile's arm64 builds and ARM64 PCs share, carries Mesa for the
+    // Lumia 950 and 950 XL, and Mesa's D3DKMT core knows no PC's Snapdragon: an app set to it there would get ANGLE.)
+    static const bool choosable = isSingleApp() ? !single().gles.empty()
+                                                : graphics::hasMesaFiles(platform::installDirectory()) && platform::isMobile();
     return choosable;
 }
 
@@ -447,6 +450,30 @@ std::string androidRootName() {
 #endif
 }
 
+/// The newest folder under `apks` (apks\<identity>) that holds a whole copy of an APK (app.apk, and each of `splits` in
+/// app.apk.splits); empty: none.
+std::wstring keptCopy(const std::wstring& apks, const std::vector<std::wstring>& splits) {
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileExW((apks + L"\\*").c_str(), FindExInfoBasic, &found, FindExSearchLimitToDirectories, nullptr, 0);
+    if (find == INVALID_HANDLE_VALUE) return std::wstring();
+    std::wstring best;
+    FILETIME bestTime = {};
+    do {
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || found.cFileName[0] == L'.') continue;
+        const std::wstring name = found.cFileName;
+        if (name.size() > 5 && name.compare(name.size() - 5, 5, L".part") == 0) continue;
+        const std::wstring dir = apks + L"\\" + name;
+        bool whole = files::exists(dir + L"\\app.apk");
+        for (size_t i = 0; whole && i < splits.size(); i++) whole = files::exists(dir + L"\\app.apk.splits\\" + splits[i]);
+        if (whole && (best.empty() || CompareFileTime(&found.ftLastWriteTime, &bestTime) > 0)) {
+            best = dir;
+            bestTime = found.ftLastWriteTime;
+        }
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    return best;
+}
+
 /// The folder of the shared folder `entry`'s files are kept in for its package (make), in `folder`: the entry's own when it is
 /// there already (an app whose package was made before: nothing is copied), else a new one, apks\<identity>\<token>, its APK
 /// and splits copied into it (`picked`: read where it was picked), byte for byte (files::mend), and put in place whole; then
@@ -458,6 +485,11 @@ std::string keepInShared(const ApkEntry& entry, const std::string& identity, con
     if (entry.path.size() > apks.size() + 1 && _wcsnicmp(entry.path.c_str(), (apks + L"\\").c_str(), apks.size() + 1) == 0 &&
         files::exists(entry.path)) {
         folder = entry.path.substr(0, entry.path.find_last_of(L'\\'));
+    } else if (!picked && !files::exists(entry.path) && !(folder = keptCopy(apks, splits)).empty()) {
+        // The library's APK has gone (deleted to make room on the phone), but the copy its package was made from is still in
+        // the shared folder: the package is made again from that one.
+        shellLog::write("app package: " + identity + "'s APK is gone from the library (" + narrow(entry.path) +
+                        "): its copy in the shared folder is used (" + narrow(folder) + ")");
     } else {
         progress("Copying the APK to the shared folder…");
         FILETIME time;
@@ -515,6 +547,13 @@ std::string keepInShared(const ApkEntry& entry, const std::string& identity, con
 }
 
 }  // namespace
+
+bool hasKeptCopy(const std::string& androidPackage) {
+    if (androidPackage.empty() || sharedFolder().empty()) return false;
+    char identity[64] = {};
+    megler_appx_app_identity(androidPackage.c_str(), identity, sizeof(identity));
+    return !keptCopy(sharedFolder() + L"\\apks\\" + widen(identity), {}).empty();
+}
 
 Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& progress, const PickedFile* picked,
           const std::string& installedVersion) {

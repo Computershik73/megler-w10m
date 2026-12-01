@@ -25,6 +25,15 @@ Back. No real app has been tried.
 | The same library built in ARM mode | **passes on the phone** |
 | PLT entries rewritten; the rescue of an entry entered in Thumb state | **passes on the phone** |
 | A library that checks its own code (ByteDance's `libmetasec_ov.so` in TikTok Lite) left as the file has it: no PLT rewritten, its `svc`s and thread-pointer reads stopped at the processor's hardware breakpoints, every guest thread given them (docs/ARCHITECTURE.md, "Libraries left as the file has them") | **works on the phone** (HP Elite x3, 0.1.0.606 to 0.1.0.609): TikTok Lite starts and plays its feed, video after video, with unbroken sound |
+| A library whose init function unpacks its code in place (a packer's stub in an executable segment of its own past its data, its DT_INIT: Ark ReCode's `libil2cpp.so` and `libAppGuard.so`): the packed code not walked as it loads but once unpacked and made executable again; its mprotect over the text's view and the image's own memory past it given at once on Windows; what it changed looked up among its symbols only for the log's lines (docs/ARCHITECTURE.md, "A library that unpacks its code in place") | **passes under qemu** (`test_unpack_in_place`, `test_packed_by_init`; Ark ReCode's 64680 KB unpacked in 0.12 s, Unity starting after it) and **on PC** (the host's view and private memory in one call). **Not tried on a phone**: there the unpacking took 96 s and then minutes (0.1.0.844) |
+| The JNIEnv and JavaVM functions as code an app may hook, as ART's in libart.so: a stub for each slot in memory of the app's (listed as libart.so's code), which `mprotect` makes writable, in front of the core's function; the flag `jni-direct` keeps the core's own (docs/ARCHITECTURE.md, "JNI functions an app may hook") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_jni_hook`: GetVersion hooked as a hook installer does, its original called through the trampoline; a call 1.2 ns through the stub, 1.6 ns direct on desktop x64). Ark ReCode's AppGuard hooks `FatalError` so under qemu. **Not tried on a phone** |
+| bionic's own `___close` and `__openat` in libc.so's `.symtab`, where Android 9's has them (`___close` local; `__openat` exported on the 32-bit ABIs, local on the 64-bit ones), hookable: 32 bytes of `nop`s before the jump to the core's `close` and `openat`, and a page of libc.so asked writable and executable is so at once where the host allows it (docs/ARCHITECTURE.md, "The system's libc.so") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_libc_internal_hooks`: both found in the file's SYMTAB as AppGuard finds them, hooked at libc's base in maps plus their values, called through the hooks and their originals, put back; `dlsym` finds no `___close`). Ark ReCode's AppGuard hooks both so under qemu. **Not tried on a phone** |
+| An app's opens and closes through libc.so's `__openat` and `___close`, by bionic 9's call graph: libc.so's `open`, `open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and `close` bionic's code in C (`tools/libc-calls.c`), and the core's `fopen`, `freopen`, `fclose`, `tmpfile`, `mkstemp`, `gzopen` and `gzclose` through them; the core's own files not (docs/ARCHITECTURE.md, "The system's libc.so") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_libc_hooks_see_opens`: each reaches the hook on `__openat` once with what bionic passes, `close` and `fclose` the hook on `___close`, the originals working; an open and a close of `/dev/null` 4.48 µs through libc.so against 4.37 µs to the core's own under qemu on 32-bit ARM, 4.72 against 4.58 µs on ARM64, 230 against 231 ns on desktop x64). Ark ReCode's AppGuard sees the app's opens so under qemu. **Not tried on a phone** |
+| `DexFile.mCookie` as ART 9 makes it: `[0]` no oat file, `[1..n]` an `art::DexFile` of each DEX file in Android 9's layout, of its own bytes (`begin_` the runtime's view, or a whole view where that leaves the code out; `size_`, `location_`, `location_checksum_` the CRC-32, `header_` and the id tables), made when an app's code first reads the cookie (docs/ARCHITECTURE.md, "ART's own objects an app reads") | **passes under qemu** (arm: the natives app's step `art-dexfile`, native code and reflection). Ark ReCode's AppGuard reads its APK's DEX file through it under qemu. **Not tried on a phone** |
+| `/system/bin/linker` (`linker64`) a file and a line of maps, its own functions (`do_dlopen`, `dlsym_impl`, the failure guard, `__openat`, `read`, `__mmap2`) in its `.symtab`, hookable, going on to the core's; its `__loader_*` exports through them (docs/ARCHITECTURE.md, "The system's linker") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_linker_real`: found as AppGuard finds it, `do_dlopen` hooked, `__loader_dlopen` through the hook). libdl's `dlopen` and `System.loadLibrary` do not go through it yet. **Not tried on a phone** |
+| `/proc/self/task` (a folder per thread of the process, with `comm`, `stat`, `status`) and `/proc/self/fd` (a link per open descriptor) | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_proc_tasks`). **Not tried on a phone** |
+| `process_vm_readv` and `process_vm_writev` by number (376 and 377 on 32-bit ARM; 310/311 on x86_64, 270/271 on ARM64, 347/348 on x86), of the process's own memory: a piece that cannot be read ends the copy, EFAULT where nothing was copied, a library's text filled first; another process ESRCH | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_ffcalls`: two pieces into one by number, ESRCH for another process). Ark ReCode's AppGuard reads libart.so's symbol names so under qemu. **Not tried on a phone** |
+| `/system/lib/libart.so` (`lib64`) a real library, mapped from its file where maps says: the JNIEnv's and JavaVM's stubs and their tables in its RELRO (every JNIEnv pointed at them once it is loaded), `art::DexFileLoader::OpenCommon` and `art::ArtDexFileLoader::Open` under Android 9's names as hookable entries with ART's C++ signatures, `art::Runtime::instance_` and `Runtime::IsVerificationEnabled` (`verify_` at 0x2f8, `kNone`); the DEX files an app opens while it runs (in memory, a `.dex` file by its path) opened through OpenCommon, and the bytes of the `art::DexFile` it hands back loaded (docs/ARCHITECTURE.md, "The system's libart.so") | **passes under qemu** (arm, arm64) **and on desktop x64** (`t_art.cpp` in `test_system_libc`: the four entry points found as AppGuard finds them, IsVerificationEnabled's offset and answer, OpenCommon hooked inline and reached by `ArtDexFileLoader::Open` from guest code, an enciphered DEX header deciphered by the hook and what it opened handed back; `t_jni_hook` on libart.so's stubs); on arm with libcore (`test_dex_opens_hooked`): a DEX file handed to `InMemoryDexClassLoader` enciphered, deciphered by the hook, and its class loaded from what the hook handed back, a `.dex` file through a `DexClassLoader` seen by it too; an open 0.94 µs through libart.so against 0.76 µs the core's own. Ark ReCode's AppGuard finds what it asks of libart.so under qemu. **Not tried on a phone** |
 | A library of Go's: its runtime's ARM `svc 0` led out of its code to the core, the calls made on a stack of the thread's for them where the caller is on a goroutine's stack, never a trap whose handler runs below it (docs/ARCHITECTURE.md, "Direct system calls") | **passes under qemu** (`test_go_stack`: 1305 calls by number from a Go-like library, 501 of them on goroutines' stacks of 2 KB with no memory below, registers, flags and VFP registers kept, here and on four threads; MCO Advanced's `libgojni.so`, Go 1.27.2, started and called through its own gomobile binding, `status`, `storage_info`, `network`, `refresh` and `start` answered). The Self-test runs the same checks on a phone. **Not tried on a phone**: there, as traps, MCO Advanced ended as its runtime started (package 669) |
 | Real libraries: OpenSSL `libcrypto.so`/`libssl.so` (ARM mode), CPU-Z's `libcpuid.so` | **load under qemu**; SHA-256, AES and bignum results correct. Not tried on the phone |
 | A NativeActivity app through `megler_run`: manifest, JNI, assets, looper, EGL, frames, touch, focus, pause, Back, teardown | **passes on the phone**, with a stand-in for OpenGL ES |
@@ -41,13 +50,16 @@ Back. No real app has been tried.
 | NFC for a Java app's `android.nfc` (`run/mg_nfc.c`, `drivers/mg_java_nfc.c`, `megler.Nfc`, the overlay's `NfcAdapter`, `Tag`, `NdefMessage`, `NdefRecord`, `IsoDep`, `NfcA`, `Ndef`, `HostApduService`, `CardEmulation`; the shell's `megler_nfc_host` over Windows.Networking.Proximity and Windows.Devices.SmartCards, `player/NfcHost.cpp`; docs/NFC.md): the adapter and its features, tags in reader mode and by foreground dispatch, host card emulation's AID groups, routing, default and preferred service | **passes under qemu** with a stand-in for the shell (`core/tests/mg_nfc_standin.c`, the test app `nfc`); the shell's host found the HP Elite x3's NFC reader and card emulator (0.1.0.764); packages declare `proximity` for `NFC`; no tag or terminal has been held to the phone yet (docs/NFC.md, "What is done") |
 | Android's runtime permissions (`megler.Permissions`: normal ones with the install, dangerous ones asked when the app requests them, by Windows for the camera, the microphone and the location and by Megler's own question for the storage, the media, the messages, the phone and the calls, kept for each app; docs/JAVA.md, "Permissions"), and an app's own package declaring only the capabilities its permissions need (docs/PER-APP-PACKAGES.md, "What a package declares") | **passes under qemu** (the data app's step `permissions` and the answers after it, two runs on one data folder, with a stand-in for the shell's answers; the report's permissions; the manifest made with the capabilities, `test_appx_manifest`). The shell's side (`player/PermissionHost.cpp`: Windows' consent read and asked, Megler's dialog, App Settings' Permissions) is built, **not tried on a phone** |
 | The shared storage: one `/sdcard` for every app, the app's own `Android/data` and `obb` in it, and links to folders of the phone's own through handles the shell hands over | **passes under qemu and on PC** with a stand-in for the shell (`core/tests/mg_storage_tests.c`, 451 checks), and on PC with the shell's own host over Windows.Storage (`player/StorageHost.cpp`, the same checks; a test program is no app container). **On the phone** (HP Elite x3, 0.1.0.126, `tools/build-appx.sh arm --auto storage`): Music, Pictures, Movies and DCIM are found and answer, and the check's 102 steps pass -- 24 in each link, in a folder of its own: files made, written, read back, appended to, emptied, renamed, moved, removed, folders likewise, and a file moved from one link to another. One thing the PC did not show: an open straight after a close is at times refused with a sharing violation, something of Windows' own having the new file for a moment (2 steps of 102, different ones each run); the host asks again for up to a second. A folder is not moved into another folder by renaming (the app is told EXDEV, and copies). **Not tried**: the Settings section (the list, Add a Folder with the folder picker, the folders Windows remembers across starts), Documents, Downloads, a memory card |
+| The real Android owner and writability of each path, reported and enforced the same way for every app (`fs_owner_of`, `fs_write_denied` in `bionic/mg_libc_io.c`; docs/ARCHITECTURE.md, "The Android filesystem's owners and permissions"): the read-only system image `root:root` and a write there `EROFS`; the installed package under `/data/app` `system:system`, world-readable and read-only to the app (an app cannot write its own `base.apk`: `EACCES`); the app's own data under `/data/data` the app's uid and writable; `/sdcard` the app with the `sdcard_rw` group. `stat`/`fstat`/`lstat`/`access`/`faccessat` report it and `open`/`creat`/`unlink`/`rename`/`mkdir`/`chmod`/`utimensat` enforce it, with the AOSP-documented ids and modes (`android_filesystem_config.h`, init's read-only partitions, installd/PackageManagerService) | **passes under qemu and on PC** (`test_fs_ownership`, `mg_tests.c`): the system image, the installed APK, the app's own data file and `/sdcard` each checked for owner and mode against the AOSP value, reads of the world-readable system image and APK allowed, and `access(W_OK)`, an open for writing, a create, an unlink and a `mkdir` refused on `/system` (`EROFS`) and the APK (`EACCES`) while the app's own data accepts them all. **Not tried on a phone**: that ordinary apps still read and write their own data, that install still works, and that nothing legitimately writing its own files broke |
 | The phone's photos, videos and sounds through MediaStore: Android's media provider (`megler.MediaProvider`, `content://media`) over the shared storage and the phone's own folders linked into it -- an index of the app's own in SQLite, the app's SQL run against it (selections, sort orders, LIMIT and OFFSET, GROUP BY, Bundle arguments), sizes, turns, times taken and lengths read from the files' headers, folders listed with each entry's size and time in one call (`mg_path_list_stat`), Android 14's permissions, saving (insert, IS_PENDING, unique names, `insertImage`, `MediaScannerConnection`), thumbnails upright in the app's cache, change notifications (docs/JAVA.md, "The media provider: MediaStore") | **passes under qemu** (the data app's nine `media-*` steps, two runs: without the storage permission, then with it; the listing's checks in `mg_storage_tests.c` on every host, through the stand-in and on PC through the shell's own storage host). **Not tried on a phone**: Avito's photo picker, Telegram X's attach panel, WhatsApp's gallery, a save to the gallery; how long the first scan of a phone's Camera Roll takes (the log's "media: the shared storage indexed" line). Thumbnails of videos and of big photos in the phone's folders are Windows' own pictures (the shell's `megler_storage_host.thumbnail`: `GetThumbnailAsync`, asked for without waiting): **passes on PC** through the shell's own storage host (a PNG and a second of video, `--storage-windows`) and **under qemu** through a stand-in; **not tried on a phone** (the log's "media: thumbnails from Windows' own pictures" line). A file's times are set (`setLastModified`, utimensat and its kind), on every host and through the links |
 | libc's POSIX regular expressions (`regcomp`, `regexec`, `regerror`, `regfree`: basic and extended, the leftmost longest, back references, GNU's word escapes), zlib's gzip files on the guest's files (`gzopen`, `gzdopen`, `gzread`, `gzgets`, `gzwrite`, `gzputs`, `gzrewind`, `gzclose` and the rest), `j0` and `j1`, `eventfd_read` and `eventfd_write`, `fchmodat`: what Zalo's libraries import that was not there | **passes under qemu and on PC** (`test_libc_gaps`, 44 checks) |
 | inotify: watches on the app's files and directories, and the events of what its own calls do to them -- made, opened, read, written, closed after writing or not, moved, removed -- read, polled and counted as Linux's (docs/ARCHITECTURE.md, "Watches"); Firebase Cloud Messaging's C++ library waits in one, and Jetpack Joyride ended in `abort()` at every start where it was `ENOSYS` (0.1.0.681) | **passes under qemu and on PC** (`mg_tests`' inotify: a thread waiting in `read` while another writes the file and closes it, as Firebase's does, and each kind of event). **Not tried on a phone** |
+| Named pipes: `mkfifo`, `mknod(S_IFIFO)` and their `*at` forms make a node that stays (a file that says it is one), a FIFO of no size to `stat` and `readdir`; its ends are one pipe of the process's, opened as Linux's `fifo_open` opens them, read, written, polled and in epoll as a pipe (docs/ARCHITECTURE.md, "Named pipes (mkfifo)"). Realm makes one for each of its condition variables and its notifier, and every app on Realm (Friendly For Twitter, 0.1.0.825) ended at its first Realm on "Failed to create fifo" | **passes under qemu and on the PC's x64 build** (`mg_tests`' `t_fifo`, Realm's calls in its order and Linux's rules, 31 steps). Friendly For Twitter 4.7.0 under qemu makes its named pipes, opens its Realm (with its reader's view kept in step, `t_realm_view`) and shows its onboarding screen. **Not tried on a phone** |
 | The network: TCP and UDP sockets, servers included, blocking and not; the app's own AF_UNIX sockets; names (`getaddrinfo`, `getnameinfo`, `gethostbyname`); the interfaces; poll, select and epoll over sockets with pipes, eventfds and files (docs/ARCHITECTURE.md, "The network") | **passes under qemu and on PC** over loopback (`core/tests/mg_net_tests.c`: 234 checks under qemu, 225 on the PC, which cannot run the test of signal 34 ending a blocked call), and from Java under qemu (the test app `data`: `InetAddress`, `HttpURLConnection` against a `ServerSocket` of the app's own, `DatagramSocket`, a `ServerSocket` closed under the thread in `accept`, a `java.nio` selector, `NetworkInterface`). The check a phone is to run (`megler_net_check`: a public name, `HEAD /generate_204` on its port 80, a server of its own on 127.0.0.1, UDP on 127.0.0.1) passes on both with the internet. **Passed on the HP Elite x3, 2026-10-16**: 16 native network checks, Java loopback TLS including rejection of an untrusted certificate, external HTTP/HTTPS, and HTTP/2 ALPN through the Android 10 public API. See [PHONE-NETWORK.md](PHONE-NETWORK.md) for the app failures and fixes. |
 | Android 14's HttpEngine for a Java app (`android.net.http`, Megler's own engine in `megler.http`: `UrlRequest` over libcore's HttpURLConnection, `BidirectionalStream` -- gRPC's Cronet transport -- over an HTTP/2 client of its own on conscrypt's TLS with ALPN; docs/JAVA.md, "Android's HTTP engine"), which the Google Play Store takes on Android 14 when a server flag of its says so, and whose stub's null left its gRPC and its requests failing | **passes under qemu** (the data app's steps `http-engine*`: the builder, requests through redirects, uploads, failures and cancels, URLConnections, against an HTTP/1.1 server of its own; two bidirectional streams on one connection with trailers, flow control both ways past the windows, cancels, a server's reset and RFC 7541's examples, against an HTTP/2 server of its own over TLS) and **on PC** (the requests; there is no TLS there). **Not tried on a phone**: a Play Store whose log says "Device is eligible for platform Cronet" (a user's Lumia 950, 0.1.0.681) |
 | OpenGL ES from an app's Java: the 832 natives of `GLES10` to `GLES32` (793 generated, 39 by hand), EGL14 and EGL10 over `megler.EGLNative`, a `GLSurfaceView`'s renderer on a GL thread of the layer's own, the window composed in the core of the views over the frames read back (docs/ARCHITECTURE.md, "OpenGL ES from an app's Java") | **passes under qemu and on PC** on a stand-in for OpenGL ES that draws (`core/tests/mg_gl_tests.c`: 86 checks on libcore, 67 on the built-in java.lang; the test app `gl`: 49 checks under qemu -- a renderer's calls in Android's order, sixty frames a second at most, `RENDERMODE_WHEN_DIRTY`, `queueEvent`, a fixed size, pause and resume, EGL14 on a pbuffer, EGL10 and GL10 on a `SurfaceView`, and the picture). AIDA64 and Device Info read the GPU's strings and show them under qemu. A swap of a 720 x 1182 surface costs 1.45 ms on the PC with the stand-in's read-back (a copy of memory); ANGLE's waits for the GPU and **has not been measured: nothing of it has run on a phone** (the log's `java: OpenGL frames` line will say it there) |
 | A `SurfaceView` drawn by an app's native code: `ANativeWindow_fromSurface` on its `Surface`, EGL window surfaces on that window from the app's own threads, composed under the views as those of EGL from Java are, and `ANativeWindow_lock`; a `SurfaceTexture`'s `Surface` likewise, its frames handed to the texture (docs/JAVA.md, "A SurfaceView drawn by native code") | **passes under qemu** (the test app `natives`, 31 checks, with the shell composing the window and with the core: the window's size and format, an EGL surface on it from a thread never attached to Java, its frames in the view's place the right way up, the surface resized by `setFixedSize` and by the geometry at the next swap, the window no longer valid and the swap refused after `surfaceDestroyed`, a new window when the surface comes back, a software buffer in RGB 565 scaled into its view; a `TextureView`'s texture drawn in software and with EGL). **Not tried on a phone**; Asphalt 9 is the app it was made for (its log: `java: ANativeWindow_fromSurface: a window of`, `egl: window surface ... on a view's window`, `java: OpenGL frames`) |
+| A `SurfaceView`'s window drawn on Mesa by a render thread that makes its surface current once and swaps on and on (DAVA's, World of Tanks Blitz's): from its second swap the frames go to the shell from three pbuffers in turn, each swap making the next one current through the layer's own `eglMakeCurrent`, and the app's window surface stays the thread's current one (`ndk/mg_egl.c`, `stood_for`; docs/JAVA.md, "A SurfaceView drawn by native code"). Up to 0.1.0.841 the third swap and every one after were refused, `egl: eglSwapBuffers of a window surface on a view's window that is not current on this thread: EGL_BAD_SURFACE`: the game's screen froze on Mesa while it went on loading, and never on ANGLE | **passes under qemu, on PC and on the desktop's x64** (`mg_gl_tests.c` test_dava_window: DAVA's sequence from guest code, `guest/t_eglswap.c`, and from the tests' own code in MSVC's build, on a SurfaceView's window shown by a shell that takes the frames; the stand-in's surfaces shared as Mesa's are and as ANGLE's, the window made smaller halfway: 12 of 12 swaps through, the surface current after, the frames in order; without the change, Mesa's way had 2 of 12 through, the third refused with 0x300d, one frame shown). **Not yet seen on the phone** |
 | Sound out of the phone (XAudio2) | **heard on the phone** with build 0.1.0.21, the Probe's tone and the demo's; XAudio2 played every frame it was given. With 0.1.0.19 nothing was heard and the log could not say why: the engine was built on the app's own thread then, and nothing was counted |
 | A Java app's sound with Megler minimised, and the phone's media controls (lock screen, volume flyout) for its media session (docs/JAVA.md, "Sound in the background") | **passes under qemu** as far as the core (the data app's media session: its state and metadata told, the media keys to its callback). **Not yet heard on the phone** in the background |
 | A media session's controllers in the app's own process: the session's token, a `MediaController` on it whose transport controls, commands and volume reach the session's callback and whose own callback hears the session's state, metadata, queue and events; `RemoteCallbackList` (docs/JAVA.md, "A media session's controllers") | **passes under qemu** (the data app: a session and two controllers, one from the token out of a parcel). **Not tried on a phone**: Deezer, whose play button goes this way, needs an account. Another app's session and `MediaBrowser` are not there |
@@ -61,12 +73,18 @@ Back. No real app has been tried.
 | Launchers: the apps of Megler's library listed to a Java app (`PackageManager`, `LauncherApps`, icons) and started by it, through their own packages or Megler; every activity of theirs, with its label, icon and filters (`megler_apk_describe_activities`), for a shortcut maker | **passes under qemu** (the data app: one other app listed with its label and icon, and started by its launch intent; Nova Launcher 8.9.4 starts to its welcome screen at the phone's size). **On the phone** Nova ended at its start with package 373 (docs/JAVA.md, "Real apps"); fixed under qemu, not yet tried there again |
 | The screen resized and turned (`megler_set_surface`, `megler_display_host`): a Java app's configuration change -- `onConfigurationChanged` for an activity whose `android:configChanges` takes it, a relaunch with its saved state (its views' too) and retained object for the others, none for a size that crosses no size its resources are made for -- its windows laid out at the new size, `Display.getRotation`, the activity's wish of orientation to the shell; a game's window made again at the new size; the player turning the phone as the app asks and resizing the surface with a PC's window (docs/JAVA.md, "The screen resized and turned") | **passes under qemu** (the test app `screen`, 63 checks: turned, narrowed within and across a size of its resources, an activity that takes the change, one relaunched as it comes back, the orientations asked for). **Not tried on a phone or a PC yet** |
 | ANGLE: its DLLs, a display, a context | **works on the phone**: Direct3D 11 at feature level 11_1, EGL 1.5, OpenGL ES 3.0; 16384-pixel textures, DXT, depth textures, NPOT; no ETC1, no ASTC |
+| ASTC textures, which every Android phone's OpenGL ES has and Direct3D and ANGLE have not: the app told GL_KHR_texture_compression_astc_ldr (`glGetString`, `glGetStringi`, the compressed formats' count and list), and its ASTC levels decoded on their way to ANGLE (`ndk/mg_astc.c`: the LDR profile, every footprint from 4x4 to 12x12, one to four partitions, two planes, void extents, sRGB) as DXT5, as BC1 where a 2D texture's first level is opaque throughout, as RGBA8 where its base level is not whole blocks of four, every block-compressed level decoded and packed a band of rows at a time, with no RGBA8 of the whole level (World of Tanks Blitz lost two of 1024x1024 on 0.1.0.844 as its addresses ran out; `mg_gltex_dec_packed`, `test_dec_packed`, `test_astc_banded`) (`ndk/mg_gltex.c`; flag `no-astc` tells and decodes nothing; flag `astc-decode` decodes it here even where the OpenGL has its own, Mesa's freedreno, to tell its own ASTC from the rest). World of Tanks Blitz from 11.20 publishes its downloadable content as ASTC packs alone: on a phone without ASTC its manifest (`s11.22.0.yaml`, one line, `astc: ...dvpm`) names no pack for it, and it said "Error reading the file. Error code: -1; HTTP status: 200" (a user's 0.1.0.825/826) | **passes under qemu and on PC** (`test_astc`: the unpacking of trits and quints, every range's unquantization, the specification's orders, blocks made by hand; `test_astc_uploads`: what the app is told, an upload as BC1, DXT5, sRGB DXT5 into storage, RGBA8, an OpenGL that has ASTC itself; `test_astc_textures`: through the functions a guest is given, on the stand-in for OpenGL ES, levels of seven footprints and kinds, a part of one, read back pixel for pixel), and World of Tanks Blitz 11.22.0's own textures (the 229 ASTC `.astc.pvr` in its APK: every footprint but 5x4, sRGB ones, about 630,000 blocks of every partition count, two planes, void extents) decode with no error block, to the pictures they are where looked at, a 1024x1024 level of 6x6 blocks in 23 ms on this PC; and the game itself under qemu on the stand-in (11.22.0.921, ETC1 named too: next row) finds its ASTC pack in the manifest, gets past its EULA, has its DLC manager ready with the server's footer, file table (54391 files) and meta saved in its packs folder, and comes to its new player's login screen. **Not tried on a phone**: the game itself, and how long its textures take to decode there |
+| ETC1, which every Android graphics processor names in OpenGL ES 1 and 2 and ANGLE over Direct3D 11 does not always (a Lumia 930's ANGLE at 9_3, the ANGLE of a user's 0.1.0.826 log): the app told GL_OES_compressed_ETC1_RGB8_texture where the host names none (`glGetString`, `glGetStringi`, GL_ETC1_RGB8_OES among the compressed formats), and its uploads given as ETC's are (ANGLE's lossy decoding, halved) or else decoded here, as BC1, as RGBA8 where there is no DXT or the level is not whole blocks (`ndk/mg_gltex.c`). DAVA's engine takes its family of graphics processor from OpenGL ES 1's list in its splash view (PVRTC, S3TC, ATC, ETC1 or ETC2, by substrings); with none of them, on the tests' stand-in, World of Tanks Blitz ended right after its EULA, on its DLC manager's settings line (`current_device_gpu`: a family it has no name for) | **passes under qemu** (`mg_tests.c` test_etc1; `mg_gl_tests.c` test_etc1_textures: contexts of version 1 and 2, the pixels read back); **not tried on a phone or a PC yet** |
+| OpenGL ES 3.2's functions under their own names in a context of 3.0 (ANGLE over Direct3D 11 makes none of 3.2): ANGLE has an entry point for each and refuses every call of it (GL_INVALID_OPERATION, "OpenGL ES 3.2 Required"), while the same function under its extension's name works; an app is given the extension's (`ndk/mg_egl.c`, `mg_egl_as_angle_has_it`: the base-vertex draws, KHR_debug's, the indexed blends and masks, copy image, the robustness reads, texture buffers, border-clamp parameters, and the rest that have one), not on Mesa, which takes both. World of Tanks Blitz's loader asks for 3.2's names alone and draws its landscape with glDrawElementsInstancedBaseVertex: on the HP Elite x3's ANGLE its patches were black, the background showing between them (0.1.0.836 to 840) | **passes on PC** (`mg_angle_windows.c` gl3_es32_names, this PC's ANGLE: the three base-vertex draws land through the core, ANGLE's own entry is refused); **not yet seen on the phone** |
 | OpenGL ES 1 at Direct3D feature level 9_x (a Lumia 650's Adreno 304, most Lumias): ANGLE's fixed-function pipeline as ESSL 1.00 shaders written for each state (`angle/0004-gles1-feature-level-9.patch`, in Megler's own ANGLE: `tools/build-angle.py`), the core trying one draw before it makes the app's version-1 contexts, and making them of version 2 where ANGLE does not draw them (`ndk/mg_egl.c`, `es1_drawn_here`) | **passes on PC** with that ANGLE at feature level 9_3 and at the PC's own, 12_1 (`core/tests/mg_angle_windows.c`, `tools/build-tests.sh win`: Google Maps' ways of drawing with GL10 and every texture environment, combiner, light, fog, clip plane, point and line, thirty pictures checked and the same at both levels); gecko-w10m's ANGLE as it is fails the first draw at 9_3 and crashes at the second there too; **runs on a Lumia 650** (0.1.0.684): Transit's map draws, land, sea and borders, its names grey boxes, which were `Paint.getTextPath`'s (the row below) |
+| What an app is told of the graphics processor: OpenGL ES's `GL_RENDERER` and `GL_VENDOR` as Android's driver names it -- "Adreno (TM) 530" by "Qualcomm" on the HP Elite x3, where ANGLE says "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 ...)" and Mesa "FD530" by "freedreno"; a Lumia 650's "Adreno (TM) 304", a Lumia 950 XL's 430, a Snapdragon X's "Adreno (TM) X1-85"; another vendor's adapter by Windows' name of it, by "Intel", "NVIDIA Corporation" or "AMD" -- to native code however it reaches `glGetString` and to Java's `GLES10`/`GLES20`; `EGL_VENDOR` "Android"; `GL_VERSION` and the shading language's version never changed; not to Chromium's code (the WebView's, Chrome's) nor the core's own drawing and logs; the flag `gpu-host-name` for the host's as before; `device-midrange-gpu` (the Adreno 506) is no more (`ndk/mg_gpuname.c`; docs/ARCHITECTURE.md, "What an app is told of the graphics processor") | **passes under qemu and on PC** (`test_gpu_names`: the names from ANGLE's, Mesa's and Windows' strings; `test_gpu_name_guest`: glGetString through a guest library's import, an app's told the Android name and ANGLE's versions, one named as the WebView's the host's strings; the GL tests' `test_gpu_name`: Java's GLES20, GLES10, the native function, EGL_VENDOR; on the PC's own ANGLE, an NVIDIA GeForce RTX 3090's, at its own feature level and at 9_3, an app told "NVIDIA GeForce RTX 3090" by "NVIDIA Corporation" and ANGLE's own GL_VERSION). **Not seen on a phone**: what World of Tanks Blitz, Asphalt 9 and Unity games choose when told "Adreno (TM) 530" |
 | Text as outlines: `Paint.getTextPath` gives the glyphs' outlines where `drawText` would draw them (the shell's `text_path`: DirectWrite's `GetGlyphRunOutline` in `player/GfxHost.cpp`; `megler.Gfx.txPath`), the path holding them alone at each call. Google Maps' legacy renderer draws every name of its map so, stroked for a halo and filled; up to 0.1.0.684 the framework added the run's box to the path instead, and the names were grey boxes | **passes under qemu** with the stand-in's glyphs (`mg_gfx_natives_tests.c`, the data app's `text-path`) and **on PC** with the shell's (`mg_gfx_scenes.c`: the outlines filled cover what the glyphs drawn cover, five ways, and a halo; `mg_angle_windows.c`: names drawn so shown by OpenGL ES 1 at 9_3, texel for pixel); **not yet seen on a phone** |
 | A window surface over the shell's texture, the copy to the swap chain, the picture on screen | **works on the phone**: the right way up, the right colours, 1280x720 scaled to a 2560x1440 screen, 59 frames a second paced by `Present(1)` |
 | Touch | **works on the phone**: five fingers at once, about a hundred events a second for each |
 | App shell (library, app page, player with swap chain and XAudio2 output, device checks, log) | **runs on the phone**: adding an app, its page, the player in landscape, the checks |
 | A screen saver against AMOLED burn-in (`ui/ScreenSaver.cpp`, `shell/ScreenSaver.h`): while Megler keeps the display on, one of its own screens with no input for 2 minutes (Settings, Screen Saver: off, 1, 2, 5, 10) goes black but for Megler's mark, moved edge to edge by the compositor and recoloured at each bounce; the phone's bars hidden; any touch, key or Back takes it away; never over an app's own window; the flag `ui-saver` | **passes on PC** (mg_shell_tests: the delay, the clock, the path) and **seen on the phone** (HP Elite x3, 0.1.0.770 to 774: shown by the flag and by itself over the Library and over Update All, pictures by `ui-shot`, dismissed by `ui-back`). Its log's processor time on 774: the UI thread 8.5% of a core with the saver moving, 1.9% with it still (flag `saver-still`), 7.4-8.4% for the Library without it -- the compositor's motion of a XAML element's visual still costs the UI thread some 6.5% |
+| Whether the device's TPM makes a key for the app and attests it, nobody asked (the Probe's `tpm:` and `tpm-winrt:` lines, `megler-probe.log`; `host/mg_tpm_probe.c`, `shell/TpmHello.cpp`): TPM Base Services' word on the TPM (version, interface, maker, firmware), the Platform Crypto Provider's endorsement keys (kind) and certificates (issuer and subject names, the chain here, nothing fetched), an attestation identity key made and its credential activated with an endorsement key, RSA 2048 and P-256 keys made, used and attested (`NCryptCreateClaim`), Windows' own AIK, every key deleted and looked for again; the system id's source (TPM, UEFI, registry; never the id), Windows Hello and `KeyCredentialManager`; the flag `probe-tpm-hello` makes a Windows Hello key with Windows Hello's dialog, shows Windows' attestation of it and deletes it. Nothing is sent anywhere; no serial number, public key or id is written | **runs on the PC** (Windows 11 26300, AMD firmware TPM 2.0, 6.33.0.6): as a desktop process everything but the activation (0x80280084, with the RSA and the ECC endorsement key alike -- go-attestation's issue 479 on STM and Nuvoton), the endorsement certificates' chains incomplete here (AMD's intermediate is not on the PC), each claim a 'KAST' statement signed by a key the claim carries, not the AIK given; in an app container (`host/mg_tpm_probe.c` in a program of its own, run in a container with Megler's capabilities) TBS still answers and RSA and P-256 keys are made, used and deleted, but the endorsement certificates are refused (0x80090010), the AIK and every claim are blocked by TBS (0x80280400) and Windows' AIK is not permitted: on desktop Windows an app's TPM keys are not attestable but through Windows Hello. The PC has no Windows Hello: `probe-tpm-hello` not tried. The win suite runs both halves (no key left, no dialog without the flag). **Not run on a phone** |
+| Compatibility reports to the Megler project ([REPORTS.md](REPORTS.md), protocol v1 of megler-reports/inbox): Report How It Works on an app's page, Send the Log on an app's end after a fault, Send All Logs on the Log screen; a form (English and Russian) with the facts (device, class T1-T4/A64, Windows, Megler, app, Graphics, flags, device key), a status, a comment, View What Will Be Sent (the public header, report.json and every scrubbed line) and Send, nothing sent without it; the logs scrubbed with the inbox's rules (`shell/ReportScrub.cpp`, std::regex with prefilters), report.json signed by a Windows Hello key Windows attests (opt-in) or carrying the hashed system id, zipped with the logs, AES-256-GCM and RSA-OAEP-SHA256 through CNG (`shell/ReportCrypto.cpp`), cut into 44000-byte parts, only a routing header public; a queue in LocalState that waits out no network and GitHub's rate limits, finds what a lost answer made, and sends a report afresh under a new report_id where the inbox's 15 minutes passed (`shell/ReportQueue.cpp`); the bot's token and the key from the build (`tools/report-config.py`), never the repository; Settings: On/Off, Windows Hello, the queue | **passes on PC** (`tools/report-test.sh`, mg_report_tests): every scrub case, the prefilters equal to every rule on every line on three of a Lumia 930's logs and the worker's own scrubber equal to Megler's on them; the worker's log checks, asked before Send, giving its own verdicts on 33 logs of 758's users; NIST's and the inbox's AES-GCM answers, the inbox's two sample reports read and opened, their report.json, signed bytes, signature and blob met; a report sealed under the TEST key opened by Python's cryptography and by the worker's own code; reports made from the inbox's sample log **accepted** (signed, attested) and **quarantined** (no key) by `python -m worker check`; the queue against a GitHub of the tests' own (lost answers, 5xx, 429, 403 limits, deleted issues, expired parts, Windows Hello's Send Again). Sealed with the inbox's TEST key until the owner makes the project's; no token in any build yet; the screens, Windows Hello and the sending itself **not run on a phone** |
 | Package | **installs and starts on the phone**: `Megler.exe` imports only api-sets of 1703 and `bcrypt.dll`; ANGLE with its runtime and forwarders staged by gecko-w10m's own scripts |
 
 208 checks under qemu and on the phone (build 0.1.0.28), none failing.
@@ -317,7 +335,8 @@ driver.
 (`apk/mg_apk.c`): one with `libunity.so` and `libFirebaseCppApp-<version>.so`,
 `classes.dex` and an activity of its own is the engine `java`, its page says
 why ("A Unity game with Firebase: it runs as a Java app..."), and the log says so
-as the APK is read; every other Unity game keeps the Unity driver. There the
+as the APK is read (and so is one whose launcher is an activity of its own,
+below); every other Unity game keeps the Unity driver. There the
 game's own UnityPlayer (and Imangi's activity on top of it) starts the engine as
 on Android, and Firebase's Java starts with it. Temple Run 2 1.99.0 so under
 qemu (`mg_tests --java app`, its splits in `MG_JAVA_SPLITS`): "FirebaseApp
@@ -336,7 +355,173 @@ which Megler's framework had only as a compile-time declaration
 interface with no method there now, as the platform's other hidden ones are
 (`core/framework-overlay/android/app/IActivityManager.java`; the data app's step
 `hidden-interface-types`). The bundle tests check the choice: the natives app
-with Unity's and Firebase's libraries is `java`, with Unity's alone `unity`.
+with Unity's and Firebase's libraries is `java`, with Unity's alone (its
+activity `.Main` is its own) `java` too, and `unity` with the flag
+`unity-driver`.
+
+**Unity 6 on the Lumia 950 XL: Muv-Luv Girls Garden X** (com.erolabs.kms.muvluvgg
+1.0.75, Unity 6000.0.59f2, il2cpp, arm64-v8a only; 0.1.0.826 ARM64, W10M
+15254) ended in the Unity driver right after it read the audio properties:
+`access violation at libunity.so+0xc2a2b0, address 0x2980000003d`. The
+engine's FMOD had used x18 as a register of its own -- libunity.so writes it in
+2485 instructions, in its PhysX, Enlighten, NvCloth and FMOD -- and the next
+function with an array on its stack read its stack guard through the patched
+`ldr x26, [x18, #0x14b0]`; 15254's kernel never keeps a user's x18 (it puts
+the TEB back at every return to user mode) but keeps TPIDR_EL0 with each
+thread, so the guest's thread pointer is TPIDR_EL0's now, as on Android
+(docs/DESKTOP.md, "The guest's thread pointer in TPIDR_EL0, and code that uses
+x18", which also says what is left of x18). The game's launcher is its own
+`com.kms.muvluv.UnityPlayerActivityOverride`, on Unity's activity: it signs in
+with Google (androidx.credentials), asks for a review and answers the C#
+through UnitySendMessage, and the C# names Erolabs' SDK (its login page, a
+WebView over the game), Adjust and Google Play Billing -- Java the Unity driver
+does not run, where each call was "not implemented (returns zero)". **So a
+Unity game whose launcher is an activity of its own runs in the Java driver**
+(`apk/mg_apk.c`; the flag `unity-driver` keeps it in the Unity driver), as one
+with Firebase does. Unity 6's gaps the log showed were filled on the way, for
+the Unity driver's other games and both drivers: the activity's
+`getWindowManager()` (it was answered as `getSystemService` with no name, a
+service of no kind whose `getDefaultDisplay()` was null), `PREVIEW_SDK_INT`
+(0), `HFPStatus.clearHFPStat`; AChoreographer as Android 9 has it, by which
+Swappy paces the frames (getInstance, postFrameCallback and
+postFrameCallbackDelayed; the refresh rate's callbacks and ATrace_setCounter
+are later Androids', and not there, as on a phone of Android 9); and EGL's
+error is the app's last call's ("[EGL] eglGetConfigAttrib(): EGL_BAD_MATCH"
+was the refused OpenGL ES 3.2 context's, read after a call that succeeded).
+Under qemu-aarch64 (`mg_tests --java app` with `MG_JAVA_GL=complete3`, and
+`mg_tests --run <apk> <data> <ms> complete3` with the flag `unity-driver`) the
+game first stopped at Unity's own check, "Your device does not match the
+hardware requirements of this application", in both drivers: the stand-in for
+OpenGL ES was a driver of 2.0 alone in its complete mode, and Unity 6 wants
+3.0; its complete mode of 3.0 (3.0's limits, buffers mapped to memory of
+their own, fences signalled) gets it past. Then, in the Java driver, the
+game's activity (it asks Unity for Vulkan on a "Google Pixel", has none here,
+and goes on with OpenGL ES), IL2CPP, a context of 3.0 after 3.2 and 3.1
+refused, Swappy on AChoreographer, FMOD's output on AAudio started -- the
+place the 950 XL ended at -- Erolabs' SDK (its deep links) and the game's own
+start ("Platform selected: Erolabs"), its menu's header ticking, 59 frames a
+second on the stand-in for the five minutes it was run; the Unity driver as
+far, with more of Unity 6's Java answered zero (FmodAndroidAudioManager,
+startOrientationListener, Configuration.getLocales, ReflectionHelper's
+fields). What the stand-in cannot say ends Unity's render pipeline's set-up
+in both: "R16G16B16A16_SFloat is not supported on this platform" (a render
+target of half floats, which ANGLE over Direct3D 11 has), and the game's
+localization table is not found after it. Not run on a phone.
+
+**x18 made virtual** (docs/DESKTOP.md, "A virtual x18"): what was left of
+x18 -- FMOD's own value replaced by the TEB at any interrupt, and a call into
+the core or Windows, or an exception, made with it -- is mended without the
+kernel: as libunity.so is loaded, every one of the 5492 instructions that
+name x18 (2486 write it) becomes a branch to a piece of island that works on a
+word of the guest's thread block through TPIDR_EL0, so the real x18 is the TEB
+throughout. Under qemu-aarch64 with x18 given junk behind the code's back at a
+timer's signal every 200 us of the process's time (`MG_TESTS_X18_CLOBBER`, as
+Windows' interrupts put the TEB there), the game got as far as untouched in
+five minutes -- Erolabs' SDK, "Platform selected: Erolabs", FMOD's AAudio
+output, 61 frames a second, the stand-in's R16G16B16A16_SFloat -- and the
+process took 1.240 cores at the menu against 1.243 untouched. The flag
+`no-virtual-x18` leaves such libraries as they were. Not run on a phone.
+
+**Ark ReCode** (com.nerversoft.ark.recode 5.0.0.116271, Unity 2022.3.62f2,
+il2cpp, armeabi-v7a; its launcher Unity's own `UnityPlayerActivity`) stood on
+"Starting Ark ReCode…" on the HP Elite x3 with 0.1.0.844, in the Unity driver: one
+thread at a core, in Windows' kernel for 96 s, then in Megler's code, no picture.
+Its `libil2cpp.so` is packed -- its init function a packer's stub (Bangcle's
+mark), in a segment of its own past the data, which inflates 5 MB of code and
+XORs 46 MB in place between an mprotect of 63 MB read-write-execute and one back
+-- and Megler did three things wrong with it (docs/ARCHITECTURE.md, "A library
+that unpacks its code in place"): it patched two of the packed bytes as system
+calls, which garbled what was unpacked; on Windows it refused the first mprotect
+whole (its range runs from the text's view into the image's own memory) and the
+stub then wrote 51 MB a page and a fault at a time, each fault's VirtualQuery
+walking the rest of the view (the 96 s); and it looked the library's symbols up
+for each of the 25 million halfwords that changed (minutes). All three are mended;
+under qemu the stub unpacks in 0.12 s, IL2CPP's JNI_OnLoad runs and Unity starts.
+It then reads its IL2CPP metadata, `global-metadata.dat`, which the game ships
+enciphered, takes its sizes from the enciphered bytes and ends asking for 3.4 GB
+("Could not allocate memory", then an access violation in libunity.so): nothing
+of the Unity driver's deciphers it. The game's protection is AppGuard: its
+Application (`com.AppGuard.AppGuard.ENILG`) is the APK's, its classes.dex holds
+AppGuard's five classes and androidx's and, past the end of its data (the
+header's file_size counts it), the rest -- Unity's player, Erolabs' SDK,
+UniWebView, Google Play Billing -- which ENILG and its `libAppGuard.so` load as
+the app starts, on Android before any activity. The Unity driver runs no Java,
+so none of it. **So a Unity game whose own Application makes the rest of its
+Java -- none of its DEX files names even its launcher activity within its data --
+runs in the Java driver** (`apk/mg_apk.c`, the flag `unity-driver` keeps the
+Unity driver), and **the flag `java-driver` runs any app with bytecode and an
+activity in the Java driver**, whatever its engine. Under qemu (`mg_tests --java
+app`, no flag) the Java driver makes ENILG; its `libAppGuard.so`, packed the same
+way, unpacks as on Android, and its stub never asks for its code back as
+read-execute, so each page is walked as it first runs (seven system calls by svc
+of its own made traps there: getpid, readlink of `/proc/<pid>/fd/...`). It says
+that it found no ART it knows ("[init_art_sdk] art sdk version is : 0"), reads
+`/system/lib/libc.so` and `/proc/self/maps`, asks for the page of JNIEnv's
+`FatalError` -- Megler's own code (`j_FatalError`), where on a phone it is ART's
+`libart.so` -- writable and executable (refused, as host memory is), and wrote
+its inline hook into it anyway: an access violation in `libAppGuard.so`. **So
+the JNIEnv and JavaVM functions are code an app may hook, as ART's are**
+(docs/ARCHITECTURE.md, "JNI functions an app may hook"): a stub for each slot in
+memory of the app's, listed as `libart.so`'s code, in front of the core's
+function. AppGuard then gets its window (16 KB from the 16 KB boundary below the
+function), hooks `FatalError`, reads `/proc/self/cmdline`, looks for its oat
+file, writes its `.cache/classes.dve` (24 bytes of it) and reads its APK; after
+reading `/proc/<pid>/maps` and `/system/lib/libc.so` it looked in libc.so's
+`.symtab` for `___close`, which Megler's did not have, ran on past the table and
+called `strcmp` with a pointer made of the strings' bytes (0xbaabe189). **So
+libc.so has `___close` and `__openat` where Android 9's has them** (docs/
+ARCHITECTURE.md, "The system's libc.so"), and AppGuard finds and hooks both; **and
+the app's opens and closes go through them by bionic 9's call graph** (`open` and
+its kin, `close`, and inside the C library `fopen`, `fclose`, `mkstemp`,
+`gzopen`), so its hooks see every one, as on Android (the flag
+`trace-files-libAppGuard` says them from its hook, `libAppGuard.so+0x385fd`). It
+then writes `.edata`, looks for BlackDex's files, starts five threads of its own
+(one reads `/proc/<pid>/maps` over and over), and its main thread reads through a
+null pointer (address 4, at `libAppGuard.so+0x2c23a`): it walks the app's class
+loader's `dexElements` to the one whose `path` ends with `base.apk`, takes its
+`DexFile`'s `mCookie` -- on Android 6 and later an array of native pointers,
+`[1]` the first `art::DexFile` -- and reads that object's `begin_`, where ART has
+the DEX's bytes in memory. **So the cookie is ART 9's, its `art::DexFile`
+objects of the DEX files' own bytes** (docs/ARCHITECTURE.md, "ART's own objects
+an app reads"), **`/system/bin/linker` is a file and a line of maps with its own
+functions in its `.symtab`** ("The system's linker"), and `/proc/self/task` and
+`/proc/self/fd` list the process's threads and descriptors. AppGuard then reads
+the DEX at `begin_` (its trailer and payload), finds the linker's `do_dlopen`
+and the rest and hooks them, writes its own code (under qemu, after a write the
+host took for a read was told as one: docs/ARCHITECTURE.md), and looks up ART's
+and the framework's C++ internals: `dlsym(RTLD_DEFAULT, ...)` first, then the
+library maps names, taken for an ELF in memory from its first line -- program
+headers, dynamic section, `.dynsym`, `.dynstr` --, each symbol's name read with
+`process_vm_readv` on its own process, by number, calling `abort()` where one it
+needs is missing (`libAppGuard.so+0x2f222`). Megler did not answer that call, so
+every such lookup failed; and its `libart.so` in maps was the JNI functions'
+stubs, no ELF. **So `process_vm_readv` is answered by number, and
+`/system/lib/libart.so` is a real library** (docs/ARCHITECTURE.md, "The system's
+libart.so"): the JNI functions' stubs and tables, `art::DexFileLoader::OpenCommon`
+and `art::ArtDexFileLoader::Open` (Android 9's), `art::Runtime::instance_` and
+`Runtime::IsVerificationEnabled`, and the DEX files an app opens go through
+OpenCommon. AppGuard then finds what it asks of libart.so, opens a DEX file of
+its own in memory (one class), and looks for `art::ArtDexFileLoader::Open` in
+`libdexfile.so`, which maps does not name: `abort()` (`libAppGuard.so+0x2748c`).
+It picks the internals it looks for by the API level -- the greater of
+`ro.build.version.sdk` and the ART module's version (none here) -- and Megler's
+framework says 34: so it asks for Android 14's, not Android 9's (what was
+written here before took its Android 9 branch for the one it takes). For 34 those are, besides
+`Runtime::instance_` and `IsVerificationEnabled`: `libdexfile.so` (Android 10
+and later) with `art::ArtDexFileLoader::Open` (the 8-argument form or the one
+with a `unique_ptr<DexFileContainer>`) and Android 14's
+`art::DexFileLoader::OpenCommon` (a `shared_ptr<DexFileContainer>` first, an
+`optional<uint32_t>` checksum, a `DexFileLoaderErrorCode*`); in libart.so
+`art::OatFileManager::OpenDexFilesFromOat`, which it hooks (ART's open of the
+APK's DEX files; on Android 8 and 9 too, where OpenCommon is libdexfile.so's as
+well); and in `libandroidfw.so` `android::ZipAssetsProvider::Create`
+(Android 14's: a `std::string`, a flags word, a `unique_fd`), which it calls, and
+`ZipAssetsProvider::OpenInternal`, which it hooks, in place of Android 9's
+`ApkAssets::Load` and `Open`. That is where Ark ReCode ends now under qemu, in
+its own driver, the Java one; in the Unity driver (the flag `unity-driver`) at
+the metadata above. **Not run on a phone** since: with this build the owner
+should see the app end with a crash report (`libAppGuard.so`) instead of
+"Starting…" for good.
 
 Builds 0.1.0.29 to 0.1.0.47 all died 0.7 s into the first scene, and the log
 blamed the wrong thing for a day. What it was, since the same will happen to any
@@ -415,8 +600,9 @@ at Direct3D feature level 9_3, a Lumia 650's, on any graphics processor),
 `fail-present` (every Present taken as refused, uncalled: docs/XBOX.md),
 `normal-priority`, `trace-gl`), `trace-gl` (every GL call through a generated
 thunk), `no-gl-turns` (the thunks that have two threads' calls of one ANGLE
-display take turns left out; `ndk/mg_egl.c`, "turns"; on Mesa the turns never
-begin, its contexts needing none), the unattended `play` mode, and `tools/phone-etw.py`. And for what an app
+display take turns left out; `ndk/mg_egl.c`, "turns"; on Mesa there are no
+thunks and no turns, its contexts needing none, LV's way -- `gl-turns` has
+them there too), the unattended `play` mode, and `tools/phone-etw.py`. And for what an app
 does that it says nothing of: `trace-net` (every TCP connection the app makes,
 where to, how it ended and how long it took, and every name it looks up with its
 addresses; `bionic/mg_net.c`, `mg_netdb.c`) and `trace-exceptions` (every Java
@@ -426,6 +612,23 @@ or not; `dvm/mg_dvm_interp.c`), at most 1000 and 2000 lines a run; and
 then every two seconds those whose stack changed, the others counted; threads as
 they end, and any that could not be stopped; each thread stopped only while its
 frames are copied; at most 6000 lines; `dvm/mg_dvm_object.c`); and
+`trace-textures` (every texture an app makes -- its storage or first level -- and every one attached to a framebuffer:
+its name, target, formats, size and levels, and how the core gives it to the OpenGL beneath, as asked, packed, held back,
+decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`; and every parameter an app sets on a sampler object, and a
+texture's own that change how it reads -- comparison, swizzle, levels, LOD, sRGB decode -- at most 3000 more;
+`ndk/mg_egl.c`); and
+`dump-shaders` (every shader source an app gives written once into the data folder's `shaders\<FNV-1a hash>.glsl`,
+with a line for each source given and each shader attached to a program, at most 4000; `ndk/mg_egl.c`; a landscape
+fragment shader put in the probe's data folder as `probe-draws.glsl` is drawn by the probe on the device, term by
+term, as its `gles-landscape-*` lines); and
+`trace-draws` (at a program's 1st, 100th and 1000th draw, every uniform's value and, for each sampler, the texture on its
+unit: its levels, sizes and formats, filters, wraps, base and max level; the call, the vertex attributes, the
+framebuffer and the fixed-function state; and whether any sample passed; at most 3000 lines; `ndk/mg_egl.c`); and
+`dump-draws` (with `trace-draws`: at an instanced draw's program's 1st and 100th draw, its vertex, instance and index
+buffers and its vertex shader's textures written into the data folder's `draws\p<program>-<nth>`; `ndk/mg_egl.c`); and
+`vtf-fetch` (a vertex shader's `textureLod` given to ANGLE as a nearest texel fetch, the level and texel
+`GL_NEAREST_MIPMAP_NEAREST` and `GL_CLAMP_TO_EDGE` pick: the HP Elite x3's Adreno drew World of Tanks Blitz's landscape
+patches past LOD 0 as nothing, the probe's `gles-landscape-state` too; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
@@ -450,10 +653,19 @@ runs, whatever the callee's class, up to three frames below the nearest such
 method, and its return: what the method asks of the framework and is told,
 without tracing the framework's classes for the whole run; the same lines and
 the same 8000); and
-`trace-cpu` (every five seconds, the processor the app had in the phone's cores,
+`cpu-profile` (the processor's profile, which runs in every app -- every thread every 25 ms, a `cpu:` line every 20 s
+of where the process's time went, bytecode interpreted and compiled, the runtime, the collector, the JIT, native code by
+whose library, Megler's own, graphics, Windows, and a startup line at the first frame: docs/PERFORMANCE.md -- sampled
+every 5 ms instead, said every 10 s with more methods and modules, and every method and native address since the start in
+`LocalState\cpu-profile.txt` for `tools/profile-names.py`; `run/mg_cpu.c`); and `no-cpu` (that profile off, to compare);
+and `trace-cpu` (every five seconds, the processor the app had in the phone's cores,
 and its eight busiest threads that ran guest code, by id and name, each as a
 share of one core: whether a slow app is held by one thread; at most 2000 lines;
-`bionic/mg_bionic.c`); and `trace-profile` (every second the three busiest
+`bionic/mg_bionic.c`); and `trace-waits` (LV's: every ten seconds, for each thread that waited half a second at
+least, its sleeps and futex waits -- how many, how long asked for and how long taken, how many timed waits ran out and
+how late; `bionic/mg_libc_misc.c`); and `mem-crt` (an app's memcpy, memmove and memset all the C runtime's on the
+phone, where LV's NEON copies take those of up to 128 bytes, a memset's up to 256; `bionic/mg_libc_str.c`); and
+`trace-profile` (every second the three busiest
 threads that ran guest code are chosen and each is sampled about sixty times a
 second -- stopped while its pc and the top 2 KB of its stack are copied; a
 sample in the system's own code is a wait, put to the first return address on
@@ -489,10 +701,26 @@ of the highest efficiency class, or where there are none, as on Windows 10 Mobil
 (`NtPowerInformation`) by `SetThreadAffinityMask` from kernel32: a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's
 threads run below normal otherwise, and a busy thread in a service's library, of another scope than the app's
 (DroidGuard while Asphalt 9 loaded), at the lowest; a thread no longer busy goes back to any core; Windows only;
-`bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`); and `device-midrange` (LV's: the app is told of a Moto G5 Plus,
-a Snapdragon 625 with an Adreno 506, instead of the Pixel -- Build, the system properties and OpenGL's `GL_RENDERER`
--- for a game that chooses its detail by the device and draws too much for the processor at the Pixel's, as Asphalt 9;
-`framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`, `ndk/mg_egl.c`); and `raise-buffers-<N>` (a size
+`bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`) -- on by itself since LV's third batch wherever some cores are
+faster than others (`mg_host_has_fast_cores`: CPU sets of several classes, or cores of several highest clocks), so the
+flag only starts it where they are not, and `no-fast-cores` keeps it off; and `device-midrange` (LV's: the app is told
+of a Moto G5 Plus, a Snapdragon 625 with an Adreno 506, instead of the Pixel -- Build and the system properties, not the
+graphics processor: OpenGL ES names the real one, and the flag `device-midrange-gpu`, which named the Adreno 506 and
+alone made Asphalt 9 load 900 MB of 4 MB buffers and run out of addresses, is no more -- for a game that chooses its
+detail by the device and draws too much for the processor at the Pixel's, as Asphalt 9;
+`framework-overlay/android/os/Build.java`, `bionic/mg_bionic.c`); and `gpu-host-name` (the app is told of the graphics
+processor as the host's OpenGL ES names it, ANGLE's "ANGLE (Qualcomm, ...)" or Mesa's "FD530", and EGL_VENDOR as the
+host's, not Android's "Adreno (TM) 530" by "Qualcomm" and "Android"; docs/ARCHITECTURE.md, "What an app is told of the
+graphics processor", `ndk/mg_gpuname.c`); and for Mesa (docs/ARCHITECTURE.md, "Mesa's freedreno, chosen per app"): `mesa-sysmem` (every batch
+in system memory, `FD_D3DKMT_GMEM=0`: GMEM is Mesa's default since LV's patch 0036), `mesa-window-readback` (a
+NativeActivity's window read back at each swap, not shown from its pbuffers' shared textures), `mesa-buffer-size` (an
+EGL surface on a view's window the size `ANativeWindow_setBuffersGeometry` asked for, as on ANGLE, not the view's), and
+the shell's `gl-copy-frames` (every OpenGL ES frame copied out of its texture and the copy waited for, none drawn from
+Mesa's as it is), and `mesa-probe` (at the start of the process that has it -- Megler's own is enough -- LV's checks of
+a new GPU step by step: the adapters and the SoC their drivers name, a device and a context, allocations and the
+driver's own private data, command buffers of NOPs and CP_MEM_WRITE, then ANGLE and Mesa drawing the same frames,
+read back and timed; `mesa-probe:` lines in the log and `LocalState\mesa-probe.txt`; `mesa-probe-nosubmit`,
+`mesa-probe-noangle`, `mesa-probe-nomesa` leave steps out; `host/mg_kmt_probe.c`); and `raise-buffers-<N>` (a size
 the app's native code asks its window's buffers for, `ANativeWindow_setBuffersGeometry`, whose longer side is under N
 pixels is raised to N, the same shape, where the window is that large, for an engine that draws at its window's size --
 not Asphalt 9, which told of a Moto G5 Plus asks for 888x499 on the HP Elite x3 and drew that into the corner of the
@@ -572,6 +800,15 @@ shell open it (`megler_media_host` in `megler.h`), hands the engine a ticket for
 sample, and the codec, given a ticket, asks the shell for the next picture or
 block of sound. The shell (`player/MediaHost.cpp`) decodes with Media Foundation's
 source reader, in software, on a thread of its own: RGB32 pictures and 16-bit PCM.
+A picture the core finds no memory for, even with a reserve of addresses given
+(1920x1080 RGB32 is 8 MB; South Park: Phone Destroyer's film on 0.1.0.844 found
+none, and the core's own allocation ended the process), fails the codec as
+Android's fails one that cannot go on: its dequeues answer `AMEDIA_ERROR_UNKNOWN`
+until it is stopped, and the engine gives the film up. These pictures are RGB32
+from the software decoder because what takes them -- a `SurfaceTexture`'s upload,
+an app's output buffers -- takes RGBA; the decoders on the graphics processor
+(DXVA, since 0.1.0.635) are `android.media.MediaCodec`'s, the Java one's, and not
+this library's yet.
 Pictures go where Android puts them: the engine makes a `SurfaceTexture` on an
 external texture of its own, and `updateTexImage` uploads the newest picture to an
 ordinary texture and makes the external one an EGLImage of it (ANGLE has
@@ -963,7 +1200,21 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
 - **ETC1 textures** (see above).
 - **Direct system calls outside the recognised loader patterns**, including newly generated JIT code. Recognised ARM/Thumb `svc 0` wrappers now dispatch through the Linux shims; literal-loaded `cacheflush`, raw errno and a 4-byte-aligned guest stack pass under qemu-arm. The Windows exception path still needs a phone run (ARCHITECTURE.md, "Direct system calls"). Code a protection unpacks at run time has them too: Mir Pay's and T-Bank's (`libgp.so`, `libprotector.ydsb.so`, one packer: docs/NFC.md, "Mir Pay", "T-Bank") make some 240 calls (`readlinkat` of `/proc/self/exe`, `openat`, `read`, `lseek`, `close`, `prctl`, `setrlimit`, `getpid`, `uname`...) by `svc` from anonymous memory they made executable, which no loader pattern sees: on 0.1.0.778 both ended at their start, reading through the null they kept for `r_debug`. Avito's fingerprint library has DexProtector's code do the same (`libdexprotector.*.so`), and on 0.1.0.799 the app ended writing to the status Windows answered with (`0xC000001C`). Those calls are made the core's (ARCHITECTURE.md, "Code an app writes into memory of its own"; under qemu T-Bank's then find `r_debug`), by rewriting each `svc` into the core's trap: by default each shaped as a system call stub's (`r7` set just before the `svc` and just after it), as all of theirs are; with the flag `written-svc` every one found, with `no-written-svc` none. That code takes a SipHash of itself and could see the change (T-Bank's does not get that far), and a phone's six hardware breakpoints cannot hold its 238 sites; but left as written it cannot work on Windows at all. An `svc` that Windows would make fault, or another way to see one without changing the code, is not known.
 - **The on-screen keyboard**, the software `ANativeWindow_lock` path on a driver's window (a NativeActivity's; a `SurfaceView`'s has one).
-- **Room.** A 32-bit process has 2 GB of addresses, and a big game wants more (see Unity above).
+- **Room.** A 32-bit process has 2 GB of addresses, and a big game wants more (see Unity above). On 0.1.0.836 Asphalt 9
+  (Mesa) ended for want of 40 MB of them in one stretch with 238 MB free, and T-Bank's WebView with 115 MB free in
+  stretches of 7 MB at most: DEX files viewed whole took 130 and 376 MB of them, Google Play services' in the app's process
+  among them, and the WebView's tiles and decoded images 155 MB of graphics memory, which is addresses on the phones'
+  driver. Since then (not yet seen on a phone): a DEX file is viewed without its code, half of it (docs/JAVA.md, "The code
+  left out of a DEX file's view"; flag `dex-whole-views`); the WebView's graphics memory has a 32-bit process's budgets
+  (docs/JAVA.md, "The graphics memory Chromium may take"; flag `webview-gpu-full`); 64 MB of addresses are kept in reserve
+  for when they run short (docs/JAVA.md, "Addresses kept in reserve"; flag `no-address-reserve`); and the address map is in
+  the log where Mesa's core found no room and where memory first runs critically short. World of Tanks Blitz (0.1.0.843,
+  Mesa) ended in its hangar after the WebView of its ads came: its malloc grew from 107 to 270 MB in ten seconds, some
+  200 MB of it was freed, the host's heap kept the addresses of its segments (229 MB more reserved in three seconds), and
+  an `operator new` found no stretch with both reserves still kept. Now a block of malloc gets a reserve too, the first
+  such blocks are said with who asked, the memory lines say who made the app's malloc's blocks and of what sizes, the
+  census the heap's reserved part and the threads by name; the flag `malloc-map-from-<KB>` maps big blocks on their own
+  (docs/JAVA.md, "A block of the app's malloc gets one too").
 - **Apps protected by Google Play's PairIP** (`libpairipcore.so`: DevCheck, Knowunity, Earn to Die Rogue; GitHub issue
   20). As the app starts, PairIP's code (`ExecuteProgram`, plain ARM in DevCheck 6.65's library) sets
   `PR_SET_DUMPABLE` and `PR_SET_PTRACER_ANY` and forks -- `syscall(__NR_clone, 0, 0, 0, 0)`. The child takes

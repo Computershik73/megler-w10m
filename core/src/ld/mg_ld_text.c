@@ -376,7 +376,8 @@ undo:
  *
  * A run never goes from a view into a run of granules of the copy's own, nor back: they are allocations of their own
  * (map_span), and Windows' VirtualProtect takes one allocation at a time -- a range over a view and private memory is
- * refused whole (mg_mem_protect does not split one that runs into a view). A run of 32-bit ARM's code went on from the
+ * refused whole (mg_mem_protect splits one at its allocations now, for an app's mprotect over both; a run here still stops
+ * at one). A run of 32-bit ARM's code went on from the
  * views into its PLT's granule: none of its pages was given its access, the views stayed no-access and the copy's own
  * granule writable, and relocation's first read of the library's symbols ended the app -- Facebook Messenger and every app
  * with a library deflated in its APK (filled whole) on Windows 10 Mobile, 0.1.0.825 (libbreakpad.so). Under the tests'
@@ -1282,13 +1283,15 @@ static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
         SAY("\n  ld: %s %llx is %s+0x%llx, in the code its copies share (scope %d's copy, base %p, its span %p..%p; the text %s, %d copies, "
             "%u KB of %u KB filled, %d pages not read)", what, (unsigned long long)a, l->name, (unsigned long long)(a - (mg_addr)l->base),
             l->service_scope, (void *)l->base, (void *)(l->base + t->tlo), (void *)(l->base + t->thi),
-            t->demand ? "filled as touched" : "filled whole", t->users, (unsigned)(((u64)t->nfilled * MG_PAGE) >> 10),
+            t->demand ? "filled as touched" : "filled whole", t->users,
+            (unsigned)((t->demand ? (u64)t->nfilled * MG_PAGE : (u64)(t->thi - t->tlo)) >> 10),
             (unsigned)((t->thi - t->tlo) >> 10), (int)t->failures);
-        SAY("; its page %u: access %s, %s, %s in this copy, %s by the app", (unsigned)pi,
+        SAY("; its page %u: access %s, %s, %s in this copy, %s by the app, %s", (unsigned)pi,
             t->prot[pi] == MG_PROT_RX ? "RX" : t->prot[pi] == MG_PROT_R ? "R" : "none (no segment's)",
             !t->demand || bit(t->own, (size_t)((mg_addr)pi * MG_PAGE / G)) || (t->filled && bit(t->filled, pi)) ? "filled" : "not filled",
             l->text_seen ? (bit(l->text_seen, pi) ? "given it" : "not given it") : "given it when mapped",
-            l->text_app && bit(l->text_app, pi) ? "taken over" : "not taken over");
+            l->text_app && bit(l->text_app, pi) ? "taken over" : "not taken over",
+            bit(t->own, (size_t)((mg_addr)pi * MG_PAGE / G)) ? "in a granule of the copy's own" : "in the text's views");
         if (state) SAY("; the host says it is %s, access %d", committed ? "committed" : "not committed", prot);
     }
     if (listed == l && l) SAY("; the fault handler's list has this copy there");

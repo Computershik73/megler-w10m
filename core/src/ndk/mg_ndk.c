@@ -37,6 +37,14 @@ void mg_nwindow_buffer_size(const mg_nwindow *w, int *width, int *height)
     *height = w->buffer_height > 0 ? w->buffer_height : sh;
 }
 
+void mg_nwindow_surface_size(const mg_nwindow *w, int *width, int *height)
+{
+    int sw = w->width, sh = w->height;
+    if (w->ops && w->ops->size) w->ops->size(w, &sw, &sh);
+    *width = sw;
+    *height = sh;
+}
+
 bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->valid || w->ops->valid(w)); }
 
 /* What Android's window answers once its surface has gone (status_t NO_INIT, -ENODEV): every question and every change refused. */
@@ -308,6 +316,116 @@ bool mg_looper_poll_thread(void)
     while (g_looper_poll_all(0, NULL, NULL, NULL) >= 0) { }
     return true;
 }
+
+/* ========================================================== AChoreographer */
+
+/*
+ * AChoreographer, as Android 9 (API 28) has it: AChoreographer_getInstance, _postFrameCallback and _postFrameCallbackDelayed
+ * (API 24). The 64-bit callbacks are API 29's and the refresh rate's API 30's, and a phone of Android 9 answers dlsym of
+ * those with nothing, as this does: Unity 6's Swappy (libswappywrapper.so) looks for all five, and paces its frames with
+ * the first three where the others are not. A thread's choreographer is its looper's (none without one, as on Android:
+ * "No looper prepared for thread"), and its frame callbacks are called on that thread as its looper is polled, at the
+ * first vsync at or after the time each was posted for, with that vsync's time on the monotonic clock in nanoseconds -- a
+ * `long`, so its low 32 bits on 32-bit ARM, as there. The vsyncs are a 60 Hz beat of the clock, as the Java
+ * Choreographer's here (jni/mg_jni_loop.c); a timer descriptor on the looper wakes its thread for the first one due.
+ */
+#define CHOREO_VSYNC_NS (1000000000ull / 60)
+
+typedef struct choreo_frame {
+    mg_addr fn;                        /* void (*)(long frameTimeNanos, void *data), the app's */
+    void *data;
+    u64 due;                           /* the vsync it is for */
+} choreo_frame;
+
+typedef struct mg_choreographer {
+    mg_looper *looper;
+    int timer;
+    mg_lock lock;
+    choreo_frame *frames;
+    int n, cap;
+} mg_choreographer;
+
+static MG_THREAD_LOCAL mg_choreographer *t_choreographer;
+
+/* The timer set for the first callback due, or disarmed. Called with the lock held. */
+static void choreo_arm(mg_choreographer *c)
+{
+    u64 first = 0;
+    int i;
+    for (i = 0; i < c->n; i++)
+        if (!first || c->frames[i].due < first) first = c->frames[i].due;
+    mg_fd_timer_at(c->timer, first);
+}
+
+/* The looper's callback for the timer: the callbacks due, called on the looper's thread, the last vsync's time given. */
+static int choreo_fire(int fd, int events, void *data)
+{
+    mg_choreographer *c = (mg_choreographer *)data;
+    choreo_frame due[32];
+    u64 ticks = 0, now = mg_time_monotonic_ns(), vsync = now / CHOREO_VSYNC_NS * CHOREO_VSYNC_NS;
+    int i, k = 0;
+    (void)events;
+    mg_fd_read(fd, &ticks, 8);
+    mg_lock_acquire(&c->lock);
+    for (i = 0; i < c->n;) {
+        if (c->frames[i].due <= now && k < (int)MG_COUNT(due)) {
+            due[k++] = c->frames[i];
+            c->frames[i] = c->frames[--c->n];
+        } else {
+            i++;
+        }
+    }
+    choreo_arm(c);
+    mg_lock_release(&c->lock);
+    /* In the order they were posted for (the same vsync: in the order posted, as near as a swap-remove keeps it). */
+    for (i = 0; i < k; i++) MG_GFN(void (*)(intptr_t, void *), due[i].fn)((intptr_t)vsync, due[i].data);
+    return 1;
+}
+
+static mg_choreographer *g_choreo_instance(void)
+{
+    mg_looper *l;
+    mg_choreographer *c;
+    if (t_choreographer) return t_choreographer;
+    l = g_looper_for_thread();
+    if (!l) {
+        mg_note_once("ndk: AChoreographer_getInstance on a thread with no looper: none, as on Android (\"No looper prepared for thread\")");
+        return NULL;
+    }
+    c = (mg_choreographer *)mg_alloc(sizeof(*c));
+    mg_lock_init(&c->lock);
+    c->looper = l;
+    c->timer = mg_fd_timer();
+    if (c->timer < 0 || g_looper_add_fd(l, c->timer, 0, 1, (mg_addr)(void *)choreo_fire, c) < 0) {
+        mg_warn("ndk: no timer for an AChoreographer: its frame callbacks would never come");
+        if (c->timer >= 0) mg_fd_close(c->timer);
+        free(c);
+        return NULL;
+    }
+    t_choreographer = c;
+    return c;
+}
+
+static void g_choreo_post_delayed(mg_choreographer *c, mg_addr fn, void *data, intptr_t delay_ms)
+{
+    u64 at;
+    if (!c || !fn) return;
+    at = mg_time_monotonic_ns() + (delay_ms > 0 ? (u64)delay_ms * 1000000ull : 0);
+    mg_lock_acquire(&c->lock);
+    if (c->n == c->cap) {
+        c->cap = c->cap ? c->cap * 2 : 8;
+        c->frames = (choreo_frame *)mg_realloc(c->frames, sizeof(choreo_frame) * (size_t)c->cap);
+    }
+    c->frames[c->n].fn = fn;
+    c->frames[c->n].data = data;
+    /* The first vsync after the time asked: a callback posted during a frame comes at the next. */
+    c->frames[c->n].due = (at / CHOREO_VSYNC_NS + 1) * CHOREO_VSYNC_NS;
+    c->n++;
+    choreo_arm(c);
+    mg_lock_release(&c->lock);
+}
+
+static void g_choreo_post(mg_choreographer *c, mg_addr fn, void *data) { g_choreo_post_delayed(c, fn, data, 0); }
 
 /* ============================================================= AInputQueue */
 
@@ -1665,6 +1783,8 @@ const mg_sym mg_tab_ndk[] = {
     N("ALooper_forThread", g_looper_for_thread), N("ALooper_prepare", g_looper_prepare), N("ALooper_acquire", g_looper_acquire),
     N("ALooper_release", g_looper_release), N("ALooper_pollOnce", g_looper_poll_once), N("ALooper_pollAll", g_looper_poll_all),
     N("ALooper_wake", g_looper_wake), N("ALooper_addFd", g_looper_add_fd), N("ALooper_removeFd", g_looper_remove_fd),
+    N("AChoreographer_getInstance", g_choreo_instance), N("AChoreographer_postFrameCallback", g_choreo_post),
+    N("AChoreographer_postFrameCallbackDelayed", g_choreo_post_delayed),
     N("AInputQueue_attachLooper", g_iq_attach), N("AInputQueue_detachLooper", g_iq_detach), N("AInputQueue_hasEvents", g_iq_has_events),
     N("AInputQueue_getEvent", g_iq_get_event), N("AInputQueue_preDispatchEvent", g_iq_pre_dispatch), N("AInputQueue_finishEvent", g_iq_finish),
     N("AInputEvent_getType", g_ev_type), N("AInputEvent_getDeviceId", g_ev_device), N("AInputEvent_getSource", g_ev_source),

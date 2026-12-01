@@ -48,6 +48,7 @@
 #include "../src/ld/mg_ld.h"
 #include "../src/ld/mg_ld_internal.h"
 #include "../src/ndk/mg_egl.h"
+#include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_audio.h"
 #include "../src/ndk/mg_media.h"
 #include "../src/sqlite/mg_sqlite.h"
@@ -271,6 +272,135 @@ static void test_lock_holders(void)
 }
 
 /*
+ * The threads the host started, as the processor's profile sees them (run/mg_cpu.c): each in mg_thread_each by its name, a
+ * thread in one of the layer's waits said to wait (a condition, a sleep, a lock another thread holds) and one that spins not,
+ * a thread's time in user mode and in the kernel, its cycles growing only while it runs, and a thread gone from the list once
+ * it has ended, its last time said by the leave hook as it went.
+ */
+typedef struct tl_probe {
+    mg_lock lock;
+    mg_cond cond;
+    volatile i32 stop, phase;
+} tl_probe;
+
+static MG_HOSTCB void tl_waiter(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    mg_lock_acquire(&p->lock);
+    while (!p->stop) mg_cond_wait(&p->cond, &p->lock);
+    mg_lock_release(&p->lock);
+}
+
+static MG_HOSTCB void tl_spinner(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    volatile u32 n = 0;
+    while (!p->stop) n++;
+    (void)n;
+}
+
+static MG_HOSTCB void tl_sleeper(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    while (!p->stop) mg_sleep_ns(1000000ull);
+}
+
+/* Waits for the lock its maker holds: a wait too. */
+static MG_HOSTCB void tl_locker(void *arg)
+{
+    tl_probe *p = (tl_probe *)arg;
+    mg_atomic_xchg(&p->phase, 1);
+    mg_lock_acquire(&p->lock);
+    mg_lock_release(&p->lock);
+}
+
+typedef struct tl_seen {
+    const char *names[4];
+    int found[4], waiting[4];
+} tl_seen;
+
+static MG_HOSTCB void tl_look(mg_thread *t, void *user)
+{
+    tl_seen *s = (tl_seen *)user;
+    int i;
+    for (i = 0; i < 4; i++)
+        if (!strcmp(mg_thread_name(t), s->names[i])) {
+            s->found[i]++;
+            s->waiting[i] += mg_thread_waiting(t) ? 1 : 0;
+        }
+}
+
+static volatile i32 g_tl_left;
+static MG_HOSTCB void tl_left(mg_thread *t)
+{
+    if (!strcmp(mg_thread_name(t), "list-spinner")) mg_atomic_add(&g_tl_left, 1);
+}
+
+static void test_thread_list(void)
+{
+    tl_probe p;
+    tl_seen s;
+    mg_thread *w, *sp, *sl, *lk;
+    u64 c0, c1, user = 0, kernel = 0;
+    int i;
+    say("the host's threads as the processor's profile sees them: listed, waiting or not, their cycles");
+    memset(&p, 0, sizeof(p));
+    mg_lock_init(&p.lock);
+    mg_cond_init(&p.cond);
+    mg_thread_set_leave_hook(tl_left);
+    w = mg_thread_start(tl_waiter, &p, 64u * 1024u, "list-waiter");
+    sp = mg_thread_start(tl_spinner, &p, 64u * 1024u, "list-spinner");
+    sl = mg_thread_start(tl_sleeper, &p, 64u * 1024u, "list-sleeper");
+    CHECK(w && sp && sl);
+    mg_sleep_ns(200000000ull);
+    /* The lock held here, a fourth thread waits for it. */
+    mg_lock_acquire(&p.lock);
+    lk = mg_thread_start(tl_locker, &p, 64u * 1024u, "list-locker");
+    while (lk && !p.phase) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(100000000ull);
+    memset(&s, 0, sizeof(s));
+    s.names[0] = "list-waiter";
+    s.names[1] = "list-spinner";
+    s.names[2] = "list-sleeper";
+    s.names[3] = "list-locker";
+    /* Looked at ten times: the waiters wait every time but at a moment's wake, the spinner never does. */
+    for (i = 0; i < 10; i++) {
+        mg_thread_each(tl_look, &s);
+        mg_sleep_ns(10000000ull);
+    }
+    mg_lock_release(&p.lock);
+    say("  ten looks: the waiter listed %d times and waiting %d, the spinner %d and %d, the sleeper %d and %d, the one waiting for a lock %d and %d",
+        s.found[0], s.waiting[0], s.found[1], s.waiting[1], s.found[2], s.waiting[2], s.found[3], s.waiting[3]);
+    CHECK(s.found[0] == 10 && s.found[1] == 10 && s.found[2] == 10 && s.found[3] == 10);
+    CHECK(s.waiting[0] >= 9 && s.waiting[1] == 0 && s.waiting[2] >= 8 && s.waiting[3] >= 9);
+    /* The spinner's cycles grow and its time is user time; the waiter's do not grow. */
+    c0 = sp ? mg_thread_cycles(sp) : 0;
+    mg_sleep_ns(50000000ull);
+    c1 = sp ? mg_thread_cycles(sp) : 0;
+    CHECK(c1 > c0);
+    c0 = w ? mg_thread_cycles(w) : 0;
+    mg_sleep_ns(50000000ull);
+    c1 = w ? mg_thread_cycles(w) : 0;
+    CHECK(c1 == c0);
+    if (sp) mg_thread_cpu_parts(sp, &user, &kernel);
+    say("  the spinner: %.2f s of user time, %.2f s in the kernel", (double)user / 1e9, (double)kernel / 1e9);
+    CHECK(user > 100000000ull);
+    /* Ended: gone from the list, its leave hook called once. */
+    mg_atomic_xchg(&p.stop, 1);
+    mg_lock_acquire(&p.lock);
+    mg_cond_broadcast(&p.cond);
+    mg_lock_release(&p.lock);
+    if (w) mg_thread_join(w);
+    if (sp) mg_thread_join(sp);
+    if (sl) mg_thread_join(sl);
+    if (lk) mg_thread_join(lk);
+    memset(&s.found, 0, sizeof(s.found));
+    mg_thread_each(tl_look, &s);
+    CHECK(s.found[0] == 0 && s.found[1] == 0 && s.found[2] == 0 && s.found[3] == 0 && g_tl_left == 1);
+    mg_thread_set_leave_hook(NULL);
+}
+
+/*
  * The log's sink is called past the log's lock (mg_base.c): a sink that stands -- the shell's, writing a fault's report to
  * its file line by line on a phone's busy flash -- holds up no other thread's line. Under the lock Tuya Smart's main
  * thread waited in mg_logv while a fault's report wrote its trace lines (0.1.0.671).
@@ -384,6 +514,8 @@ static void test_dl_open_why(void)
  * descriptor's link so, and had EINVAL (issue #36).
  */
 static u32 guest_stat_mode(const void *st);
+static u32 guest_stat_uid(const void *st);
+static u32 guest_stat_gid(const void *st);
 
 static void test_fd_links(const char *scratch)
 {
@@ -450,6 +582,301 @@ static void test_fd_links(const char *scratch)
     }
     free(dir);
 }
+
+/*
+ * stat/access/open/unlink/mkdir report and enforce the real Android owner and writability of a path, not one owner for
+ * everything. The read-only system image (/system) is root:root and a write there is EROFS; the installed package under
+ * /data/app is system:system, world-readable and read-only to the app (an Android app cannot write its own base.apk), a
+ * write EACCES; the app's own data under /data/data is the app's uid and writable. What stat says a role is, open and
+ * access and unlink and mkdir back up (fs_owner_of / fs_write_denied in bionic/mg_libc_io.c). Expected values from AOSP:
+ * android_filesystem_config.h (AID_ROOT 0, AID_SYSTEM 1000, AID_SDCARD_RW 1015, the app 10000 + appid), init mounting the
+ * system partitions read-only, and installd/PackageManagerService leaving /data/app system:system 0644 and /data/data the
+ * app's.
+ */
+static void test_fs_ownership(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, ...);
+    typedef int (*close_fn)(int);
+    typedef int (*stat_fn)(const char *, void *);
+    typedef int (*access_fn)(const char *, int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*mkdir_fn)(const char *, unsigned);
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    stat_fn stat_ = (stat_fn)mg_bionic_find("stat64");
+    access_fn access_ = (access_fn)mg_bionic_find("access");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    mkdir_fn mkdir_ = (mkdir_fn)mg_bionic_find("mkdir");
+    char *sysd = mg_sprintf("%s/fsmodel-sys", scratch);
+    char *apkd = mg_sprintf("%s/fsmodel-apk", scratch);
+    char *datad = mg_sprintf("%s/fsmodel-data", scratch);
+    char *f;
+    u32 st[64];
+    int fd;
+    /* The guest paths each host dir stands for; fs_owner_of decides by the guest path, whatever the mount is. The sdcard
+       role (the app's uid, the sdcard_rw group, writable) is left to the model and the docs: a mount under
+       /storage/emulated/0 would persist (there is no unmount) and change the shared-storage listing counts the storage
+       tests check. The system image, the APK and the app's own data -- the owners this change corrects and enforces -- are
+       on mounts no other test lists, so they are exercised here in full. */
+    const char *sys_file = "/system/megler-fsmodel/ro.txt";
+    const char *apk_file = "/data/app/megler.fsmodel.test-1/base.apk";
+    const char *own_file = "/data/data/megler.fsmodel.test/own.txt";
+    const int O_RD = 0, O_WR = 1, O_CREAT_ = 0x40;
+    const int R_OK_ = 4, W_OK_ = 2;
+    const int EROFS_ = 30, EACCES_ = 13;
+    say("stat, access, open, unlink and mkdir report and enforce the real Android owner and writability of each path");
+    CHECK(open_ && close_ && stat_ && access_ && unlink_ && mkdir_);
+    if (!open_ || !close_ || !stat_ || !access_ || !unlink_ || !mkdir_) goto done;
+    CHECK(mg_path_mkdirs(sysd) && mg_path_mkdirs(apkd) && mg_path_mkdirs(datad));
+    mg_fs_mount("/system/megler-fsmodel", sysd);
+    mg_fs_mount("/data/app/megler.fsmodel.test-1", apkd);
+    mg_fs_mount("/data/data/megler.fsmodel.test", datad);
+    f = mg_sprintf("%s/ro.txt", sysd);
+    CHECK(mg_file_write_all(f, "s", 1));
+    free(f);
+    f = mg_sprintf("%s/base.apk", apkd);
+    CHECK(mg_file_write_all(f, "a", 1));
+    free(f);
+    f = mg_sprintf("%s/own.txt", datad);
+    CHECK(mg_file_write_all(f, "d", 1));
+    free(f);
+
+    /* The system image: root:root, world-readable, read-only (init mounts the partitions ro; a write is EROFS). */
+    memset(st, 0, sizeof(st));
+    CHECK(stat_(sys_file, st) == 0 && guest_stat_uid(st) == 0 && guest_stat_gid(st) == 0 && (guest_stat_mode(st) & 07777u) == 0644u);
+    fd = open_(sys_file, O_RD, 0);
+    CHECK(fd >= 0);                                                   /* world-readable: the app may read it */
+    if (fd >= 0) close_(fd);
+    *mg_errno_ptr() = 0;
+    CHECK(open_(sys_file, O_WR, 0) == -1 && *mg_errno_ptr() == EROFS_);
+    *mg_errno_ptr() = 0;
+    CHECK(open_("/system/megler-fsmodel/made.txt", O_WR | O_CREAT_, 0600) == -1 && *mg_errno_ptr() == EROFS_);
+    CHECK(access_(sys_file, R_OK_) == 0);
+    *mg_errno_ptr() = 0;
+    CHECK(access_(sys_file, W_OK_) == -1 && *mg_errno_ptr() == EROFS_);
+    *mg_errno_ptr() = 0;
+    CHECK(unlink_(sys_file) == -1 && *mg_errno_ptr() == EROFS_);
+    *mg_errno_ptr() = 0;
+    CHECK(mkdir_("/system/megler-fsmodel/sub", 0755) == -1 && *mg_errno_ptr() == EROFS_);
+
+    /* The installed APK: system:system, world-readable, read-only to the app (an app cannot write its own APK: EACCES). */
+    memset(st, 0, sizeof(st));
+    CHECK(stat_(apk_file, st) == 0 && guest_stat_uid(st) == 1000 && guest_stat_gid(st) == 1000 && (guest_stat_mode(st) & 07777u) == 0644u);
+    fd = open_(apk_file, O_RD, 0);
+    CHECK(fd >= 0);                                                   /* the app reads its base.apk constantly */
+    if (fd >= 0) close_(fd);
+    *mg_errno_ptr() = 0;
+    CHECK(open_(apk_file, O_WR, 0) == -1 && *mg_errno_ptr() == EACCES_);
+    *mg_errno_ptr() = 0;
+    CHECK(open_("/data/app/megler.fsmodel.test-1/x.apk", O_WR | O_CREAT_, 0600) == -1 && *mg_errno_ptr() == EACCES_);
+    CHECK(access_(apk_file, R_OK_) == 0);
+    *mg_errno_ptr() = 0;
+    CHECK(access_(apk_file, W_OK_) == -1 && *mg_errno_ptr() == EACCES_);
+    *mg_errno_ptr() = 0;
+    CHECK(unlink_(apk_file) == -1 && *mg_errno_ptr() == EACCES_);
+
+    /* The app's own data: the app's uid, writable -- read, write, create, access(W_OK) and unlink all work. */
+    memset(st, 0, sizeof(st));
+    CHECK(stat_(own_file, st) == 0 && guest_stat_uid(st) == 10100 && guest_stat_gid(st) == 10100 && (guest_stat_mode(st) & 0200u));
+    fd = open_(own_file, O_WR, 0);
+    CHECK(fd >= 0);
+    if (fd >= 0) close_(fd);
+    fd = open_("/data/data/megler.fsmodel.test/made.txt", O_WR | O_CREAT_, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) close_(fd);
+    CHECK(access_(own_file, R_OK_) == 0 && access_(own_file, W_OK_) == 0);
+    CHECK(mkdir_("/data/data/megler.fsmodel.test/sub", 0700) == 0);
+    CHECK(unlink_("/data/data/megler.fsmodel.test/made.txt") == 0);
+done:
+    free(sysd);
+    free(apkd);
+    free(datad);
+}
+
+/* Mesa's shader cache (LV's kind, a file a key in folders named by its first byte) is emptied once over its limit. */
+static void test_mesa_cache_bound(const char *scratch)
+{
+    static const char *const names[] = { "ab/0001.bin", "ab/0002.bin", "cd/0003.bin", "index" };
+    char *dir = mg_sprintf("%s/mesa-cache", scratch), *path;
+    char block[1000];
+    mg_stat st;
+    int i;
+    say("Mesa's shader cache is kept under its limit");
+    memset(block, 'k', sizeof(block));
+    for (i = 0; i < (int)MG_COUNT(names); i++) {
+        char *slash;
+        path = mg_sprintf("%s/%s", dir, names[i]);
+        slash = strrchr(path, '/');
+        *slash = 0;
+        mg_path_mkdirs(path);
+        *slash = '/';
+        CHECK(mg_file_write_all(path, block, sizeof(block)));
+        free(path);
+    }
+    /* 4000 bytes: under a limit of 5000 all kept, over one of 3000 all gone, the folder itself left. */
+    mg_egl_mesa_cache_bound(dir, 5000);
+    path = mg_sprintf("%s/cd/0003.bin", dir);
+    CHECK(mg_path_stat(path, &st, NULL) && st.size == sizeof(block));
+    free(path);
+    mg_egl_mesa_cache_bound(dir, 3000);
+    for (i = 0; i < (int)MG_COUNT(names); i++) {
+        path = mg_sprintf("%s/%s", dir, names[i]);
+        CHECK(!mg_path_stat(path, &st, NULL));
+        free(path);
+    }
+    path = mg_sprintf("%s/ab", dir);
+    CHECK(!mg_path_stat(path, &st, NULL));
+    free(path);
+    CHECK(mg_path_stat(dir, &st, NULL) && st.is_dir);
+    /* A folder that is not there: nothing to do. */
+    path = mg_sprintf("%s/none", dir);
+    mg_egl_mesa_cache_bound(path, 1);
+    free(path);
+    free(dir);
+}
+
+/* ------------------------------------------------ the graphics processor's name */
+
+/* The HP Elite x3's OpenGL ES as ANGLE names it there (0.1.0.840's log), and Mesa's freedreno. */
+static const char k_x3_angle[] = "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)";
+static const char k_x3_version[] = "OpenGL ES 3.0.0 (ANGLE 2.1.0.57ea533f6a8b)";
+static const char k_x3_glsl[] = "OpenGL ES GLSL ES 3.00 (ANGLE 2.1.0.57ea533f6a8b)";
+static const char *g_gpu_renderer = k_x3_angle, *g_gpu_vendor = "Google Inc. (Qualcomm)";
+
+/* A host's glGetString saying those, as the core's code calls it (mg_gpu_told asks it for the other of the two). */
+static const u8 *gpu_get(u32 name)
+{
+    switch (name) {
+    case 0x1F00: return (const u8 *)g_gpu_vendor;
+    case 0x1F01: return (const u8 *)g_gpu_renderer;
+    case 0x1F02: return (const u8 *)k_x3_version;
+    case 0x8B8C: return (const u8 *)k_x3_glsl;
+    }
+    return NULL;
+}
+
+/* What mg_gpu_android_name makes of a renderer and vendor: `want_renderer` NULL for nothing (a name it does not know). */
+static void gpu_name_is(const char *renderer, const char *vendor, const char *want_renderer, const char *want_vendor)
+{
+    char r[128], v[64];
+    bool named = mg_gpu_android_name(renderer, vendor, r, sizeof(r), v, sizeof(v));
+    if (!want_renderer) {
+        CHECK(!named);
+        if (named) say("  \"%s\" was named \"%s\" by \"%s\", where it has no name of Android's", renderer, r, v);
+        return;
+    }
+    CHECK(named && !strcmp(r, want_renderer) && !strcmp(v, want_vendor));
+    if (!named || strcmp(r, want_renderer) || strcmp(v, want_vendor))
+        say("  \"%s\" by \"%s\": \"%s\" by \"%s\", not \"%s\" by \"%s\"", renderer, vendor ? vendor : "(nobody)", named ? r : "(nothing)",
+            named ? v : "(nothing)", want_renderer, want_vendor);
+}
+
+/*
+ * The graphics processor named as Android names it (ndk/mg_gpuname.c), from what ANGLE, Mesa and Windows say of it: the HP
+ * Elite x3's Adreno 530, a Lumia 650's 304 (ANGLE at feature level 9_3), a Lumia 950 XL's 430, the Adrenos of PCs'
+ * Snapdragons (an 8cx's 690, the X Elite's and X Plus's, by model and by part number), an Intel's, an NVIDIA's, an AMD's and
+ * WARP; and nothing for a renderer no name is known for (the tests' stand-in, Mesa's llvmpipe). Then what an app is told:
+ * GL_RENDERER and GL_VENDOR by those names and the same text each time, GL_VERSION and the shading language's version and
+ * anything without a name as the host has them, the host's strings with the flag gpu-host-name; EGL_VENDOR "Android"; and
+ * whose code is told so: not Chromium's.
+ */
+static void test_gpu_names(void)
+{
+    const char *data = megler_data_dir();
+    const u8 *a, *b;
+    say("the graphics processor as Android names it, and what an app is told of it");
+    gpu_name_is(k_x3_angle, "Google Inc. (Qualcomm)", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("FD530", "freedreno", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("Qualcomm Adreno 530", NULL, "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("Adreno (TM) 530", "Qualcomm", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm Adreno 530 Direct3D11 vs_5_0 ps_5_0)", "Google Inc.", "Adreno (TM) 530", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm Adreno 304 (0x00000304) Direct3D11 vs_4_0_level_9_3 ps_4_0_level_9_3, D3D11-11.11.1053.4)",
+                "Google Inc. (Qualcomm)", "Adreno (TM) 304", "Qualcomm");
+    gpu_name_is("Qualcomm Adreno 304", NULL, "Adreno (TM) 304", "Qualcomm");
+    gpu_name_is("FD430", "freedreno", "Adreno (TM) 430", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm Adreno 430 (0x04030001) Direct3D11 vs_5_0 ps_5_0, D3D11-11.15.1060.0)", "Google Inc. (Qualcomm)",
+                "Adreno (TM) 430", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm(R) Adreno(TM) 690 GPU (0x36903690) Direct3D11 vs_5_0 ps_5_0, D3D11-27.20.1640.0)",
+                "Google Inc. (Qualcomm)", "Adreno (TM) 690", "Qualcomm");
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm(R) Adreno(TM) X1-85 GPU (0x36334330) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.96.0)",
+                "Google Inc. (Qualcomm)", "Adreno (TM) X1-85", "Qualcomm");
+    gpu_name_is("Snapdragon(R) X Elite - X1E78100 - Qualcomm(R) Adreno(TM) GPU", NULL, "Adreno (TM) X1-85", "Qualcomm");
+    gpu_name_is("Snapdragon(R) X Plus - X1P64100 - Qualcomm(R) Adreno(TM) GPU", NULL, "Adreno (TM) X1-85", "Qualcomm");
+    gpu_name_is("Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Adreno(TM) GPU", NULL, "Adreno (TM) X1-45", "Qualcomm");
+    /* A Qualcomm's with no model and no part number: Windows' name of it, by Qualcomm. */
+    gpu_name_is("ANGLE (Qualcomm, Qualcomm(R) Adreno(TM) GPU (0x36334330) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.96.0)", "Google Inc. (Qualcomm)",
+                "Qualcomm(R) Adreno(TM) GPU", "Qualcomm");
+    gpu_name_is("ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11-27.20.100.8681)", "Google Inc. (Intel)",
+                "Intel(R) UHD Graphics 620", "Intel");
+    gpu_name_is("Intel(R) Iris(R) Xe Graphics", NULL, "Intel(R) Iris(R) Xe Graphics", "Intel");
+    gpu_name_is("ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.15.3623)", "Google Inc. (NVIDIA)",
+                "NVIDIA GeForce RTX 3060", "NVIDIA Corporation");
+    gpu_name_is("ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21001.45002)", "Google Inc. (AMD)",
+                "AMD Radeon RX 6600", "AMD");
+    gpu_name_is("ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11-10.0.26100.1)",
+                "Google Inc. (Microsoft)", "Microsoft Basic Render Driver", "Microsoft");
+    gpu_name_is("stand-in for OpenGL ES", "Megler", NULL, NULL);
+    gpu_name_is("llvmpipe (LLVM 15.0.7, 256 bits)", "Mesa", NULL, NULL);
+    gpu_name_is("FD", "freedreno", NULL, NULL);
+    gpu_name_is("", NULL, NULL, NULL);
+
+    /* What glGetString's caller is told, through the host's: the same text each time, and the host's for what has no name. */
+    mg_gpu_forget();
+    g_gpu_renderer = k_x3_angle;
+    g_gpu_vendor = "Google Inc. (Qualcomm)";
+    a = mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get);
+    CHECK(a && !strcmp((const char *)a, "Adreno (TM) 530"));
+    b = mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get);
+    CHECK(b && !strcmp((const char *)b, "Qualcomm"));
+    CHECK(mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get) == a && mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get) == b);
+    CHECK(mg_gpu_told(0x1F02, (const u8 *)k_x3_version, gpu_get) == (const u8 *)k_x3_version);
+    CHECK(mg_gpu_told(0x8B8C, (const u8 *)k_x3_glsl, gpu_get) == (const u8 *)k_x3_glsl);
+    CHECK(mg_gpu_told(0x1F01, NULL, gpu_get) == NULL);
+    g_gpu_renderer = "stand-in for OpenGL ES";
+    g_gpu_vendor = "Megler";
+    CHECK(mg_gpu_told(0x1F01, (const u8 *)g_gpu_renderer, gpu_get) == (const u8 *)g_gpu_renderer);
+    CHECK(mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get) == (const u8 *)g_gpu_vendor);
+    /* Mesa's, its vendor asked of the host when the renderer is asked first. */
+    g_gpu_renderer = "FD530";
+    g_gpu_vendor = "freedreno";
+    a = mg_gpu_told(0x1F01, (const u8 *)"FD530", gpu_get);
+    CHECK(a && !strcmp((const char *)a, "Adreno (TM) 530"));
+    CHECK(!strcmp((const char *)mg_gpu_told(0x1F00, (const u8 *)"freedreno", gpu_get), "Qualcomm"));
+    CHECK(!strcmp(mg_gpu_told_egl_vendor("Google Inc. (Qualcomm)"), "Android") && mg_gpu_told_egl_vendor(NULL) == NULL);
+
+    /* The flag gpu-host-name: the host's strings as before. */
+    if (data && *data) {
+        char flags[600], flag[600];
+        FILE *f;
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/gpu-host-name", data);
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        mg_gpu_forget();
+        g_gpu_renderer = k_x3_angle;
+        g_gpu_vendor = "Google Inc. (Qualcomm)";
+        CHECK(mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get) == (const u8 *)k_x3_angle);
+        CHECK(mg_gpu_told(0x1F00, (const u8 *)g_gpu_vendor, gpu_get) == (const u8 *)g_gpu_vendor);
+        CHECK(!strcmp(mg_gpu_told_egl_vendor("Google Inc. (Qualcomm)"), "Google Inc. (Qualcomm)"));
+        mg_path_remove(flag, NULL);
+        mg_gpu_forget();
+        CHECK(!strcmp((const char *)mg_gpu_told(0x1F01, (const u8 *)k_x3_angle, gpu_get), "Adreno (TM) 530"));
+    } else {
+        say("  (no data folder for the flag gpu-host-name: not tried)");
+    }
+
+    /* Whose code: everyone's but Chromium's. */
+    CHECK(mg_gpu_told_to_library(NULL) && mg_gpu_told_to_library("libunity.so") && mg_gpu_told_to_library("libgame.so"));
+    CHECK(mg_gpu_told_to_library("/data/app/com.gameloft.android.ANMP.GloftA9HM/lib/arm/libAsphalt9.so"));
+    CHECK(mg_gpu_told_to_library("libchromaprint.so") && mg_gpu_told_to_library("libchrome_crashpad.so"));
+    CHECK(!mg_gpu_told_to_library("libwebviewchromium.so"));
+    CHECK(!mg_gpu_told_to_library("/system/app/webview/webview.apk!/lib/armeabi-v7a/libwebviewchromium.so"));
+    CHECK(!mg_gpu_told_to_library("libchrome.so") && !mg_gpu_told_to_library("libmonochrome.so") && !mg_gpu_told_to_library("libmonochrome_64.so"));
+    g_gpu_renderer = k_x3_angle;
+    g_gpu_vendor = "Google Inc. (Qualcomm)";
+}
+
 
 static void test_unlink_open(const char *scratch)
 {
@@ -529,6 +956,50 @@ static void test_host(const char *scratch)
             CHECK(b[7] == 0x5A);
             mg_section_unmap(base_b, 2 * 65536 + (size_t)(b - (u8 *)base_b));
         }
+    }
+    /*
+     * A library's code as the loader lays it (ld/mg_ld_text.c): a copy-on-write view of a section, read-execute, and the
+     * rest of its image after it, memory of its own. An unpacker asks for both at once, writable, then read-execute again
+     * (Ark ReCode's libil2cpp.so, its init function's packer): each call over the two is the access of every page of both,
+     * the view's written as copies of their own (the section keeps its bytes). On Windows a range over two allocations was
+     * refused whole, the pages were written one fault at a time, and each fault's VirtualQuery walked the rest of the view
+     * (96 s for 51 MB on the HP Elite x3).
+     */
+    {
+        enum { VIEW = 2 * 65536, REST = 65536 };
+        mg_section *s = mg_section_create(VIEW);
+        void *base_w = NULL;
+        u8 *w = s ? (u8 *)mg_section_map(s, 0, VIEW, true, &base_w) : NULL, *at = (u8 *)mg_mem_reserve(VIEW + REST), *v = NULL, *rest = NULL;
+        CHECK(s != NULL && w != NULL && at != NULL);
+        if (w && at) {
+            memset(w, 0x11, VIEW);
+            mg_mem_release(at, VIEW + REST);
+            v = (u8 *)mg_section_map_private(s, 0, VIEW, at);
+            rest = v ? (u8 *)mg_mem_reserve_at(at + VIEW, REST) : NULL;
+            CHECK(v == at && rest == at + VIEW);
+        }
+        if (v && rest) {
+            CHECK(mg_mem_protect(v, VIEW, MG_PROT_RX));
+            CHECK(mg_mem_commit(rest, REST, MG_PROT_RW));
+            rest[0] = 0x22;
+            CHECK(mg_mem_protect(rest, REST, MG_PROT_RX));
+            CHECK(v[0] == 0x11 && v[VIEW - 1] == 0x11);
+            /* Writable, over both: every page of each, at once. */
+            CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RW));
+            CHECK(mg_mem_writable(v) == 1 && mg_mem_writable(v + VIEW - 1) == 1 && mg_mem_writable(rest + REST - 1) == 1);
+            if (mg_mem_writable(v + VIEW - 1) == 1 && mg_mem_writable(rest) == 1) {
+                v[VIEW - 1] = 0x33;
+                rest[0] = 0x44;
+            }
+            /* Read-execute again, over both: written as copies, the section's own pages as they were. */
+            CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RX));
+            CHECK(mg_mem_writable(v) == 0 && mg_mem_writable(rest) == 0);
+            CHECK(v[VIEW - 1] == 0x33 && rest[0] == 0x44 && v[0] == 0x11 && w[VIEW - 1] == 0x11);
+        }
+        if (rest) mg_mem_release(rest, REST);
+        if (v) mg_section_unmap(v, VIEW);
+        if (w) mg_section_unmap(base_w, VIEW);
+        if (s) mg_section_close(s);
     }
 #if defined(__arm__) || defined(_M_ARM)
     /* Code written through one view of a section and run through another, which may be run (mg_section_map_code): a hook's
@@ -1090,7 +1561,7 @@ static void tex_got(u32 internal, i32 level, i32 w, i32 h, i32 size, const void 
     g_tex_got.h = h;
     g_tex_got.size = size;
     g_tex_got.data = data != NULL;
-    if (data && size >= 16) memcpy(g_tex_got.first, data, 16);
+    if (data && size > 0) memcpy(g_tex_got.first, data, size < 16 ? (size_t)size : 16);
 }
 static void f_compressed_2d(u32 t, i32 level, u32 internal, i32 w, i32 h, i32 border, i32 size, const void *data) { (void)t; (void)border; tex_got(internal, level, w, h, size, data); }
 static void f_compressed_sub_2d(u32 t, i32 level, i32 x, i32 y, i32 w, i32 h, u32 format, i32 size, const void *data) { (void)t; (void)x; (void)y; tex_got(format, level, w, h, size, data); }
@@ -1399,6 +1870,574 @@ static void test_textures_pressed(void)
     free(px);
 }
 
+/* ASTC blocks made for the tests: a void extent of one colour (0x1234, 0xABCD, 0xFF00, 0x8000), and luminance (astc_luminance). */
+static const u8 k_astc_void[16] = { 0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x34, 0x12, 0xCD, 0xAB, 0x00, 0xFF, 0x00, 0x80 };
+
+static void astc_put(u8 *block, u32 pos, u32 n, u32 v)
+{
+    u32 i;
+    for (i = 0; i < n; i++)
+        if (v >> i & 1) block[(pos + i) >> 3] |= (u8)(1u << ((pos + i) & 7));
+}
+
+/*
+ * Luminance, direct (colour endpoint mode 0), one partition: block mode 0x42 (a grid of 4x4 weights of 2 bits, one plane),
+ * endpoints 0x20 and 0xE0 at bits 17 and 25 (two values have 79 bits: 8 each), the weights from bit 127 down, weight i the
+ * i-th pixel's, 0, 1, 2, 3 in turn: unquantized 0, 21, 43, 64.
+ */
+static void astc_luminance(u8 block[16])
+{
+    u32 i, k;
+    memset(block, 0, 16);
+    astc_put(block, 0, 11, 0x42);
+    astc_put(block, 17, 8, 0x20);
+    astc_put(block, 25, 8, 0xE0);
+    for (i = 0; i < 16; i++)
+        for (k = 0; k < 2; k++)
+            if ((i & 3) >> k & 1) block[(127 - (2 * i + k)) >> 3] |= (u8)(1u << ((127 - (2 * i + k)) & 7));
+}
+
+/*
+ * ASTC's LDR profile decoded (mg_astc.c). The integer sequences: each of the 256 codes of five trits gives trits of 0 to 2
+ * and each of the 128 of three quints quints of 0 to 4, and every group of five trits (243) and of three quints (125) comes
+ * from one of them. Unquantization: every range's values are all different, from 0 to 255 for a colour and 0 to 64 for a
+ * weight, none more than three from where an even spread would put it, and the specification's own orders for the weights
+ * of 12, 20 and 24 values and the colours of 12. Blocks made here: a void extent of one colour, whatever the footprint; an
+ * HDR one and a reserved block mode, magenta; luminance with endpoints of 8 bits and sixteen weights of 2 bits, a weight to
+ * a pixel, each pixel the 16-bit mix of the endpoints its weight gives, linear and sRGB.
+ */
+static void test_astc(void)
+{
+    static const u8 k_weights12[12] = { 0, 64, 17, 47, 5, 59, 23, 41, 11, 53, 28, 36 };
+    static const u8 k_weights20[20] = { 0, 64, 16, 48, 3, 61, 19, 45, 6, 58, 23, 41, 9, 55, 26, 38, 13, 51, 29, 35 };
+    static const u8 k_weights24[24] = { 0, 64, 8, 56, 16, 48, 24, 40, 2, 62, 11, 53, 19, 45, 27, 37, 5, 59, 13, 51, 22, 42, 30, 34 };
+    static const u8 k_colours12[12] = { 0, 255, 69, 186, 23, 232, 92, 163, 46, 209, 116, 139 };
+    static const u16 k_ranges[] = { 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 256 };
+    const u8 *k_void = k_astc_void;
+    u8 lum[16], blocks[16], px[144 * 4], seen[256];
+    u32 out[5], t, k, n, r;
+    int i, ok;
+    say("textures: ASTC decoded");
+
+    /* Trits and quints: every group comes from some code, and no code gives a digit out of range. */
+    memset(seen, 0, sizeof(seen));
+    for (t = 0, ok = 1; t < 256; t++) {
+        mg_astc_unpack_trits(t, out);
+        for (k = 5, n = 0; k-- > 0;) {
+            if (out[k] > 2) ok = 0;
+            n = n * 3 + (out[k] > 2 ? 0 : out[k]);
+        }
+        seen[n] = 1;
+    }
+    for (t = 0, n = 0; t < 243; t++) n += seen[t];
+    CHECK(ok && n == 243);
+    memset(seen, 0, sizeof(seen));
+    for (t = 0, ok = 1; t < 128; t++) {
+        mg_astc_unpack_quints(t, out);
+        for (k = 3, n = 0; k-- > 0;) {
+            if (out[k] > 4) ok = 0;
+            n = n * 5 + (out[k] > 4 ? 0 : out[k]);
+        }
+        seen[n] = 1;
+    }
+    for (t = 0, n = 0; t < 125; t++) n += seen[t];
+    CHECK(ok && n == 125);
+
+    /* Unquantization: each range spread over 0 to 255 or 0 to 64, and the specification's orders where it gives them. */
+    for (r = 0; r < MG_COUNT(k_ranges); r++) {
+        u32 levels = k_ranges[r], kind;
+        for (kind = 0; kind < 2; kind++) {
+            u32 top = kind ? 64 : 255, vals[256], a, b;
+            if ((kind && levels > 32) || (!kind && levels < 6)) continue;
+            for (a = 0; a < levels; a++) vals[a] = mg_astc_unquant(kind == 1, levels, a);
+            for (a = 1; a < levels; a++)            /* (sorted, a few hundred values) */
+                for (b = a; b > 0 && vals[b - 1] > vals[b]; b--) {
+                    u32 s = vals[b];
+                    vals[b] = vals[b - 1];
+                    vals[b - 1] = s;
+                }
+            for (a = 1, ok = vals[0] == 0 && vals[levels - 1] == top; a < levels; a++) {
+                double step = (double)top / (levels - 1), gap = (double)vals[a] - vals[a - 1];
+                if (vals[a] == vals[a - 1] || fabs(gap - step) > 3.0) ok = 0;
+            }
+            if (!ok) say("  ASTC: the %s range of %u values is not spread evenly", kind ? "weight" : "colour", levels);
+            CHECK(ok);
+        }
+    }
+    for (i = 0, ok = 1; i < 24; i++) {
+        if (i < 12 && mg_astc_unquant(true, 12, (u32)i) != k_weights12[i]) ok = 0;
+        if (i < 20 && mg_astc_unquant(true, 20, (u32)i) != k_weights20[i]) ok = 0;
+        if (mg_astc_unquant(true, 24, (u32)i) != k_weights24[i]) ok = 0;
+        if (i < 12 && mg_astc_unquant(false, 12, (u32)i) != k_colours12[i]) ok = 0;
+    }
+    CHECK(ok);
+
+    /* A void extent: one colour, the top bytes of its 16-bit channels, in a footprint of 4x4 and of 12x12. */
+    CHECK(mg_astc_block(k_void, 4, 4, false, px) && px[0] == 0x12 && px[1] == 0xAB && px[2] == 0xFF && px[3] == 0x80 && !memcmp(px, px + 15 * 4, 4));
+    CHECK(mg_astc_block(k_void, 12, 12, false, px) && px[143 * 4] == 0x12 && px[143 * 4 + 1] == 0xAB && px[143 * 4 + 3] == 0x80);
+    /* An HDR void extent, and an all-zero block (a reserved block mode): magenta. */
+    memcpy(blocks, k_void, 16);
+    blocks[1] |= 0x02;
+    CHECK(!mg_astc_block(blocks, 4, 4, false, px) && px[0] == 255 && px[1] == 0 && px[2] == 255 && px[3] == 255);
+    memset(blocks, 0, 16);
+    CHECK(!mg_astc_block(blocks, 6, 6, false, px) && px[0] == 255 && px[1] == 0 && px[35 * 4 + 2] == 255);
+
+    /* Luminance: each pixel between 0x20 and 0xE0 by its weight, in 16 bits (an sRGB format's endpoints are c << 8 | 0x80). */
+    astc_luminance(lum);
+    for (k = 0; k < 2; k++) {
+        CHECK(mg_astc_block(lum, 4, 4, k == 1, px));
+        for (i = 0, ok = 1; i < 16; i++) {
+            static const u32 k_w[4] = { 0, 21, 43, 64 };
+            u32 w = k_w[i & 3], l0 = k ? 0x20u << 8 | 0x80 : 0x20u * 257, l1 = k ? 0xE0u << 8 | 0x80 : 0xE0u * 257;
+            u32 l = ((l0 * (64 - w) + l1 * w + 32) >> 6) >> 8;
+            if (px[i * 4] != l || px[i * 4 + 1] != l || px[i * 4 + 2] != l || px[i * 4 + 3] != 255) ok = 0;
+        }
+        CHECK(ok);
+    }
+    CHECK(px[0] == 0x20 && px[3 * 4] == 0xE0);
+}
+
+/*
+ * ASTC decoded on its way to ANGLE, an OpenGL that has none (mg_gltex.c): the uploads, through the wrappers over a
+ * stand-in that says what it was given. GL_KHR_texture_compression_astc_ldr among the extensions (the same string each
+ * time), in glGetStringi's list and the counts, and the formats among the compressed ones; an opaque level of 4x4 blocks
+ * as BC1 and its next level likewise, one with alpha as DXT5, an sRGB texture's storage as sRGB DXT5 and a part of its
+ * level into it, a level that is not whole blocks of four as RGBA8 of the colour it holds, a size that is not the blocks'
+ * as the app gave it, and what the report says of them. And an OpenGL that has ASTC itself: told nothing more, given the
+ * app's blocks as they are; and one without DXT5 (the stand-in the Java test apps draw on), given RGBA8.
+ */
+static void f_astc_image_2d(u32 t, i32 level, i32 internal, i32 w, i32 h, i32 border, u32 format, u32 type, const void *px)
+{
+    (void)t; (void)border; (void)format; (void)type;
+    tex_got((u32)internal, level, w, h, w * h * 4, px);
+}
+static void f_astc_get_integerv(u32 pname, i32 *v)
+{
+    if (pname == 0x86A2) *v = 3;
+    else if (pname == 0x86A3) {
+        v[0] = 0x83F0;
+        v[1] = 0x83F1;
+        v[2] = 0x83F3;
+    } else if (pname == 0x821D) *v = 2;
+    else *v = 0;
+}
+static const u8 *f_astc_get_stringi(u32 name, u32 index) { return name == 0x1F03 && index < 2 ? (const u8 *)(index ? "GL_B" : "GL_A") : NULL; }
+static void *f_astc_resolve(const char *name)
+{
+    if (!strcmp(name, "glTexImage2D")) return (void *)f_astc_image_2d;
+    if (!strcmp(name, "glGetIntegerv")) return (void *)f_astc_get_integerv;
+    if (!strcmp(name, "glGetStringi")) return (void *)f_astc_get_stringi;
+    return f_tex_resolve(name);
+}
+
+/*
+ * A slice decoded and packed a band of rows at a time (mg_gltex_dec_packed), as every upload that goes to ANGLE
+ * block-compressed is: the very blocks of the slice decoded whole and packed -- ASTC footprints whose height is not DXT's 4 (5, 6,
+ * 10), sizes that are not whole blocks, a slice taller than a band, BC1 and DXT5, and ETC1.
+ */
+static void test_astc_banded(void)
+{
+    static const u32 formats[] = { 0x93B0, 0x93B2, 0x93B4, 0x93B9, 0x93BC, 0x8D64 };
+    static const u32 sizes[][2] = { { 100, 77 }, { 64, 200 }, { 33, 45 } };
+    u32 f, s, seed = 12345;
+    say("textures: ASTC and ETC1 decoded and packed a band of rows at a time, where there is no room for a level whole");
+    for (f = 0; f < MG_COUNT(formats); f++)
+        for (s = 0; s < MG_COUNT(sizes); s++) {
+            const u32 w = sizes[s][0], h = sizes[s][1];
+            const bool bc1 = (f + s) % 2 == 1, etc1 = formats[f] == 0x8D64;
+            u32 bw = 4, bh = 4, i;
+            size_t in_size, out_size = mg_gltex_dxt5_size(w, h) / (bc1 ? 2 : 1);
+            u8 *in, *rgba, *want, *got;
+            if (!etc1) CHECK(mg_astc_footprint(formats[f], &bw, &bh));
+            in_size = (size_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh) * (etc1 ? 8 : 16);
+            in = (u8 *)malloc(in_size);
+            rgba = (u8 *)malloc((size_t)w * h * 4);
+            want = (u8 *)malloc(out_size);
+            got = (u8 *)malloc(out_size);
+            if (!in || !rgba || !want || !got) {
+                CHECK(false);
+                break;
+            }
+            for (i = 0; i < in_size; i++) {
+                seed = seed * 1103515245u + 12345u;
+                in[i] = (u8)(seed >> 16);
+            }
+            /* (Whole: what an upload with room does.) */
+            if (etc1) {
+                u32 bx, by, x, y;
+                u8 px[16][4];
+                for (by = 0; by < (h + 3) / 4; by++)
+                    for (bx = 0; bx < (w + 3) / 4; bx++) {
+                        mg_gltex_etc_decode(0x8D64, in + ((size_t)by * ((w + 3) / 4) + bx) * 8, px);
+                        for (y = 0; y < 4 && by * 4 + y < h; y++)
+                            for (x = 0; x < 4 && bx * 4 + x < w; x++) memcpy(rgba + (size_t)(by * 4 + y) * w * 4 + (size_t)(bx * 4 + x) * 4, px[y * 4 + x], 4);
+                    }
+            } else {
+                mg_astc_image(formats[f], in, w, h, rgba, (size_t)w * 4);
+            }
+            if (bc1) mg_gltex_bc1(rgba, w, h, (size_t)w * 4, want);
+            else mg_gltex_dxt5(rgba, w, h, (size_t)w * 4, want);
+            memset(got, 0xEE, out_size);
+            CHECK(mg_gltex_banded_test(formats[f], bc1, in, w, h, got));
+            if (memcmp(got, want, out_size)) say("  format 0x%X, %ux%u, %s: the bands' blocks are not the whole's", (unsigned)formats[f], (unsigned)w,
+                                                 (unsigned)h, bc1 ? "BC1" : "DXT5");
+            CHECK(!memcmp(got, want, out_size));
+            free(in);
+            free(rgba);
+            free(want);
+            free(got);
+        }
+}
+
+/*
+ * A vertex shader's textureLod rewritten as texel fetches (mg_egl_vtf_fetch, the flag vtf-fetch): every call renamed,
+ * the function put after the #version line and nowhere else, the rest as it was; nothing for a source without a call or
+ * of OpenGL ES 2 (texelFetch is version 3's).
+ */
+static void test_vtf_fetch(void)
+{
+    static const char src[] = "#version 300 es\nprecision highp float;\nuniform lowp sampler2D t; in vec2 p;\n"
+                              "void main() { vec4 a = textureLod(t, p, 1.0); vec4 b = textureLod(t,p,2.0); gl_Position = a + b; }";
+    char *out = mg_egl_vtf_fetch(src);
+    const char *body;
+    say("gl: a vertex shader's textureLod as texel fetches (the flag vtf-fetch)");
+    CHECK(out != NULL);
+    if (!out) return;
+    {
+        static const char head[] = "#version 300 es\nhighp vec4 mg_vtfLod(lowp sampler2D s, highp vec2 uv, highp float lod)\n";
+        CHECK(!strncmp(out, head, sizeof(head) - 1));
+    }
+    CHECK(strstr(out, "texelFetch(s, p, l)") != NULL);
+    body = strstr(out, "precision highp float;");
+    CHECK(body && !strcmp(body, "precision highp float;\nuniform lowp sampler2D t; in vec2 p;\n"
+                                "void main() { vec4 a = mg_vtfLod(t, p, 1.0); vec4 b = mg_vtfLod(t,p,2.0); gl_Position = a + b; }"));
+    CHECK(strstr(out, "textureLod(") == NULL);
+    free(out);
+    CHECK(mg_egl_vtf_fetch("#version 300 es\nvoid main() { gl_Position = vec4(0.0); }") == NULL);
+    CHECK(mg_egl_vtf_fetch("#version 100\nuniform sampler2D t; void main() { gl_Position = texture2DLod(t, vec2(0.0), 1.0); }") == NULL);
+}
+
+static void test_astc_uploads(void)
+{
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*sub_fn)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef void (*storage_fn)(u32, i32, u32, i32, i32);
+    typedef void (*bind_fn)(u32, u32);
+    typedef const u8 *(*string_fn)(u32);
+    typedef const u8 *(*stringi_fn)(u32, u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    u8 lum[16], blocks[64], rgba[8 * 8 * 4], want[64];
+    const char *ext;
+    i32 v[40];
+    char report[800];
+    int i;
+    compressed_fn compressed;
+    sub_fn sub;
+    storage_fn storage;
+    bind_fn bind;
+    string_fn get_string;
+    stringi_fn get_stringi;
+    integerv_fn get_integerv;
+    say("textures: ASTC decoded on its way to ANGLE");
+    astc_luminance(lum);
+
+    /* The uploads: an OpenGL with DXT5 and its sRGB kind, no ASTC. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    sub = (sub_fn)mg_gltex_wrap("glCompressedTexSubImage2D", (void *)f_compressed_sub_2d);
+    storage = (storage_fn)mg_gltex_wrap("glTexStorage2D", (void *)f_storage_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_stringi = (stringi_fn)mg_gltex_wrap("glGetStringi", (void *)f_astc_get_stringi);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    CHECK(get_string != (string_fn)f_get_string && get_stringi != (stringi_fn)f_astc_get_stringi && get_integerv != (integerv_fn)f_astc_get_integerv);
+    ext = (const char *)get_string(0x1F03);
+    /* (And ETC1 after it, this OpenGL naming none: test_etc1.) */
+    CHECK(ext && !strcmp(ext, "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_KHR_texture_compression_astc_ldr "
+                              "GL_OES_compressed_ETC1_RGB8_texture"));
+    CHECK((const char *)get_string(0x1F03) == ext && (const char *)mg_gltex_extensions((const u8 *)g_tex_ext) == ext);
+    v[0] = 0;
+    get_integerv(0x821D, v);
+    CHECK(v[0] == 4 && get_stringi(0x1F03, 2) && !strcmp((const char *)get_stringi(0x1F03, 2), "GL_KHR_texture_compression_astc_ldr") &&
+          !strcmp((const char *)get_stringi(0x1F03, 1), "GL_B"));
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 32);
+    get_integerv(0x86A3, v);
+    CHECK(v[0] == 0x83F0 && v[2] == 0x83F3 && v[3] == 0x93B0 && v[16] == 0x93BD && v[17] == 0x93D0 && v[30] == 0x93DD);
+
+    /* An opaque level of four 4x4 blocks: BC1, the blocks of what it decodes to; its next level BC1 as well. */
+    for (i = 0; i < 4; i++) memcpy(blocks + i * 16, lum, 16);
+    CHECK(mg_astc_image(0x93B0, blocks, 8, 8, rgba, 32));
+    mg_gltex_bc1(rgba, 8, 8, 32, want);
+    bind(0x0DE1, 40);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32 && g_tex_got.w == 8 && !memcmp(g_tex_got.first, want, 16));
+    compressed(0x0DE1, 1, 0x93B0, 4, 4, 0, 16, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.level == 1 && g_tex_got.size == 8);
+    CHECK(mg_gltex_block_compressed(40));
+    /* With alpha (the void extent's 0x80): DXT5. */
+    for (i = 0; i < 4; i++) memcpy(blocks + i * 16, k_astc_void, 16);
+    CHECK(mg_astc_image(0x93B0, blocks, 8, 8, rgba, 32));
+    mg_gltex_dxt5(rgba, 8, 8, 32, want);
+    bind(0x0DE1, 41);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x83F3 && g_tex_got.size == 64 && !memcmp(g_tex_got.first, want, 16));
+    /* sRGB 6x6 blocks: the storage of a 12x12 texture as sRGB DXT5, and its level given as a part. */
+    bind(0x0DE1, 42);
+    storage(0x0DE1, 2, 0x93D4, 12, 12);
+    CHECK(g_tex_got.internal == 0x8C4F && g_tex_got.w == 12);
+    sub(0x0DE1, 0, 0, 0, 12, 12, 0x93D4, 64, blocks);
+    CHECK(g_tex_got.internal == 0x8C4F && g_tex_got.size == 144 && g_tex_got.data);
+    /* 6x6 pixels of a 6x6 block, not whole blocks of four: RGBA8, the void extent's colour. */
+    bind(0x0DE1, 43);
+    compressed(0x0DE1, 0, 0x93B4, 6, 6, 0, 16, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 6 && g_tex_got.h == 6 && g_tex_got.first[0] == 0x12 && g_tex_got.first[1] == 0xAB &&
+          g_tex_got.first[3] == 0x80 && g_tex_got.first[12] == 0x12);
+    CHECK(!mg_gltex_block_compressed(43));
+    /* A size that is not the blocks': to the host as the app gave it, which refuses it. */
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 63, blocks);
+    CHECK(g_tex_got.internal == 0x93B0);
+    mg_gltex_report(report, sizeof(report));
+    CHECK(strstr(report, "ASTC decoded here: 0 MB in 5, ") != NULL);
+
+    /* An OpenGL that has ASTC itself (and names ETC1): the same extensions, the app's blocks as they are. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    CHECK((const char *)get_string(0x1F03) == g_tex_ext);
+    bind(0x0DE1, 44);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x93B0 && !memcmp(g_tex_got.first, blocks, 16));
+    /* And one with no DXT5 (the tests' stand-in for OpenGL ES): RGBA8. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_OES_rgb8_rgba8";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 45);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 8 && g_tex_got.first[0] == 0x12);
+    mg_gltex_reset();
+}
+
+/* An ETC1 block in its individual mode: both halves of one colour (4 bits a channel, each the nibble twice: v * 17), table 0,
+   every pixel moved by +2 (index 0), or by +8 (index 1: the low bits set). */
+static void etc1_block(u8 b[8], u8 r, u8 g, u8 bl, bool plus8)
+{
+    b[0] = (u8)(r << 4 | r);
+    b[1] = (u8)(g << 4 | g);
+    b[2] = (u8)(bl << 4 | bl);
+    b[3] = 0;
+    b[4] = b[5] = 0;
+    b[6] = b[7] = plus8 ? 0xFF : 0;
+}
+
+/* The pixels of four such blocks as an 8x8 level, worked out by hand from the format: v * 17 and the move, at most 255. */
+static void etc1_expected(const u8 colours[4][4], u8 *rgba)
+{
+    int x, y, c;
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) {
+            const u8 *k = colours[(y / 4) * 2 + x / 4];
+            for (c = 0; c < 3; c++) {
+                int v = k[c] * 17 + (k[3] ? 8 : 2);
+                rgba[(y * 8 + x) * 4 + c] = (u8)(v > 255 ? 255 : v);
+            }
+            rgba[(y * 8 + x) * 4 + 3] = 255;
+        }
+}
+
+/*
+ * ETC1 told where the host names none (mg_gltex.c), as every Android graphics processor names it: an OpenGL with DXT and
+ * no lossy ETC decoding has GL_OES_compressed_ETC1_RGB8_texture after the ASTC extension (glGetString, glGetStringi, the
+ * counts) and GL_ETC1_RGB8_OES last among its compressed formats; an 8x8 level of four blocks goes as BC1, the blocks of
+ * the pixels worked out by hand, its next level too, a block replaced by glCompressedTexSubImage2D, storage as BC1, a 6x6
+ * level (not whole blocks) as RGBA8; with ANGLE's lossy decoding, ETC1 still told and the blocks given as its lossy format,
+ * as before; an OpenGL that names ETC1 is told nothing and given the blocks as they are; one with no DXT, RGBA8.
+ */
+static void test_etc1(void)
+{
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*sub_fn)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef void (*storage_fn)(u32, i32, u32, i32, i32);
+    typedef void (*bind_fn)(u32, u32);
+    typedef const u8 *(*string_fn)(u32);
+    typedef const u8 *(*stringi_fn)(u32, u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    static const u8 k_colours[4][4] = { { 3, 8, 12, 0 }, { 15, 0, 7, 1 }, { 1, 14, 2, 0 }, { 9, 9, 9, 1 } };
+    u8 blocks[32], rgba[8 * 8 * 4], want[32], one[8];
+    const char *ext;
+    i32 v[40];
+    char report[800];
+    int i;
+    compressed_fn compressed;
+    sub_fn sub;
+    storage_fn storage;
+    bind_fn bind;
+    string_fn get_string;
+    stringi_fn get_stringi;
+    integerv_fn get_integerv;
+    say("textures: ETC1 told where the OpenGL names none, and decoded on its way where ANGLE would refuse it");
+    for (i = 0; i < 4; i++) etc1_block(blocks + i * 8, k_colours[i][0], k_colours[i][1], k_colours[i][2], k_colours[i][3] != 0);
+    etc1_expected(k_colours, rgba);
+    mg_gltex_bc1(rgba, 8, 8, 32, want);
+
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    sub = (sub_fn)mg_gltex_wrap("glCompressedTexSubImage2D", (void *)f_compressed_sub_2d);
+    storage = (storage_fn)mg_gltex_wrap("glTexStorage2D", (void *)f_storage_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_stringi = (stringi_fn)mg_gltex_wrap("glGetStringi", (void *)f_astc_get_stringi);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && !strcmp(ext, "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_KHR_texture_compression_astc_ldr "
+                              "GL_OES_compressed_ETC1_RGB8_texture"));
+    get_integerv(0x821D, v);
+    CHECK(v[0] == 4 && get_stringi(0x1F03, 3) && !strcmp((const char *)get_stringi(0x1F03, 3), "GL_OES_compressed_ETC1_RGB8_texture") &&
+          get_stringi(0x1F03, 4) == NULL);
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 32);
+    get_integerv(0x86A3, v);
+    CHECK(v[2] == 0x83F3 && v[30] == 0x93DD && v[31] == 0x8D64);
+    /* The level, its next one, a block replaced. */
+    bind(0x0DE1, 50);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32 && g_tex_got.w == 8 && !memcmp(g_tex_got.first, want, 16));
+    compressed(0x0DE1, 1, 0x8D64, 4, 4, 0, 8, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.level == 1 && g_tex_got.size == 8 && !memcmp(g_tex_got.first, want, 8));
+    CHECK(mg_gltex_block_compressed(50));
+    etc1_block(one, 6, 2, 13, true);
+    {
+        static const u8 k_one[4][4] = { { 6, 2, 13, 1 }, { 6, 2, 13, 1 }, { 6, 2, 13, 1 }, { 6, 2, 13, 1 } };
+        u8 px8[8 * 8 * 4], w8[32];
+        etc1_expected(k_one, px8);
+        mg_gltex_bc1(px8, 8, 8, 32, w8);
+        sub(0x0DE1, 0, 4, 4, 4, 4, 0x8D64, 8, one);
+        CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.w == 4 && g_tex_got.size == 8 && !memcmp(g_tex_got.first, w8, 8));
+    }
+    /* Storage as BC1, and a level given into it. */
+    bind(0x0DE1, 51);
+    storage(0x0DE1, 2, 0x8D64, 8, 8);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.w == 8 && g_tex_got.level == 2);
+    sub(0x0DE1, 0, 0, 0, 8, 8, 0x8D64, 32, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32 && !memcmp(g_tex_got.first, want, 16));
+    /* 6x6: RGBA8, the first block's colour. */
+    bind(0x0DE1, 52);
+    compressed(0x0DE1, 0, 0x8D64, 6, 6, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 6 && g_tex_got.h == 6 && g_tex_got.first[0] == 53 && g_tex_got.first[1] == 138 &&
+          g_tex_got.first[2] == 206 && g_tex_got.first[3] == 255 && g_tex_got.first[12] == 53);
+    CHECK(!mg_gltex_block_compressed(52));
+    mg_gltex_report(report, sizeof(report));
+    CHECK(strstr(report, "ETC1 decoded here: 0 MB in 5, ") != NULL);
+
+    /* With ANGLE's lossy ETC decoding: told, and given as GL_ETC1_RGB8_LOSSY_DECODE_ANGLE, the blocks as they are. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_ANGLE_lossy_etc_decode";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    ext = (const char *)get_string(0x1F03);
+    CHECK(ext && strstr(ext, " GL_OES_compressed_ETC1_RGB8_texture") != NULL);
+    bind(0x0DE1, 53);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x9690 && !memcmp(g_tex_got.first, blocks, 16));
+
+    /* An OpenGL that names ETC1 (and ASTC): told nothing, the counts its own, the blocks as they are. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    CHECK((const char *)get_string(0x1F03) == g_tex_ext);
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 3);
+    bind(0x0DE1, 54);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x8D64 && !memcmp(g_tex_got.first, blocks, 16));
+
+    /* No DXT (the tests' stand-in): RGBA8, the pixels worked out by hand. */
+    mg_gltex_reset();
+    g_tex_ext = "GL_OES_rgb8_rgba8";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 55);
+    compressed(0x0DE1, 0, 0x8D64, 8, 8, 0, 32, blocks);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 8 && !memcmp(g_tex_got.first, rgba, 16));
+    mg_gltex_reset();
+}
+
+const char *megler_data_dir(void);
+
+/*
+ * The flag astc-decode: an OpenGL that has ASTC itself (Mesa's freedreno) is given the app's ASTC levels decoded, as one
+ * without (BC1 here, the level opaque); it is told nothing more -- its own extensions as they are, its own count of
+ * compressed formats. Without the flag, the app's blocks as they are.
+ */
+static void test_astc_decode_flag(void)
+{
+    typedef void (*compressed_fn)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef const u8 *(*string_fn)(u32);
+    typedef void (*integerv_fn)(u32, i32 *);
+    const char *data = megler_data_dir();
+    char flags[600], flag[600];
+    u8 lum[16], blocks[64];
+    i32 v[4];
+    int i;
+    compressed_fn compressed;
+    bind_fn bind;
+    string_fn get_string;
+    integerv_fn get_integerv;
+    FILE *f;
+    say("textures: the flag astc-decode, where the OpenGL has ASTC itself");
+    if (!data || !*data) {
+        say("  (no data folder for the flag: not tried)");
+        return;
+    }
+    astc_luminance(lum);
+    for (i = 0; i < 4; i++) memcpy(blocks + i * 16, lum, 16);
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(flag, sizeof(flag), "%s/flags/astc-decode", data);
+    mg_path_mkdirs(flags);
+    f = fopen(flag, "w");
+    if (f) fclose(f);
+    mg_gltex_reset();
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    get_string = (string_fn)mg_gltex_wrap("glGetString", (void *)f_get_string);
+    get_integerv = (integerv_fn)mg_gltex_wrap("glGetIntegerv", (void *)f_astc_get_integerv);
+    bind(0x0DE1, 60);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x83F0 && g_tex_got.size == 32);
+    CHECK((const char *)get_string(0x1F03) == g_tex_ext);
+    get_integerv(0x86A2, v);
+    CHECK(v[0] == 3);
+    mg_path_remove(flag, NULL);
+    /* Without it: the blocks as they are. */
+    mg_gltex_reset();
+    mg_gltex_set_host(f_astc_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 61);
+    compressed(0x0DE1, 0, 0x93B0, 8, 8, 0, 64, blocks);
+    CHECK(g_tex_got.internal == 0x93B0 && !memcmp(g_tex_got.first, blocks, 16));
+    mg_gltex_reset();
+}
+
 /* Textures packed on their way in (mg_gltex.c): what comes out of the DXT5 blocks is what went in, as near as the format allows. */
 static void test_textures(void)
 {
@@ -1464,6 +2503,12 @@ static void test_textures(void)
     }
     test_etc();
     test_textures_pressed();
+    test_astc();
+    test_astc_uploads();
+    test_astc_banded();
+    test_vtf_fetch();
+    test_etc1();
+    test_astc_decode_flag();
 }
 
 /*
@@ -4468,6 +5513,68 @@ static void test_free_stretches(void)
         g_census_big = NULL;
         CHECK(mg_host_address_census(&after, NULL) && after.private_mb + 3 <= k.private_mb + 1);
     }
+    {
+        /* And the allocations of exactly 1 MB no one has (the segment heap's segments on the phone), with what of them is reserved. */
+        mg_host_address_kinds before, now;
+        void *mb[4];
+        int i;
+        CHECK(mg_host_address_census(&before, census_whose));
+        for (i = 0; i < 4; i++) mb[i] = mg_mem_reserve(1u << 20);
+        CHECK(mb[0] && mb[1] && mb[2] && mb[3] && mg_mem_commit(mb[0], 65536, MG_PROT_RW));
+        CHECK(mg_host_address_census(&now, census_whose));
+        say("allocations of 1 MB no one has: %u (%u MB of them reserved), %u before", (unsigned)now.others_1mb,
+            (unsigned)now.others_1mb_reserved_mb, (unsigned)before.others_1mb);
+        CHECK(now.others_1mb >= before.others_1mb + 4 && now.others_1mb_reserved_mb + 1 >= before.others_1mb_reserved_mb + 4);
+        for (i = 0; i < 4; i++)
+            if (mb[i]) mg_mem_release(mb[i], 1u << 20);
+    }
+}
+
+/*
+ * The reserves of addresses (mg_host.h): taken as wanted, two of 8 MB, said held; given back one at a time to an allocation
+ * of their size or less, the smallest first, none to one bigger than every reserve; an allocation bigger than them makes the
+ * reserves taken after it its size and 8 MB, in 8 MB steps; and refilled to what is wanted. Not where an app runs: these
+ * are the test's own, given back before the apps' runs take theirs.
+ */
+static void test_address_reserve(void)
+{
+    u32 count = 9;
+    while (mg_host_reserve_free_for(0, "the test's start")) { }
+    mg_host_reserve_want(2, 8);
+    CHECK_INT(mg_host_reserve_refill(), 2);
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    CHECK_INT(count, 2);
+    CHECK_INT(mg_host_reserve_refill(), 0);
+    CHECK(!mg_host_reserve_free_for((u64)9 << 20, "an allocation bigger than every reserve"));
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    CHECK(mg_host_reserve_free_for((u64)5 << 20, "the test"));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK_INT(count, 1);
+    /* (The 9 MB asked for before: what is taken again now holds 9 MB and 8 more, 24 MB in 8 MB steps -- 17 rounded up.) */
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    CHECK_INT(mg_host_reserve_held(&count), 8 + 24);
+    CHECK(mg_host_reserve_free_for((u64)20 << 20, "the test, a bigger one"));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    /* What Mesa's core calls (FDKMT_RESERVE_FN, fd_kmt.c): 0 for a buffer bigger than the one left, 1 for one it holds. */
+    CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)32 << 20), 0);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    mg_host_reserve_take(8);
+    CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    /* A block of the app's malloc the host's heap found no room for (mg_libc_mem.c, no_room): none for one bigger than the
+       reserve, the reserve for one it holds, and none once there is none. */
+    CHECK(!mg_g_malloc_no_room((size_t)9 << 20));
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK(mg_g_malloc_no_room((size_t)1 << 20));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    CHECK(!mg_g_malloc_no_room(4096));
+    mg_host_reserve_take(8);
+    CHECK_INT(mg_host_reserve_held(&count), 8);
+    CHECK(mg_host_reserve_free_for(0, "the test's end"));
+    CHECK(!mg_host_reserve_free_for(0, "the test's end, again"));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    CHECK_INT(count, 0);
+    mg_host_reserve_want(0, 0);
 }
 
 /*
@@ -4794,6 +5901,20 @@ static u32 guest_stat_mode(const void *st)
     u32 mode;
     memcpy(&mode, (const u8 *)st + (MG_ARCH_X86_64 ? 24 : 16), 4);
     return mode;
+}
+
+/* st_uid and st_gid where each ABI's struct stat64 puts them (the layout in bionic/mg_libc_io.c): after st_mode. */
+static u32 guest_stat_uid(const void *st)
+{
+    u32 uid;
+    memcpy(&uid, (const u8 *)st + (MG_ARCH_X86_64 ? 28 : 24), 4);
+    return uid;
+}
+static u32 guest_stat_gid(const void *st)
+{
+    u32 gid;
+    memcpy(&gid, (const u8 *)st + (MG_ARCH_X86_64 ? 32 : 28), 4);
+    return gid;
 }
 
 /* search.h's callbacks for test_libc_odds: ints compared, a walk's order noted, the keys handed back counted. */
@@ -5560,6 +6681,93 @@ static MG_HOSTCB void malloc_leaver_main(void *arg)
     lv->reused = lv->fn->m(16 + 39 * 8) == keep[39];
     lv->fn->f(keep[39]);
     mg_g_malloc_caches(&lv->caches, &lv->cached);
+}
+
+/*
+ * Who made the app's malloc's blocks, and of what sizes (mg_libc_mem.c, made_marked), as the memory lines say it: nothing
+ * said under the least asked for, and nothing counted afresh then; 4 MB in blocks of 64 KB said as made, all of them to
+ * 128 KB, and counted afresh after.
+ */
+static void test_malloc_made(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    void *p[64];
+    char out[800];
+    int i;
+    if (!m || !f) return;
+    mg_g_malloc_made(out, sizeof(out), 0);
+    for (i = 0; i < 64; i++) p[i] = m(65536);
+    CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)64 << 20));
+    for (i = 0; i < 64; i++) f(p[i]);
+    CHECK(mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
+    say("the app's malloc: %s", out);
+    {
+        unsigned made_mb = 0;
+        /* (4 MB and the thread's last quarter of a megabyte; another thread's blocks meanwhile would be more.) */
+        CHECK(sscanf(out, "%u MB made since the last line (sampled every 256 KB)", &made_mb) == 1 && made_mb >= 4 && strstr(out, "by size: to 128 KB"));
+    }
+    CHECK(!mg_g_malloc_made(out, sizeof(out), (u64)2 << 20));
+}
+
+/*
+ * The flag malloc-map-from-<KB> (mg_libc_mem.c, mapped_block): a block of that size or more is a mapping of its own -- its
+ * pages zero for calloc, lined up as malloc and memalign line up theirs, grown by realloc into another and shrunk back into
+ * the heap with what it held, its usable size its own -- and its pages are no one's once it is freed.
+ */
+static void test_malloc_map_from(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void *(*c)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("calloc");
+    void *(*r)(void *, size_t) = (void *(*)(void *, size_t))mg_bionic_find("realloc");
+    void *(*al)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("memalign");
+    size_t (*us)(const void *) = (size_t (*)(const void *))mg_bionic_find("malloc_usable_size");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    u8 *a, *b, *z, *d;
+    size_t i, sum = 0;
+    bool committed = true;
+    int prot = 0;
+    if (!m || !c || !r || !al || !us || !f) return;
+    mg_g_malloc_map_from(64 << 10);
+    a = (u8 *)m(100 << 10);
+    CHECK(a && ((mg_addr)a & 63) == 0);
+    if (a) memset(a, 0x5A, 100 << 10);
+    z = (u8 *)c(1, 80 << 10);
+    for (i = 0; z && i < (80u << 10); i++) sum += z[i];
+    CHECK(z && sum == 0);
+    b = (u8 *)al(4096, 128 << 10);
+    CHECK(b && ((mg_addr)b & 4095) == 0 && us(b) >= (128u << 10));
+    a = (u8 *)r(a, 300 << 10);
+    CHECK(a && a[0] == 0x5A && a[(100 << 10) - 1] == 0x5A && us(a) >= (300u << 10));
+    if (a) a[(300 << 10) - 1] = 1;
+    a = (u8 *)r(a, 1000);
+    CHECK(a && a[0] == 0x5A && a[999] == 0x5A);
+    f(a);
+    f(z);
+    f(b);
+    d = (u8 *)m(200 << 10);
+    CHECK(d != NULL);
+    f(d);
+    if (mg_mem_page_state(d, &committed, &prot)) CHECK(!committed);
+    mg_g_malloc_map_from(0);
+}
+
+/*
+ * The threads by name, as the census says them (mg_java_threads_by_name): this thread named "mg-tests-77" by
+ * pthread_setname_np is among the app's native threads as "mg-tests-#". (Not by prctl: its arguments are unsigned long,
+ * 32 bits where the host is 64-bit Windows, and a pointer passed so would be cut.)
+ */
+static void test_threads_by_name(void)
+{
+    void *(*self)(void) = (void *(*)(void))mg_bionic_find("pthread_self");
+    int (*setname)(void *, const char *) = (int (*)(void *, const char *))mg_bionic_find("pthread_setname_np");
+    char out[1300];
+    if (!self || !setname) return;
+    setname(self(), "mg-tests-77");
+    CHECK(mg_java_threads_by_name(out, sizeof(out)));
+    say("threads by name: %s", out);
+    CHECK(strstr(out, "the runtime's ") && strstr(out, " mg-tests-#"));
+    setname(self(), "");
 }
 
 static void test_malloc_threads(void)
@@ -6622,6 +7830,87 @@ static void test_looper_wake(void)
 }
 
 /*
+ * AChoreographer as Android 9 has it, by which Unity 6's Swappy paces its frames (it looked for it and found nothing:
+ * "dlsym(AChoreographer_getInstance) found nothing", Muv-Luv Girls Garden X): none on a thread with no looper; on a looper's
+ * thread, frame callbacks called as the looper is polled, at the first 60 Hz vsync after the time each was posted for --
+ * the vsync's time a multiple of 1/60 s after the post and before the call (64-bit: on 32-bit ARM the long has its low
+ * bits only) -- a delayed one not before its delay, each once, in their order. The functions of later Androids are not
+ * there, as on a phone of Android 9: postFrameCallback64 (API 29), the refresh rate's callbacks (API 30), ATrace_setCounter
+ * (API 29).
+ */
+static struct {
+    void *none, *instance;
+    int calls, order[4];
+    intptr_t frames[4];
+    u64 posted, called[4];
+} G_CHOREO;
+
+static void choreo_frame(intptr_t frame_ns, void *data)
+{
+    int i = G_CHOREO.calls++;
+    if (i < 4) {
+        G_CHOREO.frames[i] = frame_ns;
+        G_CHOREO.order[i] = (int)(intptr_t)data;
+        G_CHOREO.called[i] = mg_time_monotonic_ns();
+    }
+}
+
+static MG_HOSTCB void choreo_thread(void *arg)
+{
+    typedef void (*frame_fn)(intptr_t, void *);
+    void *(*instance)(void) = (void *(*)(void))mg_bionic_find("AChoreographer_getInstance");
+    void (*post)(void *, frame_fn, void *) = (void (*)(void *, frame_fn, void *))mg_bionic_find("AChoreographer_postFrameCallback");
+    void (*post_delayed)(void *, frame_fn, void *, intptr_t) = (void (*)(void *, frame_fn, void *, intptr_t))mg_bionic_find("AChoreographer_postFrameCallbackDelayed");
+    void *(*prepare)(int) = (void *(*)(int))mg_bionic_find("ALooper_prepare");
+    int (*poll_once)(int, int *, int *, void **) = (int (*)(int, int *, int *, void **))mg_bionic_find("ALooper_pollOnce");
+    u64 until;
+    (void)arg;
+    G_CHOREO.none = instance();
+    prepare(0);
+    G_CHOREO.instance = instance();
+    if (!G_CHOREO.instance || instance() != G_CHOREO.instance) return;
+    G_CHOREO.posted = mg_time_monotonic_ns();
+    post_delayed(G_CHOREO.instance, choreo_frame, (void *)(intptr_t)2, 100);
+    post(G_CHOREO.instance, choreo_frame, (void *)(intptr_t)1);
+    /* Polled as Swappy's thread polls its looper, past the delayed one's time and a while more: nothing comes twice. */
+    until = G_CHOREO.posted + 1500000000ull;
+    while (mg_time_monotonic_ns() < until) poll_once(50, NULL, NULL, NULL);
+}
+
+static void test_choreographer(void)
+{
+    const u64 vsync = 1000000000ull / 60;
+    mg_thread *t;
+    say("AChoreographer: Android 9's three, frame callbacks at the next vsync on the looper's thread; the later ones not there");
+    CHECK(mg_bionic_find("AChoreographer_postFrameCallback64") == NULL);
+    CHECK(mg_bionic_find("AChoreographer_registerRefreshRateCallback") == NULL);
+    CHECK(mg_bionic_find("ATrace_setCounter") == NULL);
+    if (!mg_bionic_find("AChoreographer_getInstance") || !mg_bionic_find("AChoreographer_postFrameCallbackDelayed") ||
+        !mg_bionic_find("ALooper_pollOnce")) {
+        CHECK(!"AChoreographer's functions are registered");
+        return;
+    }
+    memset(&G_CHOREO, 0, sizeof(G_CHOREO));
+    t = mg_thread_start(choreo_thread, NULL, 256 * 1024, "test-choreographer");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    say("  without a looper %s; %d calls, in the order %d %d; after the post %.1f and %.1f ms", G_CHOREO.none ? "one" : "none", G_CHOREO.calls,
+        G_CHOREO.order[0], G_CHOREO.order[1], (double)(G_CHOREO.called[0] - G_CHOREO.posted) / 1e6, (double)(G_CHOREO.called[1] - G_CHOREO.posted) / 1e6);
+    CHECK(G_CHOREO.none == NULL);
+    CHECK(G_CHOREO.instance != NULL);
+    CHECK_INT(G_CHOREO.calls, 2);
+    CHECK_INT(G_CHOREO.order[0], 1);
+    CHECK_INT(G_CHOREO.order[1], 2);
+    CHECK(G_CHOREO.called[0] >= G_CHOREO.posted);
+    CHECK(G_CHOREO.called[1] >= G_CHOREO.posted + 100000000ull);
+    if (sizeof(intptr_t) == 8) {
+        CHECK((u64)G_CHOREO.frames[0] % vsync == 0 && (u64)G_CHOREO.frames[1] % vsync == 0);
+        CHECK((u64)G_CHOREO.frames[0] > G_CHOREO.posted && (u64)G_CHOREO.frames[0] <= G_CHOREO.called[0]);
+        CHECK((u64)G_CHOREO.frames[1] > G_CHOREO.posted + 100000000ull && (u64)G_CHOREO.frames[1] <= G_CHOREO.called[1]);
+    }
+}
+
+/*
  * The thermal manager (AThermal_*, Android 11), which apps import weakly and call once the platform says Android 11 or
  * later: 2GIS's start called AThermal_acquireManager, which nobody provided, at address 0 (0.1.0.799). A manager of its own
  * for each acquire, the status NONE and no forecast of the headroom; a listener told the status once, on another thread;
@@ -7294,6 +8583,36 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_libc_inline_hook")(), 0);
 #endif
     CHECK_INT(FN(lib, int (*)(void), "t_own_code_hook")(), 0);
+    {
+        /*
+         * A JNIEnv function hooked as an app hooks ART's (jni/mg_jni.c, the functions' stubs): GetVersion's page made writable
+         * by mprotect, a jump to the hook written over its first instructions, the original called through a trampoline of
+         * them; AppGuard's hook of FatalError (Ark ReCode) wrote into the core's own code. And what the stub costs a call:
+         * GetVersion through the table, stubs and the core's own functions in it by turns.
+         */
+        enum { CALLS = 200000 };
+        const void *lo = NULL;
+        size_t size = 0;
+        void **env;
+        mg_addr get_version;
+        u64 t0, t1, t2;
+        int stubbed, direct;
+        mg_jni_init();
+        env = (void **)mg_jni_env();
+        get_version = (mg_addr)((void **)*env)[4] & ~(mg_addr)1;
+        CHECK(mg_jni_stubs(&lo, &size) && get_version >= (mg_addr)lo && get_version < (mg_addr)lo + size);
+        CHECK_INT(FN(lib, int (*)(void *), "t_jni_hook")(env), 0);
+        t0 = mg_time_monotonic_ns();
+        stubbed = FN(lib, int (*)(void *, int), "t_jni_calls")(env, CALLS);
+        t1 = mg_time_monotonic_ns();
+        mg_jni_stubs_for_tests(false);
+        direct = FN(lib, int (*)(void *, int), "t_jni_calls")(env, CALLS);
+        t2 = mg_time_monotonic_ns();
+        mg_jni_stubs_for_tests(true);
+        CHECK(stubbed == CALLS && direct == CALLS);
+        say("  a JNI call (GetVersion) through its stub %.1f ns, the core's function in the table %.1f ns", (double)(t1 - t0) / CALLS,
+            (double)(t2 - t1) / CALLS);
+    }
 #if MG_ARCH_ARM32 || MG_ARCH_X86_64 || MG_ARCH_X86
     /* (An app's trap delivered to its handler: a udf's SIGILL on 32-bit ARM, sti's SIGSEGV and ud2's SIGILL on the x86s.) */
     CHECK_INT(FN(lib, int (*)(void), "t_trap_hook")(), 0);
@@ -7411,7 +8730,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_net_files")(buf), 0);
     /* /proc/self/map_files as Android's, with maps and status: what Google Play's PairIP reads as it starts (issue 20). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_map_files")(buf), 0);
-    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it. */
+    /* The JNI function table in maps, in libart.so's line, where Discord Phoenix's runtime looks for it to patch it; a function's stub in libart.so's code. */
     mg_jni_init();
     CHECK_INT(FN(lib, int (*)(void *const *, void *const *), "t_jni_table_in_maps")((void *const *)mg_jni_env(), (void *const *)mg_jni_vm()), 0);
 #if MG_ARCH_X86_64
@@ -7431,10 +8750,17 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_ifunc")(), 205);
     CHECK_INT(FN(lib, int (*)(void), "t_chrome_cmdline")(), 3);
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
+    /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 31);
+    /* Realm's reader view: a file mapped shared over a reservation (MAP_FIXED) is kept in step with its commits (bionic/mg_libc_mem.c, fixed_file_join). */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_realm_view")(buf), 7);
     /* (No Android root here, so no /system/fonts: an empty iterator, opened and closed; the fonts themselves under the apps' runs.) */
     CHECK(FN(lib, int (*)(void), "t_fonts")() >= 0);
     CHECK_INT(FN(lib, int (*)(void), "t_timerfd")(), 8);
     CHECK_INT(FN(lib, int (*)(void), "t_timerfd_syscall")(), 4);
+    /* signalfd (Apple Music's libdispatch.so) and getopt_long (its libmediaplatform.so), bionic's/Linux's (t_basic.c). */
+    CHECK_INT(FN(lib, int (*)(void), "t_signalfd")(), 12);
+    CHECK_INT(FN(lib, int (*)(void), "t_getopt")(), 10);
     CHECK_INT(FN(lib, int (*)(void), "t_fnmatch")(), 16);
     CHECK_INT(FN(lib, int (*)(const char *), "t_stack")("a string that fits"), 18);
 }
@@ -7523,6 +8849,36 @@ static void test_guest_kinds(const char *libdir)
         mg_ld_set_scope(previous);
         CHECK(mg_ld_find_lib("libt_same.so") == same && mg_ld_sym_among(false, "t_same_which", &in) != NULL && in == same);
         free(same_path); free(user_path);
+    }
+    /*
+     * A library loaded by the path the app named it by (System.load of a file in its data folder, as Facebook's SoLoader loads
+     * what it unpacked into lib-compressed) is named by that path, as Android's linker names it: dladdr's dli_fname, which
+     * libdexload.so takes the folder of to find its siblings there (it crashed in strlen on the bare name, 0.1.0.826); and an
+     * app's library from the APK by its path in the app's library folder, as maps says.
+     */
+    {
+        typedef struct { const char *fname; const void *fbase; const char *sname; const void *saddr; } dl_info_t;
+        int (*dl_addr)(const void *, dl_info_t *) = (int (*)(const void *, dl_info_t *))mg_bionic_find("dladdr");
+        static const char guest[] = "/data/data/megler.test/lib-compressed/libt_user.so";
+        char *user_path = mg_sprintf("%s/libt_user.so", libdir), *same_path = mg_sprintf("%s/libt_same.so", libdir);
+        int previous = mg_ld_set_scope(16);
+        mg_lib *by_path = mg_ld_load_file(same_path) ? mg_ld_load_file_at(user_path, guest) : NULL;
+        dl_info_t di;
+        mg_ld_set_scope(previous);
+        CHECK(dl_addr != NULL && by_path != NULL);
+        if (dl_addr && by_path) {
+            void *fn = mg_ld_sym_deep(by_path, "t_user_which", NULL);
+            CHECK(!strcmp(mg_ld_lib_path(by_path), guest));
+            memset(&di, 0, sizeof(di));
+            CHECK(fn && dl_addr(fn, &di) && di.fname && !strcmp(di.fname, guest) && di.fbase == mg_ld_lib_base(by_path));
+            say("  a library loaded by its path is named %s by dladdr", di.fname ? di.fname : "(nothing)");
+            memset(&di, 0, sizeof(di));
+            fn = mg_ld_sym_deep(user, "t_user_which", NULL);
+            CHECK(fn && dl_addr(fn, &di) && di.fname && di.fname[0] == '/' && strstr(di.fname, "/lib/") && !strcmp(strrchr(di.fname, '/'), "/libt_user.so"));
+            say("  and one of the APK's %s", di.fname ? di.fname : "(nothing)");
+        }
+        free(user_path);
+        free(same_path);
     }
 }
 
@@ -7768,13 +9124,141 @@ static void test_unresolved_imports(void)
     mg_log_set_sink(g_unres_before, g_unres_before_user);
 }
 
+/*
+ * The system's libc.so (ld/mg_ld.c, "the system's libc.so"; tools/libc-so.py), from system/ beside the libraries
+ * (tools/build-guest.sh): loaded as the runtime's, its stubs' GOT entries bound to the core's functions and nothing of its
+ * code changed; dlsym of a function the core has gives its stub, of one it has not nothing. libt_libc.so's imports of the C
+ * library are bound into it, its versioned ones too, and every way of asking about it -- maps, the file read at the mapped
+ * offsets, dladdr, dl_iterate_phdr, dlopen, dlsym -- says the same (guest/t_libc.c). And what the stub costs a call: strlen
+ * through it against the core's own, both called through a pointer from guest code.
+ */
+static void test_system_libc(const char *libdir)
+{
+    char *path = mg_sprintf("%s/system/libc.so", libdir);
+    mg_stat stat;
+    mg_lib *libc, *lib;
+    mg_ld_stats st;
+    void *stub, *core;
+    bool there = mg_path_stat(path, &stat, NULL) && !stat.is_dir;
+    say("the system's libc.so, a library of its own");
+    if (!there) say("  (no system/libc.so in %s: tools/build-guest.sh builds it with the NDK)", libdir);
+    free(path);
+    if (!there) return;
+    libc = mg_ld_system_libc();
+    CHECK(libc != NULL && mg_ld_is_system_libc(libc) && mg_ld_lib_is_runtime(libc));
+    if (!libc) return;
+    mg_ld_get_stats(libc, &st);
+    CHECK_INT(st.tp_reads + st.svc_sites + st.plt_entries + st.tp_led_out, 0);
+    CHECK_INT(st.unresolved, 0);
+    stub = mg_ld_system_function("strlen");
+    core = mg_bionic_find("strlen");
+    CHECK(stub && core && stub != core && mg_ld_lib_of(stub) == libc);
+    CHECK(mg_ld_system_function("megler_no_such_function") == NULL);
+    CHECK(mg_ld_sym(NULL, "strlen") == stub);
+    lib = mg_ld_load("libt_libc.so");
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib) return;
+    CHECK_INT(FN(lib, int (*)(void), "t_libc_real")(), 0);
+    /* ___close and __openat found in libc.so's .symtab, hooked inline and called through, as AppGuard does (Ark ReCode). */
+    CHECK_INT(FN(lib, int (*)(void), "t_libc_internal_hooks")(), 0);
+    CHECK(mg_ld_system_function("___close") == NULL && mg_bionic_find("___close") == NULL);
+    {
+        void *openat_export = mg_ld_system_function("__openat");
+        CHECK(MG_GUEST_LP64 ? openat_export == NULL : openat_export != NULL && mg_ld_lib_of(openat_export) == libc);
+    }
+    CHECK(FN(lib, void *(*)(void), "t_libc_strlen")() == stub);
+    {
+        size_t (*calls)(void *, long) = (size_t (*)(void *, long))mg_ld_sym(lib, "t_libc_calls");
+        long n = 2000000;
+        u64 t0, t1, t2;
+        int round;
+        double best_stub = 1e30, best_core = 1e30;
+        for (round = 0; calls && round < 5; round++) {
+            t0 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(size_t (*)(void *, long), calls)(stub, n), (size_t)n * 3);
+            t1 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(size_t (*)(void *, long), calls)(core, n), (size_t)n * 3);
+            t2 = mg_time_monotonic_ns();
+            if ((double)(t1 - t0) / n < best_stub) best_stub = (double)(t1 - t0) / n;
+            if ((double)(t2 - t1) / n < best_core) best_core = (double)(t2 - t1) / n;
+        }
+        say("  strlen(\"abc\") from guest code through a pointer: %.2f ns a call through libc.so's stub, %.2f ns to the core's own "
+            "(the best of 5 rounds of %ld)", best_stub, best_core, n);
+    }
+    /* The linker as a file and a line of maps, its own functions in its .symtab, do_dlopen hooked (AppGuard's way). */
+    CHECK_INT(FN(lib, int (*)(void), "t_linker_real")(), 0);
+    {
+        /*
+         * libart.so as a protector finds it (t_art.cpp): ART's entry points in the file maps names, IsVerificationEnabled's
+         * offset and answer; OpenCommon hooked inline, ArtDexFileLoader::Open called from guest code with a DEX header
+         * enciphered by the hook's key, which the hook deciphers into its own buffer and opens through the original: the
+         * art::DexFile handed back holds the hook's bytes. (The runtime's own opens through it: the libcore tests.)
+         */
+        enum { KEY = 0x5a };
+        mg_lib *art_test = mg_ld_find_runtime_lib("libart.so") ? mg_ld_load("libt_art.so") : NULL;
+        if (art_test && mg_ld_init(art_test)) {
+            u8 sealed[0x70];
+            const u8 *got = NULL, *plain;
+            size_t i, size = 0;
+            const void *art;
+            memset(sealed, 0, sizeof(sealed));
+            memcpy(sealed, "dex\n035", 8);
+            sealed[0x20] = (u8)sizeof(sealed);                                       /* file_size */
+            for (i = 0; i < sizeof(sealed); i++) sealed[i] ^= KEY;
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_symbols")(), 0);
+            CHECK_INT(FN(art_test, int (*)(int), "t_art_hook")(KEY), 0);
+            art = FN(art_test, const void *(*)(const void *, size_t, const char *), "t_art_loader_open")(sealed, sizeof(sealed), "t_art_sealed");
+            plain = FN(art_test, const u8 *(*)(void), "t_art_plain")();
+            if (art) {
+                memcpy(&got, (const u8 *)art + (MG_GUEST_LP64 ? 8 : 4), MG_GUEST_LP64 ? 8 : 4);
+                memcpy(&size, (const u8 *)art + 2 * (MG_GUEST_LP64 ? 8 : 4), MG_GUEST_LP64 ? 8 : 4);
+            }
+            CHECK(art != NULL && plain != NULL && got == plain && size == sizeof(sealed) && plain[0] == 'd');
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_calls")(), 1);
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_deciphered")(), 1);
+            CHECK(!strcmp(FN(art_test, const char *(*)(void), "t_art_location")(), "t_art_sealed"));
+            CHECK_INT(FN(art_test, int (*)(void), "t_art_unhook")(), 0);
+        } else {
+            say("  (libart.so's entry points are not tried: no system libart.so, or no libt_art.so)");
+        }
+    }
+    /* /proc/self/task and /proc/self/fd: the process's threads and descriptors. */
+    CHECK_INT(FN(lib, int (*)(void), "t_proc_tasks")(), 0);
+    /* bionic's call graph: open and its kin, fopen, close and fclose through the hooks on __openat and ___close. */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_libc_hooks_see_opens")("/scratch/t_libc_hooks"), 0);
+    CHECK(mg_ld_libc_function("open") != NULL && mg_ld_lib_of(mg_ld_libc_function("open")) == libc &&
+          mg_ld_libc_function("close") == mg_ld_system_function("close") && mg_ld_libc_function("___close") == NULL);
+    {
+        /* What an open and a close cost now: libc.so's open (its code, then __openat's stub) against the core's own; of
+           /dev/null, which no host file is behind (a host file's open is the most of the time, under qemu 0.6 ms). */
+        long (*oc)(void *, void *, const char *, long) = (long (*)(void *, void *, const char *, long))mg_ld_sym(lib, "t_libc_open_close");
+        void *lib_open = mg_ld_system_function("open"), *lib_close = mg_ld_system_function("close");
+        void *core_open = mg_bionic_find("open"), *core_close = mg_bionic_find("close");
+        long n = 20000;
+        u64 t0, t1, t2;
+        int round;
+        double best_lib = 1e30, best_core = 1e30;
+        for (round = 0; oc && round < 3; round++) {
+            t0 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(long (*)(void *, void *, const char *, long), oc)(lib_open, lib_close, "/dev/null", n), n);
+            t1 = mg_time_monotonic_ns();
+            CHECK_INT(MG_GFN(long (*)(void *, void *, const char *, long), oc)(core_open, core_close, "/dev/null", n), n);
+            t2 = mg_time_monotonic_ns();
+            if ((double)(t1 - t0) / n < best_lib) best_lib = (double)(t1 - t0) / n;
+            if ((double)(t2 - t1) / n < best_core) best_core = (double)(t2 - t1) / n;
+        }
+        say("  open and close of /dev/null from guest code: %.0f ns the pair through libc.so's open and close (__openat, "
+            "___close), %.0f ns to the core's own (the best of 3 rounds of %ld)", best_lib, best_core, n);
+    }
+}
+
 #if MG_ARCH_X86_64 || MG_ARCH_X86
 /*
  * Code a library unpacks as it runs (x86/mg_patch_x86.c; libt_sealed.so, guest/t_sealed.c), as Clash of Clans' protection
  * does its game's: its two enciphered pages left as the file has them when it is loaded -- no site read out of their
  * noise, the decoys there whole -- and walked once the library has deciphered them in place and made them executable
  * again, so that the stack guard, the thread pointer and getpid by number come out as Android gives them. And a read of
- * the stack guard written into anonymous memory, which no walk sees: rewritten as it faults on Windows x64
+ * the stack guard written into anonymous memory, which no walk sees: done at the fault it gives on Windows x64
  * (mg_patch_tp_fault); on Linux %fs is glibc's and under WOW64 x86's %gs has a base of its own, and it reads either without
  * a fault, so that part runs on Windows x64 alone.
  */
@@ -8727,13 +10211,771 @@ out:
     free(path);
 }
 
+/*
+ * A library's code patched by another thread while the library is still being linked: listed, and so in /proc/self/maps,
+ * from the moment it is mapped, its code guest code only once it is linked (ld/mg_ld.c, mg_ld_wait_linked). Asphalt 9's
+ * mod menu (libXaViewMenu.so) reads maps every second from a thread of its own until libAsphalt9.so is there and then
+ * patches its code, mprotect(PROT_READ | PROT_WRITE | PROT_EXEC) and memcpy: mprotect took the page for the host's and
+ * refused it, and the memcpy ended the game at its start (0.1.0.836). Here a thread patches libt_text.so's tx_ctr to answer
+ * 42 when the loader has listed the library and not linked it yet (the loader's test hook holds the loading thread there
+ * till the thread has asked, and 300 ms more): its mprotect waits for the linking and then gives the page, the write lands
+ * in this copy, mprotect makes the page executable again, and the copy runs the patched code.
+ */
+typedef struct linking_racer {
+    u8 *code;                   /* tx_ctr's first instruction, set by the hook */
+    u8 bytes[8];                /* what it is patched with: an answer of 42 */
+    size_t n;
+    volatile i32 go, asking, asked, hook_over, after_hook;
+    int rwx, rwx_errno, rx;
+} linking_racer;
+
+static MG_HOSTCB void linking_race(void *arg)
+{
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int *(*errno_fn)(void);
+    linking_racer *r = (linking_racer *)arg;
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+    u8 *page;
+    while (!mg_atomic_add(&r->go, 0)) mg_sleep_ns(100000ull);
+    if (!r->code || !mprotect_ || !errno_) return;
+    page = (u8 *)MG_ALIGN_DOWN((mg_addr)r->code, (mg_addr)MG_PAGE);
+    mg_atomic_xchg(&r->asking, 1);
+    r->rwx = mprotect_(page, MG_PAGE, 7);
+    r->rwx_errno = r->rwx ? *errno_() : 0;
+    mg_atomic_xchg(&r->after_hook, mg_atomic_add(&r->hook_over, 0));
+    mg_atomic_xchg(&r->asked, 1);
+    if (r->rwx) return;
+    memcpy(r->code, r->bytes, r->n);
+    r->rx = mprotect_(page, MG_PAGE, 5);
+}
+
+static void linking_hook(mg_lib *lib, void *user)
+{
+    linking_racer *r = (linking_racer *)user;
+    mg_addr fn;
+    u64 until;
+    if (r->code || mg_ld_lib_scope(lib) != 66 || strcmp(mg_ld_lib_name(lib), "libt_text.so")) return;
+    fn = (mg_addr)mg_ld_sym(lib, "tx_ctr");
+    if (!fn) return;
+#if MG_ARCH_ARM32
+    if (fn & 1) {
+        static const u8 thumb[4] = { 0x2a, 0x20, 0x70, 0x47 };                          /* movs r0, #42; bx lr */
+        memcpy(r->bytes, thumb, sizeof(thumb));
+        r->n = sizeof(thumb);
+    } else {
+        static const u8 arm[8] = { 0x2a, 0x00, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1 };    /* mov r0, #42; bx lr */
+        memcpy(r->bytes, arm, sizeof(arm));
+        r->n = sizeof(arm);
+    }
+    fn &= ~(mg_addr)1;
+#elif MG_ARCH_ARM64
+    {
+        static const u8 a64[8] = { 0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6 };    /* mov w0, #42; ret */
+        memcpy(r->bytes, a64, sizeof(a64));
+        r->n = sizeof(a64);
+    }
+#else
+    {
+        static const u8 x86[4] = { 0x6a, 0x2a, 0x58, 0xc3 };                            /* push 42; pop eax/rax; ret */
+        memcpy(r->bytes, x86, sizeof(x86));
+        r->n = sizeof(x86);
+    }
+#endif
+    r->code = (u8 *)fn;
+    mg_atomic_xchg(&r->go, 1);
+    until = mg_time_monotonic_ns() + 5000000000ull;
+    while (!mg_atomic_add(&r->asking, 0) && mg_time_monotonic_ns() < until) mg_sleep_ns(100000ull);
+    until = mg_time_monotonic_ns() + 300000000ull;
+    while (!mg_atomic_add(&r->asked, 0) && mg_time_monotonic_ns() < until) mg_sleep_ns(100000ull);
+    mg_atomic_xchg(&r->hook_over, 1);
+}
+
+static void test_linking_patch(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/linking.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    linking_racer r;
+    mg_thread *th;
+    mg_lib *lib, *libs[4];
+    int previous, n;
+    say("guest library: its code patched by another thread while it is linked (mprotect read-write-execute and a write, as Asphalt 9's mod menu does)");
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        goto out;
+    }
+    memset(&r, 0, sizeof(r));
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(stored_apk(apk, names, data, sizes, 1));
+    CHECK(mg_ld_add_service_apk(apk, 66));
+    th = mg_thread_start(linking_race, &r, 256u * 1024u, "linking-racer");
+    CHECK(th != NULL);
+    if (!th) goto out;
+    mg_ld_set_linking_hook(linking_hook, &r);
+    previous = mg_ld_set_scope(66);
+    lib = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    mg_ld_set_linking_hook(NULL, NULL);
+    CHECK(lib && mg_ld_init(lib));
+    /* (The hook never saw it: the thread let go.) */
+    if (!r.code) mg_atomic_xchg(&r.go, 1);
+    mg_thread_join(th);
+    say("  the thread's mprotect asked while the library was linked: %d (errno %d), answered %s; mprotect read-execute after the write %d",
+        r.rwx, r.rwx_errno, r.after_hook ? "once it was linked" : "before that", r.rx);
+    CHECK(r.code != NULL);
+    CHECK_INT(r.rwx, 0);
+    CHECK(r.after_hook);
+    CHECK_INT(r.rx, 0);
+    if (lib && r.code && !r.rwx) {
+        CHECK_INT((int)FN(lib, unsigned long (*)(void), "tx_ctr")(), 42);
+        CHECK_INT(FN(lib, int (*)(int), "tx_walk")(5), text_walk_expected(5));
+    }
+    if (lib) {
+        n = mg_ld_unload_scope(66, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+    }
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+
+/* The instructions of a function that answers 42, for the guest's processor, into `bytes`; how many. `fn` loses its Thumb bit. */
+static size_t answer_42(mg_addr *fn, u8 bytes[8])
+{
+#if MG_ARCH_ARM32
+    if (*fn & 1) {
+        static const u8 thumb[4] = { 0x2a, 0x20, 0x70, 0x47 };                          /* movs r0, #42; bx lr */
+        *fn &= ~(mg_addr)1;
+        memcpy(bytes, thumb, sizeof(thumb));
+        return sizeof(thumb);
+    } else {
+        static const u8 arm[8] = { 0x2a, 0x00, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1 };    /* mov r0, #42; bx lr */
+        memcpy(bytes, arm, sizeof(arm));
+        return sizeof(arm);
+    }
+#elif MG_ARCH_ARM64
+    static const u8 a64[8] = { 0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6 };        /* mov w0, #42; ret */
+    (void)fn;
+    memcpy(bytes, a64, sizeof(a64));
+    return sizeof(a64);
+#else
+    static const u8 x86[4] = { 0x6a, 0x2a, 0x58, 0xc3 };                                /* push 42; pop eax/rax; ret */
+    (void)fn;
+    memcpy(bytes, x86, sizeof(x86));
+    return sizeof(x86);
+#endif
+}
+
+/*
+ * A library that unpacks its code in place as it loads, as a packer's init function does. Ark ReCode's libil2cpp.so asks
+ * for its first 63 MB writable and executable at once -- its code and read-only data, from its first page, in the span its
+ * copies share (ld/mg_ld_text.c), to its last code page, past it -- writes 51 MB of code there, and asks for it all back as
+ * read-execute. Here libt_text.so, deflated in its APK as libil2cpp.so is (its text filled whole): between one mprotect over
+ * all of it and one back, its 128 KB table is rewritten (each word XORed) and tx_ctr made to answer 42. Both calls answer
+ * 0, the code runs as rewritten, and the log's account of what changed looks the library's symbols up for what it says
+ * alone: it looked them up for every halfword that changed, and on the phone the 25 million of libil2cpp.so's took minutes
+ * past the unpacking (0.1.0.844; under qemu the program stood in it).
+ */
+static void test_unpack_in_place(const char *libdir, const char *scratch)
+{
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    char *apk = mg_sprintf("%s/unpack.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0, n42 = 0;
+    u8 *file = mg_file_read_all(path, &size), code42[8];
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    mg_lib *lib = NULL, *libs[4];
+    mg_addr end = 0, ctr = 0;
+    unsigned *table = NULL, expected = 0, i;
+    u32 lookups = 0;
+    int previous, n, rwx = -1, rx = -1;
+    say("guest library: its code and read-only data rewritten in place between two mprotects over all of it, as a packer's init function unpacks them");
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    CHECK(mprotect_ != NULL);
+    CHECK(deflated_apk(apk, "lib/" MG_GUEST_ABI "/libt_text.so", file, (u32)size));
+    CHECK(mg_ld_add_service_apk(apk, 67));
+    previous = mg_ld_set_scope(67);
+    lib = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib || !mprotect_) goto unload;
+    /* (Its image up to the end of its last segment that is not writable: the first page, in the span, to the last code page.) */
+    for (i = 0; i < (unsigned)lib->phnum; i++) {
+        const ElfW(Phdr) *p = &lib->phdr[i];
+        if (p->p_type == PT_LOAD && !(p->p_flags & PF_W) && p->p_vaddr + p->p_memsz > end) end = p->p_vaddr + p->p_memsz;
+    }
+    end = MG_ALIGN_UP(end, (mg_addr)MG_PAGE);
+    table = (unsigned *)SYM(lib, "tx_table");
+    ctr = (mg_addr)SYM(lib, "tx_ctr");
+    CHECK(table && ctr && end > lib->vmin);
+    if (!table || !ctr) goto unload;
+    n42 = answer_42(&ctr, code42);
+    for (i = 0; i < 32768; i++) expected += ((i + 7u) ^ 0x5a5a5a5au) * (i & 7u);
+    lookups = mg_mmap_code_change_lookups();
+    rwx = mprotect_(lib->base + lib->vmin, (size_t)(end - lib->vmin), 7);
+    if (!rwx) {
+        for (i = 0; i < 32768; i++) table[i] ^= 0x5a5a5a5au;
+        memcpy((void *)ctr, code42, n42);
+        rx = mprotect_(lib->base + lib->vmin, (size_t)(end - lib->vmin), 5);
+    }
+    lookups = mg_mmap_code_change_lookups() - lookups;
+    say("  mprotect over +0x%llx..0x%llx (the span its text holds to +0x%llx): read-write-execute %d, read-execute again %d; %u lookups of "
+        "its symbols for the log", (unsigned long long)lib->vmin, (unsigned long long)end, (unsigned long long)lib->thi, rwx, rx, (unsigned)lookups);
+    CHECK_INT(rwx, 0);
+    CHECK_INT(rx, 0);
+    CHECK(lookups <= 8);
+    if (!rx) {
+        CHECK(FN(lib, unsigned (*)(void), "tx_table_sum")() == expected);
+        CHECK_INT((int)FN(lib, unsigned long (*)(void), "tx_ctr")(), 42);
+        CHECK_INT(FN(lib, int (*)(int), "tx_walk")(5), text_walk_expected(5));
+    }
+unload:
+    if (lib) {
+        n = mg_ld_unload_scope(67, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+    }
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+
+#if MG_ARCH_ARM32
+/*
+ * A library whose init function is a packer's (arm/mg_patch.c, mg_patch_packed_by_init): its stub in an executable segment
+ * of its own past the library's data, named its DT_INIT, the rest of its code the packer's bytes till the stub has run.
+ * Those bytes are not walked as it loads: two of Ark ReCode's libil2cpp.so's were taken for Thumb system calls and made
+ * traps, in what its stub then inflated and XORed, and what it unpacked was garbled (0.1.0.844). Its program headers are
+ * the file's here (5.0.0.116271); libt_text.so's own layout is no packer's. Then libt_text.so loaded as one (the tests'
+ * switch, its code segments the packer's bytes): its system call by number (tx_getpid_svc: push {r7}; movw r7, #20;
+ * svc 0; pop {r7}) is as the file has it once loaded, and a trap the core answers once the library has written its code and
+ * made it executable again, and tx_svc then gives what libc's getpid gives.
+ */
+static void test_packed_by_init(const char *libdir, const char *scratch)
+{
+    static const ElfW(Phdr) ark[6] = {
+        { PT_LOAD, 0x0, 0x0, 0x0, 0x3f29640, 0x3f29640, PF_R | PF_X, 0x4000 },
+        { PT_LOAD, 0x3f29640, 0x3f2d640, 0x3f2d640, 0x189a5c, 0x189a5c, PF_R | PF_W, 0x4000 },
+        { PT_LOAD, 0x40b30a0, 0x40bb0a0, 0x40bb0a0, 0x18c4bc, 0x21ac0d, PF_R | PF_W, 0x4000 },
+        { PT_DYNAMIC, 0x4240140, 0x406ae30, 0x406ae30, 0xe8, 0xe8, PF_R | PF_W, 4 },
+        { PT_ARM_EXIDX, 0x45d100, 0x45d100, 0x45d100, 0x1ca3e0, 0x1ca3e0, PF_R, 4 },
+        { PT_LOAD, 0x423f55c, 0x42db55c, 0x42db55c, 0xbcc, 0xbcc, PF_R | PF_X, 0x4000 },
+    };
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    char *apk = mg_sprintf("%s/packed.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    mg_lib *lib = NULL, *libs[4];
+    mg_addr fn = 0;
+    const u8 *svc = NULL;
+    int previous, n, i;
+    say("guest library: a packer's init function in a segment of its own past the data; the code it unpacks walked once unpacked");
+    /* Ark ReCode's libil2cpp.so: its DT_INIT 0x42db56c, in the stub's segment; the code before the data is the packer's bytes. */
+    CHECK(mg_patch_packed_by_init(ark, 6, 0x42db56c, 0x0));
+    CHECK(!mg_patch_packed_by_init(ark, 6, 0x42db56c, 0x42db55c));
+    CHECK(!mg_patch_packed_by_init(ark, 6, 0, 0x0));
+    /* An init function in the code before the data (a linker's layout): nothing is a packer's. */
+    CHECK(!mg_patch_packed_by_init(ark, 6, 0xecc938, 0x0));
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    {
+        const u8 *data[1];
+        u32 sizes[1];
+        static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+        data[0] = file;
+        sizes[0] = (u32)size;
+        CHECK(stored_apk(apk, names, data, sizes, 1));
+    }
+    CHECK(mg_ld_add_service_apk(apk, 68));
+    previous = mg_ld_set_scope(68);
+    mg_patch_set_packed_test("libt_text.so");
+    lib = mg_ld_load("libt_text.so");
+    mg_patch_set_packed_test(NULL);
+    mg_ld_set_scope(previous);
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib || !mprotect_) goto unload;
+    fn = (mg_addr)SYM(lib, "tx_getpid_svc") & ~(mg_addr)1;
+    /* Its own layout is a linker's: an init function anywhere in its code makes none of it a packer's. */
+    for (i = 0; fn && i < lib->phnum; i++) {
+        const ElfW(Phdr) *p = &lib->phdr[i];
+        if (p->p_type == PT_LOAD && (p->p_flags & PF_X)) CHECK(!mg_patch_packed_by_init(lib->phdr, lib->phnum, fn - (mg_addr)lib->base, p->p_vaddr));
+    }
+    CHECK(fn != 0);
+    if (!fn) goto unload;
+    for (i = 0; i + 2 <= 16 && !svc; i += 2)
+        if (mg_rd16((const u8 *)fn + i) == 0xDF00 || mg_rd16((const u8 *)fn + i) == 0xDEA6) svc = (const u8 *)fn + i;
+    say("  loaded: %u packed pages; its svc %s", (unsigned)lib->stats.packed_pages,
+        !svc ? "not found" : mg_rd16(svc) == 0xDF00 ? "as the file has it" : "made a trap");
+    CHECK(lib->stats.packed_pages > 0);
+    CHECK(svc && mg_rd16(svc) == 0xDF00);
+    if (!svc) goto unload;
+    {
+        /* Its code page "unpacked" (written as it was) and made executable again: walked, its svc the core's. */
+        u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)svc, (mg_addr)MG_PAGE);
+        u16 was = mg_rd16(page);
+        CHECK_INT(mprotect_(page, MG_PAGE, 7), 0);
+        *(volatile u16 *)page = was;
+        CHECK_INT(mprotect_(page, MG_PAGE, 5), 0);
+    }
+    say("  unpacked and made executable again: %u of its %u packed pages walked; its svc %s", (unsigned)lib->stats.unpacked_pages,
+        (unsigned)lib->stats.packed_pages, mg_rd16(svc) == 0xDEA6 ? "a trap" : "as it was");
+    CHECK(lib->stats.unpacked_pages >= 1);
+    CHECK(mg_rd16(svc) == 0xDEA6);
+    CHECK_INT(FN(lib, int (*)(void), "tx_svc")(), 0);
+    CHECK_INT(FN(lib, int (*)(int), "tx_walk")(5), text_walk_expected(5));
+unload:
+    if (lib) {
+        n = mg_ld_unload_scope(68, libs, 4);
+        CHECK_INT(n, 1);
+        mg_ld_release_unloaded(libs, n);
+    }
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+}
+#endif
+
+/* ARM64 under qemu (the POSIX host): x18 clobbered at a timer's signal, as Windows' interrupts put the TEB there. */
+#define X18_CLOBBER (MG_ARCH_ARM64 && !MG_HOST_WINDOWS)
+#if X18_CLOBBER
+#include <signal.h>
+#include <sys/time.h>
+static volatile u32 g_x18_clobbers;
+
+static void on_x18_clobber(int sig, siginfo_t *si, void *ctx)
+{
+    (void)sig;
+    (void)si;
+    ((ucontext_t *)ctx)->uc_mcontext.regs[18] = 0x5E1F000000000000ull | g_x18_clobbers++;
+}
+#endif
+
+unsigned mg_tests_x18_clobber(unsigned us)
+{
+#if X18_CLOBBER
+    static bool set;
+    struct itimerval it;
+    if (!set) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = on_x18_clobber;
+        sa.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGPROF, &sa, NULL);
+        set = true;
+    }
+    memset(&it, 0, sizeof(it));
+    it.it_interval.tv_usec = it.it_value.tv_usec = (long)us;
+    setitimer(ITIMER_PROF, &it, NULL);
+    return g_x18_clobbers;
+#else
+    (void)us;
+    return 0;
+#endif
+}
+
+#if MG_ARCH_ARM64
+/*
+ * x18 made virtual (arm64/mg_x18_arm64.c): code that uses x18 as a register of its own, every instruction of it that names
+ * x18 rewritten as the library is loaded, so that the real x18 -- Windows' TEB -- is never touched. core/tests/guest/t_x18.c
+ * says what each function of libt_x18.so does. Here the POSIX host gives x18 junk behind the code's back at a timer's
+ * signal (mg_tests_x18_clobber), as Windows puts the TEB there at every interrupt, and the rewritten copy must give what the
+ * same code gives untouched: t_x18_forms's every word as g_x18_forms_want has it (the plain copy, libt_x18_plain.so loaded
+ * without the rewriting, gives them run untouched here, and is never run on Windows), every register of t_x18_allregs
+ * kept, the jump table's targets, the traps of br and ret x18, blr x18, a branch into the middle, the exclusive
+ * sequences from four threads at once (and no store between the exclusive load and store in their island), a signal's
+ * handler that writes x18 inside a call, and the core called from rewritten code finding x18 as it was (the TEB on
+ * Windows). And the plain copy, clobbered, goes wrong: the clobbering reaches the code. The cost: FMOD's walk through a
+ * table with x18 its pointer, timed both ways.
+ */
+
+/* The real x18, as the core finds it when rewritten code calls it. */
+static u64 core_x18(void)
+{
+    u64 v;
+    __asm__ volatile("mov %0, x18" : "=r"(v));
+    return v;
+}
+
+/*
+ * t_x18_forms's out[0..127] as the plain copy gives them, run untouched under qemu-aarch64 (0x5a5a... the words it leaves
+ * as they were): what the rewritten copy must give anywhere, Windows among them, where the plain one is never run.
+ */
+static const u64 g_x18_forms_want[128] = {
+    0x0000000056781234ull, 0x0000000056785682ull, 0x000000000008ee93ull, 0x0000000000000005ull,
+    0xffffffffffffeeefull, 0x5555555555552d9cull, 0x0000000007f1b3c3ull, 0xffffffffffff11acull,
+    0xc000000000000022ull, 0x0000000000000119ull, 0x0000000000000031ull, 0x000000000000003aull,
+    0x0000000000000218ull, 0x0000000000001111ull, 0x0000000000001111ull, 0x5a5a5a5a5a5a5a5aull,
+    0x0000000000001111ull, 0xfffffffffffffff9ull, 0x0000000000000011ull, 0x0000000000001111ull,
+    0x000011115a5a5a5aull, 0x0000000056785682ull, 0x0000000000000005ull, 0x000000000008ee93ull,
+    0x5a5a5affffffffffull, 0xffffffffffffffffull, 0x0000000000005151ull, 0x0000000000005151ull,
+    0x0000000000001111ull, 0x0000000000000020ull, 0x0000000000001111ull, 0x0000000000000001ull,
+    0x000000000000c4c4ull, 0x0000000000000028ull, 0x000000000000c4c4ull, 0x000000000000000eull,
+    0x0000000000000000ull, 0x0000000000000000ull, 0x0123456789abcdefull, 0x0000000089abcdefull,
+    0xffffffff89abcdefull, 0x0000000000000001ull, 0x0000000000000001ull, 0x0000000060000000ull,
+    0x0000000000000000ull, 0x0000000000000000ull, 0x4000000000000000ull, 0x0000000000000077ull,
+    0x0000000000004242ull, 0xfffffffffffffff4ull, 0x0000000000000077ull, 0x0000000000000000ull,
+    0x0000000000000005ull, 0x0000000000000008ull, 0x0000000000000028ull, 0x000000000000000dull,
+    0x0000000000000028ull, 0x0000000000000001ull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0xfffffffffffffff9ull, 0x0000000000001111ull, 0x5a5a5a5a5a5a5a5aull, 0x0000000000001111ull,
+    0xfffffffffffffff9ull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x0000000000000001ull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+    0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull, 0x5a5a5a5a5a5a5a5aull,
+};
+
+static u64 x18_spin_want(u64 n)
+{
+    u64 x = 0;
+    for (; n; n--) x = (x + 3) ^ n;
+    return x;
+}
+
+static u64 x18_mark(int n) { return (u64)(0xA500 + n) << 48 | (u64)(0x0101 * n) << 8 | (u64)n; }
+
+/* What t_x18_allregs leaves in io[18], from the marks. */
+static u64 x18_allregs_want(const u64 *r)
+{
+    u64 x = r[0];
+    x += r[1];
+    x ^= r[2];
+    x += r[3] << 1;
+    x ^= r[4] >> 3;
+    x += r[5];
+    x -= r[6];
+    x ^= r[7];
+    x += r[8];
+    x = x * r[9] + r[10];
+    x ^= r[11];
+    x += r[12];
+    x |= r[13] << 2;
+    x += r[14];
+    x ^= r[15];
+    x += r[16];
+    x -= r[17];
+    x += r[19];
+    x ^= r[20];
+    x += r[21];
+    x ^= r[22];
+    x += r[23];
+    x ^= r[24];
+    x += r[25];
+    x ^= r[26];
+    x += r[27];
+    x ^= r[28];
+    x += r[29];
+    x ^= r[30];
+    x = x >> 13 | x << 51;
+    return x == r[5] ? r[6] : x;
+}
+
+/* t_x18_allregs through `lib`: 0, or 100 + the register not kept, 200 for x18's result. */
+static long x18_allregs(mg_lib *lib)
+{
+    u64 io[31];
+    int n;
+    for (n = 0; n < 31; n++) io[n] = n == 18 ? 0 : x18_mark(n);
+    FN(lib, void (*)(u64 *), "t_x18_allregs")(io);
+    for (n = 0; n < 31; n++) {
+        if (n == 18) continue;
+        if (io[n] != x18_mark(n)) return 100 + n;
+    }
+    {
+        u64 marks[31];
+        for (n = 0; n < 31; n++) marks[n] = x18_mark(n);
+        if (io[18] != x18_allregs_want(marks)) return 200;
+    }
+    return 0;
+}
+
+/* t_x18_forms through `lib` into out: 0, or 1 + the first word that is not as want says. */
+static int x18_forms(mg_lib *lib, u64 *out, const u64 *want)
+{
+    int n;
+    memset(out, 0x5A, 128 * sizeof(u64));
+    FN(lib, void (*)(u64 *), "t_x18_forms")(out);
+    if (!want) return 0;
+    for (n = 0; n < 128; n++)
+        if (out[n] != want[n]) return 1 + n;
+    return 0;
+}
+
+typedef struct x18_racer {
+    mg_lib *lib;
+    long *counter;
+    long n;
+} x18_racer;
+
+static MG_HOSTCB void x18_atomic_racer(void *arg)
+{
+    x18_racer *r = (x18_racer *)arg;
+    mg_tls_thread_pointer();                    /* (the thread's block, where its virtual x18 is: every guest thread has one) */
+    FN(r->lib, void (*)(long *, long), "t_x18_atomic_add")(r->counter, r->n);
+    mg_tls_thread_exit();
+}
+
+/* Whether `w` writes memory (a store, a store-exclusive's or an atomic's), for the island of an exclusive sequence. */
+static bool x18_is_store(u32 w)
+{
+    if ((w & 0x0A000000u) != 0x08000000u) return false;                       /* not a load or store */
+    if ((w & 0x3F000000u) == 0x08000000u) return !((w >> 22) & 1u);           /* exclusive and ordered: L clear */
+    if ((w & 0x38000000u) == 0x28000000u) return !((w >> 22) & 1u);           /* pairs */
+    if ((w & 0x38000000u) == 0x38000000u) {
+        if (((w >> 21) & 1u) && !((w >> 24) & 1u) && ((w >> 10) & 3u) == 0) return true;   /* atomics */
+        return ((w >> 22) & 3u) == 0;                                         /* opc 00: a store */
+    }
+    if ((w & 0x3B000000u) == 0x18000000u) return false;                       /* a literal */
+    return !((w >> 22) & 1u);                                                 /* vector structures: L clear */
+}
+
+/* The island of the exclusive sequence whose head (its branch now) is at `head`: the words from its ldaxr to its stlxr hold no store. */
+static bool x18_seq_clean(const u8 *head)
+{
+    u32 b = mg_rd32(head), w;
+    const u8 *p;
+    int i, k = -1;
+    if ((b & 0xFC000000u) != 0x14000000u) return false;
+    p = head + (i64)((i32)(b << 6) >> 6) * 4;
+    for (i = 0; i < 64; i++) {
+        w = mg_rd32(p + 4 * i);
+        if ((w & 0x3FC00000u) == 0x08400000u) k = i;                          /* the exclusive load */
+        else if (k >= 0 && (w & 0x3FC00000u) == 0x08000000u) return true;     /* the exclusive store */
+        else if (k >= 0 && x18_is_store(w)) return false;
+    }
+    return false;
+}
+
+static void test_virtual_x18(void)
+{
+    mg_lib *vx, *plain = NULL;
+    mg_ld_stats st;
+    u64 out[128], want[128];
+    int i;
+    say("guest library: x18 made virtual -- code that uses it as a register rewritten to a word of the thread's block");
+    mg_patch_set_virtual_x18(1);
+    vx = mg_ld_load("libt_x18.so");
+    mg_patch_set_virtual_x18(-1);
+    CHECK(vx && mg_ld_init(vx));
+    if (!vx) return;
+    mg_ld_get_stats(vx, &st);
+    say("  %u instructions rewritten (%u only read x18), %u exclusive sequences, %u jump tables, %u traps, %u leading runs of "
+        "neighbours in one piece, %u left, %u in doubt, %u bytes of island", st.x18_rewritten, st.x18_reads, st.x18_seqs, st.x18_tables,
+        st.x18_traps, st.x18_runs, st.x18_left, st.x18_doubt, st.x18_island);
+    CHECK_INT(st.x18_rewritten, 215);
+    CHECK_INT(st.x18_rewritten - st.x18_reads, 119);
+    CHECK_INT(st.x18_seqs, 2);
+    CHECK_INT(st.x18_tables, 1);
+    CHECK_INT(st.x18_traps, 2);
+    CHECK(st.x18_runs > 100);
+    CHECK_INT(st.x18_left, 0);
+    CHECK_INT(st.x18_doubt, 0);
+    CHECK(x18_seq_clean((const u8 *)SYM(vx, "t_x18_atomic_add") + 4));
+    CHECK(x18_seq_clean((const u8 *)SYM(vx, "t_x18_cas")));
+#if !MG_HOST_WINDOWS
+    mg_patch_set_virtual_x18(0);
+    plain = mg_ld_load("libt_x18_plain.so");
+    mg_patch_set_virtual_x18(-1);
+    CHECK(plain && mg_ld_init(plain));
+    if (plain) {
+        mg_ld_get_stats(plain, &st);
+        CHECK_INT(st.x18_rewritten, 0);
+        /* The reference, untouched: the plain copy gives the table's words (what the processor itself makes of the code). */
+        CHECK_INT(x18_forms(plain, out, g_x18_forms_want), 0);
+        CHECK_INT(x18_allregs(plain), 0);
+    }
+#endif
+    memcpy(want, g_x18_forms_want, sizeof(want));
+    /* Untouched, the rewritten copy as the plain one. */
+    CHECK_INT(x18_forms(vx, out, want), 0);
+    CHECK_INT(x18_allregs(vx), 0);
+    for (i = -1; i < 6; i++) CHECK_INT(FN(vx, long (*)(long), "t_x18_switch")(i), i >= 0 && i <= 4 ? 100 + i : -1);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_jump")(0), 7);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_jump")(1), 8);
+    CHECK_INT(FN(vx, long (*)(void *, long), "t_x18_call")(SYM(vx, "t_x18_twice"), 21), 42);
+    CHECK_INT(FN(vx, long (*)(void *, long), "t_x18_tail")(SYM(vx, "t_x18_twice"), 33), 66);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_middle")(0), 101);
+    CHECK_INT(FN(vx, long (*)(long), "t_x18_middle")(1), 111);
+    CHECK_INT(FN(vx, long (*)(void), "t_x18_signal")(), 0);
+    {
+        /* The core called by blr x18 finds x18 as it was: Windows' TEB there, the host's own value here. */
+        u64 before = core_x18();
+        CHECK(FN(vx, u64 (*)(void *, long), "t_x18_call")((void *)core_x18, 0) == before);
+        CHECK(core_x18() == before);
+    }
+    {
+        long counter = 5, seen;
+        CHECK_INT(FN(vx, long (*)(long *, long, long), "t_x18_cas")(&counter, 5, 9), 1);
+        CHECK_INT(counter, 9);
+        seen = FN(vx, long (*)(long *, long, long), "t_x18_cas")(&counter, 5, 11);
+        CHECK_INT(seen, 9);
+        CHECK_INT(counter, 9);
+    }
+    CHECK(FN(vx, u64 (*)(u64), "t_x18_spin")(100000) == x18_spin_want(100000));
+    {
+        /*
+         * Clobbered: every 100 us of the process's time, x18 given junk wherever the thread is (on Windows the kernel puts
+         * the TEB there at every interrupt by itself: the same checks).
+         */
+        unsigned c0 = mg_tests_x18_clobber(100), c1, c2, c3;
+        u64 spun;
+        int bad = 0, k;
+        mg_thread *t[4];
+        x18_racer racer[4];
+        long counter = 0;
+        for (k = 0; k < 40; k++) {
+            if (x18_forms(vx, out, want)) bad++;
+            if (x18_allregs(vx)) bad++;
+            if (FN(vx, long (*)(long), "t_x18_switch")(k % 5) != 100 + k % 5) bad++;
+            if (FN(vx, long (*)(long), "t_x18_jump")(k & 1) != 7 + (k & 1)) bad++;
+            if (FN(vx, long (*)(void *, long), "t_x18_call")(SYM(vx, "t_x18_twice"), k) != 2 * k) bad++;
+            if (FN(vx, long (*)(long), "t_x18_middle")(k & 1) != ((k & 1) ? 111 : 101)) bad++;
+            if (FN(vx, long (*)(void), "t_x18_signal")()) bad++;
+        }
+        spun = FN(vx, u64 (*)(u64), "t_x18_spin")(30000000);
+        c1 = mg_tests_x18_clobber(100);
+        for (k = 0; k < 4; k++) {
+            racer[k].lib = vx;
+            racer[k].counter = &counter;
+            racer[k].n = 20000;
+            t[k] = mg_thread_start(x18_atomic_racer, &racer[k], 256u * 1024u, "x18-racer");
+        }
+        for (k = 0; k < 4; k++)
+            if (t[k]) mg_thread_join(t[k]);
+        c2 = mg_tests_x18_clobber(100);
+        say("  rewritten, x18 clobbered %u times: %d of 280 calls wrong; the spin %s; four threads' exclusive adds came to %ld (%u "
+            "clobbers among them)", c1 - c0, bad, spun == x18_spin_want(30000000) ? "right" : "WRONG", counter, c2 - c1);
+        CHECK_INT(bad, 0);
+        CHECK(!X18_CLOBBER || c1 - c0 > 0);
+        CHECK(spun == x18_spin_want(30000000));
+        CHECK_INT(counter, 80000);
+        /* The plain copy, clobbered, goes wrong: the clobbering reaches code that keeps x18 live. */
+        if (plain) {
+            c2 = mg_tests_x18_clobber(100);
+            spun = FN(plain, u64 (*)(u64), "t_x18_spin")(30000000);
+            c3 = mg_tests_x18_clobber(0);
+            say("  not rewritten, x18 clobbered %u times: the spin %s", c3 - c2, spun == x18_spin_want(30000000) ? "right" : "wrong, as it must be");
+            /* (A clobber or two may fall outside the loop; three cannot all.) */
+            CHECK(c3 - c2 < 3 || spun != x18_spin_want(30000000));
+        } else {
+            mg_tests_x18_clobber(0);
+        }
+    }
+    {
+        /* The cost: FMOD's walk through 64 entries of 0x38 bytes with x18 its pointer, 20000 times, rewritten and not. */
+        static u8 table[64 * 0x38];
+        u64 t0, t1, t2, a, b = 0;
+        for (i = 0; i < (int)sizeof(table); i++) table[i] = (u8)(i * 7);
+        t0 = mg_time_monotonic_ns();
+        a = FN(vx, u64 (*)(const u8 *, long, long), "t_x18_walk")(table, 64, 20000);
+        t1 = mg_time_monotonic_ns();
+#if !MG_HOST_WINDOWS
+        if (plain) b = FN(plain, u64 (*)(const u8 *, long, long), "t_x18_walk")(table, 64, 20000);
+        t2 = mg_time_monotonic_ns();
+        CHECK(!plain || a == b);
+        say("  FMOD's walk, 1.28 million entries: %llu ms rewritten, %llu ms not", (unsigned long long)((t1 - t0) / 1000000ull),
+            (unsigned long long)((t2 - t1) / 1000000ull));
+#else
+        (void)t2;
+        (void)b;
+        say("  FMOD's walk, 1.28 million entries: %llu ms rewritten (%llx)", (unsigned long long)((t1 - t0) / 1000000ull), (unsigned long long)a);
+#endif
+    }
+}
+#endif
+
+/* The same as ANGLE's own, of ANGLE's calling convention, for mg_egl_set_provider: no context needed for its strings. */
+static MG_GLAPI const u8 *gpu_host_string(u32 name) { return gpu_get(name); }
+static void *gpu_host(const char *name) { return !strcmp(name, "glGetString") ? (void *)gpu_host_string : NULL; }
+
+/*
+ * The same through guest code, as a game's engine asks: glGetString through its import of libGLESv2.so's, the host's
+ * OpenGL ES the HP Elite x3's ANGLE (above). An app's library (libt_gpuname.so) is told "Adreno (TM) 530" by "Qualcomm"
+ * and the host's version strings; one named as the WebView's Chromium is (libwebviewchromium_t.so, the same code) the
+ * host's strings, as before. And the core's own call, from no guest library, is told as an app is.
+ */
+static void test_gpu_name_guest(const char *libdir)
+{
+    char *path = mg_sprintf("%s/libt_gpuname.so", libdir);
+    mg_stat st;
+    mg_lib *app, *web;
+    const char *(*string)(u32);
+    bool there = mg_path_stat(path, &st, NULL);
+    free(path);
+    say("guest library: glGetString's name of the graphics processor, an app's and the WebView's Chromium's");
+    if (!there) {
+        say("  (no libt_gpuname.so in %s: tools/build-guest.sh makes it)", libdir);
+        return;
+    }
+    g_gpu_renderer = k_x3_angle;
+    g_gpu_vendor = "Google Inc. (Qualcomm)";
+    mg_gpu_forget();
+    mg_egl_set_provider(gpu_host);
+    app = mg_ld_load("libt_gpuname.so");
+    web = mg_ld_load("libwebviewchromium_t.so");
+    CHECK(app && web && mg_ld_init(app) && mg_ld_init(web));
+    if (app) {
+        const char *r = FN(app, const char *(*)(u32), "t_gl_string")(0x1F01), *v = FN(app, const char *(*)(u32), "t_gl_string")(0x1F00);
+        CHECK(r && !strcmp(r, "Adreno (TM) 530") && v && !strcmp(v, "Qualcomm"));
+        say("  an app's library is told \"%s\" by \"%s\"", r ? r : "(nothing)", v ? v : "(nothing)");
+        CHECK(FN(app, const char *(*)(u32), "t_gl_string")(0x1F02) == k_x3_version);
+        CHECK(FN(app, const char *(*)(u32), "t_gl_string")(0x8B8C) == k_x3_glsl);
+    }
+    if (web) {
+        const char *r = FN(web, const char *(*)(u32), "t_gl_string")(0x1F01), *v = FN(web, const char *(*)(u32), "t_gl_string")(0x1F00);
+        CHECK(r == k_x3_angle && v && !strcmp(v, "Google Inc. (Qualcomm)"));
+        say("  the WebView's Chromium is told \"%s\" by \"%s\"", r ? r : "(nothing)", v ? v : "(nothing)");
+    }
+    /* (The core's own code, the tests' here, asks through what a guest is bound to: told as an app is.) */
+    string = (const char *(*)(u32))mg_egl_resolve("glGetString");
+    CHECK(string && !strcmp(string(0x1F01), "Adreno (TM) 530"));
+    mg_egl_set_provider(NULL);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
     mg_ld_stats st;
-    u64 images = mg_ld_image_bytes();
+    u64 images;
+    char *system_dir = mg_sprintf("%s/system", libdir);
     mg_ld_add_search_dir(libdir);
     mg_fs_mount("/scratch", scratch);
+    /* The system's libc.so, where tools/build-guest.sh built it, as an app's Android root has it: loaded before the first
+       library, to which (and to every one after it) the C library's imports are bound (test_system_libc). */
+    mg_ld_add_runtime_dir(system_dir);
+    free(system_dir);
+    mg_ld_system_libc();
+    images = mg_ld_image_bytes();
 
     basic = mg_ld_load("libt_basic.so");
     CHECK(basic != NULL);
@@ -8782,6 +11024,11 @@ static void test_guest(const char *libdir, const char *scratch)
         test_process_copies(libdir, scratch, dep);
         test_shared_text(libdir, scratch);
         test_text_gap(libdir, scratch);
+        test_linking_patch(libdir, scratch);
+        test_unpack_in_place(libdir, scratch);
+#if MG_ARCH_ARM32
+        test_packed_by_init(libdir, scratch);
+#endif
         test_tls_places_again();
     }
 
@@ -8796,6 +11043,8 @@ static void test_guest(const char *libdir, const char *scratch)
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     test_unpacked_code(libdir);
 #endif
+    test_system_libc(libdir);
+    test_gpu_name_guest(libdir);
 #if MG_ARCH_ARM32
     test_small_pc_report(basic, "Thumb-2");
     test_refused_report(basic, true);
@@ -9020,6 +11269,9 @@ static void test_guest(const char *libdir, const char *scratch)
     test_go_far();
 #endif
     test_go_reserve();
+#if MG_ARCH_ARM64
+    test_virtual_x18();
+#endif
 }
 
 #if MG_ARCH_ARM32
@@ -9314,6 +11566,62 @@ void mg_tests_set_dvm(const char *fixtures, const char *apk, int trace)
     g_dvm_trace = trace;
 }
 
+/*
+ * The Probe's TPM step (host/mg_tpm_probe.c) on this machine, as megler_probe runs it: on Windows it says what TPM Base
+ * Services and the Platform Crypto Provider answer, makes its keys and deletes them, and its last line says every key it
+ * made is gone -- a probe that left a key in the TPM's store of a phone would leave it there for good; elsewhere one line
+ * says it is Windows' alone. No line carries a run of 64 hex digits or more: no key, hash or id is written. On a PC with
+ * a TPM it takes some seconds; the test program asks for it (mg_tests_set_tpm), the phone's Self-test leaves the TPM to
+ * the Probe.
+ */
+static int g_tpm_wanted;
+
+void mg_tests_set_tpm(int on) { g_tpm_wanted = on; }
+
+typedef struct tpm_seen {
+    int lines, long_hex, done, made, gone, left, windows_alone;
+} tpm_seen;
+
+static MG_HOSTCB void tpm_line_seen(const char *text, void *user)
+{
+    tpm_seen *t = (tpm_seen *)user;
+    const char *p, *at;
+    int run = 0;
+    t->lines++;
+    say("  %s", text);
+    for (p = text; *p; p++) {
+        run = ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) ? run + 1 : 0;
+        if (run == 64) t->long_hex++;
+    }
+    if (!strcmp(text, "tpm: the TPM's probe is Windows' alone")) t->windows_alone = 1;
+    if (!strncmp(text, "tpm: done in ", 13) && (at = strstr(text, " ms: ")) != NULL) {
+        t->done = 1;
+        t->made = atoi(at + 5);
+        at = strstr(at, " made, ");
+        t->gone = at ? atoi(at + 7) : -1;
+        t->left = strstr(text, "LEFT BEHIND") != NULL;
+    }
+}
+
+static void test_tpm_probe(const char *scratch)
+{
+    tpm_seen seen;
+    if (!g_tpm_wanted) return;
+    say("the Probe's TPM step: what Windows says of the TPM, keys made, attested and deleted, nobody asked");
+    memset(&seen, 0, sizeof(seen));
+    mg_host_tpm_probe(scratch, tpm_line_seen, &seen);
+#if MG_HOST_WINDOWS
+    CHECK(seen.lines >= 3);
+    CHECK(seen.done);
+    CHECK_INT(seen.gone, seen.made);
+    CHECK(!seen.left);
+#else
+    CHECK_INT(seen.lines, 1);
+    CHECK(seen.windows_alone);
+#endif
+    CHECK_INT(seen.long_hex, 0);
+}
+
 /* A path beside a folder: its last part replaced (not ".." on the end, which not every way of opening a file here resolves). */
 static char *beside_folder(const char *dir, const char *name)
 {
@@ -9358,8 +11666,9 @@ static void test_dvm(const char *libdir, const char *scratch, bool guest_code)
     checks = 0;
     g_failed += mg_gfx_natives_tests_run(g_sink, g_sink_user, &checks);
     g_checks += checks;
-    /* And OpenGL ES's natives, likewise, with the stand-in that draws in ANGLE's place. */
+    /* And OpenGL ES's natives, likewise, with the stand-in that draws in ANGLE's place (and the guest libraries, for the tests that draw from guest code). */
     checks = 0;
+    mg_gl_tests_set_guest_dir(guest_code ? libdir : NULL);
     g_failed += mg_gl_natives_tests_run(g_sink, g_sink_user, &checks);
     g_checks += checks;
     free(android);
@@ -10308,12 +12617,17 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     mg_path_mkdirs(scratch);
     test_host(scratch);
     test_lock_holders();
+    test_thread_list();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
+    test_mesa_cache_bound(scratch);
+    test_gpu_names();
     test_fd_links(scratch);
+    test_fs_ownership(scratch);
 #if defined(MG_DL_TESTS)
     test_dl_open_why();
 #endif
+    test_tpm_probe(scratch);
     g_failed += mg_storage_tests_run(scratch, g_sink, g_sink_user, &g_checks);
     g_failed += mg_net_tests_run(g_sink, g_sink_user, &g_checks);
     g_failed += mg_adbd_tests_run(scratch, g_sink, g_sink_user, &g_checks);
@@ -10332,6 +12646,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_network();
     test_libc_odds();
     test_malloc_threads();
+    test_malloc_made();
+    test_malloc_map_from();
+    test_threads_by_name();
     test_appx_manifest();
     test_appx_pri();
     test_arsc(libdir);
@@ -10364,8 +12681,10 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_chromium_oom_report();
     test_shm_views();
     test_free_stretches();
+    test_address_reserve();
     test_input();
     test_looper_wake();
+    test_choreographer();
     test_thermal();
     test_audio_callback_stack();
     test_audio_heard();

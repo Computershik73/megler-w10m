@@ -14,7 +14,7 @@ if not exist "%KMTINC%" mkdir "%KMTINC%"
 copy /y "%KMTSRC%\d3dkmthk.h" "%KMTINC%\" >nul
 copy /y "%KMTSRC%\d3dkmdt.h" "%KMTINC%\" >nul
 copy /y "%KMTSRC%\d3dukmdt.h" "%KMTINC%\" >nul
-set CFLAGS=--target=arm-pc-windows-msvc /nologo /O2 /MT /W3 -D_ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS /I"%KMTINC%" /I"%SRC%." /I"%ROOT%\third_party\mesa\src\freedreno\drm\d3dkmt"
+set CFLAGS=--target=arm-pc-windows-msvc /nologo /O2 /Zi /MT /W3 -D_ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS /I"%KMTINC%" /I"%SRC%." /I"%ROOT%\third_party\mesa\src\freedreno\drm\d3dkmt"
 cd /d "%OUT%"
 for %%f in (fd_kmt gpu_table kmd_qcom) do (
   clang-cl %CFLAGS% /c "%SRC%%%f.c" /Fo:%%f.obj || exit /b 1

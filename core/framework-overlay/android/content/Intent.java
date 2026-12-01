@@ -736,13 +736,13 @@ public class Intent implements Cloneable, android.os.Parcelable {
     }
     public static class ShortcutIconResource implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcelable.Creator CREATOR;
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.Intent.ShortcutIconResource.class);
         public java.lang.String packageName;
         public java.lang.String resourceName;
         public ShortcutIconResource() {}
         public static android.content.Intent.ShortcutIconResource fromContext(android.content.Context p0, int p1) { return new ShortcutIconResource(); }
         public int describeContents() { return 0; }
-        public void writeToParcel(android.os.Parcel p0, int p1) {}
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     }
     // ---- end of generated nested classes
 }
