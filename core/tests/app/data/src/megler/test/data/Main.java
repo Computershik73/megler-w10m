@@ -11959,6 +11959,49 @@ public class Main extends Activity {
             return listed && info != null && "com.example.kept".equals(info.getAppPackageName()) && info.getMode() == 2 && !info.isActive()
                    && names.length == 1 && "config.xxhdpi".equals(names[0]) && read == 4 && back[0] == 'P' && back[3] == 4 && gone;
         });
+        // Android 14's preapproval, as Uptodown asks for it before each download: the details with a label in a locale
+        // (PreapprovalDetails.Builder.setLocale, which ended the app on a NoSuchMethodError), and the answer STATUS_SUCCESS
+        // with EXTRA_PRE_APPROVAL to the IntentSender (the test checks the line); asked a second time, refused. By reflection:
+        // the app is built against an older SDK.
+        step("install-preapproval", () -> {
+            android.content.pm.PackageInstaller pi = getPackageManager().getPackageInstaller();
+            boolean available = (Boolean) pi.getClass().getMethod("isPreapprovalAvailable").invoke(pi);
+            android.content.pm.PackageInstaller.SessionParams params =
+                    new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName("com.example.preapproved");
+            final int id = pi.createSession(params);
+            Class<?> builderClass = Class.forName("android.content.pm.PackageInstaller$PreapprovalDetails$Builder");
+            Class<?> ulocale = Class.forName("android.icu.util.ULocale");
+            Object us = ulocale.getField("US").get(null);
+            Object builder = builderClass.getConstructor().newInstance();
+            builderClass.getMethod("setPackageName", String.class).invoke(builder, "com.example.preapproved");
+            builderClass.getMethod("setLabel", CharSequence.class).invoke(builder, "Preapproved");
+            builderClass.getMethod("setLocale", ulocale).invoke(builder, us);
+            Object details = builderClass.getMethod("build").invoke(builder);
+            Object locale = details.getClass().getMethod("getLocale").invoke(details);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    Log.i("DataTest", "preapproval-status " + i.getIntExtra("android.content.pm.extra.STATUS", -99)
+                            + " pre=" + i.getBooleanExtra("android.content.pm.extra.PRE_APPROVAL", false)
+                            + " session=" + (i.getIntExtra("android.content.pm.extra.SESSION_ID", -1) == id)
+                            + " package=" + i.getStringExtra("android.content.pm.extra.PACKAGE_NAME"));
+                    getPackageManager().getPackageInstaller().abandonSession(id);
+                }
+            }, new android.content.IntentFilter("megler.test.PREAPPROVAL_STATUS"));
+            android.content.IntentSender sender = android.app.PendingIntent.getBroadcast(this, 4, new android.content.Intent("megler.test.PREAPPROVAL_STATUS"), 0).getIntentSender();
+            String again = "allowed";
+            try (android.content.pm.PackageInstaller.Session s = pi.openSession(id)) {
+                java.lang.reflect.Method request = s.getClass().getMethod("requestUserPreapproval", details.getClass(), android.content.IntentSender.class);
+                request.invoke(s, details, sender);
+                try {
+                    request.invoke(s, details, sender);
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    again = e.getCause() instanceof IllegalStateException ? "refused" : String.valueOf(e.getCause());
+                }
+            }
+            detail = "available " + available + " locale " + locale + " again " + again;
+            return available && us.equals(locale) && "refused".equals(again);
+        });
     }
 
     /** As Material's BaseProgressIndicator: its indeterminate drawable is its own kind, cast from the ProgressBar's. */

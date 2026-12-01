@@ -247,6 +247,8 @@ public class PackageInstaller {
                                       p0 != null && java.lang.Integer.valueOf(SessionParams.MODE_INHERIT_EXISTING).equals(p0.meglerProps.get("Mode")));
     }
     public android.content.pm.PackageInstaller.SessionInfo getActiveStagedSession() { return null; }
+    /** Android 14's: a session's install may be approved before its files are written (Session.requestUserPreapproval). */
+    public boolean isPreapprovalAvailable() { return true; }
     public java.util.List getActiveStagedSessions() { return new java.util.ArrayList(); }
     public java.util.List getAllSessions() { return getMySessions(); }
     public int getDeveloperVerificationPolicy() { return (megler.Fill.get(meglerFill, "DeveloperVerificationPolicy") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "DeveloperVerificationPolicy") : 0); }
@@ -357,6 +359,11 @@ public class PackageInstaller {
         public android.graphics.Bitmap getIcon() { return (android.graphics.Bitmap) meglerProps.get("Icon"); }
         public java.lang.CharSequence getLabel() { return (java.lang.CharSequence) meglerProps.get("Label"); }
         public java.lang.String getPackageName() { return (java.lang.String) meglerProps.get("PackageName"); }
+        /*
+         * The locale the label is in, Android 14's (with setLocale below). Uptodown sets it on every install, and the app ended on
+         * a NoSuchMethodError when its install button was pressed (0.1.0.826): the generated class had neither.
+         */
+        public android.icu.util.ULocale getLocale() { return (android.icu.util.ULocale) meglerProps.get("Locale"); }
         public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         public static final class Builder {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
@@ -364,6 +371,7 @@ public class PackageInstaller {
             public android.content.pm.PackageInstaller.PreapprovalDetails build() { android.content.pm.PackageInstaller.PreapprovalDetails x = new android.content.pm.PackageInstaller.PreapprovalDetails(); x.meglerProps.putAll(meglerProps); return x; }
             public android.content.pm.PackageInstaller.PreapprovalDetails.Builder setIcon(android.graphics.Bitmap p0) { meglerProps.put("Icon", p0); return this; }
             public android.content.pm.PackageInstaller.PreapprovalDetails.Builder setLabel(java.lang.CharSequence p0) { meglerProps.put("Label", p0); return this; }
+            public android.content.pm.PackageInstaller.PreapprovalDetails.Builder setLocale(android.icu.util.ULocale p0) { meglerProps.put("Locale", p0); return this; }
             public android.content.pm.PackageInstaller.PreapprovalDetails.Builder setPackageName(java.lang.String p0) { meglerProps.put("PackageName", p0); return this; }
         }
     }
@@ -403,7 +411,10 @@ public class PackageInstaller {
         public void removeFile(int p0, java.lang.String p1) {}
         public void removeSplit(java.lang.String p0) {}
         public void requestChecksums(java.lang.String p0, int p1, java.util.List p2, java.util.concurrent.Executor p3, android.content.pm.PackageManager.OnChecksumsReadyListener p4) {}
-        public void requestUserPreapproval(android.content.pm.PackageInstaller.PreapprovalDetails p0, android.content.IntentSender p1) {}
+        public void requestUserPreapproval(android.content.pm.PackageInstaller.PreapprovalDetails p0, android.content.IntentSender p1) {
+            if (p0 == null || p1 == null) throw new java.lang.IllegalArgumentException(p0 == null ? "details is null" : "statusReceiver is null");
+            megler.Installs.preapprove(meglerId, p0.getPackageName(), p1);
+        }
         public void setAppMetadata(android.os.PersistableBundle p0) { meglerProps.put("AppMetadata", p0); }
         public void setChecksums(java.lang.String p0, java.util.List p1, byte[] p2) {}
         public void setPreVerifiedDomains(java.util.Set p0) { meglerProps.put("PreVerifiedDomains", p0); }
