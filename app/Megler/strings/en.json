@@ -1071,5 +1071,12 @@
   "volume.card": "The memory card",
   "volume.cardLetter": "The memory card ({letter})",
   "volume.drive": "Drive {letter}",
-  "volume.driveWindows": "Drive {letter} (Windows's)"
+  "volume.driveWindows": "Drive {letter} (Windows's)",
+  "adb.title": "Allow USB debugging?",
+  "adb.fingerprint": "The computer's RSA key fingerprint is:\n{fingerprint}",
+  "adb.name": "It calls itself {name}.",
+  "adb.allowed": "Allowed, it can read and write the apps' files and see their logs. Developer options' \"Revoke USB debugging authorizations\" forgets the computers allowed always.",
+  "adb.deny": "Don't allow",
+  "adb.once": "Allow once",
+  "adb.always": "Always allow"
 }
