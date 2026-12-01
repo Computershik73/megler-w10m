@@ -45,6 +45,21 @@ std::string t(std::string_view key, const Values& values);
 /// The form of the plural `key` for the count `n` in the language (CLDR's integer rules), `{n}` and the values put in.
 std::string plural(std::string_view key, long long n, const Values& values = {});
 
+/// While one lives, this thread's texts are English, whatever the language: for a log line made of a screen's words (a
+/// page's title), the log staying English.
+class InEnglish {
+public:
+    InEnglish();
+    ~InEnglish();
+    InEnglish(const InEnglish&) = delete;
+    InEnglish& operator=(const InEnglish&) = delete;
+};
+/// `make()` in English: InEnglish around it.
+template <typename F> auto english(F make) {
+    InEnglish e;
+    return make();
+}
+
 /// The CLDR plural category of the integer `n` in a language: "one", "few", "many" or "other".
 const char* pluralCategory(const std::string& tag, long long n);
 /// The categories a language's plurals are written in: en "one other", ru "one few many", vi and zh-CN "other". Empty for a

@@ -56,6 +56,13 @@ std::vector<std::string> subtags(std::string_view tag) {
 
 std::string gLanguage;
 std::mutex gLanguageMutex;
+thread_local int tEnglish = 0;
+
+/// The language this thread's texts are in now.
+const std::string& current() {
+    static const std::string en = "en";
+    return tEnglish > 0 ? en : language();
+}
 
 std::string replaced(std::string s, const Values& values) {
     for (const auto& [name, value] : values) {
@@ -133,8 +140,11 @@ void setLanguage(const std::string& tag) {
     gLanguage = tag;
 }
 
+InEnglish::InEnglish() { tEnglish++; }
+InEnglish::~InEnglish() { tEnglish--; }
+
 std::string t(std::string_view key) {
-    const char* s = lookup(find(language()), key);
+    const char* s = lookup(find(current()), key);
     if (!s) s = lookup(&data::languages[0], key);
     return s ? std::string(s) : std::string(key);
 }
@@ -142,7 +152,7 @@ std::string t(std::string_view key) {
 std::string t(std::string_view key, const Values& values) { return replaced(t(key), values); }
 
 std::string plural(std::string_view key, long long n, const Values& values) {
-    const std::string& tag = language();
+    const std::string& tag = current();
     std::string base(key);
     const char* s = lookup(find(tag), base + "#" + pluralCategory(tag, n));
     if (!s) s = lookup(find(tag), base + "#other");
