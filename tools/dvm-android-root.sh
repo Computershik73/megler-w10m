@@ -225,6 +225,9 @@ fi
 # of the C library to it (ld/mg_ld.c, "the system's libc.so"); without the NDK it is a file that names it, as the others.
 if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
   cmp -s "$LIBC" "$OUT/lib/libc.so" || cp "$LIBC" "$OUT/lib/libc.so"
+  # And the linker beside it, which the loader maps as /system/bin/linker (linker64) when it maps libc.so.
+  LINKER="$(dirname "$LIBC")/linker"
+  [ -f "$LINKER" ] && { cmp -s "$LINKER" "$OUT/lib/linker" || cp "$LINKER" "$OUT/lib/linker"; }
 else
   echo "  (no libc.so of the system's own: tools/build-libc.sh $ABI could not build it -- is the NDK there?)"
 fi

@@ -9000,6 +9000,10 @@ static void test_system_libc(const char *libdir)
         say("  strlen(\"abc\") from guest code through a pointer: %.2f ns a call through libc.so's stub, %.2f ns to the core's own "
             "(the best of 5 rounds of %ld)", best_stub, best_core, n);
     }
+    /* The linker as a file and a line of maps, its own functions in its .symtab, do_dlopen hooked (AppGuard's way). */
+    CHECK_INT(FN(lib, int (*)(void), "t_linker_real")(), 0);
+    /* /proc/self/task and /proc/self/fd: the process's threads and descriptors. */
+    CHECK_INT(FN(lib, int (*)(void), "t_proc_tasks")(), 0);
     /* bionic's call graph: open and its kin, fopen, close and fclose through the hooks on __openat and ___close. */
     CHECK_INT(FN(lib, int (*)(const char *), "t_libc_hooks_see_opens")("/scratch/t_libc_hooks"), 0);
     CHECK(mg_ld_libc_function("open") != NULL && mg_ld_lib_of(mg_ld_libc_function("open")) == libc &&

@@ -201,6 +201,12 @@ public class Lib {
     /** Objects held in a native method's locals and by a global reference while System.gc() runs: 1 when all read as they were. */
     static native int holdAcrossGc();
 
+    /**
+     * ART's object of the APK's first DEX file as native code reads it through the loader's DexFile.mCookie: null when its
+     * begin_, size_, location_ (`apk`), location_checksum_ (`crc`, the zip entry's) and header_ are the file's, else what is not.
+     */
+    static native String dexFile(ClassLoader loader, String apk, long crc);
+
     /** Declared and in no library. */
     static native void notThere();
 }

@@ -862,7 +862,8 @@ static int maps_one(mg_addr bias, const char *name, const void *phdr, unsigned p
     unsigned i;
     for (i = 0; i < phnum && !lib; i++)
         if (ph[i].p_type == PT_LOAD) lib = mg_ld_lib_of((const void *)(bias + (mg_addr)ph[i].p_vaddr));
-    path = mg_fs_lib_path(name, lib && mg_ld_lib_is_runtime(lib));
+    /* (A runtime library's path as its loader names it: the system's lib folder's, the linker's /system/bin/linker.) */
+    path = lib && mg_ld_lib_is_runtime(lib) ? mg_strdup(mg_ld_lib_path((mg_lib *)lib)) : mg_fs_lib_path(name, false);
     /* Its RELRO, made read-only once relocated (ld/mg_ld.c, seal_protect: the whole pages inside it), [rlo, rhi). */
     for (i = 0; i < phnum; i++)
         if (ph[i].p_type == PT_GNU_RELRO) {
@@ -1180,6 +1181,59 @@ static void kernel_uuid(textbuf *t, bool boot)
 /* A made-up file's mode: the executable's as Android's (-rwxr-xr-x), the others' read-only. */
 static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
 
+/*
+ * The process's threads as /proc/self/task lists them: each guest thread of the calling thread's process (the app's other
+ * processes are theirs: mg_bionic_process_pid of its scope; the app's own is 4242) that has not ended, by the id gettid()
+ * gives it, with its name.
+ */
+typedef struct task_list {
+    i32 pid;
+    i32 tids[512];
+    char names[512][16];
+    int n;
+} task_list;
+
+static i32 process_of_scope(int scope)
+{
+    i32 pid = scope ? mg_bionic_process_pid(scope) : 0;
+    return pid ? pid : 4242;
+}
+
+static void task_one(mg_gthread *t, void *user)
+{
+    task_list *l = (task_list *)user;
+    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || process_of_scope(t->ld_scope) != l->pid) return;
+    l->tids[l->n] = t->tid;
+    mg_strlcpy(l->names[l->n], t->name, sizeof(l->names[0]));
+    l->n++;
+}
+
+static task_list *process_tasks(void)
+{
+    task_list *l = (task_list *)mg_alloc(sizeof(*l));
+    memset(l, 0, sizeof(*l));
+    l->pid = process_of_scope(mg_ld_scope());
+    mg_gthreads_each(task_one, l);
+    return l;
+}
+
+/* "/proc/self/task/<tid>" (and what follows it, in *rest): the thread's index in `l`, -1 where the path names none of them. */
+static int task_of(const task_list *l, const char *g, const char **rest)
+{
+    const char *p = g + 16;
+    i32 tid = 0;
+    int i;
+    if (strncmp(g, "/proc/self/task/", 16) || *p < '0' || *p > '9') return -1;
+    while (*p >= '0' && *p <= '9') tid = tid * 10 + (*p++ - '0');
+    if (*p && *p != '/') return -1;
+    for (i = 0; i < l->n; i++)
+        if (l->tids[i] == tid) {
+            if (rest) *rest = p;
+            return i;
+        }
+    return -1;
+}
+
 /* Whether a path is one of the files synthetic() makes up. */
 static bool is_synthetic(const char *g)
 {
@@ -1347,8 +1401,29 @@ static char *synthetic(const char *g, size_t *size)
 {
     textbuf t;
     const char *rest;
-    int cpus = mg_cpu_count(), i;
+    int cpus = mg_cpu_count(), i, threads = 1;
+    /* A thread's own files, /proc/self/task/<tid>/comm, status and stat: the process's, with the thread's id and name. */
+    i32 task_tid = 0;
+    char task_name[16], leaf[40];
+    task_name[0] = 0;
     memset(&t, 0, sizeof(t));
+    /* (The list only for the files that say the threads: walking them is not for every read of maps.) */
+    if (!strncmp(g, "/proc/self/task/", 16) || !strcmp(g, "/proc/self/status") || !strcmp(g, "/proc/self/stat")) {
+        task_list *l = process_tasks();
+        int k = task_of(l, g, &rest);
+        threads = l->n ? l->n : 1;
+        if (!strncmp(g, "/proc/self/task/", 16)) {
+            if (k < 0 || !*rest || strlen(rest) >= sizeof(leaf) - 10) {
+                free(l);
+                return NULL;
+            }
+            task_tid = l->tids[k];
+            mg_strlcpy(task_name, l->names[k], sizeof(task_name));
+            snprintf(leaf, sizeof(leaf), "/proc/self%s", rest);
+            g = leaf;
+        }
+        free(l);
+    }
     if (!strcmp(g, "/proc/cpuinfo")) {
         /* The processor's own, as Linux's file for it says it: what an app chooses its code by (NEON, sse4_2, asimd). */
 #if MG_ARCH_X86_64 || MG_ARCH_X86
@@ -1416,7 +1491,7 @@ static char *synthetic(const char *g, size_t *size)
         u64 resident, shared;
         const int slot = process_sizes(&resident, &shared);
         u32 rss = (u32)(resident >> 10), file = (u32)(shared >> 10), hwm;
-        char *comm = comm_name();
+        char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
         if (file > rss) file = rss;
         if (rss > hwm_kb[slot]) hwm_kb[slot] = rss;
         hwm = hwm_kb[slot] > rss ? hwm_kb[slot] : rss;
@@ -1424,14 +1499,14 @@ static char *synthetic(const char *g, size_t *size)
            shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
            later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
            starts, with its maps and map_files. */
-        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nNgid:\t0\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
+        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nNgid:\t0\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
                    "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t4242\nNSpid:\t4242\nNSpgid:\t4242\n"
-                   "NSsid:\t4242\n", comm);
+                   "NSsid:\t4242\n", comm, task_tid ? (int)task_tid : 4242);
         free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
-                   "VmLib:\t%8u kB\nVmPTE:\t%8u kB\nVmPMD:\t%8u kB\nVmSwap:\t%8u kB\nThreads:\t1\n",
-               hwm, rss, 0u, 0u, hwm, rss, rss - file, file, 0u, rss - file, 136u, 20u, 0u, 0u, 0u, 0u);
+                   "VmLib:\t%8u kB\nVmPTE:\t%8u kB\nVmPMD:\t%8u kB\nVmSwap:\t%8u kB\nThreads:\t%d\n",
+               hwm, rss, 0u, 0u, hwm, rss, rss - file, file, 0u, rss - file, 136u, 20u, 0u, 0u, 0u, 0u, threads);
         tb_add(&t, "SigQ:\t0/13342\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
                    "SigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n"
                    "CapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nSeccomp:\t2\n");
@@ -1468,14 +1543,19 @@ static char *synthetic(const char *g, size_t *size)
         mg_addr args_lo = (mg_addr)arg0, args_hi = args_lo + strlen(arg0) + 1;
         u64 cpu = mg_process_cpu_ns() / 10000000ull, start = mg_time_process_start_ns() / 10000000ull;
         u32 rss = process_rss_kb();
-        char *comm = comm_name();
+        char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
         mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
-        tb_add(&t, "4242 (%s) R 1 4242 4242 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 1 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
+        tb_add(&t, "%d (%s) R 1 4242 4242 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 %d 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
                    "%llu %llu %llu %llu %llu %llu %llu 0\n",
-               comm, (unsigned long long)cpu, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
+               task_tid ? (int)task_tid : 4242, comm, (unsigned long long)cpu, threads, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
                (unsigned long long)(MG_GUEST_LP64 ? ~0ull : 0xFFFFFFFFull), (unsigned long long)code_lo, (unsigned long long)code_hi, (unsigned long long)stack,
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
+        free(comm);
+    } else if (!strcmp(g, "/proc/self/comm")) {
+        /* The thread's name, the process's main thread's for the process (comm_name), as prctl and pthread_setname_np set it. */
+        char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
+        tb_add(&t, "%s\n", comm);
         free(comm);
     } else if (!strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe")) {
         /*
@@ -4400,6 +4480,55 @@ static g_dir *g_opendir(const char *path)
         dir_add(".", true, d);
         dir_add("..", true, d);
         map_files_list(map_files_dir_add, d);
+        return d;
+    }
+    /*
+     * /proc/self/task: a folder for each of the process's threads, by the id gettid() gives it (process_tasks), with its
+     * comm, stat and status (synthetic()); /proc/self/fd: a link for each descriptor open now (fd_link). AppGuard (Ark
+     * ReCode's protection) lists both, and found neither folder.
+     */
+    if (!strcmp(g, "/proc/self/task") || !strncmp(g, "/proc/self/task/", 16) || !strcmp(g, "/proc/self/fd")) {
+        char name[16];
+        d = NULL;
+        if (!strcmp(g, "/proc/self/fd")) {
+            io_init();
+            d = (g_dir *)mg_alloc(sizeof(*d));
+            d->fd = -1;
+            dir_add(".", true, d);
+            dir_add("..", true, d);
+            for (k = 0; k < MAX_FDS; k++) {
+                bool open_now;
+                mg_lock_acquire(&g_io_lock);
+                open_now = g_fds[k] != NULL;
+                mg_lock_release(&g_io_lock);
+                if (!open_now) continue;
+                snprintf(name, sizeof(name), "%d", k);
+                dir_add(name, false, d);
+            }
+        } else {
+            task_list *l = process_tasks();
+            const char *rest = NULL;
+            int t = g[15] ? task_of(l, g, &rest) : -1;
+            if (!g[15] || (t >= 0 && (!*rest || !strcmp(rest, "/")))) {
+                d = (g_dir *)mg_alloc(sizeof(*d));
+                d->fd = -1;
+                dir_add(".", true, d);
+                dir_add("..", true, d);
+                if (!g[15]) {
+                    for (k = 0; k < l->n; k++) {
+                        snprintf(name, sizeof(name), "%d", (int)l->tids[k]);
+                        dir_add(name, true, d);
+                    }
+                } else {
+                    dir_add("comm", false, d);
+                    dir_add("stat", false, d);
+                    dir_add("status", false, d);
+                }
+            }
+            free(l);
+        }
+        free(g);
+        if (!d) mg_set_errno(GE_NOENT);
         return d;
     }
     h = host_of_normal(g);

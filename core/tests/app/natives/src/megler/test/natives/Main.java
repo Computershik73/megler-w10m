@@ -507,5 +507,31 @@ public class Main extends Activity {
             detail = "depth " + got[0] + (failed[0] != null ? " " + failed[0] : "");
             return got[0] == 150 && failed[0] == null;
         });
+        step("art-dexfile", () -> {
+            /*
+             * DexFile.mCookie as Android 9 has it: [0] the oat file (none here), [1] the art::DexFile of the APK's classes.dex,
+             * whose fields native code reads (AppGuard, Ark ReCode's protection); and the same cookie through reflection.
+             */
+            String apk = getPackageCodePath();
+            long crc;
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)) {
+                crc = zip.getEntry("classes.dex").getCrc();
+            }
+            detail = Lib.dexFile(getClassLoader(), apk, crc);
+            if (detail != null) return false;
+            Object list = field(Class.forName("dalvik.system.BaseDexClassLoader"), "pathList").get(getClassLoader());
+            Object[] elements = (Object[]) field(list.getClass(), "dexElements").get(list);
+            Object dexFile = field(elements[0].getClass(), "dexFile").get(elements[0]);
+            long[] cookie = (long[]) field(dexFile.getClass(), "mCookie").get(dexFile);
+            detail = Arrays.toString(cookie);
+            return cookie.length >= 2 && cookie[0] == 0 && cookie[1] > 0 && (cookie[1] & 3) == 0
+                    && cookie == field(dexFile.getClass(), "mInternalCookie").get(dexFile);
+        });
+    }
+
+    private static Field field(Class<?> c, String name) throws NoSuchFieldException {
+        Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
     }
 }

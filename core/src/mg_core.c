@@ -15,6 +15,7 @@ void mg_time_init(void);
 void mg_misc_init(void);
 void mg_env_init(void);
 bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+bool mg_mmap_wx_page(mg_addr address);
 bool mg_mmap_app_trap(mg_addr pc);
 #if MG_HOST_ARM32
 bool mg_probe_fix_fault(mg_fault *f);
@@ -539,6 +540,8 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         return true;
     }
 #endif
+    /* (A host that cannot say a write: one, on a page written and run by turns, where the address can be read. mg_host.h.) */
+    if (f->kind == MG_FAULT_ACCESS && f->write_unknown && !f->write && mg_mmap_wx_page(f->address)) f->write = true;
     if (f->kind == MG_FAULT_ACCESS && mg_mmap_fix_fault(f->address, f->write, f->exec, pc)) {
         mg_atomic_add(&g_wx_flips, 1);
         return true;

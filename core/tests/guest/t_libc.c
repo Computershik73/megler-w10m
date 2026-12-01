@@ -53,7 +53,11 @@ typedef struct t_map_line {
     char perms[5];
 } t_map_line;
 
-static int libc_lines(t_map_line *out, int cap)
+static int lines_of(const char *file, t_map_line *out, int cap);
+static int libc_lines(t_map_line *out, int cap) { return lines_of(LIBC_PATH, out, cap); }
+
+/* `file`'s lines of /proc/self/maps. */
+static int lines_of(const char *file, t_map_line *out, int cap)
 {
     static char text[256 * 1024];
     int fd = open("/proc/self/maps", 0), n = 0;
@@ -68,7 +72,7 @@ static int libc_lines(t_map_line *out, int cap)
         next = strchr(line, '\n');
         if (next) *next++ = 0;
         else next = line + strlen(line);
-        if (!strstr(line, LIBC_PATH) || strcmp(strstr(line, LIBC_PATH), LIBC_PATH)) continue;
+        if (!strstr(line, file) || strcmp(strstr(line, file), file)) continue;
         out[n].lo = strtoul(p, &p, 16);
         out[n].hi = strtoul(p + 1, &p, 16);
         out[n].perms[0] = p[1];
@@ -532,4 +536,184 @@ long t_libc_open_close(int (*op)(const char *, int, ...), int (*cl)(int), const 
         if (fd >= 0) ok += cl(fd) == 0;
     }
     return ok;
+}
+
+/*
+ * The linker as AppGuard (Ark ReCode's protection) finds it: its line in maps ("/linker", executable), its file read whole,
+ * its .symtab's FUNCs of the linker's own names -- do_dlopen, dlsym_impl, do_dlopen's failure guard, its __openat, read
+ * and __mmap2 (__dl_mmap64 on the 64-bit ABIs), local as the linker's are -- each where the file says in the line of its
+ * code; and do_dlopen hooked inline there as a hook installer does, the linker's __loader_dlopen (its .symtab's too)
+ * reaching the hook and through it the original, which opens libc.so. 0, or the step.
+ */
+#if defined(__LP64__)
+#define LINKER_PATH "/system/bin/linker64"
+#define LINKER_MMAP "__dl_mmap64"
+#else
+#define LINKER_PATH "/system/bin/linker"
+#define LINKER_MMAP "__dl___mmap2"
+#endif
+
+/* `name`'s value in the SYMTAB of the ELF file `f` of `total` bytes, and whether it is a local FUNC; 0 where it has none. */
+static size_t symtab_value(const unsigned char *f, size_t total, const char *name, int *local)
+{
+    size_t shoff, shnum, shentsize, symoff = 0, symsize = 0, stroff = 0, i;
+#if defined(__LP64__)
+    shoff = (size_t)*(const unsigned long long *)(f + 0x28);
+    shentsize = *(const unsigned short *)(f + 0x3a);
+    shnum = *(const unsigned short *)(f + 0x3c);
+#else
+    shoff = *(const unsigned *)(f + 0x20);
+    shentsize = *(const unsigned short *)(f + 0x2e);
+    shnum = *(const unsigned short *)(f + 0x30);
+#endif
+    if (!shoff || shoff + shnum * shentsize > total) return 0;
+    for (i = 0; i < shnum; i++) {
+        const unsigned char *sh = f + shoff + i * shentsize;
+        unsigned type = *(const unsigned *)(sh + 4);
+#if defined(__LP64__)
+        size_t off = (size_t)*(const unsigned long long *)(sh + 0x18), size = (size_t)*(const unsigned long long *)(sh + 0x20);
+#else
+        size_t off = *(const unsigned *)(sh + 0x10), size = *(const unsigned *)(sh + 0x14);
+#endif
+        if (type == 2) {
+            symoff = off;
+            symsize = size;
+        } else if (type == 3) {
+            stroff = off;
+        }
+    }
+#if defined(__LP64__)
+    for (i = 0; symoff && i + 24 <= symsize; i += 24) {
+        const unsigned char *s = f + symoff + i;
+        unsigned nm = *(const unsigned *)s, info = s[4];
+        size_t value = (size_t)*(const unsigned long long *)(s + 8);
+#else
+    for (i = 0; symoff && i + 16 <= symsize; i += 16) {
+        const unsigned char *s = f + symoff + i;
+        unsigned nm = *(const unsigned *)s, info = s[12];
+        size_t value = *(const unsigned *)(s + 4);
+#endif
+        if ((info & 15) != 2 || stroff + nm >= total || strcmp((const char *)f + stroff + nm, name)) continue;
+        *local = (info >> 4) == 0;
+        return value;
+    }
+    return 0;
+}
+
+static void *(*linker_original)(const char *, int, const void *, const void *);
+static int linker_hooked;
+static void *linker_hook(const char *name, int flags, const void *extinfo, const void *caller)
+{
+    linker_hooked++;
+    return linker_original(name, flags, extinfo, caller);
+}
+
+int t_linker_real(void)
+{
+    static unsigned char file[1 << 16];
+    static const char *const names[] = { "__dl__Z9do_dlopenPKciPK17android_dlextinfoPKv", "__dl__Z10dlsym_implPvPKcS1_PKv",
+                                         "__dl__ZZ9do_dlopenPKciPK17android_dlextinfoPKvENK3$_5clEv", "__dl___openat",
+                                         "__dl_read", LINKER_MMAP };
+    t_map_line lines[8];
+    unsigned char *tramp, saved[16];
+    size_t total = 0, at[6], loader = 0, n = 0, k;
+    int nl = lines_of(LINKER_PATH, lines, 8), fd, local = 0, i, result = 0;
+    t_word base = 0;
+    ssize_t got;
+    void *handle;
+    for (i = 0; i < nl; i++)
+        if (!lines[i].offset && (!base || lines[i].lo < base)) base = lines[i].lo;
+    if (nl <= 0 || !base) return 1;
+    for (i = 0; i < nl && !strchr(lines[i].perms, 'x'); i++) { }
+    if (i == nl) return 2;
+    fd = open(LINKER_PATH, 0);
+    if (fd < 0) return 3;
+    while (total < sizeof(file) && (got = read(fd, file + total, sizeof(file) - total)) > 0) total += (size_t)got;
+    close(fd);
+    if (total < 64 || memcmp(file, "\177ELF", 4)) return 4;
+    for (k = 0; k < 6; k++) {
+        at[k] = symtab_value(file, total, names[k], &local);
+        if (!at[k] || !local) return 5;
+        at[k] += (size_t)base;
+        for (i = 0; i < nl; i++)
+            if (strchr(lines[i].perms, 'x') && (t_word)(at[k] & ~(size_t)1) >= lines[i].lo && (t_word)(at[k] & ~(size_t)1) < lines[i].hi) break;
+        if (i == nl) return 6;
+    }
+    loader = symtab_value(file, total, "__loader_dlopen", &local);
+    if (!loader || local) return 7;
+    loader += (size_t)base;
+    /* do_dlopen hooked, __loader_dlopen called through the address found. */
+    tramp = mmap(0, 4096, 3, 0x22, -1, 0);
+    if (tramp == (void *)-1) return 8;
+    memset(tramp, 0, 4096);
+    if (hook_at(at[0], (size_t)linker_hook, (void **)&linker_original, tramp, saved, &n) || mprotect(tramp, 4096, 5)) result = 9;
+    linker_hooked = 0;
+    if (!result) {
+        handle = ((void *(*)(const char *, int, const void *))loader)("libc.so", 0, (const void *)t_linker_real);
+        if (!handle || linker_hooked != 1) result = 10;
+    }
+    if (n && unhook_at(at[0], saved, n)) result = result ? result : 11;
+    munmap(tramp, 4096);
+    return result;
+}
+
+/*
+ * /proc/self/task and /proc/self/fd as Linux has them: a folder for each of the process's threads, this one's among them
+ * by gettid(), with its comm and its status (Pid its id); a link for each descriptor open, `fd` among them. 0, or the step.
+ */
+typedef struct t_dirent {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[256];
+} t_dirent;
+extern void *opendir(const char *);
+extern t_dirent *readdir(void *);
+extern int closedir(void *);
+extern int gettid(void);
+extern int snprintf(char *, size_t, const char *, ...);
+extern int atoi(const char *);
+
+static int listed(const char *dir, const char *name)
+{
+    void *d = opendir(dir);
+    t_dirent *e;
+    int found = 0;
+    if (!d) return -1;
+    while ((e = readdir(d)) != 0)
+        if (!strcmp(e->d_name, name)) found = 1;
+    closedir(d);
+    return found;
+}
+
+int t_proc_tasks(void)
+{
+    char tid[16], path[64], text[2048];
+    int fd, mine, n;
+    snprintf(tid, sizeof(tid), "%d", gettid());
+    if (listed("/proc/self/task", tid) != 1) return 1;
+    snprintf(path, sizeof(path), "/proc/self/task/%s", tid);
+    if (listed(path, "status") != 1 || listed(path, "comm") != 1) return 2;
+    snprintf(path, sizeof(path), "/proc/self/task/%s/comm", tid);
+    fd = open(path, 0);
+    n = fd >= 0 ? (int)read(fd, text, sizeof(text) - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 1 || text[n - 1] != '\n') return 3;
+    snprintf(path, sizeof(path), "/proc/self/task/%s/status", tid);
+    fd = open(path, 0);
+    n = fd >= 0 ? (int)read(fd, text, sizeof(text) - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 0) return 4;
+    text[n] = 0;
+    snprintf(path, sizeof(path), "\nPid:\t%s\n", tid);
+    if (!strstr(text, path) || !strstr(text, "\nTgid:\t")) return 5;
+    if (listed("/proc/self/task/999999", "comm") != -1) return 6;
+    mine = open(LIBC_PATH, 0);
+    if (mine < 0) return 7;
+    snprintf(tid, sizeof(tid), "%d", mine);
+    n = listed("/proc/self/fd", tid);
+    close(mine);
+    if (n != 1) return 8;
+    return listed("/proc/self/fd", tid) == 0 ? 0 : 9;
 }

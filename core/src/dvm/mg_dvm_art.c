@@ -1454,6 +1454,38 @@ static int opening_process_scope(void)
     return 0;
 }
 
+/*
+ * The runtime's DEX files of `source` (a guest path), into `out`: those added since `first` where any were, else those
+ * registered under its file's name -- "<name>!classes<N>.dex" of an APK (mg_dvm_add_apk_scope), "<name>" of a DEX file --
+ * in the scope of the first of them, in their order. How many.
+ */
+static u32 source_dexes(const char *source, u32 first, u32 *out, u32 cap)
+{
+    u32 n = 0, i, count = mg_dvm_dex_count();
+    char *host;
+    const char *name, *slash, *back;
+    size_t len;
+    int scope = -1;
+    if (count > first) {
+        for (i = first; i < count && n < cap; i++) out[n++] = i;
+        return n;
+    }
+    host = mg_fs_host_path(source);
+    if (!host) return 0;
+    slash = strrchr(host, '/');
+    back = strrchr(host, '\\');
+    name = back && (!slash || back > slash) ? back + 1 : slash ? slash + 1 : host;
+    len = strlen(name) < 60 ? strlen(name) : 60;
+    for (i = 0; i < count && n < cap; i++) {
+        mg_dvm_dex *d = mg_dvm_dex_at(i);
+        if (!d || strncmp(d->name, name, len) || (d->name[len] != '!' && d->name[len]) || (scope >= 0 && d->scope != scope)) continue;
+        scope = d->scope;
+        out[n++] = i;
+    }
+    free(host);
+    return n;
+}
+
 N(DexFile_openDexFileNative)
 {
     const char *source = mg_dvm_string_utf8(c->args[0].l);
@@ -1464,6 +1496,8 @@ N(DexFile_openDexFileNative)
     i32 i, known = g_nsources;
     int own = 0;
     bool there = false;
+    u32 first = mg_dvm_dex_count();
+    mg_dvm_cookie_fields_known();
     if (!source) {
         mg_dvm_throw("java/lang/NullPointerException", "sourceName == null");
         return;
@@ -1558,9 +1592,11 @@ N(DexFile_openDexFileNative)
             if (d && d->scope == 0) d->loader = c->args[3].l;
         }
     }
-    /* The cookie is opaque to libcore: an array of one long, as Android's is an array of pointers. */
-    cookie = mg_dvm_new_array("[J", 1);
-    if (cookie) ((i64 *)cookie->u.arr.data)[0] = 1;
+    /* The cookie as ART's: no oat file, then the file's DEX files, each an art::DexFile once an app's code reads it (mg_dvm_artdex.c). */
+    {
+        u32 index[64], k = source_dexes(source, first, index, 64);
+        cookie = mg_dvm_cookie_new(index, k);
+    }
     c->ret.l = cookie;
 }
 
@@ -1601,10 +1637,9 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
         mg_dvm_throw("java/io/IOException", "the buffer is not a DEX file this runtime can read (%s, %u bytes)", label, (unsigned)n);
         return;
     }
-    cookie = mg_dvm_new_array("[J", 1);
-    /* Negative cookies identify an in-memory file; positive 1 is the original
-       shared file path. Its parent must not define the child's memory classes. */
-    if (cookie) ((i64 *)cookie->u.arr.data)[0] = -(i64)index - 1;
+    /* The cookie as ART's, its one DEX file this one (mg_dvm_artdex.c): defineClassNative knows the in-memory file by it, and
+       its parent must not define the child's memory classes. */
+    cookie = mg_dvm_cookie_new(&index, 1);
     c->ret.l = cookie;
 }
 
@@ -1641,13 +1676,13 @@ N(DexFile_defineClassNative)
     size_t i;
     int scope = mg_dvm_loader_scope(c->args[1].l); /* defineClassNative(name, loader, cookie, dexFile) */
     if (!name || strlen(name) >= sizeof(internal)) return;
-    if (cookie && cookie->kind == MG_J_PRIM_ARRAY && cookie->u.arr.etype == 'J' && cookie->u.arr.len == 1) {
-        i64 id = ((i64 *)cookie->u.arr.data)[0];
-        if (id < 0 && id >= -(i64)mg_dvm_dex_count()) {
-            memory = mg_dvm_dex_at((u32)(-id - 1));
-            if (!memory || strncmp(memory->name, "in-memory DEX ", 14)) return;
+    if (cookie && cookie->kind == MG_J_PRIM_ARRAY && cookie->u.arr.etype == 'J' && cookie->u.arr.len == 2) {
+        memory = mg_dvm_cookie_dex(cookie, 1);
+        if (memory && !strncmp(memory->name, "in-memory DEX ", 14)) {
             if (memory->loader && memory->loader != c->args[1].l) return;
             memory->loader = c->args[1].l;
+        } else {
+            memory = NULL;
         }
     }
     for (i = 0; name[i]; i++) internal[i] = name[i] == '.' ? '/' : name[i];

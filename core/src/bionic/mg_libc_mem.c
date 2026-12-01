@@ -3192,14 +3192,15 @@ static int g_mprotect(void *addr, size_t len, int prot)
         region *r;
         bool kept, rwx = rwx_on(), libc_code;
         /*
-         * The system's libc.so's own pages (tools/libc-so.py: stubs, nothing of them walked or patched), as Android's libc.so's
+         * The system's libc.so's own pages and its linker's (tools/libc-so.py: stubs, nothing of them walked or patched), as Android's libc.so's
          * are once an app asks so: run while they are written. An app hooks its functions inline -- AppGuard, Ark ReCode's
          * protection, ___close and __openat -- and the stubs a page shares with the one hooked (__aeabi_memcpy with __openat on
          * 32-bit ARM) run on, in the hook's own thread and in others, while the page is writable. By turns, each was a fault
          * and a flip, and under qemu, whose faults do not say a write, the hook's write to a page flipped back to executable
          * ended the process.
          */
-        libc_code = rwx && mg_ld_is_system_libc(mg_ld_lib_of(p)) && mg_ld_lib_of(p + size - 1) == mg_ld_lib_of(p);
+        libc_code = rwx && (mg_ld_is_system_libc(mg_ld_lib_of(p)) || mg_ld_is_system_linker(mg_ld_lib_of(p))) &&
+                    mg_ld_lib_of(p + size - 1) == mg_ld_lib_of(p);
         mg_lock_acquire(&g_region_lock);
         r = region_of(p);
         if (r) r->wx = true;
@@ -3337,6 +3338,19 @@ static bool rwx_on(void)
 }
 
 static bool rwx_known(void) { return g_rwx > 0; }
+
+/* Whether `address` is on a page written and run by turns: a region asked writable and executable, or a library's page so. */
+bool mg_mmap_wx_page(mg_addr address)
+{
+    region *r;
+    bool wx;
+    u8 *page = (u8 *)MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE);
+    mg_lock_acquire(&g_region_lock);
+    r = region_of((const void *)address);
+    wx = r ? r->wx : wx_code_has(page);
+    mg_lock_release(&g_region_lock);
+    return wx;
+}
 
 static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
 {

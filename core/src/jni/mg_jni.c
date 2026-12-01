@@ -1879,13 +1879,14 @@ STATIC_FAMILY(Void, void, RET_V)
 static jfield *j_GetFieldID(JNIEnvP e, mg_jobj *cls, const char *name, const char *sig) { (void)e; return get_field(class_of(cls), name, sig, false); }
 static jfield *j_GetStaticFieldID(JNIEnvP e, mg_jobj *cls, const char *name, const char *sig) { (void)e; return get_field(class_of(cls), name, sig, true); }
 
-#define FIELD_FAMILY(Name, ctype, member, GET, SETCONV)                                                        \
+#define FIELD_FAMILY(Name, ctype, member, GET, SETCONV, SEEN)                                                  \
     static ctype j_Get##Name##Field(JNIEnvP e, mg_jobj *o, jfield *f)                                         \
     {                                                                                                         \
         mg_jvalue v;                                                                                          \
         (void)e;                                                                                              \
         v.j = 0;                                                                                              \
         if (o && f) v = *instance_slot(o, f);                                                                 \
+        SEEN(o, f, v);                                                                                        \
         GET(v);                                                                                               \
     }                                                                                                         \
     static void j_Set##Name##Field(JNIEnvP e, mg_jobj *o, jfield *f, ctype value)                             \
@@ -1908,15 +1909,18 @@ static jfield *j_GetStaticFieldID(JNIEnvP e, mg_jobj *cls, const char *name, con
     }
 
 #define SAME(x) (x)
-FIELD_FAMILY(Object, mg_jobj *, l, RET_LREF, mg_jni_ref)
-FIELD_FAMILY(Boolean, u8, z, RET_Z, SAME)
-FIELD_FAMILY(Byte, i8, b, RET_B, SAME)
-FIELD_FAMILY(Char, u16, c, RET_C, SAME)
-FIELD_FAMILY(Short, i16, s, RET_S, SAME)
-FIELD_FAMILY(Int, i32, i, RET_I, SAME)
-FIELD_FAMILY(Long, i64, j, RET_J, SAME)
-FIELD_FAMILY(Float, gfloat, f, RET_F, mg_gf)
-FIELD_FAMILY(Double, gdouble, d, RET_D, mg_gd)
+#define UNSEEN(o, f, v) (void)0
+/* DexFile's cookie read by an app's code: its art::DexFile objects made now, if they are not yet (dvm/mg_dvm_artdex.c). */
+#define COOKIE_SEEN(o, f, v) if (o && f && f->dvm && mg_dvm_cookie_field(f->dvm)) mg_dvm_cookie_seen(o, (v).l)
+FIELD_FAMILY(Object, mg_jobj *, l, RET_LREF, mg_jni_ref, COOKIE_SEEN)
+FIELD_FAMILY(Boolean, u8, z, RET_Z, SAME, UNSEEN)
+FIELD_FAMILY(Byte, i8, b, RET_B, SAME, UNSEEN)
+FIELD_FAMILY(Char, u16, c, RET_C, SAME, UNSEEN)
+FIELD_FAMILY(Short, i16, s, RET_S, SAME, UNSEEN)
+FIELD_FAMILY(Int, i32, i, RET_I, SAME, UNSEEN)
+FIELD_FAMILY(Long, i64, j, RET_J, SAME, UNSEEN)
+FIELD_FAMILY(Float, gfloat, f, RET_F, mg_gf, UNSEEN)
+FIELD_FAMILY(Double, gdouble, d, RET_D, mg_gd, UNSEEN)
 
 /* Strings. */
 static mg_jobj *j_NewString(JNIEnvP e, const u16 *chars, i32 len)

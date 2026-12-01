@@ -966,6 +966,22 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
             u32 pc = (u32)uc->uc_mcontext.arm_pc & ~1u;
             f.exec = sig == SIGSEGV && (f.address == pc || ((uc->uc_mcontext.arm_cpsr & 0x20) && f.address == pc + 2 && !(f.address & 0xFFF)));
         }
+        /*
+         * qemu-user gives no fault status (error_code 0) and so never says a write. A fault that is no fetch at an address
+         * that can be read may be a write: said so (write_unknown), and taken for one where the page is written and run by
+         * turns (mg_core.c) -- not where a page was filled by another thread meanwhile, as eight threads fill a library's
+         * text as they touch it. libAppGuard.so (Ark ReCode's) makes its own code writable and executable and writes it,
+         * its page flipped to executable by then, and the write, taken for a read, ended the app. Readable is as the
+         * kernel finds it for write(2) out of it (async-signal-safe), asked only when the status is 0.
+         */
+        if (sig == SIGSEGV && !f.write && !f.exec && uc->uc_mcontext.error_code == 0) {
+            int fds[2];
+            if (pipe(fds) == 0) {
+                f.write_unknown = write(fds[1], (const void *)f.address, 1) == 1;
+                close(fds[0]);
+                close(fds[1]);
+            }
+        }
     }
     if (g_fault_handler && g_fault_handler(&f)) return;
 #elif defined(__x86_64__) || defined(__i386__)
