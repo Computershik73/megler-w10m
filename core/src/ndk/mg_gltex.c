@@ -1053,6 +1053,40 @@ static void dec_dropped(u32 internal, const char *why, i32 w, i32 h, i32 level)
 }
 
 /*
+ * A slice decoded and packed as DXT5 or BC1 (`how`) a band of rows at a time, into `out`: for where there was no room for
+ * all of it as RGBA8 at once -- 4 MB for 1024x1024, which the host's heap maps alone and so needs a free stretch of -- the
+ * band takes some 128 KB. Rows of whole blocks of both formats: a multiple of the decoded one's block height and of DXT's
+ * 4. World of Tanks Blitz (0.1.0.844, ANGLE) lost two ASTC textures of 1024x1024 so as its addresses ran out ("no memory to
+ * decode it in"). False: no room even for a band.
+ */
+static bool dec_banded(u32 internal, int how, const u8 *in, u32 w, u32 h, u8 *out)
+{
+    const int kind = dec_kind(internal);
+    u32 bw = 4, bh = 4, band, y;
+    size_t in_row, out_row;
+    u8 *rgba;
+    if (!kind && !mg_astc_footprint(internal, &bw, &bh)) return false;
+    band = bh % 4 == 0 ? bh : bh % 2 == 0 ? bh * 2 : bh * 4;
+    while (band < 32) band *= 2;
+    in_row = (size_t)((w + bw - 1) / bw) * (kind ? 8 : 16);
+    out_row = (size_t)((w + 3) / 4) * (how == DEC_BC1 ? 8 : 16);
+    rgba = (u8 *)malloc((size_t)w * band * 4);
+    if (!rgba) return false;
+    for (y = 0; y < h; y += band) {
+        const u32 rows = h - y < band ? h - y : band;
+        const u8 *src = in + (size_t)(y / bh) * in_row;
+        if (kind) etc1_image(src, w, rows, rgba, (size_t)w * 4);
+        else mg_astc_image(internal, src, w, rows, rgba, (size_t)w * 4);
+        if (how == DEC_BC1) mg_gltex_bc1(rgba, w, rows, (size_t)w * 4, out + (size_t)(y / 4) * out_row);
+        else mg_gltex_dxt5(rgba, w, rows, (size_t)w * 4, out + (size_t)(y / 4) * out_row);
+    }
+    free(rgba);
+    return true;
+}
+
+bool mg_gltex_banded_test(u32 internal, bool bc1, const u8 *in, u32 w, u32 h, u8 *out) { return dec_banded(internal, bc1 ? DEC_BC1 : DEC_DXT5, in, w, h, out); }
+
+/*
  * An ASTC or ETC1 upload decoded on its way to ANGLE: a level (glCompressedTexImage2D/3D) or a part of one (`part`:
  * glCompressedTexSubImage2D/3D, at x, y, z), `d` slices. From the app's memory, or from the unpack buffer bound, where `data`
  * is an offset; with no data, the level is made without its pixels. A size that is not the blocks' goes to ANGLE as the app
@@ -1069,6 +1103,7 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
     const u8 *in = (const u8 *)data;
     void *mapped = NULL;
     u8 *rgba = NULL, *out = NULL;
+    bool banded = false;
     u32 to;
     if (!in_slice || size < 0 || (size_t)size != in_slice * slices) {
         if (part && three) h_compressed_sub_3d(target, level, x, y, z, w, h, d, internal, size, data);
@@ -1090,13 +1125,34 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
     }
     if (in) {
         rgba = (u8 *)malloc(px_slice * slices + 1);
+        /*
+         * (No room for it whole as RGBA8: where it goes block-compressed, packed a band at a time (dec_banded) -- as DXT5 then,
+         * not BC1, whose choice needs it whole -- and else asked for once more with a reserve of addresses given, mg_try_alloc.)
+         */
+        if (!rgba && how != DEC_PLAIN) {
+            out_slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
+            out = (u8 *)mg_try_alloc(out_slice * slices);
+            for (k = 0; out && k < slices; k++)
+                if (!dec_banded(internal, how, in + k * in_slice, (u32)w, (u32)h, out + k * out_slice)) {
+                    free(out);
+                    out = NULL;
+                }
+            banded = out != NULL;
+        }
+        if (!rgba && !banded) rgba = (u8 *)mg_try_alloc(px_slice * slices + 1);
         for (k = 0; rgba && k < slices; k++) {
             if (kind) etc1_image(in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
             else mg_astc_image(internal, in + k * in_slice, (u32)w, (u32)h, rgba + k * px_slice, (size_t)w * 4);
         }
     }
     if (mapped) h_unmap(GL_PIXEL_UNPACK_BUFFER);
-    if (in && !rgba) {
+    if (banded) {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) < 4)
+            mg_info("textures: an %s upload (%dx%d, level %d) had no room to be decoded whole: decoded and packed as %s a band of rows at a time",
+                    k_dec_name[kind], w, h, level, how == DEC_BC1 ? "BC1" : "DXT5");
+    }
+    if (in && !rgba && !banded) {
         dec_dropped(internal, "no memory to decode it in", w, h, level);
         return;
     }
@@ -1114,6 +1170,7 @@ static void dec_send(u32 target, i32 level, u32 internal, bool part, bool three,
         out_slice = mg_gltex_dxt5_size((u32)w, (u32)h) / (how == DEC_BC1 ? 2 : 1);
         if (rgba) {
             out = (u8 *)malloc(out_slice * slices);
+            if (!out) out = (u8 *)mg_try_alloc(out_slice * slices);
             if (!out) {
                 free(rgba);
                 dec_dropped(internal, "no memory to pack it in", w, h, level);

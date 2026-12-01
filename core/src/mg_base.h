@@ -288,7 +288,9 @@ MG_NORETURN void mg_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
 
 /* ---------------------------------------------------------------- memory */
 
-void *mg_alloc(size_t n);              /* zeroed; never NULL (fatal) */
+void *mg_alloc(size_t n);              /* zeroed; never NULL (fatal): one of the reserves of addresses tried first (mg_host.h) */
+/* The same, NULL where there is no room even with a reserve given: for what the core can do without (a film's picture). */
+void *mg_try_alloc(size_t n);
 void *mg_realloc(void *p, size_t n);
 char *mg_strdup(const char *s);
 char *mg_sprintf(const char *fmt, ...) MG_PRINTF(1, 2); /* malloc'd */
