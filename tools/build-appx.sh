@@ -313,6 +313,7 @@ export MSYS2_ARG_CONV_EXCL="*"
 BUILD="$ROOT/build/appx-$ARCH"
 # (The Xbox's in a folder of its own: its shell is compiled with MEGLER_XBOX, and has the portal's client.)
 [ "$XBOX" = 1 ] && BUILD="$ROOT/build/appx-xbox-$ARCH"
+if [ -n "${MEGLER_BUILD_DIR:-}" ]; then BUILD="$(cygpath -u "$MEGLER_BUILD_DIR")" || exit 1; fi
 OBJ="$BUILD/obj"
 STAGE="$BUILD/stage"
 OUT="$APP/AppPackages"

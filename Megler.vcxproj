@@ -5,6 +5,18 @@
       <Configuration>Desktop</Configuration>
       <Platform>x64</Platform>
     </ProjectConfiguration>
+    <ProjectConfiguration Include="Windows RT|ARM">
+      <Configuration>Windows RT</Configuration>
+      <Platform>ARM</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Windows 10 Mobile|ARM">
+      <Configuration>Windows 10 Mobile</Configuration>
+      <Platform>ARM</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Windows 10 Mobile|ARM64">
+      <Configuration>Windows 10 Mobile</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
     <ProjectConfiguration Include="Xbox|x64">
       <Configuration>Xbox</Configuration>
       <Platform>x64</Platform>
@@ -19,6 +31,10 @@
     <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
     <WindowsAppContainer>true</WindowsAppContainer>
   </PropertyGroup>
+  <PropertyGroup>
+    <WindowsTargetPlatformMinVersion Condition="'$(Configuration)' == 'Windows 10 Mobile'">10.0.15063.0</WindowsTargetPlatformMinVersion>
+    <WindowsTargetPlatformMinVersion Condition="'$(Configuration)' == 'Windows RT'">10.0.15035.0</WindowsTargetPlatformMinVersion>
+  </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
@@ -27,9 +43,14 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
     <MeglerBash Condition="'$(MeglerBash)' == ''">$(ProgramW6432)\Git\bin\bash.exe</MeglerBash>
-    <MeglerOutput>$(MSBuildProjectDirectory)\build\appx-x64</MeglerOutput>
+    <MeglerArchitecture>$(Platform.ToLowerInvariant())</MeglerArchitecture>
+    <MeglerOutput>$(MSBuildProjectDirectory)\build\appx-$(MeglerArchitecture)</MeglerOutput>
+    <MeglerOutput Condition="'$(Configuration)' == 'Windows RT'">$(MSBuildProjectDirectory)\build\appx-rt-arm</MeglerOutput>
     <MeglerOutput Condition="'$(Configuration)' == 'Xbox'">$(MSBuildProjectDirectory)\build\appx-xbox-x64</MeglerOutput>
-    <MeglerXboxOption Condition="'$(Configuration)' == 'Xbox'">--xbox</MeglerXboxOption>
+    <MeglerBuildOption Condition="'$(Configuration)' == 'Xbox'">--xbox</MeglerBuildOption>
+    <MeglerBuildOption Condition="'$(Configuration)' == 'Windows RT'">--rt</MeglerBuildOption>
+    <MeglerBuildEnvironment>MEGLER_BUILD_DIR=$(MeglerOutput)</MeglerBuildEnvironment>
+    <MeglerBuildEnvironment Condition="'$(Configuration)' == 'Windows 10 Mobile'">$(MeglerBuildEnvironment);MEGLER_SDK_VERSION=$(WindowsTargetPlatformVersion);MEGLER_SDK_LIB=$(WindowsTargetPlatformVersion)</MeglerBuildEnvironment>
     <OutDir>$(MeglerOutput)\link\</OutDir>
     <IntDir>$(MeglerOutput)\vs\</IntDir>
     <TargetName>Megler</TargetName>
@@ -40,11 +61,11 @@
     <DebuggerFlavor>AppHostLocalDebugger</DebuggerFlavor>
     <MeglerToolArchitecture Condition="$([System.Environment]::Is64BitProcess)">x64</MeglerToolArchitecture>
     <MeglerToolArchitecture Condition="'$(MeglerToolArchitecture)' == ''">x86</MeglerToolArchitecture>
-    <DebuggerFlavor Condition="'$(Configuration)' == 'Xbox'">UWPRemoteDebugger</DebuggerFlavor>
+    <DebuggerFlavor Condition="'$(Configuration)' != 'Desktop'">UWPRemoteDebugger</DebuggerFlavor>
     <DebuggerType>NativeOnly</DebuggerType>
     <DebuggerLaunchApplication>true</DebuggerLaunchApplication>
-    <DebuggerRequireAuthentication Condition="'$(Configuration)' == 'Xbox'">Universal</DebuggerRequireAuthentication>
-    <RemoteDeploymentType Condition="'$(Configuration)' == 'Xbox'">CopyToDevice</RemoteDeploymentType>
+    <DebuggerRequireAuthentication Condition="'$(Configuration)' != 'Desktop'">Universal</DebuggerRequireAuthentication>
+    <RemoteDeploymentType Condition="'$(Configuration)' != 'Desktop'">CopyToDevice</RemoteDeploymentType>
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
   <ItemGroup>
@@ -62,7 +83,8 @@
   <Target Name="BuildMegler">
     <Error Condition="!Exists('$(MeglerBash)')" Text="Git Bash was not found. Set MeglerBash to its full path." />
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
-          Command="&quot;$(MeglerBash)&quot; tools/build-appx.sh x64 $(MeglerXboxOption) --java --no-pack" />
+          Command="&quot;$(MeglerBash)&quot; tools/build-appx.sh $(MeglerArchitecture) $(MeglerBuildOption) --java --no-pack"
+          EnvironmentVariables="$(MeglerBuildEnvironment)" />
   </Target>
   <Target Name="PrepareMeglerLayout" DependsOnTargets="_GetAppxManifestSchemaItems">
     <Error Condition="!Exists('$(LayoutDir)AppxManifest.xml')" Text="The staged AppxManifest.xml is missing. Build Megler first." />
