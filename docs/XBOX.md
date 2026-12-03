@@ -276,6 +276,33 @@ On this PC, 2026-11-07:
   Windows would give it, a refused install's reason and code, a file sent
   beside a package, an uninstall and one of what is not there.
 
+### Experimental Mesa D3D12
+
+The Xbox x64 layout can carry Mesa-UWP alongside ANGLE. The build looks in
+`build/mesa-xbox/dist`. Set `MEGLER_MESA_XBOX` before starting Visual Studio or
+running `tools/build-appx.sh x64 --xbox --java` to select a different directory.
+
+Supply `libEGL.dll`, `libGLESv2.dll` and `libgallium_wgl.dll` from the same x64 UWP
+build, with the corresponding notices in `LICENSES/`. The
+[Mesa-UWP 26.2.2 archive](https://github.com/XboxEmulationHub/mesa-uwp/releases/tag/26.2.2)
+also needs its `z-1.dll` and the x64 retail UWP Visual C++ runtime
+(`msvcp140_app.dll`, `vcruntime140_app.dll` and `vcruntime140_1_app.dll`).
+Include the compatible `dxil.dll` validator and `dxcompiler.dll` if required by
+the build.
+
+Build Mesa-UWP with Gallium `d3d12`, EGL and GLES2 enabled. The
+[NXbox Mesa workflow](https://github.com/Sebas365/NXbox-en-uwp/blob/main/.github/workflows/mesa-uwp.yml)
+is a reference for the Series X D3D12 and worker-context fixes. An archive
+containing only its desktop OpenGL entry points is insufficient for Megler.
+
+ANGLE remains the default. In Settings, Graphics, select Mesa D3D12
+(experimental) and restart Megler if graphics were already initialized.
+For the first console check, open the GLES demo and look for the Mesa D3D12
+EGL line and a visible frame. The host copies pixels back from a pbuffer
+into the D3D11 compositor. If loading or EGL initialization fails, the log
+records the error and the process tries ANGLE. Later rendering failures
+require selecting ANGLE and restarting.
+
 To be checked on a console: that the package installs and starts (the
 capabilities granted, `codeGeneration` among them, the core's ELF loaded,
 ANGLE on the console's Direct3D 11); that the portal answers Megler on

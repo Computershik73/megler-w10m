@@ -74,6 +74,7 @@
 #              tools/build-framework.sh builds in the folder `android`): what
 #              a phone needs to show a Java app's picture. The library offers
 #              to add them while it is empty, as it offers the demo.
+#   Xbox uses build/gapps/x86_64/GApps-x64-core.zip by default.
 #   --bitgapps ZIP  include the GMS, GSF and Play Store APKs from a locally
 #              supplied BiTGApps archive in bitgapps/; implies --java. The
 #              archive and its extracted APKs are not stored in the repository.
@@ -141,6 +142,7 @@
 #                          nothing is chosen. "mesa": Mesa where nothing is chosen
 #                          (gles-default.txt), and no package without it; "angle":
 #                          ANGLE alone, no Mesa (some 20 MB less, no Graphics setting)
+#   MEGLER_MESA_XBOX    optional folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only)
 #   MEGLER_MESA         where Mesa's DLLs are (drivers/mesa-arm32, the repository's; or a Mesa build folder)
 #   MEGLER_ANGLE_MAPS   ANGLE's linker maps (build/angle/maps for Megler's own;
 #                          else <ANGLE>/../../third_party/angle)
@@ -236,8 +238,16 @@ if [ "$AUTO_JAVA" = 1 ] && { [ "$AUTO_SELFTEST" = 1 ] || [ "$AUTO_PLAY" = 1 ]; }
 if [ "$AUTO_JAVA" = 1 ]; then JAVA=1; fi
 # (Windows RT's tablets are 32-bit ARM; the desktop packages of the other processors are Windows.Universal already.)
 if [ "$RT" = 1 ] && [ "$ARCH" != arm ]; then echo "--rt goes with arm: desktop Windows on 32-bit ARM" >&2; exit 2; fi
+# For the Xbox, use the local Google Play APKs unless an archive was passed explicitly.
+if [ "$XBOX" = 1 ] && [ -z "$BITGAPPS" ]; then
+  BITGAPPS="$ROOT/build/gapps/x86_64/GApps-x64-core.zip"
+fi
 if [ -n "$BITGAPPS" ]; then
   [ -f "$BITGAPPS" ] || { echo "--bitgapps archive not found: $BITGAPPS" >&2; exit 2; }
+  if [ ! -s "$ROOT/build/sqlite/sqlite3.c" ] || [ ! -s "$ROOT/build/sqlite/sqlite3.h" ]; then
+    echo "Google Play requires SQLite. Run tools/sqlite-fetch.sh before building." >&2
+    exit 2
+  fi
   JAVA=1
 fi
 for apk in "$GMS_APK" "$PLAY_STORE_APK" "$MICROG_APK"; do
@@ -592,7 +602,7 @@ path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 families = re.findall(r'^[ \t]*<TargetDeviceFamily [^>]*/>\r?\n', text, re.M)
 assert families, "no TargetDeviceFamily"
-text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
+text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
 for extra in families[1:]:
     text = text.replace(extra, "", 1)
 text = text.replace("<!-- Windows 10 Mobile 1703 (Creators Update) and later. -->",
@@ -611,7 +621,7 @@ import xml.etree.ElementTree
 xml.etree.ElementTree.fromstring(text.encode("utf-8"))
 open(path, "w", encoding="utf-8", newline="").write(text)
 PY
-  grep -q 'Name="Windows.Xbox"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Xbox" >&2; exit 1; }
+  grep -q 'Name="Windows.Universal"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Universal" >&2; exit 1; }
 fi
 if [ "$RT" = 1 ]; then
   # Desktop Windows 10 on 32-bit ARM is build 15035 (docs/RT.md), whose deployment engine refuses a package none of whose
@@ -1002,6 +1012,43 @@ stage_mesa() {
   cp "$ROOT/drivers/mesa-arm32/LICENSES/"* "$STAGE/mesa-licenses/"
   echo "    Mesa (freedreno, D3DKMT) from $mesa: libEGL_mesa.dll, libGLESv2_mesa.dll, libgallium_wgl.dll ($(stat -c %s "$STAGE/libgallium_wgl.dll") bytes), beside ANGLE; its licences in mesa-licenses\\ ($(ls "$STAGE/mesa-licenses" | tr '\n' ' '))"
 }
+# Keep the Gallium D3D12 EGL and GLES names distinct from ANGLE.
+stage_mesa_xbox() {
+  local mesa="$1" dll details need
+  local readobj="${MEGLER_LLVM:-/c/Program Files/LLVM/bin}/llvm-readobj.exe"
+  local -a files=(libEGL.dll libGLESv2.dll libgallium_wgl.dll)
+  local -A names=([libEGL.dll]=libEGL_mesa.dll [libGLESv2.dll]=libGLESv2_mesa.dll)
+  local -a licenses=("$mesa"/LICENSES/*)
+  [ -f "${licenses[0]}" ] || { echo "Mesa Xbox: no licence files in $mesa/LICENSES" >&2; return 1; }
+  local -a runtime=(dxil.dll dxcompiler.dll z-1.dll msvcp140_app.dll vcruntime140_app.dll vcruntime140_1_app.dll)
+  for dll in "${runtime[@]}"; do
+    [ ! -f "$mesa/$dll" ] || files+=("$dll")
+  done
+  for dll in "${files[@]}"; do
+    [ -f "$mesa/$dll" ] || { echo "Mesa Xbox: missing $mesa/$dll" >&2; return 1; }
+    details=$("$readobj" --file-headers --coff-imports "$(w "$mesa/$dll")") || return 1
+    if ! grep -q 'Machine: IMAGE_FILE_MACHINE_AMD64' <<< "$details"; then
+      echo "Mesa Xbox: $mesa/$dll is not x64" >&2
+      return 1
+    fi
+    while IFS= read -r need; do
+      case "${need,,}" in
+        libgallium_wgl.dll|dxil.dll|dxcompiler.dll|z-1.dll|msvcp140_app.dll|vcruntime140_app.dll|vcruntime140_1_app.dll)
+          if [ ! -f "$mesa/${need,,}" ]; then
+            echo "Mesa Xbox: $dll requires $need in $mesa" >&2
+            return 1
+          fi ;;
+      esac
+    done < <(sed -n 's/^  Name: //p' <<< "$details" | tr -d '\r')
+  done
+  for dll in "${files[@]}"; do
+    cp "$mesa/$dll" "$STAGE/${names[$dll]:-$dll}" || return 1
+  done
+  mkdir -p "$STAGE/mesa-licenses" || return 1
+  cp "${licenses[@]}" "$STAGE/mesa-licenses/" || return 1
+  echo "    Mesa D3D12 (experimental) from $mesa"
+}
+
 # (Nothing of a stage of before: each build stages them anew, or not at all.)
 rm -f "$STAGE"/libEGL_mesa.dll "$STAGE"/libGLESv2_mesa.dll "$STAGE"/libgallium_wgl.dll "$STAGE"/gles-default.txt
 rm -rf "$STAGE/mesa-licenses"
@@ -1024,8 +1071,14 @@ if { [ "$ARCH" = arm ] && [ "$RT" = 0 ]; } || [ "$ARCH" = arm64 ]; then
     angle) echo "=== Mesa: left out (MEGLER_GLES=angle): ANGLE alone ===" ;;
     *) echo "MEGLER_GLES: \"$MEGLER_GLES\" is neither mesa nor angle" >&2; exit 2 ;;
   esac
+elif [ "$XBOX" = 1 ]; then
+  mesa_xbox="${MEGLER_MESA_XBOX:-$ROOT/build/mesa-xbox/dist}"
+  if [ -n "${MEGLER_MESA_XBOX:-}" ] || [ -d "$mesa_xbox" ]; then
+    echo "=== Mesa D3D12 (Xbox experimental) ==="
+    stage_mesa_xbox "$mesa_xbox" || exit 1
+  fi
 elif [ -n "${MEGLER_GLES:-}" ]; then
-  echo "    (MEGLER_GLES is for Windows 10 Mobile's package: this one has ANGLE alone)"
+  echo "    (MEGLER_GLES is for Windows 10 Mobile's package)"
 fi
 
 # On desktop Windows: Megler's own build of the same ANGLE for the processor (python tools/build-angle.py --arch <arch>), its

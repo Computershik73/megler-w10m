@@ -2,9 +2,9 @@
 //
 // A SwapChainPanel the app's frames are shown in (player/WindowHost.h), with
 // a transparent layer over it that takes the touches. The frames arrive
-// upside down, so the panel carries a ScaleTransform of -1 in y; the touch
-// layer is not transformed, which makes a touch's position what the user
-// sees: y down from the top of the picture, as megler_touch wants it.
+// upside down. Xbox flips them in the GPU copy and centres the panel in
+// XAML. Elsewhere the panel carries a ScaleTransform of -1 in y.
+// The touch layer always measures y down from the top of the picture.
 //
 // The surface the app draws to is the panel's size in pixels, capped so the
 // longer side is at most the Render Size setting (1280 by default): a phone
@@ -54,6 +54,7 @@
 
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.System.Threading.h>
 #include <winrt/Windows.UI.Text.Core.h>
 
 #include <cmath>
@@ -233,7 +234,7 @@ public:
         if (state == session::State::starting || (state == session::State::idle && !started_)) return true;
         // An app's own package has nothing but the app (shell/AppPackage.h): once it has ended, Back leaves.
         if (appPackage::isSingleApp()) {
-            Application::Current().Exit();
+            closeMegler();
             return true;
         }
         return false;
@@ -246,11 +247,19 @@ public:
         root.Background(brush(rgb(0x000000)));
 
         panel_ = SwapChainPanel();
-        // Row 0 of what the app renders is the bottom of its picture.
-        Media::ScaleTransform flip;
-        flip.ScaleY(-1);
-        panel_.RenderTransform(flip);
-        panel_.RenderTransformOrigin(Point{0.5f, 0.5f});
+        // Row 0 of the app's texture is the bottom. On Xbox the host flips it before presenting.
+        if (platform::isXbox()) {
+            panel_.HorizontalAlignment(HorizontalAlignment::Center);
+            panel_.VerticalAlignment(VerticalAlignment::Center);
+            panel_.SizeChanged([](auto&&, SizeChangedEventArgs const& e) {
+                if (auto window = session::window()) window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
+            });
+        } else {
+            Media::ScaleTransform flip;
+            flip.ScaleY(-1);
+            panel_.RenderTransform(flip);
+            panel_.RenderTransformOrigin(Point{0.5f, 0.5f});
+        }
         root.Children().Append(panel_);
 
         // Over the panel, untransformed: touches in what the user sees.
@@ -275,7 +284,7 @@ public:
         busyText_.TextAlignment(TextAlignment::Center);
         add(busy, busyText_);
         closeWhileBusy_ = button(text("Close Megler", font::subheadline, weightSemibold(), p.label),
-                                 [] { Application::Current().Exit(); }, ButtonKind::pill, "Close Megler");
+                                 [] { closeMegler(); }, ButtonKind::pill, "Close Megler");
         closeWhileBusy_.Background(brush(p.card));
         closeWhileBusy_.Padding(ThicknessHelper::FromLengths(20, 9, 20, 9));
         closeWhileBusy_.HorizontalAlignment(HorizontalAlignment::Center);
@@ -290,7 +299,10 @@ public:
         root.Children().Append(buildEndPanel());
 
         root.SizeChanged([this](auto&&, SizeChangedEventArgs const& e) {
-            if (auto window = session::window()) window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
+            if (auto window = session::window()) {
+                if (platform::isXbox()) layoutXboxPanel(e.NewSize(), window->surfaceWidth(), window->surfaceHeight());
+                else window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
+            }
             // The display turned (the window's shape with it): the surface follows at once, not after the next poll, as
             // nothing drags a phone's window. A PC's window being resized settles first (refresh).
             const bool turned = (e.NewSize().Width > e.NewSize().Height) != (windowW_ > windowH_);
@@ -332,6 +344,10 @@ public:
         if (mediaControls_) mediaControls::stop(), mediaControls_ = false;
         releaseAllTouches();
         detachKeyboard();
+        const auto state = session::snapshot().state;
+        if (platform::isXbox() && (state == session::State::exited || state == session::State::failed)) {
+            if (auto window = session::window()) window->detachPanel();
+        }
         // A start that failed left nothing running: the next Play may try again.
         session::forget();
     }
@@ -345,13 +361,19 @@ public:
             busyText_.Text(hs("Starting " + title_ + "…"));
         }
         const auto window = session::window();
+        if (window && platform::isXbox()) {
+            // Native renderers may acquire a surface of a different aspect ratio.
+            layoutXboxPanel({float(host_.ActualWidth()), float(host_.ActualHeight())}, window->surfaceWidth(), window->surfaceHeight());
+        }
         const uint32_t frames = window ? window->presented() : 0, pictures = window ? window->pictures() : 0;
         // The busy overlay first: nothing after it here (the system's media controls, the display's questions) may keep it up.
         showBusy(snap, pictures, "at the player's poll");
         sayNoPicture(snap, window.get());
         measureFrameRate(frames);
+        if (window && running_ && !snap.stopRequested && platform::isXbox()) window->retryPanelPresent();
 
         const bool ended = snap.state == session::State::exited || snap.state == session::State::failed;
+        if (ended && window && platform::isXbox()) window->detachPanel();
         // A Java app's sound goes on in the background only while the system media controls stand for it. (Windows' media
         // controls may refuse: the app plays on without them, and the rest of this poll is done all the same.)
         try {
@@ -371,7 +393,7 @@ public:
         if (ended && menuShown_) showMenu(false);
         if (settingsShown_ && settings_) settings_->refresh();
         if (ended && exitWhenEnded_) {
-            Application::Current().Exit();
+            closeMegler();
             return;
         }
         if (ended && !endShown_) showEnd(snap);
@@ -478,6 +500,16 @@ private:
         if (portraitOnly(want) && width > height) return {float(height * height / width), float(height)};
         if (landscapeOnly(want) && height > width) return {float(width), float(width * width / height)};
         return {float(width), float(height)};
+    }
+
+    /// Size the Xbox panel to the same rectangle that the touch layer uses.
+    /// XAML centres it in the window, leaving only the buffer-to-DIP scale in DXGI.
+    winrt::Windows::Foundation::Size layoutXboxPanel(winrt::Windows::Foundation::Size area, int contentWidth, int contentHeight) {
+        const auto rect = WindowHost::letterbox(area.Width, area.Height, float(contentWidth), float(contentHeight));
+        if (rect.width <= 0 || rect.height <= 0) return area;
+        if (panel_.Width() != rect.width) panel_.Width(rect.width);
+        if (panel_.Height() != rect.height) panel_.Height(rect.height);
+        return {rect.width, rect.height};
     }
 
     /// Android's rotation of the display now (Surface.ROTATION_*): quarter turns of the picture from the screen's natural way
@@ -678,13 +710,15 @@ private:
         surfaceH_ = surfaceHeight;
         surfaceDpi_ = density;
         rotation_ = rotation;
+        winrt::Windows::Foundation::Size displayPanel{float(panelWidth), float(panelHeight)};
+        if (platform::isXbox()) displayPanel = layoutXboxPanel(displayPanel, surfaceWidth, surfaceHeight);
         if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation)) {
             failBeforeStart("An app has already run since Megler was opened. Close Megler and open it again to play.");
             return;
         }
         playAt_ = std::chrono::steady_clock::now();
         if (auto window = session::window()) {
-            window->setPanelSize(float(panelWidth), float(panelHeight));
+            window->setPanelSize(displayPanel.Width, displayPanel.Height);
             // The busy overlay goes as soon as the app's first picture has come: the window says so from the thread the picture
             // came on, and this posts it to the UI thread ahead of everything else waiting there (the poll would see it within
             // 250 ms, but only when nothing else holds the UI thread up).
@@ -752,6 +786,18 @@ private:
         const auto window = session::window();
         if (!window) return;
         showBusy(session::snapshot(), window->pictures(), "at once, on the window's word");
+        if (platform::isXbox() && window->firstPicture().way == WindowHost::Way::gpu) {
+            using winrt::Windows::System::Threading::ThreadPoolTimer;
+            const std::weak_ptr<WindowHost> pending = window;
+            try {
+                // A static screen may never call Present again to collect another sample.
+                ThreadPoolTimer::CreateTimer([pending](auto&&) {
+                    if (auto active = pending.lock()) active->logXboxStartupStats();
+                }, std::chrono::milliseconds(300));
+            } catch (const hresult_error& e) {
+                shellLog::write("player: could not schedule Xbox startup frame statistics: " + narrow(e.message()));
+            }
+        }
     }
 
     /// No picture of the app's on the screen 10 s after Play, and again at 60 s, while it starts or runs: where the window
@@ -891,6 +937,13 @@ private:
         shellLog::write(show ? "player: settings opened" : "player: settings closed");
     }
 
+    static void closeMegler() {
+        if (platform::isXbox()) {
+            if (auto current = session::window()) current->detachPanel();
+        }
+        Application::Current().Exit();
+    }
+
     void quit() {
         showMenu(false);
         stopAsked_ = std::chrono::steady_clock::now();
@@ -923,7 +976,7 @@ private:
         endNote_.TextAlignment(TextAlignment::Center);
         endNote_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 16));
         add(column, endNote_);
-        endPrimary_ = primaryButton("Close Megler", glyphs::close, [] { Application::Current().Exit(); });
+        endPrimary_ = primaryButton("Close Megler", glyphs::close, [] { closeMegler(); });
         add(column, endPrimary_);
         // The log says more than a dialog can; the library and the other
         // tabs stay usable, only Play is gone until Megler is opened again.

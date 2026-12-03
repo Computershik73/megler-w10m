@@ -315,14 +315,15 @@ static void *vw_egl_create(mg_nwindow *b, void *const *configs, int count)
 
 static void *vw_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(((view_surface *)p)->gl, width, height); }
 
-static bool vw_egl_swap(void *p)
+static i32 vw_egl_swap(void *p)
 {
+    enum { EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D };
     view_surface *s = (view_surface *)p;
     int width, height;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
-        return false;
+        return EGL_BAD_NATIVE_WINDOW;
     }
     egl_size(&s->w->base, &width, &height);
     if (s->w->texture) {
@@ -332,27 +333,27 @@ static bool vw_egl_swap(void *p)
          * and the texture is told (meglerGpuFrame). Else, or where the shell refuses, the frame is read back for it as before.
          */
         mg_jvalue ret;
-        int id = 0, fw, fh;
-        const void *rgba;
+        int id = 0;
+        i32 error;
+        mg_java_gl_window_frame frame;
         memset(&ret, 0, sizeof(ret));
         if (mg_java_gfx_textures()) {
             if (mg_dvm_call_virtual(s->w->texture, "meglerGpuId", "()I", NULL, &ret)) id = ret.i;
             else mg_dvm_clear_pending();
         }
-        if (mg_java_gl_window_swap_texture(s->gl, width, height, id)) {
+        error = mg_java_gl_window_swap(s->gl, width, height, id, &frame);
+        if (error) return error;
+        if (frame.on_gpu) {
             mg_jvalue args[3];
-            int gw = 0, gh = 0;
-            mg_java_gl_window_handle(s->gl, &gw, &gh);
             args[0].i = id;
-            args[1].i = gw;
-            args[2].i = gh;
-            if (!mg_dvm_call_virtual(s->w->texture, "meglerGpuFrame", "(III)V", args, NULL)) mg_dvm_clear_pending();
-            return true;
+            args[1].i = frame.width;
+            args[2].i = frame.height;
+            if (mg_dvm_call_virtual(s->w->texture, "meglerGpuFrame", "(III)V", args, NULL)) return 0;
+            mg_dvm_clear_pending();
+        } else if (frame.pixels && post_rgba(s->w->texture, frame.pixels, frame.width, frame.height, true, NULL)) {
+            return 0;
         }
-        /* (The frame read back is kept apart from the surface, which the swap may have replaced by one of a new size.) */
-        rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
-        if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
-        return true;
+        return vw_valid(&s->w->base) ? EGL_BAD_SURFACE : EGL_BAD_NATIVE_WINDOW;
     }
     {
         /* The shell shows the part the app asked to draw in (ANativeWindow_setBuffersGeometry), scaled to the view. */
@@ -360,8 +361,7 @@ static bool vw_egl_swap(void *p)
         mg_nwindow_buffer_size(&s->w->base, &bw, &bh);
         mg_java_gl_window_content(s->gl, egl_view_size() ? bw : 0, egl_view_size() ? bh : 0);
     }
-    mg_java_gl_window_swap(s->gl, width, height);
-    return true;
+    return mg_java_gl_window_swap(s->gl, width, height, 0, NULL);
 }
 
 static void vw_egl_destroy(void *p)
@@ -673,6 +673,10 @@ static bool vw_compose(mg_nwindow *b, const mg_nwindow_layer *layers, int n, int
     h.width = width;
     h.height = height;
     ok = h.id > 0 && mg_egl_ahb_compose(&w->gpu, width, height, layers, n, vw_hand, &h) && h.taken;
+    if (w->gpu_share.mutex_failed) {
+        mg_egl_ahb_compose_end(&w->gpu);
+        memset(&w->gpu_share, 0, sizeof(w->gpu_share));
+    }
     if (ok) {
         memset(args, 0, sizeof(args));
         args[0].i = width;

@@ -32,7 +32,7 @@ struct TestWindow {
     int shown = 0;
 } g_window;
 
-ID3D11Texture2D* windowTarget(void*, int width, int height) {
+ID3D11Texture2D* testWindowTexture(int width, int height) {
     if (g_window.texture && (g_window.width != width || g_window.height != height)) {
         g_window.texture->Release();
         g_window.texture = nullptr;
@@ -56,13 +56,21 @@ ID3D11Texture2D* windowTarget(void*, int width, int height) {
     return g_window.texture;
 }
 
-void windowShow(void*) { g_window.shown++; }
+ID3D11Texture2D* windowTarget(void*, int width, int height) {
+    ID3D11Texture2D* texture = testWindowTexture(width, height);
+    if (texture) texture->AddRef();
+    return texture;
+}
+
+void windowShow(void*, ID3D11Texture2D* texture) {
+    if (texture && texture == g_window.texture) g_window.shown++;
+}
 
 /// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
 /// here the window's own texture, said to have no picture of its own yet, so that each is drawn whole.
-ID3D11Texture2D* windowBack(void* user, int width, int height, int* age) {
+ID3D11Texture2D* windowBack(void*, int width, int height, int* age) {
     *age = 0;
-    return windowTarget(user, width, height);
+    return testWindowTexture(width, height);
 }
 
 /// What the window shows, top row first, read through a staging copy under
@@ -673,7 +681,7 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         megler::app::GfxHost::Window frames = window;
         if (straight) {
             frames.back = windowBack;
-            frames.showBack = windowShow;
+            frames.showBack = [](void* user) { windowShow(user, g_window.texture); };
         }
         gfx.setWindow(frames);
         const int fw = 512, fh = 512;

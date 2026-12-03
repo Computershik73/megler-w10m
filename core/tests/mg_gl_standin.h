@@ -133,6 +133,8 @@ bool mg_gl_standin_keyed(void *share_handle, bool acquire);
  * turn (mg_java_gl.c, the ring), as it does on Mesa. Off unless asked for; mg_gl_standin_reset ends it.
  */
 void mg_gl_standin_set_mesa_sharing(bool on);
+/* Return EGL_TIMEOUT_EXPIRED_KHR on this wait (counting from one); zero disables injection. */
+void mg_gl_standin_timeout_fence_at(int wait);
 /* The display the last EGL image was asked for on. Displays: 0xD15, and 0xD16 for the native display -3 (EGL_D3D11_ONLY_DISPLAY_ANGLE). */
 void *mg_gl_standin_image_display(void);
 /* The features of ANGLE's the app's display was asked to be made without, by name, separated by spaces ("" for none). */

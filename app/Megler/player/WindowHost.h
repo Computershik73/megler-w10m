@@ -92,8 +92,13 @@
 #include "megler.h"
 #include "player/GfxHost.h"
 
+#include <d2d1_1.h>
+#include <d3d11_1.h>
+#include <dxgi1_3.h>
+
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -126,6 +131,16 @@ public:
 
     /// UI thread: the panel's size in DIPs, at first and whenever it changes.
     void setPanelSize(float width, float height);
+    /// UI thread: retry a resize that raced with the app's last frame.
+    void retryPanelPresent();
+    /// Pause swap-chain presentation during Xbox visibility and suspension transitions.
+    void setPresentationPaused(bool paused);
+    /// Release temporary driver allocations for the shell-owned device during suspension.
+    void trimOwnDevice();
+    /// Stop presentation and release the panel's swap chain on its UI thread. Callable from any thread.
+    void detachPanel();
+    /// Delayed startup diagnostics for views drawn on GfxHost's device.
+    void logXboxStartupStats();
 
     /// The surface the app draws to, in pixels: megler_run_config's until the
     /// app has made its window surface, then that one's.
@@ -189,10 +204,17 @@ private:
     // All on the app's render thread.
     bool attach(ID3D11Device* device);
     bool createSwapChain(unsigned width, unsigned height);
+    HRESULT bindSwapChainToPanel(const winrt::com_ptr<IDXGISwapChain1>& chain, std::string* onPanel = nullptr);
     ID3D11Texture2D* acquire(int width, int height);
     /// The target to the back buffer, and Present. What Present said; S_FALSE when there was nothing to present with, and
     /// then why in `notPresented`.
     HRESULT presentFrame(const char** notPresented = nullptr);
+    HRESULT copyToBackBuffer();
+    bool noteDeviceLoss(HRESULT hr, const char* operation);
+    HRESULT submitFrame(UINT interval, UINT flags = 0);
+    HRESULT prepareXboxCopy();
+    void resetXboxCopy();
+    HRESULT copyXboxFrame();
     /// A picture came the way `way` says (counted: pictures()); the first is kept (firstPicture).
     void came(Way way, int width, int height);
     /// The window tried to show the picture that came last, and Present said `result` (S_FALSE: not presented, `why`):
@@ -211,6 +233,7 @@ private:
     /// From `from`, or the target when null.
     void writeScreenshot(const std::wstring& path, ID3D11Texture2D* from = nullptr);
     void applyTransform();
+    void replayResizeAfterFrame();
     void describe();
 
     // A Java app's pictures (present_pixels): on the app's main thread, or
@@ -224,33 +247,51 @@ private:
     void writePixelsShot(const std::wstring& path);
     // ... and those GfxHost draws on the graphics processor (gfxWindow), on the thread that draws them.
     static ID3D11Texture2D* gfxTarget(void* user, int width, int height);
-    static void gfxShow(void* user);
+    static void gfxShow(void* user, ID3D11Texture2D* texture);
     static ID3D11Texture2D* gfxBack(void* user, int width, int height, int* age);
     static void gfxShowBack(void* user);
     ID3D11Texture2D* pictureTarget(int width, int height);
-    void showTarget();
+    void showTarget(ID3D11Texture2D* texture);
     ID3D11Texture2D* backTarget(int width, int height, int* age);
     void showBackBuffer();
     /// The device was GfxHost's and is lost: everything made on it goes, and the next picture makes a device of this class's own.
-    void leaveLostDevice();
+    void recoverWindowDevice();
+    void setOwnTrimDevice(winrt::com_ptr<IDXGIDevice3> device);
     struct DeviceLock;
 
     winrt::Windows::UI::Xaml::Controls::SwapChainPanel panel_{nullptr};
     winrt::Windows::UI::Core::CoreDispatcher dispatcher_{nullptr};
+    struct PanelLifetime {
+        std::atomic<bool> closing{false};
+        bool detached = false; // panel UI thread only
+    };
+    // Dispatcher callbacks may outlive the host.
+    std::shared_ptr<PanelLifetime> panelLifetime_ = std::make_shared<PanelLifetime>();
 
+    // Suspension can take this snapshot without waiting for a resize or a panel callback.
+    std::mutex trimDeviceMutex_;
+    winrt::com_ptr<IDXGIDevice3> ownTrimDevice_;
     winrt::com_ptr<ID3D11Device> device_;
     winrt::com_ptr<ID3D11DeviceContext> context_;
     winrt::com_ptr<IDXGISwapChain1> swapChain_;
     winrt::com_ptr<IDXGISwapChain2> swapChain2_;
     winrt::com_ptr<ID3D11Texture2D> backBuffer_;
     winrt::com_ptr<ID3D11Texture2D> target_;
+    winrt::com_ptr<ID3D11Texture2D> angleTarget_; // Keeps the borrowed acquire_target result alive until release_target or replacement.
+    winrt::com_ptr<ID2D1DeviceContext> xboxCopyContext_;
+    winrt::com_ptr<ID3DDeviceContextState> xboxCopyState_;
+    winrt::com_ptr<ID2D1Bitmap1> xboxCopyInput_;
+    winrt::com_ptr<ID2D1Bitmap1> xboxCopyOutput_;
+    HRESULT lastCopyError_ = S_OK;
     D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_9_1;
     unsigned bufferWidth_ = 0, bufferHeight_ = 0;
     HRESULT lastPresentError_ = S_OK;
+    HRESULT deviceRemoved_ = S_OK;   // guarded by pixelsMutex_
 
-    // Written on the UI thread, read on the render thread.
-    std::atomic<float> panelWidth_{0}, panelHeight_{0};
+    // Written together on the UI thread and read under descriptionMutex_.
+    float panelWidth_ = 0, panelHeight_ = 0;
     std::atomic<bool> transformDirty_{true};
+    std::atomic<bool> presentationPaused_{false};
 
     std::atomic<int> surfaceWidth_, surfaceHeight_;
     std::atomic<uint32_t> presented_{0};
@@ -282,9 +323,9 @@ private:
 
     /// Whose device it is, for the log: ANGLE's, or this class's own. (Read by state(), on the UI thread.)
     std::atomic<const char*> deviceOwner_{"ANGLE's"};
-    // A Java app's pictures. pixelsMutex_ guards the device context while
-    // pictures are shown through it; a game never takes it.
+    // Serializes host callbacks and panel replay. Producers can draw into the target outside this lock.
     std::mutex pixelsMutex_;
+    bool targetReadyForReplay_ = false;    // only a completed compositor frame or pixel upload can be replayed
     std::atomic<bool> showsPixels_{false}; // the device is this class's own and a picture has been shown
     int ownDeviceState_ = 0;                // 0 not tried, 1 made, -1 cannot be
     std::vector<uint8_t> flipped_;          // the picture, bottom row first: what goes into the target texture

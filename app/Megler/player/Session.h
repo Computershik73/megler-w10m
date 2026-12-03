@@ -88,6 +88,7 @@ void setSurface(int width, int height, int densityDpi, int rotation);
 // The app's place on the phone, from the application's and the window's
 // events. Android has one "paused": here it is suspended or not visible.
 void setSuspended(bool suspended);
+void trimGraphicsForSuspend();
 void setVisible(bool visible);
 void setFocused(bool focused);
 

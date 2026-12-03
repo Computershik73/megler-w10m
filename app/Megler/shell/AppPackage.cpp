@@ -338,7 +338,8 @@ bool mesaChoosable() {
     // (A phone's alone: the ARM64 package, which Windows 10 Mobile's arm64 builds and ARM64 PCs share, carries Mesa for the
     // Lumia 950 and 950 XL, and Mesa's D3DKMT core knows no PC's Snapdragon: an app set to it there would get ANGLE.)
     static const bool choosable = isSingleApp() ? !single().gles.empty()
-                                                : graphics::hasMesaFiles(platform::installDirectory()) && platform::isMobile();
+                                                : graphics::hasMesaFiles(platform::installDirectory()) &&
+                                                  (platform::isMobile() || platform::isXbox());
     return choosable;
 }
 
@@ -733,7 +734,7 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     const bool mesaHere = graphics::hasMesaFiles(install);
     made.mesa = mesaHere && glesFor(r.package) == "mesa";
     if (mesaHere)
-        shellLog::write("app package: " + r.package + (made.mesa ? " goes by Mesa's freedreno: its DLLs are in the package"
+        shellLog::write("app package: " + r.package + (made.mesa ? " goes by Mesa: its DLLs are in the package"
                                                                  : " goes by ANGLE: Mesa's DLLs are left out of the package"));
     std::vector<std::pair<std::string, std::wstring>> parts;
     std::vector<std::string> skipped;

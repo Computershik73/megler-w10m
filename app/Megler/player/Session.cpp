@@ -151,6 +151,11 @@ Surface gSurface, gSurfaceWaiting;
 std::mutex gTellMutex;
 bool gPausedTold = false, gFocusedTold = true;
 
+// Called under gMutex so a visibility event also reaches a session that is still starting.
+void updateXboxPresentation() {
+    if (gWindow && platform::isXbox()) gWindow->setPresentationPaused(gSuspended || !gVisible);
+}
+
 /// Tells the running app what changed about its place on the phone.
 void tell() {
     std::lock_guard<std::mutex> telling(gTellMutex);
@@ -209,6 +214,7 @@ megler_gfx_host gfxCallbacks() {
     }
     // The flag "gfx-video-drawn": a TextureView's video drawn among the views, the window drawn again for each picture, as
     // before 636, instead of laid under them (GfxHost::setVideoUnder) -- to compare.
+    gfx.setXboxSharedFrames(platform::isXbox());
     // The flag "gl-copy-frames": every OpenGL ES frame copied out of its texture, none drawn from Mesa's as it is
     // (GfxHost::setCopyFrames) -- to tell a frame read too early from one drawn wrong.
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gl-copy-frames")) {
@@ -251,6 +257,9 @@ megler_gfx_host gfxCallbacks() {
 void onExit(void*, int status, const char* reason) {
     const std::string why = reason ? reason : "";
     shellLog::write(format("session: the app has ended, status %d%s%s", status, why.empty() ? "" : ": ", why.c_str()));
+    if (platform::isXbox()) {
+        if (auto current = window()) current->detachPanel();
+    }
     /*
      * To be started again: its process ended with activities still to come (megler_restart_asked; ProcessPhoenix's way, Viber's
      * at every start of 0.1.0.758), which the core has written down for its next start. This process is about to end -- the
@@ -351,6 +360,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // An app in several APKs: the folder of its splits beside its base (library/Library.h).
         gSplitsDir = apk.splitsDir.empty() ? std::string() : narrow(apk.splitsDir);
         window = gWindow = std::make_shared<WindowHost>(panel, width, height);
+        updateXboxPresentation();
         audio = gAudio = std::make_shared<AudioHost>();
         // (An app may be started with Megler in the background already.)
         audio->setBackground(gBackground);
@@ -406,8 +416,10 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         std::string missing;
         const bool here = graphics::hasMesaFiles(platform::installDirectory(), &missing);
         const graphics::Start start = graphics::atStart(appPackage::glesFor(apk.report.package), here, missing, appPackage::isSingleApp());
-        gles = start.gles;
-        shellLog::write(std::string("session: graphics: ") + (gles == "mesa" ? "Mesa's freedreno, as the app's setting Graphics asks" : "ANGLE") +
+        const bool xboxMesa = start.gles == "mesa" && platform::isXbox();
+        gles = xboxMesa ? "mesa-d3d12" : start.gles;
+        shellLog::write(std::string("session: graphics: ") +
+                        (xboxMesa ? "Mesa D3D12 (experimental)" : gles == "mesa" ? "Mesa freedreno" : "ANGLE") +
                         (start.why.empty() ? std::string() : " -- " + start.why));
     }
     std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles] {
@@ -584,6 +596,9 @@ void stop() {
         gSnapshot.stopRequested = true;
     }
     shellLog::write("session: stop requested");
+    if (platform::isXbox()) {
+        if (auto current = window()) current->detachPanel();
+    }
     megler_stop();
 }
 
@@ -650,8 +665,22 @@ void setSuspended(bool suspended) {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         gSuspended = suspended;
+        updateXboxPresentation();
     }
     tell();
+}
+
+void trimGraphicsForSuspend() {
+    if (!platform::isXbox()) return;
+    if (const auto current = window()) current->trimOwnDevice();
+    // This device can also be used by the window, which trims only devices it created itself.
+    if (auto* drawing = GfxHost::shared().device()) {
+        winrt::com_ptr<IDXGIDevice3> compositor;
+        if (SUCCEEDED(drawing->QueryInterface(IID_PPV_ARGS(compositor.put())))) {
+            compositor->Trim();
+            shellLog::write("gfx: trimmed the compositor's Direct3D device for suspension");
+        }
+    }
 }
 
 void setVisible(bool visible) {
@@ -659,6 +688,7 @@ void setVisible(bool visible) {
         std::lock_guard<std::mutex> lock(gMutex);
         if (visible && !gVisible) gShownAt.store(GetTickCount64());
         gVisible = visible;
+        updateXboxPresentation();
     }
     tell();
 }

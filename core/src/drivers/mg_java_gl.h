@@ -58,19 +58,15 @@ const mg_jhle *mg_java_gl_natives(void);
 void *mg_java_gl_window_surface(mg_jobj *view, int width, int height, void *const *configs, int count);
 /* The pbuffer it is now (EGL's surface, which the app's stands for) and its size; either pointer may be NULL. */
 void *mg_java_gl_window_handle(void *surface, int *width, int *height);
-/*
- * A swap of it on the calling thread, where it is current in whatever context the app made: the frame shown under the view, or
- * on no view read back (mg_java_gl_window_pixels); paced. Then, if the window's buffers are now width x height and the pbuffer
- * is not, it is a new pbuffer of that size from here on (the old one destroyed): the caller makes the new one current in the
- * old one's place.
- */
-void mg_java_gl_window_swap(void *surface, int width, int height);
-/*
- * The same, on no view, for a texture a TextureView shows under `texture_id` (1 and up; 0: none): the frame handed to the shell
- * as that id's picture on the graphics processor (megler_gfx_host.texture_frame), nothing read back. False: it was read back as
- * by mg_java_gl_window_swap (the shell does not keep pictures so, or refused this one).
- */
-bool mg_java_gl_window_swap_texture(void *surface, int width, int height, int texture_id);
+typedef struct mg_java_gl_window_frame {
+    const void *pixels;                /* RGBA, rows bottom first; NULL when the GPU took the frame */
+    int width, height;
+    bool on_gpu;
+} mg_java_gl_window_frame;
+/* Swap the current surface. Returns 0 or an EGL error. Without a view, return the frame through frame when provided.
+ * A positive texture_id allows the shell to keep it on the GPU. A resize after the swap does not change that frame's size;
+ * the caller binds the replacement pbuffer before drawing again. */
+i32 mg_java_gl_window_swap(void *surface, int width, int height, int texture_id, mg_java_gl_window_frame *frame);
 /* The part of a window surface the app draws in (the size it asked for, from the bottom left): what the shell shows of its frames. */
 void mg_java_gl_window_content(void *surface, int width, int height);
 /*
@@ -81,7 +77,7 @@ void mg_java_gl_window_content(void *surface, int width, int height);
  * and keyed mutex asked for the first time. False: the shell does not keep pictures so, or refused this one.
  */
 typedef struct mg_java_gl_share {
-    bool asked;
+    bool asked, mutex_failed;
     void *handle, *mutex;
 } mg_java_gl_share;
 bool mg_java_gl_share_frame(void *display, void *pbuffer, mg_java_gl_share *share, int id, int width, int height);
@@ -89,8 +85,6 @@ bool mg_java_gl_share_frame(void *display, void *pbuffer, mg_java_gl_share *shar
 bool mg_java_gl_shares_frames(void);
 /* The shell's picture of `id` let go. */
 void mg_java_gl_share_gone(int id);
-/* On no view: the frame the last swap read back, R, G, B, A, rows bottom first, and its size; NULL before the first. */
-const void *mg_java_gl_window_pixels(void *surface, int *width, int *height);
 void mg_java_gl_window_destroy(void *surface);
 /*
  * The flag trace-surfaces, where the shell shows the views from its own picture (megler_gfx_host.present): whether the views'

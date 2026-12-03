@@ -1,0 +1,20 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "Megler", "Megler.vcxproj", "{639F6A78-E35B-4CD6-BC60-A11DF513682F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Desktop|x64 = Desktop|x64
+		Xbox|x64 = Xbox|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{639F6A78-E35B-4CD6-BC60-A11DF513682F}.Desktop|x64.ActiveCfg = Desktop|x64
+		{639F6A78-E35B-4CD6-BC60-A11DF513682F}.Desktop|x64.Build.0 = Desktop|x64
+		{639F6A78-E35B-4CD6-BC60-A11DF513682F}.Desktop|x64.Deploy.0 = Desktop|x64
+		{639F6A78-E35B-4CD6-BC60-A11DF513682F}.Xbox|x64.ActiveCfg = Xbox|x64
+		{639F6A78-E35B-4CD6-BC60-A11DF513682F}.Xbox|x64.Build.0 = Xbox|x64
+		{639F6A78-E35B-4CD6-BC60-A11DF513682F}.Xbox|x64.Deploy.0 = Xbox|x64
+	EndGlobalSection
+EndGlobal
