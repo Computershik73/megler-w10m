@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Desktop|x64">
+      <Configuration>Desktop</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Windows RT|ARM">
+      <Configuration>Windows RT</Configuration>
+      <Platform>ARM</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Windows 10 Mobile|ARM">
+      <Configuration>Windows 10 Mobile</Configuration>
+      <Platform>ARM</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Windows 10 Mobile|ARM64">
+      <Configuration>Windows 10 Mobile</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Xbox|x64">
+      <Configuration>Xbox</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{639F6A78-E35B-4CD6-BC60-A11DF513682F}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <ApplicationType>Windows Store</ApplicationType>
+    <ApplicationTypeRevision>10.0</ApplicationTypeRevision>
+    <WindowsTargetPlatformVersion>10.0.22621.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
+    <WindowsAppContainer>true</WindowsAppContainer>
+  </PropertyGroup>
+  <PropertyGroup>
+    <WindowsTargetPlatformMinVersion Condition="'$(Configuration)' == 'Windows 10 Mobile'">10.0.15063.0</WindowsTargetPlatformMinVersion>
+    <WindowsTargetPlatformMinVersion Condition="'$(Configuration)' == 'Windows RT'">10.0.15035.0</WindowsTargetPlatformMinVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <MeglerBash Condition="'$(MeglerBash)' == ''">$(ProgramW6432)\Git\bin\bash.exe</MeglerBash>
+    <MeglerArchitecture>$(Platform.ToLowerInvariant())</MeglerArchitecture>
+    <MeglerOutput>$(MSBuildProjectDirectory)\build\appx-$(MeglerArchitecture)</MeglerOutput>
+    <MeglerOutput Condition="'$(Configuration)' == 'Windows RT'">$(MSBuildProjectDirectory)\build\appx-rt-arm</MeglerOutput>
+    <MeglerOutput Condition="'$(Configuration)' == 'Xbox'">$(MSBuildProjectDirectory)\build\appx-xbox-x64</MeglerOutput>
+    <MeglerBuildOption Condition="'$(Configuration)' == 'Xbox'">--xbox</MeglerBuildOption>
+    <MeglerBuildOption Condition="'$(Configuration)' == 'Windows RT'">--rt</MeglerBuildOption>
+    <MeglerBuildEnvironment>MEGLER_BUILD_DIR=$(MeglerOutput)</MeglerBuildEnvironment>
+    <MeglerBuildEnvironment Condition="'$(Configuration)' == 'Windows 10 Mobile'">$(MeglerBuildEnvironment);MEGLER_SDK_VERSION=$(WindowsTargetPlatformVersion);MEGLER_SDK_LIB=$(WindowsTargetPlatformVersion)</MeglerBuildEnvironment>
+    <OutDir>$(MeglerOutput)\link\</OutDir>
+    <IntDir>$(MeglerOutput)\vs\</IntDir>
+    <TargetName>Megler</TargetName>
+    <MeglerStage Condition="'$(MeglerStage)' == ''">$(MeglerOutput)\stage</MeglerStage>
+    <LayoutDir>$(MeglerStage)\</LayoutDir>
+    <FinalAppxPackageRecipe>$(OutDir)Megler.appxrecipe</FinalAppxPackageRecipe>
+    <AppxPackageRecipe>$(OutDir)Megler.build.appxrecipe</AppxPackageRecipe>
+    <DebuggerFlavor>AppHostLocalDebugger</DebuggerFlavor>
+    <MeglerToolArchitecture Condition="$([System.Environment]::Is64BitProcess)">x64</MeglerToolArchitecture>
+    <MeglerToolArchitecture Condition="'$(MeglerToolArchitecture)' == ''">x86</MeglerToolArchitecture>
+    <DebuggerFlavor Condition="'$(Configuration)' != 'Desktop'">UWPRemoteDebugger</DebuggerFlavor>
+    <DebuggerType>NativeOnly</DebuggerType>
+    <DebuggerLaunchApplication>true</DebuggerLaunchApplication>
+    <DebuggerRequireAuthentication Condition="'$(Configuration)' != 'Desktop'">Universal</DebuggerRequireAuthentication>
+    <RemoteDeploymentType Condition="'$(Configuration)' != 'Desktop'">CopyToDevice</RemoteDeploymentType>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+  <ItemGroup>
+    <AppxManifest Include="app\Megler\Package.appxmanifest" />
+    <ClCompile Include="app\Megler\**\*.cpp;core\src\**\*.c" Exclude="app\Megler\AppPackages\**" />
+    <ClInclude Include="app\Megler\**\*.h;core\include\**\*.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- The shell script owns compilation and staging. VS uses the resulting UWP layout recipe for deployment. -->
+  <Target Name="Build" DependsOnTargets="BuildMegler;PrepareMeglerLayout" />
+  <Target Name="Rebuild" DependsOnTargets="Clean;Build" />
+  <Target Name="Clean">
+    <Delete Files="$(FinalAppxPackageRecipe);$(AppxPackageRecipe)" />
+  </Target>
+  <Target Name="BuildMegler">
+    <Error Condition="!Exists('$(MeglerBash)')" Text="Git Bash was not found. Set MeglerBash to its full path." />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
+          Command="&quot;$(MeglerBash)&quot; tools/build-appx.sh $(MeglerArchitecture) $(MeglerBuildOption) --java --no-pack"
+          EnvironmentVariables="$(MeglerBuildEnvironment)" />
+  </Target>
+  <Target Name="PrepareMeglerLayout" DependsOnTargets="_GetAppxManifestSchemaItems">
+    <Error Condition="!Exists('$(LayoutDir)AppxManifest.xml')" Text="The staged AppxManifest.xml is missing. Build Megler first." />
+    <MakeDir Directories="$(OutDir);$(IntDir)" />
+    <ItemGroup>
+      <_MeglerPayload Include="$(LayoutDir)**\*" Exclude="$(LayoutDir)AppxManifest.xml" />
+      <_MeglerPayload Update="@(_MeglerPayload)">
+        <TargetPath>%(_MeglerPayload.RecursiveDir)%(_MeglerPayload.Filename)%(_MeglerPayload.Extension)</TargetPath>
+      </_MeglerPayload>
+    </ItemGroup>
+    <GenerateAppxPackageRecipe AppxManifestXml="$(LayoutDir)AppxManifest.xml"
+                               SourceAppxManifest="app\Megler\Package.appxmanifest"
+                               PayloadFiles="@(_MeglerPayload)"
+                               SolutionConfiguration="$(Configuration)|$(Platform)"
+                               RecipeFile="$(AppxPackageRecipe)"
+                               PackageArchitecture="$(Platform)"
+                               ProjectDir="$(ProjectDir)"
+                               IntermediateOutputPath="$(IntDir)"
+                               TargetPlatformIdentifier="$(TargetPlatformIdentifier)"
+                               TargetPlatformVersion="$(TargetPlatformVersion)"
+                               RemoteDeploymentType="$(RemoteDeploymentType)"
+                               LayoutDir="$(LayoutDir)"
+                               WindowsSdkPath="$(WindowsSdkDir)"
+                               DisableAppxManifestItemPackageContentValidation="true"
+                               AppxContentGroupMap="$(RecipeContentGroupMap)"
+                               AppxBundleManifestXml="$(FinalAppxBundleManifestName)"
+                               FrameworkSdkPackages="@(FrameworkSdkPackage)"
+                               SystemBinaries="@(AppxSystemBinary)"
+                               ReservedFileNames="@(AppxReservedFileName)"
+                               AppxManifestSchemas="@(AppxManifestSchema)"
+                               ManifestFileNameQueries="@(AppxManifestFileNameQuery)"
+                               ManifestImageFileNameQueries="@(AppxManifestImageFileNameQuery)"
+                               AdditionalReRegisterAppIfChangedTargetPaths="@(AdditionalReRegisterAppIfChangedTargetPaths)"
+                               MakePriExtensionPath="$(InProcessMakePriExtensionPath)"
+                               PlatformVersionDescriptions="@(PlatformVersionDescription)"
+                               IndexedPayloadFiles="@(IndexedPayloadFiles)"
+                               MrmSupportLibraryPath="$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\$(MeglerToolArchitecture)\MrmSupport.dll"
+                               UseResourceIndexerApi="true"
+                               PackageRegistrationPath="$(PackageRegistrationPath)"
+                               RemoveNonLayoutFiles="false"
+                               OptionalProjectRecipeFiles="@(BundleMappingRecipes)"
+                               DeployOptionalPackages="false"
+                               VsTelemetrySession="$(VsTelemetrySession)" />
+    <Copy SourceFiles="$(AppxPackageRecipe)" DestinationFiles="$(FinalAppxPackageRecipe)" />
+  </Target>
+</Project>

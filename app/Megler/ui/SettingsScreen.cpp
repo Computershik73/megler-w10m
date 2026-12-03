@@ -229,28 +229,37 @@ private:
     }
 
     /// What is said of Mesa when it is chosen: it has been tried on one phone's processor only (its row says so too).
-    static constexpr const char* mesaTested =
+    static constexpr const char* mesaPhoneTested =
         "Mesa has been tested only on the Snapdragon 820 (Adreno 530, the HP Elite x3) so far; other processors will follow. "
         "On another phone an app may draw wrongly, or end: choose ANGLE for it then.";
 
     /// Graphics (shell/Graphics.h): ANGLE, or Mesa's freedreno, where Megler's package carries it (Windows 10 Mobile's). Mesa's
     /// DLLs are in an app's own package only while the app goes by it: a change has the package made again, which the
     /// Library marks (Update, Update All) and this says.
+    static const char* mesaDriverName() {
+        return platform::isXbox() ? "Mesa D3D12" : "Mesa freedreno";
+    }
+
+    static const char* mesaTested() {
+        return platform::isXbox()
+            ? "Mesa D3D12 is experimental on Xbox Series X|S. Frames are copied through the CPU. "
+              "If an app fails to draw, select ANGLE and restart Megler."
+            : mesaPhoneTested;
+    }
+
     UIElement graphicsSection() {
         const std::string fallback = graphics::packageDefault(platform::installDirectory());
         const auto mine = own(settings::gles);
         const bool set = !forApp() || (mine && !mine->empty());
         const std::string meglers = graphics::resolve(std::nullopt, settings::megler(settings::gles), fallback, true);
         const std::string chosen = forApp() ? (set ? graphics::resolve(mine, std::nullopt, fallback, true) : meglers) : meglers;
-        auto name = [](const std::string& gles) { return gles == "mesa" ? std::string("Mesa freedreno") : std::string("ANGLE (Direct3D 11)"); };
+        auto name = [](const std::string& gles) { return gles == "mesa" ? std::string(mesaDriverName()) : std::string("ANGLE (Direct3D 11)"); };
         std::vector<UIElement> rows;
         if (forApp())
             rows.push_back(choice("As in Megler", name(meglers), !set, [this] { putGraphics(std::nullopt); }));
-        rows.push_back(choice("ANGLE (Direct3D 11)", "The default: OpenGL ES turned into Direct3D 11, on every phone", set && chosen != "mesa",
+        rows.push_back(choice("ANGLE (Direct3D 11)", "OpenGL ES through Direct3D 11", set && chosen != "mesa",
                               [this] { putGraphics(std::string("angle")); }));
-        rows.push_back(choice("Mesa freedreno (experimental)",
-                              "Tested only on the Snapdragon 820 so far; other processors will follow. OpenGL ES on the phone's Adreno "
-                              "itself, through Mesa's driver. Where it cannot start, the app draws with ANGLE and its log says why",
+        rows.push_back(choice(std::string(mesaDriverName()) + " (experimental)", mesaTested(),
                               set && chosen == "mesa", [this] { putGraphics(std::string("mesa")); }));
         std::string footer = "How an app's OpenGL ES is drawn: games, maps, the WebView. Mesa's driver is some 20 MB in an app's own package, "
                              "which has it only while the app draws with it: ";
@@ -271,6 +280,8 @@ private:
             else
                 footer += " It applies at the app's next start.";
         }
+        if (platform::isXbox())
+            footer += " Restart Megler to change the driver if graphics have already been initialized.";
         return listSection("Graphics", rows, footer);
     }
 
@@ -284,7 +295,7 @@ private:
         if (before == after) return;
         const bool mesa = after == "mesa";
         // (Chosen: said again, under what it takes.)
-        const std::string tested = mesa ? std::string("\n\n") + mesaTested : std::string();
+        const std::string tested = mesa ? std::string("\n\n") + mesaTested() : std::string();
         if (scope_.own) {
             // The app's own package: Megler makes it again (it lists the packages, and finds the app's Graphics changed).
             if (mesa != graphics::hasMesaFiles(platform::installDirectory()))
@@ -294,7 +305,7 @@ private:
                                   : "This app's package carries Mesa's driver, some 20 MB it no longer needs: Update on the app's page in Megler "
                                     "makes it again without it.");
             else if (mesa)
-                shell_.alert("Mesa Is Experimental", mesaTested);
+                shell_.alert("Mesa Is Experimental", mesaTested());
             return;
         }
         separateApps::refresh(shell_);
@@ -309,10 +320,10 @@ private:
                                         "'s package carries Mesa's driver, which it no longer uses: Update on its page makes it again "
                                         "without it, some 20 MB smaller.");
             else if (mesa)
-                shell_.alert("Mesa Is Experimental", mesaTested);
+                shell_.alert("Mesa Is Experimental", mesaTested());
         } else {
             shell_.alert("Update the Apps",
-                         std::string("The apps that go by Megler's Graphics draw with ") + (mesa ? "Mesa's freedreno" : "ANGLE") +
+                         std::string("The apps that go by Megler's Graphics draw with ") + (mesa ? mesaDriverName() : "ANGLE") +
                              " from their next start once their packages are made again " +
                              (mesa ? "with Mesa's driver, some 20 MB each" : "without Mesa's driver") +
                              ": the Library marks them to update, and Update All makes them." + tested);

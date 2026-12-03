@@ -12,6 +12,11 @@ const wchar_t* const mesaFiles[3] = {L"libgallium_wgl.dll", L"libGLESv2_mesa.dll
 bool isMesaFile(const std::wstring& name) {
     for (const wchar_t* file : mesaFiles)
         if (_wcsicmp(name.c_str(), file) == 0) return true;
+    const wchar_t* const mesaXboxDependencies[] = {
+        L"dxil.dll", L"dxcompiler.dll", L"z-1.dll", L"msvcp140_app.dll", L"vcruntime140_app.dll", L"vcruntime140_1_app.dll"
+    };
+    for (const wchar_t* file : mesaXboxDependencies)
+        if (_wcsicmp(name.c_str(), file) == 0) return true;
     return false;
 }
 
@@ -44,10 +49,10 @@ Start atStart(const std::string& chosen, bool packageHasMesa, const std::string&
     Start s;
     s.gles = chosen == "mesa" && packageHasMesa ? "mesa" : "angle";
     if (chosen == "mesa" && !packageHasMesa)
-        s.why = ownPackage ? "the app is set to Mesa's freedreno, but its package was made while it went by ANGLE and has none of Mesa's "
+        s.why = ownPackage ? "the app is set to Mesa, but its package was made while it went by ANGLE and has none of Mesa's "
                              "DLLs (" + missing + "): its package is to be made again with them -- the app's Update in Megler's Library, "
                              "or Update All -- and until then it draws with ANGLE"
-                           : "Mesa's freedreno is chosen, but this package has none of its DLLs (" + missing + "): ANGLE";
+                           : "Mesa is chosen, but this package has none of its DLLs (" + missing + "): ANGLE";
     return s;
 }
 

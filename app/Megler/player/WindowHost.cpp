@@ -7,6 +7,8 @@
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
+#include <d2d1_1helper.h>
+
 #include <algorithm>
 #include <condition_variable>
 
@@ -59,6 +61,7 @@ struct PanelAnswer {
     std::mutex mutex;
     std::condition_variable changed;
     bool done = false;
+    bool cancelled = false;
     HRESULT result = E_PENDING;
     double width = 0, height = 0;   // DIPs
     float scaleX = 0, scaleY = 0;   // its CompositionScale: the display's pixels for a DIP
@@ -67,10 +70,19 @@ struct PanelAnswer {
 
 double msSince(uint64_t from) { return double(qpcNow() - from) * millisecondsPerTick(); }
 
+void logXboxPresentStats(IDXGISwapChain1& chain, const char* stage = "") {
+    UINT submitted = 0;
+    DXGI_FRAME_STATISTICS stats = {};
+    const HRESULT submitResult = chain.GetLastPresentCount(&submitted);
+    const HRESULT statsResult = chain.GetFrameStatistics(&stats);
+    shellLog::write(format("window: Xbox Present1%s: submitted=%u (0x%08X), DXGI present count=%u, refresh=%u (0x%08X)",
+                           stage, submitted, unsigned(submitResult), stats.PresentCount, stats.PresentRefreshCount, unsigned(statsResult)));
+}
+
 /// What a Present's answer is, in words, for the log.
 std::string presentSaid(HRESULT hr) {
     switch (hr) {
-    case S_OK: return "put it on the screen";
+    case S_OK: return "accepted the frame";
     case DXGI_STATUS_OCCLUDED: return "said the window is occluded (DXGI_STATUS_OCCLUDED): it is not on the screen";
     case DXGI_ERROR_INVALID_CALL: return "failed, DXGI_ERROR_INVALID_CALL (0x887A0001): it is not on the screen";
     case DXGI_ERROR_DEVICE_REMOVED: return "failed: the device was removed (0x887A0005)";
@@ -108,7 +120,7 @@ WindowHost::Rect WindowHost::letterbox(float areaWidth, float areaHeight, float 
 
 WindowHost::WindowHost(SwapChainPanel const& panel, int width, int height)
     : panel_(panel), dispatcher_(panel ? panel.Dispatcher() : nullptr), surfaceWidth_(width), surfaceHeight_(height), created_(qpcNow()) {
-    directOff_ = flag(L"gfx-window-copy");
+    directOff_ = flag(L"gfx-window-copy") || platform::isXbox();
     setPanelSize(panel ? float(panel.ActualWidth()) : 0.0f, panel ? float(panel.ActualHeight()) : 0.0f);
 }
 
@@ -129,17 +141,62 @@ GfxHost::Window WindowHost::gfxWindow() {
     window.user = this;
     window.target = &WindowHost::gfxTarget;
     window.show = &WindowHost::gfxShow;
-    window.back = &WindowHost::gfxBack;
-    window.showBack = &WindowHost::gfxShowBack;
+    if (!directOff_) {
+        window.back = &WindowHost::gfxBack;
+        window.showBack = &WindowHost::gfxShowBack;
+    }
     return window;
 }
 
 void WindowHost::setPanelSize(float width, float height) {
-    panelWidth_ = width;
-    panelHeight_ = height;
-    transformDirty_ = true;
+    {
+        std::lock_guard<std::mutex> lock(descriptionMutex_);
+        if (panelWidth_ == width && panelHeight_ == height) return;
+        panelWidth_ = width;
+        panelHeight_ = height;
+        transformDirty_ = true;
+    }
     // A game's next frame scales itself to the new size; a Java app's picture may be its last for a long while.
     if (showsPixels_) showAgain();
+}
+
+void WindowHost::retryPanelPresent() {
+    if (showsPixels_ && transformDirty_) showAgain();
+}
+
+void WindowHost::setPresentationPaused(bool paused) {
+    if (presentationPaused_.exchange(paused) && !paused) transformDirty_ = true;
+}
+
+void WindowHost::setOwnTrimDevice(com_ptr<IDXGIDevice3> device) {
+    std::lock_guard<std::mutex> lock(trimDeviceMutex_);
+    std::swap(ownTrimDevice_, device);
+}
+
+void WindowHost::trimOwnDevice() {
+    com_ptr<IDXGIDevice3> device;
+    {
+        std::lock_guard<std::mutex> lock(trimDeviceMutex_);
+        device = ownTrimDevice_;
+    }
+    if (device) {
+        device->Trim();
+        shellLog::write("window: trimmed the shell's Direct3D device for suspension");
+    }
+}
+
+void WindowHost::detachPanel() {
+    panelLifetime_->closing.store(true);
+    if (!panel_) return;
+    const HRESULT result = bindSwapChainToPanel(com_ptr<IDXGISwapChain1>{});
+    if (FAILED(result)) shellLog::write(format("window: could not detach the swap chain immediately, 0x%08X", unsigned(result)));
+}
+
+void WindowHost::logXboxStartupStats() {
+    std::unique_lock<std::mutex> lock(pixelsMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !sharedDevice_ || !swapChain_ || FAILED(deviceRemoved_) || noPresent_ || failPresent_) return;
+    DeviceLock device(*this);
+    logXboxPresentStats(*swapChain_.get(), " (delayed startup check)");
 }
 
 std::string WindowHost::description() {
@@ -178,10 +235,13 @@ void WindowHost::onFirstPicture(std::function<void()> f) {
 
 std::string WindowHost::state() {
     std::string swapChain, problem;
+    float panelWidth, panelHeight;
     {
         std::lock_guard<std::mutex> lock(descriptionMutex_);
         swapChain = description_;
         problem = problem_;
+        panelWidth = panelWidth_;
+        panelHeight = panelHeight_;
     }
     const int made = swapChainState_.load();
     const FirstPicture first = firstPicture();
@@ -193,7 +253,7 @@ std::string WindowHost::state() {
     if (first.came)
         s += format("; the first, %dx%d, %s, came %.0f ms after Play%s", first.width, first.height, wayName(first.way), first.ms,
                     first.shown ? format(", and a picture has been on the screen since %.0f ms", first.shownMs).c_str() : ", and none has been on the screen");
-    s += format("; the panel %.0fx%.0f DIPs", double(panelWidth_.load()), double(panelHeight_.load()));
+    s += format("; the panel %.0fx%.0f DIPs", double(panelWidth), double(panelHeight));
     return s;
 }
 
@@ -246,15 +306,29 @@ void WindowHost::shownNow(const char* how) {
 // MARK: megler_window_host (the app's render thread)
 
 bool WindowHost::attachDevice(void* user, void* device) {
-    return static_cast<WindowHost*>(user)->attach(static_cast<ID3D11Device*>(device));
+    auto* self = static_cast<WindowHost*>(user);
+    std::lock_guard<std::mutex> lock(self->pixelsMutex_);
+    return self->attach(static_cast<ID3D11Device*>(device));
 }
 
 void* WindowHost::acquireTarget(void* user, int width, int height) {
-    return static_cast<WindowHost*>(user)->acquire(width, height);
+    auto* self = static_cast<WindowHost*>(user);
+    std::lock_guard<std::mutex> lock(self->pixelsMutex_);
+    self->angleTarget_.copy_from(self->acquire(width, height));
+    return self->angleTarget_.get();
 }
 
 void WindowHost::present(void* user) {
     auto* self = static_cast<WindowHost*>(user);
+    std::unique_lock<std::mutex> lock(self->pixelsMutex_);
+    if (self->panelLifetime_->closing.load() || !self->angleTarget_ || self->angleTarget_.get() != self->target_.get()) return;
+    if (self->presentationPaused_.load()) {
+        lock.unlock();
+        // Native ANGLE normally gets its frame pacing from Present.
+        Sleep(16);
+        return;
+    }
+    self->targetReadyForReplay_ = false;
     self->came(Way::game, self->surfaceWidth_.load(), self->surfaceHeight_.load());
     const char* why = nullptr;
     const HRESULT hr = self->presentFrame(&why);
@@ -263,17 +337,33 @@ void WindowHost::present(void* user) {
 
 void WindowHost::releaseTarget(void* user) {
     auto* self = static_cast<WindowHost*>(user);
-    self->target_ = nullptr;
+    std::lock_guard<std::mutex> lock(self->pixelsMutex_);
+    if (self->angleTarget_ && self->angleTarget_.get() == self->target_.get()) {
+        self->targetReadyForReplay_ = false;
+        self->xboxCopyInput_ = nullptr;
+        self->target_ = nullptr;
+    }
+    self->angleTarget_ = nullptr;
     shellLog::write("window: the app's surface is gone");
 }
 
 bool WindowHost::attach(ID3D11Device* device) {
+    if (panelLifetime_->closing.load()) return false;
     if (!device) {
         shellLog::write("window: attach_device without a device");
         return false;
     }
     // (Again, should the core make a second device: everything of the first
     // goes with it.)
+    targetReadyForReplay_ = false;
+    deviceRemoved_ = S_OK;
+    showsPixels_ = false;
+    sharedDevice_ = false;
+    ownDeviceState_ = 0;
+    deviceOwner_ = "ANGLE's";
+    setOwnTrimDevice({});
+    resetXboxCopy();
+    angleTarget_ = nullptr;
     target_ = nullptr;
     backBuffer_ = nullptr;
     swapChain2_ = nullptr;
@@ -287,7 +377,87 @@ bool WindowHost::attach(ID3D11Device* device) {
     return createSwapChain(unsigned(std::max(1, surfaceWidth_.load())), unsigned(std::max(1, surfaceHeight_.load())));
 }
 
+HRESULT WindowHost::bindSwapChainToPanel(const com_ptr<IDXGISwapChain1>& chain, std::string* onPanel) {
+    if (chain && panelLifetime_->closing.load()) return E_ABORT;
+    SwapChainPanel panel = panel_;
+    if (!panel || (chain && flag(L"no-panel"))) {
+        if (onPanel) *onPanel = panel ? "; on no panel (the flag no-panel)" : "; on no panel (none was given)";
+        return S_OK;
+    }
+
+    auto answer = std::make_shared<PanelAnswer>();
+    auto bind = [answer, panel, chain, lifetime = panelLifetime_, describePanel = onPanel != nullptr] {
+        {
+            std::lock_guard<std::mutex> lock(answer->mutex);
+            if (answer->cancelled) return;
+        }
+        auto setChain = [&](IDXGISwapChain1* next) -> HRESULT {
+            try {
+                const HRESULT result = panel.as<ISwapChainPanelNative>()->SetSwapChain(next);
+                if (SUCCEEDED(result)) {
+                    lifetime->detached = !next;
+                    if (!next) shellLog::write("window: detached the swap chain from the panel");
+                }
+                return result;
+            } catch (const winrt::hresult_error& e) {
+                return e.code();
+            }
+        };
+        HRESULT result = S_OK;
+        if (chain && lifetime->closing.load()) result = E_ABORT;
+        else if (chain || !lifetime->detached) result = setChain(chain.get());
+
+        if (describePanel && SUCCEEDED(result)) {
+            try {
+                answer->width = panel.ActualWidth();
+                answer->height = panel.ActualHeight();
+                answer->scaleX = panel.CompositionScaleX();
+                answer->scaleY = panel.CompositionScaleY();
+                answer->visible = panel.Visibility() == winrt::Windows::UI::Xaml::Visibility::Visible;
+            } catch (const winrt::hresult_error&) {
+            }
+        }
+
+        bool discard;
+        {
+            std::lock_guard<std::mutex> lock(answer->mutex);
+            discard = chain && SUCCEEDED(result) && (answer->cancelled || lifetime->closing.load());
+            answer->result = discard ? E_ABORT : result;
+            answer->done = true;
+            answer->changed.notify_all();
+        }
+        if (discard) {
+            // The waiter may have timed out inside SetSwapChain. Undo it on this UI callback before the next bind runs.
+            const HRESULT detached = setChain(nullptr);
+            if (FAILED(detached))
+                shellLog::write(format("window: could not detach a cancelled swap chain, 0x%08X", unsigned(detached)));
+        }
+    };
+    try {
+        if (dispatcher_.HasThreadAccess()) bind();
+        else dispatcher_.RunAsync(CoreDispatcherPriority::High, bind);
+    } catch (const winrt::hresult_error& e) {
+        return e.code();
+    }
+
+    std::unique_lock<std::mutex> lock(answer->mutex);
+    const auto timeout = std::chrono::milliseconds(chain ? 10000 : 350);
+    if (!answer->changed.wait_for(lock, timeout, [&] { return answer->done; })) {
+        // A queued detach can still run later. A timed-out attachment would be stale.
+        answer->cancelled = bool(chain);
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    if (onPanel && SUCCEEDED(answer->result)) {
+        *onPanel = format("; on a panel of %.0fx%.0f DIPs at %.2fx%.2f of the display's pixels for each%s",
+                          answer->width, answer->height, double(answer->scaleX), double(answer->scaleY),
+                          answer->visible ? "" : ", which is not visible");
+    }
+    return answer->result;
+}
+
 bool WindowHost::createSwapChain(unsigned width, unsigned height) {
+    if (panelLifetime_->closing.load()) return false;
+    resetXboxCopy();
     com_ptr<IDXGIDevice1> dxgiDevice;
     com_ptr<IDXGIAdapter> adapter;
     com_ptr<IDXGIFactory2> factory;
@@ -319,72 +489,29 @@ bool WindowHost::createSwapChain(unsigned width, unsigned height) {
         DeviceLock device(*this);
         hr = factory->CreateSwapChainForComposition(device_.get(), &desc, nullptr, chain.put());
     }
-    if (FAILED(hr)) return failed(format("CreateSwapChainForComposition(%ux%u) failed, 0x%08X", width, height, unsigned(hr)));
-
-    // The panel takes it on its own thread, and this one waits: the core is
-    // told the truth about whether there is a screen. megler_run is never
-    // called on the UI thread (Session.cpp), so the UI thread is free to
-    // answer; the wait still ends by itself if it does not.
-    auto answer = std::make_shared<PanelAnswer>();
-    SwapChainPanel panel = panel_;
-    const bool noPanel = !panel || flag(L"no-panel");
-    if (noPanel) {
-        // The swap chain is made and presented to, and never shown (the flag; or no panel, the shell's test program's).
-        std::lock_guard<std::mutex> lock(answer->mutex);
-        answer->done = true;
-        answer->result = S_OK;
-    } else
-    try {
-        dispatcher_.RunAsync(CoreDispatcherPriority::High, [answer, panel, chain] {
-            HRESULT result = E_FAIL;
-            double width = 0, height = 0;
-            float scaleX = 0, scaleY = 0;
-            bool visible = true;
-            try {
-                result = panel.as<ISwapChainPanelNative>()->SetSwapChain(chain.get());
-            } catch (const winrt::hresult_error& e) {
-                result = e.code();
-            }
-            try {
-                // Where the pictures go, as the panel stands now: an Xbox shows a XAML app at 200 percent on 1920 by 1080.
-                width = panel.ActualWidth();
-                height = panel.ActualHeight();
-                scaleX = panel.CompositionScaleX();
-                scaleY = panel.CompositionScaleY();
-                visible = panel.Visibility() == winrt::Windows::UI::Xaml::Visibility::Visible;
-            } catch (const winrt::hresult_error&) {
-            }
-            std::lock_guard<std::mutex> lock(answer->mutex);
-            answer->result = result;
-            answer->width = width;
-            answer->height = height;
-            answer->scaleX = scaleX;
-            answer->scaleY = scaleY;
-            answer->visible = visible;
-            answer->done = true;
-            answer->changed.notify_all();
-        });
-    } catch (const winrt::hresult_error& e) {
-        return failed(format("couldn't reach the UI thread, 0x%08X", unsigned(e.code())));
+    if (FAILED(hr)) {
+        noteDeviceLoss(hr, "CreateSwapChainForComposition");
+        return failed(format("CreateSwapChainForComposition(%ux%u) failed, 0x%08X", width, height, unsigned(hr)));
     }
+
+    com_ptr<ID3D11Texture2D> backBuffer;
+    hr = chain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()));
+    if (FAILED(hr)) {
+        noteDeviceLoss(hr, "GetBuffer");
+        return failed(format("no back buffer, 0x%08X", unsigned(hr)));
+    }
+    com_ptr<IDXGISwapChain2> chain2;
+    chain->QueryInterface(IID_PPV_ARGS(chain2.put()));
+
     std::string onPanel;
-    {
-        std::unique_lock<std::mutex> lock(answer->mutex);
-        if (!answer->changed.wait_for(lock, std::chrono::seconds(10), [&] { return answer->done; }))
-            return failed("the UI thread didn't take the swap chain within 10 s");
-        if (FAILED(answer->result)) return failed(format("the panel refused the swap chain, 0x%08X", unsigned(answer->result)));
-        onPanel = noPanel ? std::string(panel ? "; on no panel (the flag no-panel)" : "; on no panel (none was given)")
-                          : format("; on a panel of %.0fx%.0f DIPs at %.2fx%.2f of the display's pixels for each%s", answer->width, answer->height,
-                                   double(answer->scaleX), double(answer->scaleY), answer->visible ? "" : ", which is not visible");
-    }
+    hr = bindSwapChainToPanel(chain, &onPanel);
+    if (FAILED(hr)) return failed(format("could not attach the swap chain to the panel, 0x%08X", unsigned(hr)));
+    if (panelLifetime_->closing.load()) return false;
 
-    swapChain_ = chain;
-    swapChain2_ = nullptr;
-    chain->QueryInterface(IID_PPV_ARGS(swapChain2_.put()));
+    swapChain_ = std::move(chain);
+    swapChain2_ = std::move(chain2);
+    backBuffer_ = std::move(backBuffer);
     directAge_ = 0;
-    backBuffer_ = nullptr;
-    hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer_.put()));
-    if (FAILED(hr)) return failed(format("no back buffer, 0x%08X", unsigned(hr)));
     bufferWidth_ = width;
     bufferHeight_ = height;
     transformDirty_ = true;
@@ -392,7 +519,7 @@ bool WindowHost::createSwapChain(unsigned width, unsigned height) {
     swapChainState_ = 1;
     if (flag(L"early-present")) {
         DeviceLock device(*this);
-        const HRESULT presented = swapChain_->Present(0, 0);
+        const HRESULT presented = submitFrame(0);
         shellLog::write(format("window: an empty frame presented at once, 0x%08X", unsigned(presented)));
     }
     noPresent_ = flag(L"no-present");
@@ -403,11 +530,49 @@ bool WindowHost::createSwapChain(unsigned width, unsigned height) {
 }
 
 ID3D11Texture2D* WindowHost::acquire(int width, int height) {
+    targetReadyForReplay_ = false;
+    xboxCopyInput_ = nullptr;
     target_ = nullptr;
-    if (!device_ || !swapChain_ || width <= 0 || height <= 0) {
+    if (panelLifetime_->closing.load()) return nullptr;
+    if (!device_ || FAILED(deviceRemoved_) || !swapChain_ || width <= 0 || height <= 0) {
         shellLog::write(format("window: acquire_target(%d, %d) without a swap chain", width, height));
         return nullptr;
     }
+    // Match the back buffer to the target. The final copy also flips the image on Xbox.
+    if (!backBuffer_ || UINT(width) != bufferWidth_ || UINT(height) != bufferHeight_) {
+        backBuffer_ = nullptr;
+        directAge_ = 0;
+        // (GfxHost's bitmap over the back buffer too: ResizeBuffers fails while anything holds the buffers.)
+        GfxHost::shared().releaseWindowBack();
+        HRESULT hr;
+        {
+            DeviceLock device(*this);
+            // Direct2D bitmaps and the saved copy state both hold references to the old buffers.
+            resetXboxCopy();
+            // Submit deferred destruction after dropping those views. Preserve the app's pipeline state.
+            context_->Flush();
+            hr = swapChain_->ResizeBuffers(0, UINT(width), UINT(height), DXGI_FORMAT_UNKNOWN, 0);
+            if (SUCCEEDED(hr)) hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer_.put()));
+        }
+        if (FAILED(hr) && noteDeviceLoss(hr, "ResizeBuffers/GetBuffer")) return nullptr;
+        if (SUCCEEDED(hr) && platform::isXbox()) {
+            // Reassociate the resized swap chain before submitting frames with the new buffers.
+            const HRESULT bound = bindSwapChainToPanel(swapChain_);
+            if (FAILED(bound)) {
+                shellLog::write(format("window: could not reattach the resized swap chain, 0x%08X", unsigned(bound)));
+                backBuffer_ = nullptr;
+                return nullptr;
+            }
+        }
+        if (SUCCEEDED(hr)) {
+            bufferWidth_ = UINT(width);
+            bufferHeight_ = UINT(height);
+        } else {
+            shellLog::write(format("window: ResizeBuffers(%d, %d) failed, 0x%08X; making a new swap chain", width, height, unsigned(hr)));
+            if (!createSwapChain(UINT(width), UINT(height))) return nullptr;
+        }
+    }
+    if (panelLifetime_->closing.load()) return nullptr;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = UINT(width);
     td.Height = UINT(height);
@@ -417,36 +582,11 @@ ID3D11Texture2D* WindowHost::acquire(int width, int height) {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    HRESULT hr = device_->CreateTexture2D(&td, nullptr, target_.put());
-    if (FAILED(hr)) {
-        shellLog::write(format("window: no %dx%d target texture, 0x%08X", width, height, unsigned(hr)));
+    const HRESULT created = device_->CreateTexture2D(&td, nullptr, target_.put());
+    if (FAILED(created)) {
+        noteDeviceLoss(created, "CreateTexture2D");
+        shellLog::write(format("window: no %dx%d target texture, 0x%08X", width, height, unsigned(created)));
         return nullptr;
-    }
-
-    // The back buffers match the target, so present() is one CopyResource.
-    if (UINT(width) != bufferWidth_ || UINT(height) != bufferHeight_) {
-        backBuffer_ = nullptr;
-        directAge_ = 0;
-        // (GfxHost's bitmap over the back buffer too: ResizeBuffers fails while anything holds the buffers.)
-        GfxHost::shared().releaseWindowBack();
-        {
-            // (Flush lets go of what the context still holds of the old buffers;
-            // it changes no pipeline state.)
-            DeviceLock device(*this);
-            context_->Flush();
-            hr = swapChain_->ResizeBuffers(0, UINT(width), UINT(height), DXGI_FORMAT_UNKNOWN, 0);
-            if (SUCCEEDED(hr)) hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer_.put()));
-        }
-        if (SUCCEEDED(hr)) {
-            bufferWidth_ = UINT(width);
-            bufferHeight_ = UINT(height);
-        } else {
-            shellLog::write(format("window: ResizeBuffers(%d, %d) failed, 0x%08X; making a new swap chain", width, height, unsigned(hr)));
-            if (!createSwapChain(UINT(width), UINT(height))) {
-                target_ = nullptr;
-                return nullptr;
-            }
-        }
     }
     surfaceWidth_ = width;
     surfaceHeight_ = height;
@@ -456,7 +596,92 @@ ID3D11Texture2D* WindowHost::acquire(int width, int height) {
     return target_.get();
 }
 
+HRESULT WindowHost::prepareXboxCopy() {
+    auto dxgi = device_.try_as<IDXGIDevice>();
+    auto device = device_.try_as<ID3D11Device1>();
+    if (!dxgi || !device) return E_NOINTERFACE;
+
+    com_ptr<ID2D1Device> d2d;
+    HRESULT hr = D2D1CreateDevice(dxgi.get(), nullptr, d2d.put());
+    if (FAILED(hr)) return hr;
+
+    com_ptr<ID2D1DeviceContext> copy;
+    hr = d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, copy.put());
+    if (FAILED(hr)) return hr;
+
+    hr = device->CreateDeviceContextState(0, &featureLevel_, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr,
+                                          xboxCopyState_.put());
+    if (FAILED(hr)) return hr;
+
+    copy->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+    xboxCopyContext_ = std::move(copy);
+    shellLog::write("window: Xbox flips the frame in the GPU copy; the XAML panel has no render transform");
+    return S_OK;
+}
+
+void WindowHost::resetXboxCopy() {
+    xboxCopyOutput_ = nullptr;
+    xboxCopyInput_ = nullptr;
+    xboxCopyContext_ = nullptr;
+    xboxCopyState_ = nullptr;
+}
+
+HRESULT WindowHost::copyXboxFrame() {
+    auto context = context_.try_as<ID3D11DeviceContext1>();
+    if (!context || !target_ || !backBuffer_) return E_NOINTERFACE;
+    if (!xboxCopyContext_) {
+        const HRESULT hr = prepareXboxCopy();
+        if (FAILED(hr)) return hr;
+    }
+
+    // The immediate context also belongs to ANGLE or GfxHost. Keep the entire copy on its own pipeline state.
+    com_ptr<ID3DDeviceContextState> previous;
+    context->SwapDeviceContextState(xboxCopyState_.get(), previous.put());
+    HRESULT hr = S_OK;
+    const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+    if (!xboxCopyInput_) {
+        auto source = target_.try_as<IDXGISurface>();
+        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format);
+        hr = source ? xboxCopyContext_->CreateBitmapFromDxgiSurface(source.get(), &properties, xboxCopyInput_.put()) : E_NOINTERFACE;
+    }
+    if (SUCCEEDED(hr) && !xboxCopyOutput_) {
+        auto destination = backBuffer_.try_as<IDXGISurface>();
+        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format);
+        hr = destination ? xboxCopyContext_->CreateBitmapFromDxgiSurface(destination.get(), &properties, xboxCopyOutput_.put()) : E_NOINTERFACE;
+    }
+    if (SUCCEEDED(hr)) {
+        xboxCopyContext_->SetTarget(xboxCopyOutput_.get());
+        xboxCopyContext_->BeginDraw();
+        xboxCopyContext_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        xboxCopyContext_->SetTransform(D2D1::Matrix3x2F(1, 0, 0, -1, 0, float(bufferHeight_)));
+        const auto bounds = D2D1::RectF(0, 0, float(bufferWidth_), float(bufferHeight_));
+        xboxCopyContext_->DrawBitmap(xboxCopyInput_.get(), &bounds, 1, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &bounds);
+        hr = xboxCopyContext_->EndDraw();
+        xboxCopyContext_->SetTarget(nullptr);
+    }
+    context->SwapDeviceContextState(previous.get(), nullptr);
+    if (hr == D2DERR_RECREATE_TARGET) resetXboxCopy();
+    return hr;
+}
+
+HRESULT WindowHost::copyToBackBuffer() {
+    if (panelLifetime_->closing.load() || presentationPaused_.load()) return E_ABORT;
+    if (FAILED(deviceRemoved_)) return deviceRemoved_;
+    if (!platform::isXbox()) {
+        context_->CopyResource(backBuffer_.get(), target_.get());
+        return S_OK;
+    }
+    const HRESULT hr = copyXboxFrame();
+    if (FAILED(hr)) noteDeviceLoss(hr, "Xbox frame copy");
+    if (FAILED(hr) && hr != lastCopyError_)
+        shellLog::write(format("window: Xbox frame copy failed, 0x%08X", unsigned(hr)));
+    lastCopyError_ = hr;
+    return hr;
+}
+
 HRESULT WindowHost::presentFrame(const char** notPresented) {
+    if (presentationPaused_.load()) return DXGI_STATUS_OCCLUDED;
+    if (FAILED(deviceRemoved_)) return deviceRemoved_;
     if (!swapChain_ || !backBuffer_ || !target_) {
         if (notPresented) *notPresented = !swapChain_ ? "there is no swap chain (see above)" : !target_ ? "there is no target texture" : "there is no back buffer";
         return S_FALSE;
@@ -467,7 +692,8 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
         if (notPresented) *notPresented = "the flag no-present drops it";
         return S_FALSE;
     }
-    if (transformDirty_.exchange(false)) applyTransform();
+    const bool changed = transformDirty_.exchange(false);
+    if (changed) applyTransform();
     if (shotWanted_.exchange(false)) {
         std::wstring path;
         {
@@ -481,12 +707,25 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
     showsDirect_ = false;
     checkGpu();
     const uint64_t copying = qpcNow();
-    context_->CopyResource(backBuffer_.get(), target_.get());
+    if (FAILED(copyToBackBuffer())) {
+        if (presentationPaused_.load()) {
+            if (changed) transformDirty_ = true;
+            return DXGI_STATUS_OCCLUDED;
+        }
+        if (FAILED(deviceRemoved_)) return deviceRemoved_;
+        if (notPresented) *notPresented = "the frame could not be copied to the back buffer";
+        return S_FALSE;
+    }
     const uint64_t presenting = qpcNow();
     // (The flag fail-present: Present is not called, and taken as refused -- what the player does with pictures that come
     // and cannot be shown.)
-    const HRESULT hr = failPresent_ ? DXGI_ERROR_INVALID_CALL : swapChain_->Present(1, 0);
+    const HRESULT hr = failPresent_ ? DXGI_ERROR_INVALID_CALL : submitFrame(1);
     const uint64_t presented = qpcNow();
+    // A paused or occluded panel may refuse the last completed frame. Retry it once the panel is available.
+    if (platform::isXbox() && (hr == DXGI_STATUS_OCCLUDED || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
+        transformDirty_ = true;
+        return hr;
+    }
     if (FAILED(hr)) {
         ++presentsFailed_;
         lastFailure_ = hr;
@@ -501,15 +740,44 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
         }
         return hr;
     }
-    markShown();
-    afterPresent(false, presenting - copying, presented - presenting);
+    if (hr == S_OK) {
+        markShown();
+        afterPresent(false, presenting - copying, presented - presenting);
+    }
+    return hr;
+}
+
+bool WindowHost::noteDeviceLoss(HRESULT hr, const char* operation) {
+    if (FAILED(deviceRemoved_)) return true;
+    if (!device_ || SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+    const HRESULT reason = device_->GetDeviceRemovedReason();
+    if (SUCCEEDED(reason) && hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET && hr != DXGI_ERROR_DEVICE_HUNG)
+        return false;
+
+    deviceRemoved_ = FAILED(reason) ? reason : hr;
+    targetReadyForReplay_ = false;
+    shellLog::write(format("window: presentation device lost at %s (0x%08X, device reason 0x%08X)", operation,
+                           unsigned(hr), unsigned(deviceRemoved_)));
+    if (sharedDevice_) GfxHost::shared().reportDeviceLoss(deviceRemoved_);
+    return true;
+}
+
+HRESULT WindowHost::submitFrame(UINT interval, UINT flags) {
+    if (panelLifetime_->closing.load()) return E_ABORT;
+    if (presentationPaused_.load()) return DXGI_STATUS_OCCLUDED;
+    if (FAILED(deviceRemoved_)) return deviceRemoved_;
+    DXGI_PRESENT_PARAMETERS parameters = {};
+    const HRESULT hr = platform::isXbox() ? swapChain_->Present1(interval, flags, &parameters) : swapChain_->Present(interval, flags);
+    if (FAILED(hr)) noteDeviceLoss(hr, "Present");
     return hr;
 }
 
 void WindowHost::checkGpu() {
     if (!queryIssued_ || !doneQuery_) return;
     ++statsChecked_;
-    if (context_->GetData(doneQuery_.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_FALSE) ++statsGpuBehind_;
+    const HRESULT hr = context_->GetData(doneQuery_.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr == S_FALSE) ++statsGpuBehind_;
+    else if (FAILED(hr)) noteDeviceLoss(hr, "checking presentation completion");
 }
 
 void WindowHost::markShown() {
@@ -538,12 +806,16 @@ void WindowHost::afterPresent(bool direct, uint64_t copyTicks, uint64_t presentT
             frameSampleLast_ = now;
         }
     }
-    if (!statsFrom_) statsFrom_ = now;
+    if (!statsFrom_) {
+        if (platform::isXbox()) logXboxPresentStats(*swapChain_.get());
+        statsFrom_ = now;
+    }
     ++(direct ? statsDirect_ : statsCopied_);
     if (!direct) statsCopyTicks_ += copyTicks;
     statsPresentTicks_ += presentTicks;
     const double seconds = double(now - statsFrom_) * ms / 1000.0;
     if (seconds < 5.0) return;
+    if (platform::isXbox()) logXboxPresentStats(*swapChain_.get());
     const uint32_t shown = statsDirect_ + statsCopied_;
     shellLog::write(format("window: %.1f s: %u pictures shown, %u of them drawn straight into the swap chain's buffers and %u copied "
                            "there whole (%.1f ms each to ask for the copy); Present held the thread %.1f ms each; the graphics processor "
@@ -632,8 +904,12 @@ void WindowHost::writeScreenshot(const std::wstring& path, ID3D11Texture2D* from
 }
 
 void WindowHost::applyTransform() {
-    if (!swapChain2_ || bufferWidth_ == 0 || bufferHeight_ == 0) return;
-    const Rect r = letterbox(panelWidth_, panelHeight_, float(bufferWidth_), float(bufferHeight_));
+    if (FAILED(deviceRemoved_) || !swapChain2_ || bufferWidth_ == 0 || bufferHeight_ == 0) return;
+    Rect r;
+    {
+        std::lock_guard<std::mutex> lock(descriptionMutex_);
+        r = letterbox(panelWidth_, panelHeight_, float(bufferWidth_), float(bufferHeight_));
+    }
     if (r.width <= 0 || r.height <= 0) {
         // The panel has no size yet; setPanelSize marks it again.
         return;
@@ -644,7 +920,15 @@ void WindowHost::applyTransform() {
     matrix._31 = r.x;
     matrix._32 = r.y;
     const HRESULT hr = swapChain2_->SetMatrixTransform(&matrix);
-    if (FAILED(hr)) shellLog::write(format("window: SetMatrixTransform failed, 0x%08X", unsigned(hr)));
+    if (FAILED(hr) && !noteDeviceLoss(hr, "SetMatrixTransform"))
+        shellLog::write(format("window: SetMatrixTransform failed, 0x%08X", unsigned(hr)));
+}
+
+void WindowHost::replayResizeAfterFrame() {
+    // Xbox applies a late resize to the next game frame, or replays it from the UI when the game is idle.
+    if (platform::isXbox() || !swapChain_ || !backBuffer_ || noPresent_ || failPresent_ || !transformDirty_.exchange(false)) return;
+    applyTransform();
+    if (SUCCEEDED(copyToBackBuffer()) && submitFrame(0) == S_OK) shownNow("a Present again at the panel's new size");
 }
 
 void WindowHost::describe() {
@@ -702,16 +986,20 @@ bool WindowHost::makeOwnDevice(unsigned width, unsigned height) {
         return false;
     }
     deviceOwner_ = "the shell's own";
+    setOwnTrimDevice(device_.try_as<IDXGIDevice3>());
     if (com_ptr<IDXGIDevice1> dxgi = device_.try_as<IDXGIDevice1>()) dxgi->SetMaximumFrameLatency(2);
     shellLog::write(format("window: a Java app's pictures: a Direct3D device of the shell's own, %s, feature level %s", kind, levelName(featureLevel_)));
     return createSwapChain(width, height);
 }
 
-// The device was GfxHost's and is gone: the swap chain, the texture and the
-// device go with it, and the next picture, which comes through memory now,
-// makes a device of this class's own (makeOwnDevice) and a swap chain on it.
-void WindowHost::leaveLostDevice() {
-    shellLog::write("window: the device the app's views were drawn on is lost: the pictures go on a device of the shell's own");
+// A memory frame can recreate all presentation resources after a device loss.
+void WindowHost::recoverWindowDevice() {
+    if ((!sharedDevice_ || GfxHost::shared().device()) &&
+        (ownDeviceState_ == 0 || SUCCEEDED(deviceRemoved_))) return;
+    shellLog::write("window: releasing the lost presentation device; the next memory frame can recreate it");
+    setOwnTrimDevice({});
+    deviceRemoved_ = S_OK;
+    resetXboxCopy();
     target_ = nullptr;
     backBuffer_ = nullptr;
     swapChain2_ = nullptr;
@@ -720,6 +1008,7 @@ void WindowHost::leaveLostDevice() {
     queryIssued_ = queryFailed_ = false;
     context_ = nullptr;
     device_ = nullptr;
+    targetReadyForReplay_ = false;
     sharedDevice_ = false;
     showsPixels_ = false;
     showsDirect_ = false;
@@ -731,7 +1020,7 @@ void WindowHost::leaveLostDevice() {
 
 ID3D11Texture2D* WindowHost::gfxTarget(void* user, int width, int height) { return static_cast<WindowHost*>(user)->pictureTarget(width, height); }
 
-void WindowHost::gfxShow(void* user) { static_cast<WindowHost*>(user)->showTarget(); }
+void WindowHost::gfxShow(void* user, ID3D11Texture2D* texture) { static_cast<WindowHost*>(user)->showTarget(texture); }
 
 // GfxHost is about to draw the window's picture into the target texture: it
 // is made now if it is not there or is of another size, and only on
@@ -739,7 +1028,8 @@ void WindowHost::gfxShow(void* user) { static_cast<WindowHost*>(user)->showTarge
 ID3D11Texture2D* WindowHost::pictureTarget(int width, int height) {
     if (width <= 0 || height <= 0) return nullptr;
     std::lock_guard<std::mutex> lock(pixelsMutex_);
-    if (sharedDevice_ && !GfxHost::shared().device()) leaveLostDevice();
+    if (panelLifetime_->closing.load()) return nullptr;
+    recoverWindowDevice();
     if (!ownDeviceState_) {
         shellLog::write(format("window: the app draws its views on the graphics processor (its first picture is %dx%d): its swap chain goes on that device", width, height));
         ownDeviceState_ = makeOwnDevice(unsigned(width), unsigned(height)) ? 1 : -1;
@@ -749,24 +1039,25 @@ ID3D11Texture2D* WindowHost::pictureTarget(int width, int height) {
         showsPixels_ = false;
         if (!acquire(width, height)) return nullptr;
     }
+    // The compositor may draw into the target after dropping pixelsMutex_.
+    targetReadyForReplay_ = false;
     flippedStale_ = true;
+    // Keep the resource alive across drawing even if another thread replaces the active target.
+    target_->AddRef();
     return target_.get();
 }
 
 // ... and has drawn it: shown, as a picture that came through memory is.
-void WindowHost::showTarget() {
+void WindowHost::showTarget(ID3D11Texture2D* texture) {
     std::lock_guard<std::mutex> lock(pixelsMutex_);
-    if (!target_) return;
+    if (!texture || texture != target_.get() || panelLifetime_->closing.load()) return;
     came(Way::gpu, surfaceWidth_.load(), surfaceHeight_.load());
+    targetReadyForReplay_ = true;
     DeviceLock device(*this);
     const char* why = nullptr;
     const HRESULT hr = presentFrame(&why);
     showsPixels_ = true;
-    if (transformDirty_.exchange(false) && swapChain_ && backBuffer_ && !noPresent_ && !failPresent_) {
-        applyTransform();
-        context_->CopyResource(backBuffer_.get(), target_.get());
-        if (swapChain_->Present(0, 0) == S_OK) shownNow("a Present again at the panel's new size");
-    }
+    replayResizeAfterFrame();
     tried(hr, why);
 }
 
@@ -782,7 +1073,8 @@ ID3D11Texture2D* WindowHost::backTarget(int width, int height, int* age) {
     *age = 0;
     if (directOff_ || width <= 0 || height <= 0) return nullptr;
     std::lock_guard<std::mutex> lock(pixelsMutex_);
-    if (ownDeviceState_ <= 0 || !sharedDevice_ || noPresent_ || !GfxHost::shared().device()) return nullptr;
+    if (panelLifetime_->closing.load() || presentationPaused_.load() || ownDeviceState_ <= 0 ||
+        !sharedDevice_ || FAILED(deviceRemoved_) || noPresent_ || !GfxHost::shared().device()) return nullptr;
     if (!swapChain_ || !backBuffer_ || bufferWidth_ != unsigned(width) || bufferHeight_ != unsigned(height)) return nullptr;
     *age = directAge_.load();
     return backBuffer_.get();
@@ -791,11 +1083,12 @@ ID3D11Texture2D* WindowHost::backTarget(int width, int height, int* age) {
 // ... and has drawn it: shown as it is, nothing copied.
 void WindowHost::showBackBuffer() {
     std::lock_guard<std::mutex> lock(pixelsMutex_);
-    if (!swapChain_ || !backBuffer_) return;
+    if (panelLifetime_->closing.load() || presentationPaused_.load() || !swapChain_ || !backBuffer_ || FAILED(deviceRemoved_)) return;
     came(Way::gpuDirect, int(bufferWidth_), int(bufferHeight_));
     DeviceLock device(*this);
     if (!showsDirect_.exchange(true)) shellLog::write("window: the app's pictures go straight into the swap chain's buffers, with no copy of the whole");
-    // (The UI thread shows the target again at another panel size; it is not the picture now, and the next picture is.)
+    // The latest frame went straight into the swap chain and cannot be replayed from target_.
+    targetReadyForReplay_ = false;
     showsPixels_ = false;
     if (transformDirty_.exchange(false)) applyTransform();
     if (shotWanted_.exchange(false)) {
@@ -809,7 +1102,7 @@ void WindowHost::showBackBuffer() {
     }
     checkGpu();
     const uint64_t presenting = qpcNow();
-    const HRESULT hr = failPresent_ ? DXGI_ERROR_INVALID_CALL : swapChain_->Present(1, 0);
+    const HRESULT hr = failPresent_ ? DXGI_ERROR_INVALID_CALL : submitFrame(1);
     const uint64_t presented = qpcNow();
     // A Present that said anything else (an occluded window's) may not have turned the buffers: the next pictures go whole.
     if (hr == S_OK) directAge_ = std::min(directAge_.load() + 1, 3);
@@ -828,8 +1121,10 @@ void WindowHost::showBackBuffer() {
         tried(hr);
         return;
     }
-    markShown();
-    afterPresent(true, 0, presented - presenting);
+    if (hr == S_OK) {
+        markShown();
+        afterPresent(true, 0, presented - presenting);
+    }
     tried(hr);
 }
 
@@ -837,8 +1132,9 @@ void WindowHost::showPixels(const void* pixels, int width, int height, int strid
     // No picture: the last one stays (megler.h; the core does not pass this on today).
     if (!pixels || width <= 0 || height <= 0 || stride < width * 4) return;
     std::lock_guard<std::mutex> lock(pixelsMutex_);
+    if (panelLifetime_->closing.load()) return;
     came(way, width, height);
-    if (sharedDevice_ && !GfxHost::shared().device()) leaveLostDevice();
+    recoverWindowDevice();
     if (!ownDeviceState_) {
         shellLog::write(format("window: the app draws its views in memory, not with OpenGL (its first picture is %dx%d)", width, height));
         ownDeviceState_ = makeOwnDevice(unsigned(width), unsigned(height)) ? 1 : -1;
@@ -870,15 +1166,11 @@ void WindowHost::showPixels(const void* pixels, int width, int height, int strid
     flippedStale_ = false;
     DeviceLock device(*this);
     context_->UpdateSubresource(target_.get(), 0, nullptr, flipped_.data(), UINT(rowBytes), 0);
+    targetReadyForReplay_ = true;
     const char* why = nullptr;
     const HRESULT hr = presentFrame(&why);
     showsPixels_ = true;
-    // The panel's size changed while that was being shown (the UI thread found this lock taken and left it to us): again, at the new size.
-    if (transformDirty_.exchange(false) && swapChain_ && backBuffer_ && !noPresent_ && !failPresent_) {
-        applyTransform();
-        context_->CopyResource(backBuffer_.get(), target_.get());
-        if (swapChain_->Present(0, 0) == S_OK) shownNow("a Present again at the panel's new size");
-    }
+    replayResizeAfterFrame();
     tried(hr, why);
 }
 
@@ -894,10 +1186,11 @@ void WindowHost::showPixelsPart(const void* pixels, int width, int height, int s
     if (right <= left || bottom <= top) return;
     {
         std::unique_lock<std::mutex> lock(pixelsMutex_);
-        if (sharedDevice_ && !GfxHost::shared().device()) leaveLostDevice();
+        if (panelLifetime_->closing.load()) return;
+        recoverWindowDevice();
         // (The kept copy may be stale, GfxHost having drawn into the texture since: the texture is the last picture all the
         // same, and only the screenshot reads the copy, which knows.)
-        const bool kept = ownDeviceState_ > 0 && target_ && showsPixels_ && surfaceWidth_.load() == width && surfaceHeight_.load() == height &&
+        const bool kept = ownDeviceState_ > 0 && target_ && targetReadyForReplay_ && showsPixels_ && surfaceWidth_.load() == width && surfaceHeight_.load() == height &&
                           flippedWidth_ == width && flippedHeight_ == height && flipped_.size() >= size_t(width) * size_t(height) * 4;
         if (kept) {
             came(Way::memoryPart, width, height);
@@ -917,11 +1210,7 @@ void WindowHost::showPixelsPart(const void* pixels, int width, int height, int s
             context_->UpdateSubresource(target_.get(), 0, &box, flipped_.data() + size_t(box.top) * rowBytes + size_t(left) * 4, UINT(rowBytes), 0);
             const char* why = nullptr;
             const HRESULT hr = presentFrame(&why);
-            if (transformDirty_.exchange(false) && swapChain_ && backBuffer_ && !noPresent_ && !failPresent_) {
-                applyTransform();
-                context_->CopyResource(backBuffer_.get(), target_.get());
-                if (swapChain_->Present(0, 0) == S_OK) shownNow("a Present again at the panel's new size");
-            }
+            replayResizeAfterFrame();
             tried(hr, why);
             return;
         }
@@ -980,15 +1269,26 @@ void WindowHost::writePixelsShot(const std::wstring& path) {
 // UI thread: the panel's size changed and the app may not show another
 // picture for a long while. The last one again, scaled to the new size.
 void WindowHost::showAgain() {
+    if (panelLifetime_->closing.load() || presentationPaused_.load()) return;
     // The app's thread is showing a picture this moment: it looks at the panel's size again when it has (showPixels).
     std::unique_lock<std::mutex> lock(pixelsMutex_, std::try_to_lock);
     if (!lock.owns_lock()) return;
-    if (!swapChain_ || !backBuffer_ || !target_ || noPresent_ || failPresent_) return;
-    if (transformDirty_.exchange(false)) applyTransform();
+    if (!swapChain_ || !backBuffer_ || !target_ || !targetReadyForReplay_ || noPresent_ || failPresent_) return;
+    const bool xbox = platform::isXbox();
+    const bool changed = transformDirty_.exchange(false);
+    if (xbox && !changed) return;
     DeviceLock device(*this);
+    if (changed) applyTransform();
     directAge_ = 0;
-    context_->CopyResource(backBuffer_.get(), target_.get());
-    const HRESULT hr = swapChain_->Present(0, 0);
+    if (FAILED(copyToBackBuffer())) {
+        if (changed) transformDirty_ = true;
+        return;
+    }
+    const HRESULT hr = xbox ? submitFrame(1, DXGI_PRESENT_DO_NOT_WAIT) : submitFrame(0);
+    if (xbox && (hr == DXGI_STATUS_OCCLUDED || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
+        transformDirty_ = true;
+        return;
+    }
     // (Not counted with the app's own Presents: the frame rate is the app's. But it may be the first to put a picture of the
     // app's on the screen -- a panel resized as Megler's window goes away, its pictures' own Presents having failed.)
     if (hr == S_OK) shownNow("the UI thread's Present of the last picture again, at the panel's new size");

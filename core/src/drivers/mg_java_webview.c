@@ -764,6 +764,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     rendered = mg_time_monotonic_ns();
     wv_trace(f, l, t, w, h);
     if (!mg_java_gl_share_frame(W.display, f->surface, &f->share, WV_PICTURES + f->id, f->pw, f->ph)) {
+        if (f->share.mutex_failed) wv_surface_free(f);
         mg_note_once("webview: the shell did not take a functor's picture: pages are drawn in software");
         return 0;
     }

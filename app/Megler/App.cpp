@@ -155,6 +155,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             if (!megler_settle_databases(int(databasesMs))) shellLog::write("app: suspended with a database still locked");
             // And what the app wrote into its files' shared mappings, to the files: Windows may end it while it is suspended.
             megler_settle_files();
+            session::trimGraphicsForSuspend();
             shellLog::flush();
             // (And the log's copy in the shared folder, for Save All Logs: Windows may end the app while it is suspended.)
             logMirror::now();

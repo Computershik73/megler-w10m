@@ -2415,7 +2415,8 @@ typedef struct megler_run_config {
      * libgallium_wgl.dll. Where Mesa cannot be had -- its DLLs not there or not loaded, a graphics processor that is not an
      * Adreno, its display not made or not initialized -- the app draws with ANGLE, and the log says why in one line ("egl:
      * Mesa's freedreno was asked for, ANGLE instead: ..."). Taken at megler_run, before anything of OpenGL ES is loaded: a
-     * process has one of them. megler_gles says which it came to.
+     * process has one of them. "mesa-d3d12" selects the packaged experimental Gallium D3D12 driver on Xbox.
+     * megler_gles reports "mesa" for either Mesa driver.
      */
     const char *gles;
     /* The app has ended: by its own exit (status), by a crash (reason names it), or by megler_stop. Called once, from any thread. */
