@@ -7542,6 +7542,18 @@ public class Main extends Activity {
             detail = out + " frames=" + s.samples.size();
             return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1152L * 2 * 2;
         });
+        /* AAC's profiles as Android checks them: LC is found a decoder, xHE-AAC (42), which Windows cannot decode, is not. */
+        step("codec-aac-profiles", () -> {
+            android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            android.media.MediaFormat lc = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
+            lc.setInteger("profile", 2);
+            android.media.MediaFormat xhe = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
+            xhe.setInteger("profile", 42);
+            android.media.MediaFormat none = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
+            String forLc = list.findDecoderForFormat(lc), forXhe = list.findDecoderForFormat(xhe), forNone = list.findDecoderForFormat(none);
+            detail = "lc=" + forLc + " xhe=" + forXhe + " none=" + forNone;
+            return forLc != null && forXhe == null && forLc.equals(forNone);
+        });
     }
 
     /**

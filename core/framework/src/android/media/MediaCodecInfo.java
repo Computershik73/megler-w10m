@@ -148,6 +148,14 @@ public final class MediaCodecInfo {
             String m = f.getString(MediaFormat.KEY_MIME);
             if (m != null && !m.equalsIgnoreCase(mMime)) return false;
             for (String feat : new String[] { FEATURE_SecurePlayback, FEATURE_TunneledPlayback }) if (f.containsKey("feature-" + feat) && f.getInteger("feature-" + feat) != 0) return false;
+            // AAC's profile, where the format says one, as Android checks it (supportsProfileLevel; AAC has no levels): one the
+            // decoder lists. Megler's lists no xHE-AAC (42), which Windows' decoder cannot decode.
+            if (MediaFormat.MIMETYPE_AUDIO_AAC.equalsIgnoreCase(mMime) && f.containsKey(MediaFormat.KEY_PROFILE) && profileLevels != null) {
+                int profile = f.getInteger(MediaFormat.KEY_PROFILE);
+                boolean listed = false;
+                for (CodecProfileLevel pl : profileLevels) if (pl.profile == profile) listed = true;
+                if (!listed) return false;
+            }
             if (mVideo != null) return mVideo.supportsFormat(f);
             if (mAudio != null) return mAudio.supportsFormat(f);
             return true;
