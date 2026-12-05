@@ -138,14 +138,19 @@ public class Main extends Activity {
 
     /** What is heard until something that begins with `last`, within `seconds`: all of it, joined with ";". */
     private String until(String last, int seconds) throws InterruptedException {
+        return until(new String[] { last }, seconds);
+    }
+
+    /** The same, until something that begins with any of `lasts` (a state's line with files ends it only with them). */
+    private String until(String[] lasts, int seconds) throws InterruptedException {
         long until = SystemClock.elapsedRealtime() + seconds * 1000L;
         StringBuilder all = new StringBuilder();
         for (;;) {
             long left = until - SystemClock.elapsedRealtime();
             String s = left > 0 ? heard.poll(left, TimeUnit.MILLISECONDS) : null;
-            if (s == null) return all + (all.length() > 0 ? ";" : "") + "(nothing like \"" + last + "\")";
+            if (s == null) return all + (all.length() > 0 ? ";" : "") + "(nothing like \"" + lasts[0] + "\")";
             all.append(all.length() > 0 ? ";" : "").append(s);
-            if (s.startsWith(last)) return all.toString();
+            for (String last : lasts) if (s.startsWith(last) && (lasts.length == 1 || !last.startsWith("state") || s.contains(" files="))) return all.toString();
         }
     }
 
@@ -237,7 +242,7 @@ public class Main extends Activity {
             String got = "";
             try {
                 ask(START_INSTALL, "extra", 0);
-                got = until("error", 90);
+                got = until(new String[] { "error", "state 3" }, 90);
             } catch (Exception e) {
                 Log.e(T, "startInstall threw", e);
             }
@@ -245,7 +250,35 @@ public class Main extends Activity {
             final String told = got;
             Log.i(T, "asked extra: " + told + " quick=" + (took < 10000));
             if (told.equals("error -14")) step("no-store", () -> { detail = told + " after " + took + " ms"; return took < 10000; });
-            else step("unanswered", () -> { detail = told + " after " + took + " ms"; return told.equals("error -9") && took >= 15000 && took < 60000; });
+            else if (!told.endsWith("files=1")) step("unanswered", () -> { detail = told + " after " + took + " ms"; return told.equals("error -9") && took >= 15000 && took < 60000; });
+            else {
+                /*
+                 * The module the Play Store installed into this app's package after this run began (the test's shell gave
+                 * the run no splits): told as SplitCompat's files, the split just installed beside the APK, which the app
+                 * copies and loads as SplitCompat does -- on Android the running app is given the split (issue #76).
+                 */
+                step("installed-as-files", () -> {
+                    detail = told;
+                    Bundle s = lastState;
+                    ArrayList<Intent> files = s != null ? s.<Intent>getParcelableArrayList("split_file_intents") : null;
+                    if (!told.equals("callback 2 session=41;state 1 session=41;state 2 session=41;state 3 session=41;state 4 session=41;state 3 session=41 files=1")
+                        || files == null || files.size() != 1) return false;
+                    Intent f = files.get(0);
+                    detail += " " + f.getData() + " " + f.getStringExtra("module_name") + " " + f.getStringExtra("split_id") + " " + f.getIntExtra("version_code", -1);
+                    File to = new File(getFilesDir(), "splitcompat/1/verified-splits/extra.apk");
+                    to.getParentFile().mkdirs();
+                    try (AssetFileDescriptor fd = getContentResolver().openAssetFileDescriptor(f.getData(), "r"); InputStream in = fd.createInputStream();
+                         FileOutputStream out = new FileOutputStream(to)) {
+                        byte[] buf = new byte[4096];
+                        for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
+                    }
+                    ClassLoader loader = new dalvik.system.PathClassLoader(to.getPath(), String.class.getClassLoader());
+                    Object word = loader.loadClass("megler.test.playclient.extra.Extra").getMethod("word").invoke(null);
+                    detail += " " + word;
+                    return "file".equals(f.getData().getScheme()) && f.getData().getPath().endsWith("/split_extra.apk") && "extra".equals(f.getStringExtra("module_name"))
+                        && "extra".equals(f.getStringExtra("split_id")) && f.getIntExtra("version_code", -1) == 1 && "extra".equals(word);
+                });
+            }
         } else if (!marker.exists()) {
             /* Asked again, as an app asks at its next start: answered from what the Play Store said, every call and state in its order. */
             step("replayed", () -> {

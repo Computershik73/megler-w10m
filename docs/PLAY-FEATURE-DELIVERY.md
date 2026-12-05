@@ -492,10 +492,19 @@ What the phone has not shown yet, in the order it would show:
   before its first module, and each module comes with up to three config
   splits; one past the 32nd is left out at the app's next start, with a line
   in the log.
-- **A module installed by a session reaches the app at its next start**, not
-  while it runs, where Android adds it to the running app. The INSTALLED
-  state is passed on as the Play Store sends it; an app that uses the module
-  at once without SplitCompat would not find it.
+- **A module installed by a session reaches the app's class loader at its
+  next start**, not while it runs, where Android adds it to the running app.
+  So the INSTALLED state of such a session, while the app that runs lacks the
+  module, is given to it the way the Play Store gives a module on Android 7 to
+  9 with SplitCompat: DOWNLOADED, with `split_file_intents` naming the split
+  files just installed beside the APK (file: URIs), which Play Core copies,
+  verifies and loads into the running app (`PlaySplits.live`). A request asked
+  again in that run is answered from what the Play Store said, the module's
+  files being there (`PlaySplits.installed`), and not passed to the Play Store
+  anew. Before this TikTok Lite asked for `df_edit_filter` again and again,
+  the Play Store opening each time, until it was started anew (issue #76;
+  the test's run `playclient running`). An app that uses the module at once
+  without SplitCompat would still not find it.
 - **REQUIRES_USER_CONFIRMATION** (a large download on a metered network) ends
   the request, and its `user_confirmation_intent`, a PendingIntent of the
   Play Store's, is not passed on: the app can show nothing with it.

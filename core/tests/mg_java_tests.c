@@ -911,10 +911,11 @@ static bool g_xapk;
  * `playclient` and `playstore` (run_playclient): which of the two the run is of; for the client's, whether the phone has
  * no Play Store, whether the module the Play Store added is taken away before it starts (the script's `lost`), and how far
  * the earlier runs came -- 0 no Play Store, 1 one that does not answer, 2 the module added, 3 the second module's file
- * there to take, 4 the module added and lost.
+ * there to take, 4 the module added and lost, 5 the module added after the run began (the script's `running`: the run not
+ * given the split that is there).
  */
 #define PLAY_CLIENT "megler.test.playclient"
-static bool g_play_client, g_play_store, g_play_no_store, g_play_lost;
+static bool g_play_client, g_play_store, g_play_no_store, g_play_lost, g_play_running;
 static int g_play_phase;
 /*
  * `lvlclient` and `playstore licensing` (run_lvlclient): Google Play licensing (docs/PLAY-LICENSING.md) -- the client on a
@@ -4121,12 +4122,14 @@ static const char *play_client_before(const char *apk)
         CHECK(play_file("library/playclient.apk.splits/split_extra.apk") && mg_path_remove(split, NULL));
         free(split);
     }
-    if (play_file("library/playclient.apk.splits/split_extra.apk")) g_splits_dir = mg_sprintf("%s.splits", copy);
-    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
+    /* (`running`: the split there, the run started without it, as an app that ran when the Play Store added it) */
+    if (play_file("library/playclient.apk.splits/split_extra.apk") && !g_play_running) g_splits_dir = mg_sprintf("%s.splits", copy);
+    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : g_play_running ? 5 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
     say("the Play client's run %d: %s", g_play_phase,
         g_play_phase == 0 ? "a phone without the Play Store" : g_play_phase == 1 ? "a Play Store that does not take the request up"
         : g_play_phase == 2 ? "the module extra added by the Play Store" : g_play_phase == 3 ? "the module files there to take"
-        : "the module extra installed, and the app installed again without it");
+        : g_play_phase == 4 ? "the module extra installed, and the app installed again without it"
+        : "the module extra installed while the app ran");
     return copy;
 }
 
@@ -4135,15 +4138,17 @@ static int run_playclient(void)
     static const char *const steps0[] = { "bound", "licensing", "no-store" }, *const steps1[] = { "bound", "licensing", "unanswered" };
     static const char *const steps2[] = { "split-listed", "split-loaded", "bound", "licensing", "replayed", "session-states", "deferred", "cancel-unknown", "files-asked" };
     static const char *const steps3[] = { "split-listed", "split-loaded", "bound", "licensing", "files-given", "files-loaded" };
+    static const char *const steps5[] = { "bound", "licensing", "installed-as-files" };
     /* (Run 4, the module lost, is the client's first run again: it has no module and asks for it.) */
-    const char *const *steps = g_play_phase == 0 ? steps0 : g_play_phase == 1 || g_play_phase == 4 ? steps1 : g_play_phase == 2 ? steps2 : steps3;
+    const char *const *steps = g_play_phase == 0 ? steps0 : g_play_phase == 1 || g_play_phase == 4 ? steps1 : g_play_phase == 2 ? steps2
+                             : g_play_phase == 5 ? steps5 : steps3;
     const int count = g_play_phase == 0 ? (int)MG_COUNT(steps0) : g_play_phase == 1 || g_play_phase == 4 ? (int)MG_COUNT(steps1)
-                    : g_play_phase == 2 ? (int)MG_COUNT(steps2) : (int)MG_COUNT(steps3);
+                    : g_play_phase == 2 ? (int)MG_COUNT(steps2) : g_play_phase == 5 ? (int)MG_COUNT(steps5) : (int)MG_COUNT(steps3);
     static const char launch[] = "launch=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
     char text[160];
     int at = -1, i;
     expect_line("I/PlayClientTest: onCreate", &at, 120);
-    expect_line(g_play_phase < 2 || g_play_phase == 4 ? "I/PlayClientTest: splits null files-asked=false"
+    expect_line(g_play_phase < 2 || g_play_phase >= 4 ? "I/PlayClientTest: splits null files-asked=false"
                 : g_play_phase == 2 ? "I/PlayClientTest: splits [extra] files-asked=false" : "I/PlayClientTest: splits [extra] files-asked=true", &at, 60);
     for (i = 0; i < count; i++) {
         snprintf(text, sizeof(text), "I/PlayClientTest: %s ok", steps[i]);
@@ -4197,6 +4202,18 @@ static int run_playclient(void)
         CHECK(wait_line("I/MeglerPlaySplits: request 3 ([module files]): the Play Store is started for it", 0, 30) >= 0);
         CHECK(play_file(PLAY_FOLDER "/3.request"));
         play_asked(launch);
+        break;
+    case 5:
+        /* The module the Play Store installed into the app's package after this run of it began (issue #76: TikTok Lite asked
+           for df_edit_filter again and again, the Play Store shown each time): what the Play Store said of request 2 is so
+           still -- the split is beside the APK --, and its INSTALLED is given as SplitCompat's files, the split just
+           installed, which the app loads while it runs, as Android gives a running app what was installed into it. The Play
+           Store is not asked again. */
+        CHECK(find_line("I/MeglerPlaySplits: request 2 ([module extra]) asked again: answered from what the Play Store said of it", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: session 41 installed modules into the app after this run of it began: given as 1 split files to take", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: request 2: session 41 is in state 3, with 1 split files to take", 0) >= 0);
+        CHECK(find_line("asked anew", 0) < 0 && !play_file(PLAY_FOLDER "/3.request"));
+        play_asked("");
         break;
     default:
         /* The file the Play Store handed over, where this app reads it; nothing more is asked of the Play Store. */
@@ -7752,6 +7769,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_play_store = !strcmp(which, "playstore");
     g_play_no_store = g_play_client && g_script_count && !strcmp(g_script[0], "no-store");
     g_play_lost = g_play_client && g_script_count && !strcmp(g_script[0], "lost");
+    g_play_running = g_play_client && g_script_count && !strcmp(g_script[0], "running");
     /* Google Play licensing: the client (`no-store`: on a phone without the Play Store), and the Play Store's run on what it
        left (`licensing`). */
     g_lvl_client = !strcmp(which, "lvlclient");
