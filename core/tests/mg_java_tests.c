@@ -3678,10 +3678,16 @@ static void natives_windows(const int tap_at[2])
         snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
         CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
     }
-    /* A SurfaceTexture's window: the texture's size, RGBX_8888 asked for and given, posted to the texture and drawn by the TextureView. */
+    /*
+     * A SurfaceTexture's window: half the texture's size asked for (ANativeWindow_setBuffersGeometry) and given, RGBX_8888,
+     * posted to the texture -- which keeps the frame at that size, not the view's (Facebook's decoder's 536x670 pictures for a
+     * 1440x1800 view: a bitmap of 1440x1800 could not be had, 0.1.0.872) -- and drawn by the TextureView scaled to it.
+     */
     CHECK(find_line("java: ANativeWindow_fromSurface: a window of android/graphics/SurfaceTexture, ", 0) >= 0);
-    snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0", texture[2], texture[3], texture[2], texture[3],
-             texture[2]);
+    snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0", texture[2], texture[3], texture[2] / 2,
+             texture[3] / 2, texture[2] / 2);
+    CHECK(find_line(text, 0) >= 0);
+    snprintf(text, sizeof(text), "I/NativesWindow: texture-front %dx%d", texture[2] / 2, texture[3] / 2);
     CHECK(find_line(text, 0) >= 0);
     CHECK(quarters_shown(egl, first, 30));
     CHECK(quarters_shown(lock, painted, 30));

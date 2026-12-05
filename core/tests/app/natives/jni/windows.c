@@ -349,8 +349,9 @@ JNIEXPORT void JNICALL Java_megler_test_natives_Windows_stackStop(JNIEnv *env, j
 static int quarter_of(int x, int y, int width, int height) { return (y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1); }
 
 /*
- * A TextureView's surface (a Surface made on its SurfaceTexture) drawn in software: RGBX_8888 at the texture's size, in the
- * four quarters' colours, R, G, B and a byte the window ignores.
+ * A TextureView's surface (a Surface made on its SurfaceTexture) drawn in software: RGBX_8888 at half the texture's size each
+ * way, as a decoder asks for its pictures' size (Facebook's, 536x670 for a 1440x1800 view), in the four quarters' colours, R,
+ * G, B and a byte the window ignores. The view shows it scaled to itself.
  */
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *env, jclass cls, jobject surface)
 {
@@ -361,7 +362,7 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *e
     int geometry, rc, post = -99, x, y;
     (void)cls;
     if (!win) return (*env)->NewStringUTF(env, "no window");
-    geometry = ANativeWindow_setBuffersGeometry(win, 0, 0, WINDOW_FORMAT_RGBX_8888);
+    geometry = ANativeWindow_setBuffersGeometry(win, ANativeWindow_getWidth(win) / 2, ANativeWindow_getHeight(win) / 2, WINDOW_FORMAT_RGBX_8888);
     memset(&buffer, 0, sizeof(buffer));
     rc = ANativeWindow_lock(win, &buffer, NULL);
     if (rc == 0) {

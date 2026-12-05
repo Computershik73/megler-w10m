@@ -65,6 +65,13 @@ final class WindowTest {
             public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
                 textureSurface = new Surface(t);
                 Log.i(T, "texture-lock " + w + "x" + h + " " + Windows.textureLock(textureSurface));
+                /* The frame the texture keeps is the size the producer asked for, not the view's. */
+                try {
+                    android.graphics.Bitmap f = (android.graphics.Bitmap) t.getClass().getMethod("meglerFront").invoke(t);
+                    Log.i(T, "texture-front " + (f == null ? "none" : f.getWidth() + "x" + f.getHeight()));
+                } catch (ReflectiveOperationException e) {
+                    Log.i(T, "texture-front " + e);
+                }
             }
             public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
             public boolean onSurfaceTextureDestroyed(SurfaceTexture t) { return true; }
