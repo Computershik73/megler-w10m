@@ -99,6 +99,10 @@ struct mg_lib {
     mg_addr tls_filesz, tls_memsz, tls_align;
     u32 tls_module;
     const u8 *tls_image;
+    /* Its block has no place in the static one (ld/mg_tls.c, "dynamic"): each thread's is made at its first __tls_get_addr,
+       and tls_dynamic_id tells this library's from one an unloaded library of the same module number left there. */
+    bool tls_dynamic;
+    u32 tls_dynamic_id;
 
     /* Code the patcher adds, within a branch's reach of the text: [0] below the image, [1] above it. */
     u8 *island[2];

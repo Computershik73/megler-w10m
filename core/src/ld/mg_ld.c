@@ -207,6 +207,37 @@ const char *mg_ld_abi(void)
     return NULL;
 }
 
+/* Whether two host paths name one file as Windows compares them: case and either slash alike. */
+static bool same_host_path(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    for (; *a && *b; a++, b++) {
+        char x = *a == '\\' ? '/' : *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a;
+        char y = *b == '\\' ? '/' : *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return !*a && !*b;
+}
+
+/*
+ * Whether a service scope is a process of the app's own (megler.Processes: its base APK the scope's), not another package's
+ * service: its native libraries are then the app's, in every APK of it and in its libraries' folder, as all of an app's
+ * processes share them on Android. Firefox's crash helper process loads libcrashhelper.so, which needs libmozglue.so,
+ * in the split config.armeabi_v7a: looked for in the base APK alone, it was not found, and the helper wrote to address 0
+ * (0.1.0.850).
+ */
+static bool scope_is_apps_own(int scope)
+{
+    const mg_zip *s, *app;
+    if (scope <= 0 || scope >= MG_LD_MAX_SCOPES || !g_service_apk_ready[scope] || g_napks <= 0) return false;
+    s = &g_service_apks[scope];
+    app = &g_apks[0];
+    /* (By its path; or, a path that names it otherwise, by its size and its entries' count and first one's CRC.) */
+    return same_host_path(s->path, app->path) ||
+           (s->size == app->size && s->count == app->count && s->count && s->entries[0].crc == app->entries[0].crc &&
+            !strcmp(s->entries[0].name, app->entries[0].name));
+}
+
 static const mg_zip_entry *apk_lib(const char *name, const mg_zip **in)
 {
     const char *abi = mg_ld_abi();
@@ -221,7 +252,8 @@ static const mg_zip_entry *apk_lib(const char *name, const mg_zip **in)
             snprintf(path, sizeof(path), "lib/%s/%s", g_abis[a], name);
             e = mg_zip_find(*in, path);
         }
-        return e;
+        if (e || !scope_is_apps_own(g_service_scope)) return e;
+        /* (An app's own process: its splits too, below.) */
     }
     if (!abi) return NULL;
     snprintf(path, sizeof(path), "lib/%s/%s", abi, name);
@@ -242,7 +274,7 @@ bool mg_ld_has_lib(const char *name)
     bool found = false;
     load_lock();
     if (apk_lib(name, &z)) { load_unlock(); return true; }
-    if (g_service_scope) { load_unlock(); return false; }
+    if (g_service_scope && !scope_is_apps_own(g_service_scope)) { load_unlock(); return false; }
     for (i = 0; i < g_ndirs; i++) {
         char *p = mg_sprintf("%s/%s", g_dirs[i], name);
         mg_stat st;
@@ -294,7 +326,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
     const mg_zip *z = NULL;
     const mg_zip_entry *e = runtime ? NULL : apk_lib(name, &z);
     char **dirs = runtime ? g_runtime_dirs : g_dirs;
-    int ndirs = runtime ? g_nruntime_dirs : g_service_scope ? 0 : g_ndirs, i;
+    int ndirs = runtime ? g_nruntime_dirs : g_service_scope && !scope_is_apps_own(g_service_scope) ? 0 : g_ndirs, i;
     u64 at;
     size_t size = 0;
     memset(src, 0, sizeof(*src));
@@ -764,11 +796,18 @@ static void apply_reloc(reloc_ctx *c, mg_addr r_offset, mg_addr r_info, mg_addr 
             c->failed = true;
             return;
         }
+        if (owner->tls_dynamic) {
+            /* (Its block is in no place a thread pointer offset reaches: ld/mg_tls.c, "dynamic".) */
+            mg_err("ld: %s: an initial-exec access to %s's thread-local data, which had no place left in the static blocks", lib->name,
+                   owner->name);
+            c->failed = true;
+            return;
+        }
         wr_word(place, owner->tls_offset + s + addend);
 #if MG_ARCH_ARM64 && MG_GUEST_CODE
     } else if (type == MG_R_TLSDESC) {
         mg_lib *owner = index ? def : lib;
-        if (!owner || !owner->has_tls || r_offset > lib->vmax - 2 * sizeof(mg_addr)) {
+        if (!owner || !owner->has_tls || owner->tls_dynamic || r_offset > lib->vmax - 2 * sizeof(mg_addr)) {
             mg_err("ld: %s: a TLS descriptor against a library with no thread-local data, or outside the image", lib->name);
             c->failed = true;
             return;

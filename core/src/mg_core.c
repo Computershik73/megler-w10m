@@ -548,6 +548,14 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+#if MG_ARCH_ARM32
+    /*
+     * An undefined instruction in the app's code, under its SIGILL handler of the plain kind: a probe of what the processor
+     * has (OpenSSL's), whose handler longjmps back (mg_signal_illegal).
+     */
+    if (f->kind == MG_FAULT_ILLEGAL && f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_signal_illegal(f))
+        return true;
+#endif
     /* Not one of ours to repair. Say where it was, in the guest's terms, before the process goes. */
     sym = pc ? mg_ld_symbol_at((const void *)pc, &lib, &sym_addr, &base) : NULL;
     /* (A pc of zero is a fault like any other: a call through a null pointer, and lr says whose.) */

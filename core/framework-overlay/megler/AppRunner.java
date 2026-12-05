@@ -203,6 +203,10 @@ public final class AppRunner {
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
         Manifest.read();
+        // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
+        // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
+        // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
+        dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
@@ -992,6 +996,11 @@ public final class AppRunner {
                 // activity was never made, and the one that asked for a result hears RESULT_CANCELED; the app goes on.
                 android.util.Log.e("Megler", "starting " + c.name + " failed: " + e.getMessage());
                 if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            } catch (Processes.Exited e) {
+                // The activity's process called exit in its onCreate (megler.Processes.exiting), as ProcessPhoenix's activity of
+                // ":phoenix" does once it has started the app again: that process ends, and the main loop goes on (Looper). Wrapped
+                // in a RuntimeException, as it was, the Looper did not know it, and Aurora Store's main thread ended on it.
+                throw e;
             } catch (Throwable t) {
                 android.util.Log.e("Megler", "starting " + c.name + " failed", t);
                 if (t instanceof RuntimeException) throw (RuntimeException) t;

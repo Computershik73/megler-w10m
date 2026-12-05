@@ -8617,6 +8617,10 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* (An app's trap delivered to its handler: a udf's SIGILL on 32-bit ARM, sti's SIGSEGV and ud2's SIGILL on the x86s.) */
     CHECK_INT(FN(lib, int (*)(void), "t_trap_hook")(), 0);
 #endif
+#if MG_ARCH_ARM32
+    /* (A plain SIGILL handler's probe, OpenSSL's: the undefined instruction's signal given to it, twice at one place.) */
+    CHECK_INT(FN(lib, int (*)(void), "t_sigill_probe")(), 2);
+#endif
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     CHECK_INT(FN(lib, int (*)(void), "t_self_writing_page")(), 0);
 #endif
@@ -9731,6 +9735,52 @@ static void test_tls_places_again(void)
     say("  a library of 1816 bytes of thread-local data loaded and unloaded %u times: a place each time", placed);
     CHECK_INT((int)placed, (int)MG_COUNT(libs));
     mg_tls_forget(&keep);
+}
+
+/*
+ * A library whose thread-local data has no place left in the static room (ld/mg_tls.c, "dynamic"): Facebook's
+ * libpapayamerged.so, 5.5 KB after its merged libraries had taken most of the 16 KB, was given none and read its variables
+ * at address 0 (0.1.0.850). Now it has a module number and a block of its own in each thread, made at the thread's first
+ * __tls_get_addr from its initial data, the same block each time; a library loaded later with the same module number gets
+ * a block of its own, not the one the unloaded library left.
+ */
+static void test_tls_dynamic(void)
+{
+    mg_lib late, later;
+    u8 image[16], image2[16];
+    u8 *tp = (u8 *)mg_tls_thread_pointer(), *at, *at2;
+    u32 i;
+    memset(&late, 0, sizeof(late));
+    memset(&later, 0, sizeof(later));
+    for (i = 0; i < sizeof(image); i++) {
+        image[i] = (u8)(0xA0 + i);
+        image2[i] = (u8)(0x50 + i);
+    }
+    late.has_tls = true;
+    late.name = (char *)"libpapayamerged.so";
+    late.tls_memsz = MG_TLS_STATIC_MAX + 5533;           /* (past the room whatever the loaded libraries hold) */
+    late.tls_filesz = sizeof(image);
+    late.tls_align = 8;
+    late.tls_image = image;
+    CHECK(mg_tls_register(&late) && late.tls_dynamic && late.tls_module);
+    mg_tls_ready(&late);
+    at = (u8 *)mg_tls_get_addr(late.tls_module, 0);
+    CHECK(at != NULL && (at < tp || at >= tp + MG_TLS_STATIC_MAX + 256) && ((mg_addr)at & 7) == 0);
+    CHECK(at && !memcmp(at, image, sizeof(image)) && at[sizeof(image)] == 0 && at[MG_TLS_STATIC_MAX + 5532] == 0);
+    if (at) at[100] = 42;
+    CHECK((u8 *)mg_tls_get_addr(late.tls_module, 100) == at + 100 && at && at[100] == 42);
+    mg_tls_forget(&late);
+    later = late;
+    later.tls_image = image2;
+    later.tls_ready = false;
+    later.tls_dynamic = false;
+    later.tls_module = 0;
+    CHECK(mg_tls_register(&later) && later.tls_dynamic && later.tls_module == late.tls_module && later.tls_dynamic_id != late.tls_dynamic_id);
+    mg_tls_ready(&later);
+    at2 = (u8 *)mg_tls_get_addr(later.tls_module, 0);
+    CHECK(at2 != NULL && !memcmp(at2, image2, sizeof(image2)) && at2[100] == 0);
+    mg_tls_forget(&later);
+    say("  a library of thread-local data past the static room: a block of its own in the thread");
 }
 
 static void test_process_copies(const char *libdir, const char *scratch, mg_lib *app_dep)
@@ -11030,6 +11080,7 @@ static void test_guest(const char *libdir, const char *scratch)
         test_packed_by_init(libdir, scratch);
 #endif
         test_tls_places_again();
+        test_tls_dynamic();
     }
 
     CHECK(mg_ld_find_lib("libt_basic.so") == basic && mg_ld_lib_of(SYM(basic, "t_add")) == basic);
