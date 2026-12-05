@@ -41,8 +41,8 @@ uint64_t nominalRamMb(uint64_t ramBytes);
 /// phone's --, "A64" for one on its ARM64 build; "pc" for desktop Windows and "xbox" for a console, which the table has
 /// no column for.
 std::string tierFor(const Facts& f);
-/// What a class is, for the form: "1 GB, Snapdragon 200-400 (Lumia 550, 640, 650...)".
-std::string tierDescription(const std::string& tier, bool russian);
+/// What a class is, for the form, in Megler's language (shell/Text.h): "1 GB, Snapdragon 200-400 (Lumia 550, 640, 650...)".
+std::string tierDescription(const std::string& tier);
 
 /// What a report (report.json, protocol v1 section 4) is made of.
 struct ReportInput {

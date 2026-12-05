@@ -1,6 +1,6 @@
 // The compatibility reports' Megler side, tested on a PC (docs/REPORTS.md): tools/build-tests.sh win and tools/report-test.sh
 // build this program (mg_report_tests.exe) from the very files the phone's package is built from -- shell/ReportJson.cpp,
-// ReportCrypto.cpp, ReportScrub.cpp, ReportFacts.cpp, ReportPackage.cpp, ReportQueue.cpp, ReportKey.cpp, ReportText.cpp,
+// ReportCrypto.cpp, ReportScrub.cpp, ReportFacts.cpp, ReportPackage.cpp, ReportQueue.cpp, ReportKey.cpp, Text.cpp,
 // ReportConfig.cpp, with Files.cpp, ShellLog.cpp, Settings.cpp, Strings.cpp, ZipWriter.cpp and the core's zlib -- and run it:
 //
 //   - JSON: what it reads and writes, the canonical form report.json is signed in (Python's json.dumps with sort_keys,
@@ -10,7 +10,9 @@
 //     -- on the cases and on real logs given with --log -- and the echo of a value found once wherever else it stands;
 //   - CNG: SHA-256, base64, AES-256-GCM against NIST's vectors and a tag that does not match, RSA-OAEP-SHA256 and PKCS #1
 //     signatures, the keys' DER read and written;
-//   - the device class from the model and the memory, the Snapdragon from the Adreno, the words of both languages;
+//   - the device class from the model and the memory, the Snapdragon from the Adreno;
+//   - Megler's texts (shell/Text.cpp, app/Megler/strings): every language with every key, no other, English's
+//     placeholders, its plural forms; the language Windows' list and Settings choose;
 //   - a report sealed under the inbox's TEST key and opened again with its private half, its parts read back, the trimming
 //     of logs too large, all logs refused when they cannot fit; the files tools/report-check.py checks with Python's
 //     cryptography (--out); the fixture's own sample report read and opened;
@@ -38,7 +40,10 @@
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
+#include <algorithm>
 #include <chrono>
+#include <map>
+#include <set>
 #include <cstdio>
 #include <regex>
 
@@ -309,23 +314,128 @@ void testFacts() {
     check(socFromGpu("Qualcomm Adreno 330") == "Snapdragon 800/801" && socFromGpu("Qualcomm Adreno (TM) 530") == "Snapdragon 820/821" &&
               socFromGpu("Qualcomm(R) Adreno(TM) 418 GPU") == "Snapdragon 808" && socFromGpu("NVIDIA GeForce RTX 4070").empty(),
           "the Snapdragon from the Adreno, none for another adapter");
-    unsigned both = 0, all = 0;
-    std::string missing;
-    for (const auto& [key, ok] : reportText::keys()) {
-        all++;
-        if (ok) both++;
-        else missing += " " + key;
+}
+
+// MARK: Texts
+
+/// Megler's texts (shell/Text.h, app/Megler/strings/*.json; docs/I18N.md): every language has every key English has and
+/// no other, each text the placeholders of English's, each plural the forms its language needs; the language chosen from
+/// Windows' list and Settings' choice; a text and a plural in each language, the report screens' keys as they were.
+void testText() {
+    using namespace megler::app::i18n;
+    const std::vector<std::string>& tags = languages();
+    check(!tags.empty() && tags[0] == "en" && std::find(tags.begin(), tags.end(), "ru") != tags.end(),
+          "Megler's languages begin with English, and Russian is among them: " + [&] {
+              std::string all;
+              for (const std::string& t : tags) all += " " + t;
+              return all;
+          }());
+    // A key as the files have it, a plural's "key#category" as "key".
+    auto base = [](const std::string& key) { return key.substr(0, key.find('#')); };
+    const auto english = entries("en");
+    std::map<std::string, std::vector<std::string>> englishPlaceholders; // key -> its placeholders (a plural's: its "other"'s)
+    std::map<std::string, bool> englishPlural;
+    for (const auto& [key, value] : english) {
+        const bool isPlural = key.find('#') != std::string::npos;
+        englishPlural[base(key)] = isPlural;
+        if (!isPlural || key.substr(key.find('#') + 1) == "other") englishPlaceholders[base(key)] = placeholders(value);
     }
-    check(both == all && all > 40, format("every one of the %u texts in English and Russian", all) + missing);
-    reportText::setLanguage("ru");
+    for (const std::string& tag : tags) {
+        const std::vector<std::string> categories = pluralCategories(tag);
+        std::string missing, stray, placeholdersOff, formsOff;
+        std::map<std::string, std::vector<std::string>> forms; // a plural key -> the categories it has
+        std::set<std::string> keys;
+        for (const auto& [key, value] : entries(tag)) {
+            const std::string b = base(key);
+            keys.insert(b);
+            if (!englishPlaceholders.count(b)) {
+                stray += " " + key;
+                continue;
+            }
+            const bool isPlural = key.find('#') != std::string::npos;
+            if (isPlural != englishPlural[b]) formsOff += " " + b;
+            if (isPlural) forms[b].push_back(key.substr(key.find('#') + 1));
+            // A plural's form may leave the count out where its category is one number alone (English's "one": "Add the
+            // App"); every other form says it.
+            std::vector<std::string> have = placeholders(value), want = englishPlaceholders[b];
+            if (isPlural && key.substr(key.find('#') + 1) == "one" && std::string(pluralCategory(tag, 0)) != "one" &&
+                std::string(pluralCategory(tag, 21)) != "one") {
+                have.erase(std::remove(have.begin(), have.end(), "n"), have.end());
+                want.erase(std::remove(want.begin(), want.end(), "n"), want.end());
+            }
+            if (have != want) placeholdersOff += " " + key;
+        }
+        for (const auto& [b, unused] : englishPlaceholders)
+            if (!keys.count(b)) missing += " " + b;
+        for (auto& [b, have] : forms) {
+            std::sort(have.begin(), have.end());
+            std::vector<std::string> need = categories;
+            std::sort(need.begin(), need.end());
+            if (have != need) formsOff += " " + b;
+        }
+        check(!categories.empty(), tag + ": Megler knows its plural rules");
+        check(missing.empty(), tag + ": every key English has" + missing);
+        check(stray.empty(), tag + ": no key English has not" + stray);
+        check(placeholdersOff.empty(), tag + ": the placeholders of English in every text" + placeholdersOff);
+        check(formsOff.empty(), tag + ": each plural in the forms the language has, and only the plurals English has" + formsOff);
+        check(nativeName(tag) != tag && !nativeName(tag).empty(), tag + ": its own name, " + nativeName(tag));
+    }
+
+    // The language chosen.
+    check(match("ru-RU") == "ru" && match("RU") == "ru" && match("en-GB") == "en" && match("it-IT").empty() && match("").empty(),
+          "a tag of Windows' to Megler's language: ru-RU ru, en-GB en, it-IT none");
+    check(pick("", {"ru-RU", "en-US"}) == "ru" && pick("", {"it-IT", "ru-RU"}) == "ru" && pick("", {"it-IT"}) == "en" &&
+              pick("", {}) == "en" && pick("system", {"ru-RU"}) == "ru",
+          "Windows' first language Megler has, else English");
+    check(pick("en", {"ru-RU"}) == "en" && pick("ru", {"en-US"}) == "ru" && pick("xx", {"ru-RU"}) == "ru",
+          "Settings' choice over Windows', where Megler has it");
+    if (match("pt-BR") == "pt-BR")
+        check(match("pt") == "pt-BR" && match("pt-PT") == "pt-BR" && pick("", {"pt-BR"}) == "pt-BR", "pt-BR for pt-BR, pt and pt-PT");
+    if (match("zh-CN") == "zh-CN")
+        check(match("zh-Hans-CN") == "zh-CN" && match("zh-Hans") == "zh-CN" && match("zh-SG") == "zh-CN" && match("zh-TW").empty() &&
+                  match("zh-Hant-HK").empty() && pick("", {"zh-Hant-TW", "en-US"}) == "en",
+              "zh-CN for zh-Hans-CN, zh-Hans and zh-SG; none for Traditional");
+
+    // Plural rules.
+    check(std::string(pluralCategory("en", 1)) == "one" && std::string(pluralCategory("en", 0)) == "other" &&
+              std::string(pluralCategory("en", 21)) == "other",
+          "English: one for 1 alone");
+    const long long ruCounts[] = {1, 2, 5, 11, 12, 14, 21, 22, 25, 101, 111, 0};
+    const char* ruWant[] = {"one", "few", "many", "many", "many", "many", "one", "few", "many", "one", "many", "many"};
+    bool ruOk = true;
+    for (int i = 0; i < 12; i++) ruOk = ruOk && std::string(pluralCategory("ru", ruCounts[i])) == ruWant[i];
+    check(ruOk, "Russian: one for 1, 21, 101; few for 2, 22; many for 0, 5, 11-14, 25, 111");
+    check(std::string(pluralCategory("fr", 0)) == "one" && std::string(pluralCategory("pt-BR", 1)) == "one" &&
+              std::string(pluralCategory("pt-BR", 2)) == "other" && std::string(pluralCategory("zh-CN", 1)) == "other",
+          "French and Portuguese: one for 0 and 1; Chinese: other alone");
+
+    // Texts in a language.
+    setLanguage("ru");
     const std::string ru = reportText::t("log.noApp", {{"app", "Telegram"}});
-    reportText::setLanguage("en");
+    setLanguage("en");
     const std::string en = reportText::t("log.noApp", {{"app", "Telegram"}});
     check(ru.find("Telegram") != std::string::npos && ru.find("\xD0\x96\xD1\x83\xD1\x80\xD0\xBD\xD0\xB0\xD0\xBB") != std::string::npos &&
               en.rfind("No log of Telegram", 0) == 0,
-          "a text in each language, its name put in: " + en);
-    check(reportText::t("no.such.key") == "no.such.key", "a key the table lacks shows as itself");
-    reportText::setLanguage("");
+          "a report text in each language, its name put in: " + en);
+    check(t("no.such.key") == "no.such.key", "a key no language has shows as itself");
+    // In each language a text of its own and a plural's form with its count; English for a page's title in the log.
+    std::string each;
+    for (const std::string& tag : tags) {
+        setLanguage(tag);
+        const std::string tab = t("tab.library"), five = plural("settings.saver.minutes", 5), one = plural("settings.saver.minutes", 1);
+        setLanguage("en");
+        const std::string english = t("tab.library");
+        setLanguage(tag);
+        if (tab.empty() || (tag != "en" && tab == english) || five.find('5') == std::string::npos || one.empty() ||
+            five.find("settings.") != std::string::npos)
+            each += " " + tag;
+        InEnglish inEnglish;
+        if (t("tab.library") != english) each += " " + tag + "(InEnglish)";
+    }
+    check(each.empty(), "every language says its own Library and its 5 minutes, and InEnglish says English" + each);
+    setLanguage("ru");
+    check(t("language.name") == "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9", "the language's own name: " + t("language.name"));
+    setLanguage("");
 }
 
 // MARK: Sealing
@@ -1038,6 +1148,7 @@ int wmain(int argc, wchar_t** argv) {
     testScrub(data, logs, out);
     testCrypto();
     testFacts();
+    testText();
     testSeal(root, fixtures, out);
     for (const char* which : {"report-app", "report-all"}) {
         if (files::exists(fixtures + L"\\" + widen(which) + L"\\header.json")) testSample(fixtures, which);

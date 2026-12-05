@@ -12,6 +12,7 @@
 #include "shell/Relaunch.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 
@@ -190,12 +191,11 @@ bool uninstallAppThunk(void*, const char* package) {
 // is a button of its own. 2: always (the core keeps the key), 1: this once, 0: no -- and no answer, or Back, is no.
 int adbKeyThunk(void*, const char* fingerprint, const char* comment) {
     const std::string fp = fingerprint ? fingerprint : "", who = comment && *comment ? comment : "";
-    std::string message = "The computer's RSA key fingerprint is:\n" + fp;
-    if (!who.empty()) message += "\n\nIt calls itself " + who + ".";
-    message += "\n\nAllowed, it can read and write the apps' files and see their logs. Developer options' "
-               "\"Revoke USB debugging authorizations\" forgets the computers allowed always.";
+    std::string message = i18n::t("adb.fingerprint", {{"fingerprint", fp}});
+    if (!who.empty()) message += "\n\n" + i18n::t("adb.name", {{"name", who}});
+    message += "\n\n" + i18n::t("adb.allowed");
     shellLog::write("system: a computer asks to debug over adb: " + (who.empty() ? std::string("(no name)") : who) + ", key " + fp);
-    const int button = askUser("Allow USB debugging?", message, {"Don't allow", "Allow once", "Always allow"});
+    const int button = askUser(i18n::t("adb.title"), message, {i18n::t("adb.deny"), i18n::t("adb.once"), i18n::t("adb.always")});
     shellLog::write(std::string("system: adb's question answered ") +
                     (button == 2 ? "Always allow" : button == 1 ? "Allow once" : button == 0 ? "Don't allow" : "by nobody (put away)"));
     return button == 2 ? 2 : button == 1 ? 1 : 0;

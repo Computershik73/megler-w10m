@@ -19,6 +19,7 @@
 #include "shell/ReportText.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
 #include "ui/ReportScreen.h"
@@ -31,6 +32,8 @@
 
 namespace megler::app::ui {
 
+using i18n::plural;
+using i18n::t;
 using namespace winrt;
 using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
@@ -52,13 +55,12 @@ UIElement libraryRow(const ApkLibrary& library) {
     add(column, monospace(library.name, font::bodyMedium, p.onSurface));
     std::string facts = formattedByteCount(library.size);
     if (library.thumbFunctions || library.armFunctions)
-        facts += format(" · %d Thumb, %d ARM functions", library.thumbFunctions, library.armFunctions);
+        facts += " · " + t("app.library.functions", {{"thumb", std::to_string(library.thumbFunctions)}, {"arm", std::to_string(library.armFunctions)}});
     add(column, text(facts, font::caption, weightNormal(), p.secondaryLabel));
     if (library.missingImports > 0)
-        add(column, text(format("%d imports the layer doesn't have yet", library.missingImports), font::caption, weightMedium(),
-                         p.orange));
+        add(column, text(plural("app.library.missing", library.missingImports), font::caption, weightMedium(), p.orange));
     if (!library.needs.empty())
-        add(column, text("needs " + joined(library.needs, ", "), font::caption, weightNormal(), p.tertiaryLabel));
+        add(column, text(t("app.library.needs", {{"libraries", joined(library.needs, ", ")}}), font::caption, weightNormal(), p.tertiaryLabel));
     return column;
 }
 
@@ -121,32 +123,36 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
     // (dialogWhenFree waits for it to go). Hide leaves the work going on.
     auto state = std::make_shared<DataZipProgress>();
     AppShell::DialogSpec spec;
-    spec.title = "Installing Data";
-    spec.message = name + " is being written into " + (toSdcard ? "/sdcard/" + subdir : title + "'s storage") + ".";
-    spec.buttons = {"Hide"};
+    spec.title = t("app.data.installing");
+    spec.message = toSdcard ? t("app.data.writingSdcard", {{"name", name}, {"folder", "/sdcard/" + subdir}})
+                            : t("app.data.writing", {{"name", name}, {"app", title}});
+    spec.buttons = {t("common.hide")};
     spec.live = [state](AppShell::DialogSpec::Live& live) {
         if (state->finished) return false;
         const uint64_t done = state->done, total = state->total;
         if (!total) {
-            live.text = "Reading the ZIP file…";
+            live.text = t("app.data.reading");
             live.fraction = -1;
         } else {
             live.fraction = double(done) / double(total);
-            live.text = format("%d%% · %s of %s", int(live.fraction * 100), formattedByteCount(done).c_str(),
-                               formattedByteCount(total).c_str());
+            live.text = format("%d%% · ", int(live.fraction * 100)) +
+                        t("common.sizeOf", {{"done", formattedByteCount(done)}, {"total", formattedByteCount(total)}});
         }
         return true;
     };
     shell->dialog(std::move(spec), [](int, std::string) {});
     co_await winrt::resume_background();
+    // (Megler's own words of the outcome are made by say(), in the language for the dialog and in English for the log.)
     std::string error, done;
+    std::function<std::string()> say;
+    bool ok = false;
     try {
         // (A name of its own for each: the core finds a picked file by that name, and another install started meanwhile
         // from the page, which Hide lets the user go back to, would have taken this one's and then let go of it.)
         static std::atomic<int> installs{0};
         PickedFile picked(file, platform::localStateDirectory() + L"\\data-zip-" + std::to_wstring(++installs) + L".picked");
         if (!picked.ok()) {
-            error = "Windows didn't let Megler read the file where it is.";
+            say = [] { return t("app.data.notReadable"); };
         } else {
             std::string answer;
             char* json = toSdcard ? megler_sdcard_zip_install(narrow(picked.path()).c_str(), narrow(root).c_str(), package.c_str(),
@@ -158,29 +164,34 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
                 megler_free(json);
             }
             winrt::Windows::Data::Json::JsonObject o{nullptr};
-            if (!winrt::Windows::Data::Json::JsonObject::TryParse(hs(answer), o) || !o || !o.HasKey(L"ok"))
-                error = "The ZIP file could not be read.";
-            else if (!o.GetNamedBoolean(L"ok", false))
-                error = narrow(o.GetNamedString(L"error", L"The ZIP file could not be read."));
-            else if (toSdcard)
-                done = format("%d files (%s) are in /sdcard/%s now. Remove from SD Card on this page takes them away again.",
-                              int(o.GetNamedNumber(L"files", 0)), formattedByteCount(uint64_t(o.GetNamedNumber(L"bytes", 0))).c_str(),
-                              subdir.c_str());
-            else
-                done = format("%d files (%s), %d of them expansion files, are in %s's storage now.", int(o.GetNamedNumber(L"files", 0)),
-                              formattedByteCount(uint64_t(o.GetNamedNumber(L"bytes", 0))).c_str(), int(o.GetNamedNumber(L"obbs", 0)),
-                              title.c_str());
+            if (!winrt::Windows::Data::Json::JsonObject::TryParse(hs(answer), o) || !o || !o.HasKey(L"ok")) {
+                say = [] { return t("app.data.zipUnreadable"); };
+            } else if (!o.GetNamedBoolean(L"ok", false)) {
+                // (The core's reason, as the core says it.)
+                error = narrow(o.GetNamedString(L"error", L""));
+                if (error.empty()) say = [] { return t("app.data.zipUnreadable"); };
+            } else {
+                ok = true;
+                const long long files = (long long)o.GetNamedNumber(L"files", 0), obbs = (long long)o.GetNamedNumber(L"obbs", 0);
+                const std::string bytes = formattedByteCount(uint64_t(o.GetNamedNumber(L"bytes", 0)));
+                if (toSdcard)
+                    say = [files, bytes, subdir] { return plural("app.data.doneSdcard", files, {{"size", bytes}, {"folder", "/sdcard/" + subdir}}); };
+                else
+                    say = [files, obbs, bytes, title] { return plural("app.data.done", files, {{"size", bytes}, {"obbs", std::to_string(obbs)}, {"app", title}}); };
+            }
         }
     } catch (const hresult_error& e) {
         error = narrow(e.message());
     }
-    shellLog::write("app page: data zip " + name + ": " + (error.empty() ? done : "failed: " + error));
+    if (say) (ok ? done : error) = say();
+    const std::string logged = say ? i18n::english(say) : error;
+    shellLog::write("app page: data zip " + name + ": " + (ok ? logged : "failed: " + logged));
     state->finished = true;
     shell->runOnUiThread([shell, error, done] {
         AppShell::DialogSpec answer;
-        answer.title = error.empty() ? "Data Installed" : "Couldn't Install the Data";
+        answer.title = error.empty() ? t("app.data.installed") : t("app.data.failed");
         answer.message = error.empty() ? done : error;
-        answer.buttons = {"OK"};
+        answer.buttons = {t("common.ok")};
         shell->dialogWhenFree(std::move(answer), [](int, std::string) {});
     });
 }
@@ -199,19 +210,18 @@ void removeSdcardFolders(AppShell* shell, std::string package, std::string title
             winrt::Windows::Data::Json::JsonObject o{nullptr};
             if (!winrt::Windows::Data::Json::JsonObject::TryParse(hs(answer), o) || !o || !o.HasKey(L"folders") ||
                 o.GetNamedArray(L"folders").Size() == 0) {
-                shell->alert("Nothing on the SD Card", "Install ZIP to SD Card has put nothing there for " + title + ".");
+                shell->alert(t("app.sdcard.nothing.title"), t("app.sdcard.nothing", {{"app", title}}));
                 return;
             }
             std::string list;
             for (auto const& v : o.GetNamedArray(L"folders")) {
                 const auto f = v.GetObject();
-                list += format("\n/sdcard/%s: %d files, %s", narrow(f.GetNamedString(L"path", L"")).c_str(), int(f.GetNamedNumber(L"files", 0)),
-                               formattedByteCount(uint64_t(f.GetNamedNumber(L"bytes", 0))).c_str());
+                list += "\n/sdcard/" + narrow(f.GetNamedString(L"path", L"")) + ": " +
+                        plural("app.sdcard.files", (long long)f.GetNamedNumber(L"files", 0),
+                               {{"size", formattedByteCount(uint64_t(f.GetNamedNumber(L"bytes", 0)))}});
             }
-            shell->confirm("Remove " + title + "'s files from the SD card?",
-                           "What Install ZIP to SD Card put there for it is deleted, for every app:" + list +
-                               "\n\nIf " + title + " is open now, close it first.",
-                           "Remove", true, [shell, root, package, title] {
+            shell->confirm(t("app.sdcard.remove.title", {{"app", title}}), t("app.sdcard.remove", {{"list", list}, {"app", title}}),
+                           t("common.remove"), true, [shell, root, package, title] {
                                shell->runInBackground([shell, root, package, title] {
                                    std::string done;
                                    if (char* json = megler_sdcard_installed(root.c_str(), package.c_str(), true)) {
@@ -225,9 +235,9 @@ void removeSdcardFolders(AppShell* shell, std::string package, std::string title
                                    shellLog::write(format("app page: %s's files on the SD card removed: %d files, %d not", package.c_str(), files, failed));
                                    shell->runOnUiThread([shell, files, failed, bytes] {
                                        if (!failed)
-                                           shell->alert("Removed", format("%d files (%s) are gone from the SD card.", files, formattedByteCount(bytes).c_str()));
+                                           shell->alert(t("app.sdcard.removed.title"), plural("app.sdcard.removed", files, {{"size", formattedByteCount(bytes)}}));
                                        else
-                                           shell->alert("Partly Removed", format("%d files or folders could not be removed; the rest are gone.", failed));
+                                           shell->alert(t("app.sdcard.partly.title"), plural("app.sdcard.partly", failed));
                                    });
                                });
                            });
@@ -241,7 +251,7 @@ public:
 
     std::string title() override {
         const auto entry = Library::instance().find(id_);
-        return entry ? entry->title() : "App";
+        return entry ? entry->title() : t("app.title");
     }
 
     UIElement view() override {
@@ -268,7 +278,7 @@ private:
         const auto& p = palette();
         const auto found = Library::instance().find(id_);
         if (!found) {
-            auto gone = contentUnavailable(glyphs::box, "Removed", "This app is no longer in the library.");
+            auto gone = contentUnavailable(glyphs::box, t("app.gone.title"), t("app.gone"));
             gone.Margin(ThicknessHelper::FromLengths(16, 64, 16, 0));
             host_.Content(gone);
             return;
@@ -310,40 +320,39 @@ private:
             std::vector<UIElement> facts;
             std::string version = r.versionName.empty() ? std::string("—") : r.versionName;
             if (r.versionCode) version += format(" (%lld)", (long long)r.versionCode);
-            facts.push_back(labeledContent("Version", version));
-            facts.push_back(labeledContent("ABI", r.abi.empty() ? std::string("none usable") : r.abi));
+            facts.push_back(labeledContent(t("app.about.version"), version));
+            facts.push_back(labeledContent(t("app.about.abi"), r.abi.empty() ? t("app.about.noAbi") : r.abi));
             if (r.abis.size() > 1 || (r.abis.size() == 1 && r.abis[0] != r.abi))
-                facts.push_back(labeledContent("In the APK", joined(r.abis, ", ")));
-            facts.push_back(labeledContent("Engine", r.engineName() + (r.supported ? "" : " (no driver yet)")));
+                facts.push_back(labeledContent(t("app.about.inApk"), joined(r.abis, ", ")));
+            facts.push_back(labeledContent(t("app.about.engine"), r.supported ? r.engineName() : t("app.about.noDriver", {{"engine", r.engineName()}})));
             if (r.minSdk || r.targetSdk)
-                facts.push_back(labeledContent("Android SDK", format("min %d, target %d", r.minSdk, r.targetSdk)));
-            if (!r.activity.empty()) facts.push_back(labeledContent("Activity", r.activity, true));
-            if (!r.nativeLibrary.empty()) facts.push_back(labeledContent("Native Library", r.nativeLibrary, true));
+                facts.push_back(labeledContent(t("app.about.sdk"), t("app.about.sdkLevels", {{"min", std::to_string(r.minSdk)}, {"target", std::to_string(r.targetSdk)}})));
+            if (!r.activity.empty()) facts.push_back(labeledContent(t("app.about.activity"), r.activity, true));
+            if (!r.nativeLibrary.empty()) facts.push_back(labeledContent(t("app.about.nativeLibrary"), r.nativeLibrary, true));
             // An app that came as a bundle: the splits it is run with, and what of the bundle was not kept.
-            if (!r.splits.empty()) facts.push_back(labeledContent("Split APKs", joined(r.splits, ", "), true));
-            if (!r.splitsLeftOut.empty()) facts.push_back(labeledContent("Left Out of the Bundle", joined(r.splitsLeftOut, ", "), true));
-            facts.push_back(labeledContent("File", entry.id + (entry.splitsDir.empty() ? "" : format(" and %u splits", unsigned(r.splits.size()))) +
-                                                       " · " + formattedByteCount(entry.size)));
-            add(column, listSection("About", facts));
+            if (!r.splits.empty()) facts.push_back(labeledContent(t("app.about.splits"), joined(r.splits, ", "), true));
+            if (!r.splitsLeftOut.empty()) facts.push_back(labeledContent(t("app.about.leftOut"), joined(r.splitsLeftOut, ", "), true));
+            facts.push_back(labeledContent(t("app.about.file"), (entry.splitsDir.empty() ? entry.id : plural("app.about.fileSplits", (long long)r.splits.size(), {{"file", entry.id}})) +
+                                                                     " · " + formattedByteCount(entry.size)));
+            add(column, listSection(t("app.about"), facts));
 
             if (!r.libraries.empty()) {
                 std::vector<UIElement> rows;
                 for (const auto& library : r.libraries) rows.push_back(libraryRow(library));
-                add(column, listSection(format("Libraries (%s)", r.abi.empty() ? "none usable" : r.abi.c_str()), rows,
-                                        "Imports the layer doesn't have yet are calls the app would make into nothing."));
+                add(column, listSection(t("app.libraries", {{"abi", r.abi.empty() ? t("app.about.noAbi") : r.abi}}), rows, t("app.libraries.footer")));
             }
             if (!r.notes.empty()) {
                 std::vector<UIElement> rows;
                 for (const auto& note : r.notes) rows.push_back(listItem(note, "", glyphs::info));
-                add(column, listSection("Notes", rows));
+                add(column, listSection(t("app.notes"), rows));
             }
         } else if (entry.analysed) {
-            add(column, listSection("This APK Couldn't Be Read", {listItem(r.status(), "", glyphs::warning),
-                                                                  labeledContent("File", entry.id + " · " + formattedByteCount(entry.size))}));
+            add(column, listSection(t("app.unreadable"), {listItem(r.status(), "", glyphs::warning),
+                                                          labeledContent(t("app.about.file"), entry.id + " · " + formattedByteCount(entry.size))}));
         }
 
         // Removing it: a destructive action, in the error colour.
-        auto remove = outlinedButton("Remove from Library", glyphs::trash, [this] { askRemove(); });
+        auto remove = outlinedButton(t("app.removeFromLibrary"), glyphs::trash, [this] { askRemove(); });
         remove.Foreground(brush(p.error));
         remove.BorderBrush(brush(p.error));
         remove.HorizontalAlignment(HorizontalAlignment::Left);
@@ -351,10 +360,10 @@ private:
         // The copy of a running app is open in the core.
         remove.IsEnabled(session::snapshot().apkId != id_ || !session::spent());
         add(column, remove);
-        auto note = text(std::string(!entry.installedPackage.empty() ? "Takes the app out of Megler's list."
-                                     : entry.splitsDir.empty()          ? "Removes Megler's copy of the APK."
-                                                                        : "Removes Megler's copy of the app's APKs.") +
-                             " The app installed on the phone stays, but Megler can no longer update it; its files and saves stay too.",
+        auto note = text(t(!entry.installedPackage.empty() ? "app.remove.note.list"
+                           : entry.splitsDir.empty()         ? "app.remove.note.apk"
+                                                             : "app.remove.note.apks") +
+                             " " + t("app.remove.note.stays"),
                          font::bodySmall, weightNormal(), p.onSurfaceVariant);
         note.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
         add(column, note);
@@ -373,33 +382,30 @@ private:
 
         std::string state;
         if (s.installed == separateApps::Installed::yes)
-            state = !s.outdated ? "Installed on this phone, made by this Megler (" + s.version + ")."
+            state = !s.outdated ? t("app.state.installed", {{"version", s.version}})
                     // Its Graphics changed since its package was made (shell/Graphics.h): Mesa's DLLs go in, or out, with Update.
                     : s.graphics == separateApps::Graphics::addMesa
-                        ? std::string("Installed. Its Graphics are Mesa's freedreno, and its package was made without Mesa's DLLs: Update makes "
-                                      "it again with them (some 20 MB more). Until then it draws with ANGLE.")
+                        ? t("app.state.addMesa")
                     : s.graphics == separateApps::Graphics::dropMesa
-                        ? std::string("Installed. Its Graphics are ANGLE's, and its package still carries Mesa's freedreno: Update makes it "
-                                      "again without it, some 20 MB smaller. It draws with ANGLE meanwhile.")
-                        : "Installed, made by Megler " + s.version + ". This is Megler " + appPackage::meglerVersion() + ": Update makes it again with this one.";
+                        ? t("app.state.dropMesa")
+                        : t("app.state.otherMegler", {{"version", s.version}, {"megler", appPackage::meglerVersion()}});
         else if (s.installed == separateApps::Installed::no)
-            state = "Not installed on this phone.";
+            state = t("app.state.notInstalled");
         else
-            state = separateApps::listProblem().empty() ? "Asking Windows whether it is installed…"
-                                                        : "Megler can't tell whether it is installed: " + separateApps::listProblem();
+            state = separateApps::listProblem().empty() ? t("app.state.asking") : t("app.state.unknown", {{"why", separateApps::listProblem()}});
 
         const std::string id = id_, package = r.package, title = entry.title();
         const bool installed = s.installed == separateApps::Installed::yes;
         // An APK that was the installed app's, which went (uninstalled elsewhere than here), is nowhere now.
         // (Gone from the library, deleted to make room, an installed app is still made again from its copy in the shared folder.)
         const bool apkThere = files::exists(entry.path) || (installed && appPackage::hasKeptCopy(package));
-        auto buttons = hstack(8);
-        auto install = primaryButton(installed ? (s.outdated ? "Update" : "Install Again") : "Install", installed ? glyphs::refresh : glyphs::download,
+        auto buttons = flow(8);
+        auto install = primaryButton(installed ? (s.outdated ? t("app.update") : t("app.installAgain")) : t("install.button"), installed ? glyphs::refresh : glyphs::download,
                                      [this, id] { separateApps::install(shell_, id); });
         install.IsEnabled(r.ready() && apkThere && !s.queued);
         install.HorizontalAlignment(HorizontalAlignment::Left);
         add(buttons, install);
-        auto settings = tonalButton("App Settings", glyphs::settings, [this, package, title] { shell_.push(makeAppSettingsScreen(shell_, package, title)); });
+        auto settings = tonalButton(t("app.settings"), glyphs::settings, [this, package, title] { shell_.push(makeAppSettingsScreen(shell_, package, title)); });
         settings.HorizontalAlignment(HorizontalAlignment::Left);
         settings.IsEnabled(!s.queued);
         add(buttons, settings);
@@ -408,7 +414,7 @@ private:
         add(column, text(state, font::bodyMedium, weightNormal(), s.outdated ? p.orange : p.onSurfaceVariant));
         // How it works here, told to the Megler project with its log (ui/ReportScreen.h): once it is installed, and has run.
         if (installed && report::available() && !package.empty()) {
-            auto reportRow = hstack(0);
+            auto reportRow = flow(0);
             reportRow.Margin(ThicknessHelper::FromLengths(-12, -8, 0, 0));
             report::Subject subject;
             subject.package = package;
@@ -434,56 +440,44 @@ private:
         // Android's App info: its permissions (ui/PermissionsScreen.cpp), Clear cache and Clear storage -- the core clears the
         // app's cache or data when it next starts (megler_ask_clear_cache, megler_ask_clear_data). A row of their own: with
         // Uninstall they are wider than a phone.
-        auto manage = hstack(0);
+        auto manage = flow(0);
         manage.Margin(ThicknessHelper::FromLengths(-12, -4, 0, 0));
         if (!package.empty()) {
-            add(manage, textButton("Permissions", [this, package, title] { shell_.push(makePermissionsScreen(shell_, package, title)); }));
-            add(manage, textButton("Clear Cache", [this, package, title] {
-                shell_.confirm("Clear " + title + "'s cache?",
-                               "What it keeps in its cache folders (its cache and code_cache, and Android/data/" + package +
-                                   "/cache) is deleted the next time it starts. Its files, settings, accounts and permissions stay.",
-                               "Clear Cache", false, [this, package, title] { askClearCache(package, title); });
+            add(manage, textButton(t("app.permissions"), [this, package, title] { shell_.push(makePermissionsScreen(shell_, package, title)); }));
+            add(manage, textButton(t("app.clearCache"), [this, package, title] {
+                shell_.confirm(t("app.clearCache.title", {{"app", title}}), t("app.clearCache.message", {{"package", package}}), t("app.clearCache"), false,
+                               [this, package, title] { askClearCache(package, title); });
             }));
-            add(manage, textButton("Clear Data", [this, package, title] {
+            add(manage, textButton(t("app.clearData"), [this, package, title] {
                 // (Google's own Play services keep the Google accounts' sign-in in their data, and the accounts go with it:
                 // megler.Accounts. microG keeps it in the accounts themselves, which are not this data.)
-                const std::string accounts = package != "com.google.android.gms" ? ""
-                    : " With Google's own Play services (not microG) your Google accounts are signed in through this data: they "
-                      "are removed with it, and you sign in again afterwards.";
-                shell_.confirm("Clear " + title + "'s data?",
-                               "Its private files, settings, databases and the accounts it keeps, and its Android/data folder, are deleted "
-                               "the next time it starts; its Android/obb files stay. If the app is open now, close it first." + accounts,
-                               "Clear Data", true, [this, package, title] { askClearData(package, title); });
+                const std::string accounts = package != "com.google.android.gms" ? "" : " " + t("app.clearData.accounts");
+                shell_.confirm(t("app.clearData.title", {{"app", title}}), t("app.clearData.message") + accounts, t("app.clearData"), true,
+                               [this, package, title] { askClearData(package, title); });
             }, p.error));
         }
         if (manage.Children().Size()) add(column, manage);
         if (!package.empty()) {
             // The app's data from a ZIP file (installDataZip): a game's OBB, or its files in Android/data.
-            auto data = hstack(0);
+            auto data = flow(0);
             data.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
-            add(data, textButton("Install Data from ZIP", [this, package, title] {
-                shell_.confirm("Install data for " + title + "?",
-                               "Pick a ZIP file of the app's data. Its .obb files go to Android/obb/" + package +
-                                   ", the rest to Android/data/" + package + "/files (a ZIP that has the Android/obb or Android/data "
-                                   "folders, or the app's own folder, in it keeps them). Files already there are written over. If "
-                                   "the app is open now, close it first.",
-                               "Pick ZIP", false, [this, package, title] { installDataZip(&shell_, package, title); });
+            add(data, textButton(t("app.dataZip"), [this, package, title] {
+                shell_.confirm(t("app.dataZip.title", {{"app", title}}), t("app.dataZip.message", {{"package", package}}), t("app.pickZip"), false,
+                               [this, package, title] { installDataZip(&shell_, package, title); });
             }));
             // A ZIP as it is into /sdcard: data a game looks for outside its own folders (gameloft/games/<code>/main/...).
             add(column, data);
             // A ZIP into a folder of /sdcard (data a game looks for outside its own folders), and that folder taken away again.
-            auto sdcard = hstack(0);
+            auto sdcard = flow(0);
             sdcard.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
-            add(sdcard, textButton("Install ZIP to SD Card", [this, package, title] {
+            add(sdcard, textButton(t("app.sdcardZip"), [this, package, title] {
                 AppShell::DialogSpec spec;
-                spec.title = "Install a ZIP to the SD card?";
-                spec.message = "Its folders and files go into this folder of the SD card (/sdcard, shared by every app) as the ZIP has "
-                               "them; empty: the top of it. Megler keeps the folder for Remove from SD Card. If " + title +
-                               " is open now, close it first.";
+                spec.title = t("app.sdcardZip.title");
+                spec.message = t("app.sdcardZip.message", {{"app", title}});
                 spec.field = true;
                 spec.fieldText = suggestedSdcardFolder(package);
                 spec.fieldPlaceholder = "gameloft/games/A9DM/main";
-                spec.buttons = {"Cancel", "Pick ZIP"};
+                spec.buttons = {t("common.cancel"), t("app.pickZip")};
                 shell_.dialog(std::move(spec), [this, package, title](int button, std::string folder) {
                     if (button != 1) return;
                     while (!folder.empty() && (folder.back() == '/' || folder.back() == ' ')) folder.pop_back();
@@ -491,32 +485,29 @@ private:
                     installDataZip(&shell_, package, title, true, folder);
                 });
             }));
-            add(sdcard, textButton("Remove from SD Card", [this, package, title] { removeSdcardFolders(&shell_, package, title); }, p.error));
+            add(sdcard, textButton(t("app.sdcardRemove"), [this, package, title] { removeSdcardFolders(&shell_, package, title); }, p.error));
             add(column, sdcard);
         }
         // What its files take, as its own package last measured them (Megler cannot read that package's files).
         if (!package.empty()) {
             const AppStorageSizes sizes = appStorageSizes(package);
             if (!sizes.at.empty()) {
-                auto storage = text("User data " + formattedByteCount(sizes.data) + ", cache " + formattedByteCount(sizes.cache) +
-                                        ", as the app measured them " + sizes.at + " (its own Settings, Storage).",
+                auto storage = text(t("app.storage", {{"data", formattedByteCount(sizes.data)}, {"cache", formattedByteCount(sizes.cache)}, {"at", sizes.at}}),
                                     font::bodySmall, weightNormal(), p.onSurfaceVariant);
                 storage.TextWrapping(TextWrapping::Wrap);
                 storage.Margin(ThicknessHelper::FromLengths(0, -8, 0, 0));
                 add(column, storage);
             }
         }
-        auto more = hstack(0);
+        auto more = flow(0);
         more.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
         if (installed) {
-            add(more, textButton("Uninstall", [this, package, title] {
-                shell_.confirm("Uninstall " + title + "?",
-                               "The app goes from the phone, with its private files. What it has in Android's storage stays in the shared folder, "
-                               "and Megler keeps the APK: Install puts it back.",
-                               "Uninstall", true, [this, package] { separateApps::uninstall(shell_, package); });
+            add(more, textButton(t("uninstall.button"), [this, package, title] {
+                shell_.confirm(t("uninstall.confirm.title", {{"app", title}}), t("app.uninstall.message"), t("uninstall.button"), true,
+                               [this, package] { separateApps::uninstall(shell_, package); });
             }, p.error));
         }
-        auto trust = hstack(0);
+        auto trust = flow(0);
         trust.Margin(ThicknessHelper::FromLengths(-12, -12, 0, 0));
         // The package made, when the deployment engine did not install it: Windows's own installer, as a file manager opens a
         // package, and its certificate, which Windows has to trust (shell/AppPackage.h, untrustedCertificate). (Not on an Xbox,
@@ -526,16 +517,16 @@ private:
 #if !defined(MEGLER_XBOX)
         if (!s.made.appx.empty() && (!installed || s.outdated)) {
             const std::wstring appx = s.made.appx, certificate = s.made.certificate;
-            add(more, textButton("Open the Package", [this, appx] { openFile(appx); }));
+            add(more, textButton(t("app.openPackage"), [this, appx] { openFile(appx); }));
             if (platform::isMobile()) {
-                add(more, textButton("Open the Certificate", [this, certificate] { openFile(certificate); }));
+                add(more, textButton(t("app.openCertificate"), [this, certificate] { openFile(certificate); }));
             } else {
                 // Desktop Windows opens no certificate an app hands it ("Windows didn't open it"), and only an administrator
                 // can make the machine trust one: the command that does, for PowerShell run as administrator, and the
                 // certificate in File Explorer, where it opens with Install Certificate. (A row of their own: four buttons
                 // are wider than Megler's window.)
-                add(trust, textButton("Copy the Command", [this] { copyTrustCommand(); }));
-                add(trust, textButton("Show the Certificate", [this] { showCertificate(); }));
+                add(trust, textButton(t("app.copyCommand"), [this] { copyTrustCommand(); }));
+                add(trust, textButton(t("app.showCertificate"), [this] { showCertificate(); }));
             }
         }
 #endif
@@ -543,20 +534,14 @@ private:
         if (trust.Children().Size()) add(column, trust);
 
 #if defined(MEGLER_XBOX)
-        const char* installedBy = " in a package with the app's name and icon, made here and installed through the console's Device Portal.";
+        const char* installedBy = "app.footer.byPortal";
 #else
-        const char* installedBy = " in a package with the app's name and icon, made here and installed by Windows as the Store installs an app.";
+        const char* installedBy = "app.footer.byWindows";
 #endif
-        std::string footer = r.ready() ? std::string("An app of the phone's own: Megler and this ") + (entry.splitsDir.empty() ? "APK" : "app's APKs") +
-                                             installedBy +
-                                             " It starts straight into the app, in a process of its own with its own memory; its /sdcard is "
-                                             "shared with the other apps. The first time, the app's data in Megler goes along with it."
-                                       : "This app can't run here: " + r.status();
-        footer += " App Settings are this app's own: render size, language and region, location. Permissions are what it may have of "
-                  "what Android asks about, as Android's App info has them.";
-        if (!entry.installedPackage.empty())
-            footer += apkThere ? " Megler keeps no copy of its APK: it reads the installed app's, and updates from it."
-                               : " Its APK was the installed app's, which is gone: to install it again, install the APK again.";
+        std::string footer = r.ready() ? t("app.footer.ready", {{"what", t(entry.splitsDir.empty() ? "app.footer.apk" : "app.footer.apks")}, {"how", t(installedBy)}})
+                                       : t("app.footer.cannotRun", {{"why", r.status()}});
+        footer += " " + t("app.footer.settings");
+        if (!entry.installedPackage.empty()) footer += " " + t(apkThere ? "app.footer.noCopy" : "app.footer.apkGone");
         add(column, text(footer, font::bodySmall, weightNormal(), p.onSurfaceVariant));
         column.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
         return column;
@@ -569,8 +554,8 @@ private:
         shellLog::write("app page: clear the data of " + package + (asked ? ", asked" : ", could not be asked"));
         // And the user's answers to its permissions, as Android's Clear storage resets them (its next start does it as well).
         if (asked) permissionHost::forgetAll(package);
-        shell_.alert(asked ? "Data Will Be Cleared" : "Couldn't Clear the Data",
-                     asked ? title + "'s data goes the next time it starts." : "Megler couldn't write the request in its storage.");
+        shell_.alert(asked ? t("app.clearData.asked.title") : t("app.clearData.failed"),
+                     asked ? t("app.clearData.asked", {{"app", title}}) : t("app.clear.notWritten"));
     }
 
     /// Clear Cache likewise, in the folder clear-cache: what is in the app's cache folders goes at its next start, and nothing
@@ -578,8 +563,8 @@ private:
     void askClearCache(const std::string& package, const std::string& title) {
         const bool asked = askAtStart(megler_ask_clear_cache(package.c_str()), L"clear-cache", package);
         shellLog::write("app page: clear the cache of " + package + (asked ? ", asked" : ", could not be asked"));
-        shell_.alert(asked ? "Cache Will Be Cleared" : "Couldn't Clear the Cache",
-                     asked ? title + "'s cache goes the next time it starts." : "Megler couldn't write the request in its storage.");
+        shell_.alert(asked ? t("app.clearCache.asked.title") : t("app.clearCache.failed"),
+                     asked ? t("app.clearCache.asked", {{"app", title}}) : t("app.clear.notWritten"));
     }
 
     /// An ask the core wrote (`asked`) in Megler's storage, written in the shared folder too while Megler's storage is not it.
@@ -596,7 +581,7 @@ private:
         const std::weak_ptr<Page> weak = shared_from_this();
         appPackage::openWithSystem(path, [this, weak](bool ok) {
             if (!weak.lock()) return;
-            opened_ = ok ? "Handed to Windows." : "Windows didn't open it.";
+            opened_ = ok ? t("app.opened") : t("app.notOpened");
             rebuild();
         });
     }
@@ -608,10 +593,10 @@ private:
             DataPackage data;
             data.SetText(hs(command));
             Clipboard::SetContent(data);
-            opened_ = "Copied. Paste it into PowerShell run as administrator, then install again: " + command;
+            opened_ = t("app.trust.copied", {{"command", command}});
         } catch (const hresult_error& e) {
             shellLog::write("ui: the command could not be copied: " + narrow(e.message()));
-            opened_ = "Run this in PowerShell as administrator, then install again: " + command;
+            opened_ = t("app.trust.run", {{"command", command}});
         }
         rebuild();
     }
@@ -620,8 +605,7 @@ private:
         const std::weak_ptr<Page> weak = shared_from_this();
         appPackage::showSigningCertificate([this, weak](bool ok) {
             if (!weak.lock()) return;
-            opened_ = ok ? "In File Explorer: open MeglerApps.cer, Install Certificate, Local Machine, place it in Trusted People, then install again."
-                         : "Windows didn't show it. The certificate is " + narrow(appPackage::signingCertificate()) + ".";
+            opened_ = ok ? t("app.trust.shown") : t("app.trust.notShown", {{"path", narrow(appPackage::signingCertificate())}});
             rebuild();
         });
     }
@@ -631,8 +615,7 @@ private:
         if (!entry) return;
         const std::string id = id_;
         AppShell& shell = shell_;
-        shell.confirm("Remove " + entry->title() + "?", "Megler's copy of the APK is deleted. To install or update the app again you would add it again.",
-                      "Remove", true, [&shell, id] {
+        shell.confirm(t("app.remove.title", {{"app", entry->title()}}), t("app.remove.message"), t("common.remove"), true, [&shell, id] {
                           Library::instance().remove(id);
                           shell.pop();
                       });

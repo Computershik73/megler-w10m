@@ -30,6 +30,7 @@
 #include "shell/ShellLog.h"
 #include "shell/Startup.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AppShell.h"
 #include "ui/Theme.h"
 
@@ -308,7 +309,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         try {
             using namespace winrt::Windows::UI::Xaml::Controls;
             TextBlock text;
-            text.Text(hs("Megler could not start: " + startFailure_ + "\n\nIts log, megler.log in Megler's LocalState folder, says more."));
+            text.Text(hs(i18n::t("app.startFailed", {{"why", startFailure_}})));
             text.TextWrapping(TextWrapping::Wrap);
             text.Margin(ThicknessHelper::FromUniformLength(24));
             text.VerticalAlignment(VerticalAlignment::Center);
@@ -337,6 +338,13 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // The folder of the flag files (core: mg_flag; ui/UiShots.h): the Device Portal puts files into a folder, but makes none.
         files::makeDirectories(platform::localStateDirectory() + L"\\flags");
         startStep("reading the settings", [] { settings::load(platform::localStateDirectory(), appPackage::sharedFolder(), appPackage::single().package); });
+        // Megler's own language, as Settings choose it (shell/Text.h): before any screen is made.
+        i18n::choose(settings::get(settings::uiLanguage, ""));
+        shellLog::write("ui: Megler's texts in " + i18n::language() + " (Windows' languages: " + [] {
+            std::string all;
+            for (const std::string& tag : i18n::windowsLanguages()) all += (all.empty() ? "" : ", ") + tag;
+            return all.empty() ? std::string("none said") : all;
+        }() + (settings::get(settings::uiLanguage, "").empty() ? ")" : "; Settings: " + settings::get(settings::uiLanguage, "") + ")"));
         // The core, before any screen asks it anything. Its answer -- can
         // Android code run here -- is in the log and on the screens.
         startStep("starting the core", [] { platform::initializeCore(); });

@@ -10,6 +10,7 @@
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AppShell.h"
 #include "ui/SeparateApps.h"
 
@@ -97,7 +98,7 @@ void tick(AppShell& shell) {
     gWaiting = d.step == Step::wait ? d.why : std::string();
     if (d.step == Step::wait && d.why != gSaid) {
         gSaid = d.why;
-        shellLog::write("update all: waits: " + d.why);
+        shellLog::write("update all: waits: " + i18n::english([&] { return megler::app::afterUpdate::decide(f).why; }));
     }
     if (d.step == Step::start) {
         record(version, Record::begun);

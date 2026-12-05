@@ -8,6 +8,7 @@
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 #include "megler.h"
 
@@ -127,16 +128,16 @@ int ApkReport::capabilities() const {
 
 std::string ApkReport::status() const {
     // The core's reasons are log lines, begun in lower case; here one stands
-    // alone as a status.
+    // alone as a status. (Those are English, as the core says them; Megler's own words are in the language.)
     auto sentence = [](std::string text) {
         if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = char(text[0] - 'a' + 'A');
         return text;
     };
-    if (!valid) return "Couldn't be read";
-    if (!ok) return error.empty() ? "Couldn't be read" : sentence(error);
-    if (!runnable) return reason.empty() ? "Can't run here" : sentence(reason);
-    if (!supported) return reason.empty() ? engineName() + " apps aren't supported yet" : sentence(reason);
-    return "Ready";
+    if (!valid) return i18n::t("library.status.unreadable");
+    if (!ok) return error.empty() ? i18n::t("library.status.unreadable") : sentence(error);
+    if (!runnable) return reason.empty() ? i18n::t("library.status.cannotRun") : sentence(reason);
+    if (!supported) return reason.empty() ? i18n::t("library.status.engine", {{"engine", engineName()}}) : sentence(reason);
+    return i18n::t("library.status.ready");
 }
 
 std::string ApkReport::engineName() const {
@@ -147,7 +148,7 @@ std::string ApkReport::engineName() const {
     if (engine == "unreal") return "Unreal Engine";
     if (engine == "godot") return "Godot";
     if (engine == "java") return "Java";
-    return engine.empty() || engine == "unknown" ? "Unknown" : engine;
+    return engine.empty() || engine == "unknown" ? i18n::t("library.engine.unknown") : engine;
 }
 
 std::string ApkEntry::title() const {

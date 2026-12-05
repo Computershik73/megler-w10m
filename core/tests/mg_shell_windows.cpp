@@ -83,6 +83,7 @@
 #include "shell/ShellLog.h"
 #include "shell/Startup.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "shell/TpmHello.h"
 
 #include "megler.h"
@@ -1119,6 +1120,11 @@ void testOwnUpdate() {
     check(ou::timeLeft(90) == "about 2 minutes" && ou::timeLeft(3540) == "about 59 minutes", "90 seconds: about 2 minutes; 59 minutes");
     check(ou::timeLeft(3599) == "about an hour" && ou::timeLeft(3660) == "about an hour 1 minute", "3599 seconds: about an hour; 61 minutes");
     check(ou::timeLeft(7500) == "about 2 hours 5 minutes", "125 minutes: about 2 hours 5 minutes");
+    i18n::setLanguage("ru");
+    check(ou::timeLeft(90) == "\xD0\xBE\xD0\xBA\xD0\xBE\xD0\xBB\xD0\xBE 2 \xD0\xBC\xD0\xB8\xD0\xBD\xD1\x83\xD1\x82" &&
+              ou::timeLeft(21 * 60) == "\xD0\xBE\xD0\xBA\xD0\xBE\xD0\xBB\xD0\xBE 21 \xD0\xBC\xD0\xB8\xD0\xBD\xD1\x83\xD1\x82\xD1\x8B",
+          "in Russian, the plural's forms: " + ou::timeLeft(90) + ", " + ou::timeLeft(21 * 60));
+    i18n::setLanguage("en");
     check(ou::timeLeft(86399) == "about 24 hours" && ou::timeLeft(86400) == "more than a day", "a day: more than a day");
     const uint64_t got = 12897485, total = uint64_t(371) << 20; // 12.3 MB of 371 MB
     const double fast = 1.25 * 1048576;
@@ -1909,6 +1915,8 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     shellLog::initialize(gLocal);
+    // (The texts these tests read are English's, whatever this PC's language: shell/Text.h.)
+    i18n::setLanguage("en");
     printf("the shell's start and copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp, Placement.cpp, SharedApks.cpp)\n");
     testPaths(root);
     testPlacement(root);

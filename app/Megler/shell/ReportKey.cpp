@@ -50,14 +50,14 @@ IBuffer bufferOf(const std::string& s) {
 
 std::string code(const winrt::hresult_error& e) { return format("0x%08X", unsigned(e.code())); }
 
-const char* word(KeyCredentialStatus s) {
+std::string word(KeyCredentialStatus s) {
     switch (s) {
     case KeyCredentialStatus::Success: return "ok";
     case KeyCredentialStatus::NotFound: return "no such key";
-    case KeyCredentialStatus::UserCanceled: return reportText::russian() ? "отменено" : "canceled";
-    case KeyCredentialStatus::UserPrefersPassword: return reportText::russian() ? "выбран пароль" : "a password preferred";
-    case KeyCredentialStatus::SecurityDeviceLocked: return reportText::russian() ? "устройство безопасности заблокировано" : "the security device is locked";
-    default: return reportText::russian() ? "неизвестная ошибка" : "an unknown error";
+    case KeyCredentialStatus::UserCanceled: return reportText::t("key.status.canceled");
+    case KeyCredentialStatus::UserPrefersPassword: return reportText::t("key.status.password");
+    case KeyCredentialStatus::SecurityDeviceLocked: return reportText::t("key.status.locked");
+    default: return reportText::t("key.status.unknown");
     }
 }
 
@@ -213,7 +213,7 @@ bool makeHello(std::string& said) {
     std::string error;
     if (!awaitOnUi<Op>([] { return KeyCredentialManager::RequestCreateAsync(keyName, KeyCredentialCreationOption::ReplaceExisting); }, made, error) ||
         !made || made.Status() != KeyCredentialStatus::Success) {
-        said = reportText::t("key.helloFailed", {{"why", error.empty() && made ? std::string(word(made.Status())) : error}});
+        said = reportText::t("key.helloFailed", {{"why", error.empty() && made ? word(made.Status()) : error}});
         shellLog::write("reports: no Windows Hello key: " + said);
         return false;
     }

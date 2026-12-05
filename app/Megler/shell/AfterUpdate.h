@@ -16,6 +16,7 @@
 #pragma once
 
 #include "shell/OwnUpdate.h"
+#include "shell/Text.h"
 #include "shell/Strings.h"
 
 #include <string>
@@ -74,13 +75,11 @@ inline Decision decide(const Facts& f) {
     // Nothing to update with this version -- none outdated, or all updated already by hand -- is done for it too.
     if (f.outdated == 0) return {Step::done, {}};
     if (f.working || f.placePutOff) return {};
-    const std::string apps = f.outdated == 1 ? std::string("An app on the phone is") : format("%u of the apps on the phone are", f.outdated);
+    // (In Megler's language: shell/Text.h. The log says it in English, ui/AfterUpdate.cpp.)
     if (ownUpdate::waitsForPower(f.batteryPercent, f.discharging))
-        return {Step::wait, apps + format(" to be updated with this Megler. Update All starts by itself once the phone is charging, or charged "
-                                          "past %d%% (it is at %d%%): a phone that runs flat while Windows replaces the apps' packages can "
-                                          "be left with apps that do not start.",
-                                          ownUpdate::minimumChargePercent, f.batteryPercent)};
-    if (f.appRunning) return {Step::wait, apps + " to be updated with this Megler. Update All starts by itself once the app running in Megler is closed."};
+        return {Step::wait, i18n::plural("afterUpdate.waitsForPower", f.outdated,
+                                         {{"minimum", std::to_string(ownUpdate::minimumChargePercent)}, {"percent", std::to_string(f.batteryPercent)}})};
+    if (f.appRunning) return {Step::wait, i18n::plural("afterUpdate.waitsForApp", f.outdated)};
     return {Step::start, {}};
 }
 
