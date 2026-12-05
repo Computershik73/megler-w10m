@@ -1619,7 +1619,13 @@ loads its own `libcronet.<version>.so` (stored in the APK) and not the one Play
 Store embeds. A loader whose parents reach the app's own loader and that asks
 its parent first (an app's plug-in) still puts its classes on the app's path;
 so does every loader before the app's own is made, and a file with no DEX in it
-gets no scope. Which service a child's code is of (a thread's owner, the
+gets no scope. A plug-in loader over the app's whose `loadClass` (either of the
+two) is the app's own code gets a scope of its own, its own files first and
+then the app's, its native libraries the app's (as an isolated split's):
+Bilibili's Tribe bundles look in the bundle before the app, and a bundle's
+`com.bilibili.lib.blrouter.internal.generated.d`, a name the app has too, was
+the app's on the app's path (NoSuchMethodError, issue #73). The data app's step
+`own-first-scope` checks it with such a loader of its own over `module.dex`. Which service a child's code is of (a thread's owner, the
 uncaught exceptions of a service's thread, guarded native calls) is its root
 scope's (`mg_dvm_scope_root`).
 

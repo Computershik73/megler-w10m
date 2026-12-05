@@ -51,6 +51,17 @@ public class Main extends Activity {
         text.setText(lines);
     }
 
+    /** The step "own-first-scope": a plug-in loader that looks in its own files before its parent, as Bilibili's Tribe's. */
+    static final class OwnFirstLoader extends dalvik.system.DexClassLoader {
+        OwnFirstLoader(String path, ClassLoader parent) { super(path, null, null, parent); }
+        @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+            Class<?> c = findLoadedClass(name);
+            if (c != null) return c;
+            try { return Object.class.getClassLoader().loadClass(name); } catch (ClassNotFoundException e) { }
+            try { return findClass(name); } catch (ClassNotFoundException e) { return getParent().loadClass(name); }
+        }
+    }
+
     /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
     public static class XmlDot extends android.graphics.drawable.Drawable {
         int color, inflated;
@@ -1190,6 +1201,22 @@ public class Main extends Activity {
             String plain = (String) new dalvik.system.PathClassLoader(f.getPath(), app).loadClass("megler.test.data.Twin").getMethod("who").invoke(null);
             detail = "own=" + own + " inner=" + inner + " app=" + Twin.who() + " plain=" + plain + " loader=" + (twin.getClassLoader() == last);
             return "module".equals(own) && "module".equals(inner) && "app".equals(Twin.who()) && "app".equals(plain) && twin != Twin.class && twin.getClassLoader() == last;
+        });
+        // A plug-in loader of the app's whose loadClass(String) looks in its own files before its parent, the app's loader, as
+        // Bilibili's Tribe bundles' does (issue #73): the module's ModuleProbe, by it, finds the module's Twin, not the app's
+        // class of that name -- the bundle's com.bilibili.lib.blrouter.internal.generated.d was the app's (NoSuchMethodError).
+        step("own-first-scope", () -> {
+            java.io.File f = new java.io.File(getCacheDir(), "module-own.dex");
+            try (java.io.InputStream in = getAssets().open("module.dex"); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[8192];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            OwnFirstLoader own = new OwnFirstLoader(f.getPath(), getClassLoader());
+            Class<?> probe = own.loadClass("megler.test.data.ModuleProbe");
+            String inner = (String) probe.getMethod("twin").invoke(null);
+            Class<?> app = own.loadClass("android.app.Activity");
+            detail = "inner=" + inner + " app=" + Twin.who() + " loader=" + (probe.getClassLoader() == own) + " boot=" + (app == android.app.Activity.class);
+            return "module".equals(inner) && "app".equals(Twin.who()) && probe.getClassLoader() == own && app == android.app.Activity.class;
         });
         // An APK's manifest read through an AssetManager of one's own, as Google Play services 26 reads each of its modules':
         // the hidden constructor, addAssetPath, openXmlResourceParser on the cookie it gave.
