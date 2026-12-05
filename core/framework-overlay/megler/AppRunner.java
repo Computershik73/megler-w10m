@@ -996,6 +996,11 @@ public final class AppRunner {
                 // activity was never made, and the one that asked for a result hears RESULT_CANCELED; the app goes on.
                 android.util.Log.e("Megler", "starting " + c.name + " failed: " + e.getMessage());
                 if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            } catch (Processes.Exited e) {
+                // The activity's process called exit in its onCreate (megler.Processes.exiting), as ProcessPhoenix's activity of
+                // ":phoenix" does once it has started the app again: that process ends, and the main loop goes on (Looper). Wrapped
+                // in a RuntimeException, as it was, the Looper did not know it, and Aurora Store's main thread ended on it.
+                throw e;
             } catch (Throwable t) {
                 android.util.Log.e("Megler", "starting " + c.name + " failed", t);
                 if (t instanceof RuntimeException) throw (RuntimeException) t;
