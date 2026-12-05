@@ -51,7 +51,13 @@ final class WindowTest {
         });
         lockView.getHolder().addCallback(new SurfaceHolder.Callback() {
             public void surfaceCreated(SurfaceHolder h) {}
-            public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) { Log.i(T, "lock " + w + "x" + ht + " " + Windows.lockPaint(h.getSurface())); }
+            public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) {
+                Log.i(T, "lock " + w + "x" + ht + " " + Windows.lockPaint(h.getSurface()));
+                /* A Surface on a child of the view's SurfaceControl, as GeckoView draws (issue #71): native code's window of it
+                   is the view's. */
+                Surface child = new Surface(new android.view.SurfaceControl.Builder().setParent(lockView.getSurfaceControl()).setName("child").build());
+                Log.i(T, "child-window " + w + "x" + ht + " " + Windows.windowSize(child) + " valid=" + child.isValid());
+            }
             public void surfaceDestroyed(SurfaceHolder h) {}
         });
         textureView = new TextureView(c);

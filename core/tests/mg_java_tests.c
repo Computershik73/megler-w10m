@@ -3651,6 +3651,14 @@ static void natives_windows(const int tap_at[2])
     CHECK(find_line(text, 0) >= 0);
     snprintf(text, sizeof(text), "I/NativesWindow: lock %dx%d 32x16 stride=32 format=4 geometry=0 rc=0 post=0", lock[2], lock[3]);
     CHECK(find_line(text, 0) >= 0);
+    /* A Surface on a child of the lock view's SurfaceControl (GeckoView's, issue #71): a window of the view's surface, of its
+       size -- or of the geometry lockPaint set just before, 32x16, where that window is still there. */
+    {
+        char other[200];
+        snprintf(text, sizeof(text), "I/NativesWindow: child-window %dx%d %dx%d valid=true", lock[2], lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+    }
     /* A SurfaceTexture's window: the texture's size, RGBX_8888 asked for and given, posted to the texture and drawn by the TextureView. */
     CHECK(find_line("java: ANativeWindow_fromSurface: a window of android/graphics/SurfaceTexture, ", 0) >= 0);
     snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0", texture[2], texture[3], texture[2], texture[3],

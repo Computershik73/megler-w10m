@@ -513,6 +513,17 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureEgl(JNIEnv *en
  * The lock view's surface, drawn in software: RGB 565 at 32 x 16 whatever the view's size, in the quarters' colours, written
  * row by row at the buffer's stride, then posted.
  */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_windowSize(JNIEnv *env, jclass cls, jobject surface)
+{
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    char text[60];
+    (void)cls;
+    if (!win) return (*env)->NewStringUTF(env, "no window");
+    snprintf(text, sizeof(text), "%dx%d", ANativeWindow_getWidth(win), ANativeWindow_getHeight(win));
+    ANativeWindow_release(win);
+    return (*env)->NewStringUTF(env, text);
+}
+
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_lockPaint(JNIEnv *env, jclass cls, jobject surface)
 {
     ANativeWindow *win = ANativeWindow_fromSurface(env, surface);

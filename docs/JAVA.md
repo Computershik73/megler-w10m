@@ -3480,6 +3480,16 @@ native code lets go of its last reference, whenever that is; a surface that
 comes back is a new window. The view stays reachable for the collector while
 a window of it is held. Sixteen windows at once at most.
 
+A `Surface` made on the view's `SurfaceControl` (`getSurfaceControl`, one per
+view) or on a child of it (`SurfaceControl.Builder.setParent`; `Surface
+(SurfaceControl)`, `copyFrom`) is the view's surface too: its `meglerView` is
+that view, and so are its window, canvas and validity. GeckoView draws so,
+into a child control "GeckoSurface" of its `SurfaceView`'s
+(`SurfaceControlManager.getChildSurface`), and with that `Surface` of nothing
+Fennec's compositor got no window, could make no EGL surface and ran out of
+WebRender's fallbacks (`MOZ_CRASH(Fallback configurations exhausted)`, issue
+#71). The natives app's lock view checks it (`child-window`).
+
 **EGL on it** (`ndk/mg_egl.c`, `drivers/mg_java_gl.c`). An EGL window surface
 on such a window is the window's own, and it is what a window surface made
 from Java on the view is (`EGLNative.createWindowSurface`): a pbuffer of the
