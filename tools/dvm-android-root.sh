@@ -30,10 +30,12 @@
 #                           Settings) has it on its class path after Megler's
 #                           framework, for the hidden classes Megler's does not
 #                           have (drivers/mg_java.c)
-#   framework/core-oj.jar, core-libart.jar
+#   framework/core-oj.jar, core-libart.jar, apache-xml.jar
 #                           the jars as the device has them: no bytecode in
 #                           them, but what else libcore opens them for (ICU4J
-#                           reads its configuration out of core-libart.jar)
+#                           reads its configuration out of core-libart.jar,
+#                           Xalan's serializer its output properties out of
+#                           apache-xml.jar)
 #   lib/*.so                libcore's native libraries, 32-bit ARM, where they
 #                           have been built (build/android9/lib); without them
 #                           the runtime still starts, and libcore is its
@@ -132,7 +134,7 @@ put "$ROOT/build/libcore-overlay/megler-libcore.dex" "$OUT/framework"
 # The shared libraries that are Megler's own (android.test.base), for the apps that get them likewise.
 bash "$ROOT/tools/build-shared-libraries.sh"
 for f in "$ROOT/build/shared-libraries/"*.dex; do put "$f" "$OUT/framework"; done
-for name in core-oj core-libart; do put "$A9/system/framework/$name.jar" "$OUT/framework"; done
+for name in core-oj core-libart apache-xml; do put "$A9/system/framework/$name.jar" "$OUT/framework"; done
 RES_SRC="$A9/system/framework/framework-res.apk"
 RES_SAID="no platform resources"
 if [ "$RES" = cut ]; then

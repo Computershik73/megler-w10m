@@ -185,6 +185,8 @@ public class Lib {
 
     static native String readAsset(AssetManager assets, String name);
     static native String paint(Bitmap bitmap);
+    static native android.hardware.HardwareBuffer hardwareBuffer();
+    static native String heldBuffer(android.hardware.HardwareBuffer buffer);
     static native long bufferSum(ByteBuffer buffer);
     static native ByteBuffer sharedBuffer();
     static native int sharedAt(int i);

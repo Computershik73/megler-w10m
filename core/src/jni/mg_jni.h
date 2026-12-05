@@ -111,6 +111,9 @@ mg_jobj *mg_jni_new_object_array(const char *element_class, u32 len);
 mg_jobj *mg_jni_new_direct_buffer(void *address, i64 capacity);
 mg_jobj *mg_jni_class_object(const char *name);    /* the jclass */
 mg_jobj *mg_jni_ref(mg_jobj *o);
+/* An object of the runtime's given to native code as an answer (a local reference): what a JNI call that answers an object does
+   with it, for a function of the system's libraries that answers one (AHardwareBuffer_toHardwareBuffer). */
+mg_jobj *mg_jni_local(mg_jobj *o);
 void mg_jni_unref(mg_jobj *o);
 
 void mg_jni_set_static(const char *cls, const char *name, char kind, mg_jvalue v);

@@ -1653,6 +1653,7 @@ static mg_jobj *given_local(mg_jobj *o)
     if (o && g_refs_live && g_dvm.running && (t = mg_dvm_self_existing()) != NULL) t->jni_locals[t->jni_local_at++ & 15] = o;
     return handed(o);
 }
+mg_jobj *mg_jni_local(mg_jobj *o) { return given_local(o); }
 /* Whether the thread has such a reference to `o`; with `forget`, DeleteLocalRef's: the newest one is no more. */
 static bool local_given(const mg_jobj *o, bool forget)
 {

@@ -110,11 +110,13 @@ static int g_alias_scopes[MAX_ALIASES];
  * Before, such a module's classes went on the app's one class path, where the app's classes of the same short obfuscated
  * names won: Google Play services 17's ads module called a kk.a of Play Store's (NoSuchMethodError), and 26's modules ended
  * Play Store 53 with "Cannot cast ruh to algy" and a NoSuchMethodError of j$.util.Objects. A loader whose parents reach the
- * app's own and that asks its parent first (an app's plug-in) still puts its classes on the app's path, as before.
+ * app's own and that asks its parent first (an app's plug-in) still puts its classes on the app's path, as before; one whose
+ * loadClass is the app's own gets a scope of its own files first (child_scope_for: Bilibili's Tribe bundles, issue #73).
  */
 static int g_child_parent[MAX_SCOPES];         /* its parent's scope: 0 the app's, -1 the boot class path's alone */
 static bool g_child[MAX_SCOPES], g_child_own_first[MAX_SCOPES];
-/* Which child scopes are an isolated split's (mg_dvm_isolated_split): their native libraries are their parent's, the app's. */
+/* Which child scopes are an isolated split's (mg_dvm_isolated_split) or an app's plug-in's: their native libraries are their
+   parent's, the app's. */
 static bool g_child_split[MAX_SCOPES];
 bool mg_dvm_scope_child(int scope, int *parent, bool *own_first)
 {
@@ -240,6 +242,22 @@ static int reached_scope(mg_jobj *l, int depth)
     }
     return -2;
 }
+/*
+ * Whether a plug-in loader's loadClass is the app's own code: either of the two, loadClass(String) too -- the one ART calls
+ * to resolve a class the loader's code names, which Bilibili's Tribe bundle loaders override (issue #73). (The names are
+ * interned: mg_dvm_find_virtual compares the pointers.)
+ */
+static bool own_load_class(mg_jobj *loader)
+{
+    static const char *const sigs[] = { "(Ljava/lang/String;Z)Ljava/lang/Class;", "(Ljava/lang/String;)Ljava/lang/Class;" };
+    size_t i;
+    for (i = 0; i < MG_COUNT(sigs); i++) {
+        mg_dvm_method *m = mg_dvm_find_virtual(mg_dvm_class_of(loader), mg_dvm_intern("loadClass"), mg_dvm_intern(sigs[i]));
+        mg_dvm_clear_pending();
+        if (m && m->cls && strcmp(m->cls->name, "java/lang/ClassLoader") && m->cls->dex && m->cls->dex->app) return true;
+    }
+    return false;
+}
 /* Whether a loader looks in its own files before its parent: a DelegateLastClassLoader, or one whose loadClass is its own. */
 static bool looks_in_own_files_first(mg_jobj *loader)
 {
@@ -261,7 +279,7 @@ static int child_scope_for(mg_jobj *loader, bool split, bool *made)
     mg_dvm_field *pf = loader_parent_field();
     mg_dvm_class *k;
     int s = mg_dvm_loader_scope(loader), parent, i, slot = -1;
-    bool delegate_last = false, own_first;
+    bool delegate_last = false, own_first, plugin = false;
     *made = false;
     if (s >= SERVICE_SCOPES && g_child[s]) return s;
     if (s > 0 || !pf || !g_dvm.app_loader) return 0;
@@ -270,6 +288,11 @@ static int child_scope_for(mg_jobj *loader, bool split, bool *made)
     if (parent > 0 || parent == -1) own_first = looks_in_own_files_first(loader);
     else if (delegate_last) { own_first = true; parent = 0; }
     else if (split && parent == 0) own_first = looks_in_own_files_first(loader);
+    /* A plug-in loader of the app's whose loadClass is its own, over the app's loader: on Android such a loader's code finds
+       what its loadClass gives -- Bilibili's Tribe bundles' looks in the bundle before the app, and a bundle's classes of
+       names the app has too are the bundle's (issue #73: com.bilibili.lib.blrouter.internal.generated.d, the app's taken,
+       NoSuchMethodError). On the app's path the app's of those names were taken. */
+    else if (parent == 0 && own_load_class(loader)) own_first = plugin = true;
     else return 0;
     mg_dvm_lock();
     for (i = SERVICE_SCOPES; i < MAX_SCOPES && slot < 0; i++)
@@ -277,7 +300,7 @@ static int child_scope_for(mg_jobj *loader, bool split, bool *made)
     if (slot > 0) {
         g_child_parent[slot] = parent;
         g_child_own_first[slot] = own_first;
-        g_child_split[slot] = split;
+        g_child_split[slot] = split || plugin;   /* (the native code of both is the app's: mg_dvm_library_scope) */
         g_child[slot] = true;
         g_service_loaders[slot] = loader;
     }
@@ -1595,8 +1618,8 @@ N(DexFile_openDexFileNative)
             } else if (host && (there = mg_dvm_add_apk_scope(host, child) > 0)) {
                 /* its native libraries are its APK's (Google Play services' Cronet module: lib/armeabi-v7a/libcronet.<version>.so,
                    stored, which it loads by the path "<apk>!/lib/armeabi-v7a/..."); before, the one of Play Store's own Cronet
-                   was taken, and the module stopped on its version. An isolated split's are the app's already. */
-                if (!split) mg_ld_add_service_apk(host, child);
+                   was taken, and the module stopped on its version. An isolated split's and a plug-in's are the app's already. */
+                if (mg_dvm_library_scope(child) == child) mg_ld_add_service_apk(host, child);
             }
             free(host);
             if (!there) {

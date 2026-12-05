@@ -217,9 +217,74 @@ public final class PlaySplits {
         if (list != null) for (int i = 0; i < list.length(); i++) {
             JSONObject b = list.optJSONObject(i);
             JSONArray module = b != null ? b.optJSONArray("module_name") : null;
-            if (module != null && !splits.contains(module.optString(1))) return "the app has no module " + module.optString(1) + " among its splits";
+            if (module != null && !splits.contains(module.optString(1)) && installed(module.optString(1)).isEmpty())
+                return "the app has no module " + module.optString(1) + " among its splits";
         }
         return null;
+    }
+
+    /**
+     * The files of a module's splits (split_<module>.apk and its config splits split_<module>.config.*.apk) in the folder of
+     * splits beside the app's APK, by their split names: what a session of the Play Store has added to the app's package, if
+     * this run of the app was started before it (the core gives an app the splits that are there at its start). The APK's
+     * folder is the app's /data/app/<package>-1, the splits' folder in it the one named <its APK>.splits (mg_java.c, addSplit).
+     */
+    static java.util.TreeMap<String, File> installed(String module) {
+        java.util.TreeMap<String, File> found = new java.util.TreeMap<>();
+        File base = new File(Native.apkPath()).getParentFile();
+        File[] dirs = base != null ? base.listFiles((d, name) -> name.endsWith(".splits")) : null;
+        if (dirs != null) for (File dir : dirs) {
+            String[] names = dir.list();
+            if (names != null) for (String name : names) {
+                if (!name.startsWith("split_") || !name.endsWith(".apk")) continue;
+                String split = name.substring(6, name.length() - 4);
+                if (split.equals(module) || split.startsWith(module + ".config.")) found.put(split, new File(dir, name));
+            }
+        }
+        return found;
+    }
+
+    /**
+     * A request's INSTALLED, for modules the Play Store installed into the app's package with a session while this run of
+     * the app went on. Android adds such splits to the app that runs (the session's INSTALL_DONT_KILL_APP: its ApplicationInfo
+     * and class loader updated); the core gives an app its splits at its start, so this run has them not, and an app that asks
+     * Play Core for its modules again finds none -- TikTok Lite asked for df_edit_filter again and again, the Play Store opened
+     * for it each time, until it was started anew (issue #76). The state is given as the Play Store gives it on Android 7 to 9
+     * in its other way, SplitCompat's: DOWNLOADED with the files of the splits (the ones just installed, by file: URIs, as the
+     * Play Store's files are given here), which Play Core copies, checks against the app's own certificates, loads into the app
+     * that runs and reports INSTALLED of itself. The state as it is when the app runs with the modules, or their files are not
+     * there.
+     */
+    private static Bundle live(Bundle state, File request) {
+        if (state.getInt("status") != INSTALLED || state.containsKey("split_file_intents")) return state;
+        JSONArray list;
+        try {
+            list = new JSONObject(String.valueOf(read(request))).optJSONArray("list");
+        } catch (JSONException x) {
+            return state;
+        }
+        String[] have = android.content.pm.ApplicationInfo.self().splitNames;
+        java.util.List<String> splits = have != null ? java.util.Arrays.asList(have) : new ArrayList<String>();
+        ArrayList<Intent> files = new ArrayList<>();
+        Manifest.read();
+        if (list != null) for (int i = 0; i < list.length(); i++) {
+            JSONObject b = list.optJSONObject(i);
+            JSONArray m = b != null ? b.optJSONArray("module_name") : null;
+            String module = m != null ? m.optString(1) : null;
+            if (module == null || module.isEmpty() || splits.contains(module)) continue;
+            java.util.TreeMap<String, File> found = installed(module);
+            if (found.isEmpty()) return state;
+            for (java.util.Map.Entry<String, File> f : found.entrySet())
+                files.add(new Intent().setData(Uri.fromFile(f.getValue())).putExtra("module_name", module).putExtra("split_id", f.getKey())
+                          .putExtra("version_code", (int) Manifest.versionCode));
+        }
+        if (files.isEmpty()) return state;
+        Bundle given = new Bundle(state);
+        given.putInt("status", DOWNLOADED);
+        given.putParcelableArrayList("split_file_intents", files);
+        Log.i(TAG, "session " + state.getInt("session_id") + " installed modules into the app after this run of it began: given as "
+                   + files.size() + " split files to take (SplitCompat's way), as Android gives a running app what was installed");
+        return given;
     }
 
     /** An int of a bundle as json() wrote it, or 0. */
@@ -586,7 +651,7 @@ public final class PlaySplits {
                                + (code == ON_ERROR ? ", error " + number(e.getJSONObject("bundle"), "error_code") : ""));
                     call(callback, code, e.optInt("session", -1), e.has("bundle") ? bundle(e.getJSONObject("bundle")) : null, e.has("list") ? bundles(e.getJSONArray("list")) : null);
                 } else if (e.has("state") && first) {
-                    Bundle state = bundle(e.getJSONObject("state"));
+                    Bundle state = live(bundle(e.getJSONObject("state")), new File(events.getParentFile(), id + ".request"));
                     Context app = AppRunner.application();
                     Log.i(TAG, "request " + id + ": session " + state.getInt("session_id") + " is in state " + state.getInt("status")
                                + (state.getInt("error_code") != 0 ? ", error " + state.getInt("error_code") : "")

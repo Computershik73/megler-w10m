@@ -2926,7 +2926,7 @@ and finds no `Rounder`.
 
 ```
 framework/core-oj.dex, core-libart.dex, conscrypt.dex, okhttp.dex, bouncycastle.dex, apache-xml.dex
-framework/core-oj.jar, core-libart.jar       the jars as the device has them (no bytecode in them)
+framework/core-oj.jar, core-libart.jar, apache-xml.jar   the jars as the device has them (no bytecode in them)
 framework/megler-framework.dex                  the Java framework (tools/build-framework.sh); for an app, not for libcore
 framework/megler-framework-classes2.dex ...     the rest of it, where it has outgrown one DEX file (65536 methods, fields or types)
 framework/framework-res.apk                   the platform's own resources, Android 9's; for an app
@@ -2953,9 +2953,14 @@ usr/share/zoneinfo/tzdata, tzlookup.xml       the time zones
 4. Nothing more. `java.lang.System` initialises when something first touches
    it (in practice during step 3), and sets its properties and streams itself.
 
-The two jars are there because ICU4J reads its configuration out of
+The jars are there because ICU4J reads its configuration out of
 `core-libart.jar` by the name `VMClassLoader.getBootClassPathEntries` gives it;
-without them `android.icu.impl.ICUConfig` fails to initialise.
+without them `android.icu.impl.ICUConfig` fails to initialise. Xalan's
+serializer reads its output properties (`output_xml.properties` and the rest)
+out of `apache-xml.jar` likewise: without it every `Transformer` failed
+("Could not load the property file 'output_xml.properties' for output method
+'xml' (check CLASSPATH)"), which ended Office's apps on their FCM registration
+(issue #67).
 
 `System.loadLibrary` comes to `JVM_NativeLoad` (`Runtime.nativeLoad`): the
 layer's linker, then the library's `JNI_OnLoad`. See "An app's native
@@ -3500,6 +3505,16 @@ an abandoned one is on Android: its width, height, format and geometry answer
 native code lets go of its last reference, whenever that is; a surface that
 comes back is a new window. The view stays reachable for the collector while
 a window of it is held. Sixteen windows at once at most.
+
+A `Surface` made on the view's `SurfaceControl` (`getSurfaceControl`, one per
+view) or on a child of it (`SurfaceControl.Builder.setParent`; `Surface
+(SurfaceControl)`, `copyFrom`) is the view's surface too: its `meglerView` is
+that view, and so are its window, canvas and validity. GeckoView draws so,
+into a child control "GeckoSurface" of its `SurfaceView`'s
+(`SurfaceControlManager.getChildSurface`), and with that `Surface` of nothing
+Fennec's compositor got no window, could make no EGL surface and ran out of
+WebRender's fallbacks (`MOZ_CRASH(Fallback configurations exhausted)`, issue
+#71). The natives app's lock view checks it (`child-window`).
 
 **EGL on it** (`ndk/mg_egl.c`, `drivers/mg_java_gl.c`). An EGL window surface
 on such a window is the window's own, and it is what a window surface made
@@ -7191,6 +7206,19 @@ reads a pixel back (`getImageData`), and says whether the page has WebGL and
 what a pixel it cleared green reads: under qemu `webgl=no`; on a phone,
 with buffers, it should read `webgl=yes:0.255.0.255`, and the log name the
 first buffer (`AHardwareBuffer_allocate: the first buffer: 300x150`).
+
+**Between the two sides.** `AHardwareBuffer_toHardwareBuffer` and
+`_fromHardwareBuffer` give native code's buffer a Java
+`android.hardware.HardwareBuffer` (the framework's overlay: the buffer's
+reference held until `close`, its size, format, layers and usage) and back;
+`HardwareBuffer.create` allocates one, and `Bitmap.wrapHardwareBuffer` gives
+an immutable bitmap of what it holds then (a copy, read through a CPU lock,
+where Android's shares the buffer). Office's ARC renderer looks the three up
+in `libandroid.so` at its first content surface and throws an OException
+nobody catches when one is missing (`dlerror` after each `dlsym`): Word,
+Excel and PowerPoint ended so (issue #75); its `airspace.Image` wraps each
+buffer it locked for reading in such a bitmap. The natives app's step
+"hardware-buffer" checks the way through.
 
 **A display of its own.** Chromium's GPU thread draws while the app's own
 threads may be drawing too: a game shows an ad page in a WebView over its

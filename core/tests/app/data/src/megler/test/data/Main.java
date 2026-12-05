@@ -51,6 +51,17 @@ public class Main extends Activity {
         text.setText(lines);
     }
 
+    /** The step "own-first-scope": a plug-in loader that looks in its own files before its parent, as Bilibili's Tribe's. */
+    static final class OwnFirstLoader extends dalvik.system.DexClassLoader {
+        OwnFirstLoader(String path, ClassLoader parent) { super(path, null, null, parent); }
+        @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+            Class<?> c = findLoadedClass(name);
+            if (c != null) return c;
+            try { return Object.class.getClassLoader().loadClass(name); } catch (ClassNotFoundException e) { }
+            try { return findClass(name); } catch (ClassNotFoundException e) { return getParent().loadClass(name); }
+        }
+    }
+
     /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
     public static class XmlDot extends android.graphics.drawable.Drawable {
         int color, inflated;
@@ -685,6 +696,94 @@ public class Main extends Activity {
             detail = "row=" + row;
             return row != null && row.toString().startsWith("content://downloads/my_downloads/");
         });
+        // A download whose first try is cut (issue #83: 9.5 MB of a 62 MB APK, left under the APK's own name): tried again,
+        // asking for the bytes still missing (Range, If-Range the first answer's ETag), the file the row names not there
+        // until all came and its part beside it meanwhile, the row WAITING_TO_RETRY (DownloadManager's paused) in between.
+        step("download-resume", () -> {
+            final java.net.ServerSocket server = new java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"));
+            final java.io.File file = new java.io.File(getCacheDir(), "resumed.bin");
+            final java.io.File part = new java.io.File(file.getPath() + ".megler-part");
+            file.delete();
+            final String[] seen = { "none", "none", "?", "?" };
+            new Thread(() -> {
+                try {
+                    try (java.net.Socket s = server.accept()) {
+                        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {}
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nmegler".getBytes("ISO-8859-1"));
+                        s.getOutputStream().flush();
+                    }
+                    try (java.net.Socket s = server.accept()) {
+                        seen[2] = String.valueOf(file.exists());
+                        seen[3] = String.valueOf(part.length());
+                        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {
+                            if (line.regionMatches(true, 0, "Range:", 0, 6)) seen[0] = line.substring(6).trim();
+                            if (line.regionMatches(true, 0, "If-Range:", 0, 9)) seen[1] = line.substring(9).trim();
+                        }
+                        s.getOutputStream().write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-9/10\r\nContent-Length: 4\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n-ok!".getBytes("ISO-8859-1"));
+                        s.getOutputStream().flush();
+                    }
+                } catch (java.io.IOException e) {
+                    Log.w("DataTest", "download-resume server: " + e);
+                } finally {
+                    try { server.close(); } catch (java.io.IOException e) {}
+                }
+            }, "download-resume-server").start();
+            final android.net.Uri all = android.net.Uri.parse("content://downloads/my_downloads");
+            final long[] mine = { -1 };
+            final boolean[] waited = { false };
+            final android.database.ContentObserver watcher = new android.database.ContentObserver(null) {
+                @Override public void onChange(boolean self) {
+                    if (mine[0] < 0) return;
+                    try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(mine[0])), new String[] { "status" }, null, null, null)) {
+                        if (row != null && row.moveToFirst() && row.getInt(0) == 194) waited[0] = true;
+                    }
+                }
+            };
+            getContentResolver().registerContentObserver(all, true, watcher);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    if (i.getLongExtra("extra_download_id", -1) != mine[0]) return;
+                    unregisterReceiver(this);
+                    getContentResolver().unregisterContentObserver(watcher);
+                    String status = "?", body = "?";
+                    try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(mine[0])), new String[] { "status" }, null, null, null)) {
+                        if (row != null && row.moveToFirst()) status = row.getString(0);
+                    }
+                    try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+                        byte[] b = new byte[32];
+                        int n = in.read(b);
+                        body = n > 0 ? new String(b, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1) : "";
+                    } catch (java.io.IOException e) { body = String.valueOf(e); }
+                    Log.i("DataTest", "download-resume ok status=" + status + " body=" + body + " range=" + seen[0] + " if-range=" + seen[1]
+                            + " early=" + seen[2] + " part=" + seen[3] + " waited=" + waited[0] + " left=" + part.exists());
+                }
+            }, new android.content.IntentFilter("android.intent.action.DOWNLOAD_COMPLETE"));
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put("uri", "http://127.0.0.1:" + server.getLocalPort() + "/resumed.bin");
+            v.put("destination", 4);
+            v.put("hint", android.net.Uri.fromFile(file).toString());
+            v.put("notificationpackage", getPackageName());
+            android.net.Uri row = getContentResolver().insert(all, v);
+            if (row != null) mine[0] = Long.parseLong(row.getLastPathSegment());
+            detail = "row=" + row;
+            return row != null;
+        });
+        // An identity transform of a DOM into text, as Office writes its preferences (issues #67, #75): Xalan's serializer reads
+        // its output properties (output_xml.properties) out of apache-xml.jar, the boot class path's jar as Android has it.
+        step("xml-transformer", () -> {
+            org.w3c.dom.Document doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
+            org.w3c.dom.Element root = doc.createElement("prefs");
+            root.setAttribute("v", "1");
+            doc.appendChild(root);
+            javax.xml.transform.Transformer t = javax.xml.transform.TransformerFactory.newInstance().newTransformer();
+            t.setOutputProperty(javax.xml.transform.OutputKeys.OMIT_XML_DECLARATION, "yes");
+            java.io.StringWriter w = new java.io.StringWriter();
+            t.transform(new javax.xml.transform.dom.DOMSource(doc), new javax.xml.transform.stream.StreamResult(w));
+            detail = t.getClass().getName() + " " + w;
+            return w.toString().trim().equals("<prefs v=\"1\"/>");
+        });
         // DownloadManager over that provider, as DevilutionX fetches its game data (issue #40): a request with a header of its
         // own into the app's external files, enqueued; DOWNLOAD_COMPLETE with its id; the query of it by id says it succeeded,
         // with its bytes, its local URI and file, its title and type, and a query of the failed ones has none; its content URI
@@ -1102,6 +1201,22 @@ public class Main extends Activity {
             String plain = (String) new dalvik.system.PathClassLoader(f.getPath(), app).loadClass("megler.test.data.Twin").getMethod("who").invoke(null);
             detail = "own=" + own + " inner=" + inner + " app=" + Twin.who() + " plain=" + plain + " loader=" + (twin.getClassLoader() == last);
             return "module".equals(own) && "module".equals(inner) && "app".equals(Twin.who()) && "app".equals(plain) && twin != Twin.class && twin.getClassLoader() == last;
+        });
+        // A plug-in loader of the app's whose loadClass(String) looks in its own files before its parent, the app's loader, as
+        // Bilibili's Tribe bundles' does (issue #73): the module's ModuleProbe, by it, finds the module's Twin, not the app's
+        // class of that name -- the bundle's com.bilibili.lib.blrouter.internal.generated.d was the app's (NoSuchMethodError).
+        step("own-first-scope", () -> {
+            java.io.File f = new java.io.File(getCacheDir(), "module-own.dex");
+            try (java.io.InputStream in = getAssets().open("module.dex"); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[8192];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            OwnFirstLoader own = new OwnFirstLoader(f.getPath(), getClassLoader());
+            Class<?> probe = own.loadClass("megler.test.data.ModuleProbe");
+            String inner = (String) probe.getMethod("twin").invoke(null);
+            Class<?> app = own.loadClass("android.app.Activity");
+            detail = "inner=" + inner + " app=" + Twin.who() + " loader=" + (probe.getClassLoader() == own) + " boot=" + (app == android.app.Activity.class);
+            return "module".equals(inner) && "app".equals(Twin.who()) && probe.getClassLoader() == own && app == android.app.Activity.class;
         });
         // An APK's manifest read through an AssetManager of one's own, as Google Play services 26 reads each of its modules':
         // the hidden constructor, addAssetPath, openXmlResourceParser on the cookie it gave.

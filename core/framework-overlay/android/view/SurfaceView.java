@@ -116,7 +116,12 @@ public class SurfaceView extends View {
         else if (!was && v == VISIBLE && getWidth() > 0) post(this::sizeChanged);
     }
     public void setSecure(boolean s) {}
-    public SurfaceControl getSurfaceControl() { return new SurfaceControl(); }
+    /* The control of the view's surface: one, which names the view (a child of it, and a Surface on either, is the view's). */
+    private SurfaceControl mControl;
+    public SurfaceControl getSurfaceControl() {
+        if (mControl == null) { mControl = new SurfaceControl(); mControl.meglerView = this; }
+        return mControl;
+    }
     public void setChildSurfacePackage(SurfaceControlViewHost.SurfacePackage p) {}
     public android.os.IBinder getHostToken() { return null; }
     @Override protected void onMeasure(int ws, int hs) {

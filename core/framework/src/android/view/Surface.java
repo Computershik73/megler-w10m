@@ -23,7 +23,15 @@ public class Surface implements android.os.Parcelable {
             public boolean valid() { return t.meglerValid(); }
         };
     }
-    public Surface(SurfaceControl c) {}
+    /** A surface of a SurfaceView's control or of a child of it: that view's surface (SurfaceControl.meglerView). */
+    public Surface(SurfaceControl c) { copyFrom(c); }
+    /** The SurfaceView's surface, when the control is of one: native code's window of this is the view's, and so are its
+     *  canvas and its validity (SurfaceView's producer). */
+    public void copyFrom(SurfaceControl c) {
+        SurfaceView v = c != null ? c.meglerView : null;
+        meglerView = v;
+        mProducer = v != null ? v.getHolder().getSurface().mProducer : null;
+    }
     public boolean isValid() { return !mReleased && (mProducer == null || mProducer.valid()); }
     public void release() { mReleased = true; }
     public Canvas lockCanvas(Rect dirty) throws OutOfResourcesException, IllegalArgumentException { if (mProducer == null) throw new IllegalStateException("Surface has no buffer to draw into"); return mProducer.lock(dirty); }
@@ -59,7 +67,6 @@ public class Surface implements android.os.Parcelable {
     public void allocateBuffers() {}
     public void attachAndQueueBufferWithColorSpace(android.hardware.HardwareBuffer p0, android.graphics.ColorSpace p1) {}
     public void copyFrom(android.graphics.BLASTBufferQueue p0) {}
-    public void copyFrom(android.view.SurfaceControl p0) {}
     public void createFrom(android.view.SurfaceControl p0) {}
     public void destroy() {}
     public android.graphics.Point getDefaultSize() { return null; }
