@@ -405,6 +405,15 @@ N(ServiceClassLoader_openApk) {
     else if (!g_service_apks[scope]) { mg_dvm_throw("java/io/IOException", "Cannot load service APK %s", path); return; }
     c->ret.i = scope;
 }
+/* The app's shared libraries (android.test.base) in the scope of another of the app's processes, as its own loader has them
+   (mg_dvm_add_app_libraries_scope): how many. */
+N(ServiceClassLoader_addAppLibraries) {
+    int scope = mg_dvm_loader_scope(c->self), added;
+    if (scope < 1 || scope >= SERVICE_SCOPES || g_service_loaders[scope] != c->self) return;
+    added = mg_dvm_add_app_libraries_scope(scope);
+    if (added > 0) mg_info("dvm: class scope %d has the app's shared libraries too (%d), as its own class path has them", scope, added);
+    c->ret.i = added;
+}
 N(ServiceClassLoader_findClassNative) {
     const char *given = mg_dvm_string_utf8(c->args[0].l);
     char *name, *p;
@@ -2284,6 +2293,7 @@ static const mg_jhle k_art[] = {
     { "java/lang/Class", "getPrimitiveClass", NULL, Class_getPrimitiveClass },
     { "megler/ServiceClassLoader", "openApk", NULL, ServiceClassLoader_openApk },
     { "megler/ServiceClassLoader", "findClassNative", NULL, ServiceClassLoader_findClassNative },
+    { "megler/ServiceClassLoader", "addAppLibraries", NULL, ServiceClassLoader_addAppLibraries },
     { "java/lang/Class", "classForName", NULL, Class_classForName },
     { "java/lang/Class", "getInterfacesInternal", NULL, Class_getInterfacesInternal },
     { "java/lang/Class", "newInstance", NULL, Class_newInstance },

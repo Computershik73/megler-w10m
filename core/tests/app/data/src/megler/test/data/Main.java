@@ -2739,6 +2739,12 @@ public class Main extends Activity {
         bitmapBytes();
         fileReadOnly();
         fileTimes();
+        resourcesArrayOverride();
+        handlerLooper();
+        linkProperties();
+        customTabs();
+        appDirDatabase();
+        networkServices();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7790,10 +7796,259 @@ public class Main extends Activity {
                 f.delete();
             }
             boolean missing = !new File(getFilesDir(), "no-such-file.txt").setLastModified(1500000000000L);
-            detail = said + "missing refused " + missing;
-            return ok && missing;
+            // And through java.nio.file, whose times go by the file's descriptor (futimesat of the descriptor and no path):
+            // that failed with "Bad file descriptor", and MMSpace's unpacking of its image ended (issue #78).
+            File nio = new File(getFilesDir(), "times-nio.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(nio)) { out.write(new byte[] { 'n' }); }
+            String nioSaid;
+            boolean nioOk;
+            try {
+                java.nio.file.Files.setLastModifiedTime(nio.toPath(), java.nio.file.attribute.FileTime.fromMillis(1500000000000L));
+                long now = java.nio.file.Files.getLastModifiedTime(nio.toPath()).toMillis();
+                nioOk = now == 1500000000000L && nio.lastModified() == 1500000000000L;
+                nioSaid = "nio " + now;
+            } catch (java.io.IOException e) {
+                nioOk = false;
+                nioSaid = "nio " + e;
+            }
+            nio.delete();
+            detail = said + "missing refused " + missing + " " + nioSaid;
+            return ok && missing && nioOk;
         });
     }
+
+    /** A Resources of an app's own that overrides getTextArray to call getStringArray, as WeChat 8.0.42's (hy3.e). */
+    static final class ArraysForwarded extends android.content.res.Resources {
+        ArraysForwarded(android.content.res.Resources base) { super(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration()); }
+        @Override public CharSequence[] getTextArray(int id) { return getStringArray(id); }
+        @Override public String[] getStringArray(int id) { return super.getStringArray(id); }
+        // (Not getText calling getString: Android's getString calls getText, and that would recurse there too.)
+    }
+
+    /**
+     * Resources' entry points go to its own implementation, never through another public method the app may override, as
+     * Android's to its ResourcesImpl: WeChat's getTextArray, calling getStringArray, which called getTextArray back, ended its
+     * main thread on a StackOverflowError (issue #79).
+     */
+    private void resourcesArrayOverride() {
+        step("resources-array-override", () -> {
+            android.content.res.Resources r = new ArraysForwarded(getResources());
+            CharSequence[] text = r.getTextArray(R.array.spinner_kinds);
+            String[] strings = r.getStringArray(R.array.spinner_kinds);
+            String name = r.getString(R.string.app_name);
+            detail = "text=" + java.util.Arrays.toString(text) + " strings=" + java.util.Arrays.toString(strings) + " name=" + name;
+            return text.length > 0 && java.util.Arrays.equals(strings, getResources().getStringArray(R.array.spinner_kinds))
+                && name.equals(getString(R.string.app_name));
+        });
+    }
+
+    /**
+     * A Handler takes its looper's queue as it is made, as Android 9's (mLooper and mQueue, which apps reach by reflection), and
+     * one made with no looper fails there, with Android's NullPointerException, not at its first message on another thread:
+     * WeChat's static handler failed so on four pool threads and the main thread (issue #81).
+     */
+    private void handlerLooper() {
+        step("handler-looper", () -> {
+            String failed = null;
+            try {
+                new android.os.Handler((android.os.Looper) null);
+            } catch (NullPointerException e) {
+                failed = e.getMessage();
+            }
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            java.lang.reflect.Field looper = android.os.Handler.class.getDeclaredField("mLooper"), queue = android.os.Handler.class.getDeclaredField("mQueue");
+            looper.setAccessible(true);
+            queue.setAccessible(true);
+            boolean fields = looper.get(h) == android.os.Looper.getMainLooper() && queue.get(h) == android.os.Looper.getMainLooper().getQueue();
+            // A looper made by reflection with Android's private constructor, as WeChat makes its serial ones, takes a handler.
+            java.lang.reflect.Constructor<android.os.Looper> made = android.os.Looper.class.getDeclaredConstructor(boolean.class);
+            made.setAccessible(true);
+            android.os.Looper own = made.newInstance(true);
+            boolean ownLooper = new android.os.Handler(own).getLooper() == own && own.getQueue() != null;
+            detail = "failed=" + failed + " fields=" + fields + " own looper=" + ownLooper;
+            return failed != null && failed.contains("mQueue") && fields && ownLooper;
+        });
+    }
+
+    /**
+     * The network's LinkProperties: its interface's name -- one java.net.NetworkInterface lists, as WebRTC matches it against
+     * the netlink's list --, that interface's IPv4 address with its prefix, a route to its subnet and a default route, and the
+     * phone's name servers. They were empty: WebRTC gathered no candidate (XStreaming, issue #86) and Nearby Sharing found no
+     * address for its listener (issue #74). And LinkAddress and IpPrefix as Android's.
+     */
+    private void linkProperties() {
+        step("link-properties", () -> {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
+            if (lp == null) { detail = "no LinkProperties"; return false; }
+            String name = lp.getInterfaceName();
+            java.net.NetworkInterface ni = name == null ? null : java.net.NetworkInterface.getByName(name);
+            java.net.InetAddress v4 = null;
+            int prefix = -1;
+            for (android.net.LinkAddress a : lp.getLinkAddresses())
+                if (a.getAddress() instanceof java.net.Inet4Address) { v4 = a.getAddress(); prefix = a.getPrefixLength(); break; }
+            boolean listed = false;
+            if (ni != null && v4 != null) for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) listed |= v4.equals(ia.getAddress());
+            boolean defaultRoute = false, subnet = false;
+            for (android.net.RouteInfo r : lp.getRoutes()) {
+                defaultRoute |= r.isDefaultRoute() && r.getDestination().getAddress() instanceof java.net.Inet4Address && name.equals(r.getInterface());
+                subnet |= v4 != null && r.getDestination().getPrefixLength() == prefix && r.matches(v4);
+            }
+            // (by reflection: the app is built against API 29, where the constructor is hidden)
+            android.net.IpPrefix p = android.net.IpPrefix.class.getConstructor(java.net.InetAddress.class, int.class).newInstance(java.net.InetAddress.getByName("192.168.124.77"), 24);
+            boolean prefixOk = p.toString().equals("192.168.124.0/24") && p.contains(java.net.InetAddress.getByName("192.168.124.9"))
+                && !p.contains(java.net.InetAddress.getByName("192.168.125.9"));
+            detail = lp + " listed=" + listed + " prefix=" + p;
+            return name != null && listed && prefix > 0 && prefix <= 32 && defaultRoute && subnet && !lp.getDnsServers().isEmpty() && prefixOk;
+        });
+    }
+
+    /**
+     * A browser's Custom Tabs connection, as androidx.browser's CustomTabsClient.getPackageName finds it: the default handler of
+     * http:// links (Windows' browser, "com.android.browser", unless the user chose another) has a service for the action, and
+     * every browser is listed for it; bound, it answers ICustomTabsService's warmup and a new session (megler.CustomTabs).
+     * GitHub's sign-in said "install a browser such as Chrome or Firefox" with two there (issue #70). Bound and asked after the
+     * steps: "custom-tabs-bound".
+     */
+    private void customTabs() {
+        final String action = "android.support.customtabs.action.CustomTabsService";
+        step("custom-tabs", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ResolveInfo browser = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("http://")), 0);
+            String pkg = browser == null ? null : browser.activityInfo.packageName;
+            android.content.pm.ResolveInfo service = pkg == null ? null : pm.resolveService(new android.content.Intent(action).setPackage(pkg), 0);
+            java.util.List<android.content.pm.ResolveInfo> all = pm.queryIntentServices(new android.content.Intent(action), 0);
+            detail = "browser=" + pkg + " service=" + (service == null ? null : service.serviceInfo.name) + " all=" + all.size();
+            if (service == null || all.isEmpty()) return false;
+            final android.content.ComponentName cn = new android.content.ComponentName(service.serviceInfo.packageName, service.serviceInfo.name);
+            return bindService(new android.content.Intent(action).setPackage(pkg), new android.content.ServiceConnection() {
+                @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder b) {
+                    String said;
+                    boolean warm = false, session = false;
+                    try {
+                        String descriptor = "android.support.customtabs.ICustomTabsService";
+                        android.os.Parcel data = android.os.Parcel.obtain(), reply = android.os.Parcel.obtain();
+                        data.writeInterfaceToken(descriptor);
+                        data.writeLong(0);
+                        b.transact(1, data, reply, 0);
+                        reply.readException();
+                        warm = reply.readInt() != 0;
+                        data.recycle();
+                        reply.recycle();
+                        data = android.os.Parcel.obtain();
+                        reply = android.os.Parcel.obtain();
+                        data.writeInterfaceToken(descriptor);
+                        data.writeStrongBinder(new android.os.Binder());
+                        b.transact(2, data, reply, 0);
+                        reply.readException();
+                        session = reply.readInt() != 0;
+                        said = "descriptor=" + b.getInterfaceDescriptor();
+                    } catch (Exception e) {
+                        said = e.toString();
+                    }
+                    unbindService(this);
+                    Log.i("DataTest", "custom-tabs-bound " + (cn.equals(name) && warm && session ? "ok" : "FAILED") + " " + name.flattenToShortString()
+                          + " warmup=" + warm + " session=" + session + " " + said);
+                }
+                @Override public void onServiceDisconnected(android.content.ComponentName name) {}
+            }, BIND_AUTO_CREATE);
+        });
+    }
+
+    /**
+     * A database at a path of the app's own outside databases/, as Flutter's sqflite opens one: in the folder path_provider's
+     * application documents are (Context.getDir("flutter"), app_flutter), its folder made first, opened with
+     * CREATE_IF_NECESSARY, written and read back. RadioHub's said open_failed for /data/data/<package>/app_flutter/ (issue #68).
+     */
+    private void appDirDatabase() {
+        step("app-dir-database", () -> {
+            File dir = getDir("flutter", MODE_PRIVATE);
+            File db = new File(dir, "megler-flutter.db");
+            db.delete();
+            boolean folder = db.getParentFile().isDirectory() || db.getParentFile().mkdirs();
+            android.database.sqlite.SQLiteDatabase d = android.database.sqlite.SQLiteDatabase.openDatabase(db.getPath(), null,
+                android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY);
+            d.execSQL("CREATE TABLE IF NOT EXISTS station (id INTEGER PRIMARY KEY, name TEXT)");
+            d.execSQL("INSERT INTO station (name) VALUES ('first')");
+            String name;
+            try (android.database.Cursor c = d.rawQuery("SELECT name FROM station", null)) { name = c.moveToFirst() ? c.getString(0) : null; }
+            d.close();
+            detail = "dir=" + dir + " folder=" + folder + " name=" + name + " file=" + db.isFile();
+            boolean ok = dir.getName().equals("app_flutter") && folder && "first".equals(name) && db.isFile();
+            db.delete();
+            return ok;
+        });
+    }
+
+    /**
+     * Network service discovery (NsdManager over Megler's multicast DNS, megler.Mdns): a type that is none refused at once; then,
+     * after the steps, a service of the app's own registered, found by a discovery of its type, resolved to its port and TXT
+     * attribute, and lost when it is unregistered ("nsd-loop"). The stand-in did nothing and told no listener (issue #74).
+     */
+    private void networkServices() {
+        final android.net.nsd.NsdManager nsd = (android.net.nsd.NsdManager) getSystemService(Context.NSD_SERVICE);
+        step("nsd", () -> {
+            final String[] refused = new String[1];
+            final java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(1);
+            nsd.discoverServices("not-a-type", android.net.nsd.NsdManager.PROTOCOL_DNS_SD, new android.net.nsd.NsdManager.DiscoveryListener() {
+                @Override public void onStartDiscoveryFailed(String type, int code) { refused[0] = type + ":" + code; told.countDown(); }
+                @Override public void onStopDiscoveryFailed(String type, int code) {}
+                @Override public void onDiscoveryStarted(String type) { refused[0] = "started"; told.countDown(); }
+                @Override public void onDiscoveryStopped(String type) {}
+                @Override public void onServiceFound(android.net.nsd.NsdServiceInfo i) {}
+                @Override public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+            });
+            told.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            detail = "refused=" + refused[0];
+            // (FAILURE_BAD_PARAMETERS, 6: Android 14's constant, past the API this app is built against)
+            return ("not-a-type:" + 6).equals(refused[0]);
+        });
+        final String type = "_megtest._tcp";
+        final android.net.nsd.NsdServiceInfo mine = new android.net.nsd.NsdServiceInfo();
+        mine.setServiceName("Megler Data " + android.os.Process.myPid());
+        mine.setServiceType(type);
+        mine.setPort(4242);
+        mine.setAttribute("kind", "test");
+        final StringBuilder said = new StringBuilder();
+        final android.net.nsd.NsdManager.RegistrationListener registration = new android.net.nsd.NsdManager.RegistrationListener() {
+            @Override public void onServiceRegistered(android.net.nsd.NsdServiceInfo i) {
+                said.append(" registered");
+                nsd.discoverServices(type, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, new android.net.nsd.NsdManager.DiscoveryListener() {
+                    boolean resolving;
+                    @Override public void onStartDiscoveryFailed(String t, int code) { Log.i("DataTest", "nsd-loop FAILED discovery " + code); }
+                    @Override public void onStopDiscoveryFailed(String t, int code) {}
+                    @Override public void onDiscoveryStarted(String t) {}
+                    @Override public void onDiscoveryStopped(String t) {}
+                    @Override public void onServiceFound(android.net.nsd.NsdServiceInfo found) {
+                        if (!mine.getServiceName().equals(found.getServiceName()) || resolving) return;
+                        resolving = true;
+                        final android.net.nsd.NsdManager.DiscoveryListener discovery = this;
+                        said.append(" found type=").append(found.getServiceType());
+                        nsd.resolveService(found, new android.net.nsd.NsdManager.ResolveListener() {
+                            @Override public void onResolveFailed(android.net.nsd.NsdServiceInfo r, int code) {
+                                Log.i("DataTest", "nsd-loop FAILED resolve " + code + said);
+                            }
+                            @Override public void onServiceResolved(android.net.nsd.NsdServiceInfo r) {
+                                byte[] kind = r.getAttributes().get("kind");
+                                boolean ok = r.getPort() == 4242 && r.getHost() != null && kind != null && "test".equals(new String(kind));
+                                said.append(" resolved port=").append(r.getPort()).append(" host=").append(r.getHost() != null);
+                                nsd.stopServiceDiscovery(discovery);
+                                nsd.unregisterService(registrationOf[0]);
+                                Log.i("DataTest", "nsd-loop " + (ok ? "ok" : "FAILED") + said);
+                            }
+                        });
+                    }
+                    @Override public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+                });
+            }
+            @Override public void onRegistrationFailed(android.net.nsd.NsdServiceInfo i, int code) { Log.i("DataTest", "nsd-loop FAILED registration " + code); }
+            @Override public void onServiceUnregistered(android.net.nsd.NsdServiceInfo i) {}
+            @Override public void onUnregistrationFailed(android.net.nsd.NsdServiceInfo i, int code) {}
+        };
+        registrationOf[0] = registration;
+        nsd.registerService(mine, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, registration);
+    }
+    private final android.net.nsd.NsdManager.RegistrationListener[] registrationOf = new android.net.nsd.NsdManager.RegistrationListener[1];
 
     /**
      * The enabled state of a component and of an application: of the app's own, the platform's, Google Play services' and the

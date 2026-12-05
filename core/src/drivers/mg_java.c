@@ -3533,7 +3533,7 @@ static void add_shared_libraries(void)
     char *path;
     if (J.test_base) {
         path = mg_sprintf("%s/framework/android.test.base.dex", J.root);
-        if (mg_dvm_add_dex_file(path)) mg_info("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code");
+        if (mg_dvm_add_app_library_file(path)) mg_info("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code");
         else mg_warn("java: the app gets android.test.base (JUnit 3's junit.framework, android.test), and it is not in the Android root (%s)", path);
         free(path);
     }

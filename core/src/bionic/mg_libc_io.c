@@ -6922,12 +6922,17 @@ static int g_futimes(int fd, const void *times)
     guest_times(times, true, &a, &m);
     return set_times(fd, NULL, a, m);
 }
-/* (And futimesat, which libcore's natives look up by name: Yandex Maps' log said it was not there.) */
+/*
+ * (And futimesat, which libcore's natives look up by name: Yandex Maps' log said it was not there.) A path of NULL is the
+ * file of `dirfd` itself, as Linux's futimesat has it: libcore's UnixNativeDispatcher.futimes is futimesat(fd, NULL, times),
+ * which java.nio.file.Files.setLastModifiedTime goes through, and that was taken for the current folder's descriptor
+ * (AT_FDCWD), which is no file's: every such call failed with EBADF, "Bad file descriptor" (issue #78).
+ */
 static int g_futimesat(int dirfd, const char *path, const void *times)
 {
     i64 a, m;
     guest_times(times, true, &a, &m);
-    return set_times(path ? dirfd : -100, path, a, m);
+    return set_times(dirfd, path, a, m);
 }
 /* utime: a struct utimbuf, two time_t of whole seconds. */
 static int g_utime(const char *path, const void *times)
