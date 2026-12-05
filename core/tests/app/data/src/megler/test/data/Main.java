@@ -2740,6 +2740,7 @@ public class Main extends Activity {
         fileReadOnly();
         fileTimes();
         resourcesArrayOverride();
+        handlerLooper();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7818,6 +7819,34 @@ public class Main extends Activity {
             detail = "text=" + java.util.Arrays.toString(text) + " strings=" + java.util.Arrays.toString(strings) + " name=" + name;
             return text.length > 0 && java.util.Arrays.equals(strings, getResources().getStringArray(R.array.spinner_kinds))
                 && name.equals(getString(R.string.app_name));
+        });
+    }
+
+    /**
+     * A Handler takes its looper's queue as it is made, as Android 9's (mLooper and mQueue, which apps reach by reflection), and
+     * one made with no looper fails there, with Android's NullPointerException, not at its first message on another thread:
+     * WeChat's static handler failed so on four pool threads and the main thread (issue #81).
+     */
+    private void handlerLooper() {
+        step("handler-looper", () -> {
+            String failed = null;
+            try {
+                new android.os.Handler((android.os.Looper) null);
+            } catch (NullPointerException e) {
+                failed = e.getMessage();
+            }
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            java.lang.reflect.Field looper = android.os.Handler.class.getDeclaredField("mLooper"), queue = android.os.Handler.class.getDeclaredField("mQueue");
+            looper.setAccessible(true);
+            queue.setAccessible(true);
+            boolean fields = looper.get(h) == android.os.Looper.getMainLooper() && queue.get(h) == android.os.Looper.getMainLooper().getQueue();
+            // A looper made by reflection with Android's private constructor, as WeChat makes its serial ones, takes a handler.
+            java.lang.reflect.Constructor<android.os.Looper> made = android.os.Looper.class.getDeclaredConstructor(boolean.class);
+            made.setAccessible(true);
+            android.os.Looper own = made.newInstance(true);
+            boolean ownLooper = new android.os.Handler(own).getLooper() == own && own.getQueue() != null;
+            detail = "failed=" + failed + " fields=" + fields + " own looper=" + ownLooper;
+            return failed != null && failed.contains("mQueue") && fields && ownLooper;
         });
     }
 

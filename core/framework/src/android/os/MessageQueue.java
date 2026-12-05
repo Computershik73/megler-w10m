@@ -14,6 +14,8 @@ public final class MessageQueue {
     private Message head;
     private boolean quitting;
     private final java.util.ArrayList<IdleHandler> mIdleHandlers = new java.util.ArrayList<>();
+    MessageQueue() {}
+    MessageQueue(boolean quitAllowed) {}
     public interface IdleHandler { boolean queueIdle(); }
     public void addIdleHandler(IdleHandler h) {
         if (h == null) throw new NullPointerException("Can't add a null IdleHandler");
