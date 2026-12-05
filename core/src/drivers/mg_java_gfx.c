@@ -402,7 +402,13 @@ static gbitmap *bm_new(i64 w, i64 h)
     if (w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return NULL;
     b = (gbitmap *)calloc(1, sizeof(*b));
     if (!b) return NULL;
-    b->px = (u8 *)calloc((size_t)h, (size_t)w * 4);
+    /*
+     * Through mg_try_alloc: where no free stretch of addresses holds the pixels, one of the reserves of addresses (mg_host.h)
+     * is given for them and they are tried once more. Facebook ended on 0.1.0.872 with java.lang.OutOfMemoryError: Bitmap
+     * 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free addresses cut into stretches of 7 MB at
+     * most, both 48 MB reserves still kept.
+     */
+    b->px = (u8 *)mg_try_alloc((size_t)h * (size_t)w * 4);
     if (!b->px) {
         free(b);
         return NULL;

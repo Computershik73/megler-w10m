@@ -447,6 +447,16 @@ static bool asc_parse(const u8 *d, size_t n, i32 *rate, i32 *channels)
     return aot != 0 && *rate > 0;
 }
 
+/* The audio object type an AudioSpecificConfig says (2 AAC LC, 5 SBR, 29 PS, 42 USAC, which is xHE-AAC), 0 for none. */
+static u32 asc_object_type(const u8 *d, size_t n)
+{
+    bits b = { d, n, 0 };
+    u32 aot;
+    if (n < 1) return 0;
+    aot = read_bits(&b, 5);
+    return aot == 31 ? 32 + read_bits(&b, 6) : aot;
+}
+
 /* An AudioSpecificConfig of AAC LC (or of the object type given) at the nearest rate the format has an index for. */
 static void asc_make(blob *out, int aot, i32 rate, i32 channels)
 {
@@ -512,6 +522,13 @@ static bool audio_open(mg_mcodec *c, i32 rate, i32 channels)
     c->rate = rate;
     c->channels = channels;
     if (c->dec) mg_info("media codec: an %s decoder of the shell's, %d Hz, %d channels", kind_name(c->kind), rate, channels);
+    /*
+     * xHE-AAC (USAC): Android's AAC decoder has decoded it since Android 9, and apps that see a newer Android send it --
+     * Facebook's every video (0.1.0.872). Windows' AAC decoder (Media Foundation's) takes AAC LC and HE-AAC v1 and v2 alone.
+     */
+    else if (c->kind == MEGLER_CODEC_AAC && asc_object_type(c->asc.d, c->asc.n) == 42)
+        mg_warn("media codec: the shell would not make an AAC decoder for %d Hz, %d channels: the stream is xHE-AAC (USAC, audio object type 42), "
+                "which Windows' AAC decoder does not decode", rate, channels);
     else mg_warn("media codec: the shell would not make an %s decoder for %d Hz, %d channels", kind_name(c->kind), rate, channels);
     return c->dec != NULL;
 }
