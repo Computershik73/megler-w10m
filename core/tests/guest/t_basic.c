@@ -4932,6 +4932,40 @@ __asm__(".text\n"
         "  bx lr\n"
         ".size t_swp_never, .-t_swp_never\n");
 #endif
+
+/*
+ * OpenSSL's probe of what the processor has (OPENSSL_cpuid_setup; bionic/mg_libc_misc.c, mg_signal_illegal): a SIGILL
+ * handler of the plain kind that longjmps back, and an undefined instruction run under setjmp -- twice at the same place,
+ * as two probes of one library are. Each time the handler is given signal 4 and the setjmp returns its value; the code
+ * after the instruction is never reached. 2 for both.
+ */
+int t_refused(void);
+static jmp_buf probe_env;
+static volatile int probe_sig;
+static void probe_handler(int sig, void *info, void *context)
+{
+    (void)info;
+    (void)context;
+    probe_sig = sig;
+    longjmp(probe_env, 7);
+}
+int t_sigill_probe(void)
+{
+    t_sigaction act = T_SIGACTION(probe_handler, 0, 0), old;
+    volatile int got = 0, past = 0, k;
+    if (sigaction(4, &act, &old)) return -1;
+    for (k = 0; k < 2; k++) {
+        probe_sig = 0;
+        if (setjmp(probe_env) == 0) {
+            t_refused();
+            past++;
+        } else if (probe_sig == 4) {
+            got++;
+        }
+    }
+    sigaction(4, &old, 0);
+    return past ? -2 : got;
+}
 #endif
 
 /* The CPUs' folders as /sys/devices/system/cpu lists them, made up as their files are: a cpu<N> folder for every

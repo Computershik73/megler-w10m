@@ -1793,6 +1793,59 @@ bool mg_signal_fault(int sig, mg_fault *f)
 }
 
 /*
+ * An undefined instruction in the app's own code, where the app has a SIGILL handler of the plain kind (no SA_SIGINFO):
+ * the handler runs as Linux has it run, on the thread, in the fault's place. That is how code asks the processor what it
+ * has: OpenSSL's OPENSSL_cpuid_setup (1.0.x, and later ones with no getauxval) sets such a handler, which siglongjmps
+ * back, then runs a NEON, AES, SHA or PMULL instruction under sigsetjmp, and takes what did not fault. On a phone without
+ * ARMv8's crypto instructions (a Lumia 930, 640 XL or 1520: Krait and Cortex-A7) its _armv8_pmull_probe is undefined, and
+ * the fault ended the app: MyQuran, eBay's libakamaibap, SQLCipher in Tinkoff and DuckDuckGo, Sber's libapp_services.
+ *
+ * The handler is entered from the fault's context, not called from within the fault handler: r0 the signal, lr the
+ * instruction, sp a little below the thread's. One that longjmps (the probes') leaves from there as from any function. One
+ * that returns comes back to the instruction, which Linux would run again forever: the second fault there, on the stack
+ * it was given, is reported instead. A crash reporter's handler (SA_SIGINFO) is not given a real fault: the layer reports
+ * those itself (but for a trap the app wrote, mg_signal_fault). 32-bit ARM's alone.
+ */
+bool mg_signal_illegal(mg_fault *f)
+{
+#if MG_ARCH_ARM32
+    static volatile i32 said;
+    g_sigaction a;
+    mg_gthread *t = mg_gthread_self();
+    u32 pc, sp;
+    bool thumb;
+    if (!f->regs || !f->cpsr || !t) return false;
+    a = g_sigs[4];
+    if (a.handler <= 1 || (a.flags & G_SA_SIGINFO) || (t->sig_blocked & SIG_BIT(4))) return false;
+    thumb = (f->regs[15] & 1u) || (*f->cpsr & 0x20u);
+    pc = f->regs[15] & ~1u;
+    if (t->sigill_pc == pc && t->sigill_sp == f->regs[13]) {
+        t->sigill_pc = t->sigill_sp = 0;
+        return false;
+    }
+    sp = (f->regs[13] - 64u) & ~7u;
+    t->sigill_pc = pc;
+    t->sigill_sp = sp;
+    if (mg_atomic_add(&said, 1) <= 8) {
+        const char *lib = NULL;
+        const void *base = NULL;
+        mg_ld_symbol_at((const void *)(mg_addr)pc, &lib, NULL, &base);
+        mg_info("SIGILL: the undefined instruction at %s+0x%x is given to the app's handler, as Linux sends it (a probe of what the "
+                "processor has)", lib ? lib : "?", (unsigned)(pc - (u32)(mg_addr)base));
+    }
+    if (a.flags & 0x80000000u) g_sigs[4].handler = 0;          /* SA_RESETHAND */
+    f->regs[0] = 4;
+    f->regs[13] = sp;
+    f->regs[14] = pc | (thumb ? 1u : 0u);
+    mg_fault_resume_at(f, a.handler);
+    return true;
+#else
+    (void)f;
+    return false;
+#endif
+}
+
+/*
  * The signals that wait for the process rather than for a thread: one the app sent itself with kill while the sending thread
  * blocked it and a signalfd's mask has it (g_kill), as Linux keeps a signal pending for the process that no thread takes.
  * A signalfd reads them (mg_signal_take); a thread's handler runs one when the thread unblocks it (mg_signals_check);
