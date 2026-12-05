@@ -2741,6 +2741,7 @@ public class Main extends Activity {
         fileTimes();
         resourcesArrayOverride();
         handlerLooper();
+        linkProperties();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7863,6 +7864,39 @@ public class Main extends Activity {
             boolean ownLooper = new android.os.Handler(own).getLooper() == own && own.getQueue() != null;
             detail = "failed=" + failed + " fields=" + fields + " own looper=" + ownLooper;
             return failed != null && failed.contains("mQueue") && fields && ownLooper;
+        });
+    }
+
+    /**
+     * The network's LinkProperties: its interface's name -- one java.net.NetworkInterface lists, as WebRTC matches it against
+     * the netlink's list --, that interface's IPv4 address with its prefix, a route to its subnet and a default route, and the
+     * phone's name servers. They were empty: WebRTC gathered no candidate (XStreaming, issue #86) and Nearby Sharing found no
+     * address for its listener (issue #74). And LinkAddress and IpPrefix as Android's.
+     */
+    private void linkProperties() {
+        step("link-properties", () -> {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
+            if (lp == null) { detail = "no LinkProperties"; return false; }
+            String name = lp.getInterfaceName();
+            java.net.NetworkInterface ni = name == null ? null : java.net.NetworkInterface.getByName(name);
+            java.net.InetAddress v4 = null;
+            int prefix = -1;
+            for (android.net.LinkAddress a : lp.getLinkAddresses())
+                if (a.getAddress() instanceof java.net.Inet4Address) { v4 = a.getAddress(); prefix = a.getPrefixLength(); break; }
+            boolean listed = false;
+            if (ni != null && v4 != null) for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) listed |= v4.equals(ia.getAddress());
+            boolean defaultRoute = false, subnet = false;
+            for (android.net.RouteInfo r : lp.getRoutes()) {
+                defaultRoute |= r.isDefaultRoute() && r.getDestination().getAddress() instanceof java.net.Inet4Address && name.equals(r.getInterface());
+                subnet |= v4 != null && r.getDestination().getPrefixLength() == prefix && r.matches(v4);
+            }
+            // (by reflection: the app is built against API 29, where the constructor is hidden)
+            android.net.IpPrefix p = android.net.IpPrefix.class.getConstructor(java.net.InetAddress.class, int.class).newInstance(java.net.InetAddress.getByName("192.168.124.77"), 24);
+            boolean prefixOk = p.toString().equals("192.168.124.0/24") && p.contains(java.net.InetAddress.getByName("192.168.124.9"))
+                && !p.contains(java.net.InetAddress.getByName("192.168.125.9"));
+            detail = lp + " listed=" + listed + " prefix=" + p;
+            return name != null && listed && prefix > 0 && prefix <= 32 && defaultRoute && subnet && !lp.getDnsServers().isEmpty() && prefixOk;
         });
     }
 

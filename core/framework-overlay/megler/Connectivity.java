@@ -103,6 +103,64 @@ public final class Connectivity {
             return c;
         }
 
+        /**
+         * Its LinkProperties, as Android's of a phone's network of the kind; null with none: the host's interface for the kind --
+         * Megler's names, those java.net.NetworkInterface and the netlink answers give (wlan0, eth0, rmnet0: mg_netdb.c) --, else
+         * the first other one up with an IPv4 address; its addresses with their prefixes, a route to each one's subnet and the
+         * default routes; its MTU; the phone's name servers (Native.dnsServers). WebRTC binds only the addresses these give, and
+         * matches the interface by name against the netlink's list (issue #86).
+         */
+        public LinkProperties linkProperties() {
+            if (!connected()) return null;
+            LinkProperties p = new LinkProperties();
+            String kind = transport == CELLULAR ? "rmnet" : transport == ETHERNET ? "eth" : "wlan";
+            java.net.NetworkInterface chosen = null, other = null;
+            try {
+                java.util.Enumeration<java.net.NetworkInterface> all = java.net.NetworkInterface.getNetworkInterfaces();
+                while (all != null && all.hasMoreElements()) {
+                    java.net.NetworkInterface ni = all.nextElement();
+                    if (ni.isLoopback() || !ni.isUp()) continue;
+                    boolean v4 = false;
+                    for (java.net.InterfaceAddress a : ni.getInterfaceAddresses()) v4 |= a.getAddress() instanceof java.net.Inet4Address;
+                    if (!v4) continue;
+                    if (chosen == null && ni.getName().startsWith(kind)) chosen = ni;
+                    if (other == null) other = ni;
+                }
+            } catch (java.net.SocketException | RuntimeException e) {
+                android.util.Log.w(TAG, "the network's interfaces could not be listed: " + e);
+            }
+            java.net.NetworkInterface ni = chosen != null ? chosen : other;
+            if (ni != null) {
+                String name = ni.getName();
+                p.setInterfaceName(name);
+                boolean v4 = false, v6 = false;
+                for (java.net.InterfaceAddress a : ni.getInterfaceAddresses()) {
+                    java.net.InetAddress at = a.getAddress();
+                    int length = a.getNetworkPrefixLength();
+                    if (at == null || length < 0 || length > (at instanceof java.net.Inet4Address ? 32 : 128)) continue;
+                    try {
+                        p.addLinkAddress(new android.net.LinkAddress(at, length));
+                        p.addRoute(new android.net.RouteInfo(new android.net.IpPrefix(at, length), null, name));
+                    } catch (IllegalArgumentException e) { continue; }
+                    if (at instanceof java.net.Inet4Address) v4 = true;
+                    else if (!at.isLinkLocalAddress()) v6 = true;
+                }
+                if (v4) p.addRoute(new android.net.RouteInfo(new android.net.IpPrefix(new byte[4], 0), null, name));
+                if (v6) p.addRoute(new android.net.RouteInfo(new android.net.IpPrefix(new byte[16], 0), null, name));
+                try { int mtu = ni.getMTU(); if (mtu > 0) p.setMtu(mtu); } catch (java.net.SocketException e) { }
+            } else {
+                p.setInterfaceName(kind + "0");
+            }
+            String[] servers = null;
+            try { servers = Native.dnsServers(); } catch (Throwable t) { }
+            if (servers != null)
+                for (String s : servers) {
+                    // (A literal address: no lookup is made for it.)
+                    try { p.addDnsServer(java.net.InetAddress.getByName(s)); } catch (java.net.UnknownHostException e) { }
+                }
+            return p;
+        }
+
         /** Its NetworkInfo, connected; null with none. */
         public NetworkInfo info() { return connected() ? Connectivity.info(type(), true, roaming) : null; }
 
@@ -284,7 +342,7 @@ public final class Connectivity {
     private static void postAvailable(final Registration g, State s) {
         final Network n = s.network();
         final NetworkCapabilities c = s.capabilities();
-        final LinkProperties p = new LinkProperties();
+        final LinkProperties p = s.linkProperties();
         g.handler.post(() -> {
             if (!registered(g)) return;
             g.callback.onAvailable(n);
