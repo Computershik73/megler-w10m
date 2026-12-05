@@ -764,11 +764,18 @@ static void apply_reloc(reloc_ctx *c, mg_addr r_offset, mg_addr r_info, mg_addr 
             c->failed = true;
             return;
         }
+        if (owner->tls_dynamic) {
+            /* (Its block is in no place a thread pointer offset reaches: ld/mg_tls.c, "dynamic".) */
+            mg_err("ld: %s: an initial-exec access to %s's thread-local data, which had no place left in the static blocks", lib->name,
+                   owner->name);
+            c->failed = true;
+            return;
+        }
         wr_word(place, owner->tls_offset + s + addend);
 #if MG_ARCH_ARM64 && MG_GUEST_CODE
     } else if (type == MG_R_TLSDESC) {
         mg_lib *owner = index ? def : lib;
-        if (!owner || !owner->has_tls || r_offset > lib->vmax - 2 * sizeof(mg_addr)) {
+        if (!owner || !owner->has_tls || owner->tls_dynamic || r_offset > lib->vmax - 2 * sizeof(mg_addr)) {
             mg_err("ld: %s: a TLS descriptor against a library with no thread-local data, or outside the image", lib->name);
             c->failed = true;
             return;
