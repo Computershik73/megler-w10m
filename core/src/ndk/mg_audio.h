@@ -27,6 +27,11 @@ mg_voice *mg_voice_create(int rate, int channels, int bits, bool is_float);
 void mg_voice_destroy(mg_voice *v);
 /* The bytes are the caller's and must stay as they are until played. False when the queue is full. */
 bool mg_voice_enqueue(mg_voice *v, const void *data, u32 bytes);
+/*
+ * How many buffers may wait at once (the one being played among them): an OpenSL ES buffer queue's numBuffers, past which
+ * Android's Enqueue says SL_RESULT_BUFFER_INSUFFICIENT. 0, or more than the voice can hold: as many as it can (64).
+ */
+void mg_voice_set_queue_max(mg_voice *v, u32 max);
 void mg_voice_clear(mg_voice *v);
 void mg_voice_set_playing(mg_voice *v, bool playing);
 void mg_voice_set_gain(mg_voice *v, float gain);
