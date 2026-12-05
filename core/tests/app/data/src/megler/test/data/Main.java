@@ -2744,6 +2744,7 @@ public class Main extends Activity {
         linkProperties();
         customTabs();
         appDirDatabase();
+        networkServices();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7978,6 +7979,76 @@ public class Main extends Activity {
             return ok;
         });
     }
+
+    /**
+     * Network service discovery (NsdManager over Megler's multicast DNS, megler.Mdns): a type that is none refused at once; then,
+     * after the steps, a service of the app's own registered, found by a discovery of its type, resolved to its port and TXT
+     * attribute, and lost when it is unregistered ("nsd-loop"). The stand-in did nothing and told no listener (issue #74).
+     */
+    private void networkServices() {
+        final android.net.nsd.NsdManager nsd = (android.net.nsd.NsdManager) getSystemService(Context.NSD_SERVICE);
+        step("nsd", () -> {
+            final String[] refused = new String[1];
+            final java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(1);
+            nsd.discoverServices("not-a-type", android.net.nsd.NsdManager.PROTOCOL_DNS_SD, new android.net.nsd.NsdManager.DiscoveryListener() {
+                @Override public void onStartDiscoveryFailed(String type, int code) { refused[0] = type + ":" + code; told.countDown(); }
+                @Override public void onStopDiscoveryFailed(String type, int code) {}
+                @Override public void onDiscoveryStarted(String type) { refused[0] = "started"; told.countDown(); }
+                @Override public void onDiscoveryStopped(String type) {}
+                @Override public void onServiceFound(android.net.nsd.NsdServiceInfo i) {}
+                @Override public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+            });
+            told.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            detail = "refused=" + refused[0];
+            // (FAILURE_BAD_PARAMETERS, 6: Android 14's constant, past the API this app is built against)
+            return ("not-a-type:" + 6).equals(refused[0]);
+        });
+        final String type = "_megtest._tcp";
+        final android.net.nsd.NsdServiceInfo mine = new android.net.nsd.NsdServiceInfo();
+        mine.setServiceName("Megler Data " + android.os.Process.myPid());
+        mine.setServiceType(type);
+        mine.setPort(4242);
+        mine.setAttribute("kind", "test");
+        final StringBuilder said = new StringBuilder();
+        final android.net.nsd.NsdManager.RegistrationListener registration = new android.net.nsd.NsdManager.RegistrationListener() {
+            @Override public void onServiceRegistered(android.net.nsd.NsdServiceInfo i) {
+                said.append(" registered");
+                nsd.discoverServices(type, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, new android.net.nsd.NsdManager.DiscoveryListener() {
+                    boolean resolving;
+                    @Override public void onStartDiscoveryFailed(String t, int code) { Log.i("DataTest", "nsd-loop FAILED discovery " + code); }
+                    @Override public void onStopDiscoveryFailed(String t, int code) {}
+                    @Override public void onDiscoveryStarted(String t) {}
+                    @Override public void onDiscoveryStopped(String t) {}
+                    @Override public void onServiceFound(android.net.nsd.NsdServiceInfo found) {
+                        if (!mine.getServiceName().equals(found.getServiceName()) || resolving) return;
+                        resolving = true;
+                        final android.net.nsd.NsdManager.DiscoveryListener discovery = this;
+                        said.append(" found type=").append(found.getServiceType());
+                        nsd.resolveService(found, new android.net.nsd.NsdManager.ResolveListener() {
+                            @Override public void onResolveFailed(android.net.nsd.NsdServiceInfo r, int code) {
+                                Log.i("DataTest", "nsd-loop FAILED resolve " + code + said);
+                            }
+                            @Override public void onServiceResolved(android.net.nsd.NsdServiceInfo r) {
+                                byte[] kind = r.getAttributes().get("kind");
+                                boolean ok = r.getPort() == 4242 && r.getHost() != null && kind != null && "test".equals(new String(kind));
+                                said.append(" resolved port=").append(r.getPort()).append(" host=").append(r.getHost() != null);
+                                nsd.stopServiceDiscovery(discovery);
+                                nsd.unregisterService(registrationOf[0]);
+                                Log.i("DataTest", "nsd-loop " + (ok ? "ok" : "FAILED") + said);
+                            }
+                        });
+                    }
+                    @Override public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+                });
+            }
+            @Override public void onRegistrationFailed(android.net.nsd.NsdServiceInfo i, int code) { Log.i("DataTest", "nsd-loop FAILED registration " + code); }
+            @Override public void onServiceUnregistered(android.net.nsd.NsdServiceInfo i) {}
+            @Override public void onUnregistrationFailed(android.net.nsd.NsdServiceInfo i, int code) {}
+        };
+        registrationOf[0] = registration;
+        nsd.registerService(mine, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, registration);
+    }
+    private final android.net.nsd.NsdManager.RegistrationListener[] registrationOf = new android.net.nsd.NsdManager.RegistrationListener[1];
 
     /**
      * The enabled state of a component and of an application: of the app's own, the platform's, Google Play services' and the
