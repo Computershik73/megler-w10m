@@ -261,4 +261,6 @@ another project (GPL-2.0-or-later) and is licensed here under the GPL-3.0, as
 ## License
 
 Megler is licensed under the GNU General Public License version 3 (LICENSE). The vendored zlib is under the zlib license; ANGLE is
-BSD; Android's libcore and framework are under the Apache License 2.0.
+BSD; Android's libcore and framework are under the Apache License 2.0, and so is Ittiam's libxaac, Android's xHE-AAC
+decoder, with which the core decodes the AAC that Windows' decoder does not
+([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE).

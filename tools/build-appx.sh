@@ -384,8 +384,8 @@ TESTS="$ROOT/core/tests"
 # One newest-header time for the core and its tests: they include each other
 # (mg_diag.c the tests' header, the tests the core's).
 CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h')"
-CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")")
-[ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")")
+CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
+[ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
 # SQLite is compiled into the core where its amalgamation is (build/sqlite/sqlite3.c: tools/sqlite-fetch.sh fetches it;
 # core/src/sqlite/mg_sqlite3.c includes it). Without it the package is built all the same, and a Java app that asks for
 # a database is told, once and in a sentence, that this build has none.

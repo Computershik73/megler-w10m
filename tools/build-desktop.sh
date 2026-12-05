@@ -71,7 +71,7 @@ OPT=()
 [ -f build/webp/src/dec/webp_dec.c ] && OPT+=(-DMG_HAVE_WEBP=1 -Ibuild/webp)
 ELF_FLAGS=(--target=$TRIPLE "--sysroot=$SYSROOT" -std=gnu11 -O2 -g -fPIC -fvisibility=hidden -femulated-tls
   -fno-stack-protector -fstack-clash-protection -fno-omit-frame-pointer -ffunction-sections -fdata-sections
-  -D_GNU_SOURCE -DMG_CORE_ELF=1 -Icore/third_party/zlib "${OPT[@]}"
+  -D_GNU_SOURCE -DMG_CORE_ELF=1 -Icore/third_party/zlib -Icore/third_party/libxaac "${OPT[@]}"
   -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Werror=incompatible-function-pointer-types
   -Werror=implicit-function-declaration -Werror=int-conversion)
 # (ARM64: x18 is Windows' own, the thread's TEB, and the core's code must never touch it; Android's code does not either.)
