@@ -3524,7 +3524,11 @@ as on Android.
 
 **In software.** `ANativeWindow_lock` gives a buffer of the window's own
 memory, `RGBA_8888`, `RGBX_8888` or `RGB_565` as the window's format says, the
-stride its width, kept from one frame to the next (Android copies the last
+stride its width -- or `YV12` (`HAL_PIXEL_FORMAT_YV12`, which a software video
+decoder asks `ANativeWindow_setBuffersGeometry` for: VLC's), laid out as
+gralloc lays it out, the luma's stride the width rounded up to 16 and each
+chroma plane's half that rounded up to 16, V before U, its pictures turned into
+colour (BT.601, video range) as they are posted -- kept from one frame to the next (Android copies the last
 frame back into the new buffer, so an app may draw only its dirty rectangle;
 on a new buffer the rectangle given back is all of it). `unlockAndPost` turns
 it into one of two `Bitmap`s in turn, B, G, R, A and opaque, and hands that to
