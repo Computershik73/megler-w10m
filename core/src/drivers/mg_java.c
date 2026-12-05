@@ -71,7 +71,7 @@ static u64 g_java_started_ns;
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12, EV_MEMORY = 13 };
+       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
@@ -3905,7 +3905,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
 static void push_event(int phase, int id, i32 x, i32 y)
 {
     mg_lock_acquire(&J.lock);
-    if (J.nevents == MAX_EVENTS && phase == EV_MOVE) {
+    if (J.nevents == MAX_EVENTS && (phase == EV_MOVE || (phase == EV_MOUSE && id == MEGLER_MOUSE_HOVER))) {
         /* A full queue means the main thread is busy: a move can be lost, what ends a gesture cannot. */
         mg_lock_release(&J.lock);
         return;
@@ -3936,14 +3936,31 @@ static void java_touch(int phase, int pointer_id, float x, float y)
     push_event(phase, pointer_id, bits_of(x), bits_of(y));
 }
 
-static void java_key(int android_keycode, bool down)
+static void java_key_meta(int android_keycode, bool down, int meta_state)
 {
     /* Back is its own event to the framework, once, when the key comes up; every other key is passed as it is. */
     if (android_keycode == 4) {
         if (!down) push_event(EV_BACK, 0, 0, 0);
     } else {
-        push_event(EV_KEY, android_keycode, down ? 1 : 0, 0);
+        push_event(EV_KEY, android_keycode, down ? 1 : 0, meta_state);
     }
+}
+
+static void java_key(int android_keycode, bool down) { java_key_meta(android_keycode, down, 0); }
+
+/*
+ * A mouse (megler_mouse): EV_MOUSE, its id what it did (MEGLER_MOUSE_*) in the low four bits and the wheel's notches in
+ * thousandths above them, which megler.AppRunner.mouse makes Android's hover and scroll events of.
+ */
+static void java_mouse(int what, float x, float y, float amount)
+{
+    i32 thousandths;
+    if (what < MEGLER_MOUSE_HOVER || what > MEGLER_MOUSE_HWHEEL) return;
+    if (amount > 100000.0f) amount = 100000.0f;
+    if (amount < -100000.0f) amount = -100000.0f;
+    thousandths = (i32)(amount * 1000.0f + (amount < 0 ? -0.5f : 0.5f));
+    if ((what == MEGLER_MOUSE_WHEEL || what == MEGLER_MOUSE_HWHEEL) && !thousandths) return;
+    push_event(EV_MOUSE, what + 16 * thousandths, bits_of(x), bits_of(y));
 }
 
 static void java_set_paused(bool paused) { push_event(EV_HOST_PAUSE, paused ? 1 : 0, 0, 0); }
@@ -4204,4 +4221,4 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
     return verdict;
 }
 
-const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL };
+const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL, java_key_meta, java_mouse };

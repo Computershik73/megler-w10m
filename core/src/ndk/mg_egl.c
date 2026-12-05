@@ -4779,6 +4779,57 @@ static EGLBoolean g_eglDestroyImageKHR(EGLDisplay d, void *image)
     return ok;
 }
 
+/*
+ * An image of a texture ANGLE refused: said with what ANGLE looks at -- whether the name is a texture of the textures current
+ * here, its level's size and format, and the images of textures kept -- the first ten, then the 100th, the 1000th...; the
+ * error stays the app's to read. Chromium's WebView on the phone had its images of textures refused with EGL_BAD_PARAMETER
+ * hundreds of times a second a minute after its start and drew nothing more, a page left white (issue #72), and the log
+ * said nothing of which texture, or why.
+ */
+static volatile i32 g_texture_images_refused;
+static void texture_image_refused(EGLContext ctx, u32 texture, const EGLint *attribs)
+{
+    enum { TEXTURE_2D = 0x0DE1, TEXTURE_BINDING_2D = 0x8069, TEXTURE_WIDTH = 0x1000, TEXTURE_HEIGHT = 0x1001, TEXTURE_INTERNAL_FORMAT = 0x1003 };
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_level_param)(u32, i32, u32, i32 *);
+    typedef u8 (*fn_is_texture)(u32);
+    typedef EGLint (*fn_error)(void);
+    fn_error err = A(fn_error, "eglGetError");
+    fn_gl_get_string get_string = A(fn_gl_get_string, "glGetString");
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_level_param level_param = A(fn_level_param, "glGetTexLevelParameterivANGLE");
+    fn_is_texture is_texture = A(fn_is_texture, "glIsTexture");
+    const EGLint e = err ? err() : 0;
+    const i32 n = mg_atomic_add(&g_texture_images_refused, 1) + 1;
+    EGLint level = 0;
+    int was = 0, width = -1, height = -1, format = -1, known = -1, later = 0;
+    const char *here = "not current here";
+    /* (Read from ANGLE, where reading clears it: the app's to read again.) */
+    if (e && e != EGL_SUCCESS) g_error = e;
+    if (n > 10 && n != 100 && n != 1000 && n != 10000 && n % 100000) return;
+    for (; attribs && attribs[0] != EGL_NONE; attribs += 2)
+        if (attribs[0] == EGL_GL_TEXTURE_LEVEL_KHR) level = attribs[1];
+    if (ctx && live_textures(ctx) && live_textures(ctx) == live_textures(t_turn.ctx)) {
+        const char *ext = get_string ? (const char *)get_string(GL_EXTENSIONS) : NULL;
+        here = "current here";
+        if (is_texture) known = is_texture(texture) ? 1 : 0;
+        /* (Bound for a moment only where it is a texture already: binding a name that is none would make it one.) */
+        if (known == 1 && get && bind && level_param && has_ext(ext, "GL_ANGLE_get_tex_level_parameter")) {
+            get(TEXTURE_BINDING_2D, &was);
+            bind(TEXTURE_2D, texture);
+            level_param(TEXTURE_2D, level, TEXTURE_WIDTH, &width);
+            level_param(TEXTURE_2D, level, TEXTURE_HEIGHT, &height);
+            level_param(TEXTURE_2D, level, TEXTURE_INTERNAL_FORMAT, &format);
+            bind(TEXTURE_2D, (u32)was);
+        }
+    }
+    mg_warn("egl: an EGL image of texture %u level %d was refused (EGL error 0x%x), %d times now: the textures %s, the name %s, the level %dx%d of "
+            "format 0x%x; %d images of textures live, %d deleted textures waiting for theirs to go",
+            (unsigned)texture, (int)level, (unsigned)e, (int)n, here, known < 0 ? "not asked" : known ? "a texture" : "NOT a texture", width, height,
+            (unsigned)format, (int)mg_egl_sources_count(&later), later);
+}
+
 static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs)
 {
     fn_create_image real = A(fn_create_image, "eglCreateImageKHR");
@@ -4800,6 +4851,7 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
     }
     image = real ? real(d, ctx, target, buffer, attribs) : NULL;
     if (image && target == EGL_GL_TEXTURE_2D_KHR) kept_image_made(d, ctx, (u32)(mg_addr)buffer, attribs, image);
+    if (!image && target == EGL_GL_TEXTURE_2D_KHR) texture_image_refused(ctx, (u32)(mg_addr)buffer, attribs);
     return image;
 }
 

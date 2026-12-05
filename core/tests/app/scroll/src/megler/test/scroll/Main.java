@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -32,7 +33,10 @@ import android.widget.ScrollView;
  * Above them, two ImageViews with padding whose picture draws all over the view: one as LottieAnimationView is (an
  * AppCompatImageView, cropToPadding not set), whose padding the picture is drawn in, and one with cropToPadding.
  *
- * F12 scrolls the screen to the bottom, and the app says where the cards are then. Pixels in pixels: the test runs at 160 dpi.
+ * F12 scrolls the screen to the bottom, and the app says where the cards are then. F11 has it say where the ScrollView is
+ * scrolled to and whether Shift was held: a keyboard's key with its meta state, and a mouse's wheel turned over the list
+ * between two of them. And the top part says what a mouse hovering over it did (the first of each action). Pixels in
+ * pixels: the test runs at 160 dpi.
  */
 public class Main extends Activity {
     static final int PAGE = 0xFF0A1014, TOP = 0xFF2060C0, CARD_A = 0xFF604080, CARD_B_FIRST = 0xFF808080, CARD_B = 0xFF406080, BUTTON = 0xFF21C063,
@@ -122,6 +126,15 @@ public class Main extends Activity {
         at.setMargins(20 + IMAGE + 20, 200, 0, 0);
         top.addView(cropped, at);
         column.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, VIEWPORT));
+        final boolean[] hovered = new boolean[16];
+        top.setOnHoverListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a < hovered.length && !hovered[a]) {
+                hovered[a] = true;
+                say("hover action=" + a + " mouse=" + (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE));
+            }
+            return true;
+        });
         LinearLayout row = new LinearLayout(this);
         cardA = card(CARD_A);
         cardB = card(CARD_B_FIRST);
@@ -173,6 +186,10 @@ public class Main extends Activity {
             final int range = column.getHeight() - scroll.getHeight();
             scroll.scrollTo(0, range);
             scroll.post(() -> say("scrolled y=" + scroll.getScrollY() + " range=" + range + " a=" + place(cardA) + " b=" + place(cardB)));
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_F11) {
+            say("key F11 shift=" + event.isShiftPressed() + " y=" + scroll.getScrollY());
             return true;
         }
         return super.onKeyDown(keyCode, event);

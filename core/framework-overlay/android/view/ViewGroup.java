@@ -630,6 +630,59 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     // ---- touch
     public boolean onInterceptTouchEvent(MotionEvent e) { return false; }
     public boolean onInterceptHoverEvent(MotionEvent e) { return false; }
+    /*
+     * A mouse hovering, as Android's ViewGroup.dispatchHoverEvent has it: the children under the pointer, the top one first,
+     * until one takes it -- each told ACTION_HOVER_ENTER as the pointer comes over it (made from the move), its moves, and
+     * ACTION_HOVER_EXIT as it leaves it -- and the group itself, entered and left the same way, while none of them takes it.
+     */
+    private java.util.ArrayList<View> mMeglerHoverTargets;
+    private boolean mMeglerHoveredSelf;
+    private boolean meglerHoverChild(View c, MotionEvent e, int action) {
+        MotionEvent t = toChild(e, c);
+        t.setAction(action);
+        return c.dispatchGenericMotionEvent(t);
+    }
+    private boolean meglerHoverSelf(MotionEvent e, int action) {
+        MotionEvent t = MotionEvent.obtain(e);
+        t.setAction(action);
+        return super.dispatchHoverEvent(t);
+    }
+    @Override public boolean dispatchHoverEvent(MotionEvent e) {
+        final int action = e.getActionMasked();
+        final float x = e.getX(), y = e.getY();
+        java.util.ArrayList<View> was = mMeglerHoverTargets, now = new java.util.ArrayList<>();
+        boolean handled = false;
+        if (action != MotionEvent.ACTION_HOVER_EXIT && !onInterceptHoverEvent(e)) {
+            for (int i = mChildrenCount - 1; i >= 0 && !handled; i--) {
+                View c = mChildren[i];
+                if (c == null || (c.getVisibility() != VISIBLE && c.getAnimation() == null) || !isTransformedTouchPointInView(x, y, c, null)) continue;
+                now.add(c);
+                if ((was != null && was.contains(c)) || action == MotionEvent.ACTION_HOVER_ENTER) {
+                    handled = meglerHoverChild(c, e, action);
+                } else {
+                    handled = meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_ENTER);
+                    handled |= meglerHoverChild(c, e, action);
+                }
+            }
+        }
+        if (was != null)
+            for (View c : was)
+                if (!now.contains(c)) meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_EXIT);
+        mMeglerHoverTargets = now.isEmpty() ? null : now;
+        boolean self = !handled && action != MotionEvent.ACTION_HOVER_EXIT;
+        if (self == mMeglerHoveredSelf) {
+            if (self) handled = super.dispatchHoverEvent(e);
+        } else if (mMeglerHoveredSelf) {
+            if (action == MotionEvent.ACTION_HOVER_MOVE) super.dispatchHoverEvent(e);
+            handled |= meglerHoverSelf(e, MotionEvent.ACTION_HOVER_EXIT);
+            mMeglerHoveredSelf = false;
+        } else {
+            handled = action == MotionEvent.ACTION_HOVER_ENTER ? super.dispatchHoverEvent(e) : meglerHoverSelf(e, MotionEvent.ACTION_HOVER_ENTER);
+            if (action == MotionEvent.ACTION_HOVER_MOVE) handled |= super.dispatchHoverEvent(e);
+            mMeglerHoveredSelf = true;
+        }
+        return handled;
+    }
     private static final float[] sPt = new float[2];
     /** Whether (x, y) in this group's coordinates falls in the child, and the point in the child's coordinates. */
     protected boolean isTransformedTouchPointInView(float x, float y, View child, PointF outLocal) {
@@ -752,6 +805,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     @Override public boolean dispatchKeyEventPreIme(KeyEvent e) { return mFocused != null ? mFocused.dispatchKeyEventPreIme(e) : super.dispatchKeyEventPreIme(e); }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        // (Hovering: through dispatchHoverEvent, below, as View's dispatchGenericMotionEvent sends it.)
+        if (meglerIsHover(e)) return super.dispatchGenericMotionEvent(e);
         float x = e.getX(), y = e.getY();
         for (int i = mChildrenCount - 1; i >= 0; i--) {
             View c = mChildren[i];

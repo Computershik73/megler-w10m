@@ -104,6 +104,18 @@ public class HorizontalScrollView extends FrameLayout {
         }
         return mIsBeingDragged;
     }
+    /** A mouse's sideways wheel scrolls it, and its wheel with Shift held (Megler: as Android's HorizontalScrollView). */
+    @Override public boolean onGenericMotionEvent(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_SCROLL && ev.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+            final float axis = (ev.getMetaState() & KeyEvent.META_SHIFT_ON) != 0 ? -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) : ev.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            final int delta = Math.round(axis * ViewConfiguration.get(getContext()).getScaledHorizontalScrollFactor());
+            if (delta != 0) {
+                final int range = getScrollRange(), oldX = mScrollX, newX = Math.max(0, Math.min(range, oldX + delta));
+                if (newX != oldX) { super.scrollTo(newX, mScrollY); return true; }
+            }
+        }
+        return super.onGenericMotionEvent(ev);
+    }
     @Override public boolean onTouchEvent(MotionEvent ev) {
         if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();
         mVelocityTracker.addMovement(ev);

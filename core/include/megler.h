@@ -2469,6 +2469,18 @@ MEGLER_API bool megler_probe_breakpoints(char *out, size_t size);
 MEGLER_API void megler_touch(int phase, int pointer_id, float x, float y);
 /* An Android key code (AKEYCODE_BACK is 4), pressed or released. */
 MEGLER_API void megler_key(int android_keycode, bool down);
+/* The same, from a keyboard, with Android's meta state of the moment (KeyEvent.META_*: Shift 0x41, Alt 0x12, Ctrl 0x3000...). */
+MEGLER_API void megler_key_meta(int android_keycode, bool down, int meta_state);
+/*
+ * A mouse over a Java app, in surface pixels with y down: what of it is not a press (a press and a drag are megler_touch's).
+ *   MEGLER_MOUSE_HOVER   it moved with no button down: ACTION_HOVER_MOVE of SOURCE_MOUSE, ACTION_HOVER_ENTER before the first;
+ *   MEGLER_MOUSE_LEAVE   it left the app, or a button went down: ACTION_HOVER_EXIT;
+ *   MEGLER_MOUSE_WHEEL   its wheel turned `amount` notches at x, y, positive away from the user: ACTION_SCROLL, AXIS_VSCROLL;
+ *   MEGLER_MOUSE_HWHEEL  turned sideways, positive to the right: AXIS_HSCROLL.
+ * Any thread; returns at once. Nothing for an app that is not Java.
+ */
+enum { MEGLER_MOUSE_HOVER = 0, MEGLER_MOUSE_LEAVE = 1, MEGLER_MOUSE_WHEEL = 2, MEGLER_MOUSE_HWHEEL = 3 };
+MEGLER_API void megler_mouse(int what, float x, float y, float amount);
 /*
  * The phone's Back key for a Java app, pressed and released, and what the app did with it, waited for at most max_ms:
  *   MEGLER_BACK_TAKEN  the app took it: a page or a dialog went, it changed what it shows, or it showed nothing new within

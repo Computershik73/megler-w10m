@@ -3049,6 +3049,23 @@ no native code or has it for 32-bit ARM.
   was busy. Spotify on a Lumia 650 took 50 to 200 ms a move in its scroll
   listeners and worked through hundreds of them, one stretch of 25.6 s
   without a frame, and its list answered a finger seconds late.
+- **A mouse and a keyboard, as Android has them** (issue #84). A press and a
+  drag are a finger's (`megler_touch`). What else a mouse does comes through
+  `megler_mouse`: moving with no button down (`MEGLER_MOUSE_HOVER`), leaving
+  the app or pressing a button (`_LEAVE`), its wheel (`_WHEEL`, `_HWHEEL`, in
+  notches). `AppRunner.mouse` makes `ACTION_HOVER_ENTER`, `_MOVE` and `_EXIT`
+  and `ACTION_SCROLL` (`AXIS_VSCROLL`, `AXIS_HSCROLL`) of `SOURCE_MOUSE` and
+  `TOOL_TYPE_MOUSE` of them, sent to the window's `dispatchGenericMotionEvent`.
+  Hovering goes to `dispatchHoverEvent`, a group's to the children under the
+  pointer, the top one first, each entered and left; a view that can be
+  clicked is hovered (`state_hovered`). `ScrollView`, `HorizontalScrollView`
+  and `AbsListView` scroll a notch by their scroll factor (64 dp); RecyclerView,
+  Compose and Chromium have their own. A keyboard's keys come through
+  `megler_key_meta`, with Android's meta state (Shift, Ctrl, Alt, the locks).
+  The PC's player sends every key down and up, but while a text field has the
+  text service, whose text the typing keys are, only the others (arrows,
+  Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any key with
+  Ctrl); Escape stays its menu. Pointer capture is not there.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the
@@ -3524,7 +3541,11 @@ as on Android.
 
 **In software.** `ANativeWindow_lock` gives a buffer of the window's own
 memory, `RGBA_8888`, `RGBX_8888` or `RGB_565` as the window's format says, the
-stride its width, kept from one frame to the next (Android copies the last
+stride its width -- or `YV12` (`HAL_PIXEL_FORMAT_YV12`, which a software video
+decoder asks `ANativeWindow_setBuffersGeometry` for: VLC's), laid out as
+gralloc lays it out, the luma's stride the width rounded up to 16 and each
+chroma plane's half that rounded up to 16, V before U, its pictures turned into
+colour (BT.601, video range) as they are posted -- kept from one frame to the next (Android copies the last
 frame back into the new buffer, so an app may draw only its dirty rectangle;
 on a new buffer the rectangle given back is all of it). `unlockAndPost` turns
 it into one of two `Bitmap`s in turn, B, G, R, A and opaque, and hands that to

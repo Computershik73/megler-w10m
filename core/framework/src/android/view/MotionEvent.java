@@ -67,6 +67,8 @@ public final class MotionEvent extends InputEvent {
         MotionEvent e = new MotionEvent();
         e.downTime = o.downTime; e.eventTime = o.eventTime; e.action = o.action; e.count = o.count; e.ids = o.ids.clone(); e.xs = o.xs.clone(); e.ys = o.ys.clone();
         e.rxs = o.rxs.clone(); e.rys = o.rys.clone(); e.source = o.source; e.buttonState = o.buttonState; e.flags = o.flags; e.metaState = o.metaState;
+        // (A wheel's amounts go with the copy each parent hands its child: they were lost, and every ACTION_SCROLL said 0.)
+        if (o.axisScroll != null) e.axisScroll = o.axisScroll.clone();
         return e;
     }
     public final MotionEvent copy() { return obtain(this); }
@@ -114,8 +116,9 @@ public final class MotionEvent extends InputEvent {
         return 0f;
     }
     public final void getPointerCoords(int i, PointerCoords out) { out.x = xs[i]; out.y = ys[i]; out.pressure = getPressure(); out.size = 0.1f; }
-    public final void getPointerProperties(int i, PointerProperties out) { out.id = ids[i]; out.toolType = TOOL_TYPE_FINGER; }
-    public final int getToolType(int i) { return TOOL_TYPE_FINGER; }
+    public final void getPointerProperties(int i, PointerProperties out) { out.id = ids[i]; out.toolType = getToolType(i); }
+    /** A mouse's event (hovering, its wheel: SOURCE_MOUSE) is TOOL_TYPE_MOUSE's; every other a finger's. */
+    public final int getToolType(int i) { return source == InputDevice.SOURCE_MOUSE ? TOOL_TYPE_MOUSE : TOOL_TYPE_FINGER; }
     public final int getButtonState() { return buttonState; }
     public final void setButtonState(int b) { buttonState = b; }
     public final int getActionButton() { return 0; }
@@ -236,6 +239,13 @@ public final class MotionEvent extends InputEvent {
         for (int i = 0, n = hcount * count; i < n; i++) { p[0] = hxs[i]; p[1] = hys[i]; m.mapPoints(p); hxs[i] = p[0]; hys[i] = p[1]; }
     }
     public final void applyTransform(android.graphics.Matrix m) { transform(m); }
+    /** Megler: a mouse moving over the window with no button down (ACTION_HOVER_ENTER, _MOVE, _EXIT), as Android has it. */
+    public static MotionEvent meglerHover(int action, float x, float y) {
+        long t = android.os.SystemClock.uptimeMillis();
+        MotionEvent e = obtain(t, t, action, x, y, 0);
+        e.source = InputDevice.SOURCE_MOUSE;
+        return e;
+    }
     /** Megler: a mouse wheel or trackpad scroll. */
     public static MotionEvent meglerScroll(float x, float y, float v, float h) {
         MotionEvent e = obtain(android.os.SystemClock.uptimeMillis(), android.os.SystemClock.uptimeMillis(), ACTION_SCROLL, x, y, 0);

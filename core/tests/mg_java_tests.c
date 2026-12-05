@@ -2884,6 +2884,25 @@ static int run_scroll(void)
        first two rows and columns to the screen's colour beneath; card B's plain colour's, the card's bounds, cuts nothing. */
     CHECK(pixel(a[0], a[1]) == 0x0A1014 && pixel(a[0] + 1, a[1] + 1) == 0x0A1014 && pixel(a[0] + 2, a[1] + 2) == 0xC02020);
     CHECK(pixel(b[0], b[1]) == 0xC02020 && pixel(b[0] + 10, b[1] + 10) == 0xC02020);
+    /*
+     * A keyboard and a mouse, as Android has them (issue #84): F11 with Shift held comes with its meta state; the wheel a
+     * notch away from the user over the list scrolls it 64 px back (its vertical scroll factor at 160 dpi), and F11 says so;
+     * the mouse moved over the top part with no button down is a hover there, ENTER (9) and MOVE (7) of a mouse, and leaving
+     * it EXIT (10). Before, a key's meta state was 0, the wheel was dropped and a mouse was only a finger.
+     */
+    megler_key_meta(141, true, 0x41);
+    megler_key_meta(141, false, 0x41);
+    CHECK(wait_line("I/ScrollTest: key F11 shift=true y=80", 0, 60) >= 0);
+    megler_mouse(MEGLER_MOUSE_WHEEL, 100.0f, 200.0f, 1.0f);
+    megler_key(141, true);
+    megler_key(141, false);
+    CHECK(wait_line("I/ScrollTest: key F11 shift=false y=16", 0, 60) >= 0);
+    megler_mouse(MEGLER_MOUSE_HOVER, 100.0f, 100.0f, 0.0f);
+    megler_mouse(MEGLER_MOUSE_HOVER, 110.0f, 100.0f, 0.0f);
+    CHECK(wait_line("I/ScrollTest: hover action=9 mouse=true", 0, 60) >= 0);
+    CHECK(wait_line("I/ScrollTest: hover action=7 mouse=true", 0, 60) >= 0);
+    megler_mouse(MEGLER_MOUSE_LEAVE, 0.0f, 0.0f, 0.0f);
+    CHECK(wait_line("I/ScrollTest: hover action=10 mouse=true", 0, 60) >= 0);
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;
