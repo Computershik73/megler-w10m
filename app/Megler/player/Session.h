@@ -66,6 +66,10 @@ std::shared_ptr<AudioHost> audio();
 void stop();
 /// Surface pixels, y down. phase: 0 down, 1 move, 2 up, 3 cancel.
 void touch(int phase, int pointer, float x, float y);
+/// A mouse over the app that is not a press (megler_mouse, MEGLER_MOUSE_*): surface pixels, y down; wheel notches.
+void mouse(int what, float x, float y, float amount);
+/// A keyboard's key, as Android's key code, with Android's meta state (megler_key_meta).
+void keyboardKey(int androidKeycode, bool down, int metaState);
 /// AKEYCODE_BACK, pressed and released, and what the app did with it: MEGLER_BACK_TAKEN (and for a Back that is not
 /// the app's), MEGLER_BACK_LEAVE (it went to the back: the system is to have the Back), MEGLER_BACK_ENDED (it ended).
 int backKey();

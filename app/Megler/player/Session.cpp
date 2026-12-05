@@ -593,6 +593,10 @@ void touch(int phase, int pointer, float x, float y) {
     megler_touch(phase, pointer, x, y);
 }
 
+void mouse(int what, float x, float y, float amount) { megler_mouse(what, x, y, amount); }
+
+void keyboardKey(int androidKeycode, bool down, int metaState) { megler_key_meta(androidKeycode, down, metaState); }
+
 /*
  * A Back within a second of the window's coming back is taken for the one that brought it back, and not given to the app. On a
  * phone, Back on the Start screen returns to the app last shown, and the press reached that app too: Spotify on a Lumia 650
