@@ -79,12 +79,21 @@ typedef int64_t i64;
 #define MG_GUEST_LP64 (MG_ARCH_ARM64 || MG_ARCH_X86_64)
 #if MG_ARCH_ARM32
 #define MG_GUEST_ABI "armeabi-v7a"
+#define MG_GUEST_ISA "arm"
 #elif MG_ARCH_ARM64
 #define MG_GUEST_ABI "arm64-v8a"
+#define MG_GUEST_ISA "arm64"
 #elif MG_ARCH_X86_64
 #define MG_GUEST_ABI "x86_64"
+#define MG_GUEST_ISA "x86_64"
 #else
 #define MG_GUEST_ABI "x86"
+#define MG_GUEST_ISA "x86"
+#endif
+#if MG_GUEST_LP64
+#define MG_SYSTEM_LIB_DIR "/system/lib64"
+#else
+#define MG_SYSTEM_LIB_DIR "/system/lib"
 #endif
 /* The machine uname() says, which libcore makes os.arch of. */
 #define MG_GUEST_MACHINE (MG_ARCH_ARM32 ? "armv7l" : MG_ARCH_ARM64 ? "aarch64" : MG_ARCH_X86_64 ? "x86_64" : "i686")

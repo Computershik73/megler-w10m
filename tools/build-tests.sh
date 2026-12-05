@@ -536,6 +536,7 @@ EOF
     # runtime's DEX fixtures are every ABI's: build-dvm-fixtures.sh keeps them beside armeabi-v7a's libraries.)
     DVM="--dvm '$WROOT/build/guest/armeabi-v7a/dvm'"
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "rm -rf $WB/scratch && $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch $DVM ${EXTRA[*]:-} 2>&1" || STATUS=1
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -e bash -c "rm -rf $WB/scratch-unity && $WB/mg_tests --unity '$WROOT/build/guest/x86_64/unity-test.apk' $WB/scratch-unity 2>&1; STATUS=\$?; rm -rf $WB/scratch-unity; exit \$STATUS" || STATUS=1
     if [ "$LIBCORE" = 1 ]; then
       bash "$ROOT/tools/dvm-android-root.sh" --abi x86_64
       echo "$AGAIN, with x86_64's natives (build/android9/root-x86_64)"

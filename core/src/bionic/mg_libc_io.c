@@ -899,22 +899,6 @@ static void smaps_details(textbuf *t, u32 size, int prot)
            (unsigned)(size >> 10), (prot & PF_R) ? " rd" : "", (prot & PF_W) ? " wr" : "", (prot & PF_X) ? " ex" : "");
 }
 
-/* The folder of an APK's libraries for the ABI: lib/arm, lib/arm64, lib/x86, lib/x86_64; and the system's, lib or lib64. */
-#if MG_ARCH_ARM32
-#define G_LIB_ISA "arm"
-#elif MG_ARCH_ARM64
-#define G_LIB_ISA "arm64"
-#elif MG_ARCH_X86_64
-#define G_LIB_ISA "x86_64"
-#else
-#define G_LIB_ISA "x86"
-#endif
-#if MG_ARCH_ARM64 || MG_ARCH_X86_64
-#define G_SYSTEM_LIB "/system/lib64/"
-#else
-#define G_SYSTEM_LIB "/system/lib/"
-#endif
-
 /*
  * A loaded library's path, as Android has it: the app's own libraries are its APK's (/data/app/<package>-1/lib/<isa>/), and
  * Android's own, which the runtime loads from its root (libjavacore.so, libicuuc.so, libcrypto.so and the rest:
@@ -922,7 +906,7 @@ static void smaps_details(textbuf *t, u32 size, int prot)
  */
 char *mg_fs_lib_path(const char *name, bool system)
 {
-    return system ? mg_sprintf(G_SYSTEM_LIB "%s", name) : mg_sprintf("/data/app/%s-1/lib/" G_LIB_ISA "/%s", g_package, name);
+    return system ? mg_sprintf(MG_SYSTEM_LIB_DIR "/%s", name) : mg_sprintf("/data/app/%s-1/lib/" MG_GUEST_ISA "/%s", g_package, name);
 }
 
 /*
