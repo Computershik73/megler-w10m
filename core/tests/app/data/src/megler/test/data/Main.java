@@ -7560,7 +7560,8 @@ public class Main extends Activity {
         });
         /*
          * AAC's profiles as Android checks them: LC, xHE-AAC (42) and ELD (39) are found the AAC decoder (xHE-AAC and ELD
-         * libxaac's, which Windows' cannot decode), and a profile it does not list (AAC SSR, 3) none.
+         * libxaac's, which Windows' cannot decode), and a profile it does not list (AAC SSR, 3) none. The decoder is software
+         * only, as Android's.
          */
         step("codec-aac-profiles", () -> {
             android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
@@ -7571,8 +7572,16 @@ public class Main extends Activity {
                 if (profiles[k] >= 0) f.setInteger("profile", profiles[k]);
                 found[k] = list.findDecoderForFormat(f);
             }
-            detail = "lc=" + found[0] + " xhe=" + found[1] + " eld=" + found[2] + " ssr=" + found[3] + " none=" + found[4];
-            return found[0] != null && found[0].equals(found[1]) && found[0].equals(found[2]) && found[3] == null && found[0].equals(found[4]);
+            /* And software only, not the vendor's, as Android's AAC decoder says (API 29's members: by reflection). */
+            String kind = "";
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.getName().equals(found[0])) continue;
+                for (String m : new String[] { "isSoftwareOnly", "isHardwareAccelerated", "isVendor" })
+                    kind += m + "=" + android.media.MediaCodecInfo.class.getMethod(m).invoke(info) + " ";
+            }
+            detail = "lc=" + found[0] + " xhe=" + found[1] + " eld=" + found[2] + " ssr=" + found[3] + " none=" + found[4] + " " + kind;
+            return found[0] != null && found[0].equals(found[1]) && found[0].equals(found[2]) && found[3] == null && found[0].equals(found[4])
+                    && kind.equals("isSoftwareOnly=true isHardwareAccelerated=false isVendor=false ");
         });
         /*
          * xHE-AAC (USAC) as Facebook's videos have their sound: decoded by libxaac in the core (Windows' decoder does not),

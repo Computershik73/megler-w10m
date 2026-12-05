@@ -24,9 +24,12 @@ public final class MediaCodecInfo {
     public String getCanonicalName() { return mName; }
     public boolean isAlias() { return false; }
     public boolean isEncoder() { return mEncoder; }
-    public boolean isHardwareAccelerated() { return true; }
-    public boolean isSoftwareOnly() { return false; }
-    public boolean isVendor() { return true; }
+    // Audio decoders are software, as Android's are (c2.android.aac.decoder, c2.android.mp3.decoder: software only, not
+    // the vendor's); the video decoders stand for a phone's hardware ones.
+    private boolean audioOnly() { for (CodecCapabilities c : mCaps) if (c.mAudio == null) return false; return mCaps.length > 0; }
+    public boolean isHardwareAccelerated() { return !audioOnly(); }
+    public boolean isSoftwareOnly() { return audioOnly(); }
+    public boolean isVendor() { return !audioOnly(); }
     public int getSecurityModel() { return SECURITY_MODEL_SANDBOXED; }
     public String[] getSupportedTypes() { return mTypes.clone(); }
     public CodecCapabilities getCapabilitiesForType(String type) {
