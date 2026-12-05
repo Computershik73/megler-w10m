@@ -685,6 +685,80 @@ public class Main extends Activity {
             detail = "row=" + row;
             return row != null && row.toString().startsWith("content://downloads/my_downloads/");
         });
+        // A download whose first try is cut (issue #83: 9.5 MB of a 62 MB APK, left under the APK's own name): tried again,
+        // asking for the bytes still missing (Range, If-Range the first answer's ETag), the file the row names not there
+        // until all came and its part beside it meanwhile, the row WAITING_TO_RETRY (DownloadManager's paused) in between.
+        step("download-resume", () -> {
+            final java.net.ServerSocket server = new java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"));
+            final java.io.File file = new java.io.File(getCacheDir(), "resumed.bin");
+            final java.io.File part = new java.io.File(file.getPath() + ".megler-part");
+            file.delete();
+            final String[] seen = { "none", "none", "?", "?" };
+            new Thread(() -> {
+                try {
+                    try (java.net.Socket s = server.accept()) {
+                        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {}
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nmegler".getBytes("ISO-8859-1"));
+                        s.getOutputStream().flush();
+                    }
+                    try (java.net.Socket s = server.accept()) {
+                        seen[2] = String.valueOf(file.exists());
+                        seen[3] = String.valueOf(part.length());
+                        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {
+                            if (line.regionMatches(true, 0, "Range:", 0, 6)) seen[0] = line.substring(6).trim();
+                            if (line.regionMatches(true, 0, "If-Range:", 0, 9)) seen[1] = line.substring(9).trim();
+                        }
+                        s.getOutputStream().write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-9/10\r\nContent-Length: 4\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n-ok!".getBytes("ISO-8859-1"));
+                        s.getOutputStream().flush();
+                    }
+                } catch (java.io.IOException e) {
+                    Log.w("DataTest", "download-resume server: " + e);
+                } finally {
+                    try { server.close(); } catch (java.io.IOException e) {}
+                }
+            }, "download-resume-server").start();
+            final android.net.Uri all = android.net.Uri.parse("content://downloads/my_downloads");
+            final long[] mine = { -1 };
+            final boolean[] waited = { false };
+            final android.database.ContentObserver watcher = new android.database.ContentObserver(null) {
+                @Override public void onChange(boolean self) {
+                    if (mine[0] < 0) return;
+                    try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(mine[0])), new String[] { "status" }, null, null, null)) {
+                        if (row != null && row.moveToFirst() && row.getInt(0) == 194) waited[0] = true;
+                    }
+                }
+            };
+            getContentResolver().registerContentObserver(all, true, watcher);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    if (i.getLongExtra("extra_download_id", -1) != mine[0]) return;
+                    unregisterReceiver(this);
+                    getContentResolver().unregisterContentObserver(watcher);
+                    String status = "?", body = "?";
+                    try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(mine[0])), new String[] { "status" }, null, null, null)) {
+                        if (row != null && row.moveToFirst()) status = row.getString(0);
+                    }
+                    try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+                        byte[] b = new byte[32];
+                        int n = in.read(b);
+                        body = n > 0 ? new String(b, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1) : "";
+                    } catch (java.io.IOException e) { body = String.valueOf(e); }
+                    Log.i("DataTest", "download-resume ok status=" + status + " body=" + body + " range=" + seen[0] + " if-range=" + seen[1]
+                            + " early=" + seen[2] + " part=" + seen[3] + " waited=" + waited[0] + " left=" + part.exists());
+                }
+            }, new android.content.IntentFilter("android.intent.action.DOWNLOAD_COMPLETE"));
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put("uri", "http://127.0.0.1:" + server.getLocalPort() + "/resumed.bin");
+            v.put("destination", 4);
+            v.put("hint", android.net.Uri.fromFile(file).toString());
+            v.put("notificationpackage", getPackageName());
+            android.net.Uri row = getContentResolver().insert(all, v);
+            if (row != null) mine[0] = Long.parseLong(row.getLastPathSegment());
+            detail = "row=" + row;
+            return row != null;
+        });
         // DownloadManager over that provider, as DevilutionX fetches its game data (issue #40): a request with a header of its
         // own into the app's external files, enqueued; DOWNLOAD_COMPLETE with its id; the query of it by id says it succeeded,
         // with its bytes, its local URI and file, its title and type, and a query of the failed ones has none; its content URI
