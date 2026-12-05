@@ -2739,6 +2739,7 @@ public class Main extends Activity {
         bitmapBytes();
         fileReadOnly();
         fileTimes();
+        resourcesArrayOverride();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7792,6 +7793,31 @@ public class Main extends Activity {
             boolean missing = !new File(getFilesDir(), "no-such-file.txt").setLastModified(1500000000000L);
             detail = said + "missing refused " + missing;
             return ok && missing;
+        });
+    }
+
+    /** A Resources of an app's own that overrides getTextArray to call getStringArray, as WeChat 8.0.42's (hy3.e). */
+    static final class ArraysForwarded extends android.content.res.Resources {
+        ArraysForwarded(android.content.res.Resources base) { super(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration()); }
+        @Override public CharSequence[] getTextArray(int id) { return getStringArray(id); }
+        @Override public String[] getStringArray(int id) { return super.getStringArray(id); }
+        // (Not getText calling getString: Android's getString calls getText, and that would recurse there too.)
+    }
+
+    /**
+     * Resources' entry points go to its own implementation, never through another public method the app may override, as
+     * Android's to its ResourcesImpl: WeChat's getTextArray, calling getStringArray, which called getTextArray back, ended its
+     * main thread on a StackOverflowError (issue #79).
+     */
+    private void resourcesArrayOverride() {
+        step("resources-array-override", () -> {
+            android.content.res.Resources r = new ArraysForwarded(getResources());
+            CharSequence[] text = r.getTextArray(R.array.spinner_kinds);
+            String[] strings = r.getStringArray(R.array.spinner_kinds);
+            String name = r.getString(R.string.app_name);
+            detail = "text=" + java.util.Arrays.toString(text) + " strings=" + java.util.Arrays.toString(strings) + " name=" + name;
+            return text.length > 0 && java.util.Arrays.equals(strings, getResources().getStringArray(R.array.spinner_kinds))
+                && name.equals(getString(R.string.app_name));
         });
     }
 
