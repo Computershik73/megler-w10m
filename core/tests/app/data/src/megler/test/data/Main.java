@@ -2743,6 +2743,7 @@ public class Main extends Activity {
         handlerLooper();
         linkProperties();
         customTabs();
+        appDirDatabase();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7950,6 +7951,31 @@ public class Main extends Activity {
                 }
                 @Override public void onServiceDisconnected(android.content.ComponentName name) {}
             }, BIND_AUTO_CREATE);
+        });
+    }
+
+    /**
+     * A database at a path of the app's own outside databases/, as Flutter's sqflite opens one: in the folder path_provider's
+     * application documents are (Context.getDir("flutter"), app_flutter), its folder made first, opened with
+     * CREATE_IF_NECESSARY, written and read back. RadioHub's said open_failed for /data/data/<package>/app_flutter/ (issue #68).
+     */
+    private void appDirDatabase() {
+        step("app-dir-database", () -> {
+            File dir = getDir("flutter", MODE_PRIVATE);
+            File db = new File(dir, "megler-flutter.db");
+            db.delete();
+            boolean folder = db.getParentFile().isDirectory() || db.getParentFile().mkdirs();
+            android.database.sqlite.SQLiteDatabase d = android.database.sqlite.SQLiteDatabase.openDatabase(db.getPath(), null,
+                android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY);
+            d.execSQL("CREATE TABLE IF NOT EXISTS station (id INTEGER PRIMARY KEY, name TEXT)");
+            d.execSQL("INSERT INTO station (name) VALUES ('first')");
+            String name;
+            try (android.database.Cursor c = d.rawQuery("SELECT name FROM station", null)) { name = c.moveToFirst() ? c.getString(0) : null; }
+            d.close();
+            detail = "dir=" + dir + " folder=" + folder + " name=" + name + " file=" + db.isFile();
+            boolean ok = dir.getName().equals("app_flutter") && folder && "first".equals(name) && db.isFile();
+            db.delete();
+            return ok;
         });
     }
 
