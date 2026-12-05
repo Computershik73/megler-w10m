@@ -177,8 +177,8 @@ built from (core/tests/mg_report_windows.cpp) and runs it against `tools/report-
   cases and on real logs (`--log FILE`), and, with `MEGLER_REPORTS_INBOX` (an inbox checkout), the worker's own
   scrubber giving Megler's output byte for byte on those logs;
 - CNG: SHA-256, base64, AES-256-GCM against NIST's vector and the fixtures' known answers, RSA-OAEP, signatures;
-- the class from model and memory, report.json's members as the worker checks them, the public header holding nothing
-  else, the words in both languages;
+- the class from memory and Adreno (the model only without memory; phones that say another's model), report.json's
+  members as the worker checks them, the public header holding nothing else, the words in both languages;
 - sealing: a report sealed under the TEST key and opened with its private half (in C++, and in Python with the
   `cryptography` package), its parts read back, logs too large trimmed (head and end kept), all logs too large refused;
   the inbox's own sample reports (fixtures report-app and report-all) read, opened and their known answers met (signed
