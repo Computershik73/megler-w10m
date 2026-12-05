@@ -759,6 +759,20 @@ public class Main extends Activity {
             detail = "row=" + row;
             return row != null;
         });
+        // An identity transform of a DOM into text, as Office writes its preferences (issues #67, #75): Xalan's serializer reads
+        // its output properties (output_xml.properties) out of apache-xml.jar, the boot class path's jar as Android has it.
+        step("xml-transformer", () -> {
+            org.w3c.dom.Document doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
+            org.w3c.dom.Element root = doc.createElement("prefs");
+            root.setAttribute("v", "1");
+            doc.appendChild(root);
+            javax.xml.transform.Transformer t = javax.xml.transform.TransformerFactory.newInstance().newTransformer();
+            t.setOutputProperty(javax.xml.transform.OutputKeys.OMIT_XML_DECLARATION, "yes");
+            java.io.StringWriter w = new java.io.StringWriter();
+            t.transform(new javax.xml.transform.dom.DOMSource(doc), new javax.xml.transform.stream.StreamResult(w));
+            detail = t.getClass().getName() + " " + w;
+            return w.toString().trim().equals("<prefs v=\"1\"/>");
+        });
         // DownloadManager over that provider, as DevilutionX fetches its game data (issue #40): a request with a header of its
         // own into the app's external files, enqueued; DOWNLOAD_COMPLETE with its id; the query of it by id says it succeeded,
         // with its bytes, its local URI and file, its title and type, and a query of the failed ones has none; its content URI

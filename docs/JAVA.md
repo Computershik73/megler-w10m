@@ -2917,7 +2917,7 @@ and finds no `Rounder`.
 
 ```
 framework/core-oj.dex, core-libart.dex, conscrypt.dex, okhttp.dex, bouncycastle.dex, apache-xml.dex
-framework/core-oj.jar, core-libart.jar       the jars as the device has them (no bytecode in them)
+framework/core-oj.jar, core-libart.jar, apache-xml.jar   the jars as the device has them (no bytecode in them)
 framework/megler-framework.dex                  the Java framework (tools/build-framework.sh); for an app, not for libcore
 framework/megler-framework-classes2.dex ...     the rest of it, where it has outgrown one DEX file (65536 methods, fields or types)
 framework/framework-res.apk                   the platform's own resources, Android 9's; for an app
@@ -2944,9 +2944,14 @@ usr/share/zoneinfo/tzdata, tzlookup.xml       the time zones
 4. Nothing more. `java.lang.System` initialises when something first touches
    it (in practice during step 3), and sets its properties and streams itself.
 
-The two jars are there because ICU4J reads its configuration out of
+The jars are there because ICU4J reads its configuration out of
 `core-libart.jar` by the name `VMClassLoader.getBootClassPathEntries` gives it;
-without them `android.icu.impl.ICUConfig` fails to initialise.
+without them `android.icu.impl.ICUConfig` fails to initialise. Xalan's
+serializer reads its output properties (`output_xml.properties` and the rest)
+out of `apache-xml.jar` likewise: without it every `Transformer` failed
+("Could not load the property file 'output_xml.properties' for output method
+'xml' (check CLASSPATH)"), which ended Office's apps on their FCM registration
+(issue #67).
 
 `System.loadLibrary` comes to `JVM_NativeLoad` (`Runtime.nativeLoad`): the
 layer's linker, then the library's `JNI_OnLoad`. See "An app's native
