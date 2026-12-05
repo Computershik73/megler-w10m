@@ -272,6 +272,21 @@ public class Main extends Activity {
             return "64x64 stride=256 format=1 rc=0".equals(told) && bm.getPixel(4, 4) == 0xFF00FF00 && bm.getPixel(20, 40) == 0xFFFF0000 && bm.getPixel(40, 4) == 0xFF0000FF
                     && bm.getPixel(15, 15) == 0xFF00FF00 && bm.getPixel(16, 16) == 0xFFFF0000 && bm.getPixel(63, 63) == 0x80FFFFFF;
         });
+        // A hardware buffer of native code's as a Java HardwareBuffer (AHardwareBuffer_toHardwareBuffer), and back
+        // (_fromHardwareBuffer), and a Bitmap of what it holds (Bitmap.wrapHardwareBuffer), as Office's airspace.Image draws
+        // its content (issue #75); closed, it is no buffer.
+        step("hardware-buffer", () -> {
+            android.hardware.HardwareBuffer hb = Lib.hardwareBuffer();
+            if (hb == null) { detail = "none"; return false; }
+            String held = Lib.heldBuffer(hb);
+            Bitmap bm = Bitmap.wrapHardwareBuffer(hb, null);
+            detail = hb.getWidth() + "x" + hb.getHeight() + " format=" + hb.getFormat() + " layers=" + hb.getLayers() + " held=" + held
+                    + (bm != null ? " " + Integer.toHexString(bm.getPixel(0, 0)) + " " + Integer.toHexString(bm.getPixel(3, 1)) + " mutable=" + bm.isMutable() : " no bitmap");
+            boolean ok = hb.getWidth() == 4 && hb.getHeight() == 2 && hb.getFormat() == 1 && hb.getLayers() == 1 && "4x2 format 1".equals(held)
+                    && bm != null && bm.getWidth() == 4 && bm.getPixel(0, 0) == 0xFFFF0000 && bm.getPixel(3, 1) == 0xFF00FF00 && !bm.isMutable();
+            hb.close();
+            return ok && hb.isClosed() && Bitmap.wrapHardwareBuffer(hb, null) == null;
+        });
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
             mine.put(0, (byte) 5);

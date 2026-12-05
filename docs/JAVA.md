@@ -7167,6 +7167,19 @@ what a pixel it cleared green reads: under qemu `webgl=no`; on a phone,
 with buffers, it should read `webgl=yes:0.255.0.255`, and the log name the
 first buffer (`AHardwareBuffer_allocate: the first buffer: 300x150`).
 
+**Between the two sides.** `AHardwareBuffer_toHardwareBuffer` and
+`_fromHardwareBuffer` give native code's buffer a Java
+`android.hardware.HardwareBuffer` (the framework's overlay: the buffer's
+reference held until `close`, its size, format, layers and usage) and back;
+`HardwareBuffer.create` allocates one, and `Bitmap.wrapHardwareBuffer` gives
+an immutable bitmap of what it holds then (a copy, read through a CPU lock,
+where Android's shares the buffer). Office's ARC renderer looks the three up
+in `libandroid.so` at its first content surface and throws an OException
+nobody catches when one is missing (`dlerror` after each `dlsym`): Word,
+Excel and PowerPoint ended so (issue #75); its `airspace.Image` wraps each
+buffer it locked for reading in such a bitmap. The natives app's step
+"hardware-buffer" checks the way through.
+
 **A display of its own.** Chromium's GPU thread draws while the app's own
 threads may be drawing too: a game shows an ad page in a WebView over its
 running game. ANGLE's Direct3D 11 renderer belongs to a display and serves all

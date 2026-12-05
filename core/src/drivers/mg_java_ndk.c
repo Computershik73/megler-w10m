@@ -852,7 +852,161 @@ static void *g_am_from_java(void *env, mg_jobj *am)
     return mgr;
 }
 
+/* --------------------------------------------- hardware buffers and Java's HardwareBuffer
+ *
+ * AHardwareBuffer_toHardwareBuffer and _fromHardwareBuffer (<android/hardware_buffer_jni.h>, libandroid since Android 8), and
+ * the natives of the framework's android.hardware.HardwareBuffer (its overlay says what it is): a Java HardwareBuffer is an
+ * AHardwareBuffer of ndk/mg_ahb.c, a reference of which the object holds. toHardwareBuffer makes one for native code (a
+ * reference taken for it); fromHardwareBuffer gives the buffer of one, no reference taken, as Android's.
+ *
+ * Office (Word, Excel, PowerPoint) looks up toHardwareBuffer, allocate and release in libandroid.so at its first content
+ * surface (ARC::Android's IHardwareBufferPlatformSharableSurface), and calls dlerror after each lookup: a lookup that found
+ * nothing is an OException that nothing catches, and each of the three ended so, abort(), about two minutes in (issue #75).
+ */
+typedef struct hb_desc {
+    u32 width, height, layers, format;
+    u64 usage;
+    u32 stride, rfu0;
+    u64 rfu1;
+} hb_desc;
+typedef int (*hb_alloc_fn)(const hb_desc *, void **);
+typedef void (*hb_ref_fn)(void *);
+typedef void (*hb_describe_fn)(const void *, hb_desc *);
+typedef int (*hb_lock_fn)(void *, u64, int, const void *, void **);
+typedef int (*hb_unlock_fn)(void *, int *);
+static struct {
+    hb_alloc_fn allocate;
+    hb_ref_fn acquire, release;
+    hb_describe_fn describe;
+    hb_lock_fn lock;
+    hb_unlock_fn unlock;
+} H;
+
+static bool hb_found(void)
+{
+    if (!H.lock) {
+        H.allocate = (hb_alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+        H.acquire = (hb_ref_fn)mg_bionic_find("AHardwareBuffer_acquire");
+        H.release = (hb_ref_fn)mg_bionic_find("AHardwareBuffer_release");
+        H.describe = (hb_describe_fn)mg_bionic_find("AHardwareBuffer_describe");
+        H.unlock = (hb_unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+        H.lock = (hb_lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    }
+    return H.allocate && H.acquire && H.release && H.describe && H.lock && H.unlock;
+}
+
+/* The Java object of a buffer and the reference it holds: NULL when the buffer is none of the native side's. */
+static mg_jobj *hb_object(void *buffer, bool acquire)
+{
+    hb_desc d;
+    mg_jvalue args[6], ret;
+    if (!buffer || !hb_found()) return NULL;
+    memset(&d, 0, sizeof(d));
+    H.describe(buffer, &d);
+    if (!d.width || !d.height) return NULL;
+    if (acquire) H.acquire(buffer);
+    memset(args, 0, sizeof(args));
+    args[0].j = (i64)(mg_addr)buffer;
+    args[1].i = (i32)d.width;
+    args[2].i = (i32)d.height;
+    args[3].i = (i32)d.format;
+    args[4].i = (i32)d.layers;
+    args[5].j = (i64)d.usage;
+    ret.j = 0;
+    if (!mg_dvm_call_static("android/hardware/HardwareBuffer", "meglerOf", "(JIIIIJ)Landroid/hardware/HardwareBuffer;", args, &ret) || !ret.l) {
+        mg_dvm_clear_pending();
+        if (acquire) H.release(buffer);
+        return NULL;
+    }
+    return ret.l;
+}
+
+static mg_jobj *g_hb_to_java(void *env, void *buffer)
+{
+    mg_jobj *o = hb_object(buffer, true);
+    (void)env;
+    {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 2) mg_info("java: AHardwareBuffer_toHardwareBuffer: %s", o ? "a HardwareBuffer of it" : "none: no buffer of the system's");
+    }
+    return o ? mg_jni_local(o) : NULL;
+}
+
+static void *g_hb_from_java(void *env, mg_jobj *hb)
+{
+    mg_jvalue v;
+    (void)env;
+    v.j = 0;
+    if (!hb || !hb->dvm || !mg_dvm_instance_of(hb, "android/hardware/HardwareBuffer")) return NULL;
+    if (!mg_dvm_get_field(hb, "mNativeObject", &v)) mg_dvm_clear_pending();
+    return (void *)(mg_addr)v.j;
+}
+
+static void HB_nCreate(mg_jcall *c)
+{
+    hb_desc d;
+    void *buffer = NULL;
+    memset(&d, 0, sizeof(d));
+    d.width = (u32)c->args[0].i;
+    d.height = (u32)c->args[1].i;
+    d.format = (u32)c->args[2].i;
+    d.layers = (u32)c->args[3].i;
+    d.usage = (u64)c->args[4].j;
+    c->ret.j = hb_found() && H.allocate(&d, &buffer) == 0 ? (i64)(mg_addr)buffer : 0;
+}
+
+static void HB_nRelease(mg_jcall *c)
+{
+    if (c->args[0].j && hb_found()) H.release((void *)(mg_addr)c->args[0].j);
+}
+
+/*
+ * What a buffer holds, into a bitmap of its size (Bitmap.wrapHardwareBuffer): the buffer locked for the CPU to read (which
+ * reads back what the graphics processor drew into it), its rows into the bitmap's in Android's RGBA order. RGBA_8888 as it
+ * is, RGBX_8888 opaque, RGB_888 and RGB_565 widened; false for another format or a bitmap of another size.
+ */
+static void HB_nCopy(mg_jcall *c)
+{
+    void *buffer = (void *)(mg_addr)c->args[0].j, *src = NULL;
+    i64 bm = bitmap_of(c->args[1].l);
+    mg_java_gfx_bitmap b;
+    hb_desc d;
+    u32 x, y;
+    c->ret.z = 0;
+    if (!buffer || !bm || !hb_found()) return;
+    memset(&d, 0, sizeof(d));
+    H.describe(buffer, &d);
+    if (d.format != 1 && d.format != 2 && d.format != 3 && d.format != 4) {
+        mg_note_once("java: Bitmap.wrapHardwareBuffer of a buffer of format %u: not read here", d.format);
+        return;
+    }
+    if (!mg_java_gfx_bitmap_info(bm, &b) || b.width != (i32)d.width || b.height != (i32)d.height) return;
+    if (H.lock(buffer, 3 /* AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN */, -1, NULL, &src) != 0 || !src) return;
+    if (mg_java_gfx_lock_rgba(bm, &b)) {
+        for (y = 0; y < d.height; y++) {
+            u8 *to = (u8 *)b.pixels + (size_t)y * (size_t)b.stride;
+            const u8 *row = (const u8 *)src + (size_t)y * d.stride * (d.format == 4 ? 2u : d.format == 3 ? 3u : 4u);
+            if (d.format == 1) memcpy(to, row, (size_t)d.width * 4);
+            else for (x = 0; x < d.width; x++, to += 4) {
+                if (d.format == 2) { to[0] = row[4 * x]; to[1] = row[4 * x + 1]; to[2] = row[4 * x + 2]; }
+                else if (d.format == 3) { to[0] = row[3 * x]; to[1] = row[3 * x + 1]; to[2] = row[3 * x + 2]; }
+                else {
+                    u32 p = (u32)row[2 * x] | ((u32)row[2 * x + 1] << 8);
+                    to[0] = (u8)(((p >> 11) & 31) * 255 / 31);
+                    to[1] = (u8)(((p >> 5) & 63) * 255 / 63);
+                    to[2] = (u8)((p & 31) * 255 / 31);
+                }
+                to[3] = 255;
+            }
+        }
+        mg_java_gfx_unlock_rgba(bm);
+        c->ret.z = 1;
+    }
+    H.unlock(buffer, NULL);
+}
+
 static const mg_sym k_java_ndk[] = {
+    MG_WRAP("AHardwareBuffer_toHardwareBuffer", g_hb_to_java), MG_WRAP("AHardwareBuffer_fromHardwareBuffer", g_hb_from_java),
     MG_WRAP("AndroidBitmap_getInfo", g_bitmap_get_info), MG_WRAP("AndroidBitmap_lockPixels", g_bitmap_lock),
     MG_WRAP("AndroidBitmap_unlockPixels", g_bitmap_unlock),
     MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface),
@@ -1223,6 +1377,9 @@ static const mg_jhle k_natives[] = {
     { "android/view/InputQueue", "nativeDispose", "(J)V", IQ_nativeDispose },
     { "android/view/InputQueue", "nativeTouch", "(JIIFF)V", IQ_nativeTouch },
     { "android/view/InputQueue", "nativeKey", "(JIZ)V", IQ_nativeKey },
+    { "android/hardware/HardwareBuffer", "nCreate", "(IIIIJ)J", HB_nCreate },
+    { "android/hardware/HardwareBuffer", "nRelease", "(J)V", HB_nRelease },
+    { "android/hardware/HardwareBuffer", "nCopy", "(JLandroid/graphics/Bitmap;)Z", HB_nCopy },
     { NULL, NULL, NULL, NULL },
 };
 
