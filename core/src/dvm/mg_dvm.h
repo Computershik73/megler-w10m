@@ -124,6 +124,9 @@ bool mg_dvm_running(void);
 bool mg_dvm_add_dex(const void *data, size_t size, const char *label);
 /* The same for a .dex file read whole. */
 bool mg_dvm_add_dex_file(const char *path);
+/* The same for a shared library's .dex file the app has on its class path (android.test.base), which the class scopes of the
+   app's other processes then have too (mg_dvm_add_app_libraries_scope). */
+bool mg_dvm_add_app_library_file(const char *path);
 /* While on, a DEX file added gives its interfaces the place of earlier ones of their names that declare no method (Megler's
    generated stand-ins), and its classes that are not abstract the place of earlier abstract ones with no instance field,
    where those are not linked yet: for an app of the platform's own, whose Android 9 framework's interfaces and hidden

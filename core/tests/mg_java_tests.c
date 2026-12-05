@@ -6788,6 +6788,11 @@ static int run_procs(void)
         CHECK(a && b && !strcmp(a, b) && !strstr(a, "ProcsTest"));
         if (a && b && strcmp(a, b)) say("  the lists differ: %s, %s", a, b);
     }
+    /* Both processes have the app's shared library android.test.base, the other's scope too (issue #80). */
+    snprintf(line, sizeof(line), "I/ProcsTest: junit in %s: yes", own);
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: junit in %s: yes", other);
+    CHECK(wait_line(line, 0, 60) >= 0);
     providers_line(line, sizeof(line), far ? "far" : "main", "providers", own);
     CHECK(wait_line(line, 0, 60) >= 0);
     providers_line(line, sizeof(line), far ? "main" : "far", "providers", other);

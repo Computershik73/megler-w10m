@@ -34,6 +34,13 @@ public class App extends Application {
         String before = names();
         int at = Security.insertProviderAt(new Mark(madeIn), 1);
         Log.i("ProcsTest", "provider in " + madeIn + " at=" + at + " before=" + before);
+        // The shared library android.test.base, which an app made for Android 10 or before has (this one targets 9), is on the
+        // class path of each of its processes, not of the package's own alone: WeChat's ":push" ended at its start on
+        // NoClassDefFoundError: junit/framework/Assert (issue #80).
+        String junit;
+        try { junit = Class.forName("junit.framework.Assert", false, App.class.getClassLoader()) != null ? "yes" : "no"; }
+        catch (Throwable t) { junit = "no (" + t.getClass().getSimpleName() + ")"; }
+        Log.i("ProcsTest", "junit in " + madeIn + ": " + junit);
         // (the Application of ":broken" fails: on Android that process crashes as it starts, Broken)
         if (madeIn != null && madeIn.endsWith(":broken")) throw new IllegalStateException("procs: the Application of :broken fails on purpose");
     }

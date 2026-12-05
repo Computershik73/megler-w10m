@@ -655,6 +655,8 @@ mg_dvm_class *mg_dvm_find_desc_scope(const char *desc, int scope);
 bool mg_dvm_class_exists_scope(const char *name, int scope);
 bool mg_dvm_add_dex_scope(const void *data, size_t size, const char *label, int scope);
 int mg_dvm_add_apk_scope(const char *path, int scope);
+/* The app's shared libraries (mg_dvm_add_app_library_file) added to a class scope of another of its processes: how many. */
+int mg_dvm_add_app_libraries_scope(int scope);
 int mg_dvm_loader_scope(mg_jobj *loader);
 /* The service scope a dex's classes are of (mg_dvm_art.c): its own, else that of the first loader in its loader's parents that
    is a service's; 0 for the app's and the platform's. */
