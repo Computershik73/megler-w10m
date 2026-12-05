@@ -214,6 +214,8 @@ public class PackageManager {
     }
     /** Windows' browser as an app (megler.Resolver.WINDOWS_PACKAGE): Android's own Settings lists the browsers to choose the
      *  default from by their ApplicationInfo. */
+    /** The same for megler.CustomTabs, whose Custom Tabs connection of Windows' browser is a service of that package. */
+    public static ApplicationInfo meglerWindowsBrowser() { return windowsBrowser(); }
     private static ApplicationInfo windowsBrowser() {
         ApplicationInfo a = new ApplicationInfo();
         a.packageName = a.processName = megler.Resolver.WINDOWS_PACKAGE;
@@ -544,6 +546,9 @@ public class PackageManager {
     public List<ResolveInfo> queryIntentServices(Intent i, int flags) {
         ArrayList<ResolveInfo> l = new ArrayList<>();
         for (megler.Manifest.Component c : megler.Manifest.match(megler.Manifest.services, i)) { ResolveInfo r = new ResolveInfo(); r.serviceInfo = service(c); l.add(withFilter(r, c, i, flags)); }
+        // (A browser's Custom Tabs connection: Windows' browser's and each browser app's, Megler's -- megler.CustomTabs, issue #70)
+        List<ResolveInfo> tabs = megler.CustomTabs.queryServices(i);
+        if (tabs != null) { l.addAll(tabs); return l; }
         for (ServiceInfo external : megler.MicroG.query(i, flags)) { ResolveInfo r = new ResolveInfo(); r.serviceInfo = external; l.add(r); }
         if (l.isEmpty() && !megler.MicroG.installed() && googleService(i)) {
             ResolveInfo r = new ResolveInfo(); ServiceInfo s = new ServiceInfo();

@@ -2742,6 +2742,7 @@ public class Main extends Activity {
         resourcesArrayOverride();
         handlerLooper();
         linkProperties();
+        customTabs();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -7897,6 +7898,58 @@ public class Main extends Activity {
                 && !p.contains(java.net.InetAddress.getByName("192.168.125.9"));
             detail = lp + " listed=" + listed + " prefix=" + p;
             return name != null && listed && prefix > 0 && prefix <= 32 && defaultRoute && subnet && !lp.getDnsServers().isEmpty() && prefixOk;
+        });
+    }
+
+    /**
+     * A browser's Custom Tabs connection, as androidx.browser's CustomTabsClient.getPackageName finds it: the default handler of
+     * http:// links (Windows' browser, "com.android.browser", unless the user chose another) has a service for the action, and
+     * every browser is listed for it; bound, it answers ICustomTabsService's warmup and a new session (megler.CustomTabs).
+     * GitHub's sign-in said "install a browser such as Chrome or Firefox" with two there (issue #70). Bound and asked after the
+     * steps: "custom-tabs-bound".
+     */
+    private void customTabs() {
+        final String action = "android.support.customtabs.action.CustomTabsService";
+        step("custom-tabs", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ResolveInfo browser = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("http://")), 0);
+            String pkg = browser == null ? null : browser.activityInfo.packageName;
+            android.content.pm.ResolveInfo service = pkg == null ? null : pm.resolveService(new android.content.Intent(action).setPackage(pkg), 0);
+            java.util.List<android.content.pm.ResolveInfo> all = pm.queryIntentServices(new android.content.Intent(action), 0);
+            detail = "browser=" + pkg + " service=" + (service == null ? null : service.serviceInfo.name) + " all=" + all.size();
+            if (service == null || all.isEmpty()) return false;
+            final android.content.ComponentName cn = new android.content.ComponentName(service.serviceInfo.packageName, service.serviceInfo.name);
+            return bindService(new android.content.Intent(action).setPackage(pkg), new android.content.ServiceConnection() {
+                @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder b) {
+                    String said;
+                    boolean warm = false, session = false;
+                    try {
+                        String descriptor = "android.support.customtabs.ICustomTabsService";
+                        android.os.Parcel data = android.os.Parcel.obtain(), reply = android.os.Parcel.obtain();
+                        data.writeInterfaceToken(descriptor);
+                        data.writeLong(0);
+                        b.transact(1, data, reply, 0);
+                        reply.readException();
+                        warm = reply.readInt() != 0;
+                        data.recycle();
+                        reply.recycle();
+                        data = android.os.Parcel.obtain();
+                        reply = android.os.Parcel.obtain();
+                        data.writeInterfaceToken(descriptor);
+                        data.writeStrongBinder(new android.os.Binder());
+                        b.transact(2, data, reply, 0);
+                        reply.readException();
+                        session = reply.readInt() != 0;
+                        said = "descriptor=" + b.getInterfaceDescriptor();
+                    } catch (Exception e) {
+                        said = e.toString();
+                    }
+                    unbindService(this);
+                    Log.i("DataTest", "custom-tabs-bound " + (cn.equals(name) && warm && session ? "ok" : "FAILED") + " " + name.flattenToShortString()
+                          + " warmup=" + warm + " session=" + session + " " + said);
+                }
+                @Override public void onServiceDisconnected(android.content.ComponentName name) {}
+            }, BIND_AUTO_CREATE);
         });
     }
 
