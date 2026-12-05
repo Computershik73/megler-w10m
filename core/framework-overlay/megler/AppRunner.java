@@ -203,6 +203,10 @@ public final class AppRunner {
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
         Manifest.read();
+        // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
+        // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
+        // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
+        dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
