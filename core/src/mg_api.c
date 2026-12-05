@@ -181,6 +181,8 @@ const char *megler_last_error(void) { return mg_run_last_error(); }
 const char *megler_gles(void) { return mg_egl_gles(); }
 void megler_touch(int phase, int pointer_id, float x, float y) { mg_run_touch(phase, pointer_id, x, y); }
 void megler_key(int android_keycode, bool down) { mg_run_key(android_keycode, down); }
+void megler_key_meta(int android_keycode, bool down, int meta_state) { mg_run_key_meta(android_keycode, down, meta_state); }
+void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what, x, y, amount); }
 int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms); }
 /* Text entry is the Java driver's alone: its framework has the text fields. For any other app these do nothing. */
 void megler_text_commit(const char *utf8) { mg_java_text(utf8); }

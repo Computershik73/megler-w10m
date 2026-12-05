@@ -31,6 +31,10 @@ typedef struct mg_driver {
      * where the driver looks for it itself (the Java driver's main loop, at its next poll).
      */
     void (*resize)(void);
+    /* megler_key_meta: a keyboard's key with its meta state; NULL where megler_key's will do (the meta state lost). */
+    void (*key_meta)(int android_keycode, bool down, int meta_state);
+    /* megler_mouse (MEGLER_MOUSE_*); NULL where a mouse is nothing but its presses. */
+    void (*mouse)(int what, float x, float y, float amount);
 } mg_driver;
 
 const mg_driver *mg_driver_find(const char *engine);

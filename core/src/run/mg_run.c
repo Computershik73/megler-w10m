@@ -994,6 +994,19 @@ void mg_run_key(int android_keycode, bool down)
     if (g_active && g_driver && g_driver->key) g_driver->key(android_keycode, down);
 }
 
+/* A keyboard's key with its meta state: to a driver that takes one; any other has the key alone. */
+void mg_run_key_meta(int android_keycode, bool down, int meta_state)
+{
+    if (!g_active || !g_driver) return;
+    if (g_driver->key_meta) g_driver->key_meta(android_keycode, down, meta_state);
+    else if (g_driver->key) g_driver->key(android_keycode, down);
+}
+
+void mg_run_mouse(int what, float x, float y, float amount)
+{
+    if (g_active && g_driver && g_driver->mouse) g_driver->mouse(what, x, y, amount);
+}
+
 int mg_run_back(unsigned quiet_ms, unsigned max_ms)
 {
     if (g_active && g_driver && g_driver->back) return g_driver->back(quiet_ms, max_ms);

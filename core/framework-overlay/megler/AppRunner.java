@@ -1124,7 +1124,7 @@ public final class AppRunner {
     }
 
     // ---- input from Megler
-    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory) */
+    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); a key's y is its meta state */
     private static void deliver(int[] ev) {
         int n = ev[0];
         for (int k = 0; k < n; k++) {
@@ -1142,9 +1142,10 @@ public final class AppRunner {
                 if (phase == 11) { Screen.changed(); continue; }
                 if (phase == 12) { Pickers.answered(id); continue; }
                 if (phase == 13) { memoryShort(id, ev[3 + 4 * k] != 0); continue; }
+                if (phase == 14) { PhoneSettings.input(); mouse(id, x, y); continue; }
                 if (phase == 4) {
                     long t = SystemClock.uptimeMillis();
-                    KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0);
+                    KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0, ev[4 + 4 * k]);
                     // A media key (the phone's media controls send them) is the active media session's, as on Android;
                     // with none, it is the window's like any other key.
                     PhoneSettings.input();
@@ -1166,6 +1167,31 @@ public final class AppRunner {
                 throw e;
             }
         }
+    }
+    /*
+     * A mouse over the window, from the shell (megler_mouse), in screen pixels: id's low four bits what it did -- 0 moved with
+     * no button down, 1 left the window, 2 its wheel turned, 3 its wheel turned sideways -- and the rest the wheel's notches
+     * in thousandths. As Android has a mouse: ACTION_HOVER_ENTER, ACTION_HOVER_MOVE and ACTION_HOVER_EXIT, and ACTION_SCROLL
+     * with AXIS_VSCROLL or AXIS_HSCROLL, of SOURCE_MOUSE, to the window (dispatchGenericMotionEvent), the view under the
+     * pointer first. A press and a drag come as a finger's, as before.
+     */
+    private static boolean sHovering;
+    private static void mouse(int id, float x, float y) {
+        int what = id & 15;
+        float amount = (id >> 4) / 1000f;
+        if (what == 2 || what == 3) {
+            ViewRoot.dispatchGeneric(MotionEvent.meglerScroll(x, y, what == 2 ? amount : 0f, what == 3 ? amount : 0f));
+            return;
+        }
+        if (what == 1) {
+            if (sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerHover(MotionEvent.ACTION_HOVER_EXIT, x, y));
+            sHovering = false;
+            return;
+        }
+        if (what != 0) return;
+        if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerHover(MotionEvent.ACTION_HOVER_ENTER, x, y));
+        sHovering = true;
+        ViewRoot.dispatchGeneric(MotionEvent.meglerHover(MotionEvent.ACTION_HOVER_MOVE, x, y));
     }
     /** The screen's notch / home indicator areas and the keyboard, from the host. */
     private static void applyInsets() {

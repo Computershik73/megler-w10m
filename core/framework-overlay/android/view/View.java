@@ -1889,12 +1889,36 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         return onTouchEvent(e);
     }
     public boolean onFilterTouchEventForSecurity(MotionEvent e) { return true; }
+    /*
+     * A mouse's hovering (ACTION_HOVER_ENTER, _MOVE, _EXIT of a pointer's source) goes to dispatchHoverEvent first, as on
+     * Android, and on to onGenericMotionEvent where that does not take it; a view that can be clicked takes it, hovered
+     * (state_hovered) between its enter and its exit, as Android's onHoverEvent does. A mouse was never seen here: every
+     * pointer was a finger (issue #84).
+     */
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (meglerIsHover(e) && dispatchHoverEvent(e)) return true;
+        return meglerGenericInternal(e);
+    }
+    private boolean meglerGenericInternal(MotionEvent e) {
         if (mOnGeneric != null && mEnabled && mOnGeneric.onGenericMotion(this, e)) return true;
         return onGenericMotionEvent(e);
     }
-    public boolean dispatchHoverEvent(MotionEvent e) { if (mOnHover != null && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
-    public boolean onHoverEvent(MotionEvent e) { return false; }
+    static boolean meglerIsHover(MotionEvent e) {
+        int a = e.getActionMasked();
+        return e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
+               && (a == MotionEvent.ACTION_HOVER_ENTER || a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_EXIT);
+    }
+    public boolean dispatchHoverEvent(MotionEvent e) { if (mOnHover != null && mEnabled && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
+    public boolean onHoverEvent(MotionEvent e) {
+        boolean hoverable = mEnabled && (mClickable || mLongClickable || mContextClickable || mTooltip != null);
+        if (!hoverable && !isHovered()) return false;
+        int a = e.getActionMasked();
+        if (a == MotionEvent.ACTION_HOVER_ENTER) setHovered(true);
+        else if (a == MotionEvent.ACTION_HOVER_EXIT) setHovered(false);
+        // (onGenericMotionEvent has it too, as Android's gives it for the apps that took hovering there before onHoverEvent was.)
+        meglerGenericInternal(e);
+        return true;
+    }
     public boolean onGenericMotionEvent(MotionEvent e) { return false; }
     public boolean dispatchCapturedPointerEvent(MotionEvent e) { return false; }
     public boolean dispatchTrackballEvent(MotionEvent e) { return onTrackballEvent(e); }
@@ -2275,7 +2299,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public int getHandwritingDelegateFlags() { return (megler.Fill.get(meglerFill, "HandwritingDelegateFlags") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "HandwritingDelegateFlags") : 0); }
     public java.lang.Runnable getHandwritingDelegatorCallback() { return null; }
     public boolean getHasOverlappingRendering() { return false; }
-    protected float getHorizontalScrollFactor() { return 0f; }
+    protected float getHorizontalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledHorizontalScrollFactor(); }
     protected int getHorizontalScrollbarHeight() { return 0; }
     public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() { return null; }
     public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "HorizontalScrollbarTrackDrawable"); }
@@ -2316,7 +2340,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     protected int getTopPaddingOffset() { return 0; }
     public long getUniqueDrawingId() { return 0L; }
     public java.util.List getUnrestrictedPreferKeepClearRects() { return (megler.Fill.get(meglerFill, "UnrestrictedPreferKeepClearRects") != null ? (java.util.List) megler.Fill.get(meglerFill, "UnrestrictedPreferKeepClearRects") : new java.util.ArrayList()); }
-    protected float getVerticalScrollFactor() { return 0f; }
+    protected float getVerticalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor(); }
     public int getVerticalScrollbarPosition() { return 0; }
     public android.graphics.drawable.Drawable getVerticalScrollbarThumbDrawable() { return null; }
     public android.graphics.drawable.Drawable getVerticalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "VerticalScrollbarTrackDrawable"); }
