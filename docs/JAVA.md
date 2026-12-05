@@ -1202,7 +1202,16 @@ left it. `WifiManager.getConnectionInfo` is Android's for no Wi-Fi network
 while the phone is on another or none, and `TelephonyManager.getDataState`
 connected on the cellular network. `NetworkCapabilities`, `NetworkInfo` and
 `Network` keep what they are given now (each answered a connected Wi-Fi
-network before, whatever it was made with). With no shell to say it -- the
+network before, whatever it was made with). So do `LinkProperties`,
+`LinkAddress`, `RouteInfo` and `IpPrefix` (all empty before, issue #86), and
+the network's own link properties are filled
+(`megler.Connectivity.State.linkProperties`): the host's interface for the
+network's kind by the names `NetworkInterface` and the netlink answer give
+(`wlan0`, `eth0`, `rmnet0`), else the first other one up with an IPv4
+address; its addresses with their prefixes, a route to each subnet and the
+default routes, its MTU and the phone's name servers. WebRTC binds only those
+addresses and gathered no ICE candidate before; Nearby Sharing found no
+address for its listener (issue #74). With no shell to say it -- the
 tests under qemu, a host that cannot tell -- the network is the Internet over
 Wi-Fi, not metered, as always.
 
@@ -10673,6 +10682,43 @@ alarm moved, cancelled, through an `Executor` with a `WorkSource`, with a
 window, repeating), "wake-lock" (counted, uncounted, timed out) and
 "cell-info-update" (no cells, told; the best-matching network callback
 told) check the rest.
+
+### Network service discovery: `NsdManager` over multicast DNS
+
+`android/net/nsd/NsdManager.java`, `NsdServiceInfo.java` and `megler/Mdns.java`
+(issue #74; the generated stand-ins did nothing and called no listener).
+Discovery sends a PTR question for the type to 224.0.0.251:5353 at once and
+then after 1, 2, 4 ... seconds (a minute apart at most) until it is stopped;
+an instance is found once and lost on a goodbye (TTL 0) or when its TTL runs
+out. Resolution asks SRV and TXT, then A and AAAA of the SRV's host, and fails
+after 6 s. Questions go from a socket of their own port, so that a responder
+answers the app directly (legacy unicast, RFC 6762 6.7) whatever holds 5353 on
+the host (Windows' own mDNS); 5353 itself is joined with SO_REUSEADDR where the
+host shares it, and a registration needs it: its PTR, SRV, TXT and the
+network's addresses under an `Android_<hex>.local` host name are announced
+twice, answered for while it is registered and said goodbye to at its end.
+Where 5353 cannot be had a registration fails (`FAILURE_INTERNAL_ERROR`) and
+discovery still works. Listeners hear on their executor, else on the
+"NsdManager" thread, as on Android; the log tag is `MeglerNsd`. Wi-Fi P2P
+stays absent (`WifiP2pManager.initialize` null, no
+`android.hardware.wifi.direct`). The data app registers a service, finds it,
+resolves it and unregisters it ("nsd", "nsd-loop").
+
+### Custom Tabs: `megler/CustomTabs.java`
+
+A browser's Custom Tabs connection (`android.support.customtabs.action.
+CustomTabsService`), as androidx.browser's `CustomTabsClient.getPackageName`
+looks for it on the default browser (issue #70: GitHub's sign-in asked for
+Chrome or Firefox with two browsers there). Windows' browser
+(`com.android.browser`) and every browser app of the phone that declares the
+service answer for it in `queryIntentServices` and `bindService`, with a
+connection of Megler's that speaks `ICustomTabsService`'s transactions:
+warmup, a new session and `mayLaunchUrl` said done, post messages,
+relationships and engagement signals refused. A browser's own service is never
+hosted in the asking app. The tab is the browser's `ACTION_VIEW`, which the app
+starts with the browser's package: Windows' browser opens the address, another
+app's is started by the shell. The data app finds the default browser's
+service and binds it ("custom-tabs", "custom-tabs-bound").
 
 ### Android's HTTP engine: `android.net.http.HttpEngine`
 
