@@ -7683,6 +7683,33 @@ static void test_audio_callback_stack(void)
 }
 
 /*
+ * A voice's queue holds as many buffers as it was given (mg_voice_set_queue_max): an OpenSL ES buffer queue's numBuffers,
+ * past which Android's Enqueue says SL_RESULT_BUFFER_INSUFFICIENT. It took 64 whatever the app had asked for, and an app
+ * that enqueues its ring of buffers until the queue is full could write into one still waiting to be played.
+ */
+static void test_audio_queue_max(void)
+{
+    static i16 pcm[3][2 * MG_AUDIO_CHUNK];
+    mg_voice *v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+    say("a voice's queue holds the buffers it was given, an OpenSL ES queue's numBuffers, and no more");
+    CHECK(v != NULL);
+    if (!v) return;
+    mg_voice_set_queue_max(v, 2);
+    CHECK(mg_voice_enqueue(v, pcm[0], sizeof(pcm[0])));
+    CHECK(mg_voice_enqueue(v, pcm[1], sizeof(pcm[1])));
+    CHECK(!mg_voice_enqueue(v, pcm[2], sizeof(pcm[2])));
+    CHECK_INT(mg_voice_queued(v), 2);
+    mg_voice_clear(v);
+    CHECK(mg_voice_enqueue(v, pcm[2], sizeof(pcm[2])));
+    /* (0: as many as a voice holds.) */
+    mg_voice_set_queue_max(v, 0);
+    CHECK(mg_voice_enqueue(v, pcm[0], sizeof(pcm[0])));
+    CHECK(mg_voice_enqueue(v, pcm[1], sizeof(pcm[1])));
+    CHECK_INT(mg_voice_queued(v), 3);
+    mg_voice_destroy(v);
+}
+
+/*
  * Whether the app is heard (mg_audio_heard_within): the mixer says of each chunk whether a sample of it is not zero in the
  * output's 16 bits. A voice that plays silence is not heard, one that plays a tone is, and no more a moment after its last
  * buffer. The Java driver's sampler rests by it while an app in the background is silent, and the shell stops its output
@@ -12687,6 +12714,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_choreographer();
     test_thermal();
     test_audio_callback_stack();
+    test_audio_queue_max();
     test_audio_heard();
     {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
