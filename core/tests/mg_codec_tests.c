@@ -414,8 +414,20 @@ static size_t put_adts(u8 *out, const u8 *frame, size_t n)
     return len;
 }
 
-/* `rms_low`..`rms_high`: how loud the tone's middle half is to come out. */
+/*
+ * `rms_low`..`rms_high`: how loud the tone's middle half is to come out. `flush_at`: that many packets first, then a flush
+ * and the whole stream from its start (0: none), as a player that seeks back or loops does.
+ */
+static void test_sound_flushed(const char *dir, const char *file, const char *name, bool adts, int per_packet, double rms_low, double rms_high,
+                               int flush_at);
+
 static void test_sound(const char *dir, const char *file, const char *name, bool adts, int per_packet, double rms_low, double rms_high)
+{
+    test_sound_flushed(dir, file, name, adts, per_packet, rms_low, rms_high, 0);
+}
+
+static void test_sound_flushed(const char *dir, const char *file, const char *name, bool adts, int per_packet, double rms_low, double rms_high,
+                               int flush_at)
 {
     stream s;
     mg_mcodec *c;
@@ -441,6 +453,15 @@ static void test_sound(const char *dir, const char *file, const char *name, bool
     if (!adts && s.ncsd) csd[0] = s.csd[0].data, size[0] = s.csd[0].size;
     /* MP3 is configured with no rate or channels: its first frame says them. */
     CHECK(c && mg_mcodec_configure(c, 0, 0, per_packet == 1152 ? 0 : s.rate, per_packet == 1152 ? 0 : s.channels, csd, size));
+    if (c && flush_at > 0) {
+        u8 *pk;
+        size_t bytes;
+        for (i = 0; i < flush_at && i < s.nsamples; i++) {
+            mg_mcodec_decode(c, s.samples[i].data, s.samples[i].size, s.samples[i].time_us, 0);
+            while ((pk = mg_mcodec_next_pcm(c, info, &bytes)) != NULL) free(pk);
+        }
+        mg_mcodec_flush(c);
+    }
     for (i = 0; c && i < s.nsamples; i++) {
         const record *r = &s.samples[i];
         u8 *pk;
@@ -804,6 +825,8 @@ int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host
      * gives with -target_loudness:-16 -effect:3; 8100 would be the tone without its DRC.
      */
     test_sound(streams, "xhe.mgau", "xHE-AAC (USAC) with MPEG-D DRC, by libxaac", false, 2048, 1500, 2600);
+    /* (And again after a flush halfway: until 0.1.0.875 every unit after one failed, and the sound went on as silence.) */
+    test_sound_flushed(streams, "xhe.mgau", "xHE-AAC after a flush halfway", false, 2048, 1500, 2600, 11);
     test_together(streams);
     mg_java_media_set_host(NULL);
     *checks += g_checks;
