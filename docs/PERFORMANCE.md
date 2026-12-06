@@ -157,6 +157,10 @@ took it last, `mg_lock.owner`, written at each taking -- by its Java or native n
 a word said, where it was waited for (`Megler.exe+0x...`, which `build/maps/Megler_<version>_<ARCH>.map` names). A
 futex, condition or mutex of the app's own is the app's wait (Android's would be the same); a lock of the layer's or its
 render thread's frame is Megler's. What it costs: a store of the taker per lock taken, and five stores as a wait begins.
+The first line's counts end with the thread's `sched_yield` calls and the process's (`mg_g_sched_yield`): a lock of the
+app's that spins and yields between its looks is its own code to the samples, and on Windows a yield gives the core only
+to a thread ready on the same processor. `sched_getcpu` and `getcpu(2)` say the processor the thread runs on
+(`mg_cpu_current`), as Android's; they said 0 for every thread before.
 
 And the processor's profile (`run/mg_cpu.c`) says where the main thread's native code ran when it stopped it there:
 `cpu: the main thread's native code, 410 samples (stopped in native methods): libcoldstart.so 61%, Megler.exe 22%,
