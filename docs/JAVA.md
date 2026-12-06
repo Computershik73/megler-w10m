@@ -7626,6 +7626,23 @@ map ("gfx: a bitmap of 1520x2048 (12160 KB) found no room"). The flag
 `big-blocks-low` leaves them to the heap, to compare. `mg_tests` makes, names and
 frees them and carves reserves (`test_big_blocks`).
 
+**Font files** (`Typeface.createFromFile`, `Typeface.Builder(File)`: the native
+`Gfx.tfFromFile`). The Java read the file into an array (`Files.readAllBytes`,
+whose channel reads through a direct buffer of the file's size and keeps it for
+the thread's next read) and gave the array to the shell, which copies the bytes
+for its face, each call another face. Facebook (0.1.0.876) made a face of its
+20 MB font on two threads: three allocations of 20288 KB each time, side by side
+on the address map, the six held to the end -- 120 MB of a 32-bit process's
+addresses for one font. Android's maps the file. Now the core opens the file by its
+guest path and gives the shell a view of it (unmapped once the shell has its copy;
+read whole into a big block where the file cannot be viewed), and a file asked for
+again with the same size, time and identity is the same face ("gfx: the font file
+... is a face now (20288 KB, read through a view of it)"). A file the core cannot
+reach by its path is read by the Java through a stream, and `Font.Builder(File)`
+likewise: no direct buffer kept. The gfx natives' tests make faces of a file, the
+same face again, another for the file changed, none for no font
+(`test_font_files`).
+
 A heap never gives the addresses of its segments back: what is freed in them is
 decommitted and stays reserved, the heap's to use again for blocks it keeps there,
 no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks

@@ -110,6 +110,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
 #include "../mg_core.h"
@@ -4806,6 +4807,83 @@ N(G_tfFromData)
     if (host) c->ret.j = handle(tf_new(host, 400, false));
 }
 
+/*
+ * (String path) -> long, 0 where the file is not there or not a font: a face from a font file (Typeface.createFromFile,
+ * Typeface.Builder(File)). The Java read the file into an array (Files.readAllBytes) for tfFromData, and libcore's
+ * channel read it through a direct buffer of its size, which it keeps for the thread's next read: Facebook read its 20 MB
+ * font so on two threads (0.1.0.876), six allocations of 20 MB the process held from then on -- the arrays, the buffers and
+ * the shell's copies -- 120 MB of its 2 GB of addresses. Android's maps the file. Here a view of the file is the shell's to
+ * read (its copy is the face's), unmapped at once; and a file asked for again, the same size and time, is the same face --
+ * faces are never freed, so each call made one more copy.
+ */
+#define FONT_FILES 32
+static struct {
+    char *host;
+    u64 size, id;
+    i64 mtime;
+    gface *face;
+} g_font_files[FONT_FILES];
+static u32 g_nfont_files;
+
+N(G_tfFromFile)
+{
+    const char *path = c->args[0].l ? mg_dvm_string_utf8(c->args[0].l) : NULL;
+    char *host = path && path[0] ? mg_fs_host_path(path) : NULL;
+    mg_file *f = NULL;
+    mg_stat st;
+    void *base = NULL, *view = NULL, *host_face = NULL;
+    u8 *bytes = NULL;
+    size_t mapped = 0;
+    gface *face = NULL;
+    int err = 0;
+    u32 i;
+    if (!host || !HAS(typeface_from_data)) goto done;
+    f = mg_file_open(host, MG_O_READ, &err);
+    memset(&st, 0, sizeof(st));
+    if (!f || !mg_file_stat(f, &st) || st.is_dir || st.size < 12 || st.size > 0x7fffffffu) goto done;
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < g_nfont_files && !face; i++)
+        if (g_font_files[i].size == st.size && g_font_files[i].mtime == st.mtime_ns && g_font_files[i].id == st.id && !strcmp(g_font_files[i].host, host))
+            face = g_font_files[i].face;
+    mg_lock_release(&g_lock);
+    if (face) goto done;
+    view = mg_file_map(f, 0, (size_t)st.size, &base, &mapped);
+    if (!view) {
+        u64 at = 0;
+        bytes = (u8 *)mg_big_alloc((size_t)st.size, "a font file's bytes");
+        while (bytes && at < st.size) {
+            i64 n = mg_file_pread(f, bytes + at, (size_t)(st.size - at), at, &err);
+            if (n <= 0) break;
+            at += (u64)n;
+        }
+        if (bytes && at < st.size) {
+            mg_big_free(bytes);
+            bytes = NULL;
+        }
+    }
+    if (view || bytes) GFX(host_face = G.typeface_from_data(G.user, view ? view : bytes, (size_t)st.size));
+    if (view) mg_section_unmap(base, mapped);
+    if (bytes) mg_big_free(bytes);
+    if (!host_face) goto done;
+    face = tf_new(host_face, 400, false);
+    mg_lock_acquire(&g_lock);
+    if (g_nfont_files < FONT_FILES) {
+        g_font_files[g_nfont_files].host = host;
+        g_font_files[g_nfont_files].size = st.size;
+        g_font_files[g_nfont_files].id = st.id;
+        g_font_files[g_nfont_files].mtime = st.mtime_ns;
+        g_font_files[g_nfont_files].face = face;
+        g_nfont_files++;
+        host = NULL;
+    }
+    mg_lock_release(&g_lock);
+    mg_info("gfx: the font file %s is a face now (%llu KB, %s)", path, (unsigned long long)(st.size >> 10), view ? "read through a view of it" : "read whole");
+done:
+    if (f) mg_file_close(f);
+    free(host);
+    if (face) c->ret.j = handle(face);
+}
+
 N(G_tfWeight)
 {
     gface *f = tf_of(c->args[0].j);
@@ -5341,6 +5419,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "tfDefault", "()J", G_tfDefault },
     { "megler/Gfx", "tfDerive", "(JII)J", G_tfDerive },
     { "megler/Gfx", "tfFromData", "([B)J", G_tfFromData },
+    { "megler/Gfx", "tfFromFile", "(Ljava/lang/String;)J", G_tfFromFile },
     { "megler/Gfx", "tfWeight", "(J)I", G_tfWeight },
     { "megler/Gfx", "shLinear", "(FFFF[I[FI)J", G_shLinear },
     { "megler/Gfx", "shRadial", "(FFF[I[FI)J", G_shRadial },

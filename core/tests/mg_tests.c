@@ -11818,6 +11818,7 @@ static void test_dvm(const char *libdir, const char *scratch, bool guest_code)
     g_checks += checks;
     /* megler.Gfx's native methods make their arrays and strings with the runtime, which is running from here on. */
     checks = 0;
+    mg_gfx_natives_tests_set_scratch(scratch);
     g_failed += mg_gfx_natives_tests_run(g_sink, g_sink_user, &checks);
     g_checks += checks;
     /* And OpenGL ES's natives, likewise, with the stand-in that draws in ANGLE's place (and the guest libraries, for the tests that draw from guest code). */
