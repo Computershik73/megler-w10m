@@ -925,6 +925,8 @@ N(Thread_nativeCreate)
         size_t least = MG_GUEST_LP64 ? (size_t)1 << 20 : (size_t)160 << 10;
         th = mg_thread_start(thread_main, s, (stack > (i64)least ? (size_t)stack : least) + MG_STACK_FAULT_ROOM, "java");
     }
+    /* (An app's thread for the watch of starved threads from its start, not only once it runs: mg_thread_set_app.) */
+    if (th && mg_app_threads_give_way()) mg_thread_set_app(th);
     if (!th) {
         free(s);
         thread_set_peer_word(peer, 0);

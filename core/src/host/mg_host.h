@@ -233,6 +233,30 @@ MG_HOSTAPI void mg_thread_runs_app_code(void);
    1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
    processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/*
+ * The watch of starved threads (Windows; nothing elsewhere): every 25 ms, an app's thread (mg_thread_runs_app_code) at
+ * normal priority or below that has not run for `after_ns` though it is in none of the layer's waits -- ready, and every
+ * core taken by threads above it, which Windows' strict priorities let run first for as long as they are ready -- is lifted
+ * above normal (no more at once than there are cores) until it has run, then put back where it was asked to be. Linux's
+ * scheduler gives a thread of a higher nice value a share, never nothing; Windows lifts a starved thread only after about
+ * four seconds. Started once; it also counts what runs at each priority (mg_thread_ran_by_priority).
+ */
+MG_HOSTAPI void mg_thread_watch_starved(u64 after_ns);
+/* A thread an app's thread has just started (Java's start(), pthread_create) is an app's thread for the watch from the
+   start, before it has run any of its own code: a new thread runs at normal until then, and may wait as long for a core. */
+MG_HOSTAPI void mg_thread_set_app(mg_thread *t);
+/* A thread's level (mg_thread_set_priority's) as last asked -- 0 for one never asked, which runs at Windows' default,
+   normal -- and how many times the watch has lifted it; t NULL for the caller. */
+MG_HOSTAPI int mg_thread_priority(mg_thread *t, u32 *lifts);
+/*
+ * The processor's cycles the threads mg_thread_start started have run, by the level they ran at as the watch saw them --
+ * [0] to [5] for -2 (lowest) to 3 (time-critical), [6] lifted by the watch -- since it began, as the watch counts them
+ * (each thread not in one of the layer's waits read every 25 ms). False, and zeros, where it does not run.
+ */
+#define MG_PRIO_RAN 7
+MG_HOSTAPI bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN]);
+/* The machine's processor time since it started, every core's: idle, and in all (idle included), ns. False where unknown. */
+MG_HOSTAPI bool mg_machine_cpu_ns(u64 *idle, u64 *all);
 /* The calling thread, however it was started; lives as long as the process. */
 MG_HOSTAPI mg_thread *mg_thread_current(void);
 /* The processor time a thread has used, user and kernel, in nanoseconds; the calling thread's when `t` is NULL. 0 when unknown. */

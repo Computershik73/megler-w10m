@@ -592,6 +592,8 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     *out = t;
     /* (And on Windows ARM64 room below what the app asked for, for an exception's frame and the fault handler: mg_host.h.) */
     t->host = mg_thread_start(thread_main, t, stack + MG_STACK_FAULT_ROOM, "guest");
+    /* (An app's thread for the watch of starved threads from its start: mg_thread_set_app.) */
+    if (t->host && mg_app_threads_give_way()) mg_thread_set_app(t->host);
     if (!t->host) {
         mg_gthread_release_tid(t->tid);
         free(t);

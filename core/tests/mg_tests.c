@@ -495,6 +495,98 @@ static void test_thread_held_up(void)
 }
 
 /*
+ * The watch of starved threads (mg_thread_watch_starved, Windows): an app's thread that lowers its own priority below normal
+ * while busy threads above normal take every core gets one again within a few tenths of a second, lifted until it has run
+ * -- Windows alone lets it wait until its balance-set manager lifts it, about four seconds (four busy threads above normal
+ * on four cores, a thread lowering itself: 4.5 s on average on the PC, 6.2 at most). The busy threads stop themselves once
+ * it is done, or after three seconds; the test's thread stays above them meanwhile, to start and wait.
+ */
+static volatile i32 g_starve_done, g_starve_go, g_starve_spinning;
+static volatile u64 g_starve_deadline;
+typedef struct starve_victim {
+    volatile i32 ready;
+    u64 lowered, worked;
+    int level;
+    u32 lifts;
+} starve_victim;
+
+static MG_HOSTCB void starve_busy(void *arg)
+{
+    volatile u32 n = 0;
+    (void)arg;
+    mg_thread_set_priority(NULL, 1);
+    mg_atomic_add(&g_starve_spinning, 1);
+    while (!mg_atomic_cas(&g_starve_done, 1, 1) && mg_time_monotonic_ns() < g_starve_deadline) n++;
+    (void)n;
+}
+
+static MG_HOSTCB void starve_victim_main(void *arg)
+{
+    starve_victim *v = (starve_victim *)arg;
+    u64 until;
+    volatile u32 n = 0;
+    /*
+     * Running among the busy threads, at their level, until told; then as every app's thread begins: below the shell's
+     * (mg_dvm_art.c, thread_main), where it loses its core at once.
+     */
+    mg_thread_set_priority(NULL, 1);
+    mg_atomic_xchg(&v->ready, 1);
+    while (!mg_atomic_cas(&g_starve_go, 1, 1)) mg_sleep_ns(1000000ull);
+    v->lowered = mg_time_monotonic_ns();
+    mg_thread_runs_app_code();
+    v->lowered = mg_time_monotonic_ns() - v->lowered;
+    for (until = mg_time_monotonic_ns() + 1000000ull; mg_time_monotonic_ns() < until;) n++;
+    (void)n;
+    v->worked = mg_time_monotonic_ns();
+    v->level = mg_thread_priority(NULL, &v->lifts);
+    mg_atomic_xchg(&g_starve_done, 1);
+}
+
+static void test_starved_watch(void)
+{
+#if MG_HOST_WINDOWS
+    enum { MOST = 72 };
+    mg_thread *busy[MOST], *t;
+    starve_victim v;
+    u64 from, ran0[MG_PRIO_RAN], ran1[MG_PRIO_RAN];
+    int i, n = mg_cpu_count() + 2;
+    say("an app's thread starved of a core by busy threads above it is lifted until it has run (the watch of starved threads)");
+    if (n > MOST) n = MOST;
+    mg_thread_watch_starved(100000000ull);
+    CHECK(mg_thread_ran_by_priority(ran0));
+    memset(&v, 0, sizeof(v));
+    g_starve_done = g_starve_go = g_starve_spinning = 0;
+    g_starve_deadline = mg_time_monotonic_ns() + 3000000000ull;
+    mg_thread_set_priority(NULL, 2);
+    t = mg_thread_start(starve_victim_main, &v, 64u * 1024u, "starve-victim");
+    CHECK(t != NULL);
+    /* (As Java's start() and pthread_create mark theirs: mg_thread_set_app.) */
+    mg_thread_set_app(t);
+    while (t && !mg_atomic_cas(&v.ready, 1, 1)) mg_sleep_ns(1000000ull);
+    for (i = 0; i < n; i++) busy[i] = mg_thread_start(starve_busy, NULL, 64u * 1024u, "starve-busy");
+    /* (Every busy thread spinning, then 30 ms more.) */
+    for (i = 0; i < 200 && mg_atomic_add(&g_starve_spinning, 0) < n; i++) mg_sleep_ns(5000000ull);
+    mg_sleep_ns(30000000ull);
+    from = mg_time_monotonic_ns();
+    mg_atomic_xchg(&g_starve_go, 1);
+    if (t) mg_thread_join(t);
+    mg_atomic_xchg(&g_starve_done, 1);
+    for (i = 0; i < n; i++)
+        if (busy[i]) mg_thread_join(busy[i]);
+    mg_thread_set_priority(NULL, 0);
+    mg_thread_ran_by_priority(ran1);
+    say("  %d busy threads above normal: the thread's priority lowered below normal in %.1f ms, its 1 ms of work done %.1f ms after it was told; "
+        "lifted %u times, at level %d as asked; cycles run above normal %.0f M, lifted %.0f M",
+        n, (double)v.lowered / 1e6, v.worked > from ? (double)(v.worked - from) / 1e6 : -1.0, (unsigned)v.lifts,
+        v.level, (double)(ran1[3] - ran0[3]) / 1e6, (double)(ran1[6] - ran0[6]) / 1e6);
+    CHECK(v.worked > from && v.worked - from < 1500000000ull);
+    /* (Lifted, unless it was not starved at all this time: a core came free within the watch's 100 ms.) */
+    CHECK(v.level == -1 && (v.lifts >= 1 || v.worked - from < 100000000ull));
+    CHECK(ran1[3] > ran0[3]);
+#endif
+}
+
+/*
  * The log's sink is called past the log's lock (mg_base.c): a sink that stands -- the shell's, writing a fault's report to
  * its file line by line on a phone's busy flash -- holds up no other thread's line. Under the lock Tuya Smart's main
  * thread waited in mg_logv while a fault's report wrote its trace lines (0.1.0.671).
@@ -12978,6 +13070,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_lock_holders();
     test_thread_list();
     test_thread_held_up();
+    test_starved_watch();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
     test_mesa_cache_bound(scratch);

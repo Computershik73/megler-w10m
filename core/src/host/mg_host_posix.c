@@ -418,6 +418,24 @@ bool mg_thread_set_priority(mg_thread *t, int level)
     (void)level;
     return false;
 }
+void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
+void mg_thread_set_app(mg_thread *t) { (void)t; }
+int mg_thread_priority(mg_thread *t, u32 *lifts)
+{
+    (void)t;
+    if (lifts) *lifts = 0;
+    return 0;
+}
+bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN])
+{
+    memset(ran, 0, sizeof(u64) * MG_PRIO_RAN);
+    return false;
+}
+bool mg_machine_cpu_ns(u64 *idle, u64 *all)
+{
+    *idle = *all = 0;
+    return false;
+}
 
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 {

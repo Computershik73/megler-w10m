@@ -1018,9 +1018,20 @@ struct mg_thread {
     volatile LONGLONG waited;
     volatile LONG stops;
     volatile LONGLONG stop_from, stopped;
+    /*
+     * Its priority (mg_thread_set_priority, prio_apply): the level asked, whether it is an app's thread the watch of starved
+     * threads may lift (mg_thread_runs_app_code), whether it is lifted now and how many times it has been, and the count of
+     * changes each application of them goes by. The watch's own (watch_main): the cycles it last read and since when they
+     * have not grown.
+     */
+    volatile LONG prio_level, prio_app, prio_lifted, prio_lifts, prio_seq;
+    ULONG64 watch_cycles;
+    LONGLONG watch_since;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
+/* How many threads the watch of starved threads has lifted now (mg_thread_watch_starved). */
+static volatile LONG g_lifted_now;
 
 static LONGLONG qpc_now(void)
 {
@@ -1105,6 +1116,8 @@ static void list_leave(mg_thread *t)
     void (*hook)(mg_thread *) = g_leave_hook;
     if (!t || !t->listed) return;
     if (hook) hook(t);
+    /* (Lifted as it ends: no longer counted among the lifted, mg_thread_watch_starved.) */
+    if (InterlockedExchange(&t->prio_lifted, 0)) InterlockedDecrement(&g_lifted_now);
     AcquireSRWLockExclusive(&g_list_lock);
     if (t->list_prev) t->list_prev->list_next = t->list_next;
     else g_list = t->list_next;
@@ -1193,21 +1206,79 @@ static DWORD WINAPI thread_main(LPVOID p)
     return 0;
 }
 
-void mg_thread_runs_app_code(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+/* ------------------------------------------------------------- priorities */
 
-bool mg_thread_set_priority(mg_thread *t, int level)
+/*
+ * The level a starved thread is lifted to (watch_main): above normal, an app's display threads' (nice -4 to -15), which it
+ * then takes turns with, and above the collector's markers and the app's threads at normal or below. Not highest: lifted
+ * threads above the main thread would keep it from a core as they were kept, a few of them for a round each.
+ */
+#define PRIO_LIFT 1
+
+static int windows_priority(int level)
 {
     static const int levels[] = { THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL,
                                   THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL };
-    const int p = levels[level < -2 ? 0 : level > 3 ? 5 : level + 2];
+    return levels[level < -2 ? 0 : level > 3 ? 5 : level + 2];
+}
+
+static LONG read_long(volatile LONG *p) { return InterlockedCompareExchange(p, 0, 0); }
+
+/* The level a thread is to run at: as asked, or the watch's while it is lifted. */
+static int prio_effective(mg_thread *t)
+{
+    const int level = (int)read_long(&t->prio_level);
+    return read_long(&t->prio_lifted) && level < PRIO_LIFT ? PRIO_LIFT : level;
+}
+
+/*
+ * A thread's priority as it is now (its level asked, its lift) given to Windows, by whoever changed it, with no lock held: a
+ * thread that lowers its own priority loses its core at once to any ready thread above it, and a lock held then would stay
+ * held until it got a core again -- the watch, which would lift it, waiting for the lock. Whoever changes it counts the
+ * change (prio_seq) after; an application that finds a change made since it began goes again, so that the last one made is
+ * of the last state, whichever thread makes it.
+ */
+static bool prio_apply(mg_thread *t, HANDLE h)
+{
+    for (;;) {
+        const LONG seq = read_long(&t->prio_seq);
+        const bool ok = SetThreadPriority(h, windows_priority(prio_effective(t))) != 0;
+        if (read_long(&t->prio_seq) == seq) return ok;
+    }
+}
+
+void mg_thread_runs_app_code(void)
+{
+    if (t_current) InterlockedExchange(&t_current->prio_app, 1);
+    mg_thread_set_priority(NULL, -1);
+}
+
+void mg_thread_set_app(mg_thread *t)
+{
+    if (t) InterlockedExchange(&t->prio_app, 1);
+}
+
+bool mg_thread_set_priority(mg_thread *t, int level)
+{
     HANDLE h;
     bool ok;
-    if (!t || t->id == GetCurrentThreadId()) return SetThreadPriority(GetCurrentThread(), p) != 0;
+    if (!t) t = t_current;
+    if (!t) return SetThreadPriority(GetCurrentThread(), windows_priority(level)) != 0;
+    InterlockedExchange(&t->prio_level, level);
+    InterlockedIncrement(&t->prio_seq);
+    if (t == t_current || t->id == GetCurrentThreadId()) return prio_apply(t, GetCurrentThread());
     h = self_take(t);
     if (!h) return false;
-    ok = SetThreadPriority(h, p) != 0;
+    ok = prio_apply(t, h);
     self_give(t);
     return ok;
+}
+
+int mg_thread_priority(mg_thread *t, u32 *lifts)
+{
+    if (!t) t = t_current;
+    if (lifts) *lifts = t ? (u32)read_long(&t->prio_lifts) : 0;
+    return t ? (int)read_long(&t->prio_level) : 0;
 }
 
 mg_thread *mg_thread_current(void)
@@ -1525,6 +1596,169 @@ bool mg_thread_cpu_parts(mg_thread *t, u64 *user_ns, u64 *kernel_ns)
     *user_ns = ok ? filetime_100ns(&user) * 100ull : 0;
     *kernel_ns = ok ? filetime_100ns(&kernel) * 100ull : 0;
     return ok != 0;
+}
+
+/* (Found by name, as QueryThreadCycleTime.) */
+typedef BOOL(WINAPI *system_times_fn)(FILETIME *, FILETIME *, FILETIME *);
+static system_times_fn g_system_times;
+static volatile LONG g_system_times_asked;
+
+bool mg_machine_cpu_ns(u64 *idle, u64 *all)
+{
+    FILETIME fi, fk, fu;
+    if (!InterlockedCompareExchange(&g_system_times_asked, 1, 0)) {
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        g_system_times = kernel ? (system_times_fn)(void *)GetProcAddress(kernel, "GetSystemTimes") : NULL;
+        InterlockedExchange(&g_system_times_asked, 2);
+    }
+    while (g_system_times_asked != 2) SwitchToThread();
+    *idle = *all = 0;
+    if (!g_system_times || !g_system_times(&fi, &fk, &fu)) return false;
+    /* (The kernel's time has the idle time in it.) */
+    *idle = filetime_100ns(&fi) * 100ull;
+    *all = (filetime_100ns(&fk) + filetime_100ns(&fu)) * 100ull;
+    return true;
+}
+
+/* ------------------------------------------------------- the watch of starved threads */
+
+/*
+ * Windows runs the ready threads of the highest priority and no other: a thread below normal gets no core while four threads
+ * above it are ready on four cores, until the balance-set manager lifts it after about four seconds. An app's threads run
+ * below normal (mg_thread_runs_app_code), its display threads above (nice -4 and below), and the collector's markers,
+ * hurried, at normal: Facebook's new threads on the HP Elite x3 (0.1.0.879) waited 0.95 to 2.2 s for a core right where
+ * they lowered their own priority, and its main thread waited for them in HandlerThread.getLooper. Linux's scheduler gives
+ * a thread of a higher nice value a share of the processor -- a tenth of a nice-0 thread's at nice 10 --, never nothing.
+ * Measured on the PC, four cores (prio_bench, a thread made at normal that lowers itself below normal, then 1 ms of work):
+ * four busy threads above normal, 4.5 s on average, 6.2 at most; four busy below normal beside it, 1.1 ms; with a watch
+ * that lifts it after it has not run for 25 to 50 ms, 141 ms.
+ *
+ * So every 25 ms the watch reads the cycles of each thread the layer started that is in none of the layer's waits; an
+ * app's thread at normal or below that has not run for `g_watch_after` is lifted above normal (PRIO_LIFT), to take turns
+ * with the app's display threads and go before everything below them, and put back to its own level as soon as it has
+ * run, or is found in a wait: a round or so in every `g_watch_after` while it is starved, about the share Linux gives it.
+ * No more threads are lifted at once than the machine has cores (g_lifted_most). A thread found not
+ * running and in none of the layer's waits is waiting for a core, stopped, or in a wait of Windows' (a file read, a
+ * socket): a lift of the last costs nothing until it wakes, and then a round at most. The cycles read are counted by the
+ * level each thread ran at (g_ran), for the log's lines on what ran meanwhile (mg_thread_ran_by_priority).
+ */
+static volatile LONG g_watch_on;
+static LONGLONG g_watch_after;         /* in the performance counter's ticks */
+/* How many threads may be lifted at once (g_lifted_now): as many as the machine has cores, the rest waiting for the next rounds. */
+static LONG g_lifted_most;
+static volatile LONG64 g_ran[MG_PRIO_RAN];
+
+static void watch_lift(mg_thread *t, HANDLE h, bool lift)
+{
+    if (lift) {
+        InterlockedExchange(&t->prio_lifted, 1);
+        InterlockedIncrement(&g_lifted_now);
+        InterlockedIncrement(&t->prio_lifts);
+    } else if (InterlockedExchange(&t->prio_lifted, 0)) {
+        InterlockedDecrement(&g_lifted_now);
+    }
+    InterlockedIncrement(&t->prio_seq);
+    prio_apply(t, h);
+}
+
+static void watch_one(mg_thread *t, HANDLE h, LONGLONG now)
+{
+    const bool lifted = read_long(&t->prio_lifted) != 0;
+    ULONG64 cycles = 0;
+    if (!t->watch_since) t->watch_since = now;
+    if (t->waits > 0) {
+        /* (In a wait: it ran to get there, and is not waiting for a core; its cycles are read when it is out again.) */
+        t->watch_since = now;
+        if (lifted) watch_lift(t, h, false);
+        return;
+    }
+    if (!g_thread_cycles(h, &cycles)) return;
+    if (cycles != t->watch_cycles) {
+        if (cycles > t->watch_cycles) {
+            const int level = (int)read_long(&t->prio_level);
+            InterlockedExchangeAdd64(&g_ran[lifted ? 6 : level < -2 ? 0 : level > 3 ? 5 : level + 2], (LONG64)(cycles - t->watch_cycles));
+        }
+        t->watch_cycles = cycles;
+        t->watch_since = now;
+        if (lifted) watch_lift(t, h, false);
+        return;
+    }
+    if (!lifted && read_long(&t->prio_app) && read_long(&t->prio_level) <= 0 && now - t->watch_since >= g_watch_after &&
+        read_long(&g_lifted_now) < g_lifted_most)
+        watch_lift(t, h, true);
+}
+
+static MG_HOSTCB void watch_main(void *unused)
+{
+    static mg_thread **copy;
+    static HANDLE *handles;
+    static size_t cap;
+    mg_thread *const self = t_current;
+    (void)unused;
+    /* (Above every thread it lifts, as the processor's profile is above every thread it stops.) */
+    mg_thread_set_priority(NULL, 3);
+    for (;;) {
+        size_t n = 0, i;
+        mg_thread *t;
+        LONGLONG now;
+        Sleep(25);
+        /* The list copied under a shared hold, each thread kept from ending until it has been looked at (as mg_thread_each,
+           whose copy the profile's round holds while it stops threads one after another: not waited for here). */
+        AcquireSRWLockShared(&g_list_lock);
+        for (t = g_list; t; t = t->list_next) n++;
+        if (n > cap) {
+            mg_thread **more = (mg_thread **)realloc(copy, (n + 64) * sizeof(*copy));
+            HANDLE *more_h = more ? (HANDLE *)realloc(handles, (n + 64) * sizeof(*handles)) : NULL;
+            if (more) copy = more;
+            if (more_h) {
+                handles = more_h;
+                cap = n + 64;
+            }
+        }
+        n = 0;
+        for (t = g_list; t && n < cap; t = t->list_next) {
+            HANDLE h;
+            if (t == self || !(h = self_take(t))) continue;
+            copy[n] = t;
+            handles[n++] = h;
+        }
+        ReleaseSRWLockShared(&g_list_lock);
+        now = qpc_now();
+        for (i = 0; i < n; i++) {
+            watch_one(copy[i], handles[i], now);
+            self_give(copy[i]);
+        }
+    }
+}
+
+void mg_thread_watch_starved(u64 after_ns)
+{
+    static LARGE_INTEGER freq;
+    mg_thread *t;
+    if (InterlockedCompareExchange(&g_watch_on, 1, 0)) return;
+    /* (Its cycles are what says a thread ran: without QueryThreadCycleTime, no watch.) */
+    (void)mg_thread_cycles(NULL);
+    if (!g_thread_cycles) {
+        InterlockedExchange(&g_watch_on, 0);
+        return;
+    }
+    QueryPerformanceFrequency(&freq);
+    g_lifted_most = (LONG)mg_cpu_count();
+    if (g_lifted_most < 1) g_lifted_most = 1;
+    g_watch_after = (LONGLONG)(after_ns / 1000ull) * freq.QuadPart / 1000000;
+    t = mg_thread_start(watch_main, NULL, (size_t)64 << 10, "starved watch");
+    if (!t) {
+        InterlockedExchange(&g_watch_on, 0);
+        return;
+    }
+    mg_thread_detach(t);
+}
+
+bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN])
+{
+    int i;
+    for (i = 0; i < MG_PRIO_RAN; i++) ran[i] = (u64)InterlockedCompareExchange64(&g_ran[i], 0, 0);
+    return read_long(&g_watch_on) != 0;
 }
 
 /* -------------------------------------------- x18 of a stopped thread, Windows ARM64 */
