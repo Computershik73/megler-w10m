@@ -1010,16 +1010,31 @@ struct mg_thread {
     bool listed;
     volatile LONG waits;
     void *volatile note;
+    /*
+     * What held it up (mg_thread_held_up): its time in the layer's waits (the outermost, in the performance counter's ticks;
+     * written by the thread alone), and the stops other threads made of it (mg_thread_suspend to mg_thread_resume).
+     */
+    LONGLONG wait_from;
+    volatile LONGLONG waited;
+    volatile LONG stops;
+    volatile LONGLONG stop_from, stopped;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
+static LONGLONG qpc_now(void)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
 /* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
 #define WAIT_BEGIN()                   \
     mg_thread *const waiter_ = t_current; \
-    if (waiter_) waiter_->waits++
+    if (waiter_ && waiter_->waits++ == 0) waiter_->wait_from = qpc_now()
 #define WAIT_END()                     \
-    if (waiter_) waiter_->waits--
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from
 
 /* A handle of the calling thread's own: GetCurrentThread's means "the caller" to whoever uses it. */
 static HANDLE own_handle(void)
@@ -1135,6 +1150,28 @@ void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
 
 const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
 bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+
+bool mg_thread_hold(mg_thread *t) { return t && self_take(t) != NULL; }
+void mg_thread_let_go(mg_thread *t)
+{
+    if (t) self_give(t);
+}
+
+static u64 qpc_ns(LONGLONG ticks)
+{
+    static LARGE_INTEGER freq;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    if (ticks <= 0) return 0;
+    return (u64)(ticks / freq.QuadPart) * 1000000000ull + (u64)(ticks % freq.QuadPart) * 1000000000ull / (u64)freq.QuadPart;
+}
+
+void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns)
+{
+    if (!t) t = t_current;
+    *waited_ns = t ? qpc_ns(t->waited) : 0;
+    *stops = t ? (u32)t->stops : 0;
+    *stopped_ns = t ? qpc_ns(t->stopped) : 0;
+}
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
 
 static DWORD WINAPI thread_main(LPVOID p)
@@ -2145,11 +2182,14 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     CONTEXT ctx;
     HANDLE h;
     int tries = 0;
+    LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
     /* Given back once it has stopped (or not): stopped, it cannot end, and its handle stays until mg_thread_resume. */
     h = self_take(t);
     if (!h) return false;
+    /* (Held up from here, its stop asked, to mg_thread_resume: mg_thread_held_up.) */
+    from = qpc_now();
     for (;;) {
         if (SuspendThread(h) == (DWORD)-1) {
             self_give(t);
@@ -2234,6 +2274,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
      * for a collection more (a word the collector finds can keep an object, never free one).
      */
     if (InterlockedCompareExchange(&t->interrupted, 0, 0)) out->n_was = context_regs(&t->was, out->was);
+    t->stop_from = from;
+    InterlockedIncrement(&t->stops);
     return true;
 }
 
@@ -2241,7 +2283,9 @@ void mg_thread_resume(mg_thread *t)
 {
     HANDLE h = t ? self_take(t) : NULL;
     if (h) {
+        const LONGLONG from = t->stop_from;
         ResumeThread(h);
+        if (from) t->stopped += qpc_now() - from;
         self_give(t);
     }
 #if defined(_M_ARM64)

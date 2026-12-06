@@ -520,6 +520,48 @@ static mg_dvm_class *g_thread_class;
 static volatile i32 g_thread_count;
 
 /*
+ * java.lang.Thread's fields the runtime reads and writes as threads start, end and are interrupted, each found once. By name
+ * each time (get, set_long) they took the runtime's lock to intern the name (mg_dvm_intern), which a thread linking classes
+ * holds, and the collector's stops: a thread's start passed it twice, in start() and on the new thread before its run(),
+ * and its end three times more. Its subclasses' instances have them at the same place.
+ */
+enum { TF_NATIVE_PEER, TF_LOCK, TF_GROUP, TF_COUNT };
+static mg_dvm_field *volatile g_thread_fields[TF_COUNT];
+
+static mg_jvalue *thread_field(mg_jobj *peer, int which)
+{
+    static const char *const names[TF_COUNT] = { "nativePeer", "lock", "group" };
+    mg_dvm_field *f = g_thread_fields[which];
+    if (!f) {
+        mg_dvm_class *c = mg_dvm_find_class("java/lang/Thread");
+        f = c ? mg_dvm_find_field(c, names[which], false) : NULL;
+        if (!f) return NULL;
+        g_thread_fields[which] = f;
+    }
+    return f->slot < mg_dvm_class_of(peer)->nslots ? &mg_dvm_slots(peer)[f->slot] : NULL;
+}
+
+/* A Thread's field, read or written: by name for an object that is not the runtime's own (instance_slot's case). */
+static mg_jvalue thread_get(mg_jobj *peer, int which)
+{
+    mg_jvalue *slot = peer && peer->dvm ? thread_field(peer, which) : NULL;
+    mg_jvalue none;
+    if (slot) return *slot;
+    if (!peer) {
+        none.j = 0;
+        return none;
+    }
+    return get(peer, which == TF_NATIVE_PEER ? "nativePeer" : which == TF_LOCK ? "lock" : "group");
+}
+
+static void thread_set_peer_word(mg_jobj *peer, i64 v)
+{
+    mg_jvalue *slot = peer->dvm ? thread_field(peer, TF_NATIVE_PEER) : NULL;
+    if (slot) slot->j = v;
+    else set_long(peer, "nativePeer", v);
+}
+
+/*
  * The java.lang.Thread of a thread Java did not start, made as ART makes one
  * for a thread that attaches (Thread::CreatePeer and Runtime::
  * AttachCurrentThread in art/runtime): the constructor the runtime keeps for
@@ -568,7 +610,7 @@ static mg_jobj *current_thread(void)
     return t->peer ? t->peer : make_peer(NULL, NULL, false);
 }
 
-static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)get(peer, "nativePeer").j : NULL; }
+static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)thread_get(peer, TF_NATIVE_PEER).j : NULL; }
 
 mg_thread *mg_dvm_host_of_peer(mg_jobj *peer)
 {
@@ -584,10 +626,11 @@ static void end_peer(mg_jobj *peer)
     mg_jobj *lock;
     v.j = 0;
     v.l = peer;
-    if (get(peer, "group").l && !mg_dvm_call_virtual(get(peer, "group").l, "threadTerminated", "(Ljava/lang/Thread;)V", &v, NULL)) mg_dvm_clear_pending();
-    lock = get(peer, "lock").l;
+    if (thread_get(peer, TF_GROUP).l && !mg_dvm_call_virtual(thread_get(peer, TF_GROUP).l, "threadTerminated", "(Ljava/lang/Thread;)V", &v, NULL))
+        mg_dvm_clear_pending();
+    lock = thread_get(peer, TF_LOCK).l;
     if (lock) mg_dvm_monitor_enter(lock);
-    set_long(peer, "nativePeer", 0);
+    thread_set_peer_word(peer, 0);
     if (lock) {
         mg_dvm_monitor_notify(lock, true);
         mg_dvm_monitor_exit(lock);
@@ -626,7 +669,128 @@ typedef struct started_thread {
     mg_jobj *peer;
     int owner_scope;
     i64 stack;                         /* the stack size the Thread asked for; 0 for the default */
+    u64 asked;                         /* when start() asked for it (mg_time_monotonic_ns) */
 } started_thread;
+
+/*
+ * The census of the threads Java started, said every ten seconds with the main thread's lines (mg_dvm_thread_starts_say):
+ * how many, how long each took from start() to its run(), and the steps of the slowest -- to its first instruction (the
+ * host's thread made and given a core), its runtime's record (its frame stack, the runtime's lock), its guest's (its TLS,
+ * its id under the threads' lock, its priority), and to run() -- with what held it up since its first instruction: the
+ * layer's waits (a lock another thread held) and other threads' stops of it (the collector, the processor's profile, the
+ * cores' observer), the rest its own running and its waits for a core. On Android a thread runs about a millisecond after
+ * start(); Facebook's main thread waited 300 ms for each of four HandlerThreads in HandlerThread.getLooper (the HP Elite x3,
+ * 878), which no line said the cause of.
+ */
+typedef struct start_steps {
+    u64 total, host, self, guest, run; /* start() to run(), and each step's share of it, ns */
+    u64 waited, stopped, tid_waited, gc;
+    u32 stops;
+    const char *tid_waited_for;
+    char name[48];
+} start_steps;
+/* A HandlerThread's run() to its looper's notify, which getLooper() waits for: how long, and what held it up meanwhile. */
+typedef struct looper_steps {
+    u64 total, waited, stopped, gc;
+    u32 stops;
+    char name[48];
+} looper_steps;
+static struct {
+    mg_lock lock;
+    u32 n, over10, over100;
+    u64 sum;
+    start_steps slowest;
+    u32 loopers;
+    u64 looper_sum;
+    looper_steps looper_slowest;
+} g_starts = { MG_LOCK_INIT, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, { 0 } }, 0, 0, { 0, 0, 0, 0, 0, { 0 } } };
+
+/* Whether a Thread is an android.os.HandlerThread (or of a class made from one). */
+static bool is_handler_thread(const mg_jobj *peer)
+{
+    const mg_dvm_class *cls;
+    for (cls = peer ? mg_dvm_class_of(peer) : NULL; cls; cls = cls->super)
+        if (cls->name && !strcmp(cls->name, "android/os/HandlerThread")) return true;
+    return false;
+}
+
+static void start_seen(const mg_dvm_thread *t, const start_steps *steps)
+{
+    mg_lock_acquire(&g_starts.lock);
+    g_starts.n++;
+    g_starts.sum += steps->total;
+    if (steps->total >= 10000000ull) g_starts.over10++;
+    if (steps->total >= 100000000ull) g_starts.over100++;
+    if (steps->total > g_starts.slowest.total) {
+        g_starts.slowest = *steps;
+        mg_dvm_thread_label(t, g_starts.slowest.name, sizeof(g_starts.slowest.name));
+    }
+    mg_lock_release(&g_starts.lock);
+}
+
+/* On a HandlerThread that notifies for the first time since its run() began (Object.notify, notifyAll): its looper is there. */
+static void looper_notified(mg_dvm_thread *t)
+{
+    looper_steps l;
+    u64 waited, stopped;
+    u32 stops;
+    l.total = mg_time_monotonic_ns() - t->looper_from;
+    t->looper_from = 0;
+    mg_thread_held_up(NULL, &waited, &stops, &stopped);
+    l.waited = waited - t->looper_waited;
+    l.stopped = stopped - t->looper_stopped;
+    l.stops = stops - t->looper_stops;
+    l.gc = mg_dvm_gc_waited_self() - t->looper_gc;
+    mg_lock_acquire(&g_starts.lock);
+    g_starts.loopers++;
+    g_starts.looper_sum += l.total;
+    if (l.total > g_starts.looper_slowest.total) {
+        mg_dvm_thread_label(t, l.name, sizeof(l.name));
+        g_starts.looper_slowest = l;
+    }
+    mg_lock_release(&g_starts.lock);
+}
+
+void mg_dvm_thread_starts_say(void)
+{
+    start_steps w;
+    looper_steps l;
+    u32 n, over10, over100, loopers;
+    u64 sum, looper_sum;
+    char tid[120], looper[300];
+    mg_lock_acquire(&g_starts.lock);
+    n = g_starts.n;
+    over10 = g_starts.over10;
+    over100 = g_starts.over100;
+    sum = g_starts.sum;
+    w = g_starts.slowest;
+    loopers = g_starts.loopers;
+    looper_sum = g_starts.looper_sum;
+    l = g_starts.looper_slowest;
+    g_starts.n = g_starts.over10 = g_starts.over100 = g_starts.loopers = 0;
+    g_starts.sum = g_starts.looper_sum = 0;
+    memset(&g_starts.slowest, 0, sizeof(g_starts.slowest));
+    memset(&g_starts.looper_slowest, 0, sizeof(g_starts.looper_slowest));
+    mg_lock_release(&g_starts.lock);
+    if (!n && !loopers) return;
+    tid[0] = looper[0] = 0;
+    if (w.tid_waited) snprintf(tid, sizeof(tid), " (its id %.1f, the threads' lock held by %s)", (double)w.tid_waited / 1e6, w.tid_waited_for ? w.tid_waited_for : "?");
+    if (loopers)
+        snprintf(looper, sizeof(looper), "; %u HandlerThreads from run() to their looper's notify (what getLooper() waits for) %.1f ms on average, the slowest, "
+                 "%s, %.1f ms, of it %.1f in the layer's waits (%.1f for a collection to end) and %.1f stopped %u times by other threads",
+                 (unsigned)loopers, (double)looper_sum / (double)loopers / 1e6, l.name[0] ? l.name : "?", (double)l.total / 1e6, (double)l.waited / 1e6,
+                 (double)l.gc / 1e6, (double)l.stopped / 1e6, (unsigned)l.stops);
+    if (!n) {
+        mg_info("threads: none started by Java in 10 s%s", looper);
+        return;
+    }
+    mg_info("threads: %u started by Java in 10 s, from start() to run() %.1f ms on average (%u over 10 ms, %u over 100); the slowest, "
+            "%s, %.1f ms: %.1f to its first instruction, %.1f its runtime's record, %.1f its guest's%s, %.1f to run(); from its first "
+            "instruction on it waited %.1f ms in the layer's waits (%.1f for a collection to end) and was stopped %u times by other threads, %.1f ms%s",
+            (unsigned)n, (double)sum / (double)n / 1e6, (unsigned)over10, (unsigned)over100, w.name[0] ? w.name : "?", (double)w.total / 1e6,
+            (double)w.host / 1e6, (double)w.self / 1e6, (double)w.guest / 1e6, tid, (double)w.run / 1e6, (double)w.waited / 1e6, (double)w.gc / 1e6,
+            (unsigned)w.stops, (double)w.stopped / 1e6, looper);
+}
 
 /*
  * The class scope of the service whose code is starting a thread on this one: that of the innermost frame of an app's own code
@@ -645,17 +809,38 @@ static int starting_scope(void)
     return self->owner_scope;
 }
 
+/*
+ * A Thread's run(), its names interned once: mg_dvm_call_virtual interns them at each call, under the runtime's lock (which a
+ * thread linking classes holds, and the collector's stops), on every new thread just before its first instruction.
+ */
+static bool run_peer(mg_jobj *peer)
+{
+    static const char *volatile run_name, *volatile run_sig;
+    mg_dvm_method *m;
+    if (!run_name || !run_sig) {
+        run_sig = mg_dvm_intern("()V");
+        run_name = mg_dvm_intern("run");
+    }
+    m = peer && peer->dvm ? mg_dvm_find_virtual(mg_dvm_class_of(peer), run_name, run_sig) : NULL;
+    return m ? mg_dvm_invoke(m, peer, NULL, NULL) : mg_dvm_call_virtual(peer, "run", "()V", NULL, NULL);
+}
+
 /* A thread Java started: run(), what Java does with an exception nothing caught, and the word to whoever waits in join(). */
 static MG_HOSTCB void thread_main(void *arg)
 {
     started_thread *s = (started_thread *)arg;
+    const u64 began = mg_time_monotonic_ns(), asked = s->asked;
     mg_jobj *peer = s->peer, *e;
     /* The frame stack: a thread's own size, or the whole when it asked for more than 1 MB of stack (deep recursion). */
     mg_dvm_thread *t = mg_dvm_self_sized(s->stack > (1 << 20) ? (s->stack / 4 > DVM_STACK_WORDS ? (size_t)(s->stack / 4) & ~(size_t)0x3FFF : DVM_STACK_WORDS)
                                                               : DVM_STACK_JAVA_WORDS);
+    const u64 recorded = mg_time_monotonic_ns();
+    u64 guest_done;
+    start_steps steps;
     mg_jvalue v;
     t->owner_scope = s->owner_scope;
     free(s);
+    memset(&steps, 0, sizeof(steps));
     /* One of the app's threads from the start: native methods run on it, and the guest's C library must know it. */
     {
         mg_gthread *g = mg_gthread_self();
@@ -670,11 +855,33 @@ static MG_HOSTCB void thread_main(void *arg)
          * (the HP Elite x3, 873).
          */
         if (mg_app_threads_give_way()) mg_thread_runs_app_code();
+        steps.tid_waited = g->tid_waited_ns;
+        steps.tid_waited_for = g->tid_waited_for;
     }
+    guest_done = mg_time_monotonic_ns();
     t->peer = peer;
     mg_atomic_add(&g_thread_count, 1);
-    set_long(peer, "nativePeer", (i64)(mg_addr)t);
-    if (!mg_dvm_call_virtual(peer, "run", "()V", NULL, NULL)) {
+    thread_set_peer_word(peer, (i64)(mg_addr)t);
+    {
+        const u64 now = mg_time_monotonic_ns();
+        steps.total = now - asked;
+        steps.host = began - asked;
+        steps.self = recorded - began;
+        steps.guest = guest_done - recorded;
+        steps.run = now - guest_done;
+        mg_thread_held_up(NULL, &steps.waited, &steps.stops, &steps.stopped);
+        steps.gc = mg_dvm_gc_waited_self();
+        start_seen(t, &steps);
+        /* (A HandlerThread: its run() to its looper's notify is counted too, looper_notified.) */
+        if (is_handler_thread(peer)) {
+            t->looper_gc = steps.gc;
+            t->looper_waited = steps.waited;
+            t->looper_stops = steps.stops;
+            t->looper_stopped = steps.stopped;
+            t->looper_from = mg_time_monotonic_ns();
+        }
+    }
+    if (!run_peer(peer)) {
         e = mg_dvm_pending();
         mg_dvm_clear_pending();
         v.j = 0;
@@ -695,8 +902,9 @@ N(Thread_nativeCreate)
     s->peer = peer;
     s->stack = stack;
     s->owner_scope = starting_scope();
+    s->asked = mg_time_monotonic_ns();
     /* Alive from the moment start() returns, as Java promises; the thread puts its own state here when it runs. */
-    set_long(peer, "nativePeer", 1);
+    thread_set_peer_word(peer, 1);
     /*
      * Java's frames are not on this stack (the frame stack holds them); it is only what C and native methods use, which the
      * guard in mg_dvm_invoke (c_stack_low, 48 KB above the bottom) turns into a catchable StackOverflowError before it runs
@@ -719,7 +927,7 @@ N(Thread_nativeCreate)
     }
     if (!th) {
         free(s);
-        set_long(peer, "nativePeer", 0);
+        thread_set_peer_word(peer, 0);
         mg_dvm_throw("java/lang/OutOfMemoryError", "a thread could not be started");
         return;
     }
@@ -742,7 +950,7 @@ N(Thread_isInterrupted)
 N(Thread_nativeInterrupt)
 {
     mg_dvm_thread *t = thread_of(c->self);
-    mg_jobj *lock = get(c->self, "lock").l;
+    mg_jobj *lock = thread_get(c->self, TF_LOCK).l;
     if ((mg_addr)t > 1) t->interrupted = true;
     /*
      * A thread asleep or parked is waiting on its own lock (Thread.sleep): woken, it finds the flag. One waiting on another
@@ -828,8 +1036,16 @@ static void wait_on(mg_jcall *c, i64 ms)
 
 N(Object_wait) { wait_on(c, 0); }
 N(Object_waitJI) { wait_on(c, c->args[0].j + (c->args[1].i ? 1 : 0)); }
-N(Object_notify) { if (!mg_dvm_monitor_notify(c->self, false)) not_owner("notify"); }
-N(Object_notifyAll) { if (!mg_dvm_monitor_notify(c->self, true)) not_owner("notifyAll"); }
+N(Object_notify)
+{
+    if (!mg_dvm_monitor_notify(c->self, false)) not_owner("notify");
+    else if (mg_dvm_self()->looper_from) looper_notified(mg_dvm_self());
+}
+N(Object_notifyAll)
+{
+    if (!mg_dvm_monitor_notify(c->self, true)) not_owner("notifyAll");
+    else if (mg_dvm_self()->looper_from) looper_notified(mg_dvm_self());
+}
 
 /* ------------------------------------------------------------------- String */
 

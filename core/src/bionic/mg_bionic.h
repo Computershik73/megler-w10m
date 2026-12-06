@@ -230,6 +230,10 @@ typedef struct mg_gthread {
     volatile i32 breakpoints;
     /* Its Android nice value, -20 (most urgent) to 19, as setpriority or Process.setThreadPriority set it (mg_gthread_set_nice). */
     volatile i32 nice;
+    /* How long it waited for the threads' lock to take its id, and where the thread that held it then had taken it (the
+       census of thread starts, mg_dvm_thread_starts_say); 0 and NULL for no wait. */
+    u64 tid_waited_ns;
+    const char *tid_waited_for;
     /*
      * The end of the process whose code it runs (mg_bionic_end_process): scope_now is its linker scope as it is at each moment
      * (mg_ld_scope_ptr, the thread's own variable, which a native method's call changes), park says the thread is to stop

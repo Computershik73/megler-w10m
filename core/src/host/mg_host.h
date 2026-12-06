@@ -369,6 +369,21 @@ MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
  */
 MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
 MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
+/*
+ * A thread kept from ending until mg_thread_let_go -- its record, its handle and its stack stay; one that is ending waits
+ * for it -- so that another thread may stop and read it without holding the lock it was found under (a stop lasts until
+ * the thread gets a core, which a busy phone's thread below normal waits for: tens to hundreds of milliseconds). False
+ * for one that has ended (Windows: its handle gone), which is not held.
+ */
+MG_HOSTAPI bool mg_thread_hold(mg_thread *t);
+MG_HOSTAPI void mg_thread_let_go(mg_thread *t);
+/*
+ * What has held a thread up since it began (t NULL: the caller): how long it has waited in the layer's waits (as
+ * mg_thread_waiting counts them: a lock another thread holds, a condition, a futex, a sleep), and how many times other
+ * threads stopped it (mg_thread_suspend) and for how long, from the stop asked to mg_thread_resume. Zeros for a thread the
+ * layer did not see start.
+ */
+MG_HOSTAPI void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns);
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
 MG_HOSTAPI int mg_cpu_count(void);

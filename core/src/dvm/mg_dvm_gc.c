@@ -2797,13 +2797,23 @@ static MG_THREAD_LOCAL bool t_main;
 
 void mg_dvm_gc_main_thread(void) { t_main = true; }
 
+/* How long the calling thread has waited for collections alongside the app to end (mg_dvm_gc_waited_self). */
+static MG_THREAD_LOCAL u64 t_gc_waited;
+
+u64 mg_dvm_gc_waited_self(void) { return t_gc_waited; }
+
 void mg_dvm_gc_alongside_wait(void)
 {
+    u64 from = 0;
     /* (A thread holding the runtime's lock does not wait: the collection's stops take that lock.) */
     if (mg_dvm_lock_mine() || t_collecting) return;
     mg_lock_acquire(&g_cycle_lock);
-    while (g_cycle_running || g_cycle_asked) mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+    while (g_cycle_running || g_cycle_asked) {
+        if (!from) from = mg_time_monotonic_ns();
+        mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+    }
     mg_lock_release(&g_cycle_lock);
+    if (from) t_gc_waited += mg_time_monotonic_ns() - from;
 }
 
 /*

@@ -3190,6 +3190,7 @@ static MG_HOSTCB void hot_main(void *arg)
             hot_say(samples, outside, collecting);
             hot_waits_say(samples);
             slot = -1;
+            mg_dvm_thread_starts_say();
             mg_dvm_made_say();
             meter_census();
             /* The JIT's caches written when it is time to (dvm/mg_dvm_jit_cache.c). */
