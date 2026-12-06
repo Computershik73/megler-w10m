@@ -356,6 +356,106 @@ private:
     bool on_;
 };
 
+/// DXVA's decoder profiles for H.264 and H.265 (d3d11.h's D3D11_DECODER_PROFILE_H264_VLD_NOFGT and _HEVC_VLD_MAIN, written
+/// out here: d3d11.h only declares them, for dxguid.lib, which the shell does not link).
+const GUID kDxvaH264 = {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+const GUID kDxvaHevcMain = {0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
+
+/// What a picture decoder may take, found once for each kind (CodecHost::limitsThunk).
+struct VideoLimits {
+    bool known = false;  // false: Windows could not be asked (no Direct3D device at all)
+    bool profile = false; // the graphics processor has a DXVA decoder for the kind
+    int probedWidth = 0, probedHeight = 0; // the largest picture its decoder took, 0 when it took none of them
+    std::string adapter;
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_9_1;
+};
+
+/// The pictures, landscape, a DXVA decoder is asked for in turn, as Chromium asks (media/gpu/windows'
+/// supported_profile_helpers): the largest it takes is its limit.
+const int kProbeSizes[][2] = {{1280, 720}, {1920, 1088}, {2560, 1440}, {3840, 2160}, {4096, 2160}, {4096, 2304}};
+
+/// The graphics processor's DXVA decoder for `profile` on `device`: whether there is one that writes NV12, and the largest
+/// of kProbeSizes it takes (GetVideoDecoderConfigCount answers for a size it can decode; the first it refuses ends it).
+void probeDecoder(ID3D11Device* device, const GUID& profile, VideoLimits& out) {
+    winrt::com_ptr<ID3D11VideoDevice> video;
+    if (FAILED(device->QueryInterface(__uuidof(ID3D11VideoDevice), video.put_void())) || !video) return;
+    bool there = false;
+    const UINT count = video->GetVideoDecoderProfileCount();
+    for (UINT i = 0; i < count && !there; i++) {
+        GUID g = {};
+        if (SUCCEEDED(video->GetVideoDecoderProfile(i, &g)) && g == profile) there = true;
+    }
+    BOOL nv12 = FALSE;
+    if (!there || FAILED(video->CheckVideoDecoderFormat(&profile, DXGI_FORMAT_NV12, &nv12)) || !nv12) return;
+    out.profile = true;
+    for (const auto& size : kProbeSizes) {
+        D3D11_VIDEO_DECODER_DESC desc = {};
+        desc.Guid = profile;
+        desc.SampleWidth = UINT(size[0]);
+        desc.SampleHeight = UINT(size[1]);
+        desc.OutputFormat = DXGI_FORMAT_NV12;
+        UINT configs = 0;
+        if (FAILED(video->GetVideoDecoderConfigCount(&desc, &configs)) || !configs) break;
+        out.probedWidth = size[0];
+        out.probedHeight = size[1];
+    }
+}
+
+/// The adapter's name and feature level of `device`.
+void describeDevice(ID3D11Device* device, VideoLimits& out) {
+    out.level = device->GetFeatureLevel();
+    winrt::com_ptr<IDXGIDevice> dxgi;
+    winrt::com_ptr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc = {};
+    if (SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice), dxgi.put_void())) && SUCCEEDED(dxgi->GetAdapter(adapter.put())) &&
+        SUCCEEDED(adapter->GetDesc(&desc)))
+        out.adapter = narrow(desc.Description);
+}
+
+/// What Windows says of this device's decoder of `kind`: on GfxHost's device where it has one with the video interfaces,
+/// else on a device made for the question and let go after it.
+VideoLimits askWindows(int kind) {
+    VideoLimits found;
+    winrt::com_ptr<ID3D11Device> device;
+    GfxHost& gfx = GfxHost::shared();
+    if (gfx.device() && gfx.videoSupport()) {
+        device.copy_from(gfx.device());
+    } else {
+        static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
+                                                   D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_2,  D3D_FEATURE_LEVEL_9_1};
+        const UINT n = UINT(sizeof(levels) / sizeof(levels[0]));
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, n, D3D11_SDK_VERSION, device.put(),
+                                       nullptr, nullptr);
+        if (hr == E_INVALIDARG)
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels + 1, n - 1, D3D11_SDK_VERSION,
+                                   device.put(), nullptr, nullptr);
+        if (FAILED(hr)) {
+            // (No video interfaces: the adapter is still worth knowing, for its class.)
+            device = nullptr;
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels + 1, n - 1, D3D11_SDK_VERSION, device.put(), nullptr, nullptr);
+            if (FAILED(hr)) return found;
+            found.known = true;
+            describeDevice(device.get(), found);
+            return found;
+        }
+    }
+    found.known = true;
+    describeDevice(device.get(), found);
+    if (gpuWanted()) probeDecoder(device.get(), kind == MEGLER_CODEC_H265 ? kDxvaHevcMain : kDxvaH264, found);
+    return found;
+}
+
+/// The Adreno's number in an adapter's name ("Qualcomm(R) Adreno(TM) 530 GPU": 530), 0 when it is not one.
+int adrenoNumber(const std::string& adapter) {
+    const size_t at = adapter.find("Adreno");
+    if (at == std::string::npos) return 0;
+    for (size_t i = at + 6; i < adapter.size(); i++) {
+        if (adapter[i] >= '0' && adapter[i] <= '9') return atoi(adapter.c_str() + i);
+    }
+    return 0;
+}
+
+
 /// The bytes of the textures pictures are turned into that are there now, every decoder's (GpuPool): what a held picture
 /// costs on the graphics processor, which on a phone is the phone's memory.
 std::atomic<int64_t> gPictureBytes{0};
@@ -1290,6 +1390,7 @@ megler_codec_host CodecHost::callbacks() {
     host.close = &closeThunk;
     host.read_picture = &readPictureThunk;
     host.show_picture = &showPictureThunk;
+    host.limits = &limitsThunk;
     return host;
 }
 
@@ -1341,6 +1442,81 @@ bool CodecHost::supportsThunk(void*, int kind) {
     std::lock_guard<std::mutex> lock(mutex);
     known[kind] = *there ? 1 : -1;
     return *there;
+}
+
+megler_codec_limits CodecHost::decideLimits(const char* adapter, int featureLevel, bool known, bool profile, int probedWidth, int probedHeight, std::string* why) {
+    // The class of the device's graphics processor: what its decoder is known to take, as its maker's media_codecs.xml says
+    // for Android (Qualcomm's: msm8909's 1080p at 30 for the Snapdragon 210/212's Adreno 304, msm8939's 1080p at 60, msm8974's
+    // and msm8994's 4K at 30, msm8996's 4K, taken at 30 here). Below Direct3D 10 a phone's of the first kind.
+    const std::string name = adapter ? adapter : "";
+    const int adreno = adrenoNumber(name);
+    int capW = 1920, capH = 1088, capRate = 30, softW = 1920, softH = 1088, softRate = 30;
+    std::string cls;
+    if (adreno) {
+        if (adreno < 320 || (adreno >= 400 && adreno < 418) || (adreno >= 500 && adreno < 508)) {
+            if (adreno >= 400) capRate = 60;
+            if (adreno < 320) softW = 1280, softH = 720; // (four Cortex-A7s)
+        } else {
+            capW = 3840, capH = 2160, capRate = adreno >= 600 ? 60 : 30;
+        }
+        cls = format("Adreno %d", adreno);
+    } else if (known && featureLevel >= D3D_FEATURE_LEVEL_11_0) {
+        capW = 4096, capH = 2304, capRate = 60, softRate = 60;
+        cls = "a PC's graphics processor";
+    } else if (known && featureLevel >= D3D_FEATURE_LEVEL_10_0) {
+        capRate = 60;
+        cls = "a graphics processor of Direct3D 10";
+    } else {
+        cls = known ? "a graphics processor below Direct3D 10" : "no graphics processor known";
+    }
+    megler_codec_limits l = {};
+    if (!profile) {
+        // Decoded in software (Media Foundation's decoder without DXVA): what the processor of that class decodes.
+        l.max_width = softW, l.max_height = softH, l.max_rate = softRate, l.hardware = false;
+        if (why) *why = format("in software, %s's class: %dx%d at %d", cls.c_str(), softW, softH, softRate);
+        return l;
+    }
+    l.hardware = true;
+    if (probedWidth < 1280 || probedHeight < 720) {
+        // DXVA has the decoder but would not say a size: its class says.
+        l.max_width = capW, l.max_height = capH, l.max_rate = capRate;
+        if (why) *why = format("DXVA says no size; %s's class: %dx%d at %d", cls.c_str(), capW, capH, capRate);
+        return l;
+    }
+    // What DXVA takes, never past the class; as fast as the class's rate at its largest picture lets a smaller one go, up to 60.
+    l.max_width = std::min(probedWidth, capW);
+    l.max_height = std::min(probedHeight, capH);
+    const int64_t capBlocks = int64_t((capW + 15) / 16) * ((capH + 15) / 16), blocks = int64_t((l.max_width + 15) / 16) * ((l.max_height + 15) / 16);
+    l.max_rate = int(std::max<int64_t>(capRate, std::min<int64_t>(60, capBlocks * capRate / blocks)));
+    if (why) *why = format("DXVA takes up to %dx%d; %s's class: %dx%d at %d", probedWidth, probedHeight, cls.c_str(), capW, capH, capRate);
+    return l;
+}
+
+bool CodecHost::limitsThunk(void*, int kind, megler_codec_limits* out) {
+    // Asked once for each kind by MediaCodecList, and kept: the device's decoders do not change while an app runs.
+    static std::mutex mutex;
+    static megler_codec_limits known[3] = {};
+    static bool asked[3] = {};
+    if (kind != MEGLER_CODEC_H264 && kind != MEGLER_CODEC_H265) return false;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (asked[kind]) {
+            *out = known[kind];
+            return true;
+        }
+    }
+    // (On the service worker: Direct3D's calls may want more stack than an app's thread has.)
+    auto found = std::make_shared<VideoLimits>();
+    serviceWorker().run([kind, found] { *found = askWindows(kind); });
+    std::string why;
+    const megler_codec_limits l = decideLimits(found->adapter.c_str(), int(found->level), found->known, found->profile, found->probedWidth, found->probedHeight, &why);
+    shellLog::write(format("codec: %s pictures up to %dx%d at %d frames a second (%s; %s)", kindName(kind), l.max_width, l.max_height, l.max_rate, why.c_str(),
+                           found->adapter.empty() ? "no adapter's name" : found->adapter.c_str()));
+    std::lock_guard<std::mutex> lock(mutex);
+    known[kind] = l;
+    asked[kind] = true;
+    *out = l;
+    return true;
 }
 
 void* CodecHost::openThunk(void*, int kind, const megler_codec_format* asked) {

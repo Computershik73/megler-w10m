@@ -504,8 +504,21 @@ typedef struct megler_media_host {
  *                 the decoder holds back; the next sample starts afresh (the
  *                 app has sought to a key frame).
  *   close         the decoder is done with.
+ *   limits        optional: how large and how fast the pictures of a kind's
+ *                 decoder (H.264, H.265) may be on this device, as a phone's
+ *                 media_codecs.xml says it for its own: true with *limits
+ *                 filled, false when the shell cannot say. `max_width` x
+ *                 `max_height` is the largest picture, the longer side first
+ *                 (a picture the other way up is as good), and `max_rate` the
+ *                 frames a second at that size; `hardware` whether that is the
+ *                 graphics processor's decoder (DXVA) rather than one in
+ *                 software. Asked once for each kind, when an app first lists
+ *                 the decoders (MediaCodecList's VideoCapabilities and the
+ *                 levels it gives each profile). Without it, or where it says
+ *                 false, the layer says 1920 x 1088 at 30, which every phone
+ *                 Megler runs on decodes.
  *
- *   reorder       how many places early a picture may come out of
+ *   reorder      how many places early a picture may come out of
  *                 pull_picture: 0 when it hands them out in display order, as
  *                 Media Foundation's decoders do. Otherwise the layer holds
  *                 that many back and puts them in order by their times (a
@@ -569,6 +582,12 @@ typedef struct megler_codec_sound {
     int64_t time_us;
 } megler_codec_sound;
 
+typedef struct megler_codec_limits {
+    int max_width, max_height;         /* the largest picture, the longer side first */
+    int max_rate;                      /* frames a second at that size */
+    bool hardware;                     /* the graphics processor's decoder (DXVA) */
+} megler_codec_limits;
+
 typedef struct megler_codec_host {
     void *user;
     int reorder;
@@ -583,6 +602,7 @@ typedef struct megler_codec_host {
     void (MEGLER_CB *close)(void *user, void *codec);
     bool (MEGLER_CB *read_picture)(void *user, void *picture, megler_codec_picture *out);
     int (MEGLER_CB *show_picture)(void *user, void *picture, int texture_id);
+    bool (MEGLER_CB *limits)(void *user, int kind, megler_codec_limits *limits);
 } megler_codec_host;
 
 /*
