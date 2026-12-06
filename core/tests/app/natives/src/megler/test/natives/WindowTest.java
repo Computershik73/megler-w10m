@@ -53,10 +53,25 @@ final class WindowTest {
             public void surfaceCreated(SurfaceHolder h) {}
             public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) {
                 Log.i(T, "lock " + w + "x" + ht + " " + Windows.lockPaint(h.getSurface()));
+                Log.i(T, "dataspace " + Windows.dataSpace(h.getSurface()));
                 /* A Surface on a child of the view's SurfaceControl, as GeckoView draws (issue #71): native code's window of it
                    is the view's. */
                 Surface child = new Surface(new android.view.SurfaceControl.Builder().setParent(lockView.getSurfaceControl()).setName("child").build());
                 Log.i(T, "child-window " + w + "x" + ht + " " + Windows.windowSize(child) + " valid=" + child.isValid());
+                /* A control of no parent, a Surface on it handed out, and the control put under the view's afterwards, as
+                   Facebook's full-screen video does (GrootControlSurfaceView): no window before the reparent is applied, the
+                   view's once it is, none when the control is taken out again. */
+                android.view.SurfaceControl loose = new android.view.SurfaceControl.Builder().setName("loose").setBufferSize(0, 0).build();
+                Surface late = new Surface(loose);
+                String before = Windows.windowSize(late);
+                android.view.SurfaceControl.Transaction t = new android.view.SurfaceControl.Transaction().reparent(loose, lockView.getSurfaceControl());
+                String unapplied = Windows.windowSize(late);
+                t.apply();
+                t.close();
+                String applied = Windows.windowSize(late);
+                new android.view.SurfaceControl.Transaction().reparent(loose, null).apply();
+                Log.i(T, "reparent-window " + w + "x" + ht + " before=" + before + " unapplied=" + unapplied + " applied=" + applied + " detached="
+                         + Windows.windowSize(late));
             }
             public void surfaceDestroyed(SurfaceHolder h) {}
         });

@@ -49,6 +49,7 @@ bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->va
 
 /* What Android's window answers once its surface has gone (status_t NO_INIT, -ENODEV): every question and every change refused. */
 #define NW_GONE (-19)
+#define NW_BAD_VALUE (-22)             /* status_t BAD_VALUE */
 
 static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return a; }
 static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return b; }
@@ -116,6 +117,22 @@ static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
 }
 static int g_nw_unlock(mg_nwindow *w) { return w && w->ops && w->ops->unlock ? w->ops->unlock(w) : -1; }
 static int g_nw_ok(mg_nwindow *w) { (void)w; return 0; }
+/*
+ * The buffers' dataspace (Android 9: ANativeWindow_setBuffersDataSpace, getBuffersDataSpace; 14: getBuffersDefaultDataSpace),
+ * kept and said back; the pictures are shown as they are. Facebook's AV1 decoder looks the setter up with dlsym and does
+ * without, but said in the log at each video that it found nothing. And what a window is told of frame rates (11, 12, 14)
+ * and asked to allocate ahead (11) changes nothing here.
+ */
+static int g_nw_set_dataspace(mg_nwindow *w, i32 dataspace)
+{
+    if (!w) return NW_BAD_VALUE;
+    if (!mg_nwindow_valid(w)) return NW_GONE;
+    w->dataspace = dataspace;
+    return 0;
+}
+static i32 g_nw_dataspace(mg_nwindow *w) { return !w ? NW_BAD_VALUE : !mg_nwindow_valid(w) ? NW_GONE : w->dataspace; }
+static i32 g_nw_default_dataspace(mg_nwindow *w) { return !w ? NW_BAD_VALUE : !mg_nwindow_valid(w) ? NW_GONE : 0; }
+static void g_nw_allocate(mg_nwindow *w) { (void)w; }
 /* (ANativeWindow_fromSurface is drivers/mg_java_ndk.c's: a driver's Surface carries its window, a SurfaceView's has one made.) */
 
 /* ================================================================= ALooper */
@@ -1441,6 +1458,11 @@ static void g_st_on_commit(void *tp, void *ctx, mg_addr fn)
 }
 static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b; }
 static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
+static void g_st_nothing2(void *t, void *a) { (void)t; (void)a; }
+static void g_st_nothing5(void *t, void *a, void *b, void *c, void *d) { (void)t; (void)a; (void)b; (void)c; (void)d; }
+/* (Android 10's setDesiredPresentTime, 12's setBufferTransform, setFrameRateWithChangeStrategy and 14's clearFrameRate, which
+   Facebook's AV1 decoder looks up: a frame is shown when it is applied, and a buffer's transform is not drawn.) */
+static void g_st_present_time(void *t, i64 when) { (void)t; (void)when; }
 static void g_st_brightness(void *t, void *sc, gfloat a, gfloat b) { (void)t; (void)sc; (void)a; (void)b; }
 static void g_st_frame_timeline(void *t, i64 vsync_id) { (void)t; (void)vsync_id; }
 
@@ -1772,6 +1794,8 @@ const mg_sym mg_tab_ndk[] = {
     N("ASurfaceTransaction_setHdrMetadata_smpte2086", g_st_nothing3), N("ASurfaceTransaction_setFrameRate", g_st_nothing4),
     N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_brightness),
     N("ASurfaceTransaction_setFrameTimeline", g_st_frame_timeline),
+    N("ASurfaceTransaction_setBufferTransform", g_st_nothing3), N("ASurfaceTransaction_setDesiredPresentTime", g_st_present_time),
+    N("ASurfaceTransaction_setFrameRateWithChangeStrategy", g_st_nothing5), N("ASurfaceTransaction_clearFrameRate", g_st_nothing2),
     N("ASurfaceTransactionStats_getPresentFenceFd", g_stats_fence), N("ASurfaceTransactionStats_getLatchTime", g_stats_latch),
     N("ASurfaceTransactionStats_getASurfaceControls", g_stats_controls),
     N("ASurfaceTransactionStats_releaseASurfaceControls", g_stats_release_controls),
@@ -1780,6 +1804,9 @@ const mg_sym mg_tab_ndk[] = {
     N("ANativeWindow_getWidth", g_nw_width), N("ANativeWindow_getHeight", g_nw_height), N("ANativeWindow_getFormat", g_nw_format),
     N("ANativeWindow_setBuffersGeometry", g_nw_set_geometry), N("ANativeWindow_lock", g_nw_lock),
     N("ANativeWindow_unlockAndPost", g_nw_unlock), N("ANativeWindow_setBuffersTransform", g_nw_ok), N("ANativeWindow_setFrameRate", g_nw_ok),
+    N("ANativeWindow_setFrameRateWithChangeStrategy", g_nw_ok), N("ANativeWindow_clearFrameRate", g_nw_ok),
+    N("ANativeWindow_setBuffersDataSpace", g_nw_set_dataspace), N("ANativeWindow_getBuffersDataSpace", g_nw_dataspace),
+    N("ANativeWindow_getBuffersDefaultDataSpace", g_nw_default_dataspace), N("ANativeWindow_tryAllocateBuffers", g_nw_allocate),
     N("ALooper_forThread", g_looper_for_thread), N("ALooper_prepare", g_looper_prepare), N("ALooper_acquire", g_looper_acquire),
     N("ALooper_release", g_looper_release), N("ALooper_pollOnce", g_looper_poll_once), N("ALooper_pollAll", g_looper_poll_all),
     N("ALooper_wake", g_looper_wake), N("ALooper_addFd", g_looper_add_fd), N("ALooper_removeFd", g_looper_remove_fd),
