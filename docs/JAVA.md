@@ -11701,6 +11701,28 @@ laid end to end in blocks of 256 KB, without the heap's header and rounding
 of each: names 35 MB to 9, the tables 126 MB to 87. What is left is the
 methods, the DEX files' tables (28 MB) and the classes (11 MB).
 
+**And kept together, out of the host's heap** (`meta_chunk_alloc` in
+`mg_dvm_dex.c`). In a 32-bit process every table but the pools of class names
+(which go as their files are viewed) and what is over 512 KB is laid end to end
+in chunks of 1 MB of the runtime's own, with no heap header between them and
+16 bytes' alignment: one chunk being filled with what is under 16 KB, one with
+the rest (a DEX file's caches, the code copied out of it, the names' blocks),
+what is left of the second going to the first when it is set aside. They were
+120 MB of Facebook's process after two minutes of its feed (0.1.0.878, HP
+Elite x3), in the host's heap among the app's malloc's blocks, which came and
+went at 110 MB every ten seconds; the heap's 305 segments of 1 MB, never given
+back, held both and packed the bottom of the addresses. A chunk goes where an
+arena does, into the smallest free stretch that holds it ("Where an arena
+goes"), or where Windows puts it. What is given back of a chunk -- a DEX file's
+header read for its class names alone, a class that failed to link
+(`free_unlinked`, `mg_dvm_meta_release`) -- stays the chunk's. The census names
+them ("the runtime's tables") and says how many ("the runtime's tables and
+classes 120 MB (..., in 120 chunks of 1 MB of its own (90 in free stretches
+smaller than the largest))"). On a 64-bit host, and under the flag
+`tables-in-heap`, they are the heap's as before. The collector's tests
+(`test_gc_meta_chunks`) find a class's methods and its DEX file's caches there
+under qemu (32-bit ARM).
+
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts
 (instructions counted by `mg_dvm_count_instructions`):

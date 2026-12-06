@@ -2461,6 +2461,7 @@ static MG_HOSTCB const char *address_whose(const void *base, size_t size)
     mg_lib *lib;
     u32 i;
     if (mg_dvm_heap_arena_at(base)) return "the Java heap's arenas";
+    if (mg_dvm_meta_chunk_at(base)) return "the runtime's tables";
     if ((mapping = mg_big_whose(base)) != NULL) return mapping;
     if ((mapping = mg_mmap_whose(base)) != NULL) return mapping;
     if ((lib = mg_ld_lib_of(base)) != NULL) {
@@ -2618,7 +2619,7 @@ static void meter_census(void)
         mg_host_address_kinds k;
         u32 gpu_used = 0, gpu_budget = 0, threads = 0, attached = 0;
         u64 frames = 0, c_reserved = 0, c_peak = 0;
-        char sizes[700];
+        char sizes[700], chunks[100];
         int i, o;
         if (mg_host_address_census(&k, address_whose)) {
             sizes[0] = 0;
@@ -2641,17 +2642,22 @@ static void meter_census(void)
             }
             mg_egl_gpu_memory(&gpu_used, &gpu_budget);
             mg_dvm_thread_census(&threads, &attached, &frames, &c_reserved, &c_peak);
+            /* (Where the runtime's tables are laid in chunks of its own, mg_dvm_dex.c: how many, and how many in the smaller free stretches.) */
+            chunks[0] = 0;
+            if (s.meta_chunks)
+                snprintf(chunks, sizeof(chunks), ", in %u chunks of 1 MB of its own (%u in free stretches smaller than the largest)",
+                         (unsigned)s.meta_chunks, (unsigned)s.meta_chunks_fitted);
             mg_info("java: addresses by kind: the program and its DLLs %u MB, views of files and shared memory %u MB, private memory %u MB "
                     "committed and %u reserved, the most of it in allocations of %s; threads the core started %u, the runtime's %u (%u of "
                     "them attached by native code), their frame stacks %u MB and their host stacks %u MB (the deepest used %u KB); the "
                     "runtime's tables and classes %u MB (classes %u, methods %u, fields %u, vtables %u, the DEX files' tables %u, names %u, those of "
-                    "files not viewed yet %u); "
+                    "files not viewed yet %u%s); "
                     "the graphics processor's memory %u MB of %u",
                     (unsigned)k.images_mb, (unsigned)k.views_mb, (unsigned)k.private_mb, (unsigned)k.private_reserved_mb, sizes[0] ? sizes : "none",
                     (unsigned)mg_thread_live_count(), (unsigned)threads, (unsigned)attached, (unsigned)(frames >> 20), (unsigned)(c_reserved >> 20),
                     (unsigned)(c_peak >> 10), (unsigned)(s.meta_bytes >> 20), (unsigned)(s.meta_classes >> 20), (unsigned)(s.meta_methods >> 20),
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
-                    (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
+                    (unsigned)(s.meta_pools >> 20), chunks, (unsigned)gpu_used, (unsigned)gpu_budget);
             {
                 /* And the threads by name (mg_java_threads_by_name). */
                 char names[1300];

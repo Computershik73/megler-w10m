@@ -1227,7 +1227,9 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   addresses was full (the heap's 305 segments, 182 arenas of the Java heap for some 145 MB that lived, the threads'
   stacks, the graphics driver's 174 MB), and what came next of a megabyte went into the largest stretch from below,
   while 256 MB lay free in 84 stretches of 1 to 16 MB higher up. Since then (not yet seen on a phone) an arena goes into
-  the smallest free stretch that holds it, the largest left out (docs/JAVA.md, "Where an arena goes"; flag `arenas-low`).
+  the smallest free stretch that holds it, the largest left out (docs/JAVA.md, "Where an arena goes"; flag `arenas-low`),
+  and the runtime's tables (120 MB of it) are laid in chunks of 1 MB of their own placed so, out of the heap's segments
+  (docs/JAVA.md, "And kept together, out of the host's heap"; flag `tables-in-heap`).
 - **Apps protected by Google Play's PairIP** (`libpairipcore.so`: DevCheck, Knowunity, Earn to Die Rogue; GitHub issue
   20). As the app starts, PairIP's code (`ExecuteProgram`, plain ARM in DevCheck 6.65's library) sets
   `PR_SET_DUMPABLE` and `PR_SET_PTRACER_ANY` and forks -- `syscall(__NR_clone, 0, 0, 0, 0)`. The child takes

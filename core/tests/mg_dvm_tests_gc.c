@@ -660,6 +660,44 @@ static void test_gc_arenas_fit(void)
 }
 
 /*
+ * The runtime's tables in chunks of its own on a 32-bit host (mg_dvm_dex.c): a class linked has its methods, its vtable
+ * and its DEX file's caches there, side by side with no heap's header between; what is given back of them stays the
+ * chunk's, and what is given back of the heap's is freed; a pool of class names is never laid there. On a 64-bit host
+ * there are none and all of it is the heap's.
+ */
+static void test_gc_meta_chunks(void)
+{
+    mg_dvm_class *c = mg_dvm_find_class("java/lang/String");
+    const bool chunks = sizeof(void *) == 4;
+    mg_dvm_stats s;
+    void *a, *b, *pool, *big;
+    mg_dvm_get_stats(&s);
+    say("the runtime's tables: %u chunks of 1 MB of its own (%u in the smaller free stretches) for %u MB of them", (unsigned)s.meta_chunks,
+        (unsigned)s.meta_chunks_fitted, (unsigned)(s.meta_bytes >> 20));
+    CHECK(c != NULL);
+    if (!c) return;
+    CHECK(chunks ? s.meta_chunks > 0 : s.meta_chunks == 0);
+    CHECK(mg_dvm_meta_chunk_at(c) == chunks);
+    CHECK(!c->virt || mg_dvm_meta_chunk_at(c->virt) == chunks);
+    CHECK(!c->dex || !c->dex->mcache || mg_dvm_meta_chunk_at((const void *)c->dex->mcache) == chunks);
+    /* Small ones there, zero, on 16 bytes; given back, left as they are. */
+    a = mg_dvm_meta_alloc(9);
+    b = mg_dvm_meta_alloc(40000);
+    CHECK(a && b && ((const u8 *)a)[0] == 0 && ((const u8 *)a)[8] == 0 && ((const u8 *)b)[39999] == 0);
+    CHECK(mg_dvm_meta_chunk_at(a) == chunks && mg_dvm_meta_chunk_at(b) == chunks);
+    CHECK(((mg_addr)a & 15) == 0 && ((mg_addr)b & 15) == 0);
+    pool = mg_dvm_meta_alloc_kind(100, DVM_META_POOL);
+    big = mg_dvm_meta_alloc((size_t)600 << 10);
+    CHECK(pool && !mg_dvm_meta_chunk_at(pool));
+    CHECK(big && !mg_dvm_meta_chunk_at(big));
+    mg_dvm_meta_free_kind(a, 9, DVM_META_OTHER);
+    mg_dvm_meta_free_kind(b, 40000, DVM_META_OTHER);
+    mg_dvm_meta_free_kind(pool, 100, DVM_META_POOL);
+    mg_dvm_meta_free_kind(big, (size_t)600 << 10, DVM_META_OTHER);
+    mg_dvm_meta_release(NULL);
+}
+
+/*
  * What all the live objects are, by class (mg_dvm_heap_class_report), as a collection's marks say it after its sweep: 36
  * arrays of 1 MB and 40,000 small int arrays, held by one root, the byte arrays first and the int arrays named too; nothing
  * said below the least it is asked for. (TikTok Lite's live objects grew to 105 MB on a Lumia 650, and only its large ones
@@ -1271,6 +1309,7 @@ void test_gc(void)
     mg_dvm_made_say();
     test_gc_gives_back();
     test_gc_arenas_fit();
+    test_gc_meta_chunks();
     test_gc_class_report();
     test_gc_budget_by_free_memory();
     test_gc_heap_near_live();
