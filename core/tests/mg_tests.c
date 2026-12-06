@@ -10206,6 +10206,48 @@ unload:
         mg_ld_text_totals(&bytes, &filled, &shared);
         CHECK(bytes == bytes0 && filled == filled0);
     }
+    /*
+     * A library that is a file of the app's, loaded by its path (System.load, as Facebook's SoLoader loads libcoldstart.so,
+     * 35 MB, from lib-compressed): read where it is, not into a buffer of its size, and its code filled as touched from the
+     * file, not a private copy of all of it (0.1.0.877) -- even once the file is deleted, as SoLoader may delete what it
+     * unpacked: the loader's handle keeps it.
+     */
+    {
+        char *dir = mg_sprintf("%s/by-path", scratch), *own = mg_sprintf("%s/by-path/libt_text.so", scratch);
+        mg_lib *c;
+        mg_path_mkdirs(dir);
+        CHECK(mg_file_write_all(own, file, size));
+        images1 = mg_ld_image_bytes();
+        previous = mg_ld_set_scope(63);
+        c = mg_ld_load_file_at(own, "/data/data/megler.test/lib-compressed/libt_text.so");
+        mg_ld_set_scope(previous);
+        CHECK(c && mg_ld_init(c));
+        /* (Where nothing is filled as touched, x86_64 Windows, a private copy as before: no text.) */
+        memset(&ia, 0, sizeof(ia));
+        memset(&ib, 0, sizeof(ib));
+        CHECK(!c || mg_ld_text_info_of(c, &ia) == demand);
+        CHECK(!demand || (!ia.shared && ia.users == 1 && ia.demand));
+        if (c) {
+            say("  a copy loaded by its path: %u KB of its text filled once loaded, its private memory %u KB", (unsigned)(ia.filled >> 10),
+                (unsigned)((mg_ld_image_bytes() - images1) >> 10));
+            CHECK(!demand || (ia.filled < ia.bytes / 4 && mg_ld_image_bytes() - images1 < ia.bytes / 2));
+            CHECK(mg_path_remove(own, NULL));
+            CHECK_INT(text_calls(c), 0);
+            CHECK(!demand || mg_ld_text_info_of(c, &ib));
+            say("  and %u KB once it ran, its file deleted meanwhile", (unsigned)(ib.filled >> 10));
+            CHECK(!demand || ib.filled >= ia.filled + 96 * MG_PAGE);
+            n = mg_ld_unload_scope(63, libs, 8);
+            CHECK_INT(n, 1);
+            mg_ld_release_unloaded(libs, n);
+        }
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+        mg_path_remove(own, NULL);
+        mg_path_rmdir(dir, NULL);
+        free(own);
+        free(dir);
+    }
 out:
     mg_path_remove(apk, NULL);
     free(file);
