@@ -7988,6 +7988,11 @@ keeps a local reference in a local, which is what local references are for.
   suspended during a stop (from the shell's `megler_settle_databases` to its
   `megler_resume_databases`) is said apart and not counted: one of X's second
   stops said 303,752 ms, the app minimized and frozen all but 150 of them.
+  While the threads are stopped and being stopped, the collector's threads
+  run above normal (`marker_priority`, by `g_window`): at normal, the app's
+  threads above normal not stopped yet, and its native ones, kept them from
+  the cores, and Facebook's collections took 10 to 50 ms "to stop" its
+  threads while its feed was flung (the HP Elite x3, 0.1.0.877).
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
