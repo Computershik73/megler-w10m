@@ -401,6 +401,100 @@ static void test_thread_list(void)
 }
 
 /*
+ * What held a thread up (mg_thread_held_up): its time in the layer's waits, and the stops other threads made of it, each
+ * counted -- what the census of thread starts says of the slowest (dvm/mg_dvm_art.c, "threads: ... started by Java"). A
+ * thread held (mg_thread_hold) does not end until it is let go: the cores' observer and trace-profile stop a thread found
+ * under the threads' lock with that lock let go, the thread held instead (bionic/mg_bionic.c), and a stop lasts until the
+ * thread gets a core -- the lock was held over it, and every thread that started meanwhile waited for it (Facebook's main
+ * thread, 300 ms in HandlerThread.getLooper for each, the HP Elite x3, 878). And a bench: a thread's start to its first
+ * instruction, here.
+ */
+typedef struct hu_probe {
+    volatile i32 go, spinning;
+    volatile u64 waited, stopped, ran_at;
+    volatile u32 stops;
+} hu_probe;
+
+static MG_HOSTCB void hu_held(void *arg)
+{
+    hu_probe *p = (hu_probe *)arg;
+    volatile u32 n = 0;
+    u64 waited, stopped;
+    u32 stops;
+    /* 30 ms in a wait of the layer's, then running until told. */
+    mg_sleep_ns(30000000ull);
+    mg_atomic_xchg(&p->spinning, 1);
+    while (!mg_atomic_cas(&p->go, 1, 1)) n++;
+    (void)n;
+    mg_thread_held_up(NULL, &waited, &stops, &stopped);
+    p->waited = waited;
+    p->stops = stops;
+    p->stopped = stopped;
+}
+
+static MG_HOSTCB void hu_first(void *arg) { ((hu_probe *)arg)->ran_at = mg_time_monotonic_ns(); }
+
+static volatile i32 g_hu_joined;
+static MG_HOSTCB void hu_joiner(void *arg)
+{
+    mg_thread_join((mg_thread *)arg);
+    mg_atomic_xchg(&g_hu_joined, 1);
+}
+
+static void test_thread_held_up(void)
+{
+    hu_probe p;
+    mg_thread *t, *j;
+    mg_thread_regs regs;
+    u64 sum = 0, most = 0;
+    int i, stopped = 0, n = 0;
+    say("what held a thread up: its waits and the stops of it counted; a thread held does not end until let go; a thread's start, timed");
+    memset(&p, 0, sizeof(p));
+    t = mg_thread_start(hu_held, &p, 64u * 1024u, "held-up");
+    CHECK(t != NULL);
+    if (!t) return;
+    while (!mg_atomic_cas(&p.spinning, 1, 1)) mg_sleep_ns(1000000ull);
+    /* Stopped twice, 20 ms each. */
+    for (i = 0; i < 2; i++) {
+        if (!mg_thread_suspend(t, &regs)) continue;
+        mg_sleep_ns(20000000ull);
+        mg_thread_resume(t);
+        stopped++;
+    }
+    /* Held, then told to end: it does not, until let go (a thread that waits to join it waits as long). */
+    CHECK(mg_thread_hold(t));
+    mg_atomic_xchg(&p.go, 1);
+    g_hu_joined = 0;
+    j = mg_thread_start(hu_joiner, t, 64u * 1024u, "held-joiner");
+    CHECK(j != NULL);
+    mg_sleep_ns(150000000ull);
+    say("  waited %.1f ms in the layer's waits, stopped %u times for %.1f ms (asked %d); joined while held: %s", (double)p.waited / 1e6,
+        (unsigned)p.stops, (double)p.stopped / 1e6, stopped, g_hu_joined ? "yes" : "no");
+    CHECK(!g_hu_joined);
+    mg_thread_let_go(t);
+    for (i = 0; i < 400 && !mg_atomic_cas(&g_hu_joined, 1, 1); i++) mg_sleep_ns(5000000ull);
+    CHECK(g_hu_joined);
+    if (j) mg_thread_join(j);
+    CHECK(p.waited >= 25000000ull && p.stops == (u32)stopped && stopped == 2 && p.stopped >= 35000000ull);
+    /* The bench: started 50 times, each from mg_thread_start to its first instruction. */
+    for (i = 0; i < 50; i++) {
+        u64 from, took;
+        memset(&p, 0, sizeof(p));
+        from = mg_time_monotonic_ns();
+        t = mg_thread_start(hu_first, &p, 160u * 1024u, "start-bench");
+        if (!t) continue;
+        mg_thread_join(t);
+        took = p.ran_at > from ? p.ran_at - from : 0;
+        sum += took;
+        if (took > most) most = took;
+        n++;
+    }
+    say("  bench: a thread's start to its first instruction %.0f us on average, the longest %.0f (%d starts)", n ? (double)sum / n / 1e3 : 0.0,
+        (double)most / 1e3, n);
+    CHECK(n == 50);
+}
+
+/*
  * The log's sink is called past the log's lock (mg_base.c): a sink that stands -- the shell's, writing a fault's report to
  * its file line by line on a phone's busy flash -- holds up no other thread's line. Under the lock Tuya Smart's main
  * thread waited in mg_logv while a fault's report wrote its trace lines (0.1.0.671).
@@ -12815,6 +12909,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_host(scratch);
     test_lock_holders();
     test_thread_list();
+    test_thread_held_up();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
     test_mesa_cache_bound(scratch);

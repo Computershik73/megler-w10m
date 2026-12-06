@@ -301,6 +301,13 @@ struct mg_thread {
     bool listed;
     volatile i32 waits;
     void *volatile note;
+    /* What held it up (mg_thread_held_up): its time in the layer's waits (the outermost), the stops other threads made of
+       it; and those keeping it from ending (mg_thread_hold). */
+    u64 wait_from;
+    volatile u64 waited_ns;
+    volatile i32 stops;
+    volatile u64 stop_from, stopped_ns;
+    volatile i32 users;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
@@ -308,9 +315,9 @@ static MG_THREAD_LOCAL mg_thread *t_current;
 /* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
 #define WAIT_BEGIN()                   \
     mg_thread *const waiter_ = t_current; \
-    if (waiter_) waiter_->waits++
+    if (waiter_ && waiter_->waits++ == 0) waiter_->wait_from = mg_time_monotonic_ns()
 #define WAIT_END()                     \
-    if (waiter_) waiter_->waits--
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited_ns += mg_time_monotonic_ns() - waiter_->wait_from
 
 static void (*volatile g_end_hook)(void);
 void mg_thread_set_end_hook(void (*fn)(void)) { g_end_hook = fn; }
@@ -358,6 +365,26 @@ const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
 bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
 
+/* (The thread, ending, waits for its holders before its record can go: thread_main.) */
+bool mg_thread_hold(mg_thread *t)
+{
+    if (!t) return false;
+    mg_atomic_add(&t->users, 1);
+    return true;
+}
+void mg_thread_let_go(mg_thread *t)
+{
+    if (t) mg_atomic_add(&t->users, -1);
+}
+
+void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns)
+{
+    if (!t) t = t_current;
+    *waited_ns = t ? t->waited_ns : 0;
+    *stops = t ? (u32)t->stops : 0;
+    *stopped_ns = t ? t->stopped_ns : 0;
+}
+
 static void *thread_main(void *p)
 {
     mg_thread *t = (mg_thread *)p;
@@ -366,6 +393,7 @@ static void *thread_main(void *p)
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
     list_leave(t);
+    while (mg_atomic_cas(&t->users, 0, 0) != 0) sched_yield();
     return NULL;
 }
 
@@ -576,19 +604,24 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     memset(out, 0, sizeof(*out));
     if (!t || pthread_equal(t->t, pthread_self())) return false;
+    u64 from;
     pthread_once(&g_suspend_once, suspend_setup);
+    from = mg_time_monotonic_ns();
     t->go_on = 0;
     if (pthread_kill(t->t, SUSPEND_SIGNAL) != 0) return false;
     /* (An interlocked read: the registers were saved before the flag was set.) */
     while (mg_atomic_cas(&t->stopped, 1, 1) != 1) sched_yield();
     *out = t->regs;
     out->kernel = -1;
+    t->stop_from = from;
+    mg_atomic_add(&t->stops, 1);
     return true;
 }
 
 void mg_thread_resume(mg_thread *t)
 {
     if (!t) return;
+    if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
     mg_atomic_xchg(&t->go_on, 1);
     if (pthread_kill(t->t, RESUME_SIGNAL) != 0) return;
     while (mg_atomic_cas(&t->stopped, 0, 0) != 0) sched_yield();
