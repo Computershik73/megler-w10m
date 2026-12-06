@@ -1041,8 +1041,15 @@ static void window_open(void)
     mg_atomic_xchg(&g_window, WINDOW_OPEN);
     mg_cond_signal(&g_watch_wake);
     mg_lock_release(&g_watch_lock);
-    /* (The helpers take theirs as they join the round that stops the threads.) */
-    if (t_cycle) marker_priority();
+    /*
+     * The collector's threads raised from here, at once, as hurry() raises them: a helper still at the lowest priority from
+     * marking alongside would not get to raising its own (marker_priority, which each takes again at its next round).
+     */
+    {
+        i32 k, n = g_nmarker_threads;
+        mg_atomic_add(&g_raised, 1);
+        for (k = 0; k < n; k++) mg_thread_set_priority(g_marker_threads[k], 1);
+    }
 }
 
 /*
