@@ -6944,7 +6944,8 @@ void mg_host_address_map(const char *why, bool always)
     DWORD type = 0;
     bool guarded = false, combined = false;
     mg_addr at, end;
-    char line[1100];
+    /* (Each line with its "addresses:   " within the log's 1024 characters, mg_logv: at 1100 the end of each was cut off.) */
+    char line[1000];
     size_t used;
     if (!always) {
         const LONG64 now = (LONG64)GetTickCount64(), last = g_map_said_at;

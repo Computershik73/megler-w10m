@@ -411,6 +411,17 @@ static gbitmap *bm_new(i64 w, i64 h)
     b->px = (u8 *)mg_try_alloc((size_t)h * (size_t)w * 4);
     if (!b->px) {
         free(b);
+        /*
+         * What cut the addresses up, where a big one found none: the map, with what lies on each side of each free stretch
+         * (mg_host_address_map, at most twice a minute). Facebook's 12 MB found no room on 0.1.0.876 with 365 MB free and
+         * no map said after it.
+         */
+        if ((u64)w * (u64)h * 4 >= ((u64)4 << 20)) {
+            char why[96];
+            snprintf(why, sizeof(why), "a bitmap of %dx%d (%llu KB) found no room", (int)w, (int)h, (unsigned long long)((u64)w * (u64)h * 4 >> 10));
+            mg_warn("gfx: %s", why);
+            mg_host_address_map(why, false);
+        }
         return NULL;
     }
     b->magic = BM_MAGIC;
