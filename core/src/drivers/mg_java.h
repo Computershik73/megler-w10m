@@ -96,6 +96,9 @@ typedef struct mg_mframe mg_mframe;
 bool mg_mcodec_supported(const char *mime);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
+/* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
+   aac-drc-heavy-compression, aac-drc-effect-type), before configure; INT32_MIN for one the format has not. */
+void mg_mcodec_set_drc(mg_mcodec *c, const i32 v[6]);
 void mg_mcodec_decode(mg_mcodec *c, const u8 *data, size_t size, i64 time_us, i32 flags);
 mg_mframe *mg_mcodec_next_frame(mg_mcodec *c, i64 info[3]);
 u8 *mg_mcodec_next_pcm(mg_mcodec *c, i64 info[3], size_t *bytes);

@@ -16,7 +16,7 @@ extern "C" {
  * says, at the visible size, with the parameter sets in each of the forms an app may give them, and after a flush only
  * what came after it. H.265 the same where the host has a decoder for it, Main and Main 10. AAC (raw and with ADTS
  * headers) and MP3: about as many frames as the packets hold, at 44100 Hz in two channels, a tone of 440 Hz as loud as
- * the stream's. The host is set for the codec while the tests run and taken away after. Returns the number of failed
+ * the stream's; xHE-AAC the same, by libxaac in the core, its loudness as the stream's MPEG-D DRC makes it. The host is set for the codec while the tests run and taken away after. Returns the number of failed
  * checks and adds the number made to *checks.
  */
 struct megler_codec_host;

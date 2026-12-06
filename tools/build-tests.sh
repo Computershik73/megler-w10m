@@ -283,7 +283,7 @@ set -e
 OUT=$WB
 mkdir -p \$OUT/obj
 cd "$WROOT"
-CFLAGS="-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
+CFLAGS="-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
 compile() {
   src="\$1"; obj="\$OUT/obj/\$(echo "\$src" | tr '/' '_').o"
   if [ ! -f "\$obj" ] || [ "\$src" -nt "\$obj" ] || [ -n "\$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) -newer "\$obj" -print -quit)" ] \\
@@ -512,7 +512,7 @@ set -e
 OUT=$WB
 mkdir -p \$OUT/obj
 cd "$WROOT"
-CFLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
+CFLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
 compile() {
   src="\$1"; obj="\$OUT/obj/\$(echo "\$src" | tr '/' '_').o"
   if [ ! -f "\$obj" ] || [ "\$src" -nt "\$obj" ] || [ -n "\$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) -newer "\$obj" -print -quit)" ] \\
@@ -559,7 +559,7 @@ elif [ "$MODE" = arm64 ]; then
   # The linux64 build's flags, for Android's ABI; atomics inline (NDK r21e's compiler-rt has no __aarch64_ldadd4_acq_rel
   # and its kin, which clang's outline atomics call).
   FLAGS=(--target=aarch64-linux-android29 "--sysroot=$SYSROOT" -std=gnu11 -O1 -g -mno-outline-atomics -Wall -Wextra -Wno-unused-parameter
-         -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC)
+         -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC)
   [ "$(cat "$OUT/obj/flags" 2>/dev/null)" = "${FLAGS[*]}" ] || rm -f "$OUT/obj/"*.o
   echo "${FLAGS[*]}" > "$OUT/obj/flags"
   newest_header="$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) | xargs ls -t | head -1)"
@@ -584,8 +584,11 @@ elif [ "$MODE" = arm64 ]; then
   done
   # One static program: bionic's static libc of API 29 (static bionic's dlopen loads nothing, and nothing here needs it:
   # the guest libraries are the core's own loader's). -nostdlib, as clang's own runtime libraries are not the NDK's.
+  # (The objects are named in a response file: with libxaac's (core/src/xaac) the command line was longer than Windows
+  # takes, "Argument list too long".)
+  for o in "$OUT/obj/"*.o; do printf '"%s"\n' "$(cygpath -m "$o")"; done > "$OUT/objects.rsp"
   "$LLVM/clang.exe" --target=aarch64-linux-android29 "--sysroot=$SYSROOT" -static -nostdlib -fuse-ld=lld -Wl,-z,max-page-size=4096 \
-    -o "$OUT/mg_tests" "$LIBDIR/crtbegin_static.o" "$OUT/obj/"*.o \
+    -o "$OUT/mg_tests" "$LIBDIR/crtbegin_static.o" "@$(cygpath -m "$OUT/objects.rsp")" \
     -Wl,--start-group "$LIBDIR/libm.a" "$LIBDIR/libdl.a" "$BUILTINS" "$LIBDIR/libc.a" -Wl,--end-group "$LIBDIR/crtend_android.o"
   echo "built $OUT/mg_tests"
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"
@@ -627,8 +630,11 @@ elif [ "$MODE" = win ]; then
   # Every file is compiled on every run; the objects of the last go first, so that a file that no longer compiles fails
   # the link instead of leaving its old object to be linked with the others (whose structures may have changed since).
   rm -f "$OUT/obj/"*.obj
-  ALL=()
-  for s in "${SRCS[@]}"; do ALL+=("$(w "$ROOT/$s")"); done
+  # (The core's files are named in a response file: with libxaac's (core/src/xaac) the command line was longer than
+  # Windows takes, "Argument list too long".)
+  ALL_RSP="$OUT/core-sources.rsp"
+  : > "$ALL_RSP"
+  for s in "${SRCS[@]}"; do printf '"%s"\n' "$(w "$ROOT/$s")" >> "$ALL_RSP"; done
   ZALL=()
   for s in "${ZSRCS[@]}"; do ZALL+=("$(w "$ROOT/$s")"); done
   # (MG_GFX_WINDOWS, MG_STORAGE_WINDOWS, MG_CODEC_WINDOWS, MG_CAMERA_WINDOWS, MG_SENSORS_WINDOWS, MG_BLUETOOTH_WINDOWS,
@@ -638,7 +644,7 @@ elif [ "$MODE" = win ]; then
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
   # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
   "$VC/bin/Hostx64/x64/cl.exe" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" \
-    "/I$(w "$ROOT/core/third_party/zlib")" "/Fo$(w "$OUT/obj")\\" "${ALL[@]}" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
+    "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" "/Fo$(w "$OUT/obj")\\" "@$(w "$ALL_RSP")" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
   "$VC/bin/Hostx64/x64/cl.exe" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
     "/Fo$(w "$OUT/zobj")\\" "${ZALL[@]}" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few

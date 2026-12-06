@@ -12,7 +12,8 @@
 // learned the same from Unity, which played a film's whole sound in its first seconds. It differs too in where a video
 // frame goes for a SurfaceTexture's Surface (drawSurfaceTexture: the texture's front buffer at the picture's own size, or,
 // for a picture decoded on the graphics processor, the texture's frame there, MediaCodecNative.showFrame), and in saying
-// INFO_OUTPUT_BUFFERS_CHANGED when its output slots grow (mBuffersChanged). Everything else is the original's, unchanged.
+// INFO_OUTPUT_BUFFERS_CHANGED when its output slots grow (mBuffersChanged), and in handing AAC's DRC keys to the decoder
+// (MediaCodecNative.setDrc, for libxaac's: core/src/xaac/mg_xaac.h). Everything else is the original's, unchanged.
 package android.media;
 
 import android.graphics.Bitmap;
@@ -132,6 +133,13 @@ public final class MediaCodec {
             mInputFormat = f; mSurface = surface;
             int w = f.getInteger(MediaFormat.KEY_WIDTH, 0), h = f.getInteger(MediaFormat.KEY_HEIGHT, 0);
             int rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0), ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
+            if (MediaFormat.MIMETYPE_AUDIO_AAC.equalsIgnoreCase(mMime)) {
+                // AAC's DRC keys, as Android's AAC decoders take them (libxaac's applies them: core/src/xaac/mg_xaac.h).
+                int none = Integer.MIN_VALUE;
+                megler.MediaCodecNative.setDrc(mNative, f.getInteger("aac-target-ref-level", none), f.getInteger("aac-encoded-target-level", none),
+                    f.getInteger("aac-drc-cut-level", none), f.getInteger("aac-drc-boost-level", none), f.getInteger("aac-drc-heavy-compression", none),
+                    f.getInteger("aac-drc-effect-type", none));
+            }
             if (!megler.MediaCodecNative.configure(mNative, w, h, rate, ch, bytes(f.getByteBuffer("csd-0")), bytes(f.getByteBuffer("csd-1")), bytes(f.getByteBuffer("csd-2"))))
                 throw new CodecException(0x80001000, "the codec refused the format " + format);
             int max = f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);

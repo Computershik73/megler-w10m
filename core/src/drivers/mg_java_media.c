@@ -17,6 +17,9 @@
  *   buffer; ADTS headers (which some apps leave on, saying "is-adts") are taken off, and the first one gives the
  *   configuration when nothing else did; with neither, one is made from the format's rate and channels. MP3's rate
  *   and channels are its first frame's when the format said none or said them wrong.
+ * - AAC that Windows' decoder does not decode (xHE-AAC, AAC-LD, AAC-ELD: any audio object type but LC and HE-AAC v1
+ *   and v2) is decoded here, by libxaac (xaac/mg_xaac.h), as is any AAC where the shell has no AAC decoder: its frames
+ *   wait here, each with its packet's time, until Java takes them. The format's DRC keys go to it (setDrc).
  *
  * A frame handed to Java (nextFrame) is the shell's picture, kept until freeFrame; renderFrame turns it into the
  * Bitmap that MediaCodec then draws into the app's Surface. Sound is 16-bit, one or two channels.
@@ -35,6 +38,7 @@
 
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
+#include "../xaac/mg_xaac.h"
 #include "mg_java_gfx.h"
 
 #define N(name) static void name(mg_jcall *c)
@@ -131,7 +135,19 @@ struct mg_mcodec {
     bool any_gone;
     blob unit;                         /* the unit being put together for the decoder */
     i64 pushed, pictures, blocks, failed;
+    /* AAC through libxaac instead of the shell's decoder: its decoder, the format's DRC settings, and its frames in order. */
+    mg_xaac *xaac;
+    mg_xaac_drc drc;
+    struct mg_mpcm *pcm, **pcm_tail;
 };
+
+/* A frame of sound decoded in the core (libxaac's), until Java takes it. */
+typedef struct mg_mpcm {
+    struct mg_mpcm *next;
+    i64 time_us;
+    i32 rate, channels, frames;
+    i16 samples[1];
+} mg_mpcm;
 
 /* ------------------------------------------------------------- pictures */
 
@@ -372,8 +388,14 @@ static bool video_open(mg_mcodec *c)
     return c->dec != NULL;
 }
 
+static void xaac_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us);
+
 static void push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
 {
+    if (c->xaac) {
+        xaac_push(c, d, n, time_us);
+        return;
+    }
     if (!c->dec || !g_host.push) return;
     c->pushed++;
     if (!g_host.push(g_host.user, c->dec, d, n, time_us)) {
@@ -447,16 +469,6 @@ static bool asc_parse(const u8 *d, size_t n, i32 *rate, i32 *channels)
     return aot != 0 && *rate > 0;
 }
 
-/* The audio object type an AudioSpecificConfig says (2 AAC LC, 5 SBR, 29 PS, 42 USAC, which is xHE-AAC), 0 for none. */
-static u32 asc_object_type(const u8 *d, size_t n)
-{
-    bits b = { d, n, 0 };
-    u32 aot;
-    if (n < 1) return 0;
-    aot = read_bits(&b, 5);
-    return aot == 31 ? 32 + read_bits(&b, 6) : aot;
-}
-
 /* An AudioSpecificConfig of AAC LC (or of the object type given) at the nearest rate the format has an index for. */
 static void asc_make(blob *out, int aot, i32 rate, i32 channels)
 {
@@ -494,13 +506,71 @@ static bool mp3_header(const u8 *d, size_t n, i32 *rate, i32 *channels)
     return true;
 }
 
+/* ------------------------------------------------------ AAC by libxaac */
+
+static void drop_pcm(mg_mcodec *c)
+{
+    mg_mpcm *p, *next;
+    for (p = c->pcm; p; p = next) {
+        next = p->next;
+        free(p);
+    }
+    c->pcm = NULL;
+    c->pcm_tail = &c->pcm;
+}
+
+static void xaac_close(mg_mcodec *c)
+{
+    drop_pcm(c);
+    mg_xaac_close(c->xaac);
+    c->xaac = NULL;
+}
+
+static bool xaac_open(mg_mcodec *c)
+{
+    c->xaac = mg_xaac_open(c->asc.d, c->asc.n, &c->drc);
+    if (!c->xaac) return false;
+    c->rate = mg_xaac_rate(c->xaac);
+    c->channels = mg_xaac_channels(c->xaac);
+    mg_info("media codec: an AAC decoder of libxaac's (audio object type %u), %d Hz, %d channels", mg_xaac_object_type(c->asc.d, c->asc.n), c->rate,
+            c->channels);
+    return true;
+}
+
+/* A packet through libxaac: its frame waits for Java, with the packet's time. */
+static void xaac_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
+{
+    i32 frames = 0, channels;
+    const i16 *s = mg_xaac_decode(c->xaac, d, n, &frames);
+    mg_mpcm *p;
+    c->pushed++;
+    channels = mg_xaac_channels(c->xaac);
+    if (!s || frames <= 0 || channels <= 0) {
+        c->failed++;
+        return;
+    }
+    p = (mg_mpcm *)mg_try_alloc(sizeof(*p) + (size_t)frames * (size_t)channels * sizeof(i16));
+    if (!p) return;
+    p->time_us = time_us;
+    p->rate = mg_xaac_rate(c->xaac);
+    p->channels = channels;
+    p->frames = frames;
+    memcpy(p->samples, s, (size_t)frames * (size_t)channels * sizeof(i16));
+    *c->pcm_tail = p;
+    c->pcm_tail = &p->next;
+}
+
+/* Whether the shell's AAC decoder is the one for this audio object type: Windows' decodes AAC LC and HE-AAC v1 and v2. */
+static bool shell_takes(u32 aot) { return aot == 2 || aot == 5 || aot == 29 || !mg_xaac_takes(aot); }
+
 /* A decoder for this rate and channels (and AAC's configuration), the old one closed. */
 static bool audio_open(mg_mcodec *c, i32 rate, i32 channels)
 {
     megler_codec_format f;
+    u32 aot = 0;
     if (c->dec && g_host.close) g_host.close(g_host.user, c->dec);
     c->dec = NULL;
-    if (!g_host.open) return false;
+    xaac_close(c);
     if (rate <= 0) rate = 44100;
     if (channels <= 0) channels = 2;
     if (c->kind == MEGLER_CODEC_AAC) {
@@ -510,7 +580,19 @@ static bool audio_open(mg_mcodec *c, i32 rate, i32 channels)
             rate = r;
             if (ch > 0) channels = ch;
         }
+        aot = mg_xaac_object_type(c->asc.d, c->asc.n);
+        /*
+         * xHE-AAC (USAC): Android's AAC decoder has decoded it since Android 9, and apps that see a newer Android send it --
+         * Facebook's every video (0.1.0.872). Windows' AAC decoder (Media Foundation's) takes AAC LC and HE-AAC v1 and v2
+         * alone: the rest is libxaac's, as on Android.
+         */
+        if (!shell_takes(aot)) {
+            if (xaac_open(c)) return true;
+            if (aot == 42) mg_warn("media codec: the stream is xHE-AAC (USAC, audio object type 42), and libxaac did not take its configuration");
+            return false;
+        }
     }
+    if (!g_host.open) return c->kind == MEGLER_CODEC_AAC && mg_xaac_takes(aot) && xaac_open(c);
     memset(&f, 0, sizeof(f));
     f.sample_rate = rate;
     f.channels = channels;
@@ -522,14 +604,10 @@ static bool audio_open(mg_mcodec *c, i32 rate, i32 channels)
     c->rate = rate;
     c->channels = channels;
     if (c->dec) mg_info("media codec: an %s decoder of the shell's, %d Hz, %d channels", kind_name(c->kind), rate, channels);
-    /*
-     * xHE-AAC (USAC): Android's AAC decoder has decoded it since Android 9, and apps that see a newer Android send it --
-     * Facebook's every video (0.1.0.872). Windows' AAC decoder (Media Foundation's) takes AAC LC and HE-AAC v1 and v2 alone.
-     */
-    else if (c->kind == MEGLER_CODEC_AAC && asc_object_type(c->asc.d, c->asc.n) == 42)
-        mg_warn("media codec: the shell would not make an AAC decoder for %d Hz, %d channels: the stream is xHE-AAC (USAC, audio object type 42), "
-                "which Windows' AAC decoder does not decode", rate, channels);
-    else mg_warn("media codec: the shell would not make an %s decoder for %d Hz, %d channels", kind_name(c->kind), rate, channels);
+    else mg_warn("media codec: the shell would not make an %s decoder for %d Hz, %d channels%s", kind_name(c->kind), rate, channels,
+                 c->kind == MEGLER_CODEC_AAC && mg_xaac_takes(aot) ? ": libxaac's instead" : "");
+    /* (A Windows without an AAC decoder -- an N edition without its media pack -- has libxaac's for AAC LC and HE-AAC too.) */
+    if (!c->dec && c->kind == MEGLER_CODEC_AAC && mg_xaac_takes(aot)) return xaac_open(c);
     return c->dec != NULL;
 }
 
@@ -539,7 +617,7 @@ static void audio_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 f
         size_t header, frame;
         if (flags & FLAG_CONFIG) {
             /* An AudioSpecificConfig of the app's: a decoder for it, unless it is the one there is. */
-            if (n >= 2 && (!c->dec || !c->asc_given || c->asc.n != n || memcmp(c->asc.d, d, n))) {
+            if (n >= 2 && ((!c->dec && !c->xaac) || !c->asc_given || c->asc.n != n || memcmp(c->asc.d, d, n))) {
                 blob_set(&c->asc, d, n);
                 c->asc_given = true;
                 audio_open(c, c->asked_rate, c->asked_channels);
@@ -551,7 +629,7 @@ static void audio_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 f
                 int profile = d[2] >> 6, sfi = (d[2] >> 2) & 0xF, chan = (d[2] & 1) << 2 | d[3] >> 6;
                 asc[0] = (u8)((profile + 1) << 3 | sfi >> 1);
                 asc[1] = (u8)((sfi & 1) << 7 | chan << 3);
-                if (!c->dec || c->asc.n != 2 || memcmp(c->asc.d, asc, 2)) {
+                if ((!c->dec && !c->xaac) || c->asc.n != 2 || memcmp(c->asc.d, asc, 2)) {
                     blob_set(&c->asc, asc, 2);
                     audio_open(c, 0, 0);
                 }
@@ -563,7 +641,7 @@ static void audio_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 f
                 n -= frame;
             }
         } else if (n) {
-            if (!c->dec) audio_open(c, c->asked_rate, c->asked_channels);
+            if (!c->dec && !c->xaac) audio_open(c, c->asked_rate, c->asked_channels);
             push(c, d, n, time_us);
         }
     } else if (n && !(flags & FLAG_CONFIG)) {
@@ -580,7 +658,8 @@ static void audio_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 f
 bool mg_mcodec_supported(const char *mime)
 {
     int kind = kind_of(mime);
-    return kind && g_host.supports && g_host.open && g_host.push && g_host.supports(g_host.user, kind);
+    /* (AAC always: what the shell does not decode, libxaac does.) */
+    return kind && g_host.open && (kind == MEGLER_CODEC_AAC || (g_host.supports && g_host.push && g_host.supports(g_host.user, kind)));
 }
 
 mg_mcodec *mg_mcodec_create(const char *mime)
@@ -592,6 +671,8 @@ mg_mcodec *mg_mcodec_create(const char *mime)
     c->kind = kind;
     mg_lock_init(&c->lock);
     c->ready_tail = &c->ready;
+    c->pcm_tail = &c->pcm;
+    mg_xaac_drc_default(&c->drc);
     return c;
 }
 
@@ -622,6 +703,20 @@ bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 chan
     }
     mg_lock_release(&c->lock);
     return ok;
+}
+
+/* The format's DRC keys for AAC (mg_xaac_drc's order); INT32_MIN for a key the format does not have: Android's default. */
+void mg_mcodec_set_drc(mg_mcodec *c, const i32 v[6])
+{
+    if (!c) return;
+    mg_lock_acquire(&c->lock);
+    if (v[0] != INT32_MIN) c->drc.target_ref_level = v[0];
+    if (v[1] != INT32_MIN) c->drc.encoded_target_level = v[1];
+    if (v[2] != INT32_MIN) c->drc.cut = v[2];
+    if (v[3] != INT32_MIN) c->drc.boost = v[3];
+    if (v[4] != INT32_MIN) c->drc.heavy = v[4];
+    if (v[5] != INT32_MIN) c->drc.effect = v[5];
+    mg_lock_release(&c->lock);
 }
 
 void mg_mcodec_decode(mg_mcodec *c, const u8 *data, size_t size, i64 time_us, i32 flags)
@@ -661,9 +756,20 @@ static void *next_pcm(mg_mcodec *c, i64 info[3], void *(*place)(size_t bytes, vo
 {
     megler_codec_sound s;
     void *out = NULL;
+    mg_mpcm *p;
     mg_lock_acquire(&c->lock);
     memset(&s, 0, sizeof(s));
-    if (c->dec && g_host.pull_sound && g_host.pull_sound(g_host.user, c->dec, &s) && s.samples && s.frames > 0 && s.channels > 0) {
+    if ((p = c->pcm) != NULL) {
+        /* libxaac's frame, as the shell's sound would have come. */
+        c->pcm = p->next;
+        if (!c->pcm) c->pcm_tail = &c->pcm;
+        s.samples = p->samples;
+        s.frames = p->frames;
+        s.channels = p->channels;
+        s.sample_rate = p->rate;
+        s.time_us = p->time_us;
+    }
+    if (p || (c->dec && g_host.pull_sound && g_host.pull_sound(g_host.user, c->dec, &s) && s.samples && s.frames > 0 && s.channels > 0)) {
         size_t bytes = (size_t)s.frames * (size_t)s.channels * 2;
         out = place(bytes, arg);
         if (out) memcpy(out, s.samples, bytes);
@@ -675,6 +781,7 @@ static void *next_pcm(mg_mcodec *c, i64 info[3], void *(*place)(size_t bytes, vo
             info[2] = s.channels;
         }
     }
+    free(p);
     mg_lock_release(&c->lock);
     return out;
 }
@@ -730,6 +837,8 @@ void mg_mcodec_flush(mg_mcodec *c)
     if (!c) return;
     mg_lock_acquire(&c->lock);
     if (c->dec && g_host.flush) g_host.flush(g_host.user, c->dec);
+    mg_xaac_flush(c->xaac);
+    drop_pcm(c);
     drop_frames(c);
     c->fresh = true;
     c->any_gone = false;
@@ -743,6 +852,7 @@ void mg_mcodec_destroy(mg_mcodec *c)
     drop_frames(c);
     if (c->dec && g_host.close) g_host.close(g_host.user, c->dec);
     c->dec = NULL;
+    xaac_close(c);
     mg_lock_release(&c->lock);
     mg_info("media codec: an %s decoder closed after %lld samples, %lld pictures, %lld blocks of sound, %lld failures", kind_name(c->kind), (long long)c->pushed,
             (long long)c->pictures, (long long)c->blocks, (long long)c->failed);
@@ -869,6 +979,16 @@ N(Media_configure)
 }
 
 /* decode(long h, byte[] data, int len, long ptsUs, int flags): one access unit or packet, or codec-specific data */
+/* setDrc(long h, int targetRefLevel, int encodedTargetLevel, int cut, int boost, int heavy, int effect): AAC's DRC keys,
+   before configure; Integer.MIN_VALUE for one the format has not */
+N(Media_setDrc)
+{
+    i32 v[6];
+    int i;
+    for (i = 0; i < 6; i++) v[i] = c->args[1 + i].i;
+    mg_mcodec_set_drc(CODEC, v);
+}
+
 N(Media_decode)
 {
     size_t n = 0;
@@ -933,6 +1053,7 @@ static const mg_jhle k_media[] = {
     { "megler/MediaCodecNative", "supported", NULL, Media_supported },
     { "megler/MediaCodecNative", "create", NULL, Media_create },
     { "megler/MediaCodecNative", "configure", NULL, Media_configure },
+    { "megler/MediaCodecNative", "setDrc", NULL, Media_setDrc },
     { "megler/MediaCodecNative", "decode", NULL, Media_decode },
     { "megler/MediaCodecNative", "nextFrame", NULL, Media_nextFrame },
     { "megler/MediaCodecNative", "nextPcm", NULL, Media_nextPcm },

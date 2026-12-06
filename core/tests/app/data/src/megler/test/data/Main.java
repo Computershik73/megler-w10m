@@ -7284,6 +7284,12 @@ public class Main extends Activity {
         int blocks, formats;
         boolean ended;
         android.media.MediaFormat format;
+        /* With `loudness`, the sound's 16-bit samples squared and summed, and counted: how loud it came out. */
+        boolean loudness;
+        double squares;
+        long samples;
+
+        long rms() { return samples > 0 ? Math.round(Math.sqrt(squares / samples)) : 0; }
 
         boolean inOrder(int first, int count) {
             if (pictures.size() != count) return false;
@@ -7312,6 +7318,14 @@ public class Main extends Activity {
                     if (b != null) {
                         out.pcm += b.remaining();
                         out.blocks++;
+                        if (out.loudness) {
+                            java.nio.ShortBuffer s = b.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+                            while (s.hasRemaining()) {
+                                int v = s.get();
+                                out.squares += (double) v * v;
+                                out.samples++;
+                            }
+                        }
                     } else {
                         out.pictures.add((int) ((info.presentationTimeUs * 30 + 500000) / 1000000));
                     }
@@ -7368,6 +7382,8 @@ public class Main extends Activity {
      * - "codec-aac": csd-0 the AudioSpecificConfig, a block of PCM for each packet, 44100 Hz in two channels;
      * - "codec-aac-adts": no csd, each packet with an ADTS header, as an app that says "is-adts" feeds them;
      * - "codec-mp3": a block for each frame;
+     * - "codec-xhe": xHE-AAC (xhe.mgau, libxaac's own encoder made it), decoded by libxaac in the core: a block of 2048
+     *   frames for each packet, and sound, not silence;
      * - "codec-avc-full": units queued with no output taken until dequeueInputBuffer says to try again, which it must say
      *   before all 24 are in, with eight pictures or more waiting (a decoder fills, as Android's do, and players pace
      *   themselves by that); with the waiting ones released it takes input again, and every picture comes out in order.
@@ -7542,17 +7558,53 @@ public class Main extends Activity {
             detail = out + " frames=" + s.samples.size();
             return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1152L * 2 * 2;
         });
-        /* AAC's profiles as Android checks them: LC is found a decoder, xHE-AAC (42), which Windows cannot decode, is not. */
+        /*
+         * AAC's profiles as Android checks them: LC, xHE-AAC (42) and ELD (39) are found the AAC decoder (xHE-AAC and ELD
+         * libxaac's, which Windows' cannot decode), and a profile it does not list (AAC SSR, 3) none. The decoder is software
+         * only, as Android's.
+         */
         step("codec-aac-profiles", () -> {
             android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
-            android.media.MediaFormat lc = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
-            lc.setInteger("profile", 2);
-            android.media.MediaFormat xhe = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
-            xhe.setInteger("profile", 42);
-            android.media.MediaFormat none = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
-            String forLc = list.findDecoderForFormat(lc), forXhe = list.findDecoderForFormat(xhe), forNone = list.findDecoderForFormat(none);
-            detail = "lc=" + forLc + " xhe=" + forXhe + " none=" + forNone;
-            return forLc != null && forXhe == null && forLc.equals(forNone);
+            String[] found = new String[5];
+            int[] profiles = { 2, 42, 39, 3, -1 };
+            for (int k = 0; k < profiles.length; k++) {
+                android.media.MediaFormat f = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
+                if (profiles[k] >= 0) f.setInteger("profile", profiles[k]);
+                found[k] = list.findDecoderForFormat(f);
+            }
+            /* And software only, not the vendor's, as Android's AAC decoder says (API 29's members: by reflection). */
+            String kind = "";
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.getName().equals(found[0])) continue;
+                for (String m : new String[] { "isSoftwareOnly", "isHardwareAccelerated", "isVendor" })
+                    kind += m + "=" + android.media.MediaCodecInfo.class.getMethod(m).invoke(info) + " ";
+            }
+            detail = "lc=" + found[0] + " xhe=" + found[1] + " eld=" + found[2] + " ssr=" + found[3] + " none=" + found[4] + " " + kind;
+            return found[0] != null && found[0].equals(found[1]) && found[0].equals(found[2]) && found[3] == null && found[0].equals(found[4])
+                    && kind.equals("isSoftwareOnly=true isHardwareAccelerated=false isVendor=false ");
+        });
+        /*
+         * xHE-AAC (USAC) as Facebook's videos have their sound: decoded by libxaac in the core (Windows' decoder does not),
+         * a frame of 2048 samples a packet at 44100 Hz in two channels, the tone heard (its MPEG-D DRC brings it to about
+         * 1960 RMS; silence would be 0), with Android's DRC keys in the format.
+         */
+        step("codec-xhe", () -> {
+            Stream s = Stream.read(getAssets(), "xhe.mgau");
+            android.media.MediaFormat f = s.format(true);
+            f.setInteger("profile", 42);
+            f.setInteger("aac-target-ref-level", 64);
+            f.setInteger("aac-drc-effect-type", 3);
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            codec.configure(f, null, null, 0);
+            codec.start();
+            Decoded out = new Decoded();
+            out.loudness = true;
+            feed(codec, s, 0, s.samples.size(), true, out, false);
+            codec.release();
+            detail = out + " packets=" + s.samples.size() + " rms=" + out.rms();
+            return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 2048L * 2 * 2 && out.formats == 1
+                    && out.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100 && out.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2
+                    && out.rms() > 1000;
         });
     }
 

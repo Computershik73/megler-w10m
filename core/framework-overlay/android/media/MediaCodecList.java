@@ -6,7 +6,8 @@
 // megler.h; core/src/drivers/mg_java_media.c asks it in supported()), which a phone may lack one of. With none the list is
 // empty, which Android allows: an app finds no decoder and createDecoderByType throws IOException, as on a phone without
 // one. Before, AIDA64's Codecs page listed three decoders that could not be made. Everything else is the original's,
-// unchanged.
+// unchanged but for AAC's profiles: AAC-LD, AAC-ELD and xHE-AAC as well, which the core decodes with libxaac where the
+// shell's (Windows') decoder does not (core/src/xaac/mg_xaac.h), as Android's AAC decoder lists them.
 package android.media;
 
 import java.util.ArrayList;
@@ -35,7 +36,8 @@ public final class MediaCodecList {
                 l.add(new MediaCodecInfo("c2.megler.hevc.decoder", false, MediaCodecInfo.CodecCapabilities.video(MediaFormat.MIMETYPE_VIDEO_HEVC, hevc)));
             if (megler.MediaCodecNative.supported(MediaFormat.MIMETYPE_AUDIO_AAC))
                 l.add(new MediaCodecInfo("c2.megler.aac.decoder", false, MediaCodecInfo.CodecCapabilities.audio(MediaFormat.MIMETYPE_AUDIO_AAC, 8,
-                    new int[] { MediaCodecInfo.CodecProfileLevel.AACObjectLC, MediaCodecInfo.CodecProfileLevel.AACObjectHE, MediaCodecInfo.CodecProfileLevel.AACObjectHE_PS })));
+                    new int[] { MediaCodecInfo.CodecProfileLevel.AACObjectLC, MediaCodecInfo.CodecProfileLevel.AACObjectHE, MediaCodecInfo.CodecProfileLevel.AACObjectHE_PS,
+                                MediaCodecInfo.CodecProfileLevel.AACObjectLD, MediaCodecInfo.CodecProfileLevel.AACObjectELD, MediaCodecInfo.CodecProfileLevel.AACObjectXHE })));
             if (megler.MediaCodecNative.supported(MediaFormat.MIMETYPE_AUDIO_MPEG))
                 l.add(new MediaCodecInfo("c2.megler.mp3.decoder", false, MediaCodecInfo.CodecCapabilities.audio(MediaFormat.MIMETYPE_AUDIO_MPEG, 2, new int[0])));
             sInfos = l.toArray(new MediaCodecInfo[0]);
