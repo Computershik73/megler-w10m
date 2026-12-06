@@ -3677,6 +3677,13 @@ static void natives_windows(const int tap_at[2])
         snprintf(text, sizeof(text), "I/NativesWindow: child-window %dx%d %dx%d valid=true", lock[2], lock[3], lock[2], lock[3]);
         snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
         CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+        /* A Surface on a control of no parent that is put under the view's afterwards (Facebook's full-screen video): the
+           view's window once the reparent is applied, not before, and none when taken out again. */
+        snprintf(text, sizeof(text), "I/NativesWindow: reparent-window %dx%d before=no window unapplied=no window applied=%dx%d detached=no window", lock[2],
+                 lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: reparent-window %dx%d before=no window unapplied=no window applied=32x16 detached=no window", lock[2],
+                 lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
     }
     /*
      * A SurfaceTexture's window: half the texture's size asked for (ANativeWindow_setBuffersGeometry) and given, RGBX_8888,

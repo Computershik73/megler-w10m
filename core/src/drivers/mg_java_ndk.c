@@ -797,7 +797,25 @@ static mg_nwindow *g_window_from_surface(void *env, mg_jobj *surface)
     v.j = 0;
     if (!mg_dvm_get_field(surface, "meglerTexture", &v)) mg_dvm_clear_pending();
     if (v.l) return window_of(NULL, v.l);
-    mg_note_once("java: ANativeWindow_fromSurface on a Surface of neither a SurfaceView nor a SurfaceTexture: no window of it here, NULL");
+    /* What it is, said once for each kind: a SurfaceControl's under no SurfaceView now (one reparented under a view's later has
+       the view's window from then on: android/view/SurfaceControl.java), an ImageReader's, or another. */
+    v.j = 0;
+    if (!mg_dvm_get_field(surface, "mMeglerControl", &v)) mg_dvm_clear_pending();
+    if (v.l) {
+        mg_note_once("java: ANativeWindow_fromSurface on a Surface of a SurfaceControl that is under no SurfaceView's now: no window of it here, NULL");
+        return NULL;
+    }
+    v.j = 0;
+    if (!mg_dvm_get_field(surface, "meglerImageReader", &v)) mg_dvm_clear_pending();
+    if (v.l) {
+        mg_note_once("java: ANativeWindow_fromSurface on an ImageReader's Surface: no window of it here, NULL");
+        return NULL;
+    }
+    {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 4)
+            mg_warn("java: ANativeWindow_fromSurface on a %s of neither a SurfaceView nor a SurfaceTexture: no window of it here, NULL", mg_dvm_class_name(surface));
+    }
     return NULL;
 }
 
