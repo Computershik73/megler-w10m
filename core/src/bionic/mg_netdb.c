@@ -1611,7 +1611,7 @@ static void g_herror(const char *s)
 enum { DNS_NOERROR = 0, DNS_FORMERR = 1, DNS_SERVFAIL = 2, DNS_NXDOMAIN = 3, DNS_NOTIMP = 4 };
 enum { DNS_TYPE_A = 1, DNS_TYPE_AAAA = 28, DNS_CLASS_IN = 1 };
 
-static mg_lock g_net_lock = MG_LOCK_INIT;
+static mg_lock g_net_lock = MG_LOCK_NAMED("the resolver's lock");
 static u64 g_proc_network, g_proc_dns_network;   /* android_setprocnetwork's and android_setprocdns's, under g_net_lock */
 
 static bool net_handle_ok(u64 handle) { return !handle || (u32)handle == NET_HANDLE_MAGIC; }

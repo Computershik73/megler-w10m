@@ -422,7 +422,7 @@ static void first_connection_began(gsock *s, const mg_sockaddr *a)
  * and an app that stands still waits on one of them: a request sent and no answer, or nothing sent at all. A connection
  * whose counts have not changed is not said again. At most 64 connections are followed at once.
  */
-static mg_lock g_open_lock = MG_LOCK_INIT;
+static mg_lock g_open_lock = MG_LOCK_NAMED("the sockets' lock");
 static gsock *g_open[64];
 
 static void open_round(void)

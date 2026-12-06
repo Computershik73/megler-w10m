@@ -1011,6 +1011,16 @@ struct mg_thread {
     volatile LONG waits;
     void *volatile note;
     /*
+     * What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say);
+     * written by the thread alone.
+     */
+    volatile LONG wait_kind;
+    const char *volatile wait_what;
+    volatile bool wait_said;
+    const void *volatile wait_on, *volatile wait_caller;
+    const mg_thread *volatile wait_holder;
+    const char *wait_say;
+    /*
      * What held it up (mg_thread_held_up): its time in the layer's waits (the outermost, in the performance counter's ticks;
      * written by the thread alone), and the stops other threads made of it (mg_thread_suspend to mg_thread_resume).
      */
@@ -1040,10 +1050,28 @@ static LONGLONG qpc_now(void)
     return now.QuadPart;
 }
 
-/* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
-#define WAIT_BEGIN()                   \
-    mg_thread *const waiter_ = t_current; \
-    if (waiter_ && waiter_->waits++ == 0) waiter_->wait_from = qpc_now()
+/*
+ * The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not
+ * ours. WAIT_BEGIN_ON says what it waits on (mg_thread_wait_of): the kind, the lock's name or what the thread said of the wait,
+ * the address, the wait's caller and a holder; written before the wait counts, the record of the wait before it overwritten.
+ */
+#if defined(_MSC_VER)
+#define WAIT_CALLER() ((const void *)_ReturnAddress())
+#else
+#define WAIT_CALLER() ((const void *)__builtin_return_address(0))
+#endif
+#define WAIT_BEGIN_ON(kind, name, on, holder)                                   \
+    mg_thread *const waiter_ = t_current;                                       \
+    if (waiter_) {                                                              \
+        waiter_->wait_kind = (kind);                                            \
+        waiter_->wait_what = waiter_->wait_say ? waiter_->wait_say : (name);    \
+        waiter_->wait_said = waiter_->wait_say != NULL;                         \
+        waiter_->wait_say = NULL;                                               \
+        waiter_->wait_on = (on);                                                \
+        waiter_->wait_caller = WAIT_CALLER();                                   \
+        waiter_->wait_holder = (holder);                                        \
+        if (waiter_->waits++ == 0) waiter_->wait_from = qpc_now();              \
+    }
 #define WAIT_END()                     \
     if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from
 
@@ -1163,6 +1191,41 @@ void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
 
 const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
 bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+
+bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w)
+{
+    memset(w, 0, sizeof(*w));
+    if (!t || t->waits <= 0) return false;
+    w->kind = (int)t->wait_kind;
+    w->what = t->wait_what;
+    w->said = t->wait_said;
+    w->on = t->wait_on;
+    w->from = t->wait_caller;
+    w->holder = t->wait_holder;
+    return true;
+}
+
+void mg_thread_wait_say(const char *what)
+{
+    if (t_current) t_current->wait_say = what;
+}
+
+bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap)
+{
+    mg_thread *x;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (!t) return false;
+    AcquireSRWLockShared(&g_list_lock);
+    for (x = g_list; x && x != t; x = x->list_next) {}
+    if (x) {
+        mg_strlcpy(out, x->name, cap);
+        found = true;
+    }
+    ReleaseSRWLockShared(&g_list_lock);
+    return found;
+}
 
 bool mg_thread_hold(mg_thread *t) { return t && self_take(t) != NULL; }
 void mg_thread_let_go(mg_thread *t)
@@ -2579,7 +2642,7 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 
 void mg_thread_join(mg_thread *t)
 {
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_JOIN, NULL, t, t);
     WaitForSingleObjectEx(t->h, INFINITE, FALSE);
     WAIT_END();
     CloseHandle(t->h);
@@ -2629,11 +2692,13 @@ void mg_sleep_ns(u64 ns)
 {
     static volatile LONG asked;
     DWORD ms = (DWORD)((ns + 999999ull) / 1000000ull);
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_SLEEP, NULL, NULL, NULL);
     if (!asked && InterlockedExchange(&asked, 1) == 0) finer_timer();
     Sleep(ms);
     WAIT_END();
 }
+
+int mg_cpu_current(void) { return (int)GetCurrentProcessorNumber(); }
 
 int mg_cpu_count(void)
 {
@@ -2649,35 +2714,46 @@ bool mg_cpu_arm_divide(void) { return IsProcessorFeaturePresent(PF_ARM_DIVIDE_IN
 
 void mg_lock_init(mg_lock *l) { InitializeSRWLock((PSRWLOCK)&l->srw); }
 
-/* (A lock another thread holds is a wait, mg_thread_waiting: tried first, as AcquireSRWLockExclusive itself does at once.) */
+/*
+ * (A lock another thread holds is a wait, mg_thread_waiting: tried first, as AcquireSRWLockExclusive itself does at once. Who
+ * takes it is written down, `owner`: the holder a wait for it names.)
+ */
 void mg_lock_acquire(mg_lock *l)
 {
     if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) {
-        WAIT_BEGIN();
+        WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, l->owner);
         AcquireSRWLockExclusive((PSRWLOCK)&l->srw);
         WAIT_END();
     }
+    l->owner = t_current;
 }
 
-bool mg_lock_try(mg_lock *l) { return TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw) != 0; }
+bool mg_lock_try(mg_lock *l)
+{
+    if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) return false;
+    l->owner = t_current;
+    return true;
+}
 void mg_lock_release(mg_lock *l) { ReleaseSRWLockExclusive((PSRWLOCK)&l->srw); }
 void mg_cond_init(mg_cond *c) { InitializeConditionVariable((PCONDITION_VARIABLE)&c->cv); }
 
 void mg_cond_wait(mg_cond *c, mg_lock *l)
 {
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, INFINITE, 0);
     WAIT_END();
+    l->owner = t_current;
 }
 
 bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
 {
     u64 ms = (ns + 999999ull) / 1000000ull;
     BOOL woken;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     if (ms >= 0xFFFFFFFEull) ms = 0xFFFFFFFEull;
     woken = SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, (DWORD)ms, 0);
     WAIT_END();
+    l->owner = t_current;
     return woken != 0;
 }
 
@@ -2694,7 +2770,7 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     u64 ms = (timeout_ns + 999999ull) / 1000000ull;
     BOOL woken;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
     if (ms >= 0xFFFFFFFEull) ms = 0xFFFFFFFEull;
     woken = WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), timeout_ns ? (DWORD)ms : INFINITE);
     WAIT_END();

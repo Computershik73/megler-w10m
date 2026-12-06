@@ -50,7 +50,7 @@ const megler_run_config *mg_run_config(void) { return &g_config; }
 
 /* ------------------------------------------------------ the surface (mg_run.h) */
 
-static mg_lock g_surface_lock = MG_LOCK_INIT;
+static mg_lock g_surface_lock = MG_LOCK_NAMED("the surface's lock");
 static mg_surface g_surface;
 /* The last orientation a game asked for (megler_display_host.orientation), said once for each change; -2: none said yet. */
 static volatile i32 g_requested = -2;

@@ -117,7 +117,7 @@ static void ref_slots_known(void)
 }
 
 /* Objects to finalize: those made (`g_finalizable`, not roots), and those found unreachable, waiting for their finalize() (roots). */
-static mg_lock g_final_lock = MG_LOCK_INIT;
+static mg_lock g_final_lock = MG_LOCK_NAMED("the finalizers' lock");
 static mg_cond g_final_cond = MG_COND_INIT;
 static mg_jobj **g_finalizable, **g_to_finalize;
 static u32 g_nfinalizable, g_cap_finalizable, g_nto_finalize, g_cap_to_finalize;
@@ -1416,7 +1416,7 @@ void mg_dvm_gc_thread_gone(mg_dvm_thread *t) { (void)t; }
 
 /* ---------------------------------------------------------- a collection */
 
-static mg_lock g_gc_lock = MG_LOCK_INIT;
+static mg_lock g_gc_lock = MG_LOCK_NAMED("the collector's lock");
 static MG_THREAD_LOCAL bool t_collecting;
 static bool g_enabled, g_poison;
 /*
@@ -1867,7 +1867,7 @@ bool mg_dvm_gc_census(mg_dvm_gc_result *out)
  * given up, nothing freed.
  */
 static volatile i32 g_alongside_on = -1;     /* -1: not decided yet (the heap's watch, the flag no-concurrent-gc) */
-static mg_lock g_cycle_lock = MG_LOCK_INIT;
+static mg_lock g_cycle_lock = MG_LOCK_NAMED("the collection cycle's lock");
 static mg_cond g_cycle_wake = MG_COND_INIT, g_cycle_done = MG_COND_INIT;
 static volatile bool g_cycle_asked, g_cycle_running;
 static bool g_cycle_thread;
@@ -2810,6 +2810,7 @@ void mg_dvm_gc_alongside_wait(void)
     mg_lock_acquire(&g_cycle_lock);
     while (g_cycle_running || g_cycle_asked) {
         if (!from) from = mg_time_monotonic_ns();
+        mg_thread_wait_say("a collection alongside the app to end (two budgets made since the last)");
         mg_cond_wait(&g_cycle_done, &g_cycle_lock);
     }
     mg_lock_release(&g_cycle_lock);
@@ -2937,12 +2938,18 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out)
     if (!out && !strcmp(reason, "System.gc") && alongside_on() && !addresses_short() && !mg_dvm_lock_mine() && !t_collecting) {
         u64 seen;
         mg_lock_acquire(&g_cycle_lock);
-        while (g_cycle_running || g_cycle_asked) mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+        while (g_cycle_running || g_cycle_asked) {
+            mg_thread_wait_say("System.gc's collection");
+            mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+        }
         seen = g_cycles;
         mg_lock_release(&g_cycle_lock);
         if (cycle_ask()) {
             mg_lock_acquire(&g_cycle_lock);
-            while (g_cycles == seen) mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+            while (g_cycles == seen) {
+                mg_thread_wait_say("System.gc's collection");
+                mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+            }
             mg_lock_release(&g_cycle_lock);
             return true;
         }

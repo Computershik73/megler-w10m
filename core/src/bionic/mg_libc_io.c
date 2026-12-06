@@ -58,7 +58,7 @@ typedef struct mount {
 #define MOUNT_BLOCK 256
 static mount *g_mount_blocks[256];
 static volatile i32 g_nmounts;
-static mg_lock g_mount_lock = MG_LOCK_INIT;        /* held by whoever changes the table */
+static mg_lock g_mount_lock = MG_LOCK_NAMED("the mount table's lock");        /* held by whoever changes the table */
 #define MOUNT_AT(i) (&g_mount_blocks[(i) / MOUNT_BLOCK][(i) % MOUNT_BLOCK])
 enum { MOUNT_LINK = 1, MOUNT_READ_ONLY = 2, MOUNT_OTHER = 4, MOUNT_HOST_FILE = 8 };
 static char g_package[160] = "com.example.app";
@@ -438,7 +438,7 @@ void mg_fs_other_app(const char *package, const char *external_dir)
 static void (*g_others_find)(void *user);
 static void *g_others_user;
 static volatile i32 g_others_wanted;               /* 1: not looked for yet */
-static mg_lock g_others_lock = MG_LOCK_INIT;
+static mg_lock g_others_lock = MG_LOCK_NAMED("the files' others lock");
 
 void mg_fs_other_apps(void (*find)(void *user), void *user)
 {
@@ -489,7 +489,7 @@ static void others_mount(void)
 #define APPS_DIR_LEN 10
 static char *(*g_apk_find)(const char *package, const char *file, void *user);
 static void *g_apk_user;
-static mg_lock g_apk_lock = MG_LOCK_INIT;
+static mg_lock g_apk_lock = MG_LOCK_NAMED("the APK files' lock");
 
 void mg_fs_other_apks(char *(*find)(const char *package, const char *file, void *user), void *user)
 {
@@ -1858,7 +1858,7 @@ static void ino_destroy(struct gobj *o);
 #define MAX_FDS 1024
 static gobj *g_fds[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
-static mg_lock g_io_lock = MG_LOCK_INIT;
+static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
 
@@ -1876,7 +1876,7 @@ static u32 file_ino(const char *host_path);
  * as Android makes one, without. The files of the app's own library folder have one, as Android's package manager gives
  * the libraries it puts there 0755. A directory has its own (0771): it may be searched.
  */
-static mg_lock g_exec_lock = MG_LOCK_INIT;
+static mg_lock g_exec_lock = MG_LOCK_NAMED("exec's lock");
 static char **g_exec;
 static volatile i32 g_nexec;
 static i32 g_exec_cap;
@@ -2636,6 +2636,7 @@ static int io_wait_as(io_waiter *w, u64 ns)
     /* (A thread of a process that ends meanwhile goes back to none of its code: mg_gwait says how.) */
     mg_atomic_xchg(&t->waiting, 1);
     if (!mg_signals_ready(t)) {
+        mg_thread_wait_say("the app's wait for descriptors (poll, epoll, a socket's read)");
         if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
         else mg_cond_wait(w->cond, &g_io_lock);
     }
