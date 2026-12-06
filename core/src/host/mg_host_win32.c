@@ -6726,6 +6726,46 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
     return true;
 }
 
+void *mg_host_reserve_carve(u64 bytes, const char *why)
+{
+    const u64 size = (bytes + 0xFFFF) & ~(u64)0xFFFF;
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    u32 mb = 0, rest_mb = 0, left = 0;
+    int i, pick = -1;
+    u8 *at = NULL, *p = NULL;
+    if (!bytes) return NULL;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= size && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        at = (u8 *)g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        VirtualFree(at, 0, MEM_RELEASE);
+        g_reserves[pick].at = NULL;
+        g_reserves[pick].mb = 0;
+        /* The block at its top, the whole megabytes below it a reserve again; another thread may take the place between. */
+        p = (u8 *)valloc(at + ((size_t)mb << 20) - (size_t)size, (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
+        if (p && rest_mb && valloc(at, (size_t)rest_mb << 20, MEM_RESERVE, PAGE_READWRITE)) {
+            g_reserves[pick].at = at;
+            g_reserves[pick].mb = rest_mb;
+        } else {
+            rest_mb = 0;
+        }
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    if (!at) return NULL;
+    if (p)
+        mg_info("host: %u MB of addresses kept in reserve given to %s (%llu KB), at its top: %u MB of it kept in reserve still, %u MB in all",
+                (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)rest_mb, (unsigned)left);
+    else
+        mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB), its place taken before the block was made there; "
+                "%u MB still kept", (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)left);
+    return p;
+}
+
 u32 mg_host_reserve_held(u32 *count)
 {
     u32 mb = 0, n = 0;
@@ -6944,7 +6984,8 @@ void mg_host_address_map(const char *why, bool always)
     DWORD type = 0;
     bool guarded = false, combined = false;
     mg_addr at, end;
-    char line[1100];
+    /* (Each line with its "addresses:   " within the log's 1024 characters, mg_logv: at 1100 the end of each was cut off.) */
+    char line[1000];
     size_t used;
     if (!always) {
         const LONG64 now = (LONG64)GetTickCount64(), last = g_map_said_at;

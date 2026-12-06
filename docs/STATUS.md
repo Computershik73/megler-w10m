@@ -1216,7 +1216,13 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   an `operator new` found no stretch with both reserves still kept. Now a block of malloc gets a reserve too, the first
   such blocks are said with who asked, the memory lines say who made the app's malloc's blocks and of what sizes, the
   census the heap's reserved part and the threads by name; the flag `malloc-map-from-<KB>` maps big blocks on their own
-  (docs/JAVA.md, "A block of the app's malloc gets one too").
+  (docs/JAVA.md, "A block of the app's malloc gets one too"). Facebook (0.1.0.876, HP Elite x3) ended after two minutes
+  of its feed on a 12 MB picture (`OutOfMemoryError: Bitmap 1520x2048`) with 365 MB free in stretches of 11 MB at most:
+  pictures' pixels had come and gone among the heap's 1 MB segments at the bottom, each reserve had gone whole to one
+  picture, and its 20 MB font was held six times over. Since then (not yet seen on a phone): bitmaps' pixels and the Java
+  heap's large objects of 512 KB or more go at the top of the free addresses, a reserve gives such a block its top and
+  keeps the rest (docs/JAVA.md, "Big blocks"; flag `big-blocks-low`); a bitmap is refused only after a collection and
+  finalization; a font file is viewed, not read into arrays, and one face is made of it (docs/JAVA.md, "Font files").
 - **Apps protected by Google Play's PairIP** (`libpairipcore.so`: DevCheck, Knowunity, Earn to Die Rogue; GitHub issue
   20). As the app starts, PairIP's code (`ExecuteProgram`, plain ARM in DevCheck 6.65's library) sets
   `PR_SET_DUMPABLE` and `PR_SET_PTRACER_ANY` and forks -- `syscall(__NR_clone, 0, 0, 0, 0)`. The child takes

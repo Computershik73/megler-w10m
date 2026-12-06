@@ -965,6 +965,8 @@ bool mg_run_start(const megler_run_config *config)
      * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
      * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
      */
+    /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
+    mg_big_set_high(!mg_flag("big-blocks-low"));
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);

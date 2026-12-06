@@ -1073,6 +1073,14 @@ MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
 MG_HOSTAPI u32 mg_host_reserve_refill(void);
 MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
 MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+/*
+ * A block of `bytes` (rounded up to 64 KB), committed and zeroed, at the top of the smallest reserve that holds it, the whole
+ * megabytes of the reserve below it kept in reserve still: for a big block of the core's (mg_big_alloc), which mg_mem_release
+ * gives back. A reserve given whole to a 12 MB bitmap went, the 36 MB left of it, to the heap's segments of 1 MB at once
+ * (Facebook, 0.1.0.876): both 48 MB reserves were gone after two pictures. NULL where none holds it (or its place was taken
+ * meanwhile: the reserve is then given back whole).
+ */
+MG_HOSTAPI void *mg_host_reserve_carve(u64 bytes, const char *why);
 MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
 /*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared

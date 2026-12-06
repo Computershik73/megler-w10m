@@ -5578,6 +5578,65 @@ static void test_address_reserve(void)
 }
 
 /*
+ * The core's big blocks (mg_base.c, "big blocks"): in a 32-bit process one of 512 KB or more is its own, zeroed, named by its
+ * owner on the address map, counted, and given back by mg_big_free; a smaller one, or any under big-blocks-low, is the heap's
+ * and named by no one. A reserve of addresses gives a block its top and keeps the whole megabytes below it
+ * (mg_host_reserve_carve): an 8 MB reserve and a block of 3 MB and a page leaves 4 MB kept; none for one bigger than what is
+ * kept, which is left as it was; a block of all of it leaves none.
+ */
+static void test_big_blocks(void)
+{
+    static const char whose[] = "the test's big blocks";
+    const bool big = sizeof(void *) == 4;
+    u64 bytes0 = 0, bytes1 = 0;
+    u32 n0 = mg_big_count(&bytes0), count = 9, i;
+    u8 *p = (u8 *)mg_big_alloc((size_t)600 << 10, whose), *q = (u8 *)mg_big_alloc((size_t)100 << 10, whose), *r;
+    bool zero = p != NULL;
+    CHECK(p && q);
+    for (i = 0; p && i < (600u << 10); i += 4096) zero = zero && p[i] == 0 && p[i + 4095] == 0;
+    CHECK(zero);
+    if (p) memset(p, 0xA5, (size_t)600 << 10);
+    if (q) memset(q, 0x5A, (size_t)100 << 10);
+    CHECK_INT(mg_big_count(&bytes1), n0 + (big ? 1 : 0));
+    CHECK_INT(bytes1 - bytes0, big ? (640u << 10) : 0);
+    CHECK(mg_big_whose(p) == (big ? whose : NULL));
+    CHECK(mg_big_whose(q) == NULL);
+    CHECK(mg_big_whose(p + 4096) == NULL);
+    mg_big_free(p);
+    mg_big_free(q);
+    mg_big_free(NULL);
+    CHECK_INT(mg_big_count(&bytes1), n0);
+    CHECK_INT(bytes1, bytes0);
+    mg_big_set_high(0);
+    p = (u8 *)mg_big_alloc((size_t)1 << 20, whose);
+    CHECK(p && mg_big_whose(p) == NULL && mg_big_count(NULL) == n0);
+    mg_big_free(p);
+    mg_big_set_high(1);
+
+    while (mg_host_reserve_free_for(0, "the test's start")) { }
+    mg_host_reserve_want(1, 8);
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    r = (u8 *)mg_host_reserve_carve(((u64)3 << 20) + 4096, "the test's block");
+    CHECK(r != NULL);
+    CHECK_INT(mg_host_reserve_held(&count), 4);
+    CHECK_INT(count, 1);
+    if (r) {
+        CHECK(r[0] == 0 && r[(3u << 20) + 4095] == 0);
+        memset(r, 1, ((size_t)3 << 20) + 4096);
+        mg_mem_release(r, ((size_t)3 << 20) + 65536);
+    }
+    CHECK(mg_host_reserve_carve((u64)5 << 20, "a block bigger than what is kept") == NULL);
+    CHECK_INT(mg_host_reserve_held(&count), 4);
+    r = (u8 *)mg_host_reserve_carve((u64)4 << 20, "a block of all of it");
+    CHECK(r != NULL);
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    CHECK_INT(count, 0);
+    if (r) mg_mem_release(r, (size_t)4 << 20);
+    CHECK(mg_host_reserve_carve(4096, "a block with no reserve") == NULL);
+    mg_host_reserve_want(0, 0);
+}
+
+/*
  * Chromium's end out of memory, in the crash report (mg_core.c, mg_chromium_oom_global): OnNoMemoryInternal as the
  * WebView's library has it -- its bytes, libwebviewchromium.so+0x1f4c348 to +0x1f4c364 of 128.0.6613.88 -- with its
  * literal made to point at a global here. Found from its bkpt and from its udf; not from elsewhere, nor once changed.
@@ -11759,6 +11818,7 @@ static void test_dvm(const char *libdir, const char *scratch, bool guest_code)
     g_checks += checks;
     /* megler.Gfx's native methods make their arrays and strings with the runtime, which is running from here on. */
     checks = 0;
+    mg_gfx_natives_tests_set_scratch(scratch);
     g_failed += mg_gfx_natives_tests_run(g_sink, g_sink_user, &checks);
     g_checks += checks;
     /* And OpenGL ES's natives, likewise, with the stand-in that draws in ANGLE's place (and the guest libraries, for the tests that draw from guest code). */
@@ -12777,6 +12837,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_shm_views();
     test_free_stretches();
     test_address_reserve();
+    test_big_blocks();
     test_input();
     test_looper_wake();
     test_choreographer();

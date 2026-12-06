@@ -110,6 +110,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
 #include "../mg_core.h"
@@ -395,7 +396,8 @@ static u32 filtered(int mode, u32 filter, u32 color)
 
 /* ---------------------------------------------------------------- bitmaps */
 
-static gbitmap *bm_new(i64 w, i64 h)
+/* (`say`: a big one that finds no room says so and the address map; bm_new_collecting says it only after its second try.) */
+static gbitmap *bm_make(i64 w, i64 h, bool say)
 {
     gbitmap *b;
     /* The original's limit: 2^28 pixels, a gigabyte. calloc refuses long before that on a phone. */
@@ -403,14 +405,26 @@ static gbitmap *bm_new(i64 w, i64 h)
     b = (gbitmap *)calloc(1, sizeof(*b));
     if (!b) return NULL;
     /*
-     * Through mg_try_alloc: where no free stretch of addresses holds the pixels, one of the reserves of addresses (mg_host.h)
-     * is given for them and they are tried once more. Facebook ended on 0.1.0.872 with java.lang.OutOfMemoryError: Bitmap
-     * 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free addresses cut into stretches of 7 MB at
-     * most, both 48 MB reserves still kept.
+     * A big block (mg_base.c, "big blocks"): in a 32-bit process pixels of 512 KB or more go at the top of the free addresses,
+     * away from the heap's segments that cut up what such pictures left at the bottom (Facebook, 0.1.0.876); where no free
+     * stretch holds them, one of the reserves of addresses (mg_host.h) gives them its top. Facebook ended on 0.1.0.872 with
+     * java.lang.OutOfMemoryError: Bitmap 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free
+     * addresses cut into stretches of 7 MB at most, both 48 MB reserves still kept.
      */
-    b->px = (u8 *)mg_try_alloc((size_t)h * (size_t)w * 4);
+    b->px = (u8 *)mg_big_alloc((size_t)h * (size_t)w * 4, "bitmaps' pixels");
     if (!b->px) {
         free(b);
+        /*
+         * What cut the addresses up, where a big one found none: the map, with what lies on each side of each free stretch
+         * (mg_host_address_map, at most twice a minute). Facebook's 12 MB found no room on 0.1.0.876 with 365 MB free and
+         * no map said after it.
+         */
+        if (say && (u64)w * (u64)h * 4 >= ((u64)4 << 20)) {
+            char why[96];
+            snprintf(why, sizeof(why), "a bitmap of %dx%d (%llu KB) found no room", (int)w, (int)h, (unsigned long long)((u64)w * (u64)h * 4 >> 10));
+            mg_warn("gfx: %s", why);
+            mg_host_address_map(why, false);
+        }
         return NULL;
     }
     b->magic = BM_MAGIC;
@@ -425,6 +439,36 @@ static gbitmap *bm_new(i64 w, i64 h)
     mg_lock_release(&g_lock);
     /* Pixels a Bitmap object keeps alive: the collector counts them toward its next collection, as Android counts a bitmap's. */
     mg_dvm_gc_native((i64)b->stride * (i64)b->h);
+    return b;
+}
+
+static gbitmap *bm_new(i64 w, i64 h) { return bm_make(w, h, true); }
+
+/*
+ * A bitmap the Java makes (Bitmap.createBitmap, reconfigure): where its pixels find no room even with a reserve of
+ * addresses, the heap is collected and what the collection found to finalize is finalized -- Bitmaps the app let go of
+ * without recycle(), whose finalizers free their pixels -- and it is tried once more before the Java throws
+ * OutOfMemoryError. Android's runtime collects as native memory grows (VMRuntime.registerNativeAllocation, which a
+ * Bitmap's NativeAllocationRegistry calls), so a picture let go of has gone by the time a phone's 4 GB of addresses run
+ * short; here they count toward the next collection too (mg_dvm_gc_native), but a 32-bit process's 2 GB on Windows run
+ * short before. Facebook's 12 MB AVIF picture found no room so (0.1.0.876) and ended the app. Only here, where the call
+ * holds nothing of the Java's: a decode or a copy holds its arrays' elements.
+ */
+static gbitmap *bm_new_collecting(i64 w, i64 h)
+{
+    gbitmap *b = bm_make(w, h, false);
+    u64 bytes = 0;
+    u32 count = 0;
+    if (b || w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return b;
+    mg_java_gfx_stats(&bytes, &count);
+    mg_info("gfx: a bitmap of %dx%d found no room (%u bitmaps hold %u MB): the heap is collected and finalized, and it is tried once more",
+            (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));
+    mg_dvm_gc("a bitmap found no room", NULL);
+    mg_dvm_gc_run_finalization();
+    b = bm_make(w, h, true);
+    mg_java_gfx_stats(&bytes, &count);
+    mg_info("gfx: the bitmap of %dx%d %s after the collection (%u bitmaps hold %u MB)", (int)w, (int)h, b ? "was made" : "found no room either",
+            (unsigned)count, (unsigned)(bytes >> 20));
     return b;
 }
 
@@ -465,7 +509,7 @@ static void bm_destroy(gbitmap *b)
 {
     if (G.bitmap_gone) GFX(G.bitmap_gone(G.user, b->id));
     b->magic = 0;
-    free(b->px);
+    mg_big_free(b->px);
     free(b);
 }
 
@@ -1840,7 +1884,7 @@ static void cv_free(gcanvas *v)
 
 /* ------------------------------------------------------------ Gfx: bitmaps */
 
-N(G_bmNew) { c->ret.j = handle(bm_new(c->args[0].i, c->args[1].i)); }
+N(G_bmNew) { c->ret.j = handle(bm_new_collecting(c->args[0].i, c->args[1].i)); }
 
 N(G_bmFree)
 {
@@ -4763,6 +4807,83 @@ N(G_tfFromData)
     if (host) c->ret.j = handle(tf_new(host, 400, false));
 }
 
+/*
+ * (String path) -> long, 0 where the file is not there or not a font: a face from a font file (Typeface.createFromFile,
+ * Typeface.Builder(File)). The Java read the file into an array (Files.readAllBytes) for tfFromData, and libcore's
+ * channel read it through a direct buffer of its size, which it keeps for the thread's next read: Facebook read its 20 MB
+ * font so on two threads (0.1.0.876), six allocations of 20 MB the process held from then on -- the arrays, the buffers and
+ * the shell's copies -- 120 MB of its 2 GB of addresses. Android's maps the file. Here a view of the file is the shell's to
+ * read (its copy is the face's), unmapped at once; and a file asked for again, the same size and time, is the same face --
+ * faces are never freed, so each call made one more copy.
+ */
+#define FONT_FILES 32
+static struct {
+    char *host;
+    u64 size, id;
+    i64 mtime;
+    gface *face;
+} g_font_files[FONT_FILES];
+static u32 g_nfont_files;
+
+N(G_tfFromFile)
+{
+    const char *path = c->args[0].l ? mg_dvm_string_utf8(c->args[0].l) : NULL;
+    char *host = path && path[0] ? mg_fs_host_path(path) : NULL;
+    mg_file *f = NULL;
+    mg_stat st;
+    void *base = NULL, *view = NULL, *host_face = NULL;
+    u8 *bytes = NULL;
+    size_t mapped = 0;
+    gface *face = NULL;
+    int err = 0;
+    u32 i;
+    if (!host || !HAS(typeface_from_data)) goto done;
+    f = mg_file_open(host, MG_O_READ, &err);
+    memset(&st, 0, sizeof(st));
+    if (!f || !mg_file_stat(f, &st) || st.is_dir || st.size < 12 || st.size > 0x7fffffffu) goto done;
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < g_nfont_files && !face; i++)
+        if (g_font_files[i].size == st.size && g_font_files[i].mtime == st.mtime_ns && g_font_files[i].id == st.id && !strcmp(g_font_files[i].host, host))
+            face = g_font_files[i].face;
+    mg_lock_release(&g_lock);
+    if (face) goto done;
+    view = mg_file_map(f, 0, (size_t)st.size, &base, &mapped);
+    if (!view) {
+        u64 at = 0;
+        bytes = (u8 *)mg_big_alloc((size_t)st.size, "a font file's bytes");
+        while (bytes && at < st.size) {
+            i64 n = mg_file_pread(f, bytes + at, (size_t)(st.size - at), at, &err);
+            if (n <= 0) break;
+            at += (u64)n;
+        }
+        if (bytes && at < st.size) {
+            mg_big_free(bytes);
+            bytes = NULL;
+        }
+    }
+    if (view || bytes) GFX(host_face = G.typeface_from_data(G.user, view ? view : bytes, (size_t)st.size));
+    if (view) mg_section_unmap(base, mapped);
+    if (bytes) mg_big_free(bytes);
+    if (!host_face) goto done;
+    face = tf_new(host_face, 400, false);
+    mg_lock_acquire(&g_lock);
+    if (g_nfont_files < FONT_FILES) {
+        g_font_files[g_nfont_files].host = host;
+        g_font_files[g_nfont_files].size = st.size;
+        g_font_files[g_nfont_files].id = st.id;
+        g_font_files[g_nfont_files].mtime = st.mtime_ns;
+        g_font_files[g_nfont_files].face = face;
+        g_nfont_files++;
+        host = NULL;
+    }
+    mg_lock_release(&g_lock);
+    mg_info("gfx: the font file %s is a face now (%llu KB, %s)", path, (unsigned long long)(st.size >> 10), view ? "read through a view of it" : "read whole");
+done:
+    if (f) mg_file_close(f);
+    free(host);
+    if (face) c->ret.j = handle(face);
+}
+
 N(G_tfWeight)
 {
     gface *f = tf_of(c->args[0].j);
@@ -5298,6 +5419,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "tfDefault", "()J", G_tfDefault },
     { "megler/Gfx", "tfDerive", "(JII)J", G_tfDerive },
     { "megler/Gfx", "tfFromData", "([B)J", G_tfFromData },
+    { "megler/Gfx", "tfFromFile", "(Ljava/lang/String;)J", G_tfFromFile },
     { "megler/Gfx", "tfWeight", "(J)I", G_tfWeight },
     { "megler/Gfx", "shLinear", "(FFFF[I[FI)J", G_shLinear },
     { "megler/Gfx", "shRadial", "(FFF[I[FI)J", G_shRadial },

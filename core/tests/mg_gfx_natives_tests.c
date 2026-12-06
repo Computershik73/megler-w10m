@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_java_gfx.h"
 #include "../src/dvm/mg_dvm.h"
 #include "../src/host/mg_host.h"
@@ -1338,6 +1339,50 @@ static void test_text(void)
     call("cvDrawText", 9, J(cv), L(s), I(0), I(1), F(0), F(30), L(p), J(again), J(0));
     call("cvFree", 1, J(cv));
     call("bmFree", 1, J(bm));
+    CHECK(thrown()[0] == 0);
+}
+
+/* -------------------------------------------------------------- font files */
+
+static const char *t_scratch;
+
+void mg_gfx_natives_tests_set_scratch(const char *dir) { t_scratch = dir; }
+
+/*
+ * A face from a font file by its guest path (Typeface.createFromFile): the shell reads it through a view, and the same file
+ * asked for again is the same face (Facebook's 20 MB font, read into arrays and copied by the shell each time, held 120 MB
+ * of its addresses); a file changed is read again; a file that is no font, or none, is 0.
+ */
+static void test_font_files(void)
+{
+    static const u8 font[16] = { 'O', 'T', 'T', 'O', 0, 1 }, longer[24] = { 0, 1, 0, 0, 0, 2 };
+    char *host, *guest = mg_strdup("/megler-gfx-tests/face.otf");
+    i64 a, b, c2;
+    say("  font files: a face through a view of the file, the same face for the same file, another for a changed one");
+    if (!t_scratch) {
+        say("    (no scratch folder: not tested)");
+        free(guest);
+        return;
+    }
+    mg_fs_mount("/megler-gfx-tests", t_scratch);
+    host = mg_sprintf("%s/face.otf", t_scratch);
+    CHECK(mg_file_write_all(host, font, sizeof(font)));
+    a = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    b = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    CHECK(a != 0);
+    CHECK(b == a);
+    CHECK_INT(call("tfWeight", 1, J(a)).i, 400);
+    CHECK(mg_file_write_all(host, longer, sizeof(longer)));
+    c2 = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    CHECK(c2 != 0 && c2 != a);
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == c2);
+    CHECK(mg_file_write_all(host, "this is not a font", 18));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == 0);
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string("/megler-gfx-tests/none.ttf"))).j == 0);
+    CHECK(call("tfFromFile", 1, L(NULL)).j == 0);
+    mg_path_remove(host, NULL);
+    free(host);
+    free(guest);
     CHECK(thrown()[0] == 0);
 }
 
@@ -2676,7 +2721,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 76);
+    CHECK_INT(n, 77);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
@@ -2686,6 +2731,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_drawing();
     test_paint();
     test_text();
+    test_font_files();
     test_shaders();
     test_paths();
     test_lists();

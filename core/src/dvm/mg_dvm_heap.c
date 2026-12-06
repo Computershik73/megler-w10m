@@ -405,9 +405,23 @@ static void *small_alloc(size_t size, bool fixed)
     return cell;
 }
 
+/*
+ * A large object of 512 KB or more is a big block (mg_base.c, "big blocks"): in a 32-bit process at the top of the free
+ * addresses, as a bitmap's pixels are, away from the heap's segments and the arenas at the bottom. The encoded pictures
+ * Facebook's feed copies into arrays (BitmapFactory.decodeStream) came and went there by the hundred, and each such block
+ * given back was the lowest free stretch for the next segment of 1 MB (0.1.0.876).
+ */
+#define LARGE_BIG ((size_t)512 << 10)
+
+static void large_free(u8 *p, size_t size)
+{
+    if (size >= LARGE_BIG) mg_big_free(p);
+    else free(p);
+}
+
 static void *large_alloc(size_t size)
 {
-    u8 *p = (u8 *)calloc(1, size);
+    u8 *p = size >= LARGE_BIG ? (u8 *)mg_big_alloc(size, "the Java heap's large objects") : (u8 *)calloc(1, size);
     u32 lo, hi;
     if (!p) return NULL;
     mg_lock_acquire(&g_heap_lock);
@@ -418,7 +432,7 @@ static void *large_alloc(size_t size)
         if (!grown) {
             mg_lock_release(&g_large_lock);
             mg_lock_release(&g_heap_lock);
-            free(p);
+            large_free(p, size);
             return NULL;
         }
         g_large = grown;
@@ -871,7 +885,7 @@ u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u
         (*freed_objects)++;
         *freed_bytes += l->size;
         if (poison) memset(l->start, 0xDB, l->size);
-        else free(l->start);
+        else large_free(l->start, l->size);
     }
     g_nlarge = kept;
     g_marks_clear = true;
