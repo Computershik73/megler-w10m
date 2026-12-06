@@ -1420,12 +1420,24 @@ static mg_dvm_class *wait_class(mg_jobj *o)
     return o->kind == MG_J_CLASS && o->native ? (mg_dvm_class *)o->native : mg_dvm_class_of(o);
 }
 
-/* The Java method that waits: the first frame from the top that is not Object.wait's. */
+/*
+ * The Java method that waits: the first frame from the top that is not the wait's own machinery -- Object.wait, Thread's
+ * parking, Unsafe's, java.util.concurrent's (a latch, a future, a lock, a queue) -- so that a FutureTask.get on the main
+ * thread is said as its caller's, not as Thread.parkFor$'s.
+ */
+static bool wait_machinery(const mg_dvm_method *m)
+{
+    const char *c = m->cls->name;
+    if (!strcmp(c, "java/lang/Object")) return !strcmp(m->name, "wait");
+    if (!strcmp(c, "java/lang/Thread")) return !strncmp(m->name, "park", 4) || !strcmp(m->name, "sleep");
+    return !strcmp(c, "sun/misc/Unsafe") || !strncmp(c, "java/util/concurrent/", 21);
+}
+
 static mg_dvm_method *wait_caller(const mg_dvm_thread *t)
 {
     const mg_dvm_frame *f;
     for (f = t->top; f; f = f->prev)
-        if (f->m && (strcmp(f->m->name, "wait") || strcmp(f->m->cls->name, "java/lang/Object"))) return f->m;
+        if (f->m && !wait_machinery(f->m)) return f->m;
     return NULL;
 }
 

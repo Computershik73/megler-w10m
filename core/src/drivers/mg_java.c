@@ -2872,15 +2872,20 @@ static void hot_waits_say(u32 samples)
             const bool looper = caller && !strcmp(caller->name, "next") && !strcmp(caller->cls->name, "android/os/MessageQueue");
             name[0] = 0;
             if (g_waits[at_best].by) mg_dvm_thread_name_of(g_waits[at_best].by, name, sizeof(name));
-            at = waits_put(line, sizeof(line), at, "%s %u%% %s a %s from %s%s%s", said ? "," : "", (unsigned)(best * 100 / samples),
-                                   g_waits[at_best].enter ? "to enter the monitor of" : "in wait() of", cls ? cls->name : "?",
-                                   caller ? caller->cls->name : "?", caller ? "." : "", caller ? caller->name : "");
+            at = waits_put(line, sizeof(line), at, "%s %u%% waiting %s a %s%s from %s%s%s", said ? "," : "", (unsigned)(best * 100 / samples),
+                                   g_waits[at_best].enter ? "to enter the monitor of" : "on", cls ? cls->name : "?",
+                                   g_waits[at_best].enter ? "" : " in wait()", caller ? caller->cls->name : "?", caller ? "." : "",
+                                   caller ? caller->name : "");
             if (looper) at = waits_put(line, sizeof(line), at, " (its looper's wait for a message)");
             if (g_waits[at_best].enter)
                 at = waits_put(line, sizeof(line), at, " (held by thread %u \"%s\" as the last wait began)", (unsigned)g_waits[at_best].by, name);
-            else if (g_waits[at_best].notified || g_waits[at_best].timed)
-                at = waits_put(line, sizeof(line), at, " (of the waits seen to end, %u by a notify, the last of thread %u \"%s\", %u by their time)",
-                                       (unsigned)g_waits[at_best].notified, (unsigned)g_waits[at_best].by, name, (unsigned)g_waits[at_best].timed);
+            else if (g_waits[at_best].notified || g_waits[at_best].timed) {
+                if (g_waits[at_best].notified)
+                    at = waits_put(line, sizeof(line), at, " (of the waits seen to end, %u by a notify, the last of thread %u \"%s\", %u by their time)",
+                                   (unsigned)g_waits[at_best].notified, (unsigned)g_waits[at_best].by, name, (unsigned)g_waits[at_best].timed);
+                else
+                    at = waits_put(line, sizeof(line), at, " (of the waits seen to end, none by a notify, %u by their time)", (unsigned)g_waits[at_best].timed);
+            }
             said++;
         }
         g_waits[at_best].n = 0;
