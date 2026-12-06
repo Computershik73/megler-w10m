@@ -1351,13 +1351,14 @@ void mg_gfx_natives_tests_set_scratch(const char *dir) { t_scratch = dir; }
 /*
  * A face from a font file by its guest path (Typeface.createFromFile): the shell reads it through a view, and the same file
  * asked for again is the same face (Facebook's 20 MB font, read into arrays and copied by the shell each time, held 120 MB
- * of its addresses); a file changed is read again; a file that is no font, or none, is 0.
+ * of its addresses); a file changed is read again, but the same bytes written again with another time are the face they
+ * were (Facebook's, a face twice on 0.1.0.877); a file that is no font, or none, is 0.
  */
 static void test_font_files(void)
 {
-    static const u8 font[16] = { 'O', 'T', 'T', 'O', 0, 1 }, longer[24] = { 0, 1, 0, 0, 0, 2 };
+    static const u8 font[16] = { 'O', 'T', 'T', 'O', 0, 1 }, longer[24] = { 0, 1, 0, 0, 0, 2 }, other[16] = { 'O', 'T', 'T', 'O', 0, 2 };
     char *host, *guest = mg_strdup("/megler-gfx-tests/face.otf");
-    i64 a, b, c2;
+    i64 a, b, c2, d;
     say("  font files: a face through a view of the file, the same face for the same file, another for a changed one");
     if (!t_scratch) {
         say("    (no scratch folder: not tested)");
@@ -1376,6 +1377,20 @@ static void test_font_files(void)
     c2 = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
     CHECK(c2 != 0 && c2 != a);
     CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == c2);
+    /* The first bytes again, written anew with another time (Facebook's asset store, 0.1.0.877): the face they were. */
+    CHECK(mg_file_write_all(host, font, sizeof(font)));
+    CHECK(mg_path_set_times(host, 1000000000ll, 1000000000ll, NULL));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == a);
+    CHECK(mg_path_set_times(host, 2000000000ll, 2000000000ll, NULL));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == a);
+    /* Other bytes of that size are another face; and the first bytes once more, the first face. */
+    CHECK(mg_file_write_all(host, other, sizeof(other)));
+    CHECK(mg_path_set_times(host, 3000000000ll, 3000000000ll, NULL));
+    d = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    CHECK(d != 0 && d != a && d != c2);
+    CHECK(mg_file_write_all(host, font, sizeof(font)));
+    CHECK(mg_path_set_times(host, 4000000000ll, 4000000000ll, NULL));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == a);
     CHECK(mg_file_write_all(host, "this is not a font", 18));
     CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == 0);
     CHECK(call("tfFromFile", 1, L(mg_dvm_new_string("/megler-gfx-tests/none.ttf"))).j == 0);

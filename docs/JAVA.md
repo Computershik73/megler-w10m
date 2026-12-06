@@ -7640,11 +7640,19 @@ addresses for one font. Android's maps the file. Now the core opens the file by 
 guest path and gives the shell a view of it (unmapped once the shell has its copy;
 read whole into a big block where the file cannot be viewed), and a file asked for
 again with the same size, time and identity is the same face ("gfx: the font file
-... is a face now (20288 KB, read through a view of it)"). A file the core cannot
+... is a face now (20288 KB, read through a view of it)"). The same bytes under the
+same name are the same face whatever the file's time says: Facebook's font was a
+face twice on 0.1.0.877, five seconds apart -- two allocations of 20288 KB of the
+shell's that the census named no one's ("2 of 20288 KB (others)"), its asset store
+having written the file again or touched it. Each face keeps a sum of its file's
+bytes (`font_sum`, FNV-1a), a file of a name and size known whose time or identity
+differ is summed through its view, and the same sum is the same face, which takes
+the file's new time ("gfx: the font file ... is the face it was"); one face is made
+at a time (`g_font_making`), so that two threads asking at once make one. A file the core cannot
 reach by its path is read by the Java through a stream, and `Font.Builder(File)`
 likewise: no direct buffer kept. The gfx natives' tests make faces of a file, the
-same face again, another for the file changed, none for no font
-(`test_font_files`).
+same face again, another for the file changed, the first face for its bytes
+written again with other times, none for no font (`test_font_files`).
 
 A heap never gives the addresses of its segments back: what is freed in them is
 decommitted and stays reserved, the heap's to use again for blocks it keeps there,
