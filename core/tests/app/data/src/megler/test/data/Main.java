@@ -6080,6 +6080,42 @@ public class Main extends Activity {
             return count == 3 && "c2.megler.avc.decoder c2.megler.aac.decoder c2.megler.mp3.decoder ".equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
+        /*
+         * The H.264 decoder's VideoCapabilities are the device's: the stand-in's says 720p at 30, a weak phone's. Sizes up to
+         * 1280 x 720 either way up, not 1080p; 30 frames a second at 720p and no more anywhere (720p is its block rate's
+         * measure); level 3.1 for every profile, whose bit rate is the range's; the performance points 720p and 480p at 30. And
+         * a decoder made from a profile and level has that level's limits: 4.2 is 1080p at 60.
+         */
+        step("codec-limits", () -> {
+            android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            android.media.MediaCodecInfo.CodecCapabilities caps = null;
+            for (android.media.MediaCodecInfo i : list.getCodecInfos()) if ("c2.megler.avc.decoder".equals(i.getName())) caps = i.getCapabilitiesForType("video/avc");
+            android.media.MediaCodecInfo.VideoCapabilities v = caps.getVideoCapabilities();
+            StringBuilder levels = new StringBuilder();
+            boolean all31 = caps.profileLevels.length == 5;
+            for (android.media.MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                levels.append(pl.profile).append('/').append(pl.level).append(' ');
+                if (pl.level != android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel31) all31 = false;
+            }
+            String big = list.findDecoderForFormat(android.media.MediaFormat.createVideoFormat("video/avc", 1920, 1080));
+            String portrait = list.findDecoderForFormat(android.media.MediaFormat.createVideoFormat("video/avc", 720, 1280));
+            boolean sizes = v.getSupportedWidths().getUpper() == 1280 && v.getSupportedHeights().getUpper() == 1280
+                    && v.isSizeSupported(1280, 720) && v.isSizeSupported(720, 1280) && !v.isSizeSupported(1920, 1080) && !v.isSizeSupported(1280, 1280)
+                    && v.getSupportedWidthsFor(720).getUpper() == 1280 && v.getSupportedWidthsFor(1000).getUpper() == 720;
+            boolean rates = v.areSizeAndRateSupported(1280, 720, 30) && !v.areSizeAndRateSupported(1280, 720, 31) && v.areSizeAndRateSupported(640, 360, 30)
+                    && !v.areSizeAndRateSupported(640, 360, 60) && v.getSupportedFrameRates().getUpper() == 30
+                    && Math.abs(v.getSupportedFrameRatesFor(1280, 720).getUpper() - 30.0) < 0.01 && v.getBitrateRange().getUpper() == 17500000;
+            java.util.List<android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint> points = v.getSupportedPerformancePoints();
+            boolean pointsRight = points.size() == 2 && points.get(0).equals(new android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(1280, 720, 30))
+                    && points.get(1).equals(new android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(720, 480, 30));
+            android.media.MediaCodecInfo.VideoCapabilities made = android.media.MediaCodecInfo.CodecCapabilities.createFromProfileLevel("video/avc",
+                    android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel42).getVideoCapabilities();
+            boolean fromLevel = made.areSizeAndRateSupported(1920, 1080, 60) && !made.isSizeSupported(2560, 1440);
+            detail = "widths=" + v.getSupportedWidths() + " rates=" + v.getSupportedFrameRates() + " levels=" + levels
+                    + "1080p=" + big + " portrait=" + portrait + " points=" + points + " bitrate=" + v.getBitrateRange() + " sizes=" + sizes + " rates=" + rates
+                    + " from-level=" + fromLevel;
+            return sizes && rates && all31 && big == null && "c2.megler.avc.decoder".equals(portrait) && pointsRight && fromLevel;
+        });
     }
 
     /**

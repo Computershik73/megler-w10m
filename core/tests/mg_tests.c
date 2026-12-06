@@ -7219,6 +7219,23 @@ static void test_codecs(void)
     mg_java_media_set_host(mg_codec_standin());
     CHECK(mg_mcodec_supported("video/avc") && mg_mcodec_supported("VIDEO/AVC") && mg_mcodec_supported("audio/mp4a-latm") && mg_mcodec_supported("audio/mpeg"));
     CHECK(!mg_mcodec_supported("video/hevc") && !mg_mcodec_supported("video/x-vnd.on2.vp8") && !mg_mcodec_supported(NULL));
+    {
+        /* The device's limits as the shell says them, the longer side first however it said them; 1920 x 1088 at 30 where it cannot say. */
+        megler_codec_limits l;
+        static megler_codec_host mute;
+        mg_mcodec_limits("video/avc", &l);
+        CHECK(l.max_width == 1280 && l.max_height == 720 && l.max_rate == 30 && l.hardware);
+        mg_mcodec_limits("video/hevc", &l);
+        CHECK(l.max_width == 1920 && l.max_height == 1088 && l.max_rate == 30 && !l.hardware);
+        mg_mcodec_limits("audio/mpeg", &l);
+        CHECK(l.max_width == 1920 && l.max_height == 1088);
+        mute = *mg_codec_standin();
+        mute.limits = NULL;
+        mg_java_media_set_host(&mute);
+        mg_mcodec_limits("video/avc", &l);
+        CHECK(l.max_width == 1920 && l.max_height == 1088 && l.max_rate == 30);
+        mg_java_media_set_host(mg_codec_standin());
+    }
     test_codec_pictures();
     test_codec_sound();
     test_codec_colours();

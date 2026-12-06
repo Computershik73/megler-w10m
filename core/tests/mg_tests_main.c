@@ -933,6 +933,7 @@ MG_HOSTAPI const megler_codec_host *mg_codec_windows_host(void);
 MG_HOSTAPI void mg_codec_windows_summary(char *out, size_t size);
 MG_HOSTAPI void mg_codec_windows_ten_bits(int prefer);
 MG_HOSTAPI int mg_codec_windows_call_limit(void);
+MG_HOSTAPI int mg_codec_windows_limits_check(char *out, size_t size, int *checks);
 MG_HOSTAPI const megler_media_host *mg_media_windows_host(void);
 
 /*
@@ -1022,6 +1023,12 @@ static int codec_windows_mode(int argc, char **argv)
     } else {
         failed++;
         printf("  FAIL: a call that does not return in time was not given up on as it should be\n");
+    }
+    {
+        /* How large and how fast pictures may be: for classes of phone this PC is not, and this PC's own (CodecHost::decideLimits). */
+        static char said[4096];
+        failed += mg_codec_windows_limits_check(said, sizeof(said), &checks);
+        printf("%s", said);
     }
     printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

@@ -11092,8 +11092,24 @@ What the core does between an app's buffers and that call:
   of 2 x 2 pixels at a time.
 
 `MediaCodecList` (the overlay's) lists a decoder for each kind the shell
-says it has, and AAC wherever the shell has decoders at all; the AAC
-decoder lists AAC LC, HE-AAC v1 and v2, AAC-LD, AAC-ELD and xHE-AAC, so
+says it has, and AAC wherever the shell has decoders at all (see below). A picture decoder's `VideoCapabilities` are the device's, as a
+phone's `media_codecs.xml` says them: the shell's `limits`
+(`megler_codec_host`; `CodecHost` asks the graphics processor's DXVA decoder
+for H.264's VLD or HEVC's Main profile and the largest picture it takes, as
+Chromium asks it, never past what the processor's class decodes: an Adreno
+304's 1080p at 30, an Adreno 405's or 505's 1080p at 60, an Adreno 330's,
+4xx's from 418 and 5xx's from 508 4K at 30; without a DXVA decoder what the
+class decodes in software, 720p at 30 on an Adreno 304; 1920 x 1088 at 30
+where nothing can be said). From that picture and rate: sizes either way
+up to it (Android's can-swap-width-height), blocks of 16 x 16 as many as it
+has and as many a second as its rate gives (a smaller picture faster, up to
+240), the performance points, and each profile at the highest level whose
+usual stream fits (H.264 4.1 is 1080p at 30, 5.1 4K at 30; HEVC 4 and 5
+the same), with that level's bit rate. `createFromProfileLevel` gives a
+level's own limits. The log says each kind's limits once ("codec: H.264
+pictures up to ...").
+
+The AAC decoder lists AAC LC, HE-AAC v1 and v2, AAC-LD, AAC-ELD and xHE-AAC, so
 `isFormatSupported` and `findDecoderForFormat` find it for a format with
 profile 42, as Android's AAC decoder lists them. Its audio decoders say
 they are software only and not the vendor's (`isSoftwareOnly`), as

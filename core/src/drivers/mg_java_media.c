@@ -662,6 +662,31 @@ bool mg_mcodec_supported(const char *mime)
     return kind && g_host.open && (kind == MEGLER_CODEC_AAC || (g_host.supports && g_host.push && g_host.supports(g_host.user, kind)));
 }
 
+void mg_mcodec_limits(const char *mime, megler_codec_limits *out)
+{
+    int kind = kind_of(mime);
+    megler_codec_limits l;
+    memset(&l, 0, sizeof(l));
+    if ((kind == MEGLER_CODEC_H264 || kind == MEGLER_CODEC_H265) && g_host.limits && g_host.limits(g_host.user, kind, &l) && l.max_width >= 16 &&
+        l.max_height >= 16 && l.max_rate >= 1) {
+        if (l.max_width < l.max_height) {
+            int t = l.max_width;
+            l.max_width = l.max_height;
+            l.max_height = t;
+        }
+        if (l.max_width > 16384) l.max_width = 16384;
+        if (l.max_height > 16384) l.max_height = 16384;
+        if (l.max_rate > 960) l.max_rate = 960;
+    } else {
+        /* The shell cannot say: what every phone Megler runs on decodes (a Lumia 650's Snapdragon 212 included). */
+        l.max_width = 1920;
+        l.max_height = 1088;
+        l.max_rate = 30;
+        l.hardware = false;
+    }
+    *out = l;
+}
+
 mg_mcodec *mg_mcodec_create(const char *mime)
 {
     int kind = kind_of(mime);
@@ -960,6 +985,21 @@ bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 
 
 N(Media_supported) { c->ret.j = mg_mcodec_supported(mg_dvm_string_utf8(c->args[0].l)) ? 1 : 0; }
 
+/* limits(String mime, int[] out): out = { longer side, shorter side, frames a second at that size, 1 on the graphics processor } */
+N(Media_limits)
+{
+    mg_jobj *a = c->args[1].l;
+    megler_codec_limits l;
+    mg_mcodec_limits(mg_dvm_string_utf8(c->args[0].l), &l);
+    if (a && a->u.arr.len >= 4) {
+        i32 *o = (i32 *)a->u.arr.data;
+        o[0] = l.max_width;
+        o[1] = l.max_height;
+        o[2] = l.max_rate;
+        o[3] = l.hardware ? 1 : 0;
+    }
+}
+
 N(Media_create) { c->ret.j = (i64)(mg_addr)mg_mcodec_create(mg_dvm_string_utf8(c->args[0].l)); }
 
 static const u8 *array_bytes(mg_jobj *a, size_t *n)
@@ -1051,6 +1091,7 @@ N(Media_size) { c->ret.i = mg_mcodec_size(CODEC); }
 
 static const mg_jhle k_media[] = {
     { "megler/MediaCodecNative", "supported", NULL, Media_supported },
+    { "megler/MediaCodecNative", "limits", NULL, Media_limits },
     { "megler/MediaCodecNative", "create", NULL, Media_create },
     { "megler/MediaCodecNative", "configure", NULL, Media_configure },
     { "megler/MediaCodecNative", "setDrc", NULL, Media_setDrc },

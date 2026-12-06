@@ -94,6 +94,9 @@ void mg_java_media_set_host(const megler_codec_host *host);
 typedef struct mg_mcodec mg_mcodec;
 typedef struct mg_mframe mg_mframe;
 bool mg_mcodec_supported(const char *mime);
+/* How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), the longer side first; 1920 x
+   1088 at 30 where the shell cannot say. */
+void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
 /* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
