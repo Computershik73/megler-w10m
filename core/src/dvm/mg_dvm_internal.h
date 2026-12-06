@@ -791,6 +791,8 @@ const u8 *mg_dvm_code_end(const mg_dvm_method *m);
 static inline bool mg_dvm_dex_in_hole(const mg_dvm_dex *d, u32 off) { return off >= d->hole_lo && off < d->hole_hi; }
 
 mg_dvm_thread *mg_dvm_self(void);
+/* The host thread of a java.lang.Thread that runs (its nativePeer), else NULL: one not started yet or ended has none. */
+mg_thread *mg_dvm_host_of_peer(mg_jobj *peer);
 /* The calling thread's record where it has one already, else NULL: nothing is made. */
 mg_dvm_thread *mg_dvm_self_existing(void);
 /*

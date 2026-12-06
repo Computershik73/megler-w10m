@@ -296,6 +296,40 @@ void mg_gthread_set_nice(mg_gthread *t, int nice)
     else if (host) mg_thread_set_priority(host, priority_of_nice(nice));
 }
 
+/*
+ * Another thread's nice value, the thread known by its host thread (a Java thread's, mg_dvm_host_of_peer): what Android's
+ * Process.setThreadPriority(tid, priority) and getThreadPriority(tid) do for any thread of the app's. Under the threads' lock,
+ * which keeps the record while it is set; a host thread that is no guest thread's is left as it is (false, or `none`).
+ */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice)
+{
+    int i;
+    bool found = false;
+    if (!h) return false;
+    thread_lock("mg_gthread_set_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++) {
+        if (!g_tid_thread[i] || g_tid_thread[i]->sig_thread != h) continue;
+        mg_gthread_set_nice(g_tid_thread[i], nice);
+        found = true;
+    }
+    thread_unlock();
+    return found;
+}
+
+int mg_gthread_nice_of_host(mg_thread *h, int none)
+{
+    int i, nice = none;
+    if (!h) return none;
+    thread_lock("mg_gthread_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            nice = g_tid_thread[i]->nice;
+            break;
+        }
+    thread_unlock();
+    return nice;
+}
+
 void mg_gthread_feeds_audio(void)
 {
     /* (As Android's own players run their feeding thread: ExoPlayer's at THREAD_PRIORITY_AUDIO.) */
@@ -1062,22 +1096,37 @@ static MG_HOSTCB void prof_observer(void *unused)
  * a service's code (a library of another scope than the app's: Google Play services' DroidGuard, which took a fifth of a
  * core while Asphalt 9 loaded) is let run at the lowest priority instead. A thread no longer busy goes back to any core at
  * below normal. Only on Windows, where a running thread's pc is had by stopping it a moment (mg_thread_suspend).
+ *
+ * What the app asked for its threads (their nice values, mg_gthread_set_nice) stands: a thread is put at normal only when
+ * it asked for no more, and goes back to what it asked; one it put in the background (nice 10 and up) is not put on the fast
+ * cores above the others. The observer set its two threads to normal and the rest back to below normal whatever they had
+ * asked: Facebook's UI thread, at nice -10 (above normal), came back below normal each time it was no longer among the two
+ * busiest, and a busy thread the app had put in the background could be put above it (the HP Elite x3, 873). And every
+ * thread id is looked at: Facebook's threads come and go, their ids passed 128 within a minute, and none past it was.
  */
-#define PLACE_MAX 128
+#define PLACE_MAX ((int)MG_COUNT(g_tid_thread))
 static struct {
     mg_thread *h;
     u64 cpu;
     int state;                         /* 0 as made, 1 on the fast cores, 2 a service's, let run lowest */
 } g_place[PLACE_MAX];
 
+/* The host priority thread i asked for by its nice value (priority_of_nice), under g_thread_lock. */
+static int place_asked(int i)
+{
+    const mg_gthread *g = g_tid_thread[i];
+    return priority_of_nice(g ? (int)g->nice : 0);
+}
+
 static MG_HOSTCB void place_observer(void *unused)
 {
+    static u64 used[MG_COUNT(g_tid_thread)];
     int said = 0;
     (void)unused;
     for (;;) {
-        u64 used[PLACE_MAX] = { 0 };
         int i, first = -1, second = -1, fast = 0, slow = 0;
         mg_sleep_ns(2000000000ull);
+        memset(used, 0, sizeof(used));
         if (mg_run_over()) return;
         thread_lock("place_observer");
         for (i = 1; i < (int)MG_COUNT(g_tid_thread) && i < PLACE_MAX; i++) {
@@ -1102,10 +1151,11 @@ static MG_HOSTCB void place_observer(void *unused)
         for (i = 1; i < PLACE_MAX; i++) {
             mg_thread_regs regs;
             const mg_lib *lib;
-            if (!g_place[i].h || used[i] < 400000000ull) {
+            /* (Busy in the background the app put it in: left where it asked to be.) */
+            if (!g_place[i].h || used[i] < 400000000ull || (g_tid_thread[i] && g_tid_thread[i]->nice >= 10)) {
                 if (g_place[i].h && g_place[i].state) {
                     mg_thread_prefer_fast_cores(g_place[i].h, false);
-                    mg_thread_set_priority(g_place[i].h, -1);
+                    mg_thread_set_priority(g_place[i].h, place_asked(i));
                     g_place[i].state = 0;
                 }
                 continue;
@@ -1140,14 +1190,19 @@ static MG_HOSTCB void place_observer(void *unused)
             if (!g_place[i].h || g_place[i].state == 2) continue;
             if (want && g_place[i].state != 1) {
                 bool on = mg_thread_prefer_fast_cores(g_place[i].h, true);
-                mg_thread_set_priority(g_place[i].h, 0);
+                const int level = place_asked(i) > 0 ? place_asked(i) : 0;
+                mg_thread_set_priority(g_place[i].h, level);
                 g_place[i].state = 1;
-                if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at normal priority", i,
+                if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at %s priority", i,
                                          g_tid_thread[i] ? g_tid_thread[i]->name : "", (double)used[i] / 2e7,
-                                         on ? "on the fastest cores" : "the cores cannot be chosen here");
-            } else if (!want && g_place[i].state == 1) {
+                                         on ? "on the fastest cores" : "the cores cannot be chosen here",
+                                         level > 0 ? "its own (above normal)" : "normal");
+            } else if (want) {
+                /* (Still placed: at normal at least, whatever the app has set it to since; one of its own above that stays.) */
+                if (place_asked(i) < 0) mg_thread_set_priority(g_place[i].h, 0);
+            } else if (g_place[i].state == 1) {
                 mg_thread_prefer_fast_cores(g_place[i].h, false);
-                mg_thread_set_priority(g_place[i].h, -1);
+                mg_thread_set_priority(g_place[i].h, place_asked(i));
                 g_place[i].state = 0;
             }
             if (g_place[i].state == 1) fast++;

@@ -259,6 +259,9 @@ void mg_gthreads_arm_breakpoints(void);
  * and Process.setThreadPriority set. `t` the caller's own or another's (one whose host thread is gone is only noted).
  */
 void mg_gthread_set_nice(mg_gthread *t, int nice);
+/* The same for the guest thread whose host thread is `h` (false where it is none's); its nice value, or `none`. */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
+int mg_gthread_nice_of_host(mg_thread *h, int none);
 /* The thread of the caller feeds an audio track: it has an audio thread's priority from now on, unless it asked for more. */
 void mg_gthread_feeds_audio(void);
 /*
