@@ -1223,6 +1223,11 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   heap's large objects of 512 KB or more go at the top of the free addresses, a reserve gives such a block its top and
   keeps the rest (docs/JAVA.md, "Big blocks"; flag `big-blocks-low`); a bitmap is refused only after a collection and
   finalization; a font file is viewed, not read into arrays, and one face is made of it (docs/JAVA.md, "Font files").
+  On 0.1.0.878 it kept going, but its largest free stretch fell from 790 MB to 75 in two minutes: the bottom of the
+  addresses was full (the heap's 305 segments, 182 arenas of the Java heap for some 145 MB that lived, the threads'
+  stacks, the graphics driver's 174 MB), and what came next of a megabyte went into the largest stretch from below,
+  while 256 MB lay free in 84 stretches of 1 to 16 MB higher up. Since then (not yet seen on a phone) an arena goes into
+  the smallest free stretch that holds it, the largest left out (docs/JAVA.md, "Where an arena goes"; flag `arenas-low`).
 - **Apps protected by Google Play's PairIP** (`libpairipcore.so`: DevCheck, Knowunity, Earn to Die Rogue; GitHub issue
   20). As the app starts, PairIP's code (`ExecuteProgram`, plain ARM in DevCheck 6.65's library) sets
   `PR_SET_DUMPABLE` and `PR_SET_PTRACER_ANY` and forks -- `syscall(__NR_clone, 0, 0, 0, 0)`. The child takes

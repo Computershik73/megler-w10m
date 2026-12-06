@@ -720,6 +720,145 @@ void *mg_mem_alloc(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_CO
 void *mg_mem_alloc_watched(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE); }
 u32 mg_host_last_error(void) { return (u32)GetLastError(); }
 
+/*
+ * The smallest free stretch first (mg_mem_alloc_fit, mg_host.h). Windows hands out addresses from the bottom up, the lowest
+ * free range that holds an allocation; what it hands out a megabyte at a time -- the Java heap's arenas, the heap's
+ * segments, the threads' stacks -- packs the bottom, and once that is full it eats the free stretch above it, the largest,
+ * from below, while the stretches of 1 to 16 MB between the system's DLLs and in the DEX files' views (where their code is
+ * left out) stay free: Facebook's process (HP Elite x3, 0.1.0.878) had 256 MB free in 84 of them after two minutes of its
+ * feed and 100 MB in its largest, which its 182 arenas had helped bring down from 790.
+ *
+ * The free stretches of 1 MB and more, the largest left out, are found by walking the space (a few milliseconds on a
+ * phone) and kept, smallest first; each allocation is made at the bottom of the smallest that holds it, which is then that
+ * much shorter. One whose place was taken meanwhile is dropped. When none of those known holds it, the space is walked
+ * again, at most once a second (once in ten after a walk that found none); NULL when nothing but the largest does.
+ */
+#define FIT_LEAST ((SIZE_T)1 << 20)
+#define FIT_HOLES 256
+#define FIT_WALK_MS 1000
+#define FIT_NONE_MS 10000
+typedef struct fit_hole {
+    mg_addr at;
+    SIZE_T size;
+} fit_hole;
+static fit_hole g_fit[FIT_HOLES];
+static int g_nfit;
+static ULONGLONG g_fit_walked, g_fit_next;   /* when the space was last walked; when it may be walked again */
+static mg_addr g_fit_lo, g_fit_hi;   /* the tests' window (mg_mem_fit_window); 0, 0: the whole space */
+static SRWLOCK g_fit_lock = SRWLOCK_INIT;
+
+/* Hole `i`, shorter now, moved down to its place among the shorter ones. */
+static void fit_place(int i)
+{
+    const fit_hole h = g_fit[i];
+    while (i > 0 && g_fit[i - 1].size > h.size) {
+        g_fit[i] = g_fit[i - 1];
+        i--;
+    }
+    g_fit[i] = h;
+}
+
+static void fit_drop(int i)
+{
+    memmove(&g_fit[i], &g_fit[i + 1], sizeof(*g_fit) * (size_t)(g_nfit - i - 1));
+    g_nfit--;
+}
+
+/* The free stretches of FIT_LEAST and more, but the largest, smallest first (the FIT_HOLES smallest), with the lock held. */
+static void fit_walk(void)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end, largest_at = 0;
+    SIZE_T largest = 0;
+    int i;
+    GetNativeSystemInfo(&si);
+    at = g_fit_hi ? g_fit_lo : (mg_addr)si.lpMinimumApplicationAddress;
+    end = g_fit_hi ? g_fit_hi : (mg_addr)si.lpMaximumApplicationAddress;
+    g_nfit = 0;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        mg_addr lo = (mg_addr)info.BaseAddress, hi = lo + (mg_addr)info.RegionSize, start;
+        if (lo < at) lo = at;
+        if (hi > end) hi = end;
+        /* (An allocation starts on Windows' 64 KB granularity; a free range after a DLL's image may start on a page.) */
+        start = (lo + 0xFFFF) & ~(mg_addr)0xFFFF;
+        if (info.State == MEM_FREE && hi > start && hi - start >= FIT_LEAST) {
+            const SIZE_T size = (SIZE_T)(hi - start);
+            if (size > largest) {
+                largest = size;
+                largest_at = start;
+            }
+            if (g_nfit < FIT_HOLES) {
+                g_fit[g_nfit].at = start;
+                g_fit[g_nfit].size = size;
+                fit_place(g_nfit++);
+            } else if (size < g_fit[FIT_HOLES - 1].size) {
+                g_fit[FIT_HOLES - 1].at = start;
+                g_fit[FIT_HOLES - 1].size = size;
+                fit_place(FIT_HOLES - 1);
+            }
+        }
+        at = (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize;
+    }
+    for (i = 0; i < g_nfit; i++)
+        if (g_fit[i].at == largest_at) {
+            fit_drop(i);
+            break;
+        }
+}
+
+void *mg_mem_alloc_fit(size_t size, bool watched)
+{
+    const DWORD type = MEM_RESERVE | MEM_COMMIT | (watched ? MEM_WRITE_WATCH : 0);
+    void *p = NULL;
+    bool refused = false;
+    int pass, i;
+    if (size < FIT_LEAST || (sizeof(void *) != 4 && !g_fit_hi)) return NULL;
+    size = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    AcquireSRWLockExclusive(&g_fit_lock);
+    for (pass = 0; pass < 2 && !p && !refused; pass++) {
+        const ULONGLONG now = GetTickCount64();
+        /* (The space walked at the first, and again when none of the holes known holds it, at most once a second.) */
+        if (!g_fit_walked || (pass && now >= g_fit_next)) {
+            fit_walk();
+            g_fit_walked = now ? now : 1;
+            g_fit_next = now + (g_nfit ? FIT_WALK_MS : FIT_NONE_MS);
+        } else if (pass) {
+            break;
+        }
+        for (i = 0; i < g_nfit && !p; i++) {
+            MEMORY_BASIC_INFORMATION info;
+            if (g_fit[i].size < size) continue;
+            p = valloc((void *)g_fit[i].at, size, type, PAGE_READWRITE);
+            if (p) {
+                g_fit[i].at += size;
+                g_fit[i].size -= size;
+                if (g_fit[i].size < FIT_LEAST) fit_drop(i);
+                else fit_place(i);
+            } else if (VirtualQuery((LPCVOID)g_fit[i].at, &info, sizeof(info)) == sizeof(info) && info.State == MEM_FREE &&
+                       (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize - g_fit[i].at >= size) {
+                /* (Refused with the place free: the kind of memory, a write watch where there is none, not the place.) */
+                refused = true;
+            } else {
+                /* Its place taken meanwhile, by an allocation of anyone's. */
+                fit_drop(i--);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_fit_lock);
+    return p;
+}
+
+void mg_mem_fit_window(void *lo, void *hi)
+{
+    AcquireSRWLockExclusive(&g_fit_lock);
+    g_fit_lo = (mg_addr)lo;
+    g_fit_hi = (mg_addr)hi;
+    g_nfit = 0;
+    g_fit_walked = g_fit_next = 0;
+    ReleaseSRWLockExclusive(&g_fit_lock);
+}
+
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
     enum { CHUNK = 256 };

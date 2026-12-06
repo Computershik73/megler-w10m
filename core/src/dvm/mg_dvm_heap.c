@@ -25,6 +25,7 @@
  * through the lists.
  */
 #include "mg_dvm_internal.h"
+#include "../mg_core.h"
 
 #include <stdio.h>
 
@@ -58,6 +59,8 @@ typedef struct block {
     bool evac, pinned;
     /* Of an arena of the space for objects that never move (mg_dvm_heap_alloc_fixed): nothing else is made there. */
     bool fixed;
+    /* The first block's: its arena is in one of the smaller free stretches, not where Windows would have put it (add_arena). */
+    bool fitted;
     u8 pin_why;
     struct block *next;                /* the next block of the same class that has room */
     u32 inuse[BITMAP_WORDS];
@@ -104,6 +107,9 @@ static volatile i32 g_classes_ready;
 static u64 g_small_bytes, g_large_bytes, g_reserved, g_bare;
 /* Arenas given back to the host so far (mg_dvm_heap_trim); bytes made marked since the collector last turned that on. */
 static u32 g_released;
+/* The arenas now in the smaller free stretches (add_arena), and whether arenas go there (-1: not asked yet; the flag arenas-low: no). */
+static u32 g_fitted;
+static i32 g_fit = -1;
 static u64 g_black_bytes;
 /* Spare blocks kept committed, ready for the next classes asked for (8 MB); the others' memory goes back (see the top). */
 #define SPARE_COMMITTED 128u
@@ -144,13 +150,28 @@ static void classes_init(void)
     mg_atomic_xchg(&g_classes_ready, 1);
 }
 
+/*
+ * Where an arena goes, on a 32-bit host: at the bottom of the smallest free stretch that holds it, the largest left out
+ * (mg_mem_alloc_fit), and where Windows puts it only when nothing smaller holds it. Windows takes the lowest free range,
+ * and once the bottom of the space was full that was the largest free stretch, from below: Facebook's 182 arenas helped
+ * bring it from 790 MB to 75 in two minutes of its feed (HP Elite x3, 0.1.0.878), while 256 MB lay free in stretches of 1
+ * to 16 MB higher up, between the system's DLLs and in the DEX files' views, where no allocation of a megabyte went. An
+ * arena is the allocation that fits those best: a megabyte, made once and kept. The flag arenas-low puts them where
+ * Windows does, as before, to compare.
+ */
+static u8 *arena_fitted(bool watched)
+{
+    if (g_fit < 0) g_fit = mg_flag("arenas-low") ? 0 : 1;
+    return g_fit ? (u8 *)mg_mem_alloc_fit(ARENA_SIZE, watched) : NULL;
+}
+
 /* A new arena: its blocks to the spare list (the fixed space's), its address into the sorted list. False when the host had no memory. */
 static bool add_arena(bool fixed)
 {
     u8 *a = NULL;
     u32 *marks, error = 0;
     u32 i, at;
-    bool unwatched = false;
+    bool unwatched = false, fitted = false;
     /*
      * Watched for writes, where the host can, from the first arena on. One that cannot be is had unwatched, and every page
      * of it counts as written at a second stop (mg_dvm_heap_written_in); the next is watched again. The first such arena
@@ -158,7 +179,9 @@ static bool add_arena(bool fixed)
      * object of a heap of 400 MB again, 1.4 to 1.6 s with the app stopped (0.1.0.671).
      */
     if (!g_watch_tried || g_watch) {
-        a = (u8 *)mg_mem_alloc_watched(ARENA_SIZE);
+        a = arena_fitted(true);
+        fitted = a != NULL;
+        if (!a) a = (u8 *)mg_mem_alloc_watched(ARENA_SIZE);
         if (!a) error = mg_host_last_error();
     }
     if (!g_watch_tried) {
@@ -173,6 +196,7 @@ static bool add_arena(bool fixed)
                     "of a collection alongside the app", (unsigned)error);
         unwatched = true;
     }
+    if (!a && (a = arena_fitted(false)) != NULL) fitted = true;
     if (!a) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
     /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
     if (!a && mg_host_reserve_free_for(ARENA_SIZE, "an arena of the Java heap that found no room")) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
@@ -199,6 +223,7 @@ static bool add_arena(bool fixed)
     if ((u64)(mg_addr)a + ARENA_SIZE <= ((u64)1 << 32)) g_arena_starting[(u32)((mg_addr)a >> ARENA_SHIFT)] = a;
     else g_arenas_high = true;
     g_reserved += ARENA_SIZE;
+    if (fitted) g_fitted++;
     widen((mg_addr)a, ARENA_SIZE);
     /* Spare blocks are handed out lowest first. */
     for (i = ARENA_BLOCKS; i > 0; i--) {
@@ -207,6 +232,7 @@ static bool add_arena(bool fixed)
         b->cls = -1;
         b->unwatched = unwatched;
         b->fixed = fixed;
+        b->fitted = fitted && i == 1;
         b->mark = marks + (size_t)(i - 1) * BITMAP_WORDS;
         if (fixed) {
             b->next = g_spare_fixed;
@@ -244,6 +270,7 @@ static void arena_release(u32 i)
     g_narenas--;
     g_reserved -= ARENA_SIZE;
     g_released++;
+    if (((block *)(void *)a)->fitted) g_fitted--;
     mg_mem_release(a, ARENA_SIZE);
 }
 
@@ -1026,6 +1053,7 @@ void mg_dvm_heap_stats(mg_dvm_heap_info *out)
     out->addresses = g_reserved;
     out->arenas = g_narenas;
     out->released = g_released;
+    out->fitted = g_fitted;
     out->large_objects = g_nlarge;
     out->objects = g_objects;
     mg_lock_release(&g_heap_lock);

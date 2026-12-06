@@ -578,6 +578,88 @@ static void test_gc_gives_back(void)
 }
 
 /*
+ * The heap's new arenas go into the smallest free stretch that holds them, the largest left out (mg_dvm_heap.c,
+ * arena_fitted; mg_mem_alloc_fit), counted as such, and given back as any: in a window of addresses with free stretches of
+ * 1 MB and 64 KB, 2 MB and 32 MB between reserved megabytes, the first three new arenas are the three megabytes of the two
+ * smaller ones, and none is in the largest. Where the host does not walk its space (POSIX) none is so.
+ */
+static mg_jobj *g_fit_held;
+
+static void test_gc_arenas_fit(void)
+{
+#if MG_HOST_WINDOWS
+    const size_t mb = (size_t)1 << 20, span = 4 * mb + (mb + 65536) + 2 * mb + 32 * mb;
+    u8 *base, *walls[4];
+    const size_t at[4] = { 0, mb + (mb + 65536), 2 * mb + (mb + 65536) + 2 * mb, 3 * mb + (mb + 65536) + 2 * mb + 32 * mb };
+    mg_dvm_heap_info before, made, after;
+    mg_dvm_gc_result r;
+    bool placed = true, in_first, in_second, in_largest = false;
+    u32 i, k, empty, still;
+    say("the heap: new arenas go into the smallest free stretch, the largest left out");
+    mg_dvm_gc_set_poison(false);
+    /* The spare blocks there are now taken first: none kept past the collection, so that what is made next wants new arenas. */
+    CHECK(mg_dvm_gc("arenas fit, before", &r));
+    mg_dvm_heap_lock();
+    mg_dvm_heap_trim(0);
+    mg_dvm_heap_unlock();
+    base = (u8 *)mg_mem_reserve(span);
+    if (!base) return;
+    mg_mem_release(base, span);
+    for (i = 0; i < 4; i++) {
+        walls[i] = (u8 *)mg_mem_reserve_at(base + at[i], mb);
+        placed = placed && walls[i] == base + at[i];
+    }
+    if (placed) {
+        mg_dvm_heap_stats(&before);
+        mg_mem_fit_window(base, base + span);
+        mg_dvm_gc_set_min_budget(256u << 20);
+        g_fit_held = mg_dvm_new_array("[Ljava/lang/Object;", 32768);
+        mg_dvm_add_root(&g_fit_held);
+        /* Small arrays held until three arenas more are made (some 48 MB at most, past the spare blocks kept committed). */
+        for (k = 0; g_fit_held && k < 32768; k++) {
+            g_fit_held->u.oarr.v[k] = mg_dvm_new_array("[B", 1500);
+            if ((k & 255) == 0) {
+                mg_dvm_heap_stats(&made);
+                if (made.arenas >= before.arenas + 3) break;
+            }
+        }
+        mg_dvm_heap_stats(&made);
+        mg_mem_fit_window(NULL, NULL);
+        in_first = mg_dvm_heap_arena_at(base + mb);
+        in_second = mg_dvm_heap_arena_at(base + at[1] + mb) && mg_dvm_heap_arena_at(base + at[1] + 2 * mb);
+        for (i = 0; i < 32; i++) in_largest = in_largest || mg_dvm_heap_arena_at(base + at[2] + mb + (size_t)i * mb);
+        say("  %u arenas more for %u arrays, %u of them in the smaller free stretches; the stretch of 1 MB %s, of 2 MB %s, the largest %s",
+            (unsigned)(made.arenas - before.arenas), (unsigned)k, (unsigned)(made.fitted - before.fitted), in_first ? "taken" : "free",
+            in_second ? "taken" : "not whole", in_largest ? "taken" : "free");
+        CHECK(made.arenas >= before.arenas + 3);
+        CHECK(made.fitted >= before.fitted + 3);
+        CHECK(in_first && in_second && !in_largest);
+        /* Let go and collected: the arenas left empty go back, those of the smaller stretches no longer counted. */
+        g_fit_held = NULL;
+        CHECK(mg_dvm_gc("arenas fit, after", &r));
+        mg_dvm_heap_lock();
+        empty = mg_dvm_heap_trim(0);
+        mg_dvm_heap_unlock();
+        mg_dvm_heap_stats(&after);
+        /* (The highest go first, wherever the window is: those of the stretches still there are what the count says.) */
+        still = (u32)mg_dvm_heap_arena_at(base + mb) + (u32)mg_dvm_heap_arena_at(base + at[1] + mb) + (u32)mg_dvm_heap_arena_at(base + at[1] + 2 * mb);
+        say("  once let go: %u arenas (%u in the smaller stretches, %u of them in the window's), %u given back at the trim", (unsigned)after.arenas,
+            (unsigned)after.fitted, (unsigned)still, (unsigned)empty);
+        CHECK_INT(after.fitted, before.fitted + still);
+        mg_dvm_gc_set_min_budget(1u << 20);
+    } else {
+        say("  (the range was taken meanwhile: not tried)");
+    }
+    for (i = 0; i < 4; i++)
+        if (walls[i]) mg_mem_release(walls[i], mb);
+    mg_dvm_gc_set_poison(true);
+#else
+    say("the heap: new arenas where the host puts them (it does not walk its space)");
+    CHECK(mg_mem_alloc_fit((size_t)1 << 20, true) == NULL);
+#endif
+}
+
+/*
  * What all the live objects are, by class (mg_dvm_heap_class_report), as a collection's marks say it after its sweep: 36
  * arrays of 1 MB and 40,000 small int arrays, held by one root, the byte arrays first and the int arrays named too; nothing
  * said below the least it is asked for. (TikTok Lite's live objects grew to 105 MB on a Lumia 650, and only its large ones
@@ -1188,6 +1270,7 @@ void test_gc(void)
     mg_dvm_made_say();
     mg_dvm_made_say();
     test_gc_gives_back();
+    test_gc_arenas_fit();
     test_gc_class_report();
     test_gc_budget_by_free_memory();
     test_gc_heap_near_live();

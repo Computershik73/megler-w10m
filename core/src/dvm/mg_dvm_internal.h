@@ -1239,6 +1239,7 @@ typedef struct mg_dvm_heap_info {
     u64 small_bytes, large_bytes, reserved;   /* in cells in use; in large objects; the host's memory the blocks take (committed) */
     u64 addresses;                            /* the addresses the arenas take, committed or not */
     u32 arenas, released;                     /* arenas the heap has; arenas given back to the host so far (mg_dvm_heap_trim) */
+    u32 fitted;                               /* of the arenas, those in the smaller free stretches (mg_mem_alloc_fit) */
     u32 large_objects, objects;
 } mg_dvm_heap_info;
 void mg_dvm_heap_stats(mg_dvm_heap_info *out);

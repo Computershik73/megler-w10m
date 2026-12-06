@@ -7821,6 +7821,29 @@ keeps a local reference in a local, which is what local references are for.
   WhatsApp's 565 MB of arenas for some 95 MB that lived, until its process
   could not get one more megabyte. The memory line says the arenas and how
   many have been given back.
+- *Where an arena goes* (`arena_fitted`; `mg_mem_alloc_fit` in
+  `host/mg_host_win32.c`). Windows hands out addresses from the bottom up, the
+  lowest free range that holds an allocation, and once the bottom of a 32-bit
+  process's space is full (the heap's segments, the threads' stacks, Direct3D's
+  memory, the arenas) that is the largest free stretch, eaten from below.
+  Facebook (0.1.0.878, HP Elite x3) went from 790 MB in its largest stretch to
+  75 in two minutes of its feed, 182 arenas among what took it, while 256 MB lay
+  free in 84 stretches of 1 to 16 MB higher up -- between the system's DLLs and
+  in the DEX files' views where their code is left out -- where nothing of a
+  megabyte went. So in a 32-bit process an arena goes at the bottom of the
+  smallest free stretch of 1 MB or more that holds it, the largest left out,
+  and where Windows puts it only when nothing smaller does. The host walks the
+  space for those stretches (a few milliseconds) and keeps them, smallest
+  first, each one shorter by what goes into it; one whose place was taken
+  meanwhile is dropped, and the space is walked again when none of those known
+  holds an arena, at most once a second (once in ten after a walk that found
+  none). The memory line counts them ("the
+  heap's blocks 182 MB in 182 arenas of 1 MB (150 of them in free stretches
+  smaller than the largest)"). On a 64-bit host, and on POSIX, which does not
+  walk its space, nothing changes; the flag `arenas-low` puts them where
+  Windows does, to compare. `mg_tests` (`test_alloc_fit`) and the collector's
+  tests (`test_gc_arenas_fit`) place them in a window of stretches of their own
+  on Windows.
 
 **Roots, and exact or conservative.**
 - *Conservative*:
