@@ -173,15 +173,32 @@ service, and the two talk through files.
      in front)                             <n>.events: {"taken":true}
                                            binds its own service, calls
                                            startInstall as the app's call
-                                           the callback's calls, the states
-                                           broadcast to the app's package
+                                           the callback's onStartInstall:
+    (in front again)                   <-  Native.launchApp(app)
+                                           (behind the app, for as long as
+                                           Windows lets it run minimized)
+                                           the states broadcast to the
+                                           app's package
                                              -> lines of <n>.events
                                            split files copied to files/
-                                           the request over:
-    (in front again)                   <-  Native.launchApp(app)
+                                           the request over (shown again
+                                           here only if it ended before
+                                           its onStartInstall)
     <n>.events read: the callback is
     called, the states are broadcast
     to Play Core's receiver
+
+On Android the app never leaves the front: a split install runs in the Play
+Store's service, behind it. Here the Play Store has to come in front to be run
+at all, and until 0.1.0.874 it stayed there until the request ended: Facebook,
+which asks for its module `pytorch` at its start, seemed to close the moment
+it opened. Now the service's first answer brings the app back, and the Play
+Store downloads and installs behind it while Windows lets a minimized app run
+(Settings, In the Background: Keeps Running, an extended execution session; on
+a phone some minutes). If Windows suspends it first, the request goes quiet,
+the app hears SERVICE_DIED after two minutes of its own running time, and a
+request asked again starts the Play Store in front again, which goes on where
+it stopped.
 
 No change of the shell is needed. `Native.launchApp(package, activity)` is
 what an app's `startActivity` for another app already uses; the shell starts
@@ -393,7 +410,7 @@ follow one another over one data folder:
 |---|---|
 | 1. client, no Play Store among the phone's apps | error -14 in under 10 s, no request written, nothing asked of the shell |
 | 2. client, a Play Store that is not run | request 1 written, the shell asked to start the Play Store with `megler.PlaySplits.megler.test.playclient`, error -9 after 20 s |
-| 3. the store, started with that | request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; the shell asked to show the app |
+| 3. the store, started with that | request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; the shell asked to show the app at the callback's first call, and not again at the end |
 | 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written, the Play Store asked for, error -9 |
 | 5. the store | request 2 taken, `extra` installed again as in run 3 |
 | 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered from the events (onStartInstall, then INSTALLED) with no new request; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked |

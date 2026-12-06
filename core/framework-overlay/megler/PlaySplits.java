@@ -25,8 +25,9 @@
 //    session state broadcasts the Play Store sends to the app's package are taken at Broadcasts.send; each becomes a line
 //    of <n>.events. Split files the Play Store offers by its FileProvider (SplitCompat's way: status DOWNLOADED with
 //    split_file_intents) are copied to files/<session>/<split>.apk beside the events, and the app is given file: URIs of
-//    them. Once a line ends the request -- an error, FAILED, CANCELED, INSTALLED, or the files to take -- the shell is asked
-//    to show the app again.
+//    them. The service's first answer (its onStartInstall, the session it made) has the shell show the app again, the Play
+//    Store going on behind it as on Android the app never left the front; a request that ends before that -- an error, FAILED,
+//    CANCELED, INSTALLED, or the files to take -- shows the app again at its end.
 //
 // Nothing the Play Store verifies with Google is touched: it sees the app's package, uid, version and certificates as it
 // sees them of every app the phone has (megler.PhoneApps), and its own account, licence and downloads are its own.
@@ -732,7 +733,7 @@ public final class PlaySplits {
         final int id, uid;
         final File dir, events;
         final JSONObject request;
-        boolean answered, over;
+        boolean answered, over, shownBack;
         Served(String app, int uid, File dir, int id, JSONObject request) {
             this.app = app; this.uid = uid; this.dir = dir; this.id = id; this.request = request;
             events = new File(dir, id + ".events");
@@ -988,7 +989,14 @@ public final class PlaySplits {
         return tmp.renameTo(to);
     }
 
-    /** One more event of a request; the one that ends it brings the app back. */
+    /**
+     * One more event of a request. The service's first answer (its callback's onStartInstall: the session it made) brings
+     * the app back in front: on Android the app never left it -- a split install runs in the Play Store's service, behind the
+     * app -- and here the Play Store had to come in front to be run at all; it goes on with the download behind the app, as
+     * long as Windows lets an app run minimized (Settings, In the Background), and the app follows the request's events.
+     * Facebook asked for its module pytorch at its start, the Play Store came in front, and Facebook seemed to close
+     * (0.1.0.874, the follow-up of issue #76). The event that ends a request brings the app back only if nothing did before.
+     */
     private static void record(Served s, JSONObject e) {
         if (s.over) return;
         append(s.events, e);
@@ -996,10 +1004,22 @@ public final class PlaySplits {
         Log.i(TAG, "request " + s.id + " of " + s.app + ": the Play Store " + (state != null ? "says session " + number(state, "session_id") + " is in state " + number(state, "status")
                    + (number(state, "error_code") != 0 ? ", error " + number(state, "error_code") : "")
                    : e.has("lost") ? "is lost (error " + e.optInt("lost") + "): " + e.optString("why") : "calls the callback (call " + e.optInt("callback") + ")"));
-        if (!ends(e)) return;
+        if (!ends(e)) {
+            if (!s.shownBack && e.optInt("callback") == ON_START_INSTALL) {
+                s.shownBack = true;
+                Log.i(TAG, "request " + s.id + " of " + s.app + " is the Play Store's now (session " + e.optInt("session", -1)
+                           + "): the app is shown again, the Play Store going on behind it");
+                Native.launchApp(s.app, null);
+            }
+            return;
+        }
         synchronized (PlaySplits.class) {
             s.over = true;
             if (sServed.get(s.app) == s) sServed.remove(s.app);
+        }
+        if (s.shownBack) {
+            Log.i(TAG, "request " + s.id + " of " + s.app + " is over; the app was shown again as the Play Store took it");
+            return;
         }
         Log.i(TAG, "request " + s.id + " of " + s.app + " is over: the app is shown again");
         Native.launchApp(s.app, null);
