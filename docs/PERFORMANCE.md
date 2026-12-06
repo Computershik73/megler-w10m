@@ -101,6 +101,18 @@ table per app: the shares, the startup, the methods interpreted most with why, t
 numbers. A log from before the profile gets what its older lines say (the collector's pauses, the JIT's count, `hot:`, the
 frame meter).
 
+Beside it, the main thread's own profile (`mg_java.c`, `hot_main`: its method every 5 ms) says every 10 s the methods it
+was found in most (`hot: the main thread, N samples in 10 s: ...`, a native method with its caller), and what its waits
+were on: `hot: the main thread's waits, N samples in 10 s: 63% waiting on a android/os/MessageQueue in wait() from
+android/os/MessageQueue.next (its looper's wait for a message) (of the waits seen to end, 1 by a notify, the last of thread
+4233 "SharedPreferencesWriter", 14 by their time), 2% waiting to enter the monitor of a X/Y from X/Z.m (held by thread 89
+"Foo" as the last wait began)`. The class of the object and the method that waits are written by the waiting thread as it
+begins (`mg_dvm_thread.waiting_cls`, `waiting_caller`, `waiting_holder`: the first frame that is not Object.wait, Thread's
+parking, Unsafe or java.util.concurrent, so that a future's get is its caller's), whose notify ended a wait() as it wakes
+(`woken_by`); a wait that begins and ends between two samples is not seen to end. The data app's run checks the looper's
+and its 8 s `stuckMain`. Facebook's main thread was 21% in `Object.wait` while
+its feed was flung (0.1.0.877) and the line before said no more.
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
@@ -200,6 +212,13 @@ JIT begin or end, and the host's count of the waits a thread is in (an increment
 lock tried before it is waited for). None of it was measured against the code before it with the benchmark (its own spread
 is 5 to 10%, docs/JIT.md). A phone's figures come with its logs: the window lines say the sampler's share of a core and
 the stops each time.
+
+On a busy phone the stops were not short: the HP Elite x3 flinging Facebook's feed (0.1.0.877) had them add up to 50 to
+87% of the time, 12 to 37 ms a stop, the render thread and the main thread (in the app's native methods) among the threads
+stopped. A stopped thread stays stopped until the sampler runs again to let it go, and the sampler ran at normal priority
+under the app's threads above normal on all four cores. It runs time-critical since (`mg_thread_set_priority` 3), as does
+the fast cores' observer, which stops the busiest threads a moment every two seconds; the next phone log's stops say what
+is left (a stop of a thread in a system call still lasts until the call returns, which the thread does not feel).
 
 ## What would pay most
 

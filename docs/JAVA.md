@@ -8003,6 +8003,11 @@ keeps a local reference in a local, which is what local references are for.
   suspended during a stop (from the shell's `megler_settle_databases` to its
   `megler_resume_databases`) is said apart and not counted: one of X's second
   stops said 303,752 ms, the app minimized and frozen all but 150 of them.
+  While the threads are stopped and being stopped, the collector's threads
+  run above normal (`marker_priority`, by `g_window`): at normal, the app's
+  threads above normal not stopped yet, and its native ones, kept them from
+  the cores, and Facebook's collections took 10 to 50 ms "to stop" its
+  threads while its feed was flung (the HP Elite x3, 0.1.0.877).
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
@@ -9461,19 +9466,31 @@ on a looper thread of its own and takes it back with `next()`.
   (`Canvas.meglerRecordFrame`), the views' lists by reference, and hands it
   over (`Gfx.frame`, `mg_java_gfx.c`); the render thread plays it onto the
   screen's canvas, which only it draws on, and has the shell show the screen,
-  while the main thread goes on with its next frame. One frame is in flight:
-  before the next is handed over, the main thread waits for it to be shown and
-  then gives the core the nodes' properties that changed
-  (`RenderNode.meglerSyncAll`; drawing on the screen did that before, and a
-  recording does not). What a frame draws is kept by its list (nodes, lists,
+  while the main thread goes on with its next frame. One frame is handed
+  over at a time: before the next, the main thread waits for it to be drawn
+  (`Gfx.frameWaitDrawn`; its showing may go on, and the render thread takes
+  the next once it is shown) and then gives the core the nodes' properties
+  that changed (`RenderNode.meglerSyncAll`; drawing on the screen did that
+  before, and a recording does not) and walks them. Through 0.1.0.877 it waited
+  for the frame to be shown, and Facebook's main thread waited for presents
+  of 11.6 to 18.4 ms that wait for the graphics processor; Android's UI
+  thread waits for its RenderThread to take the next frame up, not for the
+  processor. The natives' test `test_handover` holds a present and hands the
+  next frame over meanwhile. What a frame draws is kept by its list (nodes, lists,
   bitmaps, shaders are counted references), and a node's properties are read
   under the lock their setter takes. Before, the main thread drew every list
   onto the screen and waited for the shell's present itself: Spotify's spent
   26% of its time drawing lists and 62% presenting, 27 ms a frame, of which
   its own Java was 10. The log says "gfx: the render thread" every five
-  seconds: frames, the time drawing the lists and showing each, and how long
-  the main thread waited for it. The flag `no-render-thread` draws and shows
-  each frame on the main thread.
+  seconds: frames, the time drawing the lists and showing each, the time
+  from a frame's hand-over to its drawing begun, and how long the main thread
+  waited for the frame before to be drawn. The render thread runs above normal, as Android's top app's
+  RenderThread runs above the app's ordinary threads (hwui's
+  PRIORITY_DISPLAY, raised with the UI thread by ActivityManager): at normal
+  it waited behind Facebook's own threads, which it puts above normal, and
+  the main thread waited 830 to 870 ms in five seconds for frames it had
+  handed over (the HP Elite x3, 0.1.0.877). The flag `no-render-thread` draws
+  and shows each frame on the main thread.
   And `dispatchDetachedFromWindow` leaves the view's `View.animate()`
   animation running, as Android's does: the framework's own cancelled it,
   which told its listener the animation's end inside whatever took the view

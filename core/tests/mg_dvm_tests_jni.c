@@ -43,6 +43,19 @@ static const mg_jhle k_thing[] = {
     { NULL, NULL, NULL, NULL },
 };
 
+/* Another thread's notify of the object the test thread waits on: once the wait has let go of its monitor (mg_dvm_tests_jni's monitors). */
+static mg_jobj *volatile g_notify_on;
+static volatile u32 g_notifier_id;     /* its id as the host gives it to the thread itself (mg_thread_id has none on POSIX) */
+static MG_HOSTCB void notifier_main(void *arg)
+{
+    (void)arg;
+    g_notifier_id = mg_thread_self_id();
+    mg_sleep_ns(50000000ull);
+    mg_dvm_monitor_enter(g_notify_on);
+    mg_dvm_monitor_notify(g_notify_on, true);
+    mg_dvm_monitor_exit(g_notify_on);
+}
+
 static void test_env(void)
 {
     mg_jobj *rect_c, *square_c, *area_i, *arith, *wide, *exc, *rect, *square, *blob, *s, *a, *e, *thing_c, *thing;
@@ -207,6 +220,24 @@ static void test_env(void)
 
     /* monitors */
     CHECK_INT(J(217, i32 (*)(ENV, mg_jobj *))(E, rect), 0);
+    /*
+     * A wait() says, for the main thread's profile, the class of what it waits on, and whose notify ended it: none when its
+     * time ran out, the notifying thread's when one woke it (mg_java.c, hot_waits_say).
+     */
+    {
+        mg_dvm_thread *self = mg_dvm_self();
+        mg_thread *th;
+        CHECK(mg_dvm_monitor_wait(rect, 1));
+        CHECK(self->waiting_cls == mg_dvm_class_of(rect) && self->woken_by == 0);
+        g_notify_on = rect;
+        th = mg_thread_start(notifier_main, NULL, (size_t)64 << 10, "notifier");
+        CHECK(th != NULL);
+        if (th) {
+            CHECK(mg_dvm_monitor_wait(rect, 5000));
+            CHECK_INT(self->woken_by, g_notifier_id);
+            mg_thread_join(th);
+        }
+    }
     CHECK(mg_dvm_monitor_notify(rect, false));                                                 /* only the owner may */
     CHECK_INT(J(218, i32 (*)(ENV, mg_jobj *))(E, rect), 0);
     CHECK_INT(J(218, i32 (*)(ENV, mg_jobj *))(E, rect), -1);

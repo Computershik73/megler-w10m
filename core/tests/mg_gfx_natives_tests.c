@@ -2617,6 +2617,80 @@ static bool framed(i64 bm, int w, int h)
  * list; by plain winding the white covers it. Two squares one in the other by INVERSE_EVEN_ODD: the ring between them left
  * alone, the rest filled. A rectangle by INVERSE_WINDING clipped to (the outside kept) and clipped out (the inside kept).
  */
+/*
+ * The hand-over of frames to the render thread (Gfx.frame): the main thread waits for the frame before to be drawn
+ * (Gfx.frameWaitDrawn), not shown -- Facebook's main thread waited for presents of 11.6 to 18.4 ms on the HP Elite x3 --
+ * and Gfx.frameWait for it to be shown. The present here is held at a gate (2 s at most, so that a hand-over that waits for
+ * it ends the test as a failure, not a hang).
+ */
+static mg_lock g_gate_lock = MG_LOCK_INIT;
+static mg_cond g_gate_cond = MG_COND_INIT;
+static volatile int g_gate_open, g_gate_in, g_gate_shown;
+
+static void gate_present(void *user, const void *pixels, int width, int height, int stride)
+{
+    u64 until = mg_time_monotonic_ns() + 2000000000ull;
+    (void)user;
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)stride;
+    mg_lock_acquire(&g_gate_lock);
+    g_gate_in = 1;
+    mg_cond_broadcast(&g_gate_cond);
+    while (!g_gate_open) {
+        u64 now = mg_time_monotonic_ns();
+        if (now >= until) break;
+        mg_cond_wait_ns(&g_gate_cond, &g_gate_lock, until - now);
+    }
+    g_gate_in = 0;
+    g_gate_shown++;
+    mg_lock_release(&g_gate_lock);
+}
+
+static void test_handover(void)
+{
+    i64 screen = call("bmNew", 2, I(64), I(48)).j, sc = call("cvNew", 1, J(screen)).j, rc;
+    u64 t0;
+    int in, shown;
+    say("  frames handed to the render thread: the next once the one before is drawn, its present still under way");
+    g_gate_open = g_gate_in = g_gate_shown = 0;
+    mg_java_gfx_set_present(gate_present, NULL);
+    rc = call("cvRecord", 2, I(64), I(48)).j;
+    call("cvDrawColor", 3, J(rc), I((i32)0xFF2060A0u), I(3));
+    call("frame", 7, J(sc), J(screen), J(rc), I(0), I(0), I(0), I(0));
+    call("cvFree", 1, J(rc));
+    /* Drawn: back at once, the present held at its gate. */
+    t0 = mg_time_monotonic_ns();
+    call("frameWaitDrawn", 0);
+    mg_lock_acquire(&g_gate_lock);
+    while (!g_gate_in && !g_gate_shown) mg_cond_wait_ns(&g_gate_cond, &g_gate_lock, 100000000ull);
+    in = g_gate_in;
+    shown = g_gate_shown;
+    mg_lock_release(&g_gate_lock);
+    CHECK(in && shown == 0);
+    CHECK(mg_time_monotonic_ns() - t0 < 1500000000ull);
+    /* The next frame handed over while that one is shown: taken without waiting for the present. */
+    rc = call("cvRecord", 2, I(64), I(48)).j;
+    call("cvDrawColor", 3, J(rc), I((i32)0xFFA06020u), I(3));
+    t0 = mg_time_monotonic_ns();
+    call("frame", 7, J(sc), J(screen), J(rc), I(0), I(0), I(0), I(0));
+    call("cvFree", 1, J(rc));
+    CHECK(mg_time_monotonic_ns() - t0 < 1500000000ull);
+    CHECK_INT(g_gate_shown, 0);
+    /* The gate opened: Gfx.frameWait waits for both to be shown, the second drawn after the first was. */
+    mg_lock_acquire(&g_gate_lock);
+    g_gate_open = 1;
+    mg_cond_broadcast(&g_gate_cond);
+    mg_lock_release(&g_gate_lock);
+    call("frameWait", 0);
+    CHECK_INT(g_gate_shown, 2);
+    CHECK_HEX(call("bmGetPixel", 3, J(screen), I(5), I(5)).i, 0xFFA06020u);
+    mg_java_gfx_set_present(NULL, NULL);
+    call("cvFree", 1, J(sc));
+    call("bmFree", 1, J(screen));
+}
+
 static void test_inverse(const char *on)
 {
     static const float squares[12] = { 6, 8, 8, 32, 32, 0, 6, 14, 14, 26, 26, 0 }, box[6] = { 6, 10, 10, 30, 30, 0 }, twice[6] = { 2, 0, 0, 0, 2, 0 };
@@ -2736,7 +2810,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 77);
+    CHECK_INT(n, 78);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
@@ -2751,6 +2825,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_paths();
     test_lists();
     test_walk();
+    test_handover();
     test_inverse("over the stand-in");
 #ifdef MG_GFX_WINDOWS
     test_lists_on_shell();

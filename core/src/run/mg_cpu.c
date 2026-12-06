@@ -818,6 +818,16 @@ static MG_HOSTCB void sampler(void *arg)
     u64 next;
     (void)arg;
     C.self = mg_thread_current();
+    /*
+     * Above every thread it stops: a thread outside Java is stopped while its pc is read, and stays stopped until this
+     * thread runs again to let it go. At normal priority, with the app's busy threads above normal on every core, that was
+     * a wait for a core of its own: on the HP Elite x3 (Facebook flinging its feed, 0.1.0.877) the stops added up to 50 to
+     * 87% of the time, 12 to 37 ms a stop -- the render thread in its present and the main thread in the app's native
+     * methods among the threads stopped. (A stop of a thread inside a system call lasts until the call returns; the thread
+     * loses nothing meanwhile, and is let go as soon as it has stopped.) Its own work is a few microseconds a thread every
+     * 25 ms.
+     */
+    mg_thread_set_priority(NULL, 3);
     mg_thread_set_leave_hook(on_leave);
     /* (The threads there now: their time so far is before the profile.) */
     C.seeding = true;

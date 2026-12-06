@@ -24,6 +24,7 @@
  * finishes every activity; the framework then calls exit, and the main loop
  * is told to end.
  */
+#include <stdarg.h>
 #include <stdio.h>
 
 #include "../bionic/mg_bionic.h"
@@ -2805,6 +2806,95 @@ static struct {
 } g_hot[HOT_SLOTS];
 
 /*
+ * The main thread's waits among the samples (hot_waits_say): by whether it waits in wait() or to enter a monitor, the class of
+ * the object, and the Java method that waits (mg_dvm_thread.waiting_cls, waiting_caller, written by the thread as it begins to
+ * wait); with how the waits seen to end ended -- a notify, and whose the last (woken_by), or their time -- and for a monitor,
+ * who held it as the wait began. Facebook's main thread was 21% in Object.wait while its feed was flung on the HP Elite x3
+ * (0.1.0.877), and nothing said on what: its looper's wait for the next message, or a wait for one of its own threads.
+ */
+#define WAIT_SLOTS 64
+static struct {
+    const mg_dvm_class *cls;
+    const mg_dvm_method *caller;
+    bool enter;                        /* to enter the object's monitor; else in its wait() */
+    u32 n;                             /* samples */
+    u32 notified, timed;               /* waits seen to end: by a notify, by their time (or by themselves) */
+    u32 by;                            /* the thread of the last notify that ended one; for a monitor, its holder as the wait began */
+} g_waits[WAIT_SLOTS];
+
+static int wait_slot(const mg_dvm_class *cls, const mg_dvm_method *caller, bool enter)
+{
+    u32 i = (u32)((((mg_addr)cls >> 4) ^ ((mg_addr)caller >> 2) ^ (enter ? 1u : 0u)) * 2654435761u) & (WAIT_SLOTS - 1), tries;
+    for (tries = 0; tries < WAIT_SLOTS; tries++, i = (i + 1) & (WAIT_SLOTS - 1)) {
+        if (!g_waits[i].n && !g_waits[i].cls && !g_waits[i].caller) {
+            g_waits[i].cls = cls;
+            g_waits[i].caller = caller;
+            g_waits[i].enter = enter;
+            return (int)i;
+        }
+        if (g_waits[i].cls == cls && g_waits[i].caller == caller && g_waits[i].enter == enter) return (int)i;
+    }
+    return -1;
+}
+
+/* Text added to a line at `at`, cut where the line ends: the new end. */
+static size_t waits_put(char *line, size_t cap, size_t at, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    if (at + 1 >= cap) return at;
+    va_start(ap, fmt);
+    n = vsnprintf(line + at, cap - at, fmt, ap);
+    va_end(ap);
+    if (n < 0) return at;
+    return at + (size_t)n < cap ? at + (size_t)n : cap - 1;
+}
+
+static void hot_waits_say(u32 samples)
+{
+    char line[2400];
+    size_t at;
+    int k, said = 0;
+    at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's waits, %u samples in 10 s:", (unsigned)samples);
+    for (k = 0; k < 8 && at + 320 < sizeof(line); k++) {
+        u32 best = 0, i;
+        int at_best = -1;
+        char name[48];
+        for (i = 0; i < WAIT_SLOTS; i++)
+            if (g_waits[i].n > best) {
+                best = g_waits[i].n;
+                at_best = (int)i;
+            }
+        if (at_best < 0 || best * 100 < samples) break;
+        {
+            const mg_dvm_class *cls = g_waits[at_best].cls;
+            const mg_dvm_method *caller = g_waits[at_best].caller;
+            const bool looper = caller && !strcmp(caller->name, "next") && !strcmp(caller->cls->name, "android/os/MessageQueue");
+            name[0] = 0;
+            if (g_waits[at_best].by) mg_dvm_thread_name_of(g_waits[at_best].by, name, sizeof(name));
+            at = waits_put(line, sizeof(line), at, "%s %u%% waiting %s a %s%s from %s%s%s", said ? "," : "", (unsigned)(best * 100 / samples),
+                                   g_waits[at_best].enter ? "to enter the monitor of" : "on", cls ? cls->name : "?",
+                                   g_waits[at_best].enter ? "" : " in wait()", caller ? caller->cls->name : "?", caller ? "." : "",
+                                   caller ? caller->name : "");
+            if (looper) at = waits_put(line, sizeof(line), at, " (its looper's wait for a message)");
+            if (g_waits[at_best].enter)
+                at = waits_put(line, sizeof(line), at, " (held by thread %u \"%s\" as the last wait began)", (unsigned)g_waits[at_best].by, name);
+            else if (g_waits[at_best].notified || g_waits[at_best].timed) {
+                if (g_waits[at_best].notified)
+                    at = waits_put(line, sizeof(line), at, " (of the waits seen to end, %u by a notify, the last of thread %u \"%s\", %u by their time)",
+                                   (unsigned)g_waits[at_best].notified, (unsigned)g_waits[at_best].by, name, (unsigned)g_waits[at_best].timed);
+                else
+                    at = waits_put(line, sizeof(line), at, " (of the waits seen to end, none by a notify, %u by their time)", (unsigned)g_waits[at_best].timed);
+            }
+            said++;
+        }
+        g_waits[at_best].n = 0;
+    }
+    if (said) mg_info("%s", line);
+    memset(g_waits, 0, sizeof(g_waits));
+}
+
+/*
  * `collecting`: the samples taken while a collection was under way, whatever the main thread's method; the thread is stopped
  * then, or waits for the heap to make an object. Each was the method that made an object when the heap was due, 9% of Yandex
  * Maps' main thread "in" String.toCharArray (package 531).
@@ -2994,8 +3084,9 @@ static MG_HOSTCB void hot_main(void *arg)
 {
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
-    const void *wait_on = NULL, *idle_on = NULL;
+    const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false;
+    int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
@@ -3018,9 +3109,34 @@ static MG_HOSTCB void hot_main(void *arg)
         /* (A collection stops the main thread whatever it does: its samples neither start nor end a wait.) */
         if (t && !mg_dvm_gc_busy()) {
             const u64 at = mg_time_monotonic_ns();
-            if (main_waits(t, m)) {
+            const bool waits = main_waits(t, m);
+            const void *now_on = !waits ? NULL : t->waiting_monitor ? (const void *)t->waiting_monitor : (const void *)t->waiting_on;
+            /* (A wait() the sample before found, over since: how it ended, as the thread wrote it as it woke.) */
+            if (slot >= 0 && now_on != slot_on) {
+                const u32 by = t->woken_by;
+                if (by) {
+                    g_waits[slot].notified++;
+                    g_waits[slot].by = by;
+                } else {
+                    g_waits[slot].timed++;
+                }
+                slot = -1;
+            }
+            if (waits && now_on) {
+                const bool enter = t->waiting_monitor != NULL;
+                const int i = wait_slot(t->waiting_cls, t->waiting_caller, enter);
+                if (i >= 0) {
+                    g_waits[i].n++;
+                    if (enter) g_waits[i].by = t->waiting_holder;
+                    else if (slot < 0) {
+                        slot = i;
+                        slot_on = now_on;
+                    }
+                }
+            }
+            if (waits) {
                 /* What it waits on, by its address alone (the object may go once the wait is over): another object, another wait. */
-                const void *on = t->waiting_monitor ? (const void *)t->waiting_monitor : (const void *)t->waiting_on;
+                const void *on = now_on;
                 if (on && on == idle_on) {
                     wait_since = 0;
                 } else {
@@ -3063,6 +3179,8 @@ static MG_HOSTCB void hot_main(void *arg)
         }
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
+            hot_waits_say(samples);
+            slot = -1;
             mg_dvm_made_say();
             meter_census();
             /* The JIT's caches written when it is time to (dvm/mg_dvm_jit_cache.c). */

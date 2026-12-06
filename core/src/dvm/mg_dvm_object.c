@@ -874,6 +874,7 @@ typedef struct monitor {
     volatile u32 owner;
     int count;
     u32 notified;                      /* counts notify and notifyAll, under mu: how a waiter tells being woken from waking by itself */
+    u32 notifier;                      /* the thread of the last notify or notifyAll (its host id), under mu */
 } monitor;
 
 static bool g_monitor_trace;
@@ -945,12 +946,34 @@ typedef struct monitor_sample {
     int frames;
 } monitor_sample;
 
+/* A thread's Java name (its java.lang.Thread's `name`), under the VM lock; empty when it has none. */
+static void thread_name_copy(const mg_dvm_thread *t, char *out, size_t cap)
+{
+    mg_dvm_class *cls;
+    out[0] = 0;
+    for (cls = t->peer ? mg_dvm_class_of(t->peer) : NULL; cls; cls = cls->super) {
+        int i;
+        for (i = 0; i < cls->nifields; ++i) {
+            mg_dvm_field *field = &cls->ifields[i];
+            if (!strcmp(field->name, "name") && !strcmp(field->type, "Ljava/lang/String;")) {
+                mg_jobj *name = mg_dvm_slots(t->peer)[field->slot].l;
+                if (name && name->kind == MG_J_STRING) {
+                    int j, n = name->u.str.len16;
+                    if (n >= (int)cap) n = (int)cap - 1;
+                    for (j = 0; j < n; ++j) out[j] = name->u.str.u16[j] < 128 ? (char)name->u.str.u16[j] : '?';
+                    out[n] = 0;
+                }
+                return;
+            }
+        }
+    }
+}
+
 /* Copy only while stopped: no allocation, logging or Java calls until every
  * thread has resumed. The VM lock excludes GC and thread-stack destruction. */
 static void monitor_sample_copy(mg_dvm_thread *t, monitor_sample *s)
 {
     mg_dvm_frame *f;
-    mg_dvm_class *cls;
     mg_jobj *o = t->waiting_monitor;
     s->thread = t->id;
     if (o) {
@@ -965,21 +988,7 @@ static void monitor_sample_copy(mg_dvm_thread *t, monitor_sample *s)
         s->waits_on = (u32)(mg_addr)w;
         s->waits_on_class = w->kind == MG_J_CLASS && w->native ? ((mg_dvm_class *)w->native)->name : mg_dvm_class_of(w)->name;
     }
-    for (cls = t->peer ? mg_dvm_class_of(t->peer) : NULL; cls; cls = cls->super) {
-        int i;
-        for (i = 0; i < cls->nifields; ++i) {
-            mg_dvm_field *field = &cls->ifields[i];
-            if (!strcmp(field->name, "name") && !strcmp(field->type, "Ljava/lang/String;")) {
-                mg_jobj *name = mg_dvm_slots(t->peer)[field->slot].l;
-                if (name && name->kind == MG_J_STRING) {
-                    int j, n = name->u.str.len16;
-                    if (n >= (int)sizeof(s->name)) n = (int)sizeof(s->name) - 1;
-                    for (j = 0; j < n; ++j) s->name[j] = name->u.str.u16[j] < 128 ? (char)name->u.str.u16[j] : '?';
-                }
-                break;
-            }
-        }
-    }
+    thread_name_copy(t, s->name, sizeof(s->name));
     for (f = t->top; f && s->frames < 32; f = f->prev) {
         if (!mg_dvm_in_frames(t, f, sizeof(*f)) || !f->m) break;
         s->methods[s->frames] = f->m;
@@ -1189,6 +1198,23 @@ static MG_HOSTCB void stacks_observer(void *unused)
     }
 }
 
+bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
+{
+    mg_dvm_thread *t;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (!id) return false;
+    mg_dvm_lock();
+    for (t = g_threads; t && t->id != id; t = t->next) {}
+    if (t) {
+        thread_name_copy(t, out, cap);
+        found = true;
+    }
+    mg_dvm_unlock();
+    return found;
+}
+
 /*
  * The main thread standing in a wait (the sampler's report, mg_java.c hot_main): its stack, with the object of its wait() or
  * the monitor it waits to enter and that monitor's owner, and the stacks of the threads that wait to enter a monitor, the
@@ -1388,6 +1414,33 @@ static monitor *monitor_of(mg_jobj *o)
     return (monitor *)d->monitor;
 }
 
+/* The class an object stands for in a wait's report: a Class object's own class, any other's. */
+static mg_dvm_class *wait_class(mg_jobj *o)
+{
+    return o->kind == MG_J_CLASS && o->native ? (mg_dvm_class *)o->native : mg_dvm_class_of(o);
+}
+
+/*
+ * The Java method that waits: the first frame from the top that is not the wait's own machinery -- Object.wait, Thread's
+ * parking, Unsafe's, java.util.concurrent's (a latch, a future, a lock, a queue) -- so that a FutureTask.get on the main
+ * thread is said as its caller's, not as Thread.parkFor$'s.
+ */
+static bool wait_machinery(const mg_dvm_method *m)
+{
+    const char *c = m->cls->name;
+    if (!strcmp(c, "java/lang/Object")) return !strcmp(m->name, "wait");
+    if (!strcmp(c, "java/lang/Thread")) return !strncmp(m->name, "park", 4) || !strcmp(m->name, "sleep");
+    return !strcmp(c, "sun/misc/Unsafe") || !strncmp(c, "java/util/concurrent/", 21);
+}
+
+static mg_dvm_method *wait_caller(const mg_dvm_thread *t)
+{
+    const mg_dvm_frame *f;
+    for (f = t->top; f; f = f->prev)
+        if (f->m && !wait_machinery(f->m)) return f->m;
+    return NULL;
+}
+
 void mg_dvm_monitor_enter(mg_jobj *o)
 {
     monitor *m = monitor_of(o);
@@ -1405,6 +1458,9 @@ void mg_dvm_monitor_enter(mg_jobj *o)
            waiting to enter a monitor, mg_dvm_stuck_say.) */
         const u8 was = mg_dvm_doing(self, DVM_DOING_MONITOR);
         self->monitor_wait_ns = mg_time_monotonic_ns();
+        self->waiting_cls = wait_class(o);
+        self->waiting_caller = self->top ? self->top->m : NULL;
+        self->waiting_holder = observed_owner;
         self->waiting_monitor = o;
         mg_lock_acquire(&m->mu);
         self->waiting_monitor = NULL;
@@ -1460,6 +1516,8 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
          * flag before it looks for the object, each with the processor's writes settled between (the exchange): one of the
          * two sees what the other wrote, so no interrupt falls between this look and the wait (mg_dvm_monitor_interrupt).
          */
+        self->waiting_cls = wait_class(o);
+        self->waiting_caller = wait_caller(self);
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
         while (m->notified == seen && !self->interrupted) {
@@ -1473,6 +1531,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
             mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
         }
         self->waiting_on = NULL;
+        self->woken_by = m->notified != seen ? m->notifier : 0;
         self->waited_ns += mg_time_monotonic_ns() - started;
     }
     m->owner = me;
@@ -1524,6 +1583,7 @@ bool mg_dvm_monitor_notify(mg_jobj *o, bool all)
     monitor *m = (monitor *)MG_DVM_OBJ(o)->monitor;
     if (!m || m->owner != mg_thread_self_id()) return false;
     m->notified++;
+    m->notifier = m->owner;
     if (all) mg_cond_broadcast(&m->cv);
     else mg_cond_signal(&m->cv);
     return true;
