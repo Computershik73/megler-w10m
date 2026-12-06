@@ -204,8 +204,8 @@ private:
     /// After a Present that went: the counts, the frame sample, and every five seconds a line in the log. `direct`: the
     /// picture was drawn straight into the back buffer; else copied there, taking `copyTicks`.
     void afterPresent(bool direct, uint64_t copyTicks, uint64_t presentTicks);
-    /// Before a Present: whether the graphics processor has finished the picture before (counted), and after it the marker
-    /// for the next one to ask about (markShown).
+    /// Before a Present: whether the graphics processor has finished the picture before (counted), and then the marker
+    /// for the next one to ask about (markShown), which the Present hands over with the picture.
     void checkGpu();
     void markShown();
     /// From `from`, or the target when null.
