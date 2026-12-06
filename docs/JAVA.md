@@ -9446,11 +9446,17 @@ on a looper thread of its own and takes it back with `next()`.
   (`Canvas.meglerRecordFrame`), the views' lists by reference, and hands it
   over (`Gfx.frame`, `mg_java_gfx.c`); the render thread plays it onto the
   screen's canvas, which only it draws on, and has the shell show the screen,
-  while the main thread goes on with its next frame. One frame is in flight:
-  before the next is handed over, the main thread waits for it to be shown and
-  then gives the core the nodes' properties that changed
-  (`RenderNode.meglerSyncAll`; drawing on the screen did that before, and a
-  recording does not). What a frame draws is kept by its list (nodes, lists,
+  while the main thread goes on with its next frame. One frame is handed
+  over at a time: before the next, the main thread waits for it to be drawn
+  (`Gfx.frameWaitDrawn`; its showing may go on, and the render thread takes
+  the next once it is shown) and then gives the core the nodes' properties
+  that changed (`RenderNode.meglerSyncAll`; drawing on the screen did that
+  before, and a recording does not) and walks them. Through 0.1.0.877 it waited
+  for the frame to be shown, and Facebook's main thread waited for presents
+  of 11.6 to 18.4 ms that wait for the graphics processor; Android's UI
+  thread waits for its RenderThread to take the next frame up, not for the
+  processor. The natives' test `test_handover` holds a present and hands the
+  next frame over meanwhile. What a frame draws is kept by its list (nodes, lists,
   bitmaps, shaders are counted references), and a node's properties are read
   under the lock their setter takes. Before, the main thread drew every list
   onto the screen and waited for the shell's present itself: Spotify's spent
@@ -9458,7 +9464,7 @@ on a looper thread of its own and takes it back with `next()`.
   its own Java was 10. The log says "gfx: the render thread" every five
   seconds: frames, the time drawing the lists and showing each, the time
   from a frame's hand-over to its drawing begun, and how long the main thread
-  waited for it. The render thread runs above normal, as Android's top app's
+  waited for the frame before to be drawn. The render thread runs above normal, as Android's top app's
   RenderThread runs above the app's ordinary threads (hwui's
   PRIORITY_DISPLAY, raised with the UI thread by ActivityManager): at normal
   it waited behind Facebook's own threads, which it puts above normal, and

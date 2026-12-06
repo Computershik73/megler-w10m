@@ -5123,7 +5123,11 @@ N(G_bmDiffer)
  * (a recording canvas: views draw their own lists by reference, Canvas.meglerRecordFrame) and hands it over (Gfx.frame); the
  * render thread plays that list onto the screen's canvas, which only it draws on, and shows the screen (present_bitmap, the
  * shell's present), while the main thread goes on to its next frame. One frame is handed over at a time: the main thread
- * waits for the one before to be shown, which paces it to the screen as its own present did. What the list draws is kept
+ * waits for the one before to be drawn (Gfx.frameWaitDrawn), and the render thread takes the next once it has shown the
+ * one before, which paces the main thread to the screen as its own present did. (It waited for the frame before to be
+ * shown, through 0.1.0.877: Facebook's main thread on the HP Elite x3 waited 830 to 870 ms in five seconds, flinging its
+ * feed, for presents of 11.6 to 18.4 ms -- Android's UI thread waits for its RenderThread to take the next frame up, not
+ * for the graphics processor, which the present waits for.) What the list draws is kept
  * by it (nodes, lists, bitmaps and shaders are counted references), and a node's properties are read under the lock its
  * setter takes (node_play, rnSet). Before, the main thread drew every view's list onto the screen and waited for the shell's
  * present itself: Spotify's spent 26% of its time drawing the lists and 62% presenting, 27 ms a frame, of which its own
@@ -5133,7 +5137,8 @@ static mg_lock g_rt_lock = MG_LOCK_INIT;
 static mg_cond g_rt_wake = MG_COND_INIT, g_rt_idle = MG_COND_INIT;
 static struct {
     i32 started;                       /* 0 not yet, 1 it runs, 2 none: frames are drawn and shown on the main thread */
-    bool busy;                         /* a frame has been handed over and is not shown yet */
+    bool drawing;                      /* a frame has been handed over and is not drawn yet (list set while it is not taken up) */
+    bool showing;                      /* the render thread shows a frame it has drawn */
     gcanvas *cv;                       /* the frame handed over: the screen's canvas and bitmap, the list, the part it changes */
     gbitmap *bm;
     gdlist *list;
@@ -5206,14 +5211,10 @@ static void present_bitmap(gbitmap *b)
     g_present.fn(g_present.user, b->px, b->w, b->h, b->stride);
 }
 
-/*
- * A frame drawn onto the screen's canvas and shown (not when part[2] is -1), on the calling thread; the list is let go. A
- * frame of part of the screen (part[2] above 0) is drawn clipped to the part, cleared first; with `cull` the number of the
- * frame walk that went through it (G_damage), whose boxes leave out the nodes that draw nowhere in the part (node_play).
- */
-static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32 cull)
+/* The frame drawn: what frame_show does before it shows the screen. The time it took. */
+static u64 frame_draw(gcanvas *v, gdlist *l, const i32 part[4], u32 cull)
 {
-    u64 t0 = mg_time_monotonic_ns(), t1;
+    u64 t0 = mg_time_monotonic_ns();
     i32 d0 = v->depth;
     cv_save(v, NULL, false, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL);
     if (part[2] > 0) {
@@ -5228,16 +5229,32 @@ static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32
     t_cull_v = NULL;
     while (v->depth > d0) cv_restore(v);
     dl_unref(l);
-    t1 = mg_time_monotonic_ns();
+    return mg_time_monotonic_ns() - t0;
+}
+
+/* The screen shown, once its frame is drawn (frame_draw), unless part[2] is -1; counted for the render thread's line. */
+static void frame_present(gbitmap *b, const i32 part[4], u64 draw_ns)
+{
+    const u64 t1 = mg_time_monotonic_ns();
     if (part[2] != -1) {
         if (g_present_part) g_present_part(part);
         if (g_present.fn) present_bitmap(b);
     }
     mg_lock_acquire(&g_rt_lock);
     R.frames++;
-    R.play_ns += t1 - t0;
+    R.play_ns += draw_ns;
     R.show_ns += mg_time_monotonic_ns() - t1;
     mg_lock_release(&g_rt_lock);
+}
+
+/*
+ * A frame drawn onto the screen's canvas and shown (not when part[2] is -1), on the calling thread; the list is let go. A
+ * frame of part of the screen (part[2] above 0) is drawn clipped to the part, cleared first; with `cull` the number of the
+ * frame walk that went through it (G_damage), whose boxes leave out the nodes that draw nowhere in the part (node_play).
+ */
+static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32 cull)
+{
+    frame_present(b, part, frame_draw(v, l, part, cull));
 }
 
 static MG_HOSTCB void rt_main(void *arg)
@@ -5259,8 +5276,8 @@ static MG_HOSTCB void rt_main(void *arg)
         gdlist *l;
         i32 part[4];
         u32 cull;
-        u64 now;
-        while (!R.busy || !R.list) mg_cond_wait(&g_rt_wake, &g_rt_lock);
+        u64 now, drawn;
+        while (!R.list) mg_cond_wait(&g_rt_wake, &g_rt_lock);
         now = mg_time_monotonic_ns();
         if (now > R.handed_at) R.begin_ns += now - R.handed_at;
         v = R.cv;
@@ -5270,19 +5287,28 @@ static MG_HOSTCB void rt_main(void *arg)
         cull = R.cull;
         R.list = NULL;
         mg_lock_release(&g_rt_lock);
-        frame_show(v, b, l, part, cull);
+        drawn = frame_draw(v, l, part, cull);
+        /* Drawn: the main thread may hand over the next frame while this one is shown (rt_wait_for). */
         mg_lock_acquire(&g_rt_lock);
-        R.busy = false;
-        R.cv = NULL;
-        R.bm = NULL;
+        R.drawing = false;
+        R.showing = true;
+        mg_cond_broadcast(&g_rt_idle);
+        mg_lock_release(&g_rt_lock);
+        frame_present(b, part, drawn);
+        mg_lock_acquire(&g_rt_lock);
+        R.showing = false;
+        if (!R.list) {
+            R.cv = NULL;
+            R.bm = NULL;
+        }
         mg_cond_broadcast(&g_rt_idle);
         now = mg_time_monotonic_ns();
         if (!R.since) R.since = now;
         if (now - R.since >= 5000000000ull && R.frames) {
-            /* (And how long a frame handed over waited for the render thread to take it up: the thread's turn on a core.) */
+            /* (And how long a frame handed over waited for the render thread to take it up: the present before it, the thread's turn on a core.) */
             mg_info("gfx: the render thread, %.1f s: %u frames drawn and shown off the main thread, %.1f ms drawing the lists and %.1f ms showing each, "
                     "%.1f ms from its hand-over to its drawing begun; "
-                    "the main thread waited %.1f ms in all for the frame before to be shown; %.1f nodes a frame left out, drawing nowhere in the part drawn; "
+                    "the main thread waited %.1f ms in all for the frame before to be drawn (or shown, where it read the screen); %.1f nodes a frame left out, drawing nowhere in the part drawn; "
                     "%d bitmaps drawn since the start whose pixels were written after the frame was recorded",
                     (double)(now - R.since) / 1e9, (unsigned)R.frames, (double)R.play_ns / 1e6 / R.frames, (double)R.show_ns / 1e6 / R.frames,
                     (double)R.begin_ns / 1e6 / R.frames, (double)R.wait_ns / 1e6, (double)g_culled / R.frames, (int)g_rewritten);
@@ -5310,17 +5336,19 @@ static bool rt_on(void)
     return R.started == 1;
 }
 
-/* Until the frame handed over last has been shown. */
-static void rt_wait(void)
+/* Until the frame handed over last has been shown; `drawn`: only drawn, its showing perhaps still under way. */
+static void rt_wait_for(bool drawn)
 {
     u64 t0;
     if (R.started != 1) return;
     t0 = mg_time_monotonic_ns();
     mg_lock_acquire(&g_rt_lock);
-    while (R.busy) mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    while (R.drawing || (!drawn && R.showing)) mg_cond_wait(&g_rt_idle, &g_rt_lock);
     R.wait_ns += mg_time_monotonic_ns() - t0;
     mg_lock_release(&g_rt_lock);
 }
+
+static void rt_wait(void) { rt_wait_for(false); }
 
 void mg_java_gfx_frames_wait(void) { rt_wait(); }
 
@@ -5328,6 +5356,7 @@ void mg_java_gfx_frames_wait(void) { rt_wait(); }
  * (long screen canvas, long screen bitmap, long recording canvas, int left, int top, int right, int bottom): Gfx.frame. What the
  * recording canvas recorded (its recording ended here) drawn onto the screen's canvas and the screen shown, `part` the part of
  * it the frame changes (right 0: all of it; -1: drawn and not shown); by the render thread, once the frame before has been shown.
+ * The call returns once the frame before has been drawn.
  */
 N(G_frame)
 {
@@ -5338,7 +5367,7 @@ N(G_frame)
     u32 cull = g_walk_ready;
     u64 t0;
     int i;
-    /* (The frame walk's boxes are this frame's: the walk ran on what was recorded, and no other runs until it is shown.) */
+    /* (The frame walk's boxes are this frame's: the walk ran on what was recorded, and no other runs until it is drawn.) */
     g_walk_ready = 0;
     for (i = 0; i < 4; i++) part[i] = c->args[3 + i].i;
     if (!v || !b || !l) {
@@ -5351,14 +5380,14 @@ N(G_frame)
     }
     t0 = mg_time_monotonic_ns();
     mg_lock_acquire(&g_rt_lock);
-    while (R.busy) mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    while (R.drawing) mg_cond_wait(&g_rt_idle, &g_rt_lock);
     R.wait_ns += mg_time_monotonic_ns() - t0;
     R.cv = v;
     R.bm = b;
     R.list = l;
     memcpy(R.part, part, sizeof(part));
     R.cull = cull;
-    R.busy = true;
+    R.drawing = true;
     R.handed_at = mg_time_monotonic_ns();
     mg_cond_signal(&g_rt_wake);
     mg_lock_release(&g_rt_lock);
@@ -5369,6 +5398,17 @@ N(G_frameWait)
 {
     (void)c;
     rt_wait();
+}
+
+/*
+ * Gfx.frameWaitDrawn(): until the frame handed over last has been drawn, its showing perhaps still under way -- before the
+ * main thread gives the nodes the next frame's properties and walks them (megler.ViewRoot.handOver), which the render thread
+ * reads only while it draws.
+ */
+N(G_frameWaitDrawn)
+{
+    (void)c;
+    rt_wait_for(true);
 }
 
 /* (long bm): the bitmap shown as it is, on the calling thread, after any frame handed to the render thread; 0: nothing to show. */
@@ -5450,6 +5490,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "present", "(J)V", G_present },
     { "megler/Gfx", "frame", "(JJJIIII)V", G_frame },
     { "megler/Gfx", "frameWait", "()V", G_frameWait },
+    { "megler/Gfx", "frameWaitDrawn", "()V", G_frameWaitDrawn },
     { "megler/Gfx", "cvRecord", "(II)J", G_cvRecord },
     { "megler/Gfx", "cvEndRecord", "(J)J", G_cvEndRecord },
     { "megler/Gfx", "cvDrawNode", "(JJ)V", G_cvDrawNode },
