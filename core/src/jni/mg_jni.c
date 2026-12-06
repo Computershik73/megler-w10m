@@ -261,11 +261,39 @@ static u8 elem_size(char etype)
     }
 }
 
+/*
+ * The runtime's class of arrays of each primitive type, found by name the first time and kept: a native method's New<Type>Array
+ * found it under the runtime's lock every time, which a thread loading classes holds -- Facebook's TreeJNI.reinterpret makes
+ * an int[] each call, 15000 native calls a frame as its feed scrolled (0.1.0.878).
+ */
+static mg_dvm_class *volatile g_prim_arrays[8];
+
+static int prim_index(char etype)
+{
+    switch (etype) {
+    case 'Z': return 0;
+    case 'B': return 1;
+    case 'C': return 2;
+    case 'S': return 3;
+    case 'I': return 4;
+    case 'J': return 5;
+    case 'F': return 6;
+    case 'D': return 7;
+    default: return -1;
+    }
+}
+
 mg_jobj *mg_jni_new_prim_array(char etype, u32 len)
 {
     char name[3] = { '[', etype, 0 };
     mg_jobj *o;
-    if (g_dvm.running) return mg_dvm_new_array(name, (i32)len);
+    if (g_dvm.running) {
+        const int k = prim_index(etype);
+        mg_dvm_class *c = k >= 0 ? g_prim_arrays[k] : NULL;
+        if (!c && k >= 0 && (c = mg_dvm_find_class(name)) != NULL) g_prim_arrays[k] = c;
+        if (c) return mg_dvm_alloc_array(c, (i32)len);
+        return mg_dvm_new_array(name, (i32)len);
+    }
     o = new_obj(MG_J_PRIM_ARRAY, mg_jni_class(name, NULL));
     o->u.arr.etype = etype;
     o->u.arr.esz = elem_size(etype);
@@ -448,10 +476,27 @@ static mg_jhle_fn find_hle(const mg_jclass *cls, const char *name, const char *s
     return NULL;
 }
 
+/*
+ * A method or field identifier asked for before, of a class the runtime has and has initialised: found among the class's own
+ * here by name and signature, without the runtime's lookup, whose names it interns under the runtime's lock -- the lock a
+ * thread loading classes holds the whole time it loads one. Native code asks again and again (fbjni's getMethod, and any
+ * library that does not keep what it found), and an app with hundreds of threads loads classes all the time.
+ */
+static jmeth *known_method(mg_jclass *cls, const char *name, const char *sig, bool is_static)
+{
+    jmeth *m;
+    mg_lock_acquire(&g_jni_lock);
+    for (m = cls->meths; m; m = m->next)
+        if (m->dvm && m->is_static == is_static && !strcmp(m->name, name) && !strcmp(m->sig, sig)) break;
+    mg_lock_release(&g_jni_lock);
+    return m;
+}
+
 static jmeth *get_method(mg_jclass *cls, const char *name, const char *sig, bool is_static)
 {
     mg_dvm_method *dm = NULL;
     jmeth *m;
+    if (is_real(cls) && cls->dvm->state == DVM_CS_INITIALIZED && name && sig && (m = known_method(cls, name, sig, is_static)) != NULL) return m;
     if (is_real(cls)) {
         /* A class the runtime has: the method is there or it is not, as on Android, and asking initialises the class. */
         if (!mg_dvm_ensure_init(cls->dvm)) return NULL;
@@ -593,11 +638,23 @@ static void args_from_va(const jmeth *m, va_list ap, mg_jvalue *out)
  */
 static jfield *g_static_refs;
 
+/* The same for a field (known_method): its type is the runtime's field's own, interned. */
+static jfield *known_field(mg_jclass *cls, const char *name, const char *sig, bool is_static)
+{
+    jfield *f;
+    mg_lock_acquire(&g_jni_lock);
+    for (f = cls->fields; f; f = f->next)
+        if (f->dvm && f->is_static == is_static && !strcmp(f->name, name) && f->dvm->type && !strcmp(f->dvm->type, sig)) break;
+    mg_lock_release(&g_jni_lock);
+    return f;
+}
+
 static jfield *get_field(mg_jclass *cls, const char *name, const char *sig, bool is_static)
 {
     mg_dvm_field *df = NULL;
     mg_jclass *c;
     jfield *f;
+    if (is_real(cls) && cls->dvm->state == DVM_CS_INITIALIZED && name && sig && (f = known_field(cls, name, sig, is_static)) != NULL) return f;
     if (is_real(cls)) {
         if (!mg_dvm_ensure_init(cls->dvm)) return NULL;
         df = mg_dvm_find_field_typed(cls->dvm, name, sig, is_static);
@@ -1402,6 +1459,19 @@ static bool name_is_defined(const char *name)
     return mg_dvm_class_exists(inner);
 }
 
+/*
+ * A class of that name the runtime has linked for this layer before (its own name's class, in the app's class scope): a DEX
+ * file defines it, which name_is_defined asks the runtime under its lock (the lock a thread loading classes holds).
+ */
+static bool known_class(const char *name)
+{
+    mg_jclass *c;
+    mg_lock_acquire(&g_jni_lock);
+    c = find_class(name);
+    mg_lock_release(&g_jni_lock);
+    return is_real(c);
+}
+
 /* What ART leaves when a class is not found: the boot class path's own error for a caller that is one of the runtime's classes, a class loader's for every other. */
 static void throw_not_found(const char *name, int who, bool hidden)
 {
@@ -1448,7 +1518,7 @@ static mg_jobj *j_FindClass(JNIEnvP e, const char *name)
          * of this layer's own, made by being asked for: the Java parts the other drivers play in C.)
          */
         who = asker(mg_dvm_self());
-        if (!name_is_defined(name)) {
+        if (!known_class(name) && !name_is_defined(name)) {
             throw_not_found(name, who, false);
             return NULL;
         }
@@ -2107,8 +2177,13 @@ static mg_jobj *j_NewObjectArray(JNIEnvP e, i32 len, mg_jobj *cls, mg_jobj *init
          * in native code for each message a page posts, and Zona (package 573) ended at the first, its ad's, with a
          * NoClassDefFoundError for that array thrown on the main thread.
          */
-        if (ec->dvm && ec->dvm->scope) {
-            mg_dvm_class *ac = mg_dvm_find_class_scope(name, ec->dvm->scope);
+        /* (Kept on the element's class after the first, as Array.newInstance keeps it: mg_dvm_class.array_of.) */
+        if (ec->dvm) {
+            mg_dvm_class *ac = ec->dvm->array_of;
+            if (!ac) {
+                ac = ec->dvm->scope ? mg_dvm_find_class_scope(name, ec->dvm->scope) : mg_dvm_find_class(name);
+                if (ac) ec->dvm->array_of = ac;
+            }
             a = ac ? mg_dvm_alloc_array(ac, len) : NULL;
         } else a = mg_dvm_new_array(name, len);
         for (i = 0; a && i < len; i++) a->u.oarr.v[i] = init && init->dvm ? init : NULL;

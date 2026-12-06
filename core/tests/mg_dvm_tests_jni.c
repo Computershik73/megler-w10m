@@ -591,6 +591,71 @@ static void test_scoped_throw(const char *fixtures)
 }
 
 /*
+ * What native code asks again and again, while another thread holds the runtime's lock as a thread loading a class holds it:
+ * a class found before, method and field IDs asked for before, an int[] and an array of a class made before -- none waits
+ * for the lock (mg_jni.c: known_class, known_method, known_field, g_prim_arrays, mg_dvm_class.array_of). Each took the lock
+ * once or twice, and Facebook's main thread makes 15000 native calls a frame as its feed scrolls (0.1.0.878), beside a
+ * hundred threads that load classes.
+ */
+static volatile i32 g_lock_held, g_lock_hold_ms;
+static MG_HOSTCB void runtime_lock_holder(void *arg)
+{
+    (void)arg;
+    mg_dvm_lock();
+    mg_atomic_xchg(&g_lock_held, 1);
+    mg_sleep_ns((u64)g_lock_hold_ms * 1000000ull);
+    mg_dvm_unlock();
+    mg_atomic_xchg(&g_lock_held, 2);
+}
+
+static void test_lookups_beside_runtime_lock(void)
+{
+    mg_jobj *rect_c = find("t/Rect"), *arr, *objs;
+    mg_dvm_class *ints, *rects;
+    void *area, *w;
+    mg_thread *t;
+    u64 t0, waited;
+    int i, wrong = 0;
+    say("JNI lookups made before do not wait for the runtime's lock");
+    area = method(rect_c, "area", "()I");
+    w = field(rect_c, "w", "I");
+    CHECK(rect_c && area && w);
+    if (!rect_c || !area || !w) return;
+    arr = J(179, mg_jobj *(*)(ENV, i32))(E, 2);                                                      /* NewIntArray, once */
+    objs = J(172, mg_jobj *(*)(ENV, i32, mg_jobj *, mg_jobj *))(E, 2, rect_c, NULL);                 /* NewObjectArray, once */
+    CHECK(arr && objs);
+    if (!arr || !objs) return;
+    ints = mg_dvm_class_of(arr);
+    rects = mg_dvm_class_of(objs);
+    CHECK(rects->component == mg_dvm_mirror_class(rect_c));
+    /* (A collection, which takes the lock, not due during the rounds: one now.) */
+    mg_dvm_gc("the JNI lookups' test", NULL);
+    g_lock_held = 0;
+    g_lock_hold_ms = 600;
+    t = mg_thread_start(runtime_lock_holder, NULL, 128 * 1024, "lock-holder");
+    CHECK(t != NULL);
+    if (!t) return;
+    while (!g_lock_held) mg_sleep_ns(1000000ull);
+    t0 = mg_time_monotonic_ns();
+    for (i = 0; i < 100; i++) {
+        wrong += method(rect_c, "area", "()I") != area;
+        wrong += field(rect_c, "w", "I") != w;
+        wrong += find("t/Rect") != rect_c;
+        arr = J(179, mg_jobj *(*)(ENV, i32))(E, 4);
+        objs = J(172, mg_jobj *(*)(ENV, i32, mg_jobj *, mg_jobj *))(E, 3, rect_c, NULL);
+        wrong += !arr || mg_dvm_class_of(arr) != ints || mg_dvm_array_length(arr) != 4;
+        wrong += !objs || mg_dvm_class_of(objs) != rects || mg_dvm_array_length(objs) != 3;
+    }
+    waited = mg_time_monotonic_ns() - t0;
+    /* (Still held when they were done: none of them waited for it.) */
+    CHECK_INT(g_lock_held, 1);
+    CHECK_INT(wrong, 0);
+    say("  100 rounds of five while the lock was held: %.2f ms", (double)waited / 1e6);
+    mg_thread_join(t);
+    CHECK(!check());
+}
+
+/*
  * Each thread its own JNIEnv, as ART's: a table native code puts in its thread's JNIEnv is that thread's alone. Chrome 158
  * puts one in with its own FindClass, which then calls the FindClass of the table it replaced, kept for its thread; with
  * one JNIEnv for the process, Google Play services' threads in Chrome's process had its table too and ended Chrome.
@@ -626,6 +691,7 @@ static void test_env_per_thread(void)
 void test_jni(const char *guest_dir, const char *fixtures)
 {
     test_env();
+    test_lookups_beside_runtime_lock();
     test_env_per_thread();
     if (fixtures) test_scoped_throw(fixtures);
 #if MG_HOST_ARM32

@@ -132,6 +132,16 @@ GetMethodID 79, GetFieldID 53, CallIntMethod 40, NewObject+DeleteLocalRef 172, A
 NewIntArray+DeleteLocalRef 299, NewGlobalRef+DeleteGlobalRef 107, NewStringUTF 165, ExceptionCheck 12, malloc(48)+free 32;
 a static native method called from bytecode 52, a static method of bytecode 11.
 
+What of it waited for the runtime's lock (`mg_dvm_lock`, which a thread loading a class holds the whole time it loads it)
+no longer does once it was asked for before: a method or field ID found again among the class's own by name and signature
+(`mg_jni.c`, `known_method`, `known_field`; the runtime's lookup interned both names under that lock), a class found again
+by FindClass (`known_class`), an array of a primitive type (`g_prim_arrays`) or of a class (`mg_dvm_class.array_of`, as
+Array.newInstance keeps it) made again -- each found by name under the lock every time before. TikTok Lite's main thread
+waited there 5 to 8% of its time from Array.newInstance (0.1.0.677); Facebook's `TreeJNI.reinterpret` makes an int[] a
+call. The dvm tests hold the lock on another thread for 600 ms while the test thread makes 100 rounds of the five
+(`test_lookups_beside_runtime_lock`: 0.05 ms). On this PC GetMethodID went from 79 ns to about 45, NewIntArray from 299 to
+about 200 (the run was noisier: the other kinds came out 1.3 to 1.6 times their first numbers).
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
