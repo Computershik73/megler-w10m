@@ -543,6 +543,8 @@ struct mg_dvm_thread {
     volatile u8 in_malloc;
     volatile u32 jni_calls[DVM_JNI_KINDS];
     volatile u32 mallocs, frees;
+    /* Its sched_yield calls (bionic's mg_g_sched_yield): a spin that yields between its looks is its own code to the census. */
+    volatile u32 yields;
 };
 
 /* mg_dvm_object.c: a change of what the thread does that begins or ends a timed kind (DVM_DOING_TIMED): the clock read once. */

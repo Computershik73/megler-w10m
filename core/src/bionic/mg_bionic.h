@@ -331,6 +331,14 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
  * mg_gwait's own are "a futex word".
  */
 bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what);
+/*
+ * sched_yield, by its function or its number: the host's yield, each call counted -- on the thread of the runtime's that
+ * makes it (mg_dvm_thread.yields) and for the process (mg_g_yields) -- for the main thread's census (drivers/mg_java.c): a
+ * lock of the app's own that spins and yields between its looks is the app's code to the samples, and a yield on Windows
+ * gives the core only to a thread ready on the same processor.
+ */
+void mg_g_sched_yield(void);
+u32 mg_g_yields(void);
 /* mg_sleep_ns likewise; the handlers run, and the sleep goes on for the time that is left. */
 void mg_gsleep(u64 ns);
 /* Whether the app's threads give way to the shell's (mg_thread_runs_app_code): off with the flag "normal-priority". */

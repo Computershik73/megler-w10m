@@ -970,7 +970,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 384: mg_random((void *)(mg_addr)a, (size_t)b); return b;          /* getrandom */
     case 376: return (long)g_process_vm_readv((int)a, (const g_vm_iovec *)(mg_addr)b, (gulong)c, (const g_vm_iovec *)(mg_addr)d, (gulong)e, (gulong)f);   /* process_vm_readv */
     case 377: return (long)g_process_vm_writev((int)a, (const g_vm_iovec *)(mg_addr)b, (gulong)c, (const g_vm_iovec *)(mg_addr)d, (gulong)e, (gulong)f);  /* process_vm_writev */
-    case 158: mg_thread_yield(); return 0;                                 /* sched_yield */
+    case 158: mg_g_sched_yield(); return 0;                                /* sched_yield */
     case 238: case 268: return 0;                                          /* tkill, tgkill */
     case 0xF0002: return g_cacheflush(a, b, c);                            /* __ARM_NR_cacheflush */
     case 345: return 0;                                                    /* getcpu */

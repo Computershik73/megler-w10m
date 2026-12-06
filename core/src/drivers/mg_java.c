@@ -2974,6 +2974,7 @@ static struct {
     u32 waiting;                       /* elsewhere, in one of the layer's waits */
     u32 own_lib, own_layer;            /* in the method's own code: a library's; one of the layer's natives */
     u32 calls_at[DVM_JNI_KINDS], mallocs_at, frees_at;   /* the thread's counts at the last line */
+    u32 yields_at, all_yields_at;      /* its sched_yield calls, and the process's, at the last line */
     u64 since;
     /* Every wait sampled (in a JNI function too) by its method, its kind, what it was said to be and -- said nothing -- its caller. */
     struct {
@@ -3140,7 +3141,7 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
 {
     char line[1000];
     size_t at;
-    u32 calls[DVM_JNI_KINDS], all_calls = 0, all_jni = 0, mallocs, frees;
+    u32 calls[DVM_JNI_KINDS], all_calls = 0, all_jni = 0, mallocs, frees, yields, all_yields;
     const double elapsed = g_native.since && now > g_native.since ? (double)(now - g_native.since) : 10e9;
     int k, j;
     if (!t) return;
@@ -3154,6 +3155,10 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
     frees = t->frees - g_native.frees_at;
     g_native.mallocs_at = t->mallocs;
     g_native.frees_at = t->frees;
+    yields = t->yields - g_native.yields_at;
+    all_yields = mg_g_yields() - g_native.all_yields_at;
+    g_native.yields_at = t->yields;
+    g_native.all_yields_at = mg_g_yields();
     if (g_native.samples * 50u >= samples && samples) {
         at = (size_t)snprintf(line, sizeof(line),
                               "hot: the main thread in native methods, %u of %u samples (Object.wait's left out): their own code %u%% (libraries' %u, "
@@ -3181,8 +3186,8 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
         at = waits_put(line, sizeof(line), at, ", malloc and free %u%%", native_pc(g_native.malloc_));
         if (mallocs + frees && g_native.malloc_)
             at = waits_put(line, sizeof(line), at, " (%.2f us a call)", (double)g_native.malloc_ / samples * elapsed / 1e3 / (mallocs + frees));
-        at = waits_put(line, sizeof(line), at, ", waiting in the layer's waits %u%%; made in %.0f s: %u JNI calls, %u mallocs, %u frees", native_pc(g_native.waiting),
-                       elapsed / 1e9, (unsigned)all_calls, (unsigned)mallocs, (unsigned)frees);
+        at = waits_put(line, sizeof(line), at, ", waiting in the layer's waits %u%%; made in %.0f s: %u JNI calls, %u mallocs, %u frees, %u sched_yield (%u on all threads)",
+                       native_pc(g_native.waiting), elapsed / 1e9, (unsigned)all_calls, (unsigned)mallocs, (unsigned)frees, (unsigned)yields, (unsigned)all_yields);
         mg_info("%s", line);
         /* (Which: the methods whose own code it was, then the waits by what they wait on -- lines of their own, a log line's room being 1 KB.) */
         at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's native methods by their own code, as shares of the %u native samples: libraries' %u%%",

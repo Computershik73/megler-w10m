@@ -13,6 +13,7 @@
  * (ld/mg_tls.c) and an mg_gthread, which is also its pthread_t.
  */
 #include "mg_bionic.h"
+#include "../dvm/mg_dvm_internal.h"
 
 #include "../ld/mg_ld_internal.h"
 
@@ -748,7 +749,23 @@ static void g_cleanup_pop(g_cleanup *c, int execute)
     if (execute) MG_GFN(void (*)(void *), c->routine)((void *)(mg_addr)c->arg);
 }
 
-static int g_sched_yield(void) { mg_thread_yield(); return 0; }
+static volatile i32 g_yields;
+
+void mg_g_sched_yield(void)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    if (t) t->yields++;
+    mg_atomic_add(&g_yields, 1);
+    mg_thread_yield();
+}
+
+u32 mg_g_yields(void) { return (u32)g_yields; }
+
+static int g_sched_yield(void)
+{
+    mg_g_sched_yield();
+    return 0;
+}
 static int g_sched_get_priority(int policy) { (void)policy; return 0; }
 static int g_sched_getcpu(void) { return 0; }
 static int g_sched_setaffinity(int pid, size_t n, const void *mask) { (void)pid; (void)n; (void)mask; return 0; }
