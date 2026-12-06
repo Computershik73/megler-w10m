@@ -126,7 +126,7 @@ int mg_errno_of(int host_err)
 
 /* ----------------------------------------------------------- guest threads */
 
-static mg_lock g_thread_lock = MG_LOCK_INIT;
+static mg_lock g_thread_lock = MG_LOCK_NAMED("the guest threads' lock");
 static u8 g_tid_used[4096];             /* a bit per thread id; ids are reused, as the kernel's are */
 static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
 static i32 g_tid_next = 1;
@@ -344,6 +344,25 @@ void mg_gthread_feeds_audio(void)
         mg_info("audio: guest thread %d feeds a track: it runs at an audio thread's priority from now on", (int)t->tid);
         mg_gthread_set_nice(t, -16);
     }
+}
+
+bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid)
+{
+    int i;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (tid) *tid = 0;
+    if (!h) return false;
+    thread_lock("mg_gthread_name_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            mg_strlcpy(out, g_tid_thread[i]->name, cap);
+            if (tid) *tid = i;
+            found = true;
+        }
+    thread_unlock();
+    return found;
 }
 
 mg_thread *mg_gthread_host_of_tid(i32 tid)
@@ -1667,7 +1686,7 @@ typedef struct prop {
     struct prop *next;
 } prop;
 static prop *g_props;
-static mg_lock g_prop_lock = MG_LOCK_INIT;
+static mg_lock g_prop_lock = MG_LOCK_NAMED("the system properties' lock");
 
 void mg_sysprop_set(const char *name, const char *value)
 {

@@ -11,8 +11,8 @@
 
 /* ------------------------------------------------------------------ state */
 
-static mg_lock g_lock = MG_LOCK_INIT;      /* the list of libraries; loading itself is serialised by g_load_lock */
-static mg_lock g_load_lock = MG_LOCK_INIT;
+static mg_lock g_lock = MG_LOCK_NAMED("the linker's list of libraries");      /* the list of libraries; loading itself is serialised by g_load_lock */
+static mg_lock g_load_lock = MG_LOCK_NAMED("the linker's loading lock");
 static u32 g_load_owner;                   /* dlopen from a constructor re-enters on the same thread */
 static int g_load_depth;
 static mg_lib *g_libs, *g_libs_tail;
@@ -2208,7 +2208,7 @@ static struct {
 } g_code_ranges[512];
 static volatile i32 g_code_range_count;
 
-static mg_lock g_code_range_lock = MG_LOCK_INIT;
+static mg_lock g_code_range_lock = MG_LOCK_NAMED("the linker's code ranges");
 
 static void note_code_range(const u8 *map, size_t size)
 {

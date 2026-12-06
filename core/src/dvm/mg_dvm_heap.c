@@ -78,12 +78,12 @@ typedef struct large {
     volatile i32 mark;
 } large;
 
-static mg_lock g_heap_lock = MG_LOCK_INIT;
+static mg_lock g_heap_lock = MG_LOCK_NAMED("the Java heap's lock");
 /*
  * The list of large objects, for the collector's threads that mark while the app makes them (mg_dvm_heap_alloc_black):
  * held over a lookup and its mark, and over an insertion, which moves the list's entries and may move the list.
  */
-static mg_lock g_large_lock = MG_LOCK_INIT;
+static mg_lock g_large_lock = MG_LOCK_NAMED("the large objects' lock");
 /* New objects are made marked: the collector is marking alongside the app, and what is made meanwhile lives. */
 static volatile i32 g_black;
 /* Whether every arena's pages are watched for writes (mg_mem_alloc_watched), and whether that was tried. */

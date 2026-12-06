@@ -196,7 +196,7 @@ static int g_cxa_guard_acquire(volatile i32 *guard)
         i32 v = *guard;
         if (v & 1) return 0;
         if (v & 0x100) {
-            mg_gwait(guard, v, 10000000ull);
+            mg_gwait_as(guard, v, 10000000ull, "a C++ static's guard (another thread makes it)");
             continue;
         }
         if (mg_atomic_cas(guard, v, v | 0x100) == v) return 1;
@@ -250,7 +250,7 @@ static int g_getgroups(int size, u32 *list)
 
 static char **g_environ;
 static int g_nenv, g_env_cap;
-static mg_lock g_env_lock = MG_LOCK_INIT;
+static mg_lock g_env_lock = MG_LOCK_NAMED("the environment's lock");
 
 static int env_find(const char *name, size_t n)
 {
@@ -2378,7 +2378,9 @@ void mg_bionic_waits_start(void)
     if (t) mg_thread_detach(t);
 }
 
-bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
+bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns) { return mg_gwait_as(addr, expect, timeout_ns, "a futex word"); }
+
+bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what)
 {
     mg_gthread *t = mg_gthread_self();
     waits_stat *w = waits_of(t);
@@ -2387,7 +2389,10 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     t->sig_wait_addr = addr;
     /* (Said before the look, and taken back by an exchange, a barrier, before the look after: process_end_scan.) */
     mg_atomic_xchg(&t->waiting, 1);
-    if (!mg_signals_ready(t)) ok = mg_futex_wait(addr, expect, timeout_ns);
+    if (!mg_signals_ready(t)) {
+        mg_thread_wait_say(what);
+        ok = mg_futex_wait(addr, expect, timeout_ns);
+    }
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_addr = NULL;
     if (w) {
@@ -2451,7 +2456,10 @@ static void gsleep(u64 ns)
         now = mg_time_monotonic_ns();
         if (now >= end) return;
         mg_atomic_xchg(&t->waiting, 1);
-        if (!mg_signals_ready(t)) mg_futex_wait(&t->sig_park, park, end - now);
+        if (!mg_signals_ready(t)) {
+            mg_thread_wait_say("the app's sleep");
+            mg_futex_wait(&t->sig_park, park, end - now);
+        }
         mg_atomic_xchg(&t->waiting, 0);
     }
 }

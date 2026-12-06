@@ -289,7 +289,7 @@ static struct {
     const mg_dvm_class *c;
     u32 n;
 } g_made[MADE_SLOTS];
-static mg_lock g_made_lock = MG_LOCK_INIT;
+static mg_lock g_made_lock = MG_LOCK_NAMED("the objects' census lock");
 static u32 g_made_samples;
 
 /* A method of the platform's own library, which makes objects for whoever calls it: StringBuilder's char[], HashMap's nodes. */
@@ -1210,6 +1210,25 @@ bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
     for (t = g_threads; t && t->id != id; t = t->next) {}
     if (t) {
         thread_name_copy(t, out, cap);
+        found = true;
+    }
+    mg_dvm_unlock();
+    return found;
+}
+
+bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *id)
+{
+    mg_dvm_thread *t;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (id) *id = 0;
+    if (!h) return false;
+    mg_dvm_lock();
+    for (t = g_threads; t && t->host != h; t = t->next) {}
+    if (t) {
+        thread_name_copy(t, out, cap);
+        if (id) *id = t->id;
         found = true;
     }
     mg_dvm_unlock();

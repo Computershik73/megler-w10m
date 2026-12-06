@@ -2956,7 +2956,16 @@ static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
  * layer's own native. With the calls the thread made of each kind and of malloc and free meanwhile, counted as made, each
  * kind's time a call. Facebook's main thread spent 4.6 s of 7.5 in native methods as its feed was scrolled, 15000 calls a
  * frame (0.1.0.878, HP Elite x3), and nothing said whose the time was: the app's C++, or JNI's and malloc's of the layer.
+ *
+ * And which: the waits by what they wait on (mg_thread_wait_of) and the method they were in -- the app's own pthread mutex
+ * or condition, a lock of the layer's by its name and its holder, a condition the layer said what it is (the render thread's
+ * frame), a lock of no name by where it was taken (Megler.exe+0x..., which the build's map names) -- and the methods whose own
+ * code the samples found, the layer's natives and the libraries'. "Waiting in the layer's waits" was 30 to 63% of
+ * Facebook's native samples in most ten seconds on 879, and the line did not say on what: its own futexes are the app's, a
+ * lock of the runtime's or the render thread's frame is Megler's.
  */
+#define NWAIT_SLOTS 64
+#define NOWN_SLOTS 64
 static struct {
     u32 samples;                       /* in a native method's call */
     u32 jni[DVM_JNI_KINDS];            /* in a JNI function of the kind */
@@ -2966,34 +2975,168 @@ static struct {
     u32 own_lib, own_layer;            /* in the method's own code: a library's; one of the layer's natives */
     u32 calls_at[DVM_JNI_KINDS], mallocs_at, frees_at;   /* the thread's counts at the last line */
     u64 since;
+    /* Every wait sampled (in a JNI function too) by its method, its kind, what it was said to be and -- said nothing -- its caller. */
+    struct {
+        const mg_dvm_method *m;
+        int kind;
+        bool jni;
+        const char *what;
+        const void *from, *on;
+        const mg_thread *holder;       /* the last sample's */
+        u32 n;
+    } waits[NWAIT_SLOTS];
+    /* The methods whose own code was sampled: the layer's natives, the libraries'. */
+    struct {
+        const mg_dvm_method *m;
+        u32 n;
+    } own[NOWN_SLOTS];
 } g_native;
-
-static void hot_native(const mg_dvm_thread *t, const mg_dvm_method *m)
-{
-    const u8 kind = t->jni_kind;
-    const bool waits = t->host && mg_thread_waiting(t->host);
-    g_native.samples++;
-    if (kind && kind < DVM_JNI_KINDS) {
-        g_native.jni[kind]++;
-        if (t->doing == DVM_DOING_ALLOC) g_native.jni_alloc++;
-        if (waits) g_native.jni_waiting++;
-    } else if (t->in_malloc) {
-        g_native.malloc_++;
-    } else if (waits) {
-        g_native.waiting++;
-    } else if (m->nat && m->nat->native) {
-        g_native.own_layer++;
-    } else {
-        g_native.own_lib++;
-    }
-}
 
 /* A share of the native samples, in per cent. */
 static unsigned native_pc(u32 n) { return g_native.samples ? (unsigned)((n * 100u + g_native.samples / 2) / g_native.samples) : 0; }
 
+static void native_wait_note(const mg_dvm_method *m, const mg_thread_wait *w, bool jni)
+{
+    const void *from = w->what ? NULL : w->from;
+    u32 i = (u32)((((mg_addr)m >> 4) ^ ((mg_addr)w->what >> 2) ^ ((mg_addr)from >> 1) ^ (u32)w->kind) * 2654435761u) & (NWAIT_SLOTS - 1), tries;
+    for (tries = 0; tries < NWAIT_SLOTS; tries++, i = (i + 1) & (NWAIT_SLOTS - 1)) {
+        if (!g_native.waits[i].n) {
+            g_native.waits[i].m = m;
+            g_native.waits[i].kind = w->kind;
+            g_native.waits[i].jni = jni;
+            g_native.waits[i].what = w->what;
+            g_native.waits[i].from = from;
+            break;
+        }
+        if (g_native.waits[i].m == m && g_native.waits[i].kind == w->kind && g_native.waits[i].jni == jni && g_native.waits[i].what == w->what &&
+            g_native.waits[i].from == from)
+            break;
+    }
+    if (tries == NWAIT_SLOTS) return;
+    g_native.waits[i].n++;
+    g_native.waits[i].on = w->on;
+    g_native.waits[i].holder = w->holder;
+}
+
+static void native_own_note(const mg_dvm_method *m)
+{
+    u32 i = (u32)(((mg_addr)m >> 4) * 2654435761u) & (NOWN_SLOTS - 1), tries;
+    for (tries = 0; tries < NOWN_SLOTS && g_native.own[i].m && g_native.own[i].m != m; tries++) i = (i + 1) & (NOWN_SLOTS - 1);
+    if (tries == NOWN_SLOTS) return;
+    g_native.own[i].m = m;
+    g_native.own[i].n++;
+}
+
+static void hot_native(const mg_dvm_thread *t, const mg_dvm_method *m)
+{
+    const u8 kind = t->jni_kind;
+    mg_thread_wait w;
+    bool waits;
+    memset(&w, 0, sizeof(w));
+    waits = t->host && mg_thread_wait_of(t->host, &w);
+    g_native.samples++;
+    if (kind && kind < DVM_JNI_KINDS) {
+        g_native.jni[kind]++;
+        if (t->doing == DVM_DOING_ALLOC) g_native.jni_alloc++;
+        if (waits) {
+            g_native.jni_waiting++;
+            native_wait_note(m, &w, true);
+        }
+    } else if (t->in_malloc) {
+        g_native.malloc_++;
+    } else if (waits) {
+        g_native.waiting++;
+        native_wait_note(m, &w, false);
+    } else if (m->nat && m->nat->native) {
+        g_native.own_layer++;
+        native_own_note(m);
+    } else {
+        g_native.own_lib++;
+        native_own_note(m);
+    }
+}
+
+static const char *const k_wait_kinds[] = { "a wait", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
+
+/* Who `h` is, for a line: the runtime's thread by its id and name, else the app's native thread, else the host's name. */
+static void thread_said(const mg_thread *h, char *out, size_t cap)
+{
+    char name[48];
+    u32 id = 0;
+    i32 tid = 0;
+    if (!h) {
+        snprintf(out, cap, "a thread not the layer's");
+        return;
+    }
+    if (mg_dvm_thread_name_of_host(h, name, sizeof(name), &id)) snprintf(out, cap, "thread %u \"%s\"", (unsigned)id, name);
+    else if (mg_gthread_name_of_host(h, name, sizeof(name), &tid)) snprintf(out, cap, "native thread %d \"%s\"", (int)tid, name);
+    else if (mg_thread_name_if_live(h, name, sizeof(name))) snprintf(out, cap, "the layer's thread \"%s\"", name);
+    else snprintf(out, cap, "a thread gone since");
+}
+
+/* The waits sampled most, each with what it is and the method it was in (hot_native_say). */
+static size_t native_waits_put(char *line, size_t cap, size_t at)
+{
+    int k;
+    for (k = 0; k < 5; k++) {
+        u32 best = 0, i;
+        int b = -1;
+        char who[96], where[112];
+        for (i = 0; i < NWAIT_SLOTS; i++)
+            if (g_native.waits[i].n > best) {
+                best = g_native.waits[i].n;
+                b = (int)i;
+            }
+        if (b < 0 || native_pc(best) < 1) break;
+        {
+            const int kind = g_native.waits[b].kind >= 0 && g_native.waits[b].kind < (int)MG_COUNT(k_wait_kinds) ? g_native.waits[b].kind : 0;
+            const mg_dvm_method *m = g_native.waits[b].m;
+            at = waits_put(line, cap, at, "%s%u%% ", k ? ", " : ": ", native_pc(best));
+            if (g_native.waits[b].what && kind == MG_WAIT_LOCK) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
+            else if (g_native.waits[b].what && kind == MG_WAIT_COND) at = waits_put(line, cap, at, "a condition under %s", g_native.waits[b].what);
+            else if (g_native.waits[b].what) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
+            else at = waits_put(line, cap, at, "%s of the layer's", k_wait_kinds[kind]);
+            if (!g_native.waits[b].what && g_native.waits[b].from) {
+                mg_addr base = 0;
+                if (mg_host_module_at((mg_addr)g_native.waits[b].from, where, sizeof(where) - 16, &base))
+                    at = waits_put(line, cap, at, " waited for at %s+0x%x", where, (unsigned)((mg_addr)g_native.waits[b].from - base));
+            }
+            if (kind == MG_WAIT_LOCK || kind == MG_WAIT_JOIN) {
+                thread_said(g_native.waits[b].holder, who, sizeof(who));
+                at = waits_put(line, cap, at, kind == MG_WAIT_LOCK ? ", held by %s" : ", of %s", who);
+            }
+            at = waits_put(line, cap, at, " in %s.%s%s", m ? m->cls->name : "?", m ? m->name : "?", g_native.waits[b].jni ? " (in a JNI function)" : "");
+        }
+        g_native.waits[b].n = 0;
+    }
+    return at;
+}
+
+/* The methods whose own code was sampled most, the layer's natives' or the libraries' (`layer`), as shares of the native samples. */
+static size_t native_own_put(char *line, size_t cap, size_t at, bool layer)
+{
+    int k, said = 0;
+    for (k = 0; k < 4; k++) {
+        u32 best = 0, i;
+        int b = -1;
+        for (i = 0; i < NOWN_SLOTS; i++) {
+            const mg_dvm_method *m = g_native.own[i].m;
+            if (!m || !g_native.own[i].n || (bool)(m->nat && m->nat->native) != layer) continue;
+            if (g_native.own[i].n > best) {
+                best = g_native.own[i].n;
+                b = (int)i;
+            }
+        }
+        if (b < 0 || native_pc(best) < 1) break;
+        at = waits_put(line, cap, at, "%s%u%% %s.%s", said++ ? ", " : ": ", native_pc(best), g_native.own[b].m->cls->name, g_native.own[b].m->name);
+        g_native.own[b].n = 0;
+    }
+    return at;
+}
+
 static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
 {
-    char line[1800];
+    char line[1000];
     size_t at;
     u32 calls[DVM_JNI_KINDS], all_calls = 0, all_jni = 0, mallocs, frees;
     const double elapsed = g_native.since && now > g_native.since ? (double)(now - g_native.since) : 10e9;
@@ -3039,8 +3182,23 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
         at = waits_put(line, sizeof(line), at, ", waiting in the layer's waits %u%%; made in %.0f s: %u JNI calls, %u mallocs, %u frees", native_pc(g_native.waiting),
                        elapsed / 1e9, (unsigned)all_calls, (unsigned)mallocs, (unsigned)frees);
         mg_info("%s", line);
+        /* (Which: the methods whose own code it was, then the waits by what they wait on -- lines of their own, a log line's room being 1 KB.) */
+        at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's native methods by their own code, as shares of the %u native samples: libraries' %u%%",
+                              (unsigned)g_native.samples, native_pc(g_native.own_lib));
+        at = native_own_put(line, sizeof(line), at, false);
+        at = waits_put(line, sizeof(line), at, "; the layer's natives %u%%", native_pc(g_native.own_layer));
+        at = native_own_put(line, sizeof(line), at, true);
+        if (g_native.own_lib + g_native.own_layer) mg_info("%s", line);
+        if (g_native.waiting + g_native.jni_waiting) {
+            at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's waits in native methods, as shares of the %u native samples: in the layer's waits %u%%, "
+                                  "in JNI's functions %u%%", (unsigned)g_native.samples, native_pc(g_native.waiting), native_pc(g_native.jni_waiting));
+            at = native_waits_put(line, sizeof(line), at);
+            mg_info("%s", line);
+        }
     }
     memset(g_native.jni, 0, sizeof(g_native.jni));
+    memset(g_native.waits, 0, sizeof(g_native.waits));
+    memset(g_native.own, 0, sizeof(g_native.own));
     g_native.samples = g_native.jni_alloc = g_native.jni_waiting = g_native.malloc_ = g_native.waiting = g_native.own_lib = g_native.own_layer = 0;
     g_native.since = now;
 }
@@ -4096,6 +4254,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     int i;
     memset(&J, 0, sizeof(J));
     mg_lock_init(&J.lock);
+    J.lock.name = "the main loop's lock (input, APKs)";
     J.config = config;
     mg_process_exit_hook = process_exited;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());

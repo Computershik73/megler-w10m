@@ -241,7 +241,7 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d)
  * dex-whole-views keeps every file whole; dex-code-out leaves out what the host can of any (the tests).
  */
 static volatile i32 g_code_out = -1;   /* -1 as the host is; 0 never; 1 wherever the host can */
-static mg_lock g_code_lock = MG_LOCK_INIT;
+static mg_lock g_code_lock = MG_LOCK_NAMED("the DEX code's lock");
 static u64 g_code_left_out, g_code_copied;
 static u32 g_code_files;
 #define CODE_OUT_LEAST ((u32)1 << 20)
@@ -859,7 +859,7 @@ int mg_dvm_dex_line(const mg_dvm_method *m, u32 pc)
 #define META_CHUNK ((size_t)1 << 20)
 #define META_BIG ((size_t)16 << 10)
 #define META_MOST ((size_t)512 << 10)
-static mg_lock g_meta_lock = MG_LOCK_INIT;
+static mg_lock g_meta_lock = MG_LOCK_NAMED("the DEX tables' lock");
 static u8 *g_meta_at[2], *g_meta_end[2];          /* being filled: [0] for what is under META_BIG, [1] for the rest */
 static u8 **g_meta_chunks;                         /* every chunk, sorted by address (mg_dvm_meta_chunk_at) */
 static u32 g_meta_nchunks, g_meta_chunks_cap, g_meta_fitted;
@@ -970,7 +970,7 @@ void mg_dvm_meta_release(void *p)
  * like avito they were some 35 MB, a million of them. (A block is one of the runtime's tables', above, where those have chunks.)
  */
 #define NAME_BLOCK ((size_t)256 << 10)
-static mg_lock g_name_lock = MG_LOCK_INIT;
+static mg_lock g_name_lock = MG_LOCK_NAMED("the DEX names' lock");
 static u8 *g_name_at, *g_name_end;
 
 static void *name_alloc(size_t size)

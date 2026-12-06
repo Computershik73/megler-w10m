@@ -68,7 +68,7 @@ bool mg_holder_look(mg_holder *h, mg_hold_seen *seen, char *text, size_t size)
 static mg_log_sink g_sink;
 static void *g_sink_user;
 static int g_min_level = MG_LOG_INFO;
-static mg_lock g_log_lock = MG_LOCK_INIT;
+static mg_lock g_log_lock = MG_LOCK_NAMED("the log's lock");
 /* Who holds g_log_lock (mg_log_holder): the host thread, since when, and the line, in its own frame while it writes it. */
 static mg_holder g_log_hold = MG_HOLDER_INIT;
 

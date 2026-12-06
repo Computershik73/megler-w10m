@@ -61,7 +61,7 @@ void mg_dvm_jit_counts(u32 *compiled, u32 *from_framework, u32 *from_app)
 
 #if MG_DVM_JIT
 
-static mg_lock g_jit_lock = MG_LOCK_INIT;
+static mg_lock g_jit_lock = MG_LOCK_NAMED("the JIT's lock");
 /* Under g_jit_lock: methods whose code came from the framework's cache and from the app's, methods compiled, the host's ticks taking took. */
 static u32 g_jit_from[2], g_jit_compiled, g_unbound_taken, g_rebound;
 static u64 g_take_ticks;

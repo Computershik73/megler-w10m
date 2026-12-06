@@ -18,7 +18,7 @@ mg_dvm_globals g_dvm;
 
 /* ------------------------------------------------------------------ the lock */
 
-static mg_lock g_big = MG_LOCK_INIT;
+static mg_lock g_big = MG_LOCK_NAMED("the runtime's lock (mg_dvm_lock)");
 static volatile u32 g_big_owner;
 static int g_big_count;
 
@@ -1618,7 +1618,7 @@ static bool init_statics(mg_dvm_class *c)
     return true;
 }
 
-static mg_lock g_init_lock = MG_LOCK_INIT;
+static mg_lock g_init_lock = MG_LOCK_NAMED("the classes' initialisation lock");
 static mg_cond g_init_cond = MG_COND_INIT;
 
 /*

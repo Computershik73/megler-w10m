@@ -44,7 +44,7 @@ typedef struct tls_block {
     tls_dynamic dynamic[64];           /* by module number - 1 (g_tls_libs) */
 } tls_block;
 
-static mg_lock g_tls_lock = MG_LOCK_INIT;
+static mg_lock g_tls_lock = MG_LOCK_NAMED("the thread-local data's lock");
 static tls_block *g_blocks;
 /* The library of each module number (module i + 1), NULL where it was unloaded: that number and its place are free. */
 static mg_lib *g_tls_libs[64];

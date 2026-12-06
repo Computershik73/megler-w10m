@@ -401,6 +401,127 @@ static void test_thread_list(void)
 }
 
 /*
+ * What a thread waits on (mg_thread_wait_of), as the main thread's samples say it ("hot: the main thread's waits in native
+ * methods", drivers/mg_java.c): a named lock with the thread that holds it, a condition under it, a wait the waiter said what
+ * it is (mg_thread_wait_say: the render thread's frame), and an app's pthread mutex (mg_gwait_as). Facebook's main thread
+ * was "waiting in the layer's waits" 30 to 63% of its native samples on 879, and nothing said on what or held by whom.
+ */
+typedef struct ws_probe {
+    mg_lock lock;
+    mg_cond cond;
+    volatile i32 phase, stop;
+    volatile i32 *mutex;
+    int (*mutex_lock)(volatile i32 *);
+    int (*mutex_unlock)(volatile i32 *);
+} ws_probe;
+
+static MG_HOSTCB void ws_locker(void *arg)
+{
+    ws_probe *p = (ws_probe *)arg;
+    mg_atomic_xchg(&p->phase, 1);
+    mg_lock_acquire(&p->lock);
+    while (!p->stop) mg_cond_wait(&p->cond, &p->lock);
+    mg_lock_release(&p->lock);
+}
+
+static MG_HOSTCB void ws_sayer(void *arg)
+{
+    ws_probe *p = (ws_probe *)arg;
+    mg_thread_wait_say("a test's sleep");
+    mg_atomic_xchg(&p->phase, 1);
+    mg_sleep_ns(300000000ull);
+    mg_atomic_xchg(&p->phase, 2);
+    mg_sleep_ns(300000000ull);
+}
+
+static MG_HOSTCB void ws_guest(void *arg)
+{
+    ws_probe *p = (ws_probe *)arg;
+    mg_atomic_xchg(&p->phase, 1);
+    p->mutex_lock(p->mutex);
+    p->mutex_unlock(p->mutex);
+}
+
+/* Until `t` waits (mg_thread_wait_of), two seconds at most. */
+static bool ws_until_waiting(mg_thread *t, mg_thread_wait *w)
+{
+    int i;
+    for (i = 0; i < 200; i++) {
+        if (mg_thread_wait_of(t, w)) return true;
+        mg_sleep_ns(10000000ull);
+    }
+    return false;
+}
+
+static void test_wait_said(void)
+{
+    static ws_probe p;
+    static volatile i32 mutex[10];
+    mg_thread *me = mg_thread_current(), *t;
+    mg_thread_wait w;
+    say("what a thread waits on, as the main thread's samples say it: a named lock and its holder, a condition, a wait said, an app's mutex");
+    memset(&p, 0, sizeof(p));
+    mg_lock_init(&p.lock);
+    p.lock.name = "the test's lock";
+    mg_cond_init(&p.cond);
+    CHECK(!mg_thread_wait_of(me, &w) && w.kind == MG_WAIT_NONE);
+    /* A lock this thread holds, waited for: its name, the lock, and this thread its holder. */
+    mg_lock_acquire(&p.lock);
+    t = mg_thread_start(ws_locker, &p, 64u * 1024u, "wait-locker");
+    CHECK(t != NULL);
+    if (!t) {
+        mg_lock_release(&p.lock);
+        return;
+    }
+    CHECK(ws_until_waiting(t, &w));
+    say("  a lock: kind %d, \"%s\", %s, held by this thread %s", w.kind, w.what ? w.what : "-", w.on == &p.lock ? "the lock" : "another address",
+        w.holder == me ? "yes" : "no");
+    CHECK(w.kind == MG_WAIT_LOCK && w.what && !strcmp(w.what, "the test's lock") && w.on == &p.lock && w.holder == me && w.from != NULL);
+    mg_lock_release(&p.lock);
+    /* Then the condition it waits on under that lock: said by the lock's name. */
+    mg_sleep_ns(50000000ull);
+    CHECK(mg_thread_wait_of(t, &w));
+    CHECK(w.kind == MG_WAIT_COND && w.what && !strcmp(w.what, "the test's lock") && w.on == &p.cond);
+    mg_lock_acquire(&p.lock);
+    p.stop = 1;
+    mg_cond_broadcast(&p.cond);
+    mg_lock_release(&p.lock);
+    mg_thread_join(t);
+    /* A wait said what it is, and the one after it, said nothing: what the thread said goes with its next wait alone. */
+    p.phase = 0;
+    t = mg_thread_start(ws_sayer, &p, 64u * 1024u, "wait-sayer");
+    CHECK(t != NULL);
+    if (t) {
+        while (p.phase != 1) mg_sleep_ns(1000000ull);
+        CHECK(ws_until_waiting(t, &w));
+        CHECK(w.kind == MG_WAIT_SLEEP && w.what && !strcmp(w.what, "a test's sleep"));
+        while (p.phase != 2) mg_sleep_ns(1000000ull);
+        mg_sleep_ns(50000000ull);
+        CHECK(mg_thread_wait_of(t, &w));
+        CHECK(w.kind == MG_WAIT_SLEEP && w.what == NULL);
+        mg_thread_join(t);
+    }
+    /* An app's pthread mutex this thread holds: the waiter's is a futex wait, said to be the app's mutex. */
+    p.mutex_lock = (int (*)(volatile i32 *))mg_bionic_find("pthread_mutex_lock");
+    p.mutex_unlock = (int (*)(volatile i32 *))mg_bionic_find("pthread_mutex_unlock");
+    p.mutex = mutex;
+    CHECK(p.mutex_lock && p.mutex_unlock);
+    if (p.mutex_lock && p.mutex_unlock) {
+        p.phase = 0;
+        p.mutex_lock(mutex);
+        t = mg_thread_start(ws_guest, &p, 256u * 1024u, "wait-guest");
+        CHECK(t != NULL);
+        if (t) {
+            CHECK(ws_until_waiting(t, &w));
+            say("  an app's mutex: kind %d, \"%s\"", w.kind, w.what ? w.what : "-");
+            CHECK(w.kind == MG_WAIT_FUTEX && w.what && !strcmp(w.what, "the app's pthread mutex") && w.on == (const void *)mutex);
+        }
+        p.mutex_unlock(mutex);
+        if (t) mg_thread_join(t);
+    }
+}
+
+/*
  * What held a thread up (mg_thread_held_up): its time in the layer's waits, and the stops other threads made of it, each
  * counted -- what the census of thread starts says of the slowest (dvm/mg_dvm_art.c, "threads: ... started by Java"). A
  * thread held (mg_thread_hold) does not end until it is let go: the cores' observer and trace-profile stop a thread found
@@ -12977,6 +13098,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_host(scratch);
     test_lock_holders();
     test_thread_list();
+    test_wait_said();
     test_thread_held_up();
     test_log_sink_past_lock();
     test_unlink_open(scratch);

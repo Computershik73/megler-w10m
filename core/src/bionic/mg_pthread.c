@@ -74,9 +74,9 @@ static int mutex_acquire(volatile i32 *m, i32 owner, u64 timeout_ns)
         if (deadline) {
             u64 now = mg_time_monotonic_ns();
             if (now >= deadline) return G_ETIMEDOUT;
-            mg_gwait(m, v, deadline - now);
+            mg_gwait_as(m, v, deadline - now, "the app's pthread mutex");
         } else {
-            mg_gwait(m, v, 0);
+            mg_gwait_as(m, v, 0, "the app's pthread mutex");
         }
         taken = 2;
     }
@@ -181,16 +181,21 @@ static int g_mutexattr_getpshared(const glong *a, int *shared) { *shared = (*a &
 #define C_MONOTONIC 2
 #define C_ONE 4
 
-static int cond_wait(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed)
+static int cond_wait_as(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed, const char *what)
 {
     i32 seen = *c;
     bool ok = true;
     g_mutex_unlock(m);
-    if (!timed) mg_gwait(c, seen, 0);
-    else if (timeout_ns) ok = mg_gwait(c, seen, timeout_ns);
+    if (!timed) mg_gwait_as(c, seen, 0, what);
+    else if (timeout_ns) ok = mg_gwait_as(c, seen, timeout_ns, what);
     else ok = false;
     g_mutex_lock(m);
     return ok ? 0 : G_ETIMEDOUT;
+}
+
+static int cond_wait(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed)
+{
+    return cond_wait_as(c, m, timeout_ns, timed, "the app's pthread condition");
 }
 
 static int g_cond_wait(volatile i32 *c, volatile i32 *m) { return cond_wait(c, m, 0, false); }
@@ -278,9 +283,9 @@ static int sem_take(volatile i32 *s, u64 timeout_ns, bool timed)
                 mg_set_errno(GE_TIMEDOUT);
                 return -1;
             }
-            mg_gwait(s, v, deadline - now);
+            mg_gwait_as(s, v, deadline - now, "the app's semaphore");
         } else {
-            mg_gwait(s, v, 0);
+            mg_gwait_as(s, v, 0, "the app's semaphore");
         }
     }
 }
@@ -321,10 +326,10 @@ typedef struct g_rwlock {
 static int rw_wait(g_rwlock *rw, u64 deadline)
 {
     u64 now;
-    if (!deadline) return cond_wait(&rw->cond, &rw->lock, 0, false);
+    if (!deadline) return cond_wait_as(&rw->cond, &rw->lock, 0, false, "the app's pthread rwlock");
     now = mg_time_monotonic_ns();
     if (now >= deadline) return G_ETIMEDOUT;
-    cond_wait(&rw->cond, &rw->lock, deadline - now, true);
+    cond_wait_as(&rw->cond, &rw->lock, deadline - now, true, "the app's pthread rwlock");
     return 0;
 }
 
@@ -413,7 +418,7 @@ static int g_once(volatile i32 *once, mg_addr init)
             mg_futex_wake(once, true);
             return 0;
         }
-        mg_gwait(once, 1, 0);
+        mg_gwait_as(once, 1, 0, "the app's pthread_once (another thread runs it)");
     }
 }
 
@@ -615,7 +620,7 @@ static int g_join(mg_gthread *t, void **retval)
     if (!t) return G_ESRCH;
     if (t == mg_gthread_self()) return G_EDEADLK;
     if (t->detached == 1 || mg_atomic_xchg(&t->joined, 1)) return G_EINVAL;
-    while (!t->exited) mg_gwait(&t->exited, 0, 0);
+    while (!t->exited) mg_gwait_as(&t->exited, 0, 0, "the app's pthread_join");
     /* The thread sets `detached` to 2 as its very last act; wait for that before freeing what it is still using. */
     while (t->detached != 2) mg_thread_yield();
     if (retval) *retval = t->retval;
@@ -813,12 +818,12 @@ long mg_g_futex(volatile i32 *addr, int op, int val, const g_timespec *timeout)
         }
         if (timeout) {
             u64 ns = (op & 0x7F) == 9 ? until(timeout, !(op & 256)) : ns_of(timeout);
-            if (!ns || !mg_gwait(addr, val, ns)) {
+            if (!ns || !mg_gwait_as(addr, val, ns, "the app's futex (the system call)")) {
                 mg_set_errno(GE_TIMEDOUT);
                 return -1;
             }
         } else {
-            mg_gwait(addr, val, 0);
+            mg_gwait_as(addr, val, 0, "the app's futex (the system call)");
         }
         return 0;
     case 1:  /* FUTEX_WAKE */

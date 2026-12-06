@@ -360,6 +360,31 @@ MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
 MG_HOSTAPI void mg_thread_each(void (MG_HOSTCB *fn)(mg_thread *t, void *user), void *user);
 MG_HOSTAPI const char *mg_thread_name(const mg_thread *t);
 MG_HOSTAPI bool mg_thread_waiting(const mg_thread *t);
+/*
+ * What a thread waits on in one of the layer's waits (mg_thread_waiting), as the latest of them began -- read as it is, the
+ * thread running on, for the main thread's samples (drivers/mg_java.c, "hot: the main thread in native methods"):
+ *   kind    MG_WAIT_LOCK (a lock another thread holds), _COND (a condition), _FUTEX (a word: every wait of an app's --
+ *           its mutexes, conditions, semaphores -- and the core's own on a word), _SLEEP, _JOIN; MG_WAIT_NONE when none
+ *   what    what the waiter said of the wait just before it (mg_thread_wait_say), else the lock's name (mg_lock.name: the
+ *           lock's own, or for a condition the lock it waits under), else NULL; a string that lives as long as the process
+ *   on      the lock, condition or word waited on (an address, not to be read: it may be gone)
+ *   from    the code that called the wait (its return address): a place in Megler's own code, the build's map names it
+ *   holder  for a lock, the thread that took it last -- the one that holds it, as the wait began (mg_lock.owner); for a
+ *           join, the thread joined; NULL where not known. Compared with live threads only, never read
+ * Nothing for a thread the layer did not see start (no record): false then and while it waits in none.
+ */
+enum { MG_WAIT_NONE, MG_WAIT_LOCK, MG_WAIT_COND, MG_WAIT_FUTEX, MG_WAIT_SLEEP, MG_WAIT_JOIN };
+typedef struct mg_thread_wait {
+    int kind;
+    const char *what;
+    const void *on, *from;
+    const mg_thread *holder;
+} mg_thread_wait;
+MG_HOSTAPI bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w);
+/* The calling thread's next wait is `what` (a string that lives as long as the process), for mg_thread_wait_of. */
+MG_HOSTAPI void mg_thread_wait_say(const char *what);
+/* The name of `t` (mg_thread_name) copied into `out`, if it is a thread of the list (mg_thread_each) now; false if not. */
+MG_HOSTAPI bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap);
 MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
 MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
 /*
@@ -398,15 +423,21 @@ MG_HOSTAPI int mg_cpu_count(void);
 MG_HOSTAPI bool mg_cpu_arm_divide(void);
 #endif
 
+/*
+ * A lock, with the thread that took it last (`owner`, written at each taking: who holds it while it is held) and a name
+ * for the waits on it (MG_LOCK_NAMED, or set before its first use): what mg_thread_wait_of says of a wait for it.
+ */
 #if MG_HOST_WINDOWS
-typedef struct mg_lock { void *srw; } mg_lock;        /* SRWLOCK */
+typedef struct mg_lock { void *srw; const mg_thread *volatile owner; const char *name; } mg_lock;   /* SRWLOCK */
 typedef struct mg_cond { void *cv; } mg_cond;         /* CONDITION_VARIABLE */
-#define MG_LOCK_INIT { 0 }
+#define MG_LOCK_INIT { 0, 0, 0 }
+#define MG_LOCK_NAMED(n) { 0, 0, n }
 #define MG_COND_INIT { 0 }
 #else
-typedef struct mg_lock { pthread_mutex_t m; } mg_lock;
+typedef struct mg_lock { pthread_mutex_t m; const mg_thread *volatile owner; const char *name; } mg_lock;
 typedef struct mg_cond { pthread_cond_t c; bool monotonic; } mg_cond;
-#define MG_LOCK_INIT { PTHREAD_MUTEX_INITIALIZER }
+#define MG_LOCK_INIT { PTHREAD_MUTEX_INITIALIZER, 0, 0 }
+#define MG_LOCK_NAMED(n) { PTHREAD_MUTEX_INITIALIZER, 0, n }
 #define MG_COND_INIT { PTHREAD_COND_INITIALIZER, false }
 #endif
 

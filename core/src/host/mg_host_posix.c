@@ -315,6 +315,12 @@ struct mg_thread {
     bool listed;
     volatile i32 waits;
     void *volatile note;
+    /* What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say). */
+    volatile i32 wait_kind;
+    const char *volatile wait_what;
+    const void *volatile wait_on, *volatile wait_caller;
+    const mg_thread *volatile wait_holder;
+    const char *wait_say;
     /* What held it up (mg_thread_held_up): its time in the layer's waits (the outermost), the stops other threads made of
        it; and those keeping it from ending (mg_thread_hold). */
     u64 wait_from;
@@ -326,10 +332,21 @@ struct mg_thread {
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
-/* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
-#define WAIT_BEGIN()                   \
-    mg_thread *const waiter_ = t_current; \
-    if (waiter_ && waiter_->waits++ == 0) waiter_->wait_from = mg_time_monotonic_ns()
+/*
+ * The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not
+ * ours. WAIT_BEGIN_ON says what it waits on (mg_thread_wait_of), as mg_host_win32.c's.
+ */
+#define WAIT_BEGIN_ON(kind, name, on, holder)                                   \
+    mg_thread *const waiter_ = t_current;                                       \
+    if (waiter_) {                                                              \
+        waiter_->wait_kind = (kind);                                            \
+        waiter_->wait_what = waiter_->wait_say ? waiter_->wait_say : (name);    \
+        waiter_->wait_say = NULL;                                               \
+        waiter_->wait_on = (on);                                                \
+        waiter_->wait_caller = __builtin_return_address(0);                     \
+        waiter_->wait_holder = (holder);                                        \
+        if (waiter_->waits++ == 0) waiter_->wait_from = mg_time_monotonic_ns(); \
+    }
 #define WAIT_END()                     \
     if (waiter_ && --waiter_->waits == 0) waiter_->waited_ns += mg_time_monotonic_ns() - waiter_->wait_from
 
@@ -377,6 +394,40 @@ void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
 
 const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
 bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+
+bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w)
+{
+    memset(w, 0, sizeof(*w));
+    if (!t || t->waits <= 0) return false;
+    w->kind = (int)t->wait_kind;
+    w->what = t->wait_what;
+    w->on = t->wait_on;
+    w->from = t->wait_caller;
+    w->holder = t->wait_holder;
+    return true;
+}
+
+void mg_thread_wait_say(const char *what)
+{
+    if (t_current) t_current->wait_say = what;
+}
+
+bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap)
+{
+    mg_thread *x;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (!t) return false;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (x = g_list; x && x != t; x = x->list_next) {}
+    if (x) {
+        mg_strlcpy(out, x->name, cap);
+        found = true;
+    }
+    pthread_rwlock_unlock(&g_list_lock);
+    return found;
+}
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
 
 /* (The thread, ending, waits for its holders before its record can go: thread_main.) */
@@ -690,7 +741,7 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 
 void mg_thread_join(mg_thread *t)
 {
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_JOIN, NULL, t, t);
     pthread_join(t->t, NULL);
     WAIT_END();
     free(t);
@@ -724,7 +775,7 @@ void mg_thread_yield(void) { sched_yield(); }
 void mg_sleep_ns(u64 ns)
 {
     struct timespec ts;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_SLEEP, NULL, NULL, NULL);
     ts.tv_sec = (time_t)(ns / 1000000000ull);
     ts.tv_nsec = (long)(ns % 1000000000ull);
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
@@ -745,16 +796,22 @@ bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; 
 
 void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }
 
-/* (A lock another thread holds is a wait, mg_thread_waiting.) */
+/* (A lock another thread holds is a wait, mg_thread_waiting; who takes it is written down, `owner`, the holder a wait names.) */
 void mg_lock_acquire(mg_lock *l)
 {
     if (pthread_mutex_trylock(&l->m) != 0) {
-        WAIT_BEGIN();
+        WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, l->owner);
         pthread_mutex_lock(&l->m);
         WAIT_END();
     }
+    l->owner = t_current;
 }
-bool mg_lock_try(mg_lock *l) { return pthread_mutex_trylock(&l->m) == 0; }
+bool mg_lock_try(mg_lock *l)
+{
+    if (pthread_mutex_trylock(&l->m) != 0) return false;
+    l->owner = t_current;
+    return true;
+}
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
 
 void mg_cond_init(mg_cond *c)
@@ -769,9 +826,10 @@ void mg_cond_init(mg_cond *c)
 
 void mg_cond_wait(mg_cond *c, mg_lock *l)
 {
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     pthread_cond_wait(&c->c, &l->m);
     WAIT_END();
+    l->owner = t_current;
 }
 
 bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
@@ -779,13 +837,14 @@ bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
     /* A statically initialised condition waits on the realtime clock; one made by mg_cond_init on the monotonic one. */
     struct timespec ts;
     int r;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     clock_gettime(c->monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
     ts.tv_sec += (time_t)(ns / 1000000000ull);
     ts.tv_nsec += (long)(ns % 1000000000ull);
     if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
     r = pthread_cond_timedwait(&c->c, &l->m, &ts);
     WAIT_END();
+    l->owner = t_current;
     return r == 0;
 }
 
@@ -810,7 +869,7 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     u64 sec = timeout_ns / 1000000000ull;
     long r;
     int err;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
     ts.tv_sec = (long)(sec > 0x7FFFFFFFull ? 0x7FFFFFFFull : sec);
     ts.tv_nsec = (long)(timeout_ns % 1000000000ull);
     r = syscall(SYS_futex, addr, 0 /* FUTEX_WAIT */, expect, timeout_ns ? &ts : NULL, NULL, 0);

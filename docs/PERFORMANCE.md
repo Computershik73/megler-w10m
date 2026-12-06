@@ -143,6 +143,21 @@ share of the 10 s over its calls. What it costs: a store or two and the thread's
 no clock. Facebook's main thread spent 4.6 s of 7.5 in native methods at the end of a scroll (0.1.0.878, 15000 calls a
 frame, `TreeJNI.reinterpret` the most) and nothing said whether that was the app's C++, JNI's or malloc's.
 
+Two lines after it say which. `hot: the main thread's native methods by their own code, as shares of the 303 native
+samples: libraries' 63%: 40% com/facebook/graphservice/tree/TreeJNI.reinterpret, ...; the layer's natives 17%: 6%
+megler/Native.pollInput, ...` names the methods whose own code the samples found. `hot: the main thread's waits in native
+methods, as shares of the 257 native samples: in the layer's waits 63%, in JNI's functions 0%: 51% the render thread's
+drawing of the frame before in megler/Gfx.frameWaitDrawn, 6% the app's pthread mutex in X.reinterpret, 3% the Java heap's
+lock, held by thread 31 "CombinedTP3" in ...` names what each wait waits on, from the host's record of the thread's wait
+(`mg_thread_wait_of`): its kind (a lock, a condition, a futex, a sleep, a thread's end), the lock's name (`MG_LOCK_NAMED`;
+for a condition the lock it waits under), or what the waiter said of it just before (`mg_thread_wait_say`: bionic's
+`mg_gwait_as` says the app's pthread mutex, condition, rwlock, semaphore, `pthread_once`, `pthread_join`, futex, a C++
+static's guard, a wait for descriptors; the render thread's frame; the layer's ALooper), a lock's holder -- the thread that
+took it last, `mg_lock.owner`, written at each taking -- by its Java or native name, and for a lock with neither a name nor
+a word said, where it was waited for (`Megler.exe+0x...`, which `build/maps/Megler_<version>_<ARCH>.map` names). A
+futex, condition or mutex of the app's own is the app's wait (Android's would be the same); a lock of the layer's or its
+render thread's frame is Megler's. What it costs: a store of the taker per lock taken, and five stores as a wait begins.
+
 The dvm tests time each JNI function as native code calls it (`mg_dvm_tests_jni.c`, `bench_jni`, through the guest library's
 `Guest.bench`), ns a call less the loop's own; on this PC (desktop x64): GetObjectClass+DeleteLocalRef 28, FindClass 65,
 GetMethodID 79, GetFieldID 53, CallIntMethod 40, NewObject+DeleteLocalRef 172, AllocObject 112, Get+SetIntField 16,

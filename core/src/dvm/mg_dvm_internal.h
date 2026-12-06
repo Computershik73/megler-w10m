@@ -860,6 +860,8 @@ void mg_dvm_stacks_trace_start(void);
 bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **idle_on);
 /* The Java name of the runtime's thread whose host thread id is `id` (mg_dvm_thread.id), into out; false when none is known. */
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap);
+/* The same for the runtime's thread on host thread `h` (compared, never read), with its id; false for none. */
+bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *id);
 /* Whether `waiter` stands waiting to enter a monitor that the thread `holder` (its id) holds, or one whose holder waits to
    enter one of `holder`'s (four monitors on at most): it goes nowhere until `holder` lets its monitor go. Not for `waiter`
    itself to ask, nor a thread it waits for but `holder` (they are stopped to be read). */
