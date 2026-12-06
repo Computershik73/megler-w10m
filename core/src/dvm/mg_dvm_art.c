@@ -655,6 +655,14 @@ static MG_HOSTCB void thread_main(void *arg)
         /* (Started by the classes of one of the app's isolated processes: that process's thread, which stops when it ends.) */
         int home = t->owner_scope > 0 ? mg_dvm_library_scope(t->owner_scope) : 0;
         if (home > 0 && mg_bionic_process_pid(home)) g->java_home = home;
+        /*
+         * At the priority of nice 0, as a thread pthread_create starts (mg_pthread.c) and as Process.setThreadPriority(0)
+         * puts one (mg_gthread_set_nice): below the shell's while the app's threads give way to it. A Java thread kept the
+         * host's default, normal, and so stood above every thread the app had set to 0 -- Facebook's main thread among them,
+         * which Facebook puts back to 0 after each boost, below the app's hundreds of pool threads that never set a priority
+         * (the HP Elite x3, 873).
+         */
+        if (mg_app_threads_give_way()) mg_thread_runs_app_code();
     }
     t->peer = peer;
     mg_atomic_add(&g_thread_count, 1);
