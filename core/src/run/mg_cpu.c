@@ -372,6 +372,7 @@ typedef struct pend {
     u8 cat;
     i8 kernel;
     bool coded;                        /* interpreted, its method had compiled code then */
+    bool main;                         /* the app's main thread's (mg_cpu_main_thread) */
 } pend;
 #define PENDING 512
 static pend g_pend[PENDING];
@@ -394,7 +395,47 @@ static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kern
     p->pc = pc;
     p->kernel = (i8)kernel;
     p->coded = false;
+    p->main = false;
     return p;
+}
+
+/*
+ * The app's main thread's native code (mg_cpu_main_thread): its samples by module and by place, a place 128 bytes of code --
+ * where the time of "their own code" in "hot: the main thread in native methods" goes: the app's library itself, or Megler's
+ * code under it (its C library, its locks, its handlers of faults), or Windows' (a fault's dispatch, a system call). Facebook's
+ * main thread spent 1.6 s in ten in its libraries' own code as a feed stalled (0.1.0.879), and nothing said whose code it was.
+ */
+static void *volatile g_main_java;
+#define MAIN_PLACES 256
+static struct {
+    u32 mod[MODS];
+    u32 samples, kernel, no_module;
+    struct {
+        mg_addr at;                    /* the place's first byte +1; 0 free */
+        u32 n;
+    } place[MAIN_PLACES];
+} g_main;
+
+void mg_cpu_main_thread(void *dvm_thread) { g_main_java = dvm_thread; }
+
+static void main_note(mg_addr pc, int kernel, int mod)
+{
+    const mg_addr at = (pc & ~(mg_addr)127) + 1;
+    u32 i = (u32)((u64)(at >> 7) * 2654435761u) & (MAIN_PLACES - 1), k;
+    g_main.samples++;
+    if (kernel > 0) {
+        g_main.kernel++;
+        return;
+    }
+    if (mod < 0) g_main.no_module++;
+    else g_main.mod[mod]++;
+    for (k = 0; k < 32; k++, i = (i + 1) & (MAIN_PLACES - 1)) {
+        if (!g_main.place[i].at) g_main.place[i].at = at;
+        if (g_main.place[i].at == at) {
+            g_main.place[i].n++;
+            return;
+        }
+    }
 }
 
 #if !MG_HOST_WINDOWS
@@ -492,7 +533,8 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
             r->cycles_at = mg_thread_cycles(h);
             g_round_stopped_ns += mg_time_monotonic_ns() - at;
             g_round_stops++;
-            pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+            pend *p = pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+            if (p && j && (void *)j == g_main_java && doing == DVM_DOING_NATIVE) p->main = true;
         }
     }
 #else
@@ -529,6 +571,7 @@ static void sample_round(void)
                 }
                 if (g_pcs) pc_add(p->pc);
             }
+            if (p->main) main_note(p->pc, p->kernel, p->kernel > 0 || mg_dvm_jit_holds(p->pc) ? -1 : mod_of(p->pc));
         }
         if (p->m && (p->cat == CAT_INTERP || p->cat == CAT_COMPILED)) {
             meth_add(g_meth, METHODS, p->m, p->cat == CAT_COMPILED, p->coded);
@@ -685,6 +728,54 @@ static void say_modules(void)
     for (i = 0; i < g_nmods; i++) g_mods[i].n = 0;
 }
 
+/* The main thread's native code this window (main_note): by module, then the places sampled most, each module+offset. */
+static void say_main(void)
+{
+    char line[1000];
+    size_t at;
+    int i, k;
+    bool said[MODS];
+    const u32 all = g_main.samples;
+    if (all < 10) {
+        memset(&g_main, 0, sizeof(g_main));
+        return;
+    }
+    memset(said, 0, sizeof(said));
+    at = (size_t)snprintf(line, sizeof(line), "cpu: the main thread's native code, %u samples (stopped in native methods):", (unsigned)all);
+    for (k = 0; k < 8 && at + 80 < sizeof(line); k++) {
+        int best = -1;
+        for (i = 0; i < g_nmods; i++)
+            if (!said[i] && g_main.mod[i] && (best < 0 || g_main.mod[i] > g_main.mod[best])) best = i;
+        if (best < 0 || g_main.mod[best] * 100 < all) break;
+        said[best] = true;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_main.mod[best], all));
+    }
+    if (g_main.kernel) at += (size_t)snprintf(line + at, sizeof(line) - at, ", in the kernel %.0f%%", share(g_main.kernel, all));
+    if (g_main.no_module) at += (size_t)snprintf(line + at, sizeof(line) - at, ", no module %.0f%%", share(g_main.no_module, all));
+    at += (size_t)snprintf(line + at, sizeof(line) - at, "; the places sampled most (128 bytes each):");
+    for (k = 0; k < 10 && at + 90 < sizeof(line); k++) {
+        u32 best = 0;
+        int b = -1, mod;
+        for (i = 0; i < MAIN_PLACES; i++)
+            if (g_main.place[i].n > best) {
+                best = g_main.place[i].n;
+                b = i;
+            }
+        if (b < 0 || best * 100 < all) break;
+        mod = mod_of(g_main.place[b].at - 1);
+        if (mod >= 0)
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s+0x%x %.0f%%", k ? "," : "", g_mods[mod].name,
+                                   (unsigned)(g_main.place[b].at - 1 - g_mods[mod].base), share(best, all));
+        else
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s 0x%llx %.0f%%", k ? "," : "", (unsigned long long)(g_main.place[b].at - 1),
+                                   share(best, all));
+        g_main.place[b].n = 0;
+    }
+    if (!k) at += (size_t)snprintf(line + at, sizeof(line) - at, " none above 1%%");
+    mg_info("%s", line);
+    memset(&g_main, 0, sizeof(g_main));
+}
+
 /* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start. */
 static void dense_file(double seconds)
 {
@@ -744,6 +835,7 @@ static void close_window(void)
         say_window("", &w, now - C.w_began, proc > C.w_proc ? proc - C.w_proc : 0);
         say_methods(C.dense ? 16 : 8, C.dense ? 16 : 4);
         say_modules();
+        say_main();
     }
     if (C.dense) dense_file((double)(now - C.began) / 1e9);
     C.w_began = now;

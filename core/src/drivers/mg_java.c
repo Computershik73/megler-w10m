@@ -3502,6 +3502,8 @@ static void hot_watch(const mg_dvm_thread *t)
 {
     if (g_hot_main || !t) return;
     g_hot_main = t;
+    /* (The processor's profile says where its native code ran, apart from the other threads': run/mg_cpu.c.) */
+    mg_cpu_main_thread((void *)t);
     /* (On the main thread itself: the collector lets it make more before it waits for a collection alongside it.) */
     mg_dvm_gc_main_thread();
     hot_start();

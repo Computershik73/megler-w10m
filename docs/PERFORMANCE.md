@@ -158,6 +158,12 @@ a word said, where it was waited for (`Megler.exe+0x...`, which `build/maps/Megl
 futex, condition or mutex of the app's own is the app's wait (Android's would be the same); a lock of the layer's or its
 render thread's frame is Megler's. What it costs: a store of the taker per lock taken, and five stores as a wait begins.
 
+And the processor's profile (`run/mg_cpu.c`) says where the main thread's native code ran when it stopped it there:
+`cpu: the main thread's native code, 410 samples (stopped in native methods): libcoldstart.so 61%, Megler.exe 22%,
+ntdll.dll 9%, in the kernel 3%; the places sampled most (128 bytes each): libcoldstart.so+0x13d4b80 4%, Megler.exe+0xc4580
+3%, ...` -- the app's library itself, Megler's code under it (its C library, its locks, its fault handlers) or Windows'.
+A Megler.exe place is named by the build's map; a library's by its symbols (`llvm-readelf -s`, or `tools/profile-names.py`).
+
 The dvm tests time each JNI function as native code calls it (`mg_dvm_tests_jni.c`, `bench_jni`, through the guest library's
 `Guest.bench`), ns a call less the loop's own; on this PC (desktop x64): GetObjectClass+DeleteLocalRef 28, FindClass 65,
 GetMethodID 79, GetFieldID 53, CallIntMethod 40, NewObject+DeleteLocalRef 172, AllocObject 112, Get+SetIntField 16,
