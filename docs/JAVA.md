@@ -11061,6 +11061,30 @@ What the core does between an app's buffers and that call:
   codec-specific buffer; ADTS headers are taken off, and the first one is the
   configuration when there is no other; with neither, one is made from the
   format's rate and channels. MP3's rate and channels are its first frame's.
+- **AAC that Windows does not decode.** Windows' AAC decoder (Media
+  Foundation's) takes AAC LC and HE-AAC v1 and v2 alone, and Android's has
+  decoded xHE-AAC (USAC, audio object type 42) since Android 9: Facebook's
+  videos all have xHE-AAC sound. Every other audio object type libxaac
+  decodes -- xHE-AAC, AAC-LD (23), AAC-ELD (39), Main, LTP, ER LC -- goes to
+  Ittiam's libxaac, Android's own xHE-AAC decoder (`external/libxaac`,
+  Apache 2.0), compiled into the core on every processor in plain C
+  (`core/third_party/libxaac`, `core/src/xaac`), as does any AAC where the
+  shell has no AAC decoder. `xaac/mg_xaac.c` drives it as Android's
+  `c2.android.xaac.decoder` does (`C2SoftXaacDec.cpp`): the
+  AudioSpecificConfig starts the decoder, each access unit gives a frame of
+  16-bit PCM (2048 samples for xHE-AAC with 2:1 eSBR; of a USAC pre-roll the
+  unit's own frame), libxaac's MPEG-D DRC decoder applies the stream's
+  loudness and DRC metadata with the format's `aac-target-ref-level`,
+  `aac-drc-cut-level`, `aac-drc-boost-level`, `aac-drc-heavy-compression`
+  and `aac-drc-effect-type` (`MediaCodecNative.setDrc`; Android's defaults,
+  -16 dB, full cut and boost, heavy compression, "limited playback range",
+  where the format has none; `aac-encoded-target-level` is taken and not
+  used, as by Android's), more than two channels are mixed down to two, and a
+  unit it cannot decode gives a frame of silence. The frames wait in the
+  codec with their packets' times until Java takes them. The log says
+  "media codec: an AAC decoder of libxaac's (audio object type 42)" and
+  "xaac: libxaac's decoder for audio object type 42 (xHE-AAC), ... with the
+  stream's MPEG-D DRC".
 - **A picture to the screen.** `renderFrame` turns the shell's picture into
   the `Bitmap` MediaCodec draws: NV12 to colour with BT.601 or BT.709, video
   range or full, as the stream says, and as Android does when it says
@@ -11068,7 +11092,13 @@ What the core does between an app's buffers and that call:
   of 2 x 2 pixels at a time.
 
 `MediaCodecList` (the overlay's) lists a decoder for each kind the shell
-says it has.
+says it has, and AAC wherever the shell has decoders at all; the AAC
+decoder lists AAC LC, HE-AAC v1 and v2, AAC-LD, AAC-ELD and xHE-AAC, so
+`isFormatSupported` and `findDecoderForFormat` find it for a format with
+profile 42, as Android's AAC decoder lists them. Its audio decoders say
+they are software only and not the vendor's (`isSoftwareOnly`), as
+Android's `c2.android.*` audio decoders do; the video decoders stand for a
+phone's hardware ones.
 
 The tests:
 - the core's ("the decoders behind a Java app's MediaCodec", both hosts and
@@ -11104,6 +11134,13 @@ The tests:
     order on its thread ("codec-avc-async-done", which the runner waits for);
   - "codec-aac", "codec-aac-adts", "codec-mp3": a block of PCM for each
     packet, 44100 Hz in two channels;
+  - "codec-aac-profiles": the AAC decoder found for profiles 2, 42 and 39 and
+    for none, and no decoder for a profile it does not list (AAC SSR, 3);
+  - "codec-xhe": `xhe.mgau` (`tools/media-test-streams.py --xhe`, made with
+    libxaac's own encoder: a second of the 440 Hz tone as xHE-AAC with
+    MPEG-D DRC, 22 units) through `MediaCodec` with DRC keys in the format,
+    decoded by libxaac: 22 blocks of 2048 frames, 44100 Hz in two channels,
+    sound and not silence;
   - "codec-avc-full": units queued and no output taken: the decoder is
     full (`dequeueInputBuffer` says try again) with eight pictures or more
     waiting, before all 24 are in; once the waiting ones are released it
@@ -11136,7 +11173,12 @@ The tests:
     8192); MP3 configured without a rate: 23664 frames of the 24192 the
     frames hold (the decoder's own delay), 440.0 Hz at 7782 RMS;
   - H.264 and AAC decoded at once on two threads, five times each, every run
-    whole.
+    whole;
+  - xHE-AAC (`xhe.mgau`), by libxaac in the core whatever the host: 22 blocks
+    of 2048 frames, 44100 Hz in two channels, the tone 440 Hz at about 1960
+    RMS, the stream's MPEG-D DRC applied with Android's defaults (libxaac's
+    own test decoder gives the same with `-target_loudness:-16 -effect:3`;
+    without the DRC the tone is 8100 RMS).
   And timed (`mg_codec_speed_run`) on two seconds of ffmpeg's moving test
   picture at 720p and 1080p, made into `build/media-speed` by
   `tools/media-test-streams.py --speed` (not kept in the repository): on
