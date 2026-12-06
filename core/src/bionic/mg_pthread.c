@@ -767,7 +767,18 @@ static int g_sched_yield(void)
     return 0;
 }
 static int g_sched_get_priority(int policy) { (void)policy; return 0; }
-static int g_sched_getcpu(void) { return 0; }
+/*
+ * The processor the thread runs on now, as Android's: per-processor tables (an allocator's arenas, a counter's stripes) spread
+ * their threads by it. It was 0 for every thread, and the getcpu system call wrote nothing at all where its caller looks.
+ */
+static int g_sched_getcpu(void) { return mg_cpu_current(); }
+
+long mg_g_getcpu(u32 *cpu, u32 *node)
+{
+    if (cpu) *cpu = (u32)mg_cpu_current();
+    if (node) *node = 0;
+    return 0;
+}
 static int g_sched_setaffinity(int pid, size_t n, const void *mask) { (void)pid; (void)n; (void)mask; return 0; }
 static int g_sched_getaffinity(int pid, size_t n, u8 *mask)
 {

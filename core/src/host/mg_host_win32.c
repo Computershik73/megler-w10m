@@ -2464,6 +2464,8 @@ void mg_sleep_ns(u64 ns)
     WAIT_END();
 }
 
+int mg_cpu_current(void) { return (int)GetCurrentProcessorNumber(); }
+
 int mg_cpu_count(void)
 {
     SYSTEM_INFO si;

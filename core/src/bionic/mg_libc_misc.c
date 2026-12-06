@@ -973,7 +973,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 158: mg_g_sched_yield(); return 0;                                /* sched_yield */
     case 238: case 268: return 0;                                          /* tkill, tgkill */
     case 0xF0002: return g_cacheflush(a, b, c);                            /* __ARM_NR_cacheflush */
-    case 345: return 0;                                                    /* getcpu */
+    case 345: return mg_g_getcpu((u32 *)(mg_addr)a, (u32 *)(mg_addr)b);    /* getcpu */
     case 350: return ((timerfd_create_fn)mg_bionic_find("timerfd_create"))((int)a, (int)b);
     case 353: return ((timerfd_settime_fn)mg_bionic_find("timerfd_settime"))((int)a, (int)b, (const void *)(mg_addr)c, (void *)(mg_addr)d);
     case 354: return ((timerfd_gettime_fn)mg_bionic_find("timerfd_gettime"))((int)a, (void *)(mg_addr)b);

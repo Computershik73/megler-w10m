@@ -338,6 +338,8 @@ bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *wha
  * gives the core only to a thread ready on the same processor.
  */
 void mg_g_sched_yield(void);
+/* getcpu(2): the processor the thread runs on (mg_cpu_current) and node 0, each where its pointer is not NULL. */
+long mg_g_getcpu(u32 *cpu, u32 *node);
 u32 mg_g_yields(void);
 /* mg_sleep_ns likewise; the handlers run, and the sleep goes on for the time that is left. */
 void mg_gsleep(u64 ns);

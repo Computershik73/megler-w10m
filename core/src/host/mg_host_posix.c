@@ -785,6 +785,12 @@ void mg_sleep_ns(u64 ns)
     WAIT_END();
 }
 
+int mg_cpu_current(void)
+{
+    const int cpu = sched_getcpu();
+    return cpu > 0 ? cpu : 0;
+}
+
 int mg_cpu_count(void)
 {
     long n = sysconf(_SC_NPROCESSORS_ONLN);

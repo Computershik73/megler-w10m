@@ -442,6 +442,42 @@ static MG_HOSTCB void ws_guest(void *arg)
     p->mutex_unlock(p->mutex);
 }
 
+/*
+ * sched_getcpu and getcpu(2): the processor the thread runs on, as Android's -- per-processor tables spread their threads by
+ * it; it was 0 for every thread, and the getcpu system call wrote nothing where its caller looks. And sched_yield, by its
+ * function and by its number, counted (mg_g_yields): a spin that yields is the app's own code to the main thread's census.
+ */
+static void test_getcpu_yield(void)
+{
+    typedef int (*int_fn)(void);
+    typedef long (*syscall_fn)(long, ...);
+    int_fn getcpu_ = (int_fn)mg_bionic_find("sched_getcpu"), yield_ = (int_fn)mg_bionic_find("sched_yield");
+    syscall_fn sys = (syscall_fn)mg_bionic_find("syscall");
+    int i, cpu, bad = 0;
+    u32 y0;
+    say("sched_getcpu and getcpu: the processor the thread runs on; sched_yield counted");
+    CHECK(getcpu_ && yield_ && sys);
+    if (!getcpu_ || !yield_ || !sys) return;
+    for (i = 0; i < 100; i++) {
+        cpu = getcpu_();
+        if (cpu < 0 || cpu >= mg_cpu_count()) bad++;
+    }
+    CHECK(bad == 0);
+    y0 = mg_g_yields();
+    CHECK(yield_() == 0 && yield_() == 0);
+#if MG_ARCH_ARM32
+    CHECK(sys(158) == 0);
+    {
+        u32 c = 0xDEADBEEFu, n = 0xDEADBEEFu;
+        CHECK(sys(345, &c, &n, NULL) == 0 && c < (u32)mg_cpu_count() && n == 0);
+        say("  getcpu: processor %u of %d, node %u", (unsigned)c, mg_cpu_count(), (unsigned)n);
+    }
+    CHECK(mg_g_yields() - y0 >= 3);
+#else
+    CHECK(mg_g_yields() - y0 >= 2);
+#endif
+}
+
 /* Until `t` waits (mg_thread_wait_of), two seconds at most. */
 static bool ws_until_waiting(mg_thread *t, mg_thread_wait *w)
 {
@@ -13099,6 +13135,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_lock_holders();
     test_thread_list();
     test_wait_said();
+    test_getcpu_yield();
     test_thread_held_up();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
