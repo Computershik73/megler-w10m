@@ -395,7 +395,8 @@ static u32 filtered(int mode, u32 filter, u32 color)
 
 /* ---------------------------------------------------------------- bitmaps */
 
-static gbitmap *bm_new(i64 w, i64 h)
+/* (`say`: a big one that finds no room says so and the address map; bm_new_collecting says it only after its second try.) */
+static gbitmap *bm_make(i64 w, i64 h, bool say)
 {
     gbitmap *b;
     /* The original's limit: 2^28 pixels, a gigabyte. calloc refuses long before that on a phone. */
@@ -417,7 +418,7 @@ static gbitmap *bm_new(i64 w, i64 h)
          * (mg_host_address_map, at most twice a minute). Facebook's 12 MB found no room on 0.1.0.876 with 365 MB free and
          * no map said after it.
          */
-        if ((u64)w * (u64)h * 4 >= ((u64)4 << 20)) {
+        if (say && (u64)w * (u64)h * 4 >= ((u64)4 << 20)) {
             char why[96];
             snprintf(why, sizeof(why), "a bitmap of %dx%d (%llu KB) found no room", (int)w, (int)h, (unsigned long long)((u64)w * (u64)h * 4 >> 10));
             mg_warn("gfx: %s", why);
@@ -437,6 +438,36 @@ static gbitmap *bm_new(i64 w, i64 h)
     mg_lock_release(&g_lock);
     /* Pixels a Bitmap object keeps alive: the collector counts them toward its next collection, as Android counts a bitmap's. */
     mg_dvm_gc_native((i64)b->stride * (i64)b->h);
+    return b;
+}
+
+static gbitmap *bm_new(i64 w, i64 h) { return bm_make(w, h, true); }
+
+/*
+ * A bitmap the Java makes (Bitmap.createBitmap, reconfigure): where its pixels find no room even with a reserve of
+ * addresses, the heap is collected and what the collection found to finalize is finalized -- Bitmaps the app let go of
+ * without recycle(), whose finalizers free their pixels -- and it is tried once more before the Java throws
+ * OutOfMemoryError. Android's runtime collects as native memory grows (VMRuntime.registerNativeAllocation, which a
+ * Bitmap's NativeAllocationRegistry calls), so a picture let go of has gone by the time a phone's 4 GB of addresses run
+ * short; here they count toward the next collection too (mg_dvm_gc_native), but a 32-bit process's 2 GB on Windows run
+ * short before. Facebook's 12 MB AVIF picture found no room so (0.1.0.876) and ended the app. Only here, where the call
+ * holds nothing of the Java's: a decode or a copy holds its arrays' elements.
+ */
+static gbitmap *bm_new_collecting(i64 w, i64 h)
+{
+    gbitmap *b = bm_make(w, h, false);
+    u64 bytes = 0;
+    u32 count = 0;
+    if (b || w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return b;
+    mg_java_gfx_stats(&bytes, &count);
+    mg_info("gfx: a bitmap of %dx%d found no room (%u bitmaps hold %u MB): the heap is collected and finalized, and it is tried once more",
+            (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));
+    mg_dvm_gc("a bitmap found no room", NULL);
+    mg_dvm_gc_run_finalization();
+    b = bm_make(w, h, true);
+    mg_java_gfx_stats(&bytes, &count);
+    mg_info("gfx: the bitmap of %dx%d %s after the collection (%u bitmaps hold %u MB)", (int)w, (int)h, b ? "was made" : "found no room either",
+            (unsigned)count, (unsigned)(bytes >> 20));
     return b;
 }
 
@@ -1852,7 +1883,7 @@ static void cv_free(gcanvas *v)
 
 /* ------------------------------------------------------------ Gfx: bitmaps */
 
-N(G_bmNew) { c->ret.j = handle(bm_new(c->args[0].i, c->args[1].i)); }
+N(G_bmNew) { c->ret.j = handle(bm_new_collecting(c->args[0].i, c->args[1].i)); }
 
 N(G_bmFree)
 {
