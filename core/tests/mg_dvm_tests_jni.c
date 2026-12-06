@@ -45,9 +45,11 @@ static const mg_jhle k_thing[] = {
 
 /* Another thread's notify of the object the test thread waits on: once the wait has let go of its monitor (mg_dvm_tests_jni's monitors). */
 static mg_jobj *volatile g_notify_on;
+static volatile u32 g_notifier_id;     /* its id as the host gives it to the thread itself (mg_thread_id has none on POSIX) */
 static MG_HOSTCB void notifier_main(void *arg)
 {
     (void)arg;
+    g_notifier_id = mg_thread_self_id();
     mg_sleep_ns(50000000ull);
     mg_dvm_monitor_enter(g_notify_on);
     mg_dvm_monitor_notify(g_notify_on, true);
@@ -232,7 +234,7 @@ static void test_env(void)
         CHECK(th != NULL);
         if (th) {
             CHECK(mg_dvm_monitor_wait(rect, 5000));
-            CHECK_INT(self->woken_by, mg_thread_id(th));
+            CHECK_INT(self->woken_by, g_notifier_id);
             mg_thread_join(th);
         }
     }
