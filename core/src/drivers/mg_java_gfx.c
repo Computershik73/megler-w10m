@@ -4815,15 +4815,37 @@ N(G_tfFromData)
  * the shell's copies -- 120 MB of its 2 GB of addresses. Android's maps the file. Here a view of the file is the shell's to
  * read (its copy is the face's), unmapped at once; and a file asked for again, the same size and time, is the same face --
  * faces are never freed, so each call made one more copy.
+ *
+ * And the same bytes under the same name are the same face, whatever the file's time says: Facebook's font was a face
+ * twice on 0.1.0.877, five seconds apart -- two allocations of 20288 KB of the shell's the census named no one's, 40 MB
+ * held from then on -- its asset store having written the file again, or touched it. So each face keeps a sum of its
+ * file's bytes (font_sum), and a file of a name and size known whose time or id differ is summed through its view: the
+ * same sum is the same face, which takes the file's new time. And a face is made by one thread at a time
+ * (g_font_making), so that two asking for one file at once make one.
  */
 #define FONT_FILES 32
 static struct {
     char *host;
-    u64 size, id;
+    u64 size, id, sum;
     i64 mtime;
     gface *face;
 } g_font_files[FONT_FILES];
 static u32 g_nfont_files;
+static mg_lock g_font_making = MG_LOCK_INIT;
+
+/* A font file's bytes summed (FNV-1a, a word at a time, then the bytes left): some 10 ms for Facebook's 20 MB on a phone. */
+static u64 font_sum(const u8 *p, size_t n)
+{
+    u64 h = 0xcbf29ce484222325ull ^ (u64)n;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        u32 w;
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
 
 N(G_tfFromFile)
 {
@@ -4832,19 +4854,26 @@ N(G_tfFromFile)
     mg_file *f = NULL;
     mg_stat st;
     void *base = NULL, *view = NULL, *host_face = NULL;
+    const u8 *data;
     u8 *bytes = NULL;
     size_t mapped = 0;
     gface *face = NULL;
+    u64 sum = 0;
     int err = 0;
+    bool making = false, named = false, again = false;
     u32 i;
     if (!host || !HAS(typeface_from_data)) goto done;
     f = mg_file_open(host, MG_O_READ, &err);
     memset(&st, 0, sizeof(st));
     if (!f || !mg_file_stat(f, &st) || st.is_dir || st.size < 12 || st.size > 0x7fffffffu) goto done;
+    mg_lock_acquire(&g_font_making);
+    making = true;
     mg_lock_acquire(&g_lock);
-    for (i = 0; i < g_nfont_files && !face; i++)
-        if (g_font_files[i].size == st.size && g_font_files[i].mtime == st.mtime_ns && g_font_files[i].id == st.id && !strcmp(g_font_files[i].host, host))
-            face = g_font_files[i].face;
+    for (i = 0; i < g_nfont_files && !face; i++) {
+        if (g_font_files[i].size != st.size || strcmp(g_font_files[i].host, host)) continue;
+        if (g_font_files[i].mtime == st.mtime_ns && g_font_files[i].id == st.id) face = g_font_files[i].face;
+        else named = true;
+    }
     mg_lock_release(&g_lock);
     if (face) goto done;
     view = mg_file_map(f, 0, (size_t)st.size, &base, &mapped);
@@ -4861,9 +4890,27 @@ N(G_tfFromFile)
             bytes = NULL;
         }
     }
-    if (view || bytes) GFX(host_face = G.typeface_from_data(G.user, view ? view : bytes, (size_t)st.size));
+    data = view ? (const u8 *)view : bytes;
+    if (data) sum = font_sum(data, (size_t)st.size);
+    /* (A name and size known, its time or id not: the face of the same bytes, if there is one, with the file's new time.) */
+    if (data && named) {
+        mg_lock_acquire(&g_lock);
+        for (i = 0; i < g_nfont_files && !face; i++)
+            if (g_font_files[i].size == st.size && g_font_files[i].sum == sum && !strcmp(g_font_files[i].host, host)) {
+                face = g_font_files[i].face;
+                g_font_files[i].mtime = st.mtime_ns;
+                g_font_files[i].id = st.id;
+            }
+        mg_lock_release(&g_lock);
+        again = face != NULL;
+    }
+    if (data && !face) GFX(host_face = G.typeface_from_data(G.user, data, (size_t)st.size));
     if (view) mg_section_unmap(base, mapped);
     if (bytes) mg_big_free(bytes);
+    if (again) {
+        mg_info("gfx: the font file %s is the face it was (its time or id changed, its %llu KB did not)", path, (unsigned long long)(st.size >> 10));
+        goto done;
+    }
     if (!host_face) goto done;
     face = tf_new(host_face, 400, false);
     mg_lock_acquire(&g_lock);
@@ -4872,13 +4919,16 @@ N(G_tfFromFile)
         g_font_files[g_nfont_files].size = st.size;
         g_font_files[g_nfont_files].id = st.id;
         g_font_files[g_nfont_files].mtime = st.mtime_ns;
+        g_font_files[g_nfont_files].sum = sum;
         g_font_files[g_nfont_files].face = face;
         g_nfont_files++;
         host = NULL;
     }
     mg_lock_release(&g_lock);
-    mg_info("gfx: the font file %s is a face now (%llu KB, %s)", path, (unsigned long long)(st.size >> 10), view ? "read through a view of it" : "read whole");
+    mg_info("gfx: the font file %s is a face now (%llu KB, %s%s)", path, (unsigned long long)(st.size >> 10), view ? "read through a view of it" : "read whole",
+            named ? "; another of its name and size had other bytes" : "");
 done:
+    if (making) mg_lock_release(&g_font_making);
     if (f) mg_file_close(f);
     free(host);
     if (face) c->ret.j = handle(face);

@@ -32,13 +32,23 @@ typedef struct mg_ld_part {
  * And what the shared code of libraries (mg_ld_text.c) knows it by: the file it is, or is in, which may be read again for
  * the pages filled as they are touched (`refill`: an APK's stored entry, a file of the Android root's -- neither changes
  * while the app runs); the entry's CRC-32 and size, by which a copy in another scope finds the same bytes (`keyed`).
+ *
+ * A library that is a file of its own -- the Android root's, or the app's in its data folder, loaded by its path
+ * (System.load) or found in a folder of such -- was read whole into a buffer, and its image was a private copy. Facebook
+ * loads its libcoldstart.so (35 MB) and libscrollmerged.so (19 MB) so from lib-compressed: a 35 MB buffer of addresses for a
+ * moment at every start, and 54 MB of private memory, every page of their code committed and read whether it ran or not
+ * (0.1.0.877). Such a file is read where it is now (`fh`), and its pages are filled as they are touched from it again
+ * (`refill`), as an APK's stored entry's are: Linux's linker maps it so, and an app that writes over a library it has
+ * loaded changes it there too. (A deleted one stays readable through the handle: mg_path_unlink moves a file in use aside.)
  */
 typedef struct lib_source {
     const u8 *file;             /* the whole file, or NULL */
+    struct mg_file *fh;         /* else the file, read where it is a piece at a time (open_lib_file), or NULL */
     const struct mg_zip *zip;   /* else the APK, */
     u64 at;                     /* and where the entry's bytes begin in it */
     size_t size;
     const char *path;           /* the APK's or the file's path; NULL where not known */
+    char *owned_path;           /* that path where the loader made it (a file's): freed with the source */
     char *guest;                /* an app's file's path as the app knows it (a folder of mg_ld_load_file_at's), or NULL: the loader frees it */
     u32 crc;
     bool keyed, refill;

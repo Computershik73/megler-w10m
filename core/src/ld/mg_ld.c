@@ -316,9 +316,53 @@ bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n)
         memcpy(dst, s->file + off, n);
         return true;
     }
+    if (s->fh) {
+        u8 *to = (u8 *)dst;
+        int err = 0;
+        while (n) {
+            i64 got = mg_file_pread(s->fh, to, n, s->at + off, &err);
+            if (got <= 0) return false;
+            to += got;
+            off += (u64)got;
+            n -= (size_t)got;
+        }
+        return true;
+    }
     return mg_zip_pread(s->zip, s->at + off, dst, n);
 }
 #define src_read mg_ld_src_read
+
+/*
+ * A library that is a file of its own as its source (lib_source: mg_ld_internal.h): read where it lies, and filled as
+ * touched from it again. `path` is the source's to free (owned_path). False where the file cannot be opened.
+ */
+static bool open_lib_file(lib_source *src, char *path)
+{
+    int err = 0;
+    mg_stat st;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    memset(&st, 0, sizeof(st));
+    if (!f || !mg_file_stat(f, &st) || st.is_dir || st.size > 0x40000000u) {
+        if (f) mg_file_close(f);
+        free(path);
+        return false;
+    }
+    src->fh = f;
+    src->size = (size_t)st.size;
+    src->path = src->owned_path = path;
+    src->refill = true;
+    return true;
+}
+
+/* What a source holds, given back once the library is mapped: the file's handle, the path made for it. */
+static void close_lib_source(lib_source *src)
+{
+    if (src->fh) mg_file_close(src->fh);
+    src->fh = NULL;
+    free(src->owned_path);
+    src->owned_path = NULL;
+    src->path = NULL;
+}
 
 /* The library's source (lib_source): a stored entry of an APK as it lies, else the file's bytes read (*owned: to be freed). */
 static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool *owned)
@@ -349,23 +393,11 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
         return src->file != NULL;
     }
     for (i = 0; i < ndirs; i++) {
-        char *p = mg_sprintf("%s/%s", dirs[i], name);
-        u8 *b = mg_file_read_all(p, &size);
-        if (b) {
-            src->file = b;
-            src->size = size;
-            *owned = true;
-            /* (A file of the Android root's, which nothing changes while the app runs, is read again for its pages as they are touched.) */
-            if (runtime) {
-                src->path = p;
-                src->refill = true;
-            } else {
-                free(p);
-                if (g_dir_guests[i]) src->guest = mg_sprintf("%s/%s", g_dir_guests[i], name);
-            }
+        /* (A file of the Android root's or of the app's: read where it is, its pages filled again as they are touched.) */
+        if (open_lib_file(src, mg_sprintf("%s/%s", dirs[i], name))) {
+            if (!runtime && g_dir_guests[i]) src->guest = mg_sprintf("%s/%s", g_dir_guests[i], name);
             return true;
         }
-        free(p);
     }
     return false;
 }
@@ -1660,7 +1692,6 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
 {
     mg_lib *lib;
     lib_source src;
-    size_t size = 0;
     bool owned = false, found;
     int i;
     name = base_name(name);
@@ -1672,9 +1703,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     if (host_path) {
         memset(&src, 0, sizeof(src));
-        src.file = mg_file_read_all(host_path, &size);
-        src.size = size;
-        owned = found = src.file != NULL;
+        found = open_lib_file(&src, mg_strdup(host_path));
         if (found && g_load_guest) src.guest = mg_strdup(g_load_guest);
     } else {
         found = read_lib_file(name, runtime, &src, &owned);
@@ -1687,7 +1716,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     lib = map_library(name, &src);
     if (owned) free((void *)src.file);
-    if (runtime && src.path) free((void *)src.path);
+    close_lib_source(&src);
     /* (An app's file by the path the app knows it by: dladdr, dl_iterate_phdr and maps name it so -- mg_ld_lib_path.) */
     if (lib && !runtime && src.guest) {
         lib->android_path = src.guest;
