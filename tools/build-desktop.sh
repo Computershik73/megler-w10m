@@ -118,7 +118,10 @@ if [ "$WHAT" = app ]; then
   ELF_OBJS=()
   for o in "$OUT/elf/"*.o; do [ "$(basename "$o")" = core_tests_mg_tests_main.c.o ] || ELF_OBJS+=("$o"); done
 fi
-"$LLVM/ld.lld.exe" -shared -soname megler-core.so -o "$CORE" "${ELF_OBJS[@]}" "$BUILTINS" \
+# (The objects are named in a response file: with libxaac's (core/src/xaac) the command line would be longer than
+# Windows takes.)
+for o in "${ELF_OBJS[@]}"; do printf '"%s"\n' "$(cygpath -m "$o")"; done > "$CORE.objects.rsp"
+"$LLVM/ld.lld.exe" -shared -soname megler-core.so -o "$CORE" "@$(cygpath -m "$CORE.objects.rsp")" "$BUILTINS" \
   --hash-style=both -z max-page-size=4096 -z separate-loadable-segments --pack-dyn-relocs=none -z now -z relro \
   --exclude-libs=ALL --gc-sections --build-id=sha1
 echo "built $CORE ($(stat -c %s "$CORE") bytes)"

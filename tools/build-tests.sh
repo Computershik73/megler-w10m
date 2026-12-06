@@ -584,8 +584,11 @@ elif [ "$MODE" = arm64 ]; then
   done
   # One static program: bionic's static libc of API 29 (static bionic's dlopen loads nothing, and nothing here needs it:
   # the guest libraries are the core's own loader's). -nostdlib, as clang's own runtime libraries are not the NDK's.
+  # (The objects are named in a response file: with libxaac's (core/src/xaac) the command line was longer than Windows
+  # takes, "Argument list too long".)
+  for o in "$OUT/obj/"*.o; do printf '"%s"\n' "$(cygpath -m "$o")"; done > "$OUT/objects.rsp"
   "$LLVM/clang.exe" --target=aarch64-linux-android29 "--sysroot=$SYSROOT" -static -nostdlib -fuse-ld=lld -Wl,-z,max-page-size=4096 \
-    -o "$OUT/mg_tests" "$LIBDIR/crtbegin_static.o" "$OUT/obj/"*.o \
+    -o "$OUT/mg_tests" "$LIBDIR/crtbegin_static.o" "@$(cygpath -m "$OUT/objects.rsp")" \
     -Wl,--start-group "$LIBDIR/libm.a" "$LIBDIR/libdl.a" "$BUILTINS" "$LIBDIR/libc.a" -Wl,--end-group "$LIBDIR/crtend_android.o"
   echo "built $OUT/mg_tests"
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"

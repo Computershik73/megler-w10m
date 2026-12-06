@@ -518,7 +518,10 @@ if [ "$VS2017" = 1 ]; then
     { echo "compile failed: tools/vs2017/mg_vs2017_link.c" >&2; exit 1; }
   OBJS_W+=("$(w "$OBJ/vs2017/mg_vs2017_link.obj")")
 fi
-"$LINK" /nologo "${OBJS_W[@]}" "/OUT:$(w "$BUILD/link/Megler.exe")" "/PDB:$(w "$BUILD/link/Megler.pdb")" \
+# (The objects are named in a response file: with libxaac's (core/src/xaac) the command line would be longer than
+# Windows takes.)
+for o in "${OBJS_W[@]}"; do printf '"%s"\n' "$o"; done > "$BUILD/link/objects.rsp"
+"$LINK" /nologo "@$(w "$BUILD/link/objects.rsp")" "/OUT:$(w "$BUILD/link/Megler.exe")" "/PDB:$(w "$BUILD/link/Megler.pdb")" \
   "/MAP:$(w "$BUILD/link/Megler.map")" ${ORDER[@]+"${ORDER[@]}"} /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO \
   /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO \
   WindowsApp.lib OneCoreUAP.lib d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib d2d1.lib dwrite.lib \
