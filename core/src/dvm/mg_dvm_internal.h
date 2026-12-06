@@ -1239,6 +1239,7 @@ typedef struct mg_dvm_heap_info {
     u64 small_bytes, large_bytes, reserved;   /* in cells in use; in large objects; the host's memory the blocks take (committed) */
     u64 addresses;                            /* the addresses the arenas take, committed or not */
     u32 arenas, released;                     /* arenas the heap has; arenas given back to the host so far (mg_dvm_heap_trim) */
+    u32 fitted;                               /* of the arenas, those in the smaller free stretches (mg_mem_alloc_fit) */
     u32 large_objects, objects;
 } mg_dvm_heap_info;
 void mg_dvm_heap_stats(mg_dvm_heap_info *out);
@@ -1430,6 +1431,11 @@ void mg_dvm_meta_free_kind(void *p, size_t size, int kind);
 void mg_dvm_classes_viewed(mg_dvm_dex *d);
 /* mg_dvm_dex.c: memory for what is kept of DEX files and classes, counted (mg_dvm_stats.meta_bytes). */
 void *mg_dvm_meta_alloc(size_t size);
+/* Memory of those given back uncounted (a class that failed to link): the heap's freed, a chunk's left as it is. NULL is nothing. */
+void mg_dvm_meta_release(void *p);
+/* Whether `p` is in one of the runtime's own chunks its tables are laid in (the census names them); how many there are, and of them in the smaller free stretches. */
+bool mg_dvm_meta_chunk_at(const void *p);
+u32 mg_dvm_meta_chunks(u32 *fitted);
 
 /* ---------------------------------------------------------------- mg_dvm.c */
 

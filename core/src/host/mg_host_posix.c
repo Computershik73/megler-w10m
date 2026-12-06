@@ -243,6 +243,20 @@ void *mg_mem_alloc_watched(size_t size)
     return NULL;
 }
 
+/* (The space is not walked here: the caller makes it as before, mg_host.h.) */
+void *mg_mem_alloc_fit(size_t size, bool watched)
+{
+    (void)size;
+    (void)watched;
+    return NULL;
+}
+
+void mg_mem_fit_window(void *lo, void *hi)
+{
+    (void)lo;
+    (void)hi;
+}
+
 u32 mg_host_last_error(void) { return (u32)errno; }
 
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)

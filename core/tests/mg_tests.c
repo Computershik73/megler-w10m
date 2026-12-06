@@ -5637,6 +5637,74 @@ static void test_big_blocks(void)
 }
 
 /*
+ * The smallest free stretch first (mg_mem_alloc_fit, host/mg_host_win32.c), in a window of addresses of the test's own:
+ * free stretches of 1 MB and 64 KB, 3 MB, 8 MB and 16 MB between reserved megabytes. Allocations of 1 MB go into the
+ * stretch of 1 MB first, then into the 3 MB one from its bottom up, then into the 8 MB one, and never into the largest:
+ * once only it is left, none is made. One given back is had again once the stretches are looked at again. Where the host
+ * does not walk its space (POSIX), none is ever made: arenas are made where the host puts them.
+ */
+#define FIT_WALLS 5
+static void test_alloc_fit(void)
+{
+    const size_t mb = (size_t)1 << 20;
+    /* The free stretches between the walls, from the bottom. */
+    const size_t holes[FIT_WALLS - 1] = { mb + 65536, 3 * mb, 8 * mb, 16 * mb };
+    size_t span = FIT_WALLS * mb, offs[FIT_WALLS];
+    u8 *base, *walls[FIT_WALLS], *got[16];
+    int i, n = 0, made = 0;
+    bool placed = true;
+    say("addresses: what is made a megabyte at a time goes into the smallest free stretch, the largest left out");
+    for (i = 0; i < FIT_WALLS - 1; i++) span += holes[i];
+    for (i = 0; i < FIT_WALLS; i++) offs[i] = i ? offs[i - 1] + mb + holes[i - 1] : 0;
+#if !MG_HOST_WINDOWS
+    (void)base; (void)walls; (void)got; (void)made; (void)placed; (void)n;
+    mg_mem_fit_window(NULL, NULL);
+    CHECK(mg_mem_alloc_fit(mb, false) == NULL);
+    say("  (the host does not walk its space: none made so)");
+#else
+    /* A free range of the span found, and the walls reserved in it (another thread may take some of it between: then not tried). */
+    base = (u8 *)mg_mem_reserve(span);
+    if (!base) return;
+    mg_mem_release(base, span);
+    for (i = 0; i < FIT_WALLS; i++) {
+        walls[i] = (u8 *)mg_mem_reserve_at(base + offs[i], mb);
+        placed = placed && walls[i] == base + offs[i];
+    }
+    if (!placed) {
+        for (i = 0; i < FIT_WALLS; i++)
+            if (walls[i]) mg_mem_release(walls[i], mb);
+        say("  (the range was taken meanwhile: not tried)");
+        return;
+    }
+    mg_mem_fit_window(base, base + span);
+    CHECK(mg_mem_alloc_fit(mb / 2, false) == NULL);
+    while (n < (int)MG_COUNT(got) && (got[n] = (u8 *)mg_mem_alloc_fit(mb, n == 0)) != NULL) n++;
+    /* 1 in the first stretch, 3 in the second, 8 in the third, none in the largest. */
+    CHECK_INT(n, 12);
+    if (n >= 12) {
+        CHECK(got[0] == base + offs[0] + mb);
+        for (i = 0; i < 3; i++) CHECK(got[1 + i] == base + offs[1] + mb + (size_t)i * mb);
+        for (i = 0; i < 8; i++) CHECK(got[4 + i] == base + offs[2] + mb + (size_t)i * mb);
+    }
+    for (i = 0; i < n; i++) made += got[i][0] == 0 && got[i][mb - 1] == 0;
+    CHECK_INT(made, n);
+    for (i = 0; i < n; i++) memset(got[i], 0x5A, mb);
+    /* The first given back: had again once the stretches are looked at again (the window set again forgets them). */
+    if (n) {
+        mg_mem_release(got[0], mb);
+        mg_mem_fit_window(base, base + span);
+        got[0] = (u8 *)mg_mem_alloc_fit(mb, false);
+        CHECK(got[0] == base + offs[0] + mb);
+        CHECK(mg_mem_alloc_fit(mb, false) == NULL);
+    }
+    mg_mem_fit_window(NULL, NULL);
+    for (i = 0; i < n; i++)
+        if (got[i]) mg_mem_release(got[i], mb);
+    for (i = 0; i < FIT_WALLS; i++) mg_mem_release(walls[i], mb);
+#endif
+}
+
+/*
  * Chromium's end out of memory, in the crash report (mg_core.c, mg_chromium_oom_global): OnNoMemoryInternal as the
  * WebView's library has it -- its bytes, libwebviewchromium.so+0x1f4c348 to +0x1f4c364 of 128.0.6613.88 -- with its
  * literal made to point at a global here. Found from its bkpt and from its udf; not from elsewhere, nor once changed.
@@ -12880,6 +12948,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_free_stretches();
     test_address_reserve();
     test_big_blocks();
+    test_alloc_fit();
     test_input();
     test_looper_wake();
     test_choreographer();

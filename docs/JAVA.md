@@ -7821,6 +7821,29 @@ keeps a local reference in a local, which is what local references are for.
   WhatsApp's 565 MB of arenas for some 95 MB that lived, until its process
   could not get one more megabyte. The memory line says the arenas and how
   many have been given back.
+- *Where an arena goes* (`arena_fitted`; `mg_mem_alloc_fit` in
+  `host/mg_host_win32.c`). Windows hands out addresses from the bottom up, the
+  lowest free range that holds an allocation, and once the bottom of a 32-bit
+  process's space is full (the heap's segments, the threads' stacks, Direct3D's
+  memory, the arenas) that is the largest free stretch, eaten from below.
+  Facebook (0.1.0.878, HP Elite x3) went from 790 MB in its largest stretch to
+  75 in two minutes of its feed, 182 arenas among what took it, while 256 MB lay
+  free in 84 stretches of 1 to 16 MB higher up -- between the system's DLLs and
+  in the DEX files' views where their code is left out -- where nothing of a
+  megabyte went. So in a 32-bit process an arena goes at the bottom of the
+  smallest free stretch of 1 MB or more that holds it, the largest left out,
+  and where Windows puts it only when nothing smaller does. The host walks the
+  space for those stretches (a few milliseconds) and keeps them, smallest
+  first, each one shorter by what goes into it; one whose place was taken
+  meanwhile is dropped, and the space is walked again when none of those known
+  holds an arena, at most once a second (once in ten after a walk that found
+  none). The memory line counts them ("the
+  heap's blocks 182 MB in 182 arenas of 1 MB (150 of them in free stretches
+  smaller than the largest)"). On a 64-bit host, and on POSIX, which does not
+  walk its space, nothing changes; the flag `arenas-low` puts them where
+  Windows does, to compare. `mg_tests` (`test_alloc_fit`) and the collector's
+  tests (`test_gc_arenas_fit`) place them in a window of stretches of their own
+  on Windows.
 
 **Roots, and exact or conservative.**
 - *Conservative*:
@@ -11677,6 +11700,28 @@ within seconds. And names, a million of them, small and kept for good, are
 laid end to end in blocks of 256 KB, without the heap's header and rounding
 of each: names 35 MB to 9, the tables 126 MB to 87. What is left is the
 methods, the DEX files' tables (28 MB) and the classes (11 MB).
+
+**And kept together, out of the host's heap** (`meta_chunk_alloc` in
+`mg_dvm_dex.c`). In a 32-bit process every table but the pools of class names
+(which go as their files are viewed) and what is over 512 KB is laid end to end
+in chunks of 1 MB of the runtime's own, with no heap header between them and
+16 bytes' alignment: one chunk being filled with what is under 16 KB, one with
+the rest (a DEX file's caches, the code copied out of it, the names' blocks),
+what is left of the second going to the first when it is set aside. They were
+120 MB of Facebook's process after two minutes of its feed (0.1.0.878, HP
+Elite x3), in the host's heap among the app's malloc's blocks, which came and
+went at 110 MB every ten seconds; the heap's 305 segments of 1 MB, never given
+back, held both and packed the bottom of the addresses. A chunk goes where an
+arena does, into the smallest free stretch that holds it ("Where an arena
+goes"), or where Windows puts it. What is given back of a chunk -- a DEX file's
+header read for its class names alone, a class that failed to link
+(`free_unlinked`, `mg_dvm_meta_release`) -- stays the chunk's. The census names
+them ("the runtime's tables") and says how many ("the runtime's tables and
+classes 120 MB (..., in 120 chunks of 1 MB of its own (90 in free stretches
+smaller than the largest))"). On a 64-bit host, and under the flag
+`tables-in-heap`, they are the heap's as before. The collector's tests
+(`test_gc_meta_chunks`) find a class's methods and its DEX file's caches there
+under qemu (32-bit ARM).
 
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts

@@ -2461,6 +2461,7 @@ static MG_HOSTCB const char *address_whose(const void *base, size_t size)
     mg_lib *lib;
     u32 i;
     if (mg_dvm_heap_arena_at(base)) return "the Java heap's arenas";
+    if (mg_dvm_meta_chunk_at(base)) return "the runtime's tables";
     if ((mapping = mg_big_whose(base)) != NULL) return mapping;
     if ((mapping = mg_mmap_whose(base)) != NULL) return mapping;
     if ((lib = mg_ld_lib_of(base)) != NULL) {
@@ -2505,7 +2506,7 @@ static void meter_census(void)
         u32 caches = 0, compactions = 0, dex_out_files = 0;
         u64 dex_left_out = 0, dex_copied = 0, bitmap_bytes = 0, big_bytes = 0;
         u32 bitmaps = 0, bigs;
-        char code[160], commit[120], compacted[64], dex_out[120];
+        char code[160], commit[120], compacted[64], dex_out[120], fitted[80];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2545,12 +2546,15 @@ static void meter_census(void)
         if (dex_out_files)
             snprintf(dex_out, sizeof(dex_out), " (%u of them without their code: %u MB left out, %u MB of it copied for the methods linked)",
                      (unsigned)dex_out_files, (unsigned)(dex_left_out >> 20), (unsigned)(dex_copied >> 20));
-        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far%s, and large objects "
+        /* (And how many of the arenas are in the smaller free stretches, not at the bottom of the largest: mg_dvm_heap.c, arena_fitted.) */
+        fitted[0] = 0;
+        if (hi.fitted) snprintf(fitted, sizeof(fitted), " (%u of them in free stretches smaller than the largest)", (unsigned)hi.fitted);
+        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB%s, %u given back so far%s, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
                  "of it touched again; the bitmaps' pixels %u MB in %u, %u MB of the core's in %u big blocks at the top of the addresses)",
                  (unsigned)(process >> 20), commit,
-                 (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released, compacted,
+                 (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, fitted, (unsigned)hi.released, compacted,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
                  (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
@@ -2615,7 +2619,7 @@ static void meter_census(void)
         mg_host_address_kinds k;
         u32 gpu_used = 0, gpu_budget = 0, threads = 0, attached = 0;
         u64 frames = 0, c_reserved = 0, c_peak = 0;
-        char sizes[700];
+        char sizes[700], chunks[100];
         int i, o;
         if (mg_host_address_census(&k, address_whose)) {
             sizes[0] = 0;
@@ -2638,17 +2642,22 @@ static void meter_census(void)
             }
             mg_egl_gpu_memory(&gpu_used, &gpu_budget);
             mg_dvm_thread_census(&threads, &attached, &frames, &c_reserved, &c_peak);
+            /* (Where the runtime's tables are laid in chunks of its own, mg_dvm_dex.c: how many, and how many in the smaller free stretches.) */
+            chunks[0] = 0;
+            if (s.meta_chunks)
+                snprintf(chunks, sizeof(chunks), ", in %u chunks of 1 MB of its own (%u in free stretches smaller than the largest)",
+                         (unsigned)s.meta_chunks, (unsigned)s.meta_chunks_fitted);
             mg_info("java: addresses by kind: the program and its DLLs %u MB, views of files and shared memory %u MB, private memory %u MB "
                     "committed and %u reserved, the most of it in allocations of %s; threads the core started %u, the runtime's %u (%u of "
                     "them attached by native code), their frame stacks %u MB and their host stacks %u MB (the deepest used %u KB); the "
                     "runtime's tables and classes %u MB (classes %u, methods %u, fields %u, vtables %u, the DEX files' tables %u, names %u, those of "
-                    "files not viewed yet %u); "
+                    "files not viewed yet %u%s); "
                     "the graphics processor's memory %u MB of %u",
                     (unsigned)k.images_mb, (unsigned)k.views_mb, (unsigned)k.private_mb, (unsigned)k.private_reserved_mb, sizes[0] ? sizes : "none",
                     (unsigned)mg_thread_live_count(), (unsigned)threads, (unsigned)attached, (unsigned)(frames >> 20), (unsigned)(c_reserved >> 20),
                     (unsigned)(c_peak >> 10), (unsigned)(s.meta_bytes >> 20), (unsigned)(s.meta_classes >> 20), (unsigned)(s.meta_methods >> 20),
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
-                    (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
+                    (unsigned)(s.meta_pools >> 20), chunks, (unsigned)gpu_used, (unsigned)gpu_budget);
             {
                 /* And the threads by name (mg_java_threads_by_name). */
                 char names[1300];
