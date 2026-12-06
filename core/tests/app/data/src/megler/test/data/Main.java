@@ -1546,6 +1546,36 @@ public class Main extends Activity {
             detail = "small=" + got[0] + " big=" + got[1] + " overflow=" + overflow[0];
             return got[0] == 2000 && got[1] == 20000 && overflow[0];
         });
+        // Another thread's priority, set and read by the id Process.myTid gave it, as Facebook's threads raise its UI thread and
+        // its UI thread puts a helper in the background: the main thread's (4242) too. And the caller's own.
+        step("thread-priority-of", () -> {
+            final int[] prioTid = { 0 };
+            final java.util.concurrent.CountDownLatch prioKnown = new java.util.concurrent.CountDownLatch(1), prioDone = new java.util.concurrent.CountDownLatch(1);
+            final int[] prioSeen = { 99 };
+            Thread prioHelper = new Thread(() -> {
+                prioTid[0] = android.os.Process.myTid();
+                prioKnown.countDown();
+                try { prioDone.await(30, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { }
+                prioSeen[0] = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            });
+            prioHelper.start();
+            prioKnown.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            android.os.Process.setThreadPriority(prioTid[0], 10);
+            int prioGot = android.os.Process.getThreadPriority(prioTid[0]);
+            prioDone.countDown();
+            prioHelper.join(30000);
+            int prioMainBefore = android.os.Process.getThreadPriority(4242);
+            android.os.Process.setThreadPriority(4242, -14);
+            int prioMain = android.os.Process.getThreadPriority(4242);
+            android.os.Process.setThreadPriority(4242, prioMainBefore);
+            int prioOwnBefore = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            android.os.Process.setThreadPriority(-2);
+            int prioOwn = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            android.os.Process.setThreadPriority(prioOwnBefore);
+            int prioNone = android.os.Process.getThreadPriority(4242 + 1000000);
+            detail = "helper=" + prioGot + " seen=" + prioSeen[0] + " main=" + prioMain + " own=" + prioOwn + " none=" + prioNone;
+            return prioGot == 10 && prioSeen[0] == 10 && prioMain == -14 && prioOwn == -2 && prioNone == 0;
+        });
         // android.icu.number as an app built for Android 13 calls it (compiled against the app's stubs/): the unit AndroidX's
         // LocalePreferences asks for the weather (Yandex Maps, Google Play services), by the region and by the locale's "mu";
         // the unit for a road's length; Facebook's compact counts; Play Store's fixed fraction digits; a currency, a unit by

@@ -296,6 +296,40 @@ void mg_gthread_set_nice(mg_gthread *t, int nice)
     else if (host) mg_thread_set_priority(host, priority_of_nice(nice));
 }
 
+/*
+ * Another thread's nice value, the thread known by its host thread (a Java thread's, mg_dvm_host_of_peer): what Android's
+ * Process.setThreadPriority(tid, priority) and getThreadPriority(tid) do for any thread of the app's. Under the threads' lock,
+ * which keeps the record while it is set; a host thread that is no guest thread's is left as it is (false, or `none`).
+ */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice)
+{
+    int i;
+    bool found = false;
+    if (!h) return false;
+    thread_lock("mg_gthread_set_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++) {
+        if (!g_tid_thread[i] || g_tid_thread[i]->sig_thread != h) continue;
+        mg_gthread_set_nice(g_tid_thread[i], nice);
+        found = true;
+    }
+    thread_unlock();
+    return found;
+}
+
+int mg_gthread_nice_of_host(mg_thread *h, int none)
+{
+    int i, nice = none;
+    if (!h) return none;
+    thread_lock("mg_gthread_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            nice = g_tid_thread[i]->nice;
+            break;
+        }
+    thread_unlock();
+    return nice;
+}
+
 void mg_gthread_feeds_audio(void)
 {
     /* (As Android's own players run their feeding thread: ExoPlayer's at THREAD_PRIORITY_AUDIO.) */

@@ -6,7 +6,8 @@
 // Process.is64Bit (SysUtil.MarshmallowSysdeps): told 64 bits, it kept none of the two 32-bit ones, and WhatsApp ended at
 // its start with "No supported ABIs found on this device" (package 270). And in myProcessName, which names the process of
 // the code that asks, as Application.getProcessName does (overlaid). And in setThreadPriority, which sets the calling
-// thread's priority (megler.Native.threadNice) where the original did nothing. And in killProcess, which ends nothing when
+// thread's priority (megler.Native.threadNice), or another thread's of the app (megler.Native.threadNiceOf), where the
+// original did nothing. And in killProcess, which ends nothing when
 // Google Play services' own code asks it or the pid is not the process's, and otherwise ends the process without returning
 // and says who ended the app. And in myPid, isIsolated and killProcess for an isolated process of the app's (Chrome's
 // renderers: megler.Processes), which has a pid of its own, is isolated, and ends alone. Everything else is the original's,
@@ -22,10 +23,32 @@ public class Process {
     public static int myTid() { long id = Thread.currentThread().getId(); return id == 1 ? 4242 : 4242 + (int) id; }
     public static int myUid() { return 10100; }
     /* The calling thread's priority, as the host's after it (megler.Native.threadNice): an app's audio thread above the
-       shell's, as Android's. Another thread's is not set: a thread's id here is not the host's to find it by. */
+       shell's, as Android's. Another thread of the app's is found by the id myTid gives it, and set (megler.Native.threadNiceOf):
+       Facebook's threads raise its UI thread so, and its UI thread puts a helper in the background and back; none of it
+       was done before. An id that is no running thread's is passed by, as before. */
     public static void setThreadPriority(int p) { megler.Native.threadNice(p); }
-    public static void setThreadPriority(int tid, int p) { if (tid == myTid() || tid == 0) megler.Native.threadNice(p); }
-    public static int getThreadPriority(int tid) { return 0; }
+    public static void setThreadPriority(int tid, int p) {
+        if (tid == myTid() || tid == 0) { megler.Native.threadNice(p); return; }
+        Thread t = threadOf(tid);
+        if (t != null) megler.Native.threadNiceOf(t, p);
+    }
+    /* The thread's priority as last set (0 where none was, or for an id that is no running thread's). */
+    public static int getThreadPriority(int tid) {
+        Thread t = tid == 0 || tid == myTid() ? Thread.currentThread() : threadOf(tid);
+        return t != null ? megler.Native.threadNiceGet(t) : 0;
+    }
+    /* The app's running thread of the id myTid gives it -- 4242 the main thread's, 4242 + its Java id another's -- or null. */
+    private static Thread threadOf(int tid) {
+        long id = tid == 4242 ? 1 : (long) tid - 4242;
+        if (id <= 0) return null;
+        ThreadGroup g = Thread.currentThread().getThreadGroup();
+        while (g != null && g.getParent() != null) g = g.getParent();
+        if (g == null) return null;
+        Thread[] all = new Thread[g.activeCount() + 32];
+        int n = g.enumerate(all, true);
+        for (int i = 0; i < n; i++) if (all[i] != null && all[i].getId() == id) return all[i];
+        return null;
+    }
     /*
      * Google Play services' own code in an app's process (megler.MicroG) ends what it takes for its own process to start again
      * with its modules changed (ChimeraModuleLdr: "Module config changed, forcing restart due to module ..."). On Android

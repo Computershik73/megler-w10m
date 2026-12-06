@@ -570,6 +570,13 @@ static mg_jobj *current_thread(void)
 
 static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)get(peer, "nativePeer").j : NULL; }
 
+mg_thread *mg_dvm_host_of_peer(mg_jobj *peer)
+{
+    mg_dvm_thread *t = thread_of(peer);
+    /* (1 while it starts: nativeCreate's mark before the thread puts its own record there.) */
+    return (mg_addr)t > 1 ? t->host : NULL;
+}
+
 /* The end of a thread as Java sees it: the group forgets it, it is no longer alive, and join() -- a wait on the thread's lock for as long as it is alive -- is told. */
 static void end_peer(mg_jobj *peer)
 {
