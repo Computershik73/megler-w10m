@@ -4289,14 +4289,19 @@ static int run_playstore(void)
                       : "I/PlayStoreTest: the app's splits as the Play Store sees them: none", &at, 60);
     snprintf(text, sizeof(text), "I/PlayStoreTest: Start install for package: " PLAY_CLIENT " session %d", session);
     expect_line(text, &at, 60);
-    /* What the service says, kept in its order for the client: the callback's call, then each state. */
+    /* What the service says, kept in its order for the client: the callback's call, then each state. Its first answer brings
+       the client back in front, the Play Store going on behind it (on Android the client never left the front). */
     snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store calls the callback (call 2)", request);
+    expect_line(text, &said, 60);
+    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is the Play Store's now (session %d): the app is shown again, the Play Store going on behind it",
+             request, session);
     expect_line(text, &said, 60);
     for (i = 1; i <= last; i++) {
         snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store says session %d is in state %d", request, session, i);
         expect_line(text, &said, 120);
     }
-    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over: the app is shown again", request);
+    /* ...and the end, which does not bring it again. */
+    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over; the app was shown again as the Play Store took it", request);
     expect_line(text, &said, 60);
     if (files) {
         /* The split read out of the Play Store's provider here, where it can be, into the folder the client reads. */
