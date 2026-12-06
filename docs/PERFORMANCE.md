@@ -116,12 +116,15 @@ its feed was flung (0.1.0.877) and the line before said no more.
 With them, the threads Java started in those 10 s (`mg_dvm_art.c`, `mg_dvm_thread_starts_say`): `threads: 4 started by Java
 in 10 s, from start() to run() 76.0 ms on average (2 over 10 ms, 1 over 100); the slowest, "Foo", 290.1 ms: 0.4 to its
 first instruction, 1.2 its runtime's record, 288.0 its guest's (its id 287.5, the threads' lock held by place_observer),
-0.5 to run(); from its first instruction on it waited 287.9 ms in the layer's waits and was stopped 1 times by other
-threads, 25.0 ms; 4 HandlerThreads from run() to their looper's notify (what getLooper() waits for) ...`. The steps: to
+0.5 to run(); from its first instruction on it waited 287.9 ms in the layer's waits (0.0 for a collection to end) and was
+stopped 1 times by other threads, 25.0 ms; 4 HandlerThreads from run() to their looper's notify (what getLooper() waits
+for) ...`. The steps: to
 its first instruction is the host's thread made and given a core; its runtime's record its frame stack and the runtime's
 lock; its guest's its TLS, its id under the guest threads' lock (and who held that lock, by where it took it) and its
 priority. What held it up comes from the host (`mg_thread_held_up`): its time in the layer's waits, and the stops other
-threads made of it (the collector, the processor's profile, the cores' observer). The rest of a step is the thread's own
+threads made of it (the collector, the processor's profile, the cores' observer); of the waits, those for a collection
+alongside the app to end, which a thread that allocates waits for once the app has made two budgets since the last
+(`mg_dvm_gc_alongside_wait`). The rest of a step is the thread's own
 running and its waits for a core. Facebook's main thread waited 300 ms in `HandlerThread.getLooper` for each of four
 threads (0.1.0.878); on Android a thread runs a millisecond after `start()`. The cores' observer and `trace-profile` used
 to hold the guest threads' lock over their stops of a thread -- each lasting until the thread got a core -- and a thread

@@ -440,7 +440,7 @@ struct mg_dvm_thread {
     int owner_scope;                   /* the class scope of the service whose code started this thread (Thread.start), else 0 */
     /* A HandlerThread from its run() to its first notify -- its looper's, which getLooper() waits for (mg_dvm_art.c, the census
        of thread starts): when run() began (0 once said), and what had held the thread up by then (mg_thread_held_up). */
-    u64 looper_from, looper_waited, looper_stopped;
+    u64 looper_from, looper_waited, looper_stopped, looper_gc;
     u32 looper_stops;
     mg_dvm_thread *next;
     u64 prof_total;                    /* instructions this thread has executed while the profile was on */

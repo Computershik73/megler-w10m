@@ -641,14 +641,14 @@ typedef struct started_thread {
  */
 typedef struct start_steps {
     u64 total, host, self, guest, run; /* start() to run(), and each step's share of it, ns */
-    u64 waited, stopped, tid_waited;
+    u64 waited, stopped, tid_waited, gc;
     u32 stops;
     const char *tid_waited_for;
     char name[48];
 } start_steps;
 /* A HandlerThread's run() to its looper's notify, which getLooper() waits for: how long, and what held it up meanwhile. */
 typedef struct looper_steps {
-    u64 total, waited, stopped;
+    u64 total, waited, stopped, gc;
     u32 stops;
     char name[48];
 } looper_steps;
@@ -660,7 +660,7 @@ static struct {
     u32 loopers;
     u64 looper_sum;
     looper_steps looper_slowest;
-} g_starts = { MG_LOCK_INIT, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, { 0 } }, 0, 0, { 0, 0, 0, 0, { 0 } } };
+} g_starts = { MG_LOCK_INIT, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, { 0 } }, 0, 0, { 0, 0, 0, 0, 0, { 0 } } };
 
 /* Whether a Thread is an android.os.HandlerThread (or of a class made from one). */
 static bool is_handler_thread(const mg_jobj *peer)
@@ -697,6 +697,7 @@ static void looper_notified(mg_dvm_thread *t)
     l.waited = waited - t->looper_waited;
     l.stopped = stopped - t->looper_stopped;
     l.stops = stops - t->looper_stops;
+    l.gc = mg_dvm_gc_waited_self() - t->looper_gc;
     mg_lock_acquire(&g_starts.lock);
     g_starts.loopers++;
     g_starts.looper_sum += l.total;
@@ -733,18 +734,18 @@ void mg_dvm_thread_starts_say(void)
     if (w.tid_waited) snprintf(tid, sizeof(tid), " (its id %.1f, the threads' lock held by %s)", (double)w.tid_waited / 1e6, w.tid_waited_for ? w.tid_waited_for : "?");
     if (loopers)
         snprintf(looper, sizeof(looper), "; %u HandlerThreads from run() to their looper's notify (what getLooper() waits for) %.1f ms on average, the slowest, "
-                 "%s, %.1f ms, of it %.1f in the layer's waits and %.1f stopped %u times by other threads",
+                 "%s, %.1f ms, of it %.1f in the layer's waits (%.1f for a collection to end) and %.1f stopped %u times by other threads",
                  (unsigned)loopers, (double)looper_sum / (double)loopers / 1e6, l.name[0] ? l.name : "?", (double)l.total / 1e6, (double)l.waited / 1e6,
-                 (double)l.stopped / 1e6, (unsigned)l.stops);
+                 (double)l.gc / 1e6, (double)l.stopped / 1e6, (unsigned)l.stops);
     if (!n) {
         mg_info("threads: none started by Java in 10 s%s", looper);
         return;
     }
     mg_info("threads: %u started by Java in 10 s, from start() to run() %.1f ms on average (%u over 10 ms, %u over 100); the slowest, "
             "%s, %.1f ms: %.1f to its first instruction, %.1f its runtime's record, %.1f its guest's%s, %.1f to run(); from its first "
-            "instruction on it waited %.1f ms in the layer's waits and was stopped %u times by other threads, %.1f ms%s",
+            "instruction on it waited %.1f ms in the layer's waits (%.1f for a collection to end) and was stopped %u times by other threads, %.1f ms%s",
             (unsigned)n, (double)sum / (double)n / 1e6, (unsigned)over10, (unsigned)over100, w.name[0] ? w.name : "?", (double)w.total / 1e6,
-            (double)w.host / 1e6, (double)w.self / 1e6, (double)w.guest / 1e6, tid, (double)w.run / 1e6, (double)w.waited / 1e6,
+            (double)w.host / 1e6, (double)w.self / 1e6, (double)w.guest / 1e6, tid, (double)w.run / 1e6, (double)w.waited / 1e6, (double)w.gc / 1e6,
             (unsigned)w.stops, (double)w.stopped / 1e6, looper);
 }
 
@@ -810,9 +811,11 @@ static MG_HOSTCB void thread_main(void *arg)
         steps.guest = guest_done - recorded;
         steps.run = now - guest_done;
         mg_thread_held_up(NULL, &steps.waited, &steps.stops, &steps.stopped);
+        steps.gc = mg_dvm_gc_waited_self();
         start_seen(t, &steps);
         /* (A HandlerThread: its run() to its looper's notify is counted too, looper_notified.) */
         if (is_handler_thread(peer)) {
+            t->looper_gc = steps.gc;
             t->looper_waited = steps.waited;
             t->looper_stops = steps.stops;
             t->looper_stopped = steps.stopped;
