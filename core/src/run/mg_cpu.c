@@ -485,9 +485,9 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
             /*
              * Its count read again: a thread waiting for a core when it was asked to stop ran only to stop (Windows makes it
              * run the stop's call in the kernel), and goes back to waiting for one. Its count as it was before the stop
-             * had that run say "it ran" at the next round, which stopped it again, and so at every round: each time it got
-             * a core it gave it up to the stop, and a thread below normal on a busy phone ran nothing for as long as the app
-             * kept the cores (the stops 20 to 30 ms each, every 25 ms; the HP Elite x3, 878).
+             * had that run say "it ran" at the next round, which stopped it again, and so at every round while it waited:
+             * each time it got a core it could give it up to the stop again (the stops 20 to 30 ms each on average, a round
+             * every 25 ms; Facebook on the HP Elite x3, 878).
              */
             r->cycles_at = mg_thread_cycles(h);
             g_round_stopped_ns += mg_time_monotonic_ns() - at;
