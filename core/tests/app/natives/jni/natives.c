@@ -633,6 +633,78 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_paint(JNIEnv *env, jclass
     return (*env)->NewStringUTF(env, text);
 }
 
+/*
+ * A hardware buffer of native code's, given to Java (AHardwareBuffer_toHardwareBuffer), as Office's ARC renderer gives its
+ * content surfaces (issue #75): libandroid's functions looked up by dlsym, as Office looks them up (dlerror after each); a
+ * 4x2 RGBA_8888 buffer, its pixels written through a lock -- red, the last one green --, its Java object made and the native
+ * reference let go, which the object still holds. heldBuffer: the buffer of a Java HardwareBuffer
+ * (AHardwareBuffer_fromHardwareBuffer), described: "<width>x<height> format <format>", or what was missing.
+ */
+typedef struct nat_ahb_desc { uint32_t width, height, layers, format; uint64_t usage; uint32_t stride, rfu0; uint64_t rfu1; } nat_ahb_desc;
+JNIEXPORT jobject JNICALL Java_megler_test_natives_Lib_hardwareBuffer(JNIEnv *env, jclass cls)
+{
+    void *android = dlopen("libandroid.so", RTLD_NOW), *buffer = NULL, *pixels = NULL;
+    int (*allocate)(const nat_ahb_desc *, void **);
+    int (*lock)(void *, uint64_t, int32_t, const void *, void **);
+    int (*unlock)(void *, int32_t *);
+    void (*release)(void *);
+    void (*describe)(const void *, nat_ahb_desc *);
+    jobject (*to_java)(JNIEnv *, void *);
+    nat_ahb_desc d;
+    jobject o;
+    uint32_t i;
+    (void)cls;
+    if (!android) return NULL;
+    allocate = (int (*)(const nat_ahb_desc *, void **))dlsym(android, "AHardwareBuffer_allocate");
+    lock = (int (*)(void *, uint64_t, int32_t, const void *, void **))dlsym(android, "AHardwareBuffer_lock");
+    unlock = (int (*)(void *, int32_t *))dlsym(android, "AHardwareBuffer_unlock");
+    release = (void (*)(void *))dlsym(android, "AHardwareBuffer_release");
+    describe = (void (*)(const void *, nat_ahb_desc *))dlsym(android, "AHardwareBuffer_describe");
+    to_java = (jobject (*)(JNIEnv *, void *))dlsym(android, "AHardwareBuffer_toHardwareBuffer");
+    if (dlerror() || !allocate || !lock || !unlock || !release || !describe || !to_java) return NULL;
+    memset(&d, 0, sizeof(d));
+    d.width = 4;
+    d.height = 2;
+    d.layers = 1;
+    d.format = 1;                      /* AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM */
+    d.usage = 0x33 | 0x100;            /* CPU read and write often, sampled by the graphics processor */
+    if (allocate(&d, &buffer) != 0 || !buffer) return NULL;
+    describe(buffer, &d);              /* (its stride, in pixels) */
+    if (lock(buffer, 0x30, -1, NULL, &pixels) == 0 && pixels) {
+        for (i = 0; i < 8; i++) {
+            uint8_t *p = (uint8_t *)pixels + 4 * ((i / 4) * d.stride + i % 4);
+            p[0] = i == 7 ? 0 : 255;
+            p[1] = i == 7 ? 255 : 0;
+            p[2] = 0;
+            p[3] = 255;
+        }
+        unlock(buffer, NULL);
+    }
+    o = to_java(env, buffer);
+    release(buffer);
+    return o;
+}
+
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_heldBuffer(JNIEnv *env, jclass cls, jobject hardware_buffer)
+{
+    void *android = dlopen("libandroid.so", RTLD_NOW), *buffer;
+    void *(*from_java)(JNIEnv *, jobject);
+    void (*describe)(const void *, nat_ahb_desc *);
+    nat_ahb_desc d;
+    char text[80];
+    (void)cls;
+    if (!android) return (*env)->NewStringUTF(env, "no libandroid.so");
+    from_java = (void *(*)(JNIEnv *, jobject))dlsym(android, "AHardwareBuffer_fromHardwareBuffer");
+    describe = (void (*)(const void *, nat_ahb_desc *))dlsym(android, "AHardwareBuffer_describe");
+    if (!from_java || !describe) return (*env)->NewStringUTF(env, "no AHardwareBuffer_fromHardwareBuffer");
+    buffer = from_java(env, hardware_buffer);
+    if (!buffer) return (*env)->NewStringUTF(env, "no buffer");
+    memset(&d, 0, sizeof(d));
+    describe(buffer, &d);
+    snprintf(text, sizeof(text), "%ux%u format %u", (unsigned)d.width, (unsigned)d.height, (unsigned)d.format);
+    return (*env)->NewStringUTF(env, text);
+}
+
 static unsigned char g_shared[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 
 /* A direct buffer of Java's making: read here, and written where Java will look. */

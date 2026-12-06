@@ -56,6 +56,8 @@ public final class Gfx {
     public static native long tfDefault();
     public static native long tfDerive(long tf, int style, int weight);
     public static native long tfFromData(byte[] data);
+    /** A face from a font file by its path, through a view of it; 0 where it cannot be read or is no font (mg_java_gfx.c). */
+    public static native long tfFromFile(String path);
     public static native int tfWeight(long tf);
 
     public static native long shLinear(float x0, float y0, float x1, float y1, int[] colors, float[] pos, int tile);

@@ -106,6 +106,16 @@ MG_HOSTAPI void *mg_mem_alloc(size_t size);
  * cannot, and mg_mem_alloc's memory is had instead. Released with mg_mem_release.
  */
 MG_HOSTAPI void *mg_mem_alloc_watched(size_t size);
+/*
+ * mg_mem_alloc's memory (mg_mem_alloc_watched's, `watched`) of 1 MB or more at the bottom of the smallest free stretch of
+ * addresses that holds it, the largest stretch left out (host/mg_host_win32.c, "the smallest free stretch first"): on a
+ * 32-bit Windows process, for what is made a megabyte at a time and lasts, the Java heap's arenas, which Windows would put
+ * at the bottom of the largest. NULL where nothing but the largest holds it, on a 64-bit host and on POSIX (whose space is
+ * not walked): the caller makes it as before. Released with mg_mem_release.
+ */
+MG_HOSTAPI void *mg_mem_alloc_fit(size_t size, bool watched);
+/* For the tests: the free stretches looked at only within [lo, hi), on any host (NULL, NULL: the whole space, a 32-bit host's alone), and those known forgotten. */
+MG_HOSTAPI void mg_mem_fit_window(void *lo, void *hi);
 /* Why the host's last call on this thread failed, as the host numbers it (GetLastError, errno): for the log. */
 MG_HOSTAPI u32 mg_host_last_error(void);
 /*
@@ -220,7 +230,8 @@ MG_HOSTAPI u32 mg_thread_id(const mg_thread *t);
  */
 MG_HOSTAPI void mg_thread_runs_app_code(void);
 /* A thread's priority among the process's: -2 lowest, -1 below normal (an app's own, giving way to the shell's), 0 normal,
-   1 above normal, 2 highest; t NULL for the caller. False where the host has no such priorities. */
+   1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
+   processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
 /* The calling thread, however it was started; lives as long as the process. */
 MG_HOSTAPI mg_thread *mg_thread_current(void);
@@ -332,9 +343,10 @@ MG_HOSTAPI void mg_thread_set_x18_report(void (MG_HOSTCB *fn)(mg_addr pc, mg_add
 MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
 /*
  * For the processor's profile (run/mg_cpu.c), which follows every thread the layer started:
- *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now, with the list's lock held: it may stop
- *                        the thread (mg_thread_suspend) and read it, and takes no other lock -- a thread that starts or ends
- *                        meanwhile waits for the list. The calling thread among them.
+ *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now: it may stop the thread
+ *                        (mg_thread_suspend) and read it. On Windows the list is held only while it is copied, and each
+ *                        thread copied is kept from ending until every `fn` has returned (a thread that ends meanwhile waits
+ *                        for that); elsewhere the list is held throughout. The calling thread among them.
  *   mg_thread_name       the name mg_thread_start was given ("" for a thread it did not start)
  *   mg_thread_waiting    whether the thread waits in one of the layer's waits now -- mg_futex_wait, mg_cond_wait and
  *                        mg_cond_wait_ns, mg_sleep_ns, mg_thread_join, a lock another thread holds (mg_lock_acquire): what
@@ -357,6 +369,21 @@ MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
  */
 MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
 MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
+/*
+ * A thread kept from ending until mg_thread_let_go -- its record, its handle and its stack stay; one that is ending waits
+ * for it -- so that another thread may stop and read it without holding the lock it was found under (a stop lasts until
+ * the thread gets a core, which a busy phone's thread below normal waits for: tens to hundreds of milliseconds). False
+ * for one that has ended (Windows: its handle gone), which is not held.
+ */
+MG_HOSTAPI bool mg_thread_hold(mg_thread *t);
+MG_HOSTAPI void mg_thread_let_go(mg_thread *t);
+/*
+ * What has held a thread up since it began (t NULL: the caller): how long it has waited in the layer's waits (as
+ * mg_thread_waiting counts them: a lock another thread holds, a condition, a futex, a sleep), and how many times other
+ * threads stopped it (mg_thread_suspend) and for how long, from the stop asked to mg_thread_resume. Zeros for a thread the
+ * layer did not see start.
+ */
+MG_HOSTAPI void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns);
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
 MG_HOSTAPI int mg_cpu_count(void);
@@ -1072,6 +1099,14 @@ MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
 MG_HOSTAPI u32 mg_host_reserve_refill(void);
 MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
 MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+/*
+ * A block of `bytes` (rounded up to 64 KB), committed and zeroed, at the top of the smallest reserve that holds it, the whole
+ * megabytes of the reserve below it kept in reserve still: for a big block of the core's (mg_big_alloc), which mg_mem_release
+ * gives back. A reserve given whole to a 12 MB bitmap went, the 36 MB left of it, to the heap's segments of 1 MB at once
+ * (Facebook, 0.1.0.876): both 48 MB reserves were gone after two pictures. NULL where none holds it (or its place was taken
+ * meanwhile: the reserve is then given back whole).
+ */
+MG_HOSTAPI void *mg_host_reserve_carve(u64 bytes, const char *why);
 MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
 /*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared

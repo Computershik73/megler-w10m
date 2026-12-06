@@ -124,6 +124,9 @@ bool mg_dvm_running(void);
 bool mg_dvm_add_dex(const void *data, size_t size, const char *label);
 /* The same for a .dex file read whole. */
 bool mg_dvm_add_dex_file(const char *path);
+/* The same for a shared library's .dex file the app has on its class path (android.test.base), which the class scopes of the
+   app's other processes then have too (mg_dvm_add_app_libraries_scope). */
+bool mg_dvm_add_app_library_file(const char *path);
 /* While on, a DEX file added gives its interfaces the place of earlier ones of their names that declare no method (Megler's
    generated stand-ins), and its classes that are not abstract the place of earlier abstract ones with no instance field,
    where those are not linked yet: for an app of the platform's own, whose Android 9 framework's interfaces and hidden
@@ -286,10 +289,17 @@ bool mg_dvm_gc_busy(void);
  */
 void mg_dvm_gc_set_alongside(bool on);
 void mg_dvm_gc_alongside_wait(void);
+/* How long the calling thread has waited so far for collections alongside the app to end (an allocation that made too much). */
+u64 mg_dvm_gc_waited_self(void);
 /* The calling thread is the app's main thread (megler.Native.mainStarted): it waits for a collection alongside the app later. */
 void mg_dvm_gc_main_thread(void);
 /* Where objects were made since the last call, sampled every 256 KB each thread makes: a line in the log, and the samples forgotten. */
 void mg_dvm_made_say(void);
+/*
+ * The threads Java started since the last call (Thread.start): how many, how long from start() to their run(), and the
+ * slowest's steps and what held it up -- a line in the log ("threads: ... started by Java"), nothing when none started.
+ */
+void mg_dvm_thread_starts_say(void);
 /* Bytes of the objects in the heap now (live since the last collection, and what was made after it). */
 u64 mg_dvm_live_bytes(void);
 /* Returns once the objects found to finalize so far have been finalized (Runtime.runFinalization), or after ten seconds. */
@@ -389,6 +399,7 @@ typedef struct mg_dvm_stats {
        vtables, the DEX files' own tables (each index's cache), and names (interned, and the lazily viewed files' pools). */
     u64 meta_classes, meta_methods, meta_fields, meta_vtables, meta_dex, meta_names;
     u64 meta_pools;                    /* the class names of DEX files registered and not viewed yet, copied */
+    u32 meta_chunks, meta_chunks_fitted; /* the runtime's own chunks of 1 MB its tables are laid in (mg_dvm_dex.c), and those in the smaller free stretches */
     u32 strings_interned;
 } mg_dvm_stats;
 void mg_dvm_get_stats(mg_dvm_stats *out);

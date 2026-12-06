@@ -19,6 +19,7 @@ struct mg_voice {
     u32 frame_bytes;
     queued queue[MAX_QUEUE];
     u32 head, count;
+    u32 max_queue;                     /* buffers that may wait at once (mg_voice_set_queue_max), at most MAX_QUEUE */
     u32 pos;                           /* frame within the buffer being played */
     u32 frac;                          /* 16.16 fraction between that frame and the next */
     u32 step;                          /* source frames per output frame, 16.16 */
@@ -327,6 +328,7 @@ mg_voice *mg_voice_create(int rate, int channels, int bits, bool is_float)
     v->step = (u32)(((u64)rate << 16) / MG_AUDIO_RATE);
     v->gain = v->gain_l = v->gain_r = 1.0f;
     v->stream = 3;
+    v->max_queue = MAX_QUEUE;
     ensure_mixer();
     mg_lock_acquire(&g_lock);
     v->next = g_voices;
@@ -349,7 +351,7 @@ bool mg_voice_enqueue(mg_voice *v, const void *data, u32 bytes)
 {
     bool ok = false;
     mg_lock_acquire(&g_lock);
-    if (v->count < MAX_QUEUE && bytes >= v->frame_bytes) {
+    if (v->count < v->max_queue && bytes >= v->frame_bytes) {
         queued *q = &v->queue[(v->head + v->count) % MAX_QUEUE];
         q->data = (const u8 *)data;
         q->frames = bytes / v->frame_bytes;
@@ -358,6 +360,13 @@ bool mg_voice_enqueue(mg_voice *v, const void *data, u32 bytes)
     }
     mg_lock_release(&g_lock);
     return ok;
+}
+
+void mg_voice_set_queue_max(mg_voice *v, u32 max)
+{
+    mg_lock_acquire(&g_lock);
+    v->max_queue = max && max < MAX_QUEUE ? max : MAX_QUEUE;
+    mg_lock_release(&g_lock);
 }
 
 void mg_voice_clear(mg_voice *v)

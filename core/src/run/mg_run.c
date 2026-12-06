@@ -965,6 +965,8 @@ bool mg_run_start(const megler_run_config *config)
      * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
      * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
      */
+    /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
+    mg_big_set_high(!mg_flag("big-blocks-low"));
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
@@ -992,6 +994,19 @@ void mg_run_touch(int phase, int pointer_id, float x, float y)
 void mg_run_key(int android_keycode, bool down)
 {
     if (g_active && g_driver && g_driver->key) g_driver->key(android_keycode, down);
+}
+
+/* A keyboard's key with its meta state: to a driver that takes one; any other has the key alone. */
+void mg_run_key_meta(int android_keycode, bool down, int meta_state)
+{
+    if (!g_active || !g_driver) return;
+    if (g_driver->key_meta) g_driver->key_meta(android_keycode, down, meta_state);
+    else if (g_driver->key) g_driver->key(android_keycode, down);
+}
+
+void mg_run_mouse(int what, float x, float y, float amount)
+{
+    if (g_active && g_driver && g_driver->mouse) g_driver->mouse(what, x, y, amount);
 }
 
 int mg_run_back(unsigned quiet_ms, unsigned max_ms)

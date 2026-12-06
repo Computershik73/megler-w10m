@@ -51,6 +51,17 @@ public class Main extends Activity {
         text.setText(lines);
     }
 
+    /** The step "own-first-scope": a plug-in loader that looks in its own files before its parent, as Bilibili's Tribe's. */
+    static final class OwnFirstLoader extends dalvik.system.DexClassLoader {
+        OwnFirstLoader(String path, ClassLoader parent) { super(path, null, null, parent); }
+        @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+            Class<?> c = findLoadedClass(name);
+            if (c != null) return c;
+            try { return Object.class.getClassLoader().loadClass(name); } catch (ClassNotFoundException e) { }
+            try { return findClass(name); } catch (ClassNotFoundException e) { return getParent().loadClass(name); }
+        }
+    }
+
     /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
     public static class XmlDot extends android.graphics.drawable.Drawable {
         int color, inflated;
@@ -685,6 +696,94 @@ public class Main extends Activity {
             detail = "row=" + row;
             return row != null && row.toString().startsWith("content://downloads/my_downloads/");
         });
+        // A download whose first try is cut (issue #83: 9.5 MB of a 62 MB APK, left under the APK's own name): tried again,
+        // asking for the bytes still missing (Range, If-Range the first answer's ETag), the file the row names not there
+        // until all came and its part beside it meanwhile, the row WAITING_TO_RETRY (DownloadManager's paused) in between.
+        step("download-resume", () -> {
+            final java.net.ServerSocket server = new java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"));
+            final java.io.File file = new java.io.File(getCacheDir(), "resumed.bin");
+            final java.io.File part = new java.io.File(file.getPath() + ".megler-part");
+            file.delete();
+            final String[] seen = { "none", "none", "?", "?" };
+            new Thread(() -> {
+                try {
+                    try (java.net.Socket s = server.accept()) {
+                        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {}
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nmegler".getBytes("ISO-8859-1"));
+                        s.getOutputStream().flush();
+                    }
+                    try (java.net.Socket s = server.accept()) {
+                        seen[2] = String.valueOf(file.exists());
+                        seen[3] = String.valueOf(part.length());
+                        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {
+                            if (line.regionMatches(true, 0, "Range:", 0, 6)) seen[0] = line.substring(6).trim();
+                            if (line.regionMatches(true, 0, "If-Range:", 0, 9)) seen[1] = line.substring(9).trim();
+                        }
+                        s.getOutputStream().write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-9/10\r\nContent-Length: 4\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n-ok!".getBytes("ISO-8859-1"));
+                        s.getOutputStream().flush();
+                    }
+                } catch (java.io.IOException e) {
+                    Log.w("DataTest", "download-resume server: " + e);
+                } finally {
+                    try { server.close(); } catch (java.io.IOException e) {}
+                }
+            }, "download-resume-server").start();
+            final android.net.Uri all = android.net.Uri.parse("content://downloads/my_downloads");
+            final long[] mine = { -1 };
+            final boolean[] waited = { false };
+            final android.database.ContentObserver watcher = new android.database.ContentObserver(null) {
+                @Override public void onChange(boolean self) {
+                    if (mine[0] < 0) return;
+                    try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(mine[0])), new String[] { "status" }, null, null, null)) {
+                        if (row != null && row.moveToFirst() && row.getInt(0) == 194) waited[0] = true;
+                    }
+                }
+            };
+            getContentResolver().registerContentObserver(all, true, watcher);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    if (i.getLongExtra("extra_download_id", -1) != mine[0]) return;
+                    unregisterReceiver(this);
+                    getContentResolver().unregisterContentObserver(watcher);
+                    String status = "?", body = "?";
+                    try (android.database.Cursor row = getContentResolver().query(android.net.Uri.withAppendedPath(all, Long.toString(mine[0])), new String[] { "status" }, null, null, null)) {
+                        if (row != null && row.moveToFirst()) status = row.getString(0);
+                    }
+                    try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+                        byte[] b = new byte[32];
+                        int n = in.read(b);
+                        body = n > 0 ? new String(b, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1) : "";
+                    } catch (java.io.IOException e) { body = String.valueOf(e); }
+                    Log.i("DataTest", "download-resume ok status=" + status + " body=" + body + " range=" + seen[0] + " if-range=" + seen[1]
+                            + " early=" + seen[2] + " part=" + seen[3] + " waited=" + waited[0] + " left=" + part.exists());
+                }
+            }, new android.content.IntentFilter("android.intent.action.DOWNLOAD_COMPLETE"));
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put("uri", "http://127.0.0.1:" + server.getLocalPort() + "/resumed.bin");
+            v.put("destination", 4);
+            v.put("hint", android.net.Uri.fromFile(file).toString());
+            v.put("notificationpackage", getPackageName());
+            android.net.Uri row = getContentResolver().insert(all, v);
+            if (row != null) mine[0] = Long.parseLong(row.getLastPathSegment());
+            detail = "row=" + row;
+            return row != null;
+        });
+        // An identity transform of a DOM into text, as Office writes its preferences (issues #67, #75): Xalan's serializer reads
+        // its output properties (output_xml.properties) out of apache-xml.jar, the boot class path's jar as Android has it.
+        step("xml-transformer", () -> {
+            org.w3c.dom.Document doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
+            org.w3c.dom.Element root = doc.createElement("prefs");
+            root.setAttribute("v", "1");
+            doc.appendChild(root);
+            javax.xml.transform.Transformer t = javax.xml.transform.TransformerFactory.newInstance().newTransformer();
+            t.setOutputProperty(javax.xml.transform.OutputKeys.OMIT_XML_DECLARATION, "yes");
+            java.io.StringWriter w = new java.io.StringWriter();
+            t.transform(new javax.xml.transform.dom.DOMSource(doc), new javax.xml.transform.stream.StreamResult(w));
+            detail = t.getClass().getName() + " " + w;
+            return w.toString().trim().equals("<prefs v=\"1\"/>");
+        });
         // DownloadManager over that provider, as DevilutionX fetches its game data (issue #40): a request with a header of its
         // own into the app's external files, enqueued; DOWNLOAD_COMPLETE with its id; the query of it by id says it succeeded,
         // with its bytes, its local URI and file, its title and type, and a query of the failed ones has none; its content URI
@@ -1103,6 +1202,22 @@ public class Main extends Activity {
             detail = "own=" + own + " inner=" + inner + " app=" + Twin.who() + " plain=" + plain + " loader=" + (twin.getClassLoader() == last);
             return "module".equals(own) && "module".equals(inner) && "app".equals(Twin.who()) && "app".equals(plain) && twin != Twin.class && twin.getClassLoader() == last;
         });
+        // A plug-in loader of the app's whose loadClass(String) looks in its own files before its parent, the app's loader, as
+        // Bilibili's Tribe bundles' does (issue #73): the module's ModuleProbe, by it, finds the module's Twin, not the app's
+        // class of that name -- the bundle's com.bilibili.lib.blrouter.internal.generated.d was the app's (NoSuchMethodError).
+        step("own-first-scope", () -> {
+            java.io.File f = new java.io.File(getCacheDir(), "module-own.dex");
+            try (java.io.InputStream in = getAssets().open("module.dex"); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[8192];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            OwnFirstLoader own = new OwnFirstLoader(f.getPath(), getClassLoader());
+            Class<?> probe = own.loadClass("megler.test.data.ModuleProbe");
+            String inner = (String) probe.getMethod("twin").invoke(null);
+            Class<?> app = own.loadClass("android.app.Activity");
+            detail = "inner=" + inner + " app=" + Twin.who() + " loader=" + (probe.getClassLoader() == own) + " boot=" + (app == android.app.Activity.class);
+            return "module".equals(inner) && "app".equals(Twin.who()) && probe.getClassLoader() == own && app == android.app.Activity.class;
+        });
         // An APK's manifest read through an AssetManager of one's own, as Google Play services 26 reads each of its modules':
         // the hidden constructor, addAssetPath, openXmlResourceParser on the cookie it gave.
         step("asset-manager-manifest", () -> {
@@ -1431,6 +1546,36 @@ public class Main extends Activity {
             detail = "small=" + got[0] + " big=" + got[1] + " overflow=" + overflow[0];
             return got[0] == 2000 && got[1] == 20000 && overflow[0];
         });
+        // Another thread's priority, set and read by the id Process.myTid gave it, as Facebook's threads raise its UI thread and
+        // its UI thread puts a helper in the background: the main thread's (4242) too. And the caller's own.
+        step("thread-priority-of", () -> {
+            final int[] prioTid = { 0 };
+            final java.util.concurrent.CountDownLatch prioKnown = new java.util.concurrent.CountDownLatch(1), prioDone = new java.util.concurrent.CountDownLatch(1);
+            final int[] prioSeen = { 99 };
+            Thread prioHelper = new Thread(() -> {
+                prioTid[0] = android.os.Process.myTid();
+                prioKnown.countDown();
+                try { prioDone.await(30, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { }
+                prioSeen[0] = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            });
+            prioHelper.start();
+            prioKnown.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            android.os.Process.setThreadPriority(prioTid[0], 10);
+            int prioGot = android.os.Process.getThreadPriority(prioTid[0]);
+            prioDone.countDown();
+            prioHelper.join(30000);
+            int prioMainBefore = android.os.Process.getThreadPriority(4242);
+            android.os.Process.setThreadPriority(4242, -14);
+            int prioMain = android.os.Process.getThreadPriority(4242);
+            android.os.Process.setThreadPriority(4242, prioMainBefore);
+            int prioOwnBefore = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            android.os.Process.setThreadPriority(-2);
+            int prioOwn = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            android.os.Process.setThreadPriority(prioOwnBefore);
+            int prioNone = android.os.Process.getThreadPriority(4242 + 1000000);
+            detail = "helper=" + prioGot + " seen=" + prioSeen[0] + " main=" + prioMain + " own=" + prioOwn + " none=" + prioNone;
+            return prioGot == 10 && prioSeen[0] == 10 && prioMain == -14 && prioOwn == -2 && prioNone == 0;
+        });
         // android.icu.number as an app built for Android 13 calls it (compiled against the app's stubs/): the unit AndroidX's
         // LocalePreferences asks for the weather (Yandex Maps, Google Play services), by the region and by the locale's "mu";
         // the unit for a road's length; Facebook's compact counts; Play Store's fixed fraction digits; a currency, a unit by
@@ -1678,6 +1823,36 @@ public class Main extends Activity {
             boolean ended = !t.isAlive() && t.getLooper() == null && t.getState() == Thread.State.TERMINATED;
             detail = "none=" + none + " runs=" + runs + " ended=" + ended;
             return none && runs && ended;
+        });
+        // Threads started one after another, as an app's start makes them (Facebook made four HandlerThreads in a row and
+        // waited in getLooper() 300 ms for each, the HP Elite x3, 878): how long a Thread takes from start() to its run()'s
+        // first instruction, and a HandlerThread to its looper, said as a bench. The runtime's census of thread starts says
+        // what the slowest took its time for ("threads: ... started by Java", mg_dvm_art.c; the test looks for the line).
+        step("thread-starts", () -> {
+            final int n = 12;
+            final long[] ran = new long[1];
+            long plain = 0, plainMost = 0, looper = 0, looperMost = 0;
+            for (int i = 0; i < n; i++) {
+                Thread t = new Thread(() -> ran[0] = System.nanoTime(), "plain-" + i);
+                long from = System.nanoTime();
+                t.start();
+                t.join(5000);
+                if (t.isAlive()) return false;
+                plain += ran[0] - from;
+                plainMost = Math.max(plainMost, ran[0] - from);
+                android.os.HandlerThread h = new android.os.HandlerThread("looper-" + i);
+                from = System.nanoTime();
+                h.start();
+                if (h.getLooper() == null) return false;
+                long took = System.nanoTime() - from;
+                looper += took;
+                looperMost = Math.max(looperMost, took);
+                h.quit();
+                h.join(5000);
+            }
+            Log.i("DataTest", "thread-starts bench: " + n + " threads, start() to run() " + plain / n / 1000 + " us on average, the longest "
+                    + plainMost / 1000 + "; " + n + " HandlerThreads, start() to getLooper() " + looper / n / 1000 + " us, the longest " + looperMost / 1000);
+            return true;
         });
         // A dialog the activity makes and keeps itself (Activity.showDialog, as WhatsApp asks whether the phone number is right):
         // made once by onCreateDialog, prepared and shown each time, dismissed, made again after removeDialog.
@@ -2739,6 +2914,12 @@ public class Main extends Activity {
         bitmapBytes();
         fileReadOnly();
         fileTimes();
+        resourcesArrayOverride();
+        handlerLooper();
+        linkProperties();
+        customTabs();
+        appDirDatabase();
+        networkServices();
         componentState();
         adaptiveIcon();
         launcherLoading();
@@ -5959,6 +6140,42 @@ public class Main extends Activity {
             return count == 3 && "c2.megler.avc.decoder c2.megler.aac.decoder c2.megler.mp3.decoder ".equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
+        /*
+         * The H.264 decoder's VideoCapabilities are the device's: the stand-in's says 720p at 30, a weak phone's. Sizes up to
+         * 1280 x 720 either way up, not 1080p; 30 frames a second at 720p and no more anywhere (720p is its block rate's
+         * measure); level 3.1 for every profile, whose bit rate is the range's; the performance points 720p and 480p at 30. And
+         * a decoder made from a profile and level has that level's limits: 4.2 is 1080p at 60.
+         */
+        step("codec-limits", () -> {
+            android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            android.media.MediaCodecInfo.CodecCapabilities caps = null;
+            for (android.media.MediaCodecInfo i : list.getCodecInfos()) if ("c2.megler.avc.decoder".equals(i.getName())) caps = i.getCapabilitiesForType("video/avc");
+            android.media.MediaCodecInfo.VideoCapabilities v = caps.getVideoCapabilities();
+            StringBuilder levels = new StringBuilder();
+            boolean all31 = caps.profileLevels.length == 5;
+            for (android.media.MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                levels.append(pl.profile).append('/').append(pl.level).append(' ');
+                if (pl.level != android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel31) all31 = false;
+            }
+            String big = list.findDecoderForFormat(android.media.MediaFormat.createVideoFormat("video/avc", 1920, 1080));
+            String portrait = list.findDecoderForFormat(android.media.MediaFormat.createVideoFormat("video/avc", 720, 1280));
+            boolean sizes = v.getSupportedWidths().getUpper() == 1280 && v.getSupportedHeights().getUpper() == 1280
+                    && v.isSizeSupported(1280, 720) && v.isSizeSupported(720, 1280) && !v.isSizeSupported(1920, 1080) && !v.isSizeSupported(1280, 1280)
+                    && v.getSupportedWidthsFor(720).getUpper() == 1280 && v.getSupportedWidthsFor(1000).getUpper() == 720;
+            boolean rates = v.areSizeAndRateSupported(1280, 720, 30) && !v.areSizeAndRateSupported(1280, 720, 31) && v.areSizeAndRateSupported(640, 360, 30)
+                    && !v.areSizeAndRateSupported(640, 360, 60) && v.getSupportedFrameRates().getUpper() == 30
+                    && Math.abs(v.getSupportedFrameRatesFor(1280, 720).getUpper() - 30.0) < 0.01 && v.getBitrateRange().getUpper() == 17500000;
+            java.util.List<android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint> points = v.getSupportedPerformancePoints();
+            boolean pointsRight = points.size() == 2 && points.get(0).equals(new android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(1280, 720, 30))
+                    && points.get(1).equals(new android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(720, 480, 30));
+            android.media.MediaCodecInfo.VideoCapabilities made = android.media.MediaCodecInfo.CodecCapabilities.createFromProfileLevel("video/avc",
+                    android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel42).getVideoCapabilities();
+            boolean fromLevel = made.areSizeAndRateSupported(1920, 1080, 60) && !made.isSizeSupported(2560, 1440);
+            detail = "widths=" + v.getSupportedWidths() + " rates=" + v.getSupportedFrameRates() + " levels=" + levels
+                    + "1080p=" + big + " portrait=" + portrait + " points=" + points + " bitrate=" + v.getBitrateRange() + " sizes=" + sizes + " rates=" + rates
+                    + " from-level=" + fromLevel;
+            return sizes && rates && all31 && big == null && "c2.megler.avc.decoder".equals(portrait) && pointsRight && fromLevel;
+        });
     }
 
     /**
@@ -7163,6 +7380,12 @@ public class Main extends Activity {
         int blocks, formats;
         boolean ended;
         android.media.MediaFormat format;
+        /* With `loudness`, the sound's 16-bit samples squared and summed, and counted: how loud it came out. */
+        boolean loudness;
+        double squares;
+        long samples;
+
+        long rms() { return samples > 0 ? Math.round(Math.sqrt(squares / samples)) : 0; }
 
         boolean inOrder(int first, int count) {
             if (pictures.size() != count) return false;
@@ -7191,6 +7414,14 @@ public class Main extends Activity {
                     if (b != null) {
                         out.pcm += b.remaining();
                         out.blocks++;
+                        if (out.loudness) {
+                            java.nio.ShortBuffer s = b.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+                            while (s.hasRemaining()) {
+                                int v = s.get();
+                                out.squares += (double) v * v;
+                                out.samples++;
+                            }
+                        }
                     } else {
                         out.pictures.add((int) ((info.presentationTimeUs * 30 + 500000) / 1000000));
                     }
@@ -7247,6 +7478,8 @@ public class Main extends Activity {
      * - "codec-aac": csd-0 the AudioSpecificConfig, a block of PCM for each packet, 44100 Hz in two channels;
      * - "codec-aac-adts": no csd, each packet with an ADTS header, as an app that says "is-adts" feeds them;
      * - "codec-mp3": a block for each frame;
+     * - "codec-xhe": xHE-AAC (xhe.mgau, libxaac's own encoder made it), decoded by libxaac in the core: a block of 2048
+     *   frames for each packet, and sound, not silence;
      * - "codec-avc-full": units queued with no output taken until dequeueInputBuffer says to try again, which it must say
      *   before all 24 are in, with eight pictures or more waiting (a decoder fills, as Android's do, and players pace
      *   themselves by that); with the waiting ones released it takes input again, and every picture comes out in order.
@@ -7420,6 +7653,59 @@ public class Main extends Activity {
             codec.release();
             detail = out + " frames=" + s.samples.size();
             return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1152L * 2 * 2;
+        });
+        /*
+         * AAC's profiles as Android checks them: LC, xHE-AAC (42) and ELD (39) are found the AAC decoder (xHE-AAC and ELD
+         * libxaac's, which Windows' cannot decode), and a profile it does not list (AAC SSR, 3) none. The decoder is software
+         * only, as Android's.
+         */
+        step("codec-aac-profiles", () -> {
+            android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            String[] found = new String[5];
+            int[] profiles = { 2, 42, 39, 3, -1 };
+            for (int k = 0; k < profiles.length; k++) {
+                android.media.MediaFormat f = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2);
+                if (profiles[k] >= 0) f.setInteger("profile", profiles[k]);
+                found[k] = list.findDecoderForFormat(f);
+            }
+            /* And software only, not the vendor's, as Android's AAC decoder says (API 29's members: by reflection). */
+            String kind = "";
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.getName().equals(found[0])) continue;
+                for (String m : new String[] { "isSoftwareOnly", "isHardwareAccelerated", "isVendor" })
+                    kind += m + "=" + android.media.MediaCodecInfo.class.getMethod(m).invoke(info) + " ";
+            }
+            detail = "lc=" + found[0] + " xhe=" + found[1] + " eld=" + found[2] + " ssr=" + found[3] + " none=" + found[4] + " " + kind;
+            return found[0] != null && found[0].equals(found[1]) && found[0].equals(found[2]) && found[3] == null && found[0].equals(found[4])
+                    && kind.equals("isSoftwareOnly=true isHardwareAccelerated=false isVendor=false ");
+        });
+        /*
+         * xHE-AAC (USAC) as Facebook's videos have their sound: decoded by libxaac in the core (Windows' decoder does not),
+         * a frame of 2048 samples a packet at 44100 Hz in two channels, the tone heard (its MPEG-D DRC brings it to about
+         * 1960 RMS; silence would be 0), with Android's DRC keys in the format; and all of it again after a flush halfway, as
+         * after a seek (until 0.1.0.875 every unit after a flush failed, and the sound went on as silence).
+         */
+        step("codec-xhe", () -> {
+            Stream s = Stream.read(getAssets(), "xhe.mgau");
+            android.media.MediaFormat f = s.format(true);
+            f.setInteger("profile", 42);
+            f.setInteger("aac-target-ref-level", 64);
+            f.setInteger("aac-drc-effect-type", 3);
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            codec.configure(f, null, null, 0);
+            codec.start();
+            /* Half of it, then a flush and all of it from its start, as a player that loops or seeks back does (Facebook's at each loop). */
+            Decoded before = new Decoded(), out = new Decoded();
+            feed(codec, s, 0, 11, false, before, false);
+            codec.flush();
+            out.loudness = true;
+            feed(codec, s, 0, s.samples.size(), true, out, false);
+            codec.release();
+            detail = "before the flush: " + before.blocks + " blocks; after: " + out + " packets=" + s.samples.size() + " rms=" + out.rms();
+            /* (The output format is said once, before the first block: a flush does not say it again, as on Android.) */
+            return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 2048L * 2 * 2 && before.formats == 1 && out.formats == 0
+                    && before.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100
+                    && before.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2 && out.rms() > 1000;
         });
     }
 
@@ -7790,10 +8076,259 @@ public class Main extends Activity {
                 f.delete();
             }
             boolean missing = !new File(getFilesDir(), "no-such-file.txt").setLastModified(1500000000000L);
-            detail = said + "missing refused " + missing;
-            return ok && missing;
+            // And through java.nio.file, whose times go by the file's descriptor (futimesat of the descriptor and no path):
+            // that failed with "Bad file descriptor", and MMSpace's unpacking of its image ended (issue #78).
+            File nio = new File(getFilesDir(), "times-nio.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(nio)) { out.write(new byte[] { 'n' }); }
+            String nioSaid;
+            boolean nioOk;
+            try {
+                java.nio.file.Files.setLastModifiedTime(nio.toPath(), java.nio.file.attribute.FileTime.fromMillis(1500000000000L));
+                long now = java.nio.file.Files.getLastModifiedTime(nio.toPath()).toMillis();
+                nioOk = now == 1500000000000L && nio.lastModified() == 1500000000000L;
+                nioSaid = "nio " + now;
+            } catch (java.io.IOException e) {
+                nioOk = false;
+                nioSaid = "nio " + e;
+            }
+            nio.delete();
+            detail = said + "missing refused " + missing + " " + nioSaid;
+            return ok && missing && nioOk;
         });
     }
+
+    /** A Resources of an app's own that overrides getTextArray to call getStringArray, as WeChat 8.0.42's (hy3.e). */
+    static final class ArraysForwarded extends android.content.res.Resources {
+        ArraysForwarded(android.content.res.Resources base) { super(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration()); }
+        @Override public CharSequence[] getTextArray(int id) { return getStringArray(id); }
+        @Override public String[] getStringArray(int id) { return super.getStringArray(id); }
+        // (Not getText calling getString: Android's getString calls getText, and that would recurse there too.)
+    }
+
+    /**
+     * Resources' entry points go to its own implementation, never through another public method the app may override, as
+     * Android's to its ResourcesImpl: WeChat's getTextArray, calling getStringArray, which called getTextArray back, ended its
+     * main thread on a StackOverflowError (issue #79).
+     */
+    private void resourcesArrayOverride() {
+        step("resources-array-override", () -> {
+            android.content.res.Resources r = new ArraysForwarded(getResources());
+            CharSequence[] text = r.getTextArray(R.array.spinner_kinds);
+            String[] strings = r.getStringArray(R.array.spinner_kinds);
+            String name = r.getString(R.string.app_name);
+            detail = "text=" + java.util.Arrays.toString(text) + " strings=" + java.util.Arrays.toString(strings) + " name=" + name;
+            return text.length > 0 && java.util.Arrays.equals(strings, getResources().getStringArray(R.array.spinner_kinds))
+                && name.equals(getString(R.string.app_name));
+        });
+    }
+
+    /**
+     * A Handler takes its looper's queue as it is made, as Android 9's (mLooper and mQueue, which apps reach by reflection), and
+     * one made with no looper fails there, with Android's NullPointerException, not at its first message on another thread:
+     * WeChat's static handler failed so on four pool threads and the main thread (issue #81).
+     */
+    private void handlerLooper() {
+        step("handler-looper", () -> {
+            String failed = null;
+            try {
+                new android.os.Handler((android.os.Looper) null);
+            } catch (NullPointerException e) {
+                failed = e.getMessage();
+            }
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            java.lang.reflect.Field looper = android.os.Handler.class.getDeclaredField("mLooper"), queue = android.os.Handler.class.getDeclaredField("mQueue");
+            looper.setAccessible(true);
+            queue.setAccessible(true);
+            boolean fields = looper.get(h) == android.os.Looper.getMainLooper() && queue.get(h) == android.os.Looper.getMainLooper().getQueue();
+            // A looper made by reflection with Android's private constructor, as WeChat makes its serial ones, takes a handler.
+            java.lang.reflect.Constructor<android.os.Looper> made = android.os.Looper.class.getDeclaredConstructor(boolean.class);
+            made.setAccessible(true);
+            android.os.Looper own = made.newInstance(true);
+            boolean ownLooper = new android.os.Handler(own).getLooper() == own && own.getQueue() != null;
+            detail = "failed=" + failed + " fields=" + fields + " own looper=" + ownLooper;
+            return failed != null && failed.contains("mQueue") && fields && ownLooper;
+        });
+    }
+
+    /**
+     * The network's LinkProperties: its interface's name -- one java.net.NetworkInterface lists, as WebRTC matches it against
+     * the netlink's list --, that interface's IPv4 address with its prefix, a route to its subnet and a default route, and the
+     * phone's name servers. They were empty: WebRTC gathered no candidate (XStreaming, issue #86) and Nearby Sharing found no
+     * address for its listener (issue #74). And LinkAddress and IpPrefix as Android's.
+     */
+    private void linkProperties() {
+        step("link-properties", () -> {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
+            if (lp == null) { detail = "no LinkProperties"; return false; }
+            String name = lp.getInterfaceName();
+            java.net.NetworkInterface ni = name == null ? null : java.net.NetworkInterface.getByName(name);
+            java.net.InetAddress v4 = null;
+            int prefix = -1;
+            for (android.net.LinkAddress a : lp.getLinkAddresses())
+                if (a.getAddress() instanceof java.net.Inet4Address) { v4 = a.getAddress(); prefix = a.getPrefixLength(); break; }
+            boolean listed = false;
+            if (ni != null && v4 != null) for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) listed |= v4.equals(ia.getAddress());
+            boolean defaultRoute = false, subnet = false;
+            for (android.net.RouteInfo r : lp.getRoutes()) {
+                defaultRoute |= r.isDefaultRoute() && r.getDestination().getAddress() instanceof java.net.Inet4Address && name.equals(r.getInterface());
+                subnet |= v4 != null && r.getDestination().getPrefixLength() == prefix && r.matches(v4);
+            }
+            // (by reflection: the app is built against API 29, where the constructor is hidden)
+            android.net.IpPrefix p = android.net.IpPrefix.class.getConstructor(java.net.InetAddress.class, int.class).newInstance(java.net.InetAddress.getByName("192.168.124.77"), 24);
+            boolean prefixOk = p.toString().equals("192.168.124.0/24") && p.contains(java.net.InetAddress.getByName("192.168.124.9"))
+                && !p.contains(java.net.InetAddress.getByName("192.168.125.9"));
+            detail = lp + " listed=" + listed + " prefix=" + p;
+            return name != null && listed && prefix > 0 && prefix <= 32 && defaultRoute && subnet && !lp.getDnsServers().isEmpty() && prefixOk;
+        });
+    }
+
+    /**
+     * A browser's Custom Tabs connection, as androidx.browser's CustomTabsClient.getPackageName finds it: the default handler of
+     * http:// links (Windows' browser, "com.android.browser", unless the user chose another) has a service for the action, and
+     * every browser is listed for it; bound, it answers ICustomTabsService's warmup and a new session (megler.CustomTabs).
+     * GitHub's sign-in said "install a browser such as Chrome or Firefox" with two there (issue #70). Bound and asked after the
+     * steps: "custom-tabs-bound".
+     */
+    private void customTabs() {
+        final String action = "android.support.customtabs.action.CustomTabsService";
+        step("custom-tabs", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ResolveInfo browser = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("http://")), 0);
+            String pkg = browser == null ? null : browser.activityInfo.packageName;
+            android.content.pm.ResolveInfo service = pkg == null ? null : pm.resolveService(new android.content.Intent(action).setPackage(pkg), 0);
+            java.util.List<android.content.pm.ResolveInfo> all = pm.queryIntentServices(new android.content.Intent(action), 0);
+            detail = "browser=" + pkg + " service=" + (service == null ? null : service.serviceInfo.name) + " all=" + all.size();
+            if (service == null || all.isEmpty()) return false;
+            final android.content.ComponentName cn = new android.content.ComponentName(service.serviceInfo.packageName, service.serviceInfo.name);
+            return bindService(new android.content.Intent(action).setPackage(pkg), new android.content.ServiceConnection() {
+                @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder b) {
+                    String said;
+                    boolean warm = false, session = false;
+                    try {
+                        String descriptor = "android.support.customtabs.ICustomTabsService";
+                        android.os.Parcel data = android.os.Parcel.obtain(), reply = android.os.Parcel.obtain();
+                        data.writeInterfaceToken(descriptor);
+                        data.writeLong(0);
+                        b.transact(1, data, reply, 0);
+                        reply.readException();
+                        warm = reply.readInt() != 0;
+                        data.recycle();
+                        reply.recycle();
+                        data = android.os.Parcel.obtain();
+                        reply = android.os.Parcel.obtain();
+                        data.writeInterfaceToken(descriptor);
+                        data.writeStrongBinder(new android.os.Binder());
+                        b.transact(2, data, reply, 0);
+                        reply.readException();
+                        session = reply.readInt() != 0;
+                        said = "descriptor=" + b.getInterfaceDescriptor();
+                    } catch (Exception e) {
+                        said = e.toString();
+                    }
+                    unbindService(this);
+                    Log.i("DataTest", "custom-tabs-bound " + (cn.equals(name) && warm && session ? "ok" : "FAILED") + " " + name.flattenToShortString()
+                          + " warmup=" + warm + " session=" + session + " " + said);
+                }
+                @Override public void onServiceDisconnected(android.content.ComponentName name) {}
+            }, BIND_AUTO_CREATE);
+        });
+    }
+
+    /**
+     * A database at a path of the app's own outside databases/, as Flutter's sqflite opens one: in the folder path_provider's
+     * application documents are (Context.getDir("flutter"), app_flutter), its folder made first, opened with
+     * CREATE_IF_NECESSARY, written and read back. RadioHub's said open_failed for /data/data/<package>/app_flutter/ (issue #68).
+     */
+    private void appDirDatabase() {
+        step("app-dir-database", () -> {
+            File dir = getDir("flutter", MODE_PRIVATE);
+            File db = new File(dir, "megler-flutter.db");
+            db.delete();
+            boolean folder = db.getParentFile().isDirectory() || db.getParentFile().mkdirs();
+            android.database.sqlite.SQLiteDatabase d = android.database.sqlite.SQLiteDatabase.openDatabase(db.getPath(), null,
+                android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY);
+            d.execSQL("CREATE TABLE IF NOT EXISTS station (id INTEGER PRIMARY KEY, name TEXT)");
+            d.execSQL("INSERT INTO station (name) VALUES ('first')");
+            String name;
+            try (android.database.Cursor c = d.rawQuery("SELECT name FROM station", null)) { name = c.moveToFirst() ? c.getString(0) : null; }
+            d.close();
+            detail = "dir=" + dir + " folder=" + folder + " name=" + name + " file=" + db.isFile();
+            boolean ok = dir.getName().equals("app_flutter") && folder && "first".equals(name) && db.isFile();
+            db.delete();
+            return ok;
+        });
+    }
+
+    /**
+     * Network service discovery (NsdManager over Megler's multicast DNS, megler.Mdns): a type that is none refused at once; then,
+     * after the steps, a service of the app's own registered, found by a discovery of its type, resolved to its port and TXT
+     * attribute, and lost when it is unregistered ("nsd-loop"). The stand-in did nothing and told no listener (issue #74).
+     */
+    private void networkServices() {
+        final android.net.nsd.NsdManager nsd = (android.net.nsd.NsdManager) getSystemService(Context.NSD_SERVICE);
+        step("nsd", () -> {
+            final String[] refused = new String[1];
+            final java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(1);
+            nsd.discoverServices("not-a-type", android.net.nsd.NsdManager.PROTOCOL_DNS_SD, new android.net.nsd.NsdManager.DiscoveryListener() {
+                @Override public void onStartDiscoveryFailed(String type, int code) { refused[0] = type + ":" + code; told.countDown(); }
+                @Override public void onStopDiscoveryFailed(String type, int code) {}
+                @Override public void onDiscoveryStarted(String type) { refused[0] = "started"; told.countDown(); }
+                @Override public void onDiscoveryStopped(String type) {}
+                @Override public void onServiceFound(android.net.nsd.NsdServiceInfo i) {}
+                @Override public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+            });
+            told.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            detail = "refused=" + refused[0];
+            // (FAILURE_BAD_PARAMETERS, 6: Android 14's constant, past the API this app is built against)
+            return ("not-a-type:" + 6).equals(refused[0]);
+        });
+        final String type = "_megtest._tcp";
+        final android.net.nsd.NsdServiceInfo mine = new android.net.nsd.NsdServiceInfo();
+        mine.setServiceName("Megler Data " + android.os.Process.myPid());
+        mine.setServiceType(type);
+        mine.setPort(4242);
+        mine.setAttribute("kind", "test");
+        final StringBuilder said = new StringBuilder();
+        final android.net.nsd.NsdManager.RegistrationListener registration = new android.net.nsd.NsdManager.RegistrationListener() {
+            @Override public void onServiceRegistered(android.net.nsd.NsdServiceInfo i) {
+                said.append(" registered");
+                nsd.discoverServices(type, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, new android.net.nsd.NsdManager.DiscoveryListener() {
+                    boolean resolving;
+                    @Override public void onStartDiscoveryFailed(String t, int code) { Log.i("DataTest", "nsd-loop FAILED discovery " + code); }
+                    @Override public void onStopDiscoveryFailed(String t, int code) {}
+                    @Override public void onDiscoveryStarted(String t) {}
+                    @Override public void onDiscoveryStopped(String t) {}
+                    @Override public void onServiceFound(android.net.nsd.NsdServiceInfo found) {
+                        if (!mine.getServiceName().equals(found.getServiceName()) || resolving) return;
+                        resolving = true;
+                        final android.net.nsd.NsdManager.DiscoveryListener discovery = this;
+                        said.append(" found type=").append(found.getServiceType());
+                        nsd.resolveService(found, new android.net.nsd.NsdManager.ResolveListener() {
+                            @Override public void onResolveFailed(android.net.nsd.NsdServiceInfo r, int code) {
+                                Log.i("DataTest", "nsd-loop FAILED resolve " + code + said);
+                            }
+                            @Override public void onServiceResolved(android.net.nsd.NsdServiceInfo r) {
+                                byte[] kind = r.getAttributes().get("kind");
+                                boolean ok = r.getPort() == 4242 && r.getHost() != null && kind != null && "test".equals(new String(kind));
+                                said.append(" resolved port=").append(r.getPort()).append(" host=").append(r.getHost() != null);
+                                nsd.stopServiceDiscovery(discovery);
+                                nsd.unregisterService(registrationOf[0]);
+                                Log.i("DataTest", "nsd-loop " + (ok ? "ok" : "FAILED") + said);
+                            }
+                        });
+                    }
+                    @Override public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+                });
+            }
+            @Override public void onRegistrationFailed(android.net.nsd.NsdServiceInfo i, int code) { Log.i("DataTest", "nsd-loop FAILED registration " + code); }
+            @Override public void onServiceUnregistered(android.net.nsd.NsdServiceInfo i) {}
+            @Override public void onUnregistrationFailed(android.net.nsd.NsdServiceInfo i, int code) {}
+        };
+        registrationOf[0] = registration;
+        nsd.registerService(mine, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, registration);
+    }
+    private final android.net.nsd.NsdManager.RegistrationListener[] registrationOf = new android.net.nsd.NsdManager.RegistrationListener[1];
 
     /**
      * The enabled state of a component and of an application: of the app's own, the platform's, Google Play services' and the

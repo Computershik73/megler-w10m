@@ -21,6 +21,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -349,8 +350,9 @@ JNIEXPORT void JNICALL Java_megler_test_natives_Windows_stackStop(JNIEnv *env, j
 static int quarter_of(int x, int y, int width, int height) { return (y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1); }
 
 /*
- * A TextureView's surface (a Surface made on its SurfaceTexture) drawn in software: RGBX_8888 at the texture's size, in the
- * four quarters' colours, R, G, B and a byte the window ignores.
+ * A TextureView's surface (a Surface made on its SurfaceTexture) drawn in software: RGBX_8888 at half the texture's size each
+ * way, as a decoder asks for its pictures' size (Facebook's, 536x670 for a 1440x1800 view), in the four quarters' colours, R,
+ * G, B and a byte the window ignores. The view shows it scaled to itself.
  */
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *env, jclass cls, jobject surface)
 {
@@ -361,7 +363,7 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *e
     int geometry, rc, post = -99, x, y;
     (void)cls;
     if (!win) return (*env)->NewStringUTF(env, "no window");
-    geometry = ANativeWindow_setBuffersGeometry(win, 0, 0, WINDOW_FORMAT_RGBX_8888);
+    geometry = ANativeWindow_setBuffersGeometry(win, ANativeWindow_getWidth(win) / 2, ANativeWindow_getHeight(win) / 2, WINDOW_FORMAT_RGBX_8888);
     memset(&buffer, 0, sizeof(buffer));
     rc = ANativeWindow_lock(win, &buffer, NULL);
     if (rc == 0) {
@@ -513,6 +515,39 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureEgl(JNIEnv *en
  * The lock view's surface, drawn in software: RGB 565 at 32 x 16 whatever the view's size, in the quarters' colours, written
  * row by row at the buffer's stride, then posted.
  */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_windowSize(JNIEnv *env, jclass cls, jobject surface)
+{
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    char text[60];
+    (void)cls;
+    if (!win) return (*env)->NewStringUTF(env, "no window");
+    snprintf(text, sizeof(text), "%dx%d", ANativeWindow_getWidth(win), ANativeWindow_getHeight(win));
+    ANativeWindow_release(win);
+    return (*env)->NewStringUTF(env, text);
+}
+
+/*
+ * A window's dataspace set and read back through the functions Android 9 added (ANativeWindow_setBuffersDataSpace,
+ * getBuffersDataSpace), looked up as Facebook's AV1 decoder looks them up: BT.709, which Facebook's asks for.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_dataSpace(JNIEnv *env, jclass cls, jobject surface)
+{
+    typedef int32_t (*set_fn)(ANativeWindow *, int32_t);
+    typedef int32_t (*get_fn)(ANativeWindow *);
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    set_fn set = lib ? (set_fn)dlsym(lib, "ANativeWindow_setBuffersDataSpace") : NULL;
+    get_fn get = lib ? (get_fn)dlsym(lib, "ANativeWindow_getBuffersDataSpace") : NULL;
+    ANativeWindow *win;
+    char text[80];
+    (void)cls;
+    if (!set || !get) return (*env)->NewStringUTF(env, "not found");
+    win = ANativeWindow_fromSurface(env, surface);
+    if (!win) return (*env)->NewStringUTF(env, "no window");
+    snprintf(text, sizeof(text), "set=%d got=0x%x", (int)set(win, 0x10C10000), (unsigned)get(win));
+    ANativeWindow_release(win);
+    return (*env)->NewStringUTF(env, text);
+}
+
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_lockPaint(JNIEnv *env, jclass cls, jobject surface)
 {
     ANativeWindow *win = ANativeWindow_fromSurface(env, surface);

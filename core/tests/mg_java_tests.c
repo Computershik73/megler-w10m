@@ -911,10 +911,11 @@ static bool g_xapk;
  * `playclient` and `playstore` (run_playclient): which of the two the run is of; for the client's, whether the phone has
  * no Play Store, whether the module the Play Store added is taken away before it starts (the script's `lost`), and how far
  * the earlier runs came -- 0 no Play Store, 1 one that does not answer, 2 the module added, 3 the second module's file
- * there to take, 4 the module added and lost.
+ * there to take, 4 the module added and lost, 5 the module added after the run began (the script's `running`: the run not
+ * given the split that is there).
  */
 #define PLAY_CLIENT "megler.test.playclient"
-static bool g_play_client, g_play_store, g_play_no_store, g_play_lost;
+static bool g_play_client, g_play_store, g_play_no_store, g_play_lost, g_play_running;
 static int g_play_phase;
 /*
  * `lvlclient` and `playstore licensing` (run_lvlclient): Google Play licensing (docs/PLAY-LICENSING.md) -- the client on a
@@ -2884,6 +2885,25 @@ static int run_scroll(void)
        first two rows and columns to the screen's colour beneath; card B's plain colour's, the card's bounds, cuts nothing. */
     CHECK(pixel(a[0], a[1]) == 0x0A1014 && pixel(a[0] + 1, a[1] + 1) == 0x0A1014 && pixel(a[0] + 2, a[1] + 2) == 0xC02020);
     CHECK(pixel(b[0], b[1]) == 0xC02020 && pixel(b[0] + 10, b[1] + 10) == 0xC02020);
+    /*
+     * A keyboard and a mouse, as Android has them (issue #84): F11 with Shift held comes with its meta state; the wheel a
+     * notch away from the user over the list scrolls it 64 px back (its vertical scroll factor at 160 dpi), and F11 says so;
+     * the mouse moved over the top part with no button down is a hover there, ENTER (9) and MOVE (7) of a mouse, and leaving
+     * it EXIT (10). Before, a key's meta state was 0, the wheel was dropped and a mouse was only a finger.
+     */
+    megler_key_meta(141, true, 0x41);
+    megler_key_meta(141, false, 0x41);
+    CHECK(wait_line("I/ScrollTest: key F11 shift=true y=80", 0, 60) >= 0);
+    megler_mouse(MEGLER_MOUSE_WHEEL, 100.0f, 200.0f, 1.0f);
+    megler_key(141, true);
+    megler_key(141, false);
+    CHECK(wait_line("I/ScrollTest: key F11 shift=false y=16", 0, 60) >= 0);
+    megler_mouse(MEGLER_MOUSE_HOVER, 100.0f, 100.0f, 0.0f);
+    megler_mouse(MEGLER_MOUSE_HOVER, 110.0f, 100.0f, 0.0f);
+    CHECK(wait_line("I/ScrollTest: hover action=9 mouse=true", 0, 60) >= 0);
+    CHECK(wait_line("I/ScrollTest: hover action=7 mouse=true", 0, 60) >= 0);
+    megler_mouse(MEGLER_MOUSE_LEAVE, 0.0f, 0.0f, 0.0f);
+    CHECK(wait_line("I/ScrollTest: hover action=10 mouse=true", 0, 60) >= 0);
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;
@@ -3650,10 +3670,33 @@ static void natives_windows(const int tap_at[2])
     CHECK(find_line(text, 0) >= 0);
     snprintf(text, sizeof(text), "I/NativesWindow: lock %dx%d 32x16 stride=32 format=4 geometry=0 rc=0 post=0", lock[2], lock[3]);
     CHECK(find_line(text, 0) >= 0);
-    /* A SurfaceTexture's window: the texture's size, RGBX_8888 asked for and given, posted to the texture and drawn by the TextureView. */
+    /* A Surface on a child of the lock view's SurfaceControl (GeckoView's, issue #71): a window of the view's surface, of its
+       size -- or of the geometry lockPaint set just before, 32x16, where that window is still there. */
+    {
+        char other[200];
+        snprintf(text, sizeof(text), "I/NativesWindow: child-window %dx%d %dx%d valid=true", lock[2], lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+        /* The window's dataspace, set and read back through the functions Facebook's AV1 decoder looks up. */
+        CHECK(find_line("I/NativesWindow: dataspace set=0 got=0x10c10000", 0) >= 0);
+        /* A Surface on a control of no parent that is put under the view's afterwards (Facebook's full-screen video): the
+           view's window once the reparent is applied, not before, and none when taken out again. */
+        snprintf(text, sizeof(text), "I/NativesWindow: reparent-window %dx%d before=no window unapplied=no window applied=%dx%d detached=no window", lock[2],
+                 lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: reparent-window %dx%d before=no window unapplied=no window applied=32x16 detached=no window", lock[2],
+                 lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+    }
+    /*
+     * A SurfaceTexture's window: half the texture's size asked for (ANativeWindow_setBuffersGeometry) and given, RGBX_8888,
+     * posted to the texture -- which keeps the frame at that size, not the view's (Facebook's decoder's 536x670 pictures for a
+     * 1440x1800 view: a bitmap of 1440x1800 could not be had, 0.1.0.872) -- and drawn by the TextureView scaled to it.
+     */
     CHECK(find_line("java: ANativeWindow_fromSurface: a window of android/graphics/SurfaceTexture, ", 0) >= 0);
-    snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0", texture[2], texture[3], texture[2], texture[3],
-             texture[2]);
+    snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0", texture[2], texture[3], texture[2] / 2,
+             texture[3] / 2, texture[2] / 2);
+    CHECK(find_line(text, 0) >= 0);
+    snprintf(text, sizeof(text), "I/NativesWindow: texture-front %dx%d", texture[2] / 2, texture[3] / 2);
     CHECK(find_line(text, 0) >= 0);
     CHECK(quarters_shown(egl, first, 30));
     CHECK(quarters_shown(lock, painted, 30));
@@ -3890,7 +3933,7 @@ static int run_natives(void)
 {
     static const char *const steps[] = { "load", "registered", "primitives", "stack-mix", "overloads", "arrays", "bounds", "strings", "callback", "throw-native",
                                          "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset",
-                                         "bitmap", "direct-buffer", "configuration", "library-folder", "loaded-once", "own-file", "own-file-same-name",
+                                         "bitmap", "hardware-buffer", "direct-buffer", "configuration", "library-folder", "loaded-once", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
                                          "missing-method", "looper-watched", "sensors", "gc-held", "system-icu", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
                                          "art-dexfile" };
@@ -4121,12 +4164,14 @@ static const char *play_client_before(const char *apk)
         CHECK(play_file("library/playclient.apk.splits/split_extra.apk") && mg_path_remove(split, NULL));
         free(split);
     }
-    if (play_file("library/playclient.apk.splits/split_extra.apk")) g_splits_dir = mg_sprintf("%s.splits", copy);
-    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
+    /* (`running`: the split there, the run started without it, as an app that ran when the Play Store added it) */
+    if (play_file("library/playclient.apk.splits/split_extra.apk") && !g_play_running) g_splits_dir = mg_sprintf("%s.splits", copy);
+    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : g_play_running ? 5 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
     say("the Play client's run %d: %s", g_play_phase,
         g_play_phase == 0 ? "a phone without the Play Store" : g_play_phase == 1 ? "a Play Store that does not take the request up"
         : g_play_phase == 2 ? "the module extra added by the Play Store" : g_play_phase == 3 ? "the module files there to take"
-        : "the module extra installed, and the app installed again without it");
+        : g_play_phase == 4 ? "the module extra installed, and the app installed again without it"
+        : "the module extra installed while the app ran");
     return copy;
 }
 
@@ -4135,15 +4180,17 @@ static int run_playclient(void)
     static const char *const steps0[] = { "bound", "licensing", "no-store" }, *const steps1[] = { "bound", "licensing", "unanswered" };
     static const char *const steps2[] = { "split-listed", "split-loaded", "bound", "licensing", "replayed", "session-states", "deferred", "cancel-unknown", "files-asked" };
     static const char *const steps3[] = { "split-listed", "split-loaded", "bound", "licensing", "files-given", "files-loaded" };
+    static const char *const steps5[] = { "bound", "licensing", "installed-as-files" };
     /* (Run 4, the module lost, is the client's first run again: it has no module and asks for it.) */
-    const char *const *steps = g_play_phase == 0 ? steps0 : g_play_phase == 1 || g_play_phase == 4 ? steps1 : g_play_phase == 2 ? steps2 : steps3;
+    const char *const *steps = g_play_phase == 0 ? steps0 : g_play_phase == 1 || g_play_phase == 4 ? steps1 : g_play_phase == 2 ? steps2
+                             : g_play_phase == 5 ? steps5 : steps3;
     const int count = g_play_phase == 0 ? (int)MG_COUNT(steps0) : g_play_phase == 1 || g_play_phase == 4 ? (int)MG_COUNT(steps1)
-                    : g_play_phase == 2 ? (int)MG_COUNT(steps2) : (int)MG_COUNT(steps3);
+                    : g_play_phase == 2 ? (int)MG_COUNT(steps2) : g_play_phase == 5 ? (int)MG_COUNT(steps5) : (int)MG_COUNT(steps3);
     static const char launch[] = "launch=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
     char text[160];
     int at = -1, i;
     expect_line("I/PlayClientTest: onCreate", &at, 120);
-    expect_line(g_play_phase < 2 || g_play_phase == 4 ? "I/PlayClientTest: splits null files-asked=false"
+    expect_line(g_play_phase < 2 || g_play_phase >= 4 ? "I/PlayClientTest: splits null files-asked=false"
                 : g_play_phase == 2 ? "I/PlayClientTest: splits [extra] files-asked=false" : "I/PlayClientTest: splits [extra] files-asked=true", &at, 60);
     for (i = 0; i < count; i++) {
         snprintf(text, sizeof(text), "I/PlayClientTest: %s ok", steps[i]);
@@ -4198,6 +4245,18 @@ static int run_playclient(void)
         CHECK(play_file(PLAY_FOLDER "/3.request"));
         play_asked(launch);
         break;
+    case 5:
+        /* The module the Play Store installed into the app's package after this run of it began (issue #76: TikTok Lite asked
+           for df_edit_filter again and again, the Play Store shown each time): what the Play Store said of request 2 is so
+           still -- the split is beside the APK --, and its INSTALLED is given as SplitCompat's files, the split just
+           installed, which the app loads while it runs, as Android gives a running app what was installed into it. The Play
+           Store is not asked again. */
+        CHECK(find_line("I/MeglerPlaySplits: request 2 ([module extra]) asked again: answered from what the Play Store said of it", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: session 41 installed modules into the app after this run of it began: given as 1 split files to take", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: request 2: session 41 is in state 3, with 1 split files to take", 0) >= 0);
+        CHECK(find_line("asked anew", 0) < 0 && !play_file(PLAY_FOLDER "/3.request"));
+        play_asked("");
+        break;
     default:
         /* The file the Play Store handed over, where this app reads it; nothing more is asked of the Play Store. */
         CHECK(find_line("I/MeglerPlaySplits: request 3 ([module files]) asked again: answered from what the Play Store said of it", 0) >= 0);
@@ -4239,14 +4298,19 @@ static int run_playstore(void)
                       : "I/PlayStoreTest: the app's splits as the Play Store sees them: none", &at, 60);
     snprintf(text, sizeof(text), "I/PlayStoreTest: Start install for package: " PLAY_CLIENT " session %d", session);
     expect_line(text, &at, 60);
-    /* What the service says, kept in its order for the client: the callback's call, then each state. */
+    /* What the service says, kept in its order for the client: the callback's call, then each state. Its first answer brings
+       the client back in front, the Play Store going on behind it (on Android the client never left the front). */
     snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store calls the callback (call 2)", request);
+    expect_line(text, &said, 60);
+    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is the Play Store's now (session %d): the app is shown again, the Play Store going on behind it",
+             request, session);
     expect_line(text, &said, 60);
     for (i = 1; i <= last; i++) {
         snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store says session %d is in state %d", request, session, i);
         expect_line(text, &said, 120);
     }
-    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over: the app is shown again", request);
+    /* ...and the end, which does not bring it again. */
+    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over; the app was shown again as the Play Store took it", request);
     expect_line(text, &said, 60);
     if (files) {
         /* The split read out of the Play Store's provider here, where it can be, into the folder the client reads. */
@@ -4896,7 +4960,7 @@ static int run_data(void)
                                             the shell says nothing (the Internet over Wi-Fi, not metered; a request for a cellular
                                             network unavailable at once); what it does when the network changes is network_changes'. */
                                          "battery", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
-                                         "network-trust", "network-trust-domains", "network-trust-pins", "keystore", "keystore-strongbox-spec", "keystore-certificates", "keystore-key-info", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs",
+                                         "network-trust", "network-trust-domains", "network-trust-pins", "keystore", "keystore-strongbox-spec", "keystore-certificates", "keystore-key-info", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs", "codec-limits",
                                          /* And what Android's WebView asks of the platform before it shows a page, each answered as Android
                                             answers it: the app's id within its user (UserHandle.getAppId), whether cleartext HTTP is
                                             permitted (NetworkSecurityPolicy), a compatibility change's state for the app's target
@@ -4927,7 +4991,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-parcel",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -5154,9 +5218,10 @@ static int run_data(void)
                                          "text-to-speech",
                                          /* And MediaCodec over the stand-in for the shell's decoders: H.264 shown on a Surface in display
                                             order, a flush, parameter sets in a codec-config buffer, the asynchronous mode, AAC with an
-                                            AudioSpecificConfig and with ADTS headers, a decoder that fills while its pictures wait, MP3. */
+                                            AudioSpecificConfig and with ADTS headers, a decoder that fills while its pictures wait, MP3;
+                                            AAC's profiles, xHE-AAC's found the AAC decoder; xHE-AAC decoded by libxaac. */
                                          "codec-avc", "codec-avc-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts", "codec-avc-full",
-                                         "codec-mp3",
+                                         "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And protected media, of which Megler plays none and says so as an Android device without the
                                             scheme does: no scheme supported by MediaDrm or MediaCrypto, neither to be made
                                             (UnsupportedSchemeException, MediaCryptoException), no decoder of protected content, an
@@ -5514,6 +5579,17 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: service-stop ok main=1 elsewhere=0", 0, 30) >= 0);
     /* The service of the step "bound-service-lifetime": its stopSelf in onBind left it while bound; the unbind ended it. */
     CHECK(wait_line("I/DataTest: bound-service ok destroyed-while-bound=0 unbound=1 destroyed=1", 0, 30) >= 0);
+    /* The browser's Custom Tabs connection bound (step custom-tabs): Windows' browser's, Megler's, answering warmup and a new session. */
+    CHECK(wait_line("I/DataTest: custom-tabs-bound ok com.android.browser/.CustomTabsService warmup=true session=true", 0, 30) >= 0);
+    /* The app's own service registered over multicast DNS, found by a discovery of its type, resolved (step nsd: megler.Mdns). */
+    CHECK(wait_line("I/DataTest: nsd-loop ok registered found type=_megtest._tcp. resolved port=4242 host=true", 0, 60) >= 0);
+    /*
+     * The step "thread-starts": its bench said, and the runtime's census of the threads Java started (every ten seconds with
+     * the main thread's lines, mg_dvm_art.c), with the slowest start's steps and the HandlerThreads' run() to their looper.
+     */
+    CHECK(find_line("I/DataTest: thread-starts bench: 12 threads, start() to run() ", 0) >= 0);
+    CHECK(wait_line(" started by Java in 10 s, from start() to run() ", 0, 30) >= 0);
+    CHECK(find_line(" its runtime's record, ", 0) >= 0 && find_line(" HandlerThreads from run() to their looper's notify (what getLooper() waits for) ", 0) >= 0);
     /* The service of the step "start-ids": a stop by its first start's id did not stop it, one by its latest did. */
     CHECK(wait_line("I/DataTest: start-ids ok early=false latest=true", 0, 30) >= 0);
     /* The step "install-kept": the installer session the first run left open, found again by the second, as Android keeps one. */
@@ -5599,6 +5675,10 @@ static int run_data(void)
     /* The download of the step "downloads": done, its row and file with the server's five bytes, the cookie sent, its cursor's
        observer told. */
     CHECK(wait_line("I/DataTest: downloads ok status=200 bytes=5 body=hello cookie=true observed=true file=5", 0, 30) >= 0);
+    /* The step "download-resume"'s (issue #83): its first try cut after six of ten bytes, the second asked for the rest by Range
+       and If-Range, the file not under its name meanwhile and the six bytes beside it, the row waiting to retry between, the
+       whole file at the end and no part left. */
+    CHECK(wait_line("I/DataTest: download-resume ok status=200 body=megler-ok! range=bytes=6- if-range=\"v1\" early=false part=6 waited=true left=false", 0, 40) >= 0);
     /* The step "download-manager"'s, through DownloadManager (issue #40): complete, its header sent, its row as DownloadManager's
        columns say it (successful, no reason, nine bytes of nine, its title and the server's type, its file's URI and name), no
        failed one, its content URI reading the file, removed and in no query, the file kept where the app asked it put. */
@@ -5821,9 +5901,17 @@ static int run_data(void)
           && find_line("stuck:   megler/test/data/Main.stuckMain line ", 0) >= 0);
     /* And not its looper's wait for the next message, which is the main thread with nothing to do (looper_idle). */
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
+    /*
+     * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
+     * of stuckMain's (looked for once the holder's step is over: said at the end of its 10 s), by the class of the object and
+     * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing
+     * said on what.
+     */
+    CHECK(find_line("waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
     /* Then a monitor another thread holds for 6 s while it sleeps: the report says the holder's stack as well as the main
        thread's. Smash Hit's said only the holder's number (0.1.0.681). */
     expect_line("I/DataTest: stuck-holder ok", &at, 60);
+    CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
     CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
           && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
     /* An Instrumentation of the app's own put in ActivityThread.mInstrumentation (F10, Main.replacedInstrumentation): it is asked
@@ -6788,6 +6876,11 @@ static int run_procs(void)
         CHECK(a && b && !strcmp(a, b) && !strstr(a, "ProcsTest"));
         if (a && b && strcmp(a, b)) say("  the lists differ: %s, %s", a, b);
     }
+    /* Both processes have the app's shared library android.test.base, the other's scope too (issue #80). */
+    snprintf(line, sizeof(line), "I/ProcsTest: junit in %s: yes", own);
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: junit in %s: yes", other);
+    CHECK(wait_line(line, 0, 60) >= 0);
     providers_line(line, sizeof(line), far ? "far" : "main", "providers", own);
     CHECK(wait_line(line, 0, 60) >= 0);
     providers_line(line, sizeof(line), far ? "main" : "far", "providers", other);
@@ -7748,6 +7841,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_play_store = !strcmp(which, "playstore");
     g_play_no_store = g_play_client && g_script_count && !strcmp(g_script[0], "no-store");
     g_play_lost = g_play_client && g_script_count && !strcmp(g_script[0], "lost");
+    g_play_running = g_play_client && g_script_count && !strcmp(g_script[0], "running");
     /* Google Play licensing: the client (`no-store`: on a phone without the Play Store), and the Play Store's run on what it
        left (`licensing`). */
     g_lvl_client = !strcmp(which, "lvlclient");

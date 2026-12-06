@@ -5,6 +5,10 @@ public final class Looper {
     private static Looper sMain;
     final MessageQueue mQueue = new MessageQueue();
     final Thread mThread = Thread.currentThread();
+    /* Android's constructors of a Looper and of its queue, which apps call by reflection to make loopers of their own
+       (WeChat's serial handlers put one in a Handler's mLooper, issue #81); prepare's is the same. */
+    private Looper(boolean quitAllowed) {}
+    private Looper() {}
     private static InputSink sInput;
 
     /** Where touches and keys go: set by the driver's activity. */

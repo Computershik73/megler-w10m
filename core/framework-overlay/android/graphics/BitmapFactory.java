@@ -9,7 +9,6 @@
 // ... stage: DecodeProducer ... java.lang.IllegalStateException"). And a JPEG asked for as RGB_565 is RGB_565, as on Android.
 package android.graphics;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
 /** Decoding through ImageIO (PNG, JPEG, WebP, GIF, BMP, HEIF). */
@@ -97,14 +96,20 @@ public class BitmapFactory {
         return b;
     }
     public static Bitmap decodeByteArray(byte[] data, int offset, int length) { return decodeByteArray(data, offset, length, null); }
+    // The stream's bytes into one array of what it says it has left (available(): a file's rest, Fresco's pooled buffer's), a
+    // byte more to see its end, grown only where it had more; decoded where they lie. A ByteArrayOutputStream grew by
+    // doubling and toByteArray copied it again: some three arrays of a picture's size each, "Arrays.copyOf [B for
+    // BitmapFactory.decodeStream" a tenth of all Facebook's feed made in Java (0.1.0.877), its large objects among the heap's.
     public static Bitmap decodeStream(InputStream in, Rect pad, Options o) {
         if (in == null) return null;
         try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
-            byte[] d = out.toByteArray();
-            return decodeByteArray(d, 0, d.length, o);
+            int n = 0, left = in.available();
+            byte[] d = new byte[left > 0 && left < Integer.MAX_VALUE - 1 ? left + 1 : 16384];
+            for (int r; ; n += r) {
+                if (n == d.length) d = java.util.Arrays.copyOf(d, d.length > (Integer.MAX_VALUE >> 1) ? Integer.MAX_VALUE - 8 : d.length * 2);
+                if ((r = in.read(d, n, d.length - n)) <= 0) break;
+            }
+            return decodeByteArray(d, 0, n, o);
         } catch (java.io.IOException e) { return null; }
     }
     public static Bitmap decodeStream(InputStream in) { return decodeStream(in, null, null); }

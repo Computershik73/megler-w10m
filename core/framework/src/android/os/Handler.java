@@ -2,12 +2,30 @@ package android.os;
 
 public class Handler {
     public interface Callback { boolean handleMessage(Message msg); }
+    /*
+     * Its looper and that looper's queue, both taken as it is made, as Android 9's Handler has them (mLooper, mQueue, mCallback,
+     * mAsynchronous): a message goes to the queue it was made with. A looper of null fails here, where it was given, with the
+     * NullPointerException Android's throws, and not at the first message on whichever thread sends it: WeChat 8.0.42's
+     * static handler (BusinessStackRecorder) ended four pool threads and the main thread at its sendEmptyMessage, "Attempt
+     * to read from field 'android/os/Looper.mQueue' on a null object reference" (issue #81). Apps reach both fields by
+     * reflection (WeChat's serial handlers put a looper of theirs in mLooper): their names are Android's.
+     */
     final Looper mLooper;
+    final MessageQueue mQueue;
     final Callback mCallback;
+    final boolean mAsynchronous;
     public Handler() { this(Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper(), null); }
     public Handler(Callback cb) { this(Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper(), cb); }
     public Handler(Looper l) { this(l, null); }
-    public Handler(Looper l, Callback cb) { mLooper = l; mCallback = cb; }
+    public Handler(Looper l, Callback cb) { this(l, cb, false); }
+    public Handler(Looper l, Callback cb, boolean async) {
+        if (l == null) throw new NullPointerException("Attempt to read from field 'android.os.MessageQueue android.os.Looper.mQueue' on a null object reference"
+            + " (a Handler made with no Looper, on the thread " + Thread.currentThread().getName() + ")");
+        mLooper = l;
+        mQueue = l.mQueue;
+        mCallback = cb;
+        mAsynchronous = async;
+    }
     public static Handler createAsync(Looper l) { return new Handler(l); }
     public final Looper getLooper() { return mLooper; }
     public void handleMessage(Message msg) {}
@@ -30,44 +48,43 @@ public class Handler {
             return true;
         }
         Message m = Message.obtain(this, r);
-        return mLooper.mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms));
+        return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms));
     }
-    public final boolean postDelayed(Runnable r, Object token, long ms) { Message m = Message.obtain(this, r); m.obj = token; return mLooper.mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
-    public final boolean postAtTime(Runnable r, long uptime) { return mLooper.mQueue.enqueue(Message.obtain(this, r), uptime); }
-    public final boolean postAtFrontOfQueue(Runnable r) { return mLooper.mQueue.enqueue(Message.obtain(this, r), 0); }
+    public final boolean postDelayed(Runnable r, Object token, long ms) { Message m = Message.obtain(this, r); m.obj = token; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
+    public final boolean postAtTime(Runnable r, long uptime) { return mQueue.enqueue(Message.obtain(this, r), uptime); }
+    public final boolean postAtFrontOfQueue(Runnable r) { return mQueue.enqueue(Message.obtain(this, r), 0); }
     public final boolean sendMessage(Message m) { return sendMessageDelayed(m, 0); }
     public final boolean sendEmptyMessage(int what) { return sendMessage(Message.obtain(this, what)); }
     public final boolean sendEmptyMessageDelayed(int what, long ms) { return sendMessageDelayed(Message.obtain(this, what), ms); }
-    public final boolean sendMessageDelayed(Message m, long ms) { m.target = this; return mLooper.mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
-    public final boolean sendMessageAtTime(Message m, long uptime) { m.target = this; return mLooper.mQueue.enqueue(m, uptime); }
-    public final void removeCallbacks(Runnable r) { mLooper.mQueue.remove(this, r, 0, false, null); }
-    public final void removeCallbacks(Runnable r, Object token) { mLooper.mQueue.remove(this, r, 0, false, token); }
-    public final void removeMessages(int what) { mLooper.mQueue.remove(this, null, what, true, null); }
-    public final void removeMessages(int what, Object obj) { mLooper.mQueue.remove(this, null, what, true, obj); }
-    public final void removeCallbacksAndMessages(Object token) { mLooper.mQueue.remove(this, null, 0, false, token); }
-    public final boolean hasMessages(int what) { return mLooper.mQueue.has(this, what); }
+    public final boolean sendMessageDelayed(Message m, long ms) { m.target = this; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
+    public final boolean sendMessageAtTime(Message m, long uptime) { m.target = this; return mQueue.enqueue(m, uptime); }
+    public final void removeCallbacks(Runnable r) { mQueue.remove(this, r, 0, false, null); }
+    public final void removeCallbacks(Runnable r, Object token) { mQueue.remove(this, r, 0, false, token); }
+    public final void removeMessages(int what) { mQueue.remove(this, null, what, true, null); }
+    public final void removeMessages(int what, Object obj) { mQueue.remove(this, null, what, true, obj); }
+    public final void removeCallbacksAndMessages(Object token) { mQueue.remove(this, null, 0, false, token); }
+    public final boolean hasMessages(int what) { return mQueue.has(this, what); }
     public final Message obtainMessage() { return Message.obtain(this); }
     public final Message obtainMessage(int what) { return Message.obtain(this, what); }
     public final Message obtainMessage(int what, Object obj) { return Message.obtain(this, what, obj); }
     public final Message obtainMessage(int what, int a1, int a2) { return Message.obtain(this, what, a1, a2); }
     public final Message obtainMessage(int what, int a1, int a2, Object obj) { return Message.obtain(this, what, a1, a2, obj); }
     public Handler(Callback cb, boolean async) { this(cb); }
-    public Handler(Looper l, Callback cb, boolean async) { this(l, cb); }
     public Handler(Looper l, Callback cb, boolean async, boolean shared) { this(l, cb); }
     public Handler(boolean async) { this(); }
     public static Handler createAsync(Looper l, Callback cb) { return new Handler(l, cb); }
     private static Handler sMain;
     public static synchronized Handler getMain() { if (sMain == null) sMain = new Handler(Looper.getMainLooper()); return sMain; }
     public static Handler mainIfNull(Handler h) { return h != null ? h : getMain(); }
-    public final boolean postAtTime(Runnable r, Object token, long uptime) { Message m = Message.obtain(this, r); m.obj = token; return mLooper.mQueue.enqueue(m, uptime); }
-    public final boolean postDelayed(Runnable r, int what, long ms) { Message m = Message.obtain(this, r); m.what = what; return mLooper.mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
+    public final boolean postAtTime(Runnable r, Object token, long uptime) { Message m = Message.obtain(this, r); m.obj = token; return mQueue.enqueue(m, uptime); }
+    public final boolean postDelayed(Runnable r, int what, long ms) { Message m = Message.obtain(this, r); m.what = what; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
     public final boolean sendEmptyMessageAtTime(int what, long uptime) { return sendMessageAtTime(Message.obtain(this, what), uptime); }
-    public final boolean sendMessageAtFrontOfQueue(Message m) { m.target = this; return mLooper.mQueue.enqueue(m, 0); }
+    public final boolean sendMessageAtFrontOfQueue(Message m) { m.target = this; return mQueue.enqueue(m, 0); }
     public final boolean executeOrSendMessage(Message m) { if (Looper.myLooper() == mLooper) { dispatchMessage(m); return true; } return sendMessage(m); }
-    public final boolean hasCallbacks(Runnable r) { return mLooper.mQueue.hasCallback(this, r); }
-    public final boolean hasMessages(int what, Object obj) { return mLooper.mQueue.has(this, what, obj, false); }
-    public final boolean hasEqualMessages(int what, Object obj) { return mLooper.mQueue.has(this, what, obj, true); }
-    public final boolean hasMessagesOrCallbacks() { return mLooper.mQueue.hasAny(this); }
+    public final boolean hasCallbacks(Runnable r) { return mQueue.hasCallback(this, r); }
+    public final boolean hasMessages(int what, Object obj) { return mQueue.has(this, what, obj, false); }
+    public final boolean hasEqualMessages(int what, Object obj) { return mQueue.has(this, what, obj, true); }
+    public final boolean hasMessagesOrCallbacks() { return mQueue.hasAny(this); }
     public final void removeEqualMessages(int what, Object obj) { removeMessages(what, obj); }
     public final void removeCallbacksAndEqualMessages(Object token) { removeCallbacksAndMessages(token); }
     public String getMessageName(Message m) { return m.callback != null ? m.callback.getClass().getName() : "0x" + Integer.toHexString(m.what); }

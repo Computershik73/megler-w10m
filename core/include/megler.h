@@ -504,8 +504,21 @@ typedef struct megler_media_host {
  *                 the decoder holds back; the next sample starts afresh (the
  *                 app has sought to a key frame).
  *   close         the decoder is done with.
+ *   limits        optional: how large and how fast the pictures of a kind's
+ *                 decoder (H.264, H.265) may be on this device, as a phone's
+ *                 media_codecs.xml says it for its own: true with *limits
+ *                 filled, false when the shell cannot say. `max_width` x
+ *                 `max_height` is the largest picture, the longer side first
+ *                 (a picture the other way up is as good), and `max_rate` the
+ *                 frames a second at that size; `hardware` whether that is the
+ *                 graphics processor's decoder (DXVA) rather than one in
+ *                 software. Asked once for each kind, when an app first lists
+ *                 the decoders (MediaCodecList's VideoCapabilities and the
+ *                 levels it gives each profile). Without it, or where it says
+ *                 false, the layer says 1920 x 1088 at 30, which every phone
+ *                 Megler runs on decodes.
  *
- *   reorder       how many places early a picture may come out of
+ *   reorder      how many places early a picture may come out of
  *                 pull_picture: 0 when it hands them out in display order, as
  *                 Media Foundation's decoders do. Otherwise the layer holds
  *                 that many back and puts them in order by their times (a
@@ -569,6 +582,12 @@ typedef struct megler_codec_sound {
     int64_t time_us;
 } megler_codec_sound;
 
+typedef struct megler_codec_limits {
+    int max_width, max_height;         /* the largest picture, the longer side first */
+    int max_rate;                      /* frames a second at that size */
+    bool hardware;                     /* the graphics processor's decoder (DXVA) */
+} megler_codec_limits;
+
 typedef struct megler_codec_host {
     void *user;
     int reorder;
@@ -583,6 +602,7 @@ typedef struct megler_codec_host {
     void (MEGLER_CB *close)(void *user, void *codec);
     bool (MEGLER_CB *read_picture)(void *user, void *picture, megler_codec_picture *out);
     int (MEGLER_CB *show_picture)(void *user, void *picture, int texture_id);
+    bool (MEGLER_CB *limits)(void *user, int kind, megler_codec_limits *limits);
 } megler_codec_host;
 
 /*
@@ -2469,6 +2489,18 @@ MEGLER_API bool megler_probe_breakpoints(char *out, size_t size);
 MEGLER_API void megler_touch(int phase, int pointer_id, float x, float y);
 /* An Android key code (AKEYCODE_BACK is 4), pressed or released. */
 MEGLER_API void megler_key(int android_keycode, bool down);
+/* The same, from a keyboard, with Android's meta state of the moment (KeyEvent.META_*: Shift 0x41, Alt 0x12, Ctrl 0x3000...). */
+MEGLER_API void megler_key_meta(int android_keycode, bool down, int meta_state);
+/*
+ * A mouse over a Java app, in surface pixels with y down: what of it is not a press (a press and a drag are megler_touch's).
+ *   MEGLER_MOUSE_HOVER   it moved with no button down: ACTION_HOVER_MOVE of SOURCE_MOUSE, ACTION_HOVER_ENTER before the first;
+ *   MEGLER_MOUSE_LEAVE   it left the app, or a button went down: ACTION_HOVER_EXIT;
+ *   MEGLER_MOUSE_WHEEL   its wheel turned `amount` notches at x, y, positive away from the user: ACTION_SCROLL, AXIS_VSCROLL;
+ *   MEGLER_MOUSE_HWHEEL  turned sideways, positive to the right: AXIS_HSCROLL.
+ * Any thread; returns at once. Nothing for an app that is not Java.
+ */
+enum { MEGLER_MOUSE_HOVER = 0, MEGLER_MOUSE_LEAVE = 1, MEGLER_MOUSE_WHEEL = 2, MEGLER_MOUSE_HWHEEL = 3 };
+MEGLER_API void megler_mouse(int what, float x, float y, float amount);
 /*
  * The phone's Back key for a Java app, pressed and released, and what the app did with it, waited for at most max_ms:
  *   MEGLER_BACK_TAKEN  the app took it: a page or a dialog went, it changed what it shows, or it showed nothing new within

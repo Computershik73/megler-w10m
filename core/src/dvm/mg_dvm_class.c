@@ -658,14 +658,14 @@ static mg_dvm_class *link_array(const char *name, int scope, link_error *err)
 
 static void free_unlinked(mg_dvm_class *c)
 {
-    free(c->ifaces);
-    free(c->sfields);
-    free(c->ifields);
-    free(c->statics);
-    free(c->direct);
-    free(c->virt);
-    free(c->vtab);
-    free(c);
+    mg_dvm_meta_release(c->ifaces);
+    mg_dvm_meta_release(c->sfields);
+    mg_dvm_meta_release(c->ifields);
+    mg_dvm_meta_release(c->statics);
+    mg_dvm_meta_release(c->direct);
+    mg_dvm_meta_release(c->virt);
+    mg_dvm_meta_release(c->vtab);
+    mg_dvm_meta_release(c);
 }
 
 /*

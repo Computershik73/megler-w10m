@@ -110,6 +110,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
 #include "../mg_core.h"
@@ -395,16 +396,35 @@ static u32 filtered(int mode, u32 filter, u32 color)
 
 /* ---------------------------------------------------------------- bitmaps */
 
-static gbitmap *bm_new(i64 w, i64 h)
+/* (`say`: a big one that finds no room says so and the address map; bm_new_collecting says it only after its second try.) */
+static gbitmap *bm_make(i64 w, i64 h, bool say)
 {
     gbitmap *b;
     /* The original's limit: 2^28 pixels, a gigabyte. calloc refuses long before that on a phone. */
     if (w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return NULL;
     b = (gbitmap *)calloc(1, sizeof(*b));
     if (!b) return NULL;
-    b->px = (u8 *)calloc((size_t)h, (size_t)w * 4);
+    /*
+     * A big block (mg_base.c, "big blocks"): in a 32-bit process pixels of 512 KB or more go at the top of the free addresses,
+     * away from the heap's segments that cut up what such pictures left at the bottom (Facebook, 0.1.0.876); where no free
+     * stretch holds them, one of the reserves of addresses (mg_host.h) gives them its top. Facebook ended on 0.1.0.872 with
+     * java.lang.OutOfMemoryError: Bitmap 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free
+     * addresses cut into stretches of 7 MB at most, both 48 MB reserves still kept.
+     */
+    b->px = (u8 *)mg_big_alloc((size_t)h * (size_t)w * 4, "bitmaps' pixels");
     if (!b->px) {
         free(b);
+        /*
+         * What cut the addresses up, where a big one found none: the map, with what lies on each side of each free stretch
+         * (mg_host_address_map, at most twice a minute). Facebook's 12 MB found no room on 0.1.0.876 with 365 MB free and
+         * no map said after it.
+         */
+        if (say && (u64)w * (u64)h * 4 >= ((u64)4 << 20)) {
+            char why[96];
+            snprintf(why, sizeof(why), "a bitmap of %dx%d (%llu KB) found no room", (int)w, (int)h, (unsigned long long)((u64)w * (u64)h * 4 >> 10));
+            mg_warn("gfx: %s", why);
+            mg_host_address_map(why, false);
+        }
         return NULL;
     }
     b->magic = BM_MAGIC;
@@ -419,6 +439,36 @@ static gbitmap *bm_new(i64 w, i64 h)
     mg_lock_release(&g_lock);
     /* Pixels a Bitmap object keeps alive: the collector counts them toward its next collection, as Android counts a bitmap's. */
     mg_dvm_gc_native((i64)b->stride * (i64)b->h);
+    return b;
+}
+
+static gbitmap *bm_new(i64 w, i64 h) { return bm_make(w, h, true); }
+
+/*
+ * A bitmap the Java makes (Bitmap.createBitmap, reconfigure): where its pixels find no room even with a reserve of
+ * addresses, the heap is collected and what the collection found to finalize is finalized -- Bitmaps the app let go of
+ * without recycle(), whose finalizers free their pixels -- and it is tried once more before the Java throws
+ * OutOfMemoryError. Android's runtime collects as native memory grows (VMRuntime.registerNativeAllocation, which a
+ * Bitmap's NativeAllocationRegistry calls), so a picture let go of has gone by the time a phone's 4 GB of addresses run
+ * short; here they count toward the next collection too (mg_dvm_gc_native), but a 32-bit process's 2 GB on Windows run
+ * short before. Facebook's 12 MB AVIF picture found no room so (0.1.0.876) and ended the app. Only here, where the call
+ * holds nothing of the Java's: a decode or a copy holds its arrays' elements.
+ */
+static gbitmap *bm_new_collecting(i64 w, i64 h)
+{
+    gbitmap *b = bm_make(w, h, false);
+    u64 bytes = 0;
+    u32 count = 0;
+    if (b || w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return b;
+    mg_java_gfx_stats(&bytes, &count);
+    mg_info("gfx: a bitmap of %dx%d found no room (%u bitmaps hold %u MB): the heap is collected and finalized, and it is tried once more",
+            (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));
+    mg_dvm_gc("a bitmap found no room", NULL);
+    mg_dvm_gc_run_finalization();
+    b = bm_make(w, h, true);
+    mg_java_gfx_stats(&bytes, &count);
+    mg_info("gfx: the bitmap of %dx%d %s after the collection (%u bitmaps hold %u MB)", (int)w, (int)h, b ? "was made" : "found no room either",
+            (unsigned)count, (unsigned)(bytes >> 20));
     return b;
 }
 
@@ -459,7 +509,7 @@ static void bm_destroy(gbitmap *b)
 {
     if (G.bitmap_gone) GFX(G.bitmap_gone(G.user, b->id));
     b->magic = 0;
-    free(b->px);
+    mg_big_free(b->px);
     free(b);
 }
 
@@ -1834,7 +1884,7 @@ static void cv_free(gcanvas *v)
 
 /* ------------------------------------------------------------ Gfx: bitmaps */
 
-N(G_bmNew) { c->ret.j = handle(bm_new(c->args[0].i, c->args[1].i)); }
+N(G_bmNew) { c->ret.j = handle(bm_new_collecting(c->args[0].i, c->args[1].i)); }
 
 N(G_bmFree)
 {
@@ -4757,6 +4807,133 @@ N(G_tfFromData)
     if (host) c->ret.j = handle(tf_new(host, 400, false));
 }
 
+/*
+ * (String path) -> long, 0 where the file is not there or not a font: a face from a font file (Typeface.createFromFile,
+ * Typeface.Builder(File)). The Java read the file into an array (Files.readAllBytes) for tfFromData, and libcore's
+ * channel read it through a direct buffer of its size, which it keeps for the thread's next read: Facebook read its 20 MB
+ * font so on two threads (0.1.0.876), six allocations of 20 MB the process held from then on -- the arrays, the buffers and
+ * the shell's copies -- 120 MB of its 2 GB of addresses. Android's maps the file. Here a view of the file is the shell's to
+ * read (its copy is the face's), unmapped at once; and a file asked for again, the same size and time, is the same face --
+ * faces are never freed, so each call made one more copy.
+ *
+ * And the same bytes under the same name are the same face, whatever the file's time says: Facebook's font was a face
+ * twice on 0.1.0.877, five seconds apart -- two allocations of 20288 KB of the shell's the census named no one's, 40 MB
+ * held from then on -- its asset store having written the file again, or touched it. So each face keeps a sum of its
+ * file's bytes (font_sum), and a file of a name and size known whose time or id differ is summed through its view: the
+ * same sum is the same face, which takes the file's new time. And a face is made by one thread at a time
+ * (g_font_making), so that two asking for one file at once make one.
+ */
+#define FONT_FILES 32
+static struct {
+    char *host;
+    u64 size, id, sum;
+    i64 mtime;
+    gface *face;
+} g_font_files[FONT_FILES];
+static u32 g_nfont_files;
+static mg_lock g_font_making = MG_LOCK_INIT;
+
+/* A font file's bytes summed (FNV-1a, a word at a time, then the bytes left): some 10 ms for Facebook's 20 MB on a phone. */
+static u64 font_sum(const u8 *p, size_t n)
+{
+    u64 h = 0xcbf29ce484222325ull ^ (u64)n;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        u32 w;
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+
+N(G_tfFromFile)
+{
+    const char *path = c->args[0].l ? mg_dvm_string_utf8(c->args[0].l) : NULL;
+    char *host = path && path[0] ? mg_fs_host_path(path) : NULL;
+    mg_file *f = NULL;
+    mg_stat st;
+    void *base = NULL, *view = NULL, *host_face = NULL;
+    const u8 *data;
+    u8 *bytes = NULL;
+    size_t mapped = 0;
+    gface *face = NULL;
+    u64 sum = 0;
+    int err = 0;
+    bool making = false, named = false, again = false;
+    u32 i;
+    if (!host || !HAS(typeface_from_data)) goto done;
+    f = mg_file_open(host, MG_O_READ, &err);
+    memset(&st, 0, sizeof(st));
+    if (!f || !mg_file_stat(f, &st) || st.is_dir || st.size < 12 || st.size > 0x7fffffffu) goto done;
+    mg_lock_acquire(&g_font_making);
+    making = true;
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < g_nfont_files && !face; i++) {
+        if (g_font_files[i].size != st.size || strcmp(g_font_files[i].host, host)) continue;
+        if (g_font_files[i].mtime == st.mtime_ns && g_font_files[i].id == st.id) face = g_font_files[i].face;
+        else named = true;
+    }
+    mg_lock_release(&g_lock);
+    if (face) goto done;
+    view = mg_file_map(f, 0, (size_t)st.size, &base, &mapped);
+    if (!view) {
+        u64 at = 0;
+        bytes = (u8 *)mg_big_alloc((size_t)st.size, "a font file's bytes");
+        while (bytes && at < st.size) {
+            i64 n = mg_file_pread(f, bytes + at, (size_t)(st.size - at), at, &err);
+            if (n <= 0) break;
+            at += (u64)n;
+        }
+        if (bytes && at < st.size) {
+            mg_big_free(bytes);
+            bytes = NULL;
+        }
+    }
+    data = view ? (const u8 *)view : bytes;
+    if (data) sum = font_sum(data, (size_t)st.size);
+    /* (A name and size known, its time or id not: the face of the same bytes, if there is one, with the file's new time.) */
+    if (data && named) {
+        mg_lock_acquire(&g_lock);
+        for (i = 0; i < g_nfont_files && !face; i++)
+            if (g_font_files[i].size == st.size && g_font_files[i].sum == sum && !strcmp(g_font_files[i].host, host)) {
+                face = g_font_files[i].face;
+                g_font_files[i].mtime = st.mtime_ns;
+                g_font_files[i].id = st.id;
+            }
+        mg_lock_release(&g_lock);
+        again = face != NULL;
+    }
+    if (data && !face) GFX(host_face = G.typeface_from_data(G.user, data, (size_t)st.size));
+    if (view) mg_section_unmap(base, mapped);
+    if (bytes) mg_big_free(bytes);
+    if (again) {
+        mg_info("gfx: the font file %s is the face it was (its time or id changed, its %llu KB did not)", path, (unsigned long long)(st.size >> 10));
+        goto done;
+    }
+    if (!host_face) goto done;
+    face = tf_new(host_face, 400, false);
+    mg_lock_acquire(&g_lock);
+    if (g_nfont_files < FONT_FILES) {
+        g_font_files[g_nfont_files].host = host;
+        g_font_files[g_nfont_files].size = st.size;
+        g_font_files[g_nfont_files].id = st.id;
+        g_font_files[g_nfont_files].mtime = st.mtime_ns;
+        g_font_files[g_nfont_files].sum = sum;
+        g_font_files[g_nfont_files].face = face;
+        g_nfont_files++;
+        host = NULL;
+    }
+    mg_lock_release(&g_lock);
+    mg_info("gfx: the font file %s is a face now (%llu KB, %s%s)", path, (unsigned long long)(st.size >> 10), view ? "read through a view of it" : "read whole",
+            named ? "; another of its name and size had other bytes" : "");
+done:
+    if (making) mg_lock_release(&g_font_making);
+    if (f) mg_file_close(f);
+    free(host);
+    if (face) c->ret.j = handle(face);
+}
+
 N(G_tfWeight)
 {
     gface *f = tf_of(c->args[0].j);
@@ -4996,7 +5173,11 @@ N(G_bmDiffer)
  * (a recording canvas: views draw their own lists by reference, Canvas.meglerRecordFrame) and hands it over (Gfx.frame); the
  * render thread plays that list onto the screen's canvas, which only it draws on, and shows the screen (present_bitmap, the
  * shell's present), while the main thread goes on to its next frame. One frame is handed over at a time: the main thread
- * waits for the one before to be shown, which paces it to the screen as its own present did. What the list draws is kept
+ * waits for the one before to be drawn (Gfx.frameWaitDrawn), and the render thread takes the next once it has shown the
+ * one before, which paces the main thread to the screen as its own present did. (It waited for the frame before to be
+ * shown, through 0.1.0.877: Facebook's main thread on the HP Elite x3 waited 830 to 870 ms in five seconds, flinging its
+ * feed, for presents of 11.6 to 18.4 ms -- Android's UI thread waits for its RenderThread to take the next frame up, not
+ * for the graphics processor, which the present waits for.) What the list draws is kept
  * by it (nodes, lists, bitmaps and shaders are counted references), and a node's properties are read under the lock its
  * setter takes (node_play, rnSet). Before, the main thread drew every view's list onto the screen and waited for the shell's
  * present itself: Spotify's spent 26% of its time drawing the lists and 62% presenting, 27 ms a frame, of which its own
@@ -5006,7 +5187,8 @@ static mg_lock g_rt_lock = MG_LOCK_INIT;
 static mg_cond g_rt_wake = MG_COND_INIT, g_rt_idle = MG_COND_INIT;
 static struct {
     i32 started;                       /* 0 not yet, 1 it runs, 2 none: frames are drawn and shown on the main thread */
-    bool busy;                         /* a frame has been handed over and is not shown yet */
+    bool drawing;                      /* a frame has been handed over and is not drawn yet (list set while it is not taken up) */
+    bool showing;                      /* the render thread shows a frame it has drawn */
     gcanvas *cv;                       /* the frame handed over: the screen's canvas and bitmap, the list, the part it changes */
     gbitmap *bm;
     gdlist *list;
@@ -5014,6 +5196,8 @@ static struct {
     u32 cull;                          /* the frame walk that went through it (frame_show), or 0 */
     u32 frames;                        /* for the log, since `since` */
     u64 play_ns, show_ns, wait_ns, since;
+    u64 handed_at;                     /* when the frame was handed over (G_frame) */
+    u64 begin_ns;                      /* for the log: from a frame's hand-over to the render thread's taking it up, in all */
 } R;
 static void (*g_present_part)(const i32 part[4]);
 
@@ -5077,14 +5261,10 @@ static void present_bitmap(gbitmap *b)
     g_present.fn(g_present.user, b->px, b->w, b->h, b->stride);
 }
 
-/*
- * A frame drawn onto the screen's canvas and shown (not when part[2] is -1), on the calling thread; the list is let go. A
- * frame of part of the screen (part[2] above 0) is drawn clipped to the part, cleared first; with `cull` the number of the
- * frame walk that went through it (G_damage), whose boxes leave out the nodes that draw nowhere in the part (node_play).
- */
-static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32 cull)
+/* The frame drawn: what frame_show does before it shows the screen. The time it took. */
+static u64 frame_draw(gcanvas *v, gdlist *l, const i32 part[4], u32 cull)
 {
-    u64 t0 = mg_time_monotonic_ns(), t1;
+    u64 t0 = mg_time_monotonic_ns();
     i32 d0 = v->depth;
     cv_save(v, NULL, false, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL);
     if (part[2] > 0) {
@@ -5099,21 +5279,46 @@ static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32
     t_cull_v = NULL;
     while (v->depth > d0) cv_restore(v);
     dl_unref(l);
-    t1 = mg_time_monotonic_ns();
+    return mg_time_monotonic_ns() - t0;
+}
+
+/* The screen shown, once its frame is drawn (frame_draw), unless part[2] is -1; counted for the render thread's line. */
+static void frame_present(gbitmap *b, const i32 part[4], u64 draw_ns)
+{
+    const u64 t1 = mg_time_monotonic_ns();
     if (part[2] != -1) {
         if (g_present_part) g_present_part(part);
         if (g_present.fn) present_bitmap(b);
     }
     mg_lock_acquire(&g_rt_lock);
     R.frames++;
-    R.play_ns += t1 - t0;
+    R.play_ns += draw_ns;
     R.show_ns += mg_time_monotonic_ns() - t1;
     mg_lock_release(&g_rt_lock);
+}
+
+/*
+ * A frame drawn onto the screen's canvas and shown (not when part[2] is -1), on the calling thread; the list is let go. A
+ * frame of part of the screen (part[2] above 0) is drawn clipped to the part, cleared first; with `cull` the number of the
+ * frame walk that went through it (G_damage), whose boxes leave out the nodes that draw nowhere in the part (node_play).
+ */
+static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32 cull)
+{
+    frame_present(b, part, frame_draw(v, l, part, cull));
 }
 
 static MG_HOSTCB void rt_main(void *arg)
 {
     (void)arg;
+    /*
+     * At Android's priority for a render thread: hwui's RenderThread runs at PRIORITY_DISPLAY, and ActivityManager raises the
+     * top app's render thread with its UI thread (TOP_APP_PRIORITY_BOOST) -- above an app's ordinary threads, here above
+     * normal (mg_thread_set_priority 1, the level an app's thread at nice -4 to -15 has). At normal it waited behind the
+     * app's own: Facebook puts its layout and feed threads above normal, and on the HP Elite x3 (0.1.0.877) its render
+     * thread took 11.6 to 18.4 ms to show each frame and the main thread waited 830 to 870 ms in five seconds for it,
+     * flinging the feed at 13 to 25 frames a second, though the render thread's own work was not half of a frame's time.
+     */
+    mg_thread_set_priority(NULL, 1);
     mg_lock_acquire(&g_rt_lock);
     for (;;) {
         gcanvas *v;
@@ -5121,8 +5326,10 @@ static MG_HOSTCB void rt_main(void *arg)
         gdlist *l;
         i32 part[4];
         u32 cull;
-        u64 now;
-        while (!R.busy || !R.list) mg_cond_wait(&g_rt_wake, &g_rt_lock);
+        u64 now, drawn;
+        while (!R.list) mg_cond_wait(&g_rt_wake, &g_rt_lock);
+        now = mg_time_monotonic_ns();
+        if (now > R.handed_at) R.begin_ns += now - R.handed_at;
         v = R.cv;
         b = R.bm;
         l = R.list;
@@ -5130,23 +5337,34 @@ static MG_HOSTCB void rt_main(void *arg)
         cull = R.cull;
         R.list = NULL;
         mg_lock_release(&g_rt_lock);
-        frame_show(v, b, l, part, cull);
+        drawn = frame_draw(v, l, part, cull);
+        /* Drawn: the main thread may hand over the next frame while this one is shown (rt_wait_for). */
         mg_lock_acquire(&g_rt_lock);
-        R.busy = false;
-        R.cv = NULL;
-        R.bm = NULL;
+        R.drawing = false;
+        R.showing = true;
+        mg_cond_broadcast(&g_rt_idle);
+        mg_lock_release(&g_rt_lock);
+        frame_present(b, part, drawn);
+        mg_lock_acquire(&g_rt_lock);
+        R.showing = false;
+        if (!R.list) {
+            R.cv = NULL;
+            R.bm = NULL;
+        }
         mg_cond_broadcast(&g_rt_idle);
         now = mg_time_monotonic_ns();
         if (!R.since) R.since = now;
         if (now - R.since >= 5000000000ull && R.frames) {
-            mg_info("gfx: the render thread, %.1f s: %u frames drawn and shown off the main thread, %.1f ms drawing the lists and %.1f ms showing each; "
-                    "the main thread waited %.1f ms in all for the frame before to be shown; %.1f nodes a frame left out, drawing nowhere in the part drawn; "
+            /* (And how long a frame handed over waited for the render thread to take it up: the present before it, the thread's turn on a core.) */
+            mg_info("gfx: the render thread, %.1f s: %u frames drawn and shown off the main thread, %.1f ms drawing the lists and %.1f ms showing each, "
+                    "%.1f ms from its hand-over to its drawing begun; "
+                    "the main thread waited %.1f ms in all for the frame before to be drawn (or shown, where it read the screen); %.1f nodes a frame left out, drawing nowhere in the part drawn; "
                     "%d bitmaps drawn since the start whose pixels were written after the frame was recorded",
                     (double)(now - R.since) / 1e9, (unsigned)R.frames, (double)R.play_ns / 1e6 / R.frames, (double)R.show_ns / 1e6 / R.frames,
-                    (double)R.wait_ns / 1e6, (double)g_culled / R.frames, (int)g_rewritten);
+                    (double)R.begin_ns / 1e6 / R.frames, (double)R.wait_ns / 1e6, (double)g_culled / R.frames, (int)g_rewritten);
             g_culled = 0;
             R.frames = 0;
-            R.play_ns = R.show_ns = R.wait_ns = 0;
+            R.play_ns = R.show_ns = R.wait_ns = R.begin_ns = 0;
             R.since = now;
         }
     }
@@ -5168,17 +5386,19 @@ static bool rt_on(void)
     return R.started == 1;
 }
 
-/* Until the frame handed over last has been shown. */
-static void rt_wait(void)
+/* Until the frame handed over last has been shown; `drawn`: only drawn, its showing perhaps still under way. */
+static void rt_wait_for(bool drawn)
 {
     u64 t0;
     if (R.started != 1) return;
     t0 = mg_time_monotonic_ns();
     mg_lock_acquire(&g_rt_lock);
-    while (R.busy) mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    while (R.drawing || (!drawn && R.showing)) mg_cond_wait(&g_rt_idle, &g_rt_lock);
     R.wait_ns += mg_time_monotonic_ns() - t0;
     mg_lock_release(&g_rt_lock);
 }
+
+static void rt_wait(void) { rt_wait_for(false); }
 
 void mg_java_gfx_frames_wait(void) { rt_wait(); }
 
@@ -5186,6 +5406,7 @@ void mg_java_gfx_frames_wait(void) { rt_wait(); }
  * (long screen canvas, long screen bitmap, long recording canvas, int left, int top, int right, int bottom): Gfx.frame. What the
  * recording canvas recorded (its recording ended here) drawn onto the screen's canvas and the screen shown, `part` the part of
  * it the frame changes (right 0: all of it; -1: drawn and not shown); by the render thread, once the frame before has been shown.
+ * The call returns once the frame before has been drawn.
  */
 N(G_frame)
 {
@@ -5196,7 +5417,7 @@ N(G_frame)
     u32 cull = g_walk_ready;
     u64 t0;
     int i;
-    /* (The frame walk's boxes are this frame's: the walk ran on what was recorded, and no other runs until it is shown.) */
+    /* (The frame walk's boxes are this frame's: the walk ran on what was recorded, and no other runs until it is drawn.) */
     g_walk_ready = 0;
     for (i = 0; i < 4; i++) part[i] = c->args[3 + i].i;
     if (!v || !b || !l) {
@@ -5209,14 +5430,15 @@ N(G_frame)
     }
     t0 = mg_time_monotonic_ns();
     mg_lock_acquire(&g_rt_lock);
-    while (R.busy) mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    while (R.drawing) mg_cond_wait(&g_rt_idle, &g_rt_lock);
     R.wait_ns += mg_time_monotonic_ns() - t0;
     R.cv = v;
     R.bm = b;
     R.list = l;
     memcpy(R.part, part, sizeof(part));
     R.cull = cull;
-    R.busy = true;
+    R.drawing = true;
+    R.handed_at = mg_time_monotonic_ns();
     mg_cond_signal(&g_rt_wake);
     mg_lock_release(&g_rt_lock);
 }
@@ -5226,6 +5448,17 @@ N(G_frameWait)
 {
     (void)c;
     rt_wait();
+}
+
+/*
+ * Gfx.frameWaitDrawn(): until the frame handed over last has been drawn, its showing perhaps still under way -- before the
+ * main thread gives the nodes the next frame's properties and walks them (megler.ViewRoot.handOver), which the render thread
+ * reads only while it draws.
+ */
+N(G_frameWaitDrawn)
+{
+    (void)c;
+    rt_wait_for(true);
 }
 
 /* (long bm): the bitmap shown as it is, on the calling thread, after any frame handed to the render thread; 0: nothing to show. */
@@ -5292,6 +5525,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "tfDefault", "()J", G_tfDefault },
     { "megler/Gfx", "tfDerive", "(JII)J", G_tfDerive },
     { "megler/Gfx", "tfFromData", "([B)J", G_tfFromData },
+    { "megler/Gfx", "tfFromFile", "(Ljava/lang/String;)J", G_tfFromFile },
     { "megler/Gfx", "tfWeight", "(J)I", G_tfWeight },
     { "megler/Gfx", "shLinear", "(FFFF[I[FI)J", G_shLinear },
     { "megler/Gfx", "shRadial", "(FFF[I[FI)J", G_shRadial },
@@ -5306,6 +5540,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "present", "(J)V", G_present },
     { "megler/Gfx", "frame", "(JJJIIII)V", G_frame },
     { "megler/Gfx", "frameWait", "()V", G_frameWait },
+    { "megler/Gfx", "frameWaitDrawn", "()V", G_frameWaitDrawn },
     { "megler/Gfx", "cvRecord", "(II)J", G_cvRecord },
     { "megler/Gfx", "cvEndRecord", "(J)J", G_cvEndRecord },
     { "megler/Gfx", "cvDrawNode", "(JJ)V", G_cvDrawNode },

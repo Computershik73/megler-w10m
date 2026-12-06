@@ -207,6 +207,37 @@ const char *mg_ld_abi(void)
     return NULL;
 }
 
+/* Whether two host paths name one file as Windows compares them: case and either slash alike. */
+static bool same_host_path(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    for (; *a && *b; a++, b++) {
+        char x = *a == '\\' ? '/' : *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a;
+        char y = *b == '\\' ? '/' : *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return !*a && !*b;
+}
+
+/*
+ * Whether a service scope is a process of the app's own (megler.Processes: its base APK the scope's), not another package's
+ * service: its native libraries are then the app's, in every APK of it and in its libraries' folder, as all of an app's
+ * processes share them on Android. Firefox's crash helper process loads libcrashhelper.so, which needs libmozglue.so,
+ * in the split config.armeabi_v7a: looked for in the base APK alone, it was not found, and the helper wrote to address 0
+ * (0.1.0.850).
+ */
+static bool scope_is_apps_own(int scope)
+{
+    const mg_zip *s, *app;
+    if (scope <= 0 || scope >= MG_LD_MAX_SCOPES || !g_service_apk_ready[scope] || g_napks <= 0) return false;
+    s = &g_service_apks[scope];
+    app = &g_apks[0];
+    /* (By its path; or, a path that names it otherwise, by its size and its entries' count and first one's CRC.) */
+    return same_host_path(s->path, app->path) ||
+           (s->size == app->size && s->count == app->count && s->count && s->entries[0].crc == app->entries[0].crc &&
+            !strcmp(s->entries[0].name, app->entries[0].name));
+}
+
 static const mg_zip_entry *apk_lib(const char *name, const mg_zip **in)
 {
     const char *abi = mg_ld_abi();
@@ -221,7 +252,8 @@ static const mg_zip_entry *apk_lib(const char *name, const mg_zip **in)
             snprintf(path, sizeof(path), "lib/%s/%s", g_abis[a], name);
             e = mg_zip_find(*in, path);
         }
-        return e;
+        if (e || !scope_is_apps_own(g_service_scope)) return e;
+        /* (An app's own process: its splits too, below.) */
     }
     if (!abi) return NULL;
     snprintf(path, sizeof(path), "lib/%s/%s", abi, name);
@@ -242,7 +274,7 @@ bool mg_ld_has_lib(const char *name)
     bool found = false;
     load_lock();
     if (apk_lib(name, &z)) { load_unlock(); return true; }
-    if (g_service_scope) { load_unlock(); return false; }
+    if (g_service_scope && !scope_is_apps_own(g_service_scope)) { load_unlock(); return false; }
     for (i = 0; i < g_ndirs; i++) {
         char *p = mg_sprintf("%s/%s", g_dirs[i], name);
         mg_stat st;
@@ -284,9 +316,53 @@ bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n)
         memcpy(dst, s->file + off, n);
         return true;
     }
+    if (s->fh) {
+        u8 *to = (u8 *)dst;
+        int err = 0;
+        while (n) {
+            i64 got = mg_file_pread(s->fh, to, n, s->at + off, &err);
+            if (got <= 0) return false;
+            to += got;
+            off += (u64)got;
+            n -= (size_t)got;
+        }
+        return true;
+    }
     return mg_zip_pread(s->zip, s->at + off, dst, n);
 }
 #define src_read mg_ld_src_read
+
+/*
+ * A library that is a file of its own as its source (lib_source: mg_ld_internal.h): read where it lies, and filled as
+ * touched from it again. `path` is the source's to free (owned_path). False where the file cannot be opened.
+ */
+static bool open_lib_file(lib_source *src, char *path)
+{
+    int err = 0;
+    mg_stat st;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    memset(&st, 0, sizeof(st));
+    if (!f || !mg_file_stat(f, &st) || st.is_dir || st.size > 0x40000000u) {
+        if (f) mg_file_close(f);
+        free(path);
+        return false;
+    }
+    src->fh = f;
+    src->size = (size_t)st.size;
+    src->path = src->owned_path = path;
+    src->refill = true;
+    return true;
+}
+
+/* What a source holds, given back once the library is mapped: the file's handle, the path made for it. */
+static void close_lib_source(lib_source *src)
+{
+    if (src->fh) mg_file_close(src->fh);
+    src->fh = NULL;
+    free(src->owned_path);
+    src->owned_path = NULL;
+    src->path = NULL;
+}
 
 /* The library's source (lib_source): a stored entry of an APK as it lies, else the file's bytes read (*owned: to be freed). */
 static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool *owned)
@@ -294,7 +370,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
     const mg_zip *z = NULL;
     const mg_zip_entry *e = runtime ? NULL : apk_lib(name, &z);
     char **dirs = runtime ? g_runtime_dirs : g_dirs;
-    int ndirs = runtime ? g_nruntime_dirs : g_service_scope ? 0 : g_ndirs, i;
+    int ndirs = runtime ? g_nruntime_dirs : g_service_scope && !scope_is_apps_own(g_service_scope) ? 0 : g_ndirs, i;
     u64 at;
     size_t size = 0;
     memset(src, 0, sizeof(*src));
@@ -317,23 +393,11 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
         return src->file != NULL;
     }
     for (i = 0; i < ndirs; i++) {
-        char *p = mg_sprintf("%s/%s", dirs[i], name);
-        u8 *b = mg_file_read_all(p, &size);
-        if (b) {
-            src->file = b;
-            src->size = size;
-            *owned = true;
-            /* (A file of the Android root's, which nothing changes while the app runs, is read again for its pages as they are touched.) */
-            if (runtime) {
-                src->path = p;
-                src->refill = true;
-            } else {
-                free(p);
-                if (g_dir_guests[i]) src->guest = mg_sprintf("%s/%s", g_dir_guests[i], name);
-            }
+        /* (A file of the Android root's or of the app's: read where it is, its pages filled again as they are touched.) */
+        if (open_lib_file(src, mg_sprintf("%s/%s", dirs[i], name))) {
+            if (!runtime && g_dir_guests[i]) src->guest = mg_sprintf("%s/%s", g_dir_guests[i], name);
             return true;
         }
-        free(p);
     }
     return false;
 }
@@ -764,11 +828,18 @@ static void apply_reloc(reloc_ctx *c, mg_addr r_offset, mg_addr r_info, mg_addr 
             c->failed = true;
             return;
         }
+        if (owner->tls_dynamic) {
+            /* (Its block is in no place a thread pointer offset reaches: ld/mg_tls.c, "dynamic".) */
+            mg_err("ld: %s: an initial-exec access to %s's thread-local data, which had no place left in the static blocks", lib->name,
+                   owner->name);
+            c->failed = true;
+            return;
+        }
         wr_word(place, owner->tls_offset + s + addend);
 #if MG_ARCH_ARM64 && MG_GUEST_CODE
     } else if (type == MG_R_TLSDESC) {
         mg_lib *owner = index ? def : lib;
-        if (!owner || !owner->has_tls || r_offset > lib->vmax - 2 * sizeof(mg_addr)) {
+        if (!owner || !owner->has_tls || owner->tls_dynamic || r_offset > lib->vmax - 2 * sizeof(mg_addr)) {
             mg_err("ld: %s: a TLS descriptor against a library with no thread-local data, or outside the image", lib->name);
             c->failed = true;
             return;
@@ -1621,7 +1692,6 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
 {
     mg_lib *lib;
     lib_source src;
-    size_t size = 0;
     bool owned = false, found;
     int i;
     name = base_name(name);
@@ -1633,9 +1703,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     if (host_path) {
         memset(&src, 0, sizeof(src));
-        src.file = mg_file_read_all(host_path, &size);
-        src.size = size;
-        owned = found = src.file != NULL;
+        found = open_lib_file(&src, mg_strdup(host_path));
         if (found && g_load_guest) src.guest = mg_strdup(g_load_guest);
     } else {
         found = read_lib_file(name, runtime, &src, &owned);
@@ -1648,7 +1716,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     lib = map_library(name, &src);
     if (owned) free((void *)src.file);
-    if (runtime && src.path) free((void *)src.path);
+    close_lib_source(&src);
     /* (An app's file by the path the app knows it by: dladdr, dl_iterate_phdr and maps name it so -- mg_ld_lib_path.) */
     if (lib && !runtime && src.guest) {
         lib->android_path = src.guest;

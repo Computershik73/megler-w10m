@@ -493,11 +493,13 @@ void mg_dvm_gc_set_helper_wakes(void (*fn)(void)) { g_helper_wakes = fn; }
  * The priority a marking thread takes for a round: while the app goes on beside it (marking alongside), the lowest, below
  * the app's own threads, which give way to the shell's (mg_app_threads_give_way) -- four markers had the four cores of an
  * HP Elite x3 for up to a second at each of TikTok Lite's collections, every ten seconds, and its frames stopped; with the
- * world stopped, or the collection behind (g_hurry), the usual one, so that it ends soon. Looked at again as it marks
+ * collection behind (g_hurry), the usual one, so that it ends soon; with the world stopped, above normal (marker_priority). Looked at again as it marks
  * (marker_priority_now). `t_marker_level` the thread's own, as last set (0 where nothing set it: an app's thread that
  * collects with the world stopped is left as it is).
  */
 static MG_THREAD_LOCAL int t_marker_level;
+/* The thread of collections alongside the app (cycle_main). */
+static MG_THREAD_LOCAL bool t_cycle;
 /*
  * The collector's threads (its helpers and the thread of collections alongside the app), whose priority hurry() raises from
  * outside: a thread of the lowest priority that the app's threads keep from running would not get to raising its own. And
@@ -509,7 +511,13 @@ static MG_THREAD_LOCAL i32 t_marker_raised;
 
 static void marker_priority(void)
 {
-    const int want = g_alongside && !g_pressed && !g_hurry ? -2 : 0;
+    /*
+     * While the world is stopped or being stopped (g_window), above normal: every Java thread waits for the collector's
+     * threads then, the main thread among them, and the app's busy threads above normal -- those not stopped yet, and its
+     * native ones -- kept them from the cores. Facebook's collections on the HP Elite x3 (0.1.0.877) took 10 to 50 ms to
+     * stop the threads, its feed flung, the main thread stopped among the first.
+     */
+    const int want = g_alongside && !g_pressed && !g_hurry ? -2 : g_window != WINDOW_NONE ? 1 : 0;
     if (t_marker_level == want && t_marker_raised == g_raised) return;
     t_marker_level = want;
     t_marker_raised = g_raised;
@@ -1033,6 +1041,15 @@ static void window_open(void)
     mg_atomic_xchg(&g_window, WINDOW_OPEN);
     mg_cond_signal(&g_watch_wake);
     mg_lock_release(&g_watch_lock);
+    /*
+     * The collector's threads raised from here, at once, as hurry() raises them: a helper still at the lowest priority from
+     * marking alongside would not get to raising its own (marker_priority, which each takes again at its next round).
+     */
+    {
+        i32 k, n = g_nmarker_threads;
+        mg_atomic_add(&g_raised, 1);
+        for (k = 0; k < n; k++) mg_thread_set_priority(g_marker_threads[k], 1);
+    }
 }
 
 /*
@@ -1115,6 +1132,7 @@ static bool resume_threads(void)
         g_stop_next = 0;
         mg_dvm_gc_share(resume_some, NULL);
         mg_atomic_xchg(&g_window, WINDOW_NONE);
+        if (t_cycle) marker_priority();
         g_given_up_running = 0;
         mg_atomic_xchg(&g_retry_at, 0);
         return true;
@@ -1123,6 +1141,7 @@ static bool resume_threads(void)
     mg_lock_acquire(&g_watch_lock);
     mg_atomic_xchg(&g_window, WINDOW_NONE);
     mg_lock_release(&g_watch_lock);
+    if (t_cycle) marker_priority();
     g_stop_failed = true;
     snprintf(g_stop_failed_why, sizeof(g_stop_failed_why), "nothing moved for %u ms with the threads stopped (%s): they were let go",
              (unsigned)g_given_up_ms, g_given_up_step);
@@ -1399,8 +1418,6 @@ void mg_dvm_gc_thread_gone(mg_dvm_thread *t) { (void)t; }
 
 static mg_lock g_gc_lock = MG_LOCK_INIT;
 static MG_THREAD_LOCAL bool t_collecting;
-/* The thread of collections alongside the app (cycle_main). */
-static MG_THREAD_LOCAL bool t_cycle;
 static bool g_enabled, g_poison;
 /*
  * When the next collection is due: bytes made since the last one, and native bytes registered since (VMRuntime, bitmaps).
@@ -2780,13 +2797,23 @@ static MG_THREAD_LOCAL bool t_main;
 
 void mg_dvm_gc_main_thread(void) { t_main = true; }
 
+/* How long the calling thread has waited for collections alongside the app to end (mg_dvm_gc_waited_self). */
+static MG_THREAD_LOCAL u64 t_gc_waited;
+
+u64 mg_dvm_gc_waited_self(void) { return t_gc_waited; }
+
 void mg_dvm_gc_alongside_wait(void)
 {
+    u64 from = 0;
     /* (A thread holding the runtime's lock does not wait: the collection's stops take that lock.) */
     if (mg_dvm_lock_mine() || t_collecting) return;
     mg_lock_acquire(&g_cycle_lock);
-    while (g_cycle_running || g_cycle_asked) mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+    while (g_cycle_running || g_cycle_asked) {
+        if (!from) from = mg_time_monotonic_ns();
+        mg_cond_wait(&g_cycle_done, &g_cycle_lock);
+    }
     mg_lock_release(&g_cycle_lock);
+    if (from) t_gc_waited += mg_time_monotonic_ns() - from;
 }
 
 /*

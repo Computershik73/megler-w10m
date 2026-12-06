@@ -186,7 +186,7 @@
 # (docs/PLAY-FEATURE-DELIVERY.md): an app that asks the Play Store for a
 # feature module as Play Core does, and a stand-in for the Play Store, run in
 # turn over one data folder as a phone's two processes have a folder in common
-# (eight runs; mg_java_tests.c, run_playclient). And `lvlclient` with
+# (nine runs; mg_java_tests.c, run_playclient). And `lvlclient` with
 # `playstore`, Google Play licensing (docs/PLAY-LICENSING.md): an app that
 # checks its licence as the License Verification Library does, on a phone
 # without the Play Store and on one with it, whose side the test plays; and
@@ -283,7 +283,7 @@ set -e
 OUT=$WB
 mkdir -p \$OUT/obj
 cd "$WROOT"
-CFLAGS="-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
+CFLAGS="-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
 compile() {
   src="\$1"; obj="\$OUT/obj/\$(echo "\$src" | tr '/' '_').o"
   if [ ! -f "\$obj" ] || [ "\$src" -nt "\$obj" ] || [ -n "\$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) -newer "\$obj" -print -quit)" ] \\
@@ -407,11 +407,11 @@ EOF
       # Play Feature Delivery: the app that asks the Play Store for a feature module (playclient) and the stand-in for the Play
       # Store (playstore), in turn over one data folder -- the client on a phone without the Play Store, then with one that
       # takes no request up; the Play Store taking the request up and adding the module's split; the client that lost the
-      # split again (`lost`: an update without it) asking anew; the Play Store adding it again; the client with the module,
-      # asking for a second; the Play Store handing that one over as a file; the client taking it (run_playclient).
+      # split again (`lost`: an update without it) asking anew; the Play Store adding it again; the client that ran when it was
+      # added (`running`: not given the split) taking it as SplitCompat's files; the client with the module, asking for a second; the Play Store handing that one over as a file; the client taking it (run_playclient).
       if [ -f "$ROOT/build/guest/java/playclient.apk" ] && [ -f "$ROOT/build/guest/java/playstore.apk" ]; then
         MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/playclient.apk' $WB/playclient.apk && cp -u '$WROOT/build/guest/java/playstore.apk' $WB/playstore.apk && rm -rf $WB/java-data-play" || STATUS=1
-        for run in playclient:no-store playclient playstore playclient:lost playstore playclient playstore playclient; do
+        for run in playclient:no-store playclient playstore playclient:lost playstore playclient:running playclient playstore playclient; do
           app=${run%%:*}
           script=; [ "$run" != "$app" ] && script=${run#*:}
           echo "the Java test app $app (build/guest/java/$app.apk), through megler_run: Play Feature Delivery, ${script:-on what the runs before it left}"
@@ -512,7 +512,7 @@ set -e
 OUT=$WB
 mkdir -p \$OUT/obj
 cd "$WROOT"
-CFLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
+CFLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC"
 compile() {
   src="\$1"; obj="\$OUT/obj/\$(echo "\$src" | tr '/' '_').o"
   if [ ! -f "\$obj" ] || [ "\$src" -nt "\$obj" ] || [ -n "\$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) -newer "\$obj" -print -quit)" ] \\
@@ -559,7 +559,7 @@ elif [ "$MODE" = arm64 ]; then
   # The linux64 build's flags, for Android's ABI; atomics inline (NDK r21e's compiler-rt has no __aarch64_ldadd4_acq_rel
   # and its kin, which clang's outline atomics call).
   FLAGS=(--target=aarch64-linux-android29 "--sysroot=$SYSROOT" -std=gnu11 -O1 -g -mno-outline-atomics -Wall -Wextra -Wno-unused-parameter
-         -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC)
+         -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC)
   [ "$(cat "$OUT/obj/flags" 2>/dev/null)" = "${FLAGS[*]}" ] || rm -f "$OUT/obj/"*.o
   echo "${FLAGS[*]}" > "$OUT/obj/flags"
   newest_header="$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) | xargs ls -t | head -1)"
@@ -584,8 +584,11 @@ elif [ "$MODE" = arm64 ]; then
   done
   # One static program: bionic's static libc of API 29 (static bionic's dlopen loads nothing, and nothing here needs it:
   # the guest libraries are the core's own loader's). -nostdlib, as clang's own runtime libraries are not the NDK's.
+  # (The objects are named in a response file: with libxaac's (core/src/xaac) the command line was longer than Windows
+  # takes, "Argument list too long".)
+  for o in "$OUT/obj/"*.o; do printf '"%s"\n' "$(cygpath -m "$o")"; done > "$OUT/objects.rsp"
   "$LLVM/clang.exe" --target=aarch64-linux-android29 "--sysroot=$SYSROOT" -static -nostdlib -fuse-ld=lld -Wl,-z,max-page-size=4096 \
-    -o "$OUT/mg_tests" "$LIBDIR/crtbegin_static.o" "$OUT/obj/"*.o \
+    -o "$OUT/mg_tests" "$LIBDIR/crtbegin_static.o" "@$(cygpath -m "$OUT/objects.rsp")" \
     -Wl,--start-group "$LIBDIR/libm.a" "$LIBDIR/libdl.a" "$BUILTINS" "$LIBDIR/libc.a" -Wl,--end-group "$LIBDIR/crtend_android.o"
   echo "built $OUT/mg_tests"
   WROOT="/mnt/${ROOT:1:1}${ROOT:2}"
@@ -627,8 +630,11 @@ elif [ "$MODE" = win ]; then
   # Every file is compiled on every run; the objects of the last go first, so that a file that no longer compiles fails
   # the link instead of leaving its old object to be linked with the others (whose structures may have changed since).
   rm -f "$OUT/obj/"*.obj
-  ALL=()
-  for s in "${SRCS[@]}"; do ALL+=("$(w "$ROOT/$s")"); done
+  # (The core's files are named in a response file: with libxaac's (core/src/xaac) the command line was longer than
+  # Windows takes, "Argument list too long".)
+  ALL_RSP="$OUT/core-sources.rsp"
+  : > "$ALL_RSP"
+  for s in "${SRCS[@]}"; do printf '"%s"\n' "$(w "$ROOT/$s")" >> "$ALL_RSP"; done
   ZALL=()
   for s in "${ZSRCS[@]}"; do ZALL+=("$(w "$ROOT/$s")"); done
   # (MG_GFX_WINDOWS, MG_STORAGE_WINDOWS, MG_CODEC_WINDOWS, MG_CAMERA_WINDOWS, MG_SENSORS_WINDOWS, MG_BLUETOOTH_WINDOWS,
@@ -638,7 +644,7 @@ elif [ "$MODE" = win ]; then
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
   # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
   "$VC/bin/Hostx64/x64/cl.exe" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" \
-    "/I$(w "$ROOT/core/third_party/zlib")" "/Fo$(w "$OUT/obj")\\" "${ALL[@]}" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
+    "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" "/Fo$(w "$OUT/obj")\\" "@$(w "$ALL_RSP")" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
   "$VC/bin/Hostx64/x64/cl.exe" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
     "/Fo$(w "$OUT/zobj")\\" "${ZALL[@]}" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
@@ -742,13 +748,15 @@ elif [ "$MODE" = win ]; then
              "$(w "$ROOT/app/Megler/shell/SharedApks.cpp")" "$(w "$ROOT/app/Megler/shell/Settings.cpp")" "$(w "$ROOT/app/Megler/player/PermissionRules.cpp")"
              "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")"
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
-             "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
-  mkdir -p "$OUT/shellobj"
+             "$(w "$ROOT/app/Megler/shell/Text.cpp")" "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
+  mkdir -p "$OUT/shellobj" "$OUT/shelltext"
+  # (Megler's texts, which these files say theirs through: tools/strings-gen.py, docs/I18N.md.)
+  python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/shelltext/TextData.h")" > /dev/null || exit 1
   rm -f "$OUT/shellobj/"*.obj
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
-    "$VC/bin/Hostx64/x64/cl.exe" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/Fo$(w "$OUT/shellobj")\\" "${SHELL_SRC[@]}" \
+    "$VC/bin/Hostx64/x64/cl.exe" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/I$(w "$OUT/shelltext")" "/Fo$(w "$OUT/shellobj")\\" "${SHELL_SRC[@]}" \
     | grep -v -E '^[A-Za-z0-9_]+\.cpp$' || true
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   "$VC/bin/Hostx64/x64/link.exe" /nologo "/OUT:$(w "$OUT/mg_shell_tests.exe")" "$(w "$OUT/shellobj")\\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib

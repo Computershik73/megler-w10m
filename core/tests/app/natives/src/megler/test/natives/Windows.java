@@ -20,6 +20,10 @@ final class Windows {
     static native void stop();
     /** The lock view's surface drawn in software, in quarters of four colours. What the buffer was. */
     static native String lockPaint(Surface surface);
+    /** Its window's dataspace set to BT.709 and read back (ANativeWindow_setBuffersDataSpace, found by dlsym). What each gave. */
+    static native String dataSpace(Surface surface);
+    /** The size of native code's window of a surface (ANativeWindow_fromSurface), or "no window". */
+    static native String windowSize(Surface surface);
     /** A TextureView's surface drawn in software, in quarters of the same colours. What the buffer was. */
     static native String textureLock(Surface surface);
     /** The same drawn once with EGL on the calling thread. What the surface was. */

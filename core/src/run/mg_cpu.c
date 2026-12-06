@@ -482,6 +482,14 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         u64 at = mg_time_monotonic_ns();
         if (mg_thread_suspend(h, &regs)) {
             mg_thread_resume(h);
+            /*
+             * Its count read again: a thread waiting for a core when it was asked to stop ran only to stop (Windows makes it
+             * run the stop's call in the kernel), and goes back to waiting for one. Its count as it was before the stop
+             * had that run say "it ran" at the next round, which stopped it again, and so at every round while it waited:
+             * each time it got a core it could give it up to the stop again (the stops 20 to 30 ms each on average, a round
+             * every 25 ms; Facebook on the HP Elite x3, 878).
+             */
+            r->cycles_at = mg_thread_cycles(h);
             g_round_stopped_ns += mg_time_monotonic_ns() - at;
             g_round_stops++;
             pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
@@ -818,6 +826,16 @@ static MG_HOSTCB void sampler(void *arg)
     u64 next;
     (void)arg;
     C.self = mg_thread_current();
+    /*
+     * Above every thread it stops: a thread outside Java is stopped while its pc is read, and stays stopped until this
+     * thread runs again to let it go. At normal priority, with the app's busy threads above normal on every core, that was
+     * a wait for a core of its own: on the HP Elite x3 (Facebook flinging its feed, 0.1.0.877) the stops added up to 50 to
+     * 87% of the time, 12 to 37 ms a stop -- the render thread in its present and the main thread in the app's native
+     * methods among the threads stopped. (A stop of a thread inside a system call lasts until the call returns; the thread
+     * loses nothing meanwhile, and is let go as soon as it has stopped.) Its own work is a few microseconds a thread every
+     * 25 ms.
+     */
+    mg_thread_set_priority(NULL, 3);
     mg_thread_set_leave_hook(on_leave);
     /* (The threads there now: their time so far is before the profile.) */
     C.seeding = true;

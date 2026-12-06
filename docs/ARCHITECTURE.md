@@ -813,7 +813,8 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   views and is not patched: its islands are the first copy's, its traps the first
   copy's, moved.
 - **Filled as touched.** A text whose library can be read again (an APK's stored
-  entry, a file of the Android root's) is not filled at all at first: its views'
+  entry, a file of its own -- the Android root's, or the app's loaded by its path or
+  found in a folder of such) is not filled at all at first: its views'
   pages are no-access, and the first access to one -- an instruction's fetch, a read of
   its data, by guest code, the core or Windows' own code in the process -- faults; the
   fault handler reads the page from the file through a writable view of the section,
@@ -824,6 +825,20 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   (`mg_mem_set_before_system_read`). Not on x86_64 Windows, whose exceptions are laid
   over System V's red zone, and not for a library of Go's, whose goroutines' stacks are
   a few kilobytes: their texts are filled whole when made.
+- **A library that is a file of its own** is read where it is, a piece at a time,
+  through a handle the loader keeps for its fills (`lib_source.fh`,
+  `open_lib_file`): it was read whole into a buffer, and an app's own file (not the
+  Android root's) kept a private copy of its image. Facebook's SoLoader loads
+  `libcoldstart.so` (35 MB) and `libscrollmerged.so` (19 MB) from `lib-compressed`
+  in its data folder by their paths: a 35 MB buffer of addresses for a moment at
+  every start, and 54 MB of private memory of every page of their code (0.1.0.877,
+  "native libraries 55 MB"). As Linux's linker maps the file, a write over a
+  library loaded changes what is filled of it later; a file deleted stays readable
+  through the handle (`mg_path_unlink` moves a file in use aside). Its text is the
+  copy's own (no CRC-32 known: not shared with another scope's copy), and its
+  section is charged whole as any text's (see Commit below): what it saves is the
+  memory of the pages never touched and the buffer. `test_shared_text` loads
+  `libt_text.so` by its path, deletes the file and runs it.
 - **Pages of no segment's.** A library linked for 16 KB pages (the NDK's
   `libc++_shared.so` since r27, `-z max-page-size=16384`) has its code 16 KB past its
   read-only data: three pages between them in the span belong to no segment. A copy

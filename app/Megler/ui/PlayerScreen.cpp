@@ -48,10 +48,12 @@
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
 #include "ui/ReportScreen.h"
 
+#include <winrt/Windows.Devices.Input.h>
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Globalization.h>
 #include <winrt/Windows.UI.Text.Core.h>
@@ -143,9 +145,9 @@ winrt::fire_and_forget saveTheLog(std::weak_ptr<AppShell> weakShell, std::string
     auto shell = weakShell.lock();
     if (!shell) co_return;
     if (!error.empty())
-        shell->alert("Couldn't Save the Log", error);
+        shell->alert(i18n::t("player.logNotSaved"), error);
     else
-        shell->alert("Log Saved", format("%u files in %s.", saved, where.c_str()));
+        shell->alert(i18n::t("player.logSaved.title"), i18n::plural("player.logSaved", saved, {{"where", where}}));
 }
 
 class PlayerScreen final : public Page {
@@ -170,6 +172,12 @@ public:
         if (keyToken_) {
             try {
                 Window::Current().CoreWindow().KeyDown(keyToken_);
+            } catch (...) {
+            }
+        }
+        if (keyUpToken_) {
+            try {
+                Window::Current().CoreWindow().KeyUp(keyUpToken_);
             } catch (...) {
             }
         }
@@ -274,8 +282,8 @@ public:
         busyText_.HorizontalAlignment(HorizontalAlignment::Center);
         busyText_.TextAlignment(TextAlignment::Center);
         add(busy, busyText_);
-        closeWhileBusy_ = button(text("Close Megler", font::subheadline, weightSemibold(), p.label),
-                                 [] { Application::Current().Exit(); }, ButtonKind::pill, "Close Megler");
+        closeWhileBusy_ = button(text(i18n::t("player.closeMegler"), font::subheadline, weightSemibold(), p.label),
+                                 [] { Application::Current().Exit(); }, ButtonKind::pill, i18n::t("player.closeMegler"));
         closeWhileBusy_.Background(brush(p.card));
         closeWhileBusy_.Padding(ThicknessHelper::FromLengths(20, 9, 20, 9));
         closeWhileBusy_.HorizontalAlignment(HorizontalAlignment::Center);
@@ -320,8 +328,19 @@ public:
                         e.Handled(true);
                         return;
                     }
-                    if (e.VirtualKey() != winrt::Windows::System::VirtualKey::Escape) return;
+                    if (e.VirtualKey() != winrt::Windows::System::VirtualKey::Escape) {
+                        if (keyToApp(e.VirtualKey(), true)) e.Handled(true);
+                        return;
+                    }
                     if (session::snapshot().state == session::State::running) showMenu(!menuShown_);
+                });
+            } catch (const hresult_error&) {
+            }
+        }
+        if (!keyUpToken_) {
+            try {
+                keyUpToken_ = Window::Current().CoreWindow().KeyUp([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
+                    if (keyToApp(e.VirtualKey(), false)) e.Handled(true);
                 });
             } catch (const hresult_error&) {
             }
@@ -342,7 +361,7 @@ public:
         if (snap.state == session::State::idle && !started_) {
             turnWindow();
             waitForShape();
-            busyText_.Text(hs("Starting " + title_ + "…"));
+            busyText_.Text(hs(i18n::t("player.starting", {{"app", title_}})));
         }
         const auto window = session::window();
         const uint32_t frames = window ? window->presented() : 0, pictures = window ? window->pictures() : 0;
@@ -377,8 +396,8 @@ public:
         if (ended && !endShown_) showEnd(snap);
         if (menuShown_ && window) {
             const auto audio = session::audio();
-            menuStatus_.Text(hs(window->description() + format(" · %d frames a second", framesPerSecond_) +
-                                (audio ? " · sound: " + audio->status() : std::string())));
+            menuStatus_.Text(hs(window->description() + " · " + i18n::plural("player.fps", framesPerSecond_) +
+                                (audio ? " · " + i18n::t("player.sound", {{"status", audio->status()}}) : std::string())));
         }
     }
 
@@ -605,7 +624,7 @@ private:
         started_ = true;
         const auto entry = Library::instance().find(id_);
         if (!entry) {
-            failBeforeStart("This app is no longer in the library.");
+            failBeforeStart(i18n::t("app.gone"));
             return;
         }
         if (const std::string blocked = session::unavailable(); !blocked.empty()) {
@@ -679,7 +698,7 @@ private:
         surfaceDpi_ = density;
         rotation_ = rotation;
         if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation)) {
-            failBeforeStart("An app has already run since Megler was opened. Close Megler and open it again to play.");
+            failBeforeStart(i18n::t("player.alreadyRan"));
             return;
         }
         playAt_ = std::chrono::steady_clock::now();
@@ -741,7 +760,7 @@ private:
                                    how, first.ms, first.width, first.height, first.came ? WindowHost::wayName(first.way) : "?", shown.c_str(), panel.c_str()));
         }
         if (stopping) {
-            busyText_.Text(hs("Stopping " + title_ + "…"));
+            busyText_.Text(hs(i18n::t("player.stopping", {{"app", title_}})));
             // An app that does not answer the stop: the process can still be ended.
             setVisible(closeWhileBusy_, std::chrono::steady_clock::now() - stopAsked_ > std::chrono::seconds(4));
         }
@@ -803,18 +822,18 @@ private:
         menuStatus_.HorizontalAlignment(HorizontalAlignment::Center);
         menuStatus_.Margin(ThicknessHelper::FromLengths(0, 4, 0, 16));
         add(column, menuStatus_);
-        auto resume = primaryButton("Resume", glyphs::play, [this] { showMenu(false); });
+        auto resume = primaryButton(i18n::t("player.resume"), glyphs::play, [this] { showMenu(false); });
         add(column, resume);
         // An app's own package: its own settings, and its folders (SettingsScreen.cpp).
         if (appPackage::isSingleApp()) {
-            auto settings = primaryButton("Settings", glyphs::settings, [this] { showSettings(true); }, p.fill);
+            auto settings = primaryButton(i18n::t("tab.settings"), glyphs::settings, [this] { showSettings(true); }, p.fill);
             settings.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
             add(column, settings);
         }
-        auto quitButton = primaryButton("Quit", glyphs::close, [this] { quit(); }, p.fill);
+        auto quitButton = primaryButton(i18n::t("player.quit"), glyphs::close, [this] { quit(); }, p.fill);
         quitButton.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
         add(column, quitButton);
-        auto hint = text("Three quick taps in the top left corner open this menu. Back goes to the app.", font::caption,
+        auto hint = text(i18n::t("player.menuHint"), font::caption,
                          weightNormal(), p.tertiaryLabel);
         hint.TextAlignment(TextAlignment::Center);
         hint.Margin(ThicknessHelper::FromLengths(0, 14, 0, 0));
@@ -850,10 +869,11 @@ private:
         c1.Width(GridLengthHelper::Auto());
         bar.ColumnDefinitions().Append(c0);
         bar.ColumnDefinitions().Append(c1);
-        auto heading = text("Settings", font::headline, weightSemibold(), p.label);
+        auto heading = text(i18n::t("tab.settings"), font::headline, weightSemibold(), p.label);
         heading.VerticalAlignment(VerticalAlignment::Center);
         bar.Children().Append(heading);
-        auto done = button(text("Done", font::body, weightSemibold(), p.accentText), [this] { showSettings(false); }, ButtonKind::plain, "Done");
+        auto done = button(text(i18n::t("player.done"), font::body, weightSemibold(), p.accentText), [this] { showSettings(false); }, ButtonKind::plain,
+                           i18n::t("player.done"));
         Grid::SetColumn(done, 1);
         bar.Children().Append(done);
         bar.Padding(ThicknessHelper::FromLengths(16, 10, 12, 10));
@@ -923,11 +943,11 @@ private:
         endNote_.TextAlignment(TextAlignment::Center);
         endNote_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 16));
         add(column, endNote_);
-        endPrimary_ = primaryButton("Close Megler", glyphs::close, [] { Application::Current().Exit(); });
+        endPrimary_ = primaryButton(i18n::t("player.closeMegler"), glyphs::close, [] { Application::Current().Exit(); });
         add(column, endPrimary_);
         // The log says more than a dialog can; the library and the other
         // tabs stay usable, only Play is gone until Megler is opened again.
-        auto log = primaryButton("Show the Log", glyphs::log, [this] {
+        auto log = primaryButton(i18n::t("player.showLog"), glyphs::log, [this] {
             AppShell& shell = shell_;
             shell.pop();
             shell.selectTab(2);
@@ -936,7 +956,7 @@ private:
         endSecondary_ = log;
         add(column, log);
         // The log to the phone's Documents, to be sent on from there (saveTheLog).
-        auto save = primaryButton("Save the Log to Documents", glyphs::download, [this] {
+        auto save = primaryButton(i18n::t("player.saveLog"), glyphs::download, [this] {
             saveTheLog(shell_.weak_from_this(), title_);
         }, p.fill);
         save.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
@@ -963,16 +983,17 @@ private:
         releaseAllTouches();
         const bool neverStarted = snap.state == session::State::failed;
         std::string heading;
+        const i18n::Values app = {{"app", title_}};
         if (neverStarted)
-            heading = title_ + " couldn't start";
+            heading = i18n::t("player.end.couldNotStart", app);
         else if (snap.restart && snap.restartFailed.empty())
-            heading = title_ + " starts again";
+            heading = i18n::t("player.end.restarts", app);
         else if (snap.stopRequested)
-            heading = "You quit " + title_;
+            heading = i18n::t("player.end.quit", app);
         else if (!snap.reason.empty())
-            heading = title_ + " has stopped";
+            heading = i18n::t("player.end.stopped", app);
         else
-            heading = title_ + " has ended";
+            heading = i18n::t("player.end.ended", app);
         endTitle_.Text(hs(heading));
         // (A fault's end, or a start that failed: not a stop the user asked for, nor a restart.)
         setVisible(endReport_, report::available() && !snap.stopRequested && !snap.restart && (neverStarted || !snap.reason.empty()));
@@ -982,18 +1003,18 @@ private:
         endReason_.Text(hs(showReason ? snap.reason : std::string()));
         if (neverStarted) {
             // Nothing ran: the session is as it was, and Back leads back.
-            endNote_.Text(L"Nothing was started. The log has the details.");
+            endNote_.Text(hs(i18n::t("player.end.nothingStarted")));
             setVisible(endPrimary_, false);
         } else {
             std::string note;
             if (snap.restart && snap.restartFailed.empty()) {
                 // (Its process ended to be started again, as Android starts an app's process anew: ProcessPhoenix's way.)
-                note = "It ended its process to be started again, as apps do on Android, and comes back in a moment.";
+                note = i18n::t("player.end.restart");
             } else if (snap.restart) {
-                note = "It ended its process to be started again, and could not be: " + snap.restartFailed + ". Close Megler and open it again to play.";
+                note = i18n::t("player.end.restartFailed", {{"why", snap.restartFailed}});
             } else {
-                if (snap.reason.empty() && !snap.stopRequested) note = format("It exited with status %d. ", snap.exitStatus);
-                note += "One app runs each time Megler is opened: close Megler and open it again to play.";
+                if (snap.reason.empty() && !snap.stopRequested) note = i18n::t("player.end.status", {{"status", std::to_string(snap.exitStatus)}}) + " ";
+                note += i18n::t("player.end.oneApp");
             }
             endNote_.Text(hs(note));
             setVisible(endPrimary_, true);
@@ -1677,6 +1698,8 @@ private:
             }
             const uint32_t pointer = point.PointerId();
             if (touches_.count(pointer)) return;
+            // (A mouse's button down: it hovers no more, as Android's mouse sends ACTION_HOVER_EXIT before its press.)
+            if (isMouse(point)) mouseLeft();
             // The lowest pointer id no finger is using: the first finger is 0,
             // as Android numbers them.
             int id = 0;
@@ -1694,8 +1717,32 @@ private:
         touchLayer_.PointerMoved([this](auto&&, PointerRoutedEventArgs const& e) {
             auto point = e.GetCurrentPoint(touchLayer_);
             auto it = touches_.find(point.PointerId());
-            if (it == touches_.end()) return;
+            if (it == touches_.end()) {
+                // A mouse with no button down: it hovers over the app (ACTION_HOVER_MOVE), as on Android.
+                if (running_ && !menuShown_ && isMouse(point)) {
+                    float x = 0, y = 0;
+                    if (surfacePoint(point.Position(), x, y)) {
+                        session::mouse(MEGLER_MOUSE_HOVER, x, y, 0);
+                        hovering_ = true;
+                    }
+                }
+                return;
+            }
             send(1, it->second, point.Position());
+            e.Handled(true);
+        });
+        touchLayer_.PointerExited([this](auto&&, PointerRoutedEventArgs const& e) {
+            if (isMouse(e.GetCurrentPoint(touchLayer_))) mouseLeft();
+        });
+        // A mouse's wheel, notches of 120 (WHEEL_DELTA), positive away from the user or to the right: ACTION_SCROLL where the
+        // pointer is, as Android has it. It was dropped, and a list or a page could only be dragged.
+        touchLayer_.PointerWheelChanged([this](auto&&, PointerRoutedEventArgs const& e) {
+            if (!running_ || menuShown_) return;
+            auto point = e.GetCurrentPoint(touchLayer_);
+            float x = 0, y = 0;
+            const int delta = point.Properties().MouseWheelDelta();
+            if (!delta || !surfacePoint(point.Position(), x, y)) return;
+            session::mouse(point.Properties().IsHorizontalMouseWheel() ? MEGLER_MOUSE_HWHEEL : MEGLER_MOUSE_WHEEL, x, y, float(delta) / 120.0f);
             e.Handled(true);
         });
         auto end = [this](PointerRoutedEventArgs const& e, int phase) {
@@ -1714,17 +1761,130 @@ private:
     }
 
     /// A position on the touch layer, in DIPs, to the app's surface pixels,
-    /// through the letterbox the swap chain is shown with.
-    void send(int phase, int id, Point position) {
+    /// through the letterbox the swap chain is shown with. False with no surface.
+    bool surfacePoint(Point position, float& x, float& y) {
         const auto window = session::window();
-        if (!window) return;
+        if (!window) return false;
         const float surfaceWidth = float(window->surfaceWidth()), surfaceHeight = float(window->surfaceHeight());
         const auto shown = WindowHost::letterbox(float(touchLayer_.ActualWidth()), float(touchLayer_.ActualHeight()), surfaceWidth,
                                                  surfaceHeight);
-        if (shown.width <= 0 || shown.height <= 0) return;
-        const float x = std::min(std::max((position.X - shown.x) / shown.width, 0.0f), 1.0f) * (surfaceWidth - 1);
-        const float y = std::min(std::max((position.Y - shown.y) / shown.height, 0.0f), 1.0f) * (surfaceHeight - 1);
-        session::touch(phase, id, x, y);
+        if (shown.width <= 0 || shown.height <= 0) return false;
+        x = std::min(std::max((position.X - shown.x) / shown.width, 0.0f), 1.0f) * (surfaceWidth - 1);
+        y = std::min(std::max((position.Y - shown.y) / shown.height, 0.0f), 1.0f) * (surfaceHeight - 1);
+        return true;
+    }
+
+    void send(int phase, int id, Point position) {
+        float x = 0, y = 0;
+        if (surfacePoint(position, x, y)) session::touch(phase, id, x, y);
+    }
+
+    // MARK: Mouse and keyboard
+
+    static bool isMouse(winrt::Windows::UI::Input::PointerPoint const& point) {
+        try {
+            return point.PointerDevice().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+        } catch (const hresult_error&) {
+            return false;
+        }
+    }
+
+    /// The mouse hovers over the app no more (ACTION_HOVER_EXIT): it left the window, or a button went down.
+    void mouseLeft() {
+        if (!hovering_) return;
+        hovering_ = false;
+        session::mouse(MEGLER_MOUSE_LEAVE, 0, 0, 0);
+    }
+
+    /*
+     * A keyboard's key to the app, as Android has a hardware keyboard's: its key code and the meta state of the moment
+     * (Shift, Ctrl, Alt, Caps Lock, Num Lock), down and up. While a text field has the text service, the keys that type are
+     * the text service's (they come as text), and only the others go as keys: the arrows, Home, End, the page keys, Delete,
+     * Insert, Tab, the function keys, and any key with Ctrl. Enter and Backspace there are the text service's own (above);
+     * Escape is the player's menu. False: not the app's (the window has it).
+     */
+    bool keyToApp(winrt::Windows::System::VirtualKey key, bool down) {
+        if (!running_ || menuShown_) return false;
+        const int vk = int(key), code = androidKeycode(vk);
+        if (!code) return false;
+        const int meta = metaState();
+        if (keyboardWanted_ && editFocused_) {
+            const bool typing = (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || (vk >= 96 && vk <= 111) || (vk >= 186 && vk <= 192) ||
+                                (vk >= 219 && vk <= 222) || vk == 32 || vk == 8 || vk == 13;
+            if (typing && !(meta & 0x1000)) return false;
+        }
+        session::keyboardKey(code, down, meta);
+        return true;
+    }
+
+    /// Windows' virtual key to Android's key code (KeyEvent.KEYCODE_*); 0 for one the app is not given.
+    static int androidKeycode(int vk) {
+        if (vk >= 'A' && vk <= 'Z') return 29 + (vk - 'A');
+        if (vk >= '0' && vk <= '9') return 7 + (vk - '0');
+        if (vk >= 96 && vk <= 105) return 144 + (vk - 96);    // the number pad's digits
+        if (vk >= 112 && vk <= 123) return 131 + (vk - 112);  // F1 to F12
+        switch (vk) {
+        case 8: return 67;      // Backspace: KEYCODE_DEL
+        case 9: return 61;      // Tab
+        case 13: return 66;     // Enter
+        case 16: case 160: return 59;  // Shift (left)
+        case 161: return 60;
+        case 17: case 162: return 113; // Ctrl (left)
+        case 163: return 114;
+        case 18: case 164: return 57;  // Alt (left)
+        case 165: return 58;
+        case 20: return 115;    // Caps Lock
+        case 32: return 62;     // Space
+        case 33: return 92;     // Page Up
+        case 34: return 93;     // Page Down
+        case 35: return 123;    // End: KEYCODE_MOVE_END
+        case 36: return 122;    // Home: KEYCODE_MOVE_HOME
+        case 37: return 21;     // the arrows: DPAD_LEFT, UP, RIGHT, DOWN
+        case 38: return 19;
+        case 39: return 22;
+        case 40: return 20;
+        case 45: return 124;    // Insert
+        case 46: return 112;    // Delete: KEYCODE_FORWARD_DEL
+        case 93: return 82;     // the context menu key: KEYCODE_MENU
+        case 106: return 155;   // the number pad's *, +, -, . and /
+        case 107: return 157;
+        case 109: return 156;
+        case 110: return 158;
+        case 111: return 154;
+        case 144: return 143;   // Num Lock
+        case 145: return 116;   // Scroll Lock
+        case 186: return 74;    // ;
+        case 187: return 70;    // =
+        case 188: return 55;    // ,
+        case 189: return 69;    // -
+        case 190: return 56;    // .
+        case 191: return 76;    // /
+        case 192: return 68;    // `
+        case 219: return 71;    // [
+        case 220: return 73;    // backslash
+        case 221: return 72;    // ]
+        case 222: return 75;    // '
+        default: return 0;
+        }
+    }
+
+    /// Android's meta state (KeyEvent.META_*) of the keys held and locked now.
+    static int metaState() {
+        using winrt::Windows::System::VirtualKey;
+        using winrt::Windows::UI::Core::CoreVirtualKeyStates;
+        int meta = 0;
+        try {
+            const auto core = Window::Current().CoreWindow();
+            auto held = [&](VirtualKey k) { return (core.GetKeyState(k) & CoreVirtualKeyStates::Down) == CoreVirtualKeyStates::Down; };
+            auto locked = [&](VirtualKey k) { return (core.GetKeyState(k) & CoreVirtualKeyStates::Locked) == CoreVirtualKeyStates::Locked; };
+            if (held(VirtualKey::Shift)) meta |= 0x41;     // META_SHIFT_ON | META_SHIFT_LEFT_ON
+            if (held(VirtualKey::Menu)) meta |= 0x12;      // META_ALT_ON | META_ALT_LEFT_ON
+            if (held(VirtualKey::Control)) meta |= 0x3000; // META_CTRL_ON | META_CTRL_LEFT_ON
+            if (locked(VirtualKey::CapitalLock)) meta |= 0x100000;
+            if (locked(VirtualKey::NumberKeyLock)) meta |= 0x200000;
+        } catch (const hresult_error&) {
+        }
+        return meta;
     }
 
     void releaseAllTouches() {
@@ -1751,7 +1911,7 @@ private:
     }
 
     std::string id_;
-    std::string title_ = "App";
+    std::string title_ = i18n::t("app.title");
     UIElement view_{nullptr};
     Grid host_{nullptr};
     SwapChainPanel panel_{nullptr};
@@ -1773,6 +1933,8 @@ private:
     Button endSecondary_{nullptr};
     Button endReport_{nullptr};
     winrt::event_token keyToken_{};
+    winrt::event_token keyUpToken_{};
+    bool hovering_ = false;       // the mouse hovers over the app (MEGLER_MOUSE_HOVER said, no LEAVE since)
 
     bool started_ = false;
     bool running_ = false;

@@ -101,6 +101,64 @@ table per app: the shares, the startup, the methods interpreted most with why, t
 numbers. A log from before the profile gets what its older lines say (the collector's pauses, the JIT's count, `hot:`, the
 frame meter).
 
+Beside it, the main thread's own profile (`mg_java.c`, `hot_main`: its method every 5 ms) says every 10 s the methods it
+was found in most (`hot: the main thread, N samples in 10 s: ...`, a native method with its caller), and what its waits
+were on: `hot: the main thread's waits, N samples in 10 s: 63% waiting on a android/os/MessageQueue in wait() from
+android/os/MessageQueue.next (its looper's wait for a message) (of the waits seen to end, 1 by a notify, the last of thread
+4233 "SharedPreferencesWriter", 14 by their time), 2% waiting to enter the monitor of a X/Y from X/Z.m (held by thread 89
+"Foo" as the last wait began)`. The class of the object and the method that waits are written by the waiting thread as it
+begins (`mg_dvm_thread.waiting_cls`, `waiting_caller`, `waiting_holder`: the first frame that is not Object.wait, Thread's
+parking, Unsafe or java.util.concurrent, so that a future's get is its caller's), whose notify ended a wait() as it wakes
+(`woken_by`); a wait that begins and ends between two samples is not seen to end. The data app's run checks the looper's
+and its 8 s `stuckMain`. Facebook's main thread was 21% in `Object.wait` while
+its feed was flung (0.1.0.877) and the line before said no more.
+
+With them, the threads Java started in those 10 s (`mg_dvm_art.c`, `mg_dvm_thread_starts_say`): `threads: 4 started by Java
+in 10 s, from start() to run() 76.0 ms on average (2 over 10 ms, 1 over 100); the slowest, "Foo", 290.1 ms: 0.4 to its
+first instruction, 1.2 its runtime's record, 288.0 its guest's (its id 287.5, the threads' lock held by place_observer),
+0.5 to run(); from its first instruction on it waited 287.9 ms in the layer's waits (0.0 for a collection to end) and was
+stopped 1 times by other threads, 25.0 ms; 4 HandlerThreads from run() to their looper's notify (what getLooper() waits
+for) ...`. The steps: to
+its first instruction is the host's thread made and given a core; its runtime's record its frame stack and the runtime's
+lock; its guest's its TLS, its id under the guest threads' lock (and who held that lock, by where it took it) and its
+priority. What held it up comes from the host (`mg_thread_held_up`): its time in the layer's waits, and the stops other
+threads made of it (the collector, the processor's profile, the cores' observer); of the waits, those for a collection
+alongside the app to end, which a thread that allocates waits for once the app has made two budgets since the last
+(`mg_dvm_gc_alongside_wait`). The rest of a step is the thread's own
+running and its waits for a core. Facebook's main thread waited 300 ms in `HandlerThread.getLooper` for each of four
+threads (0.1.0.878); on Android a thread runs a millisecond after `start()`. The cores' observer and `trace-profile` used
+to hold the guest threads' lock over their stops of a thread -- each lasting until the thread got a core -- and a thread
+starting waited for it; they now hold the thread itself (`mg_thread_hold`) and let the lock go.
+
+And its native methods' time, told apart (`hot_native`): `hot: the main thread in native methods, 612 of 915 samples
+(Object.wait's left out): their own code 55% (libraries' 50, the layer's natives 5), JNI's functions 25% (new objects 12%
+20000 calls 3.1 us each, calls 6% ..., method and field IDs 3% ...; making objects 9%, waiting 1%), malloc and free 8% (0.21
+us a call), waiting in the layer's waits 12%; made in 10 s: 250000 JNI calls, 400000 mallocs, 390000 frees`. A thread says
+itself which kind of JNI function its native code is in (`mg_dvm_thread.jni_kind`, set and put back by each function of the
+table: `mg_jni.c`, `jni_in`; a native method called back from inside one starts with none) and whether it is in the app's
+malloc, calloc, realloc or free (`in_malloc`, `bionic/mg_libc_mem.c`), and counts the calls of each as it makes them; a
+sample in neither that finds the thread in one of the layer's waits (`mg_thread_waiting`: a lock, a futex) is a wait, the
+rest is the method's own code -- an app's library's, or one of the layer's natives. A kind's time a call is its samples'
+share of the 10 s over its calls. What it costs: a store or two and the thread's own slot read per JNI call and per malloc,
+no clock. Facebook's main thread spent 4.6 s of 7.5 in native methods at the end of a scroll (0.1.0.878, 15000 calls a
+frame, `TreeJNI.reinterpret` the most) and nothing said whether that was the app's C++, JNI's or malloc's.
+
+The dvm tests time each JNI function as native code calls it (`mg_dvm_tests_jni.c`, `bench_jni`, through the guest library's
+`Guest.bench`), ns a call less the loop's own; on this PC (desktop x64): GetObjectClass+DeleteLocalRef 28, FindClass 65,
+GetMethodID 79, GetFieldID 53, CallIntMethod 40, NewObject+DeleteLocalRef 172, AllocObject 112, Get+SetIntField 16,
+NewIntArray+DeleteLocalRef 299, NewGlobalRef+DeleteGlobalRef 107, NewStringUTF 165, ExceptionCheck 12, malloc(48)+free 32;
+a static native method called from bytecode 52, a static method of bytecode 11.
+
+What of it waited for the runtime's lock (`mg_dvm_lock`, which a thread loading a class holds the whole time it loads it)
+no longer does once it was asked for before: a method or field ID found again among the class's own by name and signature
+(`mg_jni.c`, `known_method`, `known_field`; the runtime's lookup interned both names under that lock), a class found again
+by FindClass (`known_class`), an array of a primitive type (`g_prim_arrays`) or of a class (`mg_dvm_class.array_of`, as
+Array.newInstance keeps it) made again -- each found by name under the lock every time before. TikTok Lite's main thread
+waited there 5 to 8% of its time from Array.newInstance (0.1.0.677); Facebook's `TreeJNI.reinterpret` makes an int[] a
+call. The dvm tests hold the lock on another thread for 600 ms while the test thread makes 100 rounds of the five
+(`test_lookups_beside_runtime_lock`: 0.05 ms). On this PC GetMethodID went from 79 ns to about 45, NewIntArray from 299 to
+about 200 (the run was noisier: the other kinds came out 1.3 to 1.6 times their first numbers).
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
@@ -200,6 +258,13 @@ JIT begin or end, and the host's count of the waits a thread is in (an increment
 lock tried before it is waited for). None of it was measured against the code before it with the benchmark (its own spread
 is 5 to 10%, docs/JIT.md). A phone's figures come with its logs: the window lines say the sampler's share of a core and
 the stops each time.
+
+On a busy phone the stops were not short: the HP Elite x3 flinging Facebook's feed (0.1.0.877) had them add up to 50 to
+87% of the time, 12 to 37 ms a stop, the render thread and the main thread (in the app's native methods) among the threads
+stopped. A stopped thread stays stopped until the sampler runs again to let it go, and the sampler ran at normal priority
+under the app's threads above normal on all four cores. It runs time-critical since (`mg_thread_set_priority` 3), as does
+the fast cores' observer, which stops the busiest threads a moment every two seconds; the next phone log's stops say what
+is left (a stop of a thread in a system call still lasts until the call returns, which the thread does not feel).
 
 ## What would pay most
 

@@ -707,7 +707,13 @@ public class Resources {
 
     // ---- values
     private TypedValue value(int id) { TypedValue v = new TypedValue(); getValue(id, v, true); return v; }
-    public CharSequence getText(int id) {
+    /*
+     * Each public entry point of a text, a plural and an array goes to these private ones, as Android's to its ResourcesImpl, and
+     * never through another public method an app may override: WeChat 8.0.42's Resources (hy3.e) overrides getTextArray to
+     * call getStringArray, which called getTextArray back, and its main thread ended on a StackOverflowError (issue #79).
+     */
+    public CharSequence getText(int id) { return textOf(id); }
+    private CharSequence textOf(int id) {
         TypedValue v = value(id);
         if (v.type == TypedValue.TYPE_STRING) return v.string;
         CharSequence s = v.coerceToString();
@@ -719,7 +725,7 @@ public class Resources {
     public String getString(int id, Object... args) { return String.format(mResourcesImpl.mConfiguration.locale, getString(id), args); }
     public CharSequence getQuantityText(int id, int quantity) {
         Bag b = meglerBag(id);
-        if (b == null) return getText(id);
+        if (b == null) return textOf(id);
         int key = quantity == 1 ? 0x01000006 : quantity == 0 ? 0x01000005 : 0x01000004;
         int i = b.indexOf(key);
         if (i < 0) i = b.indexOf(0x01000004);
@@ -729,19 +735,20 @@ public class Resources {
     }
     private CharSequence itemText(Bag b, int i) {
         if (b.types[i] == TypedValue.TYPE_STRING) return b.strings[i];
-        if (b.types[i] == TypedValue.TYPE_REFERENCE) return getText(b.data[i]);
+        if (b.types[i] == TypedValue.TYPE_REFERENCE) return textOf(b.data[i]);
         return TypedValue.coerceToString(b.types[i], b.data[i]);
     }
     public String getQuantityString(int id, int quantity) { return getQuantityText(id, quantity).toString(); }
     public String getQuantityString(int id, int quantity, Object... args) { return String.format(mResourcesImpl.mConfiguration.locale, getQuantityString(id, quantity), args); }
-    public CharSequence[] getTextArray(int id) {
+    public CharSequence[] getTextArray(int id) { return textArrayOf(id); }
+    private CharSequence[] textArrayOf(int id) {
         Bag b = meglerBag(id);
         if (b == null) throw new NotFoundException("Text array resource ID #0x" + Integer.toHexString(id));
         CharSequence[] r = new CharSequence[b.n];
         for (int i = 0; i < b.n; i++) r[i] = itemText(b, i);
         return r;
     }
-    public String[] getStringArray(int id) { CharSequence[] t = getTextArray(id); String[] r = new String[t.length]; for (int i = 0; i < t.length; i++) r[i] = t[i] == null ? null : t[i].toString(); return r; }
+    public String[] getStringArray(int id) { CharSequence[] t = textArrayOf(id); String[] r = new String[t.length]; for (int i = 0; i < t.length; i++) r[i] = t[i] == null ? null : t[i].toString(); return r; }
     public int[] getIntArray(int id) {
         Bag b = meglerBag(id);
         if (b == null) throw new NotFoundException("Int array resource ID #0x" + Integer.toHexString(id));

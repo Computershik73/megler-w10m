@@ -71,7 +71,7 @@ OPT=()
 [ -f build/webp/src/dec/webp_dec.c ] && OPT+=(-DMG_HAVE_WEBP=1 -Ibuild/webp)
 ELF_FLAGS=(--target=$TRIPLE "--sysroot=$SYSROOT" -std=gnu11 -O2 -g -fPIC -fvisibility=hidden -femulated-tls
   -fno-stack-protector -fstack-clash-protection -fno-omit-frame-pointer -ffunction-sections -fdata-sections
-  -D_GNU_SOURCE -DMG_CORE_ELF=1 -Icore/third_party/zlib "${OPT[@]}"
+  -D_GNU_SOURCE -DMG_CORE_ELF=1 -Icore/third_party/zlib -Icore/third_party/libxaac "${OPT[@]}"
   -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Werror=incompatible-function-pointer-types
   -Werror=implicit-function-declaration -Werror=int-conversion)
 # (ARM64: x18 is Windows' own, the thread's TEB, and the core's code must never touch it; Android's code does not either.)
@@ -118,7 +118,10 @@ if [ "$WHAT" = app ]; then
   ELF_OBJS=()
   for o in "$OUT/elf/"*.o; do [ "$(basename "$o")" = core_tests_mg_tests_main.c.o ] || ELF_OBJS+=("$o"); done
 fi
-"$LLVM/ld.lld.exe" -shared -soname megler-core.so -o "$CORE" "${ELF_OBJS[@]}" "$BUILTINS" \
+# (The objects are named in a response file: with libxaac's (core/src/xaac) the command line would be longer than
+# Windows takes.)
+for o in "${ELF_OBJS[@]}"; do printf '"%s"\n' "$(cygpath -m "$o")"; done > "$CORE.objects.rsp"
+"$LLVM/ld.lld.exe" -shared -soname megler-core.so -o "$CORE" "@$(cygpath -m "$CORE.objects.rsp")" "$BUILTINS" \
   --hash-style=both -z max-page-size=4096 -z separate-loadable-segments --pack-dyn-relocs=none -z now -z relro \
   --exclude-libs=ALL --gc-sections --build-id=sha1
 echo "built $CORE ($(stat -c %s "$CORE") bytes)"

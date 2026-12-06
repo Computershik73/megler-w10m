@@ -18,7 +18,8 @@
 // connection told once that Play Store has its own service bound (or the bind refused as Android refuses it). And an app's
 // service lives as on Android while it is started or bound: a stop (stopService, stopSelf) ends only its started state, and
 // it is destroyed once nothing is bound to it either; the last client's unbind tells it onUnbind and destroys it when it is
-// not started (destroyIfUnused). Everything else is the original's, unchanged.
+// not started (destroyIfUnused). And a browser's Custom Tabs connection is Megler's (megler.CustomTabs), never a browser's own
+// service hosted here. Everything else is the original's, unchanged.
 package megler;
 
 import android.app.Service;
@@ -172,6 +173,8 @@ public final class Services {
             return true;
         }
         Manifest.Component c = find(i);
+        // (a browser's Custom Tabs connection, Megler's: megler.CustomTabs)
+        if (c == null && CustomTabs.bind(from, i, conn)) return true;
         if (c == null) return HostedApps.bind(from, i, conn);
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
@@ -201,7 +204,7 @@ public final class Services {
             if (last) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
             return;
         }
-        if (Speech.unbind(conn) || MicroG.unbind(conn) || PlayLicensing.unbind(conn) || HostedApps.unbind(conn)) return;
+        if (Speech.unbind(conn) || MicroG.unbind(conn) || PlayLicensing.unbind(conn) || CustomTabs.unbind(conn) || HostedApps.unbind(conn)) return;
         final String name;
         final Intent with;
         final boolean last;

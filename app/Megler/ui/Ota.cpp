@@ -9,6 +9,7 @@
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AppShell.h"
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
@@ -21,6 +22,7 @@
 
 namespace megler::app::ui::ota {
 
+using i18n::t;
 using namespace winrt;
 using namespace winrt::Windows::Data::Json;
 using namespace winrt::Windows::Foundation;
@@ -142,7 +144,7 @@ std::string versionOf(const std::string& tag) {
 bool browserRoute() { return !platform::isXbox(); }
 
 /// Settings' line while a file fetched with the browser is waited for.
-std::string waitingLine(const std::string& version) { return "Megler " + version + ": waiting for its file in Pictures\\Megler"; }
+std::string waitingLine(const std::string& version) { return t("ota.waiting", {{"version", version}}); }
 
 /// LocalState\update-browser.txt: the Megler fetched with the browser -- its version, its package's name, size and direct
 /// link, a line each --, and when Download or Copy Link was pressed (seconds since 1970; 0 not yet). It outlives this
@@ -304,19 +306,19 @@ void ask() {
     std::lock_guard<std::mutex> lock(gMutex);
     if (!error.empty()) {
         shellLog::write("ota: " + error);
-        gSummary = error + ", at " + clock();
+        gSummary = t("ota.summary.failed", {{"why", error}, {"time", clock()}});
         gStep = Step::idle;
         return;
     }
     if (!newer && !again) {
         shellLog::write("ota: the newest Megler on GitHub for " + suffix + " is " + (found ? found->version : std::string("none")) + "; this is " + current);
-        gSummary = "Megler " + current + " is the newest for " + suffix + ", asked GitHub at " + clock();
+        gSummary = t("ota.summary.newest", {{"version", current}, {"suffix", suffix}, {"time", clock()}});
         gStep = Step::idle;
         return;
     }
     shellLog::write(format("ota: Megler %s is on GitHub for %s (%s, %s%s); this is %s", found->version.c_str(), suffix.c_str(), found->file.c_str(),
                            formattedByteCount(found->size).c_str(), found->sha256.empty() ? ", no SHA-256 said" : "", current.c_str()));
-    gSummary = "Megler " + found->version + " is on GitHub, " + formattedByteCount(found->size) + " for " + suffix;
+    gSummary = t("ota.summary.found", {{"version", found->version}, {"size", formattedByteCount(found->size)}, {"suffix", suffix}});
     gFound = found;
     gStep = Step::found;
 }
@@ -425,17 +427,22 @@ bool fetch(const std::string& url, const std::wstring& path, uint64_t size, cons
 /// The newer Megler downloaded, checked and installed (a worker thread). Windows's deployment engine closes this Megler.
 void downloadAndInstall(Found f) {
     const std::wstring folder = updateFolder(), appx = folder + L"\\" + widen(f.file), certificate = folder + L"\\Megler.cer";
+    // (What went wrong is made by `failed`, in the language for the screens and in English for the log; the download's own
+    // reasons are as fetch says them.)
     std::string error;
+    std::function<std::string()> failed;
     ULARGE_INTEGER free = {};
     files::makeDirectories(folder);
     if (GetDiskFreeSpaceExW(folder.c_str(), &free, nullptr, nullptr) && free.QuadPart < f.size + installRoom) {
-        error = format("The %s has %s free: %s are needed for the file and for Windows to install it", device(),
-                       formattedByteCount(free.QuadPart).c_str(), formattedByteCount(f.size + installRoom).c_str());
+        const std::string have = formattedByteCount(free.QuadPart), need = formattedByteCount(f.size + installRoom);
+        const std::string key = std::string("ota.noRoom.") + device();
+        failed = [key, have, need] { return t(key, {{"free", have}, {"needed", need}}); };
     } else if (!fetch(f.url, appx, f.size, f.sha256, true, error)) {
-        error = "Megler " + f.version + " was not downloaded: " + error;
+        failed = [version = f.version, error] { return t("ota.notDownloaded", {{"version", version}, {"why", error}}); };
     } else if (!f.certificateUrl.empty() && !fetch(f.certificateUrl, certificate, 0, {}, false, error)) {
-        error = "Megler.cer was not downloaded: " + error;
+        failed = [error] { return t("ota.certNotDownloaded", {{"why", error}}); };
     }
+    if (failed) error = i18n::english(failed);
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gStop) {
@@ -447,20 +454,20 @@ void downloadAndInstall(Found f) {
             shellLog::write(format("ota: Megler %s: its download stopped %s, at %s of %s", f.version.c_str(),
                                    awaited ? "for the browser's" : "by the user", formattedByteCount(gGot).c_str(),
                                    formattedByteCount(f.size).c_str()));
-            gSummary = awaited ? waitingLine(f.version) : "Megler " + f.version + ": its download was stopped";
+            gSummary = awaited ? waitingLine(f.version) : t("ota.summary.stopped", {{"version", f.version}});
             gDeclined = f.version;
             gStep = Step::idle;
             return;
         }
         if (!error.empty()) {
             shellLog::write("ota: " + error);
-            gSummary = error;
-            gFailure = Failure{"Megler " + f.version + " Was Not Downloaded", error + ". This Megler stays as it is.", true, f};
+            gSummary = failed();
+            gFailure = Failure{t("ota.notDownloaded.title", {{"version", f.version}}), t("ota.staysAsItIs", {{"why", gSummary}}), true, f};
             gStep = Step::idle;
             return;
         }
         gStep = Step::installing;
-        gSummary = "Megler " + f.version + " is being installed";
+        gSummary = t("ota.summary.installing", {{"version", f.version}});
     }
     const appPackage::InstallResult result = appPackage::installOwnUpdate(appx, certificate, f.version, "downloaded from GitHub (" + f.tag + ")");
     // Refused for access (Megler has not got packageManagement): the package goes to Pictures\Megler, where the file manager
@@ -472,12 +479,12 @@ void downloadAndInstall(Found f) {
     if (!result.ok && result.waitsForPower) appPackage::keepRefusedUpdate(appx, certificate, f.version, result.said);
     std::lock_guard<std::mutex> lock(gMutex);
     // (Installed, this Megler is closed by Windows before it gets here, as a rule.)
-    gSummary = result.ok             ? "Megler " + f.version + " installed: open Megler again"
+    gSummary = result.ok             ? t("ota.summary.installed", {{"version", f.version}})
                : result.accessDenied ? appPackage::selfUpdateFailure()
                : result.waitsForPower ? result.said
-                                     : "Megler " + f.version + " was not installed: " + result.said;
+                                     : t("ota.summary.notInstalled", {{"version", f.version}, {"why", result.said}});
     if (!result.ok)
-        gFailure = Failure{"Megler " + f.version + (result.waitsForPower ? " Waits for Power" : " Was Not Installed"), gSummary, false, f};
+        gFailure = Failure{t(result.waitsForPower ? "ota.waitsForPower.title" : "ota.notInstalled.title", {{"version", f.version}}), gSummary, false, f};
     gStep = Step::idle;
 }
 
@@ -574,9 +581,9 @@ void showBrowser(AppShell& shell, std::string did = {}) {
     if (shell.dialogShown()) return;
     const bool phone = platform::isMobile();
     AppShell::DialogSpec spec;
-    spec.title = "Megler " + f.version + " with the Browser";
+    spec.title = t("ota.browser.title", {{"version", f.version}});
     spec.message = ownUpdate::browserText(f.file, f.url, f.size, ownUpdate::folderPlace(narrow(folder), phone), phone);
-    spec.buttons = {"Close", "Copy Link", "Download"};
+    spec.buttons = {t("common.close"), t("ota.copyLink"), t("ota.download")};
     spec.live = [version = f.version, did](AppShell::DialogSpec::Live& live) {
         live.bar = false;
         bool asked = false, downloading = false;
@@ -591,10 +598,9 @@ void showBrowser(AppShell& shell, std::string did = {}) {
         }
         if (downloading) {
             const Progress now = progress();
-            live.text = "Megler's own download goes on meanwhile (" + ownUpdate::progressLine(now.got, now.total, now.bytesPerSecond) +
-                        "): Download and Copy Link stop it.";
+            live.text = t("ota.browser.ownGoesOn", {{"progress", ownUpdate::progressLine(now.got, now.total, now.bytesPerSecond)}});
         } else if (appPackage::selfUpdating()) {
-            live.text = "Windows is installing it. Megler is closed when Windows takes it: open it again after that.";
+            live.text = t("ota.browser.installing");
         } else {
             live.text = did;
             if (asked && !state.empty()) live.text += (live.text.empty() ? "" : " ") + state + ".";
@@ -616,14 +622,16 @@ void showBrowser(AppShell& shell, std::string did = {}) {
             if (gAwaited && gAwaited->f.version == f.version && !gAwaited->asked) gAwaited.reset();
             return;
         }
-        std::string did;
+        // (What the press did, in the language for the dialog and in English for the log.)
+        std::function<std::string()> did;
         if (button == 2) {
             // Download: the link opened as the browser's own, which saves what it gives as a file.
             try {
                 winrt::Windows::System::Launcher::LaunchUriAsync(Uri(widen(f.url)));
-                did = "The browser was asked for the file.";
+                did = [] { return t("ota.browser.asked"); };
             } catch (hresult_error const& e) {
-                did = format("The browser could not be asked (0x%08x %s): copy the link.", unsigned(e.code()), said(e).c_str());
+                const std::string why = format("0x%08x %s", unsigned(e.code()), said(e).c_str());
+                did = [why] { return t("ota.browser.notAsked", {{"why", why}}); };
             }
         } else {
             try {
@@ -631,14 +639,15 @@ void showBrowser(AppShell& shell, std::string did = {}) {
                 DataPackage data;
                 data.SetText(hs(f.url));
                 Clipboard::SetContent(data);
-                did = "The link is copied.";
+                did = [] { return t("ota.browser.copied"); };
             } catch (hresult_error const& e) {
-                did = format("The link could not be copied (0x%08x %s).", unsigned(e.code()), said(e).c_str());
+                const std::string why = format("0x%08x %s", unsigned(e.code()), said(e).c_str());
+                did = [why] { return t("ota.browser.notCopied", {{"why", why}}); };
             }
         }
-        shellLog::write("ota: Megler " + f.version + " with the browser: " + did);
+        shellLog::write("ota: Megler " + f.version + " with the browser: " + i18n::english(did));
         awaitFile(*self, f);
-        showBrowser(*self, did);
+        showBrowser(*self, did());
     });
 }
 
@@ -693,31 +702,31 @@ void look(AppShell& shell, const Found& f, const std::string& handedBefore) {
         [f, state, handed] {
             const std::optional<appPackage::CopiedUpdate> at = appPackage::copiedUpdate(f.version);
             if (!at) {
-                *state = f.file + " is not in Pictures\\Megler yet";
+                *state = t("ota.look.notYet", {{"file", f.file}});
                 return;
             }
             const std::string identity = format("%s, %llu bytes, changed %llu", at->name.c_str(), static_cast<unsigned long long>(at->size),
                                                 static_cast<unsigned long long>(at->changed));
             if (identity == *handed) {
                 const std::string failed = appPackage::selfUpdateFailure();
-                *state = appPackage::selfUpdating() ? std::string("Windows is installing it")
+                *state = appPackage::selfUpdating() ? t("ota.installing")
                          : !failed.empty()          ? failed
-                                                    : at->name + " is there, and Windows was asked to install it";
+                                                    : t("ota.look.asked", {{"file", at->name}});
             } else if (f.size && at->size < f.size) {
-                *state = at->name + " is there, " + formattedByteCount(at->size) + " of " + formattedByteCount(f.size) + " so far";
+                *state = t("ota.look.soFar", {{"file", at->name}, {"size", formattedByteCount(at->size)}, {"total", formattedByteCount(f.size)}});
             } else if (f.size && at->size > f.size) {
                 // (Not a download of that asset, whatever it is: not handed to Windows by this look.)
-                *state = at->name + " there is not GitHub's file (its size is another): not taken";
+                *state = t("ota.look.notGithubs", {{"file", at->name}});
             } else if (!at->whole) {
-                *state = at->name + " is there, still being written";
+                *state = t("ota.look.writing", {{"file", at->name}});
             } else if (appPackage::installCopiedUpdate()) {
-                *state = at->name + " is there: Windows is asked to install it";
+                *state = t("ota.look.asking", {{"file", at->name}});
                 *handed = identity;
                 shellLog::write("ota: " + at->name + " has come to Pictures\\Megler (" + formattedByteCount(at->size) +
                                 "): Windows is asked to install it");
             } else {
                 // (A look there, or an install, is under way: asked at the next look.)
-                *state = at->name + " is there";
+                *state = t("ota.look.there", {{"file", at->name}});
             }
         },
         [f, state, handed] {
@@ -733,7 +742,7 @@ void look(AppShell& shell, const Found& f, const std::string& handedBefore) {
             gAwaited.reset();
             shellLog::write("ota: Megler " + f.version + ": its file is not looked for in Pictures\\Megler any more, two hours on");
             if (gStep == Step::idle && !was)
-                gSummary = "Megler " + f.version + " did not come to Pictures\\Megler in two hours: Megler looks there again when it starts";
+                gSummary = t("ota.summary.didNotCome", {{"version", f.version}});
         });
 }
 
@@ -790,7 +799,7 @@ void startDownload(AppShell& shell, const Found& f) {
         gFound = f;
         gFailure.reset();
         if (gAwaited && gAwaited->f.version != f.version) gAwaited.reset(); // (an older one's file is not waited for)
-        gSummary = "Megler " + f.version + " is being downloaded";
+        gSummary = t("ota.summary.downloading", {{"version", f.version}});
         gStop = false;
         gGaveWay = false;
         gGot = 0;
@@ -810,18 +819,18 @@ void offer(AppShell& shell, const Found& f) {
     AppShell::DialogSpec spec;
     spec.title = "Megler " + f.version;
     const std::string news = whatsNew(f.notes);
-    spec.message = format("A newer Megler is on GitHub: %s (this one is %s). Its package for this %s (%s) is %s%s: Megler downloads it, checks it and "
-                          "installs it. Megler closes while Windows installs it, a few minutes%s; then open Megler again.%s",
-                          f.version.c_str(), appPackage::meglerVersion().c_str(), device(), packageSuffix().c_str(),
-                          formattedByteCount(f.size).c_str(), metered() ? ", over a connection paid for by the byte" : "",
-                          phone ? " (leave the phone on)" : "",
-                          route ? " If its download here is too slow, In Browser tells how to get the file with the browser instead." : "") +
-                   (news.empty() ? std::string() : "\n\nWhat's new:\n" + news);
+    spec.message = t(std::string("ota.offer.") + device(), {{"version", f.version},
+                                                            {"current", appPackage::meglerVersion()},
+                                                            {"suffix", packageSuffix()},
+                                                            {"size", formattedByteCount(f.size)},
+                                                            {"metered", metered() ? t("ota.offer.metered") : std::string()}}) +
+                   (route ? " " + t("ota.offer.browser") : std::string()) +
+                   (news.empty() ? std::string() : "\n\n" + t("ota.offer.news") + "\n" + news);
     // (The confirming one last; In Browser between them where there is that way.)
     if (route)
-        spec.buttons = {"Later", "In Browser", "Update"};
+        spec.buttons = {t("ota.later"), t("ota.inBrowser"), t("app.update")};
     else
-        spec.buttons = {"Later", "Update"};
+        spec.buttons = {t("ota.later"), t("app.update")};
     std::weak_ptr<AppShell> weak = shell.weak_from_this();
     shell.dialog(std::move(spec), [weak, f, route](int button, std::string) {
         auto self = weak.lock();
@@ -847,15 +856,15 @@ void say(AppShell& shell, const Failure& failure) {
     spec.title = failure.title;
     spec.message = failure.text;
     if (!failure.download) {
-        spec.buttons = {"OK"};
+        spec.buttons = {t("common.ok")};
         shell.dialog(std::move(spec), nullptr);
         return;
     }
     const bool route = browserRoute();
     if (route)
-        spec.buttons = {"Close", "In Browser", "Try Again"};
+        spec.buttons = {t("common.close"), t("ota.inBrowser"), t("common.tryAgain")};
     else
-        spec.buttons = {"Close", "Try Again"};
+        spec.buttons = {t("common.close"), t("common.tryAgain")};
     std::weak_ptr<AppShell> weak = shell.weak_from_this();
     const Found f = failure.f;
     shell.dialog(std::move(spec), [weak, f, route](int button, std::string) {
@@ -882,14 +891,14 @@ void setAtStart(bool on) {
 void checkNow() {
     std::lock_guard<std::mutex> lock(gMutex);
     gAskNow = true;
-    if (gStep == Step::idle) gSummary = "Asking GitHub…";
+    if (gStep == Step::idle) gSummary = t("ota.summary.asking");
 }
 
 std::string summary() {
     std::lock_guard<std::mutex> lock(gMutex);
     if (!gSummary.empty()) return gSummary;
-    return packageSuffix().empty() ? "GitHub has no Megler for this Windows and processor"
-                                   : "Megler " + appPackage::meglerVersion() + " takes Megler_<version>_" + packageSuffix() + ".appx";
+    return packageSuffix().empty() ? t("ota.summary.none")
+                                   : t("ota.summary.takes", {{"version", appPackage::meglerVersion()}, {"file", "Megler_<version>_" + packageSuffix() + ".appx"}});
 }
 
 Progress progress() {
@@ -930,28 +939,23 @@ void showProgress(AppShell& shell) {
     AppShell::DialogSpec spec;
     spec.title = "Megler " + at.version;
     if (installing) {
-        spec.message = format("%s is downloaded and checked, and Windows is installing it. Megler is closed when Windows takes it, %s: %sopen "
-                              "Megler again after that.",
-                              at.file.c_str(), platform::isXbox() ? "in a few minutes" : "as a rule within a minute",
-                              phone ? "leave the phone on, and " : "");
-        spec.buttons = {"Hide"};
+        spec.message = t(platform::isXbox() ? "ota.progress.installing.xbox" : phone ? "ota.progress.installing.phone" : "ota.progress.installing",
+                         {{"file", at.file}});
+        spec.buttons = {t("common.hide")};
     } else {
-        spec.message = format("%s is coming from GitHub. Megler then checks it and installs it, and is closed while Windows installs it: open "
-                              "Megler again after that. Keep Megler on the screen%s meanwhile: Windows may hold up an app that is not shown, "
-                              "and its download with it.%s",
-                              at.file.c_str(), phone ? " and the phone on" : "",
-                              route ? " If it comes too slowly, In Browser tells how to get the file with the browser instead." : "");
+        spec.message = t(phone ? "ota.progress.coming.phone" : "ota.progress.coming", {{"file", at.file}}) +
+                       (route ? " " + t("ota.progress.browser") : std::string());
         if (route)
-            spec.buttons = {"Stop", "In Browser", "Hide"};
+            spec.buttons = {t("ota.stop"), t("ota.inBrowser"), t("common.hide")};
         else
-            spec.buttons = {"Stop", "Hide"};
+            spec.buttons = {t("ota.stop"), t("common.hide")};
     }
     // The dialog is of one step: over, it closes by itself (-2), and the next step's is shown in its place.
     spec.live = [kind = at.kind, version = at.version](AppShell::DialogSpec::Live& live) {
         const Progress now = progress();
         if (now.kind != kind || now.version != version) return false;
         if (kind == Progress::Kind::installing) {
-            live.text = "Windows is installing it";
+            live.text = t("ota.installing");
             return true;
         }
         live.fraction = now.total ? double(now.got) / double(now.total) : -1;

@@ -720,6 +720,145 @@ void *mg_mem_alloc(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_CO
 void *mg_mem_alloc_watched(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE); }
 u32 mg_host_last_error(void) { return (u32)GetLastError(); }
 
+/*
+ * The smallest free stretch first (mg_mem_alloc_fit, mg_host.h). Windows hands out addresses from the bottom up, the lowest
+ * free range that holds an allocation; what it hands out a megabyte at a time -- the Java heap's arenas, the heap's
+ * segments, the threads' stacks -- packs the bottom, and once that is full it eats the free stretch above it, the largest,
+ * from below, while the stretches of 1 to 16 MB between the system's DLLs and in the DEX files' views (where their code is
+ * left out) stay free: Facebook's process (HP Elite x3, 0.1.0.878) had 256 MB free in 84 of them after two minutes of its
+ * feed and 100 MB in its largest, which its 182 arenas had helped bring down from 790.
+ *
+ * The free stretches of 1 MB and more, the largest left out, are found by walking the space (a few milliseconds on a
+ * phone) and kept, smallest first; each allocation is made at the bottom of the smallest that holds it, which is then that
+ * much shorter. One whose place was taken meanwhile is dropped. When none of those known holds it, the space is walked
+ * again, at most once a second (once in ten after a walk that found none); NULL when nothing but the largest does.
+ */
+#define FIT_LEAST ((SIZE_T)1 << 20)
+#define FIT_HOLES 256
+#define FIT_WALK_MS 1000
+#define FIT_NONE_MS 10000
+typedef struct fit_hole {
+    mg_addr at;
+    SIZE_T size;
+} fit_hole;
+static fit_hole g_fit[FIT_HOLES];
+static int g_nfit;
+static ULONGLONG g_fit_walked, g_fit_next;   /* when the space was last walked; when it may be walked again */
+static mg_addr g_fit_lo, g_fit_hi;   /* the tests' window (mg_mem_fit_window); 0, 0: the whole space */
+static SRWLOCK g_fit_lock = SRWLOCK_INIT;
+
+/* Hole `i`, shorter now, moved down to its place among the shorter ones. */
+static void fit_place(int i)
+{
+    const fit_hole h = g_fit[i];
+    while (i > 0 && g_fit[i - 1].size > h.size) {
+        g_fit[i] = g_fit[i - 1];
+        i--;
+    }
+    g_fit[i] = h;
+}
+
+static void fit_drop(int i)
+{
+    memmove(&g_fit[i], &g_fit[i + 1], sizeof(*g_fit) * (size_t)(g_nfit - i - 1));
+    g_nfit--;
+}
+
+/* The free stretches of FIT_LEAST and more, but the largest, smallest first (the FIT_HOLES smallest), with the lock held. */
+static void fit_walk(void)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end, largest_at = 0;
+    SIZE_T largest = 0;
+    int i;
+    GetNativeSystemInfo(&si);
+    at = g_fit_hi ? g_fit_lo : (mg_addr)si.lpMinimumApplicationAddress;
+    end = g_fit_hi ? g_fit_hi : (mg_addr)si.lpMaximumApplicationAddress;
+    g_nfit = 0;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        mg_addr lo = (mg_addr)info.BaseAddress, hi = lo + (mg_addr)info.RegionSize, start;
+        if (lo < at) lo = at;
+        if (hi > end) hi = end;
+        /* (An allocation starts on Windows' 64 KB granularity; a free range after a DLL's image may start on a page.) */
+        start = (lo + 0xFFFF) & ~(mg_addr)0xFFFF;
+        if (info.State == MEM_FREE && hi > start && hi - start >= FIT_LEAST) {
+            const SIZE_T size = (SIZE_T)(hi - start);
+            if (size > largest) {
+                largest = size;
+                largest_at = start;
+            }
+            if (g_nfit < FIT_HOLES) {
+                g_fit[g_nfit].at = start;
+                g_fit[g_nfit].size = size;
+                fit_place(g_nfit++);
+            } else if (size < g_fit[FIT_HOLES - 1].size) {
+                g_fit[FIT_HOLES - 1].at = start;
+                g_fit[FIT_HOLES - 1].size = size;
+                fit_place(FIT_HOLES - 1);
+            }
+        }
+        at = (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize;
+    }
+    for (i = 0; i < g_nfit; i++)
+        if (g_fit[i].at == largest_at) {
+            fit_drop(i);
+            break;
+        }
+}
+
+void *mg_mem_alloc_fit(size_t size, bool watched)
+{
+    const DWORD type = MEM_RESERVE | MEM_COMMIT | (watched ? MEM_WRITE_WATCH : 0);
+    void *p = NULL;
+    bool refused = false;
+    int pass, i;
+    if (size < FIT_LEAST || (sizeof(void *) != 4 && !g_fit_hi)) return NULL;
+    size = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    AcquireSRWLockExclusive(&g_fit_lock);
+    for (pass = 0; pass < 2 && !p && !refused; pass++) {
+        const ULONGLONG now = GetTickCount64();
+        /* (The space walked at the first, and again when none of the holes known holds it, at most once a second.) */
+        if (!g_fit_walked || (pass && now >= g_fit_next)) {
+            fit_walk();
+            g_fit_walked = now ? now : 1;
+            g_fit_next = now + (g_nfit ? FIT_WALK_MS : FIT_NONE_MS);
+        } else if (pass) {
+            break;
+        }
+        for (i = 0; i < g_nfit && !p; i++) {
+            MEMORY_BASIC_INFORMATION info;
+            if (g_fit[i].size < size) continue;
+            p = valloc((void *)g_fit[i].at, size, type, PAGE_READWRITE);
+            if (p) {
+                g_fit[i].at += size;
+                g_fit[i].size -= size;
+                if (g_fit[i].size < FIT_LEAST) fit_drop(i);
+                else fit_place(i);
+            } else if (VirtualQuery((LPCVOID)g_fit[i].at, &info, sizeof(info)) == sizeof(info) && info.State == MEM_FREE &&
+                       (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize - g_fit[i].at >= size) {
+                /* (Refused with the place free: the kind of memory, a write watch where there is none, not the place.) */
+                refused = true;
+            } else {
+                /* Its place taken meanwhile, by an allocation of anyone's. */
+                fit_drop(i--);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_fit_lock);
+    return p;
+}
+
+void mg_mem_fit_window(void *lo, void *hi)
+{
+    AcquireSRWLockExclusive(&g_fit_lock);
+    g_fit_lo = (mg_addr)lo;
+    g_fit_hi = (mg_addr)hi;
+    g_nfit = 0;
+    g_fit_walked = g_fit_next = 0;
+    ReleaseSRWLockExclusive(&g_fit_lock);
+}
+
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
     enum { CHUNK = 256 };
@@ -871,16 +1010,31 @@ struct mg_thread {
     bool listed;
     volatile LONG waits;
     void *volatile note;
+    /*
+     * What held it up (mg_thread_held_up): its time in the layer's waits (the outermost, in the performance counter's ticks;
+     * written by the thread alone), and the stops other threads made of it (mg_thread_suspend to mg_thread_resume).
+     */
+    LONGLONG wait_from;
+    volatile LONGLONG waited;
+    volatile LONG stops;
+    volatile LONGLONG stop_from, stopped;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
+static LONGLONG qpc_now(void)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
 /* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
 #define WAIT_BEGIN()                   \
     mg_thread *const waiter_ = t_current; \
-    if (waiter_) waiter_->waits++
+    if (waiter_ && waiter_->waits++ == 0) waiter_->wait_from = qpc_now()
 #define WAIT_END()                     \
-    if (waiter_) waiter_->waits--
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from
 
 /* A handle of the calling thread's own: GetCurrentThread's means "the caller" to whoever uses it. */
 static HANDLE own_handle(void)
@@ -925,8 +1079,8 @@ u32 mg_thread_live_count(void) { return (u32)g_live_threads; }
 
 /*
  * The threads mg_thread_start started that run now, for the processor's profile (mg_thread_each): each joins the list as it
- * starts and leaves it as it ends, before anyone may free it (mg_thread_join returns after that). A shared hold while the
- * profile goes through them; a thread that starts or ends meanwhile waits.
+ * starts and leaves it as it ends, before anyone may free it (mg_thread_join returns after that). The list is held only
+ * while it is copied (mg_thread_each).
  */
 static SRWLOCK g_list_lock = SRWLOCK_INIT;
 static mg_thread *g_list;
@@ -959,16 +1113,65 @@ static void list_leave(mg_thread *t)
     ReleaseSRWLockExclusive(&g_list_lock);
 }
 
+/*
+ * `fn` for each thread of the list, the list not held meanwhile: it is copied under a shared hold, and each thread copied is
+ * kept from ending (its users, as self_take: close_own_handle waits for them, and mg_thread_join for that) until `fn` has
+ * been called for every one. The profile's round stops threads one after another, and a stop lasts until the thread runs
+ * again -- 6 to 30 ms on average for Facebook's threads on the HP Elite x3 (873), a round every 25 ms: with the list held
+ * all along, a thread that started (list_join) waited for the round, and so did the main thread in HandlerThread.getLooper
+ * for it. A thread that ends meanwhile waits for the round instead, once (close_own_handle); one already gone is passed by.
+ */
 void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
 {
+    static SRWLOCK each = SRWLOCK_INIT;  /* the copy's: one caller at a time */
+    static mg_thread **copy;
+    static size_t cap;
+    size_t n = 0, i;
     mg_thread *t;
+    AcquireSRWLockExclusive(&each);
     AcquireSRWLockShared(&g_list_lock);
-    for (t = g_list; t; t = t->list_next) fn(t, user);
+    for (t = g_list; t; t = t->list_next) n++;
+    if (n > cap) {
+        /* (Grown under the hold, the list's length known.) */
+        mg_thread **more = (mg_thread **)realloc(copy, (n + 64) * sizeof(*copy));
+        if (more) {
+            copy = more;
+            cap = n + 64;
+        }
+    }
+    n = 0;
+    for (t = g_list; t && n < cap; t = t->list_next)
+        if (self_take(t)) copy[n++] = t;
     ReleaseSRWLockShared(&g_list_lock);
+    for (i = 0; i < n; i++) fn(copy[i], user);
+    for (i = 0; i < n; i++) self_give(copy[i]);
+    ReleaseSRWLockExclusive(&each);
 }
 
 const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
 bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+
+bool mg_thread_hold(mg_thread *t) { return t && self_take(t) != NULL; }
+void mg_thread_let_go(mg_thread *t)
+{
+    if (t) self_give(t);
+}
+
+static u64 qpc_ns(LONGLONG ticks)
+{
+    static LARGE_INTEGER freq;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    if (ticks <= 0) return 0;
+    return (u64)(ticks / freq.QuadPart) * 1000000000ull + (u64)(ticks % freq.QuadPart) * 1000000000ull / (u64)freq.QuadPart;
+}
+
+void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns)
+{
+    if (!t) t = t_current;
+    *waited_ns = t ? qpc_ns(t->waited) : 0;
+    *stops = t ? (u32)t->stops : 0;
+    *stopped_ns = t ? qpc_ns(t->stopped) : 0;
+}
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
 
 static DWORD WINAPI thread_main(LPVOID p)
@@ -995,8 +1198,8 @@ void mg_thread_runs_app_code(void) { SetThreadPriority(GetCurrentThread(), THREA
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
     static const int levels[] = { THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL,
-                                  THREAD_PRIORITY_HIGHEST };
-    const int p = levels[level < -2 ? 0 : level > 2 ? 4 : level + 2];
+                                  THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL };
+    const int p = levels[level < -2 ? 0 : level > 3 ? 5 : level + 2];
     HANDLE h;
     bool ok;
     if (!t || t->id == GetCurrentThreadId()) return SetThreadPriority(GetCurrentThread(), p) != 0;
@@ -1979,11 +2182,14 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     CONTEXT ctx;
     HANDLE h;
     int tries = 0;
+    LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
     /* Given back once it has stopped (or not): stopped, it cannot end, and its handle stays until mg_thread_resume. */
     h = self_take(t);
     if (!h) return false;
+    /* (Held up from here, its stop asked, to mg_thread_resume: mg_thread_held_up.) */
+    from = qpc_now();
     for (;;) {
         if (SuspendThread(h) == (DWORD)-1) {
             self_give(t);
@@ -2068,6 +2274,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
      * for a collection more (a word the collector finds can keep an object, never free one).
      */
     if (InterlockedCompareExchange(&t->interrupted, 0, 0)) out->n_was = context_regs(&t->was, out->was);
+    t->stop_from = from;
+    InterlockedIncrement(&t->stops);
     return true;
 }
 
@@ -2075,7 +2283,9 @@ void mg_thread_resume(mg_thread *t)
 {
     HANDLE h = t ? self_take(t) : NULL;
     if (h) {
+        const LONGLONG from = t->stop_from;
         ResumeThread(h);
+        if (from) t->stopped += qpc_now() - from;
         self_give(t);
     }
 #if defined(_M_ARM64)
@@ -6699,6 +6909,46 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
     return true;
 }
 
+void *mg_host_reserve_carve(u64 bytes, const char *why)
+{
+    const u64 size = (bytes + 0xFFFF) & ~(u64)0xFFFF;
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    u32 mb = 0, rest_mb = 0, left = 0;
+    int i, pick = -1;
+    u8 *at = NULL, *p = NULL;
+    if (!bytes) return NULL;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= size && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        at = (u8 *)g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        VirtualFree(at, 0, MEM_RELEASE);
+        g_reserves[pick].at = NULL;
+        g_reserves[pick].mb = 0;
+        /* The block at its top, the whole megabytes below it a reserve again; another thread may take the place between. */
+        p = (u8 *)valloc(at + ((size_t)mb << 20) - (size_t)size, (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
+        if (p && rest_mb && valloc(at, (size_t)rest_mb << 20, MEM_RESERVE, PAGE_READWRITE)) {
+            g_reserves[pick].at = at;
+            g_reserves[pick].mb = rest_mb;
+        } else {
+            rest_mb = 0;
+        }
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    if (!at) return NULL;
+    if (p)
+        mg_info("host: %u MB of addresses kept in reserve given to %s (%llu KB), at its top: %u MB of it kept in reserve still, %u MB in all",
+                (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)rest_mb, (unsigned)left);
+    else
+        mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB), its place taken before the block was made there; "
+                "%u MB still kept", (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)left);
+    return p;
+}
+
 u32 mg_host_reserve_held(u32 *count)
 {
     u32 mb = 0, n = 0;
@@ -6917,7 +7167,8 @@ void mg_host_address_map(const char *why, bool always)
     DWORD type = 0;
     bool guarded = false, combined = false;
     mg_addr at, end;
-    char line[1100];
+    /* (Each line with its "addresses:   " within the log's 1024 characters, mg_logv: at 1100 the end of each was cut off.) */
+    char line[1000];
     size_t used;
     if (!always) {
         const LONG64 now = (LONG64)GetTickCount64(), last = g_map_said_at;

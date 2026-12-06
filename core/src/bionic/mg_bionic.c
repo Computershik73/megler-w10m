@@ -132,8 +132,6 @@ static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
 static i32 g_tid_next = 1;
 /* Who holds g_thread_lock, since when and where (the hang report): taken and let go only through these two. */
 static mg_holder g_thread_hold = MG_HOLDER_INIT;
-/* The guest thread prof_sample is stopping while it holds the lock, 0 for none. */
-static volatile i32 g_prof_stopping;
 
 static void thread_lock(const char *site)
 {
@@ -150,7 +148,15 @@ static void thread_unlock(void)
 i32 mg_gthread_take_tid(mg_gthread *thread)
 {
     i32 n;
-    thread_lock("mg_gthread_take_tid");
+    /* (A wait for the lock is noted, with where its holder took it: a thread's start waits here.) */
+    if (!mg_lock_try(&g_thread_lock)) {
+        const char *held_for = g_thread_hold.what;
+        const u64 from = mg_time_monotonic_ns();
+        mg_lock_acquire(&g_thread_lock);
+        thread->tid_waited_ns = mg_time_monotonic_ns() - from;
+        thread->tid_waited_for = held_for;
+    }
+    mg_holder_take(&g_thread_hold, "mg_gthread_take_tid");
     for (n = 0; n < 32760; n++) {
         i32 t = g_tid_next;
         g_tid_next = g_tid_next >= 32760 ? 1 : g_tid_next + 1;
@@ -294,6 +300,40 @@ void mg_gthread_set_nice(mg_gthread *t, int nice)
     t->nice = nice;
     if (t == mg_gthread_self()) mg_thread_set_priority(NULL, priority_of_nice(nice));
     else if (host) mg_thread_set_priority(host, priority_of_nice(nice));
+}
+
+/*
+ * Another thread's nice value, the thread known by its host thread (a Java thread's, mg_dvm_host_of_peer): what Android's
+ * Process.setThreadPriority(tid, priority) and getThreadPriority(tid) do for any thread of the app's. Under the threads' lock,
+ * which keeps the record while it is set; a host thread that is no guest thread's is left as it is (false, or `none`).
+ */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice)
+{
+    int i;
+    bool found = false;
+    if (!h) return false;
+    thread_lock("mg_gthread_set_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++) {
+        if (!g_tid_thread[i] || g_tid_thread[i]->sig_thread != h) continue;
+        mg_gthread_set_nice(g_tid_thread[i], nice);
+        found = true;
+    }
+    thread_unlock();
+    return found;
+}
+
+int mg_gthread_nice_of_host(mg_thread *h, int none)
+{
+    int i, nice = none;
+    if (!h) return none;
+    thread_lock("mg_gthread_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            nice = g_tid_thread[i]->nice;
+            break;
+        }
+    thread_unlock();
+    return nice;
 }
 
 void mg_gthread_feeds_audio(void)
@@ -759,25 +799,36 @@ static void prof_sample(prof_slot *s, mg_addr *words)
 {
     mg_gthread *g;
     mg_thread_regs regs;
-    mg_addr pc, stack_at = 0;
+    mg_addr pc, stack_at = 0, lo = 0, hi = 0;
     int n = 0, k, m;
+    bool held;
+    /*
+     * The thread is found under the threads' lock and held there (mg_thread_hold: it cannot end, its stack stays), then
+     * stopped and read with the lock let go: a stop lasts until the thread gets a core, tens to hundreds of milliseconds for
+     * one below normal on a busy phone, and every thread that started meanwhile waited that long for the lock for its id
+     * (mg_gthread_take_tid).
+     */
     thread_lock("prof_sample");
     g = s->tid > 0 && s->tid < (i32)MG_COUNT(g_tid_thread) ? g_tid_thread[s->tid] : NULL;
-    g_prof_stopping = s->tid;
-    if (!g || g->sig_thread != s->host || !mg_thread_suspend(s->host, &regs)) {
-        g_prof_stopping = 0;
-        thread_unlock();
+    held = g && g->sig_thread == s->host && mg_thread_hold(s->host);
+    if (held) {
+        lo = (mg_addr)g->stack_lo;
+        hi = (mg_addr)g->stack_hi;
+    }
+    thread_unlock();
+    if (!held) return;
+    if (!mg_thread_suspend(s->host, &regs)) {
+        mg_thread_let_go(s->host);
         return;
     }
-    g_prof_stopping = 0;
-    if (g->stack_lo && g->stack_hi && regs.sp >= (mg_addr)g->stack_lo && regs.sp < (mg_addr)g->stack_hi) {
-        mg_addr top = (mg_addr)g->stack_hi, at = regs.sp & ~(mg_addr)(sizeof(mg_addr) - 1);
-        n = (int)((top - at) / sizeof(mg_addr) < PROF_WORDS ? (top - at) / sizeof(mg_addr) : PROF_WORDS);
+    if (lo && hi && regs.sp >= lo && regs.sp < hi) {
+        mg_addr at = regs.sp & ~(mg_addr)(sizeof(mg_addr) - 1);
+        n = (int)((hi - at) / sizeof(mg_addr) < PROF_WORDS ? (hi - at) / sizeof(mg_addr) : PROF_WORDS);
         memcpy(words, (const void *)at, (size_t)n * sizeof(mg_addr));
         stack_at = at;
     }
     mg_thread_resume(s->host);
-    thread_unlock();
+    mg_thread_let_go(s->host);
     pc = MG_CODE_ADDR(regs.pc);
     s->samples++;
     s->w_samples++;
@@ -1062,23 +1113,57 @@ static MG_HOSTCB void prof_observer(void *unused)
  * a service's code (a library of another scope than the app's: Google Play services' DroidGuard, which took a fifth of a
  * core while Asphalt 9 loaded) is let run at the lowest priority instead. A thread no longer busy goes back to any core at
  * below normal. Only on Windows, where a running thread's pc is had by stopping it a moment (mg_thread_suspend).
+ *
+ * What the app asked for its threads (their nice values, mg_gthread_set_nice) stands: a thread is put at normal only when
+ * it asked for no more, and goes back to what it asked; one it put in the background (nice 10 and up) is not put on the fast
+ * cores above the others. The observer set its two threads to normal and the rest back to below normal whatever they had
+ * asked: Facebook's UI thread, at nice -10 (above normal), came back below normal each time it was no longer among the two
+ * busiest, and a busy thread the app had put in the background could be put above it (the HP Elite x3, 873). And every
+ * thread id is looked at: Facebook's threads come and go, their ids passed 128 within a minute, and none past it was.
  */
-#define PLACE_MAX 128
+#define PLACE_MAX ((int)MG_COUNT(g_tid_thread))
 static struct {
     mg_thread *h;
     u64 cpu;
     int state;                         /* 0 as made, 1 on the fast cores, 2 a service's, let run lowest */
 } g_place[PLACE_MAX];
 
+/* The host priority thread i asked for by its nice value (priority_of_nice), under g_thread_lock. */
+static int place_asked(int i)
+{
+    const mg_gthread *g = g_tid_thread[i];
+    return priority_of_nice(g ? (int)g->nice : 0);
+}
+
+/* A thread place_observer looks at after the threads' lock is let go: held there (mg_thread_hold), with what it asked. */
+typedef struct place_look {
+    int i;                             /* its id */
+    int asked;                         /* place_asked */
+    bool background;                   /* nice 10 and up: left where the app put it */
+    char name[32];
+} place_look;
+#define PLACE_LOOKS 64
+
 static MG_HOSTCB void place_observer(void *unused)
 {
+    static u64 used[MG_COUNT(g_tid_thread)];
+    static place_look look[PLACE_LOOKS];
     int said = 0;
     (void)unused;
+    /* (Above the threads it stops a moment to read their pc, as the processor's profile is: mg_cpu.c, sampler.) */
+    mg_thread_set_priority(NULL, 3);
     for (;;) {
-        u64 used[PLACE_MAX] = { 0 };
-        int i, first = -1, second = -1, fast = 0, slow = 0;
+        int i, k, n = 0, first = -1, second = -1, fast = 0, slow = 0;
         mg_sleep_ns(2000000000ull);
+        memset(used, 0, sizeof(used));
         if (mg_run_over()) return;
+        /*
+         * The threads' times and what they asked are read under the threads' lock; each thread busy now or placed before is
+         * held there (mg_thread_hold: it cannot end), and stopped, placed or put back with the lock let go. A stop lasts until
+         * the thread gets a core -- tens of milliseconds for one below normal on a busy phone, more for one the app's threads
+         * keep from it -- and the lock was held over every stop: each thread that started meanwhile waited for it, for its
+         * id (mg_gthread_take_tid), and Facebook's main thread with it in HandlerThread.getLooper (the HP Elite x3, 878).
+         */
         thread_lock("place_observer");
         for (i = 1; i < (int)MG_COUNT(g_tid_thread) && i < PLACE_MAX; i++) {
             mg_gthread *g = g_tid_thread[i];
@@ -1097,15 +1182,25 @@ static MG_HOSTCB void place_observer(void *unused)
             now = mg_thread_cpu_ns(h);
             used[i] = now > g_place[i].cpu ? now - g_place[i].cpu : 0;
             g_place[i].cpu = now;
+            /* Busy (a fifth of a core over the two seconds, at least), or placed before: looked at below. */
+            if ((used[i] >= 400000000ull || g_place[i].state) && n < PLACE_LOOKS && mg_thread_hold(h)) {
+                look[n].i = i;
+                look[n].asked = place_asked(i);
+                look[n].background = g->nice >= 10;
+                mg_strlcpy(look[n].name, g->name, sizeof(look[n].name));
+                n++;
+            }
         }
-        /* Busy: a fifth of a core over the two seconds, at least. */
-        for (i = 1; i < PLACE_MAX; i++) {
+        thread_unlock();
+        for (k = 0; k < n; k++) {
             mg_thread_regs regs;
             const mg_lib *lib;
-            if (!g_place[i].h || used[i] < 400000000ull) {
-                if (g_place[i].h && g_place[i].state) {
+            i = look[k].i;
+            /* (Busy in the background the app put it in: left where it asked to be.) */
+            if (used[i] < 400000000ull || look[k].background) {
+                if (g_place[i].state) {
                     mg_thread_prefer_fast_cores(g_place[i].h, false);
-                    mg_thread_set_priority(g_place[i].h, -1);
+                    mg_thread_set_priority(g_place[i].h, look[k].asked);
                     g_place[i].state = 0;
                 }
                 continue;
@@ -1128,31 +1223,36 @@ static MG_HOSTCB void place_observer(void *unused)
                 slow++;
                 continue;
             }
-            if (first < 0 || used[i] > used[first]) {
+            if (first < 0 || used[i] > used[look[first].i]) {
                 second = first;
-                first = i;
-            } else if (second < 0 || used[i] > used[second]) {
-                second = i;
+                first = k;
+            } else if (second < 0 || used[i] > used[look[second].i]) {
+                second = k;
             }
         }
-        for (i = 1; i < PLACE_MAX; i++) {
-            bool want = i == first || i == second;
-            if (!g_place[i].h || g_place[i].state == 2) continue;
+        for (k = 0; k < n; k++) {
+            bool want = k == first || k == second;
+            i = look[k].i;
+            if (g_place[i].state == 2 || (!want && !g_place[i].state)) continue;
             if (want && g_place[i].state != 1) {
                 bool on = mg_thread_prefer_fast_cores(g_place[i].h, true);
-                mg_thread_set_priority(g_place[i].h, 0);
+                const int level = look[k].asked > 0 ? look[k].asked : 0;
+                mg_thread_set_priority(g_place[i].h, level);
                 g_place[i].state = 1;
-                if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at normal priority", i,
-                                         g_tid_thread[i] ? g_tid_thread[i]->name : "", (double)used[i] / 2e7,
-                                         on ? "on the fastest cores" : "the cores cannot be chosen here");
-            } else if (!want && g_place[i].state == 1) {
+                if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at %s priority", i, look[k].name, (double)used[i] / 2e7,
+                                         on ? "on the fastest cores" : "the cores cannot be chosen here",
+                                         level > 0 ? "its own (above normal)" : "normal");
+            } else if (want) {
+                /* (Still placed: at normal at least, whatever the app has set it to since; one of its own above that stays.) */
+                if (look[k].asked < 0) mg_thread_set_priority(g_place[i].h, 0);
+            } else if (g_place[i].state == 1) {
                 mg_thread_prefer_fast_cores(g_place[i].h, false);
-                mg_thread_set_priority(g_place[i].h, -1);
+                mg_thread_set_priority(g_place[i].h, look[k].asked);
                 g_place[i].state = 0;
             }
             if (g_place[i].state == 1) fast++;
         }
-        thread_unlock();
+        for (k = 0; k < n; k++) mg_thread_let_go(g_place[look[k].i].h);
         (void)fast;
         (void)slow;
     }
@@ -1196,7 +1296,7 @@ void mg_bionic_profile_start(void)
  * How long is read from each holder's record (mg_holder_look): the clock after the record, never before -- read first, a
  * hold that began a moment after it came out 2^64 ns old, "18446744073.7 s", and was said as a stand-still that was
  * none (Viber's write-back thread on 0.1.0.669, a fault's report on 671). Once for each such stand-still it says who holds which lock since when and what it was doing
- * (the line it was writing; the function that took the threads' lock, and the thread trace-profile was stopping), and
+ * (the line it was writing; the function that took the threads' lock), and
  * where each thread that runs guest code is: pc, lr and its stack's way back, as trace-native-stacks says. The threads are
  * found and stopped without either lock -- while another thread holds the threads' lock no thread's record can go, and
  * each is stopped only while its registers and stack are copied. A holder that is not one of them (a thread of the
@@ -1482,10 +1582,8 @@ static MG_HOSTCB void hang_observer(void *unused)
             holder_ids[0] = log.owner;
         }
         if (thread.owner && thread.held_ns >= limit) {
-            i32 stopping = g_prof_stopping;
             at = hang_add(what, sizeof(what), at, "the guest threads' lock held %.1f s by host thread %u, in %s", (double)thread.held_ns / 1e9,
                           (unsigned)thread.owner, thread.what ? thread.what : "?");
-            if (stopping) at = hang_add(what, sizeof(what), at, " (stopping guest thread %d for trace-profile)", (int)stopping);
             at = hang_add(what, sizeof(what), at, "; ");
             said_threads = thread.owner;
             said_threads_at = thread.since;

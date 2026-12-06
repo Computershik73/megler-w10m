@@ -116,7 +116,12 @@ public class SurfaceView extends View {
         else if (!was && v == VISIBLE && getWidth() > 0) post(this::sizeChanged);
     }
     public void setSecure(boolean s) {}
-    public SurfaceControl getSurfaceControl() { return new SurfaceControl(); }
+    /* The control of the view's surface: one, which names the view (a child of it, and a Surface on either, is the view's). */
+    private SurfaceControl mControl;
+    public SurfaceControl getSurfaceControl() {
+        if (mControl == null) { mControl = new SurfaceControl(); mControl.meglerView = this; }
+        return mControl;
+    }
     public void setChildSurfacePackage(SurfaceControlViewHost.SurfacePackage p) {}
     public android.os.IBinder getHostToken() { return null; }
     @Override protected void onMeasure(int ws, int hs) {
@@ -142,7 +147,7 @@ public class SurfaceView extends View {
         if (w <= 0 || h <= 0) return;
         boolean created = false, changed = w != mSurfaceW || h != mSurfaceH;
         mSurfaceW = w; mSurfaceH = h;
-        if (!mCreated) { mCreated = true; created = true; android.util.Log.d("SurfaceView", getClass().getName() + ": surface created " + w + "x" + h + ", " + callbacks().size() + " callbacks"); for (SurfaceHolder.Callback c : callbacks()) c.surfaceCreated(mHolder); }
+        if (!mCreated) { mCreated = true; created = true; mSurface.meglerRevive(); android.util.Log.d("SurfaceView", getClass().getName() + ": surface created " + w + "x" + h + ", " + callbacks().size() + " callbacks"); for (SurfaceHolder.Callback c : callbacks()) c.surfaceCreated(mHolder); }
         if (created || changed) {
             for (SurfaceHolder.Callback c : callbacks()) c.surfaceChanged(mHolder, mFormat, w, h);
             for (SurfaceHolder.Callback c : callbacks()) if (c instanceof SurfaceHolder.Callback2) ((SurfaceHolder.Callback2) c).surfaceRedrawNeeded(mHolder);

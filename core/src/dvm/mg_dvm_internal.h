@@ -392,6 +392,16 @@ enum {
 };
 #define DVM_DOING_TIMED(s) ((s) == DVM_DOING_CLASS || (s) == DVM_DOING_DEX || (s) == DVM_DOING_GC || (s) == DVM_DOING_JIT)
 
+/*
+ * The kinds of JNI functions native code calls, for the main thread's census of its native methods (mg_java.c, hot_native):
+ * mg_dvm_thread.jni_kind while one runs, and the calls of each counted (mg_jni.c, jni_in). Names in mg_dvm_jni_kind_name.
+ */
+enum {
+    DVM_JNI_NONE, DVM_JNI_FIND_CLASS, DVM_JNI_IDS, DVM_JNI_CALL, DVM_JNI_NEW_OBJECT, DVM_JNI_FIELD, DVM_JNI_CLASS_OF, DVM_JNI_NEW_ARRAY,
+    DVM_JNI_ARRAY, DVM_JNI_STRING, DVM_JNI_REF, DVM_JNI_EXCEPTION, DVM_JNI_MONITOR, DVM_JNI_OTHER, DVM_JNI_KINDS
+};
+const char *mg_dvm_jni_kind_name(int kind);
+
 struct mg_dvm_thread {
     /*
      * The method the thread runs now, as it writes it itself at each call, return and native call: always a method, or
@@ -438,6 +448,10 @@ struct mg_dvm_thread {
     bool onload_running, onload_app;
     int onload_scope;
     int owner_scope;                   /* the class scope of the service whose code started this thread (Thread.start), else 0 */
+    /* A HandlerThread from its run() to its first notify -- its looper's, which getLooper() waits for (mg_dvm_art.c, the census
+       of thread starts): when run() began (0 once said), and what had held the thread up by then (mg_thread_held_up). */
+    u64 looper_from, looper_waited, looper_stopped, looper_gc;
+    u32 looper_stops;
     mg_dvm_thread *next;
     u64 prof_total;                    /* instructions this thread has executed while the profile was on */
     /*
@@ -486,6 +500,16 @@ struct mg_dvm_thread {
     mg_jobj *volatile waiting_on;
     volatile i32 wait_sync;            /* exchanged between setting and reading `waiting_on` and `interrupted`: see mg_dvm_monitor_wait */
     /*
+     * Of its wait() or its wait to enter a monitor, as the thread writes them itself before it waits, for the main thread's
+     * profile (mg_java.c, hot_main), which reads them without stopping it: the class of the object (classes stay), the Java
+     * method that waits (the first frame that is not Object.wait's), the owner of the monitor when it began to wait to enter
+     * it; and, as the wait() ends, the thread whose notify ended it (0: its time ran out, or it ended by itself).
+     */
+    mg_dvm_class *volatile waiting_cls;
+    mg_dvm_method *volatile waiting_caller;
+    volatile u32 waiting_holder;
+    volatile u32 woken_by;
+    /*
      * What it has made (mg_dvm_get_stats sums every thread's), and the bytes not yet counted toward the next collection:
      * counted by the thread alone, and handed to the collector a few kilobytes at a time (alloc_raw), so that an
      * allocation needs no atomic operation of its own.
@@ -509,6 +533,16 @@ struct mg_dvm_thread {
      * compiled code threw): the loop that takes it looks at its handlers first, as it does where code it entered threw.
      */
     mg_dvm_frame *throw_at;
+    /*
+     * Where a native method's time goes, for the main thread's census (mg_java.c, hot_native), which reads them without
+     * stopping the thread: the kind of JNI function its native code is in now (DVM_JNI_*, 0 none: mg_jni.c, jni_in; a native
+     * method called from inside one has its own, invoke_native), whether it is in the app's malloc, calloc, realloc or free
+     * (bionic/mg_libc_mem.c), and the calls of each made so far, counted by the thread alone as it makes them.
+     */
+    volatile u8 jni_kind;
+    volatile u8 in_malloc;
+    volatile u32 jni_calls[DVM_JNI_KINDS];
+    volatile u32 mallocs, frees;
 };
 
 /* mg_dvm_object.c: a change of what the thread does that begins or ends a timed kind (DVM_DOING_TIMED): the clock read once. */
@@ -655,6 +689,8 @@ mg_dvm_class *mg_dvm_find_desc_scope(const char *desc, int scope);
 bool mg_dvm_class_exists_scope(const char *name, int scope);
 bool mg_dvm_add_dex_scope(const void *data, size_t size, const char *label, int scope);
 int mg_dvm_add_apk_scope(const char *path, int scope);
+/* The app's shared libraries (mg_dvm_add_app_library_file) added to a class scope of another of its processes: how many. */
+int mg_dvm_add_app_libraries_scope(int scope);
 int mg_dvm_loader_scope(mg_jobj *loader);
 /* The service scope a dex's classes are of (mg_dvm_art.c): its own, else that of the first loader in its loader's parents that
    is a service's; 0 for the app's and the platform's. */
@@ -789,6 +825,8 @@ const u8 *mg_dvm_code_end(const mg_dvm_method *m);
 static inline bool mg_dvm_dex_in_hole(const mg_dvm_dex *d, u32 off) { return off >= d->hole_lo && off < d->hole_hi; }
 
 mg_dvm_thread *mg_dvm_self(void);
+/* The host thread of a java.lang.Thread that runs (its nativePeer), else NULL: one not started yet or ended has none. */
+mg_thread *mg_dvm_host_of_peer(mg_jobj *peer);
 /* The calling thread's record where it has one already, else NULL: nothing is made. */
 mg_dvm_thread *mg_dvm_self_existing(void);
 /*
@@ -820,6 +858,8 @@ void mg_dvm_stacks_trace_start(void);
    to enter a monitor (mg_dvm_object.c); true when said. False when the wait is its looper's, for its next message: then
    `idle_on` is the queue it waits on. From the main thread's sampler (mg_java.c, hot_main), never from the main thread. */
 bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **idle_on);
+/* The Java name of the runtime's thread whose host thread id is `id` (mg_dvm_thread.id), into out; false when none is known. */
+bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap);
 /* Whether `waiter` stands waiting to enter a monitor that the thread `holder` (its id) holds, or one whose holder waits to
    enter one of `holder`'s (four monitors on at most): it goes nowhere until `holder` lets its monitor go. Not for `waiter`
    itself to ask, nor a thread it waits for but `holder` (they are stopped to be read). */
@@ -1223,6 +1263,7 @@ typedef struct mg_dvm_heap_info {
     u64 small_bytes, large_bytes, reserved;   /* in cells in use; in large objects; the host's memory the blocks take (committed) */
     u64 addresses;                            /* the addresses the arenas take, committed or not */
     u32 arenas, released;                     /* arenas the heap has; arenas given back to the host so far (mg_dvm_heap_trim) */
+    u32 fitted;                               /* of the arenas, those in the smaller free stretches (mg_mem_alloc_fit) */
     u32 large_objects, objects;
 } mg_dvm_heap_info;
 void mg_dvm_heap_stats(mg_dvm_heap_info *out);
@@ -1414,6 +1455,11 @@ void mg_dvm_meta_free_kind(void *p, size_t size, int kind);
 void mg_dvm_classes_viewed(mg_dvm_dex *d);
 /* mg_dvm_dex.c: memory for what is kept of DEX files and classes, counted (mg_dvm_stats.meta_bytes). */
 void *mg_dvm_meta_alloc(size_t size);
+/* Memory of those given back uncounted (a class that failed to link): the heap's freed, a chunk's left as it is. NULL is nothing. */
+void mg_dvm_meta_release(void *p);
+/* Whether `p` is in one of the runtime's own chunks its tables are laid in (the census names them); how many there are, and of them in the smaller free stretches. */
+bool mg_dvm_meta_chunk_at(const void *p);
+u32 mg_dvm_meta_chunks(u32 *fitted);
 
 /* ---------------------------------------------------------------- mg_dvm.c */
 

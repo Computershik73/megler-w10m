@@ -212,6 +212,9 @@ typedef struct mg_gthread {
     volatile i32 sig_handled;          /* how many handlers have run on it */
     volatile i32 sig_unrestarted;      /* how many of them did not ask for SA_RESTART: a wait for a socket they cut short ends with EINTR */
     volatile i32 *volatile sig_wait_addr;  /* the word the thread is waiting on, while it is */
+    /* The last undefined instruction whose SIGILL went to the app's plain handler (mg_signal_illegal): where, and the stack
+       pointer the handler was given -- the handler come back to it with that stack has not moved the thread on. */
+    mg_addr sigill_pc, sigill_sp;
     mg_cond *volatile sig_wait_cond;   /* or the condition */
     mg_cond io_cond;                   /* what its waits for descriptors wait on (mg_libc_io.c, "who waits for what") */
     bool io_cond_ready;
@@ -227,6 +230,10 @@ typedef struct mg_gthread {
     volatile i32 breakpoints;
     /* Its Android nice value, -20 (most urgent) to 19, as setpriority or Process.setThreadPriority set it (mg_gthread_set_nice). */
     volatile i32 nice;
+    /* How long it waited for the threads' lock to take its id, and where the thread that held it then had taken it (the
+       census of thread starts, mg_dvm_thread_starts_say); 0 and NULL for no wait. */
+    u64 tid_waited_ns;
+    const char *tid_waited_for;
     /*
      * The end of the process whose code it runs (mg_bionic_end_process): scope_now is its linker scope as it is at each moment
      * (mg_ld_scope_ptr, the thread's own variable, which a native method's call changes), park says the thread is to stop
@@ -256,6 +263,9 @@ void mg_gthreads_arm_breakpoints(void);
  * and Process.setThreadPriority set. `t` the caller's own or another's (one whose host thread is gone is only noted).
  */
 void mg_gthread_set_nice(mg_gthread *t, int nice);
+/* The same for the guest thread whose host thread is `h` (false where it is none's); its nice value, or `none`. */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
+int mg_gthread_nice_of_host(mg_thread *h, int none);
 /* The thread of the caller feeds an audio track: it has an audio thread's priority from now on, unless it asked for more. */
 void mg_gthread_feeds_audio(void);
 /*
@@ -290,6 +300,9 @@ MG_HOSTCB void mg_signals_check(void);
 bool mg_mmap_writable(void *p, size_t n);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
+/* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now
+   says to go on there. */
+bool mg_signal_illegal(mg_fault *f);
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);

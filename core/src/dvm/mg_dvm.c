@@ -193,6 +193,52 @@ static bool add_dex_file(const char *path, bool boot)
 
 bool mg_dvm_add_dex_file(const char *path) { return add_dex_file(path, !g_dvm.running); }
 
+/*
+ * The shared libraries' DEX files the app has on its class path (android.test.base: mg_java.c, add_shared_libraries), their
+ * bytes kept for the class scopes of the app's other processes (megler.Processes), whose loaders are made over its APK alone:
+ * WeChat's ":push" made its Application with Tinker's code, whose static initialiser names junit.framework.Assert, and the
+ * process ended at every start on "NoClassDefFoundError: junit/framework/Assert" while its main process had the class
+ * (issue #80). On Android every process of the app has the same class path. The bytes are the dex's for good, one copy for all.
+ */
+#define MAX_APP_LIBRARIES 4
+static struct { u8 *data; size_t size; char label[64]; } g_app_libraries[MAX_APP_LIBRARIES];
+static int g_napp_libraries;
+
+bool mg_dvm_add_app_library_file(const char *path)
+{
+    size_t size = 0;
+    u8 *data = mg_file_read_all(path, &size);
+    const char *slash = strrchr(path, '/'), *label = slash ? slash + 1 : path;
+    if (!data) {
+        mg_warn("dvm: %s cannot be read", path);
+        return false;
+    }
+    if (!add_dex(data, size, label, !g_dvm.running)) {
+        free(data);
+        return false;
+    }
+    mg_dvm_lock();
+    if (g_napp_libraries < MAX_APP_LIBRARIES) {
+        g_app_libraries[g_napp_libraries].data = data;
+        g_app_libraries[g_napp_libraries].size = size;
+        mg_strlcpy(g_app_libraries[g_napp_libraries].label, label, sizeof(g_app_libraries[0].label));
+        g_napp_libraries++;
+    }
+    mg_dvm_unlock();
+    return true;
+}
+
+int mg_dvm_add_app_libraries_scope(int scope)
+{
+    int i, n, added = 0;
+    mg_dvm_lock();
+    n = g_napp_libraries;
+    mg_dvm_unlock();
+    for (i = 0; i < n; i++)
+        if (mg_dvm_add_dex_scope(g_app_libraries[i].data, g_app_libraries[i].size, g_app_libraries[i].label, scope)) added++;
+    return added;
+}
+
 /* A boot class path file is mapped where the host can map it: its pages are the file's, there when touched, and no copy of 11 MB is kept. */
 static u64 g_boot_viewed;
 

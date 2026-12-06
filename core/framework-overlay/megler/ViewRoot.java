@@ -1194,12 +1194,12 @@ public final class ViewRoot implements ViewParent {
         return sNodeDamage > 0;
     }
     /*
-     * Before a frame is handed over: the frame before shown, then the nodes' properties that changed handed to the core, which
-     * drawing on the screen did before (RenderNode.meglerSync) and recording does not, so that the render thread draws each
-     * frame with its own.
+     * Before a frame is handed over: the frame before drawn by the render thread (its showing may go on: Gfx.frameWaitDrawn),
+     * then the nodes' properties that changed handed to the core, which drawing on the screen did before (RenderNode.meglerSync)
+     * and recording does not, so that the render thread draws each frame with its own.
      */
     private static void handOver() {
-        Gfx.frameWait();
+        Gfx.frameWaitDrawn();
         android.graphics.RenderNode.meglerSyncAll();
     }
     /** For the tests (Native.checkPartial): 1 a frame drawn in part is checked against the same frame drawn whole, -1 not, 0 not asked yet. */
