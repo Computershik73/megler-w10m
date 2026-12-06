@@ -520,6 +520,48 @@ static mg_dvm_class *g_thread_class;
 static volatile i32 g_thread_count;
 
 /*
+ * java.lang.Thread's fields the runtime reads and writes as threads start, end and are interrupted, each found once. By name
+ * each time (get, set_long) they took the runtime's lock to intern the name (mg_dvm_intern), which a thread linking classes
+ * holds, and the collector's stops: a thread's start passed it twice, in start() and on the new thread before its run(),
+ * and its end three times more. Its subclasses' instances have them at the same place.
+ */
+enum { TF_NATIVE_PEER, TF_LOCK, TF_GROUP, TF_COUNT };
+static mg_dvm_field *volatile g_thread_fields[TF_COUNT];
+
+static mg_jvalue *thread_field(mg_jobj *peer, int which)
+{
+    static const char *const names[TF_COUNT] = { "nativePeer", "lock", "group" };
+    mg_dvm_field *f = g_thread_fields[which];
+    if (!f) {
+        mg_dvm_class *c = mg_dvm_find_class("java/lang/Thread");
+        f = c ? mg_dvm_find_field(c, names[which], false) : NULL;
+        if (!f) return NULL;
+        g_thread_fields[which] = f;
+    }
+    return f->slot < mg_dvm_class_of(peer)->nslots ? &mg_dvm_slots(peer)[f->slot] : NULL;
+}
+
+/* A Thread's field, read or written: by name for an object that is not the runtime's own (instance_slot's case). */
+static mg_jvalue thread_get(mg_jobj *peer, int which)
+{
+    mg_jvalue *slot = peer && peer->dvm ? thread_field(peer, which) : NULL;
+    mg_jvalue none;
+    if (slot) return *slot;
+    if (!peer) {
+        none.j = 0;
+        return none;
+    }
+    return get(peer, which == TF_NATIVE_PEER ? "nativePeer" : which == TF_LOCK ? "lock" : "group");
+}
+
+static void thread_set_peer_word(mg_jobj *peer, i64 v)
+{
+    mg_jvalue *slot = peer->dvm ? thread_field(peer, TF_NATIVE_PEER) : NULL;
+    if (slot) slot->j = v;
+    else set_long(peer, "nativePeer", v);
+}
+
+/*
  * The java.lang.Thread of a thread Java did not start, made as ART makes one
  * for a thread that attaches (Thread::CreatePeer and Runtime::
  * AttachCurrentThread in art/runtime): the constructor the runtime keeps for
@@ -568,7 +610,7 @@ static mg_jobj *current_thread(void)
     return t->peer ? t->peer : make_peer(NULL, NULL, false);
 }
 
-static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)get(peer, "nativePeer").j : NULL; }
+static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)thread_get(peer, TF_NATIVE_PEER).j : NULL; }
 
 mg_thread *mg_dvm_host_of_peer(mg_jobj *peer)
 {
@@ -584,10 +626,11 @@ static void end_peer(mg_jobj *peer)
     mg_jobj *lock;
     v.j = 0;
     v.l = peer;
-    if (get(peer, "group").l && !mg_dvm_call_virtual(get(peer, "group").l, "threadTerminated", "(Ljava/lang/Thread;)V", &v, NULL)) mg_dvm_clear_pending();
-    lock = get(peer, "lock").l;
+    if (thread_get(peer, TF_GROUP).l && !mg_dvm_call_virtual(thread_get(peer, TF_GROUP).l, "threadTerminated", "(Ljava/lang/Thread;)V", &v, NULL))
+        mg_dvm_clear_pending();
+    lock = thread_get(peer, TF_LOCK).l;
     if (lock) mg_dvm_monitor_enter(lock);
-    set_long(peer, "nativePeer", 0);
+    thread_set_peer_word(peer, 0);
     if (lock) {
         mg_dvm_monitor_notify(lock, true);
         mg_dvm_monitor_exit(lock);
@@ -766,6 +809,22 @@ static int starting_scope(void)
     return self->owner_scope;
 }
 
+/*
+ * A Thread's run(), its names interned once: mg_dvm_call_virtual interns them at each call, under the runtime's lock (which a
+ * thread linking classes holds, and the collector's stops), on every new thread just before its first instruction.
+ */
+static bool run_peer(mg_jobj *peer)
+{
+    static const char *volatile run_name, *volatile run_sig;
+    mg_dvm_method *m;
+    if (!run_name || !run_sig) {
+        run_sig = mg_dvm_intern("()V");
+        run_name = mg_dvm_intern("run");
+    }
+    m = peer && peer->dvm ? mg_dvm_find_virtual(mg_dvm_class_of(peer), run_name, run_sig) : NULL;
+    return m ? mg_dvm_invoke(m, peer, NULL, NULL) : mg_dvm_call_virtual(peer, "run", "()V", NULL, NULL);
+}
+
 /* A thread Java started: run(), what Java does with an exception nothing caught, and the word to whoever waits in join(). */
 static MG_HOSTCB void thread_main(void *arg)
 {
@@ -802,7 +861,7 @@ static MG_HOSTCB void thread_main(void *arg)
     guest_done = mg_time_monotonic_ns();
     t->peer = peer;
     mg_atomic_add(&g_thread_count, 1);
-    set_long(peer, "nativePeer", (i64)(mg_addr)t);
+    thread_set_peer_word(peer, (i64)(mg_addr)t);
     {
         const u64 now = mg_time_monotonic_ns();
         steps.total = now - asked;
@@ -822,7 +881,7 @@ static MG_HOSTCB void thread_main(void *arg)
             t->looper_from = mg_time_monotonic_ns();
         }
     }
-    if (!mg_dvm_call_virtual(peer, "run", "()V", NULL, NULL)) {
+    if (!run_peer(peer)) {
         e = mg_dvm_pending();
         mg_dvm_clear_pending();
         v.j = 0;
@@ -845,7 +904,7 @@ N(Thread_nativeCreate)
     s->owner_scope = starting_scope();
     s->asked = mg_time_monotonic_ns();
     /* Alive from the moment start() returns, as Java promises; the thread puts its own state here when it runs. */
-    set_long(peer, "nativePeer", 1);
+    thread_set_peer_word(peer, 1);
     /*
      * Java's frames are not on this stack (the frame stack holds them); it is only what C and native methods use, which the
      * guard in mg_dvm_invoke (c_stack_low, 48 KB above the bottom) turns into a catchable StackOverflowError before it runs
@@ -868,7 +927,7 @@ N(Thread_nativeCreate)
     }
     if (!th) {
         free(s);
-        set_long(peer, "nativePeer", 0);
+        thread_set_peer_word(peer, 0);
         mg_dvm_throw("java/lang/OutOfMemoryError", "a thread could not be started");
         return;
     }
@@ -891,7 +950,7 @@ N(Thread_isInterrupted)
 N(Thread_nativeInterrupt)
 {
     mg_dvm_thread *t = thread_of(c->self);
-    mg_jobj *lock = get(c->self, "lock").l;
+    mg_jobj *lock = thread_get(c->self, TF_LOCK).l;
     if ((mg_addr)t > 1) t->interrupted = true;
     /*
      * A thread asleep or parked is waiting on its own lock (Thread.sleep): woken, it finds the flag. One waiting on another
