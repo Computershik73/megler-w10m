@@ -2948,6 +2948,103 @@ static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
     return m && (m->flags & DVM_ACC_NATIVE) && !strcmp(m->name, "wait") && !strcmp(m->cls->name, "java/lang/Object");
 }
 
+/*
+ * The main thread's native methods, told apart (hot_native, hot_native_say): of the samples that find it in a native method's
+ * call -- Object.wait's left out, and a monitor's wait -- those in a JNI function, by kind (mg_dvm_thread.jni_kind: what the
+ * runtime does for native code, the objects it makes for it among them), in malloc or free (in_malloc), waiting in one of the
+ * layer's waits elsewhere (a lock, a futex: mg_thread_waiting), and the rest: the method's own code, a library's or the
+ * layer's own native. With the calls the thread made of each kind and of malloc and free meanwhile, counted as made, each
+ * kind's time a call. Facebook's main thread spent 4.6 s of 7.5 in native methods as its feed was scrolled, 15000 calls a
+ * frame (0.1.0.878, HP Elite x3), and nothing said whose the time was: the app's C++, or JNI's and malloc's of the layer.
+ */
+static struct {
+    u32 samples;                       /* in a native method's call */
+    u32 jni[DVM_JNI_KINDS];            /* in a JNI function of the kind */
+    u32 jni_alloc, jni_waiting;        /* of those, making an object; waiting in one of the layer's waits */
+    u32 malloc_;                       /* in malloc or free */
+    u32 waiting;                       /* elsewhere, in one of the layer's waits */
+    u32 own_lib, own_layer;            /* in the method's own code: a library's; one of the layer's natives */
+    u32 calls_at[DVM_JNI_KINDS], mallocs_at, frees_at;   /* the thread's counts at the last line */
+    u64 since;
+} g_native;
+
+static void hot_native(const mg_dvm_thread *t, const mg_dvm_method *m)
+{
+    const u8 kind = t->jni_kind;
+    const bool waits = t->host && mg_thread_waiting(t->host);
+    g_native.samples++;
+    if (kind && kind < DVM_JNI_KINDS) {
+        g_native.jni[kind]++;
+        if (t->doing == DVM_DOING_ALLOC) g_native.jni_alloc++;
+        if (waits) g_native.jni_waiting++;
+    } else if (t->in_malloc) {
+        g_native.malloc_++;
+    } else if (waits) {
+        g_native.waiting++;
+    } else if (m->nat && m->nat->native) {
+        g_native.own_layer++;
+    } else {
+        g_native.own_lib++;
+    }
+}
+
+/* A share of the native samples, in per cent. */
+static unsigned native_pc(u32 n) { return g_native.samples ? (unsigned)((n * 100u + g_native.samples / 2) / g_native.samples) : 0; }
+
+static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
+{
+    char line[1800];
+    size_t at;
+    u32 calls[DVM_JNI_KINDS], all_calls = 0, all_jni = 0, mallocs, frees;
+    const double elapsed = g_native.since && now > g_native.since ? (double)(now - g_native.since) : 10e9;
+    int k, j;
+    if (!t) return;
+    for (k = 1; k < DVM_JNI_KINDS; k++) {
+        calls[k] = t->jni_calls[k] - g_native.calls_at[k];
+        g_native.calls_at[k] = t->jni_calls[k];
+        all_calls += calls[k];
+        all_jni += g_native.jni[k];
+    }
+    mallocs = t->mallocs - g_native.mallocs_at;
+    frees = t->frees - g_native.frees_at;
+    g_native.mallocs_at = t->mallocs;
+    g_native.frees_at = t->frees;
+    if (g_native.samples * 50u >= samples && samples) {
+        at = (size_t)snprintf(line, sizeof(line),
+                              "hot: the main thread in native methods, %u of %u samples (Object.wait's left out): their own code %u%% (libraries' %u, "
+                              "the layer's natives %u), JNI's functions %u%%",
+                              (unsigned)g_native.samples, (unsigned)samples, native_pc(g_native.own_lib + g_native.own_layer), native_pc(g_native.own_lib),
+                              native_pc(g_native.own_layer), native_pc(all_jni));
+        if (all_jni) {
+            /* (The kinds sampled most first, each with its calls and the time a call it comes to: its samples' share of the time.) */
+            u32 left[DVM_JNI_KINDS];
+            memcpy(left, g_native.jni, sizeof(left));
+            at = waits_put(line, sizeof(line), at, " (");
+            for (j = 0; j < 6; j++) {
+                int best = 0;
+                for (k = 1; k < DVM_JNI_KINDS; k++)
+                    if (left[k] > left[best]) best = k;
+                if (!best || !left[best]) break;
+                at = waits_put(line, sizeof(line), at, "%s%s %u%%", j ? ", " : "", mg_dvm_jni_kind_name(best), native_pc(left[best]));
+                if (calls[best])
+                    at = waits_put(line, sizeof(line), at, " %u calls %.1f us each", (unsigned)calls[best],
+                                   (double)left[best] / samples * elapsed / 1e3 / calls[best]);
+                left[best] = 0;
+            }
+            at = waits_put(line, sizeof(line), at, "; making objects %u%%, waiting %u%%)", native_pc(g_native.jni_alloc), native_pc(g_native.jni_waiting));
+        }
+        at = waits_put(line, sizeof(line), at, ", malloc and free %u%%", native_pc(g_native.malloc_));
+        if (mallocs + frees && g_native.malloc_)
+            at = waits_put(line, sizeof(line), at, " (%.2f us a call)", (double)g_native.malloc_ / samples * elapsed / 1e3 / (mallocs + frees));
+        at = waits_put(line, sizeof(line), at, ", waiting in the layer's waits %u%%; made in %.0f s: %u JNI calls, %u mallocs, %u frees", native_pc(g_native.waiting),
+                       elapsed / 1e9, (unsigned)all_calls, (unsigned)mallocs, (unsigned)frees);
+        mg_info("%s", line);
+    }
+    memset(g_native.jni, 0, sizeof(g_native.jni));
+    g_native.samples = g_native.jni_alloc = g_native.jni_waiting = g_native.malloc_ = g_native.waiting = g_native.own_lib = g_native.own_layer = 0;
+    g_native.since = now;
+}
+
 /* The thread hot_main samples: the app's main thread, from hot_watch on. */
 static const mg_dvm_thread *volatile g_hot_main;
 
@@ -3179,6 +3276,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 g_hot[i].from = from;
             }
             if (g_hot[i].m == m && g_hot[i].from == from) g_hot[i].n++;
+            if ((m->flags & DVM_ACC_NATIVE) && !main_waits(t, m)) hot_native(t, m);
         }
         now = mg_time_monotonic_ns();
         /* (Memory running short: looked at with the memory lines, and every two seconds while it is.) */
@@ -3189,6 +3287,7 @@ static MG_HOSTCB void hot_main(void *arg)
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
             hot_waits_say(samples);
+            hot_native_say(g_hot_main, samples, now);
             slot = -1;
             mg_dvm_thread_starts_say();
             mg_dvm_made_say();

@@ -130,6 +130,35 @@ threads (0.1.0.878); on Android a thread runs a millisecond after `start()`. The
 to hold the guest threads' lock over their stops of a thread -- each lasting until the thread got a core -- and a thread
 starting waited for it; they now hold the thread itself (`mg_thread_hold`) and let the lock go.
 
+And its native methods' time, told apart (`hot_native`): `hot: the main thread in native methods, 612 of 915 samples
+(Object.wait's left out): their own code 55% (libraries' 50, the layer's natives 5), JNI's functions 25% (new objects 12%
+20000 calls 3.1 us each, calls 6% ..., method and field IDs 3% ...; making objects 9%, waiting 1%), malloc and free 8% (0.21
+us a call), waiting in the layer's waits 12%; made in 10 s: 250000 JNI calls, 400000 mallocs, 390000 frees`. A thread says
+itself which kind of JNI function its native code is in (`mg_dvm_thread.jni_kind`, set and put back by each function of the
+table: `mg_jni.c`, `jni_in`; a native method called back from inside one starts with none) and whether it is in the app's
+malloc, calloc, realloc or free (`in_malloc`, `bionic/mg_libc_mem.c`), and counts the calls of each as it makes them; a
+sample in neither that finds the thread in one of the layer's waits (`mg_thread_waiting`: a lock, a futex) is a wait, the
+rest is the method's own code -- an app's library's, or one of the layer's natives. A kind's time a call is its samples'
+share of the 10 s over its calls. What it costs: a store or two and the thread's own slot read per JNI call and per malloc,
+no clock. Facebook's main thread spent 4.6 s of 7.5 in native methods at the end of a scroll (0.1.0.878, 15000 calls a
+frame, `TreeJNI.reinterpret` the most) and nothing said whether that was the app's C++, JNI's or malloc's.
+
+The dvm tests time each JNI function as native code calls it (`mg_dvm_tests_jni.c`, `bench_jni`, through the guest library's
+`Guest.bench`), ns a call less the loop's own; on this PC (desktop x64): GetObjectClass+DeleteLocalRef 28, FindClass 65,
+GetMethodID 79, GetFieldID 53, CallIntMethod 40, NewObject+DeleteLocalRef 172, AllocObject 112, Get+SetIntField 16,
+NewIntArray+DeleteLocalRef 299, NewGlobalRef+DeleteGlobalRef 107, NewStringUTF 165, ExceptionCheck 12, malloc(48)+free 32;
+a static native method called from bytecode 52, a static method of bytecode 11.
+
+What of it waited for the runtime's lock (`mg_dvm_lock`, which a thread loading a class holds the whole time it loads it)
+no longer does once it was asked for before: a method or field ID found again among the class's own by name and signature
+(`mg_jni.c`, `known_method`, `known_field`; the runtime's lookup interned both names under that lock), a class found again
+by FindClass (`known_class`), an array of a primitive type (`g_prim_arrays`) or of a class (`mg_dvm_class.array_of`, as
+Array.newInstance keeps it) made again -- each found by name under the lock every time before. TikTok Lite's main thread
+waited there 5 to 8% of its time from Array.newInstance (0.1.0.677); Facebook's `TreeJNI.reinterpret` makes an int[] a
+call. The dvm tests hold the lock on another thread for 600 ms while the test thread makes 100 rounds of the five
+(`test_lookups_beside_runtime_lock`: 0.05 ms). On this PC GetMethodID went from 79 ns to about 45, NewIntArray from 299 to
+about 200 (the run was noisier: the other kinds came out 1.3 to 1.6 times their first numbers).
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>

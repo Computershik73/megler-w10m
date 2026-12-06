@@ -652,6 +652,9 @@ static bool invoke_native_call(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self
     t->native_params = params;
     t->native_shorty = m->shorty;
     u32 outer_locals = t->jni_local_at, outer_held = t->jni_held_at;
+    /* (Not in the JNI function that called back into Java, for the main thread's census: this method's own time is its own.) */
+    const u8 outer_jni = t->jni_kind;
+    t->jni_kind = DVM_JNI_NONE;
     t->doing = DVM_DOING_NATIVE;
     if (nat->native) {
         mg_jcall c;
@@ -707,6 +710,7 @@ static bool invoke_native_call(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj *self
         mg_dvm_throw("java/lang/UnsatisfiedLinkError", "%s.%s%s is in a library, and the way to it is gone", m->cls->name, m->name, m->sig);
     }
     t->doing = DVM_DOING_JNI;
+    t->jni_kind = outer_jni;
     t->native_target = outer_target;
     t->native_params = outer_params;
     t->native_shorty = outer_shorty;
