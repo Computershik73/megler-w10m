@@ -5896,14 +5896,15 @@ static int run_data(void)
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
     /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
-     * of stuckMain's, by the class of the object and the method that waits. Facebook's main thread was 21% in Object.wait
-     * while its feed was flung (0.1.0.877), and nothing said on what.
+     * of stuckMain's (looked for once the holder's step is over: said at the end of its 10 s), by the class of the object and
+     * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing
+     * said on what.
      */
     CHECK(find_line("waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
-    CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
     /* Then a monitor another thread holds for 6 s while it sleeps: the report says the holder's stack as well as the main
        thread's. Smash Hit's said only the holder's number (0.1.0.681). */
     expect_line("I/DataTest: stuck-holder ok", &at, 60);
+    CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
     CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
           && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
     /* An Instrumentation of the app's own put in ActivityThread.mInstrumentation (F10, Main.replacedInstrumentation): it is asked
