@@ -7624,7 +7624,10 @@ them ("the bitmaps' pixels N MB in M, K MB of the core's in J big blocks at the 
 of the addresses"), and a bitmap of 4 MB or more that finds no room says so and the
 map ("gfx: a bitmap of 1520x2048 (12160 KB) found no room"). The flag
 `big-blocks-low` leaves them to the heap, to compare. `mg_tests` makes, names and
-frees them and carves reserves (`test_big_blocks`).
+frees them and carves reserves (`test_big_blocks`). The Java heap's large objects
+of 512 KB or more are big blocks too (`mg_dvm_heap.c`, `large_alloc`): the encoded
+pictures Facebook's feed copies into arrays (`BitmapFactory.decodeStream`) came and
+went among the segments by the hundred ("the Java heap's large objects" on the map).
 
 **Font files** (`Typeface.createFromFile`, `Typeface.Builder(File)`: the native
 `Gfx.tfFromFile`). The Java read the file into an array (`Files.readAllBytes`,
