@@ -148,7 +148,15 @@ static void thread_unlock(void)
 i32 mg_gthread_take_tid(mg_gthread *thread)
 {
     i32 n;
-    thread_lock("mg_gthread_take_tid");
+    /* (A wait for the lock is noted, with where its holder took it: a thread's start waits here.) */
+    if (!mg_lock_try(&g_thread_lock)) {
+        const char *held_for = g_thread_hold.what;
+        const u64 from = mg_time_monotonic_ns();
+        mg_lock_acquire(&g_thread_lock);
+        thread->tid_waited_ns = mg_time_monotonic_ns() - from;
+        thread->tid_waited_for = held_for;
+    }
+    mg_holder_take(&g_thread_hold, "mg_gthread_take_tid");
     for (n = 0; n < 32760; n++) {
         i32 t = g_tid_next;
         g_tid_next = g_tid_next >= 32760 ? 1 : g_tid_next + 1;

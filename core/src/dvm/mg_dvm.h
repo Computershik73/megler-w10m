@@ -293,6 +293,11 @@ void mg_dvm_gc_alongside_wait(void);
 void mg_dvm_gc_main_thread(void);
 /* Where objects were made since the last call, sampled every 256 KB each thread makes: a line in the log, and the samples forgotten. */
 void mg_dvm_made_say(void);
+/*
+ * The threads Java started since the last call (Thread.start): how many, how long from start() to their run(), and the
+ * slowest's steps and what held it up -- a line in the log ("threads: ... started by Java"), nothing when none started.
+ */
+void mg_dvm_thread_starts_say(void);
 /* Bytes of the objects in the heap now (live since the last collection, and what was made after it). */
 u64 mg_dvm_live_bytes(void);
 /* Returns once the objects found to finalize so far have been finalized (Runtime.runFinalization), or after ten seconds. */

@@ -1824,6 +1824,36 @@ public class Main extends Activity {
             detail = "none=" + none + " runs=" + runs + " ended=" + ended;
             return none && runs && ended;
         });
+        // Threads started one after another, as an app's start makes them (Facebook made four HandlerThreads in a row and
+        // waited in getLooper() 300 ms for each, the HP Elite x3, 878): how long a Thread takes from start() to its run()'s
+        // first instruction, and a HandlerThread to its looper, said as a bench. The runtime's census of thread starts says
+        // what the slowest took its time for ("threads: ... started by Java", mg_dvm_art.c; the test looks for the line).
+        step("thread-starts", () -> {
+            final int n = 12;
+            final long[] ran = new long[1];
+            long plain = 0, plainMost = 0, looper = 0, looperMost = 0;
+            for (int i = 0; i < n; i++) {
+                Thread t = new Thread(() -> ran[0] = System.nanoTime(), "plain-" + i);
+                long from = System.nanoTime();
+                t.start();
+                t.join(5000);
+                if (t.isAlive()) return false;
+                plain += ran[0] - from;
+                plainMost = Math.max(plainMost, ran[0] - from);
+                android.os.HandlerThread h = new android.os.HandlerThread("looper-" + i);
+                from = System.nanoTime();
+                h.start();
+                if (h.getLooper() == null) return false;
+                long took = System.nanoTime() - from;
+                looper += took;
+                looperMost = Math.max(looperMost, took);
+                h.quit();
+                h.join(5000);
+            }
+            Log.i("DataTest", "thread-starts bench: " + n + " threads, start() to run() " + plain / n / 1000 + " us on average, the longest "
+                    + plainMost / 1000 + "; " + n + " HandlerThreads, start() to getLooper() " + looper / n / 1000 + " us, the longest " + looperMost / 1000);
+            return true;
+        });
         // A dialog the activity makes and keeps itself (Activity.showDialog, as WhatsApp asks whether the phone number is right):
         // made once by onCreateDialog, prepared and shown each time, dismissed, made again after removeDialog.
         step("managed-dialog", () -> {
