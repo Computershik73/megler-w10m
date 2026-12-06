@@ -7599,6 +7599,33 @@ decoded on its way to ANGLE (`ndk/mg_gltex.c`: where it goes block-compressed it
 packed a band of rows at a time anyway, `mg_gltex_dec_packed`, and only its DXT5 or
 BC1 buffer is asked for so).
 
+**Big blocks** (`mg_big_alloc`, `mg_big_free` in `mg_base.c`): a bitmap's pixels.
+A heap block of more than about half a megabyte is an allocation of its own, which
+Windows places from the bottom up, among the heap's 1 MB segments, the Java heap's
+arenas and the threads' stacks; given back, it is the lowest free stretch, and the
+next segment goes into it. Facebook (0.1.0.876, HP Elite x3) scrolling its feed for
+two minutes decoded pictures of 1 to 12 MB there, and at the end its 365 MB of free
+addresses were in stretches of 11 MB at most, 604 allocations of 1 MB among them;
+a 1520x2048 AVIF picture (12 MB) found no room, `Bitmap.createBitmap` threw
+`OutOfMemoryError` and the app's handler ended the process. Both 48 MB reserves had
+gone to two such pictures before it, and the 36 MB left of each went to the heap's
+segments at once. So in a 32-bit process pixels of 512 KB or more are reserved at
+the top of what is free (`mg_mem_reserve_high`) and committed there, as the app's
+mappings and views are ("the two ends"): they fill the free stretches the DEX
+files' views leave where their code is (4 MB or so each), the gaps between the
+system's DLLs and the space below the views, and a picture given back leaves its
+stretch to the next picture, the bottom's 1 MB allocations reaching it only when
+nothing below is free. Where nothing holds one, the smallest reserve that does gives
+it its top and stays a reserve with the whole megabytes below
+(`mg_host_reserve_carve`: "host: 48 MB of addresses kept in reserve given to
+bitmaps' pixels (12288 KB), at its top: 36 MB of it kept in reserve still"). The
+address map and the census name them ("bitmaps' pixels"), the memory line counts
+them ("the bitmaps' pixels N MB in M, K MB of the core's in J big blocks at the top
+of the addresses"), and a bitmap of 4 MB or more that finds no room says so and the
+map ("gfx: a bitmap of 1520x2048 (12160 KB) found no room"). The flag
+`big-blocks-low` leaves them to the heap, to compare. `mg_tests` makes, names and
+frees them and carves reserves (`test_big_blocks`).
+
 A heap never gives the addresses of its segments back: what is freed in them is
 decommitted and stays reserved, the heap's to use again for blocks it keeps there,
 no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks

@@ -403,12 +403,13 @@ static gbitmap *bm_new(i64 w, i64 h)
     b = (gbitmap *)calloc(1, sizeof(*b));
     if (!b) return NULL;
     /*
-     * Through mg_try_alloc: where no free stretch of addresses holds the pixels, one of the reserves of addresses (mg_host.h)
-     * is given for them and they are tried once more. Facebook ended on 0.1.0.872 with java.lang.OutOfMemoryError: Bitmap
-     * 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free addresses cut into stretches of 7 MB at
-     * most, both 48 MB reserves still kept.
+     * A big block (mg_base.c, "big blocks"): in a 32-bit process pixels of 512 KB or more go at the top of the free addresses,
+     * away from the heap's segments that cut up what such pictures left at the bottom (Facebook, 0.1.0.876); where no free
+     * stretch holds them, one of the reserves of addresses (mg_host.h) gives them its top. Facebook ended on 0.1.0.872 with
+     * java.lang.OutOfMemoryError: Bitmap 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free
+     * addresses cut into stretches of 7 MB at most, both 48 MB reserves still kept.
      */
-    b->px = (u8 *)mg_try_alloc((size_t)h * (size_t)w * 4);
+    b->px = (u8 *)mg_big_alloc((size_t)h * (size_t)w * 4, "bitmaps' pixels");
     if (!b->px) {
         free(b);
         /*
@@ -476,7 +477,7 @@ static void bm_destroy(gbitmap *b)
 {
     if (G.bitmap_gone) GFX(G.bitmap_gone(G.user, b->id));
     b->magic = 0;
-    free(b->px);
+    mg_big_free(b->px);
     free(b);
 }
 

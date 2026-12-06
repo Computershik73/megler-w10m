@@ -2562,6 +2562,42 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
     return true;
 }
 
+/* (As Windows': the block at the reserve's top, made accessible where it lies; the whole megabytes below kept, the rest unmapped.) */
+void *mg_host_reserve_carve(u64 bytes, const char *why)
+{
+    const u64 size = (bytes + 0xFFFF) & ~(u64)0xFFFF;
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    u32 mb = 0, rest_mb = 0, left = 0;
+    int i, pick = -1;
+    u8 *at = NULL, *p = NULL;
+    if (!bytes) return NULL;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= size && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        at = (u8 *)g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        p = at + ((size_t)mb << 20) - (size_t)size;
+        rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
+        if (mprotect(p, (size_t)size, PROT_READ | PROT_WRITE) != 0) {
+            munmap(at, (size_t)mb << 20);
+            p = NULL;
+            rest_mb = 0;
+        } else if ((u8 *)at + ((size_t)rest_mb << 20) < p) {
+            munmap(at + ((size_t)rest_mb << 20), (size_t)(p - (at + ((size_t)rest_mb << 20))));
+        }
+        g_reserves[pick].at = rest_mb ? at : NULL;
+        g_reserves[pick].mb = rest_mb;
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    pthread_mutex_unlock(&g_reserve_lock);
+    if (!at) return NULL;
+    mg_info("host: %u MB of addresses kept in reserve given to %s (%llu KB), at its top: %u MB of it kept in reserve still, %u MB in all",
+            (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)rest_mb, (unsigned)left);
+    return p;
+}
+
 u32 mg_host_reserve_held(u32 *count)
 {
     u32 mb = 0, n = 0;

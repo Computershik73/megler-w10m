@@ -268,6 +268,130 @@ void *mg_realloc(void *p, size_t n)
     return q;
 }
 
+/*
+ * Big blocks. A block of the heap's of more than some 508 KB is an allocation of its own, made where Windows has room from
+ * the bottom up, among the heap's segments of 1 MB, the Java heap's arenas and the threads' stacks, which come and go by the
+ * hundred; a big one given back leaves the lowest free stretch, and the next segment goes into it. Facebook's process
+ * (HP Elite x3, 0.1.0.876) scrolling its feed: its pictures' pixels of 1 to 12 MB came and went down there, and after two
+ * minutes its 365 MB of free addresses were in stretches of 11 MB at most -- 604 allocations of 1 MB between them -- and a
+ * 1520x2048 picture (12 MB) found no room: OutOfMemoryError, and the app ended itself.
+ *
+ * So in a 32-bit process such a block goes at the top of what is free (mg_mem_reserve_high), where the app's own mappings and
+ * views go (bionic/mg_libc_mem.c, "the two ends"): into the free stretches the DEX files' views leave where their code is
+ * (mg_dvm_dex.c), into the gaps between the system's DLLs, and below the views; given back, its stretch is had again by the
+ * next such block, the bottom's 1 MB allocations reaching it only when nothing below is free. Where nothing holds it, the
+ * smallest reserve of addresses that does gives it its top and stays a reserve with the rest (mg_host_reserve_carve). Each
+ * is known by its base (sorted, for mg_big_free and the address map's names); a block under 512 KB, or any where the flag
+ * big-blocks-low says so or on a 64-bit host, is the heap's as before, and mg_big_free frees it so.
+ */
+#define BIG_LEAST ((size_t)512 << 10)
+
+typedef struct big_block {
+    u8 *at;
+    size_t size;
+    const char *whose;
+} big_block;
+
+static mg_lock g_big_lock = MG_LOCK_INIT;
+static big_block *g_big;
+static u32 g_nbig, g_big_cap;
+static u64 g_big_bytes;
+static volatile i32 g_big_high = 1;
+
+void mg_big_set_high(int on) { g_big_high = on ? 1 : 0; }
+
+/* Where `p` is or would go in the sorted list; with the lock held. */
+static u32 big_index(const void *p)
+{
+    u32 lo = 0, hi = g_nbig;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if ((mg_addr)g_big[mid].at < (mg_addr)p) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+void *mg_big_alloc(size_t n, const char *whose)
+{
+    const size_t size = (n + 0xFFFF) & ~(size_t)0xFFFF;
+    u8 *p;
+    u32 i;
+    if (sizeof(void *) != 4 || !g_big_high || n < BIG_LEAST || size < n) return mg_try_alloc(n);
+    p = (u8 *)mg_mem_reserve_high(size);
+    if (p && !mg_mem_commit(p, size, MG_PROT_RW)) {
+        mg_mem_release(p, size);
+        p = NULL;
+    }
+    if (!p) p = (u8 *)mg_host_reserve_carve(size, whose ? whose : "a big block of the core's");
+    /* (A reserve whose place another thread took meanwhile was given back whole: there is room there now.) */
+    if (!p && (p = (u8 *)mg_mem_reserve_high(size)) != NULL && !mg_mem_commit(p, size, MG_PROT_RW)) {
+        mg_mem_release(p, size);
+        p = NULL;
+    }
+    if (!p) return NULL;
+    mg_lock_acquire(&g_big_lock);
+    if (g_nbig == g_big_cap) {
+        u32 cap = g_big_cap ? g_big_cap * 2 : 64;
+        big_block *grown = (big_block *)realloc(g_big, sizeof(*grown) * cap);
+        if (!grown) {
+            mg_lock_release(&g_big_lock);
+            mg_mem_release(p, size);
+            return NULL;
+        }
+        g_big = grown;
+        g_big_cap = cap;
+    }
+    i = big_index(p);
+    memmove(&g_big[i + 1], &g_big[i], sizeof(*g_big) * (g_nbig - i));
+    g_big[i].at = p;
+    g_big[i].size = size;
+    g_big[i].whose = whose;
+    g_nbig++;
+    g_big_bytes += size;
+    mg_lock_release(&g_big_lock);
+    return p;
+}
+
+void mg_big_free(void *p)
+{
+    size_t size = 0;
+    u32 i;
+    if (!p) return;
+    mg_lock_acquire(&g_big_lock);
+    i = big_index(p);
+    if (i < g_nbig && g_big[i].at == (u8 *)p) {
+        size = g_big[i].size;
+        g_big_bytes -= size;
+        memmove(&g_big[i], &g_big[i + 1], sizeof(*g_big) * (g_nbig - i - 1));
+        g_nbig--;
+    }
+    mg_lock_release(&g_big_lock);
+    if (size) mg_mem_release(p, size);
+    else free(p);
+}
+
+const char *mg_big_whose(const void *base)
+{
+    const char *whose = NULL;
+    u32 i;
+    mg_lock_acquire(&g_big_lock);
+    i = big_index(base);
+    if (i < g_nbig && g_big[i].at == (const u8 *)base) whose = g_big[i].whose ? g_big[i].whose : "big blocks of the core's";
+    mg_lock_release(&g_big_lock);
+    return whose;
+}
+
+u32 mg_big_count(u64 *bytes)
+{
+    u32 n;
+    mg_lock_acquire(&g_big_lock);
+    n = g_nbig;
+    if (bytes) *bytes = g_big_bytes;
+    mg_lock_release(&g_big_lock);
+    return n;
+}
+
 char *mg_strdup(const char *s)
 {
     size_t n = strlen(s) + 1;
