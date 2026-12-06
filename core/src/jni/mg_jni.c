@@ -1307,6 +1307,53 @@ static mg_jclass *class_of(mg_jobj *o)
     return o->kind == MG_J_CLASS ? o->u.klass.jc : (o->cls ? o->cls : mg_jni_class("java/lang/Object", NULL));
 }
 
+/*
+ * The main thread's census of its native methods' time (mg_java.c, hot_native): while a JNI function runs, the thread says
+ * which kind it is in (mg_dvm_thread.jni_kind), and counts the call; the kind that was is put back as it returns, so a JNI
+ * function called from inside another -- or from a native method called back from one, which starts with none
+ * (invoke_native) -- says its own. A store or two and the thread's own slot read: nothing is timed.
+ */
+static const char *const k_jni_kind_names[DVM_JNI_KINDS] = {
+    "none", "FindClass", "method and field IDs", "calls", "new objects", "fields", "classes and instance checks", "new arrays",
+    "arrays", "strings", "references", "exceptions", "monitors", "other"
+};
+const char *mg_dvm_jni_kind_name(int kind) { return kind >= 0 && kind < DVM_JNI_KINDS ? k_jni_kind_names[kind] : "?"; }
+
+static mg_dvm_thread *jni_in(u8 kind, u8 *was)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    *was = DVM_JNI_NONE;
+    if (!t) return NULL;
+    *was = t->jni_kind;
+    t->jni_kind = kind;
+    t->jni_calls[kind]++;
+    return t;
+}
+
+static void jni_out(mg_dvm_thread *t, u8 was)
+{
+    if (t) t->jni_kind = was;
+}
+
+/* A table's function marked so (m_<name>), the function itself unchanged for the layer's own calls of it. */
+#define JNI_MARKED(kind, ret, name, params, args)                                                           \
+    static ret m_##name params                                                                              \
+    {                                                                                                       \
+        u8 was_;                                                                                            \
+        mg_dvm_thread *t_ = jni_in(kind, &was_);                                                            \
+        ret r_ = name args;                                                                                 \
+        jni_out(t_, was_);                                                                                  \
+        return r_;                                                                                          \
+    }
+#define JNI_MARKED_V(kind, name, params, args)                                                              \
+    static void m_##name params                                                                             \
+    {                                                                                                       \
+        u8 was_;                                                                                            \
+        mg_dvm_thread *t_ = jni_in(kind, &was_);                                                            \
+        name args;                                                                                          \
+        jni_out(t_, was_);                                                                                  \
+    }
+
 static i32 j_GetVersion(JNIEnvP e) { (void)e; return 0x00010006; }
 static mg_jobj *j_DefineClass(JNIEnvP e, const char *name, mg_jobj *loader, const void *buf, i32 len)
 {
@@ -1738,23 +1785,41 @@ static mg_jobj *construct(mg_jobj *cls, jmeth *m, const mg_jvalue *args)
     return o;
 }
 
-static mg_jobj *j_NewObjectA(JNIEnvP e, mg_jobj *cls, jmeth *m, const mg_jvalue *args) { (void)e; return handed(construct(cls, m, args)); }
+static mg_jobj *j_NewObjectA(JNIEnvP e, mg_jobj *cls, jmeth *m, const mg_jvalue *args)
+{
+    u8 was;
+    mg_dvm_thread *t = jni_in(DVM_JNI_NEW_OBJECT, &was);
+    mg_jobj *o = handed(construct(cls, m, args));
+    (void)e;
+    jni_out(t, was);
+    return o;
+}
 static mg_jobj *j_NewObjectV(JNIEnvP e, mg_jobj *cls, jmeth *m, va_list ap)
 {
     mg_jvalue args[JARGS];
+    u8 was;
+    mg_dvm_thread *t = jni_in(DVM_JNI_NEW_OBJECT, &was);
+    mg_jobj *o;
     (void)e;
     args_from_va(m, ap, args);
-    return handed(construct(cls, m, args));
+    o = handed(construct(cls, m, args));
+    jni_out(t, was);
+    return o;
 }
 static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
 {
     mg_jvalue args[JARGS];
     va_list ap;
+    u8 was;
+    mg_dvm_thread *t = jni_in(DVM_JNI_NEW_OBJECT, &was);
+    mg_jobj *o;
     (void)e;
     va_start(ap, m);
     args_from_va(m, ap, args);
     va_end(ap);
-    return handed(construct(cls, m, args));
+    o = handed(construct(cls, m, args));
+    jni_out(t, was);
+    return o;
 }
 
 /*
@@ -1774,10 +1839,20 @@ static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
 #define RET_D(v) return mg_gdb((v).d)
 #define RET_V(v) (void)(v)
 
+/* A call of the Call<Type>Method families, marked for the census (jni_in). */
+static mg_jvalue call_marked(mg_jobj *o, jmeth *m, const mg_jvalue *args, bool exact)
+{
+    u8 was;
+    mg_dvm_thread *t = jni_in(DVM_JNI_CALL, &was);
+    mg_jvalue r = invoke_as(o, m, args, exact);
+    jni_out(t, was);
+    return r;
+}
+
 #define CALL_FAMILY(Name, ctype, RET)                                                                       \
     static ctype j_Call##Name##MethodA(JNIEnvP e, mg_jobj *o, jmeth *m, const mg_jvalue *args)              \
     {                                                                                                       \
-        mg_jvalue r = invoke(o, m, args);                                                                   \
+        mg_jvalue r = call_marked(o, m, args, false);                                                                   \
         (void)e;                                                                                            \
         RET(r);                                                                                             \
     }                                                                                                       \
@@ -1786,7 +1861,7 @@ static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
         mg_jvalue args[JARGS], r;                                                                              \
         (void)e;                                                                                            \
         args_from_va(m, ap, args);                                                                          \
-        r = invoke(o, m, args);                                                                             \
+        r = call_marked(o, m, args, false);                                                                             \
         RET(r);                                                                                             \
     }                                                                                                       \
     static ctype j_Call##Name##Method(JNIEnvP e, mg_jobj *o, jmeth *m, ...)                                 \
@@ -1797,12 +1872,12 @@ static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
         va_start(ap, m);                                                                                    \
         args_from_va(m, ap, args);                                                                          \
         va_end(ap);                                                                                         \
-        r = invoke(o, m, args);                                                                             \
+        r = call_marked(o, m, args, false);                                                                             \
         RET(r);                                                                                             \
     }                                                                                                       \
     static ctype j_CallNonvirtual##Name##MethodA(JNIEnvP e, mg_jobj *o, mg_jobj *c, jmeth *m, const mg_jvalue *args) \
     {                                                                                                       \
-        mg_jvalue r = invoke_as(o, m, args, true);                                                                   \
+        mg_jvalue r = call_marked(o, m, args, true);                                                                   \
         (void)e; (void)c;                                                                                   \
         RET(r);                                                                                             \
     }                                                                                                       \
@@ -1811,7 +1886,7 @@ static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
         mg_jvalue args[JARGS], r;                                                                              \
         (void)e; (void)c;                                                                                   \
         args_from_va(m, ap, args);                                                                          \
-        r = invoke_as(o, m, args, true);                                                                             \
+        r = call_marked(o, m, args, true);                                                                             \
         RET(r);                                                                                             \
     }                                                                                                       \
     static ctype j_CallNonvirtual##Name##Method(JNIEnvP e, mg_jobj *o, mg_jobj *c, jmeth *m, ...)           \
@@ -1822,7 +1897,7 @@ static mg_jobj *j_NewObject(JNIEnvP e, mg_jobj *cls, jmeth *m, ...)
         va_start(ap, m);                                                                                    \
         args_from_va(m, ap, args);                                                                          \
         va_end(ap);                                                                                         \
-        r = invoke_as(o, m, args, true);                                                                             \
+        r = call_marked(o, m, args, true);                                                                             \
         RET(r);                                                                                             \
     }
 
@@ -1841,7 +1916,7 @@ CALL_FAMILY(Void, void, RET_V)
 #define STATIC_FAMILY(Name, ctype, RET)                                                                     \
     static ctype j_CallStatic##Name##MethodA(JNIEnvP e, mg_jobj *c, jmeth *m, const mg_jvalue *args)        \
     {                                                                                                       \
-        mg_jvalue r = invoke(NULL, m, args);                                                                \
+        mg_jvalue r = call_marked(NULL, m, args, false);                                                                \
         (void)e; (void)c;                                                                                   \
         RET(r);                                                                                             \
     }                                                                                                       \
@@ -1850,7 +1925,7 @@ CALL_FAMILY(Void, void, RET_V)
         mg_jvalue args[JARGS], r;                                                                              \
         (void)e; (void)c;                                                                                   \
         args_from_va(m, ap, args);                                                                          \
-        r = invoke(NULL, m, args);                                                                          \
+        r = call_marked(NULL, m, args, false);                                                                          \
         RET(r);                                                                                             \
     }                                                                                                       \
     static ctype j_CallStatic##Name##Method(JNIEnvP e, mg_jobj *c, jmeth *m, ...)                           \
@@ -1861,7 +1936,7 @@ CALL_FAMILY(Void, void, RET_V)
         va_start(ap, m);                                                                                    \
         args_from_va(m, ap, args);                                                                          \
         va_end(ap);                                                                                         \
-        r = invoke(NULL, m, args);                                                                          \
+        r = call_marked(NULL, m, args, false);                                                                          \
         RET(r);                                                                                             \
     }
 
@@ -1884,29 +1959,41 @@ static jfield *j_GetStaticFieldID(JNIEnvP e, mg_jobj *cls, const char *name, con
     static ctype j_Get##Name##Field(JNIEnvP e, mg_jobj *o, jfield *f)                                         \
     {                                                                                                         \
         mg_jvalue v;                                                                                          \
+        u8 was_;                                                                                              \
+        mg_dvm_thread *t_ = jni_in(DVM_JNI_FIELD, &was_);                                                     \
         (void)e;                                                                                              \
         v.j = 0;                                                                                              \
         if (o && f) v = *instance_slot(o, f);                                                                 \
         SEEN(o, f, v);                                                                                        \
+        jni_out(t_, was_);                                                                                    \
         GET(v);                                                                                               \
     }                                                                                                         \
     static void j_Set##Name##Field(JNIEnvP e, mg_jobj *o, jfield *f, ctype value)                             \
     {                                                                                                         \
+        u8 was_;                                                                                              \
+        mg_dvm_thread *t_ = jni_in(DVM_JNI_FIELD, &was_);                                                     \
         (void)e;                                                                                              \
         if (o && f) instance_slot(o, f)->member = SETCONV(value);                                             \
+        jni_out(t_, was_);                                                                                    \
     }                                                                                                         \
     static ctype j_GetStatic##Name##Field(JNIEnvP e, mg_jobj *c, jfield *f)                                   \
     {                                                                                                         \
         mg_jvalue v;                                                                                          \
+        u8 was_;                                                                                              \
+        mg_dvm_thread *t_ = jni_in(DVM_JNI_FIELD, &was_);                                                     \
         (void)e; (void)c;                                                                                     \
         v.j = 0;                                                                                              \
         if (f) v = *static_slot(f, true);                                                                     \
+        jni_out(t_, was_);                                                                                    \
         GET(v);                                                                                               \
     }                                                                                                         \
     static void j_SetStatic##Name##Field(JNIEnvP e, mg_jobj *c, jfield *f, ctype value)                       \
     {                                                                                                         \
+        u8 was_;                                                                                              \
+        mg_dvm_thread *t_ = jni_in(DVM_JNI_FIELD, &was_);                                                     \
         (void)e; (void)c;                                                                                     \
         if (f) static_slot(f, false)->member = SETCONV(value);                                                \
+        jni_out(t_, was_);                                                                                    \
     }
 
 #define SAME(x) (x)
@@ -2061,8 +2148,12 @@ static void j_SetObjectArrayElement(JNIEnvP e, mg_jobj *a, i32 i, mg_jobj *v)
 #define PRIM_ARRAY(Name, letter)                                                                            \
     static mg_jobj *j_New##Name##Array(JNIEnvP e, i32 len)                                                  \
     {                                                                                                       \
+        u8 was_;                                                                                            \
+        mg_dvm_thread *t_ = jni_in(DVM_JNI_NEW_ARRAY, &was_);                                               \
+        mg_jobj *a_ = handed(mg_jni_new_prim_array(letter, (u32)(len < 0 ? 0 : len)));                      \
         (void)e;                                                                                            \
-        return handed(mg_jni_new_prim_array(letter, (u32)(len < 0 ? 0 : len)));                             \
+        jni_out(t_, was_);                                                                                  \
+        return a_;                                                                                          \
     }
 
 PRIM_ARRAY(Boolean, 'Z') PRIM_ARRAY(Byte, 'B') PRIM_ARRAY(Char, 'C') PRIM_ARRAY(Short, 'S')
@@ -2260,6 +2351,61 @@ static mg_jobj *l_FindClass(JNIEnvP e, const char *name) { return given_local(j_
 static mg_jobj *l_GetSuperclass(JNIEnvP e, mg_jobj *cls) { return given_local(j_GetSuperclass(e, cls)); }
 static mg_jobj *l_GetObjectClass(JNIEnvP e, mg_jobj *o) { return given_local(j_GetObjectClass(e, o)); }
 static mg_jobj *l_ExceptionOccurred(JNIEnvP e) { return given_local(j_ExceptionOccurred(e)); }
+
+/* The table's functions that are not marked where they are defined (jni_in), marked. */
+JNI_MARKED(DVM_JNI_FIND_CLASS, mg_jobj *, l_FindClass, (JNIEnvP e, const char *name), (e, name))
+JNI_MARKED(DVM_JNI_IDS, jmeth *, j_GetMethodID, (JNIEnvP e, mg_jobj *cls, const char *name, const char *sig), (e, cls, name, sig))
+JNI_MARKED(DVM_JNI_IDS, jmeth *, j_GetStaticMethodID, (JNIEnvP e, mg_jobj *cls, const char *name, const char *sig), (e, cls, name, sig))
+JNI_MARKED(DVM_JNI_IDS, jfield *, j_GetFieldID, (JNIEnvP e, mg_jobj *cls, const char *name, const char *sig), (e, cls, name, sig))
+JNI_MARKED(DVM_JNI_IDS, jfield *, j_GetStaticFieldID, (JNIEnvP e, mg_jobj *cls, const char *name, const char *sig), (e, cls, name, sig))
+JNI_MARKED(DVM_JNI_IDS, jmeth *, j_FromReflectedMethod, (JNIEnvP e, mg_jobj *m), (e, m))
+JNI_MARKED(DVM_JNI_IDS, jfield *, j_FromReflectedField, (JNIEnvP e, mg_jobj *f), (e, f))
+JNI_MARKED(DVM_JNI_NEW_OBJECT, mg_jobj *, j_AllocObject, (JNIEnvP e, mg_jobj *cls), (e, cls))
+JNI_MARKED(DVM_JNI_CLASS_OF, mg_jobj *, l_GetObjectClass, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_CLASS_OF, u8, j_IsInstanceOf, (JNIEnvP e, mg_jobj *o, mg_jobj *cls), (e, o, cls))
+JNI_MARKED(DVM_JNI_CLASS_OF, u8, j_IsAssignableFrom, (JNIEnvP e, mg_jobj *a, mg_jobj *b), (e, a, b))
+JNI_MARKED(DVM_JNI_CLASS_OF, mg_jobj *, l_GetSuperclass, (JNIEnvP e, mg_jobj *cls), (e, cls))
+JNI_MARKED(DVM_JNI_CLASS_OF, u8, j_IsSameObject, (JNIEnvP e, mg_jobj *a, mg_jobj *b), (e, a, b))
+JNI_MARKED(DVM_JNI_NEW_ARRAY, mg_jobj *, j_NewObjectArray, (JNIEnvP e, i32 len, mg_jobj *cls, mg_jobj *init), (e, len, cls, init))
+JNI_MARKED(DVM_JNI_ARRAY, i32, j_GetArrayLength, (JNIEnvP e, mg_jobj *a), (e, a))
+JNI_MARKED(DVM_JNI_ARRAY, mg_jobj *, j_GetObjectArrayElement, (JNIEnvP e, mg_jobj *a, i32 i), (e, a, i))
+JNI_MARKED_V(DVM_JNI_ARRAY, j_SetObjectArrayElement, (JNIEnvP e, mg_jobj *a, i32 i, mg_jobj *v), (e, a, i, v))
+JNI_MARKED(DVM_JNI_ARRAY, void *, j_GetArrayElements, (JNIEnvP e, mg_jobj *a, u8 *is_copy), (e, a, is_copy))
+JNI_MARKED_V(DVM_JNI_ARRAY, j_ReleaseArrayElements, (JNIEnvP e, mg_jobj *a, void *elems, i32 mode), (e, a, elems, mode))
+JNI_MARKED_V(DVM_JNI_ARRAY, j_GetArrayRegion, (JNIEnvP e, mg_jobj *a, i32 start, i32 len, void *buf), (e, a, start, len, buf))
+JNI_MARKED_V(DVM_JNI_ARRAY, j_SetArrayRegion, (JNIEnvP e, mg_jobj *a, i32 start, i32 len, const void *buf), (e, a, start, len, buf))
+JNI_MARKED(DVM_JNI_STRING, mg_jobj *, j_NewString, (JNIEnvP e, const u16 *chars, i32 len), (e, chars, len))
+JNI_MARKED(DVM_JNI_STRING, i32, j_GetStringLength, (JNIEnvP e, mg_jobj *s), (e, s))
+JNI_MARKED(DVM_JNI_STRING, const u16 *, j_GetStringChars, (JNIEnvP e, mg_jobj *s, u8 *is_copy), (e, s, is_copy))
+JNI_MARKED_V(DVM_JNI_STRING, j_ReleaseStringChars, (JNIEnvP e, mg_jobj *s, const u16 *chars), (e, s, chars))
+JNI_MARKED(DVM_JNI_STRING, mg_jobj *, j_NewStringUTF, (JNIEnvP e, const char *utf8), (e, utf8))
+JNI_MARKED(DVM_JNI_STRING, i32, j_GetStringUTFLength, (JNIEnvP e, mg_jobj *s), (e, s))
+JNI_MARKED(DVM_JNI_STRING, const char *, j_GetStringUTFChars, (JNIEnvP e, mg_jobj *s, u8 *is_copy), (e, s, is_copy))
+JNI_MARKED_V(DVM_JNI_STRING, j_ReleaseStringUTFChars, (JNIEnvP e, mg_jobj *s, const char *chars), (e, s, chars))
+JNI_MARKED_V(DVM_JNI_STRING, j_GetStringRegion, (JNIEnvP e, mg_jobj *s, i32 start, i32 len, u16 *buf), (e, s, start, len, buf))
+JNI_MARKED_V(DVM_JNI_STRING, j_GetStringUTFRegion, (JNIEnvP e, mg_jobj *s, i32 start, i32 len, char *buf), (e, s, start, len, buf))
+JNI_MARKED(DVM_JNI_REF, mg_jobj *, j_NewGlobalRef, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED_V(DVM_JNI_REF, j_DeleteGlobalRef, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED_V(DVM_JNI_REF, j_DeleteRef, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_REF, mg_jobj *, j_NewRef, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_REF, i32, j_PushLocalFrame, (JNIEnvP e, i32 cap), (e, cap))
+JNI_MARKED(DVM_JNI_REF, mg_jobj *, j_PopLocalFrame, (JNIEnvP e, mg_jobj *result), (e, result))
+JNI_MARKED(DVM_JNI_REF, i32, j_EnsureLocalCapacity, (JNIEnvP e, i32 cap), (e, cap))
+JNI_MARKED(DVM_JNI_REF, mg_jobj *, j_NewWeakGlobalRef, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED_V(DVM_JNI_REF, j_DeleteWeakGlobalRef, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_REF, i32, j_GetObjectRefType, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_EXCEPTION, i32, j_Throw, (JNIEnvP e, mg_jobj *obj), (e, obj))
+JNI_MARKED(DVM_JNI_EXCEPTION, i32, j_ThrowNew, (JNIEnvP e, mg_jobj *cls, const char *msg), (e, cls, msg))
+JNI_MARKED(DVM_JNI_EXCEPTION, mg_jobj *, l_ExceptionOccurred, (JNIEnvP e), (e))
+JNI_MARKED_V(DVM_JNI_EXCEPTION, j_ExceptionDescribe, (JNIEnvP e), (e))
+JNI_MARKED_V(DVM_JNI_EXCEPTION, j_ExceptionClear, (JNIEnvP e), (e))
+JNI_MARKED(DVM_JNI_EXCEPTION, u8, j_ExceptionCheck, (JNIEnvP e), (e))
+JNI_MARKED(DVM_JNI_MONITOR, i32, j_MonitorEnter, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_MONITOR, i32, j_MonitorExit, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_OTHER, i32, j_RegisterNatives, (JNIEnvP e, mg_jobj *cls, const g_native_method *methods, i32 count), (e, cls, methods, count))
+JNI_MARKED(DVM_JNI_OTHER, mg_jobj *, j_NewDirectByteBuffer, (JNIEnvP e, void *address, i64 capacity), (e, address, capacity))
+JNI_MARKED(DVM_JNI_OTHER, void *, j_GetDirectBufferAddress, (JNIEnvP e, mg_jobj *o), (e, o))
+JNI_MARKED(DVM_JNI_OTHER, i64, j_GetDirectBufferCapacity, (JNIEnvP e, mg_jobj *o), (e, o))
 
 /* ------------------------------------------------------------- the tables */
 
@@ -2617,13 +2763,13 @@ void mg_jni_init(void)
     mg_jni_class("java/lang/RuntimeException", "java/lang/Exception");
     mg_jni_class("java/lang/Error", "java/lang/Throwable");
 
-    SLOT(4, j_GetVersion); SLOT(5, j_DefineClass); SLOT(6, l_FindClass); SLOT(7, j_FromReflectedMethod); SLOT(8, j_FromReflectedField);
-    SLOT(9, j_ToReflectedMethod); SLOT(10, l_GetSuperclass); SLOT(11, j_IsAssignableFrom); SLOT(12, j_ToReflectedField); SLOT(13, j_Throw);
-    SLOT(14, j_ThrowNew); SLOT(15, l_ExceptionOccurred); SLOT(16, j_ExceptionDescribe); SLOT(17, j_ExceptionClear); SLOT(18, j_FatalError);
-    SLOT(19, j_PushLocalFrame); SLOT(20, j_PopLocalFrame); SLOT(21, j_NewGlobalRef); SLOT(22, j_DeleteGlobalRef); SLOT(23, j_DeleteRef);
-    SLOT(24, j_IsSameObject); SLOT(25, j_NewRef); SLOT(26, j_EnsureLocalCapacity); SLOT(27, j_AllocObject);
-    SLOT(28, j_NewObject); SLOT(29, j_NewObjectV); SLOT(30, j_NewObjectA); SLOT(31, l_GetObjectClass); SLOT(32, j_IsInstanceOf);
-    SLOT(33, j_GetMethodID);
+    SLOT(4, j_GetVersion); SLOT(5, j_DefineClass); SLOT(6, m_l_FindClass); SLOT(7, m_j_FromReflectedMethod); SLOT(8, m_j_FromReflectedField);
+    SLOT(9, j_ToReflectedMethod); SLOT(10, m_l_GetSuperclass); SLOT(11, m_j_IsAssignableFrom); SLOT(12, j_ToReflectedField); SLOT(13, m_j_Throw);
+    SLOT(14, m_j_ThrowNew); SLOT(15, m_l_ExceptionOccurred); SLOT(16, m_j_ExceptionDescribe); SLOT(17, m_j_ExceptionClear); SLOT(18, j_FatalError);
+    SLOT(19, m_j_PushLocalFrame); SLOT(20, m_j_PopLocalFrame); SLOT(21, m_j_NewGlobalRef); SLOT(22, m_j_DeleteGlobalRef); SLOT(23, m_j_DeleteRef);
+    SLOT(24, m_j_IsSameObject); SLOT(25, m_j_NewRef); SLOT(26, m_j_EnsureLocalCapacity); SLOT(27, m_j_AllocObject);
+    SLOT(28, j_NewObject); SLOT(29, j_NewObjectV); SLOT(30, j_NewObjectA); SLOT(31, m_l_GetObjectClass); SLOT(32, m_j_IsInstanceOf);
+    SLOT(33, m_j_GetMethodID);
     SLOT3(34, j_CallObjectMethod); SLOT3(37, j_CallBooleanMethod); SLOT3(40, j_CallByteMethod); SLOT3(43, j_CallCharMethod);
     SLOT3(46, j_CallShortMethod); SLOT3(49, j_CallIntMethod); SLOT3(52, j_CallLongMethod); SLOT3(55, j_CallFloatMethod);
     SLOT3(58, j_CallDoubleMethod); SLOT3(61, j_CallVoidMethod);
@@ -2631,39 +2777,39 @@ void mg_jni_init(void)
     SLOT3(73, j_CallNonvirtualCharMethod); SLOT3(76, j_CallNonvirtualShortMethod); SLOT3(79, j_CallNonvirtualIntMethod);
     SLOT3(82, j_CallNonvirtualLongMethod); SLOT3(85, j_CallNonvirtualFloatMethod); SLOT3(88, j_CallNonvirtualDoubleMethod);
     SLOT3(91, j_CallNonvirtualVoidMethod);
-    SLOT(94, j_GetFieldID);
+    SLOT(94, m_j_GetFieldID);
     SLOT(95, j_GetObjectField); SLOT(96, j_GetBooleanField); SLOT(97, j_GetByteField); SLOT(98, j_GetCharField); SLOT(99, j_GetShortField);
     SLOT(100, j_GetIntField); SLOT(101, j_GetLongField); SLOT(102, j_GetFloatField); SLOT(103, j_GetDoubleField);
     SLOT(104, j_SetObjectField); SLOT(105, j_SetBooleanField); SLOT(106, j_SetByteField); SLOT(107, j_SetCharField);
     SLOT(108, j_SetShortField); SLOT(109, j_SetIntField); SLOT(110, j_SetLongField); SLOT(111, j_SetFloatField); SLOT(112, j_SetDoubleField);
-    SLOT(113, j_GetStaticMethodID);
+    SLOT(113, m_j_GetStaticMethodID);
     SLOT3(114, j_CallStaticObjectMethod); SLOT3(117, j_CallStaticBooleanMethod); SLOT3(120, j_CallStaticByteMethod);
     SLOT3(123, j_CallStaticCharMethod); SLOT3(126, j_CallStaticShortMethod); SLOT3(129, j_CallStaticIntMethod);
     SLOT3(132, j_CallStaticLongMethod); SLOT3(135, j_CallStaticFloatMethod); SLOT3(138, j_CallStaticDoubleMethod);
     SLOT3(141, j_CallStaticVoidMethod);
-    SLOT(144, j_GetStaticFieldID);
+    SLOT(144, m_j_GetStaticFieldID);
     SLOT(145, j_GetStaticObjectField); SLOT(146, j_GetStaticBooleanField); SLOT(147, j_GetStaticByteField); SLOT(148, j_GetStaticCharField);
     SLOT(149, j_GetStaticShortField); SLOT(150, j_GetStaticIntField); SLOT(151, j_GetStaticLongField); SLOT(152, j_GetStaticFloatField);
     SLOT(153, j_GetStaticDoubleField);
     SLOT(154, j_SetStaticObjectField); SLOT(155, j_SetStaticBooleanField); SLOT(156, j_SetStaticByteField); SLOT(157, j_SetStaticCharField);
     SLOT(158, j_SetStaticShortField); SLOT(159, j_SetStaticIntField); SLOT(160, j_SetStaticLongField); SLOT(161, j_SetStaticFloatField);
     SLOT(162, j_SetStaticDoubleField);
-    SLOT(163, j_NewString); SLOT(164, j_GetStringLength); SLOT(165, j_GetStringChars); SLOT(166, j_ReleaseStringChars);
-    SLOT(167, j_NewStringUTF); SLOT(168, j_GetStringUTFLength); SLOT(169, j_GetStringUTFChars); SLOT(170, j_ReleaseStringUTFChars);
-    SLOT(171, j_GetArrayLength); SLOT(172, j_NewObjectArray); SLOT(173, j_GetObjectArrayElement); SLOT(174, j_SetObjectArrayElement);
+    SLOT(163, m_j_NewString); SLOT(164, m_j_GetStringLength); SLOT(165, m_j_GetStringChars); SLOT(166, m_j_ReleaseStringChars);
+    SLOT(167, m_j_NewStringUTF); SLOT(168, m_j_GetStringUTFLength); SLOT(169, m_j_GetStringUTFChars); SLOT(170, m_j_ReleaseStringUTFChars);
+    SLOT(171, m_j_GetArrayLength); SLOT(172, m_j_NewObjectArray); SLOT(173, m_j_GetObjectArrayElement); SLOT(174, m_j_SetObjectArrayElement);
     SLOT(175, j_NewBooleanArray); SLOT(176, j_NewByteArray); SLOT(177, j_NewCharArray); SLOT(178, j_NewShortArray);
     SLOT(179, j_NewIntArray); SLOT(180, j_NewLongArray); SLOT(181, j_NewFloatArray); SLOT(182, j_NewDoubleArray);
     for (i = 0; i < 8; i++) {
         (void)prims;
-        SLOT(183 + i, j_GetArrayElements);
-        SLOT(191 + i, j_ReleaseArrayElements);
-        SLOT(199 + i, j_GetArrayRegion);
-        SLOT(207 + i, j_SetArrayRegion);
+        SLOT(183 + i, m_j_GetArrayElements);
+        SLOT(191 + i, m_j_ReleaseArrayElements);
+        SLOT(199 + i, m_j_GetArrayRegion);
+        SLOT(207 + i, m_j_SetArrayRegion);
     }
-    SLOT(215, j_RegisterNatives); SLOT(216, j_UnregisterNatives); SLOT(217, j_MonitorEnter); SLOT(218, j_MonitorExit); SLOT(219, j_GetJavaVM);
-    SLOT(220, j_GetStringRegion); SLOT(221, j_GetStringUTFRegion); SLOT(222, j_GetArrayElements); SLOT(223, j_ReleaseArrayElements);
-    SLOT(224, j_GetStringChars); SLOT(225, j_ReleaseStringChars); SLOT(226, j_NewWeakGlobalRef); SLOT(227, j_DeleteWeakGlobalRef); SLOT(228, j_ExceptionCheck);
-    SLOT(229, j_NewDirectByteBuffer); SLOT(230, j_GetDirectBufferAddress); SLOT(231, j_GetDirectBufferCapacity); SLOT(232, j_GetObjectRefType);
+    SLOT(215, m_j_RegisterNatives); SLOT(216, j_UnregisterNatives); SLOT(217, m_j_MonitorEnter); SLOT(218, m_j_MonitorExit); SLOT(219, j_GetJavaVM);
+    SLOT(220, m_j_GetStringRegion); SLOT(221, m_j_GetStringUTFRegion); SLOT(222, m_j_GetArrayElements); SLOT(223, m_j_ReleaseArrayElements);
+    SLOT(224, m_j_GetStringChars); SLOT(225, m_j_ReleaseStringChars); SLOT(226, m_j_NewWeakGlobalRef); SLOT(227, m_j_DeleteWeakGlobalRef); SLOT(228, m_j_ExceptionCheck);
+    SLOT(229, m_j_NewDirectByteBuffer); SLOT(230, m_j_GetDirectBufferAddress); SLOT(231, m_j_GetDirectBufferCapacity); SLOT(232, m_j_GetObjectRefType);
 
     g_vm_table[3] = (void *)vm_Destroy;
     g_vm_table[4] = (void *)vm_Attach;

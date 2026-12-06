@@ -344,6 +344,78 @@ static void test_guarded_call(void)
 
 /* Wherever guest code runs: the library is the build's own ABI's (tools/build-guest.sh <abi>). */
 #if MG_GUEST_CODE
+/*
+ * What JNI costs native code, call by call (guest/t_jni.c, g_bench): each kind run in a loop of the guest library's long
+ * enough to take 20 ms or more, less the loop's own time, as nanoseconds a call; and a native method called from bytecode,
+ * less a static method of bytecode called the same way. Printed, not checked (the numbers are the machine's; under qemu
+ * only their proportions say anything), but every kind must come back with its sum: no kind fails.
+ */
+static const char *const k_bench_kinds[] = {
+    "the loop", "GetObjectClass+DeleteLocalRef", "FindClass+DeleteLocalRef", "GetMethodID", "GetStaticMethodID", "GetFieldID",
+    "CallIntMethod", "CallStaticIntMethod", "CallVoidMethod", "NewObject+DeleteLocalRef", "AllocObject+DeleteLocalRef",
+    "Get+SetIntField", "Set+GetObjectField+DeleteLocalRef", "NewIntArray+DeleteLocalRef", "Set+GetIntArrayRegion",
+    "Get+ReleasePrimitiveArrayCritical", "New+DeleteGlobalRef", "New+DeleteWeakGlobalRef", "New+DeleteLocalRef",
+    "Push+PopLocalFrame", "NewStringUTF+DeleteLocalRef", "Get+ReleaseStringUTFChars", "GetStringLength+GetStringRegion",
+    "ExceptionCheck", "IsInstanceOf", "IsSameObject", "MonitorEnter+Exit", "malloc(48)+free", "malloc(1000)+free",
+};
+
+/* The ns one run of `n` takes, n made larger until a run takes 20 ms; *n_out the n run. */
+static u64 bench_run(const char *cls, const char *name, const char *sig, int kind, bool with_kind, int *n_out, i64 *result)
+{
+    int n = 64;
+    for (;;) {
+        u64 t0, dt;
+        mg_jvalue r;
+        A[0].i = with_kind ? kind : n;
+        A[1].i = n;
+        t0 = mg_time_monotonic_ns();
+        r = call(cls, name, sig);
+        dt = mg_time_monotonic_ns() - t0;
+        *result = with_kind ? r.j : r.i;
+        if (dt >= 20000000ull || n >= (1 << 22) || (with_kind && *result < 0)) {
+            *n_out = n;
+            return dt;
+        }
+        n *= dt < 2000000ull ? 8 : 2;
+    }
+}
+
+static void bench_jni(void)
+{
+    char line[1600];
+    size_t at = 0;
+    double base = 0, per;
+    int kind, n, failed = 0;
+    i64 r;
+    u64 dt, dt2;
+    say("what JNI costs native code, ns a call (the loop's own time taken away)");
+    for (kind = 0; kind < (int)MG_COUNT(k_bench_kinds); kind++) {
+        dt = bench_run("t/Guest", "bench", "(II)J", kind, true, &n, &r);
+        if (r < 0 || *thrown()) {
+            say("  %s: failed (%lld, %s)", k_bench_kinds[kind], (long long)r, thrown());
+            mg_dvm_clear_pending();
+            failed++;
+            continue;
+        }
+        per = (double)dt / n;
+        if (!kind) {
+            base = per;
+            continue;
+        }
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %.0f", at ? ", " : "", k_bench_kinds[kind], per > base ? per - base : 0.0);
+        if (at > 1200) {
+            say("  %s", line);
+            at = 0;
+        }
+    }
+    if (at) say("  %s", line);
+    CHECK_INT(failed, 0);
+    dt = bench_run("t/Guest", "nativeLoop", "(I)I", 0, false, &n, &r);
+    per = (double)dt / n;
+    dt2 = bench_run("t/Guest", "javaLoop", "(I)I", 0, false, &n, &r);
+    say("  a static native method called from bytecode: %.0f ns a call, a static method of bytecode %.0f", per, (double)dt2 / n);
+}
+
 static void test_guest_natives(const char *guest_dir)
 {
     mg_lib *lib;
@@ -360,7 +432,7 @@ static void test_guest_natives(const char *guest_dir)
     onload = mg_ld_sym(lib, "JNI_OnLoad");
     CHECK(onload != NULL);
     if (!onload) return;
-    /* It registers eleven methods and a twelfth the class does not have, which is said and not fatal. */
+    /* It registers twelve methods and a thirteenth the class does not have, which is said and not fatal. */
     CHECK_INT(MG_GFN(i32 (*)(void *, void *), onload)(mg_jni_vm(), NULL), 0x10006);
     CHECK_STR(thrown(), "");
 
@@ -416,6 +488,30 @@ static void test_guest_natives(const char *guest_dir)
     CHECK_STR(thrown(), "");
     CHECK_INT(vcall(g, "locked", "()I").i, 0);
     CHECK_STR(thrown(), "");
+
+    /*
+     * The main thread's census of its native methods (mg_java.c, hot_native): the calling thread counts the JNI calls its
+     * native code makes, by kind, and its mallocs and frees, and is in none of them once the method has returned.
+     */
+    {
+        mg_dvm_thread *self = mg_dvm_self();
+        u32 objects = self->jni_calls[DVM_JNI_NEW_OBJECT], ids = self->jni_calls[DVM_JNI_IDS], refs = self->jni_calls[DVM_JNI_REF];
+        u32 mallocs = self->mallocs, frees = self->frees;
+        A[0].i = 9;                    /* B_NEW_OBJECT */
+        A[1].i = 10;
+        CHECK(call("t/Guest", "bench", "(II)J").j == 10);
+        /* (Its own NewObject before the loop, and the loop's ten; GetMethodID and GetFieldID before it; a DeleteLocalRef each.) */
+        CHECK_INT(self->jni_calls[DVM_JNI_NEW_OBJECT] - objects, 11);
+        CHECK_INT(self->jni_calls[DVM_JNI_IDS] - ids, 6);
+        CHECK(self->jni_calls[DVM_JNI_REF] - refs >= 13);
+        A[0].i = 27;                   /* B_MALLOC_SMALL */
+        A[1].i = 5;
+        CHECK(call("t/Guest", "bench", "(II)J").j == 5);
+        CHECK(self->mallocs - mallocs >= 5 && self->frees - frees >= 5);
+        CHECK_INT(self->jni_kind, DVM_JNI_NONE);
+        CHECK_INT(self->in_malloc, 0);
+    }
+    bench_jni();
 }
 
 /*

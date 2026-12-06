@@ -392,6 +392,16 @@ enum {
 };
 #define DVM_DOING_TIMED(s) ((s) == DVM_DOING_CLASS || (s) == DVM_DOING_DEX || (s) == DVM_DOING_GC || (s) == DVM_DOING_JIT)
 
+/*
+ * The kinds of JNI functions native code calls, for the main thread's census of its native methods (mg_java.c, hot_native):
+ * mg_dvm_thread.jni_kind while one runs, and the calls of each counted (mg_jni.c, jni_in). Names in mg_dvm_jni_kind_name.
+ */
+enum {
+    DVM_JNI_NONE, DVM_JNI_FIND_CLASS, DVM_JNI_IDS, DVM_JNI_CALL, DVM_JNI_NEW_OBJECT, DVM_JNI_FIELD, DVM_JNI_CLASS_OF, DVM_JNI_NEW_ARRAY,
+    DVM_JNI_ARRAY, DVM_JNI_STRING, DVM_JNI_REF, DVM_JNI_EXCEPTION, DVM_JNI_MONITOR, DVM_JNI_OTHER, DVM_JNI_KINDS
+};
+const char *mg_dvm_jni_kind_name(int kind);
+
 struct mg_dvm_thread {
     /*
      * The method the thread runs now, as it writes it itself at each call, return and native call: always a method, or
@@ -519,6 +529,16 @@ struct mg_dvm_thread {
      * compiled code threw): the loop that takes it looks at its handlers first, as it does where code it entered threw.
      */
     mg_dvm_frame *throw_at;
+    /*
+     * Where a native method's time goes, for the main thread's census (mg_java.c, hot_native), which reads them without
+     * stopping the thread: the kind of JNI function its native code is in now (DVM_JNI_*, 0 none: mg_jni.c, jni_in; a native
+     * method called from inside one has its own, invoke_native), whether it is in the app's malloc, calloc, realloc or free
+     * (bionic/mg_libc_mem.c), and the calls of each made so far, counted by the thread alone as it makes them.
+     */
+    volatile u8 jni_kind;
+    volatile u8 in_malloc;
+    volatile u32 jni_calls[DVM_JNI_KINDS];
+    volatile u32 mallocs, frees;
 };
 
 /* mg_dvm_object.c: a change of what the thread does that begins or ends a timed kind (DVM_DOING_TIMED): the clock read once. */

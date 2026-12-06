@@ -113,6 +113,25 @@ parking, Unsafe or java.util.concurrent, so that a future's get is its caller's)
 and its 8 s `stuckMain`. Facebook's main thread was 21% in `Object.wait` while
 its feed was flung (0.1.0.877) and the line before said no more.
 
+And its native methods' time, told apart (`hot_native`): `hot: the main thread in native methods, 612 of 915 samples
+(Object.wait's left out): their own code 55% (libraries' 50, the layer's natives 5), JNI's functions 25% (new objects 12%
+20000 calls 3.1 us each, calls 6% ..., method and field IDs 3% ...; making objects 9%, waiting 1%), malloc and free 8% (0.21
+us a call), waiting in the layer's waits 12%; made in 10 s: 250000 JNI calls, 400000 mallocs, 390000 frees`. A thread says
+itself which kind of JNI function its native code is in (`mg_dvm_thread.jni_kind`, set and put back by each function of the
+table: `mg_jni.c`, `jni_in`; a native method called back from inside one starts with none) and whether it is in the app's
+malloc, calloc, realloc or free (`in_malloc`, `bionic/mg_libc_mem.c`), and counts the calls of each as it makes them; a
+sample in neither that finds the thread in one of the layer's waits (`mg_thread_waiting`: a lock, a futex) is a wait, the
+rest is the method's own code -- an app's library's, or one of the layer's natives. A kind's time a call is its samples'
+share of the 10 s over its calls. What it costs: a store or two and the thread's own slot read per JNI call and per malloc,
+no clock. Facebook's main thread spent 4.6 s of 7.5 in native methods at the end of a scroll (0.1.0.878, 15000 calls a
+frame, `TreeJNI.reinterpret` the most) and nothing said whether that was the app's C++, JNI's or malloc's.
+
+The dvm tests time each JNI function as native code calls it (`mg_dvm_tests_jni.c`, `bench_jni`, through the guest library's
+`Guest.bench`), ns a call less the loop's own; on this PC (desktop x64): GetObjectClass+DeleteLocalRef 28, FindClass 65,
+GetMethodID 79, GetFieldID 53, CallIntMethod 40, NewObject+DeleteLocalRef 172, AllocObject 112, Get+SetIntField 16,
+NewIntArray+DeleteLocalRef 299, NewGlobalRef+DeleteGlobalRef 107, NewStringUTF 165, ExceptionCheck 12, malloc(48)+free 32;
+a static native method called from bytecode 52, a static method of bytecode 11.
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>

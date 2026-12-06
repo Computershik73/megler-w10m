@@ -15,6 +15,7 @@
 #include "mg_fd.h"
 
 #include "../mg_core.h"
+#include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
 
 typedef struct ghdr {
@@ -856,55 +857,91 @@ bool mg_g_malloc_made(char *out, size_t cap, u64 least)
     return true;
 }
 
+/*
+ * For the main thread's census of its native methods (mg_java.c, hot_native): a thread of the runtime's says while it is in
+ * malloc, calloc, realloc or free, and counts the calls, itself (mg_dvm_thread.in_malloc, mallocs, frees). What was is put
+ * back as it leaves: realloc's malloc and free inside it are realloc's.
+ */
+static mg_dvm_thread *malloc_in(bool freeing, u8 *was)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    *was = 0;
+    if (!t) return NULL;
+    *was = t->in_malloc;
+    t->in_malloc = 1;
+    if (freeing) t->frees++;
+    else t->mallocs++;
+    return t;
+}
+
+static void malloc_out(mg_dvm_thread *t, u8 was)
+{
+    if (t) t->in_malloc = was;
+}
+
 void *mg_g_malloc(size_t n)
 {
     tcache *tc;
+    mg_dvm_thread *t;
+    void *p = NULL;
+    u8 was;
     if (n > 0x7FFFFF00u) {
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    t = malloc_in(false, &was);
     made(n, (mg_addr)CALLER());
-    if ((tc = thread_cache()) != NULL) {
-        void *p = cache_take(tc, n);
-        if (p) return p;
-    }
-    return plain_block(n, false, (mg_addr)CALLER());
+    if ((tc = thread_cache()) != NULL) p = cache_take(tc, n);
+    if (!p) p = plain_block(n, false, (mg_addr)CALLER());
+    malloc_out(t, was);
+    return p;
 }
 
 void *mg_g_calloc(size_t n, size_t m)
 {
     u64 total = (u64)n * (u64)m;
     tcache *tc;
+    mg_dvm_thread *t;
+    void *p = NULL;
+    u8 was;
     if (total > 0x7FFFFF00u) {
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    t = malloc_in(false, &was);
     made((size_t)total, (mg_addr)CALLER());
-    if ((tc = thread_cache()) != NULL) {
-        void *p = cache_take(tc, (size_t)total);
-        if (p) return memset(p, 0, USABLE((size_t)total));
-    }
-    return plain_block((size_t)total, true, (mg_addr)CALLER());
+    if ((tc = thread_cache()) != NULL && (p = cache_take(tc, (size_t)total)) != NULL) memset(p, 0, USABLE((size_t)total));
+    if (!p) p = plain_block((size_t)total, true, (mg_addr)CALLER());
+    malloc_out(t, was);
+    return p;
 }
 
 void mg_g_free(void *p)
 {
     u32 size;
     tcache *tc;
+    mg_dvm_thread *t;
+    u8 was;
     if (!p) return;
+    t = malloc_in(true, &was);
     size = HDR(p)->size;
     if (guarding()) {
         if (guarded_free(p, (mg_addr)CALLER())) counted(-(i32)size);
+        malloc_out(t, was);
         return;
     }
     tc = t_cache;
     if (tc) {
-        if (cache_put(tc, p, size)) return;
+        if (cache_put(tc, p, size)) {
+            malloc_out(t, was);
+            return;
+        }
         tc->malloced -= (i32)size;
     } else {
         mg_atomic_add(&g_malloced, -(i32)size);
     }
     host_free(p);
+    malloc_out(t, was);
 }
 
 /*
@@ -919,11 +956,25 @@ static void *g_memalign(size_t align, size_t n)
     return aligned_block(align, n, false, (mg_addr)CALLER());
 }
 
+static void *g_realloc_marked(void *p, size_t n, mg_addr caller);
+
 void *mg_g_realloc(void *p, size_t n)
 {
     void *q;
-    u32 old;
+    mg_dvm_thread *t;
+    u8 was;
     if (!p) return mg_g_malloc(n);
+    t = malloc_in(false, &was);
+    q = g_realloc_marked(p, n, (mg_addr)CALLER());
+    malloc_out(t, was);
+    return q;
+}
+
+/* realloc's work, `caller` the code that called it (CALLER() of mg_g_realloc). */
+static void *g_realloc_marked(void *p, size_t n, mg_addr caller)
+{
+    void *q;
+    u32 old;
     if (!n) {
         mg_g_free(p);
         return NULL;
@@ -933,7 +984,7 @@ void *mg_g_realloc(void *p, size_t n)
         return NULL;
     }
     /* (What it grows by is made: made_marked.) */
-    if (n > HDR(p)->size) made(n - HDR(p)->size, (mg_addr)CALLER());
+    if (n > HDR(p)->size) made(n - HDR(p)->size, caller);
     /* The host's bytes behind it the same, and its place what its new size asks for: it stays, the host not asked. */
     if (!guarding() && host_usable(USABLE(n)) == host_usable(USABLE(HDR(p)->size)) && !((mg_addr)p & (block_align(n) - 1))) {
         counted((i32)((u32)n - HDR(p)->size));
@@ -951,7 +1002,7 @@ void *mg_g_realloc(void *p, size_t n)
             /* (Its contents first where the smaller block keeps them, G_ALIGN in, and back if the host cannot.) */
             if (off != G_ALIGN) memmove(raw + G_ALIGN, p, keep);
             grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
-            if (!grown && no_room(USABLE(n) + G_ALIGN, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
+            if (!grown && no_room(USABLE(n) + G_ALIGN, caller)) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
             if (!grown) {
                 if (off != G_ALIGN) memmove(p, raw + G_ALIGN, keep);
                 mg_set_errno(GE_NOMEM);
@@ -962,7 +1013,7 @@ void *mg_g_realloc(void *p, size_t n)
             need = host_usable(USABLE(n)) + align + sizeof(ghdr);
             if (need < off + keep) need = off + keep;
             grown = (u8 *)realloc(raw, need);
-            if (!grown && no_room(need, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, need);
+            if (!grown && no_room(need, caller)) grown = (u8 *)realloc(raw, need);
             if (!grown) {
                 mg_set_errno(GE_NOMEM);
                 return NULL;
@@ -977,11 +1028,11 @@ void *mg_g_realloc(void *p, size_t n)
     }
     /* An aligned block: the host cannot grow it in place and keep the alignment (nor a block's guard). */
     old = HDR(p)->size;
-    q = plain_block(n, false, (mg_addr)CALLER());
+    q = plain_block(n, false, caller);
     if (!q) return NULL;
     memcpy(q, p, USABLE(old) < USABLE(n) ? USABLE(old) : USABLE(n));
     if (guarding()) {
-        if (guarded_free(p, (mg_addr)CALLER())) counted(-(i32)old);
+        if (guarded_free(p, caller)) counted(-(i32)old);
     } else {
         mg_g_free(p);
     }
