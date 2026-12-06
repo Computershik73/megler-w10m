@@ -486,6 +486,16 @@ struct mg_dvm_thread {
     mg_jobj *volatile waiting_on;
     volatile i32 wait_sync;            /* exchanged between setting and reading `waiting_on` and `interrupted`: see mg_dvm_monitor_wait */
     /*
+     * Of its wait() or its wait to enter a monitor, as the thread writes them itself before it waits, for the main thread's
+     * profile (mg_java.c, hot_main), which reads them without stopping it: the class of the object (classes stay), the Java
+     * method that waits (the first frame that is not Object.wait's), the owner of the monitor when it began to wait to enter
+     * it; and, as the wait() ends, the thread whose notify ended it (0: its time ran out, or it ended by itself).
+     */
+    mg_dvm_class *volatile waiting_cls;
+    mg_dvm_method *volatile waiting_caller;
+    volatile u32 waiting_holder;
+    volatile u32 woken_by;
+    /*
      * What it has made (mg_dvm_get_stats sums every thread's), and the bytes not yet counted toward the next collection:
      * counted by the thread alone, and handed to the collector a few kilobytes at a time (alloc_raw), so that an
      * allocation needs no atomic operation of its own.
@@ -824,6 +834,8 @@ void mg_dvm_stacks_trace_start(void);
    to enter a monitor (mg_dvm_object.c); true when said. False when the wait is its looper's, for its next message: then
    `idle_on` is the queue it waits on. From the main thread's sampler (mg_java.c, hot_main), never from the main thread. */
 bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **idle_on);
+/* The Java name of the runtime's thread whose host thread id is `id` (mg_dvm_thread.id), into out; false when none is known. */
+bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap);
 /* Whether `waiter` stands waiting to enter a monitor that the thread `holder` (its id) holds, or one whose holder waits to
    enter one of `holder`'s (four monitors on at most): it goes nowhere until `holder` lets its monitor go. Not for `waiter`
    itself to ask, nor a thread it waits for but `holder` (they are stopped to be read). */

@@ -101,6 +101,16 @@ table per app: the shares, the startup, the methods interpreted most with why, t
 numbers. A log from before the profile gets what its older lines say (the collector's pauses, the JIT's count, `hot:`, the
 frame meter).
 
+Beside it, the main thread's own profile (`mg_java.c`, `hot_main`: its method every 5 ms) says every 10 s the methods it
+was found in most (`hot: the main thread, N samples in 10 s: ...`, a native method with its caller), and what its waits
+were on: `hot: the main thread's waits, N samples in 10 s: 18% in wait() of a android/os/MessageQueue from
+android/os/MessageQueue.next (its looper's wait for a message) (of the waits seen to end, 30 by a notify, the last of thread
+4567 "OkHttp Dispatcher", 120 by their time), 2% to enter the monitor of a X/Y from X/Z.m (held by thread 89 "Foo" as the
+last wait began)`. The class of the object and the method that waits are written by the waiting thread as it begins
+(`mg_dvm_thread.waiting_cls`, `waiting_caller`, `waiting_holder`), whose notify ended a wait() as it wakes (`woken_by`); a
+wait that begins and ends between two samples is not seen to end. Facebook's main thread was 21% in `Object.wait` while
+its feed was flung (0.1.0.877) and the line before said no more.
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
