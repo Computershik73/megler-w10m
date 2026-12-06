@@ -32,6 +32,7 @@ typedef struct mg_nwindow {
     int buffer_width, buffer_height;   /* what the app asked to render at (ANativeWindow_setBuffersGeometry); 0: the surface's size */
     int format;
     const mg_nwindow_ops *ops;     /* a window that is not a driver's (a SurfaceView's: drivers/mg_java_ndk.c); NULL for a driver's */
+    i32 dataspace;                 /* what ANativeWindow_setBuffersDataSpace said (ADataSpace); 0, UNKNOWN, before */
 } mg_nwindow;
 
 /*

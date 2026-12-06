@@ -53,6 +53,7 @@ final class WindowTest {
             public void surfaceCreated(SurfaceHolder h) {}
             public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) {
                 Log.i(T, "lock " + w + "x" + ht + " " + Windows.lockPaint(h.getSurface()));
+                Log.i(T, "dataspace " + Windows.dataSpace(h.getSurface()));
                 /* A Surface on a child of the view's SurfaceControl, as GeckoView draws (issue #71): native code's window of it
                    is the view's. */
                 Surface child = new Surface(new android.view.SurfaceControl.Builder().setParent(lockView.getSurfaceControl()).setName("child").build());

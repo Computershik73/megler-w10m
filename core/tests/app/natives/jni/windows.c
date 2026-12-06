@@ -21,6 +21,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -521,6 +522,28 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_windowSize(JNIEnv *en
     (void)cls;
     if (!win) return (*env)->NewStringUTF(env, "no window");
     snprintf(text, sizeof(text), "%dx%d", ANativeWindow_getWidth(win), ANativeWindow_getHeight(win));
+    ANativeWindow_release(win);
+    return (*env)->NewStringUTF(env, text);
+}
+
+/*
+ * A window's dataspace set and read back through the functions Android 9 added (ANativeWindow_setBuffersDataSpace,
+ * getBuffersDataSpace), looked up as Facebook's AV1 decoder looks them up: BT.709, which Facebook's asks for.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_dataSpace(JNIEnv *env, jclass cls, jobject surface)
+{
+    typedef int32_t (*set_fn)(ANativeWindow *, int32_t);
+    typedef int32_t (*get_fn)(ANativeWindow *);
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    set_fn set = lib ? (set_fn)dlsym(lib, "ANativeWindow_setBuffersDataSpace") : NULL;
+    get_fn get = lib ? (get_fn)dlsym(lib, "ANativeWindow_getBuffersDataSpace") : NULL;
+    ANativeWindow *win;
+    char text[80];
+    (void)cls;
+    if (!set || !get) return (*env)->NewStringUTF(env, "not found");
+    win = ANativeWindow_fromSurface(env, surface);
+    if (!win) return (*env)->NewStringUTF(env, "no window");
+    snprintf(text, sizeof(text), "set=%d got=0x%x", (int)set(win, 0x10C10000), (unsigned)get(win));
     ANativeWindow_release(win);
     return (*env)->NewStringUTF(env, text);
 }
