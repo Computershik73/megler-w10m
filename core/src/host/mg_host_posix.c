@@ -318,6 +318,7 @@ struct mg_thread {
     /* What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say). */
     volatile i32 wait_kind;
     const char *volatile wait_what;
+    volatile bool wait_said;
     const void *volatile wait_on, *volatile wait_caller;
     const mg_thread *volatile wait_holder;
     const char *wait_say;
@@ -341,6 +342,7 @@ static MG_THREAD_LOCAL mg_thread *t_current;
     if (waiter_) {                                                              \
         waiter_->wait_kind = (kind);                                            \
         waiter_->wait_what = waiter_->wait_say ? waiter_->wait_say : (name);    \
+        waiter_->wait_said = waiter_->wait_say != NULL;                         \
         waiter_->wait_say = NULL;                                               \
         waiter_->wait_on = (on);                                                \
         waiter_->wait_caller = __builtin_return_address(0);                     \
@@ -401,6 +403,7 @@ bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w)
     if (!t || t->waits <= 0) return false;
     w->kind = (int)t->wait_kind;
     w->what = t->wait_what;
+    w->said = t->wait_said;
     w->on = t->wait_on;
     w->from = t->wait_caller;
     w->holder = t->wait_holder;

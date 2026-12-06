@@ -2981,6 +2981,7 @@ static struct {
         int kind;
         bool jni;
         const char *what;
+        bool said;
         const void *from, *on;
         const mg_thread *holder;       /* the last sample's */
         u32 n;
@@ -3005,6 +3006,7 @@ static void native_wait_note(const mg_dvm_method *m, const mg_thread_wait *w, bo
             g_native.waits[i].kind = w->kind;
             g_native.waits[i].jni = jni;
             g_native.waits[i].what = w->what;
+            g_native.waits[i].said = w->said;
             g_native.waits[i].from = from;
             break;
         }
@@ -3092,8 +3094,8 @@ static size_t native_waits_put(char *line, size_t cap, size_t at)
             const int kind = g_native.waits[b].kind >= 0 && g_native.waits[b].kind < (int)MG_COUNT(k_wait_kinds) ? g_native.waits[b].kind : 0;
             const mg_dvm_method *m = g_native.waits[b].m;
             at = waits_put(line, cap, at, "%s%u%% ", k ? ", " : ": ", native_pc(best));
-            if (g_native.waits[b].what && kind == MG_WAIT_LOCK) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
-            else if (g_native.waits[b].what && kind == MG_WAIT_COND) at = waits_put(line, cap, at, "a condition under %s", g_native.waits[b].what);
+            if (g_native.waits[b].what && kind == MG_WAIT_LOCK && !g_native.waits[b].said) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
+            else if (g_native.waits[b].what && kind == MG_WAIT_COND && !g_native.waits[b].said) at = waits_put(line, cap, at, "a condition under %s", g_native.waits[b].what);
             else if (g_native.waits[b].what) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
             else at = waits_put(line, cap, at, "%s of the layer's", k_wait_kinds[kind]);
             if (!g_native.waits[b].what && g_native.waits[b].from) {

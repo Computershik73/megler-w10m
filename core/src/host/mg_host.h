@@ -377,6 +377,7 @@ enum { MG_WAIT_NONE, MG_WAIT_LOCK, MG_WAIT_COND, MG_WAIT_FUTEX, MG_WAIT_SLEEP, M
 typedef struct mg_thread_wait {
     int kind;
     const char *what;
+    bool said;                         /* `what` is what the waiter said (mg_thread_wait_say), not a lock's name */
     const void *on, *from;
     const mg_thread *holder;
 } mg_thread_wait;
