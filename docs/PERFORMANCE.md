@@ -130,6 +130,32 @@ threads (0.1.0.878); on Android a thread runs a millisecond after `start()`. The
 to hold the guest threads' lock over their stops of a thread -- each lasting until the thread got a core -- and a thread
 starting waited for it; they now hold the thread itself (`mg_thread_hold`) and let the lock go.
 
+On Windows the slowest start's line goes on with its priority and what had the cores meanwhile: `...; it runs at below
+normal priority (nice 0), lifted 1 times; meanwhile the cores 4% idle, the process 81% of them; the layer's threads'
+cycles lifted 1% above normal 52% normal 38% below normal 9%`. Its priority is the level it asked for last
+(`mg_thread_priority`), its lifts the watch of starved threads' (below); the cores' idle time and the process's share
+are the machine's (`GetSystemTimes`) and the process's times from `start()` on; the cycles are those of every thread the
+layer started, by the level each ran at, as the watch reads them every 25 ms (`mg_thread_ran_by_priority`), shares of 0.5%
+and more. Facebook's new threads on the HP Elite x3 (0.1.0.879) took 0.95 to 2.2 s, nearly all of it right where they
+lower their own priority below normal (the step "its guest's", `mg_thread_runs_app_code`), with no wait and no stop, or a
+stop lasting as long: Windows runs the ready threads of the highest priority and no other, and lifts one starved below
+them only after about four seconds, where Linux gives a thread of a higher nice value a share and never nothing. An app's
+threads run below normal, its display threads (nice -4 and below: Facebook's main, layout and feed threads) above
+normal, the render thread above normal, the collector's four markers at normal while a collection is behind (2 to 3 s at
+a time in that log). On the PC with four cores (a test program: a thread made at normal lowers itself below normal and
+works 1 ms), four busy threads above normal kept it 4.5 s on average and 6.2 at most; four busy threads below normal
+beside it, 1.1 ms. So the watch of starved threads (`host/mg_host_win32.c`, `mg_thread_watch_starved`; the flag
+`no-starved-watch` keeps it off): every 25 ms the threads the layer started that are in none of its waits have their
+cycles read; an app's thread (`mg_thread_runs_app_code`, or marked by Java's `start()` and `pthread_create` as they make
+it: `mg_thread_set_app`) at normal or below that has not run for 100 ms is lifted above normal, to take turns with the app's display threads and
+go before the collector's markers and the app's other threads, and put back to its level the first time it is seen to
+have run or in a wait -- a round or so for each 100 ms it starves, about Linux's share for a nice-0 thread beside nice -10
+ones; no more threads at once than there are cores (lifted to highest, a crowd of them would have kept the main thread
+from the cores in turn). A thread's priority is kept as asked and applied with no lock held
+(`prio_apply`): a thread that lowers its own priority loses its core there, and a lock held then would keep the watch
+from lifting it. The win suite's test (`test_starved_watch`): two more busy threads above normal than the PC has cores, and an app's
+thread lowering itself below normal: its 1 ms of work done 123 ms after, lifted once (without a lift, 2.2 s).
+
 And its native methods' time, told apart (`hot_native`): `hot: the main thread in native methods, 612 of 915 samples
 (Object.wait's left out): their own code 55% (libraries' 50, the layer's natives 5), JNI's functions 25% (new objects 12%
 20000 calls 3.1 us each, calls 6% ..., method and field IDs 3% ...; making objects 9%, waiting 1%), malloc and free 8% (0.21

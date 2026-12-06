@@ -959,6 +959,12 @@ bool mg_run_start(const megler_run_config *config)
     /* (On by itself where some cores are faster than others -- a phone's big and little clusters --, the flag no-fast-cores
        keeping it off; the flag fast-cores starts it anyway.) */
     if (mg_flag("fast-cores") || (!mg_flag("no-fast-cores") && mg_host_has_fast_cores())) mg_bionic_fast_cores_start();
+    /*
+     * An app's thread that waits 100 ms for a core, every one taken by threads above it, is lifted until it has run: Windows
+     * runs only the highest ready threads, where Linux gives each a share (mg_host.h, mg_thread_watch_starved; Windows only;
+     * the flag no-starved-watch keeps it off).
+     */
+    if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
