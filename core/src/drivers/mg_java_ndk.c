@@ -149,6 +149,7 @@ typedef struct view_window {
     size_t rgba_size;
     u64 due;                           /* when the next post may return */
     u32 posts;                         /* frames posted since the last line about them (texture_said) */
+    u32 posted;                        /* frames posted in all (said when native code lets go of the window: vw_gone) */
     u64 said_at;                       /* when that line was written, 0 before the first */
     bool failed_said;                  /* a post that threw has been said */
     mg_egl_compose_target gpu;         /* surface control's frames composed on the graphics processor (vw_compose): its pbuffer */
@@ -535,7 +536,10 @@ static void post_texture(view_window *w)
         }
         rgba = w->rgba;
     }
-    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, &w->failed_said)) w->posts++;
+    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, &w->failed_said)) {
+        w->posts++;
+        w->posted++;
+    }
 }
 
 /*
@@ -622,6 +626,7 @@ static int vw_unlock(mg_nwindow *b)
             texture_said(w);
         } else {
             post(w);
+            w->posted++;
         }
         /* No sooner than a sixtieth of a second after the post before was due, as a queued buffer is taken on Android. */
         wait = mg_java_gl_pace(&w->due, mg_time_monotonic_ns());
@@ -690,6 +695,17 @@ static bool vw_compose(mg_nwindow *b, const mg_nwindow_layer *layers, int n, int
 static void vw_gone(mg_nwindow *b)
 {
     view_window *w = (view_window *)b;
+    /*
+     * How many frames native code posted on it in all, for a window drawn in software: the line every 5 s (texture_said) says
+     * nothing of a video shown for less, and Facebook's feed showed a single picture of each AV1 video (0.1.0.874) -- this says
+     * whether more were ever posted. The first 32 windows.
+     */
+    if (w->drawn_said) {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 32)
+            mg_info("java: native code let go of its window of %s: %u frames posted on it in all, the last %dx%d", w->view ? "a SurfaceView's surface" : "a SurfaceTexture",
+                    (unsigned)w->posted, (int)w->bw, (int)w->bh);
+    }
     mg_egl_ahb_compose_end(&w->gpu);
     mg_lock_acquire(&g_windows_lock);
     free(w->pixels);
