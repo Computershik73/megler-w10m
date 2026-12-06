@@ -5141,6 +5141,8 @@ static struct {
     u32 cull;                          /* the frame walk that went through it (frame_show), or 0 */
     u32 frames;                        /* for the log, since `since` */
     u64 play_ns, show_ns, wait_ns, since;
+    u64 handed_at;                     /* when the frame was handed over (G_frame) */
+    u64 begin_ns;                      /* for the log: from a frame's hand-over to the render thread's taking it up, in all */
 } R;
 static void (*g_present_part)(const i32 part[4]);
 
@@ -5241,6 +5243,15 @@ static void frame_show(gcanvas *v, gbitmap *b, gdlist *l, const i32 part[4], u32
 static MG_HOSTCB void rt_main(void *arg)
 {
     (void)arg;
+    /*
+     * At Android's priority for a render thread: hwui's RenderThread runs at PRIORITY_DISPLAY, and ActivityManager raises the
+     * top app's render thread with its UI thread (TOP_APP_PRIORITY_BOOST) -- above an app's ordinary threads, here above
+     * normal (mg_thread_set_priority 1, the level an app's thread at nice -4 to -15 has). At normal it waited behind the
+     * app's own: Facebook puts its layout and feed threads above normal, and on the HP Elite x3 (0.1.0.877) its render
+     * thread took 11.6 to 18.4 ms to show each frame and the main thread waited 830 to 870 ms in five seconds for it,
+     * flinging the feed at 13 to 25 frames a second, though the render thread's own work was not half of a frame's time.
+     */
+    mg_thread_set_priority(NULL, 1);
     mg_lock_acquire(&g_rt_lock);
     for (;;) {
         gcanvas *v;
@@ -5250,6 +5261,8 @@ static MG_HOSTCB void rt_main(void *arg)
         u32 cull;
         u64 now;
         while (!R.busy || !R.list) mg_cond_wait(&g_rt_wake, &g_rt_lock);
+        now = mg_time_monotonic_ns();
+        if (now > R.handed_at) R.begin_ns += now - R.handed_at;
         v = R.cv;
         b = R.bm;
         l = R.list;
@@ -5266,14 +5279,16 @@ static MG_HOSTCB void rt_main(void *arg)
         now = mg_time_monotonic_ns();
         if (!R.since) R.since = now;
         if (now - R.since >= 5000000000ull && R.frames) {
-            mg_info("gfx: the render thread, %.1f s: %u frames drawn and shown off the main thread, %.1f ms drawing the lists and %.1f ms showing each; "
+            /* (And how long a frame handed over waited for the render thread to take it up: the thread's turn on a core.) */
+            mg_info("gfx: the render thread, %.1f s: %u frames drawn and shown off the main thread, %.1f ms drawing the lists and %.1f ms showing each, "
+                    "%.1f ms from its hand-over to its drawing begun; "
                     "the main thread waited %.1f ms in all for the frame before to be shown; %.1f nodes a frame left out, drawing nowhere in the part drawn; "
                     "%d bitmaps drawn since the start whose pixels were written after the frame was recorded",
                     (double)(now - R.since) / 1e9, (unsigned)R.frames, (double)R.play_ns / 1e6 / R.frames, (double)R.show_ns / 1e6 / R.frames,
-                    (double)R.wait_ns / 1e6, (double)g_culled / R.frames, (int)g_rewritten);
+                    (double)R.begin_ns / 1e6 / R.frames, (double)R.wait_ns / 1e6, (double)g_culled / R.frames, (int)g_rewritten);
             g_culled = 0;
             R.frames = 0;
-            R.play_ns = R.show_ns = R.wait_ns = 0;
+            R.play_ns = R.show_ns = R.wait_ns = R.begin_ns = 0;
             R.since = now;
         }
     }
@@ -5344,6 +5359,7 @@ N(G_frame)
     memcpy(R.part, part, sizeof(part));
     R.cull = cull;
     R.busy = true;
+    R.handed_at = mg_time_monotonic_ns();
     mg_cond_signal(&g_rt_wake);
     mg_lock_release(&g_rt_lock);
 }

@@ -9456,9 +9456,15 @@ on a looper thread of its own and takes it back with `next()`.
   onto the screen and waited for the shell's present itself: Spotify's spent
   26% of its time drawing lists and 62% presenting, 27 ms a frame, of which
   its own Java was 10. The log says "gfx: the render thread" every five
-  seconds: frames, the time drawing the lists and showing each, and how long
-  the main thread waited for it. The flag `no-render-thread` draws and shows
-  each frame on the main thread.
+  seconds: frames, the time drawing the lists and showing each, the time
+  from a frame's hand-over to its drawing begun, and how long the main thread
+  waited for it. The render thread runs above normal, as Android's top app's
+  RenderThread runs above the app's ordinary threads (hwui's
+  PRIORITY_DISPLAY, raised with the UI thread by ActivityManager): at normal
+  it waited behind Facebook's own threads, which it puts above normal, and
+  the main thread waited 830 to 870 ms in five seconds for frames it had
+  handed over (the HP Elite x3, 0.1.0.877). The flag `no-render-thread` draws
+  and shows each frame on the main thread.
   And `dispatchDetachedFromWindow` leaves the view's `View.animate()`
   animation running, as Android's does: the framework's own cancelled it,
   which told its listener the animation's end inside whatever took the view
