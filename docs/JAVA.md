@@ -7628,6 +7628,13 @@ frees them and carves reserves (`test_big_blocks`). The Java heap's large object
 of 512 KB or more are big blocks too (`mg_dvm_heap.c`, `large_alloc`): the encoded
 pictures Facebook's feed copies into arrays (`BitmapFactory.decodeStream`) came and
 went among the segments by the hundred ("the Java heap's large objects" on the map).
+`decodeStream` reads a stream into one array of what its `available()` says is left
+(a file's rest, Fresco's pooled buffer's) and a byte more to see its end, grown only
+where the stream had more, and decodes the bytes where they lie: a
+`ByteArrayOutputStream` grew by doubling and `toByteArray` copied it again, some
+three arrays of a picture's size each ("made: ... Arrays.copyOf [B for
+BitmapFactory.decodeStream", a tenth of what Facebook's feed made in Java on
+0.1.0.877).
 
 **Font files** (`Typeface.createFromFile`, `Typeface.Builder(File)`: the native
 `Gfx.tfFromFile`). The Java read the file into an array (`Files.readAllBytes`,
