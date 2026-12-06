@@ -220,7 +220,8 @@ MG_HOSTAPI u32 mg_thread_id(const mg_thread *t);
  */
 MG_HOSTAPI void mg_thread_runs_app_code(void);
 /* A thread's priority among the process's: -2 lowest, -1 below normal (an app's own, giving way to the shell's), 0 normal,
-   1 above normal, 2 highest; t NULL for the caller. False where the host has no such priorities. */
+   1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
+   processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
 /* The calling thread, however it was started; lives as long as the process. */
 MG_HOSTAPI mg_thread *mg_thread_current(void);

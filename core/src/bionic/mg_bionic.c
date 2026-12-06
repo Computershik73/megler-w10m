@@ -1123,6 +1123,8 @@ static MG_HOSTCB void place_observer(void *unused)
     static u64 used[MG_COUNT(g_tid_thread)];
     int said = 0;
     (void)unused;
+    /* (Above the threads it stops a moment to read their pc, as the processor's profile is: mg_cpu.c, sampler.) */
+    mg_thread_set_priority(NULL, 3);
     for (;;) {
         int i, first = -1, second = -1, fast = 0, slow = 0;
         mg_sleep_ns(2000000000ull);

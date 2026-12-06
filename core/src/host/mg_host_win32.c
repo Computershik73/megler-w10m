@@ -1022,8 +1022,8 @@ void mg_thread_runs_app_code(void) { SetThreadPriority(GetCurrentThread(), THREA
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
     static const int levels[] = { THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL,
-                                  THREAD_PRIORITY_HIGHEST };
-    const int p = levels[level < -2 ? 0 : level > 2 ? 4 : level + 2];
+                                  THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL };
+    const int p = levels[level < -2 ? 0 : level > 3 ? 5 : level + 2];
     HANDLE h;
     bool ok;
     if (!t || t->id == GetCurrentThreadId()) return SetThreadPriority(GetCurrentThread(), p) != 0;

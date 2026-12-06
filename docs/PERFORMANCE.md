@@ -201,6 +201,13 @@ lock tried before it is waited for). None of it was measured against the code be
 is 5 to 10%, docs/JIT.md). A phone's figures come with its logs: the window lines say the sampler's share of a core and
 the stops each time.
 
+On a busy phone the stops were not short: the HP Elite x3 flinging Facebook's feed (0.1.0.877) had them add up to 50 to
+87% of the time, 12 to 37 ms a stop, the render thread and the main thread (in the app's native methods) among the threads
+stopped. A stopped thread stays stopped until the sampler runs again to let it go, and the sampler ran at normal priority
+under the app's threads above normal on all four cores. It runs time-critical since (`mg_thread_set_priority` 3), as does
+the fast cores' observer, which stops the busiest threads a moment every two seconds; the next phone log's stops say what
+is left (a stop of a thread in a system call still lasts until the call returns, which the thread does not feel).
+
 ## What would pay most
 
 For **the JIT** (`jit`'s step 3), the most first. Each is from the bytecode lines above; the phone's logs will say how much
