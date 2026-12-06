@@ -332,9 +332,10 @@ MG_HOSTAPI void mg_thread_set_x18_report(void (MG_HOSTCB *fn)(mg_addr pc, mg_add
 MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
 /*
  * For the processor's profile (run/mg_cpu.c), which follows every thread the layer started:
- *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now, with the list's lock held: it may stop
- *                        the thread (mg_thread_suspend) and read it, and takes no other lock -- a thread that starts or ends
- *                        meanwhile waits for the list. The calling thread among them.
+ *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now: it may stop the thread
+ *                        (mg_thread_suspend) and read it. On Windows the list is held only while it is copied, and each
+ *                        thread copied is kept from ending until every `fn` has returned (a thread that ends meanwhile waits
+ *                        for that); elsewhere the list is held throughout. The calling thread among them.
  *   mg_thread_name       the name mg_thread_start was given ("" for a thread it did not start)
  *   mg_thread_waiting    whether the thread waits in one of the layer's waits now -- mg_futex_wait, mg_cond_wait and
  *                        mg_cond_wait_ns, mg_sleep_ns, mg_thread_join, a lock another thread holds (mg_lock_acquire): what

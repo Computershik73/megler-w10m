@@ -925,8 +925,8 @@ u32 mg_thread_live_count(void) { return (u32)g_live_threads; }
 
 /*
  * The threads mg_thread_start started that run now, for the processor's profile (mg_thread_each): each joins the list as it
- * starts and leaves it as it ends, before anyone may free it (mg_thread_join returns after that). A shared hold while the
- * profile goes through them; a thread that starts or ends meanwhile waits.
+ * starts and leaves it as it ends, before anyone may free it (mg_thread_join returns after that). The list is held only
+ * while it is copied (mg_thread_each).
  */
 static SRWLOCK g_list_lock = SRWLOCK_INIT;
 static mg_thread *g_list;
@@ -959,12 +959,39 @@ static void list_leave(mg_thread *t)
     ReleaseSRWLockExclusive(&g_list_lock);
 }
 
+/*
+ * `fn` for each thread of the list, the list not held meanwhile: it is copied under a shared hold, and each thread copied is
+ * kept from ending (its users, as self_take: close_own_handle waits for them, and mg_thread_join for that) until `fn` has
+ * been called for every one. The profile's round stops threads one after another, and a stop lasts until the thread runs
+ * again -- 6 to 30 ms on average for Facebook's threads on the HP Elite x3 (873), a round every 25 ms: with the list held
+ * all along, a thread that started (list_join) waited for the round, and so did the main thread in HandlerThread.getLooper
+ * for it. A thread that ends meanwhile waits for the round instead, once (close_own_handle); one already gone is passed by.
+ */
 void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
 {
+    static SRWLOCK each = SRWLOCK_INIT;  /* the copy's: one caller at a time */
+    static mg_thread **copy;
+    static size_t cap;
+    size_t n = 0, i;
     mg_thread *t;
+    AcquireSRWLockExclusive(&each);
     AcquireSRWLockShared(&g_list_lock);
-    for (t = g_list; t; t = t->list_next) fn(t, user);
+    for (t = g_list; t; t = t->list_next) n++;
+    if (n > cap) {
+        /* (Grown under the hold, the list's length known.) */
+        mg_thread **more = (mg_thread **)realloc(copy, (n + 64) * sizeof(*copy));
+        if (more) {
+            copy = more;
+            cap = n + 64;
+        }
+    }
+    n = 0;
+    for (t = g_list; t && n < cap; t = t->list_next)
+        if (self_take(t)) copy[n++] = t;
     ReleaseSRWLockShared(&g_list_lock);
+    for (i = 0; i < n; i++) fn(copy[i], user);
+    for (i = 0; i < n; i++) self_give(copy[i]);
+    ReleaseSRWLockExclusive(&each);
 }
 
 const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
