@@ -36,6 +36,10 @@ struct mg_xaac {
     i32 rate, channels, wordsize, object_type;
     i32 last_frames;                   /* the newest frame's length, for the silence of one that failed */
     i64 units, failed;
+    /* What it was opened with, to start again from at a flush. */
+    u8 *asc;
+    size_t asc_size;
+    mg_xaac_drc settings;
 };
 
 void mg_xaac_drc_default(mg_xaac_drc *drc)
@@ -269,6 +273,12 @@ mg_xaac *mg_xaac_open(const u8 *asc, size_t n, const mg_xaac_drc *drc_settings)
         mg_xaac_close(x);
         return NULL;
     }
+    x->settings = d;
+    x->asc = (u8 *)mg_try_alloc(n);
+    if (x->asc) {
+        memcpy(x->asc, asc, n);
+        x->asc_size = n;
+    }
     mg_info("xaac: libxaac's decoder for audio object type %u%s, %d Hz, %d channels%s", aot, aot == 42 ? " (xHE-AAC)" : "", x->rate, x->channels,
             x->drc_present ? ", with the stream's MPEG-D DRC" : "");
     return x;
@@ -379,16 +389,27 @@ i32 mg_xaac_rate(const mg_xaac *x) { return x ? x->rate : 0; }
 
 i32 mg_xaac_channels(const mg_xaac *x) { return !x ? 0 : x->channels > 2 ? 2 : x->channels; }
 
-/* configflushDecode: the decoder's memory of the stream dropped, its configuration kept. */
+/*
+ * The decoder's memory of the stream dropped, its configuration kept: libxaac's decoder made again and started with the
+ * same AudioSpecificConfig and settings. Not Android's configflushDecode (IA_CMD_TYPE_FLUSH_MEM twice): after that every
+ * access unit failed (0x80000000), and a video that looped or was sought in went on in silence -- Facebook's, whose
+ * player flushes at each loop (0.1.0.874: 234 of 558 units).
+ */
 void mg_xaac_flush(mg_xaac *x)
 {
-    UWORD32 bytes = 8203, done = 0;
-    if (!x || !x->initialized) return;
-    (void)dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_FLUSH_MEM, NULL);
-    (void)dec(x, IA_API_CMD_SET_INPUT_BYTES, 0, &bytes);
-    (void)dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_FLUSH_MEM, NULL);
-    (void)dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_DONE_QUERY, &done);
-    if (done) (void)stream_info(x);
+    if (!x || !x->asc) return;
+    free_list(x->drc_allocs, &x->ndrc);
+    free_list(x->allocs, &x->nallocs);
+    x->dec = x->drc = NULL;
+    x->in = x->out = x->drc_in = x->drc_out = NULL;
+    x->in_size = x->out_size = 0;
+    x->initialized = x->config_flush = x->drc_present = false;
+    if (!init_decoder(x)) {
+        mg_warn("xaac: libxaac's decoder could not be made again at a flush");
+        return;
+    }
+    init_drc_settings(x, &x->settings);
+    if (!config(x, x->asc, x->asc_size)) mg_warn("xaac: libxaac's decoder did not take the AudioSpecificConfig again at a flush");
 }
 
 void mg_xaac_close(mg_xaac *x)
@@ -399,5 +420,6 @@ void mg_xaac_close(mg_xaac *x)
     free_list(x->drc_allocs, &x->ndrc);
     free_list(x->allocs, &x->nallocs);
     free(x->pcm);
+    free(x->asc);
     free(x);
 }

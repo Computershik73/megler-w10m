@@ -88,6 +88,9 @@ typedef struct aa_stream {
     i32 busy;                          /* the mixer's thread is in this stream's callback */
     bool closed, released, callback_stopped;
     bool java;                         /* a Java track's (mg_pcm_open): not said as AAudio's */
+    /* A Java track's, for the line said as it closes: how often it was started, and its volume, the loudest it was set to. */
+    u32 starts;
+    float gain_l, gain_r, gain_max;
 } aa_stream;
 
 /* What an app asks of AAudio, said for its first calls: a stream it gives up on is the last line here. */
@@ -323,6 +326,8 @@ static i32 open_stream(aa_builder *b, aa_stream **out, bool java)
     mg_cond_init(&s->cond);
     s->state = ST_OPEN;
     s->java = java;
+    s->gain_l = s->gain_r = 1;
+    s->gain_max = -1; /* never set by the app */
     mg_voice_set_done(s->voice, voice_done, s);
     if (java) mg_info("audio: a Java track, %d Hz, %d channels", (int)rate, (int)channels);
     else
@@ -650,8 +655,10 @@ int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait)
 void mg_pcm_play(mg_pcm *p, bool play)
 {
     if (!p) return;
-    if (play) AAudioStream_requestStart(p);
-    else AAudioStream_requestPause(p);
+    if (play) {
+        p->starts++;
+        AAudioStream_requestStart(p);
+    } else AAudioStream_requestPause(p);
 }
 
 void mg_pcm_flush(mg_pcm *p)
@@ -664,7 +671,12 @@ void mg_pcm_flush(mg_pcm *p)
 
 void mg_pcm_volume(mg_pcm *p, float left, float right)
 {
-    if (p && p->voice && !p->released) mg_voice_set_gains(p->voice, left, right);
+    if (!p) return;
+    p->gain_l = left;
+    p->gain_r = right;
+    if (left > p->gain_max) p->gain_max = left;
+    if (right > p->gain_max) p->gain_max = right;
+    if (p->voice && !p->released) mg_voice_set_gains(p->voice, left, right);
 }
 
 void mg_pcm_stream(mg_pcm *p, int stream)
@@ -679,9 +691,13 @@ void mg_pcm_close(mg_pcm *p)
 {
     if (!p) return;
     /* (How often its sound broke off: the mixer found nothing of it while it played, its last frames' end included.) */
+    /* (And whether it was ever started, how far it played, and its volume: a track never started or set to silence is the app's
+       doing -- a player that never got going, a video that plays muted.) */
     if (p->java && p->written)
-        mg_info("audio: a Java track closed: %llu frames written, it ran dry %u times while playing", (unsigned long long)p->written,
-                (unsigned)p->xruns);
+        mg_info("audio: a Java track closed: %llu frames written, %llu played, started %u times, it ran dry %u times while playing; "
+                "its volume %.2f/%.2f%s", (unsigned long long)p->written,
+                (unsigned long long)(p->voice && !p->released ? mg_voice_position(p->voice) : 0), (unsigned)p->starts, (unsigned)p->xruns, (double)p->gain_l, (double)p->gain_r,
+                p->gain_max < 0 ? " (never set)" : p->gain_max == 0 ? " (never above silence)" : "");
     AAudioStream_close(p);
 }
 

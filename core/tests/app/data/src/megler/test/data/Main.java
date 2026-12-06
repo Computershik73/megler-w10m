@@ -7652,7 +7652,8 @@ public class Main extends Activity {
         /*
          * xHE-AAC (USAC) as Facebook's videos have their sound: decoded by libxaac in the core (Windows' decoder does not),
          * a frame of 2048 samples a packet at 44100 Hz in two channels, the tone heard (its MPEG-D DRC brings it to about
-         * 1960 RMS; silence would be 0), with Android's DRC keys in the format.
+         * 1960 RMS; silence would be 0), with Android's DRC keys in the format; and all of it again after a flush halfway, as
+         * after a seek (until 0.1.0.875 every unit after a flush failed, and the sound went on as silence).
          */
         step("codec-xhe", () -> {
             Stream s = Stream.read(getAssets(), "xhe.mgau");
@@ -7663,14 +7664,18 @@ public class Main extends Activity {
             android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
             codec.configure(f, null, null, 0);
             codec.start();
-            Decoded out = new Decoded();
+            /* Half of it, then a flush and all of it from its start, as a player that loops or seeks back does (Facebook's at each loop). */
+            Decoded before = new Decoded(), out = new Decoded();
+            feed(codec, s, 0, 11, false, before, false);
+            codec.flush();
             out.loudness = true;
             feed(codec, s, 0, s.samples.size(), true, out, false);
             codec.release();
-            detail = out + " packets=" + s.samples.size() + " rms=" + out.rms();
-            return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 2048L * 2 * 2 && out.formats == 1
-                    && out.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100 && out.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2
-                    && out.rms() > 1000;
+            detail = "before the flush: " + before.blocks + " blocks; after: " + out + " packets=" + s.samples.size() + " rms=" + out.rms();
+            /* (The output format is said once, before the first block: a flush does not say it again, as on Android.) */
+            return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 2048L * 2 * 2 && before.formats == 1 && out.formats == 0
+                    && before.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100
+                    && before.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2 && out.rms() > 1000;
         });
     }
 
