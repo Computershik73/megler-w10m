@@ -210,6 +210,18 @@ call. The dvm tests hold the lock on another thread for 600 ms while the test th
 (`test_lookups_beside_runtime_lock`: 0.05 ms). On this PC GetMethodID went from 79 ns to about 45, NewIntArray from 299 to
 about 200 (the run was noisier: the other kinds came out 1.3 to 1.6 times their first numbers).
 
+The runtime's own lookups by name did the same, under the lock every time: `mg_dvm_find_class` and `mg_dvm_find_class_desc`
+(the layer's natives make their arrays by name -- pollInput's int[], String.toCharArray's char[], CharsetUtils.toUtf8Bytes's
+byte[]), `mg_dvm_class_exists`, and `mg_dvm_intern`, which every lookup of a field or method by its name goes through
+(Reference.clearReferent sets "referent" by name). Facebook's main thread waited for the lock there while its pool threads
+linked classes: pollInput 130 of its 2769 native samples over 3.5 minutes of its feed, findClassNative 33, clearReferent 26,
+toCharArray 12, toUtf8Bytes 5 (0.1.0.881, `fb-waits.py`). Now a class linked before and a name interned before are found
+without the lock (`mg_dvm_class.c`, `known_class`, `intern_known`): both tables only grow, and an entry is whole before it is
+put at the head of its bucket with a full barrier. A service scope's loader (ServiceClassLoader.findClassNative) keeps what
+it found by name, as ART's class loaders keep what they loaded (`g_found`; not a child scope's, whose answer can change while
+its files are added). The dvm tests hold the lock on another thread while the test thread makes 100 rounds of the lookups
+(`test_runtime_lookups_beside_lock`).
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
