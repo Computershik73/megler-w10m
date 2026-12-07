@@ -2685,11 +2685,16 @@ static void meter_census(void)
             {
                 /* And the reserved, by whose it is, where the core can tell: what is left is the stacks and the DLLs' own. */
                 u64 frames_reserved = 0, frames_committed = 0, deepest = 0, spanned = 0, mapped_reserved = 0, libs_reserved = mg_ld_reserved_bytes(), known;
-                u32 followed = 0, lined_up = 0, passed = 0;
+                u32 followed = 0, lined_up = 0, passed = 0, reserves = 0;
+                /*
+                 * (And the reserves of addresses kept for an allocation that finds no room, mg_host.h: reserved and never
+                 * committed, they were 96 MB of the 234 the line called the rest in Facebook's log of 0.1.0.881.)
+                 */
+                const u64 held = (u64)mg_host_reserve_held(&reserves) << 20;
                 mg_dvm_frame_census(&frames_reserved, &frames_committed, &deepest);
                 mg_g_mapped_addresses(&spanned, &mapped_reserved);
                 mg_mmap_hints(&followed, &lined_up, &passed);
-                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved + ((u64)k.others_1mb_reserved_mb << 20);
+                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved + ((u64)k.others_1mb_reserved_mb << 20) + held;
                 /*
                  * (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.
                  * And the allocations of 1 MB no one else has: the segment heap's segments on the phone, where what the host's
@@ -2701,12 +2706,13 @@ static void meter_census(void)
                         "app and kept until the rest goes, %u MB given back a megabyte at a time so far; addresses asked for followed %u times, "
                         "taken for how to line up %u, neither %u), "
                         "its libraries' %u MB, the heap's %u MB (of its %u segments of 1 MB, where they are the segment heap's: what the host's "
-                        "malloc and the app's freed there), the rest %u MB (thread stacks, the shell's and the system's DLLs')",
+                        "malloc and the app's freed there), the reserves of addresses %u MB (in %u), the rest %u MB (thread stacks, the shell's and "
+                        "the system's DLLs')",
                         (unsigned)((frames_reserved - frames_committed) >> 20), (unsigned)(frames_reserved >> 20), (unsigned)(deepest >> 10),
                         (unsigned)(mapped_reserved >> 20), (unsigned)(spanned >> 20), (unsigned)(mg_mmap_kept_unmapped() >> 20),
                         (unsigned)(mg_mmap_pieces_given() >> 20), (unsigned)followed,
                         (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20), (unsigned)k.others_1mb_reserved_mb,
-                        (unsigned)k.others_1mb,
+                        (unsigned)k.others_1mb, (unsigned)(held >> 20), (unsigned)reserves,
                         (unsigned)(((u64)k.private_reserved_mb << 20) > known ? (((u64)k.private_reserved_mb << 20) - known) >> 20 : 0));
             }
         }
