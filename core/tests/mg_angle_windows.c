@@ -1351,6 +1351,79 @@ static void gl1_shared(gl1_run *r, void *d, void *ctx, void *own_pb, bool level_
 }
 
 /*
+ * A pbuffer of a multisampled configuration, as Flutter's Impeller makes its 1x1 offscreen one -- of the configuration of
+ * four samples and a stencil it found for its window -- and its context of that configuration current on it: made at either
+ * level. At 9_3 ANGLE offers such configurations for pbuffers and refuses their surfaces (EGL_BAD_ALLOC after a C++ exception
+ * in d3d11), and Impeller ended on a null pointer (Privat24, LocalSend, Squawker, QuaX on Lumias); the core makes it of the
+ * configuration of one sample alike in all else (mg_egl.c, pbuffer_single_sampled), and says so once. A clear there and its
+ * pixel read back; the scenes' context current on their pbuffer again after.
+ */
+static void gl1_multisampled_pbuffer(gl1_run *r, void *d, void *ctx, void *own_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_SURFACE_TYPE_ = 0x3033, EGL_PBUFFER_BIT_ = 1, EGL_WINDOW_BIT_ = 4, EGL_RED_SIZE_ = 0x3024,
+           EGL_GREEN_SIZE_ = 0x3023, EGL_BLUE_SIZE_ = 0x3022, EGL_ALPHA_SIZE_ = 0x3021, EGL_STENCIL_SIZE_ = 0x3026,
+           EGL_SAMPLE_BUFFERS_ = 0x3032, EGL_SAMPLES_ = 0x3031, EGL_RENDERABLE_TYPE_ = 0x3040, EGL_OPENGL_ES2_BIT_ = 4,
+           EGL_WIDTH_ = 0x3057, EGL_HEIGHT_ = 0x3056 };
+    typedef unsigned (*fn_choose)(void *, const int *, void **, int, int *);
+    typedef unsigned (*fn_attrib)(void *, void *, int, int *);
+    typedef void *(*fn_pbuffer)(void *, void *, const int *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef int (*fn_error)(void);
+    typedef void (*fn_clear_color)(float, float, float, float);
+    typedef void (*fn_clear)(u32);
+    /* Impeller's: ChooseConfig of {ES2, RGBA8888, no depth, stencil 8, four samples, a window}, then the same for a pbuffer. */
+    static const int msaa[] = { EGL_RENDERABLE_TYPE_, EGL_OPENGL_ES2_BIT_, EGL_SURFACE_TYPE_, EGL_WINDOW_BIT_ | EGL_PBUFFER_BIT_, EGL_RED_SIZE_, 8,
+                                EGL_GREEN_SIZE_, 8, EGL_BLUE_SIZE_, 8, EGL_ALPHA_SIZE_, 8, EGL_STENCIL_SIZE_, 8, EGL_SAMPLE_BUFFERS_, 1, EGL_SAMPLES_, 4,
+                                EGL_NONE_ };
+    static const int one[] = { EGL_WIDTH_, 1, EGL_HEIGHT_, 1, EGL_NONE_ };
+    static const int es2[] = { 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 2, EGL_NONE_ };
+    fn_choose choose = (fn_choose)mg_egl_host("eglChooseConfig");
+    fn_attrib attrib = (fn_attrib)mg_egl_host("eglGetConfigAttrib");
+    fn_pbuffer pbuffer = (fn_pbuffer)mg_egl_host("eglCreatePbufferSurface");
+    fn_destroy destroy = (fn_destroy)mg_egl_host("eglDestroySurface");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_error error = (fn_error)mg_egl_host("eglGetError");
+    fn_clear_color clear_color = (fn_clear_color)mg_egl_host("glClearColor");
+    fn_clear clear = (fn_clear)mg_egl_host("glClear");
+    const gl1 *f = r->f;
+    void *config = NULL, *pb = NULL, *ctx2 = NULL;
+    int n = 0, samples = 0, e = 0;
+    u8 px[4] = { 0, 0, 0, 0 };
+    snprintf(r->scene, sizeof(r->scene), "a multisampled pbuffer");
+    if (!(choose && attrib && pbuffer && destroy && destroy_context && make_current && create && error && clear_color && clear)) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        return;
+    }
+    if (!choose(d, msaa, &config, 1, &n) || n < 1 || !config) {
+        gl1_say(r, "  no configuration of four samples is offered at %s: nothing to make", r->level);
+        return;
+    }
+    attrib(d, config, EGL_SAMPLES_, &samples);
+    pb = pbuffer(d, config, one);
+    e = error();
+    gl1_say(r, "  a 1x1 pbuffer of a configuration of %d samples at %s: %s (EGL error 0x%x after)", samples, r->level, pb ? "made" : "refused", (unsigned)e);
+    gl1_check(r, pb != NULL, level_9_3 ? "a multisampled pbuffer is refused at 9_3 (Impeller's offscreen surface)" : "a multisampled pbuffer is refused");
+    gl1_check(r, !pb || e == 0x3000, "the pbuffer is made, but eglGetError says the refusal before it");
+    if (pb) {
+        ctx2 = create(d, config, NULL, es2);
+        gl1_check(r, ctx2 && make_current(d, pb, pb, ctx2), "a context of the multisampled configuration is not current on its pbuffer");
+        if (ctx2) {
+            clear_color(0.0f, 1.0f, 0.0f, 1.0f);
+            clear(GL_COLOR_BUFFER_BIT_);
+            f->ReadPixels(0, 0, 1, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
+            gl1_check(r, f->GetError() == GL_NO_ERROR_ && px[0] == 0 && px[1] == 0xff && px[2] == 0 && px[3] == 0xff, "the pbuffer's clear is not read back");
+        }
+    }
+    make_current(d, own_pb, own_pb, ctx);
+    if (ctx2) destroy_context(d, ctx2);
+    if (pb) destroy(d, pb);
+}
+
+/*
  * Frames drawn after the shell has copied one out of the pbuffer: the scenes' pbuffer's keyed mutex let go of and taken back
  * between two frames, as the core does around the shell's copy (drivers/mg_java_gl.c, shell_frame), and the next frame drawn
  * as an app draws it -- the whole of it cleared (glClear: ClearRenderTargetView, which names its target), then a quad drawn
@@ -3259,6 +3332,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_variants(&r);
     gl1_map_text(&r);
     gl1_shared(&r, d, ctx, pb, level_9_3);
+    gl1_multisampled_pbuffer(&r, d, ctx, pb, level_9_3);
     gl1_taken_back(&r, d, pb);
     gl1_compressed_image(&r, d, ctx, pb, level_9_3);
     gl1_images_kept(&r, d, ctx, pb, level_9_3);
