@@ -1121,9 +1121,12 @@ void mg_dvm_jit_cache_first_frame(u64 ns);
 void mg_dvm_jit_cache_note(mg_dvm_method *m);
 /* mg_dvm_jit.c, under its lock: m's code taken from the caches and published; false where there is none, or it is refused. */
 bool mg_dvm_jit_cache_take(mg_dvm_method *m);
-/* For the tests: what the caches have done so far -- methods taken, refused (a damaged record, code not for this method), files refused. */
+/*
+ * For the tests: what the caches have done so far -- methods taken, refused (a damaged record, code not for this method),
+ * files refused; and methods whose code, run where a file's view had it, was found changed as the caches were written.
+ */
 typedef struct mg_dvm_jit_cache_stats {
-    u32 files, methods_read, taken, refused, files_refused, written;
+    u32 files, methods_read, taken, refused, files_refused, written, changed;
     char last_refusal[160];
 } mg_dvm_jit_cache_stats;
 void mg_dvm_jit_cache_stats_get(mg_dvm_jit_cache_stats *out);
