@@ -84,6 +84,14 @@ public final class WebViewFactory {
     private static PackageInfo sPackageInfo;
     private static Boolean sWebViewSupported;
     private static boolean sWebViewDisabled;
+    /*
+     * Megler: the app's process whose code first made the WebView. Only there is it "already initialized": the app's other
+     * processes, class scopes of the one process here, are processes of their own on Android, where it was not. The Google
+     * app's :interactor disables the WebView as its Application is made, and the main process's WebView made it throw
+     * "Can't disable WebView: WebView already initialized": the process ended and the services bound in it with it (report #13).
+     */
+    private static String sProviderProcess;
+    private static boolean initializedHere() { return sProviderProcess == null || sProviderProcess.equals(megler.Processes.current()); }
     private static String sDataDirectorySuffix; // stored here so it can be set without loading WV
 
     // Error codes for loadWebViewNativeLibraryFromPackage
@@ -212,7 +220,7 @@ public final class WebViewFactory {
      */
     static void disableWebView() {
         synchronized (sProviderLock) {
-            if (sProviderInstance != null) {
+            if (sProviderInstance != null && initializedHere()) {
                 throw new IllegalStateException(
                         "Can't disable WebView: WebView already initialized");
             }
@@ -225,7 +233,7 @@ public final class WebViewFactory {
      */
     static void setDataDirectorySuffix(String suffix) {
         synchronized (sProviderLock) {
-            if (sProviderInstance != null) {
+            if (sProviderInstance != null && initializedHere()) {
                 throw new IllegalStateException(
                         "Can't set data directory suffix: WebView already initialized");
             }
@@ -386,6 +394,7 @@ public final class WebViewFactory {
                 try {
                     sProviderInstance = (WebViewFactoryProvider)
                             staticFactory.invoke(null, new WebViewDelegate());
+                    sProviderProcess = megler.Processes.current();
                     if (DEBUG) Log.v(LOGTAG, "Loaded provider: " + sProviderInstance);
                     return sProviderInstance;
                 } finally {
