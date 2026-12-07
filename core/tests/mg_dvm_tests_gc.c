@@ -1379,35 +1379,48 @@ static u32 stops_weak_damage(void)
     return bad;
 }
 
+/*
+ * A thread of the app's: garbage made each turn, and every eighth an array moved from one row to another (a new one in place
+ * of one now and then), a weak reference made every sixteenth, a string interned every 64th. At an app's pace, some 10 MB
+ * a second each (a turn makes about 400 bytes; Facebook's threads made 10 to 20 MB a second in all while its collections
+ * marked, package 881, and wrote 5 to 10 pages of its heap a millisecond): unpaced, the three made 1 GB a second on the
+ * PC and wrote every row's page every few milliseconds, faster than any collector looks at pages, where the phone's
+ * collector looks at its written pages fifty times faster than the app writes them. (Yielding, not sleeping: Windows
+ * sleeps 15 ms at least.)
+ */
 static MG_HOSTCB void stops_main(void *p)
 {
     u32 seed = (u32)(mg_addr)p * 2654435761u + 7u, n = 0;
+    const u64 t0 = mg_time_monotonic_ns();
     mg_dvm_self();
     while (!g_stops_stop) {
-        u32 ra, ca, rb, cb;
-        mg_jobj *rowa, *rowb, *va, *vb;
-        seed = seed * 1103515245u + 12345u;
-        ra = (seed >> 4) % g_stops_nrows;
-        ca = (seed >> 20) % STOPS_COLS;
-        seed = seed * 1103515245u + 12345u;
-        rb = (seed >> 4) % g_stops_nrows;
-        cb = (seed >> 20) % STOPS_COLS;
-        rowa = g_stops_rows->u.oarr.v[ra];
-        rowb = g_stops_rows->u.oarr.v[rb];
-        /* Read from one, the other let go of, then written into the first: an array held a moment by this thread alone. */
-        va = rowa->u.oarr.v[ca];
-        rowa->u.oarr.v[ca] = NULL;
-        vb = rowb->u.oarr.v[cb];
-        rowb->u.oarr.v[cb] = NULL;
         mg_dvm_new_array("[I", STOPS_INTS);              /* garbage, and the collections asked for */
         mg_dvm_new_array("[B", 120);
-        rowb->u.oarr.v[cb] = va ? va : stops_new(n);
-        rowa->u.oarr.v[ca] = vb ? vb : stops_new(n);
-        if (!(++n & 7)) rowa->u.oarr.v[ca] = stops_new(n);
-        /* A weak reference to one held, or to one let go of at once, in place of another. */
-        if (g_stops_weak && !(n & 3)) {
-            mg_jobj *w = stops_weak(n & 4 ? rowb->u.oarr.v[cb] : stops_new(n));
-            g_stops_weak->u.oarr.v[(seed >> 8) % STOPS_WEAK] = w;
+        seed = seed * 1103515245u + 12345u;
+        if (!(++n & 7)) {
+            u32 ra, ca, rb, cb;
+            mg_jobj *rowa, *rowb, *va, *vb;
+            ra = (seed >> 4) % g_stops_nrows;
+            ca = (seed >> 20) % STOPS_COLS;
+            seed = seed * 1103515245u + 12345u;
+            rb = (seed >> 4) % g_stops_nrows;
+            cb = (seed >> 20) % STOPS_COLS;
+            rowa = g_stops_rows->u.oarr.v[ra];
+            rowb = g_stops_rows->u.oarr.v[rb];
+            /* Read from one, the other let go of, then written into the first: an array held a moment by this thread alone. */
+            va = rowa->u.oarr.v[ca];
+            rowa->u.oarr.v[ca] = NULL;
+            vb = rowb->u.oarr.v[cb];
+            rowb->u.oarr.v[cb] = NULL;
+            mg_dvm_new_array("[B", 120);
+            rowb->u.oarr.v[cb] = va ? va : stops_new(n);
+            rowa->u.oarr.v[ca] = vb ? vb : stops_new(n);
+            if (!(n & 63)) rowa->u.oarr.v[ca] = stops_new(n);
+            /* A weak reference to one held, or to one let go of at once, in place of another. */
+            if (g_stops_weak && !(n & 15)) {
+                mg_jobj *w = stops_weak(n & 16 ? rowb->u.oarr.v[cb] : stops_new(n));
+                g_stops_weak->u.oarr.v[(seed >> 8) % STOPS_WEAK] = w;
+            }
         }
         if (!(n & 63)) {
             i32 k = mg_atomic_add(&g_stops_new, 1) - 1;
@@ -1419,6 +1432,8 @@ static MG_HOSTCB void stops_main(void *p)
                 if (s) mg_dvm_intern_string(s);
             }
         }
+        if (!(n & 15))
+            while ((u64)n * 400u > (mg_time_monotonic_ns() - t0) / 1000u * 10u && !g_stops_stop) mg_thread_yield();
     }
     mg_atomic_add(&g_stops_done, 1);
 }
