@@ -1089,6 +1089,8 @@ typedef struct mg_dvm_jit_image {
 } mg_dvm_jit_image;
 /* mg_dvm_jit.c, under its lock (from mg_dvm_jit_cache_take): the code given to m, its table filled; false when refused. */
 bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img);
+/* Whether code is as this back end compiles it: its way in first, no long run of zeros (a cache's record that is not is refused). */
+bool mg_dvm_jit_code_looks_compiled(const void *code, size_t size);
 /* mg_dvm_jit.c: every method that has code now, with it (a copy of the list, malloc'd; the codes are never freed). */
 u32 mg_dvm_jit_list(mg_dvm_method ***methods, mg_dvm_jit_code ***codes);
 /* mg_dvm_jit.c: what the code is made for -- its instruction set (1 Thumb-2, 2 A64, 3 x86-64, 4 x86; 0 none) and the

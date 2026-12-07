@@ -909,7 +909,7 @@ static MG_HOSTCB void jit_cache_name(const char *name, bool is_dir, void *user)
 }
 
 /* The file's header as mg_dvm_jit_cache.c writes it: where its tables are, and its sum (a CRC-32 of the header with it 0 and of both tables). */
-enum { JC_NDEX = 28, JC_NMETH = 32, JC_DEX_OFF = 40, JC_METH_OFF = 44, JC_CODE_OFF = 56, JC_CODE_SIZE = 60, JC_SUM = 68, JC_HEADER = 72, JC_DEX = 28, JC_METHOD = 48 };
+enum { JC_NDEX = 28, JC_NMETH = 32, JC_DEX_OFF = 40, JC_METH_OFF = 44, JC_DATA_OFF = 48, JC_CODE_OFF = 56, JC_CODE_SIZE = 60, JC_SUM = 68, JC_HEADER = 72, JC_DEX = 28, JC_METHOD = 48 };
 
 static u32 jc_rd(const u8 *b, u32 at) { return mg_dvm_rd32(b + at); }
 static void jc_wr(u8 *b, u32 at, u32 v)
@@ -1065,6 +1065,53 @@ static void test_jit_cache(const char *scratch)
     CHECK(s1.refused - s0.refused >= 13);
     CHECK_STR(s1.taken == s0.taken ? "none taken" : "some taken", "none taken");
     CHECK_INT(compiled, 13);
+
+    /*
+     * Its code zeros, each method's sum made again over them -- whole to every sum, as 0.1.0.850's phones had files whose code
+     * ran into zeros at every start (Settings, the Play Store, WhatsApp): each method refused as it is taken, its code not
+     * as compiled code is, and compiled; and a file written after has none of the zeros (carry_over leaves them).
+     */
+    {
+        u8 *z = (u8 *)malloc(size);
+        CHECK(z != NULL);
+        if (z) {
+            u32 m, nmeth;
+            memcpy(z, b, size);
+            for (i = 0; i < jc_rd(z, JC_CODE_SIZE); i++) z[jc_rd(z, JC_CODE_OFF) + i] = 0;
+            nmeth = jc_rd(z, JC_NMETH);
+            for (m = 0; m < nmeth; m++) {
+                u8 *rec = z + jc_rd(z, JC_METH_OFF) + m * JC_METHOD;
+                u32 code_at = jc_rd(rec, 16), code_size = jc_rd(rec, 20), data_at = jc_rd(rec, 24);
+                u32 nentries = (u32)rec[28] | (u32)rec[29] << 8, nrefs = (u32)rec[30] | (u32)rec[31] << 8, sum;
+                jc_wr(rec, 44, 0);
+                sum = (u32)crc32(0, rec, JC_METHOD);
+                sum = (u32)crc32(sum, z + jc_rd(z, JC_DATA_OFF) + data_at, nentries * 8u + nrefs * 12u);
+                sum = (u32)crc32(sum, z + jc_rd(z, JC_CODE_OFF) + code_at, code_size);
+                jc_wr(rec, 44, sum);
+            }
+            jc_resum(z);
+            CHECK(jc_replace(path, z, size));
+            mg_dvm_jit_cache_stats_get(&s0);
+            jit_cache_next_run(starts);
+            jit_cache_calls();
+            jit_cache_origins(&compiled, &cached, &none);
+            mg_dvm_jit_cache_stats_get(&s1);
+            say("  its code zeros, each method's sum whole: %u refused, %u taken, %u compiled; the last refusal: %s", (unsigned)(s1.refused - s0.refused),
+                (unsigned)(s1.taken - s0.taken), (unsigned)compiled, s1.last_refusal);
+            CHECK_INT(s1.files_refused - s0.files_refused, 0);
+            CHECK(s1.refused - s0.refused >= 13);
+            CHECK_STR(s1.taken == s0.taken ? "none taken" : "some taken", "none taken");
+            CHECK(strstr(s1.last_refusal, "its code is not as compiled code is") != NULL);
+            CHECK_INT(compiled, 13);
+            /* Written again: the code compiled now, none of the zeros; and the run after takes it. */
+            CHECK(mg_dvm_jit_cache_save("the tests, after the zeros"));
+            jit_cache_next_run(starts);
+            jit_cache_calls();
+            jit_cache_origins(&compiled, &cached, &none);
+            CHECK_INT(cached, 13);
+            free(z);
+        }
+    }
 
     /* Its DEX files another version of them (their checksums changed, the file's sum made again): nothing of it is any DEX file's here. */
     for (i = 0; i < jc_rd(b, JC_CODE_SIZE); i++) b[jc_rd(b, JC_CODE_OFF) + i] ^= 0x5A;

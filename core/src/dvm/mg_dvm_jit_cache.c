@@ -571,6 +571,8 @@ static const char *record_wrong(const cache *c, const file_method *fm, const mg_
     data = c->base + c->h->data_off + fm->data_at;
     code = c->base + c->h->code_off + fm->code_at;
     if (method_sum(fm, data, dn, code) != fm->sum) return "it is damaged";
+    /* (Zeros of a record whose sum was made over them, as 0.1.0.850's phones had: run, they ended the app at every start.) */
+    if (!mg_dvm_jit_code_looks_compiled(code, fm->code_size)) return "its code is not as compiled code is";
     en = (const struct mg_dvm_jit_entry *)(const void *)data;
     for (i = 0; i < fm->nentries; i++)
         if (en[i].pc >= m->ninsns || !en[i].at || (u64)(en[i].at - 1) * UNIT >= fm->code_size || (i && en[i].pc <= en[i - 1].pc)) return "its entries are wrong";
@@ -703,7 +705,7 @@ static void carry_over(items *l, const cache *c)
         if (age > MAX_AGE || !fm->code_size || (u64)fm->code_at + fm->code_size > c->h->code_size || (u64)fm->data_at + dn > c->h->data_size) continue;
         data = c->base + c->h->data_off + fm->data_at;
         code = c->base + c->h->code_off + fm->code_at;
-        if (method_sum(fm, data, dn, code) != fm->sum) continue;
+        if (method_sum(fm, data, dn, code) != fm->sum || !mg_dvm_jit_code_looks_compiled(code, fm->code_size)) continue;
         if (!(it = push(l))) return;
         it->dex = c->dex[fm->dex];
         it->idx = fm->idx;
@@ -878,6 +880,18 @@ bool mg_dvm_jit_cache_save(const char *why)
         item *it;
         k = d && d->app ? 1 : 0;
         if (!c || !m->insns || !g_paths[k] || !c->size || c->nentries > 0xFFFF) continue;
+        /*
+         * Code that is not as compiled code is is not written: a file kept it once with a sum made over it, and every
+         * start after ran it (0.1.0.850). Said, with where it was, to find what left it so.
+         */
+        if (!mg_dvm_jit_code_looks_compiled(c->pages, c->size)) {
+            static volatile i32 said_wrong;
+            if (mg_atomic_add(&said_wrong, 1) < 5)
+                mg_warn("jit: %s.%s%s's code (%u bytes at %p, %s) is not as compiled code is: it is not written to the cache", m->cls->name, m->name,
+                        m->sig, (unsigned)c->size, (void *)c->pages,
+                        c->origin == MG_DVM_JIT_FROM_APP ? "taken from the app's cache" : c->origin == MG_DVM_JIT_FROM_FRAMEWORK ? "taken from the framework's cache" : "compiled in this run");
+            continue;
+        }
         if (!(it = push(&l[k]))) break;
         if (!dex_identity(d, &it->dex)) {
             l[k].n--;

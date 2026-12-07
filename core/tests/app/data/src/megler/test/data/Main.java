@@ -2914,6 +2914,7 @@ public class Main extends Activity {
         bitmapBytes();
         fileReadOnly();
         fileTimes();
+        glDebugHelper();
         resourcesArrayOverride();
         handlerLooper();
         linkProperties();
@@ -8094,6 +8095,69 @@ public class Main extends Activity {
             nio.delete();
             detail = said + "missing refused " + missing + " " + nioSaid;
             return ok && missing && nioOk;
+        });
+    }
+
+    /**
+     * GLDebugHelper.wrap gives a GL that does each call and checks it, as Android's: Corona's GLSurfaceView (Progressbar95,
+     * Checkers Elite) asks for it with CONFIG_CHECK_GL_ERROR and calls glGetString on what it gets, which was null. A GL10 of
+     * the test's own (a Proxy whose glGetError says what the test sets): the wrapped one is a GL10 and a GL11 as the given one
+     * is, passes the call on, throws GLException with the code of an error after a call, and checks the thread with
+     * CONFIG_CHECK_THREAD; with a Writer each call is written to it; an EGL wrapped with no Writer is the EGL itself.
+     */
+    private void glDebugHelper() {
+        step("gl-debug-helper", () -> {
+            final int[] error = { 0 };
+            final StringBuilder calls = new StringBuilder();
+            javax.microedition.khronos.opengles.GL own = (javax.microedition.khronos.opengles.GL) java.lang.reflect.Proxy.newProxyInstance(
+                Main.class.getClassLoader(),
+                new Class<?>[] { javax.microedition.khronos.opengles.GL10.class, javax.microedition.khronos.opengles.GL11.class },
+                (p, m, a) -> {
+                    calls.append(m.getName()).append(' ');
+                    if (m.getName().equals("glGetError")) {
+                        int e = error[0];
+                        error[0] = 0;
+                        return e;
+                    }
+                    if (m.getName().equals("glGetString")) return "Megler GL";
+                    if (m.getReturnType() == int.class) return 0;
+                    if (m.getReturnType() == boolean.class) return false;
+                    return null;
+                });
+            javax.microedition.khronos.opengles.GL wrapped = android.opengl.GLDebugHelper.wrap(own, android.opengl.GLDebugHelper.CONFIG_CHECK_GL_ERROR, null);
+            boolean typed = wrapped instanceof javax.microedition.khronos.opengles.GL10 && wrapped instanceof javax.microedition.khronos.opengles.GL11;
+            String vendor = typed ? ((javax.microedition.khronos.opengles.GL10) wrapped).glGetString(javax.microedition.khronos.opengles.GL10.GL_VENDOR) : null;
+            error[0] = 0x0502;
+            String thrown = null;
+            try {
+                ((javax.microedition.khronos.opengles.GL10) wrapped).glClear(javax.microedition.khronos.opengles.GL10.GL_COLOR_BUFFER_BIT);
+            } catch (android.opengl.GLException e) {
+                thrown = e.getMessage();
+            }
+            // The thread check: the first call's thread is the wrapper's, a call from another thread throws ERROR_WRONG_THREAD.
+            final javax.microedition.khronos.opengles.GL10 checked = (javax.microedition.khronos.opengles.GL10) android.opengl.GLDebugHelper.wrap(own,
+                android.opengl.GLDebugHelper.CONFIG_CHECK_THREAD, null);
+            checked.glFlush();
+            final String[] other = { null };
+            Thread t = new Thread(() -> {
+                try {
+                    checked.glFlush();
+                    other[0] = "no exception";
+                } catch (android.opengl.GLException e) {
+                    other[0] = e.getMessage();
+                }
+            });
+            t.start();
+            t.join();
+            java.io.StringWriter log = new java.io.StringWriter();
+            javax.microedition.khronos.opengles.GL10 logged = (javax.microedition.khronos.opengles.GL10) android.opengl.GLDebugHelper.wrap(own, 0, log);
+            logged.glFlush();
+            javax.microedition.khronos.egl.EGL egl = javax.microedition.khronos.egl.EGLContext.getEGL();
+            boolean eglSame = android.opengl.GLDebugHelper.wrap(egl, android.opengl.GLDebugHelper.CONFIG_CHECK_GL_ERROR, null) == egl;
+            detail = "typed " + typed + " vendor " + vendor + " thrown " + thrown + " other-thread " + other[0] + " log " + log.toString().trim()
+                + " egl-same " + eglSame + " calls " + calls.toString().trim();
+            return typed && "Megler GL".equals(vendor) && "0x502".equals(thrown) && "OpenGL method called from wrong thread.".equals(other[0])
+                && log.toString().startsWith("glFlush();") && eglSame && calls.toString().contains("glClear glGetError");
         });
     }
 
