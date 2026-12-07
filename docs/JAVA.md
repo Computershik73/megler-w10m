@@ -11740,6 +11740,13 @@ pages of 32 slots 4.9 MB (of 64, 5.8; of 1024, 10.1). The census says them
 ("the DEX files' tables 66 (their caches ...)"), and the Java tests' runs too;
 `test_dex_caches_paged` fills a page under qemu.
 
+**And a class's members are lists as long as they are.** Its static and
+instance fields, its direct and virtual methods had one entry more each, never
+used, and a list of one where it had none: two method records (76 bytes each
+on 32-bit ARM) and two fields (24) a class, some 200 bytes. For the 19,574 of
+Facebook's classes its baseline profile names, 3.8 MB of 14.5; for the some
+50,000 classes of its process, an estimated 9 MB.
+
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts
 (instructions counted by `mg_dvm_count_instructions`):
