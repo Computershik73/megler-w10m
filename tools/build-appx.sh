@@ -760,8 +760,10 @@ if [ "$JAVA" = 1 ]; then
     cp "$ROOT/build/guest/java/$app.apk" "$STAGE/demo/"
   done
   echo "    demo: hello.apk, demos.apk, gl.apk, data.apk, network.apk, webview.apk (Java)"
-  for need in framework/core-oj.dex framework/megler-framework.dex framework/framework-res.apk lib/libjavacore.so; do
-    [ -f "$STAGE/android/$need" ] || echo "    WARNING: no android/$need in the package: a Java app will not start, or will start bare" >&2
+  # (Refused, not warned of: 0.1.0.880's x64, x86 and Xbox packages were made where build/android9/lib-<abi> was not
+  # linked, with no libjavacore.so or libopenjdk.so, and every Java app on them ended at java.io.File's initialiser.)
+  for need in framework/core-oj.dex framework/megler-framework.dex framework/framework-res.apk lib/libnativehelper.so lib/libjavacore.so lib/libopenjdk.so; do
+    [ -f "$STAGE/android/$need" ] || { echo "--java: no android/$need in the package: no Java app would start (build/android9/lib-$ABI: tools/android9-natives.sh $ABI)" >&2; exit 1; }
   done
 fi
 # Android's own Settings (AOSP 9's, as Google's emulator image has it: tools/android9-unpack.sh settings), which Megler
