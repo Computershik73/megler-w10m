@@ -124,6 +124,12 @@ MG_HOSTAPI u32 mg_host_last_error(void);
  * `reset`: the watch started again for them. Pages of MG_PAGE bytes.
  */
 MG_HOSTAPI int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset);
+/*
+ * Every processor that runs a thread of this process made to finish the stores it has under way (Windows'
+ * FlushProcessWriteBuffers): a store a thread made before a watch was started again, still on its way to memory then, is
+ * seen by whoever reads after this. False where the host has no such call (nothing was done).
+ */
+MG_HOSTAPI bool mg_mem_flush_writes(void);
 
 /*
  * Memory that several mappings show at once: a section (a pagefile-backed file mapping on Windows, a memfd on Linux), the

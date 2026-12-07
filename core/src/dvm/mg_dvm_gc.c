@@ -758,6 +758,8 @@ static void string_root(mg_jobj *s, void *user);
 
 /* The round pushes the roots and follows nothing (class_roots_pushed): each thread's stack goes to the pool. */
 static bool g_roots_only;
+/* The round reads the interned strings' table held at the first stop, the app running (roots_alongside). */
+static bool g_strings_held;
 
 /* What a thread pushed, nothing followed, to the pool (the rounds that push roots alone). */
 static void pool_put(marker *k)
@@ -784,7 +786,8 @@ static void roots_round(void *arg, int worker)
             mg_dvm_each_linked_part(p * ROOT_BUCKETS, (p + 1) * ROOT_BUCKETS, class_roots, k);
         } else if (p < g_root_class_parts + g_root_string_parts) {
             p -= g_root_class_parts;
-            mg_dvm_interned_part(p * ROOT_SLOTS, (p + 1) * ROOT_SLOTS, string_root, k);
+            if (g_strings_held) mg_dvm_interned_held_part(p * ROOT_SLOTS, (p + 1) * ROOT_SLOTS, string_root, k);
+            else mg_dvm_interned_part(p * ROOT_SLOTS, (p + 1) * ROOT_SLOTS, string_root, k);
         } else {
             break;
         }
@@ -1283,7 +1286,8 @@ static void enqueue(mg_jobj *r)
 static void process_references(bool clear_soft)
 {
     u32 i;
-    if (!clear_soft) {
+    /* (While soft references are kept none is on the list -- follow reaches their referents -- and nothing is to be done for them.) */
+    if (!clear_soft && !g_soft_kept) {
         for (i = 0; i < (u32)G.nfound; i++)
             if (mg_dvm_class_of(G.found[i])->gc_ref == 1) reach_ref(mg_dvm_slots(G.found[i])[g_referent].l, NULL);
         drain_all();
@@ -1912,18 +1916,19 @@ typedef struct roots_took {
 } roots_took;
 
 /*
- * Every root pushed, nothing followed. `strings`: the interned strings too -- at the first stop; at the second every string
- * the table holds is marked already (one put in meanwhile is marked as it is put, mg_dvm_intern_string), and reading the
- * table again went over Spotify's 60,000 strings and the slots between them for nothing (package 664).
+ * Every root pushed, nothing followed. `classes`: the classes' statics too, and `strings` the interned strings -- both at the
+ * first stop where they are not read alongside the app (roots_alongside), the classes alone at the second; there every
+ * string the table holds is marked already (one put in meanwhile is marked as it is put, mg_dvm_intern_string), and reading
+ * the table again went over Spotify's 60,000 strings and the slots between them for nothing (package 664).
  */
-static void roots_pushed(roots_took *took, bool strings)
+static void roots_pushed(roots_took *took, bool classes, bool strings)
 {
     u64 t0 = mg_time_monotonic_ns(), t1, t2;
     u32 i;
     /* (A stop the watch gave up before it began: nothing of it is of use.) */
     if (stop_lost()) return;
     stop_step("the classes and strings");
-    class_roots_pushed(strings);
+    if (classes) class_roots_pushed(strings);
     t1 = mg_time_monotonic_ns();
     stop_step("the exact roots");
     mg_dvm_threads_each(exact_thread_roots, NULL);
@@ -1945,6 +1950,33 @@ static void roots_pushed(roots_took *took, bool strings)
     conservative_roots();
     G.main.counting_conservative = false;
     took->stacks_ns = mg_time_monotonic_ns() - t2;
+}
+
+/*
+ * The classes' statics and the interned strings read alongside the app, after its first stop, instead of at it: at the
+ * first stops of Facebook's on an HP Elite x3 (package 881, some 16,000 classes and 107,000 interned strings) they were 15
+ * to 30 ms of stops of 20 to 40 -- while the second stop reads every class's statics again anyway (roots_pushed), and every
+ * string the table had at the first is still in it, read from the table as it was then (mg_dvm_interned_hold), one put in
+ * since marked as it is put. Everything they reach is marked here too, the first stop's roots with it, by the collecting
+ * thread and the helpers at the lowest priority, as the rest of the marking alongside. As ART does: its concurrent
+ * collectors visit the class table and the intern table while the app runs, not in a pause. The flag gc-roots-at-stop reads
+ * them at the first stop again, as before (mg_dvm_gc_set_stop_ways).
+ */
+static u32 g_held_slots;
+
+static void roots_alongside(void)
+{
+    if (!g_nhelpers) {
+        mg_dvm_each_linked_part(0, mg_dvm_class_buckets(), class_roots, NULL);
+        mg_dvm_interned_held_part(0, g_held_slots, string_root, NULL);
+        return;
+    }
+    g_root_next = 0;
+    g_root_class_parts = (mg_dvm_class_buckets() + ROOT_BUCKETS - 1) / ROOT_BUCKETS;
+    g_root_string_parts = (g_held_slots + ROOT_SLOTS - 1) / ROOT_SLOTS;
+    g_strings_held = true;
+    shared(roots_round);
+    g_strings_held = false;
 }
 
 /*
@@ -2524,6 +2556,106 @@ static void written_round(void *arg, int worker)
     mark_shared(k);
 }
 
+/*
+ * The written pages before the second stop ("precleaning", as ART's concurrent collectors clean their cards while the app
+ * runs before the pause that remarks): after the marking alongside, the pages written since the watch was started again
+ * are asked for and their watch started again at once (mg_dvm_heap_written_reset), every processor's stores under way
+ * finished (mg_mem_flush_writes: one made before the watch started again is then read here), and the marked objects on
+ * them followed, the app running, by the collecting thread and the helpers; again, while that leaves fewer pages written
+ * meanwhile, a few times. The second stop then looks again at the pages written since the last of these only: a page
+ * written after its watch was started again is written as far as the watch is concerned. Facebook's second stops on an HP
+ * Elite x3 (package 881) spent 12 to 80 ms on 1,000 to 21,000 pages written while the collection marked, most of them what
+ * the app made meanwhile (made marked, and followed there).
+ *
+ * An object read here may be one a thread is making this instant: its cell was zeroed under the heap's lock before it was
+ * in use (small_alloc), and the marked objects of a page are listed under that lock (mg_dvm_heap_marked_on_page), so that
+ * its header reads as zeros or as written, field by field -- what follow passes over or reads whole (a class or none, an
+ * array's elements where they are, its length or 0) -- and the page it is made on is written after its watch started again,
+ * to be looked at again. The large objects (the C heap's memory, unwatched) and the objects with fields by name stay the
+ * second stop's. Where the host cannot finish the stores under way the pages are not looked at here (the second stop
+ * looks at every one); the flag no-gc-preclean does not look at them here either (mg_dvm_gc_set_stop_ways).
+ */
+#define PRECLEAN_PASSES 4
+#define PRECLEAN_FEW 256u              /* written pages so few that the second stop takes them */
+static void **g_pre_pages;             /* the pages of a pass (the collector's own, kept from one collection to the next) */
+static u32 g_pre_cap, g_pre_n;
+static volatile i32 g_pre_next, g_pre_objects;
+
+static void preclean_pages(marker *k)
+{
+    void *cells[MG_PAGE / 32];
+    u32 followed = 0;
+    for (;;) {
+        u32 at = (u32)(mg_atomic_add(&g_pre_next, 1) - 1), n, i;
+        if (at >= g_pre_n) break;
+        n = mg_dvm_heap_marked_on_page(g_pre_pages[at], cells, (u32)MG_COUNT(cells));
+        for (i = 0; i < n; i++) {
+            follow(k, cells[i]);
+            marker_priority_now(followed);
+        }
+        mg_atomic_add(&g_pre_objects, (i32)n);
+    }
+}
+
+static void preclean_round(void *arg, int worker)
+{
+    marker *k = &g_markers[worker];
+    (void)arg;
+    preclean_pages(k);
+    mark_shared(k);
+}
+
+/* One pass: how many pages it looked at (0: none were written, or none could be listed or flushed). */
+static u32 preclean_pass(void)
+{
+    u32 n = mg_dvm_heap_written_reset(&g_pre_pages, &g_pre_cap);
+    if (!n) return 0;
+    /*
+     * (Where it was found to be had, before any watch was started again here: preclean_on. Not had after all, the watch
+     * started again for pages whose stores may not be seen yet: the second stop takes every page for written.)
+     */
+    if (!mg_mem_flush_writes()) {
+        mg_dvm_heap_all_written(true);
+        return 0;
+    }
+    g_pre_n = n;
+    g_pre_next = 0;
+    if (g_nhelpers) {
+        shared(preclean_round);
+    } else {
+        u32 followed = 0;
+        preclean_pages(&G.main);
+        while (G.main.n) {
+            follow(&G.main, G.main.stack[--G.main.n]);
+            marker_priority_now(followed);
+        }
+    }
+    return n;
+}
+
+/*
+ * The references found while marking alongside, decided about before the second stop, the app running: one whose referent
+ * is marked by now keeps it -- a mark, once set, stays until the sweep -- and is neither cleared nor enqueued, and one with
+ * no referent has nothing to be decided; they are taken off the list, and the second stop decides about the others and
+ * those it finds itself (process_references), a read of the reference, its class and its referent's mark each, twice.
+ * Facebook's second stops spent 7 to 20 ms on "the references" (HP Elite x3, package 881). A referent is set only as its
+ * reference is made, and a reference found was made before the marking or made marked meanwhile; nothing adds to the list
+ * now (no marker runs). How many were taken off. The flag no-gc-preclean leaves them all to the second stop too.
+ */
+static u32 references_ahead(void)
+{
+    const i32 n = G.nfound;
+    i32 i, kept = 0;
+    if (g_referent < 0) return 0;
+    for (i = 0; i < n; i++) {
+        mg_jobj *r = G.found[i], *referent = ((volatile mg_jvalue *)mg_dvm_slots(r))[g_referent].l;
+        if (!referent || mg_dvm_heap_is_marked(referent)) continue;
+        G.found[kept++] = r;
+    }
+    mg_atomic_xchg(&G.nfound, kept);
+    return (u32)(n - kept);
+}
+
 /* (Their list's lock is the collection's since before the stop: locks_take.) */
 static void follow_with_fields(void)
 {
@@ -2532,13 +2664,62 @@ static void follow_with_fields(void)
         if (mg_dvm_heap_is_marked(g_with_fields[i])) follow(&G.main, g_with_fields[i]);
 }
 
+/*
+ * Whether the classes and strings are read alongside the app (roots_alongside), and the written pages looked at and the
+ * references decided about before the second stop (preclean_pass, references_ahead): -1 as the flags gc-roots-at-stop and
+ * no-gc-preclean say, read once; 0 not; 1 so (the tests', which measure both ways). Looking at the pages so also needs the
+ * host to finish every processor's stores (mg_mem_flush_writes).
+ */
+static volatile i32 g_roots_way = -1, g_preclean_way = -1;
+static i32 g_flush_had = -1;
+
+void mg_dvm_gc_set_stop_ways(int roots_alongside, int preclean)
+{
+    mg_atomic_xchg(&g_roots_way, roots_alongside < 0 ? -1 : roots_alongside ? 1 : 0);
+    mg_atomic_xchg(&g_preclean_way, preclean < 0 ? -1 : preclean ? 1 : 0);
+}
+
+/* (Asked before the first stop, the app running: a flag is a file.) */
+static bool roots_later(void)
+{
+    if (g_roots_way < 0) mg_atomic_xchg(&g_roots_way, mg_flag("gc-roots-at-stop") ? 0 : 1);
+    return g_roots_way > 0;
+}
+
+/* (The references decided ahead too, which need no watch: references_ahead.) */
+static bool ahead_on(void)
+{
+    if (g_preclean_way < 0) mg_atomic_xchg(&g_preclean_way, mg_flag("no-gc-preclean") ? 0 : 1);
+    return g_preclean_way > 0;
+}
+
+static bool preclean_on(void)
+{
+    if (!ahead_on() || !mg_dvm_heap_watched()) return false;
+    if (g_flush_had < 0) g_flush_had = mg_mem_flush_writes() ? 1 : 0;
+    return g_flush_had > 0;
+}
+
+/* What the stops of the collections alongside the app took, summed (mg_dvm_gc_stops_sum); under the collector's lock. */
+static mg_dvm_gc_stops g_stops;
+
+void mg_dvm_gc_stops_sum(mg_dvm_gc_stops *out)
+{
+    mg_lock_acquire(&g_gc_lock);
+    *out = g_stops;
+    g_stops.first_most_ns = g_stops.second_most_ns = 0;
+    mg_lock_release(&g_gc_lock);
+}
+
 static void collect_alongside(void)
 {
     /* (tw the write watch started again, tm the marks cleared, tp the written pages' objects followed, td what they reach, tq the references.) */
     u64 t0, tl, t1, t2, t3, t4, t5, t7, tw, tm = 0, tp = 0, td = 0, tq = 0, frozen0, frozen2 = 0, frozen4 = 0, frozen7 = 0;
     u64 faults0, faults1 = 0, faults2 = 0, faults3 = 0;   /* the process's page faults at each stop's start and end */
-    u32 objects, written = 0, released = 0, since0 = 0, native0 = 0, followed = 0;
-    u64 held = 0, black = 0, traced = 0;
+    u32 objects, written = 0, released = 0, since0 = 0, native0 = 0, followed = 0, precleaned = 0, passes = 0, ahead = 0;
+    u64 held = 0, black = 0, traced = 0, tr = 0, tc = 0;
+    const bool later = roots_later(), preclean = preclean_on(), decide_ahead = ahead_on();
+    bool strings_held = false;
     char made_by[200], large[600], classes[900], compacted[600];
     bool ok, hurried;
     mg_dvm_gc_result r;
@@ -2595,7 +2776,11 @@ static void collect_alongside(void)
         /* (What was made before it: what was made while it marks is the difference at its end.) */
         since0 = (u32)g_since;
         native0 = (u32)g_native_since;
-        roots_pushed(&first, true);
+        roots_pushed(&first, !later, !later);
+        if (later && !stop_lost()) {
+            g_held_slots = mg_dvm_interned_hold();
+            strings_held = true;
+        }
     }
     faults1 = mg_mem_page_faults();
     /* (Given up by the watch: nothing is marked alongside, and what is made is made unmarked again -- the heap is locked.) */
@@ -2610,6 +2795,7 @@ static void collect_alongside(void)
     if (ok) makers_said(&made, made_by, sizeof(made_by));
     locks_give(true);
     if (!ok) {
+        if (strings_held) mg_dvm_interned_release();
         t_collecting = false;
         mg_lock_release(&g_gc_lock);
         stop_failed_said("alongside");
@@ -2620,11 +2806,33 @@ static void collect_alongside(void)
     g_pressed = memory_pressed();
     g_alongside = true;
     if (t_cycle) marker_priority();
+    if (strings_held) {
+        tr = mg_time_monotonic_ns();
+        roots_alongside();
+        mg_dvm_interned_release();
+        tr = mg_time_monotonic_ns() - tr;
+    }
     if (g_nhelpers && G.main.n >= PARALLEL_MIN) drain_shared();
     while (G.main.n) {
         follow(&G.main, G.main.stack[--G.main.n]);
         marker_priority_now(followed);
     }
+    /* The pages written meanwhile looked at again, the app running, while each pass leaves fewer (the written pages before the second stop). */
+    g_pre_objects = 0;
+    if (preclean) {
+        u32 last = ~0u;
+        tc = mg_time_monotonic_ns();
+        while (passes < PRECLEAN_PASSES) {
+            const u32 n = preclean_pass();
+            if (!n) break;
+            passes++;
+            precleaned += n;
+            if (n < PRECLEAN_FEW || n > last / 2 || g_hurry) break;
+            last = n;
+        }
+        tc = mg_time_monotonic_ns() - tc;
+    }
+    if (decide_ahead) ahead = references_ahead();
     g_alongside = false;
     hurried = g_hurry != 0;
     if (t_cycle) marker_priority();
@@ -2644,7 +2852,7 @@ static void collect_alongside(void)
             stop_step("the tests' call");
             in_stop(2);
         }
-        roots_pushed(&second, false);
+        roots_pushed(&second, true, false);
         tp = mg_time_monotonic_ns();
         stop_step("the written pages' objects");
         if (g_nhelpers) {
@@ -2715,6 +2923,22 @@ static void collect_alongside(void)
             snprintf(frozen, sizeof(frozen), "; the app frozen by Windows %.1f ms and %.1f ms of them, not counted", (double)fz1 / 1e6, (double)fz2 / 1e6);
         mg_atomic_add(&g_collections, 1);
         g_pause_ns += s1 + s2 + r.sweep_ns;
+        g_stops.collections++;
+        g_stops.first_ns += s1;
+        g_stops.second_ns += s2;
+        if (s1 > g_stops.first_most_ns) g_stops.first_most_ns = s1;
+        if (s2 > g_stops.second_most_ns) g_stops.second_most_ns = s2;
+        g_stops.first_roots_ns += first.classes_ns;
+        g_stops.second_roots_ns += second.classes_ns;
+        g_stops.stacks_ns += first.stacks_ns + second.stacks_ns;
+        g_stops.written_ns += tp;
+        g_stops.written_pages += written;
+        g_stops.references_ns += tq;
+        g_stops.alongside_roots_ns += tr;
+        g_stops.precleaned_pages += precleaned;
+        g_stops.preclean_passes += passes;
+        g_stops.preclean_ns += tc;
+        g_stops.references_ahead += ahead;
         mg_dvm_heap_stats(&hi);
         /* (What each stop's time went to, part by part: the stops of Spotify's on a Lumia 650 were 85 to 180 ms, package 664.) */
         mg_info("gc: alongside the app: stopped %.1f ms and %.1f ms (the runtime's locks waited for %.1f and %.1f before them, the app running; to "
@@ -2722,7 +2946,8 @@ static void collect_alongside(void)
                 "strings %.1f, the other exact roots %.1f -- the JNI layer's %.1f --, the stacks %.1f; at the second the classes and strings "
                 "%.1f, the other exact roots %.1f -- the JNI layer's %.1f --, the stacks %.1f, %u written pages' objects %.1f, what they reach "
                 "%.1f, the references %.1f; page faults %u and %u); the write watch started again before in %.1f; marked alongside in %.1f ms "
-                "by %u threads%s; sweep %.1f by %u; freed %.1f MB (%u objects), live %.1f MB as traced, the heap %.1f MB with %.1f MB made "
+                "by %u threads%s (the classes and strings %.1f of it; %u written pages looked at again in %u passes, %u objects, %.1f ms; "
+                "%u references decided ahead); sweep %.1f by %u; freed %.1f MB (%u objects), live %.1f MB as traced, the heap %.1f MB with %.1f MB made "
                 "while it marked (%u objects in all); the budget %.1f MB; the heap's blocks %u MB in %u arenas, %u given back; the mark "
                 "stack's most %u of %u%s; %u threads stopped%s%s%s",
                 (double)s1 / 1e6, (double)s2 / 1e6, (double)(tl - t0) / 1e6, (double)(t4 - t3) / 1e6, (double)(t1 - tl) / 1e6, (double)(t5 - t4) / 1e6,
@@ -2731,7 +2956,8 @@ static void collect_alongside(void)
                 (double)second.classes_ns / 1e6, (double)second.exact_ns / 1e6, (double)second.jni_ns / 1e6, (double)second.stacks_ns / 1e6,
                 (unsigned)written, (double)tp / 1e6, (double)td / 1e6, (double)tq / 1e6, (unsigned)(faults1 - faults0),
                 (unsigned)(faults3 - faults2), (double)tw / 1e6, (double)(t3 - t2) / 1e6, (unsigned)G.markers,
-                hurried ? ", behind and hurried" : "", (double)r.sweep_ns / 1e6, (unsigned)r.sweepers, (double)r.freed_bytes / 1048576.0,
+                hurried ? ", behind and hurried" : "", (double)tr / 1e6, (unsigned)precleaned, (unsigned)passes, (unsigned)g_pre_objects,
+                (double)tc / 1e6, (unsigned)ahead, (double)r.sweep_ns / 1e6, (unsigned)r.sweepers, (double)r.freed_bytes / 1048576.0,
                 (unsigned)r.freed_objects, (double)traced / 1048576.0, (double)held / 1048576.0, (double)black / 1048576.0,
                 (unsigned)mg_dvm_heap_objects(), (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas,
                 (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped,

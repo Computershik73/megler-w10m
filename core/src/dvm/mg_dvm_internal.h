@@ -1223,6 +1223,14 @@ void mg_dvm_interned_each(void (*fn)(mg_jobj *s, void *user), void *user);
 /* The same for the slots [from, to) of the interned strings' table, of mg_dvm_interned_slots. */
 void mg_dvm_interned_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user);
 u32 mg_dvm_interned_slots(void);
+/*
+ * The table held as it is now, for a collection alongside the app to read while the app runs (with the runtime's lock held,
+ * at its first stop): its slots; the same walk as mg_dvm_interned_part over the slots [from, to) of the held table, without
+ * the lock; and the hold ended (a table the strings outgrew meanwhile freed then).
+ */
+u32 mg_dvm_interned_hold(void);
+void mg_dvm_interned_held_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user);
+void mg_dvm_interned_release(void);
 /* The objects the C side of the runtime keeps: the preallocated OutOfMemoryError, the app's class loader. */
 void mg_dvm_object_roots(void (*fn)(mg_jobj *o, void *user), void *user);
 /* mg_dvm_art_reflect.c: the Method[] kept beside each proxy class. */
@@ -1372,6 +1380,17 @@ u32 mg_dvm_heap_each_written(void (*fn)(void *o));
 /* The same an arena at a time, for the collector's threads to share (mg_dvm_heap.c); how many pages. */
 u32 mg_dvm_heap_arenas(void);
 u32 mg_dvm_heap_written_in(u32 arena, void (*fn)(void *o, void *user), void *user);
+/*
+ * For the written pages looked at again while the app runs (mg_dvm_gc.c, "the written pages before the second stop"): the
+ * pages of every watched arena written since its watch was last started again, the watch started again for them, into
+ * `*pages` (grown as needed; `*cap` its room): how many, 0 where none could be listed. And the marked objects any of whose
+ * bytes lie on one of those pages, into `out` (room for `max`): how many -- read under the heap's lock, which the blocks'
+ * lists are the app's to change under, so that a block given a class meanwhile, or a cell being made, is read whole.
+ */
+u32 mg_dvm_heap_written_reset(void ***pages, u32 *cap);
+u32 mg_dvm_heap_marked_on_page(void *page, void **out, u32 max);
+/* Every page taken for written at the second stop, as where nothing is watched, until the watch is next started again (mg_dvm_heap_watch_restart). */
+void mg_dvm_heap_all_written(bool on);
 void mg_dvm_heap_each_marked_large(void (*fn)(void *o));
 /* ...and the sweep, shared among the collector's threads (mg_dvm_gc_share); how many there were. */
 u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u64 *freed_bytes);

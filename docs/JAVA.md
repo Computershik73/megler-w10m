@@ -8031,6 +8031,64 @@ keeps a local reference in a local, which is what local references are for.
   threads above normal not stopped yet, and its native ones, kept them from
   the cores, and Facebook's collections took 10 to 50 ms "to stop" its
   threads while its feed was flung (the HP Elite x3, 0.1.0.877).
+- *What the stops do, and what they leave to the app's time.* Facebook's
+  collections on the HP Elite x3 (package 881, 160 to 190 MB that lived,
+  16,000 classes, 107,000 interned strings) stopped it twice every 2 to 5 s:
+  20 to 40 ms at the first, 15 to 30 of them reading the classes' statics
+  and the interned strings; 40 to 110 ms at the second, 12 to 80 of them the
+  marked objects on the 1,000 to 21,000 pages written while it marked, 7 to
+  20 the references. Now, as ART's concurrent collectors do:
+  - the classes and the interned strings are read after the first stop, the
+    app running (`roots_alongside`): the second stop reads every class's
+    statics again anyway, and the interned strings' table is held as the
+    first stop found it (`mg_dvm_interned_hold`: grown meanwhile, the old
+    table is freed only after it was read; nothing is ever taken out of it),
+    a string put in since marked as it is put. Classes are put at the head
+    of their bucket with an interlocked exchange, so that the walk needs no
+    lock. The flag `gc-roots-at-stop` reads them at the first stop again;
+  - the written pages are looked at before the second stop, the app running
+    ("precleaning", `preclean_pass`): their watch started again as they are
+    listed (`mg_dvm_heap_written_reset`), every processor's stores under way
+    finished (`mg_mem_flush_writes`, Windows' `FlushProcessWriteBuffers`),
+    and their marked objects followed by the collector's threads; up to four
+    passes, while each leaves fewer than half the pages of the one before and
+    more than 256. The second stop then looks at the pages written since the
+    last pass. The marked objects of a page are listed under the heap's lock
+    (`mg_dvm_heap_marked_on_page`), so that an object being made then reads as
+    zeros or as written (its cell zeroed under that lock), never as what its
+    cell held before; its page is written after its watch started again and
+    is looked at again. Where the host cannot finish the stores, nothing is
+    precleaned;
+  - the references found while marking whose referent is marked by then, or
+    which have none, are taken off the list before the second stop
+    (`references_ahead`): a mark stays until the sweep, so nothing is to be
+    decided about them there.
+  The flag `no-gc-preclean` leaves the last two to the second stop again.
+  Each collection's line says the classes and strings' time alongside, the
+  pages looked at again and in how many passes, and the references decided
+  ahead. `test_gc_stops_heap` measures both ways
+  (`mg_dvm_gc_set_stop_ways`): three threads move int arrays about rows of a
+  200 MB heap (`MEGLER_GC_STOPS_MB`; in a 32-bit process only when that is
+  set: what it leaves of qemu-arm's addresses spreads the later tests'
+  mappings at random addresses), put new ones in, make garbage, weak
+  references and interned strings beside 120,000 interned already, while
+  collections mark alongside them; every array still held and every weak
+  reference's referent must read as written, and every string interned must
+  be the table's. Its threads keep an app's pace (some 10 MB a second each,
+  a row moved every eighth turn): unpaced, they wrote every page of the rows
+  every few milliseconds, faster than any collector looks at pages, where
+  the phone's looks at them some fifty times faster than Facebook writes
+  them. On the PC (`tools/build-tests.sh win`, on libcore, 200 MB, five
+  collections each way): the first stop 1.8 ms before, 0.1 now; the second
+  5.6 and 3.2 -- the pages it looked at 705 and 95 (899 looked at before it
+  in two passes, 5.8 ms), the references 3.1 ms and 0.9 (22,700 decided
+  ahead each time). Under
+  qemu-arm, on libcore, with `MEGLER_GC_STOPS_MB=200`: the first stop 8.9 ms
+  before (7.9 of it the classes and strings), 0.8 now; the references at the
+  second 11.4 ms and 6.6 (21,000 decided ahead each time). Nothing is watched
+  there, every page is the second stop's either way (88 and 95 ms), and the
+  precleaning is the PC's and the phone's alone. What it all makes of the
+  phone's stops, the next Facebook log says.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
