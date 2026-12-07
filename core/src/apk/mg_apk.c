@@ -429,6 +429,10 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
         if (attrs[i].id == ATTR_PERMISSION && !strcmp(tag, "receiver") && !strcmp(attrs[i].text, SMS_RETRIEVER_SENDER)) info->sms_retriever = true;
     }
     if (name && !strcmp(tag, "action") && !strcmp(name->text, SMS_RETRIEVED_ACTION)) info->sms_retriever = true;
+    /* A component of microG's own: microG, whatever its package and its files are (mg_apk_info.microg_components). */
+    if (c->in_application && name && name->type == 0x03 && !strncmp(name->text, "org.microg.", 11) &&
+        (!strcmp(tag, "service") || !strcmp(tag, "activity") || !strcmp(tag, "activity-alias") || !strcmp(tag, "receiver") || !strcmp(tag, "provider")))
+        info->microg_components = true;
     if (!strcmp(tag, "manifest")) {
         for (i = 0; i < nattrs; i++) {
             if (!attrs[i].id && !strcmp(attrs[i].name, "package")) mg_strlcpy(info->package, attrs[i].text, sizeof(info->package));
@@ -1790,7 +1794,8 @@ static char *report(const char *apk_path, char *const *splits, int nsplits, cons
     mg_jraw(&j, info->supported ? "true" : "false");
     /* Google Play services that are microG's: the shell keeps them apart from Google's own, each app taking the one it is set to. */
     /* (And a microG of another name, ReVanced's MicroG RE, app.revanced.android.gms: the shell hosts it for the apps that ask for it.) */
-    if (mg_apk_gms_name(info->package) && mg_apk_is_microg(apk_path)) {
+    /* (Its files under org/microg/, or the components of its manifest: MicroG RE 6.1.4 has no such file.) */
+    if (mg_apk_gms_name(info->package) && (info->microg_components || mg_apk_is_microg(apk_path))) {
         mg_jkey(&j, "microg", false);
         mg_jraw(&j, "true");
     }

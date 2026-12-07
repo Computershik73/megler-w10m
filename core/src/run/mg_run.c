@@ -878,9 +878,18 @@ bool mg_run_start(const megler_run_config *config)
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
-    g_services_microg = (config->gms_apk_path && mg_apk_is_microg(config->gms_apk_path)) ||
-                        ((!strcmp(info.package, "com.google.android.gms") || (g_config.gms_package && !strcmp(info.package, g_config.gms_package))) &&
-                         mg_apk_is_microg(config->apk_path));
+    /*
+     * A microG of another name (gms_package: MicroG RE) is microG's whatever its APK has: the shell hosts no other under another
+     * name (megler_run_config.gms_package). MicroG RE 6.1.4 has no file under org/microg/, and its data went to Google's own
+     * folder. The app's own APK says so by its manifest too (mg_apk_info.microg_components); Google's own APK, given at every
+     * start, is not read for it (its manifest is a megabyte).
+     */
+    {
+        const bool variant = g_config.gms_package && strcmp(g_config.gms_package, "com.google.android.gms") != 0;
+        g_services_microg = (config->gms_apk_path && (variant || mg_apk_is_microg(config->gms_apk_path))) ||
+                            ((!strcmp(info.package, "com.google.android.gms") || (g_config.gms_package && !strcmp(info.package, g_config.gms_package))) &&
+                             (info.microg_components || mg_apk_is_microg(config->apk_path)));
+    }
     if (g_config.gms_package) mg_info("run: Google Play services go by %s in this app", g_config.gms_package);
     if (g_services_microg) mg_info("run: Google Play services are microG's: their data is the shared folder's services/data-microg");
     g_config.gsf_apk_path = config->gsf_apk_path ? mg_strdup(config->gsf_apk_path) : NULL;
