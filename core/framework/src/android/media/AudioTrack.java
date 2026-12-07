@@ -100,10 +100,52 @@ public class AudioTrack implements AudioRouting {
     public boolean isOffloadedPlayback() { return false; }
     public int getNotificationMarkerPosition() { return mMarker; }
     public int getPositionNotificationPeriod() { return mPeriod; }
-    public int setNotificationMarkerPosition(int m) { mMarker = m; return SUCCESS; }
-    public int setPositionNotificationPeriod(int p) { mPeriod = p; return SUCCESS; }
+    public int setNotificationMarkerPosition(int m) {
+        if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
+        mMarker = m; mMarkerReached = false; positionWatch(); return SUCCESS;
+    }
+    public int setPositionNotificationPeriod(int p) {
+        if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
+        mPeriod = p; mNextPeriod = getPlaybackHeadPosition() + (long) p; positionWatch(); return SUCCESS;
+    }
     public void setPlaybackPositionUpdateListener(OnPlaybackPositionUpdateListener l) { setPlaybackPositionUpdateListener(l, null); }
-    public void setPlaybackPositionUpdateListener(OnPlaybackPositionUpdateListener l, android.os.Handler h) { mPosListener = l; mPosHandler = h; }
+    public void setPlaybackPositionUpdateListener(OnPlaybackPositionUpdateListener l, android.os.Handler h) { mPosListener = l; mPosHandler = h; mPosWatch = null; positionWatch(); }
+    /*
+     * The marker and the periodic notifications, as Android's track tells them: onMarkerReached once when the head passes the
+     * marker (again after a new marker is set), onPeriodicNotification each time it moves on by the period -- on the
+     * listener's handler, or on the looper of the thread that made the track (the main thread's when it had none). They were
+     * kept and never told: Marmalade's games, whose sound effects are written as the notifications come, were silent (Shadow
+     * Fight 2, Vector; reports #23 #32). The head is looked at while the track plays, a few times in each period.
+     */
+    private final android.os.Looper mInitLooper = android.os.Looper.myLooper() != null ? android.os.Looper.myLooper() : android.os.Looper.getMainLooper();
+    private volatile boolean mMarkerReached;
+    private volatile long mNextPeriod;
+    private android.os.Handler mPosWatch;
+    private boolean mWatching;
+    private final Runnable mPosCheck = new Runnable() { public void run() { positionCheck(); } };
+    private synchronized void positionWatch() {
+        if (mPosListener == null || mPlayState != PLAYSTATE_PLAYING || mWatching) return;
+        if (mPosWatch == null) mPosWatch = new android.os.Handler(mPosHandler != null ? mPosHandler.getLooper() : mInitLooper);
+        mWatching = true;
+        mPosWatch.post(mPosCheck);
+    }
+    private void positionCheck() {
+        OnPlaybackPositionUpdateListener l = mPosListener;
+        android.os.Handler h;
+        synchronized (this) {
+            h = mPosWatch;
+            if (l == null || mPlayState != PLAYSTATE_PLAYING || mState == STATE_UNINITIALIZED || h == null) { mWatching = false; return; }
+        }
+        long pos = getPlaybackHeadPosition() & 0xFFFFFFFFL;
+        if (mMarker > 0 && !mMarkerReached && pos >= mMarker) { mMarkerReached = true; l.onMarkerReached(this); }
+        int period = mPeriod;
+        if (period > 0) {
+            for (int n = 0; n < 16 && pos >= mNextPeriod; n++) { mNextPeriod += period; l.onPeriodicNotification(this); }
+            if (pos >= mNextPeriod) mNextPeriod = pos + period;
+        }
+        long ms = period > 0 ? Math.max(5, Math.min(20, period * 1000L / Math.max(1, mRate) / 2)) : 10;
+        h.postDelayed(mPosCheck, ms);
+    }
     private int frameBytes() { return mChannels * AudioFormat.bytesPerSample(mEncoding); }
     private static final boolean TRACE = System.getenv("TL_MEDIA_TRACE") != null;
     private long mTraceAt; private long mWritten;
@@ -124,8 +166,9 @@ public class AudioTrack implements AudioRouting {
     public void play() {
         if (mState == STATE_UNINITIALIZED) throw new IllegalStateException("play() called on uninitialized AudioTrack.");
         mPlayState = PLAYSTATE_PLAYING;
-        if (mMode == MODE_STATIC) { startStatic(); return; }
-        megler.Audio.trackPlay(mId, true);
+        if (mMode == MODE_STATIC) startStatic();
+        else megler.Audio.trackPlay(mId, true);
+        positionWatch();
     }
     public void pause() { if (mPlayState == PLAYSTATE_PLAYING) { mPlayState = PLAYSTATE_PAUSED; if (mId >= 0) megler.Audio.trackPlay(mId, false); } }
     public void stop() {
@@ -133,6 +176,8 @@ public class AudioTrack implements AudioRouting {
         mPlayState = PLAYSTATE_STOPPED;
         if (mStaticThread != null) { mStaticThread.interrupt(); mStaticThread = null; }
         if (mId >= 0) { megler.Audio.trackFlush(mId); megler.Audio.trackPlay(mId, false); mBase = megler.Audio.trackPosition(mId); }
+        mMarkerReached = false;
+        mNextPeriod = mPeriod;
     }
     public void flush() { if (mId >= 0 && mMode == MODE_STREAM) megler.Audio.trackFlush(mId); }
     public void release() { stop0(); if (mId >= 0) { megler.Audio.trackClose(mId); mId = -1; } mState = STATE_UNINITIALIZED; }

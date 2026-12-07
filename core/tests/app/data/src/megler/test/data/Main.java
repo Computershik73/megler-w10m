@@ -7121,6 +7121,34 @@ public class Main extends Activity {
             // once and the write returns once the rest is in, about half a second later, as Android's blocking write does.
             return written == rate && ms >= 400 && head > 0;
         });
+        step("audio-track-notifications", () -> {
+            // The marker and the periodic notifications a track tells its listener as its head moves, on the listener's
+            // handler's thread (Marmalade's games write their sound as they come).
+            int rate = 22050;
+            android.os.HandlerThread ht = new android.os.HandlerThread("audio-notifications");
+            ht.start();
+            final int[] marks = new int[1], periods = new int[1];
+            final boolean[] thread = { true };
+            android.media.AudioTrack t = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate, android.media.AudioTrack.MODE_STREAM);
+            t.setPlaybackPositionUpdateListener(new android.media.AudioTrack.OnPlaybackPositionUpdateListener() {
+                public void onMarkerReached(android.media.AudioTrack x) { synchronized (marks) { marks[0]++; thread[0] &= Thread.currentThread() == ht; } }
+                public void onPeriodicNotification(android.media.AudioTrack x) { synchronized (marks) { periods[0]++; thread[0] &= Thread.currentThread() == ht; } }
+            }, new android.os.Handler(ht.getLooper()));
+            t.setNotificationMarkerPosition(rate / 4);
+            t.setPositionNotificationPeriod(rate / 10);
+            t.play();
+            t.write(new short[rate], 0, rate);
+            Thread.sleep(400);
+            int head = t.getPlaybackHeadPosition();
+            t.stop();
+            t.release();
+            ht.quitSafely();
+            int m, p; boolean on;
+            synchronized (marks) { m = marks[0]; p = periods[0]; on = thread[0]; }
+            detail = "marker " + m + ", periodic " + p + ", head at " + head + (on ? "" : ", told on another thread");
+            return m == 1 && p >= 4 && p <= head / (rate / 10) + 1 && on;
+        });
         step("media-player", () -> {
             java.io.File wav = new java.io.File(getCacheDir(), "tone.wav");
             writeWav(wav, 22050, 11025);
