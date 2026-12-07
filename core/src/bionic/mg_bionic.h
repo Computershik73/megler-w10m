@@ -254,6 +254,9 @@ mg_gthread *mg_gthread_self(void);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
 void mg_gthread_release_tid(i32 tid);
+/* tkill's and tgkill's: `sig` sent to the live thread of id `tid` as pthread_kill sends it (mg_signal_send); 0 or an errno
+   (ESRCH where no thread has that id). */
+int mg_gthread_signal_tid(i32 tid, int sig);
 /* The host thread of the live guest thread whose gettid() is `tid`, or NULL (its processor time, mg_libc_time.c). */
 mg_thread *mg_gthread_host_of_tid(i32 tid);
 /* The name and id of the live guest thread on host thread `h` (compared, never read); false for none. */

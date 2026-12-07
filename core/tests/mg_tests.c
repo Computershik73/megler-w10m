@@ -4869,6 +4869,51 @@ static void test_libc_gaps(const char *scratch)
         }
     }
 
+    say("time64.h's localtime64, gmtime64, ctime64_r; getdtablesize, getresuid, tkill and tgkill by a thread's id");
+    {
+        /* (GameMaker's libyoyo.so imports localtime64 and gmtime64, issue #99; Unity's libmono.so getdtablesize, getresuid and
+           tkill, issue #53: each was "not provided".) */
+        typedef struct { int sec, min, hour, mday, mon, year, wday, yday, isdst; glong gmtoff; const char *zone; } tm_t;
+        typedef tm_t *(*tm64_fn)(const i64 *);
+        typedef char *(*ctime64_r_fn)(const i64 *, char *);
+        typedef char *(*asctime_r_fn)(const tm_t *, char *);
+        typedef int (*int_fn)(void);
+        typedef int (*res_fn)(u32 *, u32 *, u32 *);
+        typedef int (*tkill_fn)(int, int);
+        typedef int (*tgkill_fn)(int, int, int);
+        typedef int *(*errno_fn)(void);
+        tm64_fn gmtime64_ = (tm64_fn)mg_bionic_find("gmtime64"), localtime64_ = (tm64_fn)mg_bionic_find("localtime64");
+        ctime64_r_fn ctime64_r_ = (ctime64_r_fn)mg_bionic_find("ctime64_r");
+        asctime_r_fn asctime64_r_ = (asctime_r_fn)mg_bionic_find("asctime64_r");
+        int_fn getdtablesize_ = (int_fn)mg_bionic_find("getdtablesize"), gettid_ = (int_fn)mg_bionic_find("gettid"), getpid_ = (int_fn)mg_bionic_find("getpid");
+        res_fn getresuid_ = (res_fn)mg_bionic_find("getresuid"), getresgid_ = (res_fn)mg_bionic_find("getresgid");
+        tkill_fn tkill_ = (tkill_fn)mg_bionic_find("tkill");
+        tgkill_fn tgkill_ = (tgkill_fn)mg_bionic_find("tgkill");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        CHECK(gmtime64_ && localtime64_ && ctime64_r_ && asctime64_r_ && mg_bionic_find("ctime64") && mg_bionic_find("asctime64") &&
+              mg_bionic_find("timelocal64") && getdtablesize_ && gettid_ && getpid_ && getresuid_ && getresgid_ && tkill_ && tgkill_ && errno_);
+        if (gmtime64_ && localtime64_ && ctime64_r_ && asctime64_r_) {
+            i64 t = 2208988800ll;                         /* 2040-01-01 00:00:00 UTC, past a 32-bit time_t */
+            char buf[32];
+            tm_t *tm = gmtime64_(&t);
+            CHECK(tm && tm->year == 140 && tm->mon == 0 && tm->mday == 1 && tm->hour == 0 && tm->wday == 0);
+            CHECK(tm && asctime64_r_(tm, buf) && !strcmp(buf, "Sun Jan  1 00:00:00 2040\n"));
+            CHECK(localtime64_(&t) != NULL && ctime64_r_(&t, buf) == buf && strlen(buf) == 25);
+        }
+        if (getdtablesize_ && getresuid_ && getresgid_) {
+            u32 r = 0, e = 0, s = 0;
+            CHECK(getdtablesize_() == 1024);
+            CHECK(getresuid_(&r, &e, &s) == 0 && r == 10100 && e == 10100 && s == 10100);
+            CHECK(getresgid_(&r, &e, &s) == 0 && r == 10100);
+        }
+        if (tkill_ && tgkill_ && gettid_ && getpid_ && errno_) {
+            /* Signal 0 asks whether the thread is there: this one is, an id no thread has is not (ESRCH). */
+            CHECK(tkill_(gettid_(), 0) == 0 && tgkill_(getpid_(), gettid_(), 0) == 0);
+            CHECK(tkill_(32700, 0) == -1 && *errno_() == GE_SRCH);
+            CHECK(tkill_(gettid_(), 65) == -1 && *errno_() == GE_INVAL);
+        }
+    }
+
     say("ftw and nftw: a tree told before and after its directories, from inside them, stopped, removed by the walk; linkat, chroot, killpg");
     {
         typedef int (*nftw_fn)(const char *, int (*)(const char *, const void *, int, t_ftw *), int, int);
@@ -9137,6 +9182,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int), "t_signals")(20), 0);
     /* pause: a thread waits in it past a signal it has blocked, until a handler has run on it. */
     CHECK_INT(FN(lib, int (*)(void), "t_pause")(), 0);
+    /* tkill and tgkill by a thread's id (Mono's collector stops threads so): the handler runs on the thread named. */
+    CHECK_INT(FN(lib, int (*)(void), "t_tkill")(), 0);
     /* A thread stopped as the collector stops one, 20000 times while signals keep sending it back: its registers its own. */
     test_stop_signalled(lib);
 #if MG_ARCH_X86_64 || (MG_ARCH_X86 && MG_HOST_WINDOWS)

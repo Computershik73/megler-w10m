@@ -180,6 +180,22 @@ void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
     thread_unlock();
 }
 
+/*
+ * (Sent under the threads' lock, so that the thread cannot end and its record go meanwhile; mg_signal_send takes no lock of
+ * the threads'. The caller's own thread is never sent to here: its handler would run under the lock.)
+ */
+int mg_gthread_signal_tid(i32 tid, int sig)
+{
+    mg_gthread *t, *self = mg_gthread_self();   /* (first: a thread's first call makes its record, under the lock) */
+    int r;
+    if (tid <= 0 || tid >= (i32)MG_COUNT(g_tid_thread)) return 3;      /* ESRCH */
+    thread_lock("mg_gthread_signal_tid");
+    t = g_tid_thread[tid];
+    r = !t ? 3 : t == self ? GE_INVAL : mg_signal_send(t, sig);
+    thread_unlock();
+    return r;
+}
+
 void mg_gthread_release_tid(i32 tid)
 {
     thread_lock("mg_gthread_release_tid");
