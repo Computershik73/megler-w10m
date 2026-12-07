@@ -13397,6 +13397,65 @@ static void test_kuser(void)
         code[0] = 0x94; code[1] = 0x30; code[2] = 0x45; code[3] = 0xe1;
         CHECK(mg_kuser_swp(code, r, 0) && r[3] == 2 && cells[0] == 1 && cells[1] == 0xff && cells[2] == 3 && cells[3] == 4);
     }
+    /*
+     * Loads and stores of several words at an address not aligned to four, done as Linux's kernel does them where Windows
+     * refuses them (mg_kuser_align; monobank, issue #107): Thumb's LDRD, STRD with its base written back, PUSH and POP with
+     * pc (where the thread goes on), LDMIA.W written back; ARM's LDRD with a negative offset, STMDB written back, and one
+     * whose condition fails (gone past, nothing done); an IT block's state moved on; LDREX, ARM's LDM of the user registers
+     * and VLDR not taken.
+     */
+    {
+        static const u8 ldrex[4] = { 0x51, 0xe8, 0x00, 0x0f }, ldm_user[4] = { 0x03, 0x00, 0xd1, 0xe8 }, vldr[4] = { 0x00, 0x0b, 0x91, 0xed };
+        u32 c = 0;
+        memset(r, 0, sizeof(r));
+        CHECK(!mg_kuser_align(ldrex, true, r, &c, &next) && !mg_kuser_align(ldm_user, false, r, &c, &next) && !mg_kuser_align(vldr, false, r, &c, &next));
+        if (sizeof(void *) == 4) {
+            static u8 mem[64];
+            static u8 insn[8];
+            u32 k, want;
+#define AT(n) ((u32)(mg_addr)(mem + (n)))
+#define WORD(n) (mem[n] | ((u32)mem[(n) + 1] << 8) | ((u32)mem[(n) + 2] << 16) | ((u32)mem[(n) + 3] << 24))
+#define INSN(a, b, c_, d) (insn[0] = (a), insn[1] = (b), insn[2] = (c_), insn[3] = (d), insn)
+            for (k = 0; k < sizeof(mem); k++) mem[k] = (u8)(k + 1);
+            /* ldrd r2, r3, [r0, #4] with r0 = mem + 1 */
+            memset(r, 0, sizeof(r));
+            r[0] = AT(1);
+            c = 0;
+            CHECK(mg_kuser_align(INSN(0xd0, 0xe9, 0x01, 0x23), true, r, &c, &next) && r[2] == WORD(5) && r[3] == WORD(9) && r[0] == AT(1) &&
+                  next == (((mg_addr)insn + 4) | 1u));
+            /* strd r2, r3, [r0, #8]! */
+            r[2] = 0xa1a2a3a4u; r[3] = 0xb1b2b3b4u;
+            CHECK(mg_kuser_align(INSN(0xe0, 0xe9, 0x02, 0x23), true, r, &c, &next) && r[0] == AT(9) && WORD(9) == 0xa1a2a3a4u && WORD(13) == 0xb1b2b3b4u);
+            /* push {r4, lr}, then pop {r4, pc}, with sp = mem + 34 */
+            r[13] = AT(34); r[4] = 0x44u; r[14] = 0x12345679u;
+            CHECK(mg_kuser_align(INSN(0x10, 0xb5, 0, 0), true, r, &c, &next) && r[13] == AT(26) && WORD(26) == 0x44u && WORD(30) == 0x12345679u);
+            r[4] = 0;
+            CHECK(mg_kuser_align(INSN(0x10, 0xbd, 0, 0), true, r, &c, &next) && r[13] == AT(34) && r[4] == 0x44u && next == 0x12345679u);
+            /* ldmia.w r1!, {r2, r3, r4} with r1 = mem + 2, inside an IT block of two (ITT): its state moved on */
+            r[1] = AT(2);
+            c = 0x400u;
+            CHECK(mg_kuser_align(INSN(0xb1, 0xe8, 0x1c, 0x00), true, r, &c, &next) && r[1] == AT(14) && r[2] == WORD(2) && r[3] == WORD(6) &&
+                  r[4] == WORD(10) && c == 0x800u);
+            c = 0x800u;
+            CHECK(mg_kuser_align(INSN(0xb1, 0xe8, 0x1c, 0x00), true, r, &c, &next) && c == 0);
+            /* ARM: ldrd r2, r3, [r1, #-4] with r1 = mem + 23 */
+            r[1] = AT(23);
+            want = WORD(19);
+            CHECK(mg_kuser_align(INSN(0xd4, 0x20, 0x41, 0xe1), false, r, &c, &next) && r[2] == want && r[3] == WORD(23) && r[1] == AT(23) &&
+                  next == (mg_addr)insn + 4);
+            /* stmdb r1!, {r4, r5, r6} */
+            r[4] = 4; r[5] = 5; r[6] = 6;
+            CHECK(mg_kuser_align(INSN(0x70, 0x00, 0x21, 0xe9), false, r, &c, &next) && r[1] == AT(11) && WORD(11) == 4 && WORD(15) == 5 && WORD(19) == 6);
+            /* stmdbne with Z set: gone past, nothing written */
+            r[4] = 99;
+            c = 0x40000000u;
+            CHECK(mg_kuser_align(INSN(0x70, 0x00, 0x21, 0x19), false, r, &c, &next) && r[1] == AT(11) && WORD(11) == 4 &&
+                  next == (mg_addr)insn + 4);
+#undef AT
+#undef WORD
+#undef INSN
+        }
+    }
 }
 
 /*
