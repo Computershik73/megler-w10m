@@ -59,15 +59,17 @@ public class Paint {
         mP[P_ALPHA] = 255;
         setFlags(flags);
     }
-    public Paint(Paint p) { this(0); set(p); }
+    // The copy and reset call no method a subclass can override, as Android's (setClassVariablesFrom is private).
+    public Paint(Paint p) { this(0); copyFrom(p); }
 
-    public void set(Paint p) {
+    public void set(Paint p) { copyFrom(p); }
+    private void copyFrom(Paint p) {
         if (p == this) return;
         System.arraycopy(p.mP, 0, mP, 0, P_COUNT);
         mFlags = p.mFlags; mTypeface = p.mTypeface; mShader = p.mShader; mColorFilter = p.mColorFilter; mXfermode = p.mXfermode;
         mPathEffect = p.mPathEffect; mMaskFilter = p.mMaskFilter; mStyle = p.mStyle; mCap = p.mCap; mJoin = p.mJoin; mAlign = p.mAlign; mLocale = p.mLocale;
     }
-    public void reset() { Paint d = new Paint(); set(d); }
+    public void reset() { Paint d = new Paint(); copyFrom(d); }
 
     private static float f(int bits) { return Float.intBitsToFloat(bits); }
     private void pf(int slot, float v) { mP[slot] = Float.floatToRawIntBits(v); }

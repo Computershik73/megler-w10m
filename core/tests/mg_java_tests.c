@@ -2580,6 +2580,15 @@ static int run_hello(void)
         CHECK(find_line(want, 0) >= 0);
         CHECK(find_line("I/HelloTest: launcher activities=1 first=megler.test.hello.MainActivity label=Hello icon=true resolved=true", 0) >= 0);
     }
+#if defined(MG_HAVE_SQLITE) && MG_HAVE_SQLITE
+    /* The phone's contacts (megler.ContactsProvider), as a sync adapter uses them: a client of the authority, a batch of a raw contact and its data by back
+       references, the contact made of it with Android's computed name, alternative name, phone and lookup key, a phone lookup by the last digits, the dirty
+       mark the app's change sets and the adapter's clears, the raw contact as an entity of its three data rows, the adapter's sync state, Android's label of
+       a mobile, and deletes: the app's marks the raw contact deleted and takes its contact away, the adapter's takes the raw contact. (Viber's and
+       WhatsApp's sync adapters ended at once with a database error: no provider.) */
+    CHECK(wait_line("I/HelloTest: contacts client=true batch=4 name=John Smith alt=Smith, John phone=1 lookup=true phonelookup=1 dirty=1 synced=0 entity=3 "
+                    "syncstate=true label=Mobile deleted=1 contacts=0 left=0", 0, 120) >= 0);
+#endif
     /* A row of no fixed width shares what its weighted, widthless children asked for equally among them, as Android does for an app written for Android 7 or later. */
     CHECK(find_line("I/HelloTest: row unlimited=140:70+70 exact=200:100+100", 0) >= 0);
     {
@@ -5201,6 +5210,8 @@ static int run_data(void)
                                             SeekBarPreference, hidden from apps' code and named in their preference files: made, bound
                                             to its row's bar, dragged, refused, stepped by a key, set in code, read back. */
                                          "transition-name", "list-formatter", "device-config", "seekbar-preference",
+                                         /* And SparseArray's and LongSparseArray's removals by index, which leave the indexes until the array is read again. */
+                                         "sparse-array-remove-at",
                                          /* And Android's RemoteCallbackList (callbacks by their binder with cookies, a broadcast over the
                                             callbacks as they were when it began, kill), which androidx's MediaSessionCompat keeps its
                                             controllers' callbacks in. */
@@ -5212,7 +5223,7 @@ static int run_data(void)
                                             the controller, a remote session's volume through its VolumeProvider, a Rating. */
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
-                                         "audio-track", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
+                                         "audio-track", "audio-track-notifications", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
                                          /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",

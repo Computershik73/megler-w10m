@@ -22,6 +22,7 @@
 // its own, read null for every object in it and ended.
 // And a parcel's bytes and its table can be taken apart and put together again (meglerBytes, meglerObjects, meglerRestore):
 // megler.Flat writes a Parcelable for another app's process so, its table's objects each written out in turn.
+// And a Serializable of the app's classes is read as the reader's class where another class scope reads it (adaptSerializable).
 // Everything else is the original's, unchanged.
 package android.os;
 
@@ -286,8 +287,8 @@ public final class Parcel {
     public <T extends Parcelable> List<T> readParcelableList(List<T> o, ClassLoader l) { List<T> v = (List<T>) readObj(); o.clear(); if (v != null) for (T t : v) o.add((T) adapt(t, l)); return o; }
     public List readParcelableList(List o, ClassLoader l, Class c) { return readParcelableList(o, l); }
     public void writeSerializable(java.io.Serializable s) { writeObj(s); }
-    public java.io.Serializable readSerializable() { return (java.io.Serializable) readObj(); }
-    public Object readSerializable(ClassLoader l, Class c) { return readObj(); }
+    public java.io.Serializable readSerializable() { return (java.io.Serializable) adaptSerializable(readObj(), dalvik.system.VMStack.getClosestUserClassLoader()); }
+    public Object readSerializable(ClassLoader l, Class c) { return adaptSerializable(readObj(), l != null ? l : dalvik.system.VMStack.getClosestUserClassLoader()); }
     public void writeValue(Object v) { writeObj(v); } public void writeValue(int type, Object v) { writeObj(v); }
     public Object readValue(ClassLoader l) { Object v = readObj(); return v instanceof Parcelable[] ? adaptArray((Object[]) v, l) : adapt(v, l); }
     public void writeMap(Map v) { writeObj(v == null ? null : new java.util.HashMap(v)); }
@@ -474,12 +475,45 @@ public final class Parcel {
     }
     /** The object as the class loader's class of its name makes it, when that is another class than its own. */
     private static Object adapt(Object o, ClassLoader l) {
-        if (!(o instanceof Parcelable) || l == null) return o;
+        if (!(o instanceof Parcelable)) return adaptSerializable(o, l);
+        if (l == null) return o;
         Class<?> have = o.getClass();
         ClassLoader own = have.getClassLoader();
         if (own == null || own == l) return o;
         Parcelable.Creator<?> c = creator(have.getName(), l);
         return c == null ? o : adapt(o, c);
+    }
+    /*
+     * A Serializable of the app's own classes read where another class scope reads it (one of the app's other processes, a
+     * service it hosts): serialized and read back with the reader's classes, as Android's readSerializable does between two
+     * processes; as itself where the reader has the same class. QQ Lite's ToServiceMsg reads its MsfCommand (an enum) so in
+     * its service's process, and got the main process's: "MsfCommand cannot be cast to MsfCommand" at every message (report
+     * #103). Objects of the platform's classes are shared by every scope and come back as themselves.
+     */
+    private static Object adaptSerializable(Object o, final ClassLoader l) {
+        if (!(o instanceof java.io.Serializable) || l == null) return o;
+        Class<?> have = o.getClass();
+        ClassLoader own = have.getClassLoader();
+        if (own == null || own == l) return o;
+        try {
+            if (Class.forName(have.getName(), false, l) == have) return o;
+        } catch (Throwable t) {
+            return o;
+        }
+        try {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(bytes)) { out.writeObject(o); }
+            try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray())) {
+                @Override protected Class<?> resolveClass(java.io.ObjectStreamClass d) throws java.io.IOException, ClassNotFoundException {
+                    try { return Class.forName(d.getName(), false, l); } catch (ClassNotFoundException e) { return super.resolveClass(d); }
+                }
+            }) {
+                return in.readObject();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "parcel: a " + have.getName() + " could not be read as the reader's class (" + t + "): as it is");
+            return o;
+        }
     }
     private static Parcelable.Creator<?> creator(String name, ClassLoader l) {
         try {

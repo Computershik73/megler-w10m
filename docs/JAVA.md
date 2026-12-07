@@ -6342,6 +6342,28 @@ volume (a folder of one linked into `/sdcard` is part of it), the system's
 photo picker (`PICK_IMAGES`, another provider's: the system intents, branch
 `system-pickers`).
 
+### The contacts provider: ContactsContract
+
+`megler.ContactsProvider` is Android's contacts provider (`content://com.android.contacts`,
+ContactsProvider2) as it is for an app on a phone with no account of its own:
+empty at first, and real. Each app has its own (`<data dir>/.megler_contacts.db`):
+here each app is a phone. The tables and views are Android's -- raw contacts,
+their data, the contacts made of them, groups, settings, the sync adapters'
+state, deleted contacts, aggregation exceptions -- with Android's columns; a
+column of Android's not kept is answered as null. A raw contact gets a contact
+of its own (no aggregation of two into one), whose name, alternative name and
+its source, sort keys, phonebook label, `has_phone_number` and `photo_id` follow
+its data. A change not of the sync adapter (`caller_is_syncadapter`) marks the
+raw contact dirty and raises its version; the app's delete marks it deleted for
+the adapter, the adapter's takes it. A batch is one transaction. Phone lookups
+compare the last seven digits. `READ_CONTACTS` and `WRITE_CONTACTS` are asked
+for (a SecurityException without). ContactsContract's URIs the stub had null,
+its lookup URIs, labels, entity iterators and SyncState are Android's. Not done:
+the profile, remote directories, stream items, writing a display photo.
+Without it every contacts sync adapter ended at once (Viber, WhatsApp: "with
+errors: databaseError"). The hello app's line "contacts client=true ..." checks
+a sync adapter's round (under qemu).
+
 ### Notification channels
 
 `NotificationChannel` and `NotificationChannelGroup` are Android's (11 to 14):

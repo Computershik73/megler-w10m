@@ -872,6 +872,17 @@ public final class AppRunner {
             if (text != null) Native.share(text);
             return;
         }
+        // The phone's mail or messages app as a category of MAIN names it (Intent.CATEGORY_APP_EMAIL, APP_MESSAGING): Windows'
+        // own, through the scheme it answers. Spotify's sign-in by a link sent in a mail opens the mail app so, from a chooser, and
+        // ended on the ActivityNotFoundException below (report #89).
+        if (Intent.ACTION_MAIN.equals(action) && i.getCategories() != null && u == null) {
+            String app = i.hasCategory(Intent.CATEGORY_APP_EMAIL) ? "mailto:" : i.hasCategory(Intent.CATEGORY_APP_MESSAGING) ? "sms:" : null;
+            if (app != null) {
+                android.util.Log.d("Megler", "startActivity " + i + " -> the phone's app of " + app);
+                Native.openUrl(app);
+                return;
+            }
+        }
         if ("android.intent.action.CHOOSER".equals(action)) { Intent inner = i.getParcelableExtra("android.intent.extra.INTENT"); if (inner != null) startActivity(from, inner, request, opts); return; }
         // Android's sound picker (RingtoneManager.ACTION_RINGTONE_PICKER, the system's SoundPicker): Megler's, over the app
         // (megler.RingtonePicker). WhatsApp's "Notification tone" ended the app on the ActivityNotFoundException below.
@@ -1052,9 +1063,19 @@ public final class AppRunner {
         updateOrientation();
         exitWhenLast();
     }
-    /** The app ends with its last activity, unless one it started just before (finish(); startActivity(...)) is still to come. */
+    /**
+     * The app ends with its last activity, unless one it started just before (finish(); startActivity(...)) is still to come.
+     * The user's Back ends it on the main loop's next turn; a finish of the app's own waits a second for an activity it starts
+     * a little after: on Android the process lives on when its last activity finishes, and QQ's splash screen finishes and
+     * its router starts the sign-in screen 100 ms later, from a message of its own -- the app had ended by then (report #104).
+     */
+    private static long sBackAt;
+    private static final long EXIT_GRACE_MS = 1000;
     private static void exitWhenLast() {
-        if (sStack.isEmpty()) sHandler.post(() -> { if (sStack.isEmpty()) { endPending(); Native.exit(); } });
+        if (!sStack.isEmpty()) return;
+        Runnable exit = () -> { if (sStack.isEmpty()) { endPending(); Native.exit(); } };
+        if (SystemClock.uptimeMillis() - sBackAt < 500) sHandler.post(exit);
+        else sHandler.postDelayed(exit, EXIT_GRACE_MS);
     }
     /*
      * A finished activity whose place the one below took (finishNow): hidden at once, and stopped and destroyed once the one
@@ -1217,6 +1238,7 @@ public final class AppRunner {
      */
     private static boolean sBackLeaves;
     private static void back(int seq) {
+        sBackAt = SystemClock.uptimeMillis();
         int frames = ViewRoot.frameRequests();
         sBackLeaves = false;
         try {

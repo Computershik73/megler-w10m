@@ -6,7 +6,9 @@ public class ColorDrawable extends Drawable {
     private int mBase, mUse;
     private int mAlpha = 255;
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    public ColorDrawable() { this(0); }
+    // Android 9's sets no colour here (it starts at 0): an app's subclass overriding setColor is not called before its
+    // own fields are made (Brave's wi0.setColor used its Paint, still null).
+    public ColorDrawable() {}
     public ColorDrawable(int c) { setColor(c); }
     public int getColor() { return mUse; }
     public void setColor(int c) { if (mBase != c || mUse == 0 && c != 0) { mBase = c; update(); invalidateSelf(); } }

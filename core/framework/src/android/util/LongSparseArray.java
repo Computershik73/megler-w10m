@@ -1,34 +1,67 @@
 package android.util;
 public class LongSparseArray<E> implements Cloneable {
+    /* Android's: a removed entry is marked DELETED and left in place, the array compacted (gc) only when it is next read by
+       index or by size -- so that an app's loop of removeAt over the indexes it read before removes what it meant to. Each
+       removal compacted the array at once: Instagram's removeAt(i) for i up to the size it had read ended past the end
+       (ArrayIndexOutOfBoundsException length=-1, report #65). An index past the size is refused, as Android 10 and later
+       refuse it to an app made for them (an app made for Android 9 or before is let do it, as there). */
+    private static final Object DELETED = new Object();
+    private boolean mGarbage;
     private long[] k; private Object[] v; private int n;
     public LongSparseArray() { this(10); }
     public LongSparseArray(int cap) { k = new long[Math.max(cap, 1)]; v = new Object[k.length]; }
     private int find(long key) { return java.util.Arrays.binarySearch(k, 0, n, key); }
-    @SuppressWarnings("unchecked") public E get(long key) { int i = find(key); return i < 0 ? null : (E) v[i]; }
-    @SuppressWarnings("unchecked") public E get(long key, E def) { int i = find(key); return i < 0 ? def : (E) v[i]; }
+    private void gc() {
+        int o = 0;
+        for (int i = 0; i < n; i++) {
+            Object val = v[i];
+            if (val != DELETED) {
+                if (i != o) { k[o] = k[i]; v[o] = val; v[i] = null; }
+                o++;
+            }
+        }
+        for (int i = o; i < n; i++) v[i] = null;
+        mGarbage = false;
+        n = o;
+    }
+    private void checkIndex(int i) {
+        if (i >= n && megler.Manifest.targetSdk >= 29) throw new ArrayIndexOutOfBoundsException(i);
+    }
+    @SuppressWarnings("unchecked") public E get(long key) { return get(key, null); }
+    @SuppressWarnings("unchecked") public E get(long key, E def) { int i = find(key); return i < 0 || v[i] == DELETED ? def : (E) v[i]; }
     public void put(long key, E value) {
         int i = find(key);
         if (i >= 0) { v[i] = value; return; }
         i = ~i;
+        if (i < n && v[i] == DELETED) { k[i] = key; v[i] = value; return; }
+        if (mGarbage && n >= k.length) { gc(); i = ~find(key); }
         if (n == k.length) { k = java.util.Arrays.copyOf(k, n * 2); v = java.util.Arrays.copyOf(v, n * 2); }
         System.arraycopy(k, i, k, i + 1, n - i); System.arraycopy(v, i, v, i + 1, n - i);
         k[i] = key; v[i] = value; n++;
     }
-    public void append(long key, E value) { put(key, value); }
-    public void delete(long key) { int i = find(key); if (i >= 0) removeAt(i); }
+    public void append(long key, E value) {
+        if (n != 0 && key <= k[n - 1]) { put(key, value); return; }
+        if (mGarbage && n >= k.length) gc();
+        if (n == k.length) { k = java.util.Arrays.copyOf(k, n * 2); v = java.util.Arrays.copyOf(v, n * 2); }
+        k[n] = key; v[n] = value; n++;
+    }
+    public void delete(long key) { int i = find(key); if (i >= 0 && v[i] != DELETED) { v[i] = DELETED; mGarbage = true; } }
     public void remove(long key) { delete(key); }
-    public void removeAt(int i) { System.arraycopy(k, i + 1, k, i, n - i - 1); System.arraycopy(v, i + 1, v, i, n - i - 1); n--; v[n] = null; }
-    public int size() { return n; }
-    public long keyAt(int i) { return k[i]; }
-    @SuppressWarnings("unchecked") public E valueAt(int i) { return (E) v[i]; }
-    public void setValueAt(int i, E value) { v[i] = value; }
-    public int indexOfKey(long key) { return find(key); }   /* not there: the complement of where it would go, as Android's */
-    public int indexOfValue(E value) { for (int i = 0; i < n; i++) if (v[i] == value) return i; return -1; }
-    public void clear() { java.util.Arrays.fill(v, 0, n, null); n = 0; }
+    public void removeAt(int i) {
+        checkIndex(i);
+        if (v[i] != DELETED) { v[i] = DELETED; mGarbage = true; }
+    }
+    public int size() { if (mGarbage) gc(); return n; }
+    public long keyAt(int i) { if (mGarbage) gc(); checkIndex(i); return k[i]; }
+    @SuppressWarnings("unchecked") public E valueAt(int i) { if (mGarbage) gc(); checkIndex(i); return (E) v[i]; }
+    public void setValueAt(int i, E value) { if (mGarbage) gc(); checkIndex(i); v[i] = value; }
+    public int indexOfKey(long key) { if (mGarbage) gc(); return find(key); }   /* not there: the complement of where it would go, as Android's */
+    public int indexOfValue(E value) { if (mGarbage) gc(); for (int i = 0; i < n; i++) if (v[i] == value) return i; return -1; }
+    public void clear() { java.util.Arrays.fill(v, 0, n, null); n = 0; mGarbage = false; }
     @SuppressWarnings("unchecked") @Override public LongSparseArray<E> clone() { try { LongSparseArray<E> c = (LongSparseArray<E>) super.clone(); c.k = k.clone(); c.v = v.clone(); return c; } catch (CloneNotSupportedException e) { throw new AssertionError(e); } }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public int firstIndexOnOrAfter(long p0) { return 0; }
-    public int indexOfValueByValue(java.lang.Object p0) { for (int i = 0; i < n; i++) if (java.util.Objects.equals(v[i], p0)) return i; return -1; }
+    public int indexOfValueByValue(java.lang.Object p0) { if (mGarbage) gc(); for (int i = 0; i < n; i++) if (java.util.Objects.equals(v[i], p0)) return i; return -1; }
     public int lastIndexOnOrBefore(long p0) { return 0; }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
