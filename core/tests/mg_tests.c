@@ -5857,6 +5857,59 @@ static void test_rename_in_use(const char *scratch)
 }
 
 /*
+ * A rename over a file that is mapped but no longer open -- an app's mmap and then close(fd), the JIT's caches, a DEX file's
+ * view -- and the removal of such a file, as Android's apps do both: each view holds its file (mg_view_holds_file), so the
+ * rename and the removal go as on Linux, the name the new file's or gone at once, and the view keeps the old bytes. Without
+ * the hold Windows deleted the file replaced under the view, and its pages read back as zeros or other bytes once they had
+ * been out of memory (the zeros in 0.1.0.850's JIT caches). (Pages cannot be made to leave memory here, short of
+ * administrator rights: the test sees the hold and the old bytes as they are.)
+ */
+static void test_rename_over_view(const char *scratch)
+{
+    char *dir = mg_sprintf("%s/replace-view", scratch), *live = mg_sprintf("%s/data.bin", dir), *pending = mg_sprintf("%s/data.bin.new", dir);
+    char *gone = mg_sprintf("%s/gone.bin", dir);
+    mg_file *f, *now;
+    void *base = NULL, *gone_base = NULL;
+    size_t mapped = 0, gone_mapped = 0;
+    const u8 *view, *gone_view;
+    mg_stat st;
+    int err = 0, entries = 0;
+    say("rename: over a file mapped and closed, and its removal: the view holds the file and keeps its bytes");
+    mg_path_mkdirs(dir);
+    write_whole(live, "old bytes!");
+    f = mg_file_open(live, MG_O_READ, &err);
+    view = f ? (const u8 *)mg_file_map(f, 0, 10, &base, &mapped) : NULL;
+    if (f) mg_file_close(f);
+    write_whole(gone, "gone bytes");
+    f = mg_file_open(gone, MG_O_READ, &err);
+    gone_view = f ? (const u8 *)mg_file_map(f, 0, 10, &gone_base, &gone_mapped) : NULL;
+    if (f) mg_file_close(f);
+    CHECK(view && gone_view);
+    CHECK(mg_view_holds_file(base) && mg_view_holds_file(gone_base));
+    write_whole(pending, "new bytes!");
+    CHECK(mg_path_rename(pending, live, &err));
+    now = mg_file_open(live, MG_O_READ, &err);
+    CHECK(reads_as(now, "new bytes!"));
+    if (now) mg_file_close(now);
+    CHECK(view && !memcmp(view, "old bytes!", 10));
+    CHECK(mg_path_remove(gone, &err));
+    CHECK(!mg_path_stat(gone, &st, NULL));
+    CHECK(gone_view && !memcmp(gone_view, "gone bytes", 10));
+    CHECK(mg_path_list(dir, count_entry, &entries, &err) && entries == 1);
+    if (view) mg_section_unmap(base, mapped);
+    if (gone_view) mg_section_unmap(gone_base, gone_mapped);
+    /* Unmapped: the hold goes with the view, so what was put aside goes at the next listing, and the folder can be removed. */
+    entries = 0;
+    CHECK(mg_path_list(dir, count_entry, &entries, &err) && entries == 1);
+    CHECK(mg_path_remove(live, &err));
+    CHECK(mg_path_rmdir(dir, &err));
+    free(gone);
+    free(pending);
+    free(live);
+    free(dir);
+}
+
+/*
  * A folder renamed with a file in it open and mapped, as Google Play services stages a module: the module's APK is written
  * into a folder of its own, opened (the app's AssetManager keeps it), and the folder renamed to the module's name; the same
  * again when a folder is put aside to be removed. Windows refuses to rename a folder with an open file in it, whatever the
@@ -13584,6 +13637,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #endif
     test_pread_threads(scratch);
     test_rename_in_use(scratch);
+    test_rename_over_view(scratch);
     test_rename_dir_in_use(scratch);
     test_chromium_oom_report();
     test_shm_views();

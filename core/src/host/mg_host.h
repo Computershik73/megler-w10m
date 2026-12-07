@@ -733,6 +733,12 @@ MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *
  * with the view, without which a rename over the file deleted it under the view); mg_section_unmap(view, *size) unmaps it.
  */
 MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
+/*
+ * Whether the view of a file at `base` (mg_file_map, mg_file_map_holed's two, mg_file_map_code) holds its file, so that a
+ * rename over the file or its removal cannot take its bytes from under the view: Windows keeps a handle of the file with
+ * each such view until mg_section_unmap (a view alone does not keep it there); POSIX's mmap holds the file itself.
+ */
+MG_HOSTAPI bool mg_view_holds_file(const void *base);
 
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);

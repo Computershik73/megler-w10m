@@ -524,54 +524,88 @@ bool mg_section_code_views(void)
 }
 
 /*
- * The views mg_file_map_code made, each with a handle of its file kept open as long as it is mapped (see there): up to
- * CODE_VIEWS of them; a lock of the host's own.
+ * The views of files, each with a handle of its file kept open as long as it is mapped: a view alone does not keep its file
+ * (mg_file_map_code says how a rename over it deletes the file under the view). mg_file_map, mg_file_map_holed and
+ * mg_file_map_code hold one each -- a duplicate of the caller's, or the file's own -- and mg_section_unmap closes it with the
+ * view, whatever unmaps it (an app's munmap of the last page of its mapping, a DEX file's window let go of). A list that
+ * grows; a lock of the host's own. g_nheld is read without it in mg_section_unmap: a view is held before its base is handed
+ * out, so the unmapping of a held one always sees it.
  */
-enum { CODE_VIEWS = 64 };
-static struct {
+static struct held_view {
     void *base;
     HANDLE file;
-} g_code_views[CODE_VIEWS];
-static int g_ncode_views;
-static SRWLOCK g_code_views_lock = SRWLOCK_INIT;
+} *g_held;
+static volatile LONG g_nheld;
+static LONG g_capheld;
+static SRWLOCK g_held_lock = SRWLOCK_INIT;
 
-/* A code view's file handle kept (true), or not (false: no room, the caller closes it). */
-static bool code_view_keep(void *base, HANDLE file)
+/* The file handle kept with the view at `base` (true), or not (false: no memory; the caller closes it). */
+static bool view_hold(void *base, HANDLE file)
 {
     bool kept = false;
-    AcquireSRWLockExclusive(&g_code_views_lock);
-    if (g_ncode_views < CODE_VIEWS) {
-        g_code_views[g_ncode_views].base = base;
-        g_code_views[g_ncode_views].file = file;
-        g_ncode_views++;
+    AcquireSRWLockExclusive(&g_held_lock);
+    if (g_nheld == g_capheld) {
+        LONG cap = g_capheld ? g_capheld * 2 : 256;
+        struct held_view *grown = (struct held_view *)realloc(g_held, sizeof(*grown) * (size_t)cap);
+        if (grown) {
+            g_held = grown;
+            g_capheld = cap;
+        }
+    }
+    if (g_nheld < g_capheld) {
+        g_held[g_nheld].base = base;
+        g_held[g_nheld].file = file;
+        InterlockedIncrement(&g_nheld);
         kept = true;
     }
-    ReleaseSRWLockExclusive(&g_code_views_lock);
+    ReleaseSRWLockExclusive(&g_held_lock);
     return kept;
 }
 
-/* The handle kept for the code view at `base` closed, as the view goes. */
-static void code_view_let_go(void *base)
+/* A duplicate of `file` kept with the view at `base`; nothing where it cannot be had (the view then keeps the mapping alone, as before). */
+static void view_hold_dup(void *base, HANDLE file)
+{
+    HANDLE dup = NULL;
+    if (!base || !DuplicateHandle(GetCurrentProcess(), file, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+    if (!view_hold(base, dup)) CloseHandle(dup);
+}
+
+/* The handle kept for the view at `base`, taken off the list (NULL for none): closed once the view is unmapped. */
+static HANDLE view_let_go(void *base)
 {
     HANDLE file = NULL;
-    int i;
-    AcquireSRWLockExclusive(&g_code_views_lock);
-    for (i = 0; i < g_ncode_views; i++)
-        if (g_code_views[i].base == base) {
-            file = g_code_views[i].file;
-            g_code_views[i] = g_code_views[--g_ncode_views];
+    LONG i;
+    AcquireSRWLockExclusive(&g_held_lock);
+    for (i = g_nheld - 1; i >= 0; i--)
+        if (g_held[i].base == base) {
+            file = g_held[i].file;
+            g_held[i] = g_held[g_nheld - 1];
+            InterlockedDecrement(&g_nheld);
             break;
         }
-    ReleaseSRWLockExclusive(&g_code_views_lock);
-    if (file) CloseHandle(file);
+    ReleaseSRWLockExclusive(&g_held_lock);
+    return file;
+}
+
+bool mg_view_holds_file(const void *base)
+{
+    bool found = false;
+    LONG i;
+    AcquireSRWLockShared(&g_held_lock);
+    for (i = 0; i < g_nheld && !found; i++) found = g_held[i].base == base;
+    ReleaseSRWLockShared(&g_held_lock);
+    return found;
 }
 
 void mg_section_unmap(void *base, size_t size)
 {
+    HANDLE held;
     if (!base) return;
     if (g_ncopy_views) copy_view_note(base, false);
+    /* (Off the list before the addresses are free: a view made there next by another thread is not taken for this one.) */
+    held = g_nheld ? view_let_go(base) : NULL;
     UnmapViewOfFile(base);
-    if (g_ncode_views) code_view_let_go(base);
+    if (held) CloseHandle(held);
     views_count(size, -1);
 }
 
@@ -3890,6 +3924,7 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
 #endif
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
+    view_hold_dup(v, f->h);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -3942,6 +3977,8 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     }
     CloseHandle(m);                    /* the views keep the mapping */
     if (!result) return NULL;
+    view_hold_dup(result - delta, f->h);
+    view_hold_dup(result - delta + tail_at, f->h);
     views_count(head, 1);
     views_count(whole - tail_at, 1);
     bases[0] = result - delta;
@@ -4180,7 +4217,7 @@ static HANDLE by_handle(const char *path)
  * mapping and a view of the whole of it. In an app container, as a JIT's memory, it needs the codeGeneration capability:
  * refused, it is NULL, and the caller copies.
  *
- * The file's handle stays open as long as the view does (code_view_keep; closed by mg_section_unmap). A view alone does
+ * The file's handle stays open as long as the view does (view_hold; closed by mg_section_unmap). A view alone does
  * not keep its file: a rename over a file that is mapped but open nowhere succeeds (MoveFileEx's REPLACE_EXISTING, without
  * POSIX's semantics too: tried on Windows 11), and the file replaced is deleted under the view -- whose pages, once Windows
  * has taken them out of memory, are read again from a file that is no more: zeros, or whatever its clusters hold since.
@@ -4221,7 +4258,7 @@ void *mg_file_map_code(const char *path, size_t *size)
     v = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, (SIZE_T)sz.QuadPart);
 #endif
     CloseHandle(m);
-    if (!v || !code_view_keep(v, h)) CloseHandle(h);
+    if (!v || !view_hold(v, h)) CloseHandle(h);
     if (!v) return NULL;
     views_count((size_t)sz.QuadPart, 1);
     *size = (size_t)sz.QuadPart;
