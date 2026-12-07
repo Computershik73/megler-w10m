@@ -543,6 +543,16 @@ public final class PhoneApps {
         p.signingInfo = null;
         if ((flags & (android.content.pm.PackageManager.GET_SIGNATURES | android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)) != 0) {
             android.content.pm.Signature[] s = signatures(a);
+            // Not described by the shell: the certificates of its APK, read here where this app can see it, as Android has
+            // every installed package's. An empty signature is none Android gives, and Aurora Store's parse of the bytes as
+            // a certificate failed ("inStream is empty", report #95).
+            if (s == null) {
+                byte[][] certs = ApkSigner.certificatesOf(p.applicationInfo.sourceDir);
+                if (certs != null) {
+                    s = new android.content.pm.Signature[certs.length];
+                    for (int k = 0; k < certs.length; k++) s[k] = new android.content.pm.Signature(certs[k]);
+                }
+            }
             if (s == null) s = new android.content.pm.Signature[] { new android.content.pm.Signature("") };
             if ((flags & android.content.pm.PackageManager.GET_SIGNATURES) != 0) p.signatures = s;
             if ((flags & android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) != 0) p.signingInfo = new android.content.pm.SigningInfo(s);
