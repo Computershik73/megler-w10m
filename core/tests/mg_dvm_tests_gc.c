@@ -1280,6 +1280,256 @@ static void test_gc_heap_near_live(void)
     mg_dvm_gc_set_poison(true);
 }
 
+/*
+ * The stops of collections alongside the app over a heap as large as Facebook's on the HP Elite x3 (package 881: 160 to
+ * 190 MB that lived, 107,000 strings; stops of 20 to 40 ms and 40 to 110 ms): MEGLER_GC_STOPS_MB of int arrays (200 when
+ * not said) in rows that one root holds, 120,000 interned strings, and three threads that move the arrays about the rows,
+ * put new ones in, make garbage, weak references (where WeakReference is) and interned strings of their own meanwhile -- what
+ * the second stop looks at again. What
+ * each stop took, part by part, is said (mg_dvm_gc_stops); every array still held must read as it was written, and every
+ * string interned must still be the table's, as it was written (the tests' poison would show one freed while held).
+ */
+#define STOPS_COLS 128               /* (an array of them under 2 KB: one over is a large object, every one followed at each second stop) */
+#define STOPS_INTS 24
+#define STOPS_STRINGS 120000u
+#define STOPS_NEW_STRINGS 60000u      /* interned by the threads while collections run: the table grows meanwhile */
+#define STOPS_WEAK 40000u             /* weak references to arrays held and let go of, where WeakReference is */
+static mg_jobj *g_stops_rows, *g_stops_weak;
+static u32 g_stops_nrows;
+static volatile i32 g_stops_stop, g_stops_done, g_stops_new;
+
+static mg_jobj *stops_new(u32 tag)
+{
+    mg_jobj *v = mg_dvm_new_array("[I", STOPS_INTS);
+    i32 *d;
+    if (!v) return NULL;
+    d = (i32 *)v->u.arr.data;
+    d[0] = (i32)tag;
+    d[1] = (i32)~tag;
+    d[STOPS_INTS - 1] = (i32)(tag * 7u);
+    return v;
+}
+
+static u32 stops_damage(void)
+{
+    u32 bad = 0, i, k;
+    for (i = 0; i < g_stops_nrows; i++) {
+        mg_jobj *row = g_stops_rows->u.oarr.v[i];
+        for (k = 0; k < STOPS_COLS; k++) {
+            mg_jobj *v = row->u.oarr.v[k];
+            const i32 *d;
+            if (!v || v->kind != MG_J_PRIM_ARRAY || v->u.arr.len != STOPS_INTS) {
+                bad++;
+                continue;
+            }
+            d = (const i32 *)v->u.arr.data;
+            bad += d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u);
+        }
+    }
+    return bad;
+}
+
+/* The interned string of "<prefix><n>": the table's own, which must read as its name. */
+static bool stops_string_kept(const char *prefix, u32 n)
+{
+    char name[40];
+    mg_jobj *s, *kept;
+    i32 i, len;
+    snprintf(name, sizeof(name), "%s%u", prefix, (unsigned)n);
+    s = mg_dvm_new_string(name);
+    kept = s ? mg_dvm_intern_string(s) : NULL;
+    len = (i32)strlen(name);
+    if (!kept || kept->kind != MG_J_STRING || kept->u.str.len16 != len) return false;
+    for (i = 0; i < len; i++)
+        if (kept->u.str.u16[i] != (u16)(u8)name[i]) return false;
+    return true;
+}
+
+/* A weak reference to `v` (NULL where there is no WeakReference). */
+static mg_jobj *stops_weak(mg_jobj *v)
+{
+    mg_jvalue a;
+    a.j = 0;
+    a.l = v;
+    return g_stops_weak ? mg_dvm_new("java/lang/ref/WeakReference", "(Ljava/lang/Object;)V", &a) : NULL;
+}
+
+/* Every weak reference's referent cleared, or an array as it was written (one freed while still referred to would not be). */
+static u32 stops_weak_damage(void)
+{
+    u32 bad = 0, i;
+    for (i = 0; g_stops_weak && i < STOPS_WEAK; i++) {
+        mg_jobj *w = g_stops_weak->u.oarr.v[i], *v;
+        const i32 *d;
+        mg_jvalue got;
+        if (!w) continue;
+        if (!mg_dvm_call_virtual(w, "get", "()Ljava/lang/Object;", NULL, &got)) {
+            bad++;
+            continue;
+        }
+        v = got.l;
+        if (!v) continue;
+        if (v->kind != MG_J_PRIM_ARRAY || v->u.arr.len != STOPS_INTS) {
+            bad++;
+            continue;
+        }
+        d = (const i32 *)v->u.arr.data;
+        bad += d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u);
+    }
+    return bad;
+}
+
+static MG_HOSTCB void stops_main(void *p)
+{
+    u32 seed = (u32)(mg_addr)p * 2654435761u + 7u, n = 0;
+    mg_dvm_self();
+    while (!g_stops_stop) {
+        u32 ra, ca, rb, cb;
+        mg_jobj *rowa, *rowb, *va, *vb;
+        seed = seed * 1103515245u + 12345u;
+        ra = (seed >> 4) % g_stops_nrows;
+        ca = (seed >> 20) % STOPS_COLS;
+        seed = seed * 1103515245u + 12345u;
+        rb = (seed >> 4) % g_stops_nrows;
+        cb = (seed >> 20) % STOPS_COLS;
+        rowa = g_stops_rows->u.oarr.v[ra];
+        rowb = g_stops_rows->u.oarr.v[rb];
+        /* Read from one, the other let go of, then written into the first: an array held a moment by this thread alone. */
+        va = rowa->u.oarr.v[ca];
+        rowa->u.oarr.v[ca] = NULL;
+        vb = rowb->u.oarr.v[cb];
+        rowb->u.oarr.v[cb] = NULL;
+        mg_dvm_new_array("[I", STOPS_INTS);              /* garbage, and the collections asked for */
+        mg_dvm_new_array("[B", 120);
+        rowb->u.oarr.v[cb] = va ? va : stops_new(n);
+        rowa->u.oarr.v[ca] = vb ? vb : stops_new(n);
+        if (!(++n & 7)) rowa->u.oarr.v[ca] = stops_new(n);
+        /* A weak reference to one held, or to one let go of at once, in place of another. */
+        if (g_stops_weak && !(n & 3)) {
+            mg_jobj *w = stops_weak(n & 4 ? rowb->u.oarr.v[cb] : stops_new(n));
+            g_stops_weak->u.oarr.v[(seed >> 8) % STOPS_WEAK] = w;
+        }
+        if (!(n & 63)) {
+            i32 k = mg_atomic_add(&g_stops_new, 1) - 1;
+            if ((u32)k < STOPS_NEW_STRINGS) {
+                char name[40];
+                mg_jobj *s;
+                snprintf(name, sizeof(name), "gc stops, new %u", (unsigned)k);
+                s = mg_dvm_new_string(name);
+                if (s) mg_dvm_intern_string(s);
+            }
+        }
+    }
+    mg_atomic_add(&g_stops_done, 1);
+}
+
+/* Collections alongside the threads, one way (mg_dvm_gc_set_stop_ways): five of them, or a minute (qemu), said. */
+static void stops_run(const char *how, int roots_alongside, int preclean)
+{
+    mg_dvm_gc_stops s0, s1;
+    u64 t0;
+    u32 c;
+    int t;
+    mg_dvm_gc_alongside_wait();
+    mg_dvm_gc_set_stop_ways(roots_alongside, preclean);
+    mg_dvm_gc_stops_sum(&s0);
+    s0.first_most_ns = s0.second_most_ns = 0;
+    g_stops_stop = g_stops_done = 0;
+    for (t = 0; t < 3; t++) {
+        mg_thread *th = mg_thread_start(stops_main, (void *)(mg_addr)(t + 1), (size_t)256 << 10, "gc stops");
+        CHECK(th != NULL);
+        if (th) mg_thread_detach(th);
+        else mg_atomic_add(&g_stops_done, 1);
+    }
+    t0 = mg_time_monotonic_ns();
+    do {
+        mg_sleep_ns(50000000ull);
+        mg_dvm_gc_stops_sum(&s1);
+        s0.first_most_ns = s1.first_most_ns > s0.first_most_ns ? s1.first_most_ns : s0.first_most_ns;
+        s0.second_most_ns = s1.second_most_ns > s0.second_most_ns ? s1.second_most_ns : s0.second_most_ns;
+    } while (s1.collections < s0.collections + 5 && mg_time_monotonic_ns() - t0 < 60000000000ull);
+    g_stops_stop = 1;
+    while (g_stops_done < 3) mg_thread_yield();
+    mg_dvm_gc_alongside_wait();
+    {
+        const u64 first_most = s0.first_most_ns, second_most = s0.second_most_ns;
+        mg_dvm_gc_stops_sum(&s1);
+        s1.first_most_ns = s1.first_most_ns > first_most ? s1.first_most_ns : first_most;
+        s1.second_most_ns = s1.second_most_ns > second_most ? s1.second_most_ns : second_most;
+    }
+    c = s1.collections - s0.collections;
+    if (c) {
+        const double n = (double)c;
+        say("  %s: %u collections in %.1f s, stopped %.1f and %.1f ms each (the longest %.1f and %.1f); at the first the classes and strings "
+            "%.1f; alongside the classes and strings %.1f, %.0f written pages looked at again in %.1f passes, %.1f ms; at the second the classes "
+            "%.1f, %.0f written pages' objects %.1f, the references %.1f (%.0f decided ahead); the stacks %.1f at both",
+            how, (unsigned)c, (double)(mg_time_monotonic_ns() - t0) / 1e9, (double)(s1.first_ns - s0.first_ns) / n / 1e6,
+            (double)(s1.second_ns - s0.second_ns) / n / 1e6, (double)s1.first_most_ns / 1e6, (double)s1.second_most_ns / 1e6,
+            (double)(s1.first_roots_ns - s0.first_roots_ns) / n / 1e6, (double)(s1.alongside_roots_ns - s0.alongside_roots_ns) / n / 1e6,
+            (double)(s1.precleaned_pages - s0.precleaned_pages) / n, (double)(s1.preclean_passes - s0.preclean_passes) / n,
+            (double)(s1.preclean_ns - s0.preclean_ns) / n / 1e6, (double)(s1.second_roots_ns - s0.second_roots_ns) / n / 1e6,
+            (double)(s1.written_pages - s0.written_pages) / n, (double)(s1.written_ns - s0.written_ns) / n / 1e6,
+            (double)(s1.references_ns - s0.references_ns) / n / 1e6, (double)(s1.references_ahead - s0.references_ahead) / n,
+            (double)(s1.stacks_ns - s0.stacks_ns) / n / 1e6);
+    }
+    CHECK(c >= 2);
+    CHECK_INT((i32)stops_damage(), 0);
+    CHECK_INT((i32)stops_weak_damage(), 0);
+    mg_dvm_gc_set_stop_ways(-1, -1);
+}
+
+static void test_gc_stops_heap(void)
+{
+    const char *said = getenv("MEGLER_GC_STOPS_MB");
+    const u32 mb = said && atoi(said) > 0 ? (u32)atoi(said) : 200;
+    const int mode = mg_dvm_gc_compact_mode();
+    const u32 each = (u32)MG_ALIGN_UP(MG_DVM_HEADER + STOPS_INTS * 4, (size_t)16);
+    u32 i, k, strings_bad = 0, made;
+    say("the collector: the stops of collections alongside three threads over %u MB of arrays and %u interned strings", (unsigned)mb,
+        (unsigned)STOPS_STRINGS);
+    mg_dvm_gc_alongside_wait();
+    /* (Not compacted after each, as the tests' other collections are: what is measured is the stops of the marking.) */
+    mg_dvm_gc_set_compact(0);
+    g_stops_nrows = (u32)(((u64)mb << 20) / each / STOPS_COLS);
+    g_stops_rows = mg_dvm_new_array("[Ljava/lang/Object;", (i32)g_stops_nrows);
+    CHECK(g_stops_rows != NULL);
+    if (!g_stops_rows) return;
+    mg_dvm_add_root(&g_stops_rows);
+    for (i = 0; i < g_stops_nrows; i++) {
+        mg_jobj *row = mg_dvm_new_array("[Ljava/lang/Object;", STOPS_COLS);
+        g_stops_rows->u.oarr.v[i] = row;
+        for (k = 0; row && k < STOPS_COLS; k++) row->u.oarr.v[k] = stops_new(i * STOPS_COLS + k);
+    }
+    for (i = 0; i < STOPS_STRINGS; i++) {
+        char name[40];
+        mg_jobj *s;
+        snprintf(name, sizeof(name), "gc stops %u", (unsigned)i);
+        s = mg_dvm_new_string(name);
+        if (s) mg_dvm_intern_string(s);
+    }
+    if (mg_dvm_class_exists("java/lang/ref/WeakReference")) {
+        g_stops_weak = mg_dvm_new_array("[Ljava/lang/Object;", (i32)STOPS_WEAK);
+        mg_dvm_add_root(&g_stops_weak);
+        for (i = 0; g_stops_weak && i < STOPS_WEAK; i++)
+            g_stops_weak->u.oarr.v[i] = stops_weak(g_stops_rows->u.oarr.v[i % g_stops_nrows]->u.oarr.v[i % STOPS_COLS]);
+    }
+    mg_dvm_gc_set_alongside(true);
+    g_stops_new = 0;
+    /* As before (package 881): the classes and strings read at the first stop, every written page at the second. */
+    stops_run("read at the stops", 0, 0);
+    stops_run("read alongside", 1, 1);
+    made = (u32)g_stops_new < STOPS_NEW_STRINGS ? (u32)g_stops_new : STOPS_NEW_STRINGS;
+    for (i = 0; i < STOPS_STRINGS; i += 7) strings_bad += !stops_string_kept("gc stops ", i);
+    for (i = 0; i < made; i++) strings_bad += !stops_string_kept("gc stops, new ", i);
+    say("  %u strings interned while they ran, every one the table's as it was written", (unsigned)made);
+    CHECK_INT((i32)strings_bad, 0);
+    mg_dvm_gc_set_alongside(false);
+    g_stops_rows = g_stops_weak = NULL;
+    mg_dvm_gc_alongside_wait();
+    CHECK(mg_dvm_gc("the stops' test, after", NULL));
+    mg_dvm_gc_set_compact(mode);
+}
+
 void test_gc(void)
 {
     mg_jobj *small = mg_dvm_new_array("[B", 10), *mid = mg_dvm_new_array("[I", 300), *big = mg_dvm_new_array("[J", 2000);
@@ -1314,4 +1564,5 @@ void test_gc(void)
     test_gc_budget_by_free_memory();
     test_gc_heap_near_live();
     test_gc_compact();
+    test_gc_stops_heap();
 }

@@ -289,6 +289,30 @@ bool mg_dvm_gc_busy(void);
  */
 void mg_dvm_gc_set_alongside(bool on);
 void mg_dvm_gc_alongside_wait(void);
+/*
+ * What the stops of the collections alongside the app took, part by part, summed over every one since the start (the
+ * collection's line in the log says them for each): for the tests' measurements, which take the difference of two reads.
+ */
+typedef struct mg_dvm_gc_stops {
+    u32 collections;
+    u64 first_ns, second_ns;                 /* the two stops (what Windows froze of them not counted) */
+    u64 first_most_ns, second_most_ns;       /* the longest of each since the last call (not summed) */
+    u64 first_roots_ns, second_roots_ns;     /* the classes' statics and the interned strings at the first, the classes' at the second */
+    u64 stacks_ns;                           /* the stacks' scans at both */
+    u64 written_ns, written_pages;           /* at the second: the marked objects on the pages written meanwhile, and the pages */
+    u64 references_ns;                       /* at the second: the references decided about */
+    u64 alongside_roots_ns;                  /* between them, the app running: the classes and strings read (and what they reach marked) */
+    u64 precleaned_pages, preclean_ns;       /* the written pages looked at again before the second stop, the app running */
+    u32 preclean_passes;
+    u64 references_ahead;                    /* references decided about before the second stop, the app running */
+} mg_dvm_gc_stops;
+void mg_dvm_gc_stops_sum(mg_dvm_gc_stops *out);
+/*
+ * For the tests: whether the classes' statics and the interned strings are read alongside the app instead of at the first
+ * stop, and whether the pages written while it marks are looked at again, and the references found decided about, before
+ * the second stop (-1 as the flags gc-roots-at-stop and no-gc-preclean say, 0 not, 1 so).
+ */
+void mg_dvm_gc_set_stop_ways(int roots_alongside, int preclean);
 /* How long the calling thread has waited so far for collections alongside the app to end (an allocation that made too much). */
 u64 mg_dvm_gc_waited_self(void);
 /* The calling thread is the app's main thread (megler.Native.mainStarted): it waits for a collection alongside the app later. */

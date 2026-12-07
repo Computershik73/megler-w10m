@@ -2667,11 +2667,17 @@ static void follow_with_fields(void)
 /*
  * Whether the classes and strings are read alongside the app (roots_alongside), and the written pages looked at and the
  * references decided about before the second stop (preclean_pass, references_ahead): -1 as the flags gc-roots-at-stop and
- * no-gc-preclean say, read once; 0 not; 1 so. Looking at the pages so also needs the host to finish every processor's
- * stores (mg_mem_flush_writes).
+ * no-gc-preclean say, read once; 0 not; 1 so (the tests', which measure both ways). Looking at the pages so also needs the
+ * host to finish every processor's stores (mg_mem_flush_writes).
  */
 static volatile i32 g_roots_way = -1, g_preclean_way = -1;
 static i32 g_flush_had = -1;
+
+void mg_dvm_gc_set_stop_ways(int roots_alongside, int preclean)
+{
+    mg_atomic_xchg(&g_roots_way, roots_alongside < 0 ? -1 : roots_alongside ? 1 : 0);
+    mg_atomic_xchg(&g_preclean_way, preclean < 0 ? -1 : preclean ? 1 : 0);
+}
 
 /* (Asked before the first stop, the app running: a flag is a file.) */
 static bool roots_later(void)
@@ -2692,6 +2698,17 @@ static bool preclean_on(void)
     if (!ahead_on() || !mg_dvm_heap_watched()) return false;
     if (g_flush_had < 0) g_flush_had = mg_mem_flush_writes() ? 1 : 0;
     return g_flush_had > 0;
+}
+
+/* What the stops of the collections alongside the app took, summed (mg_dvm_gc_stops_sum); under the collector's lock. */
+static mg_dvm_gc_stops g_stops;
+
+void mg_dvm_gc_stops_sum(mg_dvm_gc_stops *out)
+{
+    mg_lock_acquire(&g_gc_lock);
+    *out = g_stops;
+    g_stops.first_most_ns = g_stops.second_most_ns = 0;
+    mg_lock_release(&g_gc_lock);
 }
 
 static void collect_alongside(void)
@@ -2906,6 +2923,22 @@ static void collect_alongside(void)
             snprintf(frozen, sizeof(frozen), "; the app frozen by Windows %.1f ms and %.1f ms of them, not counted", (double)fz1 / 1e6, (double)fz2 / 1e6);
         mg_atomic_add(&g_collections, 1);
         g_pause_ns += s1 + s2 + r.sweep_ns;
+        g_stops.collections++;
+        g_stops.first_ns += s1;
+        g_stops.second_ns += s2;
+        if (s1 > g_stops.first_most_ns) g_stops.first_most_ns = s1;
+        if (s2 > g_stops.second_most_ns) g_stops.second_most_ns = s2;
+        g_stops.first_roots_ns += first.classes_ns;
+        g_stops.second_roots_ns += second.classes_ns;
+        g_stops.stacks_ns += first.stacks_ns + second.stacks_ns;
+        g_stops.written_ns += tp;
+        g_stops.written_pages += written;
+        g_stops.references_ns += tq;
+        g_stops.alongside_roots_ns += tr;
+        g_stops.precleaned_pages += precleaned;
+        g_stops.preclean_passes += passes;
+        g_stops.preclean_ns += tc;
+        g_stops.references_ahead += ahead;
         mg_dvm_heap_stats(&hi);
         /* (What each stop's time went to, part by part: the stops of Spotify's on a Lumia 650 were 85 to 180 ms, package 664.) */
         mg_info("gc: alongside the app: stopped %.1f ms and %.1f ms (the runtime's locks waited for %.1f and %.1f before them, the app running; to "
