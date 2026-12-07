@@ -939,22 +939,35 @@ N(Native_pollInput)
     if (mg_network_changes() != J.network_changes) network_news();
     surface_news();
     requested_activity();
-    mg_lock_acquire(&J.lock);
-    n = J.nevents;
+    /*
+     * The array is made with the main loop's lock let go: making it can wait for the Java heap's lock (or a collection),
+     * and the shell's input thread waited for the main loop's meanwhile, to queue the next touch. The queue only grows
+     * between here and the copy (megler_touch and the rest; a full one drops its oldest and stays full), so the `n` read
+     * first are there to be taken, from its start; what came meanwhile stays for the next poll.
+     */
+    n = *(volatile int *)&J.nevents;
     if (n) {
         a = mg_dvm_new_array("[I", 1 + 6 * n);
         if (a) {
             i32 *v = (i32 *)a->u.arr.data;
+            int more;
+            mg_lock_acquire(&J.lock);
+            if (n > J.nevents) n = J.nevents;  /* (never: kept for safety; the array's length then says more than v[0]) */
+            more = J.nevents - n;
             v[0] = n;
             memcpy(v + 1, J.events, sizeof(i32) * 4 * (size_t)n);
             for (int i = 0; i < n; i++) {
                 v[1 + 4 * n + 2 * i] = (i32)(u32)J.event_ms[i];
                 v[2 + 4 * n + 2 * i] = (i32)(J.event_ms[i] >> 32);
             }
-            J.nevents = 0;
+            if (more) {
+                memmove(J.events, J.events + 4 * n, sizeof(i32) * 4 * (size_t)more);
+                memmove(J.event_ms, J.event_ms + n, sizeof(J.event_ms[0]) * (size_t)more);
+            }
+            J.nevents = more;
+            mg_lock_release(&J.lock);
         }
     }
-    mg_lock_release(&J.lock);
     mg_atomic_add(&J.stats.polls, 1);
     c->ret.l = a;
 }

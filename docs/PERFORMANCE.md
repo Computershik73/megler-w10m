@@ -222,6 +222,9 @@ it found by name, as ART's class loaders keep what they loaded (`g_found`; not a
 its files are added). The dvm tests hold the lock on another thread while the test thread makes 100 rounds of the lookups
 (`test_runtime_lookups_beside_lock`).
 
+pollInput makes its int[] with the main loop's lock let go (`mg_java.c`): making it may wait for the Java heap's lock or a
+collection, and the shell's input thread, queueing the next touch, waited for the main loop's lock behind it.
+
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
