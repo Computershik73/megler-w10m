@@ -67,6 +67,12 @@ typedef struct mg_apk_info {
      * every one of them puts in the manifest it is merged into. One without them cannot call the SMS Retriever.
      */
     bool google_client;
+    /*
+     * Whether the manifest has a component of microG's own (org.microg.gms.ui.SettingsActivity, org.microg.gms.gcm.McsService,
+     * ...): with a name Google Play services go by (mg_apk_gms_name), microG's Google Play services. MicroG RE 6.1.4 has no
+     * file under org/microg/ (mg_apk_is_microg), and was taken for Google's own.
+     */
+    bool microg_components;
     char engine[32];
     bool supported, runnable;
     char reason[240];
@@ -104,7 +110,10 @@ typedef struct mg_apk_info {
 
 /* False, with info->error set, only when the file is not a readable APK. */
 bool mg_apk_read_info(const char *apk_path, mg_apk_info *info);
-/* Whether the APK is microG's Google Play services (it has files under org/microg/), not Google's own. */
+/*
+ * Whether the APK is microG's Google Play services (it has files under org/microg/), not Google's own. Only the ZIP's list of
+ * entries is read; a microG with no such file (MicroG RE 6.1.4) is known by its manifest: mg_apk_info.microg_components.
+ */
 bool mg_apk_is_microg(const char *path);
 /* Whether a DEX file of the APK names the class `cls` (dotted): the engine's choice for a Unity game whose Application makes the rest of its Java. */
 bool mg_apk_dex_names_class(const char *path, const char *cls);

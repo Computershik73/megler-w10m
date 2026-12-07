@@ -663,6 +663,106 @@ static void big_library(u8 *head, u8 *tail, bool entry, bool gnu, bool sysv)
 }
 
 /*
+ * microG's Google Play services known by their manifest. MicroG RE 6.1.4 (app.revanced.android.gms) has no file under
+ * org/microg/, which was all that told a microG from Google's own: it was not registered as a microG of another name, and
+ * YouTube ReVanced Extended, which asks for it, had Google's own Google Play services, MicroG RE beside them as another
+ * app's services; it ended 4 s after its start ("Failed to fetch kids onboarding status"). Here APKs of a binary manifest
+ * alone: a package ending in .android.gms with a service org.microg.gms.gcm.McsService is microG's; the same package with
+ * a service of another name is not, nor is a package of another name with microG's service.
+ */
+static void axml_put(u8 *b, u32 *n, const void *data, u32 size)
+{
+    memcpy(b + *n, data, size);
+    *n += size;
+}
+static void axml_u16(u8 *b, u32 *n, u32 v) { put16(b + *n, v); *n += 2; }
+static void axml_u32(u8 *b, u32 *n, u32 v) { put32(b + *n, v); *n += 4; }
+/* An element's start: one attribute at most, a string (`name` and `value` are indexes into the pool). */
+static void axml_start(u8 *b, u32 *n, u32 tag, int nattrs, u32 name, u32 value)
+{
+    axml_u16(b, n, 0x0102), axml_u16(b, n, 16), axml_u32(b, n, 36 + 20 * (u32)nattrs), axml_u32(b, n, 1), axml_u32(b, n, 0xFFFFFFFFu);
+    axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, tag), axml_u16(b, n, 20), axml_u16(b, n, 20), axml_u16(b, n, (u32)nattrs);
+    axml_u16(b, n, 0), axml_u16(b, n, 0), axml_u16(b, n, 0);
+    if (nattrs) {
+        axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, name), axml_u32(b, n, value);
+        axml_u16(b, n, 8), b[(*n)++] = 0, b[(*n)++] = 0x03, axml_u32(b, n, value);
+    }
+}
+static void axml_end(u8 *b, u32 *n, u32 tag)
+{
+    axml_u16(b, n, 0x0103), axml_u16(b, n, 16), axml_u32(b, n, 24), axml_u32(b, n, 1), axml_u32(b, n, 0xFFFFFFFFu);
+    axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, tag);
+}
+/* An APK whose manifest is <manifest package=`package`><application><service android:name=`service`/>, and its report. */
+static char *microg_report(const char *scratch, const char *package, const char *service, bool *components)
+{
+    const char *strings[7];
+    static mg_apk_info info;
+    u8 b[2048];
+    u32 n = 0, pool_at, i;
+    char *apk = mg_sprintf("%s/microg-check.apk", scratch), *report = NULL;
+    zip_out z;
+    int ferr = 0;
+    strings[0] = "name", strings[1] = "package", strings[2] = "manifest", strings[3] = "application", strings[4] = "service";
+    strings[5] = package, strings[6] = service;
+    axml_u16(b, &n, 0x0003), axml_u16(b, &n, 8), axml_u32(b, &n, 0);
+    /* The string pool, UTF-8: each string's length twice (characters, bytes), the bytes and a zero. */
+    pool_at = n;
+    axml_u16(b, &n, 0x0001), axml_u16(b, &n, 28), axml_u32(b, &n, 0), axml_u32(b, &n, 7), axml_u32(b, &n, 0), axml_u32(b, &n, 0x100);
+    axml_u32(b, &n, 28 + 7 * 4), axml_u32(b, &n, 0);
+    {
+        u32 off = 0;
+        for (i = 0; i < 7; i++) axml_u32(b, &n, off), off += (u32)strlen(strings[i]) + 3;
+    }
+    for (i = 0; i < 7; i++) {
+        u32 len = (u32)strlen(strings[i]);
+        b[n++] = (u8)len, b[n++] = (u8)len;
+        axml_put(b, &n, strings[i], len + 1);
+    }
+    while (n & 3) b[n++] = 0;
+    put32(b + pool_at + 4, n - pool_at);
+    /* The resource map: string 0, "name", is android:name. */
+    axml_u16(b, &n, 0x0180), axml_u16(b, &n, 8), axml_u32(b, &n, 12), axml_u32(b, &n, 0x01010003u);
+    axml_start(b, &n, 2, 1, 1, 5);
+    axml_start(b, &n, 3, 0, 0, 0);
+    axml_start(b, &n, 4, 1, 0, 6);
+    axml_end(b, &n, 4), axml_end(b, &n, 3), axml_end(b, &n, 2);
+    put32(b + 4, n);
+    memset(&z, 0, sizeof(z));
+    z.f = mg_file_open(apk, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+    CHECK(z.f != NULL);
+    if (z.f) {
+        zip_add(&z, "AndroidManifest.xml", b, n);
+        zip_end(&z);
+        report = megler_apk_report(apk);
+        *components = mg_apk_read_info(apk, &info) && info.microg_components;
+        CHECK(!mg_apk_is_microg(apk));
+        say("  %s, %s: %s", package, service, report ? report : "(no report)");
+    }
+    mg_path_remove(apk, NULL);
+    free(apk);
+    return report;
+}
+static void test_microg_manifest(const char *scratch)
+{
+    char *report;
+    bool components = false;
+    say("microG known by its manifest");
+    report = microg_report(scratch, "app.revanced.android.gms", "org.microg.gms.gcm.McsService", &components);
+    CHECK(report && strstr(report, "\"package\":\"app.revanced.android.gms\"") && strstr(report, "\"microg\":true"));
+    CHECK(components);
+    megler_free(report);
+    report = microg_report(scratch, "app.revanced.android.gms", "com.google.android.gms.chimera.GmsBoundBrokerService", &components);
+    CHECK(report && strstr(report, "\"package\":\"app.revanced.android.gms\"") && !strstr(report, "\"microg\""));
+    CHECK(!components);
+    megler_free(report);
+    report = microg_report(scratch, "megler.test.notgms", "org.microg.gms.gcm.McsService", &components);
+    CHECK(report && strstr(report, "\"package\":\"megler.test.notgms\"") && !strstr(report, "\"microg\""));
+    CHECK(components);
+    megler_free(report);
+}
+
+/*
  * Whether the library an app's own activity names with android.app.lib_name is a NativeActivity's: it is looked at for
  * ANativeActivity_onCreate (core/src/apk/mg_apk.c, native_entry), for the report's note. (It decided the driver up to issue
  * #23: such an app is a Java one now either way.) 2GIS (Qt: its QtActivity, libv4android.so of 277 MB in the split
@@ -1265,6 +1365,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
         }
     }
     test_big_library(java_dir, scratch);
+    test_microg_manifest(scratch);
     test_data_zip(scratch);
     test_sdcard_zip(scratch);
     if (real_dir)
