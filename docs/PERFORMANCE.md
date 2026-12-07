@@ -141,7 +141,9 @@ lower their own priority below normal (the step "its guest's", `mg_thread_runs_a
 stop lasting as long: Windows runs the ready threads of the highest priority and no other, and lifts one starved below
 them only after about four seconds, where Linux gives a thread of a higher nice value a share and never nothing. An app's
 threads run below normal, its display threads (nice -4 and below: Facebook's main, layout and feed threads) above
-normal, the render thread above normal, the collector's four markers at normal while a collection is behind (2 to 3 s at
+normal -- the UI thread at normal at least (`mg_gthread_set_ui`): Facebook puts it back to nice 0 after each lift to -10,
+and below normal it lost its core at once, inside Process.setThreadPriority, 2 to 17% of its native samples (0.1.0.881),
+where Linux only lowers its weight --, the render thread above normal, the collector's four markers at normal while a collection is behind (2 to 3 s at
 a time in that log). On the PC with four cores (a test program: a thread made at normal lowers itself below normal and
 works 1 ms), four busy threads above normal kept it 4.5 s on average and 6.2 at most; four busy threads below normal
 beside it, 1.1 ms. So the watch of starved threads (`host/mg_host_win32.c`, `mg_thread_watch_starved`; the flag

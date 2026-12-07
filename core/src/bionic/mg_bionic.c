@@ -292,14 +292,34 @@ static int priority_of_nice(int nice)
     return -2;
 }
 
+/*
+ * The app's UI thread (mg_gthread_set_ui): at nice 0 to 9 it runs at normal, not below. Facebook lifts its main thread to
+ * nice -10 and puts it back to 0 again and again; each time, below normal, it lost its core at once to every thread above
+ * that -- Windows takes the core from a thread that lowers itself whenever a ready one is above it, and runs it again only
+ * when none is -- and waited for a core in Process.setThreadPriority itself: 2 to 17% of its samples in native methods were
+ * there (the HP Elite x3, 0.1.0.881). Linux lowers the weight of a thread whose nice value goes up, and it keeps running
+ * until its share is used; Android runs the app in front's UI thread at nice -10 besides (TOP_APP_PRIORITY_BOOST). The app's
+ * other threads at nice 0 stay below normal, under it, as nice 0 threads of other apps are under an app in front's on
+ * Android.
+ */
+static mg_thread *volatile g_ui_host;
+
+void mg_gthread_set_ui(mg_gthread *t) { g_ui_host = t ? t->sig_thread : NULL; }
+
+int mg_gthread_level_of_nice(const mg_thread *host, int nice)
+{
+    const int level = priority_of_nice(nice);
+    return host && host == g_ui_host && nice < 10 && level < 0 ? 0 : level;
+}
+
 void mg_gthread_set_nice(mg_gthread *t, int nice)
 {
     mg_thread *host = t->sig_thread;
     if (nice < -20) nice = -20;
     if (nice > 19) nice = 19;
     t->nice = nice;
-    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, priority_of_nice(nice));
-    else if (host) mg_thread_set_priority(host, priority_of_nice(nice));
+    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(host, nice));
+    else if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, nice));
 }
 
 /*
@@ -1151,7 +1171,7 @@ static struct {
 static int place_asked(int i)
 {
     const mg_gthread *g = g_tid_thread[i];
-    return priority_of_nice(g ? (int)g->nice : 0);
+    return g ? mg_gthread_level_of_nice(g->sig_thread, (int)g->nice) : priority_of_nice(0);
 }
 
 /* A thread place_observer looks at after the threads' lock is let go: held there (mg_thread_hold), with what it asked. */

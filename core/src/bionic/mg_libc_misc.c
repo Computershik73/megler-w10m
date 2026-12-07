@@ -1306,7 +1306,7 @@ static int g_setpriority(int which, int who, int prio)
     }
     /* Another thread of the app's: its host thread's priority (its record's nice value is its own to keep). */
     host = mg_gthread_host_of_tid(who);
-    if (host) mg_thread_set_priority(host, prio <= -16 ? 2 : prio <= -4 ? 1 : prio < 0 ? 0 : prio < 10 ? (mg_app_threads_give_way() ? -1 : 0) : -2);
+    if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, prio));
     return 0;
 }
 static int g_nice(int inc) { (void)inc; return 0; }

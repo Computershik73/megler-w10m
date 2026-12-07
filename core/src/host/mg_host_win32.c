@@ -1390,7 +1390,11 @@ bool mg_thread_set_priority(mg_thread *t, int level)
     bool ok;
     if (!t) t = t_current;
     if (!t) return SetThreadPriority(GetCurrentThread(), windows_priority(level)) != 0;
-    InterlockedExchange(&t->prio_level, level);
+    /*
+     * (The level it has already: nothing to tell Windows. Facebook sets its main thread's again every two seconds. Only for a
+     * thread the layer started, which runs at Windows' normal until its first: one it did not start may run at any.)
+     */
+    if (InterlockedExchange(&t->prio_level, level) == level && t->listed) return true;
     InterlockedIncrement(&t->prio_seq);
     if (t == t_current || t->id == GetCurrentThreadId()) return prio_apply(t, GetCurrentThread());
     h = self_take(t);

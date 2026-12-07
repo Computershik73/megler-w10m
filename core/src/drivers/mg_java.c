@@ -4057,8 +4057,10 @@ static MG_HOSTCB void main_thread(void *arg)
      * Android's main thread is one of the app's own: libcore's native libraries run on it. And the app in front has its UI
      * thread at nice -10 (ActivityManagerService's TOP_APP_PRIORITY_BOOST, Android 9), above the app's other threads at 0:
      * here above normal (mg_gthread_set_nice), as the app's own Process.setThreadPriority(-10) puts it. Facebook sets that
-     * again every two seconds; an app that never asks had its UI thread at the host's normal, where nothing said why.
+     * again every two seconds; an app that never asks had its UI thread at the host's normal, where nothing said why. And
+     * put back to nice 0 by the app, it stays at normal (mg_gthread_set_ui).
      */
+    mg_gthread_set_ui(mg_gthread_self());
     mg_gthread_set_nice(mg_gthread_self(), -10);
     jit_cache_dirs();
     why[0] = 0;
