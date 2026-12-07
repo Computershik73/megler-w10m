@@ -11723,6 +11723,45 @@ smaller than the largest))"). On a 64-bit host, and under the flag
 (`test_gc_meta_chunks`) find a class's methods and its DEX file's caches there
 under qemu (32-bit ARM).
 
+**A DEX file's caches in pages.** What each index of a DEX file resolved to --
+its strings, types, prototypes, fields and methods -- was a table of a slot
+for every one the file names, made when the file was viewed: a megabyte for
+each of Facebook's thirty big DEX files, and of "the DEX files' tables" of its
+process (66 MB after three minutes of its feed on the HP Elite x3, 0.1.0.881)
+some 36 MB, the rest being the code copied out of the files. The code that
+runs names a small part of them. So each cache is in pages of 32 slots
+(`DVM_CACHE_PAGE`), a page made when the first of its slots is filled, and a
+table of the pages' addresses: a read is one load more (`mg_dvm_cached_type`
+and the others), a write makes the page where there is none
+(`mg_dvm_cache_put`, published with an interlocked exchange). Measured on
+Facebook's APK (583.0.0.39.55, 21 DEX files) by the indices its baseline
+profile's methods name, as a script reads them: the tables were 14.7 MB, the
+pages of 32 slots 4.9 MB (of 64, 5.8; of 1024, 10.1). The census says them
+("the DEX files' tables 66 (their caches ...)"), and the Java tests' runs too;
+`test_dex_caches_paged` fills a page under qemu.
+
+**And a class's members are lists as long as they are.** Its static and
+instance fields, its direct and virtual methods had one entry more each, never
+used, and a list of one where it had none: two method records (76 bytes each
+on 32-bit ARM) and two fields (24) a class, some 200 bytes. For the 19,574 of
+Facebook's classes its baseline profile names, 3.8 MB of 14.5; for the some
+50,000 classes of its process, an estimated 9 MB. A class's cache of where
+interface calls on its objects went (`icache`, 16 entries) is made at the
+first such call: 64 bytes of every class before, of which most never see one
+(some 3 MB). And a method's record keeps no pointer to its code item beside
+its instructions' (`mg_dvm_code_item` finds it 16 bytes before them): 72 bytes
+on 32-bit ARM, not 76.
+
+What is left of the runtime's tables is mostly the code copied out of the
+DEX files viewed without it (30 of Facebook's 66 MB of "the DEX files'
+tables" after three minutes of its feed): every method's code is copied as
+its class is linked, and by Facebook's baseline profile 44% of what the
+classes it names hold is code of methods that run (6.9 MB of 15.7). Copying a
+method's code at its first call instead would leave the rest out, but every
+reader of a method's instructions -- the interpreter's calls, the JIT and its
+inlining, the trivial bodies, the JIT's caches, hooks -- would have to make
+sure of it first.
+
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts
 (instructions counted by `mg_dvm_count_instructions`):

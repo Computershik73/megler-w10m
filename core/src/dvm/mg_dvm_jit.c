@@ -293,7 +293,7 @@ static u32 fast_kind(const mg_dvm_method *m, u32 pc, const mg_dvm_method **out, 
     u32 op = w & 0xFF, idx = insns[pc + 1], count, desc, kind;
     bool range = op >= 0x74;
     int ik = (int)(op - (range ? 0x74u : 0x6eu));
-    const mg_dvm_method *ref = idx < d->nmeth ? d->mcache[idx] : NULL;
+    const mg_dvm_method *ref = mg_dvm_cached_method(d, idx);
     *out = ref;
     if (!ref || ((ref->flags & DVM_ACC_STATIC) != 0) != (ik == DVM_INVOKE_STATIC)) return 9;
     switch (ik) {
@@ -352,7 +352,7 @@ static bool plan_inline(const mg_dvm_method *m, u32 pc, inline_plan *p)
         p->self = insns[pc + 2] & 0xFu;
         p->value = ((u32)insns[pc + 2] >> 4) & 0xFu;
     }
-    p->target = idx < d->nmeth ? d->mcache[idx] : NULL;
+    p->target = mg_dvm_cached_method(d, idx);
     if (!p->target || ((p->target->flags & DVM_ACC_STATIC) != 0) != (p->kind == DVM_INVOKE_STATIC)) return false;
     if ((p->target->cls->flags & DVM_ACC_INTERFACE) || p->target->stub || p->target->hooked) return false;
     if (p->kind == DVM_INVOKE_STATIC ? p->target->cls->state != DVM_CS_INITIALIZED : !p->count) return false;
@@ -433,19 +433,19 @@ static int bind_ref(const mg_dvm_method *m, const mg_dvm_jit_ref *r, mg_addr *v)
         *v = r->idx < FN_COUNT ? jit_fn(r->idx) : 0;
         return *v ? BIND_OK : BIND_NEVER;
     case JIT_REF_STRING: {
-        mg_jobj *s = r->idx < d->nstr ? d->scache[r->idx] : NULL;
+        mg_jobj *s = mg_dvm_cached_string(d, r->idx);
         if (r->idx >= d->nstr) return BIND_NEVER;
         *v = (mg_addr)s;
         return s ? BIND_OK : BIND_LATER;
     }
     case JIT_REF_CLASS: {
-        mg_dvm_class *c = r->idx < d->ntype ? d->tcache[r->idx] : NULL;
+        mg_dvm_class *c = mg_dvm_cached_type(d, r->idx);
         if (r->idx >= d->ntype) return BIND_NEVER;
         *v = (mg_addr)c;
         return c ? BIND_OK : BIND_LATER;
     }
     case JIT_REF_IFIELD: {
-        const mg_dvm_field *fld = r->idx < d->nfield ? d->fcache[r->idx] : NULL;
+        const mg_dvm_field *fld = mg_dvm_cached_field(d, r->idx);
         *v = ~(mg_addr)0;
         if (r->idx >= d->nfield) return BIND_NEVER;
         if (!fld) return BIND_LATER;
@@ -454,7 +454,7 @@ static int bind_ref(const mg_dvm_method *m, const mg_dvm_jit_ref *r, mg_addr *v)
         return BIND_OK;
     }
     case JIT_REF_SFIELD: {
-        const mg_dvm_field *fld = r->idx < d->nfield ? d->fcache[r->idx] : NULL;
+        const mg_dvm_field *fld = mg_dvm_cached_field(d, r->idx);
         if (r->idx >= d->nfield) return BIND_NEVER;
         if (!fld) return BIND_LATER;
         if (!(fld->flags & DVM_ACC_STATIC)) return BIND_NEVER;
@@ -574,7 +574,7 @@ static void branch_to(emitter *e, u32 pc, u32 to, u8 cond) { fix(e, to <= pc ? F
 static bool instance_field(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u32 a4, u32 b4, u32 idx)
 {
     mg_dvm_dex *d = m->cls->dex;
-    mg_dvm_field *fld = idx < d->nfield ? d->fcache[idx] : NULL;
+    mg_dvm_field *fld = mg_dvm_cached_field(d, idx);
     bool store = op >= 0x59;
     int type = k_field_type[op - (store ? 0x59 : 0x52)];
     u32 off;
@@ -598,7 +598,7 @@ static bool instance_field(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u
 static bool static_field(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u32 aa, u32 idx)
 {
     mg_dvm_dex *d = m->cls->dex;
-    mg_dvm_field *fld = idx < d->nfield ? d->fcache[idx] : NULL;
+    mg_dvm_field *fld = mg_dvm_cached_field(d, idx);
     bool store = op >= 0x67;
     if (idx >= d->nfield || (fld && !(fld->flags & DVM_ACC_STATIC))) return false;
     /*
@@ -675,7 +675,7 @@ static u32 late_kind(const mg_dvm_method *m, u32 pc, u32 *desc_out)
     u32 op = w & 0xFF, idx = insns[pc + 1], count, desc;
     bool range = op >= 0x74;
     int ik = (int)(op - (range ? 0x74u : 0x6eu));
-    const mg_dvm_method *ref = idx < d->nmeth ? d->mcache[idx] : NULL;
+    const mg_dvm_method *ref = mg_dvm_cached_method(d, idx);
     static const u8 kinds[] = { DVM_FAST_VIRTUAL, 9, DVM_FAST_DIRECT, DVM_FAST_STATIC, DVM_FAST_INTERFACE };
     u32 kind = (u32)ik < MG_COUNT(kinds) ? kinds[ik] : 9u;
     if (idx >= d->nmeth || kind == 9) return 9;
@@ -742,7 +742,7 @@ static bool dear_call(const mg_dvm_method *m, u32 pc)
     mg_dvm_dex *d = m->cls->dex;
     u32 op = m->insns[pc] & 0xFF, idx = m->insns[pc + 1];
     int kind = (int)(op - (op >= 0x74 ? 0x74u : 0x6eu));
-    const mg_dvm_method *ref = idx < d->nmeth ? d->mcache[idx] : NULL;
+    const mg_dvm_method *ref = mg_dvm_cached_method(d, idx);
     if (!ref || !ref->insns || ref->intrinsic || (ref->cls->flags & DVM_ACC_INTERFACE)) return false;
     if (kind == DVM_INVOKE_VIRTUAL ? !((ref->flags | ref->cls->flags) & DVM_ACC_FINAL) : kind != DVM_INVOKE_STATIC && kind != DVM_INVOKE_DIRECT)
         return false;
@@ -785,7 +785,7 @@ static bool inline_call(emitter *e, const mg_dvm_method *m, u32 pc)
 static void compile_type_test(emitter *e, const mg_dvm_method *m, u32 pc, u32 op, u32 vo, u32 vd, u32 idx)
 {
     mg_dvm_dex *d = m->cls->dex;
-    mg_dvm_class *c = idx < d->ntype ? d->tcache[idx] : NULL;
+    mg_dvm_class *c = mg_dvm_cached_type(d, idx);
     if (!c) emit_runtime(e, pc);
     else emit_type_test(e, pc, op == 0x20, vo, vd, table_ref(e, JIT_REF_CLASS, 0, idx, 0));
 }
@@ -1511,8 +1511,8 @@ bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img)
          * the code would hand the frame back at every turn until the initialiser returns (taken later, or compiled).
          */
         if ((b == BIND_NEVER && r->kind == JIT_REF_FN) ||
-            (b == BIND_LATER && r->kind == JIT_REF_SFIELD && r->idx < m->cls->dex->nfield && m->cls->dex->fcache[r->idx] &&
-             m->cls->dex->fcache[r->idx]->cls->state == DVM_CS_INITIALIZING)) {
+            (b == BIND_LATER && r->kind == JIT_REF_SFIELD && r->idx < m->cls->dex->nfield && mg_dvm_cached_field(m->cls->dex, r->idx) &&
+             mg_dvm_cached_field(m->cls->dex, r->idx)->cls->state == DVM_CS_INITIALIZING)) {
             free(c->table);
             free(c);
             return false;

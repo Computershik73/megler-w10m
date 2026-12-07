@@ -466,6 +466,7 @@ void mg_dvm_get_stats(mg_dvm_stats *out)
     out->meta_dex = (u64)(u32)g_dvm.meta_kind_units[DVM_META_DEX] * 16;
     out->meta_names = (u64)(u32)g_dvm.meta_kind_units[DVM_META_NAME] * 16;
     out->meta_pools = (u64)(u32)g_dvm.meta_kind_units[DVM_META_POOL] * 16;
+    out->meta_dex_caches = mg_dvm_dex_cache_bytes();
     out->meta_chunks = mg_dvm_meta_chunks(&out->meta_chunks_fitted);
 }
 
@@ -743,7 +744,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
         mg_dvm_throw("java/lang/VerifyError", "string index %u of %u in %s", (unsigned)idx, (unsigned)d->nstr, d->name);
         return NULL;
     }
-    s = d->scache[idx];
+    s = mg_dvm_cached_string(d, idx);
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
     /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
@@ -766,7 +767,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = mg_dvm_intern_string(s);
     /* (Fixed when interned; one the table had no room for is kept here and in the JIT's code all the same.) */
     mg_dvm_obj_fix(s);
-    d->scache[idx] = s;
+    mg_dvm_cache_put(d->scache, idx, s);
     return s;
 }
 

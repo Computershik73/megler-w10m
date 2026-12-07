@@ -1526,7 +1526,7 @@ static const u16 *payload_at(const mg_dvm_method *m, u32 pc, i32 off, u16 ident)
 #define RESOLVE_TYPE(var, idx)                                    \
     {                                                             \
         u32 i_ = (idx);                                           \
-        var = i_ < dex->ntype ? dex->tcache[i_] : NULL;           \
+        var = mg_dvm_cached_type(dex, i_);                        \
         if (!var) {                                               \
             f->pc = pc;                                           \
             var = mg_dvm_resolve_type(dex, i_);                   \
@@ -1552,7 +1552,7 @@ static const u16 *payload_at(const mg_dvm_method *m, u32 pc, i32 off, u16 ident)
     {                                                                                                                            \
         u32 i_ = FETCH(1);                                                                                                       \
         mg_jobj *o_ = RL(B4);                                                                                                    \
-        mg_dvm_field *fld_ = i_ < dex->nfield ? dex->fcache[i_] : NULL;                                                          \
+        mg_dvm_field *fld_ = mg_dvm_cached_field(dex, i_);                                                                       \
         if (!fld_ || (fld_->flags & DVM_ACC_STATIC)) {                                                                           \
             f->pc = pc;                                                                                                          \
             fld_ = mg_dvm_resolve_field(dex, i_, false);                                                                         \
@@ -1566,7 +1566,7 @@ static const u16 *payload_at(const mg_dvm_method *m, u32 pc, i32 off, u16 ident)
 #define SFIELD(dst_)                                                                   \
     {                                                                                   \
         u32 i_ = FETCH(1);                                                              \
-        mg_dvm_field *fld_ = i_ < dex->nfield ? dex->fcache[i_] : NULL;                 \
+        mg_dvm_field *fld_ = mg_dvm_cached_field(dex, i_);                              \
         if (!fld_ || !(fld_->flags & DVM_ACC_STATIC)) {                                 \
             f->pc = pc;                                                                 \
             fld_ = mg_dvm_resolve_field(dex, i_, true);                                 \
@@ -1751,7 +1751,7 @@ static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
         return 2;
     }
     f->pc = pc;
-    ref = idx < dex->nmeth ? dex->mcache[idx] : NULL;
+    ref = mg_dvm_cached_method(dex, idx);
     if (!ref || ((ref->flags & DVM_ACC_STATIC) != 0) != (kind == DVM_INVOKE_STATIC)) {
         ref = mg_dvm_resolve_method(dex, idx, kind);
         if (!ref) return 1;
@@ -1773,14 +1773,14 @@ static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
             target = rc->vtab[ref->vidx];
         } else {
             u32 slot = (u32)(((mg_addr)ref->name >> 3) ^ ((mg_addr)ref->sig >> 5)) % DVM_ICACHE;
-            target = rc->icache[slot];
+            target = mg_dvm_icache_at(rc, slot);
             if (!target || target->name != ref->name || target->sig != ref->sig) {
                 target = mg_dvm_find_virtual(rc, ref->name, ref->sig);
                 if (!target) {
                     mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s does not implement %s.%s%s", rc->name, ref->cls->name, ref->name, ref->sig);
                     return 1;
                 }
-                rc->icache[slot] = target;
+                mg_dvm_icache_put(rc, slot, target);
             }
         }
         break;
@@ -1976,7 +1976,7 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
             target = rc->vtab[m->vidx];
         } else if (kind == DVM_FAST_INTERFACE) {
             mg_dvm_class *rc = mg_dvm_class_of(self);
-            target = rc->icache[(u32)(((mg_addr)m->name >> 3) ^ ((mg_addr)m->sig >> 5)) % DVM_ICACHE];
+            target = mg_dvm_icache_at(rc, (u32)(((mg_addr)m->name >> 3) ^ ((mg_addr)m->sig >> 5)) % DVM_ICACHE);
             if (!target || target->name != m->name || target->sig != m->sig) FAST_DECLINE_(DVM_DECLINE_LOOKUP)
         }
     }
@@ -2055,7 +2055,7 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
 /* A type an instruction names, resolved as RESOLVE_TYPE does; NULL with an exception pending. */
 static mg_dvm_class *jit_type(mg_dvm_dex *dex, u32 idx)
 {
-    mg_dvm_class *c = idx < dex->ntype ? dex->tcache[idx] : NULL;
+    mg_dvm_class *c = mg_dvm_cached_type(dex, idx);
     return c ? c : mg_dvm_resolve_type(dex, idx);
 }
 

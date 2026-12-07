@@ -845,7 +845,6 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
                 return false;
             }
         }
-        m->code = ci;
         m->regs = mg_dvm_rd16(ci);
         m->ins = mg_dvm_rd16(ci + 2);
         m->outs = mg_dvm_rd16(ci + 4);
@@ -936,10 +935,15 @@ static mg_dvm_class *link_dex_class(const cdef *cd, const char *name, link_error
             link_fail(err, "java/lang/ClassFormatError", "%s: more members than the file has", name);
             goto fail;
         }
-        c->sfields = (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * (nsf + 1), DVM_META_FIELD);
-        c->ifields = (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * (nif + 1), DVM_META_FIELD);
-        c->direct = (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * (ndm + 1), DVM_META_METHOD);
-        c->virt = (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * (nvm + 1), DVM_META_METHOD);
+        /*
+         * Each as long as it is, and none where there is none: every list had one entry more, never used, and a class with no
+         * static fields (most) still had a list for one -- two method records and two fields a class, some 200 bytes, an estimated 9
+         * MB of the methods' and fields' 41 MB in Facebook's process (0.1.0.881). Whatever walks a list counts to its count.
+         */
+        c->sfields = nsf ? (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * nsf, DVM_META_FIELD) : NULL;
+        c->ifields = nif ? (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * nif, DVM_META_FIELD) : NULL;
+        c->direct = ndm ? (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * ndm, DVM_META_METHOD) : NULL;
+        c->virt = nvm ? (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * nvm, DVM_META_METHOD) : NULL;
         for (group = 0; group < 2; group++) {
             u32 n = group ? nif : nsf;
             idx = 0;
@@ -1363,6 +1367,20 @@ bool mg_dvm_assignable(mg_dvm_class *sub, mg_dvm_class *sup)
     return false;
 }
 
+void mg_dvm_icache_put(mg_dvm_class *c, u32 slot, mg_dvm_method *m)
+{
+    mg_dvm_method *volatile *ic = c->icache;
+    if (!ic) {
+        /* (Zero, published whole by the exchange; where another thread's came first, this one goes back.) */
+        const size_t bytes = sizeof(*ic) * DVM_ICACHE;
+        void *made = mg_dvm_meta_alloc_kind(bytes, DVM_META_CLASS);
+        ic = (mg_dvm_method *volatile *)mg_atomic_cas_ptr((void *volatile *)&c->icache, NULL, made);
+        if (ic) mg_dvm_meta_free_kind(made, bytes, DVM_META_CLASS);
+        else ic = (mg_dvm_method *volatile *)made;
+    }
+    ic[slot % DVM_ICACHE] = m;
+}
+
 /* ---------------------------------------------------------------- resolution */
 
 mg_dvm_class *mg_dvm_resolve_type(mg_dvm_dex *d, u32 idx)
@@ -1373,10 +1391,10 @@ mg_dvm_class *mg_dvm_resolve_type(mg_dvm_dex *d, u32 idx)
         mg_dvm_throw("java/lang/VerifyError", "type index %u of %u in %s", (unsigned)idx, (unsigned)d->ntype, d->name);
         return NULL;
     }
-    c = d->tcache[idx];
+    c = mg_dvm_cached_type(d, idx);
     if (c) return c;
     c = mg_dvm_find_desc_scope(mg_dvm_own_desc(d, mg_dvm_dex_type(d, idx), own, sizeof(own)), d->scope);
-    if (c) d->tcache[idx] = c;
+    if (c) mg_dvm_cache_put(d->tcache, idx, c);
     return c;
 }
 
@@ -1513,7 +1531,7 @@ static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind);
 
 mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
 {
-    mg_dvm_method *m = idx < d->nmeth ? d->mcache[idx] : NULL;
+    mg_dvm_method *m = mg_dvm_cached_method(d, idx);
     u8 was;
     if (m && ((m->flags & DVM_ACC_STATIC) != 0) == (kind == DVM_INVOKE_STATIC)) return m;
     was = mg_dvm_doing_self(DVM_DOING_CLASS);
@@ -1533,7 +1551,7 @@ static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind)
         mg_dvm_throw("java/lang/VerifyError", "method index %u of %u in %s", (unsigned)idx, (unsigned)d->nmeth, d->name);
         return NULL;
     }
-    m = d->mcache[idx];
+    m = mg_dvm_cached_method(d, idx);
     if (!m) {
         mi = d->b + d->meth_off + 8 * idx;
         c = mg_dvm_resolve_type(d, mg_dvm_rd16(mi));
@@ -1555,7 +1573,7 @@ static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind)
             }
             return NULL;
         }
-        d->mcache[idx] = m;
+        mg_dvm_cache_put(d->mcache, idx, m);
     }
     if (((m->flags & DVM_ACC_STATIC) != 0) != want_static) {
         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s%s is %s", m->cls->name, m->name, m->sig, want_static ? "not static" : "static");
@@ -1568,7 +1586,7 @@ static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static);
 
 mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
 {
-    mg_dvm_field *f = idx < d->nfield ? d->fcache[idx] : NULL;
+    mg_dvm_field *f = mg_dvm_cached_field(d, idx);
     u8 was;
     if (f && ((f->flags & DVM_ACC_STATIC) != 0) == is_static) return f;
     was = mg_dvm_doing_self(DVM_DOING_CLASS);
@@ -1587,7 +1605,7 @@ static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static)
         mg_dvm_throw("java/lang/VerifyError", "field index %u of %u in %s", (unsigned)idx, (unsigned)d->nfield, d->name);
         return NULL;
     }
-    f = d->fcache[idx];
+    f = mg_dvm_cached_field(d, idx);
     if (!f) {
         fi = d->b + d->field_off + 8 * idx;
         c = mg_dvm_resolve_type(d, mg_dvm_rd16(fi));
@@ -1607,7 +1625,7 @@ static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static)
             }
             return NULL;
         }
-        d->fcache[idx] = f;
+        mg_dvm_cache_put(d->fcache, idx, f);
     }
     if (((f->flags & DVM_ACC_STATIC) != 0) != is_static) {
         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s is %s", f->cls->name, f->name, is_static ? "not static" : "static");

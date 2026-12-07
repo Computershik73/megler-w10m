@@ -399,6 +399,7 @@ typedef struct mg_dvm_stats {
        vtables, the DEX files' own tables (each index's cache), and names (interned, and the lazily viewed files' pools). */
     u64 meta_classes, meta_methods, meta_fields, meta_vtables, meta_dex, meta_names;
     u64 meta_pools;                    /* the class names of DEX files registered and not viewed yet, copied */
+    u64 meta_dex_caches;               /* of meta_dex, the caches of what each index resolved to (their tables and pages) */
     u32 meta_chunks, meta_chunks_fitted; /* the runtime's own chunks of 1 MB its tables are laid in (mg_dvm_dex.c), and those in the smaller free stretches */
     u32 strings_interned;
 } mg_dvm_stats;

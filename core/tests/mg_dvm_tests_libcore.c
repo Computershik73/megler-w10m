@@ -561,12 +561,12 @@ void test_libcore(const mg_dvm_test_config *config, u64 started_ns, const mg_dvm
         mg_dvm_dex_code_out(&left_out, &copied, &files);
         say("  lib.dex from its APK: %u file(s) viewed without their code, %u KB of it left out, %u KB copied for the methods linked",
             (unsigned)files, (unsigned)(left_out >> 10), (unsigned)(copied >> 10));
-        CHECK(m && m->code && m->insns);
+        CHECK(m && mg_dvm_code_item(m) && m->insns);
         if (MG_VIEW_GRANULE < 16384) {
             CHECK(files >= 1 && left_out >= MG_VIEW_GRANULE && copied > 0);
-            CHECK(m && m->cls->dex->hole_hi > m->cls->dex->hole_lo && (m->code < m->cls->dex->b || m->code >= m->cls->dex->b + m->cls->dex->size));
+            CHECK(m && m->cls->dex->hole_hi > m->cls->dex->hole_lo && (mg_dvm_code_item(m) < m->cls->dex->b || mg_dvm_code_item(m) >= m->cls->dex->b + m->cls->dex->size));
             CHECK(m && mg_dvm_dex_line(m, 0) > 0);
-            CHECK(m && mg_dvm_code_end(m) > m->code && mg_dvm_code_end(m) <= m->code + 16 + 2 * (size_t)m->ninsns + 8 * (size_t)m->ntries + 4096);
+            CHECK(m && mg_dvm_code_end(m) > mg_dvm_code_item(m) && mg_dvm_code_end(m) <= mg_dvm_code_item(m) + 16 + 2 * (size_t)m->ninsns + 8 * (size_t)m->ntries + 4096);
         }
         mg_dvm_dex_set_code_out(-1);
     }
