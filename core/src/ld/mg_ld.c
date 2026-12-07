@@ -1797,6 +1797,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         }
 #if MG_ARCH_ARM32
         if (lib->stats.tp_reads_failed) mg_err("ld: %s: %u thread-pointer reads are out of an island's reach", lib->name, lib->stats.tp_reads_failed);
+        if (lib->stats.tp_trapped)
+            mg_warn("ld: %s: %u thread-pointer reads out of every island's reach made traps the fault handler answers (each read a fault)",
+                    lib->name, lib->stats.tp_trapped);
         /* (arm/mg_patch.c: a library of Go's, whose calls are made on its goroutines' small stacks.) */
         if (lib->stats.svc_led_out)
             mg_info("ld: %s: %u of its %u system calls by number led out to the core, made on a stack of the thread's for them", lib->name,

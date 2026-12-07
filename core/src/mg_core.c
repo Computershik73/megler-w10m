@@ -446,8 +446,9 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, target);
             return true;
         }
-        /* A thread-pointer read left as the file has it, stopped at its breakpoint: the guest's thread pointer. */
-        if (f->kind == MG_FAULT_BREAKPOINT && mg_patch_tp_target(pc, &reg, &target)) {
+        /* A thread-pointer read left as the file has it, stopped at its breakpoint, or one out of every island's reach made a
+           trap (udf #0xa8): the guest's thread pointer. */
+        if (mg_patch_tp_target(pc, &reg, &target)) {
             mg_atomic_add(&g_bp_tp_reads, 1);
             f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);

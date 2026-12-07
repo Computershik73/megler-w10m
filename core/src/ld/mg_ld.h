@@ -325,6 +325,7 @@ void mg_ld_set_verbosity(int v);
 typedef struct mg_ld_stats {
     u32 tp_reads;          /* thread-pointer reads redirected */
     u32 tp_reads_failed;   /* found but out of reach of an island */
+    u32 tp_trapped;        /* 32-bit ARM: of tp_reads, those out of every island's reach made traps the fault handler answers */
     u32 plt_entries;       /* ARM-mode PLT entries rewritten */
     u32 arm_functions;     /* exported functions in ARM (not Thumb) mode */
     u32 thumb_functions;

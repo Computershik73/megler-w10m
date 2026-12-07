@@ -251,6 +251,36 @@ static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
     return true;
 }
 
+/*
+ * A read no island is in reach of, and no far form for (any library's Thumb read, an ARM one outside Go's): made a trap the
+ * fault handler answers, as a system call's -- udf #0xa8 (in Thumb followed by a nop, the read's second halfword), the
+ * register made the guest's thread pointer there, and the thread on after the read (mg_patch_tp_target). Each read so is a
+ * fault, which is slow, but it reads what it must. Left as it was, it read the host's TPIDRURO, a processor's number on
+ * Windows: Roblox's libroblox.so (76 MB, Thumb, whose reads in its middle no branch from the islands below and above it
+ * reaches) read through 0 + 8 as it started (issue #82, 0.1.0.850). The library's other copies have it where this one has
+ * (ld/mg_ld_text.c keeps each trap's register).
+ */
+static bool trap_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
+{
+    mg_svc_site *s = (mg_svc_site *)malloc(sizeof(*s));
+    if (!s) return false;
+    s->pc = (mg_addr)site | (thumb ? 1u : 0u);
+    s->watched = false;
+    s->tp_reg = (i8)reg;
+    s->use = 0;
+    s->use_offset = 0;
+    s->next = lib->svc_sites;
+    lib->svc_sites = s;
+    if (thumb) {
+        mg_wr16(site, 0xDEA8);
+        mg_wr16(site + 2, 0xBF00);
+    } else {
+        mg_wr32(site, 0xE7F00AF8u);
+    }
+    lib->stats.tp_trapped++;
+    return true;
+}
+
 static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
@@ -264,6 +294,11 @@ static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
             if (!thumb && patch_tp_read_far(lib, site, reg)) {
                 lib->stats.tp_reads++;
                 i += 6;
+                continue;
+            }
+            if (trap_tp_read(lib, site, thumb, reg)) {
+                lib->stats.tp_reads++;
+                i += 2;
                 continue;
             }
             lib->stats.tp_reads_failed++;
@@ -624,7 +659,10 @@ bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
     mg_svc_site *site;
     if (!lib) return false;
     for (site = lib->svc_sites; site; site = site->next) {
-        if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg < 0 || !site->watched) continue;
+        bool thumb = (site->pc & 1) != 0;
+        if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg < 0 || (!site->watched && site->use)) continue;
+        /* A watched one at its breakpoint, as the file has it; a trapped one where its trap still is (trap_tp_read). */
+        if (!site->watched && (thumb ? mg_rd16((const void *)pc) != 0xDEA8 : mg_rd32((const void *)pc) != 0xE7F00AF8u)) return false;
         *reg = site->tp_reg;
         *target = (pc + 4) | (site->pc & 1);
         return true;

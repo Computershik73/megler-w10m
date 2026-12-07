@@ -9682,6 +9682,32 @@ static void test_go_far(void)
     CHECK_INT(FN(go, long (*)(void), "t_go_arm_getpid")(), FN(go, long (*)(long, long, long, long), "t_go_syscall3")(20, 0, 0, 0));
     CHECK(FN(go, long (*)(void), "t_go_arm_getpid")() > 0);
 }
+
+/*
+ * A library's Thumb reads of the thread pointer with no island in a branch's reach and no far form (not Go's): Roblox's
+ * libroblox.so (76 MB) had six in its middle, left as they were, and read through the processor's number + 8 as it started
+ * (issue #82). Each is made a trap the fault handler answers (arm/mg_patch.c, trap_tp_read): libt_text.so again, as
+ * libt_text_far.so, with no island taken to be in reach -- its tx_tp (mrc; bx lr) and tx_tp_straddle (the read across a
+ * page's end) give the guest's thread pointer.
+ */
+static void test_tp_trapped(void)
+{
+    mg_lib *lib;
+    mg_ld_stats st;
+    say("guest library: Thumb thread-pointer reads with no island in a branch's reach made traps");
+    mg_patch_set_far_only(true);
+    lib = mg_ld_load("libt_text_far.so");
+    mg_patch_set_far_only(false);
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib) return;
+    mg_ld_get_stats(lib, &st);
+    CHECK_INT(st.tp_trapped, 2);
+    CHECK_INT(st.tp_reads, 2);
+    CHECK_INT(st.tp_reads_failed, 0);
+    CHECK(FN(lib, void *(*)(void), "tx_tp")() == (void *)mg_tls_thread_pointer());
+    CHECK(FN(lib, void *(*)(void), "tx_tp_straddle")() == (void *)mg_tls_thread_pointer());
+    CHECK(FN(lib, void *(*)(void), "tx_tp")() == (void *)mg_tls_thread_pointer());
+}
 #endif
 
 /*
@@ -12082,6 +12108,7 @@ static void test_guest(const char *libdir, const char *scratch)
 #endif
 #if MG_ARCH_ARM32
     test_go_far();
+    test_tp_trapped();
 #endif
     test_go_reserve();
 #if MG_ARCH_ARM64
