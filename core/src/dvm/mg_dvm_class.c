@@ -559,7 +559,12 @@ static void publish(mg_dvm_class *c)
     u32 h = hash_bytes(c->name, strlen(c->name)) % CLASS_BUCKETS;
     if (!c->jc && g_dvm.jni.class_for) c->jc = g_dvm.jni.class_for(c->name, c->super ? c->super->name : NULL, c);
     c->next = g_classes[h];
-    g_classes[h] = c;
+    /*
+     * Put at the head of its bucket with an interlocked exchange (under the runtime's lock, it always takes): the class
+     * written in full before it is in the table, for the collector's markers, which walk the buckets while the app runs
+     * (mg_dvm_each_linked_part).
+     */
+    mg_atomic_cas_ptr((void *volatile *)(void *)&g_classes[h], c->next, c);
     mg_atomic_add(&g_dvm.n_linked, 1);
     if (!strcmp(c->name, "java/lang/Object")) g_dvm.c_object = c;
     else if (!strcmp(c->name, "java/lang/Class")) g_dvm.c_class = c;
@@ -1775,13 +1780,14 @@ void mg_dvm_each_linked_locked(void (*fn)(mg_dvm_class *c, void *user), void *us
         for (c = g_classes[i]; c; c = c->next) fn(c, user);
 }
 
+/* (Also while the app runs: a class is put at the head of a bucket whole (publish), and none is ever taken out.) */
 void mg_dvm_each_linked_part(u32 from, u32 to, void (*fn)(mg_dvm_class *c, void *user), void *user)
 {
     mg_dvm_class *c;
     u32 i;
     if (to > CLASS_BUCKETS) to = CLASS_BUCKETS;
     for (i = from; i < to; i++)
-        for (c = g_classes[i]; c; c = c->next) fn(c, user);
+        for (c = ((mg_dvm_class *volatile *)g_classes)[i]; c; c = c->next) fn(c, user);
 }
 
 u32 mg_dvm_class_buckets(void) { return CLASS_BUCKETS; }

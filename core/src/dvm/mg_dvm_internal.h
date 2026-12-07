@@ -1179,6 +1179,14 @@ void mg_dvm_interned_each(void (*fn)(mg_jobj *s, void *user), void *user);
 /* The same for the slots [from, to) of the interned strings' table, of mg_dvm_interned_slots. */
 void mg_dvm_interned_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user);
 u32 mg_dvm_interned_slots(void);
+/*
+ * The table held as it is now, for a collection alongside the app to read while the app runs (with the runtime's lock held,
+ * at its first stop): its slots; the same walk as mg_dvm_interned_part over the slots [from, to) of the held table, without
+ * the lock; and the hold ended (a table the strings outgrew meanwhile freed then).
+ */
+u32 mg_dvm_interned_hold(void);
+void mg_dvm_interned_held_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user);
+void mg_dvm_interned_release(void);
 /* The objects the C side of the runtime keeps: the preallocated OutOfMemoryError, the app's class loader. */
 void mg_dvm_object_roots(void (*fn)(mg_jobj *o, void *user), void *user);
 /* mg_dvm_art_reflect.c: the Method[] kept beside each proxy class. */
