@@ -136,6 +136,9 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 
 bool mg_section_code_views(void) { return true; }
 
+/* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
+bool mg_view_holds_file(const void *base) { return base != NULL; }
+
 void mg_section_unmap(void *base, size_t size)
 {
     if (!base || !size) return;
