@@ -1014,6 +1014,48 @@ static void test_jit_cache(const char *scratch)
     CHECK_INT(cached, 13);
 
     /*
+     * The view's bytes no longer the file's as they were taken: the code run where the view has it changed under this run
+     * (each method's last byte, written into the file where it lies; its way in and the sums as they were), as a phone's view
+     * of a file replaced read other bytes once its pages had been out of memory (0.1.0.850). The caches written now leave
+     * that code out and forget all code, which is then taken again where its record is whole -- none here -- or compiled:
+     * the same answers, and nothing of it in a file. Without that check its bytes were written under sums made over them,
+     * and the run after ran them.
+     */
+    {
+        size_t n = 0;
+        u8 *f = mg_file_read_all(path, &n);
+        mg_file *w = mg_file_open(path, MG_O_WRITE, NULL);
+        u32 m, nmeth = f && n > JC_HEADER ? jc_rd(f, JC_NMETH) : 0;
+        CHECK(f && w && nmeth >= 13);
+        for (m = 0; f && w && m < nmeth; m++) {
+            const u8 *rec = f + jc_rd(f, JC_METH_OFF) + m * JC_METHOD;
+            u32 at = jc_rd(f, JC_CODE_OFF) + jc_rd(rec, 16) + jc_rd(rec, 20) - 1;
+            u8 byte = (u8)(f[at] ^ 0x01);
+            CHECK(mg_file_pwrite(w, &byte, 1, at, NULL) == 1);
+        }
+        if (w) mg_file_close(w);
+        free(f);
+        mg_dvm_jit_cache_stats_get(&s0);
+        mg_dvm_jit_cache_save("the tests, the view changed");
+        mg_dvm_jit_cache_stats_get(&s1);
+        say("  the view's bytes changed under the run: %u methods' code found changed as the caches were written", (unsigned)(s1.changed - s0.changed));
+        CHECK(s1.changed - s0.changed >= 13);
+        jit_cache_origins(&compiled, &cached, &none);
+        CHECK_INT(none, 13);
+        jit_cache_calls();
+        jit_cache_origins(&compiled, &cached, &none);
+        mg_dvm_jit_cache_stats_get(&s0);
+        CHECK_INT(compiled, 13);
+        CHECK(s0.refused - s1.refused >= 13);
+        /* Written: the code compiled now; the run after takes it. */
+        CHECK(mg_dvm_jit_cache_save("the tests, after the view changed"));
+        jit_cache_next_run(starts);
+        jit_cache_calls();
+        jit_cache_origins(&compiled, &cached, &none);
+        CHECK_INT(cached, 13);
+    }
+
+    /*
      * Another build's: refused whole, and the methods compiled. (A framework's file is named by its build's key: the file is
      * put where the other build would look for it, framework-<isa>-<its key>.jit.)
      */

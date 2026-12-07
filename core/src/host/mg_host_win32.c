@@ -523,11 +523,55 @@ bool mg_section_code_views(void)
     return k > 0;
 }
 
+/*
+ * The views mg_file_map_code made, each with a handle of its file kept open as long as it is mapped (see there): up to
+ * CODE_VIEWS of them; a lock of the host's own.
+ */
+enum { CODE_VIEWS = 64 };
+static struct {
+    void *base;
+    HANDLE file;
+} g_code_views[CODE_VIEWS];
+static int g_ncode_views;
+static SRWLOCK g_code_views_lock = SRWLOCK_INIT;
+
+/* A code view's file handle kept (true), or not (false: no room, the caller closes it). */
+static bool code_view_keep(void *base, HANDLE file)
+{
+    bool kept = false;
+    AcquireSRWLockExclusive(&g_code_views_lock);
+    if (g_ncode_views < CODE_VIEWS) {
+        g_code_views[g_ncode_views].base = base;
+        g_code_views[g_ncode_views].file = file;
+        g_ncode_views++;
+        kept = true;
+    }
+    ReleaseSRWLockExclusive(&g_code_views_lock);
+    return kept;
+}
+
+/* The handle kept for the code view at `base` closed, as the view goes. */
+static void code_view_let_go(void *base)
+{
+    HANDLE file = NULL;
+    int i;
+    AcquireSRWLockExclusive(&g_code_views_lock);
+    for (i = 0; i < g_ncode_views; i++)
+        if (g_code_views[i].base == base) {
+            file = g_code_views[i].file;
+            g_code_views[i] = g_code_views[--g_ncode_views];
+            break;
+        }
+    ReleaseSRWLockExclusive(&g_code_views_lock);
+    if (file) CloseHandle(file);
+}
+
 void mg_section_unmap(void *base, size_t size)
 {
     if (!base) return;
     if (g_ncopy_views) copy_view_note(base, false);
     UnmapViewOfFile(base);
+    if (g_ncode_views) code_view_let_go(base);
     views_count(size, -1);
 }
 
@@ -4133,8 +4177,19 @@ static HANDLE by_handle(const char *path)
 
 /*
  * A file's view that runs: the file opened to be read and run (GENERIC_EXECUTE, which PAGE_EXECUTE_READ wants of it), a
- * mapping and a view of the whole of it, both handles closed (the view keeps the file). In an app container, as a JIT's
- * memory, it needs the codeGeneration capability: refused, it is NULL, and the caller copies.
+ * mapping and a view of the whole of it. In an app container, as a JIT's memory, it needs the codeGeneration capability:
+ * refused, it is NULL, and the caller copies.
+ *
+ * The file's handle stays open as long as the view does (code_view_keep; closed by mg_section_unmap). A view alone does
+ * not keep its file: a rename over a file that is mapped but open nowhere succeeds (MoveFileEx's REPLACE_EXISTING, without
+ * POSIX's semantics too: tried on Windows 11), and the file replaced is deleted under the view -- whose pages, once Windows
+ * has taken them out of memory, are read again from a file that is no more: zeros, or whatever its clusters hold since.
+ * The JIT's caches are written beside the file and renamed over it, by the process that maps it and by every other app;
+ * on 0.1.0.850's phones compiled code taken from the view ran into such bytes in an app in the background past its memory
+ * limit, or suspended for 39 minutes (ARQ: every thread that came back to its loop faulted at the end of the view), and
+ * the cache written after had them under sums made over them, which every start after ran (Settings, the Play Store,
+ * WhatsApp; dvm/mg_dvm_jit_cache.c). With a handle open the rename over it is refused, mg_path_rename puts the file aside
+ * instead, and it stays whole until the handle closes, as POSIX keeps an unlinked file for whoever has it.
  */
 void *mg_file_map_code(const char *path, size_t *size)
 {
@@ -4156,14 +4211,17 @@ void *mg_file_map_code(const char *path, size_t *size)
 #else
     m = CreateFileMappingW(h, NULL, PAGE_EXECUTE_READ, 0, 0, NULL);
 #endif
-    CloseHandle(h);
-    if (!m) return NULL;
+    if (!m) {
+        CloseHandle(h);
+        return NULL;
+    }
 #if MG_UWP
     v = MapViewOfFileFromApp(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, (SIZE_T)sz.QuadPart);
 #else
     v = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, (SIZE_T)sz.QuadPart);
 #endif
     CloseHandle(m);
+    if (!v || !code_view_keep(v, h)) CloseHandle(h);
     if (!v) return NULL;
     views_count((size_t)sz.QuadPart, 1);
     *size = (size_t)sz.QuadPart;

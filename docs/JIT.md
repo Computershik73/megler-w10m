@@ -323,6 +323,18 @@ taken ("its code is not as compiled code is"), left out when the file is written
 is not written: the log says which method, where its code was and whence (compiled, or taken from which cache), to find
 what left zeros there.
 
+What left them: the file's view itself. A rename over a file that is mapped but open nowhere succeeds on Windows
+(MoveFileEx's REPLACE_EXISTING), and the file replaced is deleted under the view; its pages, once Windows has taken them
+out of memory, are read again as zeros or as whatever the freed clusters hold since. Every write of a cache is such a
+rename, by the process that maps the file and, for the framework's, by every other app. An app in the background past its
+memory limit (the Play Store, #86) or suspended for 39 minutes (ARQ, #98) then ran its taken code into those bytes -- every
+thread back in its loop faulted at the end of the view -- and a write after had them under sums made over them, which every
+start after ran (cause A). So `mg_file_map_code` keeps a handle of the file open as long as the view (the rename over it
+is refused, and `mg_path_rename` puts the file aside, where it stays whole); and a write checks taken code that runs in a
+view against its record there before it writes it (`view_code_wrong`): code that is not what was taken is left out, said
+("is not what was taken"), and the code of every method forgotten, to be taken again where its record is still whole or
+compiled. The tests change a file under its view in place and look for both.
+
 **Written** half a minute after the start, then every two minutes while methods are compiled, as the app goes to the
 background, as it is suspended (`megler_settle_files`) and as it ends: each time what this run compiled or took, and what
 else the file had that runs since have not been without for eight writes, up to 8 MB for the framework's and 6 MB for an
