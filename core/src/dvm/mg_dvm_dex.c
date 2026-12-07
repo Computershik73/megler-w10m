@@ -603,8 +603,9 @@ const u8 *mg_dvm_dex_code(mg_dvm_dex *d, u32 off, char *why, size_t why_size)
 const u8 *mg_dvm_code_end(const mg_dvm_method *m)
 {
     const mg_dvm_dex *d = m->cls ? m->cls->dex : NULL;
-    if (d && d->hole_hi && m->code) return m->code + mg_dvm_rd32(m->code - 4);
-    return d && d->b ? d->b + d->size : m->code;
+    const u8 *code = mg_dvm_code_item(m);
+    if (d && d->hole_hi && code) return code + mg_dvm_rd32(code - 4);
+    return d && d->b ? d->b + d->size : code;
 }
 
 /*
@@ -839,9 +840,9 @@ int mg_dvm_dex_line(const mg_dvm_method *m, u32 pc)
     const u8 *p, *end;
     u32 debug, nparams, i, addr = 0;
     i32 line, best;
-    if (!m || !m->code || !m->cls->dex) return -1;
+    if (!m || !mg_dvm_code_item(m) || !m->cls->dex) return -1;
     d = m->cls->dex;
-    debug = mg_dvm_rd32(m->code + 8);
+    debug = mg_dvm_rd32(mg_dvm_code_item(m) + 8);
     if (!debug || debug >= d->size || mg_dvm_dex_in_hole(d, debug)) return -1;
     p = d->b + debug;
     end = d->b + d->size;

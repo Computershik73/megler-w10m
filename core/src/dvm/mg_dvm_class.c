@@ -764,7 +764,6 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
                 return false;
             }
         }
-        m->code = ci;
         m->regs = mg_dvm_rd16(ci);
         m->ins = mg_dvm_rd16(ci + 2);
         m->outs = mg_dvm_rd16(ci + 4);

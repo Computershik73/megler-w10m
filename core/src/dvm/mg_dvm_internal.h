@@ -228,8 +228,7 @@ struct mg_dvm_method {
     u32 idx;                           /* method_idx in its dex */
     u16 regs, ins, outs, ntries;
     u32 ninsns;
-    const u16 *insns;                  /* NULL: abstract or native */
-    const u8 *code;                    /* the code item */
+    const u16 *insns;                  /* NULL: abstract or native; else 16 bytes into its code item (mg_dvm_code_item) */
     i32 vidx;                          /* vtable slot, or -1 */
     u16 nparams;
     /* One of the library's methods the interpreter does itself when it can (mg_dvm_interp.c, "intrinsics"): its number, or 0. */
@@ -262,6 +261,12 @@ struct mg_dvm_method {
     volatile u32 shape;
     mg_dvm_field *volatile shape_field;
 };
+
+/*
+ * A method's code item, whose instructions are its insns: NULL for one without. (Not a field of its own: 4 bytes of each
+ * of the some 420,000 methods of Facebook's process, 1.6 MB, 0.1.0.881.)
+ */
+static inline const u8 *mg_dvm_code_item(const mg_dvm_method *m) { return m->insns ? (const u8 *)(const void *)m->insns - 16 : NULL; }
 
 /*
  * What only a native method needs, apart from the rest of its method so that every other method (most of them, some 450,000
