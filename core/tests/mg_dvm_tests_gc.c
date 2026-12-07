@@ -1283,13 +1283,14 @@ static void test_gc_heap_near_live(void)
 /*
  * The stops of collections alongside the app over a heap as large as Facebook's on the HP Elite x3 (package 881: 160 to
  * 190 MB that lived, 107,000 strings; stops of 20 to 40 ms and 40 to 110 ms): MEGLER_GC_STOPS_MB of int arrays (200 when
- * not said) in rows that one root holds, 120,000 interned strings, and three threads that move the arrays about the rows,
- * put new ones in, make garbage, weak references (where WeakReference is) and interned strings of their own meanwhile -- what
- * the second stop looks at again. What
- * each stop took, part by part, is said (mg_dvm_gc_stops); every array still held must read as it was written, and every
- * string interned must still be the table's, as it was written (the tests' poison would show one freed while held).
+ * not said, 48 in a 32-bit process) in rows that one root holds, 120,000 interned strings, and three threads that move the
+ * arrays about the rows, put new ones in, make garbage, weak references (where WeakReference is) and interned strings of
+ * their own meanwhile -- what the second stop looks at again. What each stop took, part by part, is said
+ * (mg_dvm_gc_stops), as the stops were before and as they are now (mg_dvm_gc_set_stop_ways); every array still held must
+ * read as it was written, every weak reference's referent be cleared or read so, and every string interned still be the
+ * table's, as it was written (the tests' poison would show one freed while held).
  */
-#define STOPS_COLS 128               /* (an array of them under 2 KB: one over is a large object, every one followed at each second stop) */
+#define STOPS_COLS 128                 /* a row under 2 KB: a large object is followed whole at every second stop */
 #define STOPS_INTS 24
 #define STOPS_STRINGS 120000u
 #define STOPS_NEW_STRINGS 60000u      /* interned by the threads while collections run: the table grows meanwhile */
@@ -1496,7 +1497,11 @@ static void stops_run(const char *how, int roots_alongside, int preclean)
 static void test_gc_stops_heap(void)
 {
     const char *said = getenv("MEGLER_GC_STOPS_MB");
-    const u32 mb = said && atoi(said) > 0 ? (u32)atoi(said) : 200;
+    /*
+     * (48 MB in a 32-bit process unless said: the 200 MB heap left the qemu-arm run's addresses so placed that the next
+     * tests' mappings at random addresses spread over 2 GB instead of 170 MB, mg_tests.c's t_mmap_scatter.)
+     */
+    const u32 mb = said && atoi(said) > 0 ? (u32)atoi(said) : sizeof(void *) == 4 ? 48 : 200;
     const int mode = mg_dvm_gc_compact_mode();
     const u32 each = (u32)MG_ALIGN_UP(MG_DVM_HEADER + STOPS_INTS * 4, (size_t)16);
     u32 i, k, strings_bad = 0, made;
@@ -1541,8 +1546,9 @@ static void test_gc_stops_heap(void)
     mg_dvm_gc_set_alongside(false);
     g_stops_rows = g_stops_weak = NULL;
     mg_dvm_gc_alongside_wait();
-    CHECK(mg_dvm_gc("the stops' test, after", NULL));
+    /* (Compacted, as the other tests' collections are, so that the arenas it took are given back.) */
     mg_dvm_gc_set_compact(mode);
+    CHECK(mg_dvm_gc("the stops' test, after", NULL));
 }
 
 void test_gc(void)
