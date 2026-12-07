@@ -4974,6 +4974,62 @@ static void test_libc_gaps(const char *scratch)
         }
     }
 
+    say("mkdirat, openat, renameat, fchownat, symlinkat, fstatat, unlinkat relative to a directory's descriptor, as remove_all calls them");
+    {
+        /* (libc++'s std::filesystem::remove_all removes each entry by name relative to its directory's descriptor: Messenger's
+           start ended in "in remove_all: No such file or directory" while unlinkat took the name relative to the current
+           directory, issue #3.) */
+        typedef int (*mkdir_fn)(const char *, int);
+        typedef int (*open_fn)(const char *, int, int);
+        typedef int (*openat_fn)(int, const char *, int, int);
+        typedef int (*at_fn)(int, const char *, int);
+        typedef int (*renameat_fn)(int, const char *, int, const char *);
+        typedef int (*symlinkat_fn)(const char *, int, const char *);
+        typedef int (*fchownat_fn)(int, const char *, int, int, int);
+        typedef int (*fstatat_fn)(int, const char *, void *, int);
+        typedef int (*stat_fn)(const char *, void *);
+        typedef int (*close_fn)(int);
+        typedef int *(*errno_fn)(void);
+        mkdir_fn mkdir_ = (mkdir_fn)mg_bionic_find("mkdir");
+        open_fn open_ = (open_fn)mg_bionic_find("open");
+        openat_fn openat_ = (openat_fn)mg_bionic_find("openat");
+        at_fn mkdirat_ = (at_fn)mg_bionic_find("mkdirat"), unlinkat_ = (at_fn)mg_bionic_find("unlinkat");
+        renameat_fn renameat_ = (renameat_fn)mg_bionic_find("renameat");
+        symlinkat_fn symlinkat_ = (symlinkat_fn)mg_bionic_find("symlinkat");
+        fchownat_fn fchownat_ = (fchownat_fn)mg_bionic_find("fchownat");
+        fstatat_fn fstatat_ = (fstatat_fn)mg_bionic_find("fstatat64");
+        stat_fn stat_ = (stat_fn)mg_bionic_find("stat");
+        close_fn close_ = (close_fn)mg_bionic_find("close");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        u8 st[256];
+        int dfd, fd;
+        mg_fs_mount("/syscall-files", scratch);
+        CHECK(mkdir_ && open_ && openat_ && mkdirat_ && unlinkat_ && renameat_ && symlinkat_ && fchownat_ && fstatat_ && stat_ && close_ &&
+              errno_ && mg_bionic_find("scandirat"));
+        if (mkdir_ && open_ && openat_ && mkdirat_ && unlinkat_ && renameat_ && symlinkat_ && fchownat_ && fstatat_ && stat_ && close_ && errno_) {
+            mkdir_("/syscall-files/at", 0700);
+            dfd = open_("/syscall-files/at", 0, 0);
+            CHECK(dfd >= 0);
+            CHECK(mkdirat_(dfd, "sub", 0700) == 0 && stat_("/syscall-files/at/sub", st) == 0);
+            fd = openat_(dfd, "f.txt", 01 | 0100, 0600);
+            CHECK(fd >= 0);
+            if (fd >= 0) close_(fd);
+            CHECK(renameat_(dfd, "f.txt", dfd, "sub/g.txt") == 0 && stat_("/syscall-files/at/sub/g.txt", st) == 0 &&
+                  stat_("/syscall-files/at/f.txt", st) == -1);
+            CHECK(fchownat_(dfd, "sub/g.txt", 10100, 10100, 0) == 0);
+            CHECK(fchownat_(dfd, "none", 10100, 10100, 0) == -1 && *errno_() == GE_NOENT);
+            CHECK(fstatat_(dfd, "", st, 0x1000) == 0);                                  /* AT_EMPTY_PATH: the directory itself */
+            CHECK(symlinkat_("g.txt", dfd, "sub/link") == -1 && *errno_() == GE_PERM);
+            CHECK(symlinkat_("g.txt", 999, "link") == -1 && *errno_() == GE_BADF);
+            CHECK(unlinkat_(dfd, "sub/g.txt", 1) == -1 && *errno_() == GE_INVAL);       /* no flag but AT_REMOVEDIR */
+            CHECK(unlinkat_(dfd, "sub/g.txt", 0) == 0 && stat_("/syscall-files/at/sub/g.txt", st) == -1);
+            CHECK(unlinkat_(dfd, "sub", 0x200) == 0 && stat_("/syscall-files/at/sub", st) == -1);
+            CHECK(unlinkat_(999, "sub", 0) == -1 && *errno_() == GE_BADF);
+            if (dfd >= 0) close_(dfd);
+            CHECK(unlinkat_(-100, "/syscall-files/at", 0x200) == 0);
+        }
+    }
+
     say("strptime: an HTTP date, the composite and the twelve-hour conversions, what follows from a date; __pwrite_chk, f*xattr, tmpnam");
     {
         typedef struct { int sec, min, hour, mday, mon, year, wday, yday, isdst; glong gmtoff; const char *zone; } t_tm;

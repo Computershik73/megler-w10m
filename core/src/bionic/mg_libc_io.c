@@ -3844,6 +3844,8 @@ static int g_fstat(int fd, g_stat *out)
 
 static int g_fstatat(int dirfd, const char *path, g_stat *out, int flags)
 {
+    /* (AT_EMPTY_PATH with an empty path: the descriptor's own file, as fstat, or the current directory's for AT_FDCWD.) */
+    if ((flags & 0x1000) && path && !*path) return dirfd == -100 ? g_stat_path(".", out) : g_fstat(dirfd, out);
     if (dirfd != -100 && path && path[0] != '/') {
         gobj *d = fd_get(dirfd);
         char *full;
@@ -4050,9 +4052,39 @@ PATH_OP(g_unlink, GE_BUSY, mg_path_remove(h, &err), (file_unlinked(h, g), fifo_u
 PATH_OP(g_rmdir, GE_BUSY, mg_path_rmdir(h, &err), (void)0, ino_removed(g, true))
 PATH_OP(mkdir_host, GE_EXIST, mg_path_mkdir(h, &err), (void)0, ino_path(g, G_IN_CREATE, 0, true))
 
+static char *path_at(int dirfd, const char *path);
+
 static int g_mkdir(const char *path, int mode) { (void)mode; return mkdir_host(path); }
-static int g_mkdirat(int dirfd, const char *path, int mode) { (void)dirfd; (void)mode; return mkdir_host(path); }
-static int g_unlinkat(int dirfd, const char *path, int flags) { (void)dirfd; return (flags & 0x200) ? g_rmdir(path) : g_unlink(path); }
+/*
+ * mkdirat and unlinkat relative to their directory's descriptor, as openat takes it (path_at): both took the path as it was,
+ * relative to the current directory. libc++'s std::filesystem::remove_all opens each directory and removes its entries by
+ * name, unlinkat(dir, name, ...): every entry was "not found", and Messenger's start ended in an uncaught filesystem_error
+ * ("in remove_all: No such file or directory", issue #3). unlinkat takes no flag but AT_REMOVEDIR (EINVAL, as Linux's).
+ */
+static int g_mkdirat(int dirfd, const char *path, int mode)
+{
+    char *full = path_at(dirfd, path);
+    int r;
+    (void)mode;
+    if (!full) return -1;
+    r = mkdir_host(full);
+    free(full);
+    return r;
+}
+static int g_unlinkat(int dirfd, const char *path, int flags)
+{
+    char *full;
+    int r;
+    if (flags & ~0x200) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    full = path_at(dirfd, path);
+    if (!full) return -1;
+    r = (flags & 0x200) ? g_rmdir(full) : g_unlink(full);
+    free(full);
+    return r;
+}
 
 static int g_remove(const char *path)
 {
@@ -4100,7 +4132,15 @@ static int g_rename(const char *from, const char *to)
     free(b);
     return ok ? 0 : -1;
 }
-static int g_renameat(int d1, const char *from, int d2, const char *to) { (void)d1; (void)d2; return g_rename(from, to); }
+/* (Each name relative to its own directory's descriptor, as mkdirat's.) */
+static int g_renameat(int d1, const char *from, int d2, const char *to)
+{
+    char *a = path_at(d1, from), *b = a ? path_at(d2, to) : NULL;
+    int r = a && b ? g_rename(a, b) : -1;
+    free(a);
+    free(b);
+    return r;
+}
 
 static int g_truncate(const char *path, goff size)
 {
@@ -4269,8 +4309,8 @@ static int g_fail_link(const char *a, const char *b)
     return -1;
 }
 /*
- * And their *at forms, which Flutter's engine (dart:io) imports: as this file's other *at calls, the path as it is, its
- * directory descriptor not looked at. Each was missing, and its first call would have ended in the unresolved stub.
+ * And their *at forms, which Flutter's engine (dart:io) imports: each was missing, and its first call would have ended in the
+ * unresolved stub. A relative path is relative to the directory's descriptor, as every *at call's here (path_at).
  */
 static gssize g_readlinkat(int dirfd, const char *path, char *buf, size_t n)
 {
@@ -4293,9 +4333,38 @@ static gssize g_readlinkat(int dirfd, const char *path, char *buf, size_t n)
     }
     return g_readlink(path, buf, n);
 }
-static int g_symlinkat(const char *target, int dirfd, const char *path) { (void)dirfd; return g_fail_link(target, path); }
-/* linkat: link's answer, there being no second name for a file here (Discord's libappmodules.so imports it). */
-static int g_linkat(int fromfd, const char *from, int tofd, const char *to, int flags) { (void)fromfd; (void)tofd; (void)flags; return g_fail_link(from, to); }
+/*
+ * symlinkat and linkat: link's answer, there being no second name for a file here (Discord's libappmodules.so imports
+ * linkat) -- after their directories' descriptors are looked at, as Linux's: one not open is EBADF first.
+ */
+static int g_symlinkat(const char *target, int dirfd, const char *path)
+{
+    char *full = path_at(dirfd, path);
+    int r = full ? g_fail_link(target, full) : -1;
+    free(full);
+    return r;
+}
+static int g_linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
+{
+    char *a = path_at(fromfd, from), *b = a ? path_at(tofd, to) : NULL;
+    int r = a && b ? g_fail_link(a, b) : -1;
+    (void)flags;
+    free(a);
+    free(b);
+    return r;
+}
+/* fchownat: chown's answer (the app's own files are its own already), for the file relative to its directory's descriptor. */
+static int g_fchownat(int dirfd, const char *path, int u, int g, int flags)
+{
+    char *full = path_at(dirfd, path);
+    g_stat st;
+    int r;
+    (void)u; (void)g;
+    if (!full) return -1;
+    r = (flags & 0x100) ? g_lstat_path(full, &st) : g_stat_path(full, &st);
+    free(full);
+    return r;
+}
 /*
  * chroot: an app may not change its root: the kernel's answer to a process without CAP_SYS_CHROOT is EPERM, after ENOENT
  * or ENOTDIR for a path that is not a directory, which it looks up before it asks who is calling. (Android's own filter
@@ -4907,6 +4976,15 @@ static int g_scandir(const char *path, g_dirent ***out, mg_addr filter, mg_addr 
     }
     *out = list;
     return n;
+}
+
+/* scandirat: scandir of the directory relative to `dirfd`, as openat takes it (bionic has it, Android 9 exports it). */
+static int g_scandirat(int dirfd, const char *path, g_dirent ***out, mg_addr filter, mg_addr compare)
+{
+    char *full = path_at(dirfd, path);
+    int r = full ? g_scandir(full, out, filter, compare) : -1;
+    free(full);
+    return r;
 }
 
 static int g_alphasort(const g_dirent **a, const g_dirent **b) { return strcmp((*a)->d_name, (*b)->d_name); }
@@ -7022,10 +7100,10 @@ const mg_sym mg_tab_io[] = {
     IO("utimes", g_utimes), IO("lutimes", g_utimes), IO("futimes", g_futimes), IO("link", g_fail_link), IO("symlink", g_fail_link),
     IO("readlinkat", g_readlinkat_said), IO("symlinkat", g_symlinkat), IO("linkat", g_linkat), IO("chroot", g_chroot), IO("utimensat", g_utimensat), IO("futimens", g_futimens), IO("futimesat", g_futimesat),
     IO("umask", g_umask), IO("flock", g_flock),
-    IO("fchown", g_ok_fd),
+    IO("fchown", g_ok_fd), IO("fchownat", g_fchownat),
     IO("opendir", g_opendir_said), IO("fdopendir", g_fdopendir), IO("readdir", g_readdir), IO("readdir64", g_readdir),
     IO("readdir_r", g_readdir_r), IO("readdir64_r", g_readdir_r), IO("closedir", g_closedir), IO("rewinddir", g_rewinddir),
-    IO("telldir", g_telldir), IO("seekdir", g_seekdir), IO("dirfd", g_dirfd), IO("scandir", g_scandir), IO("scandir64", g_scandir),
+    IO("telldir", g_telldir), IO("seekdir", g_seekdir), IO("dirfd", g_dirfd), IO("scandir", g_scandir), IO("scandir64", g_scandir), IO("scandirat", g_scandirat), IO("scandirat64", g_scandirat),
     IO("ftw", g_ftw_fn), IO("ftw64", g_ftw_fn), IO("nftw", g_nftw), IO("nftw64", g_nftw),
     IO("alphasort", g_alphasort), IO("alphasort64", g_alphasort), IO("getdents64", g_getdents64),
     IO("pipe", g_pipe), IO("pipe2", g_pipe2), IO("eventfd", g_eventfd), IO("signalfd", g_signalfd), IO("memfd_create", g_memfd_create),
