@@ -1270,6 +1270,20 @@ bool mg_dvm_assignable(mg_dvm_class *sub, mg_dvm_class *sup)
     return false;
 }
 
+void mg_dvm_icache_put(mg_dvm_class *c, u32 slot, mg_dvm_method *m)
+{
+    mg_dvm_method *volatile *ic = c->icache;
+    if (!ic) {
+        /* (Zero, published whole by the exchange; where another thread's came first, this one goes back.) */
+        const size_t bytes = sizeof(*ic) * DVM_ICACHE;
+        void *made = mg_dvm_meta_alloc_kind(bytes, DVM_META_CLASS);
+        ic = (mg_dvm_method *volatile *)mg_atomic_cas_ptr((void *volatile *)&c->icache, NULL, made);
+        if (ic) mg_dvm_meta_free_kind(made, bytes, DVM_META_CLASS);
+        else ic = (mg_dvm_method *volatile *)made;
+    }
+    ic[slot % DVM_ICACHE] = m;
+}
+
 /* ---------------------------------------------------------------- resolution */
 
 mg_dvm_class *mg_dvm_resolve_type(mg_dvm_dex *d, u32 idx)

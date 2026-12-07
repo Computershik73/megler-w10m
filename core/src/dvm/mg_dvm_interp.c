@@ -1773,14 +1773,14 @@ static int jit_invoke(mg_dvm_thread *t, mg_dvm_frame *f, u32 pc, mg_jvalue *res)
             target = rc->vtab[ref->vidx];
         } else {
             u32 slot = (u32)(((mg_addr)ref->name >> 3) ^ ((mg_addr)ref->sig >> 5)) % DVM_ICACHE;
-            target = rc->icache[slot];
+            target = mg_dvm_icache_at(rc, slot);
             if (!target || target->name != ref->name || target->sig != ref->sig) {
                 target = mg_dvm_find_virtual(rc, ref->name, ref->sig);
                 if (!target) {
                     mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s does not implement %s.%s%s", rc->name, ref->cls->name, ref->name, ref->sig);
                     return 1;
                 }
-                rc->icache[slot] = target;
+                mg_dvm_icache_put(rc, slot, target);
             }
         }
         break;
@@ -1976,7 +1976,7 @@ int mg_dvm_jit_fast(mg_dvm_jit_ctx *ctx, mg_dvm_method *m, u32 desc, u32 pc)
             target = rc->vtab[m->vidx];
         } else if (kind == DVM_FAST_INTERFACE) {
             mg_dvm_class *rc = mg_dvm_class_of(self);
-            target = rc->icache[(u32)(((mg_addr)m->name >> 3) ^ ((mg_addr)m->sig >> 5)) % DVM_ICACHE];
+            target = mg_dvm_icache_at(rc, (u32)(((mg_addr)m->name >> 3) ^ ((mg_addr)m->sig >> 5)) % DVM_ICACHE);
             if (!target || target->name != m->name || target->sig != m->sig) FAST_DECLINE_(DVM_DECLINE_LOOKUP)
         }
     }

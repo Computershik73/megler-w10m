@@ -524,14 +524,14 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
             } else {
                 /* Through an interface, or a method an abstract class only inherits from one: by name on the object's class, remembered there. */
                 u32 slot = (u32)(((mg_addr)ref->name >> 3) ^ ((mg_addr)ref->sig >> 5)) % DVM_ICACHE;
-                target = rc->icache[slot];
+                target = mg_dvm_icache_at(rc, slot);
                 if (!target || target->name != ref->name || target->sig != ref->sig) {
                     target = mg_dvm_find_virtual(rc, ref->name, ref->sig);
                     if (!target) {
                         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s does not implement %s.%s%s", rc->name, ref->cls->name, ref->name, ref->sig);
                         goto exception;
                     }
-                    rc->icache[slot] = target;
+                    mg_dvm_icache_put(rc, slot, target);
                 }
             }
             break;

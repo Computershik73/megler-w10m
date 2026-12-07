@@ -332,9 +332,12 @@ struct mg_dvm_class {
     /*
      * Where interface calls on objects of this class last went, by a hash of
      * the name and signature. One word an entry, so it is read and replaced
-     * without a lock; whoever reads one checks its name and signature.
+     * without a lock; whoever reads one checks its name and signature. The
+     * DVM_ICACHE entries are made at the first such call (mg_dvm_icache_put),
+     * NULL until then: they were 64 bytes of every class, most of which no
+     * interface call reaches, some 3 MB of Facebook's 50,000 (0.1.0.881).
      */
-    mg_dvm_method *volatile icache[DVM_ICACHE];
+    mg_dvm_method *volatile *volatile icache;
     volatile i32 state;
     u32 init_thread;
     mg_jobj *init_error;               /* DVM_CS_FAILED: what its initialisation threw the first time, the cause of every later NoClassDefFoundError */
@@ -363,6 +366,14 @@ struct mg_dvm_class {
      */
     mg_dvm_class *volatile array_of;
 };
+
+/* Where an interface call on objects of `c` went last, by its slot (mg_dvm_class.icache); NULL for none. And its slot filled. */
+static inline mg_dvm_method *mg_dvm_icache_at(const mg_dvm_class *c, u32 slot)
+{
+    mg_dvm_method *volatile *ic = c->icache;
+    return ic ? ic[slot] : NULL;
+}
+void mg_dvm_icache_put(mg_dvm_class *c, u32 slot, mg_dvm_method *m);
 
 /*
  * A method being executed. Frames and their registers are carved from the
