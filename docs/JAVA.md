@@ -11745,7 +11745,22 @@ instance fields, its direct and virtual methods had one entry more each, never
 used, and a list of one where it had none: two method records (76 bytes each
 on 32-bit ARM) and two fields (24) a class, some 200 bytes. For the 19,574 of
 Facebook's classes its baseline profile names, 3.8 MB of 14.5; for the some
-50,000 classes of its process, an estimated 9 MB.
+50,000 classes of its process, an estimated 9 MB. A class's cache of where
+interface calls on its objects went (`icache`, 16 entries) is made at the
+first such call: 64 bytes of every class before, of which most never see one
+(some 3 MB). And a method's record keeps no pointer to its code item beside
+its instructions' (`mg_dvm_code_item` finds it 16 bytes before them): 72 bytes
+on 32-bit ARM, not 76.
+
+What is left of the runtime's tables is mostly the code copied out of the
+DEX files viewed without it (30 of Facebook's 66 MB of "the DEX files'
+tables" after three minutes of its feed): every method's code is copied as
+its class is linked, and by Facebook's baseline profile 44% of what the
+classes it names hold is code of methods that run (6.9 MB of 15.7). Copying a
+method's code at its first call instead would leave the rest out, but every
+reader of a method's instructions -- the interpreter's calls, the JIT and its
+inlining, the trivial bodies, the JIT's caches, hooks -- would have to make
+sure of it first.
 
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts
