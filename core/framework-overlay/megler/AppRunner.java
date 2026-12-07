@@ -1063,9 +1063,19 @@ public final class AppRunner {
         updateOrientation();
         exitWhenLast();
     }
-    /** The app ends with its last activity, unless one it started just before (finish(); startActivity(...)) is still to come. */
+    /**
+     * The app ends with its last activity, unless one it started just before (finish(); startActivity(...)) is still to come.
+     * The user's Back ends it on the main loop's next turn; a finish of the app's own waits a second for an activity it starts
+     * a little after: on Android the process lives on when its last activity finishes, and QQ's splash screen finishes and
+     * its router starts the sign-in screen 100 ms later, from a message of its own -- the app had ended by then (report #104).
+     */
+    private static long sBackAt;
+    private static final long EXIT_GRACE_MS = 1000;
     private static void exitWhenLast() {
-        if (sStack.isEmpty()) sHandler.post(() -> { if (sStack.isEmpty()) { endPending(); Native.exit(); } });
+        if (!sStack.isEmpty()) return;
+        Runnable exit = () -> { if (sStack.isEmpty()) { endPending(); Native.exit(); } };
+        if (SystemClock.uptimeMillis() - sBackAt < 500) sHandler.post(exit);
+        else sHandler.postDelayed(exit, EXIT_GRACE_MS);
     }
     /*
      * A finished activity whose place the one below took (finishNow): hidden at once, and stopped and destroyed once the one
@@ -1228,6 +1238,7 @@ public final class AppRunner {
      */
     private static boolean sBackLeaves;
     private static void back(int seq) {
+        sBackAt = SystemClock.uptimeMillis();
         int frames = ViewRoot.frameRequests();
         sBackLeaves = false;
         try {
