@@ -855,10 +855,15 @@ static mg_dvm_class *link_dex_class(const cdef *cd, const char *name, link_error
             link_fail(err, "java/lang/ClassFormatError", "%s: more members than the file has", name);
             goto fail;
         }
-        c->sfields = (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * (nsf + 1), DVM_META_FIELD);
-        c->ifields = (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * (nif + 1), DVM_META_FIELD);
-        c->direct = (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * (ndm + 1), DVM_META_METHOD);
-        c->virt = (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * (nvm + 1), DVM_META_METHOD);
+        /*
+         * Each as long as it is, and none where there is none: every list had one entry more, never used, and a class with no
+         * static fields (most) still had a list for one -- two method records and two fields a class, some 200 bytes, an estimated 9
+         * MB of the methods' and fields' 41 MB in Facebook's process (0.1.0.881). Whatever walks a list counts to its count.
+         */
+        c->sfields = nsf ? (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * nsf, DVM_META_FIELD) : NULL;
+        c->ifields = nif ? (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * nif, DVM_META_FIELD) : NULL;
+        c->direct = ndm ? (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * ndm, DVM_META_METHOD) : NULL;
+        c->virt = nvm ? (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * nvm, DVM_META_METHOD) : NULL;
         for (group = 0; group < 2; group++) {
             u32 n = group ? nif : nsf;
             idx = 0;
