@@ -156,6 +156,18 @@ from the cores in turn). A thread's priority is kept as asked and applied with n
 from lifting it. The win suite's test (`test_starved_watch`): two more busy threads above normal than the PC has cores, and an app's
 thread lowering itself below normal: its 1 ms of work done 123 ms after, lifted once (without a lift, 2.2 s).
 
+A thread kept from the cores so while it holds one of the layer's locks keeps everyone who wants the lock waiting as long:
+Facebook's main thread waited for the Java heap's lock and the runtime's lock that its pool threads at the lowest held
+("lowpool[1]", "actvpool[0]", "CombinedTP5": 0.2 to 0.3 s in some ten seconds of its feed, 0.1.0.881), and the collector
+waited 108 ms for the locks it takes before a stop, holding the runtime's meanwhile. So the layer's locks inherit
+priorities (`mg_lock_acquire`, `lock_holder_lift`): a waiter that finds a lock held -- after a short spin, which a holder
+that runs lets it go within -- lifts the holder (`mg_lock.owner`) to its own level, highest at most, and the holder's own
+holder where the holder itself waits for a lock; the holder goes back to its own level as it lets go of the last lock it
+holds (`lock_held_end`, with no lock held), or after a second at most (the watch). Linux needs none of it: a holder of a
+higher nice value still gets its share. `hot: the main thread's waits in native methods` ends with how many such lifts all
+threads made in the 10 s. The win suite's test (`test_lock_holder_lifted`): a holder at the lowest with 1 ms of work left,
+two more busy threads above normal than the PC has cores, its waiter above them.
+
 And its native methods' time, told apart (`hot_native`): `hot: the main thread in native methods, 612 of 915 samples
 (Object.wait's left out): their own code 55% (libraries' 50, the layer's natives 5), JNI's functions 25% (new objects 12%
 20000 calls 3.1 us each, calls 6% ..., method and field IDs 3% ...; making objects 9%, waiting 1%), malloc and free 8% (0.21

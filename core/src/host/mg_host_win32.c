@@ -1037,6 +1037,14 @@ struct mg_thread {
     volatile LONG prio_level, prio_app, prio_lifted, prio_lifts, prio_seq;
     ULONG64 watch_cycles;
     LONGLONG watch_since;
+    /*
+     * The level a thread waiting for a lock it holds lifted it to (mg_lock_acquire), PRIO_HELD_BIAS above it (0: none), and
+     * how many of the layer's locks it holds (written by the thread alone): it goes back to its own level as it lets go of
+     * the last. And since when the watch has seen it lifted so (watch_one), which puts it back after a second at most.
+     */
+    volatile LONG prio_held;
+    LONG locks_held;
+    LONGLONG held_since;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
@@ -1287,11 +1295,18 @@ static int windows_priority(int level)
 
 static LONG read_long(volatile LONG *p) { return InterlockedCompareExchange(p, 0, 0); }
 
-/* The level a thread is to run at: as asked, or the watch's while it is lifted. */
+/* (mg_thread.prio_held is the level a lock's waiter lifted it to, this above it: 0 is none.) */
+#define PRIO_HELD_BIAS 8
+/* The highest a lock's waiter lifts its holder to: highest, not time-critical (the processor's profile, the watch). */
+#define PRIO_HELD_MOST 2
+
+/* The level a thread is to run at: as asked, or the watch's while it is lifted, or a lock's waiter's while it holds the lock. */
 static int prio_effective(mg_thread *t)
 {
-    const int level = (int)read_long(&t->prio_level);
-    return read_long(&t->prio_lifted) && level < PRIO_LIFT ? PRIO_LIFT : level;
+    const int level = (int)read_long(&t->prio_level), held = (int)read_long(&t->prio_held);
+    int effective = read_long(&t->prio_lifted) && level < PRIO_LIFT ? PRIO_LIFT : level;
+    if (held && held - PRIO_HELD_BIAS > effective) effective = held - PRIO_HELD_BIAS;
+    return effective;
 }
 
 /*
@@ -1308,6 +1323,54 @@ static bool prio_apply(mg_thread *t, HANDLE h)
         const bool ok = SetThreadPriority(h, windows_priority(prio_effective(t))) != 0;
         if (read_long(&t->prio_seq) == seq) return ok;
     }
+}
+
+/*
+ * Priority inheritance for the layer's locks. A thread below normal or at the lowest -- an app's pool threads, Facebook's
+ * hundred of them -- that holds a lock and loses its core keeps it held for as long as threads above it keep the cores
+ * busy: Windows runs the highest ready thread, and lifts a starved one only after about four seconds (the watch of starved
+ * threads, after a tenth of a second). Whoever waits meanwhile waits that long: Facebook's main thread waited for the Java
+ * heap's lock and the runtime's lock, held by "lowpool[1]", "actvpool[0]", "CombinedTP5", 0.2 to 0.3 s in some ten seconds
+ * of its feed (the HP Elite x3, 0.1.0.881), and the collector waited 108 ms before a stop for the locks it takes. Linux's
+ * scheduler gives such a thread a share of the processor and it lets go soon. Here a waiter above the holder lifts it to its
+ * own level (highest at most) as it begins to wait, and the holder goes back to its own as it lets go of the last lock it
+ * holds -- with no lock held, so that losing its core then keeps nobody waiting (prio_apply).
+ */
+static volatile LONG g_lock_lifts;
+
+u32 mg_thread_lock_lifts(void) { return (u32)read_long(&g_lock_lifts); }
+
+static void lock_holder_lift(mg_thread *holder, mg_thread *waiter)
+{
+    int mine = prio_effective(waiter), depth;
+    if (mine > PRIO_HELD_MOST) mine = PRIO_HELD_MOST;
+    /*
+     * And the holder's holder, where the holder itself waits for another of the layer's locks (as it said, WAIT_BEGIN_ON): the
+     * collector at a stop holds the runtime's lock while it waits for the Java heap's, which a thread at the lowest holds.
+     */
+    for (depth = 0; holder && holder != waiter && depth < 4; depth++) {
+        LONG was;
+        HANDLE h;
+        if (mine <= prio_effective(holder)) return;
+        do {
+            was = read_long(&holder->prio_held);
+            if (was && was - PRIO_HELD_BIAS >= mine) return;
+        } while (InterlockedCompareExchange(&holder->prio_held, mine + PRIO_HELD_BIAS, was) != was);
+        InterlockedIncrement(&holder->prio_seq);
+        InterlockedIncrement(&g_lock_lifts);
+        if (!(h = self_take(holder))) return;
+        prio_apply(holder, h);
+        self_give(holder);
+        holder = holder->waits > 0 && read_long(&holder->wait_kind) == MG_WAIT_LOCK ? (mg_thread *)holder->wait_holder : NULL;
+    }
+}
+
+/* The calling thread has let go of the last of the layer's locks it held: back to its own level, if a waiter lifted it. */
+static void lock_held_end(mg_thread *me)
+{
+    if (!InterlockedExchange(&me->prio_held, 0)) return;
+    InterlockedIncrement(&me->prio_seq);
+    prio_apply(me, GetCurrentThread());
 }
 
 void mg_thread_runs_app_code(void)
@@ -1724,10 +1787,26 @@ static void watch_lift(mg_thread *t, HANDLE h, bool lift)
     prio_apply(t, h);
 }
 
+/* How long a lock's waiter's lift of its holder may last (lock_holder_lift), in the performance counter's ticks: a second. */
+static LONGLONG g_held_most;
+
 static void watch_one(mg_thread *t, HANDLE h, LONGLONG now)
 {
     const bool lifted = read_long(&t->prio_lifted) != 0;
     ULONG64 cycles = 0;
+    /*
+     * A lift by a lock's waiter that has lasted a second: the thread put back to its own level. Its holder lets go of its last
+     * lock long before, as a rule; one that went on holding one (or let go of it on another thread) is not left lifted.
+     */
+    if (!read_long(&t->prio_held)) {
+        t->held_since = 0;
+    } else if (!t->held_since) {
+        t->held_since = now;
+    } else if (now - t->held_since >= g_held_most && InterlockedExchange(&t->prio_held, 0)) {
+        t->held_since = 0;
+        InterlockedIncrement(&t->prio_seq);
+        prio_apply(t, h);
+    }
     if (!t->watch_since) t->watch_since = now;
     if (t->waits > 0) {
         /* (In a wait: it ran to get there, and is not waiting for a core; its cycles are read when it is out again.) */
@@ -1809,6 +1888,7 @@ void mg_thread_watch_starved(u64 after_ns)
     g_lifted_most = (LONG)mg_cpu_count();
     if (g_lifted_most < 1) g_lifted_most = 1;
     g_watch_after = (LONGLONG)(after_ns / 1000ull) * freq.QuadPart / 1000000;
+    g_held_most = freq.QuadPart;
     t = mg_thread_start(watch_main, NULL, (size_t)64 << 10, "starved watch");
     if (!t) {
         InterlockedExchange(&g_watch_on, 0);
@@ -2720,21 +2800,46 @@ void mg_lock_init(mg_lock *l) { InitializeSRWLock((PSRWLOCK)&l->srw); }
  */
 void mg_lock_acquire(mg_lock *l)
 {
+    mg_thread *const me = t_current;
     if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) {
-        WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, l->owner);
-        AcquireSRWLockExclusive((PSRWLOCK)&l->srw);
-        WAIT_END();
+        mg_thread *const holder = (mg_thread *)l->owner;
+        int spins;
+        /* (A holder that runs lets go within a few hundred cycles, as most do: no lift for it, no system call.) */
+        for (spins = 0; spins < 64; spins++) {
+            YieldProcessor();
+            if (TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) goto taken;
+        }
+        {
+            WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, holder);
+            /* (Priority inheritance: lock_holder_lift. The holder named may have just let go: lifted until its next let-go then.) */
+            if (me && holder && holder != me) lock_holder_lift(holder, me);
+            AcquireSRWLockExclusive((PSRWLOCK)&l->srw);
+            WAIT_END();
+        }
     }
-    l->owner = t_current;
+taken:
+    l->owner = me;
+    if (me) me->locks_held++;
 }
 
 bool mg_lock_try(mg_lock *l)
 {
+    mg_thread *const me = t_current;
     if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) return false;
-    l->owner = t_current;
+    l->owner = me;
+    if (me) me->locks_held++;
     return true;
 }
-void mg_lock_release(mg_lock *l) { ReleaseSRWLockExclusive((PSRWLOCK)&l->srw); }
+
+void mg_lock_release(mg_lock *l)
+{
+    mg_thread *const me = t_current;
+    ReleaseSRWLockExclusive((PSRWLOCK)&l->srw);
+    if (me && --me->locks_held <= 0) {
+        me->locks_held = 0;
+        if (me->prio_held) lock_held_end(me);
+    }
+}
 void mg_cond_init(mg_cond *c) { InitializeConditionVariable((PCONDITION_VARIABLE)&c->cv); }
 
 void mg_cond_wait(mg_cond *c, mg_lock *l)

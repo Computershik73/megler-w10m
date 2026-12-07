@@ -2988,6 +2988,7 @@ static struct {
     u32 own_lib, own_layer;            /* in the method's own code: a library's; one of the layer's natives */
     u32 calls_at[DVM_JNI_KINDS], mallocs_at, frees_at;   /* the thread's counts at the last line */
     u32 yields_at, all_yields_at;      /* its sched_yield calls, and the process's, at the last line */
+    u32 lock_lifts_at;                 /* the lifts of a lock's holder for a waiter above it (mg_thread_lock_lifts), at the last line */
     u64 since;
     /* Every wait sampled (in a JNI function too) by its method, its kind, what it was said to be and -- said nothing -- its caller. */
     struct {
@@ -3213,6 +3214,9 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
             at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's waits in native methods, as shares of the %u native samples: in the layer's waits %u%%, "
                                   "in JNI's functions %u%%", (unsigned)g_native.samples, native_pc(g_native.waiting), native_pc(g_native.jni_waiting));
             at = native_waits_put(line, sizeof(line), at);
+            if (MG_HOST_WINDOWS)
+                at = waits_put(line, sizeof(line), at, "; on all threads a lock's holder was lifted %u times for a waiter above it",
+                               (unsigned)(mg_thread_lock_lifts() - g_native.lock_lifts_at));
             mg_info("%s", line);
         }
     }
@@ -3221,6 +3225,7 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
     memset(g_native.own, 0, sizeof(g_native.own));
     g_native.samples = g_native.jni_alloc = g_native.jni_waiting = g_native.malloc_ = g_native.waiting = g_native.own_lib = g_native.own_layer = 0;
     g_native.since = now;
+    g_native.lock_lifts_at = mg_thread_lock_lifts();
 }
 
 /* The thread hot_main samples: the app's main thread, from hot_watch on. */

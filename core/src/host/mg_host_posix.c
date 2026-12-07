@@ -485,6 +485,8 @@ bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN])
     memset(ran, 0, sizeof(u64) * MG_PRIO_RAN);
     return false;
 }
+/* (Linux's scheduler gives a thread of a higher nice value a share of the processor: a lock's holder is never kept from it.) */
+u32 mg_thread_lock_lifts(void) { return 0; }
 bool mg_machine_cpu_ns(u64 *idle, u64 *all)
 {
     *idle = *all = 0;
