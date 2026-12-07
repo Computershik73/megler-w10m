@@ -872,6 +872,17 @@ public final class AppRunner {
             if (text != null) Native.share(text);
             return;
         }
+        // The phone's mail or messages app as a category of MAIN names it (Intent.CATEGORY_APP_EMAIL, APP_MESSAGING): Windows'
+        // own, through the scheme it answers. Spotify's sign-in by a link sent in a mail opens the mail app so, from a chooser, and
+        // ended on the ActivityNotFoundException below (report #89).
+        if (Intent.ACTION_MAIN.equals(action) && i.getCategories() != null && u == null) {
+            String app = i.hasCategory(Intent.CATEGORY_APP_EMAIL) ? "mailto:" : i.hasCategory(Intent.CATEGORY_APP_MESSAGING) ? "sms:" : null;
+            if (app != null) {
+                android.util.Log.d("Megler", "startActivity " + i + " -> the phone's app of " + app);
+                Native.openUrl(app);
+                return;
+            }
+        }
         if ("android.intent.action.CHOOSER".equals(action)) { Intent inner = i.getParcelableExtra("android.intent.extra.INTENT"); if (inner != null) startActivity(from, inner, request, opts); return; }
         // Android's sound picker (RingtoneManager.ACTION_RINGTONE_PICKER, the system's SoundPicker): Megler's, over the app
         // (megler.RingtonePicker). WhatsApp's "Notification tone" ended the app on the ActivityNotFoundException below.
