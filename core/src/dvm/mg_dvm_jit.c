@@ -1484,6 +1484,36 @@ u32 mg_dvm_jit_forget_all(void)
 }
 
 /*
+ * Whether a method's code is as this back end compiles it, as far as can be told without compiling it again: it begins
+ * with the way in (emit_prologue), and nowhere in it are 64 bytes of zeros, which no back end emits (Thumb-2's 0x0000 is a
+ * movs r0, r0 it never writes, A64's 0 an undefined instruction, x86's 00 00 an add through rax). Code a cache keeps that
+ * is not -- zeros where the code should be, in a record whose sum was made over them -- was run from its first byte into
+ * what followed, with none of the registers the code works with set: on 0.1.0.850's phones the same fault at every
+ * start, "executing at" the first address past the cache file's view after a run through zeros (Settings, the Play
+ * Store), or a read through another method's code with registers of no meaning (WhatsApp, LocalSend, ByeByeDPI, MAX).
+ * The way in emitted here into a buffer of the stack's, as the back end emits it.
+ */
+bool mg_dvm_jit_code_looks_compiled(const void *code, size_t size)
+{
+    jit_unit want[64];
+    emitter e;
+    const u8 *p = (const u8 *)code;
+    size_t i, zeros = 0;
+    memset(&e, 0, sizeof(e));
+    e.b = want;
+    e.cap = (u32)MG_COUNT(want);
+    emit_prologue(&e);
+    if (!code || !size) return false;
+    /* (The buffer holds any back end's way in: a few units.) */
+    if (!e.failed && e.n && e.n < e.cap && (size < sizeof(jit_unit) * e.n || memcmp(code, want, sizeof(jit_unit) * e.n))) return false;
+    for (i = 0; i < size; i++) {
+        zeros = p[i] ? 0 : zeros + 1;
+        if (zeros >= 64) return false;
+    }
+    return true;
+}
+
+/*
  * A method's code from a cache (mg_dvm_jit_cache_take, under g_jit_lock): its table filled from its records as things are
  * now, then the code run where the cache's view has it, or copied to the JIT's pages as compiled code is. Refused where a
  * function it calls is not this back end's, where it does calls in place without looking at hooks in an app that hooks (it
@@ -1806,6 +1836,13 @@ bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img)
 {
     (void)m;
     (void)img;
+    return false;
+}
+
+bool mg_dvm_jit_code_looks_compiled(const void *code, size_t size)
+{
+    (void)code;
+    (void)size;
     return false;
 }
 

@@ -314,6 +314,14 @@ the runtime's structures the code reads; another build's file is refused whole. 
 tables, and each method has its own over its record, its entries, its table's records and its code, checked as it is
 taken, with its DEX file's identity (SHA-1, checksum, size: another version of the file is another file) and a CRC-32 of
 its bytecode. Anything that differs: refused, said in the log, and the method is interpreted and compiled as before.
+A method's code must also be as the back end compiles it (`mg_dvm_jit_code_looks_compiled`): its way in first, and no 64
+bytes of zeros anywhere, which no back end emits. 0.1.0.850's phones had files whose methods' code was zeros under a sum made
+over the zeros, so whole to every check: run, it began without the way in -- none of the code's registers set -- and slid
+through the zeros to the end of the file's view or into another method's code, the same fault at every start (Settings,
+the Play Store, WhatsApp, LocalSend, ByeByeDPI, MAX; compatibility reports #69-#112). Such a record is refused as it is
+taken ("its code is not as compiled code is"), left out when the file is written again, and code of this run that is not so
+is not written: the log says which method, where its code was and whence (compiled, or taken from which cache), to find
+what left zeros there.
 
 **Written** half a minute after the start, then every two minutes while methods are compiled, as the app goes to the
 background, as it is suspended (`megler_settle_files`) and as it ends: each time what this run compiled or took, and what
