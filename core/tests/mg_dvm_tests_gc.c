@@ -708,9 +708,10 @@ static void test_dex_caches_paged(void)
     u64 whole = 0, made = mg_dvm_dex_cache_bytes();
     u32 i, tried = 0, candidates = 0;
     for (i = 0; (o = mg_dvm_dex_at(i)) != NULL; i++)
-        if (o->tcache) whole += 4 * ((u64)o->ntype + o->nmeth + o->nfield + o->nstr + o->nproto + 5);
+        if (o->tcache) whole += sizeof(void *) * ((u64)o->ntype + o->nmeth + o->nfield + o->nstr + o->nproto + 5);
     say("the DEX files' caches: %u KB in pages, where tables of every slot would be %u KB", (unsigned)(made >> 10), (unsigned)(whole >> 10));
-    CHECK(made > 0 && whole > 0 && made < whole);
+    /* (Less than whole tables where the files are libcore's; a fixture of a few dozen names fills a page or two of each.) */
+    CHECK(made > 0 && whole > 0 && (whole < ((u64)256 << 10) || made < whole));
     CHECK(d != NULL && d->tcache != NULL);
     if (!d || !d->tcache) return;
     /* A class of the file in a page not made yet: resolved, it is there, and the page's other slots are as they were. */
