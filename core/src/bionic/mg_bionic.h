@@ -265,6 +265,10 @@ void mg_gthreads_arm_breakpoints(void);
  * and Process.setThreadPriority set. `t` the caller's own or another's (one whose host thread is gone is only noted).
  */
 void mg_gthread_set_nice(mg_gthread *t, int nice);
+/* The host's level (mg_thread_set_priority) for a nice value of the thread whose host thread is `host` (mg_bionic.c says how). */
+int mg_gthread_level_of_nice(const mg_thread *host, int nice);
+/* `t` is the app's UI thread, its main thread: at nice 0 to 9 it runs at normal, not below (mg_bionic.c, g_ui_host). */
+void mg_gthread_set_ui(mg_gthread *t);
 /* The same for the guest thread whose host thread is `h` (false where it is none's); its nice value, or `none`. */
 bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
 int mg_gthread_nice_of_host(mg_thread *h, int none);

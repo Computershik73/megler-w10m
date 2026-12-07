@@ -556,6 +556,8 @@ static void test_onload_of_needed(void)
  * The d8 program's DEX file (mg_dvm_tests_d8.c) in a scope of its own, while the app's has none of its classes: its
  * exception Main$Oops is then of that scope alone, as GmsCore's is.
  */
+static mg_dvm_class *g_scoped;        /* d8t/Main$Oops of scope 13, once test_scoped_throw has found it */
+
 static void test_scoped_throw(const char *fixtures)
 {
     enum { SCOPE = 13 };
@@ -588,6 +590,7 @@ static void test_scoped_throw(const char *fixtures)
     e = J(172, mg_jobj *(*)(ENV, i32, mg_jobj *, mg_jobj *))(E, 3, mg_dvm_mirror(theirs), NULL);   /* NewObjectArray */
     CHECK_STR(thrown(), "");
     CHECK(e && mg_dvm_array_length(e) == 3 && mg_dvm_class_of(e)->component == theirs && mg_dvm_class_of(e)->scope == SCOPE);
+    g_scoped = theirs;
 }
 
 /*
@@ -656,6 +659,68 @@ static void test_lookups_beside_runtime_lock(void)
 }
 
 /*
+ * And the runtime's own lookups the layer's natives make, by name: an array class (pollInput's int[], String.toCharArray's
+ * char[], CharsetUtils.toUtf8Bytes's byte[]), a class and a descriptor linked before, a name interned before (a field by its
+ * name: Reference.clearReferent), a class of a service's scope found before (ServiceClassLoader.findClassNative) -- none
+ * waits for the runtime's lock (mg_dvm_class.c: known_class, intern_known). Each took it every time, and Facebook's main
+ * thread waited there while its pool threads linked classes (0.1.0.881).
+ */
+static void test_runtime_lookups_beside_lock(void)
+{
+    mg_jobj *rect_c = find("t/Rect"), *o, *a;
+    mg_dvm_class *rect, *ints, *chars, *object;
+    const char *referent = mg_dvm_intern("referent"), *w = mg_dvm_intern("w");
+    mg_jvalue v;
+    mg_thread *t;
+    u64 t0, waited;
+    int i, wrong = 0;
+    say("the runtime's lookups by name of what was found before do not wait for its lock");
+    CHECK(rect_c != NULL);
+    if (!rect_c) return;
+    rect = mg_dvm_mirror_class(rect_c);
+    ints = mg_dvm_find_class("[I");
+    chars = mg_dvm_find_class_desc("[C");
+    object = mg_dvm_find_class_desc("Ljava/lang/Object;");
+    o = mg_dvm_alloc_object(rect);
+    CHECK(rect && ints && chars && object && o);
+    if (!rect || !ints || !chars || !object || !o) return;
+    if (g_scoped) CHECK(mg_dvm_find_class_scope("d8t/Main$Oops", 13) == g_scoped && mg_dvm_class_exists_scope("d8t/Main$Oops", 13));
+    mg_dvm_gc("the runtime lookups' test", NULL);
+    g_lock_held = 0;
+    g_lock_hold_ms = 600;
+    t = mg_thread_start(runtime_lock_holder, NULL, 128 * 1024, "lock-holder");
+    CHECK(t != NULL);
+    if (!t) return;
+    while (!g_lock_held) mg_sleep_ns(1000000ull);
+    t0 = mg_time_monotonic_ns();
+    for (i = 0; i < 100; i++) {
+        wrong += mg_dvm_find_class("[I") != ints;
+        wrong += mg_dvm_find_class("t/Rect") != rect;
+        wrong += mg_dvm_find_class_desc("[C") != chars;
+        wrong += mg_dvm_find_class_desc("Ljava/lang/Object;") != object;
+        wrong += !mg_dvm_class_exists("t/Rect");
+        wrong += mg_dvm_intern("referent") != referent || mg_dvm_intern("w") != w;
+        v.j = 0;
+        v.i = i;
+        wrong += !mg_dvm_set_field(o, "w", v);
+        v.i = -1;
+        wrong += !mg_dvm_get_field(o, "w", &v) || v.i != i;
+        a = mg_dvm_new_array("[C", 5);
+        wrong += !a || mg_dvm_class_of(a) != chars || mg_dvm_array_length(a) != 5;
+        if (g_scoped) {
+            wrong += mg_dvm_find_class_scope("d8t/Main$Oops", 13) != g_scoped;
+            wrong += !mg_dvm_class_exists_scope("d8t/Main$Oops", 13);
+        }
+    }
+    waited = mg_time_monotonic_ns() - t0;
+    CHECK_INT(g_lock_held, 1);
+    CHECK_INT(wrong, 0);
+    say("  100 rounds of %d while the lock was held: %.2f ms", g_scoped ? 12 : 10, (double)waited / 1e6);
+    mg_thread_join(t);
+    CHECK(!mg_dvm_pending());
+}
+
+/*
  * Each thread its own JNIEnv, as ART's: a table native code puts in its thread's JNIEnv is that thread's alone. Chrome 158
  * puts one in with its own FindClass, which then calls the FindClass of the table it replaced, kept for its thread; with
  * one JNIEnv for the process, Google Play services' threads in Chrome's process had its table too and ended Chrome.
@@ -694,6 +759,7 @@ void test_jni(const char *guest_dir, const char *fixtures)
     test_lookups_beside_runtime_lock();
     test_env_per_thread();
     if (fixtures) test_scoped_throw(fixtures);
+    test_runtime_lookups_beside_lock();
 #if MG_HOST_ARM32
     test_guarded_call();
 #endif

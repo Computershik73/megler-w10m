@@ -255,6 +255,11 @@ MG_HOSTAPI int mg_thread_priority(mg_thread *t, u32 *lifts);
  */
 #define MG_PRIO_RAN 7
 MG_HOSTAPI bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN]);
+/*
+ * How many times a thread holding one of the layer's locks (mg_lock) was lifted to the level of a thread above it that
+ * waited for the lock, since the process started (Windows; 0 elsewhere): see mg_lock_acquire in mg_host_win32.c.
+ */
+MG_HOSTAPI u32 mg_thread_lock_lifts(void);
 /* The machine's processor time since it started, every core's: idle, and in all (idle included), ns. False where unknown. */
 MG_HOSTAPI bool mg_machine_cpu_ns(u64 *idle, u64 *all);
 /* The calling thread, however it was started; lives as long as the process. */

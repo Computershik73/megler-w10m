@@ -744,6 +744,73 @@ static void test_starved_watch(void)
 }
 
 /*
+ * Priority inheritance for the layer's locks (mg_lock_acquire, Windows): a thread at the lowest priority that holds a lock
+ * and has 1 ms of work left under it, kept from the cores by busy threads above normal, is lifted to the level of the thread
+ * that waits for the lock -- not an app's thread, so the watch of starved threads leaves it alone -- and lets go within a few
+ * milliseconds. Without the lift the waiter waited until the busy threads stopped, three seconds. Facebook's main thread
+ * waited for the Java heap's lock and the runtime's lock that its pool threads at the lowest held (0.1.0.881).
+ */
+static mg_lock g_inherit_lock = MG_LOCK_NAMED("the inheritance test's lock");
+static volatile i32 g_inherit_held, g_inherit_go;
+static volatile u64 g_inherit_level;
+
+static MG_HOSTCB void inherit_holder(void *arg)
+{
+    u64 until;
+    volatile u32 n = 0;
+    u32 lifts;
+    (void)arg;
+    mg_lock_acquire(&g_inherit_lock);
+    mg_atomic_xchg(&g_inherit_held, 1);
+    while (!mg_atomic_cas(&g_inherit_go, 1, 1)) mg_sleep_ns(1000000ull);
+    mg_thread_set_priority(NULL, -2);
+    for (until = mg_time_monotonic_ns() + 1000000ull; mg_time_monotonic_ns() < until;) n++;
+    (void)n;
+    mg_lock_release(&g_inherit_lock);
+    g_inherit_level = (u64)(i64)mg_thread_priority(NULL, &lifts);
+    mg_atomic_xchg(&g_inherit_held, 2);
+}
+
+static void test_lock_holder_lifted(void)
+{
+#if MG_HOST_WINDOWS
+    enum { MOST = 72 };
+    mg_thread *busy[MOST], *t;
+    u64 from, took;
+    u32 lifts0 = mg_thread_lock_lifts();
+    int i, n = mg_cpu_count() + 2;
+    say("a thread at the lowest priority holding a lock is lifted to its waiter's level until it lets go (priority inheritance)");
+    if (n > MOST) n = MOST;
+    g_inherit_held = g_inherit_go = 0;
+    g_starve_done = g_starve_spinning = 0;
+    g_starve_deadline = mg_time_monotonic_ns() + 3000000000ull;
+    mg_thread_set_priority(NULL, 2);
+    t = mg_thread_start(inherit_holder, NULL, 64u * 1024u, "inherit-holder");
+    CHECK(t != NULL);
+    while (t && !mg_atomic_cas(&g_inherit_held, 1, 1)) mg_sleep_ns(1000000ull);
+    for (i = 0; i < n; i++) busy[i] = mg_thread_start(starve_busy, NULL, 64u * 1024u, "starve-busy");
+    for (i = 0; i < 200 && mg_atomic_add(&g_starve_spinning, 0) < n; i++) mg_sleep_ns(5000000ull);
+    mg_atomic_xchg(&g_inherit_go, 1);
+    /* (Time for the holder to lower itself and lose its core to the busy threads.) */
+    mg_sleep_ns(20000000ull);
+    from = mg_time_monotonic_ns();
+    mg_lock_acquire(&g_inherit_lock);
+    took = mg_time_monotonic_ns() - from;
+    mg_lock_release(&g_inherit_lock);
+    mg_atomic_xchg(&g_starve_done, 1);
+    if (t) mg_thread_join(t);
+    for (i = 0; i < n; i++)
+        if (busy[i]) mg_thread_join(busy[i]);
+    mg_thread_set_priority(NULL, 0);
+    say("  %d busy threads above normal: the lock had after %.1f ms; %u lifts of a holder; the holder at level %d after it let go",
+        n, (double)took / 1e6, (unsigned)(mg_thread_lock_lifts() - lifts0), (int)(i64)g_inherit_level);
+    CHECK(took < 500000000ull);
+    CHECK(mg_thread_lock_lifts() > lifts0);
+    CHECK_INT((int)(i64)g_inherit_level, -2);
+#endif
+}
+
+/*
  * The log's sink is called past the log's lock (mg_base.c): a sink that stands -- the shell's, writing a fault's report to
  * its file line by line on a phone's busy flash -- holds up no other thread's line. Under the lock Tuya Smart's main
  * thread waited in mg_logv while a fault's report wrote its trace lines (0.1.0.671).
@@ -13230,6 +13297,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_getcpu_yield();
     test_thread_held_up();
     test_starved_watch();
+    test_lock_holder_lifted();
     test_log_sink_past_lock();
     test_unlink_open(scratch);
     test_mesa_cache_bound(scratch);

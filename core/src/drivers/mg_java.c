@@ -939,22 +939,35 @@ N(Native_pollInput)
     if (mg_network_changes() != J.network_changes) network_news();
     surface_news();
     requested_activity();
-    mg_lock_acquire(&J.lock);
-    n = J.nevents;
+    /*
+     * The array is made with the main loop's lock let go: making it can wait for the Java heap's lock (or a collection),
+     * and the shell's input thread waited for the main loop's meanwhile, to queue the next touch. The queue only grows
+     * between here and the copy (megler_touch and the rest; a full one drops its oldest and stays full), so the `n` read
+     * first are there to be taken, from its start; what came meanwhile stays for the next poll.
+     */
+    n = *(volatile int *)&J.nevents;
     if (n) {
         a = mg_dvm_new_array("[I", 1 + 6 * n);
         if (a) {
             i32 *v = (i32 *)a->u.arr.data;
+            int more;
+            mg_lock_acquire(&J.lock);
+            if (n > J.nevents) n = J.nevents;  /* (never: kept for safety; the array's length then says more than v[0]) */
+            more = J.nevents - n;
             v[0] = n;
             memcpy(v + 1, J.events, sizeof(i32) * 4 * (size_t)n);
             for (int i = 0; i < n; i++) {
                 v[1 + 4 * n + 2 * i] = (i32)(u32)J.event_ms[i];
                 v[2 + 4 * n + 2 * i] = (i32)(J.event_ms[i] >> 32);
             }
-            J.nevents = 0;
+            if (more) {
+                memmove(J.events, J.events + 4 * n, sizeof(i32) * 4 * (size_t)more);
+                memmove(J.event_ms, J.event_ms + n, sizeof(J.event_ms[0]) * (size_t)more);
+            }
+            J.nevents = more;
+            mg_lock_release(&J.lock);
         }
     }
-    mg_lock_release(&J.lock);
     mg_atomic_add(&J.stats.polls, 1);
     c->ret.l = a;
 }
@@ -2975,6 +2988,7 @@ static struct {
     u32 own_lib, own_layer;            /* in the method's own code: a library's; one of the layer's natives */
     u32 calls_at[DVM_JNI_KINDS], mallocs_at, frees_at;   /* the thread's counts at the last line */
     u32 yields_at, all_yields_at;      /* its sched_yield calls, and the process's, at the last line */
+    u32 lock_lifts_at;                 /* the lifts of a lock's holder for a waiter above it (mg_thread_lock_lifts), at the last line */
     u64 since;
     /* Every wait sampled (in a JNI function too) by its method, its kind, what it was said to be and -- said nothing -- its caller. */
     struct {
@@ -3200,6 +3214,9 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
             at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's waits in native methods, as shares of the %u native samples: in the layer's waits %u%%, "
                                   "in JNI's functions %u%%", (unsigned)g_native.samples, native_pc(g_native.waiting), native_pc(g_native.jni_waiting));
             at = native_waits_put(line, sizeof(line), at);
+            if (MG_HOST_WINDOWS)
+                at = waits_put(line, sizeof(line), at, "; on all threads a lock's holder was lifted %u times for a waiter above it",
+                               (unsigned)(mg_thread_lock_lifts() - g_native.lock_lifts_at));
             mg_info("%s", line);
         }
     }
@@ -3208,6 +3225,7 @@ static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
     memset(g_native.own, 0, sizeof(g_native.own));
     g_native.samples = g_native.jni_alloc = g_native.jni_waiting = g_native.malloc_ = g_native.waiting = g_native.own_lib = g_native.own_layer = 0;
     g_native.since = now;
+    g_native.lock_lifts_at = mg_thread_lock_lifts();
 }
 
 /* The thread hot_main samples: the app's main thread, from hot_watch on. */
@@ -4039,8 +4057,10 @@ static MG_HOSTCB void main_thread(void *arg)
      * Android's main thread is one of the app's own: libcore's native libraries run on it. And the app in front has its UI
      * thread at nice -10 (ActivityManagerService's TOP_APP_PRIORITY_BOOST, Android 9), above the app's other threads at 0:
      * here above normal (mg_gthread_set_nice), as the app's own Process.setThreadPriority(-10) puts it. Facebook sets that
-     * again every two seconds; an app that never asks had its UI thread at the host's normal, where nothing said why.
+     * again every two seconds; an app that never asks had its UI thread at the host's normal, where nothing said why. And
+     * put back to nice 0 by the app, it stays at normal (mg_gthread_set_ui).
      */
+    mg_gthread_set_ui(mg_gthread_self());
     mg_gthread_set_nice(mg_gthread_self(), -10);
     jit_cache_dirs();
     why[0] = 0;
