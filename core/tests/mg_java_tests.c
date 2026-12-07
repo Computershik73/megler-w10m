@@ -5214,6 +5214,8 @@ static int run_data(void)
                                             callbacks as they were when it began, kill), which androidx's MediaSessionCompat keeps its
                                             controllers' callbacks in. */
                                          "remote-callback-list",
+                                         /* And SparseArray's and LongSparseArray's removals by index, which leave the indexes until the array is read again. */
+                                         "sparse-array-remove-at",
                                          /* And a media session's token and controllers, as an app that plays through its own session uses
                                             them (Deezer's play button is a controller's TransportControls.play()): the token through a
                                             Parcel, transport controls reaching the session's Callback on its handler's thread with the

@@ -12960,6 +12960,19 @@ public class Main extends Activity {
      * one-call broadcast (hidden on Android: by reflection); and kill, after which nothing registers.
      */
     private void remoteCallbacks() {
+        step("sparse-array-remove-at", () -> {
+            // Removals by index leave the indexes as they were until the array is next read by index or size, as Android's
+            // (Instagram removes every entry by the indexes of the size it read first).
+            android.util.LongSparseArray<String> l = new android.util.LongSparseArray<>();
+            android.util.SparseArray<String> s = new android.util.SparseArray<>();
+            for (int i = 0; i < 5; i++) { l.put(i * 10, "v" + i); s.put(i * 10, "v" + i); }
+            int nl = l.size(), ns = s.size();
+            for (int i = 0; i < nl; i++) l.removeAt(i);
+            for (int i = 0; i < ns; i++) s.removeAt(i);
+            s.put(5, "a"); s.put(25, "b"); s.delete(5); s.append(40, "c");
+            detail = "left " + l.size() + " and " + s.size() + ": " + s;
+            return l.size() == 0 && s.size() == 2 && s.keyAt(0) == 25 && "c".equals(s.valueAt(1)) && s.indexOfKey(5) < 0;
+        });
         step("remote-callback-list", () -> {
             android.os.RemoteCallbackList<Listener> list = new android.os.RemoteCallbackList<>();
             Listener a = new Listener("a"), b = new Listener("b");
