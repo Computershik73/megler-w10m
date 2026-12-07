@@ -1286,7 +1286,8 @@ static void enqueue(mg_jobj *r)
 static void process_references(bool clear_soft)
 {
     u32 i;
-    if (!clear_soft) {
+    /* (While soft references are kept none is on the list -- follow reaches their referents -- and nothing is to be done for them.) */
+    if (!clear_soft && !g_soft_kept) {
         for (i = 0; i < (u32)G.nfound; i++)
             if (mg_dvm_class_of(G.found[i])->gc_ref == 1) reach_ref(mg_dvm_slots(G.found[i])[g_referent].l, NULL);
         drain_all();
@@ -2632,6 +2633,29 @@ static u32 preclean_pass(void)
     return n;
 }
 
+/*
+ * The references found while marking alongside, decided about before the second stop, the app running: one whose referent
+ * is marked by now keeps it -- a mark, once set, stays until the sweep -- and is neither cleared nor enqueued, and one with
+ * no referent has nothing to be decided; they are taken off the list, and the second stop decides about the others and
+ * those it finds itself (process_references), a read of the reference, its class and its referent's mark each, twice.
+ * Facebook's second stops spent 7 to 20 ms on "the references" (HP Elite x3, package 881). A referent is set only as its
+ * reference is made, and a reference found was made before the marking or made marked meanwhile; nothing adds to the list
+ * now (no marker runs). How many were taken off. The flag no-gc-preclean leaves them all to the second stop too.
+ */
+static u32 references_ahead(void)
+{
+    const i32 n = G.nfound;
+    i32 i, kept = 0;
+    if (g_referent < 0) return 0;
+    for (i = 0; i < n; i++) {
+        mg_jobj *r = G.found[i], *referent = ((volatile mg_jvalue *)mg_dvm_slots(r))[g_referent].l;
+        if (!referent || mg_dvm_heap_is_marked(referent)) continue;
+        G.found[kept++] = r;
+    }
+    mg_atomic_xchg(&G.nfound, kept);
+    return (u32)(n - kept);
+}
+
 /* (Their list's lock is the collection's since before the stop: locks_take.) */
 static void follow_with_fields(void)
 {
@@ -2641,9 +2665,10 @@ static void follow_with_fields(void)
 }
 
 /*
- * Whether the classes and strings are read alongside the app (roots_alongside), and the written pages looked at before the
- * second stop (preclean_pass): -1 as the flags gc-roots-at-stop and no-gc-preclean say, read once; 0 not; 1 so. Looking at
- * the pages so also needs the host to finish every processor's stores (mg_mem_flush_writes).
+ * Whether the classes and strings are read alongside the app (roots_alongside), and the written pages looked at and the
+ * references decided about before the second stop (preclean_pass, references_ahead): -1 as the flags gc-roots-at-stop and
+ * no-gc-preclean say, read once; 0 not; 1 so. Looking at the pages so also needs the host to finish every processor's
+ * stores (mg_mem_flush_writes).
  */
 static volatile i32 g_roots_way = -1, g_preclean_way = -1;
 static i32 g_flush_had = -1;
@@ -2655,10 +2680,16 @@ static bool roots_later(void)
     return g_roots_way > 0;
 }
 
-static bool preclean_on(void)
+/* (The references decided ahead too, which need no watch: references_ahead.) */
+static bool ahead_on(void)
 {
     if (g_preclean_way < 0) mg_atomic_xchg(&g_preclean_way, mg_flag("no-gc-preclean") ? 0 : 1);
-    if (g_preclean_way <= 0 || !mg_dvm_heap_watched()) return false;
+    return g_preclean_way > 0;
+}
+
+static bool preclean_on(void)
+{
+    if (!ahead_on() || !mg_dvm_heap_watched()) return false;
     if (g_flush_had < 0) g_flush_had = mg_mem_flush_writes() ? 1 : 0;
     return g_flush_had > 0;
 }
@@ -2668,9 +2699,9 @@ static void collect_alongside(void)
     /* (tw the write watch started again, tm the marks cleared, tp the written pages' objects followed, td what they reach, tq the references.) */
     u64 t0, tl, t1, t2, t3, t4, t5, t7, tw, tm = 0, tp = 0, td = 0, tq = 0, frozen0, frozen2 = 0, frozen4 = 0, frozen7 = 0;
     u64 faults0, faults1 = 0, faults2 = 0, faults3 = 0;   /* the process's page faults at each stop's start and end */
-    u32 objects, written = 0, released = 0, since0 = 0, native0 = 0, followed = 0, precleaned = 0, passes = 0;
+    u32 objects, written = 0, released = 0, since0 = 0, native0 = 0, followed = 0, precleaned = 0, passes = 0, ahead = 0;
     u64 held = 0, black = 0, traced = 0, tr = 0, tc = 0;
-    const bool later = roots_later(), preclean = preclean_on();
+    const bool later = roots_later(), preclean = preclean_on(), decide_ahead = ahead_on();
     bool strings_held = false;
     char made_by[200], large[600], classes[900], compacted[600];
     bool ok, hurried;
@@ -2784,6 +2815,7 @@ static void collect_alongside(void)
         }
         tc = mg_time_monotonic_ns() - tc;
     }
+    if (decide_ahead) ahead = references_ahead();
     g_alongside = false;
     hurried = g_hurry != 0;
     if (t_cycle) marker_priority();
@@ -2881,8 +2913,8 @@ static void collect_alongside(void)
                 "strings %.1f, the other exact roots %.1f -- the JNI layer's %.1f --, the stacks %.1f; at the second the classes and strings "
                 "%.1f, the other exact roots %.1f -- the JNI layer's %.1f --, the stacks %.1f, %u written pages' objects %.1f, what they reach "
                 "%.1f, the references %.1f; page faults %u and %u); the write watch started again before in %.1f; marked alongside in %.1f ms "
-                "by %u threads%s (the classes and strings %.1f of it; %u written pages looked at again in %u passes, %u objects, %.1f ms); "
-                "sweep %.1f by %u; freed %.1f MB (%u objects), live %.1f MB as traced, the heap %.1f MB with %.1f MB made "
+                "by %u threads%s (the classes and strings %.1f of it; %u written pages looked at again in %u passes, %u objects, %.1f ms; "
+                "%u references decided ahead); sweep %.1f by %u; freed %.1f MB (%u objects), live %.1f MB as traced, the heap %.1f MB with %.1f MB made "
                 "while it marked (%u objects in all); the budget %.1f MB; the heap's blocks %u MB in %u arenas, %u given back; the mark "
                 "stack's most %u of %u%s; %u threads stopped%s%s%s",
                 (double)s1 / 1e6, (double)s2 / 1e6, (double)(tl - t0) / 1e6, (double)(t4 - t3) / 1e6, (double)(t1 - tl) / 1e6, (double)(t5 - t4) / 1e6,
@@ -2892,7 +2924,7 @@ static void collect_alongside(void)
                 (unsigned)written, (double)tp / 1e6, (double)td / 1e6, (double)tq / 1e6, (unsigned)(faults1 - faults0),
                 (unsigned)(faults3 - faults2), (double)tw / 1e6, (double)(t3 - t2) / 1e6, (unsigned)G.markers,
                 hurried ? ", behind and hurried" : "", (double)tr / 1e6, (unsigned)precleaned, (unsigned)passes, (unsigned)g_pre_objects,
-                (double)tc / 1e6, (double)r.sweep_ns / 1e6, (unsigned)r.sweepers, (double)r.freed_bytes / 1048576.0,
+                (double)tc / 1e6, (unsigned)ahead, (double)r.sweep_ns / 1e6, (unsigned)r.sweepers, (double)r.freed_bytes / 1048576.0,
                 (unsigned)r.freed_objects, (double)traced / 1048576.0, (double)held / 1048576.0, (double)black / 1048576.0,
                 (unsigned)mg_dvm_heap_objects(), (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas,
                 (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped,
