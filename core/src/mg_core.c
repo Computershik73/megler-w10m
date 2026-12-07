@@ -414,6 +414,26 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
 #endif
 #if MG_ARCH_ARM32
     /*
+     * An alignment fault (STATUS_DATATYPE_MISALIGNMENT) in the app's code: an LDRD, STRD, LDM or STM at an address not
+     * aligned to four, which Linux's kernel does in the processor's place and Windows refuses (arm/mg_kuser.h,
+     * mg_kuser_align). Done here, and the thread goes on after it; any other instruction is a fault as before.
+     */
+    if (f->kind == MG_FAULT_OTHER && f->code == 0x80000002u && f->regs && f->cpsr && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))) {
+        mg_addr next = 0;
+        bool thumb = (f->regs[15] & 1u) || (*f->cpsr & 0x20u);
+        if (mg_kuser_align((const u8 *)pc, thumb, f->regs, f->cpsr, &next)) {
+            static volatile i32 said;
+            if (mg_atomic_add(&said, 1) <= 3) {
+                const mg_lib *of = mg_ld_lib_of((const void *)pc);
+                const char *in = of ? mg_ld_lib_name(of) : "the app's code";
+                mg_info("an access of several words not aligned to four (LDRD, STRD, LDM or STM) in %s at %p: done in the processor's "
+                        "place, as Linux's kernel does it", in, (void *)pc);
+            }
+            mg_fault_resume_at(f, next);
+            return true;
+        }
+    }
+    /*
      * The first use of a thread-pointer read left as the file has it with no breakpoint (arm/mg_patch.c, "at its use"):
      * the read gave the host's register, a processor's number, and the load or store through it touched the first 64 KB.
      * The register is made the guest's thread pointer, and the access made again.
@@ -446,8 +466,9 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, target);
             return true;
         }
-        /* A thread-pointer read left as the file has it, stopped at its breakpoint: the guest's thread pointer. */
-        if (f->kind == MG_FAULT_BREAKPOINT && mg_patch_tp_target(pc, &reg, &target)) {
+        /* A thread-pointer read left as the file has it, stopped at its breakpoint, or one out of every island's reach made a
+           trap (udf #0xa8): the guest's thread pointer. */
+        if (mg_patch_tp_target(pc, &reg, &target)) {
             mg_atomic_add(&g_bp_tp_reads, 1);
             f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);

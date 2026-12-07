@@ -4869,6 +4869,51 @@ static void test_libc_gaps(const char *scratch)
         }
     }
 
+    say("time64.h's localtime64, gmtime64, ctime64_r; getdtablesize, getresuid, tkill and tgkill by a thread's id");
+    {
+        /* (GameMaker's libyoyo.so imports localtime64 and gmtime64, issue #99; Unity's libmono.so getdtablesize, getresuid and
+           tkill, issue #53: each was "not provided".) */
+        typedef struct { int sec, min, hour, mday, mon, year, wday, yday, isdst; glong gmtoff; const char *zone; } tm_t;
+        typedef tm_t *(*tm64_fn)(const i64 *);
+        typedef char *(*ctime64_r_fn)(const i64 *, char *);
+        typedef char *(*asctime_r_fn)(const tm_t *, char *);
+        typedef int (*int_fn)(void);
+        typedef int (*res_fn)(u32 *, u32 *, u32 *);
+        typedef int (*tkill_fn)(int, int);
+        typedef int (*tgkill_fn)(int, int, int);
+        typedef int *(*errno_fn)(void);
+        tm64_fn gmtime64_ = (tm64_fn)mg_bionic_find("gmtime64"), localtime64_ = (tm64_fn)mg_bionic_find("localtime64");
+        ctime64_r_fn ctime64_r_ = (ctime64_r_fn)mg_bionic_find("ctime64_r");
+        asctime_r_fn asctime64_r_ = (asctime_r_fn)mg_bionic_find("asctime64_r");
+        int_fn getdtablesize_ = (int_fn)mg_bionic_find("getdtablesize"), gettid_ = (int_fn)mg_bionic_find("gettid"), getpid_ = (int_fn)mg_bionic_find("getpid");
+        res_fn getresuid_ = (res_fn)mg_bionic_find("getresuid"), getresgid_ = (res_fn)mg_bionic_find("getresgid");
+        tkill_fn tkill_ = (tkill_fn)mg_bionic_find("tkill");
+        tgkill_fn tgkill_ = (tgkill_fn)mg_bionic_find("tgkill");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        CHECK(gmtime64_ && localtime64_ && ctime64_r_ && asctime64_r_ && mg_bionic_find("ctime64") && mg_bionic_find("asctime64") &&
+              mg_bionic_find("timelocal64") && getdtablesize_ && gettid_ && getpid_ && getresuid_ && getresgid_ && tkill_ && tgkill_ && errno_);
+        if (gmtime64_ && localtime64_ && ctime64_r_ && asctime64_r_) {
+            i64 t = 2208988800ll;                         /* 2040-01-01 00:00:00 UTC, past a 32-bit time_t */
+            char buf[32];
+            tm_t *tm = gmtime64_(&t);
+            CHECK(tm && tm->year == 140 && tm->mon == 0 && tm->mday == 1 && tm->hour == 0 && tm->wday == 0);
+            CHECK(tm && asctime64_r_(tm, buf) && !strcmp(buf, "Sun Jan  1 00:00:00 2040\n"));
+            CHECK(localtime64_(&t) != NULL && ctime64_r_(&t, buf) == buf && strlen(buf) == 25);
+        }
+        if (getdtablesize_ && getresuid_ && getresgid_) {
+            u32 r = 0, e = 0, s = 0;
+            CHECK(getdtablesize_() == 1024);
+            CHECK(getresuid_(&r, &e, &s) == 0 && r == 10100 && e == 10100 && s == 10100);
+            CHECK(getresgid_(&r, &e, &s) == 0 && r == 10100);
+        }
+        if (tkill_ && tgkill_ && gettid_ && getpid_ && errno_) {
+            /* Signal 0 asks whether the thread is there: this one is, an id no thread has is not (ESRCH). */
+            CHECK(tkill_(gettid_(), 0) == 0 && tgkill_(getpid_(), gettid_(), 0) == 0);
+            CHECK(tkill_(32700, 0) == -1 && *errno_() == GE_SRCH);
+            CHECK(tkill_(gettid_(), 65) == -1 && *errno_() == GE_INVAL);
+        }
+    }
+
     say("ftw and nftw: a tree told before and after its directories, from inside them, stopped, removed by the walk; linkat, chroot, killpg");
     {
         typedef int (*nftw_fn)(const char *, int (*)(const char *, const void *, int, t_ftw *), int, int);
@@ -4971,6 +5016,62 @@ static void test_libc_gaps(const char *scratch)
             CHECK(killpg_(0, 0) == 0 && killpg_(getpgid_(0), 0) == 0);
             CHECK(killpg_(getpgid_(0) + 1, 0) == -1 && *errno_() == GE_SRCH);
             CHECK(killpg_(-1, 0) == -1 && *errno_() == GE_INVAL);
+        }
+    }
+
+    say("mkdirat, openat, renameat, fchownat, symlinkat, fstatat, unlinkat relative to a directory's descriptor, as remove_all calls them");
+    {
+        /* (libc++'s std::filesystem::remove_all removes each entry by name relative to its directory's descriptor: Messenger's
+           start ended in "in remove_all: No such file or directory" while unlinkat took the name relative to the current
+           directory, issue #3.) */
+        typedef int (*mkdir_fn)(const char *, int);
+        typedef int (*open_fn)(const char *, int, int);
+        typedef int (*openat_fn)(int, const char *, int, int);
+        typedef int (*at_fn)(int, const char *, int);
+        typedef int (*renameat_fn)(int, const char *, int, const char *);
+        typedef int (*symlinkat_fn)(const char *, int, const char *);
+        typedef int (*fchownat_fn)(int, const char *, int, int, int);
+        typedef int (*fstatat_fn)(int, const char *, void *, int);
+        typedef int (*stat_fn)(const char *, void *);
+        typedef int (*close_fn)(int);
+        typedef int *(*errno_fn)(void);
+        mkdir_fn mkdir_ = (mkdir_fn)mg_bionic_find("mkdir");
+        open_fn open_ = (open_fn)mg_bionic_find("open");
+        openat_fn openat_ = (openat_fn)mg_bionic_find("openat");
+        at_fn mkdirat_ = (at_fn)mg_bionic_find("mkdirat"), unlinkat_ = (at_fn)mg_bionic_find("unlinkat");
+        renameat_fn renameat_ = (renameat_fn)mg_bionic_find("renameat");
+        symlinkat_fn symlinkat_ = (symlinkat_fn)mg_bionic_find("symlinkat");
+        fchownat_fn fchownat_ = (fchownat_fn)mg_bionic_find("fchownat");
+        fstatat_fn fstatat_ = (fstatat_fn)mg_bionic_find("fstatat64");
+        stat_fn stat_ = (stat_fn)mg_bionic_find("stat");
+        close_fn close_ = (close_fn)mg_bionic_find("close");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        u8 st[256];
+        int dfd, fd;
+        mg_fs_mount("/syscall-files", scratch);
+        CHECK(mkdir_ && open_ && openat_ && mkdirat_ && unlinkat_ && renameat_ && symlinkat_ && fchownat_ && fstatat_ && stat_ && close_ &&
+              errno_ && mg_bionic_find("scandirat"));
+        if (mkdir_ && open_ && openat_ && mkdirat_ && unlinkat_ && renameat_ && symlinkat_ && fchownat_ && fstatat_ && stat_ && close_ && errno_) {
+            mkdir_("/syscall-files/at", 0700);
+            dfd = open_("/syscall-files/at", 0, 0);
+            CHECK(dfd >= 0);
+            CHECK(mkdirat_(dfd, "sub", 0700) == 0 && stat_("/syscall-files/at/sub", st) == 0);
+            fd = openat_(dfd, "f.txt", 01 | 0100, 0600);
+            CHECK(fd >= 0);
+            if (fd >= 0) close_(fd);
+            CHECK(renameat_(dfd, "f.txt", dfd, "sub/g.txt") == 0 && stat_("/syscall-files/at/sub/g.txt", st) == 0 &&
+                  stat_("/syscall-files/at/f.txt", st) == -1);
+            CHECK(fchownat_(dfd, "sub/g.txt", 10100, 10100, 0) == 0);
+            CHECK(fchownat_(dfd, "none", 10100, 10100, 0) == -1 && *errno_() == GE_NOENT);
+            CHECK(fstatat_(dfd, "", st, 0x1000) == 0);                                  /* AT_EMPTY_PATH: the directory itself */
+            CHECK(symlinkat_("g.txt", dfd, "sub/link") == -1 && *errno_() == GE_PERM);
+            CHECK(symlinkat_("g.txt", 999, "link") == -1 && *errno_() == GE_BADF);
+            CHECK(unlinkat_(dfd, "sub/g.txt", 1) == -1 && *errno_() == GE_INVAL);       /* no flag but AT_REMOVEDIR */
+            CHECK(unlinkat_(dfd, "sub/g.txt", 0) == 0 && stat_("/syscall-files/at/sub/g.txt", st) == -1);
+            CHECK(unlinkat_(dfd, "sub", 0x200) == 0 && stat_("/syscall-files/at/sub", st) == -1);
+            CHECK(unlinkat_(999, "sub", 0) == -1 && *errno_() == GE_BADF);
+            if (dfd >= 0) close_(dfd);
+            CHECK(unlinkat_(-100, "/syscall-files/at", 0x200) == 0);
         }
     }
 
@@ -9081,6 +9182,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int), "t_signals")(20), 0);
     /* pause: a thread waits in it past a signal it has blocked, until a handler has run on it. */
     CHECK_INT(FN(lib, int (*)(void), "t_pause")(), 0);
+    /* tkill and tgkill by a thread's id (Mono's collector stops threads so): the handler runs on the thread named. */
+    CHECK_INT(FN(lib, int (*)(void), "t_tkill")(), 0);
     /* A thread stopped as the collector stops one, 20000 times while signals keep sending it back: its registers its own. */
     test_stop_signalled(lib);
 #if MG_ARCH_X86_64 || (MG_ARCH_X86 && MG_HOST_WINDOWS)
@@ -9578,6 +9681,32 @@ static void test_go_far(void)
     CHECK(FN(go, mg_addr (*)(void), "t_go_arm_tp_lit")() == (mg_addr)mg_guest_tp_get() + 12);
     CHECK_INT(FN(go, long (*)(void), "t_go_arm_getpid")(), FN(go, long (*)(long, long, long, long), "t_go_syscall3")(20, 0, 0, 0));
     CHECK(FN(go, long (*)(void), "t_go_arm_getpid")() > 0);
+}
+
+/*
+ * A library's Thumb reads of the thread pointer with no island in a branch's reach and no far form (not Go's): Roblox's
+ * libroblox.so (76 MB) had six in its middle, left as they were, and read through the processor's number + 8 as it started
+ * (issue #82). Each is made a trap the fault handler answers (arm/mg_patch.c, trap_tp_read): libt_text.so again, as
+ * libt_text_far.so, with no island taken to be in reach -- its tx_tp (mrc; bx lr) and tx_tp_straddle (the read across a
+ * page's end) give the guest's thread pointer.
+ */
+static void test_tp_trapped(void)
+{
+    mg_lib *lib;
+    mg_ld_stats st;
+    say("guest library: Thumb thread-pointer reads with no island in a branch's reach made traps");
+    mg_patch_set_far_only(true);
+    lib = mg_ld_load("libt_text_far.so");
+    mg_patch_set_far_only(false);
+    CHECK(lib && mg_ld_init(lib));
+    if (!lib) return;
+    mg_ld_get_stats(lib, &st);
+    CHECK_INT(st.tp_trapped, 2);
+    CHECK_INT(st.tp_reads, 2);
+    CHECK_INT(st.tp_reads_failed, 0);
+    CHECK(FN(lib, void *(*)(void), "tx_tp")() == (void *)mg_tls_thread_pointer());
+    CHECK(FN(lib, void *(*)(void), "tx_tp_straddle")() == (void *)mg_tls_thread_pointer());
+    CHECK(FN(lib, void *(*)(void), "tx_tp")() == (void *)mg_tls_thread_pointer());
 }
 #endif
 
@@ -11777,6 +11906,44 @@ static void test_guest(const char *libdir, const char *scratch)
                 CHECK_INT(FN(svc, int (*)(void *, unsigned), "t_svc_clear_cache")(SYM(svc, "t_svc_getpid"), 2), 0);
                 CHECK_INT(*mg_errno_ptr(), 123);
                 *mg_errno_ptr() = saved;
+                {
+                    /*
+                     * The library's code copied, our traps and all, into memory mapped read, write and execute, and run there,
+                     * as a packer's stub runs a copy of itself (APKPure's libapi_cfas.so, issues #41 and #97): each trap is
+                     * answered as the one it is a copy of. The first one found has every other of the library found at the
+                     * same distance: the copy's t_svc_literal answers with the original's bytes no longer alike.
+                     */
+                    typedef void *(*mmap_fn)(void *, size_t, int, int, int, long);
+                    typedef int (*munmap_fn)(void *, size_t);
+                    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+                    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+                    const u8 *a = (const u8 *)((mg_addr)SYM(svc, "t_svc_getpid") & ~(mg_addr)1);
+                    const u8 *b = (const u8 *)((mg_addr)SYM(svc, "t_svc_literal") & ~(mg_addr)1);
+                    const u8 *lo = (a < b ? a : b) - 32, *hi = (a < b ? b : a) + 64;
+                    u8 *mem = mmap_ ? (u8 *)mmap_(NULL, 0x10000, 7, 0x22, -1, 0) : NULL;
+                    CHECK(mmap_ && munmap_ && mem && mem != (u8 *)-1 && hi - lo < 0x8000);
+                    if (mmap_ && munmap_ && mem && mem != (u8 *)-1 && hi - lo < 0x8000) {
+                        u8 *copy = mem + 0x120, *lit = copy + (b - lo), *page = (u8 *)MG_ALIGN_DOWN((mg_addr)(b - 2), (mg_addr)MG_PAGE);
+                        u32 thumb = j == 0 ? 1u : 0u;
+                        int k, trap = -1;
+                        u8 was = 0;
+                        memcpy(copy, lo, (size_t)(hi - lo));
+                        mg_icache_flush(copy, (size_t)(hi - lo));
+                        CHECK_INT(MG_GFN(int (*)(void), (mg_addr)(copy + (a - lo)) | thumb)(), 4242);
+                        /* (A byte before the original t_svc_literal's trap changed, and put back after.) */
+                        for (k = 0; k < 16 && trap < 0; k += 2)
+                            if (j == 0 ? mg_rd16(b + k) == 0xDEA6 : mg_rd32(b + k) == 0xE7F00AF6u) trap = k;
+                        CHECK(trap > 0);
+                        if (trap > 0 && mg_mem_protect(page, 2 * MG_PAGE, MG_PROT_RWX)) {
+                            was = b[trap - 1];
+                            ((u8 *)b)[trap - 1] ^= 0x10;
+                            CHECK_INT(MG_GFN(int (*)(void), (mg_addr)lit | thumb)(), 4242);
+                            ((u8 *)b)[trap - 1] = was;
+                            mg_mem_protect(page, 2 * MG_PAGE, MG_PROT_RX);
+                        }
+                        munmap_(mem, 0x10000);
+                    }
+                }
             }
         }
     }
@@ -11941,6 +12108,7 @@ static void test_guest(const char *libdir, const char *scratch)
 #endif
 #if MG_ARCH_ARM32
     test_go_far();
+    test_tp_trapped();
 #endif
     test_go_reserve();
 #if MG_ARCH_ARM64
@@ -13228,6 +13396,65 @@ static void test_kuser(void)
         r[4] = 0x1ffu; r[5] = (u32)(mg_addr)&cells[1];
         code[0] = 0x94; code[1] = 0x30; code[2] = 0x45; code[3] = 0xe1;
         CHECK(mg_kuser_swp(code, r, 0) && r[3] == 2 && cells[0] == 1 && cells[1] == 0xff && cells[2] == 3 && cells[3] == 4);
+    }
+    /*
+     * Loads and stores of several words at an address not aligned to four, done as Linux's kernel does them where Windows
+     * refuses them (mg_kuser_align; monobank, issue #107): Thumb's LDRD, STRD with its base written back, PUSH and POP with
+     * pc (where the thread goes on), LDMIA.W written back; ARM's LDRD with a negative offset, STMDB written back, and one
+     * whose condition fails (gone past, nothing done); an IT block's state moved on; LDREX, ARM's LDM of the user registers
+     * and VLDR not taken.
+     */
+    {
+        static const u8 ldrex[4] = { 0x51, 0xe8, 0x00, 0x0f }, ldm_user[4] = { 0x03, 0x00, 0xd1, 0xe8 }, vldr[4] = { 0x00, 0x0b, 0x91, 0xed };
+        u32 c = 0;
+        memset(r, 0, sizeof(r));
+        CHECK(!mg_kuser_align(ldrex, true, r, &c, &next) && !mg_kuser_align(ldm_user, false, r, &c, &next) && !mg_kuser_align(vldr, false, r, &c, &next));
+        if (sizeof(void *) == 4) {
+            static u8 mem[64];
+            static u8 insn[8];
+            u32 k, want;
+#define AT(n) ((u32)(mg_addr)(mem + (n)))
+#define WORD(n) (mem[n] | ((u32)mem[(n) + 1] << 8) | ((u32)mem[(n) + 2] << 16) | ((u32)mem[(n) + 3] << 24))
+#define INSN(a, b, c_, d) (insn[0] = (a), insn[1] = (b), insn[2] = (c_), insn[3] = (d), insn)
+            for (k = 0; k < sizeof(mem); k++) mem[k] = (u8)(k + 1);
+            /* ldrd r2, r3, [r0, #4] with r0 = mem + 1 */
+            memset(r, 0, sizeof(r));
+            r[0] = AT(1);
+            c = 0;
+            CHECK(mg_kuser_align(INSN(0xd0, 0xe9, 0x01, 0x23), true, r, &c, &next) && r[2] == WORD(5) && r[3] == WORD(9) && r[0] == AT(1) &&
+                  next == (((mg_addr)insn + 4) | 1u));
+            /* strd r2, r3, [r0, #8]! */
+            r[2] = 0xa1a2a3a4u; r[3] = 0xb1b2b3b4u;
+            CHECK(mg_kuser_align(INSN(0xe0, 0xe9, 0x02, 0x23), true, r, &c, &next) && r[0] == AT(9) && WORD(9) == 0xa1a2a3a4u && WORD(13) == 0xb1b2b3b4u);
+            /* push {r4, lr}, then pop {r4, pc}, with sp = mem + 34 */
+            r[13] = AT(34); r[4] = 0x44u; r[14] = 0x12345679u;
+            CHECK(mg_kuser_align(INSN(0x10, 0xb5, 0, 0), true, r, &c, &next) && r[13] == AT(26) && WORD(26) == 0x44u && WORD(30) == 0x12345679u);
+            r[4] = 0;
+            CHECK(mg_kuser_align(INSN(0x10, 0xbd, 0, 0), true, r, &c, &next) && r[13] == AT(34) && r[4] == 0x44u && next == 0x12345679u);
+            /* ldmia.w r1!, {r2, r3, r4} with r1 = mem + 2, inside an IT block of two (ITT): its state moved on */
+            r[1] = AT(2);
+            c = 0x400u;
+            CHECK(mg_kuser_align(INSN(0xb1, 0xe8, 0x1c, 0x00), true, r, &c, &next) && r[1] == AT(14) && r[2] == WORD(2) && r[3] == WORD(6) &&
+                  r[4] == WORD(10) && c == 0x800u);
+            c = 0x800u;
+            CHECK(mg_kuser_align(INSN(0xb1, 0xe8, 0x1c, 0x00), true, r, &c, &next) && c == 0);
+            /* ARM: ldrd r2, r3, [r1, #-4] with r1 = mem + 23 */
+            r[1] = AT(23);
+            want = WORD(19);
+            CHECK(mg_kuser_align(INSN(0xd4, 0x20, 0x41, 0xe1), false, r, &c, &next) && r[2] == want && r[3] == WORD(23) && r[1] == AT(23) &&
+                  next == (mg_addr)insn + 4);
+            /* stmdb r1!, {r4, r5, r6} */
+            r[4] = 4; r[5] = 5; r[6] = 6;
+            CHECK(mg_kuser_align(INSN(0x70, 0x00, 0x21, 0xe9), false, r, &c, &next) && r[1] == AT(11) && WORD(11) == 4 && WORD(15) == 5 && WORD(19) == 6);
+            /* stmdbne with Z set: gone past, nothing written */
+            r[4] = 99;
+            c = 0x40000000u;
+            CHECK(mg_kuser_align(INSN(0x70, 0x00, 0x21, 0x19), false, r, &c, &next) && r[1] == AT(11) && WORD(11) == 4 &&
+                  next == (mg_addr)insn + 4);
+#undef AT
+#undef WORD
+#undef INSN
+        }
     }
 }
 

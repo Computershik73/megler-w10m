@@ -303,6 +303,22 @@ static i64 g_mktime64(g_tm *tm)
     return t;
 }
 
+/*
+ * And the rest of time64.h, with a buffer of their own as localtime's and ctime's: GameMaker's libyoyo.so (Hotline Miami,
+ * issue #99) imports localtime64 and gmtime64, which were "not provided".
+ */
+static g_tm *g_gmtime64(const i64 *t)
+{
+    static MG_THREAD_LOCAL g_tm tm;
+    return g_gmtime64_r(t, &tm);
+}
+
+static g_tm *g_localtime64(const i64 *t)
+{
+    static MG_THREAD_LOCAL g_tm tm;
+    return g_localtime64_r(t, &tm);
+}
+
 static gdouble g_difftime(gtime a, gtime b) { return mg_gdb((double)a - (double)b); }
 
 static const char *const g_wd[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
@@ -670,6 +686,16 @@ static char *g_ctime(const gtime *t)
     static MG_THREAD_LOCAL char buf[32];
     return g_ctime_r(t, buf);
 }
+static char *g_ctime64_r(const i64 *t, char *buf)
+{
+    g_tm tm;
+    return g_asctime_r(g_localtime64_r(t, &tm), buf);
+}
+static char *g_ctime64(const i64 *t)
+{
+    static MG_THREAD_LOCAL char buf[32];
+    return g_ctime64_r(t, buf);
+}
 
 static glong g_timezone;
 static int g_daylight;
@@ -726,6 +752,8 @@ const mg_sym mg_tab_time[] = {
     MG_WRAP("gmtime", g_gmtime), MG_WRAP("gmtime_r", g_gmtime_r), MG_WRAP("localtime", g_localtime), MG_WRAP("localtime_r", g_localtime_r),
     MG_WRAP("mktime", g_mktime), MG_WRAP("timegm", g_timegm), MG_WRAP("timelocal", g_mktime), MG_WRAP("difftime", g_difftime),
     MG_WRAP("gmtime64_r", g_gmtime64_r), MG_WRAP("localtime64_r", g_localtime64_r), MG_WRAP("timegm64", g_timegm64), MG_WRAP("mktime64", g_mktime64),
+    MG_WRAP("gmtime64", g_gmtime64), MG_WRAP("localtime64", g_localtime64), MG_WRAP("timelocal64", g_mktime64),
+    MG_WRAP("asctime64", g_asctime), MG_WRAP("asctime64_r", g_asctime_r), MG_WRAP("ctime64", g_ctime64), MG_WRAP("ctime64_r", g_ctime64_r),
     MG_WRAP("strftime", g_strftime), MG_WRAP("strftime_l", g_strftime_l), MG_WRAP("strptime", g_strptime), MG_WRAP("strptime_l", g_strptime_l),
     MG_WRAP("asctime", g_asctime), MG_WRAP("asctime_r", g_asctime_r),
     MG_WRAP("ctime", g_ctime), MG_WRAP("ctime_r", g_ctime_r), MG_WRAP("tzset", g_tzset), MG_WRAP("settimeofday", g_settimeofday),

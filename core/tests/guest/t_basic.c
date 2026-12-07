@@ -563,6 +563,62 @@ int t_pause(void)
     return g_pause_handled == 1 ? 0 : 6;
 }
 
+/*
+ * tkill and tgkill by a thread's id, as Mono stops a thread for its collector (Unity's libmono.so: tkill(tid, SIGPWR)): the
+ * handler runs on that thread, not on the caller's. 0, or: 1 nothing was set up, 2 the thread did not start, 3 tkill's
+ * handler ran on the wrong thread or not at all, 4 tgkill's, 5 tkill by its system call's number, 6 an id no thread has
+ * was not ESRCH.
+ */
+int tkill(int, int);
+int tgkill(int, int, int);
+int getpid(void);
+long syscall(long, ...);
+static volatile int g_tk_tid, g_tk_quit, g_tk_handled_on, g_tk_count;
+static void on_tk(int sig, void *info, void *context)
+{
+    (void)sig; (void)info; (void)context;
+    g_tk_handled_on = gettid();
+    g_tk_count++;
+}
+static void *tk_thread(void *arg)
+{
+    g_tk_tid = gettid();
+    while (!g_tk_quit) usleep(1000);
+    return arg;
+}
+static int tk_wait(int count)
+{
+    long until = now_ms() + 3000;
+    while (g_tk_count < count && now_ms() < until) usleep(1000);
+    return g_tk_count == count && g_tk_handled_on == g_tk_tid;
+}
+int t_tkill(void)
+{
+#if defined(__arm__) || defined(__i386__)
+    enum { NR_tkill = 238 };
+#elif defined(__x86_64__)
+    enum { NR_tkill = 200 };
+#else
+    enum { NR_tkill = 130 };
+#endif
+    t_sigaction on = T_SIGACTION(on_tk, 0, 4 | 0x10000000), was;
+    pthread_t t;
+    long until;
+    int r = 0;
+    g_tk_tid = g_tk_quit = g_tk_handled_on = g_tk_count = 0;
+    if (sigaction(SIG_GO, &on, &was) || pthread_create(&t, 0, tk_thread, 0)) return 1;
+    for (until = now_ms() + 3000; !g_tk_tid && now_ms() < until;) usleep(1000);
+    if (!g_tk_tid) return 2;
+    if (tkill(g_tk_tid, SIG_GO) || !tk_wait(1)) r = 3;
+    else if (tgkill(getpid(), g_tk_tid, SIG_GO) || !tk_wait(2)) r = 4;
+    else if (syscall(NR_tkill, g_tk_tid, SIG_GO) || !tk_wait(3)) r = 5;
+    g_tk_quit = 1;
+    pthread_join(t, 0);
+    sigaction(SIG_GO, &was, 0);
+    if (!r && (tkill(g_tk_tid == 32700 ? 32701 : 32700, 0) != -1 || *__errno() != 3)) r = 6;
+    return r;
+}
+
 int t_files(const char *dir)
 {
     char path[256], line[64];
