@@ -11880,6 +11880,44 @@ static void test_guest(const char *libdir, const char *scratch)
                 CHECK_INT(FN(svc, int (*)(void *, unsigned), "t_svc_clear_cache")(SYM(svc, "t_svc_getpid"), 2), 0);
                 CHECK_INT(*mg_errno_ptr(), 123);
                 *mg_errno_ptr() = saved;
+                {
+                    /*
+                     * The library's code copied, our traps and all, into memory mapped read, write and execute, and run there,
+                     * as a packer's stub runs a copy of itself (APKPure's libapi_cfas.so, issues #41 and #97): each trap is
+                     * answered as the one it is a copy of. The first one found has every other of the library found at the
+                     * same distance: the copy's t_svc_literal answers with the original's bytes no longer alike.
+                     */
+                    typedef void *(*mmap_fn)(void *, size_t, int, int, int, long);
+                    typedef int (*munmap_fn)(void *, size_t);
+                    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+                    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+                    const u8 *a = (const u8 *)((mg_addr)SYM(svc, "t_svc_getpid") & ~(mg_addr)1);
+                    const u8 *b = (const u8 *)((mg_addr)SYM(svc, "t_svc_literal") & ~(mg_addr)1);
+                    const u8 *lo = (a < b ? a : b) - 32, *hi = (a < b ? b : a) + 64;
+                    u8 *mem = mmap_ ? (u8 *)mmap_(NULL, 0x10000, 7, 0x22, -1, 0) : NULL;
+                    CHECK(mmap_ && munmap_ && mem && mem != (u8 *)-1 && hi - lo < 0x8000);
+                    if (mmap_ && munmap_ && mem && mem != (u8 *)-1 && hi - lo < 0x8000) {
+                        u8 *copy = mem + 0x120, *lit = copy + (b - lo), *page = (u8 *)MG_ALIGN_DOWN((mg_addr)(b - 2), (mg_addr)MG_PAGE);
+                        u32 thumb = j == 0 ? 1u : 0u;
+                        int k, trap = -1;
+                        u8 was = 0;
+                        memcpy(copy, lo, (size_t)(hi - lo));
+                        mg_icache_flush(copy, (size_t)(hi - lo));
+                        CHECK_INT(MG_GFN(int (*)(void), (mg_addr)(copy + (a - lo)) | thumb)(), 4242);
+                        /* (A byte before the original t_svc_literal's trap changed, and put back after.) */
+                        for (k = 0; k < 16 && trap < 0; k += 2)
+                            if (j == 0 ? mg_rd16(b + k) == 0xDEA6 : mg_rd32(b + k) == 0xE7F00AF6u) trap = k;
+                        CHECK(trap > 0);
+                        if (trap > 0 && mg_mem_protect(page, 2 * MG_PAGE, MG_PROT_RWX)) {
+                            was = b[trap - 1];
+                            ((u8 *)b)[trap - 1] ^= 0x10;
+                            CHECK_INT(MG_GFN(int (*)(void), (mg_addr)lit | thumb)(), 4242);
+                            ((u8 *)b)[trap - 1] = was;
+                            mg_mem_protect(page, 2 * MG_PAGE, MG_PROT_RX);
+                        }
+                        munmap_(mem, 0x10000);
+                    }
+                }
             }
         }
     }
