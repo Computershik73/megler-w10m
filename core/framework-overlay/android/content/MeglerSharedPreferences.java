@@ -16,7 +16,7 @@
 //
 // And a null key is kept, as Android keeps it: writing the file ended in a NullPointerException with one in the map, at every
 // write from then on, so nothing the app saved afterwards reached the file (Lemana PRO: the InAppStory SDK puts a value under
-// a null key). Everything else is the original's.
+// a null key). And the file is written outside the lock the getters take (save). Everything else is the original's.
 package android.content;
 
 import java.io.*;
@@ -117,25 +117,46 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         case 'S': { HashSet<String> set = new HashSet<>(); for (String p : v.split("\u0001", -1)) if (!p.isEmpty()) set.add(unesc(p)); map.put(k, set); break; }
         }
     }
-    private synchronized boolean save() {
-        file.getParentFile().mkdirs();
-        if (shared) {
-            // What the file holds now, this process's changes on it: another process's settings stay as it wrote them.
-            HashMap<String, Object> now = new HashMap<>();
-            read(now);
-            overlayUnwritten(now);
-            map.clear();
-            map.putAll(now);
+    /*
+     * The file written from a copy of the map taken under the preferences' lock, outside it, as Android's SharedPreferencesImpl
+     * writes (its writing lock is not the lock the getters take): writes take turns on a lock of their own. The whole write and
+     * its sync were done holding the getters' lock, and TikTok Lite's main thread waited 5 to 10 s for a getString while a
+     * background apply() synced a large file on a slow phone (report #67).
+     */
+    private final Object writing = new Object();
+    private long changes;
+    private boolean save() {
+        synchronized (writing) {
+            HashMap<String, Object> snapshot;
+            long taken;
+            synchronized (this) {
+                file.getParentFile().mkdirs();
+                if (shared) {
+                    // What the file holds now, this process's changes on it: another process's settings stay as it wrote them.
+                    HashMap<String, Object> now = new HashMap<>();
+                    read(now);
+                    overlayUnwritten(now);
+                    map.clear();
+                    map.putAll(now);
+                }
+                snapshot = new HashMap<>(map);
+                taken = changes;
+            }
+            File next = shared ? new File(file.getPath() + "." + android.os.Process.myPid() + ".new") : written();
+            if (!write(next, snapshot) || !next.renameTo(file)) { next.delete(); return false; }
+            synchronized (this) {
+                // (Changes made while it was written stay unwritten: the next write puts them on the file.)
+                if (changes == taken) {
+                    unwrittenPuts.clear();
+                    unwrittenRemoves.clear();
+                    unwrittenClear = false;
+                }
+                see();
+            }
+            return true;
         }
-        File next = shared ? new File(file.getPath() + "." + android.os.Process.myPid() + ".new") : written();
-        if (!write(next) || !next.renameTo(file)) { next.delete(); return false; }
-        unwrittenPuts.clear();
-        unwrittenRemoves.clear();
-        unwrittenClear = false;
-        see();
-        return true;
     }
-    private boolean write(File to) {
+    private boolean write(File to, HashMap<String, Object> map) {
         try (FileOutputStream out = new FileOutputStream(to); Writer w = new OutputStreamWriter(out, "UTF-8")) {
             for (Map.Entry<String, Object> e : map.entrySet()) {
                 Object v = e.getValue(); String k = e.getKey() == null ? NULL_KEY : esc(e.getKey()).replace(" ", "\\ ");
@@ -171,6 +192,7 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     private List<String> toMemory(boolean clear, Set<String> removes, Map<String, Object> puts) {
         ArrayList<String> changed = new ArrayList<>();
         synchronized (this) {
+            changes++;
             refresh();
             if (clear && !map.isEmpty()) map.clear();
             for (String k : removes) if (map.remove(k) != null) changed.add(k);
