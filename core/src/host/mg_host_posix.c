@@ -269,6 +269,9 @@ int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
     return -1;
 }
 
+/* (Nothing is watched here: no store is ever to be found by a watch.) */
+bool mg_mem_flush_writes(void) { return false; }
+
 static u64 (*g_limit)(void), (*g_usage)(void);
 void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit; g_usage = usage; }
 u64 mg_mem_limit(void) { return g_limit ? g_limit() : 0; }

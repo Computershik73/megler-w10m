@@ -884,6 +884,28 @@ int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
     return n;
 }
 
+/* kernel32's FlushProcessWriteBuffers (kernelbase's where kernel32 is not loaded, ntdll's NtFlushProcessWriteBuffers else). */
+typedef void(WINAPI *flush_writes_fn)(void);
+static flush_writes_fn g_flush_writes;
+static bool g_flush_writes_tried;
+
+bool mg_mem_flush_writes(void)
+{
+    if (!g_flush_writes_tried) {
+        static const LPCWSTR dlls[] = { L"kernel32.dll", L"kernelbase.dll", L"ntdll.dll" };
+        static const char *const names[] = { "FlushProcessWriteBuffers", "FlushProcessWriteBuffers", "NtFlushProcessWriteBuffers" };
+        size_t i;
+        for (i = 0; i < MG_COUNT(dlls) && !g_flush_writes; i++) {
+            HMODULE m = GetModuleHandleW(dlls[i]);
+            if (m) g_flush_writes = (flush_writes_fn)(void *)GetProcAddress(m, names[i]);
+        }
+        g_flush_writes_tried = true;
+    }
+    if (!g_flush_writes) return false;
+    g_flush_writes();
+    return true;
+}
+
 static u64 (*g_limit)(void), (*g_usage)(void);
 void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit; g_usage = usage; }
 u64 mg_mem_limit(void) { return g_limit ? g_limit() : 0; }
