@@ -8068,7 +8068,9 @@ keeps a local reference in a local, which is what local references are for.
   pages looked at again and in how many passes, and the references decided
   ahead. `test_gc_stops_heap` measures both ways
   (`mg_dvm_gc_set_stop_ways`): three threads move int arrays about rows of a
-  200 MB heap (`MEGLER_GC_STOPS_MB`), put new ones in, make garbage, weak
+  200 MB heap (`MEGLER_GC_STOPS_MB`; in a 32-bit process only when that is
+  set: what it leaves of qemu-arm's addresses spreads the later tests'
+  mappings at random addresses), put new ones in, make garbage, weak
   references and interned strings beside 120,000 interned already, while
   collections mark alongside them; every array still held and every weak
   reference's referent must read as written, and every string interned must
