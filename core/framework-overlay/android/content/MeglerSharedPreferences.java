@@ -124,12 +124,15 @@ public final class MeglerSharedPreferences implements SharedPreferences {
      * background apply() synced a large file on a slow phone (report #67).
      */
     private final Object writing = new Object();
-    private long changes;
+    /* The changes made in memory, counted, and how many of them the file has: a write that finds the file has them all
+       (an apply() whose changes a commit() wrote meanwhile) writes nothing, as Android's skips a write of an older state. */
+    private long changes, written = -1;
     private boolean save() {
         synchronized (writing) {
             HashMap<String, Object> snapshot;
             long taken;
             synchronized (this) {
+                if (!shared && changes == written && file.exists()) return true;
                 file.getParentFile().mkdirs();
                 if (shared) {
                     // What the file holds now, this process's changes on it: another process's settings stay as it wrote them.
@@ -151,6 +154,7 @@ public final class MeglerSharedPreferences implements SharedPreferences {
                     unwrittenRemoves.clear();
                     unwrittenClear = false;
                 }
+                written = taken;
                 see();
             }
             return true;
