@@ -698,6 +698,47 @@ static void test_gc_meta_chunks(void)
 }
 
 /*
+ * A DEX file's caches in pages (mg_dvm_internal.h, "in pages"): a page is made when the first of its slots is filled, and
+ * what was resolved is found there; the pages made are a small part of what tables of every slot would be.
+ */
+static void test_dex_caches_paged(void)
+{
+    mg_dvm_class *c = mg_dvm_find_class("java/lang/String");
+    mg_dvm_dex *d = c ? c->dex : NULL, *o;
+    u64 whole = 0, made = mg_dvm_dex_cache_bytes();
+    u32 i, tried = 0;
+    for (i = 0; (o = mg_dvm_dex_at(i)) != NULL; i++)
+        if (o->tcache) whole += 4 * ((u64)o->ntype + o->nmeth + o->nfield + o->nstr + o->nproto + 5);
+    say("the DEX files' caches: %u KB in pages, where tables of every slot would be %u KB", (unsigned)(made >> 10), (unsigned)(whole >> 10));
+    CHECK(made > 0 && whole > 0 && made * 3 < whole);
+    CHECK(d != NULL && d->tcache != NULL);
+    if (!d || !d->tcache) return;
+    /* A class of the file in a page not made yet: resolved, it is there, and the page's other slots are as they were. */
+    for (i = 0; i < d->ncls && !tried; i++) {
+        const u32 t = mg_dvm_rd32(d->b + d->cls_off + 32 * i), first = t & ~(DVM_CACHE_PAGE - 1);
+        mg_dvm_class *k;
+        u32 j, filled = 0;
+        if (d->tcache[t >> DVM_CACHE_SHIFT]) continue;
+        for (j = first; j < first + DVM_CACHE_PAGE && j < d->ntype; j++) filled += mg_dvm_cached_type(d, j) != NULL;
+        CHECK(filled == 0);
+        /* (One that does not link, for want of what it names, is passed over.) */
+        k = mg_dvm_resolve_type(d, t);
+        if (!k) {
+            mg_dvm_clear_pending();
+            continue;
+        }
+        tried = 1;
+        CHECK(d->tcache[t >> DVM_CACHE_SHIFT] != NULL && mg_dvm_cached_type(d, t) == k);
+        /* (Linking it may have resolved its superclass or interfaces in the same page: at most those beside it.) */
+        for (j = first, filled = 0; j < first + DVM_CACHE_PAGE && j < d->ntype; j++) filled += mg_dvm_cached_type(d, j) != NULL;
+        CHECK(filled >= 1 && filled <= 1 + 1 + (u32)k->nifaces);
+    }
+    CHECK(tried == 1);
+    /* Past the end: nothing, as before. */
+    CHECK(mg_dvm_cached_type(d, d->ntype) == NULL && mg_dvm_cached_method(d, d->nmeth + 100) == NULL);
+}
+
+/*
  * What all the live objects are, by class (mg_dvm_heap_class_report), as a collection's marks say it after its sweep: 36
  * arrays of 1 MB and 40,000 small int arrays, held by one root, the byte arrays first and the int arrays named too; nothing
  * said below the least it is asked for. (TikTok Lite's live objects grew to 105 MB on a Lumia 650, and only its large ones
@@ -1310,6 +1351,7 @@ void test_gc(void)
     test_gc_gives_back();
     test_gc_arenas_fit();
     test_gc_meta_chunks();
+    test_dex_caches_paged();
     test_gc_class_report();
     test_gc_budget_by_free_memory();
     test_gc_heap_near_live();

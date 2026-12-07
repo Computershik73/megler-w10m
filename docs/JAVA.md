@@ -11723,6 +11723,23 @@ smaller than the largest))"). On a 64-bit host, and under the flag
 (`test_gc_meta_chunks`) find a class's methods and its DEX file's caches there
 under qemu (32-bit ARM).
 
+**A DEX file's caches in pages.** What each index of a DEX file resolved to --
+its strings, types, prototypes, fields and methods -- was a table of a slot
+for every one the file names, made when the file was viewed: a megabyte for
+each of Facebook's thirty big DEX files, and of "the DEX files' tables" of its
+process (66 MB after three minutes of its feed on the HP Elite x3, 0.1.0.881)
+some 36 MB, the rest being the code copied out of the files. The code that
+runs names a small part of them. So each cache is in pages of 32 slots
+(`DVM_CACHE_PAGE`), a page made when the first of its slots is filled, and a
+table of the pages' addresses: a read is one load more (`mg_dvm_cached_type`
+and the others), a write makes the page where there is none
+(`mg_dvm_cache_put`, published with an interlocked exchange). Measured on
+Facebook's APK (583.0.0.39.55, 21 DEX files) by the indices its baseline
+profile's methods name, as a script reads them: the tables were 14.7 MB, the
+pages of 32 slots 4.9 MB (of 64, 5.8; of 1024, 10.1). The census says them
+("the DEX files' tables 66 (their caches ...)"), and the Java tests' runs too;
+`test_dex_caches_paged` fills a page under qemu.
+
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts
 (instructions counted by `mg_dvm_count_instructions`):

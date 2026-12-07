@@ -1280,10 +1280,10 @@ mg_dvm_class *mg_dvm_resolve_type(mg_dvm_dex *d, u32 idx)
         mg_dvm_throw("java/lang/VerifyError", "type index %u of %u in %s", (unsigned)idx, (unsigned)d->ntype, d->name);
         return NULL;
     }
-    c = d->tcache[idx];
+    c = mg_dvm_cached_type(d, idx);
     if (c) return c;
     c = mg_dvm_find_desc_scope(mg_dvm_own_desc(d, mg_dvm_dex_type(d, idx), own, sizeof(own)), d->scope);
-    if (c) d->tcache[idx] = c;
+    if (c) mg_dvm_cache_put(d->tcache, idx, c);
     return c;
 }
 
@@ -1420,7 +1420,7 @@ static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind);
 
 mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
 {
-    mg_dvm_method *m = idx < d->nmeth ? d->mcache[idx] : NULL;
+    mg_dvm_method *m = mg_dvm_cached_method(d, idx);
     u8 was;
     if (m && ((m->flags & DVM_ACC_STATIC) != 0) == (kind == DVM_INVOKE_STATIC)) return m;
     was = mg_dvm_doing_self(DVM_DOING_CLASS);
@@ -1440,7 +1440,7 @@ static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind)
         mg_dvm_throw("java/lang/VerifyError", "method index %u of %u in %s", (unsigned)idx, (unsigned)d->nmeth, d->name);
         return NULL;
     }
-    m = d->mcache[idx];
+    m = mg_dvm_cached_method(d, idx);
     if (!m) {
         mi = d->b + d->meth_off + 8 * idx;
         c = mg_dvm_resolve_type(d, mg_dvm_rd16(mi));
@@ -1462,7 +1462,7 @@ static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind)
             }
             return NULL;
         }
-        d->mcache[idx] = m;
+        mg_dvm_cache_put(d->mcache, idx, m);
     }
     if (((m->flags & DVM_ACC_STATIC) != 0) != want_static) {
         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s%s is %s", m->cls->name, m->name, m->sig, want_static ? "not static" : "static");
@@ -1475,7 +1475,7 @@ static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static);
 
 mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
 {
-    mg_dvm_field *f = idx < d->nfield ? d->fcache[idx] : NULL;
+    mg_dvm_field *f = mg_dvm_cached_field(d, idx);
     u8 was;
     if (f && ((f->flags & DVM_ACC_STATIC) != 0) == is_static) return f;
     was = mg_dvm_doing_self(DVM_DOING_CLASS);
@@ -1494,7 +1494,7 @@ static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static)
         mg_dvm_throw("java/lang/VerifyError", "field index %u of %u in %s", (unsigned)idx, (unsigned)d->nfield, d->name);
         return NULL;
     }
-    f = d->fcache[idx];
+    f = mg_dvm_cached_field(d, idx);
     if (!f) {
         fi = d->b + d->field_off + 8 * idx;
         c = mg_dvm_resolve_type(d, mg_dvm_rd16(fi));
@@ -1514,7 +1514,7 @@ static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static)
             }
             return NULL;
         }
-        d->fcache[idx] = f;
+        mg_dvm_cache_put(d->fcache, idx, f);
     }
     if (((f->flags & DVM_ACC_STATIC) != 0) != is_static) {
         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s is %s", f->cls->name, f->name, is_static ? "not static" : "static");

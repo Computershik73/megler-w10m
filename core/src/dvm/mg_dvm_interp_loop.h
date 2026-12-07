@@ -121,7 +121,7 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
         case 0x1a: case 0x1b: {                                  /* const-string, const-string/jumbo */
             bool jumbo = (w & 0xFF) == 0x1b;
             u32 idx = jumbo ? (FETCH(1) | (u32)FETCH(2) << 16) : FETCH(1);
-            mg_jobj *s = idx < dex->nstr ? dex->scache[idx] : NULL;
+            mg_jobj *s = mg_dvm_cached_string(dex, idx);
             if (!s) {
                 f->pc = pc;
                 s = mg_dvm_const_string(dex, idx);
@@ -500,7 +500,7 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
         /* A place where the other loop may take over: the invoke is decoded again there, nothing having changed yet. */
         SAFEPOINT(pc);
         f->pc = pc;
-        ref = inv_idx < dex->nmeth ? dex->mcache[inv_idx] : NULL;
+        ref = mg_dvm_cached_method(dex, inv_idx);
         if (!ref || ((ref->flags & DVM_ACC_STATIC) != 0) != (inv_kind == DVM_INVOKE_STATIC)) {
             ref = mg_dvm_resolve_method(dex, inv_idx, inv_kind);
             if (!ref) goto exception;

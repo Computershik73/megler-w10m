@@ -99,12 +99,19 @@ struct mg_dvm_dex {
     size_t size;
     u32 nstr, ntype, nproto, nfield, nmeth, ncls;
     u32 str_off, type_off, proto_off, field_off, meth_off, cls_off;
-    /* What each index resolved to, filled as code first uses it. A slot is written once with a value that never changes. */
-    mg_dvm_class *volatile *tcache;
-    mg_dvm_method *volatile *mcache;
-    mg_dvm_field *volatile *fcache;
-    mg_jobj *volatile *scache;         /* constant strings, interned */
-    const char *volatile *pcache;      /* each prototype as a signature, interned */
+    /*
+     * What each index resolved to, filled as code first uses it. A slot is written once with a value that never changes. In
+     * pages of DVM_CACHE_PAGE slots, each made when the first of its slots is filled: a table holds the pages' addresses (NULL
+     * for one not made), read through mg_dvm_cached_* and filled through mg_dvm_cache_put. They were whole tables of a slot for
+     * each string, type, prototype, field and method the file names, a megabyte for each of Facebook's thirty big DEX files
+     * and some 36 MB of its process (0.1.0.881), while the code that runs names a sixth of them: its baseline profile's
+     * methods, measured on its APK, fill pages of 4.9 MB of the 14.7 its tables were.
+     */
+    void *volatile *volatile *tcache;  /* classes */
+    void *volatile *volatile *mcache;  /* methods */
+    void *volatile *volatile *fcache;  /* fields */
+    void *volatile *volatile *scache;  /* constant strings, interned */
+    void *volatile *volatile *pcache;  /* each prototype as a signature, interned */
     char name[96];
     bool boot;                         /* part of the boot class path */
     bool app;                          /* added after mg_dvm_app_follows: the app's own, whose classes say they come from its class loader */
@@ -151,6 +158,27 @@ struct mg_dvm_dex {
     void *art_dexfile;
     const u8 *art_whole;
 };
+
+/* A DEX file's caches (above): pages of DVM_CACHE_PAGE slots. */
+#define DVM_CACHE_SHIFT 5
+#define DVM_CACHE_PAGE ((u32)1 << DVM_CACHE_SHIFT)
+/* The slot `idx` of a cache of `n` slots: NULL where it is not filled, or idx is not below n. */
+static inline void *mg_dvm_cache_at(void *volatile *volatile *table, u32 n, u32 idx)
+{
+    void *volatile *page;
+    if (idx >= n) return NULL;
+    page = table[idx >> DVM_CACHE_SHIFT];
+    return page ? page[idx & (DVM_CACHE_PAGE - 1)] : NULL;
+}
+static inline mg_dvm_class *mg_dvm_cached_type(const mg_dvm_dex *d, u32 idx) { return (mg_dvm_class *)mg_dvm_cache_at(d->tcache, d->ntype, idx); }
+static inline mg_dvm_method *mg_dvm_cached_method(const mg_dvm_dex *d, u32 idx) { return (mg_dvm_method *)mg_dvm_cache_at(d->mcache, d->nmeth, idx); }
+static inline mg_dvm_field *mg_dvm_cached_field(const mg_dvm_dex *d, u32 idx) { return (mg_dvm_field *)mg_dvm_cache_at(d->fcache, d->nfield, idx); }
+static inline mg_jobj *mg_dvm_cached_string(const mg_dvm_dex *d, u32 idx) { return (mg_jobj *)mg_dvm_cache_at(d->scache, d->nstr, idx); }
+static inline const char *mg_dvm_cached_proto(const mg_dvm_dex *d, u32 idx) { return (const char *)mg_dvm_cache_at(d->pcache, d->nproto, idx); }
+/* (mg_dvm_dex.c) Slot `idx` of a cache filled with `v`, its page made where it was not. */
+void mg_dvm_cache_put(void *volatile *volatile *table, u32 idx, const void *v);
+/* The bytes of the DEX files' caches, their tables and pages, of the DEX files' tables (mg_dvm_stats.meta_dex). */
+u64 mg_dvm_dex_cache_bytes(void);
 
 /*
  * Fields libcore declares and the runtime owns: they are not in an object's
