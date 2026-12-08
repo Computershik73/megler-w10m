@@ -6342,6 +6342,28 @@ volume (a folder of one linked into `/sdcard` is part of it), the system's
 photo picker (`PICK_IMAGES`, another provider's: the system intents, branch
 `system-pickers`).
 
+### The contacts provider: ContactsContract
+
+`megler.ContactsProvider` is Android's contacts provider (`content://com.android.contacts`,
+ContactsProvider2) as it is for an app on a phone with no account of its own:
+empty at first, and real. Each app has its own (`<data dir>/.megler_contacts.db`):
+here each app is a phone. The tables and views are Android's -- raw contacts,
+their data, the contacts made of them, groups, settings, the sync adapters'
+state, deleted contacts, aggregation exceptions -- with Android's columns; a
+column of Android's not kept is answered as null. A raw contact gets a contact
+of its own (no aggregation of two into one), whose name, alternative name and
+its source, sort keys, phonebook label, `has_phone_number` and `photo_id` follow
+its data. A change not of the sync adapter (`caller_is_syncadapter`) marks the
+raw contact dirty and raises its version; the app's delete marks it deleted for
+the adapter, the adapter's takes it. A batch is one transaction. Phone lookups
+compare the last seven digits. `READ_CONTACTS` and `WRITE_CONTACTS` are asked
+for (a SecurityException without). ContactsContract's URIs the stub had null,
+its lookup URIs, labels, entity iterators and SyncState are Android's. Not done:
+the profile, remote directories, stream items, writing a display photo.
+Without it every contacts sync adapter ended at once (Viber, WhatsApp: "with
+errors: databaseError"). The hello app's line "contacts client=true ..." checks
+a sync adapter's round (under qemu).
+
 ### Notification channels
 
 `NotificationChannel` and `NotificationChannelGroup` are Android's (11 to 14):
@@ -8031,6 +8053,64 @@ keeps a local reference in a local, which is what local references are for.
   threads above normal not stopped yet, and its native ones, kept them from
   the cores, and Facebook's collections took 10 to 50 ms "to stop" its
   threads while its feed was flung (the HP Elite x3, 0.1.0.877).
+- *What the stops do, and what they leave to the app's time.* Facebook's
+  collections on the HP Elite x3 (package 881, 160 to 190 MB that lived,
+  16,000 classes, 107,000 interned strings) stopped it twice every 2 to 5 s:
+  20 to 40 ms at the first, 15 to 30 of them reading the classes' statics
+  and the interned strings; 40 to 110 ms at the second, 12 to 80 of them the
+  marked objects on the 1,000 to 21,000 pages written while it marked, 7 to
+  20 the references. Now, as ART's concurrent collectors do:
+  - the classes and the interned strings are read after the first stop, the
+    app running (`roots_alongside`): the second stop reads every class's
+    statics again anyway, and the interned strings' table is held as the
+    first stop found it (`mg_dvm_interned_hold`: grown meanwhile, the old
+    table is freed only after it was read; nothing is ever taken out of it),
+    a string put in since marked as it is put. Classes are put at the head
+    of their bucket with an interlocked exchange, so that the walk needs no
+    lock. The flag `gc-roots-at-stop` reads them at the first stop again;
+  - the written pages are looked at before the second stop, the app running
+    ("precleaning", `preclean_pass`): their watch started again as they are
+    listed (`mg_dvm_heap_written_reset`), every processor's stores under way
+    finished (`mg_mem_flush_writes`, Windows' `FlushProcessWriteBuffers`),
+    and their marked objects followed by the collector's threads; up to four
+    passes, while each leaves fewer than half the pages of the one before and
+    more than 256. The second stop then looks at the pages written since the
+    last pass. The marked objects of a page are listed under the heap's lock
+    (`mg_dvm_heap_marked_on_page`), so that an object being made then reads as
+    zeros or as written (its cell zeroed under that lock), never as what its
+    cell held before; its page is written after its watch started again and
+    is looked at again. Where the host cannot finish the stores, nothing is
+    precleaned;
+  - the references found while marking whose referent is marked by then, or
+    which have none, are taken off the list before the second stop
+    (`references_ahead`): a mark stays until the sweep, so nothing is to be
+    decided about them there.
+  The flag `no-gc-preclean` leaves the last two to the second stop again.
+  Each collection's line says the classes and strings' time alongside, the
+  pages looked at again and in how many passes, and the references decided
+  ahead. `test_gc_stops_heap` measures both ways
+  (`mg_dvm_gc_set_stop_ways`): three threads move int arrays about rows of a
+  200 MB heap (`MEGLER_GC_STOPS_MB`; in a 32-bit process only when that is
+  set: what it leaves of qemu-arm's addresses spreads the later tests'
+  mappings at random addresses), put new ones in, make garbage, weak
+  references and interned strings beside 120,000 interned already, while
+  collections mark alongside them; every array still held and every weak
+  reference's referent must read as written, and every string interned must
+  be the table's. Its threads keep an app's pace (some 10 MB a second each,
+  a row moved every eighth turn): unpaced, they wrote every page of the rows
+  every few milliseconds, faster than any collector looks at pages, where
+  the phone's looks at them some fifty times faster than Facebook writes
+  them. On the PC (`tools/build-tests.sh win`, on libcore, 200 MB, five
+  collections each way): the first stop 1.8 ms before, 0.1 now; the second
+  5.6 and 3.2 -- the pages it looked at 705 and 95 (899 looked at before it
+  in two passes, 5.8 ms), the references 3.1 ms and 0.9 (22,700 decided
+  ahead each time). Under
+  qemu-arm, on libcore, with `MEGLER_GC_STOPS_MB=200`: the first stop 8.9 ms
+  before (7.9 of it the classes and strings), 0.8 now; the references at the
+  second 11.4 ms and 6.6 (21,000 decided ahead each time). Nothing is watched
+  there, every page is the second stop's either way (88 and 95 ms), and the
+  precleaning is the PC's and the phone's alone. What it all makes of the
+  phone's stops, the next Facebook log says.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
@@ -11722,6 +11802,45 @@ smaller than the largest))"). On a 64-bit host, and under the flag
 `tables-in-heap`, they are the heap's as before. The collector's tests
 (`test_gc_meta_chunks`) find a class's methods and its DEX file's caches there
 under qemu (32-bit ARM).
+
+**A DEX file's caches in pages.** What each index of a DEX file resolved to --
+its strings, types, prototypes, fields and methods -- was a table of a slot
+for every one the file names, made when the file was viewed: a megabyte for
+each of Facebook's thirty big DEX files, and of "the DEX files' tables" of its
+process (66 MB after three minutes of its feed on the HP Elite x3, 0.1.0.881)
+some 36 MB, the rest being the code copied out of the files. The code that
+runs names a small part of them. So each cache is in pages of 32 slots
+(`DVM_CACHE_PAGE`), a page made when the first of its slots is filled, and a
+table of the pages' addresses: a read is one load more (`mg_dvm_cached_type`
+and the others), a write makes the page where there is none
+(`mg_dvm_cache_put`, published with an interlocked exchange). Measured on
+Facebook's APK (583.0.0.39.55, 21 DEX files) by the indices its baseline
+profile's methods name, as a script reads them: the tables were 14.7 MB, the
+pages of 32 slots 4.9 MB (of 64, 5.8; of 1024, 10.1). The census says them
+("the DEX files' tables 66 (their caches ...)"), and the Java tests' runs too;
+`test_dex_caches_paged` fills a page under qemu.
+
+**And a class's members are lists as long as they are.** Its static and
+instance fields, its direct and virtual methods had one entry more each, never
+used, and a list of one where it had none: two method records (76 bytes each
+on 32-bit ARM) and two fields (24) a class, some 200 bytes. For the 19,574 of
+Facebook's classes its baseline profile names, 3.8 MB of 14.5; for the some
+50,000 classes of its process, an estimated 9 MB. A class's cache of where
+interface calls on its objects went (`icache`, 16 entries) is made at the
+first such call: 64 bytes of every class before, of which most never see one
+(some 3 MB). And a method's record keeps no pointer to its code item beside
+its instructions' (`mg_dvm_code_item` finds it 16 bytes before them): 72 bytes
+on 32-bit ARM, not 76.
+
+What is left of the runtime's tables is mostly the code copied out of the
+DEX files viewed without it (30 of Facebook's 66 MB of "the DEX files'
+tables" after three minutes of its feed): every method's code is copied as
+its class is linked, and by Facebook's baseline profile 44% of what the
+classes it names hold is code of methods that run (6.9 MB of 15.7). Copying a
+method's code at its first call instead would leave the rest out, but every
+reader of a method's instructions -- the interpreter's calls, the JIT and its
+inlining, the trivial bodies, the JIT's caches, hooks -- would have to make
+sure of it first.
 
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts

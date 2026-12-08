@@ -275,6 +275,7 @@ struct cache {
     size_t size;
     bool view;
     const file_header *h;
+    file_header hc;                    /* the header as it was checked, a copy of its own (view_code_wrong) */
     const file_dex *dex;
     const file_method *meth;
     struct mg_dvm_jit_cached_dex *dexes;
@@ -420,6 +421,7 @@ static cache *read_file(const char *path, u8 origin, const char **why)
     c->size = size;
     c->view = view;
     c->h = (const file_header *)(const void *)base;
+    c->hc = h;
     c->dex = (const file_dex *)(const void *)(base + h.dex_off);
     c->meth = (const file_method *)(const void *)(base + h.meth_off);
     c->dexes = (struct mg_dvm_jit_cached_dex *)mg_alloc(sizeof(*c->dexes) * (h.ndex ? h.ndex : 1));
@@ -571,6 +573,8 @@ static const char *record_wrong(const cache *c, const file_method *fm, const mg_
     data = c->base + c->h->data_off + fm->data_at;
     code = c->base + c->h->code_off + fm->code_at;
     if (method_sum(fm, data, dn, code) != fm->sum) return "it is damaged";
+    /* (Zeros of a record whose sum was made over them, as 0.1.0.850's phones had: run, they ended the app at every start.) */
+    if (!mg_dvm_jit_code_looks_compiled(code, fm->code_size)) return "its code is not as compiled code is";
     en = (const struct mg_dvm_jit_entry *)(const void *)data;
     for (i = 0; i < fm->nentries; i++)
         if (en[i].pc >= m->ninsns || !en[i].at || (u64)(en[i].at - 1) * UNIT >= fm->code_size || (i && en[i].pc <= en[i - 1].pc)) return "its entries are wrong";
@@ -703,7 +707,7 @@ static void carry_over(items *l, const cache *c)
         if (age > MAX_AGE || !fm->code_size || (u64)fm->code_at + fm->code_size > c->h->code_size || (u64)fm->data_at + dn > c->h->data_size) continue;
         data = c->base + c->h->data_off + fm->data_at;
         code = c->base + c->h->code_off + fm->code_at;
-        if (method_sum(fm, data, dn, code) != fm->sum) continue;
+        if (method_sum(fm, data, dn, code) != fm->sum || !mg_dvm_jit_code_looks_compiled(code, fm->code_size)) continue;
         if (!(it = push(l))) return;
         it->dex = c->dex[fm->dex];
         it->idx = fm->idx;
@@ -719,6 +723,47 @@ static void carry_over(items *l, const cache *c)
         it->age = age;
         it->here = false;
     }
+}
+
+/*
+ * Whether code this run took from a cache and runs where the file's view has it (jc->pages in the view) is still what was
+ * taken: its record found again in the view, its code where the record says, and the record's sum still over what is there.
+ * Why not, or NULL (also for code that is not in a view: compiled, or copied to the JIT's pages). Its code was checked so
+ * as it was taken, but only then: on 0.1.0.850's phones a view's pages read again after Windows had taken them out of
+ * memory were zeros or other bytes (host/mg_host_win32.c, mg_file_map_code), and the cache written after had them under
+ * sums made over them (build), which every start after ran. Read with the header as it was checked (hc), whatever the
+ * view holds now.
+ */
+static const char *view_code_wrong(const mg_dvm_method *m, const mg_dvm_jit_code *jc)
+{
+    const cache *v = NULL;
+    const file_method *fm;
+    const u8 *data, *code;
+    file_dex id;
+    size_t dn;
+    u32 j;
+    i64 i = -1;
+    int k;
+    for (k = 0; k < 2 && !v; k++) {
+        const cache *c = g_caches[k];
+        if (c && c->view && jc->pages >= c->base && jc->pages < c->base + c->size) v = c;
+    }
+    if (!v) return NULL;
+    if (jc->pages + jc->size > v->base + v->size) return "it runs past the file's view";
+    if (!dex_identity(m->cls->dex, &id)) return "its DEX file has no identity";
+    for (j = 0; j < v->hc.ndex && i < 0; j++)
+        if (!memcmp(&v->dex[j], &id, sizeof(id)) && v->dexes[j].end > v->dexes[j].first) i = find(&v->dexes[j], m->idx);
+    if (i < 0 || (u32)i >= v->hc.nmeth) return "its record is not in the view any more";
+    fm = &v->meth[i];
+    dn = data_bytes(fm->nentries, fm->nrefs);
+    if (fm->code_size != jc->size || fm->code_at % CODE_ALIGN || (u64)fm->code_at + fm->code_size > v->hc.code_size || fm->data_at & 3 ||
+        (u64)fm->data_at + dn > v->hc.data_size)
+        return "its record in the view is another";
+    data = v->base + v->hc.data_off + fm->data_at;
+    code = v->base + v->hc.code_off + fm->code_at;
+    if (code != jc->pages) return "its record in the view is another";
+    if (method_sum(fm, data, dn, code) != fm->sum) return "the view's bytes are not the file's any more";
+    return NULL;
 }
 
 /* A file's bytes made from the methods (sorted by key, one of each), into *out; its size. */
@@ -861,7 +906,8 @@ bool mg_dvm_jit_cache_save(const char *why)
     mg_dvm_jit_code **cs = NULL;
     mg_dvm_jit_stats js;
     items l[2];
-    u32 n, i, k, wrote = 0;
+    u32 n, i, k, wrote = 0, changed = 0;
+    const char *changed_why = NULL;
     u64 t0 = mg_time_monotonic_ns();
     char said[2][200];
     bool any = false;
@@ -878,6 +924,32 @@ bool mg_dvm_jit_cache_save(const char *why)
         item *it;
         k = d && d->app ? 1 : 0;
         if (!c || !m->insns || !g_paths[k] || !c->size || c->nentries > 0xFFFF) continue;
+        /*
+         * Code taken from a cache that runs where the file's view has it: written only while the view still holds what was
+         * taken (view_code_wrong). Else the view lost its file's pages, and the code it runs with them: said below, once.
+         */
+        if (c->origin != MG_DVM_JIT_COMPILED) {
+            const char *why_not = view_code_wrong(m, c);
+            if (why_not) {
+                if (!changed++) changed_why = why_not;
+                if (changed <= 3)
+                    mg_warn("jit: %s.%s%s's code (%u bytes at %p, taken from %s cache) is not what was taken: %s", m->cls->name, m->name, m->sig,
+                            (unsigned)c->size, (void *)c->pages, origin_name(c->origin == MG_DVM_JIT_FROM_APP), why_not);
+                continue;
+            }
+        }
+        /*
+         * Code that is not as compiled code is is not written: a file kept it once with a sum made over it, and every
+         * start after ran it (0.1.0.850). Said, with where it was, to find what left it so.
+         */
+        if (!mg_dvm_jit_code_looks_compiled(c->pages, c->size)) {
+            static volatile i32 said_wrong;
+            if (mg_atomic_add(&said_wrong, 1) < 5)
+                mg_warn("jit: %s.%s%s's code (%u bytes at %p, %s) is not as compiled code is: it is not written to the cache", m->cls->name, m->name,
+                        m->sig, (unsigned)c->size, (void *)c->pages,
+                        c->origin == MG_DVM_JIT_FROM_APP ? "taken from the app's cache" : c->origin == MG_DVM_JIT_FROM_FRAMEWORK ? "taken from the framework's cache" : "compiled in this run");
+            continue;
+        }
         if (!(it = push(&l[k]))) break;
         if (!dex_identity(d, &it->dex)) {
             l[k].n--;
@@ -943,6 +1015,20 @@ bool mg_dvm_jit_cache_save(const char *why)
     }
     free(ms);
     free(cs);
+    if (changed) {
+        /*
+         * A view that does not hold what was taken from it any more runs that code too: every method's code is forgotten, and
+         * taken again where its record is still whole (record_wrong checks it as it is taken), else compiled. (A thread in the
+         * middle of such code goes on in it.)
+         */
+        u32 forgotten = mg_dvm_jit_forget_all();
+        mg_lock_acquire(&g_cache_lock);
+        g_stats.changed += changed;
+        mg_lock_release(&g_cache_lock);
+        mg_warn("jit: %u methods' code taken from the JIT's caches is not what was taken from them (%s): the file's view lost its pages; "
+                "not written, and the code of all %u methods forgotten, to be taken again where it is whole or compiled",
+                (unsigned)changed, changed_why, (unsigned)forgotten);
+    }
     if (any) {
         mg_lock_acquire(&g_cache_lock);
         g_stats.written += wrote;

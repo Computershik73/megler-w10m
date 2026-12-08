@@ -193,12 +193,15 @@ static struct {
     void (*probe)(const void *pixels, int width, int height, int stride);
 } g_present;
 /* The bitmaps' counts, each bitmap's list of canvases and their two flags, and the typefaces made. */
-static mg_lock g_lock = MG_LOCK_INIT;
+static mg_lock g_lock = MG_LOCK_NAMED("the drawing's lock");
 /* A bitmap's canvas shown without g_lock (present_bitmap) is shown whole before anything flushes or frees that canvas. */
 static mg_cond g_presented = MG_COND_INIT;
 static void bm_wait_presented(gbitmap *b)
 {
-    while (b->presenting) mg_cond_wait(&g_presented, &g_lock);
+    while (b->presenting) {
+        mg_thread_wait_say("a bitmap's showing by the render thread (the shell's present)");
+        mg_cond_wait(&g_presented, &g_lock);
+    }
 }
 static u64 g_bytes;
 static u32 g_count, g_next_id;
@@ -4831,7 +4834,7 @@ static struct {
     gface *face;
 } g_font_files[FONT_FILES];
 static u32 g_nfont_files;
-static mg_lock g_font_making = MG_LOCK_INIT;
+static mg_lock g_font_making = MG_LOCK_NAMED("the fonts' making");
 
 /* A font file's bytes summed (FNV-1a, a word at a time, then the bytes left): some 10 ms for Facebook's 20 MB on a phone. */
 static u64 font_sum(const u8 *p, size_t n)
@@ -5183,7 +5186,7 @@ N(G_bmDiffer)
  * present itself: Spotify's spent 26% of its time drawing the lists and 62% presenting, 27 ms a frame, of which its own
  * Java was 10. The flag no-render-thread draws and shows each frame on the main thread, as before.
  */
-static mg_lock g_rt_lock = MG_LOCK_INIT;
+static mg_lock g_rt_lock = MG_LOCK_NAMED("the render thread's lock");
 static mg_cond g_rt_wake = MG_COND_INIT, g_rt_idle = MG_COND_INIT;
 static struct {
     i32 started;                       /* 0 not yet, 1 it runs, 2 none: frames are drawn and shown on the main thread */
@@ -5393,7 +5396,11 @@ static void rt_wait_for(bool drawn)
     if (R.started != 1) return;
     t0 = mg_time_monotonic_ns();
     mg_lock_acquire(&g_rt_lock);
-    while (R.drawing || (!drawn && R.showing)) mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    while (R.drawing || (!drawn && R.showing)) {
+        /* (Said to the main thread's samples: what this wait is, the graphics processor's pace behind it.) */
+        mg_thread_wait_say(R.drawing ? "the render thread's drawing of the frame before" : "the render thread's showing of the frame before");
+        mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    }
     R.wait_ns += mg_time_monotonic_ns() - t0;
     mg_lock_release(&g_rt_lock);
 }
@@ -5430,7 +5437,10 @@ N(G_frame)
     }
     t0 = mg_time_monotonic_ns();
     mg_lock_acquire(&g_rt_lock);
-    while (R.drawing) mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    while (R.drawing) {
+        mg_thread_wait_say("the render thread's drawing of the frame before");
+        mg_cond_wait(&g_rt_idle, &g_rt_lock);
+    }
     R.wait_ns += mg_time_monotonic_ns() - t0;
     R.cv = v;
     R.bm = b;

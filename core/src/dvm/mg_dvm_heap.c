@@ -78,16 +78,18 @@ typedef struct large {
     volatile i32 mark;
 } large;
 
-static mg_lock g_heap_lock = MG_LOCK_INIT;
+static mg_lock g_heap_lock = MG_LOCK_NAMED("the Java heap's lock");
 /*
  * The list of large objects, for the collector's threads that mark while the app makes them (mg_dvm_heap_alloc_black):
  * held over a lookup and its mark, and over an insertion, which moves the list's entries and may move the list.
  */
-static mg_lock g_large_lock = MG_LOCK_INIT;
+static mg_lock g_large_lock = MG_LOCK_NAMED("the large objects' lock");
 /* New objects are made marked: the collector is marking alongside the app, and what is made meanwhile lives. */
 static volatile i32 g_black;
 /* Whether every arena's pages are watched for writes (mg_mem_alloc_watched), and whether that was tried. */
 static bool g_watch, g_watch_tried;
+/* Every page is taken for written until the next watch_restart: a watch was started again for pages not looked at (mg_dvm_heap_all_written). */
+static volatile bool g_all_written;
 static u8 **g_arenas;                  /* sorted by address */
 static u32 g_narenas, g_arenas_cap;
 static block *g_spare;                 /* blocks of arenas not yet given a class */
@@ -652,10 +654,13 @@ bool mg_dvm_heap_watched(void) { return g_watch; }
  * 85 to 105 ms each, every 3 to 5 s (package 664). The arenas are listed under the heap's lock and watched again outside
  * it, so that what allocates does not wait meanwhile; one made after it is watched from its start.
  */
+void mg_dvm_heap_all_written(bool on) { g_all_written = on; }
+
 void mg_dvm_heap_watch_restart(void)
 {
     u32 pages[ARENA_SIZE / MG_PAGE], i, n;
     u8 **arenas;
+    g_all_written = false;
     if (!g_watch) return;
     mg_lock_acquire(&g_heap_lock);
     n = g_narenas;
@@ -712,7 +717,7 @@ u32 mg_dvm_heap_written_in(u32 i, void (*fn)(void *o, void *user), void *user)
     int n, k;
     if (i >= g_narenas) return 0;
     a = g_arenas[i];
-    n = g_watch && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
+    n = g_watch && !g_all_written && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
     if (n < 0) {
         for (k = 0; k < (int)(ARENA_SIZE / MG_PAGE); k++) {
             block *b = (block *)(void *)(a + ((size_t)k * MG_PAGE / BLOCK_SIZE) * BLOCK_SIZE);
@@ -731,6 +736,68 @@ u32 mg_dvm_heap_written_in(u32 i, void (*fn)(void *o, void *user), void *user)
     return got;
 }
 
+/*
+ * The pages written since the watch was last started again, the watch started again for them, every watched arena's: the
+ * arenas listed under the heap's lock and asked outside it, as mg_dvm_heap_watch_restart does. An arena made meanwhile is
+ * not in the list: its pages are the second stop's. None is given back while a collection marks (mg_dvm_heap_trim runs
+ * after its sweep, the compaction at a stop of its own after that).
+ */
+u32 mg_dvm_heap_written_reset(void ***pages, u32 *cap)
+{
+    u32 got[ARENA_SIZE / MG_PAGE], i, n, total = 0;
+    u8 **arenas;
+    int k, w;
+    if (!g_watch) return 0;
+    mg_lock_acquire(&g_heap_lock);
+    n = g_narenas;
+    arenas = n ? (u8 **)malloc(sizeof(*arenas) * n) : NULL;
+    if (arenas) memcpy(arenas, g_arenas, sizeof(*arenas) * n);
+    mg_lock_release(&g_heap_lock);
+    if (!arenas) return 0;
+    /* Room for every page first: a page whose watch was started again is looked at now or never. None: none is asked. */
+    if (*cap < n * (ARENA_SIZE / MG_PAGE)) {
+        const u32 want = (n + n / 4 + 4) * (ARENA_SIZE / MG_PAGE);
+        void **grown = (void **)malloc(sizeof(void *) * want);
+        if (!grown) {
+            free(arenas);
+            return 0;
+        }
+        free(*pages);
+        *pages = grown;
+        *cap = want;
+    }
+    for (i = 0; i < n; i++) {
+        if (((block *)(void *)arenas[i])->unwatched) continue;
+        w = mg_mem_written_pages(arenas[i], ARENA_SIZE, got, (int)MG_COUNT(got), true);
+        if (w < 0) {
+            /* (The host could not say, its watch perhaps started again for part of it: every page of it.) */
+            for (k = 0; k < (int)(ARENA_SIZE / MG_PAGE); k++) (*pages)[total++] = arenas[i] + (size_t)k * MG_PAGE;
+            continue;
+        }
+        for (k = 0; k < w; k++) (*pages)[total++] = arenas[i] + (size_t)got[k] * MG_PAGE;
+    }
+    free(arenas);
+    return total;
+}
+
+static void put_cell(void *o, void *user)
+{
+    void ***at = (void ***)user;
+    *(*at)++ = o;
+}
+
+u32 mg_dvm_heap_marked_on_page(void *page, void **out, u32 max)
+{
+    void **at = out;
+    block *b;
+    mg_lock_acquire(&g_heap_lock);
+    b = block_of((mg_addr)page);
+    /* (At most a page's worth of the smallest cells, and one that began on the page before.) */
+    if (b && max >= MG_PAGE / k_classes[0] + 2) marked_on(b, (u8 *)page, put_cell, &at);
+    mg_lock_release(&g_heap_lock);
+    return (u32)(at - out);
+}
+
 /* `fn` for every marked large object: the C heap's memory, which nothing watches. The world stopped. */
 void mg_dvm_heap_each_marked_large(void (*fn)(void *o))
 {
@@ -746,7 +813,7 @@ u32 mg_dvm_heap_each_written(void (*fn)(void *o))
     for (i = 0; i < g_narenas; i++) {
         u8 *a = g_arenas[i];
         /* (The watch is not started again here: the next collection does, before its first stop.) */
-        n = g_watch && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
+        n = g_watch && !g_all_written && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
         if (n < 0) {
             /* Not watched (or the host would not say): every page of it. */
             for (k = 0; k < (int)ARENA_BLOCKS; k++) {

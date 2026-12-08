@@ -289,7 +289,7 @@ static struct {
     const mg_dvm_class *c;
     u32 n;
 } g_made[MADE_SLOTS];
-static mg_lock g_made_lock = MG_LOCK_INIT;
+static mg_lock g_made_lock = MG_LOCK_NAMED("the objects' census lock");
 static u32 g_made_samples;
 
 /* A method of the platform's own library, which makes objects for whoever calls it: StringBuilder's char[], HashMap's nodes. */
@@ -466,6 +466,7 @@ void mg_dvm_get_stats(mg_dvm_stats *out)
     out->meta_dex = (u64)(u32)g_dvm.meta_kind_units[DVM_META_DEX] * 16;
     out->meta_names = (u64)(u32)g_dvm.meta_kind_units[DVM_META_NAME] * 16;
     out->meta_pools = (u64)(u32)g_dvm.meta_kind_units[DVM_META_POOL] * 16;
+    out->meta_dex_caches = mg_dvm_dex_cache_bytes();
     out->meta_chunks = mg_dvm_meta_chunks(&out->meta_chunks_fitted);
 }
 
@@ -652,6 +653,13 @@ typedef struct interned {
 
 static interned *g_interned;
 static u32 g_intern_cap, g_intern_n;   /* slots, a power of two; strings in them */
+/*
+ * The table as a collection alongside the app found it at its first stop, which its markers read while the app runs
+ * (mg_dvm_gc.c, "marking alongside the app"): nothing is ever taken out of the table, so every string it had then is in it;
+ * grown meanwhile, it is kept as it was, not freed, until they have read it (mg_dvm_interned_release).
+ */
+static interned *g_intern_held;
+static u32 g_intern_held_cap;
 
 static u32 hash_utf16(const u16 *s, i32 n)
 {
@@ -672,7 +680,7 @@ static bool intern_grow(void)
         for (k = g_interned[i].hash & (cap - 1); t[k].s; k = (k + 1) & (cap - 1)) {}
         t[k] = g_interned[i];
     }
-    free(g_interned);
+    if (g_interned != g_intern_held) free(g_interned);
     g_interned = t;
     g_intern_cap = cap;
     return true;
@@ -733,6 +741,35 @@ void mg_dvm_interned_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), 
 
 u32 mg_dvm_interned_slots(void) { return g_intern_cap; }
 
+/* (With the runtime's lock held: the collection's first stop.) */
+u32 mg_dvm_interned_hold(void)
+{
+    g_intern_held = g_interned;
+    g_intern_held_cap = g_interned ? g_intern_cap : 0;
+    return g_intern_held_cap;
+}
+
+/* (Read while the app runs: a slot filled meanwhile is read as it was or as it is, a word either way.) */
+void mg_dvm_interned_held_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user)
+{
+    const interned *t = g_intern_held;
+    u32 i;
+    if (to > g_intern_held_cap) to = g_intern_held_cap;
+    for (i = from; i < to; i++) {
+        mg_jobj *s = ((const volatile interned *)t)[i].s;
+        if (s) fn(s, user);
+    }
+}
+
+void mg_dvm_interned_release(void)
+{
+    mg_dvm_lock();
+    if (g_intern_held && g_intern_held != g_interned) free(g_intern_held);
+    g_intern_held = NULL;
+    g_intern_held_cap = 0;
+    mg_dvm_unlock();
+}
+
 mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
 {
     mg_jobj *s;
@@ -743,7 +780,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
         mg_dvm_throw("java/lang/VerifyError", "string index %u of %u in %s", (unsigned)idx, (unsigned)d->nstr, d->name);
         return NULL;
     }
-    s = d->scache[idx];
+    s = mg_dvm_cached_string(d, idx);
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
     /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
@@ -766,7 +803,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = mg_dvm_intern_string(s);
     /* (Fixed when interned; one the table had no room for is kept here and in the JIT's code all the same.) */
     mg_dvm_obj_fix(s);
-    d->scache[idx] = s;
+    mg_dvm_cache_put(d->scache, idx, s);
     return s;
 }
 
@@ -1210,6 +1247,25 @@ bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
     for (t = g_threads; t && t->id != id; t = t->next) {}
     if (t) {
         thread_name_copy(t, out, cap);
+        found = true;
+    }
+    mg_dvm_unlock();
+    return found;
+}
+
+bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *id)
+{
+    mg_dvm_thread *t;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (id) *id = 0;
+    if (!h) return false;
+    mg_dvm_lock();
+    for (t = g_threads; t && t->host != h; t = t->next) {}
+    if (t) {
+        thread_name_copy(t, out, cap);
+        if (id) *id = t->id;
         found = true;
     }
     mg_dvm_unlock();

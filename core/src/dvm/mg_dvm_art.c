@@ -670,6 +670,8 @@ typedef struct started_thread {
     int owner_scope;
     i64 stack;                         /* the stack size the Thread asked for; 0 for the default */
     u64 asked;                         /* when start() asked for it (mg_time_monotonic_ns) */
+    /* What ran from then on (started_ran): the layer's threads' cycles by priority, the machine's idle time, the process's. */
+    u64 ran[MG_PRIO_RAN], idle, all, proc;
 } started_thread;
 
 /*
@@ -688,6 +690,11 @@ typedef struct start_steps {
     u32 stops;
     const char *tid_waited_for;
     char name[48];
+    /* Its priority once its own (mg_thread_priority) and its nice value, the watch's lifts of it, and what ran meanwhile. */
+    int level, nice;
+    u32 lifts;
+    bool ran_known;
+    u64 ran[MG_PRIO_RAN], idle, all, proc;
 } start_steps;
 /* A HandlerThread's run() to its looper's notify, which getLooper() waits for: how long, and what held it up meanwhile. */
 typedef struct looper_steps {
@@ -751,13 +758,49 @@ static void looper_notified(mg_dvm_thread *t)
     mg_lock_release(&g_starts.lock);
 }
 
+/* What start() and the thread's start saw of what ran meanwhile (started_thread, start_steps): taken at each end. */
+static bool started_ran(u64 ran[MG_PRIO_RAN], u64 *idle, u64 *all, u64 *proc)
+{
+    const bool known = mg_thread_ran_by_priority(ran);
+    mg_machine_cpu_ns(idle, all);
+    *proc = mg_process_cpu_ns();
+    return known;
+}
+
+/*
+ * The slowest start's priority and what ran while it waited, for the census: its level (mg_thread_priority) and nice value,
+ * the watch's lifts of it (mg_thread_watch_starved), the machine's cores idle and the process's share of them, and the
+ * cycles of the layer's threads by the level they ran at -- who had the cores a thread below normal waited for.
+ */
+static void starts_priority_text(const start_steps *w, char *out, size_t size)
+{
+    static const char *const names[MG_PRIO_RAN] = { "lowest", "below normal", "normal", "above normal", "highest", "time-critical", "lifted" };
+    const int lv = w->level < -2 ? -2 : w->level > 3 ? 3 : w->level;
+    u64 cycles = 0;
+    size_t at;
+    int i;
+    out[0] = 0;
+    /* (The host's priorities are Windows'; elsewhere a thread's nice value is kept and nothing more.) */
+    if (!MG_HOST_WINDOWS) return;
+    at = (size_t)snprintf(out, size, "; it runs at %s priority (nice %d), lifted %u times", names[lv + 2], w->nice, (unsigned)w->lifts);
+    if (!w->ran_known || at >= size) return;
+    for (i = 0; i < MG_PRIO_RAN; i++) cycles += w->ran[i];
+    if (w->all)
+        at += (size_t)snprintf(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
+                               100.0 * (double)w->proc / (double)w->all);
+    if (!cycles || at >= size) return;
+    at += (size_t)snprintf(out + at, size - at, "; the layer's threads' cycles");
+    for (i = MG_PRIO_RAN - 1; i >= 0 && at < size; i--)
+        if (w->ran[i] * 200 >= cycles) at += (size_t)snprintf(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
+}
+
 void mg_dvm_thread_starts_say(void)
 {
     start_steps w;
     looper_steps l;
     u32 n, over10, over100, loopers;
     u64 sum, looper_sum;
-    char tid[120], looper[300];
+    char tid[120], looper[300], prio[400];
     mg_lock_acquire(&g_starts.lock);
     n = g_starts.n;
     over10 = g_starts.over10;
@@ -775,6 +818,7 @@ void mg_dvm_thread_starts_say(void)
     if (!n && !loopers) return;
     tid[0] = looper[0] = 0;
     if (w.tid_waited) snprintf(tid, sizeof(tid), " (its id %.1f, the threads' lock held by %s)", (double)w.tid_waited / 1e6, w.tid_waited_for ? w.tid_waited_for : "?");
+    starts_priority_text(&w, prio, sizeof(prio));
     if (loopers)
         snprintf(looper, sizeof(looper), "; %u HandlerThreads from run() to their looper's notify (what getLooper() waits for) %.1f ms on average, the slowest, "
                  "%s, %.1f ms, of it %.1f in the layer's waits (%.1f for a collection to end) and %.1f stopped %u times by other threads",
@@ -786,10 +830,10 @@ void mg_dvm_thread_starts_say(void)
     }
     mg_info("threads: %u started by Java in 10 s, from start() to run() %.1f ms on average (%u over 10 ms, %u over 100); the slowest, "
             "%s, %.1f ms: %.1f to its first instruction, %.1f its runtime's record, %.1f its guest's%s, %.1f to run(); from its first "
-            "instruction on it waited %.1f ms in the layer's waits (%.1f for a collection to end) and was stopped %u times by other threads, %.1f ms%s",
+            "instruction on it waited %.1f ms in the layer's waits (%.1f for a collection to end) and was stopped %u times by other threads, %.1f ms%s%s",
             (unsigned)n, (double)sum / (double)n / 1e6, (unsigned)over10, (unsigned)over100, w.name[0] ? w.name : "?", (double)w.total / 1e6,
             (double)w.host / 1e6, (double)w.self / 1e6, (double)w.guest / 1e6, tid, (double)w.run / 1e6, (double)w.waited / 1e6, (double)w.gc / 1e6,
-            (unsigned)w.stops, (double)w.stopped / 1e6, looper);
+            (unsigned)w.stops, (double)w.stopped / 1e6, prio, looper);
 }
 
 /*
@@ -839,8 +883,12 @@ static MG_HOSTCB void thread_main(void *arg)
     start_steps steps;
     mg_jvalue v;
     t->owner_scope = s->owner_scope;
-    free(s);
     memset(&steps, 0, sizeof(steps));
+    memcpy(steps.ran, s->ran, sizeof(steps.ran));
+    steps.idle = s->idle;
+    steps.all = s->all;
+    steps.proc = s->proc;
+    free(s);
     /* One of the app's threads from the start: native methods run on it, and the guest's C library must know it. */
     {
         mg_gthread *g = mg_gthread_self();
@@ -857,6 +905,7 @@ static MG_HOSTCB void thread_main(void *arg)
         if (mg_app_threads_give_way()) mg_thread_runs_app_code();
         steps.tid_waited = g->tid_waited_ns;
         steps.tid_waited_for = g->tid_waited_for;
+        steps.nice = g->nice;
     }
     guest_done = mg_time_monotonic_ns();
     t->peer = peer;
@@ -871,6 +920,17 @@ static MG_HOSTCB void thread_main(void *arg)
         steps.run = now - guest_done;
         mg_thread_held_up(NULL, &steps.waited, &steps.stops, &steps.stopped);
         steps.gc = mg_dvm_gc_waited_self();
+        steps.level = mg_thread_priority(NULL, &steps.lifts);
+        {
+            /* (What ran from start() to here: the differences of the counts start() took.) */
+            u64 ran[MG_PRIO_RAN], idle, all, proc;
+            int k;
+            steps.ran_known = started_ran(ran, &idle, &all, &proc);
+            for (k = 0; k < MG_PRIO_RAN; k++) steps.ran[k] = ran[k] - steps.ran[k];
+            steps.idle = idle - steps.idle;
+            steps.all = all - steps.all;
+            steps.proc = proc - steps.proc;
+        }
         start_seen(t, &steps);
         /* (A HandlerThread: its run() to its looper's notify is counted too, looper_notified.) */
         if (is_handler_thread(peer)) {
@@ -902,6 +962,7 @@ N(Thread_nativeCreate)
     s->peer = peer;
     s->stack = stack;
     s->owner_scope = starting_scope();
+    started_ran(s->ran, &s->idle, &s->all, &s->proc);
     s->asked = mg_time_monotonic_ns();
     /* Alive from the moment start() returns, as Java promises; the thread puts its own state here when it runs. */
     thread_set_peer_word(peer, 1);
@@ -925,6 +986,8 @@ N(Thread_nativeCreate)
         size_t least = MG_GUEST_LP64 ? (size_t)1 << 20 : (size_t)160 << 10;
         th = mg_thread_start(thread_main, s, (stack > (i64)least ? (size_t)stack : least) + MG_STACK_FAULT_ROOM, "java");
     }
+    /* (An app's thread for the watch of starved threads from its start, not only once it runs: mg_thread_set_app.) */
+    if (th && mg_app_threads_give_way()) mg_thread_set_app(th);
     if (!th) {
         free(s);
         thread_set_peer_word(peer, 0);

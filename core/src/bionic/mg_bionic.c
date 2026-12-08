@@ -126,7 +126,7 @@ int mg_errno_of(int host_err)
 
 /* ----------------------------------------------------------- guest threads */
 
-static mg_lock g_thread_lock = MG_LOCK_INIT;
+static mg_lock g_thread_lock = MG_LOCK_NAMED("the guest threads' lock");
 static u8 g_tid_used[4096];             /* a bit per thread id; ids are reused, as the kernel's are */
 static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
 static i32 g_tid_next = 1;
@@ -178,6 +178,22 @@ void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
     for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
         if (g_tid_thread[i]) fn(g_tid_thread[i], user);
     thread_unlock();
+}
+
+/*
+ * (Sent under the threads' lock, so that the thread cannot end and its record go meanwhile; mg_signal_send takes no lock of
+ * the threads'. The caller's own thread is never sent to here: its handler would run under the lock.)
+ */
+int mg_gthread_signal_tid(i32 tid, int sig)
+{
+    mg_gthread *t, *self = mg_gthread_self();   /* (first: a thread's first call makes its record, under the lock) */
+    int r;
+    if (tid <= 0 || tid >= (i32)MG_COUNT(g_tid_thread)) return 3;      /* ESRCH */
+    thread_lock("mg_gthread_signal_tid");
+    t = g_tid_thread[tid];
+    r = !t ? 3 : t == self ? GE_INVAL : mg_signal_send(t, sig);
+    thread_unlock();
+    return r;
 }
 
 void mg_gthread_release_tid(i32 tid)
@@ -292,14 +308,34 @@ static int priority_of_nice(int nice)
     return -2;
 }
 
+/*
+ * The app's UI thread (mg_gthread_set_ui): at nice 0 to 9 it runs at normal, not below. Facebook lifts its main thread to
+ * nice -10 and puts it back to 0 again and again; each time, below normal, it lost its core at once to every thread above
+ * that -- Windows takes the core from a thread that lowers itself whenever a ready one is above it, and runs it again only
+ * when none is -- and waited for a core in Process.setThreadPriority itself: 2 to 17% of its samples in native methods were
+ * there (the HP Elite x3, 0.1.0.881). Linux lowers the weight of a thread whose nice value goes up, and it keeps running
+ * until its share is used; Android runs the app in front's UI thread at nice -10 besides (TOP_APP_PRIORITY_BOOST). The app's
+ * other threads at nice 0 stay below normal, under it, as nice 0 threads of other apps are under an app in front's on
+ * Android.
+ */
+static mg_thread *volatile g_ui_host;
+
+void mg_gthread_set_ui(mg_gthread *t) { g_ui_host = t ? t->sig_thread : NULL; }
+
+int mg_gthread_level_of_nice(const mg_thread *host, int nice)
+{
+    const int level = priority_of_nice(nice);
+    return host && host == g_ui_host && nice < 10 && level < 0 ? 0 : level;
+}
+
 void mg_gthread_set_nice(mg_gthread *t, int nice)
 {
     mg_thread *host = t->sig_thread;
     if (nice < -20) nice = -20;
     if (nice > 19) nice = 19;
     t->nice = nice;
-    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, priority_of_nice(nice));
-    else if (host) mg_thread_set_priority(host, priority_of_nice(nice));
+    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(host, nice));
+    else if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, nice));
 }
 
 /*
@@ -344,6 +380,25 @@ void mg_gthread_feeds_audio(void)
         mg_info("audio: guest thread %d feeds a track: it runs at an audio thread's priority from now on", (int)t->tid);
         mg_gthread_set_nice(t, -16);
     }
+}
+
+bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid)
+{
+    int i;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (tid) *tid = 0;
+    if (!h) return false;
+    thread_lock("mg_gthread_name_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            mg_strlcpy(out, g_tid_thread[i]->name, cap);
+            if (tid) *tid = i;
+            found = true;
+        }
+    thread_unlock();
+    return found;
 }
 
 mg_thread *mg_gthread_host_of_tid(i32 tid)
@@ -1132,7 +1187,7 @@ static struct {
 static int place_asked(int i)
 {
     const mg_gthread *g = g_tid_thread[i];
-    return priority_of_nice(g ? (int)g->nice : 0);
+    return g ? mg_gthread_level_of_nice(g->sig_thread, (int)g->nice) : priority_of_nice(0);
 }
 
 /* A thread place_observer looks at after the threads' lock is let go: held there (mg_thread_hold), with what it asked. */
@@ -1667,7 +1722,7 @@ typedef struct prop {
     struct prop *next;
 } prop;
 static prop *g_props;
-static mg_lock g_prop_lock = MG_LOCK_INIT;
+static mg_lock g_prop_lock = MG_LOCK_NAMED("the system properties' lock");
 
 void mg_sysprop_set(const char *name, const char *value)
 {

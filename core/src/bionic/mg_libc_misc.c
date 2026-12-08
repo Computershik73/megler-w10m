@@ -196,7 +196,7 @@ static int g_cxa_guard_acquire(volatile i32 *guard)
         i32 v = *guard;
         if (v & 1) return 0;
         if (v & 0x100) {
-            mg_gwait(guard, v, 10000000ull);
+            mg_gwait_as(guard, v, 10000000ull, "a C++ static's guard (another thread makes it)");
             continue;
         }
         if (mg_atomic_cas(guard, v, v | 0x100) == v) return 1;
@@ -245,12 +245,23 @@ static int g_getgroups(int size, u32 *list)
     list[0] = (u32)g_getuid();
     return 1;
 }
+/* getresuid and getresgid: the real, effective and saved ids, each the app's own as getuid says (Unity's libmono.so imports
+   getresuid, CLARC, issue #53: it was "not provided"). */
+static int g_getresuid(u32 *r, u32 *e, u32 *s)
+{
+    if (!r || !e || !s) {
+        mg_set_errno(GE_FAULT);
+        return -1;
+    }
+    *r = *e = *s = (u32)g_getuid();
+    return 0;
+}
 
 /* ------------------------------------------------------------ environment */
 
 static char **g_environ;
 static int g_nenv, g_env_cap;
-static mg_lock g_env_lock = MG_LOCK_INIT;
+static mg_lock g_env_lock = MG_LOCK_NAMED("the environment's lock");
 
 static int env_find(const char *name, size_t n)
 {
@@ -853,6 +864,9 @@ static void syscall_unanswered(long nr, long a, long b, long c, long d, const vo
                  (unsigned long)d, lib ? lib : "the layer", lib ? (unsigned)((const u8 *)from - (const u8 *)base) : 0u);
 }
 
+/* (tkill and tgkill, below.) */
+static int g_tgkill(int tgid, int tid, int sig);
+static int g_tkill(int tid, int sig);
 /* (process_vm_readv and process_vm_writev, below.) */
 typedef struct g_vm_iovec g_vm_iovec;
 static gssize g_process_vm_readv(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags);
@@ -924,6 +938,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*ftruncate64_fn)(int, i64);
     typedef gssize (*getdents_fn)(int, void *, size_t);
     typedef long (*readlinkat_fn)(int, const char *, char *, size_t);
+    typedef int (*fchownat_fn)(int, const char *, int, int, int);
     typedef int (*mknodat_fn)(int, const char *, unsigned, gulong);
     typedef int (*utimensat_fn)(int, const char *, const void *, int);
     typedef char *(*getcwd_fn)(char *, size_t);
@@ -970,10 +985,11 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 384: mg_random((void *)(mg_addr)a, (size_t)b); return b;          /* getrandom */
     case 376: return (long)g_process_vm_readv((int)a, (const g_vm_iovec *)(mg_addr)b, (gulong)c, (const g_vm_iovec *)(mg_addr)d, (gulong)e, (gulong)f);   /* process_vm_readv */
     case 377: return (long)g_process_vm_writev((int)a, (const g_vm_iovec *)(mg_addr)b, (gulong)c, (const g_vm_iovec *)(mg_addr)d, (gulong)e, (gulong)f);  /* process_vm_writev */
-    case 158: mg_thread_yield(); return 0;                                 /* sched_yield */
-    case 238: case 268: return 0;                                          /* tkill, tgkill */
+    case 158: mg_g_sched_yield(); return 0;                                /* sched_yield */
+    case 238: return g_tkill((int)a, (int)b);                              /* tkill */
+    case 268: return g_tgkill((int)a, (int)b, (int)c);                     /* tgkill */
     case 0xF0002: return g_cacheflush(a, b, c);                            /* __ARM_NR_cacheflush */
-    case 345: return 0;                                                    /* getcpu */
+    case 345: return mg_g_getcpu((u32 *)(mg_addr)a, (u32 *)(mg_addr)b);    /* getcpu */
     case 350: return ((timerfd_create_fn)mg_bionic_find("timerfd_create"))((int)a, (int)b);
     case 353: return ((timerfd_settime_fn)mg_bionic_find("timerfd_settime"))((int)a, (int)b, (const void *)(mg_addr)c, (void *)(mg_addr)d);
     case 354: return ((timerfd_gettime_fn)mg_bionic_find("timerfd_gettime"))((int)a, (void *)(mg_addr)b);
@@ -1132,7 +1148,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 332: return ((readlinkat_fn)mg_bionic_find("readlinkat"))((int)a, (const char *)(mg_addr)b, (char *)(mg_addr)c, (size_t)d);  /* readlinkat */
     case 94: return ((fd2_fn)mg_bionic_find("fchmod"))((int)a, (int)b);                                                  /* fchmod */
     case 95: case 207: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, 1 /* F_GETFD */, 0) < 0 ? -1 : 0;              /* fchown, fchown32 */
-    case 325: return ((at_int_fn)mg_bionic_find("faccessat"))((int)a, (const char *)(mg_addr)b, 0 /* F_OK */, 0);         /* fchownat */
+    case 325: return ((fchownat_fn)mg_bionic_find("fchownat"))((int)a, (const char *)(mg_addr)b, (int)c, (int)d, (int)e);  /* fchownat */
     case 333: return ((at_int_fn)mg_bionic_find("fchmodat"))((int)a, (const char *)(mg_addr)b, (int)c, 0);               /* fchmodat: its write bits kept */
     case 348: return ((utimensat_fn)mg_bionic_find("utimensat"))((int)a, (const char *)(mg_addr)b, (const void *)(mg_addr)c, (int)d);  /* utimensat */
     case 266: return ((path_buf_fn)mg_bionic_find("statfs64"))((const char *)(mg_addr)a, (void *)(mg_addr)c);          /* statfs64: path, size, buffer */
@@ -1252,6 +1268,14 @@ static int g_getrlimit(int resource, g_rlimit *r)
     return 0;
 }
 static int g_setrlimit(int resource, const g_rlimit *r) { (void)resource; (void)r; return 0; }
+/* getdtablesize: how many descriptors the process may have, RLIMIT_NOFILE's, as bionic's (32-bit bionic has it still, for old
+   code: Unity's libmono.so imports it, CLARC, issue #53). */
+static int g_getdtablesize(void)
+{
+    g_rlimit r;
+    g_getrlimit(7, &r);
+    return (int)r.cur;
+}
 /*
  * getrlimit64's limits are 64-bit (rlim64_t), unlimited as RLIM64_INFINITY: getrlimit64 had getrlimit's two 32-bit ones,
  * the upper halves left as they were (Go's syscall package reads the limit on descriptors so as it starts, by number).
@@ -1306,7 +1330,7 @@ static int g_setpriority(int which, int who, int prio)
     }
     /* Another thread of the app's: its host thread's priority (its record's nice value is its own to keep). */
     host = mg_gthread_host_of_tid(who);
-    if (host) mg_thread_set_priority(host, prio <= -16 ? 2 : prio <= -4 ? 1 : prio < 0 ? 0 : prio < 10 ? (mg_app_threads_give_way() ? -1 : 0) : -2);
+    if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, prio));
     return 0;
 }
 static int g_nice(int inc) { (void)inc; return 0; }
@@ -2378,7 +2402,9 @@ void mg_bionic_waits_start(void)
     if (t) mg_thread_detach(t);
 }
 
-bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
+bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns) { return mg_gwait_as(addr, expect, timeout_ns, "a futex word"); }
+
+bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what)
 {
     mg_gthread *t = mg_gthread_self();
     waits_stat *w = waits_of(t);
@@ -2387,7 +2413,10 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     t->sig_wait_addr = addr;
     /* (Said before the look, and taken back by an exchange, a barrier, before the look after: process_end_scan.) */
     mg_atomic_xchg(&t->waiting, 1);
-    if (!mg_signals_ready(t)) ok = mg_futex_wait(addr, expect, timeout_ns);
+    if (!mg_signals_ready(t)) {
+        mg_thread_wait_say(what);
+        ok = mg_futex_wait(addr, expect, timeout_ns);
+    }
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_addr = NULL;
     if (w) {
@@ -2451,7 +2480,10 @@ static void gsleep(u64 ns)
         now = mg_time_monotonic_ns();
         if (now >= end) return;
         mg_atomic_xchg(&t->waiting, 1);
-        if (!mg_signals_ready(t)) mg_futex_wait(&t->sig_park, park, end - now);
+        if (!mg_signals_ready(t)) {
+            mg_thread_wait_say("the app's sleep");
+            mg_futex_wait(&t->sig_park, park, end - now);
+        }
         mg_atomic_xchg(&t->waiting, 0);
     }
 }
@@ -2496,11 +2528,30 @@ static int g_kill(int pid, int sig)
     }
     return raise_now(sig);
 }
+/*
+ * tgkill and tkill: to the thread of that id, as pthread_kill sends to one (mg_gthread_signal_tid). Both raised the signal
+ * on the caller whatever thread was named: Mono stops each thread for its collector with tkill(tid, SIGPWR) (Unity's
+ * libmono.so, CLARC, issue #53, whose tkill was missing), and the caller would have stopped itself. The caller's own id, or
+ * the process's (the main thread's on Linux), is raise, as before: abort() ends so. EINVAL for no signal number, ESRCH
+ * for no such thread; signal 0 only asks whether the thread is there.
+ */
 static int g_tgkill(int tgid, int tid, int sig)
 {
+    int r;
     mg_trace("tgkill(%d, %d, %d)", tgid, tid, sig);
-    return sig ? g_raise(sig) : 0;
+    if (sig < 0 || sig > 64 || (tgid != -1 && tgid <= 0)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (tid == (int)mg_gthread_self()->tid || tid == g_getpid()) return sig ? g_raise(sig) : 0;
+    r = mg_gthread_signal_tid(tid, sig);
+    if (r) {
+        mg_set_errno(r);
+        return -1;
+    }
+    return 0;
 }
+static int g_tkill(int tid, int sig) { return g_tgkill(-1, tid, sig); }
 /* fork and vfork: no process here makes another (said in the trace: anti-debugging forks to watch its parent). */
 static int g_fork(void)
 {
@@ -3411,7 +3462,8 @@ const mg_sym mg_tab_misc[] = {
     M("__cxa_bad_cast", g_cxa_bad_cast), M("__cxa_guard_acquire", g_cxa_guard_acquire), M("__cxa_guard_release", g_cxa_guard_release),
     M("__cxa_guard_abort", g_cxa_guard_abort),
     M("getpid", g_getpid), M("getppid", g_getppid), M("getuid", g_getuid), M("geteuid", g_getuid), M("getgid", g_getuid),
-    M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpid), M("setsid", g_getpid),
+    M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("getresuid", g_getresuid), M("getresgid", g_getresuid),
+    M("getdtablesize", g_getdtablesize), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpid), M("setsid", g_getpid),
     /* The exec family, all of bionic's, ENOSYS: no program is started here. WhatsApp's libessential.so imports execle, which
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
        and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's
@@ -3443,7 +3495,7 @@ const mg_sym mg_tab_misc[] = {
     M("arc4random", g_arc4random), M("arc4random_uniform", g_arc4random_uniform), M("arc4random_buf", g_arc4random_buf),
     M("getentropy", g_getentropy), M("getrandom", g_getrandom),
     M("sigaction", g_sigaction_fn), M("signal", g_signal), M("bsd_signal", g_signal), M("sysv_signal", g_signal), M("raise", g_raise),
-    M("kill", g_kill), M("killpg", g_killpg), M("tgkill", g_tgkill), M("sigprocmask", g_sigprocmask), M("sigemptyset", g_sigemptyset),
+    M("kill", g_kill), M("killpg", g_killpg), M("tgkill", g_tgkill), M("tkill", g_tkill), M("sigprocmask", g_sigprocmask), M("sigemptyset", g_sigemptyset),
     M("sigfillset", g_sigfillset), M("sigaddset", g_sigaddset), M("sigdelset", g_sigdelset), M("sigismember", g_sigismember),
     M("sigpending", g_sigpending), M("sigsuspend", g_sigsuspend), M("pause", g_pause), M("sigwait", g_sigwait), M("sigaltstack", g_sigaltstack),
     M("__libc_current_sigrtmin", g_sigrtmin), M("__libc_current_sigrtmax", g_sigrtmax),

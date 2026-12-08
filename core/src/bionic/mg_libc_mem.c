@@ -119,7 +119,7 @@ static bool guarding(void)
 #define LIVE_GONE ((void *)1)
 static void **g_live;
 static size_t g_live_cap, g_live_used;
-static mg_lock g_live_lock = MG_LOCK_INIT;
+static mg_lock g_live_lock = MG_LOCK_NAMED("malloc's live list");
 
 static size_t live_slot(void *p, size_t cap) { return (size_t)(((u64)(mg_addr)p >> 4) * 0x9E3779B97F4A7C15ull >> 20) & (cap - 1); }
 
@@ -1390,7 +1390,7 @@ static void region_mark(region *r, size_t offset, size_t size, bool on)
 }
 
 static region *g_regions;
-static mg_lock g_region_lock = MG_LOCK_INIT;
+static mg_lock g_region_lock = MG_LOCK_NAMED("the app's mappings' lock");
 /*
  * Who holds g_region_lock, since when and where it was taken: the hang observer says it when the lock stands still
  * (mg_bionic.c). Aurora Store's sign-in page stood still on a Lumia 650 (650) with the lock held by a thread the log did
@@ -1649,7 +1649,7 @@ void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n)
  * fault's waited for each other for good.
  */
 #define FILE_CHUNK (16 * MG_PAGE)
-static mg_lock g_write_back_lock = MG_LOCK_INIT;
+static mg_lock g_write_back_lock = MG_LOCK_NAMED("the mappings' write-back lock");
 /* Who writes back (the suspension's word when it cannot wait any longer). */
 static mg_holder g_write_back_hold = MG_HOLDER_INIT;
 /* The file's bytes as they are, and the mapping's copied to be written: a chunk at a time, under g_write_back_lock. */

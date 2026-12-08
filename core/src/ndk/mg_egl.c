@@ -1840,12 +1840,75 @@ void *mg_egl_surface_mutex(void *d, void *surface)
     return mutex;
 }
 
+/*
+ * The configuration of one sample alike in all else -- channels, depth, stencil, the APIs it renders -- to a multisampled
+ * one's for a pbuffer, or NULL where the configuration is not multisampled or none is alike. ANGLE offers multisampled
+ * configurations for pbuffers at Direct3D feature level 9_3 and cannot make their surfaces there: Direct3D 9_x has no
+ * multisampled texture a shader reads, which ANGLE's pbuffer is (a C++ exception in d3d11, then EGL_BAD_ALLOC). Flutter's
+ * Impeller makes its offscreen pbuffer, a 1x1 one for its context to be current on, of the configuration of four samples it
+ * found for its window, and ended on the refusal (Privat24, LocalSend, Squawker, QuaX, a Lumia's Adreno 3xx). A window is
+ * one sample here whatever its configuration (surface_configs), and the app's contexts are made without a configuration
+ * (g_eglCreateContext), so they are current on either.
+ */
+static EGLConfig pbuffer_single_sampled(EGLDisplay d, EGLConfig wanted)
+{
+    fn_get_config_attrib get = A(fn_get_config_attrib, "eglGetConfigAttrib");
+    fn_choose_config choose = A(fn_choose_config, "eglChooseConfig");
+    EGLint r = 0, g = 0, b = 0, a = 0, samples = 0, depth = 0, stencil = 0, renderable = EGL_OPENGL_ES2_BIT, n = 0, i;
+    EGLint attribs[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 0, 0x3023, 0, 0x3022, 0, 0x3021, 0, 0x3025, 0, 0x3026, 0,
+                         EGL_RENDERABLE_TYPE, 0, 0x3032 /* EGL_SAMPLE_BUFFERS */, 0, EGL_NONE };
+    EGLConfig found[64], alike = NULL;
+    if (!get || !choose || !wanted || !get(d, wanted, 0x3031 /* EGL_SAMPLES */, &samples) || samples <= 1) return NULL;
+    get(d, wanted, EGL_RED_SIZE, &r);
+    get(d, wanted, 0x3023, &g);
+    get(d, wanted, 0x3022, &b);
+    get(d, wanted, 0x3021, &a);
+    get(d, wanted, 0x3025, &depth);
+    get(d, wanted, 0x3026, &stencil);
+    get(d, wanted, EGL_RENDERABLE_TYPE, &renderable);
+    attribs[3] = r;
+    attribs[5] = g;
+    attribs[7] = b;
+    attribs[9] = a;
+    attribs[11] = depth;
+    attribs[13] = stencil;
+    attribs[15] = renderable;
+    if (!choose(d, attribs, found, (EGLint)MG_COUNT(found), &n)) return NULL;
+    for (i = 0; i < n; i++) {
+        EGLint fr = 0, fg = 0, fb = 0, fa = 0, fs = 0, fd = 0, fst = 0;
+        get(d, found[i], EGL_RED_SIZE, &fr);
+        get(d, found[i], 0x3023, &fg);
+        get(d, found[i], 0x3022, &fb);
+        get(d, found[i], 0x3021, &fa);
+        get(d, found[i], 0x3031, &fs);
+        get(d, found[i], 0x3025, &fd);
+        get(d, found[i], 0x3026, &fst);
+        if (fr != r || fg != g || fb != b || fa != a || fs > 1) continue;
+        /* (The same depth and stencil first; EGL's choice has at least those.) */
+        if (fd == depth && fst == stencil) return found[i];
+        if (!alike) alike = found[i];
+    }
+    return alike;
+}
+
 static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, const EGLint *attribs)
 {
-    static volatile i32 said, refused_mutex, refused_made;
+    static volatile i32 said, refused_mutex, refused_made, single_said;
     fn_pbuffer real = A(fn_pbuffer, "eglCreatePbufferSurface");
     EGLSurface h = real ? real(d, config, attribs) : NULL;
     void *mutex;
+    if (!h && real) {
+        EGLConfig single = pbuffer_single_sampled(d, config);
+        if (single) {
+            fn_get_error err = A(fn_get_error, "eglGetError");
+            /* (The refusal's error is not the app's: the pbuffer is made after all.) */
+            if (err) err();
+            h = real(d, single, attribs);
+            if (h && !mg_atomic_xchg(&single_said, 1))
+                mg_info("egl: a multisampled pbuffer was refused, as ANGLE makes none at Direct3D feature level 9_3: it is made of the configuration of "
+                        "one sample alike in all else (said once)");
+        }
+    }
     if (!h) {
         refused("eglCreatePbufferSurface", &refused_made);
         return NULL;

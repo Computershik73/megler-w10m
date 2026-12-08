@@ -1,7 +1,9 @@
 // The generated stub (core/framework/gen-src, tools/compat/genstubs.py) but for NO_OP, which is Android's: a classifier that
 // does nothing, never null. Chromium's WebView logs a text selection to the session TextClassificationManager makes, and
 // with NO_OP null (and the manager's session with it) a selection in a WebView -- a long press, a double click, a paste into
-// Google's sign-in page -- ended the app on a NullPointerException in TextClassifier.onSelectionEvent.
+// Google's sign-in page -- ended the app on a NullPointerException in TextClassifier.onSelectionEvent. EntityConfig is
+// Android's, with its Builder; and the default methods answer as Android's do (no links, the selection as asked, an empty
+// classification and language, no conversation actions) where they answered null.
 package android.view.textclassifier;
 
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
@@ -45,20 +47,72 @@ public interface TextClassifier {
     java.lang.String WIDGET_TYPE_UNSELECTABLE_TEXTVIEW = "nosel-textview";
     java.lang.String WIDGET_TYPE_WEBVIEW = "webview";
     static java.lang.String typeToString(int p0) { return null; }
-    default android.view.textclassifier.TextClassification classifyText(android.view.textclassifier.TextClassification.Request p0) { return null; }
-    default android.view.textclassifier.TextClassification classifyText(java.lang.CharSequence p0, int p1, int p2, android.os.LocaleList p3) { return null; }
+    default android.view.textclassifier.TextClassification classifyText(android.view.textclassifier.TextClassification.Request p0) { return android.view.textclassifier.TextClassification.EMPTY; }
+    default android.view.textclassifier.TextClassification classifyText(java.lang.CharSequence p0, int p1, int p2, android.os.LocaleList p3) { return android.view.textclassifier.TextClassification.EMPTY; }
     default void destroy() {}
-    default android.view.textclassifier.TextLanguage detectLanguage(android.view.textclassifier.TextLanguage.Request p0) { return null; }
-    default android.view.textclassifier.TextLinks generateLinks(android.view.textclassifier.TextLinks.Request p0) { return null; }
-    default int getMaxGenerateLinksTextLength() { return 0; }
+    default android.view.textclassifier.TextLanguage detectLanguage(android.view.textclassifier.TextLanguage.Request p0) { return new android.view.textclassifier.TextLanguage.Builder().build(); }
+    default android.view.textclassifier.TextLinks generateLinks(android.view.textclassifier.TextLinks.Request p0) { return new android.view.textclassifier.TextLinks.Builder(String.valueOf(p0.getText())).build(); }
+    default int getMaxGenerateLinksTextLength() { return Integer.MAX_VALUE; }
     default boolean isDestroyed() { return false; }
     default void onSelectionEvent(android.view.textclassifier.SelectionEvent p0) {}
     default void onTextClassifierEvent(android.view.textclassifier.TextClassifierEvent p0) {}
-    default android.view.textclassifier.ConversationActions suggestConversationActions(android.view.textclassifier.ConversationActions.Request p0) { return null; }
-    default android.view.textclassifier.TextSelection suggestSelection(android.view.textclassifier.TextSelection.Request p0) { return null; }
-    default android.view.textclassifier.TextSelection suggestSelection(java.lang.CharSequence p0, int p1, int p2, android.os.LocaleList p3) { return null; }
-    public static abstract class EntityConfig implements android.os.Parcelable {
-        protected EntityConfig() {}
+    default android.view.textclassifier.ConversationActions suggestConversationActions(android.view.textclassifier.ConversationActions.Request p0) { return new android.view.textclassifier.ConversationActions(java.util.Collections.emptyList(), null); }
+    default android.view.textclassifier.TextSelection suggestSelection(android.view.textclassifier.TextSelection.Request p0) { return new android.view.textclassifier.TextSelection.Builder(p0.getStartIndex(), p0.getEndIndex()).build(); }
+    default android.view.textclassifier.TextSelection suggestSelection(java.lang.CharSequence p0, int p1, int p2, android.os.LocaleList p3) { return new android.view.textclassifier.TextSelection.Builder(p1, p2).build(); }
+    /** Megler: Android's EntityConfig (the stub's was an empty abstract class, and its Builder none at all: Instagram's text
+     *  links ended on NoClassDefFoundError TextClassifier$EntityConfig$Builder, reports #4 #46). */
+    public static final class EntityConfig implements android.os.Parcelable {
+        private final java.util.List<String> mIncludedTypes, mExcludedTypes, mHints;
+        private final boolean mIncludeTypesFromTextClassifier;
+        private EntityConfig(java.util.Collection<String> included, java.util.Collection<String> excluded, java.util.Collection<String> hints, boolean fromClassifier) {
+            mIncludedTypes = included == null ? java.util.Collections.<String>emptyList() : new java.util.ArrayList<String>(included);
+            mExcludedTypes = excluded == null ? java.util.Collections.<String>emptyList() : new java.util.ArrayList<String>(excluded);
+            mHints = hints == null ? java.util.Collections.<String>emptyList() : java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(hints));
+            mIncludeTypesFromTextClassifier = fromClassifier;
+        }
+        public static EntityConfig create(java.util.Collection<String> hints, java.util.Collection<String> includedEntityTypes, java.util.Collection<String> excludedEntityTypes) {
+            return new EntityConfig(includedEntityTypes, excludedEntityTypes, hints, true);
+        }
+        public static EntityConfig createWithExplicitEntityList(java.util.Collection<String> entityTypes) { return new EntityConfig(entityTypes, null, null, false); }
+        public static EntityConfig createWithHints(java.util.Collection<String> hints) { return new EntityConfig(null, null, hints, true); }
+        public java.util.Collection<String> resolveEntityListModifications(java.util.Collection<String> entityTypes) {
+            java.util.HashSet<String> finalSet = new java.util.HashSet<String>();
+            if (mIncludeTypesFromTextClassifier && entityTypes != null) finalSet.addAll(entityTypes);
+            finalSet.addAll(mIncludedTypes);
+            finalSet.removeAll(mExcludedTypes);
+            return finalSet;
+        }
+        public java.util.Collection<String> getHints() { return mHints; }
+        public java.util.Collection<String> getIncludedTypes() { return mIncludedTypes; }
+        public java.util.Collection<String> getExcludedTypes() { return mExcludedTypes; }
+        public boolean shouldIncludeTypesFromTextClassifier() { return mIncludeTypesFromTextClassifier; }
+        public int describeContents() { return 0; }
+        public void writeToParcel(android.os.Parcel dest, int flags) {
+            dest.writeStringList(mIncludedTypes);
+            dest.writeStringList(mExcludedTypes);
+            dest.writeStringList(mHints);
+            dest.writeInt(mIncludeTypesFromTextClassifier ? 1 : 0);
+        }
+        public static final android.os.Parcelable.Creator<EntityConfig> CREATOR = new android.os.Parcelable.Creator<EntityConfig>() {
+            public EntityConfig createFromParcel(android.os.Parcel in) {
+                java.util.ArrayList<String> inc = new java.util.ArrayList<String>(), exc = new java.util.ArrayList<String>(), hints = new java.util.ArrayList<String>();
+                in.readStringList(inc);
+                in.readStringList(exc);
+                in.readStringList(hints);
+                return new EntityConfig(inc, exc, hints, in.readInt() == 1);
+            }
+            public EntityConfig[] newArray(int size) { return new EntityConfig[size]; }
+        };
+        public static final class Builder {
+            private java.util.Collection<String> mIncluded, mExcluded, mHints;
+            private boolean mFromClassifier = true;
+            public Builder() {}
+            public Builder setIncludedTypes(java.util.Collection<String> includedTypes) { mIncluded = includedTypes; return this; }
+            public Builder setExcludedTypes(java.util.Collection<String> excludedTypes) { mExcluded = excludedTypes; return this; }
+            public Builder setHints(java.util.Collection<String> hints) { mHints = hints; return this; }
+            public Builder includeTypesFromTextClassifier(boolean includeTypesFromTextClassifier) { mFromClassifier = includeTypesFromTextClassifier; return this; }
+            public EntityConfig build() { return new EntityConfig(mIncluded, mExcluded, mHints, mFromClassifier); }
+        }
     }
     public static final class Utils {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();

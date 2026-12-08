@@ -75,7 +75,7 @@ struct mg_jclass {
 
 #define CLASS_BUCKETS 1024
 static mg_jclass *g_class_hash[CLASS_BUCKETS];
-static mg_lock g_jni_lock = MG_LOCK_INIT;
+static mg_lock g_jni_lock = MG_LOCK_NAMED("JNI's classes lock");
 static const mg_jhle *g_tables[32];
 static int g_ntables;
 static MG_THREAD_LOCAL mg_jobj *t_pending;
@@ -1647,7 +1647,7 @@ typedef struct ref_count {
 #define REF_GONE ((mg_jobj *)(mg_addr)1)
 static ref_count *g_refs;
 static u32 g_refs_cap, g_refs_used, g_refs_live;   /* the capacity is a power of two; used counts the markers too */
-static mg_lock g_refs_lock = MG_LOCK_INIT;
+static mg_lock g_refs_lock = MG_LOCK_NAMED("JNI's references lock");
 
 static u32 ref_slot(const mg_jobj *o) { return g_refs_cap ? (u32)(((mg_addr)o >> 3) * 2654435761u) & (g_refs_cap - 1) : 0; }
 
@@ -2627,7 +2627,7 @@ static volatile i32 g_jni_ready;
 static void **volatile g_env_active = g_env_table;
 static void ***g_cells;
 static size_t g_ncells, g_cells_cap;
-static mg_lock g_cells_lock = MG_LOCK_INIT;
+static mg_lock g_cells_lock = MG_LOCK_NAMED("JNI's environments lock");
 
 void *mg_jni_private(const char *name)
 {

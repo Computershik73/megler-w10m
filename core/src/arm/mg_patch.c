@@ -251,6 +251,36 @@ static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
     return true;
 }
 
+/*
+ * A read no island is in reach of, and no far form for (any library's Thumb read, an ARM one outside Go's): made a trap the
+ * fault handler answers, as a system call's -- udf #0xa8 (in Thumb followed by a nop, the read's second halfword), the
+ * register made the guest's thread pointer there, and the thread on after the read (mg_patch_tp_target). Each read so is a
+ * fault, which is slow, but it reads what it must. Left as it was, it read the host's TPIDRURO, a processor's number on
+ * Windows: Roblox's libroblox.so (76 MB, Thumb, whose reads in its middle no branch from the islands below and above it
+ * reaches) read through 0 + 8 as it started (issue #82, 0.1.0.850). The library's other copies have it where this one has
+ * (ld/mg_ld_text.c keeps each trap's register).
+ */
+static bool trap_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
+{
+    mg_svc_site *s = (mg_svc_site *)malloc(sizeof(*s));
+    if (!s) return false;
+    s->pc = (mg_addr)site | (thumb ? 1u : 0u);
+    s->watched = false;
+    s->tp_reg = (i8)reg;
+    s->use = 0;
+    s->use_offset = 0;
+    s->next = lib->svc_sites;
+    lib->svc_sites = s;
+    if (thumb) {
+        mg_wr16(site, 0xDEA8);
+        mg_wr16(site + 2, 0xBF00);
+    } else {
+        mg_wr32(site, 0xE7F00AF8u);
+    }
+    lib->stats.tp_trapped++;
+    return true;
+}
+
 static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
@@ -264,6 +294,11 @@ static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
             if (!thumb && patch_tp_read_far(lib, site, reg)) {
                 lib->stats.tp_reads++;
                 i += 6;
+                continue;
+            }
+            if (trap_tp_read(lib, site, thumb, reg)) {
+                lib->stats.tp_reads++;
+                i += 2;
                 continue;
             }
             lib->stats.tp_reads_failed++;
@@ -596,12 +631,13 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
 }
 
 static bool written_svc_target(mg_addr pc, mg_addr *target);
+static bool copied_svc_target(mg_addr pc, mg_addr *target);
 
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
 {
     mg_lib *lib = mg_ld_lib_of((const void *)pc);
     mg_svc_site *site;
-    if (!lib) return written_svc_target(pc, target);
+    if (!lib) return written_svc_target(pc, target) || copied_svc_target(pc, target);
     for (site = lib->svc_sites; site; site = site->next) {
         bool thumb = (site->pc & 1) != 0;
         if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg >= 0) continue;
@@ -612,8 +648,9 @@ bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
         *target = (pc + (thumb ? 2 : 4)) | (thumb ? 1u : 0u);
         return true;
     }
-    /* (A site in code its init function unpacked, walked as code an app writes: kept by address, mg_patch_unpacked.) */
-    return lib->packed && written_svc_target(pc, target);
+    /* (A site in code its init function unpacked, walked as code an app writes: kept by address, mg_patch_unpacked; or a
+       copy of one of ours, below.) */
+    return written_svc_target(pc, target) || copied_svc_target(pc, target);
 }
 
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
@@ -622,7 +659,10 @@ bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
     mg_svc_site *site;
     if (!lib) return false;
     for (site = lib->svc_sites; site; site = site->next) {
-        if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg < 0 || !site->watched) continue;
+        bool thumb = (site->pc & 1) != 0;
+        if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg < 0 || (!site->watched && site->use)) continue;
+        /* A watched one at its breakpoint, as the file has it; a trapped one where its trap still is (trap_tp_read). */
+        if (!site->watched && (thumb ? mg_rd16((const void *)pc) != 0xDEA8 : mg_rd32((const void *)pc) != 0xE7F00AF8u)) return false;
         *reg = site->tp_reg;
         *target = (pc + 4) | (site->pc & 1);
         return true;
@@ -895,6 +935,100 @@ void mg_patch_code_forget(const u8 *p, size_t size)
     mg_lock_acquire(&g_written_lock);
     written_drop(p, size, true);
     mg_lock_release(&g_written_lock);
+}
+
+
+/*
+ * A trap of ours where no site of it was recorded: code an app copied out of its library, after the loader had made the
+ * library's svc the trap, into memory of its own, and ran there. A packer's stub copies itself so before it maps over its
+ * own image to unpack what it holds there: APKPure's libapi_cfas.so and Siralim Ultimate's libSignatureKiller.so (one
+ * packer, the same bytes: movs r7, #0xc0; udf #0xa6 -- the copy's mmap2 of the library's own pages, MAP_FIXED) mapped 140
+ * to 480 KB read, write and execute, copied, and stopped at the trap's SIGILL, which no recorded site answered (issues
+ * #41 and #97, 0.1.0.850). The memory was never made executable by mprotect, which would have had it walked
+ * (mg_patch_code_written): it was so from its mmap, and what it holds there is ours.
+ *
+ * So a trap at an address no site has is answered as the site it is a copy of: one of a library's recorded traps (not a
+ * watched svc, not a thread-pointer read) of the same instruction set whose bytes around it -- up to twelve before and
+ * four after, within the copy's page -- are the copy's, the trap among them. An app's own udf #0xa6 with sixteen bytes of
+ * our code around it is no app's. And as the copy's first call may be the one that maps over the library (that one is),
+ * after which the library's bytes are no longer there to compare with, every other site of the library is looked for at
+ * the same distance at once, and each found so is kept too. The copies are kept as sites written there (written_add) and
+ * let go as the app unmaps them or writes over their traps, as such sites are.
+ */
+
+/* Whether the page at `page` can be read: committed and not PROT_NONE (where the host cannot tell, whether it can be written). */
+static bool copy_page_readable(const u8 *page)
+{
+    bool committed = false;
+    int prot = -1;
+    if (mg_mem_page_state(page, &committed, &prot)) return committed && prot > 0;
+    return mg_mem_writable(page) == 1;
+}
+
+/* Whether the trap at `c` (readable, `len` bytes) is a copy of the one at `s`, a site of `lib`'s: their bytes around them alike. */
+static bool copy_of_site(const mg_lib *lib, const u8 *s, const u8 *c, u32 len)
+{
+    u32 in_page = (u32)((mg_addr)c & (MG_PAGE - 1)), before, after;
+    if (in_page + len > MG_PAGE) return false;
+    before = in_page < 12 ? in_page : 12;
+    after = MG_PAGE - in_page - len < 4 ? (u32)(MG_PAGE - in_page - len) : 4;
+    if (before + after < 8 || s - before < lib->map || s + len + after > lib->map + lib->map_size) return false;
+    return !memcmp(s - before, c - before, before + len + after);
+}
+
+static bool copied_svc_target(mg_addr pc, mg_addr *target)
+{
+    const u8 *p = (const u8 *)pc;
+    bool thumb;
+    u32 len, added = 0;
+    mg_lib *lib, *from = NULL;
+    const u8 *of = NULL;
+    if (mg_rd16(p) == 0xDEA6) thumb = true;
+    else if (!(pc & 3) && mg_rd32(p) == 0xE7F00AF6u) thumb = false;
+    else return false;
+    len = thumb ? 2 : 4;
+    for (lib = mg_ld_first_lib(); lib && !from; lib = lib->next) {
+        mg_svc_site *site;
+        for (site = lib->svc_sites; site && !from; site = site->next) {
+            const u8 *s = (const u8 *)(site->pc & ~(mg_addr)1);
+            if (site->watched || site->tp_reg >= 0 || ((site->pc & 1) != 0) != thumb || s == p) continue;
+            if (copy_of_site(lib, s, p, len)) {
+                from = lib;
+                of = s;
+            }
+        }
+    }
+    if (!from) return false;
+    mg_lock_acquire(&g_written_lock);
+    {
+        mg_svc_site *site;
+        const u8 *seen = NULL;
+        bool readable = false;
+        mg_addr delta = (mg_addr)(p - of);
+        for (site = from->svc_sites; site; site = site->next) {
+            const u8 *s = (const u8 *)(site->pc & ~(mg_addr)1), *c = (const u8 *)((mg_addr)s + delta), *page = (const u8 *)MG_ALIGN_DOWN((mg_addr)c, (mg_addr)MG_PAGE);
+            bool t = (site->pc & 1) != 0;
+            u32 n = t ? 2 : 4, i;
+            if (site->watched || site->tp_reg >= 0) continue;
+            if (page != seen) {
+                seen = page;
+                readable = c == p || copy_page_readable(page);
+            }
+            if (!readable || (t ? mg_rd16(c) != 0xDEA6 : ((mg_addr)c & 3) || mg_rd32(c) != 0xE7F00AF6u) || !copy_of_site(from, s, c, n)) continue;
+            i = written_at((mg_addr)c);
+            if (i < g_written_n && (g_written[i] & ~(mg_addr)1) == (mg_addr)c) continue;
+            if (written_add((mg_addr)c | (t ? 1u : 0u))) added++;
+        }
+    }
+    mg_lock_release(&g_written_lock);
+    {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 4)
+            mg_info("ld: %s: its system call at +0x%x, our trap and all, copied to %p and run there: answered as in the library, and %u of "
+                    "its traps found copied likewise", from->name, (unsigned)(of - from->base), (void *)p, (unsigned)added);
+    }
+    *target = (pc + len) | (thumb ? 1u : 0u);
+    return true;
 }
 
 /* ------------------------------------------------ libraries left as the file has them */

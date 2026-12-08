@@ -130,6 +130,46 @@ threads (0.1.0.878); on Android a thread runs a millisecond after `start()`. The
 to hold the guest threads' lock over their stops of a thread -- each lasting until the thread got a core -- and a thread
 starting waited for it; they now hold the thread itself (`mg_thread_hold`) and let the lock go.
 
+On Windows the slowest start's line goes on with its priority and what had the cores meanwhile: `...; it runs at below
+normal priority (nice 0), lifted 1 times; meanwhile the cores 4% idle, the process 81% of them; the layer's threads'
+cycles lifted 1% above normal 52% normal 38% below normal 9%`. Its priority is the level it asked for last
+(`mg_thread_priority`), its lifts the watch of starved threads' (below); the cores' idle time and the process's share
+are the machine's (`GetSystemTimes`) and the process's times from `start()` on; the cycles are those of every thread the
+layer started, by the level each ran at, as the watch reads them every 25 ms (`mg_thread_ran_by_priority`), shares of 0.5%
+and more. Facebook's new threads on the HP Elite x3 (0.1.0.879) took 0.95 to 2.2 s, nearly all of it right where they
+lower their own priority below normal (the step "its guest's", `mg_thread_runs_app_code`), with no wait and no stop, or a
+stop lasting as long: Windows runs the ready threads of the highest priority and no other, and lifts one starved below
+them only after about four seconds, where Linux gives a thread of a higher nice value a share and never nothing. An app's
+threads run below normal, its display threads (nice -4 and below: Facebook's main, layout and feed threads) above
+normal -- the UI thread at normal at least (`mg_gthread_set_ui`): Facebook puts it back to nice 0 after each lift to -10,
+and below normal it lost its core at once, inside Process.setThreadPriority, 2 to 17% of its native samples (0.1.0.881),
+where Linux only lowers its weight --, the render thread above normal, the collector's four markers at normal while a collection is behind (2 to 3 s at
+a time in that log). On the PC with four cores (a test program: a thread made at normal lowers itself below normal and
+works 1 ms), four busy threads above normal kept it 4.5 s on average and 6.2 at most; four busy threads below normal
+beside it, 1.1 ms. So the watch of starved threads (`host/mg_host_win32.c`, `mg_thread_watch_starved`; the flag
+`no-starved-watch` keeps it off): every 25 ms the threads the layer started that are in none of its waits have their
+cycles read; an app's thread (`mg_thread_runs_app_code`, or marked by Java's `start()` and `pthread_create` as they make
+it: `mg_thread_set_app`) at normal or below that has not run for 100 ms is lifted above normal, to take turns with the app's display threads and
+go before the collector's markers and the app's other threads, and put back to its level the first time it is seen to
+have run or in a wait -- a round or so for each 100 ms it starves, about Linux's share for a nice-0 thread beside nice -10
+ones; no more threads at once than there are cores (lifted to highest, a crowd of them would have kept the main thread
+from the cores in turn). A thread's priority is kept as asked and applied with no lock held
+(`prio_apply`): a thread that lowers its own priority loses its core there, and a lock held then would keep the watch
+from lifting it. The win suite's test (`test_starved_watch`): two more busy threads above normal than the PC has cores, and an app's
+thread lowering itself below normal: its 1 ms of work done 123 ms after, lifted once (without a lift, 2.2 s).
+
+A thread kept from the cores so while it holds one of the layer's locks keeps everyone who wants the lock waiting as long:
+Facebook's main thread waited for the Java heap's lock and the runtime's lock that its pool threads at the lowest held
+("lowpool[1]", "actvpool[0]", "CombinedTP5": 0.2 to 0.3 s in some ten seconds of its feed, 0.1.0.881), and the collector
+waited 108 ms for the locks it takes before a stop, holding the runtime's meanwhile. So the layer's locks inherit
+priorities (`mg_lock_acquire`, `lock_holder_lift`): a waiter that finds a lock held -- after a short spin, which a holder
+that runs lets it go within -- lifts the holder (`mg_lock.owner`) to its own level, highest at most, and the holder's own
+holder where the holder itself waits for a lock; the holder goes back to its own level as it lets go of the last lock it
+holds (`lock_held_end`, with no lock held), or after a second at most (the watch). Linux needs none of it: a holder of a
+higher nice value still gets its share. `hot: the main thread's waits in native methods` ends with how many such lifts all
+threads made in the 10 s. The win suite's test (`test_lock_holder_lifted`): a holder at the lowest with 1 ms of work left,
+two more busy threads above normal than the PC has cores, its waiter above them.
+
 And its native methods' time, told apart (`hot_native`): `hot: the main thread in native methods, 612 of 915 samples
 (Object.wait's left out): their own code 55% (libraries' 50, the layer's natives 5), JNI's functions 25% (new objects 12%
 20000 calls 3.1 us each, calls 6% ..., method and field IDs 3% ...; making objects 9%, waiting 1%), malloc and free 8% (0.21
@@ -142,6 +182,31 @@ rest is the method's own code -- an app's library's, or one of the layer's nativ
 share of the 10 s over its calls. What it costs: a store or two and the thread's own slot read per JNI call and per malloc,
 no clock. Facebook's main thread spent 4.6 s of 7.5 in native methods at the end of a scroll (0.1.0.878, 15000 calls a
 frame, `TreeJNI.reinterpret` the most) and nothing said whether that was the app's C++, JNI's or malloc's.
+
+Two lines after it say which. `hot: the main thread's native methods by their own code, as shares of the 303 native
+samples: libraries' 63%: 40% com/facebook/graphservice/tree/TreeJNI.reinterpret, ...; the layer's natives 17%: 6%
+megler/Native.pollInput, ...` names the methods whose own code the samples found. `hot: the main thread's waits in native
+methods, as shares of the 257 native samples: in the layer's waits 63%, in JNI's functions 0%: 51% the render thread's
+drawing of the frame before in megler/Gfx.frameWaitDrawn, 6% the app's pthread mutex in X.reinterpret, 3% the Java heap's
+lock, held by thread 31 "CombinedTP3" in ...` names what each wait waits on, from the host's record of the thread's wait
+(`mg_thread_wait_of`): its kind (a lock, a condition, a futex, a sleep, a thread's end), the lock's name (`MG_LOCK_NAMED`;
+for a condition the lock it waits under), or what the waiter said of it just before (`mg_thread_wait_say`: bionic's
+`mg_gwait_as` says the app's pthread mutex, condition, rwlock, semaphore, `pthread_once`, `pthread_join`, futex, a C++
+static's guard, a wait for descriptors; the render thread's frame; the layer's ALooper), a lock's holder -- the thread that
+took it last, `mg_lock.owner`, written at each taking -- by its Java or native name, and for a lock with neither a name nor
+a word said, where it was waited for (`Megler.exe+0x...`, which `build/maps/Megler_<version>_<ARCH>.map` names). A
+futex, condition or mutex of the app's own is the app's wait (Android's would be the same); a lock of the layer's or its
+render thread's frame is Megler's. What it costs: a store of the taker per lock taken, and five stores as a wait begins.
+The first line's counts end with the thread's `sched_yield` calls and the process's (`mg_g_sched_yield`): a lock of the
+app's that spins and yields between its looks is its own code to the samples, and on Windows a yield gives the core only
+to a thread ready on the same processor. `sched_getcpu` and `getcpu(2)` say the processor the thread runs on
+(`mg_cpu_current`), as Android's; they said 0 for every thread before.
+
+And the processor's profile (`run/mg_cpu.c`) says where the main thread's native code ran when it stopped it there:
+`cpu: the main thread's native code, 410 samples (stopped in native methods): libcoldstart.so 61%, Megler.exe 22%,
+ntdll.dll 9%, in the kernel 3%; the places sampled most (128 bytes each): libcoldstart.so+0x13d4b80 4%, Megler.exe+0xc4580
+3%, ...` -- the app's library itself, Megler's code under it (its C library, its locks, its fault handlers) or Windows'.
+A Megler.exe place is named by the build's map; a library's by its symbols (`llvm-readelf -s`, or `tools/profile-names.py`).
 
 The dvm tests time each JNI function as native code calls it (`mg_dvm_tests_jni.c`, `bench_jni`, through the guest library's
 `Guest.bench`), ns a call less the loop's own; on this PC (desktop x64): GetObjectClass+DeleteLocalRef 28, FindClass 65,
@@ -158,6 +223,21 @@ waited there 5 to 8% of its time from Array.newInstance (0.1.0.677); Facebook's 
 call. The dvm tests hold the lock on another thread for 600 ms while the test thread makes 100 rounds of the five
 (`test_lookups_beside_runtime_lock`: 0.05 ms). On this PC GetMethodID went from 79 ns to about 45, NewIntArray from 299 to
 about 200 (the run was noisier: the other kinds came out 1.3 to 1.6 times their first numbers).
+
+The runtime's own lookups by name did the same, under the lock every time: `mg_dvm_find_class` and `mg_dvm_find_class_desc`
+(the layer's natives make their arrays by name -- pollInput's int[], String.toCharArray's char[], CharsetUtils.toUtf8Bytes's
+byte[]), `mg_dvm_class_exists`, and `mg_dvm_intern`, which every lookup of a field or method by its name goes through
+(Reference.clearReferent sets "referent" by name). Facebook's main thread waited for the lock there while its pool threads
+linked classes: pollInput 130 of its 2769 native samples over 3.5 minutes of its feed, findClassNative 33, clearReferent 26,
+toCharArray 12, toUtf8Bytes 5 (0.1.0.881, `fb-waits.py`). Now a class linked before and a name interned before are found
+without the lock (`mg_dvm_class.c`, `known_class`, `intern_known`): both tables only grow, and an entry is whole before it is
+put at the head of its bucket with a full barrier. A service scope's loader (ServiceClassLoader.findClassNative) keeps what
+it found by name, as ART's class loaders keep what they loaded (`g_found`; not a child scope's, whose answer can change while
+its files are added). The dvm tests hold the lock on another thread while the test thread makes 100 rounds of the lookups
+(`test_runtime_lookups_beside_lock`).
+
+pollInput makes its int[] with the main loop's lock let go (`mg_java.c`): making it may wait for the Java heap's lock or a
+collection, and the shell's input thread, queueing the next touch, waited for the main loop's lock behind it.
 
 **The flag `cpu-profile`** (or `MEGLER_CPU=dense` in a test's environment) samples every 5 ms, says every 10 s the 16
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>

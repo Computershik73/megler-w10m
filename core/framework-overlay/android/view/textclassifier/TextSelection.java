@@ -1,0 +1,59 @@
+// Overlay of core/framework/gen-src/android/view/textclassifier/TextSelection.java, the generated stub (tools/build-framework.sh).
+// It differs in the builders keeping what they are made with (the selection's start and end, the request's text), which
+// the getters answered 0 and null for. Everything else is the stub's.
+package android.view.textclassifier;
+
+@SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
+public final class TextSelection implements android.os.Parcelable {
+    private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.textclassifier.TextSelection.class);
+    public int describeContents() { return 0; }
+    public float getConfidenceScore(java.lang.String p0) { return 0f; }
+    public java.lang.String getEntity(int p0) { return null; }
+    public int getEntityCount() { return (meglerProps.get("EntityCount") instanceof Integer ? (Integer) meglerProps.get("EntityCount") : 0); }
+    public android.os.Bundle getExtras() { return (android.os.Bundle) meglerProps.get("Extras"); }
+    public java.lang.String getId() { return (java.lang.String) meglerProps.get("Id"); }
+    public int getSelectionEndIndex() { return (meglerProps.get("SelectionEndIndex") instanceof Integer ? (Integer) meglerProps.get("SelectionEndIndex") : 0); }
+    public int getSelectionStartIndex() { return (meglerProps.get("SelectionStartIndex") instanceof Integer ? (Integer) meglerProps.get("SelectionStartIndex") : 0); }
+    public android.view.textclassifier.TextClassification getTextClassification() { return (android.view.textclassifier.TextClassification) meglerProps.get("TextClassification"); }
+    public android.view.textclassifier.TextSelection.Builder toBuilder() { return null; }
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
+    protected TextSelection() {}
+    public static final class Builder {
+        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+        public Builder(int p0, int p1) { meglerProps.put("SelectionStartIndex", p0); meglerProps.put("SelectionEndIndex", p1); }
+        public android.view.textclassifier.TextSelection build() { android.view.textclassifier.TextSelection x = new android.view.textclassifier.TextSelection(); x.meglerProps.putAll(meglerProps); return x; }
+        public android.view.textclassifier.TextSelection.Builder setEntityType(java.lang.String p0, float p1) { return this; }
+        public android.view.textclassifier.TextSelection.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }
+        public android.view.textclassifier.TextSelection.Builder setId(java.lang.String p0) { meglerProps.put("Id", p0); return this; }
+        public android.view.textclassifier.TextSelection.Builder setTextClassification(android.view.textclassifier.TextClassification p0) { meglerProps.put("TextClassification", p0); return this; }
+        Builder() { this((int) 0, (int) 0); }
+    }
+    public static final class Request implements android.os.Parcelable {
+        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+        public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.textclassifier.TextSelection.Request.class);
+        public int describeContents() { return 0; }
+        public java.lang.String getCallingPackageName() { return (java.lang.String) meglerProps.get("CallingPackageName"); }
+        public android.os.LocaleList getDefaultLocales() { return (android.os.LocaleList) meglerProps.get("DefaultLocales"); }
+        public int getEndIndex() { return (meglerProps.get("EndIndex") instanceof Integer ? (Integer) meglerProps.get("EndIndex") : 0); }
+        public android.os.Bundle getExtras() { return (android.os.Bundle) meglerProps.get("Extras"); }
+        public int getStartIndex() { return (meglerProps.get("StartIndex") instanceof Integer ? (Integer) meglerProps.get("StartIndex") : 0); }
+        public android.view.textclassifier.SystemTextClassifierMetadata getSystemTextClassifierMetadata() { return (android.view.textclassifier.SystemTextClassifierMetadata) meglerProps.get("SystemTextClassifierMetadata"); }
+        public java.lang.CharSequence getText() { return (java.lang.CharSequence) meglerProps.get("Text"); }
+        public boolean isDarkLaunchAllowed() { return (meglerProps.get("DarkLaunchAllowed") instanceof Boolean ? (Boolean) meglerProps.get("DarkLaunchAllowed") : false); }
+        public void setSystemTextClassifierMetadata(android.view.textclassifier.SystemTextClassifierMetadata p0) { meglerProps.put("SystemTextClassifierMetadata", p0); }
+        public boolean shouldIncludeTextClassification() { return false; }
+        public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
+        protected Request() {}
+        public static final class Builder {
+            private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+            public Builder(java.lang.CharSequence p0, int p1, int p2) { meglerProps.put("Text", p0); meglerProps.put("StartIndex", p1); meglerProps.put("EndIndex", p2); }
+            public android.view.textclassifier.TextSelection.Request build() { android.view.textclassifier.TextSelection.Request x = new android.view.textclassifier.TextSelection.Request(); x.meglerProps.putAll(meglerProps); return x; }
+            public android.view.textclassifier.TextSelection.Request.Builder setDarkLaunchAllowed(boolean p0) { meglerProps.put("DarkLaunchAllowed", Boolean.valueOf(p0)); return this; }
+            public android.view.textclassifier.TextSelection.Request.Builder setDefaultLocales(android.os.LocaleList p0) { meglerProps.put("DefaultLocales", p0); return this; }
+            public android.view.textclassifier.TextSelection.Request.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }
+            public android.view.textclassifier.TextSelection.Request.Builder setIncludeTextClassification(boolean p0) { meglerProps.put("IncludeTextClassification", Boolean.valueOf(p0)); return this; }
+            Builder() { this((java.lang.CharSequence) null, (int) 0, (int) 0); }
+        }
+    }
+}

@@ -50,7 +50,7 @@ const megler_run_config *mg_run_config(void) { return &g_config; }
 
 /* ------------------------------------------------------ the surface (mg_run.h) */
 
-static mg_lock g_surface_lock = MG_LOCK_INIT;
+static mg_lock g_surface_lock = MG_LOCK_NAMED("the surface's lock");
 static mg_surface g_surface;
 /* The last orientation a game asked for (megler_display_host.orientation), said once for each change; -2: none said yet. */
 static volatile i32 g_requested = -2;
@@ -878,9 +878,18 @@ bool mg_run_start(const megler_run_config *config)
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
-    g_services_microg = (config->gms_apk_path && mg_apk_is_microg(config->gms_apk_path)) ||
-                        ((!strcmp(info.package, "com.google.android.gms") || (g_config.gms_package && !strcmp(info.package, g_config.gms_package))) &&
-                         mg_apk_is_microg(config->apk_path));
+    /*
+     * A microG of another name (gms_package: MicroG RE) is microG's whatever its APK has: the shell hosts no other under another
+     * name (megler_run_config.gms_package). MicroG RE 6.1.4 has no file under org/microg/, and its data went to Google's own
+     * folder. The app's own APK says so by its manifest too (mg_apk_info.microg_components); Google's own APK, given at every
+     * start, is not read for it (its manifest is a megabyte).
+     */
+    {
+        const bool variant = g_config.gms_package && strcmp(g_config.gms_package, "com.google.android.gms") != 0;
+        g_services_microg = (config->gms_apk_path && (variant || mg_apk_is_microg(config->gms_apk_path))) ||
+                            ((!strcmp(info.package, "com.google.android.gms") || (g_config.gms_package && !strcmp(info.package, g_config.gms_package))) &&
+                             (info.microg_components || mg_apk_is_microg(config->apk_path)));
+    }
     if (g_config.gms_package) mg_info("run: Google Play services go by %s in this app", g_config.gms_package);
     if (g_services_microg) mg_info("run: Google Play services are microG's: their data is the shared folder's services/data-microg");
     g_config.gsf_apk_path = config->gsf_apk_path ? mg_strdup(config->gsf_apk_path) : NULL;
@@ -959,6 +968,12 @@ bool mg_run_start(const megler_run_config *config)
     /* (On by itself where some cores are faster than others -- a phone's big and little clusters --, the flag no-fast-cores
        keeping it off; the flag fast-cores starts it anyway.) */
     if (mg_flag("fast-cores") || (!mg_flag("no-fast-cores") && mg_host_has_fast_cores())) mg_bionic_fast_cores_start();
+    /*
+     * An app's thread that waits 100 ms for a core, every one taken by threads above it, is lifted until it has run: Windows
+     * runs only the highest ready threads, where Linux gives each a share (mg_host.h, mg_thread_watch_starved; Windows only;
+     * the flag no-starved-watch keeps it off).
+     */
+    if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB

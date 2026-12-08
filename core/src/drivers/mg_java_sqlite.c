@@ -37,7 +37,7 @@
 
 /* Why the last open failed: asked for with a database of 0, which is what a failed open hands back. */
 static char g_open_error[512];
-static mg_lock g_open_lock = MG_LOCK_INIT;
+static mg_lock g_open_lock = MG_LOCK_NAMED("SQLite's opening lock");
 
 static int collate_nocase(void *user, int na, const void *a, int nb, const void *b)
 {

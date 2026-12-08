@@ -2914,6 +2914,7 @@ public class Main extends Activity {
         bitmapBytes();
         fileReadOnly();
         fileTimes();
+        glDebugHelper();
         resourcesArrayOverride();
         handlerLooper();
         linkProperties();
@@ -7120,6 +7121,34 @@ public class Main extends Activity {
             // once and the write returns once the rest is in, about half a second later, as Android's blocking write does.
             return written == rate && ms >= 400 && head > 0;
         });
+        step("audio-track-notifications", () -> {
+            // The marker and the periodic notifications a track tells its listener as its head moves, on the listener's
+            // handler's thread (Marmalade's games write their sound as they come).
+            int rate = 22050;
+            android.os.HandlerThread ht = new android.os.HandlerThread("audio-notifications");
+            ht.start();
+            final int[] marks = new int[1], periods = new int[1];
+            final boolean[] thread = { true };
+            android.media.AudioTrack t = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate, android.media.AudioTrack.MODE_STREAM);
+            t.setPlaybackPositionUpdateListener(new android.media.AudioTrack.OnPlaybackPositionUpdateListener() {
+                public void onMarkerReached(android.media.AudioTrack x) { synchronized (marks) { marks[0]++; thread[0] &= Thread.currentThread() == ht; } }
+                public void onPeriodicNotification(android.media.AudioTrack x) { synchronized (marks) { periods[0]++; thread[0] &= Thread.currentThread() == ht; } }
+            }, new android.os.Handler(ht.getLooper()));
+            t.setNotificationMarkerPosition(rate / 4);
+            t.setPositionNotificationPeriod(rate / 10);
+            t.play();
+            t.write(new short[rate], 0, rate);
+            Thread.sleep(400);
+            int head = t.getPlaybackHeadPosition();
+            t.stop();
+            t.release();
+            ht.quitSafely();
+            int m, p; boolean on;
+            synchronized (marks) { m = marks[0]; p = periods[0]; on = thread[0]; }
+            detail = "marker " + m + ", periodic " + p + ", head at " + head + (on ? "" : ", told on another thread");
+            return m == 1 && p >= 4 && p <= head / (rate / 10) + 1 && on;
+        });
         step("media-player", () -> {
             java.io.File wav = new java.io.File(getCacheDir(), "tone.wav");
             writeWav(wav, 22050, 11025);
@@ -8094,6 +8123,69 @@ public class Main extends Activity {
             nio.delete();
             detail = said + "missing refused " + missing + " " + nioSaid;
             return ok && missing && nioOk;
+        });
+    }
+
+    /**
+     * GLDebugHelper.wrap gives a GL that does each call and checks it, as Android's: Corona's GLSurfaceView (Progressbar95,
+     * Checkers Elite) asks for it with CONFIG_CHECK_GL_ERROR and calls glGetString on what it gets, which was null. A GL10 of
+     * the test's own (a Proxy whose glGetError says what the test sets): the wrapped one is a GL10 and a GL11 as the given one
+     * is, passes the call on, throws GLException with the code of an error after a call, and checks the thread with
+     * CONFIG_CHECK_THREAD; with a Writer each call is written to it; an EGL wrapped with no Writer is the EGL itself.
+     */
+    private void glDebugHelper() {
+        step("gl-debug-helper", () -> {
+            final int[] error = { 0 };
+            final StringBuilder calls = new StringBuilder();
+            javax.microedition.khronos.opengles.GL own = (javax.microedition.khronos.opengles.GL) java.lang.reflect.Proxy.newProxyInstance(
+                Main.class.getClassLoader(),
+                new Class<?>[] { javax.microedition.khronos.opengles.GL10.class, javax.microedition.khronos.opengles.GL11.class },
+                (p, m, a) -> {
+                    calls.append(m.getName()).append(' ');
+                    if (m.getName().equals("glGetError")) {
+                        int e = error[0];
+                        error[0] = 0;
+                        return e;
+                    }
+                    if (m.getName().equals("glGetString")) return "Megler GL";
+                    if (m.getReturnType() == int.class) return 0;
+                    if (m.getReturnType() == boolean.class) return false;
+                    return null;
+                });
+            javax.microedition.khronos.opengles.GL wrapped = android.opengl.GLDebugHelper.wrap(own, android.opengl.GLDebugHelper.CONFIG_CHECK_GL_ERROR, null);
+            boolean typed = wrapped instanceof javax.microedition.khronos.opengles.GL10 && wrapped instanceof javax.microedition.khronos.opengles.GL11;
+            String vendor = typed ? ((javax.microedition.khronos.opengles.GL10) wrapped).glGetString(javax.microedition.khronos.opengles.GL10.GL_VENDOR) : null;
+            error[0] = 0x0502;
+            String thrown = null;
+            try {
+                ((javax.microedition.khronos.opengles.GL10) wrapped).glClear(javax.microedition.khronos.opengles.GL10.GL_COLOR_BUFFER_BIT);
+            } catch (android.opengl.GLException e) {
+                thrown = e.getMessage();
+            }
+            // The thread check: the first call's thread is the wrapper's, a call from another thread throws ERROR_WRONG_THREAD.
+            final javax.microedition.khronos.opengles.GL10 checked = (javax.microedition.khronos.opengles.GL10) android.opengl.GLDebugHelper.wrap(own,
+                android.opengl.GLDebugHelper.CONFIG_CHECK_THREAD, null);
+            checked.glFlush();
+            final String[] other = { null };
+            Thread t = new Thread(() -> {
+                try {
+                    checked.glFlush();
+                    other[0] = "no exception";
+                } catch (android.opengl.GLException e) {
+                    other[0] = e.getMessage();
+                }
+            });
+            t.start();
+            t.join();
+            java.io.StringWriter log = new java.io.StringWriter();
+            javax.microedition.khronos.opengles.GL10 logged = (javax.microedition.khronos.opengles.GL10) android.opengl.GLDebugHelper.wrap(own, 0, log);
+            logged.glFlush();
+            javax.microedition.khronos.egl.EGL egl = javax.microedition.khronos.egl.EGLContext.getEGL();
+            boolean eglSame = android.opengl.GLDebugHelper.wrap(egl, android.opengl.GLDebugHelper.CONFIG_CHECK_GL_ERROR, null) == egl;
+            detail = "typed " + typed + " vendor " + vendor + " thrown " + thrown + " other-thread " + other[0] + " log " + log.toString().trim()
+                + " egl-same " + eglSame + " calls " + calls.toString().trim();
+            return typed && "Megler GL".equals(vendor) && "0x502".equals(thrown) && "OpenGL method called from wrong thread.".equals(other[0])
+                && log.toString().startsWith("glFlush();") && eglSame && calls.toString().contains("glClear glGetError");
         });
     }
 
@@ -12868,6 +12960,19 @@ public class Main extends Activity {
      * one-call broadcast (hidden on Android: by reflection); and kill, after which nothing registers.
      */
     private void remoteCallbacks() {
+        step("sparse-array-remove-at", () -> {
+            // Removals by index leave the indexes as they were until the array is next read by index or size, as Android's
+            // (Instagram removes every entry by the indexes of the size it read first).
+            android.util.LongSparseArray<String> l = new android.util.LongSparseArray<>();
+            android.util.SparseArray<String> s = new android.util.SparseArray<>();
+            for (int i = 0; i < 5; i++) { l.put(i * 10, "v" + i); s.put(i * 10, "v" + i); }
+            int nl = l.size(), ns = s.size();
+            for (int i = 0; i < nl; i++) l.removeAt(i);
+            for (int i = 0; i < ns; i++) s.removeAt(i);
+            s.put(5, "a"); s.put(25, "b"); s.delete(5); s.append(40, "c");
+            detail = "left " + l.size() + " and " + s.size() + ": " + s;
+            return l.size() == 0 && s.size() == 2 && s.keyAt(0) == 25 && "c".equals(s.valueAt(1)) && s.indexOfKey(5) < 0;
+        });
         step("remote-callback-list", () -> {
             android.os.RemoteCallbackList<Listener> list = new android.os.RemoteCallbackList<>();
             Listener a = new Listener("a"), b = new Listener("b");

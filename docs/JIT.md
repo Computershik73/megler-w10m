@@ -314,6 +314,26 @@ the runtime's structures the code reads; another build's file is refused whole. 
 tables, and each method has its own over its record, its entries, its table's records and its code, checked as it is
 taken, with its DEX file's identity (SHA-1, checksum, size: another version of the file is another file) and a CRC-32 of
 its bytecode. Anything that differs: refused, said in the log, and the method is interpreted and compiled as before.
+A method's code must also be as the back end compiles it (`mg_dvm_jit_code_looks_compiled`): its way in first, and no 64
+bytes of zeros anywhere, which no back end emits. 0.1.0.850's phones had files whose methods' code was zeros under a sum made
+over the zeros, so whole to every check: run, it began without the way in -- none of the code's registers set -- and slid
+through the zeros to the end of the file's view or into another method's code, the same fault at every start (Settings,
+the Play Store, WhatsApp, LocalSend, ByeByeDPI, MAX; compatibility reports #69-#112). Such a record is refused as it is
+taken ("its code is not as compiled code is"), left out when the file is written again, and code of this run that is not so
+is not written: the log says which method, where its code was and whence (compiled, or taken from which cache), to find
+what left zeros there.
+
+What left them: the file's view itself. A rename over a file that is mapped but open nowhere succeeds on Windows
+(MoveFileEx's REPLACE_EXISTING), and the file replaced is deleted under the view; its pages, once Windows has taken them
+out of memory, are read again as zeros or as whatever the freed clusters hold since. Every write of a cache is such a
+rename, by the process that maps the file and, for the framework's, by every other app. An app in the background past its
+memory limit (the Play Store, #86) or suspended for 39 minutes (ARQ, #98) then ran its taken code into those bytes -- every
+thread back in its loop faulted at the end of the view -- and a write after had them under sums made over them, which every
+start after ran (cause A). So `mg_file_map_code` keeps a handle of the file open as long as the view (the rename over it
+is refused, and `mg_path_rename` puts the file aside, where it stays whole); and a write checks taken code that runs in a
+view against its record there before it writes it (`view_code_wrong`): code that is not what was taken is left out, said
+("is not what was taken"), and the code of every method forgotten, to be taken again where its record is still whole or
+compiled. The tests change a file under its view in place and look for both.
 
 **Written** half a minute after the start, then every two minutes while methods are compiled, as the app goes to the
 background, as it is suspended (`megler_settle_files`) and as it ends: each time what this run compiled or took, and what

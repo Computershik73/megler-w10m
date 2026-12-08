@@ -171,6 +171,8 @@ if [ "$ABI" = armeabi-v7a ]; then
   # The same again, which the tests load with no island taken to be in reach (mg_patch_set_far_only): the ARM sites of a
   # library of Go's larger than a branch reaches.
   "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_go_far.so -o "$(w "$OUT/libt_go_far.so")" "$(w "$SRC/t_go.c")" "${SYS[@]}"
+  # And t_text.c's Thumb reads of the thread pointer so: any library's, made traps (arm/mg_patch.c, trap_tp_read).
+  "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-soname,libt_text_far.so -o "$(w "$OUT/libt_text_far.so")" "$(w "$SRC/t_text.c")" "${SYS[@]}"
 fi
 # Code and read-only data of many pages, which copies in two scopes share and whose pages are filled as they are touched
 # (ld/mg_ld_text.c): a call through 96 functions a page each, 128 KB of read-only data, patched sites far into its code.
