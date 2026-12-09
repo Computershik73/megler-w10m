@@ -1365,10 +1365,17 @@ static u32 stops_damage(void)
             mg_jobj *v = row->u.oarr.v[k];
             const i32 *d;
             if (!v || v->kind != MG_J_PRIM_ARRAY || v->u.arr.len != STOPS_INTS) {
+                if (bad < 4) {
+                    if (v) say("  row %u, column %u: %p, kind %d, length %d, its first words %08x %08x %08x %08x", (unsigned)i, (unsigned)k, (void *)v, (int)v->kind, (int)v->u.arr.len,
+                               ((u32 *)v)[0], ((u32 *)v)[1], ((u32 *)v)[2], ((u32 *)v)[3]);
+                    else say("  row %u, column %u: null", (unsigned)i, (unsigned)k);
+                }
                 bad++;
                 continue;
             }
             d = (const i32 *)v->u.arr.data;
+            if ((d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u)) && bad < 4)
+                say("  row %u, column %u: %p reads %08x %08x %08x", (unsigned)i, (unsigned)k, (void *)v, (u32)d[0], (u32)d[1], (u32)d[STOPS_INTS - 1]);
             bad += d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u);
         }
     }
