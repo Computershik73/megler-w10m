@@ -473,6 +473,17 @@ The guest test `t_libc_internal_hooks` finds both as AppGuard does, hooks each
 (8, 16, 14 and 5 bytes overwritten), calls them through the addresses found, and
 puts them back.
 
+The same pad begins the exports a crash reporter hooks inline (HOOKABLE): those
+that set a signal's handler (`sigaction`, `sigaction64`, `signal`, `bsd_signal`,
+`sysv_signal`), those that send one (`kill`, `killpg`, `raise`, `tgkill`, `tkill`,
+`pthread_kill`) and those that end the process (`abort`, `exit`, `_exit`,
+`_Exit`, `execve`). Facebook's libdexload finds them in libc.so's symbols,
+writes its trap (`sti`) over their first byte and calls each original through a
+copy of its first instruction; that was the stub's jump through the GOT,
+relative to the pc, and on x64 the copy read 0x3100 bytes past its own page
+(issue #69). A `nop` runs anywhere. Test: `t_libc_signal_hooks` hooks
+`sigaction` and `signal` at their exports and calls them through.
+
 A hook there sees every open and close of the app's code, as on Android, by
 bionic 9's call graph (`libc/bionic/open.cpp`, `close.cpp`): libc.so's `open`,
 `open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and
