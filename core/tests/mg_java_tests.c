@@ -6834,7 +6834,8 @@ static void providers_line(char *out, size_t size, const char *who, const char *
  * answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
  * Each process has its own list of security providers, which its Application puts a provider of one name first in, as the
  * Google app's puts SslGuard. A process whose code calls System.exit, as Gecko's child processes do, ends alone (Exiting,
- * in ":exiting"), and a component of it made later starts it again. The app ends with its first activity.
+ * in ":exiting"), and a component of it made later starts it again; one whose thread throws to its end ends too, its
+ * clients told. Each process has a pid of its own. The app ends with its first activity.
  */
 static int run_procs(void)
 {
@@ -6952,6 +6953,17 @@ static int run_procs(void)
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
     CHECK(count_lines(") ends: its code called exit(0)") == 1 && count_lines(") ends: Process.killProcess") == 1);
+    /*
+     * Then a thread of the other process -- not isolated -- throws to its end: that process ends, as on Android, and the first
+     * activity, bound to its service since the start, hears it disconnected and finishes. Fennec's GPU process went on with
+     * no Gecko after its Gecko thread faulted, and the browser was never told (issue #93).
+     */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s throws on a thread in %s", far ? "near-service" : "far-service", other);
+    CHECK(wait_line(line, third, 60) > third);
+    CHECK(wait_line("thread Thrower ended with an uncaught exception; its process ends with it, as on Android", third, 60) > third);
+    CHECK(wait_line(") ends: its thread Thrower ended with an uncaught exception", third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected %s", far ? "far" : "main", far ? ".Near" : ".FarService");
+    CHECK(wait_line(line, third, 60) > third);
     CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
     CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);

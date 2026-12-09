@@ -376,7 +376,7 @@ public final class AppRunner {
     }
     static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
         android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
-    /* (And a process with a pid of its own, an isolated one, ends with it, as on Android: Processes.endForUncaught.) */
+    /* (And one of the app's other processes, which has a pid of its own, ends with it, as on Android: Processes.endForUncaught.) */
     static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) -> {
         int scope = Native.thrownInService(e);
         boolean ends = Processes.ownPid(scope);

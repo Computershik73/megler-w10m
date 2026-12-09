@@ -199,12 +199,12 @@ public final class Processes {
     }
 
     /**
-     * Whether class scope `scope` (Native.thrownInService) is that of a process with a pid of its own -- an isolated one,
-     * Chrome's renderer -- which ends when a thread of it ends with an uncaught exception (endForUncaught).
+     * Whether class scope `scope` (Native.thrownInService) is that of one of the app's other processes, which has a pid of its
+     * own (make) and ends when a thread of it ends with an uncaught exception (endForUncaught).
      */
     static boolean ownPid(int scope) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
-        return s != null && s.isolated;
+        return s != null && s.pid != 0;
     }
 
     /**
@@ -212,12 +212,15 @@ public final class Processes {
      * runtime ends a process whose thread throws to its end, and those who bound its services are told it died
      * (Services.died): Chrome then shows the tab as crashed, and loads it again when asked. It ran on without that thread:
      * Chrome's renderer for Speedometer faulted in its native code on its main thread (the fault contained, the native call's
-     * exception) and the page stayed as it was, Chrome never told (HP Elite x3, 0.1.0.798). Another process's thread ends
-     * alone, as before -- nothing stops that process's other threads from outside --: false then.
+     * exception) and the page stayed as it was, Chrome never told (HP Elite x3, 0.1.0.798). So does a process that is not
+     * isolated, its clients told onServiceDisconnected (Services.ended): Fennec's GPU process (:gpu) faulted in its Gecko
+     * thread's native code and went on with no Gecko, and the browser, never told, waited for it with a white page (issue
+     * #93; Gecko starts a GPU process again, or draws without one, when it hears its GPU process died). Its other threads
+     * run on, as for any process that ends here (end). False for a thread of the app's own process.
      */
     static boolean endForUncaught(int scope, String thread) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
-        return s != null && s.isolated && end(s, "its thread " + thread + " ended with an uncaught exception");
+        return s != null && s.pid != 0 && end(s, "its thread " + thread + " ended with an uncaught exception");
     }
 
     /* The scope of class loader `l` (or one under it); null for the app's own process. (As nameOf.) */
