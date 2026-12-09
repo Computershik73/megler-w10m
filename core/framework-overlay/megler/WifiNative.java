@@ -8,14 +8,15 @@ public final class WifiNative {
     /* meta's indexes: the networks' number (-1: no scan), when Windows' report was made (ns since 1970). */
     public static final int M_COUNT = 0, M_TIME = 1, M_SIZE = 2;
     /* The numbers of each network in the int[] (the third of what scan() and connection() answer), I_STRIDE of them each. */
-    public static final int I_SSID_SIZE = 0, I_RSSI = 1, I_FREQUENCY = 2, I_SECURITY = 3, I_PHY = 4, I_ADHOC = 5, I_STRIDE = 6;
+    public static final int I_SSID_SIZE = 0, I_RSSI = 1, I_FREQUENCY = 2, I_SECURITY = 3, I_PHY = 4, I_ADHOC = 5, I_RX_MBPS = 6, I_TX_MBPS = 7,
+            I_STRIDE = 8;
     /* MEGLER_WIFI_AUTH_* (security & 0xff) and MEGLER_WIFI_CIPHER_* (security >> 8 & 0xff). */
     public static final int AUTH_UNKNOWN = 0, AUTH_OPEN = 1, AUTH_SHARED_KEY = 2, AUTH_WPA = 3, AUTH_WPA_PSK = 4, AUTH_RSNA = 5, AUTH_RSNA_PSK = 6,
             AUTH_WPA3 = 7, AUTH_WPA3_SAE = 8, AUTH_OWE = 9, AUTH_OTHER = 10;
     public static final int CIPHER_UNKNOWN = 0, CIPHER_NONE = 1, CIPHER_WEP = 2, CIPHER_TKIP = 3, CIPHER_CCMP = 4, CIPHER_GCMP = 5;
     /* MEGLER_WIFI_PHY_*, Windows' WiFiPhyKind. */
     public static final int PHY_UNKNOWN = 0, PHY_FHSS = 1, PHY_DSSS = 2, PHY_IR = 3, PHY_OFDM = 4, PHY_HRDSSS = 5, PHY_ERP = 6, PHY_HT = 7, PHY_VHT = 8,
-            PHY_DMG = 9, PHY_HE = 10;
+            PHY_DMG = 9, PHY_HE = 10, PHY_EHT = 11;
 
     private WifiNative() {}
 

@@ -21,7 +21,17 @@
     }
     // The same network as an app that may have the location is told of it (Android 8.1 and later): its name (getSSID quoted
     // where it is UTF-8, as Android writes it; getWifiSsid), its BSSID, signal, channel and standard, as the phone's Wi-Fi has
-    // them (megler.Wifi.connection). The phone's own MAC address stays hidden, as Android hides it from every app.
+    // them (megler.Wifi.connection), and the link's rates where Windows says them (getLinkSpeed is the transmit rate, as
+    // Android's is). The phone's own MAC address stays hidden, as Android hides it from every app.
+    public static WifiInfo meglerConnected(int ipAddress, WifiSsid ssid, String bssid, int rssi, int frequency, int standard, int rxMbps, int txMbps) {
+        WifiInfo w = meglerConnected(ipAddress, ssid, bssid, rssi, frequency, standard);
+        if (txMbps > 0) {
+            w.meglerProps.put("LinkSpeed", Integer.valueOf(txMbps));
+            w.meglerProps.put("TxLinkSpeedMbps", Integer.valueOf(txMbps));
+        }
+        if (rxMbps > 0) w.meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(rxMbps));
+        return w;
+    }
     public static WifiInfo meglerConnected(int ipAddress, WifiSsid ssid, String bssid, int rssi, int frequency, int standard) {
         WifiInfo w = meglerConnected(ipAddress);
         String name = ssid == null ? "" : ssid.toString();

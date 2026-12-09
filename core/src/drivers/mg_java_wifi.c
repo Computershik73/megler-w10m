@@ -124,7 +124,7 @@ bool mg_jwifi_connection(megler_wifi_network *out)
 /* What scan() and connection() hand Java, by index in meta (megler.WifiNative's M_*). */
 enum { M_COUNT, M_TIME, M_COUNT_OF };
 /* Each network's numbers in the int[] (megler.WifiNative's I_*). */
-enum { I_SSID_SIZE, I_RSSI, I_FREQUENCY, I_SECURITY, I_PHY, I_ADHOC, I_STRIDE };
+enum { I_SSID_SIZE, I_RSSI, I_FREQUENCY, I_SECURITY, I_PHY, I_ADHOC, I_RX_MBPS, I_TX_MBPS, I_STRIDE };
 
 /* The networks as {long[] bssids, byte[] ssids (32 bytes each), int[] numbers (I_STRIDE each)}. */
 static mg_jobj *networks_of(const megler_wifi_network *v, int n)
@@ -146,6 +146,8 @@ static mg_jobj *networks_of(const megler_wifi_network *v, int n)
         p[I_SECURITY] = v[i].security;
         p[I_PHY] = v[i].phy;
         p[I_ADHOC] = v[i].adhoc;
+        p[I_RX_MBPS] = v[i].rx_mbps;
+        p[I_TX_MBPS] = v[i].tx_mbps;
     }
     out->u.oarr.v[0] = b;
     out->u.oarr.v[1] = s;
