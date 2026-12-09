@@ -30,6 +30,9 @@ struct mg_voice {
     mg_voice_done_fn done;
     void *done_user;
     u32 mixed_to;                      /* frames of the chunk being mixed it has given; less than a chunk: it ran dry there */
+    bool resume;                       /* it stopped in the chunk for its callbacks, and the rest of the chunk is its still */
+    bool carried;                      /* the frame being played is carry_l, carry_r: the last of a buffer that has ended */
+    float carry_l, carry_r;
     struct mg_voice *next;
 };
 
@@ -39,6 +42,9 @@ static mg_voice *g_voices;
 static float g_stream_gain[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
 static mg_thread *g_mixer;
 static bool g_host_open;
+/* What hears each chunk as it is mixed, before the limiter (mg_audio_tap): the tests. */
+static void (*volatile g_tap)(void *user, const float *mix, int frames);
+static void *volatile g_tap_user;
 /*
  * How many chunks in a row the mix has been silence -- no sample that is not zero in the 16 bits the output takes --
  * counted by the mixer's thread alone and read by anyone (mg_audio_heard_within). All ones: nothing has been heard yet.
@@ -56,46 +62,101 @@ static float sample_at(const mg_voice *v, const u8 *frame, int channel)
     return (float)(i32)mg_rd32(p) / 2147483648.0f;
 }
 
+/* The first buffer leaves the queue, played (or, its last frame kept, as good as played). Called with the lock held. */
+static void dequeue(mg_voice *v)
+{
+    v->pos -= v->queue[v->head].frames;
+    v->head = (v->head + 1) % MAX_QUEUE;
+    v->count--;
+    v->played++;
+}
+
 /*
  * Adds a voice to the mix from frame `from` of the chunk to `frames`, or to where its queue runs dry (v->mixed_to). Returns
  * how many of its buffers ended. Called with the lock held.
+ *
+ * With `tell_first`, it stops where a buffer has ended and before anything of the next is read, for the mixer to call the
+ * app's callbacks first and come back: Android's player copies a buffer out of the app's memory before it says the buffer
+ * is done, and it says so before it reads a byte of the next (libwilhelm's audioTrack_callBack_pullFromBuffQueue: the
+ * callback pending from the last pull is called at the start of the next). An app may rely on that and hand the same
+ * memory to the queue again and again, filled anew in each callback -- the GameMaker runner of UNDERTALE's port, with a
+ * queue of two buffers. Here, where the app's buffers are read in place and the callbacks came only once the chunk was
+ * mixed, the next buffer's start was the old sound up to the chunk's end, and the new from there: a jump at almost every
+ * buffer's end and at the mixer's 10 ms chunks after it, the sound played twice in pieces (0.1.0.884 on a Lumia 640 XL,
+ * a crackle, issue #85). Between two frames of a voice of another rate, where the next frame is the next buffer's, this
+ * buffer's last is kept (v->carried) and the buffer ends before the next is read, as the copy Android's resampler reads.
  */
-static u32 mix_voice(mg_voice *v, float *mix, int from, int frames)
+static u32 mix_voice(mg_voice *v, float *mix, int from, int frames, bool tell_first)
 {
-    u32 ended = 0;
+    const float gl = v->gain * v->gain_l * g_stream_gain[v->stream], gr = v->gain * v->gain_r * g_stream_gain[v->stream];
+    u32 ended = 0, step;
     int i;
-    for (i = from; i < frames && v->count; i++) {
-        const queued *q = &v->queue[v->head];
-        const u8 *frame = q->data + (size_t)v->pos * v->frame_bytes;
-        float l = sample_at(v, frame, 0), r = v->channels > 1 ? sample_at(v, frame, 1) : l;
+    for (i = from; i < frames; i++) {
+        float l, r;
+        if (!v->carried) {
+            while (v->count && v->pos >= v->queue[v->head].frames) {
+                dequeue(v);
+                ended++;
+            }
+            if ((ended && tell_first) || !v->count) break;
+            {
+                const u8 *frame = v->queue[v->head].data + (size_t)v->pos * v->frame_bytes;
+                l = sample_at(v, frame, 0);
+                r = v->channels > 1 ? sample_at(v, frame, 1) : l;
+            }
+        } else {
+            l = v->carry_l;
+            r = v->carry_r;
+        }
         if (v->frac) {
             /*
-             * Between two frames of a voice of another rate: the line from this one to the next (in the next buffer, at
-             * the end of this one), where the nearest frame alone dropped or doubled one in every dozen of a 48 kHz
-             * voice's at 44.1 and Kingdom Rush Vengeance's music crackled.
+             * Between two frames of a voice of another rate: the line from this one to the next (in the next buffer, at the
+             * end of this one), where the nearest frame alone dropped or doubled one in every dozen of a 48 kHz voice's at
+             * 44.1 and Kingdom Rush Vengeance's music crackled.
              */
-            const u8 *next = v->pos + 1 < q->frames ? frame + v->frame_bytes
-                             : v->count > 1           ? v->queue[(v->head + 1) % MAX_QUEUE].data
-                                                      : frame;
-            const float t = (float)v->frac / 65536.0f, nl = sample_at(v, next, 0), nr = v->channels > 1 ? sample_at(v, next, 1) : nl;
+            const float t = (float)v->frac / 65536.0f;
+            const u8 *next;
+            float nl, nr;
+            if (v->carried) {
+                if (!v->count) break;              /* (the next buffer has not come yet) */
+                next = v->queue[v->head].data;
+            } else if (v->pos + 1 < v->queue[v->head].frames) {
+                next = v->queue[v->head].data + (size_t)(v->pos + 1) * v->frame_bytes;
+            } else {
+                v->carry_l = l;
+                v->carry_r = r;
+                v->carried = true;
+                v->pos = v->queue[v->head].frames; /* (dequeue leaves 0) */
+                dequeue(v);
+                ended++;
+                if (tell_first || !v->count) break;
+                next = v->queue[v->head].data;
+            }
+            nl = sample_at(v, next, 0);
+            nr = v->channels > 1 ? sample_at(v, next, 1) : nl;
             l += (nl - l) * t;
             r += (nr - r) * t;
         }
-        mix[i * 2] += l * v->gain * v->gain_l * g_stream_gain[v->stream];
-        mix[i * 2 + 1] += r * v->gain * v->gain_r * g_stream_gain[v->stream];
+        mix[i * 2] += l * gl;
+        mix[i * 2 + 1] += r * gr;
         v->frac += v->step;
-        v->pos += v->frac >> 16;
-        v->position += v->frac >> 16;
+        step = v->frac >> 16;
         v->frac &= 0xFFFF;
+        v->position += step;
+        if (v->carried && step) {
+            v->carried = false;
+            v->pos = step - 1;
+        } else if (!v->carried) {
+            v->pos += step;
+        }
+    }
+    /* A buffer played to its last frame with the chunk is done now: its callback is called with this chunk's. */
+    if (i == frames && !v->carried)
         while (v->count && v->pos >= v->queue[v->head].frames) {
-            v->pos -= v->queue[v->head].frames;
-            v->head = (v->head + 1) % MAX_QUEUE;
-            v->count--;
-            v->played++;
+            dequeue(v);
             ended++;
         }
-        if (!v->count) v->pos = v->frac = 0;
-    }
+    if (!v->count && !v->carried) v->pos = v->frac = 0;
     v->mixed_to = (u32)i;
     return ended;
 }
@@ -182,14 +243,17 @@ static MG_HOSTCB void mixer_thread(void *arg)
         memset(mix, 0, sizeof(mix));
         /*
          * A voice whose queue runs dry within the chunk has its callbacks called, and what they queued is mixed into the rest of
-         * the same chunk -- a few rounds at the most. An app that keeps one buffer queued and gives the next from its callback
-         * (cocos2d-x's mixer: 512 frames at a time) was heard for 512 frames of every 882, the rest of the second chunk silent
-         * until the next one began: Kingdom Rush Vengeance's crackle, 50 gaps a second. Android's audio thread asks for the next
-         * buffer as the last one runs out, and plays on.
+         * the same chunk. An app that keeps one buffer queued and gives the next from its callback (cocos2d-x's mixer: 512
+         * frames at a time) was heard for 512 frames of every 882, the rest of the second chunk silent until the next one
+         * began: Kingdom Rush Vengeance's crackle, 50 gaps a second. Android's audio thread asks for the next buffer as the
+         * last one runs out, and plays on. And a voice stops where each of its buffers ends, for its callback to be called
+         * before the next is read, as Android's player does (mix_voice): a round for each buffer that ends in the chunk; in
+         * the last round they are played on, the callbacks after (buffers of fewer than fourteen frames).
          */
         {
+            enum { ROUNDS = 32 };
             int round;
-            for (round = 0; round < 4; round++) {
+            for (round = 0; round < ROUNDS; round++) {
                 bool again = false;
                 ndone = 0;
                 mg_lock_acquire(&g_lock);
@@ -199,20 +263,25 @@ static MG_HOSTCB void mixer_thread(void *arg)
                         free(v);
                         continue;
                     }
-                    if (round == 0) v->mixed_to = 0;
-                    if (v->playing && v->count && v->mixed_to < MG_AUDIO_CHUNK && (round == 0 || v->mixed_to > 0)) {
-                        u32 ended = mix_voice(v, mix, (int)v->mixed_to, MG_AUDIO_CHUNK);
-                        mixed = true;
+                    if (round == 0) {
+                        v->mixed_to = 0;
+                        v->resume = true;
+                    }
+                    if (v->resume && v->playing && (v->count || v->carried) && v->mixed_to < MG_AUDIO_CHUNK) {
+                        const u32 from = v->mixed_to;
+                        u32 ended = mix_voice(v, mix, (int)from, MG_AUDIO_CHUNK, round < ROUNDS - 1);
+                        if (v->mixed_to > from) mixed = true;
+                        v->resume = ended && v->mixed_to < MG_AUDIO_CHUNK;
+                        if (v->resume) again = true;
                         if (ended && v->done && ndone < (int)MG_COUNT(done)) {
                             done[ndone].v = v;
                             done[ndone].ended = ended;
                             done[ndone].fn = v->done;
                             done[ndone].user = v->done_user;
                             ndone++;
-                            if (v->mixed_to < MG_AUDIO_CHUNK) again = true;
                         }
-                    } else if (round > 0) {
-                        v->mixed_to = MG_AUDIO_CHUNK;   /* (nothing more of it in this chunk) */
+                    } else {
+                        v->resume = false;              /* (nothing more of it in this chunk) */
                     }
                     link = &v->next;
                 }
@@ -225,6 +294,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                 if (!again) break;
             }
         }
+        if (g_tap) g_tap(g_tap_user, mix, MG_AUDIO_CHUNK);
         /*
          * Whether anything of this chunk is heard: a voice playing zeroes, or too low for 16 bits (a sample is cut towards
          * zero below), is silence.
@@ -373,6 +443,7 @@ void mg_voice_clear(mg_voice *v)
 {
     mg_lock_acquire(&g_lock);
     v->head = v->count = v->pos = v->frac = 0;
+    v->carried = false;
     v->played = 0;
     mg_lock_release(&g_lock);
 }
@@ -420,3 +491,10 @@ void mg_voice_set_done(mg_voice *v, mg_voice_done_fn fn, void *user)
 u32 mg_voice_queued(mg_voice *v) { return v->count; }
 u32 mg_voice_played(mg_voice *v) { return v->played; }
 u64 mg_voice_position(mg_voice *v) { return v->position; }
+
+void mg_audio_tap(void (*fn)(void *user, const float *mix, int frames), void *user)
+{
+    g_tap = NULL;
+    g_tap_user = user;
+    g_tap = fn;
+}
