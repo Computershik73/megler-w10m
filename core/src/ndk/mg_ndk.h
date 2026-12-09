@@ -66,6 +66,11 @@ struct mg_nwindow_ops {
      * software buffer instead (lock, unlock). NULL: always so.
      */
     bool (*compose)(mg_nwindow *w, const mg_nwindow_layer *layers, int n, int width, int height);
+    /*
+     * The size an EGL window surface on it renders at from its next swap on, the window as it is now: what eglQuerySurface
+     * says of the surface's width and height, as Android's EGL asks the window each time. NULL: the surface's own size.
+     */
+    void (*egl_size)(mg_nwindow *w, int *width, int *height);
 };
 
 mg_nwindow *mg_nwindow_create(int width, int height);

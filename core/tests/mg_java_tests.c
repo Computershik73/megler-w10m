@@ -3730,6 +3730,12 @@ static void natives_windows(const int tap_at[2])
     CHECK(line >= 0 && rect_in(line_at(line), "egl", egl) && rect_in(line_at(line), "lock", lock));
     snprintf(text, sizeof(text), "I/NativesWindow: surface-changed %dx%d window=1 same=1 %dx%d format=2", full[2] / 2, full[3] / 2, full[2] / 2, full[3] / 2);
     CHECK(find_line(text, 0) >= 0);
+    /* The renderer's surface asked its size as surfaceChanged tells of the new one, before the renderer swaps: the new size
+       (Android's EGL asks the window; the surface's own until its next swap kept DevilutionX drawing 1600x1200 of 2560x1600,
+       issue #65). */
+    snprintf(text, sizeof(text), "I/NativesWindow: surface-changed %dx%d window=1 same=1 %dx%d format=2 for %dx%d egl=%dx%d", full[2] / 2, full[3] / 2, full[2] / 2,
+             full[3] / 2, full[2] / 2, full[3] / 2, full[2] / 2, full[3] / 2);
+    CHECK(find_line(text, 0) >= 0);
     snprintf(text, sizeof(text), "I/NativesWindow: render: window 1 surface now %dx%d after ", full[2] / 2, full[3] / 2);
     CHECK(find_line(text, 0) >= 0);
     CHECK(find_line("java: a window surface of native code's is ", 0) >= 0);

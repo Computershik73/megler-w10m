@@ -2540,6 +2540,22 @@ static EGLBoolean g_eglQuerySurface(EGLDisplay d, EGLSurface handle, EGLint attr
     if (w) {
         int width = 0, height = 0;
         EGLSurface h = window_real(w, &width, &height);
+        /*
+         * The window's size as it is now, not the surface's until its next swap makes it that (mg_java_gl.c): Android's EGL
+         * asks the window each time (Mesa's droid_query_surface: ANATIVEWINDOW_QUERY_DEFAULT_WIDTH), so an app that sizes
+         * its drawing by the query the moment surfaceChanged tells it of a new size gets the new one. Here it got the old:
+         * DevilutionX, its window grown from 1600x1200 to 2560x1600 as it started on a PC, showed its picture at 1600x1200
+         * in the top left corner of the larger window, as a viewport sized by the old answer and placed by the new would
+         * (issue #65; SDL sizes its viewport as it hears of the change).
+         */
+        if (!w->ring && w->window && w->window->ops && w->window->ops->egl_size && mg_nwindow_valid(w->window)) {
+            int now_w = 0, now_h = 0;
+            w->window->ops->egl_size(w->window, &now_w, &now_h);
+            if (now_w > 0 && now_h > 0) {
+                width = now_w;
+                height = now_h;
+            }
+        }
         if (attrib == EGL_WIDTH || attrib == EGL_HEIGHT) {
             if (value) *value = attrib == EGL_WIDTH ? width : height;
             return 1;

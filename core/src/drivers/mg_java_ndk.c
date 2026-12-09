@@ -716,7 +716,7 @@ static void vw_gone(mg_nwindow *b)
 }
 
 static const mg_nwindow_ops k_view_window = { vw_size, vw_valid, vw_lock, vw_unlock, vw_egl_create, vw_egl_handle, vw_egl_swap, vw_egl_destroy, vw_gone,
-                                               vw_compose };
+                                               vw_compose, egl_size };
 
 /*
  * The window of a SurfaceView's surface now, or of a SurfaceTexture (one of the two is given), a reference of the caller's; NULL

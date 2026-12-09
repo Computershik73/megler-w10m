@@ -558,7 +558,8 @@ with the test's shell composing the window and with the core composing it
   texture the right way up (its top left quarter red, the rest green), and
   still so, scaled, when the `TextureView` is wider later.
 - A fixed size of half the view's (`setFixedSize`): `surfaceChanged` gets the
-  same window, whose size is now that; the renderer's surface is that size from
+  same window, whose size is now that; the renderer's surface asked from the
+  main thread in `surfaceChanged` already says that size, it is that size from
   its next swap (`eglQuerySurface`), and the picture the same, scaled.
 - The view taken out of its layout while the renderer swaps: `surfaceDestroyed`
   lets go of the window without waiting; the window is no longer valid; the
@@ -3537,7 +3538,12 @@ changed makes a new pbuffer of it, makes it current in the old one's place
 and destroys the old. `eglMakeCurrent`, `eglQuerySurface`,
 `eglSurfaceAttrib`, `eglSwapBuffers` and `eglDestroySurface` are given the
 pbuffer for the app's surface, and `eglGetCurrentSurface` gives the app's
-back. A swap of a surface that is not current on the calling thread is
+back -- but `eglQuerySurface`'s `EGL_WIDTH` and `EGL_HEIGHT` are the window's
+size as it is now (the size the next pbuffer will have), as Android's EGL asks
+the window at each query (Mesa's `droid_query_surface`): an app that sizes
+its viewport by it as `surfaceChanged` tells of a new size gets the new one,
+where the pbuffer's old size kept DevilutionX's picture at 1600x1200 in the
+corner of a window grown to 2560x1600 (issue #65). A swap of a surface that is not current on the calling thread is
 `EGL_BAD_SURFACE`, as EGL has it. Where EGL shares the pbuffers' textures
 without a keyed mutex (Mesa's), the frames go to the shell from three
 pbuffers in turn (`mg_java_gl.c`, the ring, from the second swap on), and each
