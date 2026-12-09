@@ -1532,6 +1532,11 @@ public class Main extends Activity {
         // (Android 11; Amazon Shopping's start ended on a NoSuchMethodError of requireNonNullElse) and Java 9 to 11's
         // Optional.isEmpty, ifPresentOrElse, or, stream and orElseThrow() (Android 13), the libcore overlay's; by reflection.
         step("objects-java9", () -> (detail = CollectionFactories.objects()).isEmpty());
+        // MotionEvent, KeyEvent, KeyCharacterMap and InputDevice as an app makes and reads them by itself (InputEvents.java): every
+        // obtain (Play Store's sixteen arguments answered null, issue #94), a key's meta state and characters, the devices listed.
+        step("motion-event-obtain", () -> (detail = InputEvents.motion()).isEmpty());
+        step("key-event-api", () -> (detail = InputEvents.keys()).isEmpty());
+        step("input-devices", () -> (detail = InputEvents.devices()).isEmpty());
         // The frame stacks of threads Java starts: two thousand calls deep on a thread of the default size, twenty thousand
         // on one that asked for 16 MB, and a recursion without end the StackOverflowError it is on Android, caught there.
         step("thread-stack", () -> {
@@ -16522,6 +16527,36 @@ public class Main extends Activity {
             for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(view("https://example.net/page"), ALL)) if ("com.example.browser".equals(r.activityInfo.packageName)) both = true;
             detail = "chosen=" + chosen + " windows=" + windows + " all=" + both;
             return chosen.equals("com.example.browser/com.example.browser.Main") && windows.equals("com.android.browser/com.android.browser.Browser") && both;
+        });
+        // AppAuth's browser choice (GitHub's sign-in, issue #92): the default handler of VIEW+BROWSABLE "http:" by resolveActivity,
+        // then every handler by MATCH_ALL | GET_RESOLVED_FILTER, keeping those whose filter is a full browser's (VIEW, BROWSABLE,
+        // http and https, no host), each with its package's signatures and its Custom Tabs service. Windows' browser and the
+        // example browser are found; and a site's link of the app's own filter (BROWSABLE, flags 0) answers the browser first.
+        step("link-appauth-browsers", () -> {
+            android.content.Intent probe = new android.content.Intent().setAction(android.content.Intent.ACTION_VIEW)
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE).setData(android.net.Uri.fromParts("http", "", null));
+            android.content.pm.ResolveInfo def = pm.resolveActivity(probe, 0);
+            String defPkg = def == null ? null : def.activityInfo.packageName;
+            StringBuilder full = new StringBuilder();
+            String tabs = null;
+            for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(probe, ALL | android.content.pm.PackageManager.GET_RESOLVED_FILTER)) {
+                android.content.IntentFilter f = r.filter;
+                if (f == null || !f.hasAction(android.content.Intent.ACTION_VIEW) || !f.hasCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                        || f.schemesIterator() == null || f.authoritiesIterator() != null || !f.hasDataScheme("http") || !f.hasDataScheme("https")) continue;
+                String pkg = r.activityInfo.packageName;
+                android.content.pm.PackageInfo p = pm.getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNATURES);
+                if (p.signatures == null || p.signatures.length == 0) continue;
+                full.append(pkg).append(',');
+                if (tabs == null && pm.resolveService(new android.content.Intent("android.support.customtabs.action.CustomTabsService").setPackage(pkg), 0) != null) tabs = pkg;
+            }
+            android.content.Intent site = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.example/login/device"))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+            android.content.pm.ResolveInfo siteFirst = pm.resolveActivity(site, 0);
+            boolean noFilter = pm.queryIntentActivities(probe, ALL).get(0).filter == null;
+            detail = "default=" + defPkg + " full=" + full + " tabs=" + tabs + " site=" + (siteFirst == null ? null : siteFirst.activityInfo.packageName) + " noFilter=" + noFilter;
+            return "com.android.browser".equals(defPkg) && full.toString().contains("com.android.browser,") && full.toString().contains("com.example.browser,")
+                    && "com.android.browser".equals(tabs) && siteFirst != null && "com.android.browser".equals(siteFirst.activityInfo.packageName)
+                    && siteFirst.activityInfo.applicationInfo != null && noFilter;
         });
         // "Always" for geo: (this app and the maps app take it): it goes to the one chosen, with no question.
         step("link-always", () -> {

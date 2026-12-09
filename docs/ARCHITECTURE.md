@@ -473,6 +473,17 @@ The guest test `t_libc_internal_hooks` finds both as AppGuard does, hooks each
 (8, 16, 14 and 5 bytes overwritten), calls them through the addresses found, and
 puts them back.
 
+The same pad begins the exports a crash reporter hooks inline (HOOKABLE): those
+that set a signal's handler (`sigaction`, `sigaction64`, `signal`, `bsd_signal`,
+`sysv_signal`), those that send one (`kill`, `killpg`, `raise`, `tgkill`, `tkill`,
+`pthread_kill`) and those that end the process (`abort`, `exit`, `_exit`,
+`_Exit`, `execve`). Facebook's libdexload finds them in libc.so's symbols,
+writes its trap (`sti`) over their first byte and calls each original through a
+copy of its first instruction; that was the stub's jump through the GOT,
+relative to the pc, and on x64 the copy read 0x3100 bytes past its own page
+(issue #69). A `nop` runs anywhere. Test: `t_libc_signal_hooks` hooks
+`sigaction` and `signal` at their exports and calls them through.
+
 A hook there sees every open and close of the app's code, as on Android, by
 bionic 9's call graph (`libc/bionic/open.cpp`, `close.cpp`): libc.so's `open`,
 `open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and
@@ -2251,7 +2262,7 @@ thread of its own in the multithreaded apartment while the core's call waits):
 | whether the phone can scan | `WiFiAdapter.RequestAccessAsync` (the package's `wiFiControl`; nothing is shown to the user), the first adapter `FindAllAdaptersAsync` finds, and the Wi-Fi radio's state (Windows.Devices.Radios): on, off, refused, none |
 | a scan (`startScan`) | `ScanAsync`, waited for ten seconds at most, then the adapter's `NetworkReport`: its `Timestamp`, and each network's `Bssid`, `Ssid` (text, handed over as UTF-8), `NetworkRssiInDecibelMilliwatts`, `ChannelCenterFrequencyInKilohertz`, `SecuritySettings` (authentication and cipher), `PhyKind`, `NetworkKind` |
 | `ScanResult.timestamp` | the report's `Timestamp`, moved onto `elapsedRealtime`'s clock by the framework |
-| `getConnectionInfo`'s network | the adapter's connected profile (`GetConnectedProfileAsync`) where it is a Wi-Fi one: its SSID; the BSSID, signal and channel of the strongest access point of that SSID in the last scan (Windows says not which one the phone is with), else the signal of its bars; kept ten seconds |
+| `getConnectionInfo`'s network | the adapter's connected profile (`GetConnectedProfileAsync`) where it is a Wi-Fi one: its SSID; the access point it is associated with as Windows' WLAN service says it (`WlanQueryInterface`'s current connection, wlanapi.dll found by name: BSSID, PHY, receive and transmit rates, channel), its signal, channel and security as the last scan heard that BSSID; where Windows does not say the association, the access point of that SSID the last scan heard with the connection's signal bars (the strongest such) and the adapter's speeds (`InboundMaxBitsPerSecond`, `OutboundMaxBitsPerSecond`); kept ten seconds |
 
 The core asks for no scan sooner than three seconds after the last began; the
 framework answers the requests meanwhile with the scan under way or the next.

@@ -2540,6 +2540,22 @@ static EGLBoolean g_eglQuerySurface(EGLDisplay d, EGLSurface handle, EGLint attr
     if (w) {
         int width = 0, height = 0;
         EGLSurface h = window_real(w, &width, &height);
+        /*
+         * The window's size as it is now, not the surface's until its next swap makes it that (mg_java_gl.c): Android's EGL
+         * asks the window each time (Mesa's droid_query_surface: ANATIVEWINDOW_QUERY_DEFAULT_WIDTH), so an app that sizes
+         * its drawing by the query the moment surfaceChanged tells it of a new size gets the new one. Here it got the old:
+         * DevilutionX, its window grown from 1600x1200 to 2560x1600 as it started on a PC, showed its picture at 1600x1200
+         * in the top left corner of the larger window, as a viewport sized by the old answer and placed by the new would
+         * (issue #65; SDL sizes its viewport as it hears of the change).
+         */
+        if (!w->ring && w->window && w->window->ops && w->window->ops->egl_size && mg_nwindow_valid(w->window)) {
+            int now_w = 0, now_h = 0;
+            w->window->ops->egl_size(w->window, &now_w, &now_h);
+            if (now_w > 0 && now_h > 0) {
+                width = now_w;
+                height = now_h;
+            }
+        }
         if (attrib == EGL_WIDTH || attrib == EGL_HEIGHT) {
             if (value) *value = attrib == EGL_WIDTH ? width : height;
             return 1;
@@ -6671,6 +6687,34 @@ bool mg_egl_external_upload(u32 external, u32 *helper, void **image, int *helper
     ok = external_upload(external, helper, image, helper_w, helper_h, rgba, w, h);
     turn_end();
     return ok;
+}
+
+bool mg_egl_external_upload_flushed(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h)
+{
+    typedef void (*fn_flush)(void);
+    fn_flush flush = A(fn_flush, "glFlush");
+    bool ok;
+    turn_begin();
+    ok = external_upload(external, helper, image, helper_w, helper_h, rgba, w, h);
+    if (flush) flush();
+    turn_end();
+    return ok;
+}
+
+void mg_egl_external_forget(u32 *helper, void **image)
+{
+    typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
+    typedef EGLDisplay (*fn_current_display)(void);
+    typedef void (*fn_del)(i32, const u32 *);
+    fn_destroy_image destroy_image = A(fn_destroy_image, "eglDestroyImageKHR");
+    fn_current_display current_display = A(fn_current_display, "eglGetCurrentDisplay");
+    fn_del del = A(fn_del, "glDeleteTextures");
+    turn_begin();
+    if (*image && destroy_image) destroy_image(current_display && current_display() ? current_display() : g_display, *image);
+    if (*helper && del) del(1, helper);
+    turn_end();
+    *image = NULL;
+    *helper = 0;
 }
 
 /* ---------------------------------------------------------- draw checks */

@@ -1227,10 +1227,74 @@ done:
     return out;
 }
 
+/*
+ * An icon file (.ico), as BitmapFactory reads one and the shell's decoder (WIC) does: its largest picture, a PNG or a
+ * bitmap of 32 or 24 bits a pixel (its height doubled for the mask after it, its rows from the bottom). Fennec's search
+ * engines carry their icons so, as "data:image/png" that are icon files. Where the picture's bytes are, and its size.
+ */
+static bool ico_entry(const u8 *d, size_t size, const u8 **at, size_t *len, int *w, int *h)
+{
+    unsigned n, i, best = 0, best_area = 0;
+    if (size < 6 || d[0] || d[1] || d[2] != 1 || d[3]) return false;
+    n = (unsigned)d[4] | (unsigned)d[5] << 8;
+    if (!n || 6 + 16 * (size_t)n > size) return false;
+    for (i = 0; i < n; i++) {
+        const u8 *e = d + 6 + 16 * i;
+        unsigned ew = e[0] ? e[0] : 256, eh = e[1] ? e[1] : 256;
+        u32 elen = mg_rd32(e + 8), eoff = mg_rd32(e + 12);
+        if ((size_t)eoff + elen > size || elen < 8) continue;
+        if (ew * eh > best_area) {
+            best_area = ew * eh;
+            best = i + 1;
+            *at = d + eoff;
+            *len = elen;
+            *w = (int)ew;
+            *h = (int)eh;
+        }
+    }
+    return best != 0;
+}
+
+/* A bitmap of an icon (ico_entry) into RGBA, `w` by `h`: 32 bits a pixel with its alpha, or 24 with none. */
+static u8 *ico_bitmap(const u8 *b, size_t len, int w, int h)
+{
+    u32 head, bits;
+    size_t row;
+    u8 *rgba;
+    int x, y;
+    if (len < 40 || (head = mg_rd32(b)) < 40 || head > len) return NULL;
+    bits = (u32)b[14] | (u32)b[15] << 8;
+    if (bits != 32 && bits != 24) return NULL;
+    row = ((size_t)w * bits / 8 + 3) & ~(size_t)3;
+    if (head + row * (size_t)h > len) return NULL;
+    rgba = (u8 *)malloc((size_t)w * (size_t)h * 4);
+    if (!rgba) return NULL;
+    for (y = 0; y < h; y++) {
+        const u8 *in = b + head + row * (size_t)(h - 1 - y);
+        for (x = 0; x < w; x++, in += bits / 8) {
+            u8 *o = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            o[0] = in[2];
+            o[1] = in[1];
+            o[2] = in[0];
+            o[3] = bits == 32 ? in[3] : 255;
+        }
+    }
+    return rgba;
+}
+
 static MEGLER_CB bool s_image_size(void *user, const void *data, size_t size, int *width, int *height)
 {
     spng p;
+    const u8 *at;
+    size_t len;
     (void)user;
+    if (ico_entry((const u8 *)data, size, &at, &len, width, height)) {
+        if (png_header(at, len, &p)) {
+            *width = (int)p.w;
+            *height = (int)p.h;
+        }
+        return true;
+    }
     if (!png_header((const u8 *)data, size, &p)) return false;
     *width = (int)p.w;
     *height = (int)p.h;
@@ -1241,10 +1305,20 @@ static MEGLER_CB bool s_image_decode(void *user, const void *data, size_t size, 
 {
     spng p;
     u8 *rgba;
-    int x, y;
+    const u8 *at;
+    size_t len;
+    int x, y, iw, ih;
     (void)user;
     if (!pixels || width <= 0 || height <= 0) return false;
-    rgba = png_read((const u8 *)data, size, &p);
+    if (ico_entry((const u8 *)data, size, &at, &len, &iw, &ih)) {
+        rgba = png_read(at, len, &p);
+        if (!rgba && (rgba = ico_bitmap(at, len, iw, ih)) != NULL) {
+            p.w = (u32)iw;
+            p.h = (u32)ih;
+        }
+    } else {
+        rgba = png_read((const u8 *)data, size, &p);
+    }
     if (!rgba) return false;
     for (y = 0; y < height; y++) {
         const u8 *row = rgba + (size_t)(((i64)(2 * y + 1) * p.h) / (2 * (i64)height)) * p.w * 4;

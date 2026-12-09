@@ -13,7 +13,8 @@ register are the caller's, as they would be in Android's own function, and only 
 change is used (r12 on ARM, x16 on ARM64, none on x86_64, whose jump is through memory; ecx on x86, which no
 function of the C library takes an argument in -- ___tls_get_addr takes its own in eax).
 
-Two stubs an app hooks inline, __openat and ___close, begin with a pad of nops a hook copies as it is (HOOKABLE), and
+The stubs an app hooks inline -- __openat and ___close, and a crash reporter's: those that set a signal's handler, send a
+signal or end the process -- begin with a pad of nops a hook copies as it is (HOOKABLE), and
 ___close, which Android 9's libc.so has in its .symtab and does not export, is a local function of libc.so's too
 (INTERNAL). open() and openat() and their kin, and close(), are not stubs but bionic's own code, in C, which goes on
 through those two as bionic's does (tools/libc-calls.c, CALLS): an app's hook there sees every open and close.
@@ -98,8 +99,14 @@ STUB = {
 # copy into its trampoline as it is, the jump through the GOT after it (run in place, its pc-relative operands with it), as
 # the core's own hookable entries are (core/src/bionic/mg_bionic.c, make_hookable_exports). AppGuard (Ark ReCode's
 # protection, libAppGuard.so) reads /system/lib/libc.so's section headers, looks for __openat and ___close (or __open and
-# __close) among the FUNCs of its SYMTAB, and hooks them at libc's base from maps plus their value.
-HOOKABLE = {"__openat", "___close"}
+# __close) among the FUNCs of its SYMTAB, and hooks them at libc's base from maps plus their value. And the functions a
+# crash reporter hooks: those that set a signal's handler (the core's own 32-bit ARM entries, make_hookable_exports), those
+# that send one, and those that end the process. Facebook's libdexload finds sigaction, signal, kill, raise, pthread_kill,
+# killpg, tgkill, _exit, execve and abort in libc.so's symbols, writes its trap over their first byte and calls the original
+# through a copy of their first instruction -- which was the stub's jump through the GOT, relative to the pc: run from the
+# copy it read 0x3100 bytes past the page the copy was in, and Facebook ended as it started (issue #69, 0.1.0.884 on x64).
+HOOKABLE = {"__openat", "___close", "sigaction", "sigaction64", "signal", "bsd_signal", "sysv_signal", "kill", "killpg", "raise",
+            "tgkill", "tkill", "pthread_kill", "abort", "exit", "_exit", "_Exit", "execve"}
 # bionic's own functions that Android 9's libc.so has in its .symtab and not among its exports (local, as `static` in C
 # would make them): ___close, the system call close() makes (SYSCALLS.TXT's `int ___close:close(int) all`), and on the
 # 64-bit ABIs __openat, open()'s and openat()'s (`int __openat:openat(int, const char*, int, mode_t) all`), which the

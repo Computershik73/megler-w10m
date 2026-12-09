@@ -3,7 +3,9 @@ package android.graphics;
 /**
  * A stream of frames from a producer (a Surface made on it: MediaCodec's video, lockCanvas drawing, an EGL window surface) to a
  * consumer. Megler keeps the frames in software: a back buffer the producer draws, and the front one the consumer (a TextureView)
- * shows. GL consumers (updateTexImage into an external texture) get no pixels yet.
+ * shows. A consumer with OpenGL ES (a texture name given, or attachToGLContext) has the newest frame put on its external texture
+ * by updateTexImage, on its thread with its context current (meglerTexImage: core/src/drivers/mg_java_ndk.c), and the transform
+ * Android gives for a buffer whose rows are top first.
  */
 public class SurfaceTexture {
     public interface OnFrameAvailableListener { void onFrameAvailable(SurfaceTexture t); }
@@ -137,15 +139,48 @@ public class SurfaceTexture {
     }
     /** The latest frame (null before the first). */
     public Bitmap meglerFront() { synchronized (mLock) { return mFront; } }
-    public void updateTexImage() { if (mReleased) throw new IllegalStateException("updateTexImage on a released SurfaceTexture"); }
+    /*
+     * The GL side (core/src/drivers/mg_java_ndk.c): the texture of the layer's that the app's external texture is an EGL image
+     * of, and when the frame last put there was posted. A frame from a canvas (Surface.lockCanvas), a decoder (MediaCodec), a
+     * native producer (ANativeWindow_lock, an EGL window surface on the texture's Surface) or the camera is the front bitmap;
+     * updateTexImage puts the newest on the texture. It was a call that did nothing: WebRTC's decoded pictures (its
+     * SurfaceTextureHelper) were drawn from an empty texture, black (XStreaming, issue #88), and Flutter's Texture widgets
+     * showed black where a frame was cleared to nothing -- KMPlayer's subtitles' texture over the whole video (issue #77).
+     */
+    private long mMeglerGl;
+    private long mLatched = -1;
+    private static native long meglerTexImage(long state, int tex, Bitmap frame);
+    private static native void meglerTexGone(long state, boolean gl);
+    public void updateTexImage() {
+        if (mReleased) throw new IllegalStateException("updateTexImage on a released SurfaceTexture");
+        Bitmap f;
+        long t;
+        synchronized (mLock) { f = mFront; t = mTimestamp; }
+        if (mTex == 0 || f == null || t == mLatched) return;
+        mLatched = t;
+        mMeglerGl = meglerTexImage(mMeglerGl, mTex, f);
+    }
     public void releaseTexImage() {}
-    public void detachFromGLContext() { mTex = 0; }
-    public void attachToGLContext(int tex) { mTex = tex; }
-    public void getTransformMatrix(float[] m) { android.opengl.Matrix.setIdentityM(m, 0); }
+    /** Its context current, as Android asks: the layer's texture and image of this context go with it. */
+    public void detachFromGLContext() {
+        if (mMeglerGl != 0) meglerTexGone(mMeglerGl, true);
+        mMeglerGl = 0;
+        mLatched = -1;
+        mTex = 0;
+    }
+    public void attachToGLContext(int tex) { mTex = tex; mLatched = -1; }
+    /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first. */
+    public void getTransformMatrix(float[] m) {
+        android.opengl.Matrix.setIdentityM(m, 0);
+        m[5] = -1f;
+        m[13] = 1f;
+    }
     public long getTimestamp() { return mTimestamp; }
     public int getDataSpace() { return 0; }
     public boolean isSingleBuffered() { return false; }
     public void release() {
+        // (No context may be current: the layer's memory for the texture goes, its OpenGL objects stay with their context.)
+        if (mMeglerGl != 0) { meglerTexGone(mMeglerGl, false); mMeglerGl = 0; }
         synchronized (mLock) {
             if (mReleased) return;
             mReleased = true;

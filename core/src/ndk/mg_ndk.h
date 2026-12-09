@@ -66,6 +66,11 @@ struct mg_nwindow_ops {
      * software buffer instead (lock, unlock). NULL: always so.
      */
     bool (*compose)(mg_nwindow *w, const mg_nwindow_layer *layers, int n, int width, int height);
+    /*
+     * The size an EGL window surface on it renders at from its next swap on, the window as it is now: what eglQuerySurface
+     * says of the surface's width and height, as Android's EGL asks the window each time. NULL: the surface's own size.
+     */
+    void (*egl_size)(mg_nwindow *w, int *width, int *height);
 };
 
 mg_nwindow *mg_nwindow_create(int width, int height);
@@ -86,6 +91,24 @@ mg_input_queue *mg_input_queue_create(void);
 /* A touch in surface pixels; phase: 0 down, 1 move, 2 up, 3 cancel. Builds the Android motion event, multi-touch included. */
 void mg_input_queue_touch(mg_input_queue *q, int phase, int pointer_id, float x, float y);
 void mg_input_queue_key(mg_input_queue *q, int keycode, bool down);
+/*
+ * One whole event as the framework has it (android.view.InputQueue.meglerSend, for an app that reads its window's input
+ * itself): a key with its device, source, meta state, repeat count and flags, or a pointer's event -- a touch, a mouse, a
+ * game controller's sticks -- with its source, device, buttons and each pointer's id, tool and axes (Android's axis numbers,
+ * the first MG_INPUT_AXES of them). The getters (AMotionEvent_getAxisValue, AInputEvent_getSource...) answer what it says.
+ */
+#define MG_INPUT_POINTERS 10
+#define MG_INPUT_AXES 32
+typedef struct mg_input_desc {
+    bool key;
+    int action, source, device, meta, flags;
+    int keycode, scancode, repeat;
+    int button_state, action_button, edge_flags, pointer_count;
+    i64 down_ago_ns;                   /* how long before now the gesture (or the key's first down) began */
+    int ids[MG_INPUT_POINTERS], tools[MG_INPUT_POINTERS];
+    float axes[MG_INPUT_POINTERS][MG_INPUT_AXES];
+} mg_input_desc;
+void mg_input_queue_event(mg_input_queue *q, const mg_input_desc *d);
 /*
  * A key native code finishes without handling it (AInputQueue_finishEvent with handled 0) is given to `fn`, on the thread that
  * finished it: the Java driver's queue of a window's input passes it on to the window's activity, as Android does.

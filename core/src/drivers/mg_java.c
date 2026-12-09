@@ -49,14 +49,15 @@
 
 #define MAX_EVENTS 256
 /*
- * The app's splits are APKs 2 to 33 (Native.splitPaths names them, and the framework's Resources looks in them). There were
- * ten: TikTok Lite from Google Play is installed with ten, and the feature module Play Store adds to it (with the module's
- * own splits for the processor, the language and the density) was left out, or the density's pictures of it (issue #6).
+ * The app's splits are APKs 2 on, as many as MG_APK_MAX_SPLITS (Native.splitPaths names them, and the framework's Resources
+ * looks in them). There were ten: TikTok Lite from Google Play is installed with ten, and the feature module Play Store adds
+ * to it (with the module's own splits for the processor, the language and the density) was left out, or the density's
+ * pictures of it (issue #6); then 32, and TikTok Lite 48 has more (issue #76).
  */
 #define FIRST_SPLIT_APK 2
-#define MAX_SPLITS 32
+#define MAX_SPLITS MG_APK_MAX_SPLITS
 /*
- * APKs 34 on (FIRST_LIBRARY_APK) are those the framework adds (addApk): Google Play services' and its framework's for an app
+ * The APKs after the splits (FIRST_LIBRARY_APK) are those the framework adds (addApk): Google Play services' and its framework's for an app
  * that hosts them, the resource archives each keeps for the language (locale-filtered-resources), and the WebView's. Play
  * Store with Google Play services hosted took the four of 16 there were before the WebView's, and its sign-in page had no
  * WebView. And Google Play services' splits (mount_gms_splits) and the modules it loads (Cronet, the ads, the maps,
@@ -72,7 +73,7 @@ static u64 g_java_started_ns;
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14 };
+       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14, EV_DEVICES = 15, EV_JOY = 16 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
@@ -104,7 +105,7 @@ static struct {
     char *gms_guest_splits[MAX_GMS_SPLITS];
     mg_thread *main;
     /*
-     * The APKs by the framework's numbers: 0 the app's, 1 the platform's resources, 2 to 33 the app's splits, 34 on the shared
+     * The APKs by the framework's numbers: 0 the app's, 1 the platform's resources, 2 on the app's splits, after them the shared
      * libraries the framework adds while the app runs (Native.addApk: Android's WebView). The framework looks for a split's
      * files in the app's splits alone.
      */
@@ -969,6 +970,26 @@ N(Native_pollInput)
         }
     }
     mg_atomic_add(&J.stats.polls, 1);
+    c->ret.l = a;
+}
+
+/* The shell's input devices (megler_input_device), a line each: "id<TAB>kind<TAB>vendor<TAB>product<TAB>name" (android.view.InputDevice). */
+N(Native_inputDevices)
+{
+    char *text = mg_run_input_devices();
+    c->ret.l = mg_dvm_new_string(text);
+    free(text);
+}
+
+/* A game controller's axes as last said (megler_gamepad_axes, MEGLER_AXIS_* order), or null where there is no such controller. */
+N(Native_gamepadAxes)
+{
+    float axes[MEGLER_GAMEPAD_AXES];
+    mg_jobj *a = NULL;
+    if (mg_run_gamepad_axes_now(c->args[0].i, axes)) {
+        a = mg_dvm_new_array("[F", MEGLER_GAMEPAD_AXES);
+        if (a) memcpy(a->u.arr.data, axes, sizeof(axes));
+    }
     c->ret.l = a;
 }
 
@@ -2077,6 +2098,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "displayRotation", NULL, Native_displayRotation },
     { "megler/Native", "setContentView", NULL, Native_nothing },
     { "megler/Native", "pollInput", NULL, Native_pollInput },
+    { "megler/Native", "inputDevices", NULL, Native_inputDevices },
+    { "megler/Native", "gamepadAxes", NULL, Native_gamepadAxes },
     { "megler/Native", "pollText", NULL, Native_pollText },
     { "megler/Native", "pollPhone", NULL, Native_pollPhone },
     { "megler/Native", "showKeyboard", NULL, Native_showKeyboard },
@@ -4379,17 +4402,50 @@ static void java_touch(int phase, int pointer_id, float x, float y)
     push_event(phase, pointer_id, bits_of(x), bits_of(y));
 }
 
-static void java_key_meta(int android_keycode, bool down, int meta_state)
+/*
+ * A key: EV_KEY, its id the key code, x whether it went down (bit 0) and the device it came from plus one above bit 8 (0: the
+ * virtual keyboard's, -1, as Android has a key of no device), y the meta state. Back is its own event to the framework, once,
+ * when the key comes up; every other key is passed as it is.
+ */
+static void java_device_key(int device_id, int android_keycode, bool down, int meta_state)
 {
-    /* Back is its own event to the framework, once, when the key comes up; every other key is passed as it is. */
     if (android_keycode == 4) {
         if (!down) push_event(EV_BACK, 0, 0, 0);
     } else {
-        push_event(EV_KEY, android_keycode, down ? 1 : 0, meta_state);
+        push_event(EV_KEY, android_keycode, (down ? 1 : 0) | (i32)((u32)(device_id + 1) << 8), meta_state);
     }
 }
 
-static void java_key(int android_keycode, bool down) { java_key_meta(android_keycode, down, 0); }
+static void java_key_meta(int android_keycode, bool down, int meta_state) { java_device_key(MEGLER_DEVICE_ID_KEYBOARD, android_keycode, down, meta_state); }
+
+static void java_key(int android_keycode, bool down) { java_device_key(-1, android_keycode, down, 0); }
+
+/* Whether an event of that phase and id waits in the queue already (the main thread has not polled since). */
+static bool event_queued(int phase, int id)
+{
+    int i;
+    bool found = false;
+    mg_lock_acquire(&J.lock);
+    for (i = 0; i < J.nevents && !found; i++) found = J.events[4 * i] == phase && J.events[4 * i + 1] == id;
+    mg_lock_release(&J.lock);
+    return found;
+}
+
+/*
+ * A game controller's axes changed (megler_gamepad_axes): EV_JOY, its id the device's, which megler.AppRunner reads the axes
+ * of as they are when it gets there (Native.gamepadAxes) -- one waiting for a device already is enough, as Android merges the
+ * moves an app has not taken.
+ */
+static void java_gamepad_axes(int device_id)
+{
+    if (!event_queued(EV_JOY, device_id)) push_event(EV_JOY, device_id, 0, 0);
+}
+
+/* The shell's devices changed (megler_input_device): EV_DEVICES, and the framework reads the list again (Native.inputDevices). */
+static void java_devices_changed(void)
+{
+    if (!event_queued(EV_DEVICES, 0)) push_event(EV_DEVICES, 0, 0, 0);
+}
 
 /*
  * A mouse (megler_mouse): EV_MOUSE, its id what it did (MEGLER_MOUSE_*) in the low four bits and the wheel's notches in
@@ -4398,7 +4454,13 @@ static void java_key(int android_keycode, bool down) { java_key_meta(android_key
 static void java_mouse(int what, float x, float y, float amount)
 {
     i32 thousandths;
-    if (what < MEGLER_MOUSE_HOVER || what > MEGLER_MOUSE_HWHEEL) return;
+    if (what < MEGLER_MOUSE_HOVER || what > MEGLER_MOUSE_BUTTONS) return;
+    /* (A press on the app, as a finger's: a Back after it is the app's again.) */
+    if (what == MEGLER_MOUSE_BUTTONS && amount != 0 && B.ready == 2 && B.late_ns) {
+        mg_lock_acquire(&B.lock);
+        B.late_ns = 0;
+        mg_lock_release(&B.lock);
+    }
     if (amount > 100000.0f) amount = 100000.0f;
     if (amount < -100000.0f) amount = -100000.0f;
     thousandths = (i32)(amount * 1000.0f + (amount < 0 ? -0.5f : 0.5f));
@@ -4664,4 +4726,5 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
     return verdict;
 }
 
-const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL, java_key_meta, java_mouse };
+const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL, java_key_meta, java_mouse,
+                                    java_device_key, java_gamepad_axes, java_devices_changed };

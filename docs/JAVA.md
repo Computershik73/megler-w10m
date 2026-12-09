@@ -558,7 +558,8 @@ with the test's shell composing the window and with the core composing it
   texture the right way up (its top left quarter red, the rest green), and
   still so, scaled, when the `TextureView` is wider later.
 - A fixed size of half the view's (`setFixedSize`): `surfaceChanged` gets the
-  same window, whose size is now that; the renderer's surface is that size from
+  same window, whose size is now that; the renderer's surface asked from the
+  main thread in `surfaceChanged` already says that size, it is that size from
   its next swap (`eglQuerySurface`), and the picture the same, scaled.
 - The view taken out of its layout while the renderer swaps: `surfaceDestroyed`
   lets go of the window without waiting; the window is no longer valid; the
@@ -3063,23 +3064,72 @@ no native code or has it for 32-bit ARM.
   was busy. Spotify on a Lumia 650 took 50 to 200 ms a move in its scroll
   listeners and worked through hundreds of them, one stretch of 25.6 s
   without a frame, and its list answered a finger seconds late.
-- **A mouse and a keyboard, as Android has them** (issue #84). A press and a
-  drag are a finger's (`megler_touch`). What else a mouse does comes through
-  `megler_mouse`: moving with no button down (`MEGLER_MOUSE_HOVER`), leaving
-  the app or pressing a button (`_LEAVE`), its wheel (`_WHEEL`, `_HWHEEL`, in
-  notches). `AppRunner.mouse` makes `ACTION_HOVER_ENTER`, `_MOVE` and `_EXIT`
-  and `ACTION_SCROLL` (`AXIS_VSCROLL`, `AXIS_HSCROLL`) of `SOURCE_MOUSE` and
-  `TOOL_TYPE_MOUSE` of them, sent to the window's `dispatchGenericMotionEvent`.
-  Hovering goes to `dispatchHoverEvent`, a group's to the children under the
-  pointer, the top one first, each entered and left; a view that can be
-  clicked is hovered (`state_hovered`). `ScrollView`, `HorizontalScrollView`
-  and `AbsListView` scroll a notch by their scroll factor (64 dp); RecyclerView,
-  Compose and Chromium have their own. A keyboard's keys come through
-  `megler_key_meta`, with Android's meta state (Shift, Ctrl, Alt, the locks).
-  The PC's player sends every key down and up, but while a text field has the
-  text service, whose text the typing keys are, only the others (arrows,
-  Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any key with
-  Ctrl); Escape stays its menu. Pointer capture is not there.
+- **A mouse and a keyboard, as Android has them** (issues #84, #94). Everything
+  a mouse does comes through `megler_mouse`: moving with no button down
+  (`MEGLER_MOUSE_HOVER`), leaving the app (`_LEAVE`), its wheel (`_WHEEL`,
+  `_HWHEEL`, in notches), and its buttons as they are now (`_BUTTONS`, the
+  `MEGLER_BUTTON_*` bits, Android's `MotionEvent.BUTTON_*`). `AppRunner.mouse`
+  makes Android's events of them, as its CursorInputMapper and InputDispatcher
+  do, all of `SOURCE_MOUSE` and `TOOL_TYPE_MOUSE` with the buttons held and the
+  keyboard's meta state: `ACTION_HOVER_ENTER`, `_MOVE` and `_EXIT`;
+  `ACTION_SCROLL` (`AXIS_VSCROLL`, `AXIS_HSCROLL`); for a press `ACTION_DOWN`
+  then `ACTION_BUTTON_PRESS`, a drag `ACTION_MOVE` (batched as a finger's), each
+  button released `ACTION_BUTTON_RELEASE`, the last `ACTION_UP` and hovering
+  again. The right button opens a view's context menu and is no click
+  (`performButtonActionOnTouchDown`), and a context-clickable view has its
+  context click at `ACTION_BUTTON_PRESS`. The Back and Forward buttons are also
+  the app's Back and `KEYCODE_FORWARD`. So a drag in a Compose list or a page is
+  what Android makes of a mouse there (Compose scrolls by the wheel, Chromium
+  selects text); the flag `mouse-as-touch` makes the primary button a finger
+  again, as it was until 0.1.0.884. Hovering and the wheel go to the window under the
+  pointer that takes touches (a toast's does not), then to `dispatchHoverEvent`,
+  a group's to the children under the pointer, the top one first; a view that
+  can be clicked is hovered (`state_hovered`). `ScrollView`,
+  `HorizontalScrollView` and `AbsListView` scroll a notch by their scroll factor
+  (64 dp); RecyclerView, Compose and Chromium have their own. A keyboard's keys
+  come through `megler_key_meta` (the keyboard's device, 2) or
+  `megler_device_key`, with Android's meta state, each side's modifier its own
+  (`META_SHIFT_RIGHT_ON`...). `AppRunner.key` counts the keys held: a down while
+  the key is down is its repeat (`getRepeatCount`, `FLAG_LONG_PRESS` at the
+  first, the first down's time its down time), and every key has
+  `FLAG_FROM_SYSTEM`. The PC's player sends every key down and up, but while a
+  text field has the text service, whose text the typing keys are, only the
+  others (arrows, Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any
+  key with Ctrl); Escape stays its menu. Pointer capture is not there.
+- **Input devices** (issues #84, #91). The shell says the devices it has with
+  `megler_input_device` -- the keyboard (id 2) and the mouse (3) while Windows
+  says they are there or as soon as one is used, game controllers from id 16
+  (`player/InputDevices.cpp`: Windows.Gaming.Input's Gamepad, and
+  RawGameController for the rest) -- and the core keeps the list across runs
+  (`mg_run_input_devices`). `InputDevice.getDeviceIds` lists the virtual keyboard
+  (-1) and the touch screen (1) always, and those; a change is the event
+  `EV_DEVICES`, and `InputManager`'s listeners hear what was added, removed or
+  changed. A controller is `SOURCE_KEYBOARD | SOURCE_GAMEPAD | SOURCE_JOYSTICK`,
+  numbered (`getControllerNumber`), with its axes' ranges and its buttons
+  (`hasKeys`). Its buttons come through `megler_device_key` as keys of its
+  device and of `SOURCE_GAMEPAD | SOURCE_KEYBOARD`; one the app leaves unhandled
+  falls back as Android's Generic.kcm has it (A, C, X, Z and Start the D-pad's
+  centre, B and Y the app's Back, Select and Mode Menu) with `FLAG_FALLBACK`.
+  Its sticks, triggers and hat come through `megler_gamepad_axes` (the core keeps
+  the last, and one `EV_JOY` a device waits at most): `ACTION_MOVE` of
+  `SOURCE_JOYSTICK` to the focused window and view, `AXIS_X`/`_Y` and
+  `AXIS_Z`/`_RZ` the sticks, each trigger as `AXIS_LTRIGGER` and `_BRAKE`,
+  `_RTRIGGER` and `_GAS`, the D-pad as `AXIS_HAT_X`/`_Y`; one left unhandled moves
+  as the D-pad's keys (the hat first, then the left stick past half way), as
+  ViewRootImpl's SyntheticJoystickHandler does. A raw controller's buttons are
+  read as Linux's HID driver numbers a gamepad's (A, B, C, X, Y, Z, L1, R1, L2,
+  R2, Select, Start, Mode, the sticks' presses), which Android's layout for the
+  MOGA Pro 2 in HID mode also says; Sony's (054c) as Android's DualShock 4
+  layout; the first hat switch is the hat; the first few button changes of each
+  raw controller are said in the shell's log (`input: game controller 16:
+  button 3 down`), for a layout of no one's knowing.
+- **A NativeActivity's input queue has every event whole** (`InputQueue.meglerSend`,
+  `mg_input_queue_event`): a key's device, source, meta state, repeat count and
+  flags, a pointer event's source, device, buttons and each pointer's tool and
+  first 32 axes, which `AInputEvent_getSource`, `AMotionEvent_getAxisValue`,
+  `AMotionEvent_getButtonState`, `AMotionEvent_getToolType` and the rest answer.
+  The native-activity driver takes `megler_device_key` and `megler_gamepad_axes`
+  the same way.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the
@@ -3537,7 +3587,12 @@ changed makes a new pbuffer of it, makes it current in the old one's place
 and destroys the old. `eglMakeCurrent`, `eglQuerySurface`,
 `eglSurfaceAttrib`, `eglSwapBuffers` and `eglDestroySurface` are given the
 pbuffer for the app's surface, and `eglGetCurrentSurface` gives the app's
-back. A swap of a surface that is not current on the calling thread is
+back -- but `eglQuerySurface`'s `EGL_WIDTH` and `EGL_HEIGHT` are the window's
+size as it is now (the size the next pbuffer will have), as Android's EGL asks
+the window at each query (Mesa's `droid_query_surface`): an app that sizes
+its viewport by it as `surfaceChanged` tells of a new size gets the new one,
+where the pbuffer's old size kept DevilutionX's picture at 1600x1200 in the
+corner of a window grown to 2560x1600 (issue #65). A swap of a surface that is not current on the calling thread is
 `EGL_BAD_SURFACE`, as EGL has it. Where EGL shares the pbuffers' textures
 without a keyed mutex (Mesa's), the frames go to the shell from three
 pbuffers in turn (`mg_java_gl.c`, the ring, from the second swap on), and each
@@ -3601,6 +3656,27 @@ turned to it, opaque). The `TextureView` draws the texture's front buffer
 scaled to its size. Read back from the graphics processor at each frame and
 drawn again by the shell, this is the slow way, as it is for Java's EGL on a
 `TextureView`.
+
+**A `SurfaceTexture` consumed with OpenGL ES** (made with a texture's name, or
+`attachToGLContext`: WebRTC's `SurfaceTextureHelper`, Flutter's `Texture`
+widgets, a player's own shader) gets its newest frame on its external texture
+at `updateTexImage`, on the consumer's thread with its context current:
+whatever the producer was -- a canvas through the `Surface`, `MediaCodec`
+(its picture read back into a bitmap: such a texture has no id of the
+shell's), a native producer's buffer, the camera -- the frame is the
+texture's front bitmap, which is turned from B, G, R, A to R, G, B, A
+(premultiplied, as Android's buffers are) and put on a texture of the
+layer's that the app's external texture is an EGL image of
+(`mg_egl_external_upload`, as Unity's films have it: the image made at the
+first frame and when the size changes, the pixels alone after that), then
+flushed for the other contexts of the share group. `getTransformMatrix` is
+Android's for a whole buffer whose rows are top first (t turned upside
+down); `detachFromGLContext` deletes the layer's texture and image with the
+context current. A frame is put there once (`updateTexImage` with no new
+frame keeps the last). `updateTexImage` did nothing before: WebRTC's decoded
+pictures were drawn from an empty texture, opaque black (XStreaming, issue
+#88), and Flutter drew KMPlayer's subtitles' texture -- cleared to nothing by
+the app, over the whole video -- opaque black over its picture (issue #77).
 
 On the phone (package 270) Asphalt 9 had its window and swapped 28 frames a
 second, every one handed to the shell, and showed nothing: ANGLE's pbuffers
@@ -5728,10 +5804,11 @@ app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
 there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
-starts the intents -- here every process but an isolated one has the app's pid,
-4242, and that call ends `:phoenix` itself (as the idiom
-`killProcess(myPid())` of another process should), so its intents are never
-started; that needs a pid of its own for each process.
+starts the intents. Each process has a pid of its own since issue #93
+(`megler.Processes.make`), but the app's own process, 4242, is ended by
+`Runtime.halt` here, which ends the process of the code that asks, `:phoenix`
+itself, so its intents are never started; that needs the own scope's end
+without the caller's.
 
 Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
 `viber_prefs`, `viber_app_prefs`) are opened through its own SQLite
@@ -6124,8 +6201,13 @@ Chrome never told: the renderer's main thread had ended with the fault's
 exception, and its process ran on without it. A process with a pid of its own
 (an isolated one) now ends when a thread of it ends with an uncaught
 exception, as Android's runtime ends it, and those who bound its services are
-told (`Processes.endForUncaught`; test: `isoproc`'s thrower); a thread of
-another of the app's processes still ends alone.
+told (`Processes.endForUncaught`; test: `isoproc`'s thrower). Since issue #93
+every process of the app's has a pid of its own, isolated or not -- Fennec 161's
+GPU process checks that a content process's pid is not its own
+(`CompositorManagerParent::Create`), and with the app's in both it ended Gecko
+-- and ends so too: Fennec's GPU process went on with no Gecko after its Gecko
+thread faulted, and the browser, never told, showed a white page (test: `procs`,
+its other process's thread that throws, and each process's pid).
 
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
@@ -7817,8 +7899,13 @@ keeps a local reference in a local, which is what local references are for.
 - *Large objects*, over 2 KB, are allocated one by one. They are kept in an
   array sorted by address, each with its mark bit.
 - "Is this word inside an object, and which one" is answered by the address.
-  The block's base is found from a sorted array of block bases (binary search;
-  some thousands of blocks for a gigabyte). The object is found by
+  The block's arena is found from a table of the arena that starts in each
+  megabyte of addresses (the first 4 GB in a 32-bit process; the first 256 TB in
+  parts of 16 GB, made as arenas come, in a 64-bit one). The collector's threads
+  read it without a lock while the app runs and the heap grows: 64-bit hosts
+  searched the sorted list of arenas before, and an arena past the list's end
+  for the moment a new one was put in had its objects left unmarked and freed
+  while still held (x64 and ARM64 only; mg_dvm_heap.c). The object is found by
   `(address - first) / size` and the "allocated" bit. A large object is found
   by binary search over its sorted array.
 - Interior addresses count. A pointer to an array's elements keeps the array.
@@ -8561,9 +8648,10 @@ native code is.
   conscrypt's `SSLEngine` (what Netty and gRPC use) has not been tried.
 - An app in several APKs runs as one ("Split APKs and bundles"), but the
   components declared only in a feature split's manifest are not known, every
-  split is on one class path, and an app is given 32 splits at most (ten until
+  split is on one class path, and an app is given 96 splits at most (ten until
   0.1.0.734: TikTok Lite from Google Play has ten before its feature module is
-  added, issue #6). Not yet
+  added, issue #6; 32 until 0.1.0.885: TikTok Lite 48 has more, issue #76).
+  Not yet
   tried on a phone.
 - Bytecode cannot call a method of a class only C implements.
 - Thread interruption does not wake a waiting thread. A thread's state is not
@@ -11545,9 +11633,9 @@ in the overlay's list above).
   back from the graphics processor once a picture. Two bitmaps take turns,
   and a `SurfaceView` whose window has not yet drawn the last picture is not
   given another (`meglerFrameDrawn`). Any other surface gets the picture drawn
-  into its `lockCanvas`, scaled. A `SurfaceTexture` drawn by OpenGL ES
-  (`updateTexImage`) gets nothing, as the framework's `SurfaceTexture` has
-  no pixels for OpenGL.
+  into its `lockCanvas`, scaled. A `SurfaceTexture` drawn by OpenGL ES gets
+  the posted picture on its texture at `updateTexImage` (see "A
+  `SurfaceTexture` consumed with OpenGL ES").
 - **Preview frames**, as Android's JNI hands them: with `setPreviewCallback`
   a new array for each picture, but the next is copied only once the message
   with the last one is being handled, as Android re-arms its one-shot mode
@@ -11576,7 +11664,7 @@ in the overlay's list above).
   failed")`, said in the log), zoom, exposure compensation, focus and
   metering areas, face detection (refused as Android refuses it where there
   is none), the `AutoFocusMoveCallback` (never called), RenderScript
-  allocations as preview targets, and a `SurfaceTexture` drawn by OpenGL ES.
+  allocations as preview targets.
 
 The tests:
 - the core's ("the cameras behind a Java app's android.hardware.Camera",

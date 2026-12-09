@@ -9,15 +9,15 @@
 // thread's priority (megler.Native.threadNice), or another thread's of the app (megler.Native.threadNiceOf), where the
 // original did nothing. And in killProcess, which ends nothing when
 // Google Play services' own code asks it or the pid is not the process's, and otherwise ends the process without returning
-// and says who ended the app. And in myPid, isIsolated and killProcess for an isolated process of the app's (Chrome's
-// renderers: megler.Processes), which has a pid of its own, is isolated, and ends alone. Everything else is the original's,
-// unchanged.
+// and says who ended the app. And in myPid, isIsolated and killProcess for another process of the app's (megler.Processes:
+// Gecko's child processes, Chrome's renderers), which has a pid of its own and ends alone, and is isolated where its manifest
+// says so. Everything else is the original's, unchanged.
 package android.os;
 
 public class Process {
     public static final int THREAD_PRIORITY_DEFAULT = 0, THREAD_PRIORITY_BACKGROUND = 10, THREAD_PRIORITY_DISPLAY = -4,
         THREAD_PRIORITY_URGENT_DISPLAY = -8, THREAD_PRIORITY_AUDIO = -16, THREAD_PRIORITY_URGENT_AUDIO = -19, THREAD_PRIORITY_FOREGROUND = -2;
-    /* The app's, 4242, or for code of one of its isolated processes that process's own (megler.Processes.currentPid). */
+    /* The app's, 4242, or for code of one of its other processes that process's own (megler.Processes.currentPid). */
     public static int myPid() { return megler.Processes.currentPid(); }
     /** the calling thread id: one per thread, as gettid() gives (the main thread is the process id) */
     public static int myTid() { long id = Thread.currentThread().getId(); return id == 1 ? 4242 : 4242 + (int) id; }
@@ -63,7 +63,7 @@ public class Process {
      * times in six hours in the background (699, a Lumia 950 XL).
      */
     public static void killProcess(int pid) {
-        /* (An isolated process of the app's, a Chrome renderer's: it ends, and the app goes on, as on Android.) */
+        /* (Another process of the app's, a Gecko child's or a Chrome renderer's: it ends, and the app goes on, as on Android.) */
         if (megler.Processes.kill(pid)) return;
         if (pid != 4242) {
             android.util.Log.w("Megler", "Process.killProcess(" + pid + "): no process of that id here; nothing ended");

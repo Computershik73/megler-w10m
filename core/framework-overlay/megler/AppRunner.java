@@ -376,7 +376,7 @@ public final class AppRunner {
     }
     static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
         android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
-    /* (And a process with a pid of its own, an isolated one, ends with it, as on Android: Processes.endForUncaught.) */
+    /* (And one of the app's other processes, which has a pid of its own, ends with it, as on Android: Processes.endForUncaught.) */
     static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) -> {
         int scope = Native.thrownInService(e);
         boolean ends = Processes.ownPid(scope);
@@ -1154,7 +1154,7 @@ public final class AppRunner {
     }
 
     // ---- input from Megler
-    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); a key's y is its meta state */
+    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down in bit 0 and the device + 1 above bit 8, y the meta state: key below); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); 15 the shell's input devices changed (InputDevice); 16 game controller `id`'s axes changed (joystick below) */
     private static void deliver(int[] ev) {
         int n = ev[0];
         for (int k = 0; k < n; k++) {
@@ -1173,14 +1173,11 @@ public final class AppRunner {
                 if (phase == 12) { Pickers.answered(id); continue; }
                 if (phase == 13) { memoryShort(id, ev[3 + 4 * k] != 0); continue; }
                 if (phase == 14) { PhoneSettings.input(); mouse(id, x, y); continue; }
+                if (phase == 15) { android.view.InputDevice.meglerDevicesChanged(); continue; }
+                if (phase == 16) { PhoneSettings.input(); joystick(id); continue; }
                 if (phase == 4) {
-                    long t = SystemClock.uptimeMillis();
-                    KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0, ev[4 + 4 * k]);
-                    // A media key (the phone's media controls send them) is the active media session's, as on Android;
-                    // with none, it is the window's like any other key.
                     PhoneSettings.input();
-                    if (android.media.session.MediaSession.meglerMediaKey(ke)) continue;
-                    if (!InputMethods.key(ke)) ViewRootDispatch.key(ke);
+                    key(id, ev[3 + 4 * k], ev[4 + 4 * k]);
                     continue;
                 }
                 // Use the arrival time, even when several events were queued
@@ -1206,22 +1203,209 @@ public final class AppRunner {
      * pointer first. A press and a drag come as a finger's, as before.
      */
     private static boolean sHovering;
+    /* The mouse's buttons held (MotionEvent.BUTTON_*), when they went down, where it was last; the keyboard's meta state of the last key. */
+    private static int sButtons, sKeyboardMeta;
+    private static long sMouseDownTime;
+    private static float sMouseX, sMouseY;
     private static void mouse(int id, float x, float y) {
         int what = id & 15;
         float amount = (id >> 4) / 1000f;
+        if (what == 4) { mouseButtons(Math.round(amount), x, y); return; }
         if (what == 2 || what == 3) {
-            ViewRoot.dispatchGeneric(MotionEvent.meglerScroll(x, y, what == 2 ? amount : 0f, what == 3 ? amount : 0f));
+            ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_SCROLL, x, y, sButtons, 0, sKeyboardMeta, what == 2 ? amount : 0f,
+                                                             what == 3 ? amount : 0f));
             return;
         }
         if (what == 1) {
-            if (sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerHover(MotionEvent.ACTION_HOVER_EXIT, x, y));
+            if (sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_EXIT, x, y, 0, 0, sKeyboardMeta, 0f, 0f));
             sHovering = false;
             return;
         }
         if (what != 0) return;
-        if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerHover(MotionEvent.ACTION_HOVER_ENTER, x, y));
+        hover(x, y);
+    }
+    private static void hover(float x, float y) {
+        sMouseX = x; sMouseY = y;
+        if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_ENTER, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
         sHovering = true;
-        ViewRoot.dispatchGeneric(MotionEvent.meglerHover(MotionEvent.ACTION_HOVER_MOVE, x, y));
+        ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
+    }
+    /*
+     * The mouse's buttons are `buttons` now (MEGLER_MOUSE_BUTTONS), at (x, y), as Android's CursorInputMapper and InputDispatcher
+     * make a mouse's presses: each button released ACTION_BUTTON_RELEASE; the first of the primary, secondary and tertiary
+     * down ACTION_HOVER_EXIT and ACTION_DOWN, the last up ACTION_UP and hovering again, the same held a drag (ACTION_MOVE,
+     * batched as a finger's); each button pressed ACTION_BUTTON_PRESS -- every one of SOURCE_MOUSE and TOOL_TYPE_MOUSE, with
+     * the buttons held and the keyboard's meta state. Back and Forward are also KEYCODE_BACK (the app's Back, as the phone's)
+     * and KEYCODE_FORWARD. With the flag mouse-as-touch the primary button is a finger, as it was until 0.1.0.884.
+     */
+    private static final int POINTER_BUTTONS = MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY;
+    private static Boolean sMouseAsTouch;
+    private static void mouseButtons(int buttons, float x, float y) {
+        if (sMouseAsTouch == null) sMouseAsTouch = Native.flag("mouse-as-touch");
+        int was = sButtons;
+        sMouseX = x; sMouseY = y;
+        if (sMouseAsTouch) {
+            long now = SystemClock.uptimeMillis();
+            boolean down = (buttons & MotionEvent.BUTTON_PRIMARY) != 0, wasDown = (was & MotionEvent.BUTTON_PRIMARY) != 0;
+            sButtons = buttons;
+            if (down && !wasDown) { mouse(1, x, y); touch(0, MOUSE_FINGER, x, y, now); }
+            else if (down) touch(1, MOUSE_FINGER, x, y, now);
+            else if (wasDown) touch(2, MOUSE_FINGER, x, y, now);
+            return;
+        }
+        boolean wasDown = (was & POINTER_BUTTONS) != 0, down = (buttons & POINTER_BUTTONS) != 0;
+        if (buttons == was) {
+            if (down) mouseMoveBatched(x, y);
+            else hover(x, y);
+            return;
+        }
+        movesDispatched();
+        int state = was, meta = sKeyboardMeta;
+        for (int b = 1; b <= MotionEvent.BUTTON_FORWARD; b <<= 1) {
+            if ((was & b) == 0 || (buttons & b) != 0) continue;
+            state &= ~b;
+            ViewRoot.dispatchGeneric(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_BUTTON_RELEASE, x, y, state, b, meta, 0f, 0f));
+        }
+        if (down && !wasDown) {
+            if (sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_EXIT, x, y, was, 0, meta, 0f, 0f));
+            sHovering = false;
+            sMouseDownTime = SystemClock.uptimeMillis();
+            ViewRoot.dispatchTouch(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_DOWN, x, y, buttons, 0, meta, 0f, 0f));
+        } else if (!down && wasDown) {
+            ViewRoot.dispatchTouch(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_UP, x, y, buttons, 0, meta, 0f, 0f));
+        } else if (down) {
+            ViewRoot.dispatchTouch(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_MOVE, x, y, buttons, 0, meta, 0f, 0f));
+        }
+        for (int b = 1; b <= MotionEvent.BUTTON_FORWARD; b <<= 1) {
+            if ((buttons & b) == 0 || (was & b) != 0) continue;
+            state |= b;
+            ViewRoot.dispatchGeneric(MotionEvent.meglerMouseAt(down ? sMouseDownTime : 0, MotionEvent.ACTION_BUTTON_PRESS, x, y, state, b, meta, 0f, 0f));
+        }
+        sButtons = buttons;
+        if (!down && wasDown) hover(x, y);
+        // The buttons Back and Forward are those keys too, as Android's mouse has them (CursorInputMapper's synthesizeButtonKeys).
+        int pressed = buttons & ~was, released = was & ~buttons;
+        if ((released & MotionEvent.BUTTON_BACK) != 0) back(0);
+        if ((pressed & MotionEvent.BUTTON_FORWARD) != 0) key(KeyEvent.KEYCODE_FORWARD, 1 | ((MOUSE_DEVICE + 1) << 8), meta);
+        if ((released & MotionEvent.BUTTON_FORWARD) != 0) key(KeyEvent.KEYCODE_FORWARD, (MOUSE_DEVICE + 1) << 8, meta);
+    }
+    /* The pointer id a mouse's press has as a finger (mouse-as-touch), and the mouse's device id (megler.h, MEGLER_DEVICE_ID_MOUSE). */
+    private static final int MOUSE_FINGER = 9, MOUSE_DEVICE = 3;
+    /* A drag of the mouse, batched as a finger's move is (moveBatched), the samples its history. */
+    private static void mouseMoveBatched(float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        if (sMoves != null && sMoves.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+            sMoves.meglerAddSample(now, new float[] { x }, new float[] { y });
+        } else {
+            movesDispatched();
+            sMoves = MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f);
+        }
+        if (!sMovesAsked) {
+            sMovesAsked = true;
+            android.view.Choreographer.getMainThreadInstance().postCallback(android.view.Choreographer.CALLBACK_INPUT, sMovesAtFrame, null);
+        }
+    }
+
+    /*
+     * A key (EV_KEY): `code` from device `xbits >> 8` minus one (the virtual keyboard's, -1, for megler_key's), down in bit 0,
+     * with the meta state `meta`; as Android's InputReader and InputDispatcher make one: the keys held are counted, so that a
+     * down while the key is down is its repeat (getRepeatCount, FLAG_LONG_PRESS at the first, the first down's time its down
+     * time), FLAG_FROM_SYSTEM, the device's source (a game controller's buttons SOURCE_GAMEPAD and a keyboard's). A media key is
+     * the active media session's; any other the window's, and a game controller's left unhandled falls back as Generic.kcm says.
+     */
+    private static final java.util.HashMap<Integer, long[]> sKeysDown = new java.util.HashMap<>();
+    private static final java.util.HashMap<Integer, Integer> sFallbacks = new java.util.HashMap<>();
+    private static void key(int code, int xbits, int meta) {
+        boolean down = (xbits & 1) != 0;
+        int device = (xbits >>> 8) - 1;
+        if (device >= 0 && !android.view.InputDevice.meglerHas(device)) device = -1;
+        android.view.InputDevice dev = android.view.InputDevice.getDevice(device);
+        boolean gamepad = dev != null && dev.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD);
+        int source = gamepad ? android.view.InputDevice.SOURCE_GAMEPAD | android.view.InputDevice.SOURCE_KEYBOARD : android.view.InputDevice.SOURCE_KEYBOARD;
+        if (!gamepad) sKeyboardMeta = meta;
+        long t = SystemClock.uptimeMillis();
+        int held = (device << 16) ^ code;
+        long[] was = sKeysDown.get(held);
+        int repeat = 0, flags = KeyEvent.FLAG_FROM_SYSTEM;
+        long downTime = t;
+        if (down) {
+            if (was != null) { repeat = (int) ++was[1]; downTime = was[0]; if (repeat == 1) flags |= KeyEvent.FLAG_LONG_PRESS; }
+            else sKeysDown.put(held, new long[] { t, 0 });
+        } else {
+            if (was != null) downTime = was[0];
+            sKeysDown.remove(held);
+        }
+        KeyEvent ke = new KeyEvent(downTime, t, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, code, repeat, meta, device, 0, flags, source);
+        // A media key (the phone's media controls send them) is the active media session's, as on Android;
+        // with none, it is the window's like any other key.
+        if (android.media.session.MediaSession.meglerMediaKey(ke)) return;
+        if (InputMethods.key(ke)) return;
+        boolean handled = ViewRootDispatch.key(ke);
+        if (gamepad) fallback(ke, handled);
+    }
+    /*
+     * A game controller's button the app did not take, its fallback key instead, as Android's InputDispatcher asks the key map
+     * (Generic.kcm: A, C, X, Z and Start the D-pad's centre, B and Y Back, Select and Mode Menu) and sends it with
+     * FLAG_FALLBACK, down and up; Back as the phone's Back (back). Its up goes as the fallback's up, whatever the app does with it.
+     */
+    private static void fallback(KeyEvent e, boolean handled) {
+        int held = (e.getDeviceId() << 16) ^ e.getKeyCode();
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            if (handled || e.getRepeatCount() != 0 && !sFallbacks.containsKey(held)) return;
+            int to;
+            switch (e.getKeyCode()) {
+                case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_BUTTON_C: case KeyEvent.KEYCODE_BUTTON_X: case KeyEvent.KEYCODE_BUTTON_Z:
+                case KeyEvent.KEYCODE_BUTTON_START: to = KeyEvent.KEYCODE_DPAD_CENTER; break;
+                case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BUTTON_Y: to = KeyEvent.KEYCODE_BACK; break;
+                case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_BUTTON_MODE: to = KeyEvent.KEYCODE_MENU; break;
+                default: return;
+            }
+            sFallbacks.put(held, to);
+            if (to != KeyEvent.KEYCODE_BACK) ViewRootDispatch.key(fallbackOf(e, to));
+            return;
+        }
+        Integer to = sFallbacks.remove(held);
+        if (to == null) return;
+        if (to == KeyEvent.KEYCODE_BACK) back(0);
+        else ViewRootDispatch.key(fallbackOf(e, to));
+    }
+    private static KeyEvent fallbackOf(KeyEvent e, int code) {
+        return new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), code, e.getRepeatCount(), e.getMetaState(), e.getDeviceId(), 0,
+                            e.getFlags() | KeyEvent.FLAG_FALLBACK, e.getSource());
+    }
+
+    /*
+     * A game controller's sticks, triggers and hat (EV_JOY), as they are now (Native.gamepadAxes, megler.h's MEGLER_AXIS_*
+     * order): ACTION_MOVE of SOURCE_JOYSTICK to the focused window, as Android sends a gamepad's axes -- each trigger as
+     * AXIS_LTRIGGER and AXIS_BRAKE, AXIS_RTRIGGER and AXIS_GAS, as Android's key layouts give both. One the app leaves
+     * unhandled moves as the D-pad's keys, the hat first, then the left stick past half way, as ViewRootImpl's
+     * SyntheticJoystickHandler makes them.
+     */
+    private static final int[] JOY_AXES = { MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ, MotionEvent.AXIS_LTRIGGER,
+        MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS };
+    private static final java.util.HashMap<Integer, int[]> sJoyDirections = new java.util.HashMap<>();
+    private static void joystick(int device) {
+        float[] a = Native.gamepadAxes(device);
+        if (a == null || a.length < 8 || !android.view.InputDevice.meglerHas(device)) return;
+        float[] v = { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[4], a[5] };
+        MotionEvent e = MotionEvent.meglerJoystick(device, JOY_AXES, v, v.length);
+        boolean handled = ViewRoot.dispatchGeneric(e);
+        int[] dir = sJoyDirections.get(device);
+        if (dir == null) sJoyDirections.put(device, dir = new int[2]);
+        int dx = handled ? 0 : direction(a[6]), dy = handled ? 0 : direction(a[7]);
+        if (!handled && dx == 0) dx = direction(a[0]);
+        if (!handled && dy == 0) dy = direction(a[1]);
+        dir[0] = synthDpad(device, dir[0], dx, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT);
+        dir[1] = synthDpad(device, dir[1], dy, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN);
+    }
+    private static int direction(float v) { return v >= 0.5f ? 1 : v <= -0.5f ? -1 : 0; }
+    private static int synthDpad(int device, int was, int now, int negative, int positive) {
+        if (was == now) return now;
+        long t = SystemClock.uptimeMillis();
+        int source = android.view.InputDevice.SOURCE_DPAD;
+        if (was != 0) ViewRootDispatch.key(new KeyEvent(t, t, KeyEvent.ACTION_UP, was < 0 ? negative : positive, 0, 0, device, 0, KeyEvent.FLAG_FALLBACK, source));
+        if (now != 0) ViewRootDispatch.key(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, now < 0 ? negative : positive, 0, 0, device, 0, KeyEvent.FLAG_FALLBACK, source));
+        return now;
     }
     /** The screen's notch / home indicator areas and the keyboard, from the host. */
     private static void applyInsets() {
@@ -1474,7 +1658,7 @@ public final class AppRunner {
     private static final Runnable sMovesAtFrame = () -> { sMovesAsked = false; movesDispatched(); };
 
     private static void moveBatched(long now) {
-        if (sMoves != null && sMoves.meglerSamePointers(ids, down)) {
+        if (sMoves != null && !sMoves.isFromSource(android.view.InputDevice.SOURCE_MOUSE) && sMoves.meglerSamePointers(ids, down)) {
             sMoves.meglerAddSample(now, xs, ys);
         } else {
             movesDispatched();
@@ -1494,5 +1678,12 @@ public final class AppRunner {
         ViewRoot.dispatchTouch(m);
     }
 
-    static final class ViewRootDispatch { static void key(KeyEvent e) { if (!ViewRoot.dispatchKey(e)) { Activity a = top(); if (a != null) a.dispatchKeyEvent(e); } } }
+    static final class ViewRootDispatch {
+        /** A key to the window keys go to, or to the top activity where no window took it: whether it was handled. */
+        static boolean key(KeyEvent e) {
+            if (ViewRoot.dispatchKey(e)) return true;
+            Activity a = top();
+            return a != null && a.dispatchKeyEvent(e);
+        }
+    }
 }

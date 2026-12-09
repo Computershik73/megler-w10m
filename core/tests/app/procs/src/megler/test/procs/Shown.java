@@ -30,6 +30,7 @@ abstract class Shown extends Activity {
         Log.i("ProcsTest", who() + " intent " + getIntent().getComponent().getClassName() + " via=" + getIntent().getStringExtra("via"));
         Log.i("ProcsTest", who() + " " + App.report(this));
         Log.i("ProcsTest", who() + " providers " + App.providers());
+        Log.i("ProcsTest", who() + " pid " + App.pid());
         // Contexts made from the activity's are its process's: their Application and class loader (the Google app's Gemini
         // screen asks the Application of a configuration context for its object graph).
         android.content.Context config = createConfigurationContext(new android.content.res.Configuration(getResources().getConfiguration()));
@@ -41,7 +42,7 @@ abstract class Shown extends Activity {
             // (its process's provider taken out of its list: the first process's list keeps its own, onActivityResult)
             java.security.Security.removeProvider("ProcsTest");
             Log.i("ProcsTest", who() + " removed its provider: " + App.providers());
-            setResult(RESULT_OK, new Intent().putExtra("process", android.app.Application.getProcessName()));
+            setResult(RESULT_OK, new Intent().putExtra("process", android.app.Application.getProcessName()).putExtra("pid", android.os.Process.myPid()));
             finish();
             return;
         }
@@ -56,9 +57,15 @@ abstract class Shown extends Activity {
             @Override public void onServiceConnected(ComponentName name, IBinder b) {
                 Log.i("ProcsTest", who() + " bound " + name.getShortClassName());
             }
-            @Override public void onServiceDisconnected(ComponentName name) {}
+            @Override public void onServiceDisconnected(ComponentName name) {
+                Log.i("ProcsTest", who() + " disconnected " + name.getShortClassName());
+                if (throwing != null && throwing == service) finish();
+            }
         }, BIND_AUTO_CREATE);
     }
+
+    /* The other process's service started to throw on a thread of its process (throwing), whose end the first activity waits for. */
+    private Class<?> throwing;
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
@@ -68,6 +75,8 @@ abstract class Shown extends Activity {
             return;
         }
         Log.i("ProcsTest", who() + " heard " + other().getSimpleName() + ": " + result + " from " + (data == null ? null : data.getStringExtra("process")));
+        // (Each process has a pid of its own, as on Android: Gecko keeps its child processes by pid, issue #93.)
+        Log.i("ProcsTest", who() + " pids differ=" + (data != null && data.getIntExtra("pid", -1) > 0 && data.getIntExtra("pid", -1) != android.os.Process.myPid()));
         Log.i("ProcsTest", who() + " providers after " + other().getSimpleName() + " removed its: " + App.providers());
         startActivityForResult(new Intent(this, Broken.class), 2);
     }
@@ -76,7 +85,8 @@ abstract class Shown extends Activity {
      * Exiting, in ":exiting", started and stopped: its onDestroy calls System.exit(0), which ends that process alone, and this
      * activity goes on. Bound again, Exiting is in a fresh ":exiting" -- its Application made again, the first of its process --
      * and, asked to end as it is started (Process.killProcess of its own pid), ends that one too: this activity hears it
-     * disconnected, and finishes.
+     * disconnected. Then the other process's service has a thread throw to its end, which ends that process: this activity
+     * hears its service disconnected, and finishes.
      */
     private void exiting() {
         final android.os.Handler h = new android.os.Handler();
@@ -92,7 +102,10 @@ abstract class Shown extends Activity {
                 }
                 @Override public void onServiceDisconnected(ComponentName name) {
                     Log.i("ProcsTest", who() + " disconnected " + name.getShortClassName());
-                    finish();
+                    // Then the other process's service, bound since the start, has a thread of its process throw to its end:
+                    // that process ends, as on Android, and this activity hears its service disconnected, and finishes.
+                    throwing = other() == Far.class ? FarService.class : Near.class;
+                    startService(new Intent(Shown.this, throwing).putExtra("throw", true));
                 }
             }, BIND_AUTO_CREATE);
         }, 900);

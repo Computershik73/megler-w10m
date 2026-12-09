@@ -18,6 +18,9 @@ public final class InputQueue {
     private static native void nativeDispose(long ptr);
     private static native void nativeTouch(long ptr, int phase, int pointerId, float x, float y);
     private static native void nativeKey(long ptr, int keyCode, boolean down);
+    private static native void nativeEvent(long ptr, int[] v, float[] axes);
+    /* The axes of a pointer the core's queue holds (mg_ndk.h, MG_INPUT_AXES), and its pointers. */
+    private static final int AXES = 32, POINTERS = 10;
 
     public InputQueue() { this(null); }
     /** Megler: the queue of a window's input, whose unhandled keys go to that window's callback. */
@@ -31,8 +34,10 @@ public final class InputQueue {
     }
 
     /**
-     * Megler: an event of the window's, put into the queue as the core's touches and keys (0 down, 1 move, 2 up, 3 cancel, by
-     * pointer id; a key down or up), in the window's coordinates. True when it was taken.
+     * Megler: an event of the window's, put into the queue whole -- a key with its device, source, meta state and repeat count;
+     * a pointer's event (a touch, a mouse's hovering, wheel and buttons, a game controller's sticks) with its source, device,
+     * buttons and each pointer's tool and axes -- in the window's coordinates, as Android's ViewRootImpl hands a NativeActivity
+     * every event. True when it was taken. Only touches and keys' codes went before, each a touch screen's or a keyboard's.
      */
     public boolean meglerSend(InputEvent e) {
         long p = mPtr;
@@ -40,19 +45,25 @@ public final class InputQueue {
         if (e instanceof KeyEvent) {
             KeyEvent k = (KeyEvent) e;
             if (k.getAction() != KeyEvent.ACTION_DOWN && k.getAction() != KeyEvent.ACTION_UP) return true;
-            nativeKey(p, k.getKeyCode(), k.getAction() == KeyEvent.ACTION_DOWN);
+            int[] v = { 1, k.getAction(), k.getSource(), k.getDeviceId(), k.getMetaState(), k.getFlags(), k.getKeyCode(), k.getScanCode(), k.getRepeatCount(),
+                        0, 0, 0, 0, (int) Math.max(0, Math.min(Integer.MAX_VALUE, k.getEventTime() - k.getDownTime())) };
+            nativeEvent(p, v, null);
             return true;
         }
         if (!(e instanceof MotionEvent)) return false;
         MotionEvent m = (MotionEvent) e;
-        int i = m.getActionIndex();
-        switch (m.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: nativeTouch(p, 0, m.getPointerId(i), m.getX(i), m.getY(i)); break;
-            case MotionEvent.ACTION_MOVE: for (int n = 0; n < m.getPointerCount(); n++) nativeTouch(p, 1, m.getPointerId(n), m.getX(n), m.getY(n)); break;
-            case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: nativeTouch(p, 2, m.getPointerId(i), m.getX(i), m.getY(i)); break;
-            case MotionEvent.ACTION_CANCEL: nativeTouch(p, 3, m.getPointerId(0), m.getX(0), m.getY(0)); break;
-            default: return false;
+        int n = Math.min(m.getPointerCount(), POINTERS);
+        int[] v = new int[14 + 2 * n];
+        v[0] = 0; v[1] = m.getAction(); v[2] = m.getSource(); v[3] = m.getDeviceId(); v[4] = m.getMetaState(); v[5] = m.getFlags();
+        v[9] = m.getButtonState(); v[10] = m.getActionButton(); v[11] = m.getEdgeFlags(); v[12] = n;
+        v[13] = (int) Math.max(0, Math.min(Integer.MAX_VALUE, m.getEventTime() - m.getDownTime()));
+        float[] axes = new float[n * AXES];
+        for (int i = 0; i < n; i++) {
+            v[14 + i] = m.getPointerId(i);
+            v[14 + n + i] = m.getToolType(i);
+            for (int a = 0; a < AXES; a++) axes[i * AXES + a] = m.getAxisValue(a, i);
         }
+        nativeEvent(p, v, axes);
         return true;
     }
 

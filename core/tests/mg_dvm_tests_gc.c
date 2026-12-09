@@ -1365,10 +1365,17 @@ static u32 stops_damage(void)
             mg_jobj *v = row->u.oarr.v[k];
             const i32 *d;
             if (!v || v->kind != MG_J_PRIM_ARRAY || v->u.arr.len != STOPS_INTS) {
+                if (bad < 4) {
+                    if (v) say("  row %u, column %u: %p, kind %d, length %d, its first words %08x %08x %08x %08x", (unsigned)i, (unsigned)k, (void *)v, (int)v->kind, (int)v->u.arr.len,
+                               ((u32 *)v)[0], ((u32 *)v)[1], ((u32 *)v)[2], ((u32 *)v)[3]);
+                    else say("  row %u, column %u: null", (unsigned)i, (unsigned)k);
+                }
                 bad++;
                 continue;
             }
             d = (const i32 *)v->u.arr.data;
+            if ((d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u)) && bad < 4)
+                say("  row %u, column %u: %p reads %08x %08x %08x", (unsigned)i, (unsigned)k, (void *)v, (u32)d[0], (u32)d[1], (u32)d[STOPS_INTS - 1]);
             bad += d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u);
         }
     }
@@ -1601,6 +1608,78 @@ static void test_gc_stops_heap(void)
     CHECK(mg_dvm_gc("the stops' test, after", NULL));
 }
 
+/*
+ * The heap's arenas found while the heap grows (mg_dvm_heap.c, block_of): a thread looks up, without a lock as the
+ * collector's threads do while they mark alongside the app, the held array at the highest address, again and again, while
+ * this one makes arrays enough for some forty arenas more, wherever the host puts them. A 64-bit host searched the sorted
+ * list of arenas, which a new one shifts up, and the highest was past the list's end meanwhile: its arrays were no
+ * objects, left unmarked and freed while held (the stops' test, now and then, on the Windows and x64 suites).
+ */
+#define GROW_EACH 12                   /* ints: a cell of 64 bytes */
+static mg_jobj *g_grow_held;
+static mg_jobj *volatile g_grow_probe;
+static volatile i32 g_grow_stop, g_grow_misses, g_grow_looks;
+
+static MG_HOSTCB void grow_looker(void *p)
+{
+    (void)p;
+    while (!g_grow_stop) {
+        mg_jobj *o = g_grow_probe;
+        if (!o) continue;
+        if (!mg_dvm_heap_in_block(o)) mg_atomic_add(&g_grow_misses, 1);
+        mg_atomic_add(&g_grow_looks, 1);
+    }
+}
+
+static void test_gc_arenas_grow(void)
+{
+    const u32 n = (sizeof(void *) == 8 ? 40u : 8u) << 20 >> 6;
+    const int mode = mg_dvm_gc_compact_mode();
+    mg_dvm_heap_info before, after;
+    mg_thread *t;
+    u32 i, below = 0, arenas;
+    say("the heap: its arenas found without a lock while new ones are put in among them");
+    mg_dvm_gc_alongside_wait();
+    /* (Nothing moved or collected meanwhile: the arrays stay where they were made.) */
+    mg_dvm_gc_set_compact(0);
+    mg_dvm_gc_set_min_budget(256u << 20);
+    g_grow_held = mg_dvm_new_array("[Ljava/lang/Object;", (i32)n);
+    CHECK(g_grow_held != NULL);
+    if (!g_grow_held) return;
+    mg_dvm_add_root(&g_grow_held);
+    mg_dvm_heap_stats(&before);
+    arenas = before.arenas;
+    g_grow_stop = g_grow_misses = g_grow_looks = 0;
+    g_grow_probe = NULL;
+    t = mg_thread_start(grow_looker, NULL, (size_t)64 << 10, "arenas grow");
+    CHECK(t != NULL);
+    for (i = 0; t && i < n; i++) {
+        mg_jobj *v = mg_dvm_new_array("[I", GROW_EACH);
+        mg_jobj *top = g_grow_probe;
+        if (!v) break;
+        g_grow_held->u.oarr.v[i] = v;
+        if (!top || (mg_addr)v > (mg_addr)top) g_grow_probe = v;
+        if (!(i & 1023)) {
+            mg_dvm_heap_info now;
+            mg_dvm_heap_stats(&now);
+            /* (A new arena below the highest: v is in one of those made since the last look, or the probe is.) */
+            if (now.arenas > arenas && top && (mg_addr)v < (mg_addr)top) below++;
+            arenas = now.arenas;
+        }
+    }
+    g_grow_stop = 1;
+    if (t) mg_thread_join(t);
+    mg_dvm_heap_stats(&after);
+    say("  %u arenas made, some %u of them below the highest; %d lookups of the highest array, %d of them not found", (unsigned)(after.arenas - before.arenas),
+        (unsigned)below, (int)g_grow_looks, (int)g_grow_misses);
+    CHECK_INT(g_grow_misses, 0);
+    g_grow_held = NULL;
+    g_grow_probe = NULL;
+    mg_dvm_gc_set_min_budget(1u << 20);
+    mg_dvm_gc_set_compact(mode);
+    CHECK(mg_dvm_gc("the arenas' test, after", NULL));
+}
+
 void test_gc(void)
 {
     mg_jobj *small = mg_dvm_new_array("[B", 10), *mid = mg_dvm_new_array("[I", 300), *big = mg_dvm_new_array("[J", 2000);
@@ -1630,6 +1709,7 @@ void test_gc(void)
     mg_dvm_made_say();
     test_gc_gives_back();
     test_gc_arenas_fit();
+    test_gc_arenas_grow();
     test_gc_meta_chunks();
     test_dex_caches_paged();
     test_gc_class_report();

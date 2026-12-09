@@ -5458,7 +5458,8 @@ struct mg_sock {
     volatile LONG loopback_connect;    /* 1: shortened TCP_MAXRT, 2: restored after this attempt */
     DWORD saved_maxrt;
 #endif
-    int reuseaddr;                     /* kept here, not given to Windows (mg_sock_set) */
+    int reuseaddr, reuseport;          /* as the app set them; a datagram socket's given to Windows as SO_REUSEADDR (mg_sock_set) */
+    int exclusive;                     /* a datagram socket bound to hold its port alone (SO_EXCLUSIVEADDRUSE, mg_sock_bind) */
     struct mg_ping *ping;              /* a ping socket's own (ping_open): no Windows socket then */
 };
 
@@ -5901,8 +5902,36 @@ bool mg_sock_bind(mg_sock *k, const mg_sockaddr *a, int *err)
         *err = MG_NE_AFNOSUPPORT;
         return false;
     }
+    /*
+     * A datagram socket that asked for no sharing (neither SO_REUSEADDR nor SO_REUSEPORT) holds its port alone, as on Linux,
+     * where a later socket shares a port only if every socket on it asked to. Windows lets a later one of the same user
+     * that asks for SO_REUSEADDR share any port that was not bound with SO_EXCLUSIVEADDRUSE (and take its datagrams).
+     */
+    if (k->type == MG_SOCK_DGRAM && !k->reuseaddr && !k->reuseport && a->port && !k->exclusive) {
+        DWORD one = 1;
+        if (setsockopt(k->s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof(one)) == 0) k->exclusive = 1;
+    }
     if (bind(k->s, (const struct sockaddr *)&ss, len) != 0) {
-        *err = net_err(WSAGetLastError());
+        int e = WSAGetLastError();
+        if (k->exclusive) {
+            /* (not bound: free to ask for sharing again before the next bind) */
+            DWORD zero = 0;
+            if (setsockopt(k->s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&zero, sizeof(zero)) == 0) k->exclusive = 0;
+        }
+        /*
+         * WSAEACCES: the port is held by a socket that keeps it to itself (SO_EXCLUSIVEADDRUSE -- Windows' services bind
+         * theirs so, as the Connected Devices Platform's 5040 and 5050), or by another user's while this one asked to share
+         * it, or it lies in a range Windows keeps for itself. Linux says EADDRINUSE for each of them -- the port is taken --,
+         * never EACCES, which an app reads as "Permission denied" and does not retry (Nearby Sharing's receive, issue #90).
+         */
+        if (e == WSAEACCES) {
+            mg_info("network: binding %s port %u: Windows refused it (WSAEACCES: another program holds the port for itself, or "
+                    "Windows keeps it): the app is told EADDRINUSE, as Linux says a port that is taken",
+                    k->type == MG_SOCK_DGRAM ? "UDP" : "TCP", (unsigned)a->port);
+            *err = MG_NE_ADDRINUSE;
+        } else {
+            *err = net_err(e);
+        }
         return false;
     }
     return true;
@@ -6152,6 +6181,16 @@ int mg_sock_ready(mg_sock *k)
             InterlockedExchange(&k->connecting, 0);
         }
     }
+    /*
+     * The end of a stream that select calls readable before the pool's wait has taken its FD_CLOSE (sock_event): readable,
+     * nothing to read, and a peek reads 0 -- the peer's FIN is in. Linux says POLLIN and POLLRDHUP together then; this said
+     * POLLIN alone until the wait ran (tools/build-desktop.sh x64 tests, test_shutdown, now and then). (WSAEventSelect made
+     * the socket non-blocking: the peek never waits. A listening socket's peek fails, and says nothing.)
+     */
+    if ((out & MG_SOCK_IN) && k->type == MG_SOCK_STREAM && !k->peer_closed) {
+        char c;
+        if (recv(k->s, &c, 1, MSG_PEEK) == 0) InterlockedExchange(&k->peer_closed, 1);
+    }
     /* As Linux has a socket whose attempt failed: closed both ways, the error there until asked for. */
     if (k->failed) out |= MG_SOCK_IN | MG_SOCK_OUT | MG_SOCK_HUP | (k->error_pending ? MG_SOCK_ERR : 0);
     if (k->peer_closed) out |= MG_SOCK_IN | MG_SOCK_RDHUP;
@@ -6245,7 +6284,7 @@ bool mg_sock_set(mg_sock *k, int option, int value, int *err)
     int len = (int)sizeof(dw);
     /* A ping socket's options (its time to live, its buffers) are Windows' own for each echo. */
     if (k->ping) return true;
-    if (option == MG_SO_REUSEADDR) {
+    if (option == MG_SO_REUSEADDR || option == MG_SO_REUSEPORT) {
         /*
          * Linux's SO_REUSEADDR lets a server bind a port that connections of
          * its last run still hold in TIME_WAIT, which Windows allows without
@@ -6255,10 +6294,30 @@ bool mg_sock_set(mg_sock *k, int option, int value, int *err)
          * that all ask for it share a port, as multicast receivers do. Google
          * Play services' mDNS discovery (Cast's) binds 5353, which another
          * socket on the phone holds, and failed with EADDRINUSE (YouTube, 576).
+         *
+         * Linux's SO_REUSEPORT is the same sharing for datagrams (each
+         * datagram to one of them, a multicast one to all, as Windows does
+         * with SO_REUSEADDR): passed on as SO_REUSEADDR, either of the two
+         * asking for it. For a stream it lets several listening sockets of
+         * one user take one port's connections, which Windows has no way to
+         * do without letting any later socket take the port: kept, not passed
+         * on, and a second bind of the port fails with EADDRINUSE. .NET asks
+         * for it with every SO_REUSEADDR (Nearby Sharing, issue #90).
          */
-        k->reuseaddr = value != 0;
-        if (k->type != MG_SOCK_DGRAM) return true;
-        if (setsockopt(k->s, SOL_SOCKET, SO_REUSEADDR, p, len) != 0) {
+        DWORD share;
+        if (option == MG_SO_REUSEADDR) k->reuseaddr = value != 0;
+        else k->reuseport = value != 0;
+        if (k->type != MG_SOCK_DGRAM) {
+            static volatile LONG said;
+            if (option == MG_SO_REUSEPORT && value && !InterlockedExchange(&said, 1))
+                mg_info("network: SO_REUSEPORT on a TCP socket is kept, not passed on: Windows has no listening port shared by several "
+                        "sockets; a second bind of a port fails with EADDRINUSE");
+            return true;
+        }
+        /* (A socket bound to hold its port alone stays so: Windows refuses both options at once.) */
+        if (k->exclusive) return true;
+        share = k->reuseaddr || k->reuseport;
+        if (setsockopt(k->s, SOL_SOCKET, SO_REUSEADDR, (const char *)&share, (int)sizeof(share)) != 0) {
             *err = option_err(option, WSAGetLastError());
             return false;
         }
@@ -6290,8 +6349,8 @@ bool mg_sock_get(mg_sock *k, int option, int *value, int *err)
         *value = 0;
         return true;
     }
-    if (option == MG_SO_REUSEADDR) {
-        *value = k->reuseaddr;
+    if (option == MG_SO_REUSEADDR || option == MG_SO_REUSEPORT) {
+        *value = option == MG_SO_REUSEADDR ? k->reuseaddr : k->reuseport;
         return true;
     }
     if (!(name = option_of(option, &level))) {

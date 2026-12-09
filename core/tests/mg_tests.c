@@ -8458,6 +8458,108 @@ static void test_audio_heard(void)
     mg_voice_destroy(v);
 }
 
+/*
+ * A sine played through a voice comes out of the mixer as one sine, across the voice's buffers' ends and the mixer's
+ * chunks: no sample of it dropped, doubled or out of its place. As an app feeds an OpenSL ES queue of two buffers, 1000
+ * frames each (so that their ends fall inside the mixer's 441-frame chunks): two buffers filled in turn, or one memory
+ * queued twice and filled anew in each callback -- which Android allows, its player calling the callback for a buffer
+ * before it reads anything of the next. UNDERTALE's GameMaker runner does that, and here the next buffer's start was its
+ * old sound up to the chunk's end: a jump at almost every buffer's end and at a chunk's after it (0.1.0.884, issue #85).
+ * At the mixer's rate and at 48 kHz (each frame then between two of the voice's, the last of a buffer with the next's
+ * first).
+ */
+enum { AC_FRAMES = 1000, AC_HEARD = 16384 };
+static struct {
+    i16 buf[2][2 * AC_FRAMES];
+    bool same;                         /* one memory, queued again and again */
+    int which;
+    double w;                          /* radians a frame of the voice */
+    u32 made;                          /* frames of the sine made */
+    float heard[AC_HEARD];             /* the mix's left, from its first sound */
+    volatile i32 heard_frames, callbacks;
+} g_ac;
+
+static i16 ac_sample(u32 frame) { return (i16)(16000.0 * sin(1.0 + g_ac.w * (double)frame)); }
+
+static void ac_fill(i16 *b)
+{
+    int k;
+    for (k = 0; k < AC_FRAMES; k++, g_ac.made++) b[2 * k] = b[2 * k + 1] = ac_sample(g_ac.made);
+}
+
+static void ac_done(mg_voice *v, void *user)
+{
+    i16 *b = g_ac.buf[g_ac.same ? 0 : g_ac.which];
+    (void)user;
+    g_ac.which ^= 1;
+    ac_fill(b);
+    mg_voice_enqueue(v, b, sizeof(g_ac.buf[0]));
+    mg_atomic_xchg(&g_ac.callbacks, g_ac.callbacks + 1);
+}
+
+static void ac_tap(void *user, const float *mix, int frames)
+{
+    int k, n = g_ac.heard_frames;
+    (void)user;
+    for (k = 0; k < frames && n < AC_HEARD; k++)
+        if (n || mix[2 * k] != 0.0f) g_ac.heard[n++] = mix[2 * k];
+    mg_atomic_xchg(&g_ac.heard_frames, n);
+}
+
+static void test_audio_continuity_case(int rate, bool same)
+{
+    const u32 step = (u32)(((u64)rate << 16) / MG_AUDIO_RATE);
+    double worst = 0;
+    int waited, k, at = -1;
+    mg_voice *v = mg_voice_create(rate, 2, 16, false);
+    CHECK(v != NULL);
+    if (!v) return;
+    memset(&g_ac, 0, sizeof(g_ac));
+    g_ac.same = same;
+    g_ac.w = 2.0 * 3.14159265358979323846 * 600.0 / (double)rate;
+    mg_voice_set_queue_max(v, 2);
+    mg_voice_set_done(v, ac_done, NULL);
+    ac_fill(g_ac.buf[0]);
+    if (!same) ac_fill(g_ac.buf[1]);
+    mg_audio_tap(ac_tap, NULL);
+    CHECK(mg_voice_enqueue(v, g_ac.buf[0], sizeof(g_ac.buf[0])));
+    CHECK(mg_voice_enqueue(v, g_ac.buf[same ? 0 : 1], sizeof(g_ac.buf[0])));
+    mg_voice_set_playing(v, true);
+    for (waited = 0; waited < 1000 && g_ac.heard_frames < AC_HEARD; waited++) mg_sleep_ns(10000000ull);
+    mg_voice_set_playing(v, false);
+    mg_audio_tap(NULL, NULL);
+    mg_voice_destroy(v);
+    mg_sleep_ns(30000000ull);
+    CHECK_INT(g_ac.heard_frames, AC_HEARD);
+    /* (A buffer's end for every AC_FRAMES frames of the voice the mix went through, the last one or two perhaps not yet.) */
+    CHECK(g_ac.callbacks >= (i32)((u64)AC_HEARD * step / 65536 / AC_FRAMES) - 1);
+    /*
+     * Frame k of the mix is the voice's at k steps of 16.16 from its first, or the line between the two either side: what
+     * the sine's own samples give, but for a float's rounding.
+     */
+    for (k = 0; k < g_ac.heard_frames; k++) {
+        const u64 p = (u64)k * step;
+        const double s0 = ac_sample((u32)(p >> 16)) / 32768.0, s1 = ac_sample((u32)(p >> 16) + 1) / 32768.0;
+        const double e = fabs((double)g_ac.heard[k] - (s0 + (s1 - s0) * (double)(p & 0xFFFF) / 65536.0));
+        if (e > worst) {
+            worst = e;
+            at = k;
+        }
+    }
+    say("  %d Hz, %s: %d callbacks, the worst sample off the sine by %.6f (frame %d of the mix, %d into a chunk)", rate,
+        same ? "one memory queued again" : "two buffers in turn", (int)g_ac.callbacks, worst, at, at % MG_AUDIO_CHUNK);
+    CHECK(worst < 0.0005);
+}
+
+static void test_audio_continuity(void)
+{
+    say("a sine through a voice comes out whole, across its buffers' ends and the mixer's chunks (an app's memory queued again)");
+    test_audio_continuity_case(MG_AUDIO_RATE, true);
+    test_audio_continuity_case(48000, true);
+    test_audio_continuity_case(48000, false);
+    test_audio_continuity_case(22050, true);
+}
+
 static void test_input(void)
 {
     enum { TAPS = 60000 };
@@ -9928,6 +10030,8 @@ static void test_system_libc(const char *libdir)
     CHECK_INT(FN(lib, int (*)(void), "t_libc_real")(), 0);
     /* ___close and __openat found in libc.so's .symtab, hooked inline and called through, as AppGuard does (Ark ReCode). */
     CHECK_INT(FN(lib, int (*)(void), "t_libc_internal_hooks")(), 0);
+    /* sigaction and signal hooked inline at their exports and called through, as Facebook's libdexload does (issue #69). */
+    CHECK_INT(FN(lib, int (*)(void), "t_libc_signal_hooks")(), 0);
     CHECK(mg_ld_system_function("___close") == NULL && mg_bionic_find("___close") == NULL);
     {
         void *openat_export = mg_ld_system_function("__openat");
@@ -13652,6 +13756,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_audio_callback_stack();
     test_audio_queue_max();
     test_audio_heard();
+    test_audio_continuity();
     {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
