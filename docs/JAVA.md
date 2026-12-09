@@ -8648,9 +8648,10 @@ native code is.
   conscrypt's `SSLEngine` (what Netty and gRPC use) has not been tried.
 - An app in several APKs runs as one ("Split APKs and bundles"), but the
   components declared only in a feature split's manifest are not known, every
-  split is on one class path, and an app is given 32 splits at most (ten until
+  split is on one class path, and an app is given 96 splits at most (ten until
   0.1.0.734: TikTok Lite from Google Play has ten before its feature module is
-  added, issue #6). Not yet
+  added, issue #6; 32 until 0.1.0.885: TikTok Lite 48 has more, issue #76).
+  Not yet
   tried on a phone.
 - Bytecode cannot call a method of a class only C implements.
 - Thread interruption does not wake a waiting thread. A thread's state is not

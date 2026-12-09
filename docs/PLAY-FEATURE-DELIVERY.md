@@ -264,10 +264,21 @@ and the bind finds the Play Store's own service.)
   `com.android.vending` is installed (`megler.GooglePackages`, for the apps
   that will not start without it), so Play Core's own check does not see
   this, and the stand-in says it;
-- the latest request asked for the same and ended well (INSTALLED, or
-  DOWNLOADED with files that are still there), and that is still so -- the
-  app is of the version it asked at (the request keeps it), and each module
-  an INSTALLED request asked for is among the splits it runs with: it is
+- every module asked for is among the splits the app runs with (no
+  language asked): the callback's onStartInstall with session 0 and the
+  state INSTALLED of session 0, at once -- what the Play Store answers a
+  request with nothing to do ("all modules already installed"), out of sight.
+  Play Core answers so itself without calling the service; an app that calls
+  it anyway is not to see the Play Store come in front;
+- the latest request that asked for the same (an app asks for several in
+  turn: TikTok Lite for `df_record_filter`, `df_stm`, `df_lottie` and
+  `df_ttr`) ended well (INSTALLED, or DOWNLOADED with files that are still
+  there), and that is still so -- the app is of the version it asked at (the
+  request keeps it), and each module an INSTALLED request asked for is among
+  the splits it runs with; or the Play Store had nothing to do (INSTALLED of
+  session 0, no files: a module it does not give this phone, which TikTok
+  Lite asks for at every start) and the app was not installed again since
+  (its base APK's time, kept in the request): it is
   **answered again from its events**, with no word to the Play Store. This is
   what makes the relay work when Windows ends the app while the Play Store is
   in front: the app starts anew, asks again as it did, and gets the answer
@@ -275,8 +286,30 @@ and the bind finds the Play Store's own service.)
   asks for twice. An answer that is so no longer is not given: TikTok Lite,
   updated by Google Play without its module, was told INSTALLED of it at
   every start and waited for ever; now it is asked of the Play Store anew;
+- the Play Store failed a request of this run of the app or did not take it
+  (held, below): the error that one ended with, two seconds on (an app that
+  asks again at each error asks once in two seconds at most; the log says it
+  once a minute), and the Play Store is not started;
 - else request `n+1` is written and the Play Store is started. If the shell
   cannot start it: **-9**.
+
+**Held.** On Android a request the Play Store cannot serve costs the app an
+error out of sight, and it may ask again at once, for that module or
+another. Here each request brings the Play Store in front: on 0.1.0.880
+TikTok Lite asked every twenty seconds, for `df_animax` and `df_plugin_01`,
+then `df_plugin_01`, then `df_record_filter`, the Play Store taking none of
+them, and it came in front each time (issue #76). So a request that ends
+with an error, a session FAILED, or -9 from the stand-in itself (not taken,
+nothing more said) holds the next ones back: for the rest of that run of the
+app, and after it for a quarter of an hour, an hour, four hours, then a day
+as such failures follow one another (`<app>/holds` in the folder: the count,
+the time, the error and why, for the app's version). Errors -2 and -3 hold
+back the modules asked for alone; the others every request of the app. A
+request the Play Store serves well -- the app hears it, or the Play Store's
+side writes its end -- lets the holds go. The log says each: "the Play Store
+is not started again for ... in this run of the app, nor for 15 min after",
+and the app's "told error -9: the Play Store is not started again for
+[module ...]".
 
 The stand-in then reads the events file every quarter of a second of the
 app's own running time (the app is suspended while the Play Store is in
@@ -288,7 +321,8 @@ itself, all through the callback's onError as the Play Store's are:
 | Error | When |
 |---|---|
 | -14 PLAY_STORE_NOT_FOUND | the phone has no Play Store app |
-| -9 SERVICE_DIED | the shared folder is not there; the Play Store could not be started; it did not take the request in 20 s of the app's running time; it took it and said nothing more for two minutes; (from the Play Store's side) it has no split install service, or the service did not answer a call in 40 s |
+| -9 SERVICE_DIED | the shared folder is not there; the Play Store could not be started; it did not take the request in 20 s of the app's running time; it took it and said nothing more for two minutes; (from the Play Store's side) it has no split install service, the service did not answer a call in 40 s, or the Play Store does not know the app |
+| (the last one's) | held: the Play Store failed a request of this run or did not take it, or did so lately (above) |
 | -5 API_NOT_AVAILABLE | a deferred install or uninstall (calls 7, 8, 13, 14), which are not passed on |
 | -4 SESSION_NOT_FOUND | a cancel of, or a question about, a session that is none of a request this run of the app is waiting for |
 | -100 INTERNAL_ERROR | (from the Play Store's side) a split file could not be copied out of the Play Store, or a state could not be written |
@@ -409,11 +443,13 @@ follow one another over one data folder:
 | Run | What is checked |
 |---|---|
 | 1. client, no Play Store among the phone's apps | error -14 in under 10 s, no request written, nothing asked of the shell |
-| 2. client, a Play Store that is not run | request 1 written, the shell asked to start the Play Store with `megler.PlaySplits.megler.test.playclient`, error -9 after 20 s |
+| 2. client, a Play Store that is not run | request 1 written, the shell asked to start the Play Store with `megler.PlaySplits.megler.test.playclient`, error -9 after 20 s; asked again in that run, error -9 at once, no request written, the shell not asked again; `holds` written |
+| 2a. client, started anew (`held`) | error -9 at once, saying for how long the Play Store is not started and why; nothing written or asked of the shell |
 | 3. the store, started with that | request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; the shell asked to show the app at the callback's first call, and not again at the end |
-| 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written, the Play Store asked for, error -9 |
-| 5. the store | request 2 taken, `extra` installed again as in run 3 |
-| 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered from the events (onStartInstall, then INSTALLED) with no new request; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked |
+| 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written (the holds let go by run 3), the Play Store asked for, error -9; asked again, -9 at once |
+| 5. the store | request 2 taken, `extra` installed again as in run 3; the holds let go |
+| 5a. client, run without the split (`running`) | request 2 answered from its events, INSTALLED given as the split's file to take |
+| 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered INSTALLED of session 0 at once, with no request and no Play Store; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked |
 | 7. the store | the service sees the client's split `extra` (`splitNames`, its file readable); request 3 taken; states 1, 2, then 3 with the file; the provider opened in the store's process, the file copied to `files/42/files.apk`; the shell asked to show the app |
 | 8. client | `files` asked again is answered from the events with a `file:` URI; the app copies it through `openAssetFileDescriptor` as Play Core does and loads its class |
 
@@ -504,11 +540,15 @@ What the phone has not shown yet, in the order it would show:
 
 ### Known gaps
 
-- **32 splits.** The core takes 32 split APKs of a Java app (`MAX_SPLITS` in
-  `mg_java.c`; ten until 0.1.0.734). TikTok Lite from Google Play has ten
-  before its first module, and each module comes with up to three config
-  splits; one past the 32nd is left out at the app's next start, with a line
-  in the log.
+- **96 splits.** The core takes 96 split APKs of an app, and a bundle keeps
+  as many (`MG_APK_MAX_SPLITS` in `mg_apk.h`; ten until 0.1.0.734, 32 until
+  0.1.0.885). TikTok Lite 48 from Google Play has some twenty feature modules,
+  each with up to three config splits: at 32 the unpacking of its bundle kept
+  the config splits of `df_plugin_01`, `df_music` and `df_mini_bytebench` and
+  left the modules out, and the app asked the Play Store for them at every
+  start (issue #76, 0.1.0.880). One past the 96th is left out at the app's
+  next start, with a line in the log ("run: the app has more than 96
+  splits").
 - **A module installed by a session reaches the app's class loader at its
   next start**, not while it runs, where Android adds it to the running app.
   So the INSTALLED state of such a session, while the app that runs lacks the

@@ -915,7 +915,7 @@ static bool g_xapk;
  * given the split that is there).
  */
 #define PLAY_CLIENT "megler.test.playclient"
-static bool g_play_client, g_play_store, g_play_no_store, g_play_lost, g_play_running;
+static bool g_play_client, g_play_store, g_play_no_store, g_play_lost, g_play_running, g_play_held;
 static int g_play_phase;
 /*
  * `lvlclient` and `playstore licensing` (run_lvlclient): Google Play licensing (docs/PLAY-LICENSING.md) -- the client on a
@@ -4165,7 +4165,10 @@ static int run_isolated(void)
  *
  *   playclient no-store   a phone without the Play Store: the app is told PLAY_STORE_NOT_FOUND at once
  *   playclient            a phone with one: the request is written and the Play Store asked for -- the test's shell starts
- *                         nothing -- and the app is told SERVICE_DIED once twenty seconds pass with the request not taken up
+ *                         nothing -- and the app is told SERVICE_DIED once twenty seconds pass with the request not taken up;
+ *                         asked again in that run, the Play Store is not started again for it, and the app is told so at once
+ *   playclient held       started anew: the Play Store is not started for a while after a request it did not take (the
+ *                         phone showed it every twenty seconds, issue #76); the app is told SERVICE_DIED at once
  *   playstore             started as the shell starts the Play Store for the request: Megler takes it up and passes it to
  *                         the app's own service as the client's call; the service installs the module `extra`, and the
  *                         split is added to the client's APKs
@@ -4173,8 +4176,9 @@ static int run_isolated(void)
  *                         to have the module leaves it out: the module asked again is not answered INSTALLED from what the
  *                         Play Store said, but asked of the Play Store anew (TikTok Lite waited so, issue #6)
  *   playstore             installs `extra` again for that request
- *   playclient            the client has the module: its class loads, the request asked again is answered from what the
- *                         Play Store said, the service's other calls are answered, and the module `files` is asked for
+ *   playclient            the client has the module: its class loads, the module asked again is answered INSTALLED at
+ *                         once as the Play Store answers a request with nothing to do, the service's other calls are
+ *                         answered, and the module `files` is asked for
  *   playstore             hands `files` over as a file of its provider, which is copied to where the client can read it
  *   playclient            takes the file as SplitCompat takes one, and loads it
  *
@@ -4226,9 +4230,10 @@ static const char *play_client_before(const char *apk)
     }
     /* (`running`: the split there, the run started without it, as an app that ran when the Play Store added it) */
     if (play_file("library/playclient.apk.splits/split_extra.apk") && !g_play_running) g_splits_dir = mg_sprintf("%s.splits", copy);
-    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : g_play_running ? 5 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
+    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : g_play_running ? 5 : g_play_held ? 6 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
     say("the Play client's run %d: %s", g_play_phase,
         g_play_phase == 0 ? "a phone without the Play Store" : g_play_phase == 1 ? "a Play Store that does not take the request up"
+        : g_play_phase == 6 ? "started anew after a request the Play Store did not take"
         : g_play_phase == 2 ? "the module extra added by the Play Store" : g_play_phase == 3 ? "the module files there to take"
         : g_play_phase == 4 ? "the module extra installed, and the app installed again without it"
         : "the module extra installed while the app ran");
@@ -4237,15 +4242,17 @@ static const char *play_client_before(const char *apk)
 
 static int run_playclient(void)
 {
-    static const char *const steps0[] = { "bound", "licensing", "no-store" }, *const steps1[] = { "bound", "licensing", "unanswered" };
-    static const char *const steps2[] = { "split-listed", "split-loaded", "bound", "licensing", "replayed", "session-states", "deferred", "cancel-unknown", "files-asked" };
+    static const char *const steps0[] = { "bound", "licensing", "no-store" }, *const steps1[] = { "bound", "licensing", "unanswered", "held" };
+    static const char *const steps6[] = { "bound", "licensing", "held" };
+    static const char *const steps2[] = { "split-listed", "split-loaded", "bound", "licensing", "installed", "session-states", "deferred", "cancel-unknown", "files-asked" };
     static const char *const steps3[] = { "split-listed", "split-loaded", "bound", "licensing", "files-given", "files-loaded" };
     static const char *const steps5[] = { "bound", "licensing", "installed-as-files" };
     /* (Run 4, the module lost, is the client's first run again: it has no module and asks for it.) */
     const char *const *steps = g_play_phase == 0 ? steps0 : g_play_phase == 1 || g_play_phase == 4 ? steps1 : g_play_phase == 2 ? steps2
-                             : g_play_phase == 5 ? steps5 : steps3;
+                             : g_play_phase == 5 ? steps5 : g_play_phase == 6 ? steps6 : steps3;
     const int count = g_play_phase == 0 ? (int)MG_COUNT(steps0) : g_play_phase == 1 || g_play_phase == 4 ? (int)MG_COUNT(steps1)
-                    : g_play_phase == 2 ? (int)MG_COUNT(steps2) : g_play_phase == 5 ? (int)MG_COUNT(steps5) : (int)MG_COUNT(steps3);
+                    : g_play_phase == 2 ? (int)MG_COUNT(steps2) : g_play_phase == 5 ? (int)MG_COUNT(steps5) : g_play_phase == 6 ? (int)MG_COUNT(steps6)
+                    : (int)MG_COUNT(steps3);
     static const char launch[] = "launch=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
     char text[160];
     int at = -1, i;
@@ -4279,8 +4286,22 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: request 1 ([module extra]): the Play Store is started for it", 0) >= 0);
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store did not take request 1", 0) >= 0);
         CHECK(find_line("I/PlayClientTest: asked extra: error -9 quick=false", 0) >= 0);
-        CHECK(play_file(PLAY_FOLDER "/1.request") && !play_file(PLAY_FOLDER "/1.events"));
+        /* Not started again in this run, nor for a quarter of an hour after: the app asked again is told -9 at once. */
+        CHECK(find_line("I/MeglerPlaySplits: the Play Store is not started again for the app's requests in this run of the app, nor for 15 min after (1 in a row): "
+                        "it did not take request 1", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] in this run of the app: "
+                        "it did not take request 1", 0) >= 0);
+        CHECK(play_file(PLAY_FOLDER "/1.request") && !play_file(PLAY_FOLDER "/1.events") && !play_file(PLAY_FOLDER "/2.request") && play_file(PLAY_FOLDER "/holds"));
         play_asked(launch);
+        break;
+    case 6:
+        /* Started anew within the quarter of an hour: request 1, not taken, is not passed to the Play Store again, and nothing
+           else is; the app is told why at once. */
+        CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] for ", 0) >= 0);
+        CHECK(find_line(" more (1 request of the app it failed or did not take, the last ", 0) >= 0 && find_line(" ago: it did not take request 1)", 0) >= 0);
+        CHECK(find_line("the Play Store is started for it", 0) < 0);
+        CHECK(!play_file(PLAY_FOLDER "/1.events") && !play_file(PLAY_FOLDER "/2.request"));
+        play_asked("");
         break;
     case 4:
         /* What the Play Store said of request 1, INSTALLED, is so no longer: the app has no such split now. Not said to the
@@ -4290,14 +4311,19 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: request 2 ([module extra]): the Play Store is started for it", 0) >= 0);
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store did not take request 2", 0) >= 0);
         CHECK(find_line("answered from what the Play Store said of it", 0) < 0 && find_line("is in state 5", 0) < 0);
-        CHECK(play_file(PLAY_FOLDER "/2.request") && !play_file(PLAY_FOLDER "/2.events"));
+        /* (the Play Store's run before took request 1 and served it: what held the app's requests back was let go then) */
+        CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] in this run of the app: "
+                        "it did not take request 2", 0) >= 0);
+        CHECK(play_file(PLAY_FOLDER "/2.request") && !play_file(PLAY_FOLDER "/2.events") && !play_file(PLAY_FOLDER "/3.request"));
         play_asked(launch);
         break;
     case 2:
-        /* The request of the run before, which the Play Store has answered since: said again from its events, and the Play
-           Store not started for it. The module `files` is a new request, and the Play Store is started for that. */
-        CHECK(find_line("I/MeglerPlaySplits: request 2 ([module extra]) asked again: answered from what the Play Store said of it", 0) >= 0);
-        CHECK(find_line("I/MeglerPlaySplits: request 2: session 41 is in state 5", 0) >= 0);
+        /* The module of the run before, which the Play Store has installed since and the app now runs with: answered as the
+           Play Store answers a request with nothing to do, and the Play Store not started for it (Play Core answers so
+           itself; an app that asks anyway is not to see the Play Store come in front). The module `files` is a new request,
+           and the Play Store is started for that. */
+        CHECK(find_line("I/MeglerPlaySplits: [module extra]: every module asked for is among the app's splits: answered INSTALLED (session 0)", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: request 2 ([module extra]) asked again", 0) < 0);
         CHECK(find_line("I/MeglerPlaySplits: the app asks for its sessions: 0", 0) >= 0);
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -5: a deferred install or uninstall (transaction 8) asked for [module extra]", 0) >= 0);
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -4: session 77 to cancel is none the Play Store is working on for this app", 0) >= 0);
@@ -4386,6 +4412,8 @@ static int run_playstore(void)
     }
     snprintf(text, sizeof(text), PLAY_FOLDER "/%d.events", request);
     CHECK(play_file(text));
+    /* The request served: what held the client's requests back (the one before that this Play Store did not take) is let go. */
+    CHECK(!play_file(PLAY_FOLDER "/holds"));
     /* And the client is asked for again, as it was before the Play Store came in front of it. */
     play_asked("launch=" PLAY_CLIENT "/-;");
     CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0 && find_line("I/PlayStoreTest: refused", 0) < 0);
@@ -7937,6 +7965,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_play_no_store = g_play_client && g_script_count && !strcmp(g_script[0], "no-store");
     g_play_lost = g_play_client && g_script_count && !strcmp(g_script[0], "lost");
     g_play_running = g_play_client && g_script_count && !strcmp(g_script[0], "running");
+    g_play_held = g_play_client && g_script_count && !strcmp(g_script[0], "held");
     /* Google Play licensing: the client (`no-store`: on a phone without the Play Store), and the Play Store's run on what it
        left (`licensing`). */
     g_lvl_client = !strcmp(which, "lvlclient");

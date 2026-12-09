@@ -920,7 +920,11 @@ bool mg_run_start(const megler_run_config *config)
     g_config.split_count = 0;
     for (i = 0; i < g_nsplits; i++) {
         mg_apk_info *part = (mg_apk_info *)mg_alloc(sizeof(*part));
-        if (g_config.split_count < MG_APK_MAX_SPLITS && mg_apk_read_info(g_splits[i], part) && !strcmp(part->package, info.package) && part->split[0])
+        if (g_config.split_count >= MG_APK_MAX_SPLITS) {
+            /* (said: an app that misses a feature module it has asks the Play Store for it at every start, issue #76) */
+            mg_warn("run: the app has more than %d splits, as many as it is run with: %s is left out", MG_APK_MAX_SPLITS, g_splits[i]);
+            free(g_splits[i]);
+        } else if (mg_apk_read_info(g_splits[i], part) && !strcmp(part->package, info.package) && part->split[0])
             g_splits[g_config.split_count++] = g_splits[i];
         else free(g_splits[i]);
         free(part);
@@ -934,7 +938,7 @@ bool mg_run_start(const megler_run_config *config)
     }
     for (i = 0; i < g_config.split_count; i++) mg_ld_add_apk(g_config.split_apks[i]);
     if (g_config.split_count) {
-        char names[600];
+        char names[3000];      /* (an app may have scores of splits: TikTok Lite 48 has some forty) */
         size_t at = 0;
         names[0] = 0;
         for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);

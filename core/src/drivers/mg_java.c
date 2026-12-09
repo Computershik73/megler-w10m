@@ -49,14 +49,15 @@
 
 #define MAX_EVENTS 256
 /*
- * The app's splits are APKs 2 to 33 (Native.splitPaths names them, and the framework's Resources looks in them). There were
- * ten: TikTok Lite from Google Play is installed with ten, and the feature module Play Store adds to it (with the module's
- * own splits for the processor, the language and the density) was left out, or the density's pictures of it (issue #6).
+ * The app's splits are APKs 2 on, as many as MG_APK_MAX_SPLITS (Native.splitPaths names them, and the framework's Resources
+ * looks in them). There were ten: TikTok Lite from Google Play is installed with ten, and the feature module Play Store adds
+ * to it (with the module's own splits for the processor, the language and the density) was left out, or the density's
+ * pictures of it (issue #6); then 32, and TikTok Lite 48 has more (issue #76).
  */
 #define FIRST_SPLIT_APK 2
-#define MAX_SPLITS 32
+#define MAX_SPLITS MG_APK_MAX_SPLITS
 /*
- * APKs 34 on (FIRST_LIBRARY_APK) are those the framework adds (addApk): Google Play services' and its framework's for an app
+ * The APKs after the splits (FIRST_LIBRARY_APK) are those the framework adds (addApk): Google Play services' and its framework's for an app
  * that hosts them, the resource archives each keeps for the language (locale-filtered-resources), and the WebView's. Play
  * Store with Google Play services hosted took the four of 16 there were before the WebView's, and its sign-in page had no
  * WebView. And Google Play services' splits (mount_gms_splits) and the modules it loads (Cronet, the ads, the maps,
@@ -104,7 +105,7 @@ static struct {
     char *gms_guest_splits[MAX_GMS_SPLITS];
     mg_thread *main;
     /*
-     * The APKs by the framework's numbers: 0 the app's, 1 the platform's resources, 2 to 33 the app's splits, 34 on the shared
+     * The APKs by the framework's numbers: 0 the app's, 1 the platform's resources, 2 on the app's splits, after them the shared
      * libraries the framework adds while the app runs (Native.addApk: Android's WebView). The framework looks for a split's
      * files in the app's splits alone.
      */

@@ -1623,9 +1623,9 @@ N(PhoneTimeZone_getId)
  * are not there, and a class asked of any cookie is the class of that name
  * wherever it was added. The files the app was started with are on the path
  * before the app's loader is made; mg_dvm_dex_source_added says which they
- * are, by the names the app knows them under.
+ * are, by the names the app knows them under: the base and each split with code (MG_APK_MAX_SPLITS, 96).
  */
-#define MAX_SOURCES 32
+#define MAX_SOURCES 104
 static char *g_sources[MAX_SOURCES];
 static volatile i32 g_nsources;
 
