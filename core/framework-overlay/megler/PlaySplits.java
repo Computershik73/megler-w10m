@@ -17,7 +17,9 @@
 //    for the app is not run while the Play Store is in front. A request asked again (the app started anew: the phone may end
 //    it while the Play Store works) is answered from the events kept, as the Play Store tells an app again of a session it
 //    asks for twice -- while what they say is still so: the app of the same version, with the modules installed among its
-//    splits;
+//    splits. Modules the app runs with already are answered INSTALLED as the Play Store answers a request with nothing to
+//    do, and after a request the Play Store failed or did not take it is not started again in that run of the app, nor for
+//    a while after (held): each start brings it in front, and TikTok Lite had it come every twenty seconds (issue #76);
 //  - the Play Store's side. In the Play Store's own process its real service is bound and given the request as Play Core's
 //    proxy writes it, as a call of the app that asked: for that one call Binder.getCallingUid() is the app's uid, and while
 //    the request is open the app is among the running processes, in front -- what Android would say of the app that asked
@@ -74,7 +76,8 @@ public final class PlaySplits {
                              DEFERRED_INSTALL = 8, DEFERRED_LANGUAGE_INSTALL = 13, DEFERRED_LANGUAGE_UNINSTALL = 14;
     private static final int ON_START_INSTALL = 2, ON_GET_SESSION = 5, ON_ERROR = 6, ON_GET_SESSION_STATES = 7, ON_LAST = 13;
     // SplitInstallErrorCode and SplitInstallSessionStatus.
-    private static final int SESSION_NOT_FOUND = -4, API_NOT_AVAILABLE = -5, SERVICE_DIED = -9, PLAY_STORE_NOT_FOUND = -14, INTERNAL_ERROR = -100;
+    private static final int MODULE_UNAVAILABLE = -2, INVALID_REQUEST = -3, SESSION_NOT_FOUND = -4, API_NOT_AVAILABLE = -5, SERVICE_DIED = -9,
+                             PLAY_STORE_NOT_FOUND = -14, INTERNAL_ERROR = -100;
     private static final int DOWNLOADED = 3, INSTALLED = 5, FAILED = 6, CANCELED = 7, REQUIRES_USER_CONFIRMATION = 8;
 
     /** How often the stand-in looks for new events, and how many looks with nothing new end a request: before the Play Store
@@ -198,6 +201,20 @@ public final class PlaySplits {
         }
     }
 
+    /** The error a request's end is a failure with: an error, or a session FAILED; 0 for any other end (cancelled, the user asked). */
+    private static int failure(JSONObject e) {
+        if (e == null) return 0;
+        if (e.has("lost")) return e.optInt("lost", SERVICE_DIED);
+        if (e.optInt("callback") == ON_ERROR) {
+            JSONObject b = e.optJSONObject("bundle");
+            int code = b != null ? number(b, "error_code") : 0;
+            return code != 0 ? code : INTERNAL_ERROR;
+        }
+        JSONObject state = e.optJSONObject("state");
+        if (state != null && number(state, "status") == FAILED) return number(state, "error_code") != 0 ? number(state, "error_code") : INTERNAL_ERROR;
+        return 0;
+    }
+
     /**
      * Why what a request that went well gave the app is the app's no longer, or null while it still is. The app is of another
      * version now: Google Play updated it, and with an update it installs the modules it knows the app has, and SplitCompat's
@@ -212,6 +229,14 @@ public final class PlaySplits {
         if (then >= 0 && then != Manifest.versionCode) return "the app was of version " + then + " then, and is of " + Manifest.versionCode + " now";
         JSONObject state = e.optJSONObject("state");
         if (state == null || number(state, "status") != INSTALLED) return null;
+        // Session 0: the Play Store had nothing to do ("all modules already installed", or none it gives this phone), and it
+        // says so again of the same modules for the same install of the app -- on Android at once and out of sight; here it
+        // would be started in front each time (TikTok Lite asked so for df_record_filter and df_ttr at every start, issue
+        // #76). An install of the app since (its APK of another time) may have changed what it has: asked anew then.
+        if (number(state, "session_id") == 0 && files(state) == 0) {
+            long installed = request.optLong("installed", -1);
+            return installed < 0 || installed == installedAt() ? null : "the app was installed again since";
+        }
         String[] have = android.content.pm.ApplicationInfo.self().splitNames;
         java.util.List<String> splits = have != null ? java.util.Arrays.asList(have) : new ArrayList<String>();
         JSONArray list = request.optJSONArray("list");
@@ -292,6 +317,18 @@ public final class PlaySplits {
     private static int number(JSONObject bundle, String key) {
         JSONArray v = bundle.optJSONArray(key);
         return v != null ? v.optInt(1) : 0;
+    }
+
+    /** How many split files a state as json() wrote it names. */
+    private static int files(JSONObject state) {
+        JSONArray v = state.optJSONArray("split_file_intents");
+        JSONArray list = v != null ? v.optJSONArray(1) : null;
+        return list != null ? list.length() : 0;
+    }
+
+    /** When the app's base APK was installed, its file's time: another after an install of the app since. */
+    private static long installedAt() {
+        return new File(Native.apkPath()).lastModified();
     }
 
     // ---- bundles and intents as text. A value is [type, value]; what has no type here is left out, and said.
@@ -530,10 +567,21 @@ public final class PlaySplits {
     /** The requests the app waits for in this process, by their number. */
     private static final HashMap<Integer, Follow> sFollowed = new HashMap<>();
 
+    /** How far back the app's requests are looked through for one that asked the same. */
+    private static final int LOOK_BACK = 64;
+
     private static synchronized void startInstall(String pkg, ArrayList<Bundle> list, Bundle options, IBinder callback) {
         String asked = asked(list);
         if (PhoneApps.find(GooglePackages.VENDING) == null) {
             error(callback, PLAY_STORE_NOT_FOUND, "the phone has no Play Store to ask for " + asked);
+            return;
+        }
+        // Every module asked for among the splits the app runs with: what the Play Store answers at once, out of sight, with
+        // no download ("Nothing to do (all modules already installed)"). Play Core itself answers so without a call; an app
+        // that calls the service anyway is not to see the Play Store come in front for it.
+        ArrayList<String> modules = modules(list);
+        if (modules != null && installedAll(modules)) {
+            answerInstalled(pkg, modules, asked, callback);
             return;
         }
         File dir = folder(pkg);
@@ -542,70 +590,254 @@ public final class PlaySplits {
             return;
         }
         int n = latest(dir);
-        // The same asked again: answered from what the Play Store said of it, if that went well and is still so; passed again,
-        // if it has not ended. One that failed, or whose module the app no longer has, is asked anew.
+        // The same asked again (the latest request that asked it: an app asks for several in turn): answered from what the
+        // Play Store said of it, if that went well and is still so; passed again, if it is the latest and has not ended. One
+        // that failed, or whose module the app no longer has, is asked anew.
+        int m = 0;
+        JSONObject last = null;
+        for (int k = n; k > 0 && k > n - LOOK_BACK && last == null; k--) {
+            try {
+                JSONObject r = new JSONObject(String.valueOf(read(new File(dir, k + ".request"))));
+                if (r.optInt("code") == START_INSTALL && asked.equals(r.optString("asked"))) {
+                    m = k;
+                    last = r;
+                }
+            } catch (JSONException e) { }
+        }
         boolean again = false, ended = false;
         String gone = null;
-        if (n > 0) try {
-            JSONObject last = new JSONObject(String.valueOf(read(new File(dir, n + ".request"))));
-            if (last.optInt("code") == START_INSTALL && asked.equals(last.optString("asked"))) {
-                again = true;
-                JSONObject end = null;
-                for (JSONObject e : events(new File(dir, n + ".events"))) if (ends(e)) end = e;
-                if (end != null) {
-                    ended = true;
-                    again = wentWell(end) && (gone = gone(last, end)) == null;
-                }
-            }
-        } catch (JSONException e) {
-            again = false;
+        if (last != null) {
+            JSONObject end = null;
+            for (JSONObject e : events(new File(dir, m + ".events"))) if (ends(e)) end = e;
+            if (end != null) {
+                ended = true;
+                again = wentWell(end) && (gone = gone(last, end)) == null;
+            } else again = m == n;
         }
-        if (gone != null) Log.i(TAG, "request " + n + " (" + asked + ") asked again: what the Play Store said of it is so no longer (" + gone + "); asked anew");
-        Follow f = again ? sFollowed.get(n) : null;
+        if (gone != null) Log.i(TAG, "request " + m + " (" + asked + ") asked again: what the Play Store said of it is so no longer (" + gone + "); asked anew");
+        Follow f = again ? sFollowed.get(m) : null;
         if (f != null) {
             // twice in one run: the second callback hears what the first did, and what comes
             f.join(callback);
             return;
         }
+        // The Play Store is started in front for a request: not again in this run of the app after it failed one or did not
+        // take it, nor for a while after (held).
+        if (!(again && ended)) {
+            Object[] held = held(dir, asked);
+            if (held != null) {
+                answerHeld(callback, asked, (Integer) held[0], (String) held[1]);
+                return;
+            }
+        }
         if (!again) {
-            n++;
+            m = ++n;
             try {
-                // (with the app's version, which what comes of it is for: gone)
+                // (with the app's version and install, which what comes of it is for: gone)
                 Manifest.read();
-                JSONObject r = new JSONObject().put("code", START_INSTALL).put("package", pkg).put("asked", asked).put("version", Manifest.versionCode).put("list", json(list));
+                JSONObject r = new JSONObject().put("code", START_INSTALL).put("package", pkg).put("asked", asked).put("version", Manifest.versionCode)
+                                               .put("installed", installedAt()).put("list", json(list));
                 if (options != null) r.put("options", json(options));
-                new File(dir, n + ".events").delete();
-                if (!write(new File(dir, n + ".request"), r.toString())) throw new JSONException("not written");
+                new File(dir, m + ".events").delete();
+                if (!write(new File(dir, m + ".request"), r.toString())) throw new JSONException("not written");
             } catch (JSONException e) {
                 error(callback, SERVICE_DIED, "the request for " + asked + " could not be written for the Play Store: " + e.getMessage());
                 return;
             }
         }
-        f = new Follow(pkg, new File(dir, n + ".events"), n, again && ended);
+        f = new Follow(pkg, asked, new File(dir, m + ".events"), m, again && ended);
         f.callbacks.add(callback);
         if (again && ended) {
-            Log.i(TAG, "request " + n + " (" + asked + ") asked again: answered from what the Play Store said of it");
+            Log.i(TAG, "request " + m + " (" + asked + ") asked again: answered from what the Play Store said of it");
         } else {
-            Log.i(TAG, "request " + n + " (" + asked + ")" + (again ? " asked again before it ended" : "") + ": the Play Store is started for it");
+            // (in front: the Play Store's service runs in its own app's process, which Windows runs in front; the app is shown
+            // again at the service's first answer)
+            Log.i(TAG, "request " + m + " (" + asked + ")" + (again ? " asked again before it ended" : "") + ": the Play Store is started for it, in front"
+                       + " (its split install service runs in its own app; the app is shown again at its first answer)");
             if (!Native.launchApp(GooglePackages.VENDING, MARKER + pkg)) {
-                error(callback, SERVICE_DIED, "the Play Store could not be started for request " + n);
+                error(callback, SERVICE_DIED, "the Play Store could not be started for request " + m);
                 return;
             }
-            sFollowed.put(n, f);
+            sFollowed.put(m, f);
         }
         main().post(f);
     }
 
+    /** The modules a request asks for; null when it asks for a language too, or for nothing. */
+    private static ArrayList<String> modules(java.util.List<Bundle> list) {
+        if (list == null || list.isEmpty()) return null;
+        ArrayList<String> modules = new ArrayList<>();
+        for (Bundle b : list) {
+            String module = b.getString("module_name");
+            if (module == null || b.getString("language") != null) return null;
+            modules.add(module);
+        }
+        return modules;
+    }
+
+    /** Whether each module is among the splits the app runs with, which is what Play Core reads (PackageInfo.splitNames). */
+    private static boolean installedAll(ArrayList<String> modules) {
+        String[] have = android.content.pm.ApplicationInfo.self().splitNames;
+        if (have == null) return false;
+        java.util.List<String> splits = java.util.Arrays.asList(have);
+        for (String module : modules) if (!splits.contains(module)) return false;
+        return true;
+    }
+
+    /** The Play Store's answer to a request with nothing to do: its first call with session 0, and the state INSTALLED. */
+    private static void answerInstalled(final String pkg, ArrayList<String> modules, String asked, final IBinder callback) {
+        Log.i(TAG, asked + ": every module asked for is among the app's splits: answered INSTALLED (session 0) as the Play Store answers a request with"
+                   + " nothing to do, and the Play Store is not started");
+        final Bundle state = new Bundle();
+        state.putInt("session_id", 0);
+        state.putInt("status", INSTALLED);
+        state.putInt("error_code", 0);
+        state.putLong("bytes_downloaded", 0);
+        state.putLong("total_bytes_to_download", 0);
+        state.putStringArrayList("module_names", new ArrayList<>(modules));
+        state.putStringArrayList("languages", new ArrayList<String>());
+        state.putParcelableArrayList("split_file_intents", new ArrayList<Intent>());
+        main().post(() -> {
+            call(callback, ON_START_INSTALL, 0, new Bundle(), null);
+            Context app = AppRunner.application();
+            if (app != null) app.sendBroadcast(new Intent(UPDATE).setPackage(pkg).putExtra("session_state", state).addFlags(0x40000000 /* FLAG_RECEIVER_REGISTERED_ONLY */));
+        });
+    }
+
+    // ---- the app's side: when the Play Store is not started for it (held)
+
+    /**
+     * How long the Play Store is not started for an app after the k-th request in a row it failed or did not take: a quarter
+     * of an hour, an hour, four hours, then a day; and not at all in the run of the app where that happened. On Android a
+     * request the Play Store cannot serve costs the app an error out of sight, and it may ask again at once; here each one
+     * brings the Play Store in front. TikTok Lite asked every twenty seconds, for one module and another, the Play Store
+     * taking none, and it came in front each time (0.1.0.880, issue #76). The app is told the error the last one ended with.
+     */
+    private static final long[] HOLD_MS = { 15 * 60000L, 60 * 60000L, 4 * 3600000L, 24 * 3600000L };
+    /** What the Play Store failed in this run of the app, by its scope ("*": every request of the app; else what was asked): {error, why}. */
+    private static final HashMap<String, Object[]> sHeld = new HashMap<>();
+    /** The file of the holds, in the app's folder: {"version": .., "holds": {scope: {failures, at, error, why}}}. */
+    private static final String HOLDS = "holds";
+
+    /** What a request's failure holds back: its modules alone when the Play Store said they are none it has (-2, -3), else every request. */
+    private static String scope(int error, String asked) {
+        return error == MODULE_UNAVAILABLE || error == INVALID_REQUEST ? asked : "*";
+    }
+
+    private static String minutes(long ms) {
+        return Math.max(1, (ms + 59999) / 60000) + " min";
+    }
+
+    /** The app's holds, or an empty set where there are none or they are of another version of it (Google Play updated it). */
+    private static JSONObject holds(File dir) {
+        try {
+            JSONObject o = new JSONObject(String.valueOf(read(new File(dir, HOLDS))));
+            Manifest.read();
+            return o.optLong("version", -1) == Manifest.versionCode && o.optJSONObject("holds") != null ? o : new JSONObject();
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
+    }
+
+    /** {error, why} for a request of `asked` the Play Store is not started for, or null. */
+    private static synchronized Object[] held(File dir, String asked) {
+        for (String scope : new String[] { "*", asked }) {
+            Object[] h = sHeld.get(scope);
+            if (h != null) return new Object[] { h[0], "the Play Store is not started again for " + asked + " in this run of the app: " + h[1] };
+        }
+        JSONObject all = holds(dir).optJSONObject("holds");
+        long now = System.currentTimeMillis();
+        if (all != null) for (String scope : new String[] { "*", asked }) {
+            JSONObject h = all.optJSONObject(scope);
+            if (h == null) continue;
+            int k = Math.max(1, h.optInt("failures", 1));
+            long at = h.optLong("at"), until = at + HOLD_MS[Math.min(k, HOLD_MS.length) - 1];
+            // (a clock put back does not hold it longer)
+            if (now >= until || at > now + 60000) continue;
+            return new Object[] { h.optInt("error", SERVICE_DIED), "the Play Store is not started again for " + asked + " for " + minutes(until - now) + " more ("
+                                  + k + " request" + (k == 1 ? "" : "s in a row") + (scope.equals("*") ? " of the app" : " for it") + " it failed or did not take, the last "
+                                  + minutes(now - at) + " ago: " + h.optString("why") + ")" };
+        }
+        return null;
+    }
+
+    /** When a held request of each kind was last said in the log. */
+    private static final HashMap<String, Long> sHeldSaid = new HashMap<>();
+    /** How long a held request waits for its error: an app that asks again at each error asks once in so long at most. */
+    private static final int HELD_ANSWER_MS = 2000;
+
+    /** A held request's error, after HELD_ANSWER_MS; said in the log once a minute for the same modules. */
+    private static void answerHeld(final IBinder callback, String asked, final int code, final String why) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long then = sHeldSaid.get(asked);
+        final boolean say = then == null || now - then > 60000;
+        if (say) sHeldSaid.put(asked, now);
+        main().postDelayed(() -> {
+            if (say) {
+                error(callback, code, why);
+                return;
+            }
+            Bundle b = new Bundle();
+            b.putInt("error_code", code);
+            call(callback, ON_ERROR, -1, b, null);
+        }, HELD_ANSWER_MS);
+    }
+
+    /** A request of this run that the Play Store failed or did not take: it holds the next ones back (held). */
+    private static synchronized void failed(File dir, String asked, int error, String why) {
+        String scope = scope(error, asked);
+        sHeld.put(scope, new Object[] { error, why });
+        JSONObject o = holds(dir);
+        int k = 1;
+        try {
+            JSONObject all = o.optJSONObject("holds");
+            if (all == null) o.put("holds", all = new JSONObject());
+            JSONObject h = all.optJSONObject(scope);
+            if (h != null) k = h.optInt("failures", 0) + 1;
+            all.put(scope, new JSONObject().put("failures", k).put("at", System.currentTimeMillis()).put("error", error).put("why", why));
+            Manifest.read();
+            o.put("version", Manifest.versionCode);
+            write(new File(dir, HOLDS), o.toString());
+        } catch (JSONException e) { }
+        Log.i(TAG, "the Play Store is not started again for " + (scope.equals("*") ? "the app's requests" : scope) + " in this run of the app, nor for "
+                   + minutes(HOLD_MS[Math.min(k, HOLD_MS.length) - 1]) + " after (" + k + " in a row): " + why);
+    }
+
+    /** A request that went well: the Play Store serves the app, and its holds are let go. Either side's (cleared). */
+    private static synchronized void succeeded(File dir, String asked) {
+        if (sHeld.remove("*") != null | sHeld.remove(asked) != null) Log.i(TAG, "the Play Store served the app again: it is started for its requests again");
+        cleared(dir, asked);
+    }
+
+    /** The holds of the app whose folder `dir` is, for `asked` and for all its requests, let go. */
+    static void cleared(File dir, String asked) {
+        File f = new File(dir, HOLDS);
+        if (!f.isFile()) return;
+        try {
+            JSONObject o = new JSONObject(String.valueOf(read(f)));
+            JSONObject all = o.optJSONObject("holds");
+            if (all != null) {
+                all.remove("*");
+                if (asked != null) all.remove(asked);
+            }
+            if (all == null || all.length() == 0) f.delete();
+            else write(f, o.toString());
+        } catch (JSONException e) {
+            f.delete();
+        }
+    }
+
     /** A request the app waits for: its events, given to the app as they come. */
     private static final class Follow implements Runnable {
-        final String pkg;
+        final String pkg, asked;
         final File events;
         final int id;
         final boolean kept;
         final ArrayList<IBinder> callbacks = new ArrayList<>();
         int at, quiet;
         boolean taken, over;
-        Follow(String pkg, File events, int id, boolean kept) { this.pkg = pkg; this.events = events; this.id = id; this.kept = kept; }
+        /** `asked`: what a startInstall asked for; null for a cancel. */
+        Follow(String pkg, String asked, File events, int id, boolean kept) { this.pkg = pkg; this.asked = asked; this.events = events; this.id = id; this.kept = kept; }
 
         /** Another callback for the same request: it hears the calls the first has heard. */
         void join(IBinder callback) {
@@ -620,15 +852,19 @@ public final class PlaySplits {
             if (over) return;
             ArrayList<JSONObject> all = events(events);
             boolean news = at < all.size();
+            JSONObject end = null;
             for (; at < all.size() && !over; at++) {
                 JSONObject e = all.get(at);
                 if (e.has("taken")) taken = true;
                 for (int i = 0; i < callbacks.size(); i++) give(e, callbacks.get(i), i == 0);
                 over = ends(e);
+                if (over) end = e;
             }
             quiet = news ? 0 : quiet + 1;
+            String why = null;
             if (!over && (kept || quiet > (taken ? QUIET_TICKS : TAKEN_TICKS))) {
                 // (events kept from an earlier run end the request, or they would not be given)
+                why = taken ? "it said nothing more of request " + id : "it did not take request " + id;
                 for (IBinder callback : callbacks)
                     error(callback, SERVICE_DIED, taken ? "the Play Store said nothing more of request " + id : "the Play Store did not take request " + id);
                 over = true;
@@ -636,6 +872,15 @@ public final class PlaySplits {
             if (over) {
                 synchronized (PlaySplits.class) { sFollowed.remove(id); }
                 Log.i(TAG, "request " + id + " is over");
+                if (asked != null && !kept) {
+                    File dir = events.getParentFile();
+                    if (why != null) failed(dir, asked, SERVICE_DIED, why);
+                    else if (wentWell(end)) succeeded(dir, asked);
+                    else {
+                        int error = failure(end);
+                        if (error != 0) failed(dir, asked, error, "it answered request " + id + " with error " + error);
+                    }
+                } else if (asked != null && end != null && wentWell(end)) succeeded(events.getParentFile(), asked);
                 return;
             }
             main().postDelayed(this, TICK_MS);
@@ -683,7 +928,7 @@ public final class PlaySplits {
                 if (options != null) r.put("options", json(options));
                 if (!write(new File(dir, n + ".request"), r.toString()) || !Native.launchApp(GooglePackages.VENDING, MARKER + pkg)) break;
                 Log.i(TAG, "request " + n + " (cancel session " + session + "): the Play Store is started for it");
-                Follow c = new Follow(pkg, new File(dir, n + ".events"), n, false);
+                Follow c = new Follow(pkg, null, new File(dir, n + ".events"), n, false);
                 c.callbacks.add(callback);
                 sFollowed.put(n, c);
                 main().post(c);
@@ -774,6 +1019,13 @@ public final class PlaySplits {
         int n = dir != null && dir.isDirectory() ? latest(dir) : 0;
         if (asking == null || n == 0) {
             Log.w(TAG, "asked to take up the requests of " + app + ", " + (asking == null ? "which is no app the phone has" : "which has none"));
+            // (the app's latest request answered at once, not left to wait: no Play Store's service is asked for an app it does not know)
+            boolean over = n == 0;
+            if (!over) for (JSONObject e : events(new File(dir, n + ".events"))) over |= ends(e);
+            if (!over) try {
+                append(new File(dir, n + ".events"), new JSONObject().put("lost", SERVICE_DIED).put("why", "the Play Store does not know " + app + " as an app the phone has"));
+                Native.launchApp(app, null);
+            } catch (JSONException e) { }
             return;
         }
         File events = new File(dir, n + ".events");
@@ -1017,6 +1269,8 @@ public final class PlaySplits {
             s.over = true;
             if (sServed.get(s.app) == s) sServed.remove(s.app);
         }
+        // (served: what held the app's requests back is let go, PlaySplits.held)
+        if (wentWell(e)) cleared(s.dir, s.request.optString("asked", null));
         if (s.shownBack) {
             Log.i(TAG, "request " + s.id + " of " + s.app + " is over; the app was shown again as the Play Store took it");
             return;

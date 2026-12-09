@@ -250,8 +250,23 @@ public class Main extends Activity {
             final String told = got;
             Log.i(T, "asked extra: " + told + " quick=" + (took < 10000));
             if (told.equals("error -14")) step("no-store", () -> { detail = told + " after " + took + " ms"; return took < 10000; });
-            else if (!told.endsWith("files=1")) step("unanswered", () -> { detail = told + " after " + took + " ms"; return told.equals("error -9") && took >= 15000 && took < 60000; });
-            else {
+            else if (told.equals("error -9") && took < 10000) {
+                /* A request of an earlier run that the Play Store did not take: it is not started again for a while, and the
+                   app is told so at once. */
+                step("held", () -> { detail = told + " after " + took + " ms"; return true; });
+            } else if (!told.endsWith("files=1")) {
+                step("unanswered", () -> { detail = told + " after " + took + " ms"; return told.equals("error -9") && took >= 15000 && took < 60000; });
+                /* Asked again in this run: the Play Store, which did not take the request, is not started again for it (on the
+                   phone it came in front every twenty seconds), and the app is told the same within seconds. */
+                step("held", () -> {
+                    long again = SystemClock.elapsedRealtime();
+                    ask(START_INSTALL, "extra", 0);
+                    String second = until("error", 30);
+                    long t = SystemClock.elapsedRealtime() - again;
+                    detail = second + " after " + t + " ms";
+                    return second.equals("error -9") && t < 10000;
+                });
+            } else {
                 /*
                  * The module the Play Store installed into this app's package after this run began (the test's shell gave
                  * the run no splits): told as SplitCompat's files, the split just installed beside the APK, which the app
@@ -280,12 +295,17 @@ public class Main extends Activity {
                 });
             }
         } else if (!marker.exists()) {
-            /* Asked again, as an app asks at its next start: answered from what the Play Store said, every call and state in its order. */
-            step("replayed", () -> {
+            /* Asked again, as an app asks at its next start, now that it has the module: answered as the Play Store answers a
+               request with nothing to do, session 0 INSTALLED, at once and without the Play Store. */
+            step("installed", () -> {
+                long asked = SystemClock.elapsedRealtime();
                 ask(START_INSTALL, "extra", 0);
                 String got = until("state 5", 60);
-                detail = got;
-                return got.equals("callback 2 session=41;state 1 session=41;state 2 session=41;state 3 session=41;state 4 session=41;state 5 session=41");
+                long took = SystemClock.elapsedRealtime() - asked;
+                Bundle s = lastState;
+                detail = got + " after " + took + " ms";
+                return got.equals("callback 2 session=0;state 5 session=0 files=0") && took < 10000 && s != null && s.getStringArrayList("module_names") != null
+                    && s.getStringArrayList("module_names").equals(Arrays.asList("extra"));
             });
             /* The app's sessions: none, the request ended. */
             step("session-states", () -> {
