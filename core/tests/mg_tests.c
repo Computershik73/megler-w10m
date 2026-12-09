@@ -8531,7 +8531,8 @@ static void test_audio_continuity_case(int rate, bool same)
     mg_voice_destroy(v);
     mg_sleep_ns(30000000ull);
     CHECK_INT(g_ac.heard_frames, AC_HEARD);
-    CHECK(g_ac.callbacks >= 10);
+    /* (A buffer's end for every AC_FRAMES frames of the voice the mix went through, the last one or two perhaps not yet.) */
+    CHECK(g_ac.callbacks >= (i32)((u64)AC_HEARD * step / 65536 / AC_FRAMES) - 1);
     /*
      * Frame k of the mix is the voice's at k steps of 16.16 from its first, or the line between the two either side: what
      * the sine's own samples give, but for a float's rounding.
