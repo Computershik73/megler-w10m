@@ -958,7 +958,8 @@ enum {
     MG_IP_MULTICAST_IF,                /* an IPv4 address as its four bytes in the network's order, read as a u32 */
     MG_IPV6_V6ONLY, MG_IPV6_UNICAST_HOPS, MG_IPV6_MULTICAST_HOPS, MG_IPV6_MULTICAST_LOOP,
     MG_IPV6_MULTICAST_IF,              /* an interface's index */
-    MG_IPV6_TCLASS
+    MG_IPV6_TCLASS,
+    MG_SO_REUSEPORT                    /* Linux's: sockets that all ask for it share a port (Windows: SO_REUSEADDR, datagrams only) */
 };
 
 /*
