@@ -539,6 +539,27 @@ static void test_shutdown(void)
     p.events = POLLIN_ | POLLRDHUP_;
     CHECK(N.poll(&p, 1, 2000) == 1 && (p.revents & POLLIN_) && (p.revents & POLLRDHUP_));
     CHECK(N.recv(b, buf, sizeof(buf), 0) == 0 && N.read(b, buf, sizeof(buf)) == 0);
+    /*
+     * And so the moment the end is in, again and again: on Windows select calls the socket readable before the wait that
+     * takes its FD_CLOSE has run, and poll said POLLIN without POLLRDHUP then (one run in a few of the x64 tests).
+     */
+    {
+        int i, c, d, alone = 0;
+        for (i = 0; i < 100; i++) {
+            if (!tcp_pair(&c, &d)) {
+                alone = -1;
+                break;
+            }
+            N.shutdown(c, SHUT_WR_);
+            p.fd = d;
+            p.events = POLLIN_ | POLLRDHUP_;
+            p.revents = 0;
+            if (N.poll(&p, 1, 2000) != 1 || !(p.revents & POLLRDHUP_)) alone++;
+            N.close(c);
+            N.close(d);
+        }
+        CHECK_INT(alone, 0);
+    }
     /* Writing the other way still works. */
     CHECK(N.send(b, "back", 4, 0) == 4 && N.recv(a, buf, 4, MSG_WAITALL_) == 4 && !memcmp(buf, "back", 4));
     /* What was shut down for writing refuses to write (EPIPE). */

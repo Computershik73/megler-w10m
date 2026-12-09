@@ -1330,6 +1330,8 @@ typedef struct mg_dvm_heap_info {
 void mg_dvm_heap_stats(mg_dvm_heap_info *out);
 /* Whether `p` is the start of one of the heap's arenas (the census of the addresses asks whose an allocation is). */
 bool mg_dvm_heap_arena_at(const void *p);
+/* Whether `p` lies in a block in use, found as the collector's threads find it while the app runs: without the heap's lock (the tests'). */
+bool mg_dvm_heap_in_block(const void *p);
 /* Whether a thread's frame stack, or a segment of one, starts in [base, base + size) (the same census asks). */
 bool mg_dvm_frames_in(const void *base, size_t size);
 /*

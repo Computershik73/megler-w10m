@@ -124,13 +124,50 @@ static mg_addr g_lo = ~(mg_addr)0, g_hi;   /* every object lies in [g_lo, g_hi) 
  * Which arena an address is in, without a search: the arena that starts in each megabyte of 32-bit addresses (an arena is
  * a megabyte long, so no two start in the same one), and an address is in the one that starts in its own megabyte, below
  * it, or in the one that starts in the megabyte before. The collector asks for every reference it follows and every word
- * of the stacks it scans; the binary search over Yandex Maps' 160 arenas took eight steps each time. Arenas above 4 GB (a
- * 64-bit host's) are not in it, and those hosts search (g_arenas_high).
+ * of the stacks it scans; the binary search over Yandex Maps' 160 arenas took eight steps each time.
+ *
+ * A 64-bit process has the same of its first 256 TB (more than Windows gives one, 128 TB), in parts of 16 GB of addresses
+ * made as an arena first starts in one and never given back (128 KB of slots each; x64 and ARM64 Windows put the heap at
+ * 0x1xx'xxxx'xxxx and up). Such a host searched the sorted list of arenas instead -- without a lock, as the collector's
+ * threads look up what they mark while the app runs -- and add_arena shifts that list's entries up to put a new arena in:
+ * until the list's length grew, the highest arena was past it, its objects taken for no objects, not marked, and freed
+ * while still held (the stops' test, mg_dvm_tests_gc.c test_gc_stops_heap: an array of a row; the parallel test: 0xDB
+ * read through a freed array; the Windows and x64 suites, one run in a few). An arena no table has (a part with no memory
+ * to be made, or addresses past what the table covers) is searched for as before (g_arenas_high).
  */
 #define ARENA_SHIFT 20
 _Static_assert(ARENA_SIZE == 1u << ARENA_SHIFT, "an arena is a megabyte");
+#if UINTPTR_MAX > 0xFFFFFFFFu
+#define START_BITS 48u                 /* the addresses the table covers */
+#define PART_SHIFT 14u                 /* megabytes to a part */
+static u8 **volatile g_start_parts[1u << (START_BITS - ARENA_SHIFT - PART_SHIFT)];
+#else
 static u8 *g_arena_starting[1u << (32 - ARENA_SHIFT)];
+#endif
 static bool g_arenas_high;
+
+/*
+ * The slot of the arena that starts in megabyte `m` of addresses; NULL where the table has none for it: past what it
+ * covers, or (64-bit) its part not made yet -- made here when `make` (add_arena, with the heap's lock held), and NULL where
+ * there is no memory for it. Read without a lock: a part is whole before it is put in, and a slot is a word.
+ */
+static inline u8 **start_slot(u64 m, bool make)
+{
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    u8 **part;
+    if (m >> (START_BITS - ARENA_SHIFT)) return NULL;
+    part = g_start_parts[m >> PART_SHIFT];
+    if (!part && make) {
+        part = (u8 **)calloc((size_t)1 << PART_SHIFT, sizeof(*part));
+        if (!part) return NULL;
+        mg_atomic_cas_ptr((void *volatile *)&g_start_parts[m >> PART_SHIFT], NULL, part);
+    }
+    return part ? &part[m & ((1u << PART_SHIFT) - 1)] : NULL;
+#else
+    (void)make;
+    return m >> (32 - ARENA_SHIFT) ? NULL : &g_arena_starting[m];
+#endif
+}
 
 static void widen(mg_addr start, size_t size)
 {
@@ -170,7 +207,7 @@ static u8 *arena_fitted(bool watched)
 /* A new arena: its blocks to the spare list (the fixed space's), its address into the sorted list. False when the host had no memory. */
 static bool add_arena(bool fixed)
 {
-    u8 *a = NULL;
+    u8 *a = NULL, **slot;
     u32 *marks, error = 0;
     u32 i, at;
     bool unwatched = false, fitted = false;
@@ -222,7 +259,8 @@ static bool add_arena(bool fixed)
     for (at = g_narenas; at > 0 && g_arenas[at - 1] > a; at--) g_arenas[at] = g_arenas[at - 1];
     g_arenas[at] = a;
     g_narenas++;
-    if ((u64)(mg_addr)a + ARENA_SIZE <= ((u64)1 << 32)) g_arena_starting[(u32)((mg_addr)a >> ARENA_SHIFT)] = a;
+    slot = start_slot((u64)(mg_addr)a >> ARENA_SHIFT, true);
+    if (slot) *slot = a;
     else g_arenas_high = true;
     g_reserved += ARENA_SIZE;
     if (fitted) g_fitted++;
@@ -259,7 +297,7 @@ static bool arena_empty(u8 *a)
 /* Arena `i` of the sorted list given back to the host, an empty one: off the lists first (the caller makes the spare list again). */
 static void arena_release(u32 i)
 {
-    u8 *a = g_arenas[i];
+    u8 *a = g_arenas[i], **slot;
     u32 k;
     for (k = 0; k < ARENA_BLOCKS; k++) {
         block *b = (block *)(void *)(a + (size_t)k * BLOCK_SIZE);
@@ -267,7 +305,8 @@ static void arena_release(u32 i)
     }
     /* (The marks of its sixteen blocks are one allocation, the first block's: add_arena.) */
     free(((block *)(void *)a)->mark);
-    if ((u64)(mg_addr)a + ARENA_SIZE <= ((u64)1 << 32)) g_arena_starting[(u32)((mg_addr)a >> ARENA_SHIFT)] = NULL;
+    slot = start_slot((u64)(mg_addr)a >> ARENA_SHIFT, false);
+    if (slot && *slot == a) *slot = NULL;
     memmove(&g_arenas[i], &g_arenas[i + 1], sizeof(*g_arenas) * (g_narenas - i - 1));
     g_narenas--;
     g_reserved -= ARENA_SIZE;
@@ -510,19 +549,18 @@ static inline block *block_in(u8 *a, mg_addr p)
 static block *block_of(mg_addr p)
 {
     u32 lo = 0, hi = g_narenas;
-    if ((u64)p < ((u64)1 << 32)) {
-        u32 m = (u32)(p >> ARENA_SHIFT);
-        u8 *a = g_arena_starting[m];
-        if (a && p >= (mg_addr)a) return block_in(a, p);
-        a = m ? g_arena_starting[m - 1] : NULL;
-        if (a && p < (mg_addr)a + ARENA_SIZE) return block_in(a, p);
-        if (!g_arenas_high) return NULL;
-    }
+    const u64 m = (u64)p >> ARENA_SHIFT;
+    u8 **slot = start_slot(m, false), *a = slot ? *slot : NULL;
+    if (a && p >= (mg_addr)a) return block_in(a, p);
+    slot = m ? start_slot(m - 1, false) : NULL;
+    a = slot ? *slot : NULL;
+    if (a && p < (mg_addr)a + ARENA_SIZE) return block_in(a, p);
+    if (!g_arenas_high) return NULL;
     while (lo < hi) {
         u32 mid = (lo + hi) / 2;
-        mg_addr a = (mg_addr)g_arenas[mid];
-        if (p < a) hi = mid;
-        else if (p >= a + ARENA_SIZE) lo = mid + 1;
+        const mg_addr at = (mg_addr)g_arenas[mid];
+        if (p < at) hi = mid;
+        else if (p >= at + ARENA_SIZE) lo = mid + 1;
         else return block_in(g_arenas[mid], p);
     }
     return NULL;
@@ -1125,6 +1163,8 @@ void mg_dvm_heap_stats(mg_dvm_heap_info *out)
     out->objects = g_objects;
     mg_lock_release(&g_heap_lock);
 }
+
+bool mg_dvm_heap_in_block(const void *p) { return block_of((mg_addr)p) != NULL; }
 
 bool mg_dvm_heap_arena_at(const void *p)
 {

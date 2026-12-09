@@ -7899,8 +7899,13 @@ keeps a local reference in a local, which is what local references are for.
 - *Large objects*, over 2 KB, are allocated one by one. They are kept in an
   array sorted by address, each with its mark bit.
 - "Is this word inside an object, and which one" is answered by the address.
-  The block's base is found from a sorted array of block bases (binary search;
-  some thousands of blocks for a gigabyte). The object is found by
+  The block's arena is found from a table of the arena that starts in each
+  megabyte of addresses (the first 4 GB in a 32-bit process; the first 256 TB in
+  parts of 16 GB, made as arenas come, in a 64-bit one). The collector's threads
+  read it without a lock while the app runs and the heap grows: 64-bit hosts
+  searched the sorted list of arenas before, and an arena past the list's end
+  for the moment a new one was put in had its objects left unmarked and freed
+  while still held (x64 and ARM64 only; mg_dvm_heap.c). The object is found by
   `(address - first) / size` and the "allocated" bit. A large object is found
   by binary search over its sorted array.
 - Interior addresses count. A pointer to an array's elements keeps the array.
