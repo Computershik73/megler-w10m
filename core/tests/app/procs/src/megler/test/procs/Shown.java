@@ -30,6 +30,7 @@ abstract class Shown extends Activity {
         Log.i("ProcsTest", who() + " intent " + getIntent().getComponent().getClassName() + " via=" + getIntent().getStringExtra("via"));
         Log.i("ProcsTest", who() + " " + App.report(this));
         Log.i("ProcsTest", who() + " providers " + App.providers());
+        Log.i("ProcsTest", who() + " pid " + App.pid());
         // Contexts made from the activity's are its process's: their Application and class loader (the Google app's Gemini
         // screen asks the Application of a configuration context for its object graph).
         android.content.Context config = createConfigurationContext(new android.content.res.Configuration(getResources().getConfiguration()));
@@ -41,7 +42,7 @@ abstract class Shown extends Activity {
             // (its process's provider taken out of its list: the first process's list keeps its own, onActivityResult)
             java.security.Security.removeProvider("ProcsTest");
             Log.i("ProcsTest", who() + " removed its provider: " + App.providers());
-            setResult(RESULT_OK, new Intent().putExtra("process", android.app.Application.getProcessName()));
+            setResult(RESULT_OK, new Intent().putExtra("process", android.app.Application.getProcessName()).putExtra("pid", android.os.Process.myPid()));
             finish();
             return;
         }
@@ -68,6 +69,8 @@ abstract class Shown extends Activity {
             return;
         }
         Log.i("ProcsTest", who() + " heard " + other().getSimpleName() + ": " + result + " from " + (data == null ? null : data.getStringExtra("process")));
+        // (Each process has a pid of its own, as on Android: Gecko keeps its child processes by pid, issue #93.)
+        Log.i("ProcsTest", who() + " pids differ=" + (data != null && data.getIntExtra("pid", -1) > 0 && data.getIntExtra("pid", -1) != android.os.Process.myPid()));
         Log.i("ProcsTest", who() + " providers after " + other().getSimpleName() + " removed its: " + App.providers());
         startActivityForResult(new Intent(this, Broken.class), 2);
     }

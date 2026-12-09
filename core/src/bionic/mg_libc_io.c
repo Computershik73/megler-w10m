@@ -578,9 +578,16 @@ static char *without_alias(char *g)
  */
 static char *proc_self(char *g)
 {
-    static const char *const names[] = { "/proc/4242", "/proc/thread-self" };
+    /* (And /proc/<pid> of the app's other process whose code asks, which getpid answers there: megler.Processes.) */
+    char own[24];
+    const char *names[3] = { "/proc/4242", "/proc/thread-self", NULL };
+    int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
     size_t i;
-    for (i = 0; i < MG_COUNT(names); i++) {
+    if (pid) {
+        snprintf(own, sizeof(own), "/proc/%d", pid);
+        names[2] = own;
+    }
+    for (i = 0; i < MG_COUNT(names) && names[i]; i++) {
         size_t n = strlen(names[i]);
         if (!strncmp(g, names[i], n) && (!g[n] || g[n] == '/')) {
             char *out = mg_sprintf("/proc/self%s", g + n);
@@ -1589,9 +1596,11 @@ static char *synthetic(const char *g, size_t *size)
            shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
            later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
            starts, with its maps and map_files. */
-        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t4242\nNgid:\t0\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
-                   "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t4242\nNSpid:\t4242\nNSpgid:\t4242\n"
-                   "NSsid:\t4242\n", comm, task_tid ? (int)task_tid : 4242);
+        /* (The process's id: 4242, or that of the app's other process whose code asks, as getpid answers there.) */
+        const int me = process_of_scope(mg_ld_scope());
+        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
+                   "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\nNSpgid:\t%d\n"
+                   "NSsid:\t%d\n", comm, me, task_tid ? (int)task_tid : me, me, task_tid ? (int)task_tid : me, me, me);
         free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
@@ -1635,9 +1644,10 @@ static char *synthetic(const char *g, size_t *size)
         u32 rss = process_rss_kb();
         char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
         mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
-        tb_add(&t, "%d (%s) R 1 4242 4242 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 %d 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
+        const int me = process_of_scope(mg_ld_scope());
+        tb_add(&t, "%d (%s) R 1 %d %d 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 %d 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
                    "%llu %llu %llu %llu %llu %llu %llu 0\n",
-               task_tid ? (int)task_tid : 4242, comm, (unsigned long long)cpu, threads, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
+               task_tid ? (int)task_tid : me, comm, me, me, (unsigned long long)cpu, threads, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
                (unsigned long long)(MG_GUEST_LP64 ? ~0ull : 0xFFFFFFFFull), (unsigned long long)code_lo, (unsigned long long)code_hi, (unsigned long long)stack,
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);

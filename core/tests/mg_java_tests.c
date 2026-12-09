@@ -6869,6 +6869,17 @@ static int run_procs(void)
     CHECK(wait_line(line, 0, 120) >= 0);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard %s: -1 from %s", far ? "far" : "main", far ? "Main" : "Far", other);
     CHECK(wait_line(line, 0, 120) >= 0);
+    /*
+     * Each process has a pid of its own, as on Android: the own scope's the app's, the other's one of its own, not the app's
+     * (Process.myPid). Gecko keeps its child processes by pid, and with the app's in all of them Fennec's parent took a child
+     * for itself (issue #93).
+     */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s pid the-app's", far ? "far" : "main");
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s pid its-own", far ? "main" : "far");
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s pids differ=true", far ? "far" : "main");
+    CHECK(wait_line(line, 0, 60) >= 0);
     CHECK(wait_line(far ? "I/ProcsTest: far bound .Near" : "I/ProcsTest: main bound .Near", 0, 60) >= 0);
     CHECK(wait_line(far ? "I/ProcsTest: far bound .FarService" : "I/ProcsTest: main bound .FarService", 0, 60) >= 0);
     /*
@@ -6928,11 +6939,11 @@ static int run_procs(void)
      * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
      * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
      * ":exiting", its Application made again as the first of its process, which a start asking it to end ends too, with
-     * Process.killProcess of its own pid (Runtime.halt): its client hears it disconnected, and finishes.
+     * Process.killProcess of its own pid, which does not return: its client hears it disconnected, and finishes.
      */
     third = wait_line("I/ProcsTest: exiting-service onDestroy in megler.test.procs:exiting", second, 60);
     CHECK(third > second);
-    CHECK(wait_line("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)", third, 60) > third);
+    CHECK(wait_line("I/Megler: process megler.test.procs:exiting (pid ", third, 60) > third && wait_line(") ends: its code called exit(0)", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s alive after :exiting ended", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s bound .Exiting", far ? "far" : "main");
@@ -6940,7 +6951,7 @@ static int run_procs(void)
     CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
-    CHECK(count_lines("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)") == 2);
+    CHECK(count_lines(") ends: its code called exit(0)") == 1 && count_lines(") ends: Process.killProcess") == 1);
     CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
     CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);

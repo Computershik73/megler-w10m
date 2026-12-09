@@ -106,6 +106,15 @@ public class App extends Application {
         return o == null ? "null" : "a " + o.getClass().getName() + " of another loader";
     }
 
+    /**
+     * The process's pid, Process.myPid: the app's own (that of the process it was started as) or one of its own, as on Android,
+     * where each process has one -- never the pid of another process of the app's (Shown.onActivityResult compares them).
+     */
+    static String pid() {
+        int mine = android.os.Process.myPid();
+        return mine <= 0 ? "none" : mine == 4242 ? "the-app's" : "its-own";
+    }
+
     private static String asked(String cls, String method) {
         try {
             return String.valueOf(Class.forName(cls).getMethod(method).invoke(null));
