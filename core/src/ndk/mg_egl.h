@@ -178,6 +178,13 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
  * What the app had bound is as it was afterwards.
  */
 bool mg_egl_external_upload(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h);
+/*
+ * The same, and flushed: for a texture another context of the share group draws from (WebRTC's renderer draws what its
+ * SurfaceTextureHelper's thread latched). And what a caller keeps for it let go: the texture deleted and the image destroyed,
+ * with the context they were made in current, as Android's SurfaceTexture.detachFromGLContext asks it to be.
+ */
+bool mg_egl_external_upload_flushed(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h);
+void mg_egl_external_forget(u32 *helper, void **image);
 
 /*
  * Hardware buffers' textures (ndk/mg_ahb.c): an EGL image of a buffer's texture, made with the buffer's pixels the first

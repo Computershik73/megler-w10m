@@ -6673,6 +6673,34 @@ bool mg_egl_external_upload(u32 external, u32 *helper, void **image, int *helper
     return ok;
 }
 
+bool mg_egl_external_upload_flushed(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h)
+{
+    typedef void (*fn_flush)(void);
+    fn_flush flush = A(fn_flush, "glFlush");
+    bool ok;
+    turn_begin();
+    ok = external_upload(external, helper, image, helper_w, helper_h, rgba, w, h);
+    if (flush) flush();
+    turn_end();
+    return ok;
+}
+
+void mg_egl_external_forget(u32 *helper, void **image)
+{
+    typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
+    typedef EGLDisplay (*fn_current_display)(void);
+    typedef void (*fn_del)(i32, const u32 *);
+    fn_destroy_image destroy_image = A(fn_destroy_image, "eglDestroyImageKHR");
+    fn_current_display current_display = A(fn_current_display, "eglGetCurrentDisplay");
+    fn_del del = A(fn_del, "glDeleteTextures");
+    turn_begin();
+    if (*image && destroy_image) destroy_image(current_display && current_display() ? current_display() : g_display, *image);
+    if (*helper && del) del(1, helper);
+    turn_end();
+    *image = NULL;
+    *helper = 0;
+}
+
 /* ---------------------------------------------------------- draw checks */
 
 /*
