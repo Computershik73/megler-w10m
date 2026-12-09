@@ -595,21 +595,22 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             size_t n = strlen(report);
             refused_code(f, pc, report + n, sizeof(report) - n);
         }
-        if (f->kind == MG_FAULT_ACCESS) {
-            /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
-            size_t n = strlen(report);
-            mg_ld_text_explain(f->address, pc, f->write, f->exec, report + n, sizeof(report) - n);
-        }
         if (f->kind == MG_FAULT_ACCESS && f->address < 0x100) {
             /*
              * A Gecko app's crash on purpose: MOZ_CRASH puts its reason in mozglue's gMozCrashReason and then writes to
-             * address 0 (a Rust panic in Gecko ends so too, its message the reason).
+             * address 0 (a Rust panic in Gecko ends so too, its message the reason). Before the loader's word on the page, which
+             * is long: the log's line ends at 1024 characters, and Fennec's reason was cut at its 34th (issue #93).
              */
             const char *const *reason = (const char *const *)mg_ld_sym(NULL, "gMozCrashReason");
             if (reason && can_read(reason, sizeof(*reason)) && *reason && can_read(*reason, 1)) {
                 size_t n = strlen(report);
                 snprintf(report + n, sizeof(report) - n, "\n  MOZ_CRASH: %.300s", *reason);
             }
+        }
+        if (f->kind == MG_FAULT_ACCESS) {
+            /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
+            size_t n = strlen(report);
+            mg_ld_text_explain(f->address, pc, f->write, f->exec, report + n, sizeof(report) - n);
         }
         if (lib && mg_ld_lib_of((const void *)(pc - 18)) == mg_ld_lib_of((const void *)pc)
             && mg_ld_lib_of((const void *)(pc + 16)) == mg_ld_lib_of((const void *)pc)) {

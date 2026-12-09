@@ -31,6 +31,10 @@
 // Android: its components are not made from then on (Ended), and the app's other processes go on. A process whose code calls
 // System.exit ends alone too, and a component of it made later starts it again (exiting, end).
 //
+// Each of these processes has a pid of its own (make), as on Android: Process.myPid and getpid in its native code say it,
+// /proc/<it> is its /proc/self, its native exit and _exit end it alone, and Process.killProcess of it ends it. Gecko keeps its
+// child processes by pid, and with the app's in every one Fennec's parent took a child for itself (issue #93).
+//
 // An intent that goes from one scope to another -- a broadcast, a service's start or binding -- has the objects among its
 // extras made again by the receiving scope's classes (forLoader), as Android's parcelling of it between processes makes
 // them: Play Store's download service broadcasts its progress with a parcelled proto of its own scope's class, and the main
@@ -73,18 +77,22 @@ public final class Processes {
            one's services are not bound again, and a new binding gets a new process. */
         volatile boolean dead;
         final Context context;
-        /* An isolated process's (instance): its own pid, 0 for the others, which are the app's pid's. */
+        /* Its own pid (PID_BASE and its class scope's number), as every process of Android's has one; 0 for a scope made by a
+           build that gave none. */
         final int pid;
+        /* An isolated process's (instance): its services bound by instance name, ended when the last binding goes. */
+        final boolean isolated;
         /* The services made in an isolated process, by class (megler.Services.bindIsolated), and the binder each gave. */
         final HashMap<String, android.app.Service> services = new HashMap<>();
         final HashMap<String, android.os.IBinder> binders = new HashMap<>();
-        Scope(String name, ClassLoader loader, int pid) {
+        Scope(String name, ClassLoader loader, int pid, boolean isolated) {
             this.name = name;
             this.loader = loader;
             this.pid = pid;
+            this.isolated = isolated;
             this.context = new ProcessContext(this, ContextImpl.app());
         }
-        public boolean isolated() { return pid != 0; }
+        public boolean isolated() { return isolated; }
         public ClassLoader classLoader() { return loader; }
         public Application application() { return app; }
         /** The base context of an activity of this process (megler.AppRunner.make): one of its own, as an activity's is, with its
@@ -191,8 +199,8 @@ public final class Processes {
     }
 
     /**
-     * Whether class scope `scope` (Native.thrownInService) is that of a process with a pid of its own -- an isolated one,
-     * Chrome's renderer -- which ends when a thread of it ends with an uncaught exception (endForUncaught).
+     * Whether class scope `scope` (Native.thrownInService) is that of one of the app's other processes, which has a pid of its
+     * own (make) and ends when a thread of it ends with an uncaught exception (endForUncaught).
      */
     static boolean ownPid(int scope) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
@@ -204,8 +212,11 @@ public final class Processes {
      * runtime ends a process whose thread throws to its end, and those who bound its services are told it died
      * (Services.died): Chrome then shows the tab as crashed, and loads it again when asked. It ran on without that thread:
      * Chrome's renderer for Speedometer faulted in its native code on its main thread (the fault contained, the native call's
-     * exception) and the page stayed as it was, Chrome never told (HP Elite x3, 0.1.0.798). Another process's thread ends
-     * alone, as before -- nothing stops that process's other threads from outside --: false then.
+     * exception) and the page stayed as it was, Chrome never told (HP Elite x3, 0.1.0.798). So does a process that is not
+     * isolated, its clients told onServiceDisconnected (Services.ended): Fennec's GPU process (:gpu) faulted in its Gecko
+     * thread's native code and went on with no Gecko, and the browser, never told, waited for it with a white page (issue
+     * #93; Gecko starts a GPU process again, or draws without one, when it hears its GPU process died). Its other threads
+     * run on, as for any process that ends here (end). False for a thread of the app's own process.
      */
     static boolean endForUncaught(int scope, String thread) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
@@ -239,7 +250,7 @@ public final class Processes {
         android.util.Log.i("Megler", "process " + s.name + (s.pid != 0 ? " (pid " + s.pid + ")" : "") + " ends: " + why
             + ", as Android ends that process alone; its services are gone, and the app's other processes go on");
         Services.ended(s);
-        if (s.pid != 0) {
+        if (s.isolated) {
             Services.died(s);
             // Its threads stop and its own copies of the native libraries go, with what they mapped, as the kernel frees a
             // process that dies: each of Chrome's renderers held a libchrome.so of 101 MB that stayed (and its linker's 192 MB
@@ -262,7 +273,7 @@ public final class Processes {
         if (sKeepEnded < 0) sKeepEnded = Native.flag("keep-ended-messages") ? 1 : 0;
         if (sKeepEnded == 1) return false;
         Scope s = o == null ? null : scopeOf(o.getClass().getClassLoader());
-        if (s == null || !s.dead || s.pid == 0) return false;
+        if (s == null || !s.dead || !s.isolated) return false;
         droppedSaid(s.name, "a message of its code (" + o.getClass().getName() + ")");
         return true;
     }
@@ -406,12 +417,12 @@ public final class Processes {
         return s;
     }
 
-    /* An isolated process's pid: the class scope's number above PID_BASE, never the app's (4242) nor a thread's id. */
+    /* A process's pid: the class scope's number above PID_BASE, never the app's (4242) nor a thread's id. */
     private static final int PID_BASE = 30000;
     /* Isolated processes by service and instance name (instance), the latest of each. */
     private static final HashMap<String, Scope> sInstances = new HashMap<>();
-    /* Whether any isolated process was made: until one is, every pid asked for is the app's. */
-    private static volatile boolean sAnyIsolated;
+    /* Whether any other process was made: until one is, every pid asked for is the app's. */
+    private static volatile boolean sAnyOther;
 
     /**
      * The isolated process of service `c` bound as `instance` (Context.bindIsolatedService), made the first time and again once
@@ -432,28 +443,38 @@ public final class Processes {
         return s;
     }
 
-    /** The pid of the code that asks (android.os.Process.myPid): its isolated process's, else the app's. */
+    /** The pid of the code that asks (android.os.Process.myPid): its process's, the app's own scope's 4242. */
     public static int currentPid() {
-        if (!sAnyIsolated) return 4242;
+        if (!sAnyOther) return 4242;
         Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
         return s != null && s.pid != 0 ? s.pid : 4242;
     }
     /** Whether the code that asks runs in an isolated process (android.os.Process.isIsolated). */
-    public static boolean currentIsolated() { return sAnyIsolated && currentPid() != 4242; }
+    public static boolean currentIsolated() {
+        if (!sAnyOther) return false;
+        Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
+        return s != null && s.isolated;
+    }
 
-    /** The core: code of the isolated process of class scope `scope` called exit or _exit with `status` (mg_bionic.h). Any thread. */
+    /** The core: code of the process of class scope `scope` called exit or _exit with `status` (mg_bionic.h). Any thread. */
     static void exited(int scope, int status) {
         for (Scope s : sNamed)
             if (s.pid != 0 && s.loader instanceof ServiceClassLoader && ((ServiceClassLoader) s.loader).scope() == scope)
                 end(s, "its code called exit(" + status + ")");
     }
 
-    /** android.os.Process.killProcess(pid) of an isolated process: it ends. False when no isolated process has that pid. */
+    /**
+     * android.os.Process.killProcess(pid) of another of the app's processes: it ends. False when no process of the app's but its
+     * own scope's has that pid. Asked by that process's own code, the call does not return, as the process it runs in is gone
+     * on Android: Exited unwinds the thread, as System.exit does there (exiting).
+     */
     public static boolean kill(int pid) {
-        if (pid == 4242 || !sAnyIsolated) return false;
+        if (pid == 4242 || !sAnyOther) return false;
         for (Scope s : sNamed)
             if (s.pid == pid) {
+                boolean own = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader()) == s;
                 end(s, "Process.killProcess");
+                if (own) throw new Exited(s.name, 9);
                 return true;
             }
         return false;
@@ -467,15 +488,16 @@ public final class Processes {
         try {
             // Its native libraries are the app's, those of the splits too (ServiceClassLoader's second argument).
             ServiceClassLoader loader = new ServiceClassLoader(apk, ContextImpl.app().getApplicationInfo().nativeLibraryDir);
-            int pid = isolated ? PID_BASE + loader.scope() : 0;
-            s = new Scope(process, loader, pid);
-            if (isolated) {
-                // (Before any of its code runs: its native code's getpid and exit are the process's from the first.)
-                Native.processScope(loader.scope(), pid);
-                sAnyIsolated = true;
-                android.util.Log.i("Megler", "process " + process + ": isolated, pid " + pid + ", class scope " + loader.scope()
-                    + ", its native libraries copies of its own");
-            }
+            // A pid of its own, isolated or not, as each process on Android has: Gecko keeps its child processes by pid
+            // (GeckoProcessManager's content processes, its IPC's endpoints), and with the app's pid in every one of them
+            // Fennec's parent took its own process for a child's (issue #93).
+            int pid = PID_BASE + loader.scope();
+            s = new Scope(process, loader, pid, isolated);
+            // (Before any of its code runs: its native code's getpid and exit are the process's from the first.)
+            Native.processScope(loader.scope(), pid);
+            sAnyOther = true;
+            android.util.Log.i("Megler", "process " + process + ": " + (isolated ? "isolated, " : "") + "pid " + pid + ", class scope "
+                + loader.scope() + ", its native libraries copies of its own");
         } catch (Throwable t) {
             android.util.Log.w("Megler", "process " + process + ": no class scope of its own (" + t + "); its components run in the app's");
             return null;

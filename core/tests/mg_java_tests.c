@@ -5676,9 +5676,10 @@ static int run_data(void)
        loader's after, with the APK's Twin). */
     CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
     CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
-    /* A thread of that process ending with an uncaught exception ends alone, as one of Google Play services' does, and the log
+    /* A thread of that process ending with an uncaught exception ends that process, as on Android, and the app goes on; the log
        names the process (megler.Processes.threadsOf): Facebook Lite's ":fbns" was "Google Play services' thread AppCreate". */
-    CHECK(wait_line("E/Megler: process megler.test.data:elsewhere's thread ElsewhereEnds ended with an uncaught exception; on Android its process would, and the app goes on", 0, 30) >= 0);
+    CHECK(wait_line("E/Megler: process megler.test.data:elsewhere's thread ElsewhereEnds ended with an uncaught exception; its process ends with it, as on Android", 0, 30) >= 0);
+    CHECK(wait_line(") ends: its thread ElsewhereEnds ended with an uncaught exception", 0, 30) >= 0);
     /*
      * Its DEX file, which the APK deflates, inflated into the data folder on the first run and viewed from there, not read into
      * memory; the second run finds it there and makes none (dvm/mg_dvm_apk.c).
@@ -6894,7 +6895,8 @@ static void providers_line(char *out, size_t size, const char *who, const char *
  * answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
  * Each process has its own list of security providers, which its Application puts a provider of one name first in, as the
  * Google app's puts SslGuard. A process whose code calls System.exit, as Gecko's child processes do, ends alone (Exiting,
- * in ":exiting"), and a component of it made later starts it again. The app ends with its first activity.
+ * in ":exiting"), and a component of it made later starts it again; one whose thread throws to its end ends too, its
+ * clients told. Each process has a pid of its own. The app ends with its first activity.
  */
 static int run_procs(void)
 {
@@ -6929,6 +6931,17 @@ static int run_procs(void)
     CHECK(wait_line(line, 0, 120) >= 0);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard %s: -1 from %s", far ? "far" : "main", far ? "Main" : "Far", other);
     CHECK(wait_line(line, 0, 120) >= 0);
+    /*
+     * Each process has a pid of its own, as on Android: the own scope's the app's, the other's one of its own, not the app's
+     * (Process.myPid). Gecko keeps its child processes by pid, and with the app's in all of them Fennec's parent took a child
+     * for itself (issue #93).
+     */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s pid the-app's", far ? "far" : "main");
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s pid its-own", far ? "main" : "far");
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s pids differ=true", far ? "far" : "main");
+    CHECK(wait_line(line, 0, 60) >= 0);
     CHECK(wait_line(far ? "I/ProcsTest: far bound .Near" : "I/ProcsTest: main bound .Near", 0, 60) >= 0);
     CHECK(wait_line(far ? "I/ProcsTest: far bound .FarService" : "I/ProcsTest: main bound .FarService", 0, 60) >= 0);
     /*
@@ -6988,11 +7001,11 @@ static int run_procs(void)
      * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
      * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
      * ":exiting", its Application made again as the first of its process, which a start asking it to end ends too, with
-     * Process.killProcess of its own pid (Runtime.halt): its client hears it disconnected, and finishes.
+     * Process.killProcess of its own pid, which does not return: its client hears it disconnected, and finishes.
      */
     third = wait_line("I/ProcsTest: exiting-service onDestroy in megler.test.procs:exiting", second, 60);
     CHECK(third > second);
-    CHECK(wait_line("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)", third, 60) > third);
+    CHECK(wait_line("I/Megler: process megler.test.procs:exiting (pid ", third, 60) > third && wait_line(") ends: its code called exit(0)", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s alive after :exiting ended", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s bound .Exiting", far ? "far" : "main");
@@ -7000,7 +7013,18 @@ static int run_procs(void)
     CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
-    CHECK(count_lines("I/Megler: process megler.test.procs:exiting ends: its code called exit(0)") == 2);
+    CHECK(count_lines(") ends: its code called exit(0)") == 1 && count_lines(") ends: Process.killProcess") == 1);
+    /*
+     * Then a thread of the other process -- not isolated -- throws to its end: that process ends, as on Android, and the first
+     * activity, bound to its service since the start, hears it disconnected and finishes. Fennec's GPU process went on with
+     * no Gecko after its Gecko thread faulted, and the browser was never told (issue #93).
+     */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s throws on a thread in %s", far ? "near-service" : "far-service", other);
+    CHECK(wait_line(line, third, 60) > third);
+    CHECK(wait_line("thread Thrower ended with an uncaught exception; its process ends with it, as on Android", third, 60) > third);
+    CHECK(wait_line(") ends: its thread Thrower ended with an uncaught exception", third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected %s", far ? "far" : "main", far ? ".Near" : ".FarService");
+    CHECK(wait_line(line, third, 60) > third);
     CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
     CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);

@@ -5804,10 +5804,11 @@ app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
 there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
-starts the intents -- here every process but an isolated one has the app's pid,
-4242, and that call ends `:phoenix` itself (as the idiom
-`killProcess(myPid())` of another process should), so its intents are never
-started; that needs a pid of its own for each process.
+starts the intents. Each process has a pid of its own since issue #93
+(`megler.Processes.make`), but the app's own process, 4242, is ended by
+`Runtime.halt` here, which ends the process of the code that asks, `:phoenix`
+itself, so its intents are never started; that needs the own scope's end
+without the caller's.
 
 Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
 `viber_prefs`, `viber_app_prefs`) are opened through its own SQLite
@@ -6200,8 +6201,13 @@ Chrome never told: the renderer's main thread had ended with the fault's
 exception, and its process ran on without it. A process with a pid of its own
 (an isolated one) now ends when a thread of it ends with an uncaught
 exception, as Android's runtime ends it, and those who bound its services are
-told (`Processes.endForUncaught`; test: `isoproc`'s thrower); a thread of
-another of the app's processes still ends alone.
+told (`Processes.endForUncaught`; test: `isoproc`'s thrower). Since issue #93
+every process of the app's has a pid of its own, isolated or not -- Fennec 161's
+GPU process checks that a content process's pid is not its own
+(`CompositorManagerParent::Create`), and with the app's in both it ended Gecko
+-- and ends so too: Fennec's GPU process went on with no Gecko after its Gecko
+thread faulted, and the browser, never told, showed a white page (test: `procs`,
+its other process's thread that throws, and each process's pid).
 
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose

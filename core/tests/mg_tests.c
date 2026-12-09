@@ -10030,6 +10030,8 @@ static void test_system_libc(const char *libdir)
     CHECK_INT(FN(lib, int (*)(void), "t_libc_real")(), 0);
     /* ___close and __openat found in libc.so's .symtab, hooked inline and called through, as AppGuard does (Ark ReCode). */
     CHECK_INT(FN(lib, int (*)(void), "t_libc_internal_hooks")(), 0);
+    /* sigaction and signal hooked inline at their exports and called through, as Facebook's libdexload does (issue #69). */
+    CHECK_INT(FN(lib, int (*)(void), "t_libc_signal_hooks")(), 0);
     CHECK(mg_ld_system_function("___close") == NULL && mg_bionic_find("___close") == NULL);
     {
         void *openat_export = mg_ld_system_function("__openat");
