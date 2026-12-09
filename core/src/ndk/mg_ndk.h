@@ -87,6 +87,24 @@ mg_input_queue *mg_input_queue_create(void);
 void mg_input_queue_touch(mg_input_queue *q, int phase, int pointer_id, float x, float y);
 void mg_input_queue_key(mg_input_queue *q, int keycode, bool down);
 /*
+ * One whole event as the framework has it (android.view.InputQueue.meglerSend, for an app that reads its window's input
+ * itself): a key with its device, source, meta state, repeat count and flags, or a pointer's event -- a touch, a mouse, a
+ * game controller's sticks -- with its source, device, buttons and each pointer's id, tool and axes (Android's axis numbers,
+ * the first MG_INPUT_AXES of them). The getters (AMotionEvent_getAxisValue, AInputEvent_getSource...) answer what it says.
+ */
+#define MG_INPUT_POINTERS 10
+#define MG_INPUT_AXES 32
+typedef struct mg_input_desc {
+    bool key;
+    int action, source, device, meta, flags;
+    int keycode, scancode, repeat;
+    int button_state, action_button, edge_flags, pointer_count;
+    i64 down_ago_ns;                   /* how long before now the gesture (or the key's first down) began */
+    int ids[MG_INPUT_POINTERS], tools[MG_INPUT_POINTERS];
+    float axes[MG_INPUT_POINTERS][MG_INPUT_AXES];
+} mg_input_desc;
+void mg_input_queue_event(mg_input_queue *q, const mg_input_desc *d);
+/*
  * A key native code finishes without handling it (AInputQueue_finishEvent with handled 0) is given to `fn`, on the thread that
  * finished it: the Java driver's queue of a window's input passes it on to the window's activity, as Android does.
  */

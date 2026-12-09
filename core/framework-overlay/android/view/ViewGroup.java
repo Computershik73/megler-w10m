@@ -807,6 +807,12 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         // (Hovering: through dispatchHoverEvent, below, as View's dispatchGenericMotionEvent sends it.)
         if (meglerIsHover(e)) return super.dispatchGenericMotionEvent(e);
+        // An event of no pointer -- a joystick's, a game controller's sticks -- goes to the focused view, as Android's
+        // dispatchGenericFocusedEvent sends it: it went to whatever lay under (0, 0).
+        if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+            if (isFocused() || mFocused == null) return super.dispatchGenericMotionEvent(e);
+            return mFocused.dispatchGenericMotionEvent(e) || super.dispatchGenericMotionEvent(e);
+        }
         float x = e.getX(), y = e.getY();
         for (int i = mChildrenCount - 1; i >= 0; i--) {
             View c = mChildren[i];

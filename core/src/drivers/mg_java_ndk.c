@@ -1385,6 +1385,48 @@ static void IQ_nativeTouch(mg_jcall *c)
 
 static void IQ_nativeKey(mg_jcall *c) { mg_input_queue_key((mg_input_queue *)(intptr_t)c->args[0].j, c->args[1].i, c->args[2].z); }
 
+/*
+ * nativeEvent(ptr, int[] v, float[] axes): a whole event (InputQueue.meglerSend) -- v: key (1/0), action, source, device, meta
+ * state, flags, key code, scan code, repeat count, buttons, action button, edge flags, pointer count, milliseconds since the
+ * gesture began, then each pointer's id and each one's tool; axes: each pointer's MG_INPUT_AXES axes in turn.
+ */
+static void IQ_nativeEvent(mg_jcall *c)
+{
+    mg_input_queue *q = (mg_input_queue *)(intptr_t)c->args[0].j;
+    mg_jobj *va = c->args[1].l, *fa = c->args[2].l;
+    mg_input_desc d;
+    const i32 *v;
+    const float *f;
+    int i, n;
+    if (!q || !va || va->u.arr.len < 14) return;
+    v = (const i32 *)va->u.arr.data;
+    memset(&d, 0, sizeof(d));
+    d.key = v[0] != 0;
+    d.action = v[1];
+    d.source = v[2];
+    d.device = v[3];
+    d.meta = v[4];
+    d.flags = v[5];
+    d.keycode = v[6];
+    d.scancode = v[7];
+    d.repeat = v[8];
+    d.button_state = v[9];
+    d.action_button = v[10];
+    d.edge_flags = v[11];
+    n = d.key ? 0 : v[12];
+    if (n < 0 || n > MG_INPUT_POINTERS || va->u.arr.len < 14u + 2u * (u32)n) return;
+    if (n && (!fa || fa->u.arr.len < (u32)n * MG_INPUT_AXES)) return;
+    d.pointer_count = n;
+    d.down_ago_ns = (i64)v[13] * 1000000;
+    f = fa ? (const float *)fa->u.arr.data : NULL;
+    for (i = 0; i < n; i++) {
+        d.ids[i] = v[14 + i];
+        d.tools[i] = v[14 + n + i];
+        memcpy(d.axes[i], f + i * MG_INPUT_AXES, sizeof(d.axes[i]));
+    }
+    mg_input_queue_event(q, &d);
+}
+
 #define NA(name, sig, fn) { "android/app/NativeActivity", name, sig, fn }
 
 static const mg_jhle k_natives[] = {
@@ -1411,6 +1453,7 @@ static const mg_jhle k_natives[] = {
     { "android/view/InputQueue", "nativeDispose", "(J)V", IQ_nativeDispose },
     { "android/view/InputQueue", "nativeTouch", "(JIIFF)V", IQ_nativeTouch },
     { "android/view/InputQueue", "nativeKey", "(JIZ)V", IQ_nativeKey },
+    { "android/view/InputQueue", "nativeEvent", "(J[I[F)V", IQ_nativeEvent },
     { "android/hardware/HardwareBuffer", "nCreate", "(IIIIJ)J", HB_nCreate },
     { "android/hardware/HardwareBuffer", "nRelease", "(J)V", HB_nRelease },
     { "android/hardware/HardwareBuffer", "nCopy", "(JLandroid/graphics/Bitmap;)Z", HB_nCopy },
