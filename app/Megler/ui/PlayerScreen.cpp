@@ -35,6 +35,7 @@
 #include "library/Library.h"
 #include "player/BarsHost.h"
 #include "player/DisplayHost.h"
+#include "player/InputDevices.h"
 #include "player/KeyboardHost.h"
 #include "player/MediaControls.h"
 #include "player/Session.h"
@@ -329,7 +330,7 @@ public:
                         return;
                     }
                     if (e.VirtualKey() != winrt::Windows::System::VirtualKey::Escape) {
-                        if (keyToApp(e.VirtualKey(), true)) e.Handled(true);
+                        if (keyToApp(e, true)) e.Handled(true);
                         return;
                     }
                     if (session::snapshot().state == session::State::running) showMenu(!menuShown_);
@@ -340,7 +341,7 @@ public:
         if (!keyUpToken_) {
             try {
                 keyUpToken_ = Window::Current().CoreWindow().KeyUp([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
-                    if (keyToApp(e.VirtualKey(), false)) e.Handled(true);
+                    if (keyToApp(e, false)) e.Handled(true);
                 });
             } catch (const hresult_error&) {
             }
@@ -349,6 +350,7 @@ public:
 
     void disappeared() override {
         if (mediaControls_) mediaControls::stop(), mediaControls_ = false;
+        if (inputDevices_) inputDevices::stop(), inputDevices_ = false;
         releaseAllTouches();
         detachKeyboard();
         // A start that failed left nothing running: the next Play may try again.
@@ -385,6 +387,9 @@ public:
             mediaControlsFailed_ = true;
             if (ended) mediaControls_ = false;
         }
+        // The keyboard, the mouse and the game controllers, as Android's input devices, while the app runs.
+        if (running_ && !inputDevices_) inputDevices::start(), inputDevices_ = true;
+        if (ended && inputDevices_) inputDevices::stop(), inputDevices_ = false;
         if (started_ && (snap.state == session::State::starting || running_)) followWindow(false);
         if (ended && settingsShown_) showSettings(false);
         if (ended && menuShown_) showMenu(false);
@@ -1697,9 +1702,15 @@ private:
             } catch (const hresult_error&) {
             }
             const uint32_t pointer = point.PointerId();
+            // A mouse's button: the mouse's, as Android has one (MEGLER_MOUSE_BUTTONS: SOURCE_MOUSE, its buttons), not a finger.
+            if (isMouse(point)) {
+                if (mouseButtonsChanged(point)) {
+                    touchLayer_.CapturePointer(e.Pointer());
+                    e.Handled(true);
+                }
+                return;
+            }
             if (touches_.count(pointer)) return;
-            // (A mouse's button down: it hovers no more, as Android's mouse sends ACTION_HOVER_EXIT before its press.)
-            if (isMouse(point)) mouseLeft();
             // The lowest pointer id no finger is using: the first finger is 0,
             // as Android numbers them.
             int id = 0;
@@ -1716,18 +1727,25 @@ private:
         });
         touchLayer_.PointerMoved([this](auto&&, PointerRoutedEventArgs const& e) {
             auto point = e.GetCurrentPoint(touchLayer_);
-            auto it = touches_.find(point.PointerId());
-            if (it == touches_.end()) {
-                // A mouse with no button down: it hovers over the app (ACTION_HOVER_MOVE), as on Android.
-                if (running_ && !menuShown_ && isMouse(point)) {
+            // A mouse: a drag with its buttons held, or a press or release of another (a pointer's buttons may change in a
+            // move: Windows sends one press and one release for the first and the last); else it hovers (ACTION_HOVER_MOVE).
+            if (isMouse(point)) {
+                if (mouseButtons_ || mouseButtonsOf(point)) {
+                    if (mouseButtonsChanged(point, true)) e.Handled(true);
+                    return;
+                }
+                if (running_ && !menuShown_) {
                     float x = 0, y = 0;
                     if (surfacePoint(point.Position(), x, y)) {
+                        inputDevices::mouseUsed();
                         session::mouse(MEGLER_MOUSE_HOVER, x, y, 0);
                         hovering_ = true;
                     }
                 }
                 return;
             }
+            auto it = touches_.find(point.PointerId());
+            if (it == touches_.end()) return;
             send(1, it->second, point.Position());
             e.Handled(true);
         });
@@ -1747,6 +1765,14 @@ private:
         });
         auto end = [this](PointerRoutedEventArgs const& e, int phase) {
             auto point = e.GetCurrentPoint(touchLayer_);
+            if (isMouse(point)) {
+                // (A release, or the capture lost: the buttons as they are, none where it was lost.)
+                if (phase == 3) mouseButtonsGone(point.Position());
+                else mouseButtonsChanged(point, true);
+                if (!mouseButtons_) touchLayer_.ReleasePointerCapture(e.Pointer());
+                e.Handled(true);
+                return;
+            }
             auto it = touches_.find(point.PointerId());
             if (it == touches_.end()) return;
             const int id = it->second;
@@ -1789,11 +1815,46 @@ private:
         }
     }
 
-    /// The mouse hovers over the app no more (ACTION_HOVER_EXIT): it left the window, or a button went down.
+    /// The mouse hovers over the app no more (ACTION_HOVER_EXIT): it left the window.
     void mouseLeft() {
-        if (!hovering_) return;
+        if (!hovering_ || mouseButtons_) return;
         hovering_ = false;
         session::mouse(MEGLER_MOUSE_LEAVE, 0, 0, 0);
+    }
+
+    /// The mouse's buttons held in `point`, as Android's MotionEvent.BUTTON_* (MEGLER_BUTTON_*).
+    static int mouseButtonsOf(winrt::Windows::UI::Input::PointerPoint const& point) {
+        const auto p = point.Properties();
+        return (p.IsLeftButtonPressed() ? MEGLER_BUTTON_PRIMARY : 0) | (p.IsRightButtonPressed() ? MEGLER_BUTTON_SECONDARY : 0) |
+               (p.IsMiddleButtonPressed() ? MEGLER_BUTTON_TERTIARY : 0) | (p.IsXButton1Pressed() ? MEGLER_BUTTON_BACK : 0) |
+               (p.IsXButton2Pressed() ? MEGLER_BUTTON_FORWARD : 0);
+    }
+
+    /*
+     * The mouse's buttons are those of `point` now: sent to the app (MEGLER_MOUSE_BUTTONS) where they changed, or where
+     * `moved` and some are held (a drag). The first press goes only to a running app outside the player's menu; the rest of
+     * that press goes to it whatever comes, so that its up always arrives. False: nothing went.
+     */
+    bool mouseButtonsChanged(winrt::Windows::UI::Input::PointerPoint const& point, bool moved = false) {
+        const int buttons = mouseButtonsOf(point);
+        if (buttons == mouseButtons_ && !(moved && buttons)) return false;
+        if (!mouseButtons_ && (!running_ || menuShown_)) return false;
+        float x = 0, y = 0;
+        if (!surfacePoint(point.Position(), x, y)) return false;
+        inputDevices::mouseUsed();
+        mouseButtons_ = buttons;
+        if (buttons) hovering_ = false;   // (the core says ACTION_HOVER_EXIT before the press itself)
+        session::mouse(MEGLER_MOUSE_BUTTONS, x, y, float(buttons));
+        return true;
+    }
+
+    /// The mouse's press ended without its release (the capture lost, the player went): every button up where it was.
+    void mouseButtonsGone(Point position) {
+        if (!mouseButtons_) return;
+        float x = 0, y = 0;
+        surfacePoint(position, x, y);
+        mouseButtons_ = 0;
+        session::mouse(MEGLER_MOUSE_BUTTONS, x, y, 0.0f);
     }
 
     /*
@@ -1801,12 +1862,23 @@ private:
      * (Shift, Ctrl, Alt, Caps Lock, Num Lock), down and up. While a text field has the text service, the keys that type are
      * the text service's (they come as text), and only the others go as keys: the arrows, Home, End, the page keys, Delete,
      * Insert, Tab, the function keys, and any key with Ctrl. Enter and Backspace there are the text service's own (above);
-     * Escape is the player's menu. False: not the app's (the window has it).
+     * Escape is the player's menu. A key held repeats as Windows repeats it (each a down: the app counts them). The right
+     * Shift, Ctrl and Alt are their own keys (the scan code, the extended bit). False: not the app's (the window has it).
      */
-    bool keyToApp(winrt::Windows::System::VirtualKey key, bool down) {
+    bool keyToApp(winrt::Windows::UI::Core::KeyEventArgs const& e, bool down) {
         if (!running_ || menuShown_) return false;
-        const int vk = int(key), code = androidKeycode(vk);
+        const int vk = int(e.VirtualKey());
+        int code = androidKeycode(vk);
         if (!code) return false;
+        try {
+            const auto status = e.KeyStatus();
+            if (vk == 16 && status.ScanCode == 0x36) code = 60;          // KEYCODE_SHIFT_RIGHT
+            if (vk == 17 && status.IsExtendedKey) code = 114;            // KEYCODE_CTRL_RIGHT
+            if (vk == 18 && status.IsExtendedKey) code = 58;             // KEYCODE_ALT_RIGHT
+            if (vk == 13 && status.IsExtendedKey) code = 160;            // the number pad's Enter: KEYCODE_NUMPAD_ENTER
+        } catch (const hresult_error&) {
+        }
+        inputDevices::keyboardUsed();
         const int meta = metaState();
         if (keyboardWanted_ && editFocused_) {
             const bool typing = (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || (vk >= 96 && vk <= 111) || (vk >= 186 && vk <= 192) ||
@@ -1845,6 +1917,8 @@ private:
         case 40: return 20;
         case 45: return 124;    // Insert
         case 46: return 112;    // Delete: KEYCODE_FORWARD_DEL
+        case 91: return 117;    // the Windows keys: KEYCODE_META_LEFT, _RIGHT
+        case 92: return 118;
         case 93: return 82;     // the context menu key: KEYCODE_MENU
         case 106: return 155;   // the number pad's *, +, -, . and /
         case 107: return 157;
@@ -1877,11 +1951,22 @@ private:
             const auto core = Window::Current().CoreWindow();
             auto held = [&](VirtualKey k) { return (core.GetKeyState(k) & CoreVirtualKeyStates::Down) == CoreVirtualKeyStates::Down; };
             auto locked = [&](VirtualKey k) { return (core.GetKeyState(k) & CoreVirtualKeyStates::Locked) == CoreVirtualKeyStates::Locked; };
-            if (held(VirtualKey::Shift)) meta |= 0x41;     // META_SHIFT_ON | META_SHIFT_LEFT_ON
-            if (held(VirtualKey::Menu)) meta |= 0x12;      // META_ALT_ON | META_ALT_LEFT_ON
-            if (held(VirtualKey::Control)) meta |= 0x3000; // META_CTRL_ON | META_CTRL_LEFT_ON
+            // Each side's own (META_SHIFT_LEFT_ON, _RIGHT_ON...) with the side-less one, as Android's keyboard says them.
+            if (held(VirtualKey::LeftShift)) meta |= 0x41;      // META_SHIFT_ON | META_SHIFT_LEFT_ON
+            if (held(VirtualKey::RightShift)) meta |= 0x81;     // META_SHIFT_ON | META_SHIFT_RIGHT_ON
+            if (held(VirtualKey::LeftMenu)) meta |= 0x12;       // META_ALT_ON | META_ALT_LEFT_ON
+            if (held(VirtualKey::RightMenu)) meta |= 0x22;      // META_ALT_ON | META_ALT_RIGHT_ON
+            if (held(VirtualKey::LeftControl)) meta |= 0x3000;  // META_CTRL_ON | META_CTRL_LEFT_ON
+            if (held(VirtualKey::RightControl)) meta |= 0x5000; // META_CTRL_ON | META_CTRL_RIGHT_ON
+            if (held(VirtualKey::LeftWindows)) meta |= 0x30000; // META_META_ON | META_META_LEFT_ON
+            if (held(VirtualKey::RightWindows)) meta |= 0x50000;
+            // (Where the system says only the side-less key, as some keyboards' drivers do: its left one.)
+            if (!(meta & 0x1) && held(VirtualKey::Shift)) meta |= 0x41;
+            if (!(meta & 0x2) && held(VirtualKey::Menu)) meta |= 0x12;
+            if (!(meta & 0x1000) && held(VirtualKey::Control)) meta |= 0x3000;
             if (locked(VirtualKey::CapitalLock)) meta |= 0x100000;
             if (locked(VirtualKey::NumberKeyLock)) meta |= 0x200000;
+            if (locked(VirtualKey::Scroll)) meta |= 0x400000;
         } catch (const hresult_error&) {
         }
         return meta;
@@ -1893,6 +1978,7 @@ private:
             session::touch(3, id, 0, 0);
         }
         touches_.clear();
+        mouseButtonsGone(Point{0, 0});
     }
 
     void noteCornerTap(Point position) {
@@ -1944,6 +2030,8 @@ private:
     int noPictureSaid_ = 0;                          // times the log said no picture was on the screen (sayNoPicture)
     bool mediaControls_ = false; // the system media controls stand for the app (a Java app's, while it runs)
     bool mediaControlsFailed_ = false; // Windows' media controls refused something (said once)
+    bool inputDevices_ = false;   // the keyboard, the mouse and the controllers are said and read (inputDevices::start)
+    int mouseButtons_ = 0;        // the mouse's buttons held over the app (MEGLER_BUTTON_*), sent with MEGLER_MOUSE_BUTTONS
     bool menuShown_ = false;
     bool settingsShown_ = false; // an app's own package: its settings are over the menu
     bool endShown_ = false;
