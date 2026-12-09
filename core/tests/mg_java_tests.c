@@ -2913,6 +2913,51 @@ static int run_scroll(void)
     CHECK(wait_line("I/ScrollTest: hover action=7 mouse=true", 0, 60) >= 0);
     megler_mouse(MEGLER_MOUSE_LEAVE, 0.0f, 0.0f, 0.0f);
     CHECK(wait_line("I/ScrollTest: hover action=10 mouse=true", 0, 60) >= 0);
+    /*
+     * A game controller (issue #91): said by the shell, it is an InputDevice the app's listener hears of, a gamepad and a
+     * joystick with its axes' ranges and its buttons; its A a key of its own device and source (KEYBOARD | GAMEPAD), which the
+     * app leaves unhandled and which comes again as the D-pad's centre with FLAG_FALLBACK, as Generic.kcm has it; its sticks,
+     * triggers and hat ACTION_MOVE of SOURCE_JOYSTICK, each trigger as LTRIGGER and BRAKE. Before there was the touch screen
+     * alone, and nothing of a controller reached an app.
+     */
+    {
+        const float axes[MEGLER_GAMEPAD_AXES] = { 0.5f, -1.0f, 0.0f, 0.0f, 0.25f, 0.0f, 1.0f, 0.0f };
+        megler_input_device(MEGLER_DEVICE_ID_GAMEPADS, MEGLER_DEVICE_GAMEPAD, true, "Test pad", 0x045e, 0x02ea);
+        CHECK(wait_line("I/ScrollTest: device added id=16 gamepad=true joystick=true name=Test pad vendor=45e controller=1 x=true hasA=true", 0, 60) >= 0);
+        megler_device_key(MEGLER_DEVICE_ID_GAMEPADS, 96, true, 0);
+        megler_device_key(MEGLER_DEVICE_ID_GAMEPADS, 96, false, 0);
+        CHECK(wait_line("I/ScrollTest: key BUTTON_A down=true repeat=0 longpress=false device=16 source=0x501 fallback=false ctrl=false", 0, 60) >= 0);
+        CHECK(wait_line("I/ScrollTest: key DPAD_CENTER down=true repeat=0 longpress=false device=16 source=0x501 fallback=true ctrl=false", 0, 60) >= 0);
+        CHECK(wait_line("I/ScrollTest: key DPAD_CENTER down=false repeat=0 longpress=false device=16 source=0x501 fallback=true ctrl=false", 0, 60) >= 0);
+        megler_gamepad_axes(MEGLER_DEVICE_ID_GAMEPADS, axes);
+        CHECK(wait_line("I/ScrollTest: joystick device=16 x=0.5 y=-1.0 z=0.0 rz=0.0 lt=0.25 brake=0.25 rt=0.0 hatx=1.0 haty=0.0", 0, 60) >= 0);
+        megler_input_device(MEGLER_DEVICE_ID_GAMEPADS, MEGLER_DEVICE_GAMEPAD, false, NULL, 0, 0);
+        CHECK(wait_line("I/ScrollTest: device removed id=16 listed=false", 0, 60) >= 0);
+    }
+    /*
+     * A keyboard's key held (issue #84): its downs after the first are its repeats, the first of them a long press, with the
+     * keyboard's device and Ctrl held matching hasModifiers(META_CTRL_ON), whichever side's it was.
+     */
+    megler_input_device(MEGLER_DEVICE_ID_KEYBOARD, MEGLER_DEVICE_KEYBOARD, true, "Keyboard", 0, 0);
+    CHECK(wait_line("I/ScrollTest: device added id=2 gamepad=false", 0, 60) >= 0);
+    megler_key_meta(54, true, 0x3000);
+    megler_key_meta(54, true, 0x3000);
+    megler_key_meta(54, false, 0x3000);
+    CHECK(wait_line("I/ScrollTest: key Z down=true repeat=0 longpress=false device=2 source=0x101 fallback=false ctrl=true", 0, 60) >= 0);
+    CHECK(wait_line("I/ScrollTest: key Z down=true repeat=1 longpress=true device=2 source=0x101 fallback=false ctrl=true", 0, 60) >= 0);
+    /*
+     * A mouse's right button over the top part (issue #84): a press of SOURCE_MOUSE and TOOL_TYPE_MOUSE with the button held,
+     * ACTION_BUTTON_PRESS of that button, and at its release ACTION_BUTTON_RELEASE and the up. It was a finger's touch.
+     */
+    megler_mouse(MEGLER_MOUSE_BUTTONS, 100.0f, 100.0f, (float)MEGLER_BUTTON_SECONDARY);
+    megler_mouse(MEGLER_MOUSE_BUTTONS, 100.0f, 100.0f, 0.0f);
+    CHECK(wait_line("I/ScrollTest: touch action=0 mouse=true tool=3 buttons=2", 0, 60) >= 0);
+    CHECK(wait_line("I/ScrollTest: button press 2 state=2 mouse=true", 0, 60) >= 0);
+    CHECK(wait_line("I/ScrollTest: button release 2 state=0 mouse=true", 0, 60) >= 0);
+    CHECK(wait_line("I/ScrollTest: touch action=1 mouse=true tool=3 buttons=0", 0, 60) >= 0);
+    /* (The core keeps the shell's devices across runs: the next run of this test starts without the keyboard again.) */
+    megler_input_device(MEGLER_DEVICE_ID_KEYBOARD, MEGLER_DEVICE_KEYBOARD, false, NULL, 0, 0);
+    CHECK(wait_line("I/ScrollTest: device removed id=2 listed=false", 0, 60) >= 0);
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;

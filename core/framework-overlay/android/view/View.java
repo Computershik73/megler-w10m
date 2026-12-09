@@ -1901,7 +1901,36 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     }
     private boolean meglerGenericInternal(MotionEvent e) {
         if (mOnGeneric != null && mEnabled && mOnGeneric.onGenericMotion(this, e)) return true;
-        return onGenericMotionEvent(e);
+        if (onGenericMotionEvent(e)) return true;
+        // A mouse's right button (a stylus's first) pressed over a view that can be context-clicked: its context click, as
+        // Android's dispatchGenericMotionEventInternal does at ACTION_BUTTON_PRESS, and the up that follows is not a click.
+        int button = e.getActionButton();
+        boolean context = button == MotionEvent.BUTTON_SECONDARY || button == MotionEvent.BUTTON_STYLUS_PRIMARY;
+        if (e.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS && context && mContextClickable && !mMeglerInContextButtonPress && !mHasPerformedLongPress
+                && performContextClick(e.getX(), e.getY())) {
+            mMeglerInContextButtonPress = true;
+            setPressed(true);
+            removeCallbacks(mPendingLongPress);
+            return true;
+        }
+        if (e.getActionMasked() == MotionEvent.ACTION_BUTTON_RELEASE && context && mMeglerInContextButtonPress) {
+            mMeglerInContextButtonPress = false;
+            mMeglerIgnoreNextUp = true;
+        }
+        return false;
+    }
+    private boolean mMeglerInContextButtonPress, mMeglerIgnoreNextUp;
+    /*
+     * As Android's: a press of a mouse's right button opens the view's context menu where it has one, and is no press of the
+     * view's -- its up is not a click (Android's PFLAG_CANCEL_NEXT_UP_EVENT).
+     */
+    protected boolean performButtonActionOnTouchDown(MotionEvent e) {
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE) && (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
+            showContextMenu(e.getX(), e.getY());
+            mMeglerIgnoreNextUp = true;
+            return true;
+        }
+        return false;
     }
     static boolean meglerIsHover(MotionEvent e) {
         int a = e.getActionMasked();
@@ -1943,9 +1972,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         if (mTouchDelegate != null && mTouchDelegate.onTouchEvent(e)) return true;
         if (!clickable) return false;
         int slop = ViewConfiguration.get(mContext).getScaledTouchSlop();
+        if (mMeglerIgnoreNextUp && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            mMeglerIgnoreNextUp = false;
+            if (isPressed()) setPressed(false);
+            return true;
+        }
         switch (action) {
         case MotionEvent.ACTION_DOWN:
             mHasPerformedLongPress = false;
+            mMeglerIgnoreNextUp = false;
+            if (performButtonActionOnTouchDown(e)) break;
             setPressed(true);
             drawableHotspotChanged(x, y);
             if (mLongClickable) { removeCallbacks(mPendingLongPress); postDelayed(mPendingLongPress, ViewConfiguration.getLongPressTimeout()); }
@@ -2447,7 +2483,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void onViewTranslationResponse(android.view.translation.ViewTranslationResponse p0) {}
     public void onVirtualViewTranslationResponses(android.util.LongSparseArray p0) {}
     public void outputDirtyFlags(java.lang.String p0, boolean p1, int p2) {}
-    protected boolean performButtonActionOnTouchDown(android.view.MotionEvent p0) { return false; }
     public void performHapticFeedbackForInputDevice(int p0, int p1, int p2, int p3) {}
     protected boolean pointInHoveredChild(android.view.MotionEvent p0) { return false; }
     public boolean pointInView(float p0, float p1, float p2) { return false; }

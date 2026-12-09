@@ -257,3 +257,5 @@
     /** The shell's input devices (megler_input_device), a line each: id, kind (1 keyboard, 2 mouse, 3 game controller), vendor,
      *  product and name, tab-separated (android.view.InputDevice). */
     public static native String inputDevices();
+    /** A game controller's sticks, triggers and hat as last said (megler_gamepad_axes, megler.h's MEGLER_AXIS_* order), or null. */
+    public static native float[] gamepadAxes(int device);
