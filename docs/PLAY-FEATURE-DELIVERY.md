@@ -504,11 +504,15 @@ What the phone has not shown yet, in the order it would show:
 
 ### Known gaps
 
-- **32 splits.** The core takes 32 split APKs of a Java app (`MAX_SPLITS` in
-  `mg_java.c`; ten until 0.1.0.734). TikTok Lite from Google Play has ten
-  before its first module, and each module comes with up to three config
-  splits; one past the 32nd is left out at the app's next start, with a line
-  in the log.
+- **96 splits.** The core takes 96 split APKs of an app, and a bundle keeps
+  as many (`MG_APK_MAX_SPLITS` in `mg_apk.h`; ten until 0.1.0.734, 32 until
+  0.1.0.885). TikTok Lite 48 from Google Play has some twenty feature modules,
+  each with up to three config splits: at 32 the unpacking of its bundle kept
+  the config splits of `df_plugin_01`, `df_music` and `df_mini_bytebench` and
+  left the modules out, and the app asked the Play Store for them at every
+  start (issue #76, 0.1.0.880). One past the 96th is left out at the app's
+  next start, with a line in the log ("run: the app has more than 96
+  splits").
 - **A module installed by a session reaches the app's class loader at its
   next start**, not while it runs, where Android adds it to the running app.
   So the INSTALLED state of such a session, while the app that runs lacks the

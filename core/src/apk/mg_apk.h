@@ -15,8 +15,13 @@ typedef struct mg_apk_meta {
 /* android:screenOrientation of the launcher activity, reduced to what a shell can act on before the app runs. */
 enum { MG_APK_UNSPECIFIED = 0, MG_APK_LANDSCAPE, MG_APK_PORTRAIT };
 
-/* As many split APKs as an app is read with (the Java driver opens as many: drivers/mg_java.c, MAX_SPLITS). */
-#define MG_APK_MAX_SPLITS 32
+/*
+ * As many split APKs as an app is read with (the Java driver opens as many: drivers/mg_java.c, MAX_SPLITS; a bundle keeps as
+ * many: mg_bundle.c, MAX_KEPT). Android has no such limit. It was 32: TikTok Lite 48 from Google Play, with some twenty
+ * feature modules and their config splits, comes in more, and those past the 32nd were left out at its install (its module
+ * df_plugin_01's config split kept, the module itself not); the app asked the Play Store for them at every start (issue #76).
+ */
+#define MG_APK_MAX_SPLITS 96
 /* As many of the permissions a manifest asks for as are kept: Google Play services asks for some two hundred, an app for fifty. */
 #define MG_APK_MAX_PERMISSIONS 256
 
