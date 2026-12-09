@@ -5264,9 +5264,10 @@ static int run_data(void)
                                          /* And links and addresses as Android resolves them (megler.Resolver): the paths, ports and
                                             CATEGORY_DEFAULT of filters; a site's links not verified for the app going to the browser
                                             (Komi Store's sign-in, issue #12), unless the user allowed them; the browser the user chose;
-                                            "Always"; "Open with"; and a site asked whether it is an app's (links_requests). */
-                                         "intent-filter-data", "link-unverified", "link-default-browser", "link-always", "link-chooser",
-                                         "link-verified-unknown",
+                                            "Always"; "Open with"; and a site asked whether it is an app's (links_requests). And
+                                            AppAuth's browser choice, each browser with its resolved filter (issue #92). */
+                                         "intent-filter-data", "link-unverified", "link-default-browser", "link-appauth-browsers", "link-always",
+                                         "link-chooser", "link-verified-unknown",
                                          /* And the platform's preference row (preference_material), its icon Android's hidden
                                             PreferenceImageView held to its 48 dp (issue #15). */
                                          "preference-image-view",

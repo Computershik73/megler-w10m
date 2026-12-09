@@ -73,16 +73,27 @@ public final class Resolver {
             return null;
         }
 
-        /** As PackageManager tells of it. */
-        ResolveInfo resolveInfo() {
+        /**
+         * As PackageManager tells of it for the intent; with GET_RESOLVED_FILTER the filter that took it (ResolveInfo.filter),
+         * as Android's resolver gives it then and only then -- Windows' browser's as a browser's: VIEW, DEFAULT and BROWSABLE
+         * for any http or https link (or mailto:). AppAuth's browser choice keeps those of queryIntentActivities' answers whose
+         * filter is a full browser's (VIEW, BROWSABLE, http and https, no host) and passed over every one without a filter:
+         * GitHub's sign-in found no browser with Via and Fennec there and said to install Chrome or Firefox (issue #92).
+         */
+        ResolveInfo resolveInfo(Intent i, int flags) {
             ResolveInfo r = new ResolveInfo();
+            boolean withFilter = (flags & android.content.pm.PackageManager.GET_RESOLVED_FILTER) != 0;
             if (windows()) {
                 r.activityInfo = new ActivityInfo();
                 r.activityInfo.name = "com.android.browser.Browser";
-                r.activityInfo.packageName = "com.android.browser";
+                r.activityInfo.packageName = WINDOWS_PACKAGE;
+                r.activityInfo.processName = WINDOWS_PACKAGE;
                 r.activityInfo.exported = r.activityInfo.enabled = true;
+                r.activityInfo.applicationInfo = android.content.pm.PackageManager.meglerWindowsBrowser();
                 r.nonLocalizedLabel = "Browser";
+                r.isDefault = true;
                 r.handleAllWebDataURI = true;   // (Android's Settings lists as browsers those that take every web link)
+                if (withFilter) r.filter = windowsFilter(i);
             } else if (app != null) {
                 r.activityInfo = PhoneApps.activityInfo(app, act);
             } else {
@@ -92,8 +103,9 @@ public final class Resolver {
                 r.priority = filter.priority;
                 r.isDefault = filter.categories.contains(Intent.CATEGORY_DEFAULT);
                 r.handleAllWebDataURI = IntentMatch.handlesAllWebData(filter);
+                if (withFilter) r.filter = android.content.pm.PackageManager.meglerIntentFilter(filter);
             }
-            r.match = 0x00108000; // MATCH_CATEGORY_SCHEME + MATCH_ADJUSTMENT_NORMAL
+            r.match = 0x00208000; // MATCH_CATEGORY_SCHEME + MATCH_ADJUSTMENT_NORMAL
             return r;
         }
 
@@ -101,6 +113,17 @@ public final class Resolver {
     }
 
     static final Target WINDOWS = new Target();
+
+    /* Windows' browser's filter for the intent: a browser's for web links, the mail app's for a mailto: address. */
+    static android.content.IntentFilter windowsFilter(Intent i) {
+        android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_VIEW);
+        f.addCategory(Intent.CATEGORY_DEFAULT);
+        f.addCategory(Intent.CATEGORY_BROWSABLE);
+        android.net.Uri d = i != null ? i.getData() : null;
+        if (d != null && "mailto".equals(d.getScheme())) f.addDataScheme("mailto");
+        else { f.addDataScheme("http"); f.addDataScheme("https"); }
+        return f;
+    }
 
     /** Whether the intent is one this resolves: implicit, for no package, with data or a type, and none of the system's own. */
     public static boolean applies(Intent i) {
@@ -388,23 +411,28 @@ public final class Resolver {
         boolean web = IntentMatch.isWebIntent(i);
         // A web link resolved for an app to open: the apps approved for its domain, else the default browser, and no other.
         if (web && !matchAll && IntentMatch.isDomainVerificationIntent(i, defaultOnly)) {
-            for (Target t : decide(i, false).targets) add(l, seen, t);
+            for (Target t : decide(i, false).targets) add(l, seen, t, i, flags);
             return l;
         }
         // (The one startActivity would open first, where it would open one: resolveActivity's answer, whatever its flags -- an
         // app that asks whether a link has a browser is answered with the browser, not with its own unverified filter.)
         Decision d = decide(i, false);
-        if (d.targets.size() == 1) add(l, seen, d.targets.get(0));
-        for (Target t : candidates(i, IntentMatch.typeOf(i), defaultOnly)) add(l, seen, t);
+        if (d.targets.size() == 1) add(l, seen, d.targets.get(0), i, flags);
+        // Where several would be asked about, a web link's first answer is the browser among them: Android answers
+        // resolveActivity there with its ResolverActivity (package "android"), never with the asking app's own filter for the
+        // site, and Megler has no such activity to name. GitHub's app, which takes github.com links itself, read its own
+        // package as the default browser so (issue #92).
+        else if (web) for (Target t : d.targets) if (t.browser()) { add(l, seen, t, i, flags); break; }
+        for (Target t : candidates(i, IntentMatch.typeOf(i), defaultOnly)) add(l, seen, t, i, flags);
         android.net.Uri data = i.getData();
-        if (web || (data != null && "mailto".equals(data.getScheme()))) add(l, seen, WINDOWS);
+        if (web || (data != null && "mailto".equals(data.getScheme()))) add(l, seen, WINDOWS, i, flags);
         return l;
     }
 
-    private static void add(List<ResolveInfo> l, List<Target> seen, Target t) {
+    private static void add(List<ResolveInfo> l, List<Target> seen, Target t, Intent i, int flags) {
         for (Target x : seen) if (x.id().equals(t.id())) return;
         seen.add(t);
-        l.add(t.resolveInfo());
+        l.add(t.resolveInfo(i, flags));
     }
 
     // ---- Android 9's PackageManager members that Android's own Settings (AOSP 9, which Megler's package carries) asks
