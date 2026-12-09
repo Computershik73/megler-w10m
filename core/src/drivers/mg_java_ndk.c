@@ -716,7 +716,7 @@ static void vw_gone(mg_nwindow *b)
 }
 
 static const mg_nwindow_ops k_view_window = { vw_size, vw_valid, vw_lock, vw_unlock, vw_egl_create, vw_egl_handle, vw_egl_swap, vw_egl_destroy, vw_gone,
-                                               vw_compose };
+                                               vw_compose, egl_size };
 
 /*
  * The window of a SurfaceView's surface now, or of a SurfaceTexture (one of the two is given), a reference of the caller's; NULL
@@ -1385,6 +1385,79 @@ static void IQ_nativeTouch(mg_jcall *c)
 
 static void IQ_nativeKey(mg_jcall *c) { mg_input_queue_key((mg_input_queue *)(intptr_t)c->args[0].j, c->args[1].i, c->args[2].z); }
 
+/* ------------------------------------------- a SurfaceTexture's frames for OpenGL ES
+ *
+ * SurfaceTexture.updateTexImage, on the consumer's thread with its context current: the newest frame -- the texture's front
+ * Bitmap, B, G, R, A premultiplied, rows top first -- turned to R, G, B, A and put on the app's external texture, which is
+ * made an EGL image of a texture of the layer's (mg_egl_external_upload: at the first frame and when the size changes; the
+ * pixels alone after that), and flushed, for the other contexts of its share group. Its premultiplied alpha stays: a frame
+ * cleared to nothing is a texture of nothing, as on Android, where a texture with no buffer latched reads opaque black. The
+ * state is the texture's (its long), made at its first frame; detachFromGLContext lets go of the OpenGL objects with the
+ * context current, release of the memory alone.
+ */
+typedef struct st_gl {
+    u32 tex;                           /* the app's external texture it was made for */
+    u32 helper;
+    void *image;
+    int helper_w, helper_h;
+    u8 *rgba;
+    size_t rgba_size;
+} st_gl;
+
+static void ST_meglerTexImage(mg_jcall *c)
+{
+    static volatile i32 said;
+    st_gl *g = (st_gl *)(mg_addr)c->args[0].j;
+    const u32 tex = (u32)c->args[1].i;
+    i64 bm = bitmap_of(c->args[2].l);
+    mg_java_gfx_bitmap b;
+    size_t need;
+    i32 x, y;
+    bool ok;
+    c->ret.j = c->args[0].j;
+    if (!tex || !bm || !mg_java_gfx_bitmap_info(bm, &b) || b.width <= 0 || b.height <= 0) return;
+    if (!g) {
+        g = (st_gl *)mg_alloc(sizeof(*g));
+        c->ret.j = (i64)(mg_addr)g;
+    }
+    if (g->tex != tex) {
+        /* (Another texture, of a context that may not be this one: its objects are left to it.) */
+        g->tex = tex;
+        g->helper = 0;
+        g->image = NULL;
+        g->helper_w = g->helper_h = 0;
+    }
+    need = (size_t)b.width * (size_t)b.height * 4;
+    if (g->rgba_size < need) {
+        free(g->rgba);
+        g->rgba = (u8 *)mg_alloc(need);
+        g->rgba_size = need;
+    }
+    for (y = 0; y < b.height; y++) {
+        const u8 *src = (const u8 *)b.pixels + (size_t)y * (size_t)b.stride;
+        u8 *dst = g->rgba + (size_t)y * (size_t)b.width * 4;
+        for (x = 0; x < b.width; x++, src += 4, dst += 4) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+    }
+    ok = mg_egl_external_upload_flushed(tex, &g->helper, &g->image, &g->helper_w, &g->helper_h, g->rgba, b.width, b.height);
+    if (mg_atomic_add(&said, 1) <= 3)
+        mg_info("java: a SurfaceTexture's frame of %dx%d %s its OpenGL ES texture %u (updateTexImage)", (int)b.width, (int)b.height,
+                ok ? "is on" : "could NOT be put on", (unsigned)tex);
+}
+
+static void ST_meglerTexGone(mg_jcall *c)
+{
+    st_gl *g = (st_gl *)(mg_addr)c->args[0].j;
+    if (!g) return;
+    if (c->args[1].z) mg_egl_external_forget(&g->helper, &g->image);
+    free(g->rgba);
+    free(g);
+}
+
 #define NA(name, sig, fn) { "android/app/NativeActivity", name, sig, fn }
 
 static const mg_jhle k_natives[] = {
@@ -1414,6 +1487,8 @@ static const mg_jhle k_natives[] = {
     { "android/hardware/HardwareBuffer", "nCreate", "(IIIIJ)J", HB_nCreate },
     { "android/hardware/HardwareBuffer", "nRelease", "(J)V", HB_nRelease },
     { "android/hardware/HardwareBuffer", "nCopy", "(JLandroid/graphics/Bitmap;)Z", HB_nCopy },
+    { "android/graphics/SurfaceTexture", "meglerTexImage", "(JILandroid/graphics/Bitmap;)J", ST_meglerTexImage },
+    { "android/graphics/SurfaceTexture", "meglerTexGone", "(JZ)V", ST_meglerTexGone },
     { NULL, NULL, NULL, NULL },
 };
 

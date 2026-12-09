@@ -558,7 +558,8 @@ with the test's shell composing the window and with the core composing it
   texture the right way up (its top left quarter red, the rest green), and
   still so, scaled, when the `TextureView` is wider later.
 - A fixed size of half the view's (`setFixedSize`): `surfaceChanged` gets the
-  same window, whose size is now that; the renderer's surface is that size from
+  same window, whose size is now that; the renderer's surface asked from the
+  main thread in `surfaceChanged` already says that size, it is that size from
   its next swap (`eglQuerySurface`), and the picture the same, scaled.
 - The view taken out of its layout while the renderer swaps: `surfaceDestroyed`
   lets go of the window without waiting; the window is no longer valid; the
@@ -3537,7 +3538,12 @@ changed makes a new pbuffer of it, makes it current in the old one's place
 and destroys the old. `eglMakeCurrent`, `eglQuerySurface`,
 `eglSurfaceAttrib`, `eglSwapBuffers` and `eglDestroySurface` are given the
 pbuffer for the app's surface, and `eglGetCurrentSurface` gives the app's
-back. A swap of a surface that is not current on the calling thread is
+back -- but `eglQuerySurface`'s `EGL_WIDTH` and `EGL_HEIGHT` are the window's
+size as it is now (the size the next pbuffer will have), as Android's EGL asks
+the window at each query (Mesa's `droid_query_surface`): an app that sizes
+its viewport by it as `surfaceChanged` tells of a new size gets the new one,
+where the pbuffer's old size kept DevilutionX's picture at 1600x1200 in the
+corner of a window grown to 2560x1600 (issue #65). A swap of a surface that is not current on the calling thread is
 `EGL_BAD_SURFACE`, as EGL has it. Where EGL shares the pbuffers' textures
 without a keyed mutex (Mesa's), the frames go to the shell from three
 pbuffers in turn (`mg_java_gl.c`, the ring, from the second swap on), and each
@@ -3601,6 +3607,27 @@ turned to it, opaque). The `TextureView` draws the texture's front buffer
 scaled to its size. Read back from the graphics processor at each frame and
 drawn again by the shell, this is the slow way, as it is for Java's EGL on a
 `TextureView`.
+
+**A `SurfaceTexture` consumed with OpenGL ES** (made with a texture's name, or
+`attachToGLContext`: WebRTC's `SurfaceTextureHelper`, Flutter's `Texture`
+widgets, a player's own shader) gets its newest frame on its external texture
+at `updateTexImage`, on the consumer's thread with its context current:
+whatever the producer was -- a canvas through the `Surface`, `MediaCodec`
+(its picture read back into a bitmap: such a texture has no id of the
+shell's), a native producer's buffer, the camera -- the frame is the
+texture's front bitmap, which is turned from B, G, R, A to R, G, B, A
+(premultiplied, as Android's buffers are) and put on a texture of the
+layer's that the app's external texture is an EGL image of
+(`mg_egl_external_upload`, as Unity's films have it: the image made at the
+first frame and when the size changes, the pixels alone after that), then
+flushed for the other contexts of the share group. `getTransformMatrix` is
+Android's for a whole buffer whose rows are top first (t turned upside
+down); `detachFromGLContext` deletes the layer's texture and image with the
+context current. A frame is put there once (`updateTexImage` with no new
+frame keeps the last). `updateTexImage` did nothing before: WebRTC's decoded
+pictures were drawn from an empty texture, opaque black (XStreaming, issue
+#88), and Flutter drew KMPlayer's subtitles' texture -- cleared to nothing by
+the app, over the whole video -- opaque black over its picture (issue #77).
 
 On the phone (package 270) Asphalt 9 had its window and swapped 28 frames a
 second, every one handed to the shell, and showed nothing: ANGLE's pbuffers
@@ -11545,9 +11572,9 @@ in the overlay's list above).
   back from the graphics processor once a picture. Two bitmaps take turns,
   and a `SurfaceView` whose window has not yet drawn the last picture is not
   given another (`meglerFrameDrawn`). Any other surface gets the picture drawn
-  into its `lockCanvas`, scaled. A `SurfaceTexture` drawn by OpenGL ES
-  (`updateTexImage`) gets nothing, as the framework's `SurfaceTexture` has
-  no pixels for OpenGL.
+  into its `lockCanvas`, scaled. A `SurfaceTexture` drawn by OpenGL ES gets
+  the posted picture on its texture at `updateTexImage` (see "A
+  `SurfaceTexture` consumed with OpenGL ES").
 - **Preview frames**, as Android's JNI hands them: with `setPreviewCallback`
   a new array for each picture, but the next is copied only once the message
   with the last one is being handled, as Android re-arms its one-shot mode
@@ -11576,7 +11603,7 @@ in the overlay's list above).
   failed")`, said in the log), zoom, exposure compensation, focus and
   metering areas, face detection (refused as Android refuses it where there
   is none), the `AutoFocusMoveCallback` (never called), RenderScript
-  allocations as preview targets, and a `SurfaceTexture` drawn by OpenGL ES.
+  allocations as preview targets.
 
 The tests:
 - the core's ("the cameras behind a Java app's android.hardware.Camera",

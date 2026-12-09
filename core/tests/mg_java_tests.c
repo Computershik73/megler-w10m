@@ -3730,6 +3730,12 @@ static void natives_windows(const int tap_at[2])
     CHECK(line >= 0 && rect_in(line_at(line), "egl", egl) && rect_in(line_at(line), "lock", lock));
     snprintf(text, sizeof(text), "I/NativesWindow: surface-changed %dx%d window=1 same=1 %dx%d format=2", full[2] / 2, full[3] / 2, full[2] / 2, full[3] / 2);
     CHECK(find_line(text, 0) >= 0);
+    /* The renderer's surface asked its size as surfaceChanged tells of the new one, before the renderer swaps: the new size
+       (Android's EGL asks the window; the surface's own until its next swap kept DevilutionX drawing 1600x1200 of 2560x1600,
+       issue #65). */
+    snprintf(text, sizeof(text), "I/NativesWindow: surface-changed %dx%d window=1 same=1 %dx%d format=2 for %dx%d egl=%dx%d", full[2] / 2, full[3] / 2, full[2] / 2,
+             full[3] / 2, full[2] / 2, full[3] / 2, full[2] / 2, full[3] / 2);
+    CHECK(find_line(text, 0) >= 0);
     snprintf(text, sizeof(text), "I/NativesWindow: render: window 1 surface now %dx%d after ", full[2] / 2, full[3] / 2);
     CHECK(find_line(text, 0) >= 0);
     CHECK(find_line("java: a window surface of native code's is ", 0) >= 0);
@@ -6158,6 +6164,14 @@ static int run_gl(void)
     expect_line("I/GlTest: program linked=1 position=0 color=0 log=stand-in: program", &at, 30);
     /* GLUtils as Android's: an ALPHA_8 bitmap up as GL_ALPHA bytes, the app's unpack alignment of 4 kept. */
     expect_line("I/GlTest: glutils alpha8 format=0x1906 type=0x1401 error=0 align=4", &at, 30);
+    /*
+     * A SurfaceTexture consumed with OpenGL ES: updateTexImage puts the newest frame drawn through its Surface on the external
+     * texture, rows top first, its alpha kept -- a half cleared to nothing is nothing there, not black -- and the next frame
+     * after it; the transform is Android's for such a buffer. updateTexImage did nothing: WebRTC's pictures black (issue #88),
+     * KMPlayer's video under a subtitles' texture of Flutter's that read opaque black (issue #77).
+     */
+    expect_line("I/GlTest: surfacetexture top=0,0,0,0 bottom=0,0,255,255 second=255,0,0,255 matrix=1,-1,1 error=0", &at, 30);
+    CHECK(find_line("java: a SurfaceTexture's frame of 4x4 is on its OpenGL ES texture", 0) >= 0);
     expect_line("I/GlTest: changed ", &at, 30);
     expect_line("I/GlTest: first frame on GLThread", &at, 30);
     CHECK(strstr(line_at(at), "error=0") != NULL);

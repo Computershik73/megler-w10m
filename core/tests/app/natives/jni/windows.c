@@ -39,6 +39,9 @@ static int g_windows;                  /* windows handed over */
 static int g_stop, g_started;
 static volatile int g_phase;
 static pthread_t g_thread;
+/* The renderer's window surface while it has one, for surfaceChanged to ask its size (under g_lock). */
+static EGLDisplay g_egl_display;
+static EGLSurface g_egl_surface = EGL_NO_SURFACE;
 
 /* ------------------------------------------------------------- the renderer */
 
@@ -120,6 +123,12 @@ static void *render_main(void *arg)
         /* A window an EGL surface is on cannot be locked as well. */
         refused = ANativeWindow_lock(win, &buffer, NULL);
         SAY("render: window %d surface %dx%d made=%d current=%d format=%d lock=%d", number, w, h, made, current, format, refused);
+        if (made) {
+            pthread_mutex_lock(&g_lock);
+            g_egl_display = d;
+            g_egl_surface = surf;
+            pthread_mutex_unlock(&g_lock);
+        }
         if (!made) {
             if (surf != EGL_NO_SURFACE) eglDestroySurface(d, surf);
             ANativeWindow_release(win);
@@ -170,6 +179,9 @@ static void *render_main(void *arg)
             pthread_mutex_unlock(&g_lock);
             if (stop) break;
         }
+        pthread_mutex_lock(&g_lock);
+        g_egl_surface = EGL_NO_SURFACE;
+        pthread_mutex_unlock(&g_lock);
         eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroySurface(d, surf);
         ANativeWindow_release(win);
@@ -187,10 +199,19 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_surfaceChanged(JNIEnv
 {
     ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
     int same, number, width = win ? ANativeWindow_getWidth(win) : -1, height = win ? ANativeWindow_getHeight(win) : -1, format = win ? ANativeWindow_getFormat(win) : -1;
-    char text[120];
+    EGLint ew = -1, eh = -1;
+    char text[160];
     (void)cls;
     pthread_mutex_lock(&g_lock);
     same = win && win == g_java_window;
+    /*
+     * The renderer's surface on this window, asked here on the main thread as surfaceChanged tells of a new size: the new size
+     * at once, as Android's EGL asks the window (SDL sizes its viewport by it as it hears of the change).
+     */
+    if (same && g_egl_surface != EGL_NO_SURFACE) {
+        eglQuerySurface(g_egl_display, g_egl_surface, EGL_WIDTH, &ew);
+        eglQuerySurface(g_egl_display, g_egl_surface, EGL_HEIGHT, &eh);
+    }
     if (same) {
         ANativeWindow_release(win);
     } else if (win) {
@@ -209,7 +230,8 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_surfaceChanged(JNIEnv
         pthread_create(&g_thread, NULL, render_main, NULL);
     }
     pthread_mutex_unlock(&g_lock);
-    snprintf(text, sizeof(text), "window=%d same=%d %dx%d format=%d for %dx%d", win ? number : 0, same, width, height, format, w, h);
+    if (ew >= 0) snprintf(text, sizeof(text), "window=%d same=%d %dx%d format=%d for %dx%d egl=%dx%d", win ? number : 0, same, width, height, format, w, h, ew, eh);
+    else snprintf(text, sizeof(text), "window=%d same=%d %dx%d format=%d for %dx%d egl=none", win ? number : 0, same, width, height, format, w, h);
     return (*env)->NewStringUTF(env, text);
 }
 

@@ -53,6 +53,12 @@ u32 mg_voice_played(mg_voice *v);
 /* Frames of the voice's own format played since it was created. */
 u64 mg_voice_position(mg_voice *v);
 
+/*
+ * The tests' ear: `fn` hears each chunk the mixer mixes, MG_AUDIO_CHUNK frames of stereo floats, before the output's
+ * limiter, on the mixer's thread. NULL: none. A chunk being heard as it is taken away may still reach the one before.
+ */
+void mg_audio_tap(void (*fn)(void *user, const float *mix, int frames), void *user);
+
 /* A film's sound has begun: with the flag "record-film", the half minute the mixer records starts here. */
 void mg_audio_film_begins(void);
 /*
