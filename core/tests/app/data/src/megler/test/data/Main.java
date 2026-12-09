@@ -1532,6 +1532,11 @@ public class Main extends Activity {
         // (Android 11; Amazon Shopping's start ended on a NoSuchMethodError of requireNonNullElse) and Java 9 to 11's
         // Optional.isEmpty, ifPresentOrElse, or, stream and orElseThrow() (Android 13), the libcore overlay's; by reflection.
         step("objects-java9", () -> (detail = CollectionFactories.objects()).isEmpty());
+        // MotionEvent, KeyEvent, KeyCharacterMap and InputDevice as an app makes and reads them by itself (InputEvents.java): every
+        // obtain (Play Store's sixteen arguments answered null, issue #94), a key's meta state and characters, the devices listed.
+        step("motion-event-obtain", () -> (detail = InputEvents.motion()).isEmpty());
+        step("key-event-api", () -> (detail = InputEvents.keys()).isEmpty());
+        step("input-devices", () -> (detail = InputEvents.devices()).isEmpty());
         // The frame stacks of threads Java starts: two thousand calls deep on a thread of the default size, twenty thousand
         // on one that asked for 16 MB, and a recursion without end the StackOverflowError it is on Android, caught there.
         step("thread-stack", () -> {

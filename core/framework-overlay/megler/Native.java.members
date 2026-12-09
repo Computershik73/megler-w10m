@@ -254,3 +254,6 @@
     /** Whether a window of the app's keeps the screen on itself, apart from Sleep's timeout and Stay awake (megler.h,
      *  megler_display_host.window_awake: the shell's screen saver does not come over it; megler.PhoneSettings.awakeNow). */
     public static native void windowKeepsScreenOn(boolean on);
+    /** The shell's input devices (megler_input_device), a line each: id, kind (1 keyboard, 2 mouse, 3 game controller), vendor,
+     *  product and name, tab-separated (android.view.InputDevice). */
+    public static native String inputDevices();
