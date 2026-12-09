@@ -6152,6 +6152,16 @@ int mg_sock_ready(mg_sock *k)
             InterlockedExchange(&k->connecting, 0);
         }
     }
+    /*
+     * The end of a stream that select calls readable before the pool's wait has taken its FD_CLOSE (sock_event): readable,
+     * nothing to read, and a peek reads 0 -- the peer's FIN is in. Linux says POLLIN and POLLRDHUP together then; this said
+     * POLLIN alone until the wait ran (tools/build-desktop.sh x64 tests, test_shutdown, now and then). (WSAEventSelect made
+     * the socket non-blocking: the peek never waits. A listening socket's peek fails, and says nothing.)
+     */
+    if ((out & MG_SOCK_IN) && k->type == MG_SOCK_STREAM && !k->peer_closed) {
+        char c;
+        if (recv(k->s, &c, 1, MSG_PEEK) == 0) InterlockedExchange(&k->peer_closed, 1);
+    }
     /* As Linux has a socket whose attempt failed: closed both ways, the error there until asked for. */
     if (k->failed) out |= MG_SOCK_IN | MG_SOCK_OUT | MG_SOCK_HUP | (k->error_pending ? MG_SOCK_ERR : 0);
     if (k->peer_closed) out |= MG_SOCK_IN | MG_SOCK_RDHUP;
