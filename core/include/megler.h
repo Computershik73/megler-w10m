@@ -2496,15 +2496,51 @@ MEGLER_API void megler_key(int android_keycode, bool down);
 /* The same, from a keyboard, with Android's meta state of the moment (KeyEvent.META_*: Shift 0x41, Alt 0x12, Ctrl 0x3000...). */
 MEGLER_API void megler_key_meta(int android_keycode, bool down, int meta_state);
 /*
- * A mouse over a Java app, in surface pixels with y down: what of it is not a press (a press and a drag are megler_touch's).
- *   MEGLER_MOUSE_HOVER   it moved with no button down: ACTION_HOVER_MOVE of SOURCE_MOUSE, ACTION_HOVER_ENTER before the first;
- *   MEGLER_MOUSE_LEAVE   it left the app, or a button went down: ACTION_HOVER_EXIT;
+ * A mouse over a Java app, in surface pixels with y down, as Android has a mouse (SOURCE_MOUSE, TOOL_TYPE_MOUSE):
+ *   MEGLER_MOUSE_HOVER   it moved with no button down: ACTION_HOVER_MOVE, ACTION_HOVER_ENTER before the first;
+ *   MEGLER_MOUSE_LEAVE   it left the app: ACTION_HOVER_EXIT;
  *   MEGLER_MOUSE_WHEEL   its wheel turned `amount` notches at x, y, positive away from the user: ACTION_SCROLL, AXIS_VSCROLL;
- *   MEGLER_MOUSE_HWHEEL  turned sideways, positive to the right: AXIS_HSCROLL.
+ *   MEGLER_MOUSE_HWHEEL  turned sideways, positive to the right: AXIS_HSCROLL;
+ *   MEGLER_MOUSE_BUTTONS the buttons held now are `amount` (MEGLER_BUTTON_*, Android's MotionEvent.BUTTON_* bits), at x, y:
+ *                        the first pressed is ACTION_HOVER_EXIT, ACTION_DOWN and ACTION_BUTTON_PRESS, the same buttons again
+ *                        a drag (ACTION_MOVE), another pressed or released ACTION_BUTTON_PRESS or _RELEASE, the last released
+ *                        ACTION_BUTTON_RELEASE and ACTION_UP; the right button opens a view's context menu or context click,
+ *                        and Back and Forward are also KEYCODE_BACK (the app's Back, as megler_key's) and KEYCODE_FORWARD.
+ * The shell sends a mouse's presses here rather than through megler_touch: with megler_touch they are a finger's.
  * Any thread; returns at once. Nothing for an app that is not Java.
  */
-enum { MEGLER_MOUSE_HOVER = 0, MEGLER_MOUSE_LEAVE = 1, MEGLER_MOUSE_WHEEL = 2, MEGLER_MOUSE_HWHEEL = 3 };
+enum { MEGLER_MOUSE_HOVER = 0, MEGLER_MOUSE_LEAVE = 1, MEGLER_MOUSE_WHEEL = 2, MEGLER_MOUSE_HWHEEL = 3, MEGLER_MOUSE_BUTTONS = 4 };
+enum { MEGLER_BUTTON_PRIMARY = 1, MEGLER_BUTTON_SECONDARY = 2, MEGLER_BUTTON_TERTIARY = 4, MEGLER_BUTTON_BACK = 8, MEGLER_BUTTON_FORWARD = 16 };
 MEGLER_API void megler_mouse(int what, float x, float y, float amount);
+/*
+ * The input devices the shell has, for Android's InputDevice list (InputDevice.getDeviceIds, InputManager's listeners): a
+ * hardware keyboard, a mouse, a game controller. `id` is the device's Android id, 2 or more, kept while it is there --
+ * MEGLER_DEVICE_ID_KEYBOARD and _MOUSE for the PC's (or a phone's Bluetooth) keyboard and mouse, a game controller's from
+ * MEGLER_DEVICE_ID_GAMEPADS on; `present` false takes it away. `name` (UTF-8, the system's name for it), `vendor` and
+ * `product` (USB or Bluetooth ids, 0 unknown) are what the app reads. A device said again with other values is changed.
+ * Kept by the core across runs: an app that starts later finds those said before. Any thread; returns at once.
+ */
+enum { MEGLER_DEVICE_KEYBOARD = 1, MEGLER_DEVICE_MOUSE = 2, MEGLER_DEVICE_GAMEPAD = 3 };
+enum { MEGLER_DEVICE_ID_KEYBOARD = 2, MEGLER_DEVICE_ID_MOUSE = 3, MEGLER_DEVICE_ID_GAMEPADS = 16 };
+MEGLER_API void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product);
+/*
+ * A key of a device said with megler_input_device, down or up, with Android's meta state: a game controller's buttons
+ * (KEYCODE_BUTTON_A 96 and the rest, KEYCODE_DPAD_* for a pad of buttons), a keyboard's keys (megler_key_meta is this with
+ * MEGLER_DEVICE_ID_KEYBOARD). A down while the key is down is its repeat (getRepeatCount, FLAG_LONG_PRESS at the first). A
+ * game controller's button the app leaves unhandled falls back as Android's Generic.kcm has it (B and Y Back, A, X and Start
+ * the D-pad's centre, Select and Mode Menu). Any thread; returns at once.
+ */
+MEGLER_API void megler_device_key(int device_id, int android_keycode, bool down, int meta_state);
+/*
+ * A game controller's sticks, triggers and hat as they are now, when one of them changed: MEGLER_GAMEPAD_AXES values in the
+ * order of MEGLER_AXIS_*, the sticks and the hat -1 to 1 (right and down positive), the triggers 0 to 1. The app has
+ * ACTION_MOVE of SOURCE_JOYSTICK with AXIS_X, _Y (left stick), _Z, _RZ (right stick), _LTRIGGER and _BRAKE, _RTRIGGER and
+ * _GAS, _HAT_X and _HAT_Y; one it leaves unhandled moves the focus as the D-pad's keys, as Android's ViewRootImpl does.
+ * Changes faster than the app takes them are merged into the last. Any thread; returns at once.
+ */
+enum { MEGLER_AXIS_X = 0, MEGLER_AXIS_Y, MEGLER_AXIS_Z, MEGLER_AXIS_RZ, MEGLER_AXIS_LTRIGGER, MEGLER_AXIS_RTRIGGER, MEGLER_AXIS_HAT_X,
+       MEGLER_AXIS_HAT_Y, MEGLER_GAMEPAD_AXES };
+MEGLER_API void megler_gamepad_axes(int device_id, const float *axes);
 /*
  * The phone's Back key for a Java app, pressed and released, and what the app did with it, waited for at most max_ms:
  *   MEGLER_BACK_TAKEN  the app took it: a page or a dialog went, it changed what it shows, or it showed nothing new within

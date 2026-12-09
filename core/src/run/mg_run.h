@@ -24,6 +24,14 @@ void mg_run_touch(int phase, int pointer_id, float x, float y);
 void mg_run_key(int android_keycode, bool down);
 void mg_run_key_meta(int android_keycode, bool down, int meta_state);
 void mg_run_mouse(int what, float x, float y, float amount);
+/* megler_input_device, megler_device_key, megler_gamepad_axes: the shell's keyboards, mice and game controllers (megler.h). */
+void mg_run_input_device(int id, int kind, bool present, const char *name, int vendor, int product);
+void mg_run_device_key(int device_id, int android_keycode, bool down, int meta_state);
+void mg_run_gamepad_axes(int device_id, const float *axes);
+/* The devices said, a line each -- "id<TAB>kind<TAB>vendor<TAB>product<TAB>name" -- as a new string (free it). */
+char *mg_run_input_devices(void);
+/* A game controller's axes as last said (MEGLER_GAMEPAD_AXES of them): false where no game controller has that id. */
+bool mg_run_gamepad_axes_now(int device_id, float *axes);
 int mg_run_back(unsigned quiet_ms, unsigned max_ms);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);

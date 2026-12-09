@@ -1024,6 +1024,125 @@ void mg_run_mouse(int what, float x, float y, float amount)
     if (g_active && g_driver && g_driver->mouse) g_driver->mouse(what, x, y, amount);
 }
 
+/*
+ * The shell's input devices (megler_input_device): kept here, across runs, so that an app that starts later finds those said
+ * before it; a change is the driver's news (devices_changed), which the Java driver passes to InputDevice's list. A game
+ * controller's axes as last said are kept with it.
+ */
+#define MAX_DEVICES 16
+typedef struct run_device {
+    int id, kind, vendor, product;
+    char name[128];
+    float axes[MEGLER_GAMEPAD_AXES];
+} run_device;
+static mg_lock g_device_lock = MG_LOCK_NAMED("the input devices' lock");
+static run_device g_devices[MAX_DEVICES];
+static int g_ndevices;
+
+static const char *device_kind(int kind)
+{
+    return kind == MEGLER_DEVICE_KEYBOARD ? "keyboard" : kind == MEGLER_DEVICE_MOUSE ? "mouse" : kind == MEGLER_DEVICE_GAMEPAD ? "game controller" : "device";
+}
+
+void mg_run_input_device(int id, int kind, bool present, const char *name, int vendor, int product)
+{
+    int i, at = -1;
+    bool changed = false;
+    char clean[128];
+    if (id < 2 || kind < MEGLER_DEVICE_KEYBOARD || kind > MEGLER_DEVICE_GAMEPAD) return;
+    /* (A name is one field of a line: no tabs or line ends in it.) */
+    mg_strlcpy(clean, name && name[0] ? name : device_kind(kind), sizeof(clean));
+    for (i = 0; clean[i]; i++)
+        if (clean[i] == '\t' || clean[i] == '\n' || clean[i] == '\r') clean[i] = ' ';
+    mg_lock_acquire(&g_device_lock);
+    for (i = 0; i < g_ndevices; i++)
+        if (g_devices[i].id == id) at = i;
+    if (!present) {
+        if (at >= 0) {
+            memmove(g_devices + at, g_devices + at + 1, sizeof(g_devices[0]) * (size_t)(g_ndevices - at - 1));
+            g_ndevices--;
+            changed = true;
+        }
+    } else if (at < 0) {
+        if (g_ndevices < MAX_DEVICES) {
+            run_device *d = &g_devices[g_ndevices++];
+            memset(d, 0, sizeof(*d));
+            d->id = id;
+            d->kind = kind;
+            d->vendor = vendor;
+            d->product = product;
+            mg_strlcpy(d->name, clean, sizeof(d->name));
+            changed = true;
+        }
+    } else {
+        run_device *d = &g_devices[at];
+        if (d->kind != kind || d->vendor != vendor || d->product != product || strcmp(d->name, clean)) {
+            d->kind = kind;
+            d->vendor = vendor;
+            d->product = product;
+            mg_strlcpy(d->name, clean, sizeof(d->name));
+            changed = true;
+        }
+    }
+    mg_lock_release(&g_device_lock);
+    if (!changed) return;
+    mg_info("input: %s %d (%s, %04x:%04x) %s", device_kind(kind), id, clean, (unsigned)vendor & 0xffff, (unsigned)product & 0xffff,
+            present ? "is there" : "went");
+    if (g_active && g_driver && g_driver->devices_changed) g_driver->devices_changed();
+}
+
+char *mg_run_input_devices(void)
+{
+    char *out, *p;
+    int i;
+    size_t size = 1;
+    mg_lock_acquire(&g_device_lock);
+    for (i = 0; i < g_ndevices; i++) size += 64 + strlen(g_devices[i].name);
+    out = p = (char *)mg_alloc(size);
+    *p = 0;
+    for (i = 0; i < g_ndevices; i++)
+        p += snprintf(p, size - (size_t)(p - out), "%d\t%d\t%d\t%d\t%s\n", g_devices[i].id, g_devices[i].kind, g_devices[i].vendor, g_devices[i].product,
+                      g_devices[i].name);
+    mg_lock_release(&g_device_lock);
+    return out;
+}
+
+void mg_run_device_key(int device_id, int android_keycode, bool down, int meta_state)
+{
+    if (!g_active || !g_driver) return;
+    if (g_driver->device_key) g_driver->device_key(device_id, android_keycode, down, meta_state);
+    else mg_run_key_meta(android_keycode, down, meta_state);
+}
+
+void mg_run_gamepad_axes(int device_id, const float *axes)
+{
+    int i;
+    bool known = false;
+    if (!axes) return;
+    mg_lock_acquire(&g_device_lock);
+    for (i = 0; i < g_ndevices; i++)
+        if (g_devices[i].id == device_id && g_devices[i].kind == MEGLER_DEVICE_GAMEPAD) {
+            memcpy(g_devices[i].axes, axes, sizeof(g_devices[i].axes));
+            known = true;
+        }
+    mg_lock_release(&g_device_lock);
+    if (known && g_active && g_driver && g_driver->gamepad_axes) g_driver->gamepad_axes(device_id);
+}
+
+bool mg_run_gamepad_axes_now(int device_id, float *axes)
+{
+    int i;
+    bool known = false;
+    mg_lock_acquire(&g_device_lock);
+    for (i = 0; i < g_ndevices; i++)
+        if (g_devices[i].id == device_id && g_devices[i].kind == MEGLER_DEVICE_GAMEPAD) {
+            memcpy(axes, g_devices[i].axes, sizeof(g_devices[i].axes));
+            known = true;
+        }
+    mg_lock_release(&g_device_lock);
+    return known;
+}
+
 int mg_run_back(unsigned quiet_ms, unsigned max_ms)
 {
     if (g_active && g_driver && g_driver->back) return g_driver->back(quiet_ms, max_ms);

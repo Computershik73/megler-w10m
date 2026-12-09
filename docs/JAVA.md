@@ -3064,23 +3064,72 @@ no native code or has it for 32-bit ARM.
   was busy. Spotify on a Lumia 650 took 50 to 200 ms a move in its scroll
   listeners and worked through hundreds of them, one stretch of 25.6 s
   without a frame, and its list answered a finger seconds late.
-- **A mouse and a keyboard, as Android has them** (issue #84). A press and a
-  drag are a finger's (`megler_touch`). What else a mouse does comes through
-  `megler_mouse`: moving with no button down (`MEGLER_MOUSE_HOVER`), leaving
-  the app or pressing a button (`_LEAVE`), its wheel (`_WHEEL`, `_HWHEEL`, in
-  notches). `AppRunner.mouse` makes `ACTION_HOVER_ENTER`, `_MOVE` and `_EXIT`
-  and `ACTION_SCROLL` (`AXIS_VSCROLL`, `AXIS_HSCROLL`) of `SOURCE_MOUSE` and
-  `TOOL_TYPE_MOUSE` of them, sent to the window's `dispatchGenericMotionEvent`.
-  Hovering goes to `dispatchHoverEvent`, a group's to the children under the
-  pointer, the top one first, each entered and left; a view that can be
-  clicked is hovered (`state_hovered`). `ScrollView`, `HorizontalScrollView`
-  and `AbsListView` scroll a notch by their scroll factor (64 dp); RecyclerView,
-  Compose and Chromium have their own. A keyboard's keys come through
-  `megler_key_meta`, with Android's meta state (Shift, Ctrl, Alt, the locks).
-  The PC's player sends every key down and up, but while a text field has the
-  text service, whose text the typing keys are, only the others (arrows,
-  Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any key with
-  Ctrl); Escape stays its menu. Pointer capture is not there.
+- **A mouse and a keyboard, as Android has them** (issues #84, #94). Everything
+  a mouse does comes through `megler_mouse`: moving with no button down
+  (`MEGLER_MOUSE_HOVER`), leaving the app (`_LEAVE`), its wheel (`_WHEEL`,
+  `_HWHEEL`, in notches), and its buttons as they are now (`_BUTTONS`, the
+  `MEGLER_BUTTON_*` bits, Android's `MotionEvent.BUTTON_*`). `AppRunner.mouse`
+  makes Android's events of them, as its CursorInputMapper and InputDispatcher
+  do, all of `SOURCE_MOUSE` and `TOOL_TYPE_MOUSE` with the buttons held and the
+  keyboard's meta state: `ACTION_HOVER_ENTER`, `_MOVE` and `_EXIT`;
+  `ACTION_SCROLL` (`AXIS_VSCROLL`, `AXIS_HSCROLL`); for a press `ACTION_DOWN`
+  then `ACTION_BUTTON_PRESS`, a drag `ACTION_MOVE` (batched as a finger's), each
+  button released `ACTION_BUTTON_RELEASE`, the last `ACTION_UP` and hovering
+  again. The right button opens a view's context menu and is no click
+  (`performButtonActionOnTouchDown`), and a context-clickable view has its
+  context click at `ACTION_BUTTON_PRESS`. The Back and Forward buttons are also
+  the app's Back and `KEYCODE_FORWARD`. So a drag in a Compose list or a page is
+  what Android makes of a mouse there (Compose scrolls by the wheel, Chromium
+  selects text); the flag `mouse-as-touch` makes the primary button a finger
+  again, as it was until 0.1.0.884. Hovering and the wheel go to the window under the
+  pointer that takes touches (a toast's does not), then to `dispatchHoverEvent`,
+  a group's to the children under the pointer, the top one first; a view that
+  can be clicked is hovered (`state_hovered`). `ScrollView`,
+  `HorizontalScrollView` and `AbsListView` scroll a notch by their scroll factor
+  (64 dp); RecyclerView, Compose and Chromium have their own. A keyboard's keys
+  come through `megler_key_meta` (the keyboard's device, 2) or
+  `megler_device_key`, with Android's meta state, each side's modifier its own
+  (`META_SHIFT_RIGHT_ON`...). `AppRunner.key` counts the keys held: a down while
+  the key is down is its repeat (`getRepeatCount`, `FLAG_LONG_PRESS` at the
+  first, the first down's time its down time), and every key has
+  `FLAG_FROM_SYSTEM`. The PC's player sends every key down and up, but while a
+  text field has the text service, whose text the typing keys are, only the
+  others (arrows, Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any
+  key with Ctrl); Escape stays its menu. Pointer capture is not there.
+- **Input devices** (issues #84, #91). The shell says the devices it has with
+  `megler_input_device` -- the keyboard (id 2) and the mouse (3) while Windows
+  says they are there or as soon as one is used, game controllers from id 16
+  (`player/InputDevices.cpp`: Windows.Gaming.Input's Gamepad, and
+  RawGameController for the rest) -- and the core keeps the list across runs
+  (`mg_run_input_devices`). `InputDevice.getDeviceIds` lists the virtual keyboard
+  (-1) and the touch screen (1) always, and those; a change is the event
+  `EV_DEVICES`, and `InputManager`'s listeners hear what was added, removed or
+  changed. A controller is `SOURCE_KEYBOARD | SOURCE_GAMEPAD | SOURCE_JOYSTICK`,
+  numbered (`getControllerNumber`), with its axes' ranges and its buttons
+  (`hasKeys`). Its buttons come through `megler_device_key` as keys of its
+  device and of `SOURCE_GAMEPAD | SOURCE_KEYBOARD`; one the app leaves unhandled
+  falls back as Android's Generic.kcm has it (A, C, X, Z and Start the D-pad's
+  centre, B and Y the app's Back, Select and Mode Menu) with `FLAG_FALLBACK`.
+  Its sticks, triggers and hat come through `megler_gamepad_axes` (the core keeps
+  the last, and one `EV_JOY` a device waits at most): `ACTION_MOVE` of
+  `SOURCE_JOYSTICK` to the focused window and view, `AXIS_X`/`_Y` and
+  `AXIS_Z`/`_RZ` the sticks, each trigger as `AXIS_LTRIGGER` and `_BRAKE`,
+  `_RTRIGGER` and `_GAS`, the D-pad as `AXIS_HAT_X`/`_Y`; one left unhandled moves
+  as the D-pad's keys (the hat first, then the left stick past half way), as
+  ViewRootImpl's SyntheticJoystickHandler does. A raw controller's buttons are
+  read as Linux's HID driver numbers a gamepad's (A, B, C, X, Y, Z, L1, R1, L2,
+  R2, Select, Start, Mode, the sticks' presses), which Android's layout for the
+  MOGA Pro 2 in HID mode also says; Sony's (054c) as Android's DualShock 4
+  layout; the first hat switch is the hat; the first few button changes of each
+  raw controller are said in the shell's log (`input: game controller 16:
+  button 3 down`), for a layout of no one's knowing.
+- **A NativeActivity's input queue has every event whole** (`InputQueue.meglerSend`,
+  `mg_input_queue_event`): a key's device, source, meta state, repeat count and
+  flags, a pointer event's source, device, buttons and each pointer's tool and
+  first 32 axes, which `AInputEvent_getSource`, `AMotionEvent_getAxisValue`,
+  `AMotionEvent_getButtonState`, `AMotionEvent_getToolType` and the rest answer.
+  The native-activity driver takes `megler_device_key` and `megler_gamepad_axes`
+  the same way.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the

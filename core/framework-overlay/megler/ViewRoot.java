@@ -1511,10 +1511,23 @@ public final class ViewRoot implements ViewParent {
         }
         return false;
     }
+    /*
+     * An event that is not a touch: a pointer's (a mouse hovering, its wheel, its buttons) to the window under it that takes
+     * touches -- a toast's does not, and one on top took the mouse's every event before -- as Android's InputDispatcher finds
+     * a touched window; any other (a joystick's, a game controller's sticks) to the window keys go to, its focused view's.
+     */
     public static boolean dispatchGeneric(MotionEvent e) {
+        boolean pointer = e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER);
+        float x = e.getRawX(), y = e.getRawY();
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
             if (r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
+            if (pointer) {
+                if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
+                boolean inside = x >= r.mX && y >= r.mY && x < r.mX + r.mW && y < r.mY + r.mH;
+                boolean modal = (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
+                if (!inside && !modal) continue;
+            } else if (!r.focusable()) continue;
             MotionEvent l = MotionEvent.obtain(e);
             l.offsetLocation(-r.mX, -r.mY);
             return r.mView.dispatchGenericMotionEvent(l);
