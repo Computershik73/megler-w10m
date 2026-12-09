@@ -2076,6 +2076,9 @@ static int option_of(int option, int *level)
     case MG_SO_SNDBUF: return SO_SNDBUF;
     case MG_SO_DONTROUTE: return SO_DONTROUTE;
     case MG_SO_LINGER: return SO_LINGER;
+#ifdef SO_REUSEPORT
+    case MG_SO_REUSEPORT: return SO_REUSEPORT;
+#endif
     }
     *level = IPPROTO_TCP;
     switch (option) {

@@ -63,7 +63,7 @@ static void say(const char *fmt, ...)
 enum {
     AF_UNIX_ = 1, AF_INET_ = 2, AF_INET6_ = 10, SOCK_STREAM_ = 1, SOCK_DGRAM_ = 2, SOCK_SEQPACKET_ = 5, SOCK_NONBLOCK_ = 04000, SOCK_CLOEXEC_ = 02000000,
     AF_NETLINK_ = 16, SOCK_RAW_ = 3, RTM_GETLINK_ = 18, RTM_GETADDR_ = 22,
-    SOL_SOCKET_ = 1, SO_REUSEADDR_ = 2, SO_TYPE_ = 3, SO_ERROR_ = 4, SO_SNDBUF_ = 7, SO_RCVBUF_ = 8, SO_KEEPALIVE_ = 9, SO_PRIORITY_ = 12, SO_LINGER_ = 13,
+    SOL_SOCKET_ = 1, SO_REUSEADDR_ = 2, SO_TYPE_ = 3, SO_ERROR_ = 4, SO_SNDBUF_ = 7, SO_RCVBUF_ = 8, SO_KEEPALIVE_ = 9, SO_PRIORITY_ = 12, SO_LINGER_ = 13, SO_REUSEPORT_ = 15,
     SO_RCVTIMEO_ = 20, SO_SNDTIMEO_ = 21, SO_ACCEPTCONN_ = 30, SO_DOMAIN_ = 39, IPPROTO_TCP_ = 6, IPPROTO_UDP_ = 17, IPPROTO_IPV6_ = 41,
     TCP_NODELAY_ = 1, TCP_KEEPIDLE_ = 4,
     IPV6_V6ONLY_ = 26, MSG_PEEK_ = 2, MSG_TRUNC_ = 0x20, MSG_DONTWAIT_ = 0x40, MSG_WAITALL_ = 0x100, SHUT_RD_ = 0, SHUT_WR_ = 1, SHUT_RDWR_ = 2,
@@ -637,6 +637,46 @@ static void test_udp(void)
         N.close(r1);
         N.close(r2);
         N.close(r3);
+    }
+    /*
+     * SO_REUSEPORT alone shares a datagram port too, and reads back as set (.NET asks for it with every SO_REUSEADDR, Dart
+     * for reusePort: issue #90). And a socket that asked for no sharing holds its port alone, as on Linux: a later one that
+     * asks for SO_REUSEADDR or SO_REUSEPORT finds the port taken -- EADDRINUSE, never EACCES ("Permission denied", which is
+     * what Windows' WSAEACCES of a port held for itself became).
+     */
+    {
+        u8 sa_r[16], sa_s[16];
+        int r1 = N.socket(AF_INET_, SOCK_DGRAM_, 0), r2 = N.socket(AF_INET_, SOCK_DGRAM_, 0), one = 1, v = 0, a1, a2, a3, e;
+        u16 port;
+        CHECK(r1 >= 0 && r2 >= 0);
+        CHECK(N.setsockopt(r1, SOL_SOCKET_, SO_REUSEPORT_, &one, 4) == 0 && N.setsockopt(r2, SOL_SOCKET_, SO_REUSEPORT_, &one, 4) == 0);
+        CHECK(N.bind(r1, sa_r, sa4(sa_r, k_lo4, 0)) == 0);
+        len = sizeof(sa_r);
+        CHECK(N.getsockname(r1, sa_r, &len) == 0 && port_of(sa_r) > 0);
+        port = port_of(sa_r);
+        e = N.bind(r2, sa_r, 16);
+        say("  two datagram sockets with SO_REUSEPORT on one port: the second's bind %d (errno %d)", e, e ? err() : 0);
+        CHECK(e == 0);
+        len = sizeof(sa_s);
+        CHECK(N.getsockname(r2, sa_s, &len) == 0 && port_of(sa_s) == port);
+        len = 4;
+        CHECK(N.getsockopt(r2, SOL_SOCKET_, SO_REUSEPORT_, &v, &len) == 0 && v == 1);
+        N.close(r1);
+        N.close(r2);
+        a1 = N.socket(AF_INET_, SOCK_DGRAM_, 0);
+        a2 = N.socket(AF_INET_, SOCK_DGRAM_, 0);
+        a3 = N.socket(AF_INET_, SOCK_DGRAM_, 0);
+        CHECK(a1 >= 0 && a2 >= 0 && a3 >= 0);
+        CHECK(N.setsockopt(a2, SOL_SOCKET_, SO_REUSEADDR_, &one, 4) == 0 && N.setsockopt(a3, SOL_SOCKET_, SO_REUSEPORT_, &one, 4) == 0);
+        /* (the port the two above had, free again: a port asked for by number, as a server's is) */
+        CHECK(N.bind(a1, sa_r, sa4(sa_r, k_lo4, port)) == 0);
+        e = N.bind(a2, sa_r, 16) == -1 ? err() : 0;
+        say("  a datagram port held alone, bound again with SO_REUSEADDR: errno %d", e);
+        CHECK_INT(e, GE_ADDRINUSE);
+        CHECK(N.bind(a3, sa_r, 16) == -1 && err() == GE_ADDRINUSE);
+        N.close(a1);
+        N.close(a2);
+        N.close(a3);
     }
     /*
      * A socket with a peer of its own whose port nobody listens on hears of the refusal: its next receive fails with

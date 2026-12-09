@@ -171,6 +171,10 @@ public class PackageManager {
             // Another app the phone has (megler.PhoneApps), or none.
             megler.PhoneApps.App other = megler.PhoneApps.find(pkg);
             if (other != null) return megler.PhoneApps.packageInfo(other, flags);
+            // Windows' browser, the package the resolver names it by (megler.Resolver.WINDOWS_PACKAGE): a system app's, as AOSP's
+            // browser is one, signed with the platform's certificate. AppAuth's browser choice asks every browser that
+            // queryIntentActivities listed for its package and its signatures and passed over one it had no package of.
+            if (megler.Resolver.WINDOWS_PACKAGE.equals(pkg)) return windowsBrowserPackage(flags);
             throw new NameNotFoundException(pkg);
         }
         megler.Manifest.read();
@@ -207,15 +211,27 @@ public class PackageManager {
         if (!mine(pkg)) {
             megler.PhoneApps.App other = megler.PhoneApps.find(pkg);
             if (other != null) return megler.PhoneApps.applicationInfo(other);
-            if (megler.Native.platformApp() && megler.Resolver.WINDOWS_PACKAGE.equals(pkg)) return windowsBrowser();
+            if (megler.Resolver.WINDOWS_PACKAGE.equals(pkg)) return windowsBrowser();
             throw new NameNotFoundException(pkg);
         }
         return ApplicationInfo.self();
     }
     /** Windows' browser as an app (megler.Resolver.WINDOWS_PACKAGE): Android's own Settings lists the browsers to choose the
-     *  default from by their ApplicationInfo. */
+     *  default from by their ApplicationInfo, and every app that queryIntentActivities answered with it may ask for it. */
     /** The same for megler.CustomTabs, whose Custom Tabs connection of Windows' browser is a service of that package. */
     public static ApplicationInfo meglerWindowsBrowser() { return windowsBrowser(); }
+    private static PackageInfo windowsBrowserPackage(int flags) {
+        PackageInfo p = new PackageInfo();
+        p.packageName = megler.Resolver.WINDOWS_PACKAGE;
+        p.versionCode = android.os.Build.VERSION.SDK_INT;
+        p.versionName = android.os.Build.VERSION.RELEASE;
+        p.applicationInfo = windowsBrowser();
+        p.signatures = (flags & GET_SIGNATURES) != 0 ? megler.PlatformSigner.signatures() : null;
+        p.signingInfo = (flags & GET_SIGNING_CERTIFICATES) != 0 ? new SigningInfo(megler.PlatformSigner.signatures()) : null;
+        return p;
+    }
+    /** A filter of the manifest as Android's IntentFilter (megler.Resolver's answers with GET_RESOLVED_FILTER). */
+    public static android.content.IntentFilter meglerIntentFilter(megler.Manifest.Filter f) { return intentFilter(f); }
     private static ApplicationInfo windowsBrowser() {
         ApplicationInfo a = new ApplicationInfo();
         a.packageName = a.processName = megler.Resolver.WINDOWS_PACKAGE;

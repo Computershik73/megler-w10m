@@ -362,6 +362,7 @@ public final class Wifi {
         case WifiNative.PHY_HT: return ScanResult.WIFI_STANDARD_11N;
         case WifiNative.PHY_VHT: return ScanResult.WIFI_STANDARD_11AC;
         case WifiNative.PHY_HE: return ScanResult.WIFI_STANDARD_11AX;
+        case WifiNative.PHY_EHT: return ScanResult.WIFI_STANDARD_11BE;
         case WifiNative.PHY_DMG: return ScanResult.WIFI_STANDARD_11AD;
         case WifiNative.PHY_UNKNOWN: return 0;
         default: return ScanResult.WIFI_STANDARD_LEGACY;
@@ -393,7 +394,7 @@ public final class Wifi {
             byte[] octets = java.util.Arrays.copyOfRange((byte[]) c[1], 0, Math.max(0, Math.min(32, v[WifiNative.I_SSID_SIZE])));
             long bssid = ((long[]) c[0])[0];
             w = WifiInfo.meglerConnected(ip, WifiSsid.fromBytes(octets), bssid != 0 ? mac(bssid) : "02:00:00:00:00:00", v[WifiNative.I_RSSI],
-                                         v[WifiNative.I_FREQUENCY], standard(v[WifiNative.I_PHY]));
+                                         v[WifiNative.I_FREQUENCY], standard(v[WifiNative.I_PHY]), v[WifiNative.I_RX_MBPS], v[WifiNative.I_TX_MBPS]);
         }
         synchronized (LOCK) {
             sConnection = w;

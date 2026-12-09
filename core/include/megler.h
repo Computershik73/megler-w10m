@@ -2156,9 +2156,12 @@ MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
  *                be made (the state is not ON, or Windows' scan failed). *time_ns: when Windows' report was made,
  *                nanoseconds since 1970 (UTC). It waits for Windows' scan, a few seconds at most; the core asks no more often
  *                than every ten seconds.
- *   connection(out)  the network the phone is connected to by Wi-Fi: true, with as much of it as Windows says (its SSID; its
- *                BSSID, signal, channel and security where the last scan heard an access point of that SSID, the strongest
- *                such); false when the phone is not on Wi-Fi. May be NULL.
+ *   connection(out)  the network the phone is connected to by Wi-Fi: true, with as much of it as Windows says -- its SSID; the
+ *                access point it is associated with, its BSSID, physical layer, signal and the link's rates (rx_mbps, tx_mbps)
+ *                as Windows' WLAN service has the connection, and its channel and security as the last scan heard that BSSID
+ *                (where Windows does not say the association: the access point of that SSID the scan heard with the
+ *                connection's signal bars, the strongest such, and the adapter's speeds); false when the phone is not on
+ *                Wi-Fi. May be NULL.
  *   join(ssid, ssid_size, password)  the phone joined to that network, as Android's WifiManager.connect asks it (Android's
  *                Settings' Wi-Fi: a network tapped, its password given): Windows' WiFiAdapter.ConnectAsync with the network of
  *                that SSID the last scan heard (the strongest), the password where one is given (NULL for none: an open
@@ -2193,7 +2196,7 @@ enum {
 enum {
     MEGLER_WIFI_PHY_UNKNOWN = 0, MEGLER_WIFI_PHY_FHSS = 1, MEGLER_WIFI_PHY_DSSS = 2, MEGLER_WIFI_PHY_IR = 3, MEGLER_WIFI_PHY_OFDM = 4,
     MEGLER_WIFI_PHY_HRDSSS = 5, MEGLER_WIFI_PHY_ERP = 6, MEGLER_WIFI_PHY_HT = 7, MEGLER_WIFI_PHY_VHT = 8, MEGLER_WIFI_PHY_DMG = 9,
-    MEGLER_WIFI_PHY_HE = 10
+    MEGLER_WIFI_PHY_HE = 10, MEGLER_WIFI_PHY_EHT = 11
 };
 
 typedef struct megler_wifi_network {
@@ -2205,6 +2208,7 @@ typedef struct megler_wifi_network {
     int security;           /* MEGLER_WIFI_SECURITY(auth, cipher) */
     int phy;                /* MEGLER_WIFI_PHY_* */
     int adhoc;              /* 1 for an ad hoc network (IBSS), 0 for an access point's */
+    int rx_mbps, tx_mbps;   /* the connection's link rates (connection() only); 0 where not known */
 } megler_wifi_network;
 
 typedef struct megler_wifi_host {
