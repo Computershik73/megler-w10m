@@ -6999,6 +6999,11 @@ static int run_procs(void)
     CHECK(wait_line(line, 0, 60) >= 0);
     snprintf(line, sizeof(line), "I/ProcsTest: junit in %s: yes", other);
     CHECK(wait_line(line, 0, 60) >= 0);
+    /* Each process's Application is created with its own loader the thread's context class loader (ServiceLoader's). */
+    snprintf(line, sizeof(line), "I/ProcsTest: context loader in %s: own", own);
+    CHECK(wait_line(line, 0, 60) >= 0);
+    snprintf(line, sizeof(line), "I/ProcsTest: context loader in %s: own", other);
+    CHECK(wait_line(line, 0, 60) >= 0);
     providers_line(line, sizeof(line), far ? "far" : "main", "providers", own);
     CHECK(wait_line(line, 0, 60) >= 0);
     providers_line(line, sizeof(line), far ? "main" : "far", "providers", other);
