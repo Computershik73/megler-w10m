@@ -12100,6 +12100,28 @@ static void test_guest(const char *libdir, const char *scratch)
                             ((u8 *)b)[trap - 1] = was;
                             mg_mem_protect(page, 2 * MG_PAGE, MG_PROT_RX);
                         }
+                        /*
+                         * And a copy made where no recorded trap's surroundings are alike any more (Siralim Ultimate's
+                         * cacheflush, run after its stub had mapped over the library, report #163): t_svc_getpid copied
+                         * alone, the original's byte before its trap changed, is answered by the number set before it.
+                         */
+                        {
+                            const u8 *apage = (const u8 *)MG_ALIGN_DOWN((mg_addr)(a - 32), (mg_addr)MG_PAGE);
+                            u8 *alone = mem + 0x8000;
+                            int at = -1;
+                            for (k = 0; k < 16 && at < 0; k += 2)
+                                if (j == 0 ? mg_rd16(a + k) == 0xDEA6 : mg_rd32(a + k) == 0xE7F00AF6u) at = k;
+                            CHECK(at > 0);
+                            memcpy(alone, a - 32, 64);
+                            mg_icache_flush(alone, 64);
+                            if (at > 0 && mg_mem_protect((void *)apage, 2 * MG_PAGE, MG_PROT_RWX)) {
+                                was = a[at - 1];
+                                ((u8 *)a)[at - 1] ^= 0x10;
+                                CHECK_INT(MG_GFN(int (*)(void), (mg_addr)(alone + 32) | thumb)(), 4242);
+                                ((u8 *)a)[at - 1] = was;
+                                mg_mem_protect((void *)apage, 2 * MG_PAGE, MG_PROT_RX);
+                            }
+                        }
                         munmap_(mem, 0x10000);
                     }
                 }
