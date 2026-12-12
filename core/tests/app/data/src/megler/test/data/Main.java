@@ -16396,6 +16396,16 @@ public class Main extends Activity {
             return agent != null && agent.startsWith("Dalvik/") && agent.contains("(Linux; U; Android " + android.os.Build.VERSION.RELEASE)
                     && agent.endsWith(" Build/" + android.os.Build.ID + ")");
         });
+        /*
+         * The manifest's android:installLocation (internalOnly here) in the app's PackageInfo, as Android's package parser records it:
+         * Yandex's Passport refused to start with 0 there ("'android:installLocation' must be set to 'internalOnly'"). The line
+         * "install-location".
+         */
+        step("install-location", () -> {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            detail = "installLocation " + info.installLocation;
+            return info.installLocation == android.content.pm.PackageInfo.INSTALL_LOCATION_INTERNAL_ONLY;
+        });
     }
 
     /*

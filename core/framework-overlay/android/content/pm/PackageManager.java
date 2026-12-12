@@ -182,6 +182,8 @@ public class PackageManager {
         p.packageName = pkg; p.versionCode = megler.GooglePackages.ownVersionCode(pkg, megler.Manifest.versionCode);
         p.versionName = megler.GooglePackages.ownVersionName(pkg, megler.Manifest.versionName != null ? megler.Manifest.versionName : "1.0");
         p.applicationInfo = ApplicationInfo.self();
+        // (the manifest's android:installLocation, as Android's package parser records it: Yandex's Passport checks it is internalOnly)
+        p.installLocation = megler.Manifest.installLocation;
         if (megler.GooglePackages.VENDING.equals(pkg) || megler.GooglePackages.GMS.equals(pkg)) {
             p.signatures = new Signature[] { megler.GooglePackages.signature() };
             p.signingInfo = new SigningInfo(p.signatures);
