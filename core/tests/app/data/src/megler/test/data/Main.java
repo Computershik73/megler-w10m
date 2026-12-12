@@ -16406,6 +16406,43 @@ public class Main extends Activity {
             detail = "installLocation " + info.installLocation;
             return info.installLocation == android.content.pm.PackageInfo.INSTALL_LOCATION_INTERNAL_ONLY;
         });
+        /*
+         * A theme copied (setTo) on one thread while another applies its styles again (rebase): each copy whole, and no
+         * ConcurrentModificationException -- Instagram's main thread ended on one, a theme of another thread's copied. The line
+         * "theme-copy-race".
+         */
+        step("theme-copy-race", () -> {
+            final android.content.res.Resources.Theme shared = getResources().newTheme();
+            shared.applyStyle(android.R.style.Theme_Material_Light, true);
+            shared.applyStyle(android.R.style.Theme_Material_Light_Dialog, true);
+            final Throwable[] thrown = new Throwable[1];
+            final boolean[] stop = new boolean[1];
+            Thread changer = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 400 && !stop[0]; i++) shared.rebase();
+                } catch (Throwable t) {
+                    thrown[0] = t;
+                }
+            }, "theme-changer");
+            changer.start();
+            int copies = 0, whole = 0;
+            String failed = null;
+            try {
+                for (; copies < 400 && changer.isAlive(); copies++) {
+                    android.content.res.Resources.Theme copy = getResources().newTheme();
+                    copy.setTo(shared);
+                    android.util.TypedValue v = new android.util.TypedValue();
+                    if (copy.resolveAttribute(android.R.attr.colorBackground, v, true)) whole++;
+                }
+            } catch (Throwable t) {
+                failed = t.toString();
+            } finally {
+                stop[0] = true;
+            }
+            changer.join(30000);
+            detail = "copies " + copies + " with colorBackground " + whole + " thrown " + (failed != null ? failed : thrown[0]);
+            return failed == null && thrown[0] == null && !changer.isAlive() && copies > 0 && whole == copies;
+        });
     }
 
     /*
