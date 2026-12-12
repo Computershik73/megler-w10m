@@ -15309,8 +15309,23 @@ public class Main extends Activity {
             int read = android.provider.Settings.System.getInt(getContentResolver(), "volume_alarm", -1);
             am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, max, 0);
             Object after = get.invoke(null, "volume_alarm");
-            detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed();
-            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed();
+            // Muted and unmuted, its volume kept under the mute, as Android's audio service has it: ADJUST_MUTE set every app's
+            // volume to 0, and ADJUST_UNMUTE gave nothing back.
+            int music = android.media.AudioManager.STREAM_MUSIC;
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_MUTE, 0);
+            boolean muted = am.isStreamMute(music);
+            int under = am.getStreamVolume(music);
+            Object keptUnder = get.invoke(null, "volume_music");
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_UNMUTE, 0);
+            boolean unmuted = !am.isStreamMute(music);
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
+            boolean toggled = am.isStreamMute(music);
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
+            toggled &= !am.isStreamMute(music);
+            detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed()
+                    + ", muted " + muted + " volume " + under + " kept " + keptUnder + " unmuted " + unmuted + " toggled " + toggled;
+            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed()
+                    && muted && under == 15 && keptUnder == null && unmuted && toggled;
         });
     }
 

@@ -44,9 +44,23 @@ public class AudioManager {
     private static float gain(int step) {
         return step <= 0 ? 0f : (float) Math.pow(10, -48 * (1 - step / (double) MAX_VOLUME) / 20);
     }
+    /*
+     * Streams muted by this process (adjustStreamVolume's ADJUST_MUTE, ADJUST_TOGGLE_MUTE): silent, their volumes kept, as
+     * Android's audio service keeps a stream's index under its mute. ADJUST_MUTE set the volume to 0 for every app and for
+     * good, and ADJUST_UNMUTE, a +0, gave nothing back: an app that muted its video and unmuted it left every app's music
+     * silent. (This process's own, not the phone's: Android's volume keys, which unmute there, are Windows' here.)
+     */
+    private static final boolean[] sMuted = new boolean[VOLUME_KEYS.length];
+    private static float streamGain(int s) { return sMuted[s] ? 0f : gain(volume(s)); }
     /** Every stream's volume given to this process's mixer again (megler.PhoneSettings: another app changed one). */
     public static void meglerApplyVolumes() {
-        for (int s = 0; s < VOLUME_KEYS.length; s++) megler.Audio.streamGain(s, gain(volume(s)));
+        for (int s = 0; s < VOLUME_KEYS.length; s++) megler.Audio.streamGain(s, streamGain(s));
+    }
+    private static void mute(int s, boolean on) {
+        if (s < 0 || s >= VOLUME_KEYS.length || sMuted[s] == on) return;
+        sMuted[s] = on;
+        megler.Audio.streamGain(s, streamGain(s));
+        android.util.Log.i("Megler", "stream " + s + " (" + VOLUME_KEYS[s] + ") " + (on ? "muted" : "unmuted") + " by this app, its volume " + volume(s) + " of " + MAX_VOLUME);
     }
     private static boolean sSounding;
     /** The app makes a sound (an AudioTrack, a MediaPlayer, a SoundPool): its mixer takes the volumes, and the store is watched. */
@@ -56,6 +70,14 @@ public class AudioManager {
             sSounding = true;
         }
         meglerApplyVolumes();
+        // (Said when one is below its highest: a stream another app or Android's Settings left low is every app's, and the
+        // phone's volume keys, which are Windows', do not raise it.)
+        StringBuilder low = new StringBuilder();
+        for (int s = 0; s < VOLUME_KEYS.length; s++) {
+            int v = volume(s);
+            if (v < MAX_VOLUME) low.append(low.length() > 0 ? ", " : "").append(VOLUME_KEYS[s]).append(' ').append(v).append(" of ").append(MAX_VOLUME);
+        }
+        if (low.length() > 0) android.util.Log.i("Megler", "streams' volumes below their highest, for every app: " + low);
         android.provider.Settings.meglerWatch();
     }
     /** Android's stream of what plays with these attributes (AudioAttributes' usage), as Android maps it. */
@@ -95,9 +117,10 @@ public class AudioManager {
     public void setStreamVolume(int s, int v, int f) {
         if (s < 0 || s >= VOLUME_KEYS.length) return;
         int was = volume(s), now = Math.max(0, Math.min(MAX_VOLUME, v));
+        if (now > 0) mute(s, false);           /* (a volume set above silence unmutes, as on Android) */
         if (now == was) return;
         megler.Defaults.set(VOLUME_KEYS[s], now == MAX_VOLUME ? null : Integer.toString(now));
-        megler.Audio.streamGain(s, gain(now));
+        megler.Audio.streamGain(s, streamGain(s));
         android.util.Log.i("Megler", "the volume of stream " + s + " (" + VOLUME_KEYS[s] + ") for every app: " + now + " of " + MAX_VOLUME);
         android.content.Context c = megler.ContextImpl.app();
         try {
@@ -111,12 +134,13 @@ public class AudioManager {
     }
     public void adjustStreamVolume(int s, int d, int f) {
         if (s < 0 || s >= VOLUME_KEYS.length) return;
-        if (d == ADJUST_MUTE) { setStreamVolume(s, 0, f); return; }
+        if (d == ADJUST_MUTE || d == ADJUST_UNMUTE || d == ADJUST_TOGGLE_MUTE) { mute(s, d == ADJUST_MUTE || (d == ADJUST_TOGGLE_MUTE && !sMuted[s])); return; }
+        if (d == ADJUST_RAISE) mute(s, false);
         setStreamVolume(s, volume(s) + (d == ADJUST_RAISE ? 1 : d == ADJUST_LOWER ? -1 : 0), f);
     }
     public void adjustVolume(int d, int f) { adjustStreamVolume(STREAM_MUSIC, d, f); }
     public void adjustSuggestedStreamVolume(int d, int s, int f) { adjustStreamVolume(s, d, f); }
-    public boolean isStreamMute(int s) { return false; }
+    public boolean isStreamMute(int s) { return s >= 0 && s < VOLUME_KEYS.length && sMuted[s]; }
     @Deprecated public void setStreamMute(int s, boolean m) {}
     @Deprecated public void setStreamSolo(int s, boolean m) {}
     public boolean isVolumeFixed() { return false; }
