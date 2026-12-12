@@ -2307,6 +2307,20 @@ public class Main extends Activity {
             });
             return true;
         });
+        // A window added through an activity's window manager with no token gets the activity's, as WindowManagerGlobal.addView
+        // has the activity's window put it there: a dialog's, and the activity's own window (seen in onAttachedToWindow, where
+        // androidx.window's ExtensionWindowBackend reads it and threw "Activity does not have a window attached." when it was
+        // null -- Samsung Internet, report #141). Both are the activity's token (Activity.getActivityToken, hidden: by reflection).
+        step("window-token", () -> {
+            android.app.Dialog d = new android.app.Dialog(this);
+            d.setContentView(new android.view.View(this));
+            d.show();
+            android.os.IBinder token = d.getWindow().getAttributes().token;
+            d.dismiss();
+            Object own = Activity.class.getMethod("getActivityToken").invoke(this);
+            detail = "dialog's " + token + ", the activity's " + own;
+            return token != null && token == own;
+        });
         // The standard accessibility actions are Android's: each constant is there with its id (a bit action's flag, or
         // android.R.id's), as Discord Phoenix's table of them reads at its start, and a node keeps those it is given.
         // Android 14's Canvas.drawMesh is there (issue #63: Cobo ended on a NoSuchMethodError): by reflection, past the SDK this
@@ -7768,6 +7782,16 @@ public class Main extends Activity {
         }
     }
     private static boolean sAnswered;
+
+    /* The step window-token's other half: the activity's own window has its token as its views are attached (androidx.window). */
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        android.os.IBinder token = getWindow().getAttributes().token;
+        Object own = null;
+        try { own = Activity.class.getMethod("getActivityToken").invoke(this); } catch (Exception e) { }
+        Log.i("DataTest", "window-attached token=" + (token != null) + " activity's=" + (token != null && token == own));
+    }
 
     @Override
     protected void onResume() {
