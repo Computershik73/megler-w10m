@@ -5477,3 +5477,20 @@ int t_dirfd(const char *dir)
     unlink(path);
     return r;
 }
+
+/* /proc as a folder, listed: the process's own by getpid's number, and self. 1 when both are there. */
+int t_proc_dir(void)
+{
+    char own[16];
+    void *d = opendir("/proc");
+    t_dirent *e;
+    int pid = 0, self = 0;
+    if (!d) return -1;
+    snprintf(own, sizeof(own), "%d", getpid());
+    while ((e = readdir(d)) != 0) {
+        if (!strcmp(e->name, own)) pid = 1;
+        if (!strcmp(e->name, "self")) self = 1;
+    }
+    closedir(d);
+    return pid && self;
+}

@@ -4747,6 +4747,30 @@ static g_dir *g_opendir_listed(const char *path)
         if (!d) mg_set_errno(GE_NOENT);
         return d;
     }
+    /*
+     * /proc itself: the process's own folder by its pid (getpid's, the app's other process's where its code asks), self and
+     * thread-self, and the files made up for it. It was no folder at all: GTA Vice City's code said "can't open /proc"
+     * (compatibility report #164). Other processes' folders are not there, as an app on Android 7 and later sees none.
+     */
+    if (!strcmp(g, "/proc")) {
+        static const char *const files[] = { "cpuinfo", "meminfo", "stat", "version" };
+        char name[16];
+        int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
+        d = (g_dir *)mg_alloc(sizeof(*d));
+        d->fd = -1;
+        dir_add(".", true, d);
+        dir_add("..", true, d);
+        snprintf(name, sizeof(name), "%d", pid ? pid : 4242);
+        dir_add(name, true, d);
+        dir_add("self", false, d);
+        d->types[d->count - 1] = 10;            /* DT_LNK, as Linux lists its links */
+        dir_add("thread-self", false, d);
+        d->types[d->count - 1] = 10;
+        dir_add("sys", true, d);
+        for (k = 0; k < (int)MG_COUNT(files); k++) dir_add(files[k], false, d);
+        free(g);
+        return d;
+    }
     h = host_of_normal(g);
     has_host = h != NULL;
     d = (g_dir *)mg_alloc(sizeof(*d));
