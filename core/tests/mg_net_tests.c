@@ -62,7 +62,7 @@ static void say(const char *fmt, ...)
 /* Linux's numbers, as an app has them. */
 enum {
     AF_UNIX_ = 1, AF_INET_ = 2, AF_INET6_ = 10, SOCK_STREAM_ = 1, SOCK_DGRAM_ = 2, SOCK_SEQPACKET_ = 5, SOCK_NONBLOCK_ = 04000, SOCK_CLOEXEC_ = 02000000,
-    AF_NETLINK_ = 16, SOCK_RAW_ = 3, RTM_GETLINK_ = 18, RTM_GETADDR_ = 22,
+    AF_NETLINK_ = 16, SOCK_RAW_ = 3, RTM_GETLINK_ = 18, RTM_GETADDR_ = 22, RTM_GETROUTE_ = 26,
     SOL_SOCKET_ = 1, SO_REUSEADDR_ = 2, SO_TYPE_ = 3, SO_ERROR_ = 4, SO_SNDBUF_ = 7, SO_RCVBUF_ = 8, SO_KEEPALIVE_ = 9, SO_PRIORITY_ = 12, SO_LINGER_ = 13, SO_REUSEPORT_ = 15,
     SO_RCVTIMEO_ = 20, SO_SNDTIMEO_ = 21, SO_ACCEPTCONN_ = 30, SO_DOMAIN_ = 39, IPPROTO_TCP_ = 6, IPPROTO_UDP_ = 17, IPPROTO_IPV6_ = 41,
     TCP_NODELAY_ = 1, TCP_KEEPIDLE_ = 4,
@@ -1639,6 +1639,11 @@ static nl_list netlink_list(int s, u16 type, u8 family, u32 seq, u32 pid, u32 lo
                 done = true;
             } else if (t != type - 2) {              /* RTM_NEWLINK, RTM_NEWADDR */
                 r.whole = false;
+            } else if (type == RTM_GETROUTE_) {
+                /* A struct rtmsg: the family, the destination's prefix length...; RTA_OIF, attribute 4, the interface it goes by. */
+                r.count++;
+                v = nl_attr_of(h, 28, 4, &vlen);
+                if (!v || vlen != 4 || (h[16] != AF_INET_ && h[16] != AF_INET6_) || (family && h[16] != family)) r.whole = false;
             } else if (type == RTM_GETLINK_) {
                 /* A struct ifinfomsg: the hardware's type at 2, the index at 4, the flags at 8; IFLA_IFNAME is attribute 3. */
                 r.count++;
@@ -1660,19 +1665,74 @@ static nl_list netlink_list(int s, u16 type, u8 family, u32 seq, u32 pid, u32 lo
 }
 
 /*
+ * The route to one IPv4 address (RTM_GETROUTE without NLM_F_DUMP: a struct rtmsg and RTA_DST, as Gecko's NetlinkService
+ * asks for 8.8.8.8 to know whether the link is up), with NLM_F_ACK or not: the RTM_NEWROUTE, its type and RTA_OIF and
+ * RTA_PREFSRC (its interface's index and source address: *oif, *src), then the acknowledgement asked for. Or the
+ * NLMSG_ERROR: its errno, negative, in *error. Whether the answer was whole.
+ */
+static bool netlink_route(int s, const u8 *dst, bool ack, u32 seq, u32 pid, int *error, u8 *type, u32 *oif, u8 *src)
+{
+    u8 rq[36], buf[256];
+    const u8 *v;
+    u32 vlen = 0;
+    i32 n;
+    *error = 0;
+    *type = 0;
+    *oif = 0;
+    memset(src, 0, 4);
+    memset(rq, 0, sizeof(rq));
+    mg_wr32(rq, 36);
+    mg_wr16(rq + 4, RTM_GETROUTE_);
+    mg_wr16(rq + 6, ack ? 5 : 1);
+    mg_wr32(rq + 8, seq);
+    rq[16] = AF_INET_;
+    rq[17] = 32;
+    mg_wr16(rq + 28, 8);
+    mg_wr16(rq + 30, 1);                                     /* RTA_DST */
+    memcpy(rq + 32, dst, 4);
+    if (N.send(s, rq, sizeof(rq), 0) != (i32)sizeof(rq)) return false;
+    n = N.recv(s, buf, sizeof(buf), MSG_DONTWAIT_);
+    if (n < 20 || mg_rd32(buf) != (u32)n || mg_rd32(buf + 8) != seq || mg_rd32(buf + 12) != pid) return false;
+    if (mg_rd16(buf + 4) == 2) {                             /* NLMSG_ERROR */
+        *error = (i32)mg_rd32(buf + 16);
+        return n == 56 && !memcmp(buf + 20, rq, sizeof(rq)) && N.recv(s, buf, sizeof(buf), MSG_DONTWAIT_) == -1 && err() == GE_AGAIN;
+    }
+    if (mg_rd16(buf + 4) != 24 || n < 28 || buf[16] != AF_INET_ || buf[17] != 32 || (mg_rd16(buf + 6) & 2)) return false;   /* RTM_NEWROUTE, alone */
+    *type = buf[23];
+    v = nl_attr_of(buf, 28, 1, &vlen);                       /* RTA_DST: the address asked for */
+    if (!v || vlen != 4 || memcmp(v, dst, 4)) return false;
+    v = nl_attr_of(buf, 28, 4, &vlen);                       /* RTA_OIF */
+    if (!v || vlen != 4) return false;
+    *oif = mg_rd32(v);
+    v = nl_attr_of(buf, 28, 7, &vlen);                       /* RTA_PREFSRC */
+    if (!v || vlen != 4) return false;
+    memcpy(src, v, 4);
+    if (ack) {
+        n = N.recv(s, buf, sizeof(buf), MSG_DONTWAIT_);
+        if (n != 36 || mg_rd16(buf + 4) != 2 || mg_rd32(buf + 16) != 0 || mg_rd32(buf + 8) != seq) return false;
+    }
+    return N.recv(s, buf, sizeof(buf), MSG_DONTWAIT_) == -1 && err() == GE_AGAIN;
+}
+
+/*
  * A socket of AF_NETLINK, NETLINK_ROUTE: the lists of links and of addresses that a program asks Linux's kernel for
  * itself where it has no getifaddrs -- Dart's dart:io (NetworkInterface.list of a Flutter app: LocalSend failed "listing
- * interfaces" and never learnt its address), Go's net.Interfaces. They are getifaddrs' lists.
+ * interfaces" and never learnt its address), Go's net.Interfaces. They are getifaddrs' lists. And the routes, as far as
+ * the interfaces tell them: Firefox's Gecko takes the link to be down unless the route to 8.8.8.8 (or Google's IPv6 name
+ * server) is answered, and opened no site (report #155).
  */
 static void test_netlink(void)
 {
     int (*getpid_)(void) = (int (*)(void))mg_bionic_find("getpid");
+    static const u8 k_google4[4] = { 8, 8, 8, 8 };
     t_ifaddrs *list = NULL, *f;
-    u8 sa[16], rq[32], buf[256];
+    u8 sa[16], rq[32], buf[256], src[4], rtype;
     mg_pollfd p;
-    nl_list links, addrs, v4;
-    int s, s2, n_links = 0, n_addrs = 0, n_v4 = 0, v = 0;
-    u32 len, pid, pid2, lo = N.if_nametoindex("lo");
+    nl_list links, addrs, v4, routes;
+    int s, s2, n_links = 0, n_addrs = 0, n_v4 = 0, n_v4_nets = 0, v = 0, error;
+    u32 len, pid, pid2, lo = N.if_nametoindex("lo"), oif, out_if[16];
+    int n_out = 0, i;
+    bool out_src = false;
     i32 n;
     say("network: a socket of AF_NETLINK, NETLINK_ROUTE: the kernel's lists of links and of addresses, which Dart and Go ask for themselves");
     CHECK(N.getifaddrs(&list) == 0);
@@ -1681,6 +1741,13 @@ static void test_netlink(void)
         if (family == 17) n_links++;
         if (family == AF_INET_ || family == AF_INET6_) n_addrs++;
         if (family == AF_INET_) n_v4++;
+        /* An IPv4 address of an interface that is up and running, not the loopback's: its network has a route, and one that reaches beyond its link (not
+           127/8, not 169.254/16) makes its interface one that a route to anywhere may go by. */
+        if (family == AF_INET_ && (f->ifa_flags & (IFF_UP_ | 0x40 /* IFF_RUNNING */)) == (IFF_UP_ | 0x40) && !(f->ifa_flags & IFF_LOOPBACK_)) {
+            const u8 *a = f->ifa_addr + 4;
+            n_v4_nets++;
+            if (a[0] != 127 && a[0] != 0 && !(a[0] == 169 && a[1] == 254) && n_out < 16) out_if[n_out++] = N.if_nametoindex(f->ifa_name);
+        }
     }
     N.freeifaddrs(list);
     /* NETLINK_ROUTE alone is an app's (Android's policy refuses it the others), and a netlink socket is never a stream. */
@@ -1730,12 +1797,40 @@ static void test_netlink(void)
     CHECK_INT(v4.count, n_v4);
     CHECK(N.recv(s, buf, sizeof(buf), MSG_DONTWAIT_) == -1 && err() == GE_AGAIN);
     /*
+     * The routes. One to the machine's own address goes by the loopback (RTN_LOCAL), from that address; one to 8.8.8.8 by an
+     * interface whose address reaches beyond its link, from its address there -- else, with no such interface, ENETUNREACH,
+     * as Linux answers with no default route. Asked with NLM_F_ACK, the route then the acknowledgement. The list of IPv4's
+     * routes: a route for each interface's network, and the default one where there is a default interface.
+     */
+    CHECK(netlink_route(s, k_lo4, false, 20, pid, &error, &rtype, &oif, src));
+    CHECK(error == 0 && rtype == 2 && oif == lo && !memcmp(src, k_lo4, 4));
+    CHECK(netlink_route(s, k_google4, true, 21, pid, &error, &rtype, &oif, src));
+    if (n_out) {
+        CHECK(error == 0 && rtype == 1);
+        for (i = 0; i < n_out; i++)
+            if (out_if[i] == oif) out_src = true;
+        CHECK(out_src);
+        /* The source is an address of that interface. */
+        out_src = false;
+        CHECK(N.getifaddrs(&list) == 0);
+        for (f = list; f; f = f->ifa_next)
+            if (f->ifa_addr && mg_rd16(f->ifa_addr) == AF_INET_ && N.if_nametoindex(f->ifa_name) == oif && !memcmp(f->ifa_addr + 4, src, 4)) out_src = true;
+        N.freeifaddrs(list);
+        CHECK(out_src);
+    } else {
+        CHECK_INT(error, -GE_NETUNREACH);
+    }
+    routes = netlink_list(s, RTM_GETROUTE_, AF_INET_, 22, pid, lo);
+    CHECK(routes.whole);
+    CHECK(routes.count >= (n_v4_nets ? 1 : 0) + (n_out ? 1 : 0));
+    CHECK(N.recv(s, buf, sizeof(buf), MSG_DONTWAIT_) == -1 && err() == GE_AGAIN);
+    /*
      * What is not answered is refused as the kernel refuses, with NLMSG_ERROR: the errno, negative, and the request. The
-     * list of routes (RTM_GETROUTE, a struct rtmsg of 12 bytes) is EOPNOTSUPP here; making a link (RTM_NEWLINK) is EPERM.
+     * list of neighbours (RTM_GETNEIGH, a struct ndmsg of 12 bytes) is EOPNOTSUPP here; making a link (RTM_NEWLINK) is EPERM.
      */
     memset(rq, 0, sizeof(rq));
     mg_wr32(rq, 28);
-    mg_wr16(rq + 4, 26);
+    mg_wr16(rq + 4, 30);
     mg_wr16(rq + 6, 0x301);
     mg_wr32(rq + 8, 10);
     CHECK_INT(N.send(s, rq, 28, 0), 28);
@@ -1771,8 +1866,9 @@ static void test_netlink(void)
     CHECK(s >= 0 && N.getsockname(s, sa, &len) == 0 && mg_rd32(sa + 4) == pid);
     N.close(s);
     N.close(s2);
-    say("  %d links in %d datagrams, %d addresses in %d, %d of them IPv4's in %d; the first socket's port is the process's id, %u", links.count, links.datagrams,
-        addrs.count, addrs.datagrams, v4.count, v4.datagrams, (unsigned)pid);
+    say("  %d links in %d datagrams, %d addresses in %d, %d of them IPv4's in %d, %d IPv4 routes; the route to 8.8.8.8 %s; the first socket's port is the process's id, %u",
+        links.count, links.datagrams, addrs.count, addrs.datagrams, v4.count, v4.datagrams, routes.count, n_out ? "by an interface" : "none (no interface reaches beyond its link)",
+        (unsigned)pid);
 }
 
 /* ------------------------------------------------- EINTR, and closing under a wait */

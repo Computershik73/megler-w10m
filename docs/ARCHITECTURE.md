@@ -2655,7 +2655,16 @@ app's own (below) and what is sent on it is answered at once
 (`mg_net_rtnetlink` in `mg_netdb.c`): the dumps of `RTM_GETLINK` and
 `RTM_GETADDR` as `RTM_NEWLINK` and `RTM_NEWADDR` messages made of that same
 list, in datagrams of 2048 bytes at the most (Dart's buffer), ended by
-`NLMSG_DONE`. Routes, neighbours and one link asked for by its index are not
+`NLMSG_DONE`. `RTM_GETROUTE` is answered as far as those interfaces tell:
+the route to one address (`ip route get`) -- the machine's own by the
+loopback, one on an interface's network by that interface, any other by the
+default interface (Ethernet, Wi-Fi, the cellular network, then any other, of
+those with an address of the family that reaches beyond its link), else
+`ENETUNREACH` -- and the dump, each interface's networks and a default route;
+no gateway is said, the host's routing table not being read. Firefox's Gecko
+(`NetlinkService`) takes the link to be up only when the route to 8.8.8.8 or
+2001:4860:4860::8888 is answered, and with `EOPNOTSUPP` it was offline: no site
+opened (report #155). Neighbours and one link asked for by its index are not
 answered (`EOPNOTSUPP`, noted in the log once), a request that would change
 anything is `EPERM`, nothing is announced to the groups a socket binds (an
 app waiting there for a change of address hears none), and a netlink
