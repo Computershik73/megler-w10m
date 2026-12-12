@@ -5506,7 +5506,9 @@ static int run_data(void)
                                             registration), value classes' bytes through marshall, every CREATOR there. */
                                          "framework-creators",
                                          /* And AudioEffect's effect types, Android's UUIDs (PCRADIO's start). */
-                                         "audio-effect-types" };
+                                         "audio-effect-types",
+                                         /* And the system property http.agent, RuntimeInit's (TikTok's start). */
+                                         "http-agent" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

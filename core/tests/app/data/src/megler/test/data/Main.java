@@ -16386,6 +16386,16 @@ public class Main extends Activity {
             detail = "equalizer " + android.media.audiofx.AudioEffect.EFFECT_TYPE_EQUALIZER + " effects " + (effects == null ? null : effects.length);
             return eq && all && effects != null;
         });
+        /*
+         * The system property http.agent, as RuntimeInit sets it before an app's code (TikTok's start read it and ended on its null).
+         * The line "http-agent".
+         */
+        step("http-agent", () -> {
+            String agent = System.getProperty("http.agent");
+            detail = "http.agent " + agent;
+            return agent != null && agent.startsWith("Dalvik/") && agent.contains("(Linux; U; Android " + android.os.Build.VERSION.RELEASE)
+                    && agent.endsWith(" Build/" + android.os.Build.ID + ")");
+        });
     }
 
     /*
