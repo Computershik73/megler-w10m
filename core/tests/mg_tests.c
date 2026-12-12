@@ -9318,6 +9318,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK(counter && *counter == 555);
     FN(lib, void (*)(int), "t_tls_set")(100);
     CHECK_INT(FN(lib, int (*)(int, int), "t_threads")(8, 2000), 16000);
+    /* (bionic's keys: the top bit set; 0 or the bare index is no key, refused, and touches no key's value) */
+    CHECK_INT(FN(lib, int (*)(void), "t_key_flag")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_tls_app_slot")(), 0);
     /* A wait is woken by what it waits on: a byte passed back and forth over two pipes, with 32 other threads waiting
        in epoll_wait each on an eventfd of its own (an app's Loopers), and with none. */

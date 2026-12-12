@@ -55,6 +55,7 @@ int pthread_cond_broadcast(pthread_cond_t *);
 int pthread_key_create(pthread_key_t *, void (*)(void *));
 void *pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t, const void *);
+int pthread_key_delete(pthread_key_t);
 int pthread_once(pthread_once_t *, void (*)(void));
 int gettid(void);
 int open(const char *, int, ...);
@@ -276,6 +277,27 @@ int t_threads(int threads, int n)
     }
     if (bad || g_once_runs != 1) return -100 - bad;
     return g_shared;
+}
+
+/*
+ * A key as bionic makes it: its top bit set, and a value without it -- 0, the index alone -- no key, which
+ * pthread_setspecific and pthread_key_delete refuse with EINVAL (22) and pthread_getspecific answers NULL to, the made
+ * key's value untouched. 0 when so; otherwise which step found it otherwise.
+ */
+int t_key_flag(void)
+{
+    pthread_key_t k;
+    int bare, v = 7, w = 9;
+    if (pthread_key_create(&k, 0) != 0) return 1;
+    if (!((unsigned)k & 0x80000000u)) return 2;
+    bare = (int)((unsigned)k & 0x7FFFFFFFu);
+    if (pthread_setspecific(k, &v) != 0) return 3;
+    if (pthread_setspecific(bare, &w) != 22 || pthread_setspecific(0, &w) != 22) return 4;
+    if (pthread_getspecific(bare) != 0 || pthread_getspecific(0) != 0) return 5;
+    if (pthread_getspecific(k) != &v) return 6;
+    if (pthread_key_delete(bare) != 22) return 7;
+    if (pthread_key_delete(k) != 0) return 8;
+    return 0;
 }
 
 /*
