@@ -9595,6 +9595,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
     /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
     CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 31);
+    /* A listing's descriptor (dirfd), as Rust's std stats each entry by it (fstatat). */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_dirfd")(buf), 3);
     /* Realm's reader view: a file mapped shared over a reservation (MAP_FIXED) is kept in step with its commits (bionic/mg_libc_mem.c, fixed_file_join). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_realm_view")(buf), 7);
     /* (No Android root here, so no /system/fonts: an empty iterator, opened and closed; the fonts themselves under the apps' runs.) */

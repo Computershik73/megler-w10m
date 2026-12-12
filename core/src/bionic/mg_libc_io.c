@@ -4592,6 +4592,7 @@ typedef struct g_dir {
     u8 *types;
     u32 count, cap, at;
     int fd;
+    char *path;                     /* the guest's path of it, whole: what dirfd opens (g_dirfd) */
     g_dirent ent;
 } g_dir;
 
@@ -4671,7 +4672,7 @@ static void map_files_dir_add(const char *name, void *user)
     d->types[d->count - 1] = 10;
 }
 
-static g_dir *g_opendir(const char *path)
+static g_dir *g_opendir_listed(const char *path)
 {
     char *g, *h;
     g_dir *d;
@@ -4844,6 +4845,14 @@ static g_dir *g_opendir(const char *path)
     return d;
 }
 
+/* A directory listed, with the whole path it was opened by kept for dirfd (g_dirfd). */
+static g_dir *g_opendir(const char *path)
+{
+    g_dir *d = g_opendir_listed(path);
+    if (d) d->path = normalize(path);
+    return d;
+}
+
 static g_dir *g_fdopendir(int fd)
 {
     gobj *o = fd_get(fd);
@@ -4885,6 +4894,7 @@ static int g_closedir(g_dir *d)
     u32 i;
     if (!d) return -1;
     if (d->fd >= 0) g_close(d->fd);
+    free(d->path);
     for (i = 0; i < d->count; i++) free(d->names[i]);
     free(d->names);
     free(d->types);
@@ -4951,11 +4961,27 @@ static gssize g_getdents64(int fd, void *buf, size_t size)
 static void g_rewinddir(g_dir *d) { if (d) d->at = 0; }
 static long g_telldir(g_dir *d) { return d ? (long)d->at : -1; }
 static void g_seekdir(g_dir *d, long at) { if (d && at >= 0 && (u32)at <= d->count) d->at = (u32)at; }
+/*
+ * dirfd: the directory's descriptor, as bionic's DIR holds one from its opendir -- here opened at the first call (read-only,
+ * O_DIRECTORY, close-on-exec), by the whole path the listing was made from, and closed by closedir; fdopendir's own. Rust's
+ * std reads an entry's metadata by fstatat(dirfd(dir), name) (fs::read_dir's DirEntry::metadata), and this said EOPNOTSUPP:
+ * AnkiDroid's media sync (its Rust backend) failed at once with "Operation not supported on transport endpoint (os error
+ * 95)" (compatibility report #128, 0.1.0.880).
+ */
 static int g_dirfd(g_dir *d)
 {
-    (void)d;
-    mg_set_errno(GE_OPNOTSUPP);
-    return -1;
+    if (!d) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (d->fd < 0) {
+        if (!d->path) {
+            mg_set_errno(GE_NOENT);
+            return -1;
+        }
+        d->fd = g_open(d->path, G_O_DIRECTORY | G_O_CLOEXEC, 0);
+    }
+    return d->fd;
 }
 
 static int g_scandir(const char *path, g_dirent ***out, mg_addr filter, mg_addr compare)
