@@ -1572,8 +1572,15 @@ static void context_refused(EGLContext share, const EGLint *attribs, volatile i3
     int major, minor, has = display_es_version();
     char rest[200];
     i32 n;
-    if (e && e != EGL_SUCCESS) g_error = e;
     context_asked(attribs, &major, &minor, rest, sizeof(rest));
+    /*
+     * A refusal says why on Android, always: Mesa's EGL over WGL refuses a version its driver does not make with no error
+     * set (EGL_SUCCESS, Chrome 158 on an HP Elite x3's Adreno 530 asking for 3.2, report #173), and an app that reads
+     * eglGetError after the null context to choose what to try next was told nothing failed. Above what the display makes
+     * that is EGL_BAD_MATCH, as EGL_KHR_create_context has it; any other such refusal EGL_BAD_ALLOC.
+     */
+    if (!e || e == EGL_SUCCESS) e = major >= 2 && major * 10 + minor > has ? EGL_BAD_MATCH : EGL_BAD_ALLOC;
+    g_error = e;
     if (e == EGL_BAD_MATCH && major >= 2 && major * 10 + minor > has) {
         i32 bit = (i32)1 << ((major & 3) * 4 + (minor & 3)), was = versions_said;
         while (!(was & bit) && mg_atomic_cas(&versions_said, was, was | bit) != was) was = versions_said;
