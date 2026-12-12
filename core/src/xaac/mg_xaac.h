@@ -66,6 +66,9 @@ i32 mg_xaac_channels(const mg_xaac *x);
 void mg_xaac_flush(mg_xaac *x);
 void mg_xaac_close(mg_xaac *x);
 
+/* Tests: the n-th of libxaac's allocations from now (1 the next) fails, as one does when the process is out of addresses. */
+void mg_xaac_test_fail_alloc(int n);
+
 #ifdef __cplusplus
 }
 #endif

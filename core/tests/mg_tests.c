@@ -61,6 +61,7 @@
 #include "../src/apk/mg_arsc.h"
 #include "zlib.h"
 #include "../src/zip/mg_zip.h"
+#include "../src/xaac/mg_xaac.h"
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
@@ -8560,6 +8561,31 @@ static void test_audio_continuity(void)
     test_audio_continuity_case(22050, true);
 }
 
+/*
+ * libxaac's decoder that could not have all its memory (a 32-bit process short of addresses) is let go of without a call
+ * into it: mg_xaac_close told it its input was over, and libxaac wrote through null there (Instagram, 0.1.0.880 and 885).
+ * Each of the decoder's allocations fails once in turn; the open says no, or makes a decoder that decodes.
+ */
+static void test_xaac_short_of_memory(void)
+{
+    static const u8 asc[] = { 0x12, 0x10 }; /* AAC LC, 44100 Hz, two channels */
+    int k, refused = 0, made = 0;
+    say("libxaac's decoder, its memory refused at each of its allocations in turn");
+    for (k = 1; k <= 16; k++) {
+        mg_xaac *x;
+        mg_xaac_test_fail_alloc(k);
+        x = mg_xaac_open(asc, sizeof(asc), NULL);
+        mg_xaac_test_fail_alloc(0);
+        if (x) {
+            made++;
+            mg_xaac_close(x);
+        } else {
+            refused++;
+        }
+    }
+    CHECK(refused >= 3 && made >= 1);
+}
+
 static void test_input(void)
 {
     enum { TAPS = 60000 };
@@ -13757,6 +13783,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     test_audio_queue_max();
     test_audio_heard();
     test_audio_continuity();
+    test_xaac_short_of_memory();
     {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
