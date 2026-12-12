@@ -9352,6 +9352,19 @@ public class Main extends Activity {
                     && DataApplication.packageInfoInAttach == apk
                     && authorities.toString().contains("megler.test.sync ") && authorities.toString().contains("megler.test.data.docs ");
         });
+        // Application's hidden attach(Context), by reflection, as a packer attaches the app's own Application it makes in place
+        // of its own: an Application attached to the app's base context, with the package's LoadedApk in its mLoadedApk.
+        step("application-attach", () -> {
+            java.lang.reflect.Method attach = android.app.Application.class.getDeclaredMethod("attach", android.content.Context.class);
+            attach.setAccessible(true);
+            android.content.Context base = getApplication().getBaseContext();
+            android.app.Application made = new android.app.Application();
+            attach.invoke(made, base);
+            java.lang.reflect.Field loaded = android.app.Application.class.getDeclaredField("mLoadedApk");
+            Object apk = loaded.get(getApplication());
+            detail = "base " + made.getBaseContext() + ", mLoadedApk " + loaded.get(made) + " (the app's " + apk + "), package " + made.getPackageName();
+            return made.getBaseContext() == base && apk != null && loaded.get(made) == apk && getPackageName().equals(made.getPackageName());
+        });
         // ActivityThread's hidden mInstrumentation, which an app puts an Instrumentation of its own in (TikTok Lite's "mini" app):
         // there, of that type, holding the Instrumentation getInstrumentation gives. (That one put there is the one asked from
         // then on: replacedInstrumentation, the harness's F10.)

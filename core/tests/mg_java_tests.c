@@ -5114,6 +5114,9 @@ static int run_data(void)
                                          /* And its hidden mBoundApplication with the package's LoadedApk (class loader, package, directories,
                                             Application), as Mir Pay's protection library reads it through JNI from attachBaseContext. */
                                          "activity-thread-bound-application",
+                                         /* And Application's hidden attach(Context), by reflection, as a packer attaches the Application
+                                            it makes: the base context given, the package's LoadedApk in mLoadedApk. */
+                                         "application-attach",
                                          /* And its Instrumentation in the hidden mInstrumentation, which TikTok Lite's "mini" app replaces. */
                                          "activity-thread-instrumentation",
                                          /* And the app's Context as Google Play's PairIP makes it before the Application exists:
