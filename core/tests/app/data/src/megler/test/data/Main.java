@@ -2336,6 +2336,18 @@ public class Main extends Activity {
                    && "megler.test.STACK".equals(in[1].getAction()) && in[1].getFlags() == 0 && b.editIntentAt(1) == absent && in[1] != absent
                    && b.getPendingIntent(7, android.app.PendingIntent.FLAG_IMMUTABLE) != null;
         });
+        // A selector's DrawableContainerState gives its children in an array of Android's length (10, nulls past them): Snapchat
+        // walks it from 0 to getChildCount() inclusive, and ended at its start on index 3 of an array of 3 (reports #120, #186).
+        step("drawable-container-children", () -> {
+            android.graphics.drawable.StateListDrawable s = new android.graphics.drawable.StateListDrawable();
+            for (int i = 0; i < 3; i++) s.addState(new int[] { android.R.attr.state_pressed - i }, new android.graphics.drawable.GradientDrawable());
+            android.graphics.drawable.DrawableContainer.DrawableContainerState st =
+                (android.graphics.drawable.DrawableContainer.DrawableContainerState) s.getConstantState();
+            android.graphics.drawable.Drawable[] children = st.getChildren();
+            detail = "count " + st.getChildCount() + ", array " + (children == null ? "null" : children.length);
+            return st.getChildCount() == 3 && children != null && children.length == 10 && children[2] instanceof android.graphics.drawable.GradientDrawable
+                   && children[3] == null;
+        });
         // The standard accessibility actions are Android's: each constant is there with its id (a bit action's flag, or
         // android.R.id's), as Discord Phoenix's table of them reads at its start, and a node keeps those it is given.
         // Android 14's Canvas.drawMesh is there (issue #63: Cobo ended on a NoSuchMethodError): by reflection, past the SDK this
