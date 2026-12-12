@@ -1867,6 +1867,8 @@ static void ino_destroy(struct gobj *o);
 
 #define MAX_FDS 1024
 static gobj *g_fds[MAX_FDS];
+/* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
+static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
 static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
@@ -2570,9 +2572,62 @@ static int g_close(int fd)
         mg_set_errno(GE_BADF);
         return -1;
     }
+    g_fd_tags[fd] = 0;
     fd_put(o);
     return 0;
 }
+
+/*
+ * fdsan, bionic's file descriptor sanitizer (Android 10 on, <android/fdsan.h>): the owner tag of each descriptor
+ * (android_fdsan_exchange_owner_tag, _close_with_tag, _get_owner_tag), the tags' parts, and the process's error level. Its
+ * functions were not here at all, and Android 9's libc.so has none: QQ Music's libfd_scan_setter.so, told the device is
+ * Android 14, takes android_fdsan_set_error_level by dlsym and calls it unchecked, and the app ended calling address 0
+ * (0.1.0.880); Tencent's RMonitor and Cronet import them weakly. The tags are kept and answered as bionic's are -- an
+ * exchange takes only from the tag expected, a close drops the tag -- but nothing is checked: a mismatch, or a plain close
+ * of an owned descriptor, which Android reports at the error level (or aborts at FATAL), passes here unsaid. The level is
+ * kept and told; it starts at WARN_ONCE, an app's process's on Android.
+ */
+static volatile i32 g_fdsan_level = 1;           /* ANDROID_FDSAN_ERROR_LEVEL_WARN_ONCE */
+
+static u64 g_fdsan_create_owner_tag(u32 type, u64 tag)
+{
+    if (!tag) return 0;
+    return ((u64)(type & 0xFF) << 56) | (tag & ((1ull << 56) - 1));
+}
+
+static void g_fdsan_exchange_owner_tag(int fd, u64 expected, u64 tag)
+{
+    if (fd < 0 || fd >= MAX_FDS) return;
+    mg_lock_acquire(&g_io_lock);
+    if (g_fd_tags[fd] == expected) g_fd_tags[fd] = tag;
+    mg_lock_release(&g_io_lock);
+}
+
+static u64 g_fdsan_get_owner_tag(int fd)
+{
+    return fd >= 0 && fd < MAX_FDS ? g_fd_tags[fd] : 0;
+}
+
+static int g_fdsan_close_with_tag(int fd, u64 tag)
+{
+    (void)tag;
+    return g_close(fd);
+}
+
+static const char *g_fdsan_get_tag_type(u64 tag)
+{
+    static const char *const names[] = { "native object of unknown type", "FILE*", "DIR*", "unique_fd", "sqlite", "FileInputStream",
+                                         "FileOutputStream", "RandomAccessFile", "ParcelFileDescriptor", "ART FdFile",
+                                         "DatagramSocketImpl", "SocketImpl", "ZipArchive", "native_handle_t", "Parcel" };
+    u32 type = (u32)(tag >> 56);
+    if (type == 0xFF) return "Java object of unknown type";
+    return type < MG_COUNT(names) ? names[type] : names[0];
+}
+
+static u64 g_fdsan_get_tag_value(u64 tag) { return (u64)((i64)(tag << 8) >> 8); }
+static int g_fdsan_get_error_level(void) { return g_fdsan_level; }
+static int g_fdsan_set_error_level(int level) { return mg_atomic_xchg(&g_fdsan_level, level); }
+static int g_fdsan_set_error_level_from_property(int level) { return g_fdsan_set_error_level(level); }
 
 /*
  * An open or a close that bionic makes inside its C library for an app's call -- fopen's open, fclose's close, mkstemp's,
@@ -7067,6 +7122,11 @@ static g_dir *g_opendir_said(const char *path) { g_dir *d = g_opendir(path); FIL
 const mg_sym mg_tab_io[] = {
     IO("open", g_open_said), IO("open64", g_open_said), IO("__open_2", g_open_2_said), IO("openat", g_openat_said), IO("openat64", g_openat_said),
     IO("__openat_2", g_openat_2_said), IO("creat", g_creat), IO("creat64", g_creat), IO("close", g_close),
+    IO("android_fdsan_create_owner_tag", g_fdsan_create_owner_tag), IO("android_fdsan_exchange_owner_tag", g_fdsan_exchange_owner_tag),
+    IO("android_fdsan_close_with_tag", g_fdsan_close_with_tag), IO("android_fdsan_get_owner_tag", g_fdsan_get_owner_tag),
+    IO("android_fdsan_get_tag_type", g_fdsan_get_tag_type), IO("android_fdsan_get_tag_value", g_fdsan_get_tag_value),
+    IO("android_fdsan_get_error_level", g_fdsan_get_error_level), IO("android_fdsan_set_error_level", g_fdsan_set_error_level),
+    IO("android_fdsan_set_error_level_from_property", g_fdsan_set_error_level_from_property),
 #if !MG_GUEST_LP64
     /* bionic's own system call behind open() and openat(), which the 32-bit ABIs' libc.so exports and dlsym finds there (the
        64-bit ABIs' has it local, in its .symtab only, and so does Megler's: tools/libc-so.py, INTERNAL). Its sibling ___close,

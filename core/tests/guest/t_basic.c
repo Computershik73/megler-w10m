@@ -280,6 +280,44 @@ int t_threads(int threads, int n)
 }
 
 /*
+ * fdsan as Android 10's libc.so has it, found by dlsym as QQ Music's libfd_scan_setter.so finds it: the error level set and
+ * told back, a descriptor's owner tag taken only from the tag expected, the tag's parts, and a close with the tag. 0 when
+ * so; otherwise which step found it otherwise.
+ */
+int t_fdsan(void)
+{
+    void *libc = dlopen("libc.so", 0);
+    int (*set_level)(int), (*get_level)(void), (*close_tagged)(int, unsigned long long);
+    unsigned long long (*make)(unsigned, unsigned long long), (*owner)(int), (*value)(unsigned long long);
+    void (*exchange)(int, unsigned long long, unsigned long long);
+    const char *(*type)(unsigned long long);
+    unsigned long long tag;
+    int was, p[2];
+    if (!libc) return 1;
+    set_level = (int (*)(int))dlsym(libc, "android_fdsan_set_error_level");
+    get_level = (int (*)(void))dlsym(libc, "android_fdsan_get_error_level");
+    close_tagged = (int (*)(int, unsigned long long))dlsym(libc, "android_fdsan_close_with_tag");
+    make = (unsigned long long (*)(unsigned, unsigned long long))dlsym(libc, "android_fdsan_create_owner_tag");
+    owner = (unsigned long long (*)(int))dlsym(libc, "android_fdsan_get_owner_tag");
+    value = (unsigned long long (*)(unsigned long long))dlsym(libc, "android_fdsan_get_tag_value");
+    exchange = (void (*)(int, unsigned long long, unsigned long long))dlsym(libc, "android_fdsan_exchange_owner_tag");
+    type = (const char *(*)(unsigned long long))dlsym(libc, "android_fdsan_get_tag_type");
+    if (!set_level || !get_level || !close_tagged || !make || !owner || !value || !exchange || !type) return 2;
+    was = set_level(0);
+    if (get_level() != 0 || set_level(was) != 0 || get_level() != was) return 3;
+    tag = make(3, 0x1234);
+    if (tag != ((3ull << 56) | 0x1234) || value(tag) != 0x1234 || type(tag)[0] != 'u') return 4;
+    if (pipe(p) != 0) return 5;
+    if (owner(p[0]) != 0) return 6;
+    exchange(p[0], 0, tag);
+    exchange(p[0], 99, 7);
+    if (owner(p[0]) != tag) return 7;
+    if (close_tagged(p[0], tag) != 0 || owner(p[0]) != 0) return 8;
+    close(p[1]);
+    return 0;
+}
+
+/*
  * A key as bionic makes it: its top bit set, and a value without it -- 0, the index alone -- no key, which
  * pthread_setspecific and pthread_key_delete refuse with EINVAL (22) and pthread_getspecific answers NULL to, the made
  * key's value untouched. 0 when so; otherwise which step found it otherwise.
