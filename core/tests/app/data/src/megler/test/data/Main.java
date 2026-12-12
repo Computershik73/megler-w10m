@@ -2321,6 +2321,21 @@ public class Main extends Activity {
             detail = "dialog's " + token + ", the activity's " + own;
             return token != null && token == own;
         });
+        // A TaskStackBuilder keeps its intents, the parents of an activity from the manifest (Main$Absent's is Main: a MAIN
+        // intent where it begins the stack), and getIntents gives copies whose first starts the task -- DuckDuckGo hands them
+        // to ShortcutInfoCompat.Builder.setIntents, which threw "Shortcut must have an intent" on the stub's null (report #152).
+        step("task-stack-builder", () -> {
+            android.content.Intent absent = new android.content.Intent("megler.test.STACK").setClassName(getPackageName(), Main.class.getName() + "$Absent");
+            android.app.TaskStackBuilder b = android.app.TaskStackBuilder.create(this).addNextIntentWithParentStack(absent);
+            android.content.Intent[] in = b.getIntents();
+            int taskFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK | android.content.Intent.FLAG_ACTIVITY_TASK_ON_HOME;
+            detail = "count " + b.getIntentCount() + ", intents " + (in == null ? "null" : Arrays.toString(in));
+            return in != null && in.length == 2 && b.getIntentCount() == 2
+                   && android.content.Intent.ACTION_MAIN.equals(in[0].getAction()) && in[0].getComponent() != null
+                   && in[0].getComponent().getClassName().equals(Main.class.getName()) && (in[0].getFlags() & taskFlags) == taskFlags
+                   && "megler.test.STACK".equals(in[1].getAction()) && in[1].getFlags() == 0 && b.editIntentAt(1) == absent && in[1] != absent
+                   && b.getPendingIntent(7, android.app.PendingIntent.FLAG_IMMUTABLE) != null;
+        });
         // The standard accessibility actions are Android's: each constant is there with its id (a bit action's flag, or
         // android.R.id's), as Discord Phoenix's table of them reads at its start, and a node keeps those it is given.
         // Android 14's Canvas.drawMesh is there (issue #63: Cobo ended on a NoSuchMethodError): by reflection, past the SDK this
