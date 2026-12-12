@@ -1576,6 +1576,41 @@ static void g_srand(unsigned seed) { g_rand_state = seed; }
 static long g_random(void) { return g_rand(); }
 
 /*
+ * initstate and setstate: random()'s state in the caller's array, as BSD's (bionic's) random keeps it. Here the state is
+ * the one word above, kept in the array's first word while another array is in use: initstate seeds it and makes the
+ * array the one in use, setstate takes up an array given before, each answering the array in use until then (NULL with
+ * EINVAL for an array under 8 bytes, as BSD's). XMEye's libFunSDK.so imports both, which were not here ("2 imports are
+ * not provided: initstate, setstate", 0.1.0.884): its calls had the loader's stub, which answers NULL.
+ */
+static u32 g_rand_own[2];
+static u32 *g_rand_array = g_rand_own;
+static char *g_initstate(unsigned seed, char *state, size_t n)
+{
+    u32 *was = g_rand_array;
+    if (!state || n < 8) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    was[0] = g_rand_state;
+    g_rand_array = (u32 *)state;
+    g_srand(seed);
+    g_rand_array[0] = g_rand_state;
+    return (char *)was;
+}
+static char *g_setstate(char *state)
+{
+    u32 *was = g_rand_array;
+    if (!state) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    was[0] = g_rand_state;
+    g_rand_array = (u32 *)state;
+    g_rand_state = g_rand_array[0];
+    return (char *)was;
+}
+
+/*
  * The 48-bit generator of drand48 and its kin. Those that take an array (erand48, nrand48, jrand48) step the caller's
  * three shorts instead of the shared state, with the same multiplier and addend, which lcong48 sets and srand48 and seed48
  * put back to the defaults, as POSIX has it. VLC's libvlc.so imports erand48, nrand48 and jrand48 (KMPlayer, issue #28).
@@ -3490,6 +3525,7 @@ const mg_sym mg_tab_misc[] = {
     M("tsearch", g_tsearch), M("tfind", g_tfind), M("tdelete", g_tdelete), M("twalk", g_twalk), M("tdestroy", g_tdestroy),
     M("lfind", g_lfind), M("lsearch", g_lsearch), M("insque", g_insque), M("remque", g_remque),
     M("rand", g_rand), M("srand", g_srand), M("rand_r", g_rand_r), M("random", g_random), M("srandom", g_srand),
+    M("initstate", g_initstate), M("setstate", g_setstate),
     M("srand48", g_srand48), M("lrand48", g_lrand48), M("mrand48", g_mrand48), M("drand48", g_drand48),
     M("erand48", g_erand48), M("nrand48", g_nrand48), M("jrand48", g_jrand48), M("seed48", g_seed48), M("lcong48", g_lcong48),
     M("arc4random", g_arc4random), M("arc4random_uniform", g_arc4random_uniform), M("arc4random_buf", g_arc4random_buf),

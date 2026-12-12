@@ -56,6 +56,9 @@ int pthread_key_create(pthread_key_t *, void (*)(void *));
 void *pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t, const void *);
 int pthread_key_delete(pthread_key_t);
+char *initstate(unsigned, char *, size_t);
+char *setstate(char *);
+long random(void);
 int pthread_once(pthread_once_t *, void (*)(void));
 int gettid(void);
 int open(const char *, int, ...);
@@ -277,6 +280,28 @@ int t_threads(int threads, int n)
     }
     if (bad || g_once_runs != 1) return -100 - bad;
     return g_shared;
+}
+
+/*
+ * initstate and setstate (XMEye's libFunSDK.so imports them): an array seeded gives random()'s sequence from that seed,
+ * each call answers the array in use before, and an array taken up again goes on where it was left. 0 when so; otherwise
+ * which step found it otherwise.
+ */
+int t_initstate(void)
+{
+    static char a[64], b[64];
+    long x1, x2;
+    char *was;
+    if (initstate(5, a, 4) != 0) return 1;
+    if (!initstate(5, a, sizeof(a))) return 2;
+    x1 = random();
+    x2 = random();
+    initstate(5, a, sizeof(a));
+    if (random() != x1) return 3;
+    was = initstate(5, b, sizeof(b));
+    if (was != a || random() != x1) return 4;
+    if (setstate(a) != b || random() != x2) return 5;
+    return 0;
 }
 
 /*
