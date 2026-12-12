@@ -128,6 +128,11 @@ public final class ActivityThread {
         }
         t.mInitialApplication = app;
     }
+    /** Megler: the package's LoadedApk the process is bound to (mBoundApplication.info), null before it is bound. */
+    public static LoadedApk meglerPackageInfo() {
+        AppBindData data = sCurrentActivityThread.mBoundApplication;
+        return data != null ? data.info : null;
+    }
     /** Megler: the LoadedApk of the package `base` is the base context of (Application.attach's mLoadedApk), null for another. */
     static LoadedApk meglerPackageInfoOf(android.content.Context base) {
         ActivityThread t = sCurrentActivityThread;

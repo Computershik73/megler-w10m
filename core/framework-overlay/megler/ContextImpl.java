@@ -40,11 +40,39 @@ public final class ContextImpl extends Context {
     private android.view.LayoutInflater mInflater;
     private boolean mInflaterOnSelf;
 
+    /*
+     * Android's ContextImpl fields that code reads by reflection: the package's LoadedApk (mPackageInfo,
+     * ActivityThread.mBoundApplication.info once the process is bound: packageBound), the process's ActivityThread
+     * (mMainThread) and the context it is the base of (mOuterContext, setOuterContext). Alipay's quinox
+     * (LauncherApplicationWrapper.cachePackageInfoAndResources) reads mPackageInfo from the base context in its
+     * attachBaseContext, and Alipay 12.12 ended there at its start ("No field mPackageInfo in class Lmegler/ContextImpl;",
+     * 0.1.0.885). A context made after the binding has the package's, as every ContextImpl of the package has on Android.
+     */
+    android.app.LoadedApk mPackageInfo;
+    final android.app.ActivityThread mMainThread = android.app.ActivityThread.currentActivityThread();
+    private Context mOuterContext;
+
     private ContextImpl(Resources r) { this(r, false); }
     private ContextImpl(Resources r, boolean deviceProtected) {
         mResources = r;
         mDeviceProtected = deviceProtected;
+        mPackageInfo = sApp != null ? sApp.mPackageInfo : null;
+        mOuterContext = this;
     }
+    /** The process is bound to the package (megler.AppRunner, after ActivityThread.meglerBind): the app's base context has its LoadedApk. */
+    static void packageBound(android.app.LoadedApk info) { app().mPackageInfo = info; }
+    /** The package's LoadedApk of the ContextImpl a context wraps (its base, its base's base...), null where none has one. */
+    public static android.app.LoadedApk packageInfoOf(Context c) {
+        for (int i = 0; c != null && i < 16; i++) {
+            if (c instanceof ContextImpl) return ((ContextImpl) c).mPackageInfo;
+            if (!(c instanceof ContextWrapper)) return null;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+    /* Android's: the context this one is the base of (an activity, the application), which code sets and reads by reflection. */
+    final void setOuterContext(Context c) { mOuterContext = c; }
+    final Context getOuterContext() { return mOuterContext; }
     public static synchronized ContextImpl app() {
         if (sApp == null) {
             if (sAssets == null) sAssets = new AssetManager();

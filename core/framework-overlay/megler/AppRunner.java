@@ -233,6 +233,8 @@ public final class AppRunner {
         // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:
         // ActivityThread.mBoundApplication and its LoadedApk, which code reads by reflection and JNI (android.app.LoadedApk).
         android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
+        // (and the base context has that LoadedApk in mPackageInfo, as Android's ContextImpl of the package has: megler.ContextImpl)
+        ContextImpl.packageBound(android.app.ActivityThread.meglerPackageInfo());
         // As Android's handleBindApplication, before the app's code can make anything of TLS: its network security configuration.
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its

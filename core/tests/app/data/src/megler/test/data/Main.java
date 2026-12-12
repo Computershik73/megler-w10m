@@ -9308,7 +9308,8 @@ public class Main extends Activity {
         // them through JNI from attachBaseContext (DataApplication): there then, with the app's class loader, its package and no
         // Application yet; afterwards the Application in mApplication and the LoadedApk in Application.mLoadedApk and
         // peekPackageInfo, its directories ApplicationInfo's; and the app's providers in mBoundApplication.providers, and
-        // ActivityThread.installContentProviders, which Mir Pay's protection asks for.
+        // ActivityThread.installContentProviders, which Mir Pay's protection asks for. And the same LoadedApk in the base
+        // context's mPackageInfo in attachBaseContext, which Alipay's quinox reads there (DataApplication).
         step("activity-thread-bound-application", () -> {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object thread = at.getMethod("currentActivityThread").invoke(null);
@@ -9341,12 +9342,14 @@ public class Main extends Activity {
             for (Object o : (java.util.List<?>) providers.get(data)) authorities.append(((android.content.pm.ProviderInfo) o).authority).append(' ');
             detail = "in attachBaseContext: " + DataApplication.seenInAttach + "; now " + data + " " + apk + ", loader " + field.apply("mClassLoader") + ", application "
                     + field.apply("mApplication") + ", app dir " + field.apply("mAppDir") + ", data dir " + field.apply("mDataDir") + ", lib dir " + field.apply("mLibDir")
-                    + ", mLoadedApk " + loaded.get(app) + ", peeked " + peeked + ", providers " + authorities;
+                    + ", mLoadedApk " + loaded.get(app) + ", peeked " + peeked + ", providers " + authorities
+                    + ", the base context's mPackageInfo in attachBaseContext " + DataApplication.packageInfoInAttach;
             String expectAttach = "android.app.ActivityThread$AppBindData loader true application null package " + getPackageName();
             return expectAttach.equals(DataApplication.seenInAttach) && DataApplication.boundInfo == apk && la.isInstance(apk)
                     && field.apply("mClassLoader") == DataApplication.class.getClassLoader() && field.apply("mApplication") == app
                     && getPackageName().equals(field.apply("mPackageName")) && ai.sourceDir.equals(field.apply("mAppDir")) && ai.dataDir.equals(field.apply("mDataDir"))
                     && java.util.Objects.equals(ai.nativeLibraryDir, field.apply("mLibDir")) && loaded.get(app) == apk && peeked == apk
+                    && DataApplication.packageInfoInAttach == apk
                     && authorities.toString().contains("megler.test.sync ") && authorities.toString().contains("megler.test.data.docs ");
         });
         // ActivityThread's hidden mInstrumentation, which an app puts an Instrumentation of its own in (TikTok Lite's "mini" app):
