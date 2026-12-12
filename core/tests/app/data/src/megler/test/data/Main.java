@@ -2148,6 +2148,21 @@ public class Main extends Activity {
             detail = "before " + before + ", at the second start " + atStart[0] + ", at its end " + a.getAnimatedValue();
             return Float.valueOf(0f).equals(before) && atStart[0] instanceof Float && Float.valueOf(10f).equals(a.getAnimatedValue());
         });
+        // A TimeAnimator as Android's: its listener called once at its start (total and delta 0), and not by end() -- a
+        // listener that ends it from onTimeUpdate (Kotatsu's AnimatedFaviconDrawable) was called again by that end until the
+        // stack was full.
+        step("time-animator-end", () -> {
+            final android.animation.TimeAnimator t = new android.animation.TimeAnimator();
+            final int[] calls = new int[1];
+            final long[] first = { -1, -1 };
+            t.setTimeListener((x, total, delta) -> {
+                if (calls[0]++ == 0) { first[0] = total; first[1] = delta; }
+                if (calls[0] < 100) x.end();
+            });
+            t.start();
+            detail = "calls " + calls[0] + ", the first total " + first[0] + " delta " + first[1] + ", running " + t.isRunning();
+            return calls[0] == 1 && first[0] == 0 && first[1] == 0 && !t.isRunning();
+        });
         detachedAnimator();
         animatorListener();
         // A view animation's XML is no animator's: AnimatorInflater throws "Unknown animator name" for its <alpha>, alone and
