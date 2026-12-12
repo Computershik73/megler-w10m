@@ -2389,6 +2389,9 @@ static int run_screen(void)
      */
     megler_start_activity("megler.test.screen.Handled");
     expect_line("I/ScreenTest: Handled.onCreate w=600 h=480 sw=480 orientation=2 dpi=160 requested=7", &at, 30);
+    /* (and it sets the app's own language in the app's resources: no change of the system's, nothing made again for it, so
+       Main's changes below are the screen's alone, 0x480, not 0x484 with the locale's) */
+    expect_line("I/ScreenTest: Handled.language fr", &at, 10);
     expect_line("I/ScreenTest: Handled.onResume", &at, 10);
     CHECK(orientations_heard(",-1,7"));
     settle();

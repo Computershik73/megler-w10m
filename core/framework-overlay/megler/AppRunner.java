@@ -626,7 +626,8 @@ public final class AppRunner {
      * activity in its place after it: itself, or the one made again.
      */
     static Activity ensureConfiguration(Activity a, int to) {
-        android.content.res.Configuration was = a.meglerCurrentConfig(), now = Screen.configuration();
+        /* (the system's configuration, as Android compares it: a language the app set in its own resources is no change) */
+        android.content.res.Configuration was = a.meglerSystemConfig(), now = Screen.system();
         if (was == null || a.isFinishing() || a.isDestroyed()) return a;
         /* Developer options' Don't keep activities (megler.PhoneSettings): one that was stopped comes back made again from the
            state it saved, as Android, which destroyed it as it stopped, makes it then. */
@@ -638,7 +639,7 @@ public final class AppRunner {
         if (changes == 0) return a;
         int handled = a.meglerHandledChanges();
         if ((Screen.relaunchFor(changes, was, now) & ~handled) != 0) return relaunch(a, changes, to);
-        a.meglerConfigurationChanged(now, (changes & ~handled) == 0);
+        a.meglerConfigurationChanged(Screen.configuration(), (changes & ~handled) == 0);
         return a;
     }
 
