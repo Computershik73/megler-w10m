@@ -16471,6 +16471,18 @@ public class Main extends Activity {
                 return pfd != null && upfd != null && got == 42 && stillOpen;
             }
         });
+        /*
+         * AudioManager.getAudioDevicesForAttributes (Android 13's, by reflection): media's sound goes to the loudspeaker, as
+         * Android's routing says; it was an empty list (Spotify 9.2 asks as its player starts). The line "audio-route-devices".
+         */
+        step("audio-route-devices", () -> {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            android.media.AudioAttributes media = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
+            java.util.List<?> devices = (java.util.List<?>) android.media.AudioManager.class.getMethod("getAudioDevicesForAttributes", android.media.AudioAttributes.class).invoke(am, media);
+            int type = devices != null && devices.size() == 1 ? ((android.media.AudioDeviceInfo) devices.get(0)).getType() : -1;
+            detail = "devices " + devices + " type " + type;
+            return type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
+        });
     }
 
     /*

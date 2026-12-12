@@ -418,7 +418,17 @@ public class AudioManager {
     public long getAdditionalOutputDeviceDelay(android.media.AudioDeviceInfo p0) { return 0L; }
     public int getAllowedCapturePolicy() { return (megler.Fill.get(meglerFill, "AllowedCapturePolicy") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "AllowedCapturePolicy") : 0); }
     public int[] getAssistantServicesUids() { return new int[0]; }
-    public java.util.List getAudioDevicesForAttributes(android.media.AudioAttributes p0) { return new java.util.ArrayList(); }
+    /*
+     * The devices sound of these attributes goes to, as Android's routing answers: the loudspeaker, or for a call's sound
+     * (USAGE_VOICE_COMMUNICATION) the communication device. It was an empty list, as if the phone had no output: Spotify 9.2
+     * and media3's audio capabilities ask it as their player starts.
+     */
+    public java.util.List<AudioDeviceInfo> getAudioDevicesForAttributes(android.media.AudioAttributes a) {
+        java.util.ArrayList<AudioDeviceInfo> devices = new java.util.ArrayList<>();
+        boolean call = a != null && a.getUsage() == AudioAttributes.USAGE_VOICE_COMMUNICATION;
+        devices.add(call ? getCommunicationDevice() : AudioDeviceInfo.meglerSpeaker());
+        return devices;
+    }
     public int getAudioHwSyncForSession(int p0) { return 0; }
     public java.util.List<AudioDeviceInfo> getAvailableCommunicationDevices() {
         java.util.ArrayList<AudioDeviceInfo> devices = new java.util.ArrayList<>();
