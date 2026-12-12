@@ -5512,7 +5512,9 @@ static int run_data(void)
                                          /* And the manifest's android:installLocation in the app's PackageInfo (Yandex Pro's start). */
                                          "install-location",
                                          /* And a theme copied while another thread applies its styles again (Instagram's tabs). */
-                                         "theme-copy-race" };
+                                         "theme-copy-race",
+                                         /* And ParcelFileDescriptor.fromSocket's descriptor (Facebook Lite's early socket). */
+                                         "pfd-from-socket" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

@@ -16443,6 +16443,34 @@ public class Main extends Activity {
             detail = "copies " + copies + " with colorBackground " + whole + " thrown " + (failed != null ? failed : thrown[0]);
             return failed == null && thrown[0] == null && !changer.isAlive() && copies > 0 && whole == copies;
         });
+        /*
+         * ParcelFileDescriptor.fromSocket and fromDatagramSocket: a descriptor of the socket's own, duplicated; what is written
+         * through it reaches the peer (Facebook Lite's early socket was null and its first activity waited for good). The line
+         * "pfd-from-socket".
+         */
+        step("pfd-from-socket", () -> {
+            try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+                 java.net.Socket client = new java.net.Socket("127.0.0.1", server.getLocalPort());
+                 java.net.Socket accepted = server.accept();
+                 java.net.DatagramSocket udp = new java.net.DatagramSocket()) {
+                android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.fromSocket(client);
+                android.os.ParcelFileDescriptor upfd = android.os.ParcelFileDescriptor.fromDatagramSocket(udp);
+                boolean wrote = false;
+                int got = -1;
+                if (pfd != null) {
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(pfd.getFileDescriptor());
+                    out.write(42);
+                    wrote = true;
+                    accepted.setSoTimeout(10000);
+                    got = accepted.getInputStream().read();
+                    pfd.close();
+                }
+                boolean stillOpen = !client.isClosed() && client.isConnected();
+                detail = "pfd " + (pfd != null) + " udp " + (upfd != null) + " wrote " + wrote + " got " + got + " socket open " + stillOpen;
+                if (upfd != null) upfd.close();
+                return pfd != null && upfd != null && got == 42 && stillOpen;
+            }
+        });
     }
 
     /*
