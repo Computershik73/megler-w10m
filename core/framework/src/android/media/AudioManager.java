@@ -55,7 +55,20 @@ public class AudioManager {
     /** Every stream's volume given to this process's mixer again (megler.PhoneSettings: another app changed one). */
     public static void meglerApplyVolumes() {
         for (int s = 0; s < VOLUME_KEYS.length; s++) megler.Audio.streamGain(s, streamGain(s));
+        // (Said the first time, when one is below its highest: a stream another app or Android's Settings left low is every
+        // app's, and the phone's volume keys, which are Windows', do not raise it.)
+        synchronized (AudioManager.class) {
+            if (sVolumesSaid) return;
+            sVolumesSaid = true;
+        }
+        StringBuilder low = new StringBuilder();
+        for (int s = 0; s < VOLUME_KEYS.length; s++) {
+            int v = volume(s);
+            if (v < MAX_VOLUME) low.append(low.length() > 0 ? ", " : "").append(VOLUME_KEYS[s]).append(' ').append(v).append(" of ").append(MAX_VOLUME);
+        }
+        if (low.length() > 0) android.util.Log.i("Megler", "streams' volumes below their highest, for every app: " + low);
     }
+    private static boolean sVolumesSaid;
     private static void mute(int s, boolean on) {
         if (s < 0 || s >= VOLUME_KEYS.length || sMuted[s] == on) return;
         sMuted[s] = on;
@@ -70,14 +83,6 @@ public class AudioManager {
             sSounding = true;
         }
         meglerApplyVolumes();
-        // (Said when one is below its highest: a stream another app or Android's Settings left low is every app's, and the
-        // phone's volume keys, which are Windows', do not raise it.)
-        StringBuilder low = new StringBuilder();
-        for (int s = 0; s < VOLUME_KEYS.length; s++) {
-            int v = volume(s);
-            if (v < MAX_VOLUME) low.append(low.length() > 0 ? ", " : "").append(VOLUME_KEYS[s]).append(' ').append(v).append(" of ").append(MAX_VOLUME);
-        }
-        if (low.length() > 0) android.util.Log.i("Megler", "streams' volumes below their highest, for every app: " + low);
         android.provider.Settings.meglerWatch();
     }
     /** Android's stream of what plays with these attributes (AudioAttributes' usage), as Android maps it. */
