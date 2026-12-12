@@ -133,6 +133,14 @@ public final class ViewRoot implements ViewParent {
     public static Handler mainHandler() { if (sMain == null) sMain = new Handler(Looper.getMainLooper()); return sMain; }
     public static synchronized int nextViewId() { return sNextViewId++; }
     public static ViewRoot of(View v) { for (ViewRoot r : sRoots) if (r.mView == v) return r; return null; }
+    /*
+     * Windows being removed, their views told they are detached: as ViewRootImpl.doDie, which marks its root removed and only
+     * then dispatches the detach, the window still in WindowManagerGlobal's list, a view that removes its own window again
+     * from onViewDetachedFromWindow is let be (WindowManagerImpl.removeView). Here the window had left the list, and the second
+     * removeView threw "not attached to window manager": Reddit's popup did that, and its main thread ended.
+     */
+    private static final ArrayList<View> sRemoving = new ArrayList<>();
+    public static boolean removing(View v) { return sRemoving.contains(v); }
     public static ArrayList<ViewRoot> roots() { return sRoots; }
     public View getView() { return mView; }
 
@@ -263,8 +271,13 @@ public final class ViewRoot implements ViewParent {
         if (sTouchTarget == this) sTouchTarget = null;
         // (one removed before its first frame was never attached, and is not detached)
         if (!mAttachPending) {
-            mView.meglerDetach();
-            mObserver.meglerAttached(false);
+            sRemoving.add(mView);
+            try {
+                mView.meglerDetach();
+                mObserver.meglerAttached(false);
+            } finally {
+                sRemoving.remove(mView);
+            }
         }
         mAttachPending = false;
         if (hadFocus) {
