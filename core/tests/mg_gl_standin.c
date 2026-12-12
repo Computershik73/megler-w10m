@@ -200,7 +200,11 @@ static MG_GLAPI int e_GetError(void)
 }
 static MG_GLAPI const char *e_QueryString(void *d, int name)
 {
-    (void)d;
+    /* (EGL_NO_DISPLAY's: the client extensions, as ANGLE over Direct3D names them) */
+    if (!d && name == 0x3055)
+        return "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_device EGL_ANGLE_platform_angle "
+               "EGL_ANGLE_platform_angle_d3d EGL_ANGLE_platform_angle_d3d11on12 EGL_ANGLE_device_creation EGL_ANGLE_device_creation_d3d11 "
+               "EGL_ANGLE_platform_angle_null EGL_KHR_client_get_all_proc_addresses EGL_KHR_debug";
     return name == 0x3055 ? "EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_create_context EGL_ANGLE_query_surface_pointer "
                             "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
            : name == 0x3053 ? "Megler (stand-in)"

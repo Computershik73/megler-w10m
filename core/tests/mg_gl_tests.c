@@ -383,6 +383,27 @@ static void test_version(void)
     CHECK(version && !strncmp(version, "1.4", 3));
 }
 
+/*
+ * The client extensions an app is told (eglQueryString of EGL_NO_DISPLAY): ANGLE's without its own ways to a display of a
+ * renderer or device it picks (EGL_ANGLE_platform_angle_d3d and the other _platform_angle_*, _device_creation*,
+ * EGL_EXT_platform_device), so that Chromium's older GL code takes eglGetDisplay's display, as on a phone, and not ANGLE's
+ * Direct3D 11 one, which is none of the layer's (CCTV News' UC WebView core ended so).
+ */
+static void test_client_extensions(void)
+{
+    const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
+    const char *ext;
+    say("EGL: the client extensions an app is told");
+    CHECK(query != NULL);
+    if (!query) return;
+    ext = query(NULL, 0x3055);
+    say("  \"%s\"", ext ? ext : "(none)");
+    CHECK(ext && strstr(ext, "EGL_EXT_client_extensions") && strstr(ext, "EGL_KHR_debug"));
+    CHECK(ext && strstr(ext, "EGL_ANGLE_platform_angle") && !strstr(ext, "EGL_ANGLE_platform_angle_"));
+    CHECK(ext && !strstr(ext, "EGL_ANGLE_device_creation") && !strstr(ext, "EGL_EXT_platform_device"));
+    CHECK(ext && !strstr(ext, "  ") && ext[0] != ' ');
+}
+
 /* The core's log while a test listens: lines with "egl: " in them counted, by kind, and handed on to the sink that was there. */
 static mg_log_sink t_log_was;
 static void *t_log_was_user;
@@ -3831,6 +3852,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();
     test_version();
+    test_client_extensions();
     test_context_versions();
     test_error_last_call();
     test_reset_said();

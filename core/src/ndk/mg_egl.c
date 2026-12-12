@@ -1629,12 +1629,14 @@ static EGLBoolean g_eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor)
 }
 
 static const char *layer_extensions(const char *angle);
+static const char *client_extensions(const char *angle);
 
 static const char *g_eglQueryString(EGLDisplay d, EGLint name)
 {
     fn_query_string real = A(fn_query_string, "eglQueryString");
     if (name == EGL_VERSION && ours(d) && g_told_version[0]) return g_told_version;
     if (name == EGL_EXTENSIONS && ours(d)) return layer_extensions(real ? real(d, name) : NULL);
+    if (name == EGL_EXTENSIONS && !d) return client_extensions(real ? real(d, name) : NULL);
     return real ? real(d, name) : NULL;
 }
 
@@ -3840,6 +3842,60 @@ static const char *layer_extensions(const char *angle)
     }
     out = g_ext;
     mg_lock_release(&g_ext_lock);
+    return out;
+}
+
+/*
+ * The client extensions (eglQueryString of EGL_NO_DISPLAY) an app is told: ANGLE's without the ways to ask ANGLE itself for
+ * a display of a renderer or a device of its choosing -- EGL_ANGLE_platform_angle_d3d, _opengl, _null, _vulkan and the other
+ * EGL_ANGLE_platform_angle_*, EGL_ANGLE_device_creation*, EGL_EXT_platform_device -- which no Android device's EGL names. A
+ * display got so is ANGLE's own, none of the layer's (eglInitialize refuses it). Chromium's older GL code (gl_surface_egl.cc)
+ * asks for ANGLE's Direct3D 11 display, then Direct3D 9, wherever the client extensions name EGL_ANGLE_platform_angle_d3d, and
+ * eglGetDisplay's only where they name none: CCTV News' UC WebView core (libwebviewuc.so) found neither ("eglInitialize
+ * D3D11 failed with error EGL_BAD_DISPLAY"), its GPU thread ended with gpu::InitializeGLThreadSafe() failed, and the app
+ * with it (0.1.0.880). EGL_ANGLE_platform_angle itself stays, as Android 10 on names it.
+ */
+static mg_lock g_client_ext_lock = MG_LOCK_INIT;
+static const char *g_client_ext_from;
+static char *g_client_ext;
+
+static bool client_extension_hidden(const char *name, size_t n)
+{
+    static const char *const prefixes[] = { "EGL_ANGLE_platform_angle_", "EGL_ANGLE_device_creation", "EGL_EXT_platform_device" };
+    size_t i;
+    for (i = 0; i < MG_COUNT(prefixes); i++) {
+        size_t k = strlen(prefixes[i]);
+        if (n >= k && !strncmp(name, prefixes[i], k)) return true;
+    }
+    return false;
+}
+
+static const char *client_extensions(const char *angle)
+{
+    const char *out;
+    if (!angle) return angle;
+    mg_lock_acquire(&g_client_ext_lock);
+    if (g_client_ext_from != angle || !g_client_ext) {
+        char *ext = (char *)mg_alloc(strlen(angle) + 1), *w = ext;
+        const char *p = angle;
+        while (*p) {
+            const char *e;
+            while (*p == ' ') p++;
+            for (e = p; *e && *e != ' '; e++) {}
+            if (e > p && !client_extension_hidden(p, (size_t)(e - p))) {
+                if (w != ext) *w++ = ' ';
+                memcpy(w, p, (size_t)(e - p));
+                w += e - p;
+            }
+            p = e;
+        }
+        *w = 0;
+        /* (One made before may still be read by whoever asked for it then: it is kept.) */
+        g_client_ext = ext;
+        g_client_ext_from = angle;
+    }
+    out = g_client_ext;
+    mg_lock_release(&g_client_ext_lock);
     return out;
 }
 
