@@ -172,6 +172,13 @@ char *mg_egl_vtf_fetch(const char *src);
  * nothing could be drawn. The probe runs it (gles-sample-*, gles-shadow-array-*).
  */
 int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
+/*
+ * With an OpenGL ES 3 context current: the pieces of Subway Surfers' reflective shader that hung the HP Elite x3's Adreno under
+ * ANGLE (a samplerCube read with a long reflection, the bent world, the cube's formats as ANGLE is given them), drawn one at a
+ * time, a line before each and after it; the number drawn, -1 where the device was lost (the line before says which). The
+ * probe runs it under the flag probe-cube (gles-cube-*); probe-cube-skip-<name> leaves one out.
+ */
+int mg_egl_cube_checks(void (*say)(void *user, const char *line), void *user);
 
 /*
  * A picture for an "external" texture of the app's (a SurfaceTexture's): on
