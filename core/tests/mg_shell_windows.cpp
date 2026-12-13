@@ -1723,6 +1723,11 @@ void testAfterUpdate() {
     g = f;
     g.ready = false;
     check(decide(g).step == Step::none, "before the list of the apps' packages and every APK read: nothing, which are outdated is not known");
+    check(known(true, true, false, true), "the list of the apps' packages in place, no problem, every APK read: which are outdated is known");
+    check(!known(true, false, false, true),
+          "the lister answered but its list not in place yet (0.1.0.890 on the HP: done 156 ms after the answer, no app updated): not known");
+    check(!known(false, false, false, true) && !known(true, true, true, true) && !known(true, true, false, false),
+          "no answer, a problem, or an APK not read: not known");
     g = f;
     g.outdated = 0;
     check(decide(g).step == Step::done, "nothing to update with this version (or updated by hand already): done for it");
