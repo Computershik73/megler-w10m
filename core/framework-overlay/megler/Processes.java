@@ -492,6 +492,27 @@ public final class Processes {
     }
 
     /**
+     * `step` -- an isolated process's Application or service being made -- run with the app's default uncaught-exception
+     * handler kept: one the process's code sets would be its own process's on Android, and here Thread has one default for
+     * every scope. Chromium's ChildProcessService sets one that kills its own pid, which took the app's own handler's place
+     * (its crash reports, its own end) for every thread of the app. A thread of the isolated process that throws to its end
+     * still ends that process (endForUncaught).
+     */
+    static void keepDefaultHandler(Scope s, Runnable step) {
+        Thread.UncaughtExceptionHandler app = Thread.getDefaultUncaughtExceptionHandler();
+        try {
+            step.run();
+        } finally {
+            Thread.UncaughtExceptionHandler set = Thread.getDefaultUncaughtExceptionHandler();
+            if (s != null && s.isolated && set != app) {
+                Thread.setDefaultUncaughtExceptionHandler(app);
+                android.util.Log.i("Megler", "process " + s.name + " set the default uncaught-exception handler (" + (set == null ? "none" : set.getClass().getName())
+                    + "): it would be its own process's on Android; the app keeps its own");
+            }
+        }
+    }
+
+    /**
      * A descriptor detached by code of one of the app's isolated processes (ParcelFileDescriptor.detachFd) is that process's
      * own from now on, as the one a process was handed is on Android: its end closes it (Native.fdProcess). Nothing for the
      * app's own process's code.
@@ -578,10 +599,11 @@ public final class Processes {
         try {
             Application a = Application.class.getName().equals(cls) ? new Application()
                 : (Application) s.loader.loadClass(cls).getDeclaredConstructor().newInstance();
-            a.meglerAttach(s.context);
+            final Scope made = s;
+            keepDefaultHandler(made, () -> a.meglerAttach(made.context));
             s.app = a;
             android.util.Log.i("Megler", "process " + process + ": a class scope of its own, and its Application, " + cls);
-            a.onCreate();
+            keepDefaultHandler(made, a::onCreate);
         } catch (Throwable t) {
             /*
              * On Android the process ends here: ActivityThread.handleBindApplication throws "Unable to create application"

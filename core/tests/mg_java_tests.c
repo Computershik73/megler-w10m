@@ -7859,6 +7859,8 @@ static int run_webview(void)
         /* (Its renderer's copy of the library, loaded by Chromium's own System.loadLibrary in that process's scope.) */
         CHECK(count_lines("webview: libwebviewchromium.so loaded at ") == 1);
         CHECK(find_line("binding org.chromium.content.app.SandboxedProcessService", 0) < 0);
+        /* Its ChildProcessService sets the default uncaught-exception handler, its own process's on Android: the app keeps its own. */
+        CHECK(find_line("set the default uncaught-exception handler (", 0) >= 0 && find_line(": it would be its own process's on Android; the app keeps its own", 0) >= 0);
     } else {
         CHECK(find_line("SandboxedProcessService", 0) < 0);
     }

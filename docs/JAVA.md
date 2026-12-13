@@ -6842,7 +6842,10 @@ end of a process closes its own, a socket no live descriptor shares shut first
 (`mg_fd_close_process`): the app's WebViews are told `onRenderProcessGone`.
 Its renderer's process also sets the default uncaught-exception handler,
 which here is the whole app's (`Thread` is the platform's, one for every
-scope), and that handler kills its own pid; not changed yet. And its
+scope), and that handler kills its own pid: the app's own handler is kept
+now, and the isolated process's is said in the log and dropped
+(`megler.Processes.keepDefaultHandler`; a thread of the isolated process that
+throws to its end still ends that process). And its
 `onCreate` loads its library on the app's main thread (Android runs it on the
 renderer's own), which blocks the app's frames while it loads.
 
