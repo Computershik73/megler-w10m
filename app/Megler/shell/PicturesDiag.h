@@ -16,9 +16,19 @@
 //     Mesa's DLLs that the flag mesa-local has the app load instead of its package's (core/src/ndk/mg_egl.c).
 // Nothing is done where the folder is not there. A Lumia 650's owner moved the phone to a PC without the portal while its
 // TikTok Lite was being diagnosed (package 626).
+//
+// And in Megler's own package, the testers' list Pictures\Megler\diag\update-after.txt (shell/AfterUpdate.h): the apps Megler
+// updates by itself after a Megler update, read once a run by start's thread whether or not a folder asks for a diagnosis.
 #pragma once
 
+#include <string>
+
 namespace megler::app::picturesDiag {
+
+/// The testers' list as start's thread found it: not looked at yet (or in an app's own package), not there, or read.
+enum class List { unread, none, read };
+/// Which, and the list's text when read (UTF-8 as the file has it). Any thread.
+List updateList(std::string* text = nullptr);
 
 /// Looks for the folder and puts the flags in place on a thread of its own; once a run. From OnLaunched.
 void start();
