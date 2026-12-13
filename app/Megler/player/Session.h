@@ -93,6 +93,11 @@ void setSurface(int width, int height, int densityDpi, int rotation);
 // events. Android has one "paused": here it is suspended or not visible.
 void setSuspended(bool suspended);
 void setVisible(bool visible);
+/// Megler's screen saver covers the app's window whole (AppShell::updateCovered), or no longer does: to the app the screen
+/// went off and on again (paused and stopped, then started and resumed), as Android's after its own timeout. Telegram and
+/// Spotify left under the saver drew 37 frames a second for nobody, 1.1 to 1.2 of the HP Elite x3's four cores
+/// (0.1.0.889: "screen saver: ... Megler's process took ... 114% of one core").
+void setCovered(bool covered);
 void setFocused(bool focused);
 
 /// The application is in Windows' background (its EnteredBackground: minimized, or the screen off) or out of it again

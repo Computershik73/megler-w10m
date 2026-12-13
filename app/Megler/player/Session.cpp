@@ -58,6 +58,9 @@ std::vector<std::shared_ptr<AudioHost>> gOldAudio;
 // What megler_run_config points at, alive for the rest of the process.
 std::string gApkPath, gSplitsDir, gAppsDir;
 bool gSuspended = false, gVisible = true, gFocused = true;
+// Megler's screen saver is up over the app's window (setCovered): to the app the screen is off, as Android's is after its
+// timeout -- paused and stopped, nothing drawn for nobody.
+bool gCovered = false;
 // The application is in Windows' background (setBackground): the sound host is told, which lets go of the output of an
 // app that is silent there (player/AudioHost.h).
 bool gBackground = false;
@@ -162,10 +165,10 @@ void tell() {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gSnapshot.state != State::running) return;
-        paused = gSuspended || !gVisible;
+        paused = gSuspended || !gVisible || gCovered;
         focused = gFocused;
         audio = gAudio;
-        silenced = gSuspended || (!gVisible && !gBackgroundAudio);
+        silenced = gSuspended || ((!gVisible || gCovered) && !gBackgroundAudio);
     }
     // Focus goes before a pause and comes back after a resume, as Android's
     // own order has it.
@@ -673,6 +676,18 @@ void setVisible(bool visible) {
         if (visible && !gVisible) gShownAt.store(GetTickCount64());
         gVisible = visible;
     }
+    tell();
+}
+
+void setCovered(bool covered) {
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        if (gCovered == covered) return;
+        if (!covered && gVisible) gShownAt.store(GetTickCount64());
+        gCovered = covered;
+    }
+    shellLog::write(covered ? "session: the screen saver covers the app: paused and stopped, as Android's screen off"
+                            : "session: the screen saver is gone: the app is shown again");
     tell();
 }
 

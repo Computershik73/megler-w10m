@@ -892,7 +892,9 @@ static void exact_thread_roots(mg_dvm_thread *t, void *user)
 static struct {
     mg_dvm_thread *t;
     mg_thread_regs regs;
+    volatile i32 held;                 /* parked in a wait() and held so (mg_dvm_park_hold), not stopped */
 } g_stopped[MAX_STOPPED];
+static volatile i32 g_nheld;
 static int g_nstopped;
 static volatile i32 g_stop_next;
 static mg_dvm_thread *g_collector;
@@ -915,7 +917,15 @@ static void list_thread(mg_dvm_thread *t, void *user)
         g_stop_failed = true;
         return;
     }
+    g_stopped[g_nstopped].held = 0;
     g_stopped[g_nstopped++].t = t;
+}
+
+/* A stopped thread let go: resumed, or a parked one's hold let go (mg_dvm_park_release). */
+static void stopped_let_go(int i)
+{
+    if (g_stopped[i].held) mg_dvm_park_release(g_stopped[i].t);
+    else mg_thread_resume(g_stopped[i].t->host);
 }
 
 /*
@@ -984,7 +994,7 @@ static void threads_let_go(u32 ms)
     g_given_up_step = g_stop_step;
     g_given_up_ms = ms;
     for (i = 0; i < g_stop_listed; i++)
-        if (mg_atomic_xchg(&g_stop_state[i], 2) == 1) mg_thread_resume(g_stop_host[i]);
+        if (mg_atomic_xchg(&g_stop_state[i], 2) == 1) stopped_let_go(i);
     mg_atomic_add(&g_stops_given_up, 1);
 }
 
@@ -1083,6 +1093,16 @@ static void stop_some(void *arg, int worker)
         i32 i = mg_atomic_add(&g_stop_next, 1) - 1;
         if (i >= g_nstopped || stop_lost()) return;
         mg_atomic_add(&g_stop_moved, 1);
+        /*
+         * A thread parked in a wait() is held there, not stopped: nothing of it changes until it leaves the wait, and leaving
+         * it waits for the stop to end (mg_dvm_thread.parked). Its registers are its record's, its stack from park_sp.
+         */
+        if (mg_dvm_park_hold(g_stopped[i].t)) {
+            g_stopped[i].held = 1;
+            mg_atomic_add(&g_nheld, 1);
+            if (mg_atomic_cas(&g_stop_state[i], 0, 1) != 0) mg_dvm_park_release(g_stopped[i].t);
+            continue;
+        }
         /* Gone: a thread that ended without the host's hook (one the host did not start). Nothing of it is scanned. */
         if (!mg_thread_suspend(g_stopped[i].t->host, &g_stopped[i].regs)) g_stopped[i].t = NULL;
         /* (Stopped after the watch gave the stop up and went over the threads: let go here.) */
@@ -1097,7 +1117,7 @@ static void resume_some(void *arg, int worker)
     for (;;) {
         i32 i = mg_atomic_add(&g_stop_next, 1) - 1;
         if (i >= g_nstopped) return;
-        mg_thread_resume(g_stopped[i].t->host);
+        stopped_let_go(i);
     }
 }
 
@@ -1115,6 +1135,7 @@ static void stop_threads(void)
     }
     window_open();
     g_stop_next = 0;
+    g_nheld = 0;
     mg_dvm_gc_share(stop_some, NULL);
     for (i = 0; i < g_nstopped; i++)
         if (g_stopped[i].t) g_stopped[kept++] = g_stopped[i];
@@ -1201,6 +1222,13 @@ static void stopped_scanned(marker *k, int i)
     int j;
     /* (A stop given up: the thread runs again, or was never stopped and these are no registers of its.) */
     if (stop_lost()) return;
+    if (g_stopped[i].held) {
+        /* Parked: the registers setjmp kept, and the stack from where it parked. */
+        scan_words(k, (mg_addr)&t->park_regs, (mg_addr)&t->park_regs + sizeof(t->park_regs));
+        if (t->park_sp >= lo && t->park_sp < hi) scan_words(k, t->park_sp, hi);
+        outer_stacks_scanned(k, t);
+        return;
+    }
     for (j = 0; j < r->n; j++) reach_word(k, r->r[j]);
     /* (And, of a thread running a signal's handler, the registers of the code the signal interrupted: mg_host.h.) */
     for (j = 0; j < r->n_was; j++) reach_word(k, r->was[j]);
@@ -1790,6 +1818,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     out->jni_roots = G.jni_roots;
     out->roots_shared = G.roots_shared;
     out->threads_stopped = (u32)g_nstopped;
+    out->threads_held = (u32)g_nheld;
     out->locks_ns = tl - t0;
     out->stop_ns = t1 - tl;
     out->mark_ns = t2 - t1;
@@ -2951,7 +2980,7 @@ static void collect_alongside(void)
                 "by %u threads%s (the classes and strings %.1f of it; %u written pages looked at again in %u passes, %u objects, %.1f ms; "
                 "%u references decided ahead); sweep %.1f by %u; freed %.1f MB (%u objects), live %.1f MB as traced, the heap %.1f MB with %.1f MB made "
                 "while it marked (%u objects in all); the budget %.1f MB; the heap's blocks %u MB in %u arenas, %u given back; the mark "
-                "stack's most %u of %u%s; %u threads stopped%s%s%s",
+                "stack's most %u of %u%s; %u threads stopped (%u of them held where they wait, not woken)%s%s%s",
                 (double)s1 / 1e6, (double)s2 / 1e6, (double)(tl - t0) / 1e6, (double)(t4 - t3) / 1e6, (double)(t1 - tl) / 1e6, (double)(t5 - t4) / 1e6,
                 (double)tm / 1e6,
                 (double)first.classes_ns / 1e6, (double)first.exact_ns / 1e6, (double)first.jni_ns / 1e6, (double)first.stacks_ns / 1e6,
@@ -2962,7 +2991,7 @@ static void collect_alongside(void)
                 (double)tc / 1e6, (unsigned)ahead, (double)r.sweep_ns / 1e6, (unsigned)r.sweepers, (double)r.freed_bytes / 1048576.0,
                 (unsigned)r.freed_objects, (double)traced / 1048576.0, (double)held / 1048576.0, (double)black / 1048576.0,
                 (unsigned)mg_dvm_heap_objects(), (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas,
-                (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped,
+                (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped, (unsigned)g_nheld,
                 made_by[0] ? "; made since the last by " : "", made_by, frozen);
         compact_after("alongside the app", compacted, sizeof(compacted));
         if (compacted[0]) mg_info("%s", compacted);

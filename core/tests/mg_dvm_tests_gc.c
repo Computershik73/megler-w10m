@@ -91,6 +91,77 @@ static void test_gc_census(void)
 }
 
 /*
+ * A thread in wait() is held there by a collection's stop, not stopped (mg_dvm_thread.parked, as ART leaves a suspended
+ * thread alone): what only its C locals and registers hold is found all the same, through what it kept as it parked, and
+ * it is woken by its notify as before, after the stop. Spotify's 215 threads, most of them idle in wait(), were each
+ * stopped by Windows at both stops of every collection: 21 to 46 ms of each pause (0.1.0.886, HP Elite x3).
+ */
+typedef struct parked_probe {
+    mg_dvm_thread *volatile self;
+    mg_jobj *volatile waited_on, *volatile other;
+    volatile i32 stage;                /* 1 it is about to wait, 2 its wait is over and both still read as made */
+    volatile i32 woke_fine;
+} parked_probe;
+
+static MG_NOINLINE void wait_parked(parked_probe *p)
+{
+    mg_jobj *volatile waited = mg_dvm_new_array("[I", 5);
+    mg_jobj *volatile other = mg_dvm_new_string("held by a parked thread's local");
+    ((i32 *)waited->u.arr.data)[3] = 1234;
+    p->waited_on = waited;
+    mg_dvm_monitor_enter(waited);
+    mg_atomic_xchg(&p->stage, 1);
+    mg_dvm_monitor_wait(waited, 20000);
+    mg_dvm_monitor_exit(waited);
+    p->woke_fine = ((i32 *)waited->u.arr.data)[3] == 1234 && !strcmp(mg_dvm_string_utf8(other), "held by a parked thread's local");
+    p->other = other;
+    mg_atomic_xchg(&p->stage, 2);
+}
+
+static MG_HOSTCB void parked_main(void *arg)
+{
+    parked_probe *p = (parked_probe *)arg;
+    p->self = mg_dvm_self();
+    wait_parked(p);
+}
+
+static void test_gc_parked_held(void)
+{
+    static parked_probe p;
+    mg_dvm_gc_result r;
+    mg_thread *t;
+    u64 until;
+    int i;
+    say("the collector: a thread in wait() is held there by the stop, not stopped, and what its locals hold is kept");
+    memset((void *)&p, 0, sizeof(p));
+    t = mg_thread_start(parked_main, (void *)&p, (size_t)256 << 10, "gc-parked");
+    CHECK(t != NULL);
+    if (!t) return;
+    until = mg_time_monotonic_ns() + 10000000000ull;
+    while ((p.stage != 1 || !p.self || p.self->parked != 1) && mg_time_monotonic_ns() < until) mg_sleep_ns(1000000ull);
+    CHECK(p.self && p.self->parked == 1);
+    /* Garbage between, so that the collections free something; the waiter's two objects are held only by it. */
+    for (i = 0; i < 500; i++) mg_dvm_new_array("[B", 64);
+    CHECK(mg_dvm_gc("a thread parked", &r));
+    say("  %u threads stopped, %u of them held where they wait; %.1f ms to stop", (unsigned)r.threads_stopped, (unsigned)r.threads_held,
+        (double)r.stop_ns / 1e6);
+    CHECK(r.threads_held >= 1);
+    CHECK(p.self && p.self->parked == 1 && p.stage == 1);
+    CHECK(mg_dvm_gc_census(&r));
+    CHECK(mg_dvm_gc_marked(p.waited_on));
+    CHECK(r.threads_held >= 1);
+    /* Woken by its notify, after the stops: its objects read as made. */
+    mg_dvm_monitor_enter(p.waited_on);
+    mg_dvm_monitor_notify(p.waited_on, true);
+    mg_dvm_monitor_exit(p.waited_on);
+    until = mg_time_monotonic_ns() + 10000000000ull;
+    while (p.stage != 2 && mg_time_monotonic_ns() < until) mg_sleep_ns(1000000ull);
+    CHECK(p.stage == 2 && p.woke_fine);
+    CHECK(p.self && p.self->parked == 0);
+    mg_thread_join(t);
+}
+
+/*
  * A collection: what nothing holds is freed, what something holds is not -- a string only a C local holds, one a registered
  * root holds -- and both read as they were. (The tests run with the collector's poison on: freed memory is filled with 0xDB
  * and never used again, so an object freed too early would read as that.)
@@ -1700,6 +1771,7 @@ void test_gc(void)
     CHECK(mg_dvm_heap_find(0) == NULL);
     mg_dvm_heap_unlock();
     test_gc_census();
+    test_gc_parked_held();
     test_gc_collect();
     test_gc_parallel();
     test_gc_alongside();

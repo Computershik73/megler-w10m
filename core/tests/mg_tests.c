@@ -649,7 +649,7 @@ static void test_thread_held_up(void)
         if (nt) {
             CHECK(mg_host_export_near((mg_addr)nt + 4, fn, sizeof(fn), &at));
             say("  ntdll.dll's NtClose + 4 is named %s+0x%x", fn, (unsigned)((mg_addr)nt + 4 - at));
-            CHECK(!strcmp(fn, "NtClose") || !strcmp(fn, "ZwClose"));
+            CHECK(!strcmp(fn, "NtClose"));
         }
     }
 #endif

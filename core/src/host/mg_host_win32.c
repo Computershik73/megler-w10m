@@ -2697,11 +2697,27 @@ static int context_regs(const CONTEXT *c, mg_addr *r)
 #endif
 }
 
+/*
+ * A stop asked of a thread that is not on a core -- ready but behind busier threads, or in a wait -- is done by the thread
+ * itself when it next runs, and GetThreadContext waits for that: on a busy phone a thread of an app's below normal waited
+ * tens of milliseconds for a core (the HP Elite x3, 0.1.0.889: a collection took 80 ms to stop 12 threads, 456 ms to stop
+ * 79), and the collector's stop with it. So the thread is lifted to the highest level for as long as it takes to stop --
+ * it runs nothing of its own meanwhile, only the kernel's stop -- and put back to its own level (prio_apply) before it is
+ * let go.
+ */
+static bool stop_lift(mg_thread *t, HANDLE h)
+{
+    if (windows_priority(prio_effective(t)) >= THREAD_PRIORITY_HIGHEST) return false;
+    if (!SetThreadPriority(h, THREAD_PRIORITY_HIGHEST)) return false;
+    return true;
+}
+
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     CONTEXT ctx;
     HANDLE h;
     int tries = 0;
+    bool lifted = false;
     LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
@@ -2712,9 +2728,12 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     from = qpc_now();
     for (;;) {
         if (SuspendThread(h) == (DWORD)-1) {
+            if (lifted) prio_apply(t, h);
             self_give(t);
             return false;
         }
+        /* (Lifted for the stop: stop_lift.) */
+        if (!lifted) lifted = stop_lift(t, h);
         /* SuspendThread only asks; GetThreadContext returns once the thread has stopped, with its registers. */
 #if defined(_M_X64) || defined(_M_ARM64)
         if (!stopped_context(h, &ctx, CONTEXT_INTEGER | CONTEXT_CONTROL)) {
@@ -2723,6 +2742,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         ctx.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
         if (!GetThreadContext(h, &ctx)) {
 #endif
+            if (lifted) prio_apply(t, h);
             ResumeThread(h);
             self_give(t);
             return false;
@@ -2732,6 +2752,11 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         if (tries == STOP_TRIES) {
             InterlockedIncrement(&g_stop_gave_up);
             break;
+        }
+        /* (Let run again to get out of where it was: at its own level.) */
+        if (lifted) {
+            prio_apply(t, h);
+            lifted = false;
         }
         ResumeThread(h);
         if (++tries <= 6) {
@@ -2745,6 +2770,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         break;
 #endif
     }
+    /* Stopped: back to its own level before anyone lets it go. */
+    if (lifted) prio_apply(t, h);
     if (tries) {
         LONG most = g_stop_most;
         InterlockedIncrement(&g_stop_again);
@@ -7090,7 +7117,8 @@ bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
     if (best_fn < 0) return false;
     /* Its name: Nt's rather than Zw's where ntdll exports both at one address; an export by ordinal alone is #n. */
     for (k = 0; k < ex->NumberOfNames; k++) {
-        if (ords[k] != (WORD)best_fn) continue;
+        /* (Every export at that address: Nt and Zw are two functions of one place.) */
+        if (ords[k] >= ex->NumberOfFunctions || (funcs[ords[k]] & ~1u) != best) continue;
         if (!name[0] || (name[0] == 'Z' && name[1] == 'w')) mg_strlcpy(name, (const char *)(b + names[k]), size);
     }
     if (!name[0]) snprintf(name, size, "#%u", (unsigned)(ex->Base + (DWORD)best_fn));
