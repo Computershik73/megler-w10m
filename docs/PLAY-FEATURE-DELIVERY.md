@@ -554,6 +554,49 @@ What the phone has not shown yet, in the order it would show:
    folder on a phone before. The core's line `java: a split is not added to
    <package>: ...` says when it cannot.
 
+### The user's confirmation
+
+The Play Store asks the user to confirm some downloads (a large one, one over a
+metered network): the session's state is REQUIRES_USER_CONFIRMATION (8), with
+`user_confirmation_intent`, a PendingIntent of an activity of its own, and the
+app shows it (Play Core's `SplitInstallManager.startConfirmationDialogForResult`:
+the PendingIntent started for a result). Instagram Lite asks for its modules at
+its start, and the HP Elite x3's Play Store answered so (887, 2026-12-13). That
+PendingIntent is nothing the app's process can hold. So:
+
+- the Play Store's side writes the activity's Intent (`megler.Flat`, its
+  Parcelables as the Play Store's classes made them) into
+  `<request>.confirm-<session>` beside the request, and the state line names it
+  (`"user_confirmation_intent": ["confirm", {"file": .., "component": ..}]`);
+- the app's side gives Play Core a PendingIntent of the app's own for that
+  activity of the Play Store's, with the file's path as an extra
+  (`megler.playsplits.confirm`). Started for a result, it is another app's
+  activity started by the shell -- the Play Store **in front**, the one time a
+  request brings it there, as on Android -- and the result comes back to the
+  app as any other app's does (`megler.AppResults`);
+- the Play Store, started for that activity, reads the file and starts the
+  activity with the Intent of its own PendingIntent (`PlaySplits.confirmation`
+  in `PhoneApps.asked`);
+- the request, which ended at the state 8, is followed again from then on
+  (`PlaySplits.confirming`): the states the Play Store says once the user
+  answered -- the download, INSTALLED, or CANCELED -- reach the app as they
+  come, the Play Store's side taking a request that ended asking for a
+  confirmation up again (`resumed`);
+- the app asks for this the moment its request ends, while the Play Store's
+  process started in the background for the request may still be ending: a
+  start of a package in front waits up to 15 s for its process started with no
+  window to end (`playService::waitForHeadlessEnd`, the file
+  `<shared>\relaunch\<package>.background` it holds while it runs), rather
+  than find it busy.
+
+The tests: `playstore confirm` (the stand-in Play Store answers the module
+`confirm` with REQUIRES_USER_CONFIRMATION and a PendingIntent of its activity;
+the Intent's file and the state's entry written), `playclient confirm` (the
+client shows the confirmation it is given: the Play Store's activity asked for
+in front with the file of its Intent, the request followed again, INSTALLED
+after it heard), `playstore confirmed` (the Play Store started with that
+request: its activity has the Intent of its own PendingIntent).
+
 ### Known gaps
 
 - **96 splits.** The core takes 96 split APKs of an app, and a bundle keeps
@@ -578,9 +621,10 @@ What the phone has not shown yet, in the order it would show:
   the Play Store opening each time, until it was started anew (issue #76;
   the test's run `playclient running`). An app that uses the module at once
   without SplitCompat would still not find it.
-- **REQUIRES_USER_CONFIRMATION** (a large download on a metered network) ends
-  the request, and its `user_confirmation_intent`, a PendingIntent of the
-  Play Store's, is not passed on: the app can show nothing with it.
+- **REQUIRES_USER_CONFIRMATION** is passed on since the build after 0.1.0.887
+  (below, "The user's confirmation"); what the Play Store's confirmation
+  activity needs of its process beyond its Intent -- the session, kept by the
+  Play Store -- is the Play Store's own, and has not been seen on a phone.
 - **cancelInstall**: this Play Core writes a Bundle before the callback and
   the Play Store 53.7 reads none there. The stand-in keeps what the app
   wrote and passes it on as written, so the mismatch, if it is one, is

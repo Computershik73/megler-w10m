@@ -43,9 +43,17 @@ constexpr const wchar_t* serviceName = L"megler.play";
 constexpr int REQUEST_WAIT_MS = 60000;
 constexpr int LONGEST_MS = 10 * 60000;
 constexpr int TAKEN_WAIT_MS = 90000;
+/// The longest a start of a package in front waits for its process started with no window to end (waitForHeadlessEnd).
+constexpr int HEADLESS_END_WAIT_MS = 15000;
 
 /// megler_system_host.background_app: MEGLER_BACKGROUND_START, _STATE or _END for `package` and `request`.
 int backgroundApp(const std::string& package, const std::string& request, int what);
+
+/// Before `package` is started in front (systemHost::launch): its process started with no window for a request, while it
+/// still runs, is waited for to end -- it has no window to show, and a start in front would find it busy. The Play
+/// Store's confirmation of a feature module's session, which the app shows the moment its request ends so, came so. Any
+/// thread but the UI's; returns at once where no such process runs.
+void waitForHeadlessEnd(const std::string& package);
 
 /// App's own start, given to this before any activation: what makes the core and reads the library without a window (the
 /// first steps of App::ensureContent), for a package started for a request alone.

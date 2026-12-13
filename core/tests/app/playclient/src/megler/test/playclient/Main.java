@@ -180,12 +180,64 @@ public class Main extends Activity {
         }
     }
 
+    /**
+     * The Play Store asks the user to confirm the module's download (REQUIRES_USER_CONFIRMATION): the app shows its
+     * confirmation -- Play Core's SplitInstallManager.startConfirmationDialogForResult, the state's resolution intent,
+     * user_confirmation_intent, started for a result -- and hears the session's states after the user's answer.
+     */
+    private void confirmSteps() {
+        step("bound", () -> {
+            boolean bound = bindService(new Intent(ACTION).setPackage("com.android.vending"), connection, Context.BIND_AUTO_CREATE);
+            String got = until("connected", 30);
+            detail = "bound=" + bound + " " + got;
+            return bound && got.equals("connected com.android.vending") && service != null;
+        });
+        final android.app.PendingIntent[] confirmation = new android.app.PendingIntent[1];
+        step("confirm-asked", () -> {
+            ask(START_INSTALL, "confirm", 0);
+            String got = until("state 8", 120);
+            Bundle s = lastState;
+            Object pi = s != null ? s.get("user_confirmation_intent") : null;
+            detail = got + " intent=" + pi;
+            if (!(pi instanceof android.app.PendingIntent)) return false;
+            confirmation[0] = (android.app.PendingIntent) pi;
+            return got.endsWith("state 8 session=44");
+        });
+        step("confirm-shown", () -> {
+            if (confirmation[0] == null) return false;
+            final Exception[] thrown = new Exception[1];
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> {
+                try {
+                    startIntentSenderForResult(confirmation[0].getIntentSender(), 7, null, 0, 0, 0);
+                } catch (Exception e) {
+                    thrown[0] = e;
+                }
+                done.countDown();
+            });
+            done.await(10, TimeUnit.SECONDS);
+            detail = String.valueOf(thrown[0]);
+            Log.i(T, "the confirmation shown");
+            return thrown[0] == null;
+        });
+        step("confirmed-installed", () -> {
+            String got = until("state 5", 120);
+            detail = got;
+            return got.endsWith("state 5 session=44");
+        });
+    }
+
     private boolean has(String split) {
         String[] names = getApplicationInfo().splitNames;
         return names != null && Arrays.asList(names).contains(split);
     }
 
     private void steps() {
+        if (new File("/data/megler-play-splits/" + getPackageName() + "/confirm-mode").exists()) {
+            confirmSteps();
+            Log.i(T, "done ok=" + ok + " failed=" + failed);
+            return;
+        }
         final File marker = new File(getFilesDir(), "files-asked");
         final boolean extra = has("extra");
         Log.i(T, "splits " + Arrays.toString(getApplicationInfo().splitNames) + " files-asked=" + marker.exists());

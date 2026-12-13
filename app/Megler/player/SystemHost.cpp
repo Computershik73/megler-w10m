@@ -210,7 +210,11 @@ int backgroundAppThunk(void*, const char* package, const char* request, int what
 bool launchAppThunk(void*, const char* package, const char* activity) {
     const std::string p = package ? package : "", a = activity ? activity : "";
     if (p.empty()) return false;
-    onUi([p, a] { launch(p, a); });
+    // (its process started with no window for another app's request, while it still runs, ended first: player/PlayService.h)
+    std::thread([p, a] {
+        playService::waitForHeadlessEnd(p);
+        onUi([p, a] { launch(p, a); });
+    }).detach();
     return true;
 }
 
