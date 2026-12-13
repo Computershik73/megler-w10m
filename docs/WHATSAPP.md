@@ -149,6 +149,11 @@ frames, the handler's and the dispatch of the landing's exception were
 written too); in a wait inside a call made by number, on the thread's stack
 for system calls -- where a call of the handler's own by number wrote its
 words over the first call's, which then went back to the handler's place.
+The next start (18:58:58) ended the second way: a write into `libgojni.so`'s
+code at `mg_signals_check`+0x106 (`sig_clear`'s compare-and-swap), called from
+`mg_gwait_as` in a futex wait of Go's, a second after the library was loaded
+-- the core's own frames gone wrong after a handler's calls inside that wait.
+That is what Clash Meta's report #187 showed too (`libclash.so`).
 
 Now a handler that asked for `SA_ONSTACK` runs on the thread's alternate
 signal stack, from its top, unless the thread is on it already, as Linux sets
