@@ -6838,8 +6838,14 @@ And for its end: an ended process kept its descriptors, so the browser never
 heard the renderer gone and waited for good on its synchronous compositor's
 call. Each descriptor now knows the process whose code made it or detached it
 (`ParcelFileDescriptor.detachFd`, `megler.Processes.claimDescriptor`), and the
-end of a process closes its own, a socket no live descriptor shares shut first
-(`mg_fd_close_process`): the app's WebViews are told `onRenderProcessGone`.
+end of a process shuts its own sockets that no live descriptor of another
+process shares, as the last close of them is on Linux (`mg_fd_close_process`):
+the app's WebViews are told `onRenderProcessGone`. The numbers stay taken:
+whose a descriptor is goes by the thread that made it, and the browser's code
+runs on the renderer's threads here (a binder's call back is made on the
+caller's thread), so one of the browser's may be counted the renderer's;
+closing them made the browser's own later close fail (EBADF), and Chromium's
+`ScopedFD` ends the app on that.
 Its renderer's process also sets the default uncaught-exception handler,
 which here is the whole app's (`Thread` is the platform's, one for every
 scope), and that handler kills its own pid: the app's own handler is kept
@@ -6853,7 +6859,7 @@ The test app `webview` runs a second time with the flag (the script's
 `multiprocess`, in `tools/build-tests.sh`): every step of the first run, its
 pages drawn by the renderer apart, then `WebViewRenderProcess.terminate`: the
 process ends (some 150 MB of its mappings and its 72 MB library given back,
-26 descriptors closed), the WebView is told `onRenderProcessGone` (not a
+its sockets shut), the WebView is told `onRenderProcessGone` (not a
 crash), and a new WebView's page comes from a new renderer process (78
 checks). Not seen on a phone yet; the flag stays the only way in until it is
 (and on a 32-bit phone the renderer's library costs 72 MB more of the app's

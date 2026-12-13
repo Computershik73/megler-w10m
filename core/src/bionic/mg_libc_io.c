@@ -3049,24 +3049,23 @@ int mg_fd_close_process(int ld_scope)
     io_init();
     for (fd = 3; fd < MAX_FDS; fd++) {
         bool its, shared = false;
-        int other;
+        int other, e;
         mg_lock_acquire(&g_io_lock);
         its = g_fds[fd] && g_fd_process[fd] == (u8)ld_scope;
         for (other = 0; its && !shared && other < MAX_FDS; other++)
             shared = other != fd && g_fds[other] == g_fds[fd] && g_fd_process[other] != (u8)ld_scope;
         mg_lock_release(&g_io_lock);
-        if (!its) continue;
+        if (!its || shared) continue;
         /*
-         * A socket no live process holds a descriptor of is shut first, as the last close of it is on Linux: the ended
-         * process's threads stopped in their waits still hold it (a call's hold, not a descriptor), and its peer would never
-         * hear it closed.
+         * A socket no live process holds a descriptor of is shut, as the last close of it is on Linux: its peer hears the end.
+         * The number itself stays taken: whose a descriptor is goes by the thread that made it, and the browser's own code
+         * runs on the renderer's threads here (the binder's calls back are made on the caller's thread), so a descriptor of
+         * the browser's may be counted the renderer's; closed, the browser's own close of it later failed (EBADF), and
+         * Chromium's ScopedFD ends the app on that. Left open, it costs a slot of the table.
          */
-        if (!shared) {
-            int e = *mg_errno_ptr();
-            mg_net_shutdown_fd(fd);
-            mg_set_errno(e);
-        }
-        if (g_close(fd) == 0) n++;
+        e = *mg_errno_ptr();
+        if (mg_net_shutdown_fd(fd) == 0) n++;
+        mg_set_errno(e);
     }
     return n;
 }

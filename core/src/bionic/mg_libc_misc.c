@@ -2473,7 +2473,7 @@ static MG_HOSTCB void process_end_main(void *arg)
         }
         mg_sleep_ns(50000000ull);
     }
-    /* (Its descriptors first, as the kernel closes a dead process's: the other end of each of its sockets and pipes hears it.) */
+    /* (Its sockets first, as the kernel closes a dead process's: the other end of each hears it.) */
     fds = mg_fd_close_process(scope);
     n = mg_ld_unload_scope(scope, libs, (int)MG_COUNT(libs));
     calls = forget_process_calls(libs, n);
@@ -2488,7 +2488,7 @@ static MG_HOSTCB void process_end_main(void *arg)
     released = mg_ld_release_unloaded(libs, n);
     mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
             " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
-            " and signal handlers and %d thread keys forgotten, %d descriptors closed -- as Android's kernel gives back a process that ends", scope,
+            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends", scope,
             mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
             (unsigned)(released >> 20), calls, keys, fds);
 }
