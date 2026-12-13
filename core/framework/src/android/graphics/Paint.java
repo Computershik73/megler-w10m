@@ -17,8 +17,10 @@ public class Paint {
     static final int P_COLOR = 0, P_STYLE = 1, P_STROKE = 2, P_FLAGS = 3, P_CAP = 4, P_JOIN = 5, P_TEXTSIZE = 6, P_ALIGN = 7, P_MITER = 8, P_SHRAD = 9,
         P_SHDX = 10, P_SHDY = 11, P_SHCOL = 12, P_SCALEX = 13, P_SKEWX = 14, P_LSPACE = 15, P_XFER = 16, P_CFCOLOR = 17, P_CFMODE = 18, P_ALPHA = 19,
         P_BLUR = 20, P_BLURSTYLE = 21, P_COUNT = 22;
-    /* PF_UNDRAWABLE: the shader is one nothing here can draw (Shader.meglerUndrawable): what the paint fills is left out. */
-    static final int PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32;
+    /* PF_UNDRAWABLE: the shader is one nothing here can draw (Shader.meglerUndrawable): what the paint fills is left out.
+       PF_ALPHA_MASK: never a paint's own; Canvas sets it in a copy of the packet for an ALPHA_8 bitmap, which is drawn as a mask in
+       the paint's colour (Canvas.meglerMaskPaint). */
+    static final int PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64;
 
     /** The packet. */
     public final int[] mP = new int[P_COUNT];

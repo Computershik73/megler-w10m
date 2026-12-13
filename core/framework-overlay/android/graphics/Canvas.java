@@ -4,7 +4,8 @@
 // trace-colors, who fills with a translucent colour or with opaque black (meglerTraceColor); with the flag trace-text, who
 // is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
-// original lacked (it draws nothing and says so). Everything else is the original's.
+// original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
+// (meglerMaskPaint). Everything else is the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -210,12 +211,30 @@ public class Canvas {
 
     // ---- bitmaps
     private static int[] paintOf(Paint p) { return p == null ? null : p.mP; }
+    /*
+     * The packet a bitmap is drawn with. An ALPHA_8 bitmap is a mask on Android: Skia draws its alpha in the paint's colour (opaque
+     * black for no paint), through the paint's colour filter. Every bitmap here keeps four bytes a pixel and the colours drawn into
+     * it, so such a bitmap drew the colours it was drawn with: Instagram Lite and Facebook Lite rasterise their icon font's glyphs
+     * into ALPHA_8 bitmaps with a black paint and draw them in the colour of the text, and on a dark theme they were black on black
+     * (the bottom bar's and the top bar's icons). A copy of the packet says so to the core (Paint.PF_ALPHA_MASK), which draws the
+     * bitmap's alpha in the paint's colour (mg_java_gfx.c, bitmap_paint).
+     */
+    private int[] mMaskPaint;
+    private static final Paint sMaskDefault = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private int[] meglerMaskPaint(Bitmap b, Paint p) {
+        if (b.getConfig() != Bitmap.Config.ALPHA_8) return paintOf(p);
+        int[] m = mMaskPaint;
+        if (m == null) mMaskPaint = m = new int[Paint.P_COUNT];
+        System.arraycopy((p == null ? sMaskDefault : p).mP, 0, m, 0, Paint.P_COUNT);
+        m[Paint.P_FLAGS] |= Paint.PF_ALPHA_MASK;
+        return m;
+    }
     public void drawBitmap(Bitmap b, float left, float top, Paint p) {
         if (mNative == 0 || b == null || b.isRecycled()) return;
         Bitmap.meglerTraceRead(b, "drawBitmap");
         float w = b.getWidth(), h = b.getHeight();
         if (mDensity != 0 && b.getDensity() != 0 && mDensity != b.getDensity()) { w = b.getScaledWidth(mDensity); h = b.getScaledHeight(mDensity); }
-        megler.Gfx.cvDrawBitmap(mNative, b.meglerNative(), 0, 0, b.getWidth(), b.getHeight(), left, top, left + w, top + h, paintOf(p));
+        megler.Gfx.cvDrawBitmap(mNative, b.meglerNative(), 0, 0, b.getWidth(), b.getHeight(), left, top, left + w, top + h, meglerMaskPaint(b, p));
         touched();
     }
     public void drawBitmap(Bitmap b, Rect src, RectF dst, Paint p) {
@@ -223,14 +242,14 @@ public class Canvas {
         Bitmap.meglerTraceRead(b, "drawBitmap");
         float sl = 0, st = 0, sr = b.getWidth(), sb = b.getHeight();
         if (src != null) { sl = src.left; st = src.top; sr = src.right; sb = src.bottom; }
-        megler.Gfx.cvDrawBitmap(mNative, b.meglerNative(), sl, st, sr, sb, dst.left, dst.top, dst.right, dst.bottom, paintOf(p));
+        megler.Gfx.cvDrawBitmap(mNative, b.meglerNative(), sl, st, sr, sb, dst.left, dst.top, dst.right, dst.bottom, meglerMaskPaint(b, p));
         touched();
     }
     public void drawBitmap(Bitmap b, Rect src, Rect dst, Paint p) { drawBitmap(b, src, new RectF(dst), p); }
     public void drawBitmap(Bitmap b, Matrix m, Paint p) {
         if (mNative == 0 || b == null || b.isRecycled()) return;
         Bitmap.meglerTraceRead(b, "drawBitmap");
-        megler.Gfx.cvDrawBitmapM(mNative, b.meglerNative(), (m == null ? new Matrix() : m).meglerAffine(), paintOf(p));
+        megler.Gfx.cvDrawBitmapM(mNative, b.meglerNative(), (m == null ? new Matrix() : m).meglerAffine(), meglerMaskPaint(b, p));
         touched();
     }
     public void drawBitmap(int[] colors, int offset, int stride, float x, float y, int w, int h, boolean alpha, Paint p) {

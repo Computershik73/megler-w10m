@@ -712,7 +712,7 @@ enum {
     P_COLOR, P_STYLE, P_STROKE, P_FLAGS, P_CAP, P_JOIN, P_TEXTSIZE, P_ALIGN, P_MITER, P_SHRAD, P_SHDX, P_SHDY, P_SHCOL,
     P_SCALEX, P_SKEWX, P_LSPACE, P_XFER, P_CFCOLOR, P_CFMODE, P_ALPHA, P_BLUR, P_BLURSTYLE, P_COUNT
 };
-enum { PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32 };
+enum { PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64 };
 
 typedef struct gpaint {
     megler_gfx_paint p;
@@ -720,6 +720,7 @@ typedef struct gpaint {
     bool undrawable;                   /* its shader is one the framework cannot draw (Paint's PF_UNDRAWABLE) */
     float blur;                        /* a BlurMaskFilter's radius (P_BLUR), 0 for none: what the paint fills is drawn blurred (shape_call) */
     int blur_style;                    /* ... and its style, BLUR_NORMAL to BLUR_INNER (BlurMaskFilter.Blur's order) */
+    bool alpha_mask;                   /* the bitmap drawn is an ALPHA_8 one (Paint's PF_ALPHA_MASK): its alpha in the paint's colour */
 } gpaint;
 
 /* A PorterDuff number the shell can be given: what the framework has no number for is SRC_OVER there already. */
@@ -750,6 +751,7 @@ static void paint_unpack(const i32 *a, gpaint *out)
     out->underline = (a[P_FLAGS] & PF_UNDERLINE) != 0;
     out->strike = (a[P_FLAGS] & PF_STRIKE) != 0;
     out->undrawable = (a[P_FLAGS] & PF_UNDRAWABLE) != 0;
+    out->alpha_mask = (a[P_FLAGS] & PF_ALPHA_MASK) != 0;
     p->cap = a[P_CAP] == 1 || a[P_CAP] == 2 ? (int)a[P_CAP] : MEGLER_GFX_CAP_BUTT;
     p->join = a[P_JOIN] == 1 || a[P_JOIN] == 2 ? (int)a[P_JOIN] : MEGLER_GFX_JOIN_MITER;
     p->miter_limit = number(mg_f((u32)a[P_MITER]), 4);
@@ -2898,11 +2900,28 @@ static void draw_bitmap(gcanvas *v, gbitmap *b, float *src, float *dst, const gp
     GFX(G.draw_bitmap(G.user, v->host, &image, src, dst, &p->p));
 }
 
+/*
+ * The paint of an ALPHA_8 bitmap (Canvas.meglerMaskPaint): Android draws such a bitmap as a mask, its alpha in the paint's colour
+ * put through the paint's colour filter (Skia colours an alpha-only image with the paint). Here every bitmap keeps the colours drawn
+ * into it, and the shell draws a bitmap's own: the paint's colour, filtered, becomes a filter of its own, SRC_IN, which keeps of
+ * each pixel its alpha alone (already multiplied by the paint's, as megler.h has it) and gives it that colour. Instagram Lite's and
+ * Facebook Lite's icon glyphs are drawn into ALPHA_8 bitmaps with a black paint and drawn from them in the text's colour: they were
+ * black on a dark theme.
+ */
+static void alpha_mask_paint(megler_gfx_paint *p)
+{
+    u32 c = p->filter_mode >= 0 ? filtered(p->filter_mode, p->filter_color, p->color) : p->color;
+    p->filter_mode = MEGLER_GFX_BLEND_SRC_IN;
+    p->filter_color = c | 0xFF000000u;
+    p->color = (c & 0xFF000000u) | (p->color & 0x00FFFFFFu);
+}
+
 /* The paint of a call that draws a bitmap. drawBitmap without a Paint samples smoothly, as the original has it. False: it draws nothing. */
 static bool bitmap_paint(mg_jobj *paint, gpaint *p)
 {
     if (!paint_for(paint, false, p)) return false;
     if (!paint) p->p.flags |= MEGLER_GFX_FILTER_BITMAP;
+    if (p->alpha_mask) alpha_mask_paint(&p->p);
     return true;
 }
 

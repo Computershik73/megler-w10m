@@ -5227,6 +5227,9 @@ static int run_data(void)
                                          /* And a RoundRectShape with an inset of nothing, as Messenger's rounded backgrounds: filled
                                             whole; an inset smaller both ways a hole; the outlines Android's. */
                                          "round-rect-shape",
+                                         /* And an ALPHA_8 bitmap drawn as a mask in the paint's colour (filtered), as Skia draws it:
+                                            Instagram Lite's icon glyphs were black on its dark theme. */
+                                         "alpha8-mask",
                                          /* And whether a view is shown, heard by its drawables (onVisibilityAggregated): said once the
                                             window is attached, checked below. */
                                          "visibility-aggregated",
