@@ -276,6 +276,8 @@ bool mg_gltex_etc_decode(u32 format, const u8 *block, u8 px[16][4]);
  */
 size_t mg_gltex_etc_halved_size(u32 format, u32 w, u32 h);
 size_t mg_gltex_etc_halve(u32 format, const u8 *in, u32 w, u32 h, u8 *out);
+/* ETC to this OpenGL as the app gave it, at its own size (1), not (0), or as the process's OpenGL is: Mesa's samples it itself (-1; tests). */
+void mg_gltex_set_etc_native(int on);
 /* Back to nothing known (tests): the functions it calls, the formats this OpenGL has, what was counted, the textures held, this thread's bindings. */
 void mg_gltex_reset(void);
 /*

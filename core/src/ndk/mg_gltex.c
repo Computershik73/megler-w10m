@@ -675,12 +675,25 @@ static u32 bound_for(u32 target)
     return 0;
 }
 
+/*
+ * Whether ETC goes to this OpenGL as the app gave it, at its own size: Mesa's freedreno, whose Adreno samples ETC1 and ETC2
+ * itself as an Android phone's driver does (-1: as the process's OpenGL is, mg_egl_is_mesa; 0 or 1 as a test sets it). Only
+ * ANGLE keeps ETC as RGBA8: on Mesa the RGBA8 ETC2 EAC levels of a Unity game (Subway Surfers, 0.1.0.887) were each decoded
+ * and packed again as DXT5 here as they loaded, for nothing but lost detail. Halving (etc_half_as) is for the addresses, and
+ * stays.
+ */
+static int g_etc_native_set = -1;
+
+void mg_gltex_set_etc_native(int on) { g_etc_native_set = on; }
+
+static bool etc_native(void) { return g_etc_native_set >= 0 ? g_etc_native_set != 0 : mg_egl_is_mesa(); }
+
 /* What an ETC format goes to ANGLE as, and whether its blocks are transcoded here on the way (to DXT5); 0: as it is. */
 static u32 etc_as(u32 internal, bool *transcode)
 {
     *transcode = false;
     if (g_etc_policy < 0) g_etc_policy = mg_flag("etc-by-angle") ? 0 : 1;
-    if (!g_etc_policy) return 0;
+    if (!g_etc_policy || etc_native()) return 0;
     learn_formats();
     switch (internal) {
     case 0x8D64: return g_etc_lossy ? 0x9690 : 0;              /* ETC1 */
