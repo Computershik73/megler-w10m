@@ -1937,6 +1937,9 @@ static void watch_one(mg_thread *t, HANDLE h, LONGLONG now)
         watch_lift(t, h, true);
 }
 
+/* (The core's word on the system timer, below: whether the app is seen or heard.) */
+static volatile LONG g_timer_want;
+
 static MG_HOSTCB void watch_main(void *unused)
 {
     static mg_thread **copy;
@@ -1950,7 +1953,12 @@ static MG_HOSTCB void watch_main(void *unused)
         size_t n = 0, i;
         mg_thread *t;
         LONGLONG now;
-        Sleep(25);
+        /*
+         * Every 25 ms while the app is seen or heard; every 250 while it is neither (g_timer_want, the core's word:
+         * mg_host_timer_fine), when nothing of it draws or plays and a starving thread costs the user nothing -- its rounds
+         * woke the process forty times a second in the background, each a look at all its threads (Spotify's 300).
+         */
+        Sleep(g_timer_want ? 25 : 250);
         /* The list copied under a shared hold, each thread kept from ending until it has been looked at (as mg_thread_each,
            whose copy the profile's round holds while it stops threads one after another: not waited for here). */
         AcquireSRWLockShared(&g_list_lock);
