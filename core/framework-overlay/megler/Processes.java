@@ -456,11 +456,14 @@ public final class Processes {
         return s != null && s.isolated;
     }
 
-    /** The core: code of the process of class scope `scope` called exit or _exit with `status` (mg_bionic.h). Any thread. */
+    /**
+     * The core: code of the process of class scope `scope` called exit or _exit with `status`, or a fatal signal ended it -- a
+     * fault in its code on a thread of its own, or its abort() -- whose number is -`status` (mg_bionic.h). Any thread.
+     */
     static void exited(int scope, int status) {
         for (Scope s : sNamed)
             if (s.pid != 0 && s.loader instanceof ServiceClassLoader && ((ServiceClassLoader) s.loader).scope() == scope)
-                end(s, "its code called exit(" + status + ")");
+                end(s, status < 0 ? "signal " + -status + " ended it (a fatal fault in its code, or its abort)" : "its code called exit(" + status + ")");
     }
 
     /**

@@ -351,6 +351,44 @@ static bool resume_at_guard(mg_fault *f, mg_addr *jb)
 }
 
 /*
+ * The faulting thread sent on to `fn`(arg), a function of the layer's that never returns, out of the fault's handler, as
+ * resume_at_guard sends it to longjmp: below its stack pointer, aligned as a call wants it.
+ */
+static bool resume_at_call(mg_fault *f, void (*fn)(int), int arg)
+{
+    if (!f->regs || !fn) return false;
+#if MG_ARCH_X86_64
+    f->regs[7] = (mg_addr)(unsigned)arg;     /* rdi */
+    f->regs[1] = (mg_addr)(unsigned)arg;     /* rcx, for Windows' x64 calls */
+    f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
+    f->regs[MG_REG_SP] -= 40;                /* as if called, with Windows' home space */
+#elif MG_ARCH_X86
+    {
+        mg_addr *at = (mg_addr *)((f->regs[MG_REG_SP] - 256) & ~(mg_addr)15);
+        at[-2] = 0;                          /* the return address it never uses */
+        at[-1] = (mg_addr)(unsigned)arg;
+        f->regs[MG_REG_SP] = (mg_addr)(at - 2);
+    }
+#else
+    f->regs[0] = (mg_addr)(unsigned)arg;
+    f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
+#endif
+    mg_fault_resume_at(f, (mg_addr)fn);
+    return true;
+}
+
+/* The signal Linux would send for a fault: 128 and it is what a process killed by it ends with. */
+static int fault_signal(const mg_fault *f)
+{
+    switch (f->kind) {
+    case MG_FAULT_ILLEGAL: return 4;         /* SIGILL */
+    case MG_FAULT_ACCESS: return 11;         /* SIGSEGV */
+    case MG_FAULT_BREAKPOINT: return 5;      /* SIGTRAP */
+    default: return 6;                       /* SIGABRT */
+    }
+}
+
+/*
  * exit_group by number, at a patched svc's trap, an svc stopped at its hardware breakpoint or x86's int 0x80, from code
  * under a guard -- DroidGuard's VM, ending its process by its own syscall() stub: that call ends, as a fault there ends it
  * (mg_jni_exit_guard), the thread sent back to its setjmp from the fault's context, not from within this handler (as
@@ -799,6 +837,24 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                     return true;
                 }
                 gt->fault_guard = jb;
+            }
+        }
+        {
+            /*
+             * A fault in guest code on a thread of one of the app's other processes -- one its native code made, or a Java
+             * thread of its classes (bionic/mg_libc_misc.c, mg_bionic_fault_process) -- ends that process alone, as the
+             * kernel's signal ends it on Android, and those who bound its services are told it died: the WebView's renderer
+             * in a process of its own ended on Chromium's out-of-memory crash, and the app's WebViews hear
+             * onRenderProcessGone. The thread goes on, out of this handler, to the process's exit. Not in the layer's own
+             * code (a module of the host's), which may hold its locks; not after the app's own clean exit.
+             */
+            char module[96];
+            mg_addr module_base = 0;
+            int pid = !g_ended_cleanly && !mg_host_module_at(pc, module, sizeof(module), &module_base) ? mg_bionic_fault_process() : 0;
+            if (pid && resume_at_call(f, mg_bionic_fault_exit, 128 + fault_signal(f))) {
+                mg_warn("fault: the process of pid %d ends with signal %d, as on Android: the thread was its own; the app runs on", pid,
+                        fault_signal(f));
+                return true;
             }
         }
         if (g_crash_hook) {

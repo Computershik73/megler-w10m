@@ -7351,6 +7351,21 @@ static int run_isoproc(void)
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: thrower disconnected", 0, 60) >= 0);
+    /*
+     * A thread of the next one's native code runs an undefined instruction, as Chromium's IMMEDIATE_CRASH ends a WebView
+     * renderer out of memory, and one of the next's calls abort(): each process ends alone, as the kernel's signal ends it on
+     * Android, its client is told, and the app runs on (its launcher's copy counting on). It was the whole app's end.
+     */
+    CHECK(wait_line("fault: illegal instruction", 0, 60) >= 0);
+    CHECK(wait_line("fault: the process of pid ", 0, 60) >= 0 && find_line("ends with signal 4, as on Android: the thread was its own; the app runs on", 0) >= 0);
+    CHECK(wait_line("guest: a fatal fault (signal 4) in the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line(":c0 (pid ", 0, 60) >= 0 && find_line("ends: signal 4 ended it (a fatal fault in its code, or its abort)", 0) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 0 disconnected; main bump=5", 0, 60) >= 0);
+    CHECK(wait_line("guest: abort()", 0, 60) >= 0);
+    CHECK(wait_line("guest: abort() (signal 6) in the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line(":c1 (pid ", 0, 60) >= 0 && find_line("ends: signal 6 ended it (a fatal fault in its code, or its abort)", 0) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 1 disconnected; main bump=6", 0, 60) >= 0);
+    CHECK(running());
     /* One more posts a message of its code to the main thread and _exits before it is due: the message is not run, the app goes on. */
     CHECK(wait_line("I/IsoprocTest: poster disconnected", 0, 60) >= 0);
     CHECK(wait_line(":p (pid ", 0, 60) >= 0);
@@ -7364,8 +7379,8 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Twenty-four end: "1" and "0", which held all that, "0" again, the chain's and the thrower, which held nothing.) */
-        for (k = 0; k < 30 && given < 2; k++) {
+        /* (Twenty-six end: "1" and "0", which held all that, "0" again, the chain's, the thrower and the two crashers, which held nothing.) */
+        for (k = 0; k < 32 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");

@@ -157,3 +157,24 @@ JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_exitSoon(JNIEnv *env, jclass
     (void)cls;
     if (pthread_create(&t, NULL, exiter, (void *)(intptr_t)status) == 0) pthread_detach(t);
 }
+
+static void *crasher(void *arg)
+{
+    usleep(50000);
+    if ((intptr_t)arg == 1) abort();
+    /* An undefined instruction, as Chromium's IMMEDIATE_CRASH ends a renderer that ran out of memory. */
+    __builtin_trap();
+    return NULL;
+}
+
+/*
+ * A thread of its own that ends on a fatal signal: 0 an undefined instruction (SIGILL), 1 abort() (SIGABRT). On Android the
+ * signal ends this process alone; here too (bionic/mg_libc_misc.c, mg_bionic_fault_process), and the app runs on.
+ */
+JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_crashSoon(JNIEnv *env, jclass cls, jint how)
+{
+    pthread_t t;
+    (void)env;
+    (void)cls;
+    if (pthread_create(&t, NULL, crasher, (void *)(intptr_t)how) == 0) pthread_detach(t);
+}
