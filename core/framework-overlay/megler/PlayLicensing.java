@@ -296,11 +296,12 @@ public final class PlayLicensing {
             return true;
         }
         Log.i(TAG, "visit " + n + " (" + why + "): the Play Store is started in the background to bind its licensing service for the app");
-        sLetGo = false;
         if (Native.backgroundApp(GooglePackages.VENDING, MARKER + app, BG_START) == 0) {
             dead("the Play Store could not be started in the background");
             return false;
         }
+        // (a start the shell took is let go of at the visit's end; one it refused has nothing to let go of)
+        sLetGo = false;
         return true;
     }
 
