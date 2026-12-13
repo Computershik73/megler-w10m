@@ -8177,6 +8177,87 @@ static int run_webview(void)
     line = find_line("I/WebViewTest: popup-scale ", 0);
     if (line >= 0) say("  the in-app message: %s", strstr(line_at(line), "popup-scale "));
     /*
+     * A mouse over WebViews, as Android has one (Main.mouse; issues #97, #98, #104). The left button's click on the page's
+     * button, its press and release moved over it first: Chromium makes pointerdown, mousedown, pointerup, mouseup and click
+     * of a mouse of ACTION_BUTTON_PRESS and _RELEASE, as on Android (a Capacitor game's cards took no click, a canvas
+     * no press).
+     */
+    line = wait_line("I/WebViewTest: mouse-at ", 0, 300);
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "mouse-at ") + 9, "%d,%d", &x, &y) == 2);
+    line = find_line("I/WebViewTest: mouse-wheel-factor ", 0);
+    if (line >= 0) say("  %s", strstr(line_at(line), "mouse-wheel-factor "));
+    if (x > 0) {
+        settle();
+        megler_mouse(MEGLER_MOUSE_HOVER, (float)x - 10.0f, (float)y, 0.0f);
+        megler_mouse(MEGLER_MOUSE_HOVER, (float)x, (float)y, 0.0f);
+        mg_sleep_ns(100000000ull);
+        megler_mouse(MEGLER_MOUSE_BUTTONS, (float)x, (float)y, (float)MEGLER_BUTTON_PRIMARY);
+        mg_sleep_ns(80000000ull);
+        megler_mouse(MEGLER_MOUSE_BUTTONS, (float)x, (float)y, 0.0f);
+    }
+    line = wait_line("I/WebViewTest: mouse-click ", 0, 120);
+    CHECK(line >= 0 && strstr(line_at(line), "mouse-click ok"));
+    if (line >= 0) say("  the mouse's click on the page: %s", strstr(line_at(line), "mouse-click "));
+    /*
+     * The right button on the page's text: Chromium's menu for a mouse's selection (SelectionPopupControllerImpl, Android 14's
+     * drop-down) inflated from the WebView's own layout and shown as a window of its own, which takes the focus from the
+     * app's; the app lives on (its ListView was null: the app ended, issue #98). The phone's Back closes the menu.
+     */
+    line = wait_line("I/WebViewTest: mouse-text-at ", 0, 120);
+    x = y = 0;
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "mouse-text-at ") + 14, "%d,%d", &x, &y) == 2);
+    if (x > 0) {
+        int focus = find_line("I/WebViewTest: window-focus false", 0);
+        megler_mouse(MEGLER_MOUSE_HOVER, (float)x, (float)y, 0.0f);
+        mg_sleep_ns(100000000ull);
+        megler_mouse(MEGLER_MOUSE_BUTTONS, (float)x, (float)y, (float)MEGLER_BUTTON_SECONDARY);
+        mg_sleep_ns(80000000ull);
+        megler_mouse(MEGLER_MOUSE_BUTTONS, (float)x, (float)y, 0.0f);
+        CHECK(wait_line("I/WebViewTest: window-focus false", focus + 1, 60) > focus);
+        settle();
+        write_picture("webview-4");
+        CHECK(find_line("E/Looper: uncaught exception", 0) < 0);
+        megler_key(4, true);     /* KEYCODE_BACK: the menu goes */
+        megler_key(4, false);
+        CHECK(wait_line("I/WebViewTest: window-focus true", focus + 1, 60) > focus);
+    }
+    /*
+     * The wheel over the WebView in the list (as GitHub's README in its RecyclerView), and then over a page taller than its
+     * WebView: that page scrolls, by Chromium's notch (the theme's listPreferredItemHeight). Before, a notch moved Chromium
+     * by nothing.
+     */
+    megler_key(140, true);     /* KEYCODE_F10 */
+    megler_key(140, false);
+    line = wait_line("I/WebViewTest: mouse-wheel-at ", 0, 180);
+    x = y = 0;
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "mouse-wheel-at ") + 15, "%d,%d", &x, &y) == 2);
+    if (x > 0) {
+        megler_mouse(MEGLER_MOUSE_HOVER, (float)x, (float)y, 0.0f);
+        for (i = 0; i < 3; i++) {
+            megler_mouse(MEGLER_MOUSE_WHEEL, (float)x, (float)y, -1.0f);
+            mg_sleep_ns(50000000ull);
+        }
+        settle();
+    }
+    megler_key(139, true);     /* KEYCODE_F9 */
+    megler_key(139, false);
+    line = wait_line("I/WebViewTest: mouse-wheel-list ", 0, 60);
+    CHECK(line >= 0);
+    if (line >= 0) say("  the wheel over the WebView in the list: %s", strstr(line_at(line), "mouse-wheel-list "));
+    line = wait_line("I/WebViewTest: mouse-scroll-at ", 0, 120);
+    x = y = 0;
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "mouse-scroll-at ") + 16, "%d,%d", &x, &y) == 2);
+    if (x > 0) {
+        megler_mouse(MEGLER_MOUSE_HOVER, (float)x, (float)y, 0.0f);
+        for (i = 0; i < 3; i++) {
+            megler_mouse(MEGLER_MOUSE_WHEEL, (float)x, (float)y, -1.0f);
+            mg_sleep_ns(50000000ull);
+        }
+    }
+    line = wait_line("I/WebViewTest: mouse-scroll ", find_line("I/WebViewTest: mouse-scroll-at ", 0) + 1, 120);
+    CHECK(line >= 0 && strstr(line_at(line), "mouse-scroll ok"));
+    if (line >= 0) say("  the wheel over a page taller than its WebView: %s", strstr(line_at(line), "mouse-scroll "));
+    /*
      * The renderer in a process of its own is ended (WebViewRenderProcess.terminate): its process ends (its last binding goes),
      * the WebView the app watches is told onRenderProcessGone -- not a crash -- and the app goes on; a new WebView's page is
      * then drawn by a new renderer process. In a single process there is none to end.

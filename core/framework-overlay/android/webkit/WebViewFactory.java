@@ -329,8 +329,13 @@ public final class WebViewFactory {
         if (loaded != null) return loaded.getStatics().getDefaultUserAgent(context);
         PackageInfo pi = getCurrentWebViewPackage();
         if (pi == null || pi.versionName == null || pi.versionName.isEmpty()) return getProvider().getStatics().getDefaultUserAgent(context);
+        // (" Mobile" only on a phone's screen: Chromium leaves it out on a tablet's -- its DeviceFormFactor, the WebView's
+        // min_screen_width_bucket of 2 and more, a smallest width of 600 dp -- as a PC's window mostly is; the string said
+        // Mobile there while the WebView's own did not.)
+        android.content.Context app = context != null && context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        int sw = app != null ? app.getResources().getConfiguration().smallestScreenWidthDp : 0;
         return "Mozilla/5.0 (Linux; Android " + android.os.Build.VERSION.RELEASE + "; " + android.os.Build.MODEL + " Build/" + android.os.Build.ID
-               + "; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/" + pi.versionName + " Mobile Safari/537.36";
+               + "; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/" + pi.versionName + (sw >= 600 ? "" : " Mobile") + " Safari/537.36";
     }
 
     /**
