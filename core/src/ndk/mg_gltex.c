@@ -554,15 +554,19 @@ void mg_gltex_bc1(const u8 *rgba, u32 w, u32 h, size_t stride, u8 *out) { encode
 
 /* --------------------------------------------------- what is bound, per thread */
 
-/* A thread draws with one context; what it has bound there. (An app that moves a context between threads is not followed.) */
-static MG_THREAD_LOCAL struct {
+/*
+ * What the thread has bound in the context current on it. A thread that makes another context current has the other one's
+ * as it left it (tex_made_current, below); an app that moves a context between threads is not followed.
+ */
+typedef struct bound_state {
     u32 unit;
     u32 bound[32];                     /* the 2D texture on each unit */
     u32 cube[32], array[32];           /* the cube map and the 2D array texture on each unit */
     u32 unpack_buffer;
     i32 row_length, skip_rows, skip_pixels;
     i32 alignment, image_height, skip_images;     /* (0: as OpenGL starts, 4 for the alignment) */
-} T;
+} bound_state;
+static MG_THREAD_LOCAL bound_state T;
 
 static u32 bound_now(void) { return T.bound[T.unit]; }
 
@@ -585,17 +589,112 @@ enum {
     TF_MUTABLE = 4                     /* made with glTexImage2D, not glTexStorage2D */
 };
 
-/* By the texture's name: ANGLE hands names out from 1 upwards. One past the table is simply never held back. */
-static tex_info g_info[16384];
+/*
+ * What is known of the textures, by name -- in each share group of textures its own: names are a share group's, and two
+ * contexts that share nothing have a texture 5 each. (Until 0.1.0.889 the tables were the process's: Spotify's Rive
+ * renderer, its contexts of their own beside the app's others, had its image textures taken for another context's
+ * textures of the same names -- storage held back here for one, "packed" into the other, already immutable -- and the
+ * Wrapped card showed what was never written there, grey noise, once the process was short of addresses.) A space is
+ * the tables of one share group (mg_egl.c's live contexts, their texture groups); group 0, a context not followed, and
+ * any past MAX_SPACES share the first. ANGLE hands names out from 1 upwards; one past a table is simply never held back.
+ */
+typedef struct tex_space {
+    u32 group;                         /* the share group (0: the first space's, or a free slot's) */
+    tex_info info[16384];
+    u8 etc[16384];                     /* by texture name: 0 not known, 1 its ETC levels go as BC1 or DXT5, 2 as the app gave them, 3 halved */
+    u16 etc_w[16384], etc_h[16384];    /* a halved texture's base size, as the app has it */
+    u8 etc_levels[16384];              /* a halved texture's levels where storage fixed them (0: not fixed) */
+    u8 dec[16384];                     /* how its levels decoded here (ASTC, ETC1) go to ANGLE (DEC_*), DEC_LATER where a level after the first decided */
+    u32 held[16384];                   /* what its levels came to as ANGLE keeps them (held_set) */
+} tex_space;
+#define MAX_SPACES 16
+static u64 g_held_sum;                 /* what the textures of every space hold (held_set) */
+static tex_space g_space0;
+static tex_space *g_spaces[MAX_SPACES];  /* g_spaces[0] is g_space0; the others made as their group comes */
+static mg_lock g_spaces_lock = MG_LOCK_NAMED("the textures' share groups");
+static MG_THREAD_LOCAL tex_space *t_space;
+static tex_space *space(void) { return t_space ? t_space : &g_space0; }
+#define g_info (space()->info)
+#define g_etc (space()->etc)
+#define g_etc_w (space()->etc_w)
+#define g_etc_h (space()->etc_h)
+#define g_etc_levels (space()->etc_levels)
+#define g_dec (space()->dec)
+#define g_held (space()->held)
+
+/* The bindings of the contexts the thread had current before, by context, as each was left (the last few). */
+#define SAVED_BINDINGS 4
+static MG_THREAD_LOCAL struct { void *ctx; bound_state bound; } t_bound_saved[SAVED_BINDINGS];
+static MG_THREAD_LOCAL void *t_ctx;
+
+/* The space of share group `group`, made or taken over now if it has none; the first one for 0 and when all are taken. */
+static tex_space *space_of(u32 group)
+{
+    tex_space *s = &g_space0;
+    int i, free_slot = -1;
+    if (!group) return s;
+    mg_lock_acquire(&g_spaces_lock);
+    for (i = 1; i < MAX_SPACES; i++) {
+        if (g_spaces[i] && g_spaces[i]->group == group) {
+            s = g_spaces[i];
+            break;
+        }
+        if (free_slot < 0 && (!g_spaces[i] || !g_spaces[i]->group)) free_slot = i;
+    }
+    if (i == MAX_SPACES && free_slot > 0) {
+        if (!g_spaces[free_slot]) g_spaces[free_slot] = (tex_space *)calloc(1, sizeof(tex_space));
+        if (g_spaces[free_slot]) {
+            memset(g_spaces[free_slot], 0, sizeof(tex_space));
+            g_spaces[free_slot]->group = group;
+            s = g_spaces[free_slot];
+        }
+    }
+    mg_lock_release(&g_spaces_lock);
+    return s;
+}
+
+void mg_gltex_made_current(void *ctx, u32 group)
+{
+    int i, slot = 0;
+    if (ctx == t_ctx && (!ctx || space()->group == group)) return;
+    /* What the thread had bound in the context it leaves is kept for it; the one it takes has its own back, or nothing. */
+    if (t_ctx) {
+        for (i = 0; i < SAVED_BINDINGS && t_bound_saved[i].ctx && t_bound_saved[i].ctx != t_ctx; i++) {}
+        slot = i < SAVED_BINDINGS ? i : 0;
+        t_bound_saved[slot].ctx = t_ctx;
+        t_bound_saved[slot].bound = T;
+    }
+    memset(&T, 0, sizeof(T));
+    for (i = 0; ctx && i < SAVED_BINDINGS; i++)
+        if (t_bound_saved[i].ctx == ctx) {
+            T = t_bound_saved[i].bound;
+            t_bound_saved[i].ctx = NULL;
+        }
+    t_ctx = ctx;
+    if (ctx) t_space = space_of(group);
+}
+
+void mg_gltex_group_gone(u32 group)
+{
+    int i, n;
+    if (!group) return;
+    mg_lock_acquire(&g_spaces_lock);
+    for (i = 1; i < MAX_SPACES; i++) {
+        tex_space *s = g_spaces[i];
+        if (!s || s->group != group) continue;
+        /* (Its textures went with the last of the group's contexts: what they held is no longer.) */
+        mg_lock_acquire(&g_lock);
+        for (n = 0; n < (int)MG_COUNT(s->held); n++) g_held_sum -= s->held[n];
+        mg_lock_release(&g_lock);
+        s->group = 0;
+    }
+    mg_lock_release(&g_spaces_lock);
+}
 static int g_can_pack = -1, g_can_pack_srgb, g_has_dxt5, g_etc_lossy;
 static int g_policy = -1;              /* 0 never, 1 when the app has asked for much, 2 from the start */
 static int g_etc_policy = -1;          /* 0: ETC as the app gave it (flag etc-by-angle); 1: in a format Direct3D has */
 static int g_halve = -1;               /* 0: no texture halved (flag full-textures) */
-static u8 g_etc[16384];                /* by texture name: 0 not known, 1 its ETC levels go as BC1 or DXT5, 2 as the app gave them, 3 halved */
-static u16 g_etc_w[16384], g_etc_h[16384];    /* a halved texture's base size, as the app has it */
-static u8 g_etc_levels[16384];         /* a halved texture's levels where storage fixed them (0: not fixed) */
 enum { DEC_UNKNOWN, DEC_DXT5, DEC_BC1, DEC_PLAIN, DEC_HOW = 3, DEC_LATER = 4 };
-static u8 g_dec[16384];                /* by texture name: how its levels decoded here (ASTC, ETC1) go to ANGLE (DEC_*), DEC_LATER where a level after the first decided */
 static int g_astc_native = -1;         /* ASTC is this OpenGL's own: it has it, and the flag astc-decode is not set */
 static int g_astc_host;                /* this OpenGL names ASTC itself */
 static int g_astc_off = -1;            /* the flag no-astc */
@@ -1453,9 +1552,6 @@ static u64 count(u32 target, u32 internal, u32 format, u32 type, i32 w, i32 h, i
  * sets its figure; a level made adds to it, its base level (a cube map's first face) starting it again; a texture
  * deleted takes its figure away. Names past the table are not followed. A diagnosis's figure (trace-cpu, crash reports).
  */
-static u32 g_held[16384];
-static u64 g_held_sum;
-
 static void held_set(u32 name, u64 bytes)
 {
     if (!name || name >= MG_COUNT(g_held)) return;
@@ -2284,6 +2380,7 @@ void mg_gltex_forget_host(void)
 
 void mg_gltex_reset(void)
 {
+    int i;
     h_storage_2d = NULL;
     h_storage_3d = NULL;
     h_image_2d = NULL;
@@ -2309,7 +2406,6 @@ void mg_gltex_reset(void)
     h_get_integerv = NULL;
     h_get_stringi = NULL;
     g_hosted = false;
-    memset(g_dec, 0, sizeof(g_dec));
     g_astc_native = g_astc_off = g_etc1_native = -1;
     g_astc_host = 0;
     g_trace_tex = -1;
@@ -2317,15 +2413,19 @@ void mg_gltex_reset(void)
     mg_lock_acquire(&g_lock);
     memset(&G, 0, sizeof(G));
     mg_lock_release(&g_lock);
-    memset(g_info, 0, sizeof(g_info));
-    memset(g_etc, 0, sizeof(g_etc));
-    memset(g_etc_w, 0, sizeof(g_etc_w));
-    memset(g_etc_h, 0, sizeof(g_etc_h));
-    memset(g_etc_levels, 0, sizeof(g_etc_levels));
     g_halve = -1;
-    memset(g_held, 0, sizeof(g_held));
+    mg_lock_acquire(&g_spaces_lock);
+    for (i = 1; i < MAX_SPACES; i++) {
+        free(g_spaces[i]);
+        g_spaces[i] = NULL;
+    }
+    mg_lock_release(&g_spaces_lock);
+    memset(&g_space0, 0, sizeof(g_space0));
+    t_space = NULL;
+    t_ctx = NULL;
     g_held_sum = 0;
     memset(&T, 0, sizeof(T));
+    memset(t_bound_saved, 0, sizeof(t_bound_saved));
     g_can_pack = g_policy = g_etc_policy = -1;
     g_can_pack_srgb = g_has_dxt5 = g_etc_lossy = 0;
     g_short_at = 0;

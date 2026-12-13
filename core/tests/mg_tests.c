@@ -2277,6 +2277,31 @@ static void test_textures_pressed(void)
     CHECK(g_plain_images == 2 && g_tex_got.internal == 0x1908);
     mg_gltex_report(report, sizeof(report));
     CHECK(strstr(report, "kept as DXT5 or BC1: 2, ") != NULL);
+
+    /*
+     * Two contexts that share nothing, each with a texture 40 (Spotify's Rive renderer beside the app's other contexts): the
+     * first's held back for packing; the second's, of another size, made and filled as that context's own, untouched by the
+     * first's -- its storage not asked again (which ANGLE refuses for an immutable texture: "Texture is immutable"), its level
+     * given as it is; and the first's then packed when its level comes. Each context's bindings its own again when it is
+     * current again.
+     */
+    mg_gltex_made_current((void *)1, 101);
+    bind(0x0DE1, 40);
+    g_tex_got.internal = 0;
+    storage(0x0DE1, 11, 0x8058, 1024, 1024);
+    CHECK(g_tex_got.internal == 0);
+    mg_gltex_made_current((void *)2, 102);
+    bind(0x0DE1, 40);
+    storage(0x0DE1, 1, 0x8058, 256, 256);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 256);
+    g_tex_got.internal = 0;
+    sub_image(0x0DE1, 0, 0, 0, 256, 256, 0x1908, 0x1401, px);
+    CHECK(g_plain_images == 3 && g_tex_got.internal == 0x1908 && g_tex_got.w == 256);
+    mg_gltex_made_current((void *)1, 101);
+    sub_image(0x0DE1, 0, 0, 0, 1024, 1024, 0x1908, 0x1401, px);
+    CHECK(g_plain_images == 3 && g_tex_got.internal == 0x83F3 && g_tex_got.level == 10);
+    mg_gltex_group_gone(102);
+    mg_gltex_made_current(NULL, 0);
     mg_gltex_reset();
     free(px);
 }

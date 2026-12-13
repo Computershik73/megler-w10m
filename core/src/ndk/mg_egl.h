@@ -243,6 +243,11 @@ void mg_gltex_report(char *out, size_t size);
 void mg_gltex_recent(char *out, size_t size);
 /* What the app's textures held now come to as ANGLE keeps them (the levels made, less the textures deleted). */
 u64 mg_gltex_held_bytes(void);
+/* mg_gltex.c: context `ctx` (NULL: none) is current on the calling thread now, its textures share group `group` (mg_egl.c's
+   live contexts; 0 where it is not followed): the texture policy's tables by name are that group's. */
+void mg_gltex_made_current(void *ctx, u32 group);
+/* mg_gltex.c: the last context of share group `group` is gone: its tables are free for another group. */
+void mg_gltex_group_gone(u32 group);
 /* Where mg_gltex.c finds the OpenGL functions it calls for itself (ANGLE's own, by name); whether it has found them (none yet, or reset since). */
 void mg_gltex_set_host(void *(*resolve)(const char *name));
 bool mg_gltex_hosted(void);

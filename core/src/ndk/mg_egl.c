@@ -1944,7 +1944,7 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
+static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
 static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
@@ -2040,6 +2040,18 @@ static EGLBoolean g_eglQueryContext(EGLDisplay d, EGLContext ctx, EGLint attrib,
         if (config && get && get(d, config, EGL_CONFIG_ID, value)) return 1;
     }
     return real(d, ctx, attrib, value);
+}
+
+/* Whether a live context of the app's is in share group of textures `textures`. */
+static bool live_group_has(u32 textures)
+{
+    bool has = false;
+    size_t i;
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx && g_live[i].textures == textures) has = true;
+    mg_lock_release(&g_live_lock);
+    return has;
 }
 
 static void live_remove(EGLContext ctx)
@@ -2534,6 +2546,8 @@ static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
     if (doom(d, ctx, true)) return 1;
     if (!real || !real(d, ctx)) return 0;
     turn_forget(d);
+    /* The last context of a share group gone: its textures' names are free (mg_gltex.c's spaces). */
+    if (textures && !live_group_has(textures)) mg_gltex_group_gone(textures);
     return 1;
 }
 
@@ -3498,6 +3512,8 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
         surface_let_go(was_draw);
         surface_let_go(was_read);
         turn_bound(d, real_draw, real_read, ctx);
+        /* (The texture policy's tables are the share group's of the context current: mg_gltex.c's spaces.) */
+        mg_gltex_made_current(ctx, live_textures(ctx));
         if (ctx && gl_errors_wanted()) gl_debug_context(ctx);
         /* (Textures whose EGL images are gone, of this context's textures, deleted now: below.) */
         if (ctx) kept_sweep();
