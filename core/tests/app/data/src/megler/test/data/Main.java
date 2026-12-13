@@ -15322,8 +15322,21 @@ public class Main extends Activity {
             boolean toggled = am.isStreamMute(music);
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
             toggled &= !am.isStreamMute(music);
+            // A 0 an older Megler kept (no mark beside it) is taken out as it is read: every app's music at its highest again.
+            // One the app sets now stays 0, read again and again, and goes with the next volume set.
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            set.invoke(null, "volume_music", "0");
+            int legacy = am.getStreamVolume(music);
+            Object legacyKept = get.invoke(null, "volume_music");
+            am.setStreamVolume(music, 0, 0);
+            int zero = am.getStreamVolume(music), zeroAgain = am.getStreamVolume(music);
+            Object zeroKept = get.invoke(null, "volume_music"), mark = get.invoke(null, "megler.zero.volume_music");
+            am.setStreamVolume(music, 15, 0);
+            Object markAfter = get.invoke(null, "megler.zero.volume_music"), musicAfter = get.invoke(null, "volume_music");
+            toggled &= legacy == 15 && legacyKept == null && zero == 0 && zeroAgain == 0 && "0".equals(zeroKept) && "1".equals(mark)
+                    && markAfter == null && musicAfter == null;
             detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed()
-                    + ", muted " + muted + " volume " + under + " kept " + keptUnder + " unmuted " + unmuted + " toggled " + toggled;
+                    + ", muted " + muted + " volume " + under + " kept " + keptUnder + " unmuted " + unmuted + " toggled " + toggled + " legacy " + legacy + "/" + legacyKept + " zero " + zero + "/" + zeroAgain + "/" + zeroKept + "/" + mark + " after " + markAfter + "/" + musicAfter;
             return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed()
                     && muted && under == 15 && keptUnder == null && unmuted && toggled;
         });

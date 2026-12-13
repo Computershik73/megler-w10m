@@ -31,14 +31,29 @@ public class AudioManager {
     private static final String[] VOLUME_KEYS = { "volume_voice", "volume_system", "volume_ring", "volume_music", "volume_alarm",
         "volume_notification", "volume_bluetooth_sco", "volume_system_enforced", "volume_dtmf", "volume_tts", "volume_accessibility" };
     private static final int MAX_VOLUME = 15;
+    /*
+     * A volume of 0 kept in the store is the app's deliberate silence only when a mark beside it says so (ZERO_MARK, written
+     * with it by setStreamVolume since 0.1.0.886). One without the mark was written before, where ADJUST_MUTE set the stream
+     * to 0 for every app and ADJUST_UNMUTE never gave it back: users' music stayed silent in every app (Spotify, MTS Music),
+     * and on Windows 10 Mobile nothing raises an Android stream's volume again -- the phone's keys are Windows'. That 0 is
+     * taken out once, as it is first read, and the stream is at its highest again.
+     */
+    private static final String ZERO_MARK = "megler.zero.";
     private static int volume(int s) {
         if (s < 0 || s >= VOLUME_KEYS.length) return MAX_VOLUME;
         String v = megler.Defaults.get(VOLUME_KEYS[s]);
+        int step;
         try {
-            return v != null ? Math.max(0, Math.min(MAX_VOLUME, Integer.parseInt(v))) : MAX_VOLUME;
+            step = v != null ? Math.max(0, Math.min(MAX_VOLUME, Integer.parseInt(v.trim()))) : MAX_VOLUME;
         } catch (NumberFormatException e) {
             return MAX_VOLUME;
         }
+        if (step == 0 && megler.Defaults.get(ZERO_MARK + VOLUME_KEYS[s]) == null) {
+            megler.Defaults.set(VOLUME_KEYS[s], null);
+            android.util.Log.i("Megler", "stream " + s + " (" + VOLUME_KEYS[s] + ") was left at 0 by an older Megler (a mute never undone): at its highest again for every app");
+            return MAX_VOLUME;
+        }
+        return step;
     }
     /* A step as a gain: 48 dB from the lowest step to the highest, as a phone's volume curve goes; silence at 0. */
     private static float gain(int step) {
@@ -124,6 +139,8 @@ public class AudioManager {
         int was = volume(s), now = Math.max(0, Math.min(MAX_VOLUME, v));
         if (now > 0) mute(s, false);           /* (a volume set above silence unmutes, as on Android) */
         if (now == was) return;
+        // (the mark first: a 0 without it is taken for an older Megler's, volume() above)
+        megler.Defaults.set(ZERO_MARK + VOLUME_KEYS[s], now == 0 ? "1" : null);
         megler.Defaults.set(VOLUME_KEYS[s], now == MAX_VOLUME ? null : Integer.toString(now));
         megler.Audio.streamGain(s, streamGain(s));
         android.util.Log.i("Megler", "the volume of stream " + s + " (" + VOLUME_KEYS[s] + ") for every app: " + now + " of " + MAX_VOLUME);
