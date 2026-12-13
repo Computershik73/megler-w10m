@@ -11,7 +11,7 @@ extern "C" {
 bool mg_stubs_init(void);
 
 enum { MG_STUB_ARM_SPIN = 1, MG_STUB_ARM_ONCE, MG_STUB_ARM_ONCE_ENTRY, MG_STUB_READ_TPIDRURO, MG_STUB_READ_TPIDRURW, MG_STUB_UDF, MG_STUB_ARM_UDF, MG_STUB_ARM_UDF_AT,
-       MG_STUB_ARM_COUNT, MG_STUB_SETJMP, MG_STUB_LONGJMP, MG_STUB_ON_STACK, MG_STUB_SVC_ENTRY };
+       MG_STUB_ARM_COUNT, MG_STUB_SETJMP, MG_STUB_LONGJMP, MG_STUB_ON_STACK, MG_STUB_SVC_ENTRY, MG_STUB_SIGNAL_CALL };
 /* A probe routine's address (Thumb bit set where it is a function); NULL before mg_stubs_init, and MG_STUB_SVC_ENTRY NULL
    where the host's thread pointer could not be written into it. */
 void *mg_stub(int which);

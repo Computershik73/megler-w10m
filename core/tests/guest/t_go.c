@@ -452,6 +452,8 @@ long t_go_arm_svc(void)
  *   - waiting in a futex by number, which is led out to the core and made on the thread's stack for system calls: the same,
  *     and the handler's own call by number (getpid) inside that call comes back right, and so does the wait's.
  *
+ * The handler is called through a trampoline that keeps none of r4-r11 and d8-d15, as Go's cgoSigtramp keeps r11 not:
+ * the core's frames around it must not care (bionic/mg_libc_misc.c, handler_run; 887 wrote into libgojni.so's code).
  * In the handler sigaltstack says SS_ONSTACK, and refuses a change (EPERM). Then SS_DISABLE takes the stack away, as Go's
  * runtime gives it back when a thread ends, and sigaltstack says SS_DISABLE. 0, or the step that failed:
  *   1 no memory   2 sigaction   3 the thread   4 its sigaltstack   5 never spinning   6 tgkill   7 the first handler never ran
@@ -469,7 +471,32 @@ static unsigned char *g_alt, *g_gstack;
 static volatile long g_alt_tid, g_alt_phase, g_alt_handled, g_alt_where[3], g_alt_bad[3];
 static volatile int g_alt_word;
 
-static void alt_handler(int sig, void *info, void *uc)
+void t_go_alt_handler(int sig, void *info, void *uc);
+void t_go_arm_clobber_tramp(int sig, void *info, void *uc);
+
+/*
+ * The handler as Go's runtime installs it, through a trampoline that keeps nothing a function is to keep (Go's
+ * cgoSigtramp writes r11 first, its code d8-d15 as it likes; the kernel's sigreturn puts every register back): r4-r11 and
+ * d8-d15 given marks before it returns, sp and the way back kept.
+ */
+__asm__(".text\n"
+        ".syntax unified\n"
+        ".arm\n"
+        ".balign 4\n"
+        ".globl t_go_arm_clobber_tramp\n.type t_go_arm_clobber_tramp, %function\n"
+        "t_go_arm_clobber_tramp:\n"
+        "  push {r4, lr}\n"
+        "  blx t_go_alt_handler\n"
+        "  movw r4, #0x4444\n  movw r5, #0x5555\n  movw r6, #0x6666\n  movw r7, #0x7777\n"
+        "  movw r8, #0x8888\n  movw r9, #0x9999\n  movw r10, #0xaaaa\n  movw r11, #0xbbbb\n"
+        "  vmov d8, r4, r5\n  vmov d9, r6, r7\n  vmov d10, r8, r9\n  vmov d11, r10, r11\n"
+        "  vmov d12, r4, r5\n  vmov d13, r6, r7\n  vmov d14, r8, r9\n  vmov d15, r10, r11\n"
+        "  pop {r12, lr}\n"
+        "  bx lr\n"
+        ".size t_go_arm_clobber_tramp, .-t_go_arm_clobber_tramp\n"
+        ".thumb\n");
+
+void t_go_alt_handler(int sig, void *info, void *uc)
 {
     volatile unsigned char here = 0;
     t_alt_stack o, ss;
@@ -557,7 +584,7 @@ long t_go_arm_altstack(void)
     g_alt_tid = g_alt_phase = g_alt_handled = 0;
     g_alt_word = 0;
     memset(&act, 0, sizeof(act));
-    act.handler = alt_handler;
+    act.handler = t_go_arm_clobber_tramp;
     act.flags = SA_ONSTACK_ | SA_SIGINFO_ | SA_RESTART_;
     if (t_go_arm_sc6(NR_rt_sigaction, SIGURG_, (long)&act, (long)&old, 8, 0, 0) != 0) return 2;
     if (pthread_create(&t, 0, alt_thread, 0) != 0) r = 3;
