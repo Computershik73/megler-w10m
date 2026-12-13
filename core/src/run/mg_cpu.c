@@ -942,6 +942,40 @@ static void say_places(void)
     g_places_lost = 0;
 }
 
+/*
+ * The exceptions raised in the window (mg_host_exception_counts), a second, with what the core's handler made of the
+ * commonest: pages flipped between writable and executable, svc instructions made traps, thread-pointer reads at their
+ * breakpoints, PLT entries entered in ARM state. Said when there were any.
+ */
+static void say_exceptions(u64 wall)
+{
+    static u32 was[MG_EXC_KINDS], was_wx, was_svc, was_tpb, was_tpu, was_plt;
+    u32 now[MG_EXC_KINDS], d[MG_EXC_KINDS], wx, svc, tpb, tpu, plt, all = 0;
+    const double secs = wall ? (double)wall / 1e9 : 1.0;
+    int i;
+    mg_host_exception_counts(now);
+    wx = mg_core_wx_flips();
+    mg_core_trap_counts(&svc, &tpb, &tpu);
+    plt = mg_core_plt_rescues();
+    for (i = 0; i < MG_EXC_KINDS; i++) {
+        d[i] = now[i] - was[i];
+        all += d[i];
+        was[i] = now[i];
+    }
+    if (all)
+        mg_info("cpu: exceptions, %.1f a second: access violations %.1f (pages flipped between writable and executable %.1f), illegal "
+                "instructions %.1f, breakpoints %.1f (svc made traps %.1f, thread-pointer reads %.1f and at their use %.1f, PLT entries in "
+                "ARM state %.1f), misaligned %.1f, C++ %.1f, interruptions back %.1f, other programs' traffic %.1f, others %.1f",
+                all / secs, d[MG_EXC_ACCESS] / secs, (wx - was_wx) / secs, d[MG_EXC_ILLEGAL] / secs, d[MG_EXC_BREAKPOINT] / secs,
+                (svc - was_svc) / secs, (tpb - was_tpb) / secs, (tpu - was_tpu) / secs, (plt - was_plt) / secs, d[MG_EXC_ALIGN] / secs,
+                d[MG_EXC_CPP] / secs, d[MG_EXC_RESUME] / secs, d[MG_EXC_TRAFFIC] / secs, d[MG_EXC_OTHER] / secs);
+    was_wx = wx;
+    was_svc = svc;
+    was_tpb = tpb;
+    was_tpu = tpu;
+    was_plt = plt;
+}
+
 /* A thread as the lines of the busiest name it: its Java name, else its host name, else its kind. */
 static void top_name(const top_thread *t, char *out, size_t cap)
 {
@@ -1138,6 +1172,7 @@ static void close_window(void)
         say_modules();
         say_places();
         say_threads(now - C.w_began);
+        say_exceptions(now - C.w_began);
         say_main();
     } else {
         memset(g_place, 0, sizeof(g_place));

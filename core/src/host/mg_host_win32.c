@@ -3634,10 +3634,28 @@ static void on_pure_call(void)
     note_callers((mg_addr)(DWORD_PTR)&here, "the pure call");
 }
 
+/* Every exception the process's threads raised, by kind (mg_host_exception_counts): each a trip through the kernel and ntdll's dispatch. */
+static volatile LONG g_exceptions[MG_EXC_KINDS];
+
+void mg_host_exception_counts(u32 out[MG_EXC_KINDS])
+{
+    int i;
+    for (i = 0; i < MG_EXC_KINDS; i++) out[i] = (u32)g_exceptions[i];
+}
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    {
+        const DWORD c = er->ExceptionCode;
+        InterlockedIncrement(&g_exceptions[c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_IN_PAGE_ERROR ? MG_EXC_ACCESS
+                                           : c == EXCEPTION_ILLEGAL_INSTRUCTION ? MG_EXC_ILLEGAL
+                                           : c == EXCEPTION_BREAKPOINT ? MG_EXC_BREAKPOINT
+                                           : c == EXCEPTION_DATATYPE_MISALIGNMENT ? MG_EXC_ALIGN
+                                           : c == 0xE06D7363u ? MG_EXC_CPP
+                                           : c == EXCEPTION_MEGLER_RESUME ? MG_EXC_RESUME : exception_is_traffic(c) ? MG_EXC_TRAFFIC : MG_EXC_OTHER]);
+    }
 #if !defined(_M_ARM)
     if (er->ExceptionCode == EXCEPTION_MEGLER_RESUME && er->NumberParameters == 1) {
         /* A thread back from an interruption: every register as it was (the integer ones, the control ones, the vector ones). */

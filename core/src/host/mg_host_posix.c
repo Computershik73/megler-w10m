@@ -2592,6 +2592,7 @@ bool mg_host_setenv(const char *name, const char *value) { return setenv(name, v
 bool mg_host_stderr_to_log_begin(const char *prefix) { (void)prefix; return false; }
 void mg_host_stderr_to_log_end(void) {}
 void mg_host_stderr_watch(void (*fn)(const char *line)) { (void)fn; }
+void mg_host_exception_counts(u32 out[MG_EXC_KINDS]) { memset(out, 0, sizeof(u32) * MG_EXC_KINDS); }
 
 bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
 {

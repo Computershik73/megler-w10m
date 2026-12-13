@@ -1101,6 +1101,17 @@ MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_a
  */
 MG_HOSTAPI bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at);
 /*
+ * The exceptions the process's threads have raised since it began, by kind, as the host's handler sees them -- each one a
+ * trip into the kernel and through ntdll's dispatch, some tens of microseconds on a phone: access violations (a library's
+ * page filled, a page flipped between writable and executable, the kernel's user helpers), illegal instructions (an svc
+ * made a trap, a PLT entry in ARM state), breakpoints (an svc or a thread-pointer read stopped at a hardware breakpoint),
+ * misaligned accesses done in the processor's place, C++ exceptions (the system's DLLs throw and catch their own),
+ * interruptions coming back (a signal's delivery), other programs' traffic (debug output, a thread's name), and the rest.
+ * Zeros where the host has no such handler (POSIX: signals).
+ */
+enum { MG_EXC_ACCESS, MG_EXC_ILLEGAL, MG_EXC_BREAKPOINT, MG_EXC_ALIGN, MG_EXC_CPP, MG_EXC_RESUME, MG_EXC_TRAFFIC, MG_EXC_OTHER, MG_EXC_KINDS };
+MG_HOSTAPI void mg_host_exception_counts(u32 out[MG_EXC_KINDS]);
+/*
  * The flag kmt-trace (ndk/mg_egl.c): every call of the graphics kernel's functions (D3DKMT) the process makes from now on,
  * by any module -- Qualcomm's Direct3D driver, Mesa's core -- written with its private data and the command buffers it
  * submits into the file `path` (host/mg_kmt_trace.c; tools/kmt-trace.py reads it). How many functions are traced, and in
