@@ -471,9 +471,13 @@ public class Main extends Activity {
             return used.contains("release()");
         });
         /*
-         * camera2, as CameraX asks it: the cameras and their characteristics, the back one opened, a session with an ImageReader
-         * of YUV_420_888 and a repeating request, and three images whose planes are the stand-in's picture (its number, its red
-         * top left and white bottom right) and whose timestamps are their results' SENSOR_TIMESTAMP (CameraX pairs them by it).
+         * camera2, as CameraX asks it: the cameras and their characteristics, the back one opened, a session of an ImageReader
+         * of YUV_420_888, a
+         * larger one of JPEG beside it (CameraX's ImageCapture, which must not take the stream's size from the analysis) and a
+         * SurfaceTexture, a repeating request to the first and the third, and three images whose planes are direct buffers
+         * holding the stand-in's picture (its number, its red top left and white bottom right) and whose timestamps are their
+         * results' SENSOR_TIMESTAMP (CameraX pairs them by it); the SurfaceTexture's picture drawn upright on the preview's
+         * own thread.
          */
         step("camera2", this::camera2);
         /* The front camera, opened on this thread, which has no looper: its callbacks come on the main one. Fixed focus, no light. */
@@ -521,6 +525,11 @@ public class Main extends Activity {
                 && frontFacing == android.hardware.camera2.CameraMetadata.LENS_FACING_FRONT;
         Log.i(T, "camera2 ids=" + Arrays.toString(ids) + " facing=" + facing + " orientation=" + orientation + " yuv=" + Arrays.toString(yuv));
         final android.media.ImageReader reader = android.media.ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2);
+        final android.media.ImageReader jpeg = android.media.ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2);
+        final SurfaceTexture preview = new SurfaceTexture(false);
+        final CountDownLatch previewed = new CountDownLatch(1);
+        preview.setOnFrameAvailableListener(t -> previewed.countDown(), cameraHandler);
+        final android.view.Surface previewSurface = new android.view.Surface(preview);
         final Set<Long> results = Collections.synchronizedSet(new HashSet<Long>()), stamps = Collections.synchronizedSet(new HashSet<Long>());
         final List<String> problems = Collections.synchronizedList(new ArrayList<String>());
         final CountDownLatch images = new CountDownLatch(3), opened = new CountDownLatch(1), configured = new CountDownLatch(1), closed = new CountDownLatch(1);
@@ -535,6 +544,7 @@ public class Main extends Activity {
                 int yTL = y.get(8) & 0xff, uTL = u.get(0) & 0xff, vTL = v.get(0) & 0xff;
                 int yBR = y.get(479 * p[0].getRowStride() + 639) & 0xff, uBR = u.get(last) & 0xff, vBR = v.get(last) & 0xff;
                 boolean right = im.getFormat() == ImageFormat.YUV_420_888 && im.getWidth() == 640 && im.getHeight() == 480 && p.length == 3
+                        && y.isDirect() && u.isDirect() && v.isDirect() && y.capacity() == 640 * 480 && u.capacity() == 640 * 240 - 1
                         && p[0].getPixelStride() == 1 && p[0].getRowStride() == 640 && p[1].getPixelStride() == 2 && p[2].getPixelStride() == 2
                         && near(yTL, 81) && near(uTL, 90) && near(vTL, 240) && near(yBR, 235) && near(uBR, 128) && near(vBR, 128) && number > 0;
                 if (!right) problems.add("image " + number + ": Y " + yTL + "/" + yBR + " U " + uTL + "/" + uBR + " V " + vTL + "/" + vBR);
@@ -553,13 +563,14 @@ public class Main extends Activity {
         }, cameraHandler);
         if (!opened.await(20, TimeUnit.SECONDS) || device[0] == null) return false;
         final android.hardware.camera2.CameraCaptureSession[] session = new android.hardware.camera2.CameraCaptureSession[1];
-        device[0].createCaptureSession(Arrays.asList(reader.getSurface()), new android.hardware.camera2.CameraCaptureSession.StateCallback() {
+        device[0].createCaptureSession(Arrays.asList(reader.getSurface(), jpeg.getSurface(), previewSurface), new android.hardware.camera2.CameraCaptureSession.StateCallback() {
             @Override public void onConfigured(android.hardware.camera2.CameraCaptureSession s) { session[0] = s; configured.countDown(); }
             @Override public void onConfigureFailed(android.hardware.camera2.CameraCaptureSession s) { problems.add("configure failed"); configured.countDown(); }
         }, cameraHandler);
         if (!configured.await(20, TimeUnit.SECONDS) || session[0] == null) return false;
         android.hardware.camera2.CaptureRequest.Builder b = device[0].createCaptureRequest(android.hardware.camera2.CameraDevice.TEMPLATE_PREVIEW);
         b.addTarget(reader.getSurface());
+        b.addTarget(previewSurface);
         b.setTag("megler");
         session[0].setRepeatingRequest(b.build(), new android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
             @Override public void onCaptureCompleted(android.hardware.camera2.CameraCaptureSession s, android.hardware.camera2.CaptureRequest r,
@@ -572,17 +583,47 @@ public class Main extends Activity {
             }
         }, cameraHandler);
         boolean got = images.await(20, TimeUnit.SECONDS);
+        boolean shown = previewed.await(20, TimeUnit.SECONDS) && upright(preview);
         session[0].stopRepeating();
         session[0].close();
         device[0].close();
         boolean wasClosed = closed.await(10, TimeUnit.SECONDS);
         reader.close();
+        jpeg.close();
+        preview.release();
         boolean paired;
         synchronized (stamps) {
             paired = !stamps.isEmpty() && results.containsAll(stamps);
         }
-        Log.i(T, "camera2 images=" + got + " closed=" + wasClosed + " paired=" + paired + " results=" + results.size() + " problems=" + problems);
-        return chars && got && wasClosed && paired && problems.isEmpty();
+        Log.i(T, "camera2 images=" + got + " shown=" + shown + " closed=" + wasClosed + " paired=" + paired + " results=" + results.size() + " problems=" + problems);
+        return chars && got && shown && wasClosed && paired && problems.isEmpty();
+    }
+
+    /**
+     * Whether a SurfaceTexture's latest picture (this layer's SurfaceTexture.meglerFront, by reflection: the app compiles
+     * against an older SDK) is the stand-in's back camera's turned upright: 480 x 640, its quarters blue, red, white, green.
+     */
+    private static boolean upright(SurfaceTexture t) {
+        try {
+            android.graphics.Bitmap b = (android.graphics.Bitmap) SurfaceTexture.class.getMethod("meglerFront").invoke(t);
+            if (b == null || b.getWidth() != 480 || b.getHeight() != 640) {
+                Log.i(T, "camera2 preview bitmap " + (b == null ? "none" : b.getWidth() + "x" + b.getHeight()));
+                return false;
+            }
+            int[] want = { 0xff0000ff, 0xffff0000, 0xffffffff, 0xff00ff00 };
+            for (int i = 0; i < 4; i++) {
+                int c = b.getPixel((i % 2) * 240 + 120, (i / 2) * 320 + 160);
+                for (int k = 0; k < 24; k += 8)
+                    if (Math.abs((c >> k & 0xff) - (want[i] >> k & 0xff)) > 3) {
+                        Log.i(T, "camera2 preview quarter " + i + " is " + Integer.toHexString(c));
+                        return false;
+                    }
+            }
+            return true;
+        } catch (ReflectiveOperationException e) {
+            Log.i(T, "camera2 preview: " + e);
+            return false;
+        }
     }
 
     /** The back camera's parameters as an app reads and sets them. */

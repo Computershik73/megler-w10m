@@ -11622,10 +11622,16 @@ in the overlay's list above).
   copies each picture it keeps as it comes (the shell's memory is its own for
   the call alone), NV12 into NV21, in three buffers -- the one the shell's thread fills, the latest whole one,
   the one the preview thread works from -- so that neither waits for the
-  other and a picture not taken in time is replaced by the next. For the
+  other and a picture not taken in time is replaced by the next. Each
+  picture goes to the app's preview callback first and then to the view,
+  the slower of the two, as Android's camera hands both out at once. For the
   view the picture is drawn into a `Bitmap` of the turned size, mirrored
   first for a front camera, then turned by `setDisplayOrientation`, as
-  Android shows a preview (BT.601 video range, from tables); the bitmap is
+  Android shows a preview (BT.601 video range, from tables; in squares of
+  32 x 32 of the result, so that a turned picture's columns are read from
+  rows still in the processor's cache, and in blocks of 2 x 2 that share
+  one V, U pair -- a pixel at a time, down the picture's columns, it took
+  most of a scanner's time on the HP Elite x3); the bitmap is
   then posted whole as the surface's front buffer (`meglerPostBitmap`, on the
   `SurfaceView` given by `setPreviewDisplay` or the `SurfaceTexture` given by
   `setPreviewTexture`, which a `TextureView` shows), and the view scales it
@@ -11724,11 +11730,24 @@ image to Huawei's ScanKit), is over the same natives:
   JPEG and the private format, its frame rates, focus modes, the torch.
 - `camera2/impl/MeglerCameraDevice.java` is the device and its sessions, one
   stream at a time as a LEGACY camera has it: the size of the session's
-  `ImageReader` when it has one, else the camera's nearest to 1280 x 720.
+  `ImageReader` of YUV when it has one (the largest of them), else the
+  camera's nearest to 1280 x 720. A reader of JPEG or another format does not
+  set it: it gets no pictures here, and CameraX's `ImageCapture` beside its
+  `ImageAnalysis` (1024 x 768 against 640 x 480, a scanner's usual pair)
+  left the analysis without any.
   Each picture answers the next request queued by `capture`, else the
   repeating one, and goes to the request's targets: an `ImageReader` gets it
-  as an image, a `SurfaceView` or `SurfaceTexture` as a bitmap turned
-  upright (mirrored for the front camera). `PreviewView` uses a
+  as an image at once, on the camera's thread ("Camera2 N"); a `SurfaceView`
+  or `SurfaceTexture` as a bitmap turned upright (mirrored for the front
+  camera), drawn on a thread of its own ("Camera2 N preview") from a copy of
+  the picture (`CameraNative.holdView`, `renderView`), so that drawing it --
+  the slowest part on a phone -- holds up neither the reader's images nor the
+  next picture. A picture that comes while the preview still draws the one
+  before is not drawn, as a display shows only the latest. Every ten seconds
+  of streaming the log says what the camera's threads did ("camera 0, 10.0 s:
+  N pictures from the core (it kept K, dropped D ...); I images to readers
+  (... ms each to copy); P previews drawn (... ms each to turn, ... to post),
+  S pictures not drawn while the one before was"). `PreviewView` uses a
   `TextureView` on a LEGACY camera and lays it out at the stream's size,
   then scales the view, so the upright bitmap squeezed into it comes out
   right. The result is a `TotalCaptureResult` whose `SENSOR_TIMESTAMP` is
@@ -11739,23 +11758,34 @@ image to Huawei's ScanKit), is over the same natives:
 - `android/media/ImageReader.java` in place of the stub (null surface, no
   images): NV21 buffers the camera fills, given as YUV_420_888's three
   planes as Android's devices give them (Y pixel stride 1, U and V 2, row
-  stride the width), `maxImages` enforced.
+  stride the width), `maxImages` enforced. The buffers are direct ones
+  (`allocateDirect`, filled by `CameraNative.copyFrameTo` at their address),
+  as an Android image's planes are: native code reads them by
+  `GetDirectBufferAddress`, which has no address for an array's buffer.
+  SberBank Online's QR scanner (SaluteVision, `initSaluteVisionImageWithYuvPlanes`)
+  then fell back to turning each image into a bitmap through RenderScript.
 - The metadata classes (`CameraCharacteristics`, `CaptureRequest`,
   `CaptureResult`, `CameraCaptureSession`'s state callback, and
   `params/StreamConfigurationMap`, `OutputConfiguration`,
   `SessionConfiguration`) are written from the generated stubs by
   `tools/compat/camera2-overlays.py`: each key a real key with Android's
   name, values kept by name.
-- **Not done:** an `ImageReader` of another size than the stream (it gets
-  no pictures, said once in the log), JPEG captures, reprocessing,
+- **Not done:** an `ImageReader` of YUV of another size than the stream (it
+  gets no pictures, said once in the log), JPEG captures, reprocessing,
   high-speed and custom sessions (`onConfigureFailed`), zoom, regions,
   manual sensor control, and a display turned from 0.
 - The test app `camera`'s step "camera2": two cameras, facing and
-  orientation, 640 x 480 among the YUV sizes; the back camera opened, a
-  session of a 640 x 480 `ImageReader`, a repeating request with a tag;
-  three images with the stand-in's picture in their planes (its number,
-  the red top left and white bottom right in YUV), the strides, and each
-  image's timestamp among the results' `SENSOR_TIMESTAMP`s; closed.
+  orientation, 640 x 480 among the YUV sizes; the back camera opened, a session of a 640 x 480 `ImageReader`, a
+  1280 x 720 one of JPEG and a `SurfaceTexture`, a repeating request with a
+  tag to the first and the last; three images with the stand-in's picture in
+  their planes (its number, the red top left and white bottom right in
+  YUV), the planes direct buffers, the strides, and each image's timestamp
+  among the results' `SENSOR_TIMESTAMP`s; the `SurfaceTexture`'s picture
+  480 x 640, turned upright (its quarters blue, red, white, green); closed.
+  The core's checks add the drawing for a view against the plain way, a
+  pixel at a time, byte for byte on pictures of noise in every turn,
+  mirrored and not, at sizes in and out of whole squares and at an odd one;
+  and the picture held for a view drawn the same as the one held.
 
 Native code's camera2, `libcamera2ndk.so` (`drivers/mg_java_camera_ndk.c`),
 has the camera manager and the cameras' characteristics over the same

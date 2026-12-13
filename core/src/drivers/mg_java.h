@@ -179,6 +179,12 @@ i64 mg_jcamera_time(mg_jcamera *c);
 size_t mg_jcamera_frame_bytes(i32 width, i32 height, int format);
 i32 mg_jcamera_copy(mg_jcamera *c, u8 *dst, size_t size, int format);
 bool mg_jcamera_render(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+/* The same from any NV21 picture of w x h. */
+bool mg_jcamera_render_nv21(const u8 *nv21, i32 w, i32 h, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+/* The picture held copied for a view, and drawn from there on another thread while the camera's goes on (its size, 0: none). */
+bool mg_jcamera_hold_view(mg_jcamera *c);
+bool mg_jcamera_render_view(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+i32 mg_jcamera_view_size(mg_jcamera *c);
 /* Since it was last started: the pictures kept, and those dropped for coming sooner than the rate it was started at. */
 void mg_jcamera_counts(mg_jcamera *c, i64 *kept, i64 *dropped);
 bool mg_jcamera_focus(mg_jcamera *c, int mode);

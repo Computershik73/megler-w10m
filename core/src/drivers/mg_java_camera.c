@@ -57,6 +57,8 @@ struct mg_jcamera {
     mg_lock lock;                      /* everything below */
     mg_cond news;
     picture spare, ready, held;        /* the shell's thread fills spare; ready is the latest whole one; held is the app's */
+    mg_lock view_lock;                 /* view, a copy of a held picture that a preview's own thread draws from */
+    picture view;
     bool fresh;                        /* ready is newer than held */
     int focus_news;                    /* MG_JCAMERA_FOCUSED or _NOT_FOCUSED, not yet taken */
     bool gone, streaming;
@@ -170,6 +172,7 @@ mg_jcamera *mg_jcamera_open(int index, int *error)
     c->caps = caps;
     mg_lock_init(&c->host_lock);
     mg_lock_init(&c->lock);
+    mg_lock_init(&c->view_lock);
     mg_cond_init(&c->news);
     remember(c, true);
     if (error) *error = MEGLER_CAMERA_OK;
@@ -398,30 +401,62 @@ i32 mg_jcamera_copy(mg_jcamera *c, u8 *dst, size_t size, int format)
     return (i32)need;
 }
 
-static u8 clamp8(i32 v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
+/*
+ * BT.601 video range to colour, which is what a camera's NV12 is, from tables: the luma's part and each chroma's, scaled by
+ * 256, and the clamp of their sum shifted back (the sums lie between -277 and 534; the table's index is the sum + 384).
+ */
+static struct {
+    bool made;
+    i32 lt[256], rt[256], gut[256], gvt[256], bt[256];
+    u8 clamp[1024];
+} g_yuv;
+
+static void yuv_tables(void)
+{
+    int i;
+    if (g_yuv.made) return;
+    for (i = 0; i < 256; i++) {
+        g_yuv.lt[i] = 298 * (i - 16) + 128;
+        g_yuv.rt[i] = 409 * (i - 128);
+        g_yuv.gut[i] = 100 * (i - 128);
+        g_yuv.gvt[i] = 208 * (i - 128);
+        g_yuv.bt[i] = 516 * (i - 128);
+    }
+    for (i = 0; i < 1024; i++) g_yuv.clamp[i] = (u8)(i < 384 ? 0 : i > 384 + 255 ? 255 : i - 384);
+    g_yuv.made = true;
+}
+
+#define CLAMP(v) g_yuv.clamp[((v) >> 8) + 384]
+
+/* One pixel in the bitmaps' order (B, G, R, A), from its luma and its chroma's parts. */
+static inline u32 bgra_of(i32 l, i32 b, i32 g, i32 r)
+{
+    return (u32)CLAMP(l + b) | (u32)CLAMP(l - g) << 8 | (u32)CLAMP(l + r) << 16 | 0xff000000u;
+}
 
 /*
- * The picture held into memory of the core's bitmaps (B, G, R, A, top row first): mirrored left to right first when asked
- * (a front camera, as Android shows its preview), then turned `rotation` degrees clockwise, so that the result is `width` x
- * `height` = the picture's height x width for 90 and 270. A pixel (dx, dy) of the result is the picture's (fx, fy), each a
- * sum of dx and dy with a constant: a step along a row of the result is a fixed step in the picture. BT.601 video range,
- * which is what a camera's NV12 is, from tables of 256.
+ * A picture in NV21 (its luma, packed, then its V, U pairs, packed), `w` x `h`, into memory of the core's bitmaps (B, G, R,
+ * A, top row first): mirrored left to right first when asked (a front camera, as Android shows its preview), then turned
+ * `rotation` degrees clockwise, so that the result is `width` x `height` = the picture's height x width for 90 and 270. A
+ * pixel (dx, dy) of the result is the picture's (fx, fy), each a sum of dx and dy with a constant.
+ *
+ * It is drawn in squares of 32 x 32 of the result, so that a turned picture's columns are read from rows that stay in the
+ * processor's cache, and in blocks of 2 x 2, which share one V, U pair: a 1280 x 720 preview turned a quarter took most of
+ * the camera thread's time a picture on the HP Elite x3 (a scanner's preview at 5 to 8 pictures a second, 0.1.0.886), read a
+ * byte at a time down columns of the picture, the chroma worked out again for every pixel. A picture or a result of an odd
+ * width or height is drawn a pixel at a time.
  */
-bool mg_jcamera_render(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror)
+bool mg_jcamera_render_nv21(const u8 *nv21, i32 w, i32 h, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror)
 {
-    const picture *p;
-    i32 w, h, cw, dx, dy, fx0, fy0, fxx, fyx, fxy, fyy, i;
-    i32 lt[256], rt[256], gut[256], gvt[256], bt[256];
+    i32 cw, fx0, fy0, fxx, fyx, fxy, fyy, tx, ty;
     const u8 *luma, *vu;
-    if (!c || !c->held.data || !bgra) return false;
-    p = &c->held;
-    w = p->width;
-    h = p->height;
+    if (!nv21 || !bgra || w <= 0 || h <= 0) return false;
     rotation = ((rotation % 360) + 360) % 360 / 90 * 90;
     if ((rotation % 180 ? h : w) != width || (rotation % 180 ? w : h) != height) return false;
+    yuv_tables();
     cw = (w + 1) / 2;
-    luma = p->data;
-    vu = p->data + (size_t)w * (size_t)h;
+    luma = nv21;
+    vu = nv21 + (size_t)w * (size_t)h;
     /* (fx, fy) = (fx0 + fxx dx + fxy dy, fy0 + fyx dx + fyy dy) */
     switch (rotation) {
     case 90: fx0 = 0, fxx = 0, fxy = 1, fy0 = h - 1, fyx = -1, fyy = 0; break;
@@ -430,26 +465,95 @@ bool mg_jcamera_render(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 str
     default: fx0 = 0, fxx = 1, fxy = 0, fy0 = 0, fyx = 0, fyy = 1; break;
     }
     if (mirror) fx0 = w - 1 - fx0, fxx = -fxx, fxy = -fxy;
-    for (i = 0; i < 256; i++) {
-        lt[i] = 298 * (i - 16) + 128;
-        rt[i] = 409 * (i - 128);
-        gut[i] = 100 * (i - 128);
-        gvt[i] = 208 * (i - 128);
-        bt[i] = 516 * (i - 128);
-    }
-    for (dy = 0; dy < height; dy++) {
-        i32 fx = fx0 + fxy * dy, fy = fy0 + fyy * dy;
-        u8 *d = (u8 *)bgra + (size_t)dy * (size_t)stride;
-        for (dx = 0; dx < width; dx++, fx += fxx, fy += fyx, d += 4) {
-            const u8 *pair = vu + ((size_t)(fy >> 1) * (size_t)cw + (size_t)(fx >> 1)) * 2;
-            i32 l = lt[luma[(size_t)fy * (size_t)w + (size_t)fx]];
-            d[0] = clamp8((l + bt[pair[1]]) >> 8);
-            d[1] = clamp8((l - gut[pair[1]] - gvt[pair[0]]) >> 8);
-            d[2] = clamp8((l + rt[pair[0]]) >> 8);
-            d[3] = 255;
+    if ((w | h) & 1) {
+        i32 dx, dy;
+        for (dy = 0; dy < height; dy++) {
+            i32 fx = fx0 + fxy * dy, fy = fy0 + fyy * dy;
+            u32 *d = (u32 *)((u8 *)bgra + (size_t)dy * (size_t)stride);
+            for (dx = 0; dx < width; dx++, fx += fxx, fy += fyx) {
+                const u8 *pair = vu + ((size_t)(fy >> 1) * (size_t)cw + (size_t)(fx >> 1)) * 2;
+                d[dx] = bgra_of(g_yuv.lt[luma[(size_t)fy * (size_t)w + (size_t)fx]], g_yuv.bt[pair[1]], g_yuv.gut[pair[1]] + g_yuv.gvt[pair[0]],
+                                g_yuv.rt[pair[0]]);
+            }
         }
+        return true;
+    }
+    {
+        /*
+         * Even sizes: a block of the result at even (dx, dy) is a block of the picture at even (fx, fy) -- w - 1 and h - 1, where
+         * a turn or the mirror starts, are odd -- so its four pixels have one V, U pair. Along the result's row, the picture's
+         * luma steps by `sx`, down its column by `sy`.
+         */
+        const ptrdiff_t sx = (ptrdiff_t)fyx * w + fxx, sy = (ptrdiff_t)fyy * w + fxy;
+        for (ty = 0; ty < height; ty += 32)
+            for (tx = 0; tx < width; tx += 32) {
+                const i32 ex = tx + 32 < width ? tx + 32 : width, ey = ty + 32 < height ? ty + 32 : height;
+                i32 dx, dy;
+                for (dy = ty; dy < ey; dy += 2) {
+                    i32 fx = fx0 + fxx * tx + fxy * dy, fy = fy0 + fyx * tx + fyy * dy;
+                    u32 *d0 = (u32 *)((u8 *)bgra + (size_t)dy * (size_t)stride), *d1 = (u32 *)((u8 *)d0 + stride);
+                    for (dx = tx; dx < ex; dx += 2, fx += 2 * fxx, fy += 2 * fyx) {
+                        const u8 *pair = vu + ((size_t)(fy >> 1) * (size_t)cw + (size_t)(fx >> 1)) * 2, *l = luma + (size_t)fy * (size_t)w + (size_t)fx;
+                        const i32 b = g_yuv.bt[pair[1]], g = g_yuv.gut[pair[1]] + g_yuv.gvt[pair[0]], r = g_yuv.rt[pair[0]];
+                        d0[dx] = bgra_of(g_yuv.lt[l[0]], b, g, r);
+                        d0[dx + 1] = bgra_of(g_yuv.lt[l[sx]], b, g, r);
+                        d1[dx] = bgra_of(g_yuv.lt[l[sy]], b, g, r);
+                        d1[dx + 1] = bgra_of(g_yuv.lt[l[sx + sy]], b, g, r);
+                    }
+                }
+            }
     }
     return true;
+}
+
+bool mg_jcamera_render(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror)
+{
+    if (!c || !c->held.data) return false;
+    return mg_jcamera_render_nv21(c->held.data, c->held.width, c->held.height, bgra, width, height, stride, rotation, mirror);
+}
+
+/*
+ * The picture held, copied for a view (the preview's own thread draws it from there while the camera's thread goes on to the
+ * next picture): false where there is none. Drawn with mg_jcamera_render_view; neither while the other runs.
+ */
+bool mg_jcamera_hold_view(mg_jcamera *c)
+{
+    size_t need;
+    if (!c || !c->held.data) return false;
+    need = mg_jcamera_frame_bytes(c->held.width, c->held.height, FORMAT_NV21);
+    mg_lock_acquire(&c->view_lock);
+    if (c->view.cap < need) {
+        free(c->view.data);
+        c->view.data = (u8 *)mg_alloc(need);
+        c->view.cap = need;
+    }
+    memcpy(c->view.data, c->held.data, need);
+    c->view.width = c->held.width;
+    c->view.height = c->held.height;
+    c->view.time_us = c->held.time_us;
+    mg_lock_release(&c->view_lock);
+    return true;
+}
+
+bool mg_jcamera_render_view(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror)
+{
+    bool ok;
+    if (!c) return false;
+    mg_lock_acquire(&c->view_lock);
+    ok = c->view.data && mg_jcamera_render_nv21(c->view.data, c->view.width, c->view.height, bgra, width, height, stride, rotation, mirror);
+    mg_lock_release(&c->view_lock);
+    return ok;
+}
+
+/* The picture held for a view: width << 16 | height, 0 where none was. */
+i32 mg_jcamera_view_size(mg_jcamera *c)
+{
+    i32 size;
+    if (!c) return 0;
+    mg_lock_acquire(&c->view_lock);
+    size = c->view.data ? c->view.width << 16 | (c->view.height & 0xffff) : 0;
+    mg_lock_release(&c->view_lock);
+    return size;
 }
 
 bool mg_jcamera_focus(mg_jcamera *c, int mode)
@@ -504,6 +608,7 @@ static void close_camera(mg_jcamera *c, bool keep)
     free(c->spare.data);
     free(c->ready.data);
     free(c->held.data);
+    free(c->view.data);
     free(c);
 }
 
@@ -614,6 +719,54 @@ N(Camera_render)
     c->ret.i = 1;
 }
 
+/*
+ * copyFrameTo(long h, ByteBuffer dst, int format) -> bytes written at the buffer's start, -1 when it is too small, is not a
+ * direct buffer or there is no picture. An ImageReader's images are direct buffers, as Android's are: native code reads
+ * their planes by GetDirectBufferAddress (SberBank Online's QR scanner, SaluteVision's initSaluteVisionImageWithYuvPlanes).
+ */
+N(Camera_copyFrameTo)
+{
+    mg_jobj *b = c->args[1].l;
+    mg_jvalue address, capacity;
+    c->ret.i = -1;
+    address.j = 0;
+    capacity.i = 0;
+    if (!b || !mg_dvm_get_field(b, "address", &address) || !mg_dvm_get_field(b, "capacity", &capacity)) {
+        mg_dvm_clear_pending();
+        return;
+    }
+    if (!address.j || capacity.i <= 0) return;
+    c->ret.i = mg_jcamera_copy(CAMERA, (u8 *)(mg_addr)address.j, (size_t)capacity.i, c->args[2].i);
+}
+
+/* counts(long h, long[] out): { the pictures kept since it was started, those dropped for coming sooner than its rate } */
+N(Camera_counts)
+{
+    mg_jobj *a = c->args[1].l;
+    i64 kept, dropped;
+    mg_jcamera_counts(CAMERA, &kept, &dropped);
+    if (a && a->u.arr.len >= 2) {
+        i64 *v = (i64 *)a->u.arr.data;
+        v[0] = kept;
+        v[1] = dropped;
+    }
+}
+
+N(Camera_holdView) { c->ret.i = mg_jcamera_hold_view(CAMERA) ? 1 : 0; }
+N(Camera_viewSize) { c->ret.i = mg_jcamera_view_size(CAMERA); }
+
+/* renderView(long h, Bitmap dst, int rotation, boolean mirror): the picture held for a view, as render draws the one held */
+N(Camera_renderView)
+{
+    mg_java_gfx_bitmap b;
+    i64 bm = bitmap_of(c->args[1].l);
+    c->ret.i = 0;
+    if (!bm || !mg_java_gfx_bitmap_info(bm, &b)) return;
+    if (!mg_jcamera_render_view(CAMERA, b.pixels, b.width, b.height, b.stride, c->args[2].i, c->args[3].i != 0)) return;
+    mg_java_gfx_bitmap_changed(bm);
+    c->ret.i = 1;
+}
+
 N(Camera_focus) { c->ret.i = mg_jcamera_focus(CAMERA, c->args[1].i) ? 1 : 0; }
 N(Camera_torch) { mg_jcamera_torch(CAMERA, c->args[1].i != 0); }
 N(Camera_close) { mg_jcamera_close(CAMERA); }
@@ -631,6 +784,11 @@ static const mg_jhle k_camera[] = {
     { "megler/CameraNative", "frameBytes", NULL, Camera_frameBytes },
     { "megler/CameraNative", "copyFrame", NULL, Camera_copyFrame },
     { "megler/CameraNative", "render", NULL, Camera_render },
+    { "megler/CameraNative", "copyFrameTo", NULL, Camera_copyFrameTo },
+    { "megler/CameraNative", "counts", NULL, Camera_counts },
+    { "megler/CameraNative", "holdView", NULL, Camera_holdView },
+    { "megler/CameraNative", "viewSize", NULL, Camera_viewSize },
+    { "megler/CameraNative", "renderView", NULL, Camera_renderView },
     { "megler/CameraNative", "focus", NULL, Camera_focus },
     { "megler/CameraNative", "torch", NULL, Camera_torch },
     { "megler/CameraNative", "close", NULL, Camera_close },
