@@ -121,6 +121,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     /* The configuration this activity last met (megler.Screen: at its creation, and at each change it took), and what changed
        when it is made again for one (getChangingConfigurations). */
     private Configuration mCurrentConfig;
+    /* The system's configuration it last met (megler.Screen.system), without what the app put in its own resources: what
+       tells whether it is made again (megler.AppRunner.ensureConfiguration). */
+    private Configuration mSystemConfig;
     private int mChangingConfigFlags;
     /* What the activity it was made again from retained (onRetainNonConfigurationInstance), until it resumes. */
     private Object mLastNonConfig;
@@ -186,6 +189,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         getLayoutInflater().setPrivateFactory(this);
         each(c -> c.onActivityPreCreated(this, state));
         mCurrentConfig = new Configuration(megler.Screen.configuration());
+        mSystemConfig = new Configuration(megler.Screen.system());
         mCalled = false;
         mFragmentHost = FragmentManager.HOST_CREATED;
         onCreate(state);
@@ -479,6 +483,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final megler.Manifest.Component meglerInfo() { return mInfo; }
     /* The configuration it last met (megler.Screen); null before it is created. */
     public final Configuration meglerCurrentConfig() { return mCurrentConfig; }
+    /* The system's configuration it last met (megler.Screen.system); null before it is created. */
+    public final Configuration meglerSystemConfig() { return mSystemConfig; }
     /*
      * The configuration changes it takes itself rather than being made again, as ActivityInfo.getRealConfigChanged: its
      * manifest's android:configChanges, and the screen's size and smallest size for an app made for Android 3.1 or before,
@@ -495,6 +501,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
      */
     public final void meglerConfigurationChanged(Configuration c, boolean report) {
         mCurrentConfig = new Configuration(c);
+        mSystemConfig = new Configuration(megler.Screen.system());
         if (!report) return;
         mCalled = false;
         onConfigurationChanged(new Configuration(c));

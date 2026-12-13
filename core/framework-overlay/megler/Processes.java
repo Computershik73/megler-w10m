@@ -505,6 +505,16 @@ public final class Processes {
         String cls = Manifest.applicationClass != null ? Manifest.applicationClass : Application.class.getName();
         named(s, true);
         ownProviders(s);
+        /*
+         * While its Application is made and created, the thread's context class loader is the process's, as the main thread of
+         * that process has its own loader on Android (handleBindApplication): java.util.ServiceLoader and its copies load the
+         * providers they find by the context class loader. With the app's own scope's there, CCTV News' ":channel" process found
+         * its KeyCenterServiceImpl of the app's scope "not a subtype" of its own scope's IKeyCenterService, and its Application
+         * ended ("toc-signer must config none-empty appKey!", 0.1.0.880).
+         */
+        Thread thread = Thread.currentThread();
+        ClassLoader context = thread.getContextClassLoader();
+        thread.setContextClassLoader(s.loader);
         try {
             Application a = Application.class.getName().equals(cls) ? new Application()
                 : (Application) s.loader.loadClass(cls).getDeclaredConstructor().newInstance();
@@ -527,6 +537,8 @@ public final class Processes {
                 new RuntimeException("Unable to " + (s.app == null ? "instantiate" : "create") + " application " + cls + ": " + t, t));
             android.util.Log.e("Megler", "process " + process + " ended as its Application was made, as it crashes on Android: its"
                 + " activities and services are not made from now on, and the app's other processes go on");
+        } finally {
+            thread.setContextClassLoader(context);
         }
         return s;
     }

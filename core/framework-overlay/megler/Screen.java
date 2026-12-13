@@ -41,12 +41,31 @@ public final class Screen {
         sHeight = Native.screenHeight();
         sDpi = dpi();
         sRotation = Native.displayRotation();
+        system();
     }
 
     private static int dpi() { return Math.round(Native.density() * 160); }
 
     /** The process's configuration now, the app's resources': what a new activity starts with and what the others meet. */
     public static Configuration configuration() { return ContextImpl.app().getResources().getConfiguration(); }
+
+    /*
+     * The configuration the system gave the process, as Android's ActivityThread keeps it apart from any Resources: the app's
+     * resources' as they were before any of its code ran (AppRunner.run calls started first), then the screen's and the
+     * look's changes as they come (changed, lookChanged). Not what the app puts in its own resources -- an in-app language
+     * set with Resources.updateConfiguration -- which configuration() then has. Whether an activity is made again is told by
+     * this one (AppRunner.ensureConfiguration), as Android tells it by the system's configuration: Chợ Tốt's sign-in sheet
+     * sets the app's language as it closes, and the main activity under it was made again "for the configuration changes
+     * 0x4" (the locale), which Android never does; its ViewPager2 then ended the app restoring its state into an adapter
+     * the app keeps ("Expected the adapter to be 'fresh' while restoring state", 0.1.0.884).
+     */
+    private static Configuration sSystem;
+    public static synchronized Configuration system() {
+        if (sSystem == null) sSystem = new Configuration(configuration());
+        return sSystem;
+    }
+    /* What changed of the system's configuration, taken into it: `delta`'s defined fields. */
+    private static synchronized void systemChanged(Configuration delta) { system().updateFrom(delta); }
 
     /** The screen's fields of the device's configuration now, every other field undefined: what Configuration.updateFrom takes of it. */
     static Configuration screenNow() {
@@ -128,6 +147,7 @@ public final class Screen {
         Configuration was = new Configuration(configuration()), screen = screenNow();
         DisplayMetrics metrics = new DisplayMetrics();
         metrics.setToDefaults();
+        systemChanged(screen);
         Resources.meglerScreenChanged(screen, metrics);
         Configuration now = new Configuration(configuration());
         int changes = changes(was, now);
@@ -149,6 +169,7 @@ public final class Screen {
      */
     static void lookChanged(Configuration look) {
         Configuration was = new Configuration(configuration());
+        systemChanged(look);
         Resources.meglerScreenChanged(look, null);
         Configuration now = new Configuration(configuration());
         int changes = changes(was, now);

@@ -456,6 +456,22 @@ int mg_pthread_forget_keys(int scope, mg_lib *const *libs, int n)
     return forgotten;
 }
 
+/*
+ * A key as bionic hands it out (pthread_key.cpp, Android 6 on): the slot's index with the top bit set (KEY_VALID_FLAG), and
+ * any other value -- 0, a small number -- no key at all: pthread_key_delete and pthread_setspecific say EINVAL to it,
+ * pthread_getspecific NULL. Code that uses a key it never made (a static left 0, its pthread_key_create skipped) thus
+ * touches nothing on a phone. Here the index itself was the key, and such a value landed on a key another library had
+ * made: in Kuaishou a JNIEnv became the value of the system libcrypto.so's key (BoringSSL's thread-local state), and as
+ * the thread ended libcrypto's destructor cleared the JNIEnv's function table as its error state, writing into the JNI
+ * tables' read-only page (0.1.0.885).
+ */
+#define KEY_VALID_FLAG ((int)0x80000000u)
+static int key_slot_of(int key)
+{
+    int i = key & ~KEY_VALID_FLAG;
+    return (key & KEY_VALID_FLAG) && i < MG_PTHREAD_KEYS ? i : -1;
+}
+
 static int g_key_create(int *key, mg_addr dtor)
 {
     int i;
@@ -464,34 +480,37 @@ static int g_key_create(int *key, mg_addr dtor)
             g_keys[i].seq++;
             g_keys[i].dtor = dtor;
             g_keys[i].scope = mg_ld_scope();
-            *key = i;
+            *key = i | KEY_VALID_FLAG;
             return 0;
         }
     }
     return G_EAGAIN;
 }
 
-static int g_key_delete(int key)
+static int g_key_delete(int k)
 {
-    if (key < 0 || key >= MG_PTHREAD_KEYS || !g_keys[key].used) return G_EINVAL;
+    int key = key_slot_of(k);
+    if (key < 0 || !g_keys[key].used) return G_EINVAL;
     g_keys[key].dtor = 0;
     g_keys[key].seq++;
     g_keys[key].used = 0;
     return 0;
 }
 
-static void *g_getspecific(int key)
+static void *g_getspecific(int k)
 {
     mg_gthread *t;
-    if (key < 0 || key >= MG_PTHREAD_KEYS) return NULL;
+    int key = key_slot_of(k);
+    if (key < 0) return NULL;
     t = mg_gthread_self();
     return t->key_seq[key] == g_keys[key].seq ? t->keys[key] : NULL;
 }
 
-static int g_setspecific(int key, void *value)
+static int g_setspecific(int k, void *value)
 {
     mg_gthread *t;
-    if (key < 0 || key >= MG_PTHREAD_KEYS || !g_keys[key].used) return G_EINVAL;
+    int key = key_slot_of(k);
+    if (key < 0 || !g_keys[key].used) return G_EINVAL;
     t = mg_gthread_self();
     t->keys[key] = value;
     t->key_seq[key] = g_keys[key].seq;
