@@ -31,6 +31,12 @@
 //    Store going on behind it as on Android the app never left the front; a request that ends before that -- an error, FAILED,
 //    CANCELED, INSTALLED, or the files to take -- shows the app again at its end.
 //
+// The Play Store is started in the background for a request (megler_system_host.background_app: an app service connection
+// to its package, which Windows runs with no window while the app stays in front; megler.PlayLicensing starts it so for an
+// app's licence check), its relay taking the request up with no activity, and nothing is shown again: on Android the app
+// never leaves the front. The connection is held until the app's last such request is over. What is said above of the
+// Play Store in front and the app shown again is the flag play-splits-foreground's, kept for a diagnosis.
+//
 // Nothing the Play Store verifies with Google is touched: it sees the app's package, uid, version and certificates as it
 // sees them of every app the phone has (megler.PhoneApps), and its own account, licence and downloads are its own.
 package megler;
@@ -81,8 +87,14 @@ public final class PlaySplits {
     private static final int DOWNLOADED = 3, INSTALLED = 5, FAILED = 6, CANCELED = 7, REQUIRES_USER_CONFIRMATION = 8;
 
     /** How often the stand-in looks for new events, and how many looks with nothing new end a request: before the Play Store
-     *  took it (20 s) and after (two minutes). The looks are the app's own running time. */
-    private static final int TICK_MS = 250, TAKEN_TICKS = 80, QUIET_TICKS = 480;
+     *  took it -- started in the background, 90 s, its cold start (megler.PlayLicensing's READY_TICKS); in front, under the
+     *  flag, 20 s -- and after (two minutes). The looks are the app's own running time. */
+    private static final int TICK_MS = 250, READY_TICKS = 360, TAKEN_TICKS = 80, QUIET_TICKS = 480;
+    /** The flag (the app's own) that has the Play Store started in front for its requests, as Megler did before it started it
+     *  in the background: for a diagnosis. */
+    static final String FOREGROUND_FLAG = "play-splits-foreground";
+    /** megler.h's MEGLER_BACKGROUND_*: what Native.backgroundApp is asked and answers. */
+    private static final int BG_END = 0, BG_START = 1, BG_STATE = 2, BG_FAILED = -1;
     /** How long the Play Store's side waits for the first word of the Play Store's service, which says nothing at all to a
      *  call it refuses. */
     private static final int SILENT_MS = 40000;
@@ -636,7 +648,7 @@ public final class PlaySplits {
                 // (with the app's version and install, which what comes of it is for: gone)
                 Manifest.read();
                 JSONObject r = new JSONObject().put("code", START_INSTALL).put("package", pkg).put("asked", asked).put("version", Manifest.versionCode)
-                                               .put("installed", installedAt()).put("list", json(list));
+                                               .put("installed", installedAt()).put("list", json(list)).put("background", !Native.flag(FOREGROUND_FLAG));
                 if (options != null) r.put("options", json(options));
                 new File(dir, m + ".events").delete();
                 if (!write(new File(dir, m + ".request"), r.toString())) throw new JSONException("not written");
@@ -645,22 +657,33 @@ public final class PlaySplits {
                 return;
             }
         }
-        f = new Follow(pkg, asked, new File(dir, m + ".events"), m, again && ended);
+        f = new Follow(pkg, asked, new File(dir, m + ".events"), m, again && ended, requestedInBackground(new File(dir, m + ".request")));
         f.callbacks.add(callback);
         if (again && ended) {
             Log.i(TAG, "request " + m + " (" + asked + ") asked again: answered from what the Play Store said of it");
         } else {
-            // (in front: the Play Store's service runs in its own app's process, which Windows runs in front; the app is shown
-            // again at the service's first answer)
-            Log.i(TAG, "request " + m + " (" + asked + ")" + (again ? " asked again before it ended" : "") + ": the Play Store is started for it, in front"
-                       + " (its split install service runs in its own app; the app is shown again at its first answer)");
-            if (!Native.launchApp(GooglePackages.VENDING, MARKER + pkg)) {
+            // (in the background: the Play Store's service runs in its own app's process, which Windows runs out of sight while the
+            // app stays in front; in front under the flag, the app shown again at the service's first answer)
+            Log.i(TAG, "request " + m + " (" + asked + ")" + (again ? " asked again before it ended" : "") + ": the Play Store is started for it, "
+                       + (f.background ? "in the background (its split install service runs in its own app, out of sight)"
+                                       : "in front (the flag " + FOREGROUND_FLAG + "; the app is shown again at its first answer)"));
+            if (!startPlayStore(pkg, f.background)) {
                 error(callback, SERVICE_DIED, "the Play Store could not be started for request " + m);
+                failed(dir, asked, SERVICE_DIED, "it could not be started for request " + m);
                 return;
             }
             sFollowed.put(m, f);
         }
         main().post(f);
+    }
+
+    /** Whether a request was written for a Play Store started in the background (its "background"). */
+    private static boolean requestedInBackground(File request) {
+        try {
+            return new JSONObject(String.valueOf(read(request))).optBoolean("background");
+        } catch (JSONException e) {
+            return false;
+        }
     }
 
     /** The modules a request asks for; null when it asks for a language too, or for nothing. */
@@ -702,6 +725,34 @@ public final class PlaySplits {
             Context app = AppRunner.application();
             if (app != null) app.sendBroadcast(new Intent(UPDATE).setPackage(pkg).putExtra("session_state", state).addFlags(0x40000000 /* FLAG_RECEIVER_REGISTERED_ONLY */));
         });
+    }
+
+    // ---- the app's side: the Play Store started for its requests
+
+    /** The requests followed in this process whose Play Store was started in the background: its start let go of with the last. */
+    private static int sInBackground;
+
+    /**
+     * The Play Store started for a request: in the background (megler_system_host.background_app: its package started out of
+     * sight, the app staying in front), as on Android the split install service runs in the Play Store's process behind the
+     * app; in front only under the flag, as before. False when it cannot be started.
+     */
+    private static synchronized boolean startPlayStore(String pkg, boolean background) {
+        if (!background) return Native.launchApp(GooglePackages.VENDING, MARKER + pkg);
+        if (Native.backgroundApp(GooglePackages.VENDING, MARKER + pkg, BG_START) == 0) return false;
+        sInBackground++;
+        return true;
+    }
+
+    /** A request whose Play Store was started in the background is over: the start let go of with the app's last such. */
+    private static synchronized void letGo(String pkg) {
+        if (sInBackground > 0 && --sInBackground == 0) Native.backgroundApp(GooglePackages.VENDING, MARKER + pkg, BG_END);
+    }
+
+    /** Whether the Play Store started in the background for the app's requests is not to be had (Windows refused it, or its
+     *  process went). */
+    private static boolean backgroundLost(String pkg) {
+        return Native.backgroundApp(GooglePackages.VENDING, MARKER + pkg, BG_STATE) == BG_FAILED;
     }
 
     // ---- the app's side: when the Play Store is not started for it (held)
@@ -833,11 +884,16 @@ public final class PlaySplits {
         final File events;
         final int id;
         final boolean kept;
+        /** Its Play Store was started in the background (let go of when it is over). */
+        final boolean background;
+        final long started = android.os.SystemClock.uptimeMillis();
         final ArrayList<IBinder> callbacks = new ArrayList<>();
         int at, quiet;
         boolean taken, over;
         /** `asked`: what a startInstall asked for; null for a cancel. */
-        Follow(String pkg, String asked, File events, int id, boolean kept) { this.pkg = pkg; this.asked = asked; this.events = events; this.id = id; this.kept = kept; }
+        Follow(String pkg, String asked, File events, int id, boolean kept, boolean background) {
+            this.pkg = pkg; this.asked = asked; this.events = events; this.id = id; this.kept = kept; this.background = background && !kept;
+        }
 
         /** Another callback for the same request: it hears the calls the first has heard. */
         void join(IBinder callback) {
@@ -855,6 +911,8 @@ public final class PlaySplits {
             JSONObject end = null;
             for (; at < all.size() && !over; at++) {
                 JSONObject e = all.get(at);
+                if (e.has("taken") && !taken)
+                    Log.i(TAG, "request " + id + " is taken up by the Play Store, " + (android.os.SystemClock.uptimeMillis() - started) + " ms after it was started");
                 if (e.has("taken")) taken = true;
                 for (int i = 0; i < callbacks.size(); i++) give(e, callbacks.get(i), i == 0);
                 over = ends(e);
@@ -862,7 +920,13 @@ public final class PlaySplits {
             }
             quiet = news ? 0 : quiet + 1;
             String why = null;
-            if (!over && (kept || quiet > (taken ? QUIET_TICKS : TAKEN_TICKS))) {
+            // (the Play Store started in the background not to be had -- Windows refused it, or its process went -- is a request
+            // it did not take, or said nothing more of, at once)
+            final boolean lost = !over && background && backgroundLost(pkg);
+            if (lost)
+                Log.i(TAG, "request " + id + ": the Play Store started in the background for it is not to be had, " + (android.os.SystemClock.uptimeMillis() - started)
+                           + " ms after it was started (the shell's log says why)");
+            if (!over && (lost || kept || quiet > (taken ? QUIET_TICKS : background ? READY_TICKS : TAKEN_TICKS))) {
                 // (events kept from an earlier run end the request, or they would not be given)
                 why = taken ? "it said nothing more of request " + id : "it did not take request " + id;
                 for (IBinder callback : callbacks)
@@ -871,7 +935,8 @@ public final class PlaySplits {
             }
             if (over) {
                 synchronized (PlaySplits.class) { sFollowed.remove(id); }
-                Log.i(TAG, "request " + id + " is over");
+                Log.i(TAG, "request " + id + " is over, " + (android.os.SystemClock.uptimeMillis() - started) + " ms after it was started");
+                if (background) letGo(pkg);
                 if (asked != null && !kept) {
                     File dir = events.getParentFile();
                     if (why != null) failed(dir, asked, SERVICE_DIED, why);
@@ -924,11 +989,13 @@ public final class PlaySplits {
             if (!its || dir == null) continue;
             int n = latest(dir) + 1;
             try {
-                JSONObject r = new JSONObject().put("code", CANCEL_INSTALL).put("package", pkg).put("session", session).put("withOptions", withOptions);
+                final boolean background = !Native.flag(FOREGROUND_FLAG);
+                JSONObject r = new JSONObject().put("code", CANCEL_INSTALL).put("package", pkg).put("session", session).put("withOptions", withOptions)
+                                               .put("background", background);
                 if (options != null) r.put("options", json(options));
-                if (!write(new File(dir, n + ".request"), r.toString()) || !Native.launchApp(GooglePackages.VENDING, MARKER + pkg)) break;
-                Log.i(TAG, "request " + n + " (cancel session " + session + "): the Play Store is started for it");
-                Follow c = new Follow(pkg, null, new File(dir, n + ".events"), n, false);
+                if (!write(new File(dir, n + ".request"), r.toString()) || !startPlayStore(pkg, background)) break;
+                Log.i(TAG, "request " + n + " (cancel session " + session + "): the Play Store is started for it" + (background ? " in the background" : ""));
+                Follow c = new Follow(pkg, null, new File(dir, n + ".events"), n, false, background);
                 c.callbacks.add(callback);
                 sFollowed.put(n, c);
                 main().post(c);
@@ -1024,7 +1091,7 @@ public final class PlaySplits {
             if (!over) for (JSONObject e : events(new File(dir, n + ".events"))) over |= ends(e);
             if (!over) try {
                 append(new File(dir, n + ".events"), new JSONObject().put("lost", SERVICE_DIED).put("why", "the Play Store does not know " + app + " as an app the phone has"));
-                Native.launchApp(app, null);
+                if (!requestedInBackground(new File(dir, n + ".request"))) Native.launchApp(app, null);
             } catch (JSONException e) { }
             return;
         }
@@ -1256,6 +1323,8 @@ public final class PlaySplits {
         Log.i(TAG, "request " + s.id + " of " + s.app + ": the Play Store " + (state != null ? "says session " + number(state, "session_id") + " is in state " + number(state, "status")
                    + (number(state, "error_code") != 0 ? ", error " + number(state, "error_code") : "")
                    : e.has("lost") ? "is lost (error " + e.optInt("lost") + "): " + e.optString("why") : "calls the callback (call " + e.optInt("callback") + ")"));
+        // (started in the background for it, the Play Store never came in front of the app: nothing to show again)
+        if (s.request.optBoolean("background")) s.shownBack = true;
         if (!ends(e)) {
             if (!s.shownBack && e.optInt("callback") == ON_START_INSTALL) {
                 s.shownBack = true;
@@ -1271,6 +1340,10 @@ public final class PlaySplits {
         }
         // (served: what held the app's requests back is let go, PlaySplits.held)
         if (wentWell(e)) cleared(s.dir, s.request.optString("asked", null));
+        if (s.request.optBoolean("background")) {
+            Log.i(TAG, "request " + s.id + " of " + s.app + " is over; the app, in front all along, reads it");
+            return;
+        }
         if (s.shownBack) {
             Log.i(TAG, "request " + s.id + " of " + s.app + " is over; the app was shown again as the Play Store took it");
             return;

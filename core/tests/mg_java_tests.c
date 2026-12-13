@@ -1646,15 +1646,24 @@ static MEGLER_CB bool system_launch(void *user, const char *package, const char 
 }
 
 /*
- * megler_system_host.background_app: the Play Store started out of sight for the licensing client (megler.PlayLicensing),
- * heard as "background=<package>/<request>;" and its end as "background-end=<package>/<request>;"; the start always open,
- * but refused in the client's run `refused` (Windows could not start the Play Store's package).
+ * megler_system_host.background_app: the Play Store started out of sight for the licensing client (megler.PlayLicensing) or
+ * Play Feature Delivery's (megler.PlaySplits), heard as "background=<package>/<request>;" and its end as
+ * "background-end=<package>/<request>;"; the start open, but refused in the licensing client's run `refused` (Windows could
+ * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it.
  */
+static u64 g_background_at;
 static MEGLER_CB int system_background(void *user, const char *package, const char *request, int what)
 {
     char t[420];
     (void)user;
-    if (what == MEGLER_BACKGROUND_STATE) return MEGLER_BACKGROUND_OPEN;
+    if (what == MEGLER_BACKGROUND_STATE) {
+        /* (Play Feature Delivery's runs with no Play Store to take the request, 1 and 4: Windows could not start it, as an
+           OpenAsync says that waited for a process it could not start -- here 20 s after the start.) */
+        if (g_play_client && (g_play_phase == 1 || g_play_phase == 4))
+            return mg_time_monotonic_ns() - g_background_at < 20000000000ull ? MEGLER_BACKGROUND_OPENING : MEGLER_BACKGROUND_FAILED;
+        return MEGLER_BACKGROUND_OPEN;
+    }
+    if (what == MEGLER_BACKGROUND_START) g_background_at = mg_time_monotonic_ns();
     snprintf(t, sizeof(t), "%s=%s/%s;", what == MEGLER_BACKGROUND_START ? "background" : "background-end", package, request);
     system_heard(t);
     return what == MEGLER_BACKGROUND_START && !g_lvl_refused ? 1 : 0;
@@ -2173,9 +2182,9 @@ static bool start(const char *apk, const char *android_root)
     }
     /* The stand-in Play Store is started as the shell starts the Play Store for an app's request for a feature module: with
        the word that the app has one, where an activity's name is (megler.PlaySplits.MARKER). */
-    /* (The licensing client's checks, as the shell of the Play Store's package started out of sight hands them over: with
+    /* (The client's checks or requests, as the shell of the Play Store's package started out of sight hands them over: with
        MEGLER_BACKGROUND_PREFIX, no activity started for them.) */
-    if (g_play_store) megler_start_activity(g_lvl_store ? MEGLER_BACKGROUND_PREFIX "megler.PlayLicensing." LVL_CLIENT : "megler.PlaySplits." PLAY_CLIENT);
+    if (g_play_store) megler_start_activity(g_lvl_store ? MEGLER_BACKGROUND_PREFIX "megler.PlayLicensing." LVL_CLIENT : MEGLER_BACKGROUND_PREFIX "megler.PlaySplits." PLAY_CLIENT);
     if (g_procs_alias) procs_request();
     if (megler_run(&cfg)) return true;
 #if !MG_HOST_ARM32
@@ -4274,8 +4283,9 @@ static int run_playclient(void)
     const int count = g_play_phase == 0 ? (int)MG_COUNT(steps0) : g_play_phase == 1 || g_play_phase == 4 ? (int)MG_COUNT(steps1)
                     : g_play_phase == 2 ? (int)MG_COUNT(steps2) : g_play_phase == 5 ? (int)MG_COUNT(steps5) : g_play_phase == 6 ? (int)MG_COUNT(steps6)
                     : (int)MG_COUNT(steps3);
-    static const char launch[] = "launch=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
-    char text[160];
+    static const char bg[] = "background=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
+    static const char bg_end[] = "background-end=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
+    char text[200];
     int at = -1, i;
     expect_line("I/PlayClientTest: onCreate", &at, 120);
     expect_line(g_play_phase < 2 || g_play_phase >= 4 ? "I/PlayClientTest: splits null files-asked=false"
@@ -4313,7 +4323,11 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] in this run of the app: "
                         "it did not take request 1", 0) >= 0);
         CHECK(play_file(PLAY_FOLDER "/1.request") && !play_file(PLAY_FOLDER "/1.events") && !play_file(PLAY_FOLDER "/2.request") && play_file(PLAY_FOLDER "/holds"));
-        play_asked(launch);
+        /* Started in the background, the app staying in front; lost there, and let go of. */
+        CHECK(find_line("I/MeglerPlaySplits: request 1 ([module extra]): the Play Store is started for it, in the background", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: request 1: the Play Store started in the background for it is not to be had", 0) >= 0);
+        snprintf(text, sizeof(text), "%s%s", bg, bg_end);
+        play_asked(text);
         break;
     case 6:
         /* Started anew within the quarter of an hour: request 1, not taken, is not passed to the Play Store again, and nothing
@@ -4336,7 +4350,8 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] in this run of the app: "
                         "it did not take request 2", 0) >= 0);
         CHECK(play_file(PLAY_FOLDER "/2.request") && !play_file(PLAY_FOLDER "/2.events") && !play_file(PLAY_FOLDER "/3.request"));
-        play_asked(launch);
+        snprintf(text, sizeof(text), "%s%s", bg, bg_end);
+        play_asked(text);
         break;
     case 2:
         /* The module of the run before, which the Play Store has installed since and the app now runs with: answered as the
@@ -4350,7 +4365,8 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -4: session 77 to cancel is none the Play Store is working on for this app", 0) >= 0);
         CHECK(wait_line("I/MeglerPlaySplits: request 3 ([module files]): the Play Store is started for it", 0, 30) >= 0);
         CHECK(play_file(PLAY_FOLDER "/3.request"));
-        play_asked(launch);
+        /* (the request open as the run ends: its start not let go of yet) */
+        play_asked(bg);
         break;
     case 5:
         /* The module the Play Store installed into the app's package after this run of it began (issue #76: TikTok Lite asked
@@ -4390,7 +4406,8 @@ static int run_playstore(void)
     const int session = files ? 42 : 41, last = files ? 3 : 5;
     char text[200];
     int at = -1, said = -1, i;
-    expect_line("I/PlayStoreTest: onCreate", &at, 120);
+    /* Started in the background for the client's request: no activity, as Android starts a process for a service. */
+    expect_line("I/Megler: started in the background for another app's request (megler.PlaySplits." PLAY_CLIENT "): no activity is started", &said, 120);
     /* Megler takes the request up in the Play Store's process, and binds the Play Store's own service for it. */
     snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " ([module %s]) is taken up: passed to the Play Store's split install service as the app's call",
              request, files ? "files" : "extra");
@@ -4405,20 +4422,18 @@ static int run_playstore(void)
                       : "I/PlayStoreTest: the app's splits as the Play Store sees them: none", &at, 60);
     snprintf(text, sizeof(text), "I/PlayStoreTest: Start install for package: " PLAY_CLIENT " session %d", session);
     expect_line(text, &at, 60);
-    /* What the service says, kept in its order for the client: the callback's call, then each state. Its first answer brings
-       the client back in front, the Play Store going on behind it (on Android the client never left the front). */
+    /* What the service says, kept in its order for the client: the callback's call, then each state. The client is in front
+       all along, as on Android: nothing brings it back. */
     snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store calls the callback (call 2)", request);
-    expect_line(text, &said, 60);
-    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is the Play Store's now (session %d): the app is shown again, the Play Store going on behind it",
-             request, session);
     expect_line(text, &said, 60);
     for (i = 1; i <= last; i++) {
         snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store says session %d is in state %d", request, session, i);
         expect_line(text, &said, 120);
     }
-    /* ...and the end, which does not bring it again. */
-    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over; the app was shown again as the Play Store took it", request);
+    /* ...and the end. */
+    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over; the app, in front all along, reads it", request);
     expect_line(text, &said, 60);
+    CHECK(find_line("the app is shown again", 0) < 0);
     if (files) {
         /* The split read out of the Play Store's provider here, where it can be, into the folder the client reads. */
         CHECK(find_line("I/PlayStoreTest: the provider's file files.apk is opened", 0) >= 0);
@@ -4435,10 +4450,19 @@ static int run_playstore(void)
     CHECK(play_file(text));
     /* The request served: what held the client's requests back (the one before that this Play Store did not take) is let go. */
     CHECK(!play_file(PLAY_FOLDER "/holds"));
-    /* And the client is asked for again, as it was before the Play Store came in front of it. */
-    play_asked("launch=" PLAY_CLIENT "/-;");
+    /* And nothing asked of the shell: the client is in front all along, and the Play Store showed nothing. */
+    play_asked("");
+    CHECK(find_line("I/PlayStoreTest: onCreate", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0 && find_line("I/PlayStoreTest: refused", 0) < 0);
-    back_and_end("I/PlayStoreTest: onDestroy", &at);
+    /* The shell's stop ends it, with no activity to finish. */
+    {
+        int tries;
+        megler_stop();
+        for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(g_exited && g_status == 0);
+        if (g_exited) say("  the Play Store ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
+        else say("  the Play Store did not end after the stop");
+    }
     if (g_failed) {
         say_app_lines("/PlayStoreTest: ");
         say_app_lines("/MeglerPlaySplits: ");
