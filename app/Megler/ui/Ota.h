@@ -78,6 +78,9 @@ struct Progress {
     enum class Kind { none, downloading, installing, waiting } kind = Kind::none;
     std::string version, file, state;
     uint64_t got = 0, total = 0;
+    /// Downloaded in part (shell/OwnDelta.h): the whole package's size, and how much of it is written (`total` is what is
+    /// downloaded of it); 0 for a whole download.
+    uint64_t full = 0, written = 0;
     double bytesPerSecond = -1; // as ownUpdate::Speed::at says it: 0 nothing coming, less than 0 not known yet
 };
 Progress progress();
