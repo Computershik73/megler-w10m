@@ -21,7 +21,7 @@
 //      already read are written as they came.
 //   4. The file is written in the new package's layout at once (each piece at its place), its size the new package's.
 //
-// Between 0.1.0.884 and 885 (ARM, 396 MB) that is about 10.4 MB in some 40 requests.
+// Between 0.1.0.884 and 885 (ARM, 378 MB as Megler counts them) that is 10.1 MB in 12 requests.
 //
 // Tested by core/tests/mg_shell_windows.cpp on packages made there (entries changed, added, removed, moved, stored and
 // deflated, a block changed in a file), a range reader over a file, and the result compared byte for byte.
