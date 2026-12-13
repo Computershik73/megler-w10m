@@ -916,6 +916,12 @@ static bool g_xapk;
  */
 #define PLAY_CLIENT "megler.test.playclient"
 static bool g_play_client, g_play_store, g_play_no_store, g_play_lost, g_play_running, g_play_held;
+/* The Play Store's confirmation of a session (REQUIRES_USER_CONFIRMATION): the stand-in Play Store asked for the module
+   `confirm` (`playstore confirm`), the client shown that confirmation (`playclient confirm`), and the Play Store started for
+   it (`playstore confirmed`). */
+static bool g_play_confirm, g_play_store_confirm, g_play_confirmed;
+/* The request the test writes for the stand-in Play Store's `confirm` run, as the client writes one. */
+#define PLAY_CONFIRM_REQUEST "20"
 static int g_play_phase;
 /*
  * `lvlclient` and `playstore licensing` (run_lvlclient): Google Play licensing (docs/PLAY-LICENSING.md) -- the client on a
@@ -2184,7 +2190,27 @@ static bool start(const char *apk, const char *android_root)
        the word that the app has one, where an activity's name is (megler.PlaySplits.MARKER). */
     /* (The client's checks or requests, as the shell of the Play Store's package started out of sight hands them over: with
        MEGLER_BACKGROUND_PREFIX, no activity started for them.) */
-    if (g_play_store) megler_start_activity(g_lvl_store ? MEGLER_BACKGROUND_PREFIX "megler.PlayLicensing." LVL_CLIENT : MEGLER_BACKGROUND_PREFIX "megler.PlaySplits." PLAY_CLIENT);
+    if (g_play_store_confirm) {
+        /* A request for the module `confirm`, as the client writes it, the latest of its folder. */
+        static const char request[] = "{\"code\":2,\"package\":\"" PLAY_CLIENT "\",\"asked\":\"[module confirm]\",\"version\":1,\"installed\":0,"
+                                      "\"list\":[{\"module_name\":[\"string\",\"confirm\"]}],\"background\":true}";
+        char *path = mg_sprintf("%s/services/play-splits/" PLAY_CLIENT "/" PLAY_CONFIRM_REQUEST ".request", megler_data_dir());
+        CHECK(mg_file_write_all(path, request, strlen(request)));
+        free(path);
+    }
+    if (g_play_confirmed) {
+        /* What the client asked the shell to start: the Play Store's confirmation, its class and the file of its Intent. */
+        char *path = mg_sprintf("%s/launch-request.txt", megler_data_dir());
+        size_t size = 0;
+        char *text = mg_file_read_all(path, &size);
+        char request[200];
+        snprintf(request, sizeof(request), "%.*s", text ? (int)size : 0, text ? text : "");
+        say("  the client's request of the Play Store: %s", request[0] ? request : "(none)");
+        CHECK(!strncmp(request, "megler.test.playstore.Main~", 27));
+        if (request[0]) megler_start_activity(request);
+        free(text);
+        free(path);
+    } else if (g_play_store) megler_start_activity(g_lvl_store ? MEGLER_BACKGROUND_PREFIX "megler.PlayLicensing." LVL_CLIENT : MEGLER_BACKGROUND_PREFIX "megler.PlaySplits." PLAY_CLIENT);
     if (g_procs_alias) procs_request();
     if (megler_run(&cfg)) return true;
 #if !MG_HOST_ARM32
@@ -4260,7 +4286,13 @@ static const char *play_client_before(const char *apk)
     }
     /* (`running`: the split there, the run started without it, as an app that ran when the Play Store added it) */
     if (play_file("library/playclient.apk.splits/split_extra.apk") && !g_play_running) g_splits_dir = mg_sprintf("%s.splits", copy);
-    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : g_play_running ? 5 : g_play_held ? 6 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
+    g_play_phase = g_play_no_store ? 0 : g_play_lost ? 4 : g_play_running ? 5 : g_play_held ? 6 : g_play_confirm ? 7 : !g_splits_dir ? 1 : !play_file(PLAY_FOLDER "/3.request") ? 2 : 3;
+    if (g_play_confirm) {
+        /* (the client's word for its confirm steps, in its shared folder) */
+        char *mark = mg_sprintf("%s/" PLAY_FOLDER "/confirm-mode", megler_data_dir());
+        CHECK(mg_file_write_all(mark, "1", 1));
+        free(mark);
+    }
     say("the Play client's run %d: %s", g_play_phase,
         g_play_phase == 0 ? "a phone without the Play Store" : g_play_phase == 1 ? "a Play Store that does not take the request up"
         : g_play_phase == 6 ? "started anew after a request the Play Store did not take"
@@ -4465,6 +4497,125 @@ static int run_playstore(void)
     }
     if (g_failed) {
         say_app_lines("/PlayStoreTest: ");
+        say_app_lines("/MeglerPlaySplits: ");
+    }
+    return g_failed;
+}
+
+/* The text of a file of the client's Play folder, NULL when it is not there; the caller frees it. */
+static char *play_read(const char *name)
+{
+    char *path = mg_sprintf("%s/" PLAY_FOLDER "/%s", megler_data_dir(), name), *text = NULL;
+    size_t size = 0;
+    void *bytes = mg_file_read_all(path, &size);
+    if (bytes) text = mg_sprintf("%.*s", (int)size, (const char *)bytes);
+    free(bytes);
+    free(path);
+    return text;
+}
+
+/* Lines added to a file of the client's Play folder, as the Play Store's side adds them. */
+static void play_append(const char *name, const char *lines)
+{
+    char *path = mg_sprintf("%s/" PLAY_FOLDER "/%s", megler_data_dir(), name);
+    FILE *f = fopen(path, "ab");
+    CHECK(f != NULL);
+    if (f) {
+        fputs(lines, f);
+        fclose(f);
+    }
+    free(path);
+}
+
+/*
+ * playstore confirm: the stand-in Play Store, started in the background for the request the test wrote (the module
+ * `confirm`), answers REQUIRES_USER_CONFIRMATION with a PendingIntent of its activity; Megler writes that activity's Intent
+ * beside the request and names it in the state for the app. playstore confirmed: the Play Store started in front for the
+ * confirmation the client showed -- its activity is started with the Intent of its own PendingIntent.
+ */
+static int run_playstore_confirm(void)
+{
+    int at = -1, said = -1;
+    if (g_play_store_confirm) {
+        char *events;
+        expect_line("I/Megler: started in the background for another app's request (megler.PlaySplits." PLAY_CLIENT "): no activity is started", &said, 120);
+        expect_line("I/PlayStoreTest: startInstall package=" PLAY_CLIENT " modules=[confirm] playcore=0 caller-owns=true", &at, 60);
+        expect_line("I/MeglerPlaySplits: request " PLAY_CONFIRM_REQUEST " of " PLAY_CLIENT ": the Play Store asks the user to confirm session 44 (megler.test.playstore.Main): the app is given it to show", &said, 60);
+        expect_line("I/MeglerPlaySplits: request " PLAY_CONFIRM_REQUEST " of " PLAY_CLIENT ": the Play Store says session 44 is in state 8", &said, 60);
+        events = play_read(PLAY_CONFIRM_REQUEST ".events");
+        /* (org.json writes a slash escaped) */
+        CHECK(events && strstr(events, "\"user_confirmation_intent\":[\"confirm\",{\"file\":\"" PLAY_CONFIRM_REQUEST ".confirm-44\",\"component\":\"com.android.vending\\/megler.test.playstore.Main\"}]") != NULL);
+        if (events && g_failed) say("  the events: %s", events);
+        free(events);
+        CHECK(play_file(PLAY_FOLDER "/" PLAY_CONFIRM_REQUEST ".confirm-44"));
+        CHECK(find_line("I/PlayStoreTest: onCreate", 0) < 0);
+        play_asked("");
+        {
+            int tries;
+            megler_stop();
+            for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+            CHECK(g_exited && g_status == 0);
+        }
+    } else {
+        /* Its activity, started with the Intent of the Play Store's own PendingIntent, as the confirmation is on Android. */
+        expect_line("I/MeglerPlaySplits: an app shows the confirmation " PLAY_CONFIRM_REQUEST ".confirm-44: its activity started with the Intent of the Play Store's own PendingIntent", &said, 120);
+        expect_line("I/PlayStoreTest: onCreate confirm_session=44", &at, 60);
+        CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
+        back_and_end("I/PlayStoreTest: onDestroy", &at);
+    }
+    if (g_failed) {
+        say_app_lines("/PlayStoreTest: ");
+        say_app_lines("/MeglerPlaySplits: ");
+    }
+    return g_failed;
+}
+
+/*
+ * playclient confirm: the client asks for the module `confirm`; the test, as the Play Store's side, takes the request up and
+ * says REQUIRES_USER_CONFIRMATION with the confirmation the Play Store wrote in its run before. The client gets a
+ * PendingIntent of its own and shows it (startIntentSenderForResult): the shell is asked to start the Play Store's activity
+ * in front, with the file of its Intent, the request is followed again, and INSTALLED, said after, reaches the client.
+ */
+static int run_playconfirm(void)
+{
+    static const char *const steps[] = { "bound", "confirm-asked", "confirm-shown", "confirmed-installed" };
+    char text[600], name[32];
+    int at = -1, i, request = 0;
+    expect_line("I/PlayClientTest: onCreate", &at, 120);
+    expect_line("I/PlayClientTest: bound ok", &at, 60);
+    CHECK(wait_line("I/MeglerPlaySplits: request 21 ([module confirm]): the Play Store is started for it, in the background", 0, 60) >= 0);
+    request = 21;
+    snprintf(name, sizeof(name), "%d.events", request);
+    snprintf(text, sizeof(text),
+             "{\"taken\":true}\n{\"state\":{\"session_id\":[\"int\",44],\"status\":[\"int\",8],\"error_code\":[\"int\",0],\"bytes_downloaded\":[\"long\",0],"
+             "\"total_bytes_to_download\":[\"long\",1000],\"module_names\":[\"list\",[[\"string\",\"confirm\"]]],"
+             "\"user_confirmation_intent\":[\"confirm\",{\"file\":\"" PLAY_CONFIRM_REQUEST ".confirm-44\",\"component\":\"com.android.vending/megler.test.playstore.Main\"}]}}\n");
+    play_append(name, text);
+    expect_line("I/PlayClientTest: confirm-asked ok", &at, 60);
+    expect_line("I/PlayClientTest: confirm-shown ok", &at, 60);
+    CHECK(wait_line("I/MeglerPlaySplits: the app shows the Play Store's confirmation " PLAY_CONFIRM_REQUEST ".confirm-44, the Play Store in front with it: request 21 is followed again", 0, 30) >= 0);
+    /* The Play Store's activity asked for in front -- its class, the file of its Intent after it -- after the start in the
+       background was let go of with the request's end. */
+    play_asked("background=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";background-end=com.android.vending/megler.PlaySplits." PLAY_CLIENT
+               ";launch=com.android.vending/megler.test.playstore.Main;");
+    /* The user's answer given, the Play Store goes on: INSTALLED. */
+    play_append(name, "{\"state\":{\"session_id\":[\"int\",44],\"status\":[\"int\",5],\"error_code\":[\"int\",0],\"bytes_downloaded\":[\"long\",1000],"
+                      "\"total_bytes_to_download\":[\"long\",1000],\"module_names\":[\"list\",[[\"string\",\"confirm\"]]]}}\n");
+    expect_line("I/PlayClientTest: confirmed-installed ok", &at, 60);
+    for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        snprintf(text, sizeof(text), "I/PlayClientTest: %s ok", steps[i]);
+        CHECK(find_line(text, 0) >= 0);
+    }
+    expect_line("I/PlayClientTest: done ok=4 failed=0", &at, 30);
+    {
+        char *mark = mg_sprintf("%s/" PLAY_FOLDER "/confirm-mode", megler_data_dir());
+        mg_path_remove(mark, NULL);
+        free(mark);
+    }
+    CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
+    back_and_end("I/PlayClientTest: onDestroy", &at);
+    if (g_failed) {
+        say_app_lines("/PlayClientTest: ");
         say_app_lines("/MeglerPlaySplits: ");
     }
     return g_failed;
@@ -8071,6 +8222,9 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
      */
     g_play_client = !strcmp(which, "playclient");
     g_play_store = !strcmp(which, "playstore");
+    g_play_confirm = g_play_client && g_script_count && !strcmp(g_script[0], "confirm");
+    g_play_store_confirm = g_play_store && g_script_count && !strcmp(g_script[0], "confirm");
+    g_play_confirmed = g_play_store && g_script_count && !strcmp(g_script[0], "confirmed");
     g_play_no_store = g_play_client && g_script_count && !strcmp(g_script[0], "no-store");
     g_play_lost = g_play_client && g_script_count && !strcmp(g_script[0], "lost");
     g_play_running = g_play_client && g_script_count && !strcmp(g_script[0], "running");
@@ -8108,6 +8262,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "camera")) run_camera();
         else if (!strcmp(which, "splits")) run_splits();
         else if (!strcmp(which, "isolated")) run_isolated();
+        else if (g_play_confirm) run_playconfirm();
+        else if (g_play_store_confirm || g_play_confirmed) run_playstore_confirm();
         else if (g_play_client) run_playclient();
         else if (g_lvl_store) run_lvlstore();
         else if (g_play_store) run_playstore();
