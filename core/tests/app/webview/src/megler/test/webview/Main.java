@@ -620,11 +620,19 @@ public class Main extends Activity {
     /** Where the element `id` of the page of `view` is on the screen, its middle: logged as "<what> x,y". */
     private void at(final WebView view, final String id, final String what) { at(view, id, what, 0); }
     private void at(final WebView view, final String id, final String what, final int tries) {
-        view.evaluateJavascript("(function(){ var e = document.getElementById('" + id + "'); if (!e) return ''; var r = e.getBoundingClientRect();"
+        view.evaluateJavascript("(function(){ var e = document.getElementById('" + id + "'); if (!e) return 'none ' + location.href + ' '"
+                + " + document.readyState + ' ' + (document.documentElement ? document.documentElement.outerHTML.length : -1) + ' ' + document.title;"
+                + " var r = e.getBoundingClientRect();"
                 + " return [r.left + r.width / 2, r.top + r.height / 2, window.devicePixelRatio].join(','); })()", value -> {
             String[] f = (value == null ? "" : value).replace("\"", "").split(",");
             // (The page's element not there yet -- the script ran before the document had it: asked again.)
             if (f.length < 3) {
+                if (tries == 0 || tries == 20) Log.i(T, what + " not yet: " + value);
+                // (Two runs in five had the page without its elements for good after its load: loaded again, and said.)
+                if (tries == 20) {
+                    Log.w(T, what + ": the page is loaded again");
+                    view.reload();
+                }
                 if (tries < 100) main.postDelayed(() -> at(view, id, what, tries + 1), 300);
                 else Log.i(T, what + " FAILED no #" + id + " in the page: " + value);
                 return;
