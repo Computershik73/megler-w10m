@@ -148,6 +148,10 @@ extern u64 mg_egl_lost_grace_ns;
 /* What ANGLE gives on this device -- display, Direct3D feature level, GL version and limits -- a line at a time. */
 /* Why ANGLE's Direct3D device is gone (an HRESULT), or 0 while it is there or there is none. */
 u32 mg_egl_device_removed(void);
+/* ANGLE's device removed, as an app's swap tells it: EGL_CONTEXT_LOST (said once); false on Mesa, which mg_egl_lost tells. */
+bool mg_egl_angle_lost(void);
+/* Tests: ANGLE's device taken as removed for `reason` (0: as the device says). */
+void mg_egl_set_device_removed(u32 reason);
 /* The graphics memory ANGLE's device (the app's display) has used, and its budget, in MB; false while there is no device. */
 bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb);
 /* What the app's OpenGL objects take, as ANGLE estimates it (EGL_ANGLE_memory_usage_report): its buffers, textures and

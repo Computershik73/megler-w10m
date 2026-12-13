@@ -3506,6 +3506,10 @@ static EGLBoolean window_swap(EGLDisplay d, surface *w)
 {
     EGLSurface before, after;
     bool shown;
+    if (mg_egl_angle_lost()) {
+        g_error = EGL_CONTEXT_LOST;
+        return 0;
+    }
     if (t_draw != w) {
         /* As EGL has it: the surface swapped must be the calling thread's current one. */
         static volatile i32 said;
@@ -6642,7 +6646,32 @@ void *mg_egl_host(const char *name)
     return turn_thunk(mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
 }
 
-u32 mg_egl_device_removed(void) { return mg_host_d3d11_removed_reason(g_d3d_device); }
+static u32 g_removed_set;   /* tests: a device removed for this reason (mg_egl_set_device_removed) */
+
+void mg_egl_set_device_removed(u32 reason) { g_removed_set = reason; }
+
+u32 mg_egl_device_removed(void) { return g_removed_set ? g_removed_set : mg_host_d3d11_removed_reason(g_d3d_device); }
+
+/*
+ * ANGLE's Direct3D device removed -- a GPU hang the driver gave up on (DXGI_ERROR_DEVICE_HUNG), a reset -- as the app's swap is
+ * to answer it: EGL_CONTEXT_LOST, as Android's EGL answers after a GPU reset. ANGLE says so itself for every call of its
+ * own, but an app's window surface on a view is swapped by the layer, which hands the frame to the shell and never calls
+ * ANGLE's eglSwapBuffers: Subway Surfers' Unity, its device hung by a draw at its main menu (HP Elite x3, 0.1.0.888), was
+ * told its frames were shown, saw no loss, and linked every program after on the lost context, drawing only what it had
+ * linked before. Mesa's device lost is told by mg_egl_lost. Said once.
+ */
+bool mg_egl_angle_lost(void)
+{
+    static volatile i32 said;
+    u32 reason;
+    if (!g_removed_set && (!g_d3d_device || mg_egl_is_mesa())) return false;
+    reason = mg_egl_device_removed();
+    if (!reason) return false;
+    if (!mg_atomic_xchg(&said, 1))
+        mg_warn("egl: ANGLE's Direct3D device has been removed (0x%x): the app's swaps are told EGL_CONTEXT_LOST from now on, as by Android's EGL after a "
+                "GPU reset", (unsigned)reason);
+    return true;
+}
 
 bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb) { return g_d3d_device && mg_host_gpu_memory(g_d3d_device, budget_mb, used_mb); }
 

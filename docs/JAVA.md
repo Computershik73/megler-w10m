@@ -6249,7 +6249,12 @@ display of its own). The app's display is made without that feature
 now (`mg_egl.c`, `k_app_features_off`), as Android's drivers have it: a
 `GL_OUT_OF_MEMORY` the app is told is said in the log, with the memory, the
 addresses and the context ("gl: the app is told GL_OUT_OF_MEMORY"), and a
-device removed or reset is still a reset to every context. A context that
+device removed or reset is still a reset to every context. And the app's swap
+of a window surface on a view -- the layer's, which hands the frame to the
+shell and never calls ANGLE's eglSwapBuffers -- says EGL_CONTEXT_LOST once
+the device is removed, as Android's EGL after a GPU reset (`mg_egl_angle_lost`,
+`test_angle_device_removed`): Subway Surfers' Unity, its device hung at its
+main menu (HP Elite x3, 0.1.0.888), was told every frame was shown. A context that
 says it was reset is named in the log (the app's how-manieth, how long ago it
 was made, how many were made after it), which tells one asked again from one
 made anew. The win suite's ANGLE test (`gl1_out_of_memory`) has a context

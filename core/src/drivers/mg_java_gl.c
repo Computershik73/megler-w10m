@@ -1704,6 +1704,11 @@ static bool swap(gl_surf *s, gl_ctx *x)
         mg_egl_lost_refused("eglSwapBuffers (the app's Java): EGL_CONTEXT_LOST");
         return false;
     }
+    /* ANGLE's device removed: EGL_CONTEXT_LOST, as Android's EGL after a GPU reset (mg_egl_angle_lost). */
+    if (mg_egl_angle_lost()) {
+        t_error = EGL_CONTEXT_LOST;
+        return false;
+    }
     l = s->layer;
     if (!l) return true;
     t0 = mg_time_monotonic_ns();
