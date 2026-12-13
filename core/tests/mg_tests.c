@@ -7986,7 +7986,7 @@ static u8 camera_clamp(int v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
  */
 static bool camera_render_exact(void)
 {
-    static const int sizes[][2] = { { 70, 46 }, { 64, 32 }, { 96, 130 }, { 7, 5 } };
+    static const int sizes[][2] = { { 70, 46 }, { 64, 32 }, { 96, 130 }, { 40, 24 }, { 1280, 720 }, { 7, 5 } };
     u32 seed = 12345;
     bool ok = true;
     size_t s;

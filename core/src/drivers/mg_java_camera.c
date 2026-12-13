@@ -26,6 +26,14 @@
 #include "../host/mg_host.h"
 #include "mg_java_gfx.h"
 
+/* NEON where the compiler has it: the phone's ARM32 (MSVC) and the tests' ARM builds (gcc with -mfpu=neon, clang's AArch64). */
+#if (MG_ARCH_ARM32 && defined(_MSC_VER)) || (defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+#define MG_CAMERA_NEON 1
+#include <arm_neon.h>
+#else
+#define MG_CAMERA_NEON 0
+#endif
+
 #define N(name) static void name(mg_jcall *c)
 
 /* The shell's cameras: set when the app starts, before any of its code runs. */
@@ -227,7 +235,12 @@ static MEGLER_CB void on_frame(void *core, const megler_camera_frame *f)
     for (y = 0; y < ch; y++) {
         const u8 *uv = f->uv + (size_t)y * (size_t)f->uv_stride;
         u8 *vu = s->data + (size_t)w * (size_t)h + (size_t)y * (size_t)cw * 2;
-        for (x = 0; x < cw; x++) {
+        x = 0;
+#if MG_CAMERA_NEON
+        /* Eight pairs at a time, each pair's two bytes swapped. */
+        for (; x + 8 <= cw; x += 8) vst1q_u8(vu + 2 * x, vrev16q_u8(vld1q_u8(uv + 2 * x)));
+#endif
+        for (; x < cw; x++) {
             vu[2 * x] = uv[2 * x + 1];
             vu[2 * x + 1] = uv[2 * x];
         }
@@ -434,17 +447,116 @@ static inline u32 bgra_of(i32 l, i32 b, i32 g, i32 r)
     return (u32)CLAMP(l + b) | (u32)CLAMP(l - g) << 8 | (u32)CLAMP(l + r) << 16 | 0xff000000u;
 }
 
+#if MG_CAMERA_NEON
+/* Eight pixels: B, G, R, A in two registers of four, from their luma's part (298 (Y - 16) + 128, two of four) and their
+ * chroma's (516 U, 100 U + 208 V, 409 V, each two of four), each channel the clamp of the sum shifted back by 8 -- the
+ * tables' sums exactly. */
+typedef struct {
+    uint32x4_t lo, hi;
+} px8;
+
+static px8 neon_px8(int32x4_t l0, int32x4_t l1, const int32x4_t *b, const int32x4_t *g, const int32x4_t *r)
+{
+    const uint8x8_t bb = vqmovn_u16(vcombine_u16(vqshrun_n_s32(vaddq_s32(l0, b[0]), 8), vqshrun_n_s32(vaddq_s32(l1, b[1]), 8)));
+    const uint8x8_t gg = vqmovn_u16(vcombine_u16(vqshrun_n_s32(vsubq_s32(l0, g[0]), 8), vqshrun_n_s32(vsubq_s32(l1, g[1]), 8)));
+    const uint8x8_t rr = vqmovn_u16(vcombine_u16(vqshrun_n_s32(vaddq_s32(l0, r[0]), 8), vqshrun_n_s32(vaddq_s32(l1, r[1]), 8)));
+    const uint8x8x2_t bg = vzip_u8(bb, gg), ra = vzip_u8(rr, vdup_n_u8(255));
+    const uint16x4x2_t p03 = vzip_u16(vreinterpret_u16_u8(bg.val[0]), vreinterpret_u16_u8(ra.val[0]));
+    const uint16x4x2_t p47 = vzip_u16(vreinterpret_u16_u8(bg.val[1]), vreinterpret_u16_u8(ra.val[1]));
+    px8 p;
+    p.lo = vreinterpretq_u32_u16(vcombine_u16(p03.val[0], p03.val[1]));
+    p.hi = vreinterpretq_u32_u16(vcombine_u16(p47.val[0], p47.val[1]));
+    return p;
+}
+
+/* Eight pixels in the other order. */
+static px8 neon_reverse(px8 p)
+{
+    px8 q;
+    const uint32x4_t lo = vrev64q_u32(p.hi), hi = vrev64q_u32(p.lo);
+    q.lo = vcombine_u32(vget_high_u32(lo), vget_low_u32(lo));
+    q.hi = vcombine_u32(vget_high_u32(hi), vget_low_u32(hi));
+    return q;
+}
+
+/* Four rows of four pixels turned into four columns. */
+static void neon_transpose4(uint32x4_t *a, uint32x4_t *b, uint32x4_t *c, uint32x4_t *d)
+{
+    const uint32x4x2_t ab = vtrnq_u32(*a, *b), cd = vtrnq_u32(*c, *d);
+    *a = vcombine_u32(vget_low_u32(ab.val[0]), vget_low_u32(cd.val[0]));
+    *b = vcombine_u32(vget_low_u32(ab.val[1]), vget_low_u32(cd.val[1]));
+    *c = vcombine_u32(vget_high_u32(ab.val[0]), vget_high_u32(cd.val[0]));
+    *d = vcombine_u32(vget_high_u32(ab.val[1]), vget_high_u32(cd.val[1]));
+}
+
+/*
+ * The picture's block of 8 x 8 at (sx, sy) -- both multiples of 8, the picture's sizes too -- converted, and its rows or (turned
+ * a quarter) its columns written to the result's block at (bx, by), each in order or reversed as the turn and the mirror say:
+ * `cols` true when the result's rows are the picture's columns; `rev` when a row of the result runs against the picture;
+ * `down` when the result's rows go against the picture's rows (or columns).
+ */
+static void neon_block(const u8 *luma, const u8 *vu, i32 w, i32 sx, i32 sy, u8 *bgra, i32 stride, i32 bx, i32 by, bool cols, bool rev, bool down)
+{
+    px8 p[8];
+    int r, j;
+    for (r = 0; r < 8; r += 2) {
+        /* The pair of rows' chroma: four V, U pairs, each for two pixels side by side. */
+        const uint8x8_t pairs = vld1_u8(vu + (size_t)((sy + r) >> 1) * (size_t)w + (size_t)sx);
+        /* V0 U0 V1 U1 V2 U2 V3 U3 taken apart (V0..V3, U0..U3) and each doubled for the two pixels it is (V0 V0 V1 V1 ...). */
+        const uint8x8x2_t apart = vuzp_u8(pairs, pairs);
+        const uint8x8_t v8 = vzip_u8(apart.val[0], apart.val[0]).val[0], u8v = vzip_u8(apart.val[1], apart.val[1]).val[0];
+        const int16x8_t e = vreinterpretq_s16_u16(vsubq_u16(vmovl_u8(v8), vdupq_n_u16(128)));
+        const int16x8_t d = vreinterpretq_s16_u16(vsubq_u16(vmovl_u8(u8v), vdupq_n_u16(128)));
+        int32x4_t bt[2], gt[2], rt[2];
+        int k;
+        bt[0] = vmull_n_s16(vget_low_s16(d), 516);
+        bt[1] = vmull_n_s16(vget_high_s16(d), 516);
+        gt[0] = vmlal_n_s16(vmull_n_s16(vget_low_s16(d), 100), vget_low_s16(e), 208);
+        gt[1] = vmlal_n_s16(vmull_n_s16(vget_high_s16(d), 100), vget_high_s16(e), 208);
+        rt[0] = vmull_n_s16(vget_low_s16(e), 409);
+        rt[1] = vmull_n_s16(vget_high_s16(e), 409);
+        for (k = 0; k < 2; k++) {
+            const int16x8_t y = vreinterpretq_s16_u16(vsubq_u16(vmovl_u8(vld1_u8(luma + (size_t)(sy + r + k) * (size_t)w + (size_t)sx)), vdupq_n_u16(16)));
+            const int32x4_t l0 = vmlal_n_s16(vdupq_n_s32(128), vget_low_s16(y), 298), l1 = vmlal_n_s16(vdupq_n_s32(128), vget_high_s16(y), 298);
+            p[r + k] = neon_px8(l0, l1, bt, gt, rt);
+        }
+    }
+    if (cols) {
+        /* Columns: the four blocks of 4 x 4 each turned, the two off the diagonal swapped. */
+        uint32x4_t t;
+        neon_transpose4(&p[0].lo, &p[1].lo, &p[2].lo, &p[3].lo);
+        neon_transpose4(&p[0].hi, &p[1].hi, &p[2].hi, &p[3].hi);
+        neon_transpose4(&p[4].lo, &p[5].lo, &p[6].lo, &p[7].lo);
+        neon_transpose4(&p[4].hi, &p[5].hi, &p[6].hi, &p[7].hi);
+        for (j = 0; j < 4; j++) {
+            t = p[j].hi;
+            p[j].hi = p[j + 4].lo;
+            p[j + 4].lo = t;
+        }
+    }
+    for (j = 0; j < 8; j++) {
+        px8 q = p[down ? 7 - j : j];
+        u32 *d = (u32 *)(bgra + (size_t)(by + j) * (size_t)stride) + bx;
+        if (rev) q = neon_reverse(q);
+        vst1q_u32(d, q.lo);
+        vst1q_u32(d + 4, q.hi);
+    }
+}
+#endif
+
 /*
  * A picture in NV21 (its luma, packed, then its V, U pairs, packed), `w` x `h`, into memory of the core's bitmaps (B, G, R,
  * A, top row first): mirrored left to right first when asked (a front camera, as Android shows its preview), then turned
  * `rotation` degrees clockwise, so that the result is `width` x `height` = the picture's height x width for 90 and 270. A
  * pixel (dx, dy) of the result is the picture's (fx, fy), each a sum of dx and dy with a constant.
  *
- * It is drawn in squares of 32 x 32 of the result, so that a turned picture's columns are read from rows that stay in the
- * processor's cache, and in blocks of 2 x 2, which share one V, U pair: a 1280 x 720 preview turned a quarter took most of
- * the camera thread's time a picture on the HP Elite x3 (a scanner's preview at 5 to 8 pictures a second, 0.1.0.886), read a
- * byte at a time down columns of the picture, the chroma worked out again for every pixel. A picture or a result of an odd
- * width or height is drawn a pixel at a time.
+ * Where NEON is (the phone's ARM) and the picture's sizes are multiples of 8, it is drawn in blocks of 8 x 8, eight pixels
+ * converted at a time, a block's rows turned into columns in registers for a quarter turn, the same sums as the tables'
+ * to the bit. Elsewhere in squares of 32 x 32 of the result, so that a turned picture's columns are read from rows that
+ * stay in the processor's cache, and in blocks of 2 x 2, which share one V, U pair. A 1280 x 720 preview turned a quarter
+ * took most of the camera thread's time a picture on the HP Elite x3 (a scanner's preview at 5 to 8 pictures a second,
+ * 0.1.0.886), read a byte at a time down columns of the picture, the chroma worked out again for every pixel; in squares and
+ * blocks of 2 x 2, 31 to 35 ms (889). A picture or a result of an odd width or height is drawn a pixel at a time.
  */
 bool mg_jcamera_render_nv21(const u8 *nv21, i32 w, i32 h, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror)
 {
@@ -465,6 +577,23 @@ bool mg_jcamera_render_nv21(const u8 *nv21, i32 w, i32 h, void *bgra, i32 width,
     default: fx0 = 0, fxx = 1, fxy = 0, fy0 = 0, fyx = 0, fyy = 1; break;
     }
     if (mirror) fx0 = w - 1 - fx0, fxx = -fxx, fxy = -fxy;
+#if MG_CAMERA_NEON
+    if (!(w & 7) && !(h & 7)) {
+        /*
+         * Blocks of 8 x 8, eight pixels at a time with NEON: a block of the result is a block of the picture at multiples of 8,
+         * its rows the picture's rows or (turned a quarter) its columns, each in order or reversed.
+         */
+        const bool cols = fxy != 0;
+        const bool rev = cols ? fyx < 0 : fxx < 0, down = cols ? fxy < 0 : fyy < 0;
+        for (ty = 0; ty < height; ty += 8)
+            for (tx = 0; tx < width; tx += 8) {
+                const i32 fx = fx0 + fxx * tx + fxy * ty, fy = fy0 + fyx * tx + fyy * ty;
+                const i32 sx = fx + (fxx < 0 ? -7 : 0) + (fxy < 0 ? -7 : 0), sy = fy + (fyx < 0 ? -7 : 0) + (fyy < 0 ? -7 : 0);
+                neon_block(luma, vu, w, sx, sy, (u8 *)bgra, stride, tx, ty, cols, rev, down);
+            }
+        return true;
+    }
+#endif
     if ((w | h) & 1) {
         i32 dx, dy;
         for (dy = 0; dy < height; dy++) {
