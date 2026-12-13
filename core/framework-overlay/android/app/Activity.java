@@ -106,6 +106,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
        (AppRunner.SHELL_REFERRER); one made again in its place keeps it (AppRunner.relaunch). */
     private String mReferrer;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+    /* The activity's token, as ActivityThread gives Activity.attach the record's (getActivityToken): its windows' token
+       (WindowManager.LayoutParams.token), which WindowManagerImpl.addView puts on a window of it that has none. */
+    private final android.os.IBinder mToken = new android.os.Binder();
     private ActionBar mActionBar;
     private final ArrayList<Application.ActivityLifecycleCallbacks> mLifecycleCallbacks = new ArrayList<>();
     private FragmentManager mFragments;
@@ -938,7 +941,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public void finishActivityFromChild(android.app.Activity p0, int p1) {}
             public android.content.pm.ActivityInfo getActivityInfo() { return null; }
             public android.app.ActivityThread getActivityThread() { return null; }
-            public android.os.IBinder getActivityToken() { return null; }
+            public android.os.IBinder getActivityToken() { return mToken; }
             public android.os.IBinder getAssistToken() { return null; }
             public android.view.autofill.AutofillManager.AutofillClient getAutofillClient() { return null; }
             public android.app.ComponentCaller getCaller() { return null; }
