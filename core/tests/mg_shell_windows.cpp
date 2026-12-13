@@ -31,6 +31,9 @@
 //     first, the mean of its last five seconds, nothing coming, anew after a pause --, how long it has left, and the line
 //     that says how far it is; and of the file fetched with the browser instead, the names in Pictures\Megler that are
 //     Megler's packages for one Windows and processor, a whole package's end, the folder as its owner finds it, the text;
+//   - its download going on from where it stopped (shell/HttpRange.cpp, issue #105): Content-Range read, the Range asked, and
+//     downloads from a server of the tests' own on 127.0.0.1 -- cut off and asked again from there, going on from an earlier
+//     start's .part, a server that ignores Range, a .part longer than the file, Stop, a missing file;
 //   - the phone's picker and camera for an app (player/PickerHost.cpp): Windows' picker's filter, start and view for the
 //     MIME types an app asks for, the flags that answer a request in place of the user (pick-cancel, pick-file-<name>), and
 //     files handed over copied into the request's folder -- a name already there made unique, one missing a failure -- with
@@ -72,6 +75,7 @@
 #include "shell/BundledApks.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
+#include "shell/HttpRange.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
 #include "shell/Placement.h"
@@ -87,6 +91,9 @@
 #include "shell/TpmHello.h"
 
 #include "megler.h"
+
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
 
 #include <atomic>
 #include <cstdio>
@@ -1210,6 +1217,278 @@ void testOwnUpdate() {
     }
 }
 
+/// A small HTTP server on 127.0.0.1 for the ranged downloads (shell/HttpRange.h): one file, Range answered with 206 and a
+/// Content-Range as GitHub's CDN does (one range), and the faults a link has -- an answer cut off after so many bytes, a
+/// server that sends the whole file whatever Range says, a missing file (404). It counts the requests and keeps their Range.
+class RangeServer {
+public:
+    explicit RangeServer(std::string data) : data_(std::move(data)) {
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in at = {};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        at.sin_port = 0;
+        int length = sizeof at;
+        if (listener_ == INVALID_SOCKET || bind(listener_, reinterpret_cast<sockaddr*>(&at), sizeof at) != 0 || listen(listener_, 8) != 0 ||
+            getsockname(listener_, reinterpret_cast<sockaddr*>(&at), &length) != 0)
+            return;
+        port_ = ntohs(at.sin_port);
+        thread_ = std::thread([this] { serve(); });
+    }
+    ~RangeServer() {
+        closesocket(listener_);
+        if (thread_.joinable()) thread_.join();
+        WSACleanup();
+    }
+    std::string url(const char* path = "/Megler_0.1.0.999_x64.appx") const { return "http://127.0.0.1:" + std::to_string(port_) + path; }
+    bool up() const { return port_ != 0; }
+    /// The next answer cut off after `bytes` bytes of its body (once).
+    void cutNextAfter(size_t bytes) { cut_ = int64_t(bytes); }
+    /// Whether Range is not looked at (the whole file, 200, every time).
+    void ignoreRange(bool on) { ignore_ = on; }
+    int requests() const { return requests_; }
+    std::string lastRange() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return lastRange_;
+    }
+    void resetCounts() {
+        requests_ = 0;
+        std::lock_guard<std::mutex> lock(mutex_);
+        lastRange_.clear();
+    }
+
+private:
+    void serve() {
+        for (;;) {
+            SOCKET s = accept(listener_, nullptr, nullptr);
+            if (s == INVALID_SOCKET) return;
+            answer(s);
+            shutdown(s, SD_SEND);
+            closesocket(s);
+        }
+    }
+    void answer(SOCKET s) {
+        std::string head;
+        char c[4096];
+        while (head.find("\r\n\r\n") == std::string::npos) {
+            const int n = recv(s, c, sizeof c, 0);
+            if (n <= 0) return;
+            head.append(c, size_t(n));
+        }
+        requests_++;
+        const size_t space = head.find(' '), space2 = head.find(' ', space + 1);
+        const std::string path = head.substr(space + 1, space2 - space - 1);
+        std::string range;
+        {
+            std::string lower = head;
+            for (auto& ch : lower) ch = char(tolower((unsigned char)ch));
+            const size_t r = lower.find("\r\nrange:");
+            if (r != std::string::npos) {
+                size_t v = r + 8;
+                while (v < head.size() && head[v] == ' ') v++;
+                range = head.substr(v, head.find("\r\n", v) - v);
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            lastRange_ = range;
+        }
+        auto send_all = [&](const char* p, size_t n) {
+            while (n) {
+                const int sent = send(s, p, int(n < 65536 ? n : 65536), 0);
+                if (sent <= 0) return false;
+                p += sent;
+                n -= size_t(sent);
+            }
+            return true;
+        };
+        if (path != url().substr(url().find('/', 7))) {
+            const char* missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            send_all(missing, strlen(missing));
+            return;
+        }
+        size_t from = 0, last = data_.size() - 1;
+        bool partial = false;
+        if (!range.empty() && !ignore_ && range.compare(0, 6, "bytes=") == 0) {
+            from = size_t(_strtoui64(range.c_str() + 6, nullptr, 10));
+            const size_t dash = range.find('-');
+            if (dash != std::string::npos && dash + 1 < range.size()) last = size_t(_strtoui64(range.c_str() + dash + 1, nullptr, 10));
+            if (last >= data_.size()) last = data_.size() - 1;
+            if (from >= data_.size()) {
+                const std::string no = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + std::to_string(data_.size()) +
+                                       "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                send_all(no.data(), no.size());
+                return;
+            }
+            partial = true;
+        }
+        const size_t n = last - from + 1;
+        std::string h = partial ? "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + std::to_string(from) + "-" + std::to_string(last) + "/" +
+                                      std::to_string(data_.size()) + "\r\n"
+                                : std::string("HTTP/1.1 200 OK\r\n");
+        h += "Accept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nContent-Length: " + std::to_string(n) + "\r\nConnection: close\r\n\r\n";
+        if (!send_all(h.data(), h.size())) return;
+        const int64_t cut = cut_.exchange(-1);
+        const size_t body = cut >= 0 && size_t(cut) < n ? size_t(cut) : n;
+        // (Cut off: the connection closed with the body short of its Content-Length, as a link that breaks leaves it. The
+        // body then goes in pieces with a pause between, as over a real link.)
+        if (body < n) {
+            for (size_t at = 0; at < body; at += 65536) {
+                if (!send_all(data_.data() + from + at, body - at < 65536 ? body - at : 65536)) return;
+                Sleep(15);
+            }
+            Sleep(200);
+        } else {
+            send_all(data_.data() + from, body);
+        }
+    }
+
+    std::string data_;
+    SOCKET listener_ = INVALID_SOCKET;
+    uint16_t port_ = 0;
+    std::thread thread_;
+    std::atomic<int64_t> cut_{-1};
+    std::atomic<bool> ignore_{false};
+    std::atomic<int> requests_{0};
+    std::mutex mutex_;
+    std::string lastRange_;
+};
+
+/// Megler's own update going on from where its download stopped (shell/HttpRange.h, issue #105): Content-Range read, the
+/// Range asked, and downloads from the server above -- one cut off and asked again from there, one going on from a .part
+/// left by an earlier start, a server that ignores Range, a .part longer than the file, a stop, a missing file.
+void testHttpRange(const std::wstring& root) {
+    printf("Megler's own update: ranged, resumed downloads (shell/HttpRange.h)\n");
+    namespace hr = httpRange;
+    {
+        auto r = hr::parseContentRange("bytes 100-199/1000");
+        check(r && r->first == 100 && r->last == 199 && r->total == 1000, "Content-Range \"bytes 100-199/1000\" read");
+        r = hr::parseContentRange("bytes 0-467495511/467495512");
+        check(r && r->last == 467495511 && r->total == 467495512, "... a package's whole size");
+        r = hr::parseContentRange("bytes 5-9/*");
+        check(r && r->first == 5 && r->last == 9 && r->total == 0, "... a size not said (\"/*\"): 0");
+        check(!hr::parseContentRange("bytes */1000"), "... a 416's \"bytes */1000\": not a range");
+        check(!hr::parseContentRange("bytes 9-5/100") && !hr::parseContentRange("bytes 0-100/100") && !hr::parseContentRange("items 0-5/9") &&
+                  !hr::parseContentRange("bytes 0-5/9x") && !hr::parseContentRange("bytes 99999999999999999999-1/2"),
+              "... a last byte before the first, one past the size, another unit, more after it, a number too long: none");
+        check(hr::rangeValue(0, hr::toEnd).empty() && hr::rangeValue(1024, hr::toEnd) == "bytes=1024-" && hr::rangeValue(0, 1023) == "bytes=0-1023",
+              "the Range asked: none for the whole file, \"bytes=1024-\", \"bytes=0-1023\"");
+        check(hr::resumeFrom(500, 1000) == 500 && hr::resumeFrom(1000, 1000) == 1000 && hr::resumeFrom(1500, 1000) == 0 && hr::resumeFrom(7, 0) == 7,
+              "a .part goes on from its end; one longer than the file starts over");
+        check(hr::retryDelayMs(1) == 2000 && hr::retryDelayMs(4) == 16000 && hr::retryDelayMs(5) == 30000 && hr::retryDelayMs(9) == 30000,
+              "attempts after a break wait 2, 4, 8, 16, then 30 seconds");
+    }
+    // A file of 3 MB of bytes that differ from place to place, so that a piece in the wrong place is seen.
+    std::string data(3u << 20, '\0');
+    uint32_t x = 2463534242u;
+    for (auto& ch : data) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        ch = char(x);
+    }
+    RangeServer server(data);
+    check(server.up(), "a server of the tests' own on 127.0.0.1");
+    if (!server.up()) return;
+    const std::wstring dir = root + L"\\range", file = dir + L"\\Megler_0.1.0.999_x64.appx.part", whole = dir + L"\\whole.bin";
+    files::makeDirectories(dir);
+    files::write(whole, data);
+    const std::string sum = hr::sha256OfFile(whole);
+    check(sum.size() == 64, "the file's SHA-256");
+    hr::Client client{"Megler-tests", nullptr};
+    auto holds = [&](const std::wstring& path) {
+        std::string got;
+        return files::read(path, got) && got == data;
+    };
+    {
+        std::string piece;
+        uint64_t total = 0;
+        int status = 0;
+        std::string error;
+        const hr::Got got = hr::get(client, server.url(), 1000, 1999,
+                                    [&](const uint8_t* p, uint32_t n) {
+                                        piece.append(reinterpret_cast<const char*>(p), n);
+                                        return true;
+                                    },
+                                    total, status, error);
+        check(got == hr::Got::ok && status == 206 && total == data.size() && piece == data.substr(1000, 1000) && server.lastRange() == "bytes=1000-1999",
+              "one range: bytes 1000-1999 asked, a 206 of those 1000 bytes and the file's size");
+    }
+    {
+        // A connection that breaks off after a megabyte: asked again from there, in the same download.
+        files::remove(file);
+        server.resetCounts();
+        server.cutNextAfter(1u << 20);
+        uint64_t seen = 0;
+        const hr::Download d = hr::download(client, server.url(), file, data.size(), 5, [&](uint64_t got) { seen = got; });
+        check(d.outcome == hr::Got::ok && d.got == data.size() && d.sha256 == sum && holds(file),
+              "a download cut off after 1 MB goes on and ends whole, of the right SHA-256");
+        // (The second asks from what the client had read of the first when it broke off: the 1 MB sent, or less where the
+        // last of it came with the break.)
+        const std::string second = server.lastRange();
+        const uint64_t at = second.compare(0, 6, "bytes=") == 0 ? _strtoui64(second.c_str() + 6, nullptr, 10) : 0;
+        check(d.requests == 2 && server.requests() == 2 && at > 0 && at <= (1u << 20) && second == hr::rangeValue(at, hr::toEnd) && d.resumedAt == 0 &&
+                  seen == data.size(),
+              "... in two requests, the second for the rest from what had come (\"" + second + "\"); progress told up to the end" +
+                  format(" (%d requests, the server %d, seen %llu)", d.requests, server.requests(), (unsigned long long)seen));
+    }
+    {
+        // A .part an earlier start left (the first 1,234,567 bytes): only the rest is fetched.
+        files::write(file, std::string_view(data.data(), 1234567));
+        server.resetCounts();
+        const hr::Download d = hr::download(client, server.url(), file, data.size(), 5, nullptr);
+        check(d.outcome == hr::Got::ok && d.resumedAt == 1234567 && d.requests == 1 && server.lastRange() == "bytes=1234567-" && d.sha256 == sum && holds(file),
+              "a .part left by an earlier start: the rest asked for with \"bytes=1234567-\", the whole file's SHA-256 counted");
+    }
+    {
+        // A whole .part: nothing to ask, the SHA-256 of what is there.
+        server.resetCounts();
+        const hr::Download d = hr::download(client, server.url(), file, data.size(), 5, nullptr);
+        check(d.outcome == hr::Got::ok && d.requests == 0 && server.requests() == 0 && d.sha256 == sum, "a .part that is whole already: no request");
+    }
+    {
+        // A server that sends the whole file whatever Range says: started over, once.
+        files::write(file, std::string_view(data.data(), 777777));
+        server.resetCounts();
+        server.ignoreRange(true);
+        const hr::Download d = hr::download(client, server.url(), file, data.size(), 5, nullptr);
+        server.ignoreRange(false);
+        check(d.outcome == hr::Got::ok && d.resumedAt == 0 && d.requests == 2 && d.sha256 == sum && holds(file),
+              "a server that answers a Range with the whole file (200): the file fetched again from its start");
+    }
+    {
+        // A .part longer than the file: started over.
+        std::string longer = data + "trailing";
+        files::write(file, longer);
+        server.resetCounts();
+        const hr::Download d = hr::download(client, server.url(), file, data.size(), 5, nullptr);
+        check(d.outcome == hr::Got::ok && d.resumedAt == 0 && server.lastRange().empty() && holds(file),
+              "a .part longer than the file: fetched from its start, the rest of the .part cut away");
+    }
+    {
+        // Stop said after half a megabyte: stopped, what came kept for the next time.
+        files::remove(file);
+        std::atomic<bool> stop{false};
+        hr::Client stopping{"Megler-tests", [&] { return stop.load(); }};
+        const hr::Download d = hr::download(stopping, server.url(), file, data.size(), 5, [&](uint64_t got) {
+            if (got >= (512u << 10)) stop = true;
+        });
+        check(d.outcome == hr::Got::stopped && d.error.empty() && d.got >= (512u << 10) && files::size(file) == d.got,
+              "Stop: the download stopped, with no error, what had come kept in the .part");
+        const hr::Download again = hr::download(client, server.url(), file, data.size(), 5, nullptr);
+        check(again.outcome == hr::Got::ok && again.resumedAt == d.got && again.sha256 == sum && holds(file), "... and the next one goes on from there");
+    }
+    {
+        // A file that is not there: failed at once, not asked again.
+        server.resetCounts();
+        const std::wstring missing = dir + L"\\missing.part";
+        const hr::Download d = hr::download(client, server.url("/gone.appx"), missing, 100, 5, nullptr);
+        check(d.outcome == hr::Got::failed && d.requests == 1 && d.error.find("404") != std::string::npos, "a missing file (404): failed at once, said so");
+        files::remove(missing);
+    }
+    files::removeTree(dir);
+}
+
 /// What a folder's files take, its folders' too (files::treeSize: an app's data and cache in its own package's Settings).
 void testTreeSize(const std::wstring& root) {
     printf("a folder's size with its folders' (files::treeSize)\n");
@@ -1965,6 +2244,7 @@ int wmain(int argc, wchar_t** argv) {
     testSharedApks(root);
     testPackageVersions();
     testOwnUpdate();
+    testHttpRange(root);
     testTreeSize(root);
     testPermissions();
     testPicker(root);
