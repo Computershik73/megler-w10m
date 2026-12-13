@@ -5435,3 +5435,62 @@ int t_jni_calls(void **env, int times)
     for (i = 0; i < times; i++) sum += get_version(env) == 0x10006;
     return sum;
 }
+
+/*
+ * dirfd, as Rust's std reads a directory's entries (fs::read_dir, then DirEntry::metadata: fstatat(dirfd(dir), name,
+ * AT_SYMLINK_NOFOLLOW)): a file of five bytes written in `dir`, found by readdir, and stat'ed by name through the
+ * listing's descriptor, which stays the same at a second call; fdopendir's descriptor is its dirfd. AnkiDroid's media sync
+ * failed with EOPNOTSUPP there (compatibility report #128). 3, or the negated step that failed.
+ */
+int dirfd(void *);
+void *fdopendir(int);
+int t_dirfd(const char *dir)
+{
+    char path[256];
+    unsigned st[40];
+    void *d;
+    t_dirent *e;
+    int fd, found = 0, r = 3;
+    snprintf(path, sizeof(path), "%s/t_dirfd.txt", dir);
+    fd = open(path, 0101 | 01000, 0600);                /* O_WRONLY | O_CREAT | O_TRUNC */
+    if (fd < 0) return -1;
+    if (write(fd, "hello", 5) != 5) r = -2;
+    close(fd);
+    d = opendir(dir);
+    if (!d) r = -3;
+    while (r > 0 && (e = readdir(d)) != 0)
+        if (!strcmp(e->name, "t_dirfd.txt")) found = 1;
+    if (r > 0 && !found) r = -4;
+    if (r > 0 && ((fd = dirfd(d)) < 0 || dirfd(d) != fd)) r = -5;
+    memset(st, 0, sizeof(st));
+    if (r > 0 && (fstatat(fd, "t_dirfd.txt", st, 0x100) != 0 || st[ST_SIZE] != 5 || (st[ST_MODE] & 0170000) != 0100000)) r = -6;
+    if (d) closedir(d);
+    if (r > 0) {
+        fd = open(dir, 0);                              /* O_RDONLY: a directory opens so on Linux */
+        d = fd >= 0 ? fdopendir(fd) : 0;
+        if (!d) r = -7;
+        else {
+            if (dirfd(d) != fd) r = -8;
+            closedir(d);
+        }
+    }
+    unlink(path);
+    return r;
+}
+
+/* /proc as a folder, listed: the process's own by getpid's number, and self. 1 when both are there. */
+int t_proc_dir(void)
+{
+    char own[16];
+    void *d = opendir("/proc");
+    t_dirent *e;
+    int pid = 0, self = 0;
+    if (!d) return -1;
+    snprintf(own, sizeof(own), "%d", getpid());
+    while ((e = readdir(d)) != 0) {
+        if (!strcmp(e->name, own)) pid = 1;
+        if (!strcmp(e->name, "self")) self = 1;
+    }
+    closedir(d);
+    return pid && self;
+}
