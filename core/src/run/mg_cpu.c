@@ -1283,8 +1283,14 @@ static MG_HOSTCB void sampler(void *arg)
          * mg_java.c, hot_rests), and said once a minute.
          */
         const bool rests = mg_run_paused() && !mg_audio_heard_within(10000);
+        /*
+         * And a round that found no thread running is followed by the next 100 ms later, not 25 (not with cpu-profile): an idle
+         * app's process was woken forty times a second to find every thread waiting. A thread's time is shared among its own
+         * samples in their proportions (account), so rounds further apart cost the shares nothing but grain.
+         */
+        const bool quiet = !C.dense && g_npend == 0;
         mg_run_timer_check();
-        mg_sleep_ns(rests ? 1000000000ull : C.period_ns);
+        mg_sleep_ns(rests ? 1000000000ull : quiet ? 100000000ull : C.period_ns);
         mg_lock_acquire(&g_work);
         if (C.ended || mg_run_over()) {
             run_end();
