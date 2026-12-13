@@ -471,8 +471,8 @@ public class Main extends Activity {
             return used.contains("release()");
         });
         /*
-         * camera2, as CameraX asks it: the cameras and their characteristics, the back one opened, a session of an ImageReader
-         * of YUV_420_888, a
+         * camera2, as CameraX asks it: the cameras and their characteristics (the output classes Android's map says, the
+         * camcorder profiles of the sizes the camera has), the back one opened, a session of an ImageReader of YUV_420_888, a
          * larger one of JPEG beside it (CameraX's ImageCapture, which must not take the stream's size from the analysis) and a
          * SurfaceTexture, a repeating request to the first and the third, and three images whose planes are direct buffers
          * holding the stand-in's picture (its number, its red top left and white bottom right) and whose timestamps are their
@@ -524,6 +524,48 @@ public class Main extends Activity {
                 && orientation == 90 && yuv != null && Arrays.asList(yuv).contains(new android.util.Size(640, 480)) && frontFacing != null
                 && frontFacing == android.hardware.camera2.CameraMetadata.LENS_FACING_FRONT;
         Log.i(T, "camera2 ids=" + Arrays.toString(ids) + " facing=" + facing + " orientation=" + orientation + " yuv=" + Arrays.toString(yuv));
+        // Android's output classes: MediaRecorder's and MediaCodec's sizes are the stream's too (Instagram reads MediaRecorder's).
+        android.util.Size[] recorder = map == null ? null : map.getOutputSizes(android.media.MediaRecorder.class);
+        boolean classes = recorder != null && Arrays.asList(recorder).contains(new android.util.Size(640, 480))
+                && android.hardware.camera2.params.StreamConfigurationMap.isOutputSupportedFor(android.media.MediaCodec.class)
+                && !android.hardware.camera2.params.StreamConfigurationMap.isOutputSupportedFor(String.class);
+        // Camcorder profiles of the sizes the stand-in's back camera has (1280 x 720, 640 x 480, 320 x 240): HIGH the largest,
+        // LOW the smallest; none of 1080P, which get() refuses with RuntimeException, and a quality of no kind with IllegalArgumentException.
+        boolean profiles = android.media.CamcorderProfile.hasProfile(0, android.media.CamcorderProfile.QUALITY_HIGH)
+                && android.media.CamcorderProfile.get(0, android.media.CamcorderProfile.QUALITY_HIGH).videoFrameWidth == 1280
+                && android.media.CamcorderProfile.get(0, android.media.CamcorderProfile.QUALITY_LOW).videoFrameHeight == 240
+                && android.media.CamcorderProfile.hasProfile(0, 9)                                   // QUALITY_VGA (API 30)
+                && android.media.CamcorderProfile.hasProfile(0, android.media.CamcorderProfile.QUALITY_TIME_LAPSE_720P)
+                && !android.media.CamcorderProfile.hasProfile(0, android.media.CamcorderProfile.QUALITY_1080P)
+                && !android.media.CamcorderProfile.hasProfile(0, android.media.CamcorderProfile.QUALITY_HIGH_SPEED_HIGH)
+                && !android.media.CamcorderProfile.hasProfile(5, android.media.CamcorderProfile.QUALITY_HIGH);
+        try {
+            android.media.CamcorderProfile.get(0, android.media.CamcorderProfile.QUALITY_1080P);
+            profiles = false;
+        } catch (IllegalArgumentException e) {
+            profiles = false;
+        } catch (RuntimeException e) {
+            // as Android: no such profile
+        }
+        try {
+            android.media.CamcorderProfile.get(0, 9999);
+            profiles = false;
+        } catch (IllegalArgumentException e) {
+            // as Android: no such quality
+        }
+        // Android 12's EncoderProfiles (by reflection: the app compiles against API 29): HIGH's video profile, none for 1080P.
+        try {
+            java.lang.reflect.Method getAll = android.media.CamcorderProfile.class.getMethod("getAll", String.class, int.class);
+            Object all = getAll.invoke(null, "0", android.media.CamcorderProfile.QUALITY_HIGH);
+            Object video = ((List<?>) all.getClass().getMethod("getVideoProfiles").invoke(all)).get(0);
+            int vw = (Integer) video.getClass().getMethod("getWidth").invoke(video), fps = (Integer) video.getClass().getMethod("getFrameRate").invoke(video);
+            String mime = (String) video.getClass().getMethod("getMediaType").invoke(video);
+            profiles &= vw == 1280 && fps == 30 && "video/avc".equals(mime) && getAll.invoke(null, "0", android.media.CamcorderProfile.QUALITY_1080P) == null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.i(T, "camera2 encoder profiles: " + e);
+            profiles = false;
+        }
+        Log.i(T, "camera2 recorder sizes=" + Arrays.toString(recorder) + " classes=" + classes + " profiles=" + profiles);
         final android.media.ImageReader reader = android.media.ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2);
         final android.media.ImageReader jpeg = android.media.ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2);
         final SurfaceTexture preview = new SurfaceTexture(false);
@@ -596,7 +638,7 @@ public class Main extends Activity {
             paired = !stamps.isEmpty() && results.containsAll(stamps);
         }
         Log.i(T, "camera2 images=" + got + " shown=" + shown + " closed=" + wasClosed + " paired=" + paired + " results=" + results.size() + " problems=" + problems);
-        return chars && got && shown && wasClosed && paired && problems.isEmpty();
+        return chars && classes && profiles && got && shown && wasClosed && paired && problems.isEmpty();
     }
 
     /**

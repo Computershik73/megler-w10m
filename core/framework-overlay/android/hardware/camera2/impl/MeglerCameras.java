@@ -90,6 +90,12 @@ public final class MeglerCameras {
         return sizes.isEmpty() ? new Size[] { new Size(640, 480) } : sizes.toArray(new Size[0]);
     }
 
+    /** A camera's sizes, the largest first, from opening it once (android.media.CamcorderProfile's); null when it cannot be opened. */
+    public static Size[] streamSizes(int index) {
+        int[] caps = caps(index);
+        return caps == null || caps.length < 4 || caps[3] <= 0 ? null : sizes(caps);
+    }
+
     /** The frame rates a camera says it streams at: its sizes' lowest and highest, and the highest alone. */
     static Range<Integer>[] fpsRanges(int[] caps) {
         int min = 30, max = 30;

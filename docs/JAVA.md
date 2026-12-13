@@ -11764,6 +11764,27 @@ image to Huawei's ScanKit), is over the same natives:
   `GetDirectBufferAddress`, which has no address for an array's buffer.
   SberBank Online's QR scanner (SaluteVision, `initSaluteVisionImageWithYuvPlanes`)
   then fell back to turning each image into a bitmap through RenderScript.
+- `params/StreamConfigurationMap`'s output classes are Android's six
+  (`ImageReader`, `MediaRecorder`, `MediaCodec`, RenderScript's `Allocation`,
+  `SurfaceHolder`, `SurfaceTexture`), each with the camera's sizes:
+  Instagram's camera reads `getOutputSizes(MediaRecorder.class)` as it opens
+  one.
+- `android/media/CamcorderProfile.java` in place of the stub (no profile
+  anywhere): every Android camera has camcorder profiles (`QUALITY_HIGH` and
+  `QUALITY_LOW` at least), and apps take its video sizes from them --
+  Instagram's camera (Facebook's Optic) lists them by `hasProfile` as it
+  opens a camera, CameraX its video qualities. A camera has the profiles of
+  the standard sizes it streams at (QCIF, QVGA, CIF, VGA, 480P, 720P, 1080P
+  and the larger ones), each also as its time-lapse profile; HIGH is the
+  largest, LOW the smallest; H.264 and AAC in MPEG-4, 30 frames a second.
+  `get` refuses a quality of no known kind (`IllegalArgumentException`) and
+  one the camera has not (`RuntimeException`), as Android's does; `getAll`,
+  Android 12's way, is the same profile as an `EncoderProfiles`
+  (`android/media/EncoderProfiles.java`, in place of the stub, whose
+  `VideoProfile` had no methods) or null where there is none: Instagram
+  reads each profile's frame rate from it on Android 12 and later. Without
+  profiles Instagram's camera opened and closed again at once, "No supported
+  profile found" in its code and "Unable to start camera" on the screen.
 - The metadata classes (`CameraCharacteristics`, `CaptureRequest`,
   `CaptureResult`, `CameraCaptureSession`'s state callback, and
   `params/StreamConfigurationMap`, `OutputConfiguration`,
@@ -11775,7 +11796,12 @@ image to Huawei's ScanKit), is over the same natives:
   high-speed and custom sessions (`onConfigureFailed`), zoom, regions,
   manual sensor control, and a display turned from 0.
 - The test app `camera`'s step "camera2": two cameras, facing and
-  orientation, 640 x 480 among the YUV sizes; the back camera opened, a session of a 640 x 480 `ImageReader`, a
+  orientation, 640 x 480 among the YUV sizes and among `MediaRecorder`'s,
+  `MediaCodec` an output class; the camcorder profiles of the stand-in's
+  sizes (HIGH 1280 x 720, LOW 320 x 240, VGA, a time-lapse one; no 1080P,
+  which `get` refuses, no high-speed one, none of a camera there is not;
+  `getAll`'s video profile of HIGH, 1280 x 720, 30 a second, `video/avc`);
+  the back camera opened, a session of a 640 x 480 `ImageReader`, a
   1280 x 720 one of JPEG and a `SurfaceTexture`, a repeating request with a
   tag to the first and the last; three images with the stand-in's picture in
   their planes (its number, the red top left and white bottom right in
