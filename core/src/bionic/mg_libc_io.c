@@ -1878,6 +1878,7 @@ static u8 g_cloexec[MAX_FDS];
  * synchronous compositor's call to it.
  */
 static u8 g_fd_process[MAX_FDS];
+static void fd_made(int fd);
 static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
@@ -2108,6 +2109,7 @@ static int fd_alloc_locked(gobj *o, int at_least)
             g_fds[fd] = o;
             g_cloexec[fd] = 0;
             g_fd_process[fd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
+            fd_made(fd);
             return fd;
         }
     }
@@ -2566,6 +2568,30 @@ static int g_creat(const char *path, int mode) { return g_open(path, 1 | G_O_CRE
 static int g_open_2(const char *path, int flags) { return g_open(path, flags, 0); }
 static int g_openat_2(int dirfd, const char *path, int flags) { return g_openat(dirfd, path, flags, 0); }
 
+/*
+ * Who closed each descriptor last (its thread's id and its process's linker scope), for the line a close of one that is
+ * not open says: all of an app's processes share one table here, and a descriptor one closes under another's feet is
+ * found so (the WebView's renderer apart: Chromium ends the app when a close fails).
+ */
+static i32 g_fd_closed_tid[MAX_FDS];
+static u8 g_fd_closed_scope[MAX_FDS];
+/* And who made it (its thread's id and the linker scope then): fd_alloc_locked, g_dup3. */
+static i32 g_fd_made_tid[MAX_FDS];
+static u8 g_fd_made_scope[MAX_FDS];
+/* (The first 20 such closes are said.) */
+static volatile i32 g_fd_ebadf_said;
+static void fd_made(int fd)
+{
+    if (mg_guest_tp_get()) {
+        int scope = mg_ld_scope();
+        g_fd_made_tid[fd] = mg_gthread_self()->tid;
+        g_fd_made_scope[fd] = scope > 0 && scope < 256 ? (u8)scope : 0;
+    } else {
+        g_fd_made_tid[fd] = 0;
+        g_fd_made_scope[fd] = 0;
+    }
+}
+
 static int g_close(int fd)
 {
     gobj *o;
@@ -2579,8 +2605,19 @@ static int g_close(int fd)
     g_fds[fd] = NULL;
     mg_lock_release(&g_io_lock);
     if (!o) {
+        if (mg_guest_tp_get() && mg_atomic_add(&g_fd_ebadf_said, 1) < 20) {
+            int scope = mg_ld_scope();
+            mg_warn("close(%d): not open (EBADF), asked by thread %d of scope %d; it was made by thread %d of scope %d and closed last by"
+                    " thread %d of scope %d", fd, (int)mg_gthread_self()->tid, scope, (int)g_fd_made_tid[fd], (int)g_fd_made_scope[fd],
+                    (int)g_fd_closed_tid[fd], (int)g_fd_closed_scope[fd]);
+        }
         mg_set_errno(GE_BADF);
         return -1;
+    }
+    if (mg_guest_tp_get()) {
+        int scope = mg_ld_scope();
+        g_fd_closed_tid[fd] = mg_gthread_self()->tid;
+        g_fd_closed_scope[fd] = scope > 0 && scope < 256 ? (u8)scope : 0;
     }
     g_fd_tags[fd] = 0;
     fd_put(o);
@@ -6269,6 +6306,7 @@ static int g_dup3(int fd, int nfd, int flags)
         int scope = mg_ld_scope();
         g_fd_process[nfd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
     }
+    fd_made(nfd);
     mg_lock_release(&g_io_lock);
     if (old) fd_put(old);
     return nfd;

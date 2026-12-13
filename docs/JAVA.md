@@ -6900,6 +6900,16 @@ throws to its end still ends that process). And its
 `onCreate` loads its library on the app's main thread (Android runs it on the
 renderer's own), which blocks the app's frames while it loads.
 
+On the combined tree of 2026-12-14 (codex 3925e270) the app then ended at
+Chromium's `ScopedFD` CHECK (close: EBADF) on its GPU thread after the
+renderer's end: the WebView's file input had handed a picked file's number to
+Chromium (`ContentUriUtils`, `ParcelFileDescriptor.detachFd`), and the stream
+`ParcelFileDescriptor.open` had opened it with was finalized later and closed
+the number, by then a shared memory region's the GPU thread held. `detachFd`
+now takes the number from that stream's `FileDescriptor` too (the data app's
+step `pfd-detach-stream`), and a close of a number that is not open says who
+made it and who closed it last (`mg_libc_io.c`), as it found this one.
+
 The test app `webview` runs a second time with the flag (the script's
 `multiprocess`, in `tools/build-tests.sh`): every step of the first run, its
 pages drawn by the renderer apart, then `WebViewRenderProcess.terminate`: the

@@ -3,7 +3,8 @@
 //  - dup(FileDescriptor), dup() and fromFd(int) make a descriptor of their own (Os.dup), and the result owns it: close()
 //    closes that copy, and the original stays as it was. The original's wrapped the same descriptor and owned nothing.
 //  - adoptFd(int) takes the descriptor over: close() closes it.
-//  - detachFd() gives the number away: close() no longer closes it.
+//  - detachFd() gives the number away: close() no longer closes it, nor does the stream open() made it with (its
+//    FileDescriptor object holds -1 from then on), whose finalizer closed it when the stream was collected.
 //
 // Why. Code duplicates a descriptor and then closes its own: GeckoView's GeckoRuntime.startCrashHelper (Firefox 152)
 // makes two socket pairs with Os.socketpair, wraps each end with ParcelFileDescriptor.dup, closes the four originals,
@@ -59,6 +60,10 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
             return new ParcelFileDescriptor(raf.getFD(), raf, f);
         } catch (FileNotFoundException e) { throw e; } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
     }
+    /** Megler: the FileDescriptor object made to hold no descriptor (-1), the number given away. */
+    private static void meglerForget(FileDescriptor f) {
+        try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); d.setInt(f, -1); } catch (Exception e) {}
+    }
     /** Megler: a FileDescriptor object for a descriptor number. */
     private static FileDescriptor meglerOf(int fd) { FileDescriptor f = new FileDescriptor(); try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); d.setInt(f, fd); } catch (Exception e) {} return f; }
     /** Megler: libcore's android.system.Os.dup or close, by reflection (the stubs the framework is compiled against have no Os). */
@@ -113,6 +118,11 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     public int detachFd() {
         mDetached = true;
         int fd = getFd();
+        // (And the FileDescriptor object lets go of the number too: the stream open() opened it with shares that object, and
+        // its finalizer, which outlives the detach, closed the number later -- by then Chromium's own, or another's it had
+        // been given to: the WebView's file input handed its picked file's number to Chromium, the stream was collected, and
+        // the browser's GPU thread found a shared memory region's descriptor closed under it (EBADF, Chromium's ScopedFD).)
+        if (fd >= 0) meglerForget(mFd);
         // (The number given away is the caller's process's own now, as the descriptor a process was handed is on Android:
         // its end closes it -- the WebView's renderer's end of its Mojo channel, which the browser then hears closed.)
         if (fd >= 0) megler.Processes.claimDescriptor(fd);

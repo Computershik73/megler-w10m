@@ -502,6 +502,7 @@ public class Main extends Activity {
         viewGroupFlag();
         textDrawables();
         pfdDup();
+        pfdDetachStream();
         pfdParcel();
         themeSelfRef();
         queueNext();
@@ -6414,6 +6415,38 @@ public class Main extends Activity {
             android.system.Os.close(b);
             return na >= 0 && n >= 0 && file.length() == 4 && open && !adopted.getFileDescriptor().valid() && file.delete();
         });
+    }
+
+    /**
+     * A ParcelFileDescriptor that open() made, its number given away with detachFd, as Chromium's ContentUriUtils hands a
+     * picked file to its native code: the stream open() opened it with, collected and finalized, leaves the number alone. Its
+     * finalizer closed it, by then the number of something else of the app's (Chromium's GPU thread's shared memory region,
+     * which it then failed to close: EBADF, Chromium's ScopedFD ended the app).
+     */
+    private void pfdDetachStream() {
+        step("pfd-detach-stream", () -> {
+            java.io.File file = new java.io.File(getCacheDir(), "pfd-detach.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write("given".getBytes("UTF-8")); }
+            int n = detachedNumber(file);
+            for (int i = 0; i < 3; i++) {
+                Runtime.getRuntime().gc();
+                System.runFinalization();
+            }
+            String text = null;
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(android.os.ParcelFileDescriptor.adoptFd(n))) {
+                byte[] b = new byte[16];
+                int k = in.read(b);
+                text = new String(b, 0, Math.max(k, 0), "UTF-8");
+            } catch (java.io.IOException e) {
+                text = e.toString();
+            }
+            detail = "number " + n + " read after the collector: " + text;
+            return n >= 0 && "given".equals(text) && file.delete();
+        });
+    }
+    /* (In a method of its own: nothing of the ParcelFileDescriptor or its stream stays on the step's frame for the collector.) */
+    private static int detachedNumber(java.io.File file) throws java.io.IOException {
+        return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).detachFd();
     }
 
     /**
