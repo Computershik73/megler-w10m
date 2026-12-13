@@ -2208,6 +2208,20 @@ static mg_addr context_pc(const CONTEXT *c)
 #endif
 }
 
+/* And its stack pointer. */
+static mg_addr context_sp(const CONTEXT *c)
+{
+#if defined(_M_ARM)
+    return (mg_addr)c->Sp;
+#elif defined(_M_X64)
+    return (mg_addr)c->Rsp;
+#elif defined(_M_IX86)
+    return (mg_addr)c->Esp;
+#else
+    return (mg_addr)c->Sp;
+#endif
+}
+
 /*
  * A stopped thread's registers (thread_context: `flags` of them, and on ARM64 x18, to look at), with what Windows says of
  * where it stopped (stopped_context: `what` is CONTEXT_FULL, or less; CONTEXT_EXCEPTION_REQUEST, below) where it is asked
@@ -2274,9 +2288,13 @@ static bool stopped_in_kernel(const CONTEXT *ctx)
 #endif
 }
 
-bool mg_thread_interrupt(mg_thread *t)
+bool mg_thread_interrupt(mg_thread *t) { return mg_thread_interrupt_on(t, 0, 0); }
+
+bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
 {
     CONTEXT ctx;
+    mg_addr sp;
+    bool elsewhere;
     bool done = false;
     BOOL read;
     HANDLE h;
@@ -2330,9 +2348,12 @@ bool mg_thread_interrupt(mg_thread *t)
          * only the thread itself may touch to grow the stack. It is sent to the landing as if called there, its argument in
          * a register, and writes its stack itself.
          */
+        /* On the alternate signal stack asked for, from its top, unless the thread is on it already (mg_host.h). */
+        sp = (mg_addr)context_sp(&ctx);
+        elsewhere = stack_hi > stack_lo && (sp < stack_lo || sp >= stack_hi);
 #if defined(_M_ARM)
         /* Android code keeps nothing below its stack pointer (a signal may land there at any time); the gap is for good measure. */
-        ctx.Sp = (ctx.Sp - 512) & ~7u;
+        ctx.Sp = elsewhere ? (DWORD)(stack_hi & ~(mg_addr)7) : (ctx.Sp - 512) & ~7u;
         ctx.R0 = (DWORD)(DWORD_PTR)t;
         ctx.Lr = 0;
         /* Thumb state both ways it can be said, and out of any IT block the thread was in. */
@@ -2341,14 +2362,14 @@ bool mg_thread_interrupt(mg_thread *t)
 #elif defined(_M_X64)
         /* Below the 128 bytes Android's x86_64 code may keep under its stack pointer (System V's red zone) and the gap; then
            as after a call: 8 below a 16-byte boundary, the return address's place, with Windows' shadow space above it. */
-        ctx.Rsp = ((ctx.Rsp - 128 - 512) & ~(DWORD64)15) - 8;
+        ctx.Rsp = elsewhere ? ((DWORD64)stack_hi & ~(DWORD64)15) - 8 : ((ctx.Rsp - 128 - 512) & ~(DWORD64)15) - 8;
         ctx.Rcx = (DWORD64)(DWORD_PTR)t;
         ctx.Rip = (DWORD64)(DWORD_PTR)interrupt_landing;
 #elif defined(_M_IX86)
-        ctx.Esp = ((ctx.Esp - 512) & ~(DWORD)15) - 4;
+        ctx.Esp = elsewhere ? ((DWORD)stack_hi & ~(DWORD)15) - 4 : ((ctx.Esp - 512) & ~(DWORD)15) - 4;
         ctx.Eip = (DWORD)(DWORD_PTR)interrupt_landing_x86;
 #else
-        ctx.Sp = (ctx.Sp - 512) & ~(DWORD64)15;
+        ctx.Sp = elsewhere ? (DWORD64)stack_hi & ~(DWORD64)15 : (ctx.Sp - 512) & ~(DWORD64)15;
         ctx.X0 = (DWORD64)(DWORD_PTR)t;
         ctx.Lr = 0;
         ctx.Pc = (DWORD64)(DWORD_PTR)interrupt_landing;
@@ -2376,6 +2397,13 @@ bool mg_thread_interrupt(mg_thread *t)
 {
     (void)t;
     return false;
+}
+
+bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
+{
+    (void)stack_lo;
+    (void)stack_hi;
+    return mg_thread_interrupt(t);
 }
 #endif
 
@@ -2754,7 +2782,10 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
      * redirect: t->was may then be an earlier interruption's, or half written, which only keeps what its words point at
      * for a collection more (a word the collector finds can keep an object, never free one).
      */
-    if (InterlockedCompareExchange(&t->interrupted, 0, 0)) out->n_was = context_regs(&t->was, out->was);
+    if (InterlockedCompareExchange(&t->interrupted, 0, 0)) {
+        out->n_was = context_regs(&t->was, out->was);
+        out->was_sp = context_sp(&t->was);
+    }
     t->stop_from = from;
     InterlockedIncrement(&t->stops);
     return true;

@@ -1205,6 +1205,8 @@ static void stopped_scanned(marker *k, int i)
     /* (And, of a thread running a signal's handler, the registers of the code the signal interrupted: mg_host.h.) */
     for (j = 0; j < r->n_was; j++) reach_word(k, r->was[j]);
     if (r->sp >= lo && r->sp < hi) scan_words(k, r->sp, hi);
+    /* (An interruption that landed on the thread's alternate signal stack: its own from where the code it interrupted was.) */
+    else if (r->n_was && r->was_sp >= lo && r->was_sp < hi) scan_words(k, r->was_sp, hi);
     outer_stacks_scanned(k, t);
 }
 

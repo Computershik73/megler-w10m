@@ -295,6 +295,15 @@ MG_HOSTAPI u64 mg_process_cpu_ns(void);
  */
 MG_HOSTAPI void mg_thread_set_interrupt(void (MG_HOSTCB *fn)(void), bool (MG_HOSTCB *in_guest_code)(mg_addr pc));
 MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
+/*
+ * The same, `fn` run on the stack [stack_lo, stack_hi) -- the thread's alternate signal stack (sigaltstack), where the
+ * guest's handler asked for it (SA_ONSTACK) -- unless the thread is on that stack already, where it lands below its sp as
+ * mg_thread_interrupt has it land. As Linux sets up a signal's frame. Nothing of the landing then goes below the stack the
+ * thread was on: a goroutine's of Go's, two to eight kilobytes cut from its heap, had the landing's frames, the handler's
+ * and the dispatch of the landing's exception written below it. On the POSIX host, whose interruption is a signal of its
+ * own, the stack is not looked at (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
+ */
+MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -342,6 +351,11 @@ typedef struct mg_thread_regs {
      */
     int n_was;
     mg_addr was[32];
+    /*
+     * And its stack pointer, 0 for none: an interruption that landed on the thread's alternate signal stack
+     * (mg_thread_interrupt_on) has its sp there, and what the interrupted code holds on its own stack is from was_sp up.
+     */
+    mg_addr was_sp;
     /*
      * Where Windows stopped it: 1 in the kernel (a system call under way, an exception's dispatch), 0 in user mode, -1 where
      * the host does not say (Windows on ARM32, which is not asked: see mg_host_win32.c, ASK_WHERE_STOPPED; POSIX).
