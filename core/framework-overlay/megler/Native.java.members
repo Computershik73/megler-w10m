@@ -158,6 +158,8 @@
     /** The isolated process of class scope `scope` has ended (megler.Processes.end): the core stops its threads and gives back
      *  its own copies of the native libraries and what they mapped, as Android's kernel does (mg_bionic_end_process). */
     public static native void processEnded(int scope);
+    /** Descriptor `fd` is the process of class scope `scope`'s own from now on (0: the app's own), as one handed to it is: its end closes it. */
+    public static native void fdProcess(int fd, int scope);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.

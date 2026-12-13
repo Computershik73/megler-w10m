@@ -85,6 +85,9 @@ public final class Processes {
         /* The services made in an isolated process, by class (megler.Services.bindIsolated), and the binder each gave. */
         final HashMap<String, android.app.Service> services = new HashMap<>();
         final HashMap<String, android.os.IBinder> binders = new HashMap<>();
+        /* Another package's whose code runs here (webView): its ApplicationInfo, as Android gives an external service's process
+           -- that package's, under the app's name; null for the app's own processes. */
+        volatile android.content.pm.ApplicationInfo appInfo;
         Scope(String name, ClassLoader loader, int pid, boolean isolated) {
             this.name = name;
             this.loader = loader;
@@ -443,6 +446,38 @@ public final class Processes {
         return s;
     }
 
+    /**
+     * The isolated process of the WebView package's renderer service `si` (android.webkit.WebViewFactory.meglerRendererService)
+     * bound as `instance` (null: bound without one), made the first time and again once that one has ended. Android runs
+     * such a service -- isolated and external, bound with BIND_EXTERNAL_SERVICE as Chromium binds its renderer in
+     * multiprocess mode -- in an isolated process of the calling app's, named by the WebView's process for it, with the
+     * WebView package's code and Application (WebViewApkApplication): here a scope over the WebView's APK, whose native
+     * library is a copy of its own, as Chrome's renderers have theirs. Null when no scope could be made; Ended, when its
+     * Application threw as it was made. On the main thread.
+     */
+    public static Scope webView(android.content.pm.ServiceInfo si, String instance) {
+        String key = si.packageName + "/" + si.name + ":" + instance;
+        Scope s;
+        synchronized (sScopes) {
+            s = sInstances.get(key);
+            if (s == null || s.dead) {
+                String process = si.processName + (instance != null ? ":" + si.name + ":" + instance : "");
+                // (Its context's ApplicationInfo is the WebView's under the app's name, as Android runs an external service:
+                // Chromium's browser compares the renderer's code path with the WebView's, and said "the child is likely to
+                // be broken" for the app's.)
+                android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo(si.applicationInfo);
+                ai.packageName = Native.packageName();
+                ai.uid = ContextImpl.app().getApplicationInfo().uid;
+                ai.processName = process;
+                ai.dataDir = ContextImpl.app().getApplicationInfo().dataDir;
+                s = make(process, true, si.applicationInfo.sourceDir, null, si.applicationInfo.className, ai);
+                if (s != null) sInstances.put(key, s);
+            }
+        }
+        if (s != null && s.ended != null) throw new Ended(s, si.name);
+        return s;
+    }
+
     /** The pid of the code that asks (android.os.Process.myPid): its process's, the app's own scope's 4242. */
     public static int currentPid() {
         if (!sAnyOther) return 4242;
@@ -456,11 +491,46 @@ public final class Processes {
         return s != null && s.isolated;
     }
 
-    /** The core: code of the process of class scope `scope` called exit or _exit with `status` (mg_bionic.h). Any thread. */
+    /**
+     * `step` -- an isolated process's Application or service being made -- run with the app's default uncaught-exception
+     * handler kept: one the process's code sets would be its own process's on Android, and here Thread has one default for
+     * every scope. Chromium's ChildProcessService sets one that kills its own pid, which took the app's own handler's place
+     * (its crash reports, its own end) for every thread of the app. A thread of the isolated process that throws to its end
+     * still ends that process (endForUncaught).
+     */
+    static void keepDefaultHandler(Scope s, Runnable step) {
+        Thread.UncaughtExceptionHandler app = Thread.getDefaultUncaughtExceptionHandler();
+        try {
+            step.run();
+        } finally {
+            Thread.UncaughtExceptionHandler set = Thread.getDefaultUncaughtExceptionHandler();
+            if (s != null && s.isolated && set != app) {
+                Thread.setDefaultUncaughtExceptionHandler(app);
+                android.util.Log.i("Megler", "process " + s.name + " set the default uncaught-exception handler (" + (set == null ? "none" : set.getClass().getName())
+                    + "): it would be its own process's on Android; the app keeps its own");
+            }
+        }
+    }
+
+    /**
+     * A descriptor detached by code of one of the app's isolated processes (ParcelFileDescriptor.detachFd) is that process's
+     * own from now on, as the one a process was handed is on Android: its end closes it (Native.fdProcess). Nothing for the
+     * app's own process's code.
+     */
+    public static void claimDescriptor(int fd) {
+        if (!sAnyOther) return;
+        Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
+        if (s != null && s.isolated && s.loader instanceof ServiceClassLoader) Native.fdProcess(fd, ((ServiceClassLoader) s.loader).scope());
+    }
+
+    /**
+     * The core: code of the process of class scope `scope` called exit or _exit with `status`, or a fatal signal ended it -- a
+     * fault in its code on a thread of its own, or its abort() -- whose number is -`status` (mg_bionic.h). Any thread.
+     */
     static void exited(int scope, int status) {
         for (Scope s : sNamed)
             if (s.pid != 0 && s.loader instanceof ServiceClassLoader && ((ServiceClassLoader) s.loader).scope() == scope)
-                end(s, "its code called exit(" + status + ")");
+                end(s, status < 0 ? "signal " + -status + " ended it (a fatal fault in its code, or its abort)" : "its code called exit(" + status + ")");
     }
 
     /**
@@ -483,16 +553,27 @@ public final class Processes {
     private static Scope make(String process) { return make(process, false); }
 
     private static Scope make(String process, boolean isolated) {
-        String apk = ContextImpl.app().getPackageCodePath();
+        return make(process, isolated, ContextImpl.app().getPackageCodePath(), ContextImpl.app().getApplicationInfo().nativeLibraryDir,
+            Manifest.applicationClass, null);
+    }
+
+    /*
+     * A process over `apk`: the app's own, whose native libraries are in the app's library folder (`libraries`), those of the
+     * splits too (ServiceClassLoader's second argument); or another package's whose code Android runs in a process of the
+     * app's (webView: the WebView's renderer), its libraries in its APK (`libraries` null), its Application `appClass`
+     * (null: android.app.Application) and its context's ApplicationInfo `appInfo` (null: the app's).
+     */
+    private static Scope make(String process, boolean isolated, String apk, String libraries, String appClass,
+                              android.content.pm.ApplicationInfo appInfo) {
         Scope s;
         try {
-            // Its native libraries are the app's, those of the splits too (ServiceClassLoader's second argument).
-            ServiceClassLoader loader = new ServiceClassLoader(apk, ContextImpl.app().getApplicationInfo().nativeLibraryDir);
+            ServiceClassLoader loader = libraries != null ? new ServiceClassLoader(apk, libraries) : new ServiceClassLoader(apk);
             // A pid of its own, isolated or not, as each process on Android has: Gecko keeps its child processes by pid
             // (GeckoProcessManager's content processes, its IPC's endpoints), and with the app's pid in every one of them
             // Fennec's parent took its own process for a child's (issue #93).
             int pid = PID_BASE + loader.scope();
             s = new Scope(process, loader, pid, isolated);
+            s.appInfo = appInfo;
             // (Before any of its code runs: its native code's getpid and exit are the process's from the first.)
             Native.processScope(loader.scope(), pid);
             sAnyOther = true;
@@ -502,7 +583,7 @@ public final class Processes {
             android.util.Log.w("Megler", "process " + process + ": no class scope of its own (" + t + "); its components run in the app's");
             return null;
         }
-        String cls = Manifest.applicationClass != null ? Manifest.applicationClass : Application.class.getName();
+        String cls = appClass != null ? appClass : Application.class.getName();
         named(s, true);
         ownProviders(s);
         /*
@@ -518,10 +599,11 @@ public final class Processes {
         try {
             Application a = Application.class.getName().equals(cls) ? new Application()
                 : (Application) s.loader.loadClass(cls).getDeclaredConstructor().newInstance();
-            a.meglerAttach(s.context);
+            final Scope made = s;
+            keepDefaultHandler(made, () -> a.meglerAttach(made.context));
             s.app = a;
             android.util.Log.i("Megler", "process " + process + ": a class scope of its own, and its Application, " + cls);
-            a.onCreate();
+            keepDefaultHandler(made, a::onCreate);
         } catch (Throwable t) {
             /*
              * On Android the process ends here: ActivityThread.handleBindApplication throws "Unable to create application"
@@ -644,6 +726,11 @@ public final class Processes {
         private ActivityManager activities;
         ProcessContext(Scope scope, Context base) { super(base); this.scope = scope; }
         @Override public ClassLoader getClassLoader() { return scope.loader; }
+        @Override public android.content.pm.ApplicationInfo getApplicationInfo() {
+            return scope.appInfo != null ? scope.appInfo : super.getApplicationInfo();
+        }
+        @Override public String getPackageCodePath() { return scope.appInfo != null ? scope.appInfo.sourceDir : super.getPackageCodePath(); }
+        @Override public String getPackageResourcePath() { return scope.appInfo != null ? scope.appInfo.sourceDir : super.getPackageResourcePath(); }
         @Override public Context getApplicationContext() { return scope.app != null ? scope.app : this; }
         @Override public Object getSystemService(String name) {
             if (!Context.ACTIVITY_SERVICE.equals(name)) return super.getSystemService(name);

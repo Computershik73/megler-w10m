@@ -124,11 +124,36 @@ static void process_exit(int status, const char *how)
     mg_gthread *t;
     if (!pid) return;
     t = mg_gthread_self();
-    mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how, status, scope, pid);
+    /* (A status below 0 is a fatal signal's, its number negated: mg_bionic_fault_exit, abort.) */
+    if (status < 0)
+        mg_info("guest: %s (signal %d) in the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how,
+                -status, scope, pid);
+    else
+        mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how, status, scope, pid);
     /* (The scope stays the process's: its other threads' exit, which follows, parks them too. Told once is enough for Java.) */
     if (mg_process_exit_hook) mg_process_exit_hook(scope, status);
     mg_atomic_xchg(&t->parked, 1);
     process_thread_end(t, t->java_home == scope || (t->host && t->ld_scope == scope) ? scope : 0);
+}
+
+int mg_bionic_fault_process(void)
+{
+    mg_gthread *t;
+    int scope, pid;
+    if (!mg_guest_tp_get()) return 0;
+    scope = mg_ld_scope();
+    pid = mg_bionic_process_pid(scope);
+    if (!pid) return 0;
+    t = mg_gthread_self();
+    return t->java_home == scope || (t->host && t->ld_scope == scope) ? pid : 0;
+}
+
+/* Where a faulting thread of such a process goes on (mg_core.c), out of the fault's handler: its process ends; never returns. */
+void mg_bionic_fault_exit(int status)
+{
+    process_exit(status > 128 ? 128 - status : status, "a fatal fault");
+    /* (Not one of the app's other processes after all: stopped for good, as the crash's hook stops a faulting thread.) */
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
 }
 
 volatile i32 mg_guest_exit_stays;
@@ -179,6 +204,8 @@ static void g_abort(void)
     char where[900];
     mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
     mg_err("guest: abort()%s", where);
+    /* (From the code of one of the app's other processes: SIGABRT ends that process alone, as on Android.) */
+    process_exit(-6, "abort()");
     if (mg_guest_exit_hook) mg_guest_exit_hook(134);
     abort();
 }
@@ -2431,7 +2458,7 @@ static int forget_process_calls(mg_lib *const *libs, int n)
  */
 static MG_HOSTCB void process_end_main(void *arg)
 {
-    int scope = (int)(mg_addr)arg, n, keys, calls, round;
+    int scope = (int)(mg_addr)arg, n, keys, calls, round, fds;
     mg_lib *libs[32];
     process_scan c;
     u64 libs_bytes = 0, mapped, released;
@@ -2446,6 +2473,8 @@ static MG_HOSTCB void process_end_main(void *arg)
         }
         mg_sleep_ns(50000000ull);
     }
+    /* (Its sockets first, as the kernel closes a dead process's: the other end of each hears it.) */
+    fds = mg_fd_close_process(scope);
     n = mg_ld_unload_scope(scope, libs, (int)MG_COUNT(libs));
     calls = forget_process_calls(libs, n);
     keys = mg_pthread_forget_keys(scope, libs, n);
@@ -2459,9 +2488,9 @@ static MG_HOSTCB void process_end_main(void *arg)
     released = mg_ld_release_unloaded(libs, n);
     mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
             " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
-            " and signal handlers and %d thread keys forgotten -- as Android's kernel gives back a process that ends", scope,
+            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends", scope,
             mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
-            (unsigned)(released >> 20), calls, keys);
+            (unsigned)(released >> 20), calls, keys, fds);
 }
 
 void mg_bionic_end_process(int ld_scope)

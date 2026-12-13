@@ -7513,6 +7513,21 @@ static int run_isoproc(void)
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: thrower disconnected", 0, 60) >= 0);
+    /*
+     * A thread of the next one's native code runs an undefined instruction, as Chromium's IMMEDIATE_CRASH ends a WebView
+     * renderer out of memory, and one of the next's calls abort(): each process ends alone, as the kernel's signal ends it on
+     * Android, its client is told, and the app runs on (its launcher's copy counting on). It was the whole app's end.
+     */
+    CHECK(wait_line("fault: illegal instruction", 0, 60) >= 0);
+    CHECK(wait_line("fault: the process of pid ", 0, 60) >= 0 && find_line("ends with signal 4, as on Android: the thread was its own; the app runs on", 0) >= 0);
+    CHECK(wait_line("guest: a fatal fault (signal 4) in the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line(":c0 (pid ", 0, 60) >= 0 && find_line("ends: signal 4 ended it (a fatal fault in its code, or its abort)", 0) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 0 disconnected; main bump=5", 0, 60) >= 0);
+    CHECK(wait_line("guest: abort()", 0, 60) >= 0);
+    CHECK(wait_line("guest: abort() (signal 6) in the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line(":c1 (pid ", 0, 60) >= 0 && find_line("ends: signal 6 ended it (a fatal fault in its code, or its abort)", 0) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 1 disconnected; main bump=6", 0, 60) >= 0);
+    CHECK(running());
     /* One more posts a message of its code to the main thread and _exits before it is due: the message is not run, the app goes on. */
     CHECK(wait_line("I/IsoprocTest: poster disconnected", 0, 60) >= 0);
     CHECK(wait_line(":p (pid ", 0, 60) >= 0);
@@ -7526,8 +7541,8 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Twenty-four end: "1" and "0", which held all that, "0" again, the chain's and the thrower, which held nothing.) */
-        for (k = 0; k < 30 && given < 2; k++) {
+        /* (Twenty-six end: "1" and "0", which held all that, "0" again, the chain's, the thrower and the two crashers, which held nothing.) */
+        for (k = 0; k < 32 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");
@@ -7940,6 +7955,8 @@ static int run_webview(void)
     char text[120];
     int at = -1, i, line, x = -1, y = -1, bar[4], body[4];
     i32 shown;
+    /* (The second run, the script's "multiprocess", has the flag webview-multiprocess: mg_tests_java_run.) */
+    const bool multi = g_script_count && !strcmp(g_script[0], "multiprocess");
     expect_line("I/WebViewTest: onCreate", &at, 120);
     /* The default User-Agent before any WebView: given before Chromium was loaded, and the WebView's own once it is. */
     line = wait_line("I/WebViewTest: default user-agent ", 0, 120);
@@ -7988,8 +8005,27 @@ static int run_webview(void)
     line = find_line("I/WebViewTest: glue ", 0);
     if (line >= 0) say("  %s", strstr(line_at(line), "glue "));
     CHECK(find_line("I/WebViewTest: glue ok", 0) >= 0);
-    /* The WebView's own word on how it runs: in this process, its renderer not in one of its own. */
-    CHECK(find_line("multiprocess=false", 0) >= 0);
+    /*
+     * The WebView's own word on how it runs: in this process, its renderer threads of the app's; in a run with the flag
+     * webview-multiprocess (the script's "multiprocess", the suite's second run) its renderer in an isolated process of the app's, the
+     * WebView package's SandboxedProcessService0 in a scope over the WebView's APK with a library of its own
+     * (megler.Processes.webView), as Android 9 runs it.
+     */
+    CHECK(find_line(multi ? "multiprocess=true" : "multiprocess=false", 0) >= 0);
+    if (multi) {
+        CHECK(find_line("the WebView runs its renderer in a process of its own (multiprocess), as Android 9 does", 0) >= 0);
+        line = find_line("org.chromium.content.app.SandboxedProcessService", 0);
+        CHECK(line >= 0 && strstr(line_at(line), "isolated, pid "));
+        if (line >= 0) say("  %s", strstr(line_at(line), "process "));
+        CHECK(find_line(": a class scope of its own, and its Application, org.chromium.android_webview.nonembedded.WebViewApkApplication", 0) >= 0);
+        /* (Its renderer's copy of the library, loaded by Chromium's own System.loadLibrary in that process's scope.) */
+        CHECK(count_lines("webview: libwebviewchromium.so loaded at ") == 1);
+        CHECK(find_line("binding org.chromium.content.app.SandboxedProcessService", 0) < 0);
+        /* Its ChildProcessService sets the default uncaught-exception handler, its own process's on Android: the app keeps its own. */
+        CHECK(find_line("set the default uncaught-exception handler (", 0) >= 0 && find_line(": it would be its own process's on Android; the app keeps its own", 0) >= 0);
+    } else {
+        CHECK(find_line("SandboxedProcessService", 0) < 0);
+    }
     {
         /* Its library holds its own size of address space, not the 130 MB the WebView asks to reserve (drivers/mg_java_webview.c). */
         unsigned mb = 0;
@@ -8124,6 +8160,22 @@ static int run_webview(void)
     CHECK(find_line("I/WebViewTest: popup-under ", 0) < 0);
     line = find_line("I/WebViewTest: popup-scale ", 0);
     if (line >= 0) say("  the in-app message: %s", strstr(line_at(line), "popup-scale "));
+    /*
+     * The renderer in a process of its own is ended (WebViewRenderProcess.terminate): its process ends (its last binding goes),
+     * the WebView the app watches is told onRenderProcessGone -- not a crash -- and the app goes on; a new WebView's page is
+     * then drawn by a new renderer process. In a single process there is none to end.
+     */
+    CHECK(wait_line(multi ? "I/WebViewTest: render-process apart" : "I/WebViewTest: render-process none", 0, 300) >= 0);
+    if (multi) {
+        int first;
+        CHECK(wait_line("I/WebViewTest: terminate true", 0, 60) >= 0);
+        CHECK(wait_line("ends: its last binding went (org.chromium.content.app.SandboxedProcessService", 0, 120) >= 0);
+        CHECK(wait_line("I/WebViewTest: render-process-gone ok stage=20 did-crash=false", 0, 120) >= 0);
+        CHECK(wait_line("I/WebViewTest: renderer-again ok", 0, 600) >= 0);
+        first = find_line("org.chromium.content.app.SandboxedProcessService", 0);
+        CHECK(first >= 0 && find_line("org.chromium.content.app.SandboxedProcessService", first + 1) > first);
+        CHECK(find_line("Render process's crash wasn't handled", 0) < 0);
+    }
     expect_line("I/WebViewTest: done", &at, 120);
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/WebViewTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
@@ -8173,6 +8225,16 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flags);
         free(flag);
         natives_older_libraries(apk);
+    }
+    /* webview's second run: with the flag webview-multiprocess, its renderer in a process of its own (run_webview). */
+    if (!strcmp(which, "webview") && g_script_count && !strcmp(g_script[0], "multiprocess")) {
+        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/webview-multiprocess", megler_data_dir());
+        FILE *f;
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        free(flags);
+        free(flag);
     }
     /* scroll's second run: with the flag no-node-damage, its frames drawn by the views' rectangles alone (run_scroll). */
     if (!strcmp(which, "scroll") && g_script_count && !strcmp(g_script[0], "no-node-damage")) {

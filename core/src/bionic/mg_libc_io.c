@@ -1870,6 +1870,14 @@ static gobj *g_fds[MAX_FDS];
 /* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
 static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
+/*
+ * The process each descriptor is its own: the linker scope of one of the app's other processes whose code made it, or was
+ * handed it (mg_fd_set_process: a ParcelFileDescriptor detached there), 0 for the app's own process. When such a process
+ * ends its own are closed (mg_fd_close_process), as the kernel closes a dead process's: the WebView's renderer in a process
+ * of its own, ended, kept its end of the Mojo channel open, and the browser, never told, waited for good on its
+ * synchronous compositor's call to it.
+ */
+static u8 g_fd_process[MAX_FDS];
 static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
@@ -2096,8 +2104,10 @@ static int fd_alloc_locked(gobj *o, int at_least)
     int fd;
     for (fd = at_least < 0 ? 0 : at_least; fd < MAX_FDS; fd++) {
         if (!g_fds[fd]) {
+            int scope = mg_ld_scope();
             g_fds[fd] = o;
             g_cloexec[fd] = 0;
+            g_fd_process[fd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
             return fd;
         }
     }
@@ -3023,6 +3033,42 @@ static gssize g_write(int fd, const void *buf, size_t n)
 i32 mg_fd_read(int fd, void *buf, u32 n) { return (i32)g_read(fd, buf, n); }
 i32 mg_fd_write(int fd, const void *buf, u32 n) { return (i32)g_write(fd, buf, n); }
 int mg_fd_close(int fd) { return g_close(fd); }
+
+void mg_fd_set_process(int fd, int ld_scope)
+{
+    if (fd < 0 || fd >= MAX_FDS || ld_scope < 0 || ld_scope >= 256) return;
+    mg_lock_acquire(&g_io_lock);
+    if (g_fds[fd]) g_fd_process[fd] = (u8)ld_scope;
+    mg_lock_release(&g_io_lock);
+}
+
+int mg_fd_close_process(int ld_scope)
+{
+    int fd, n = 0;
+    if (ld_scope <= 0 || ld_scope >= 256) return 0;
+    io_init();
+    for (fd = 3; fd < MAX_FDS; fd++) {
+        bool its, shared = false;
+        int other, e;
+        mg_lock_acquire(&g_io_lock);
+        its = g_fds[fd] && g_fd_process[fd] == (u8)ld_scope;
+        for (other = 0; its && !shared && other < MAX_FDS; other++)
+            shared = other != fd && g_fds[other] == g_fds[fd] && g_fd_process[other] != (u8)ld_scope;
+        mg_lock_release(&g_io_lock);
+        if (!its || shared) continue;
+        /*
+         * A socket no live process holds a descriptor of is shut, as the last close of it is on Linux: its peer hears the end.
+         * The number itself stays taken: whose a descriptor is goes by the thread that made it, and the browser's own code
+         * runs on the renderer's threads here (the binder's calls back are made on the caller's thread), so a descriptor of
+         * the browser's may be counted the renderer's; closed, the browser's own close of it later failed (EBADF), and
+         * Chromium's ScopedFD ends the app on that. Left open, it costs a slot of the table.
+         */
+        e = *mg_errno_ptr();
+        if (mg_net_shutdown_fd(fd) == 0) n++;
+        mg_set_errno(e);
+    }
+    return n;
+}
 
 char *mg_fd_file_path(int fd, u32 *ino)
 {
@@ -6219,6 +6265,10 @@ static int g_dup3(int fd, int nfd, int flags)
     old = g_fds[nfd];
     g_fds[nfd] = o;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
+    {
+        int scope = mg_ld_scope();
+        g_fd_process[nfd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
+    }
     mg_lock_release(&g_io_lock);
     if (old) fd_put(old);
     return nfd;
