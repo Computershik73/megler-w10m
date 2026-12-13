@@ -1110,6 +1110,8 @@ struct mg_thread {
     bool listed;
     volatile LONG waits;
     void *volatile note;
+    /* The waits it came out of (mg_thread_wakes): written by the thread alone. */
+    volatile LONG wakes;
     /*
      * What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say);
      * written by the thread alone.
@@ -1181,7 +1183,7 @@ static LONGLONG qpc_now(void)
         if (waiter_->waits++ == 0) waiter_->wait_from = qpc_now();              \
     }
 #define WAIT_END()                     \
-    if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from, waiter_->wakes++
 
 /* A handle of the calling thread's own: GetCurrentThread's means "the caller" to whoever uses it. */
 static HANDLE own_handle(void)
@@ -1357,6 +1359,7 @@ void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns
     *stopped_ns = t ? qpc_ns(t->stopped) : 0;
 }
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
+u32 mg_thread_wakes(mg_thread *t) { return t ? (u32)t->wakes : 0; }
 
 static DWORD WINAPI thread_main(LPVOID p)
 {
@@ -6970,6 +6973,55 @@ bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
     WideCharToMultiByte(CP_UTF8, 0, file, -1, name, (int)size, NULL, NULL);
     if (size) name[size - 1] = 0;
     if (base) *base = (mg_addr)module;
+    return true;
+}
+
+bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
+{
+    HMODULE module = NULL;
+    const u8 *b;
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS *nt;
+    const IMAGE_DATA_DIRECTORY *dir;
+    const IMAGE_EXPORT_DIRECTORY *ex;
+    const DWORD *funcs, *names;
+    const WORD *ords;
+    DWORD rva, best = 0, i, k;
+    int best_fn = -1;
+    if (!size) return false;
+    name[0] = 0;
+    /* FROM_ADDRESS | UNCHANGED_REFCOUNT */
+    if (!GetModuleHandleExW(0x4 | 0x2, (LPCWSTR)address, &module) || !module) return false;
+    b = (const u8 *)module;
+    dos = (const IMAGE_DOS_HEADER *)b;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    nt = (const IMAGE_NT_HEADERS *)(b + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) return false;
+    dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!dir->VirtualAddress || dir->Size < sizeof(IMAGE_EXPORT_DIRECTORY)) return false;
+    ex = (const IMAGE_EXPORT_DIRECTORY *)(b + dir->VirtualAddress);
+    funcs = (const DWORD *)(b + ex->AddressOfFunctions);
+    names = (const DWORD *)(b + ex->AddressOfNames);
+    ords = (const WORD *)(b + ex->AddressOfNameOrdinals);
+    /* (Thumb code's addresses have bit 0 set; so have the exports'.) */
+    rva = (DWORD)((address & ~(mg_addr)1) - (mg_addr)b);
+    for (i = 0; i < ex->NumberOfFunctions; i++) {
+        DWORD f = funcs[i] & ~1u;
+        /* (A forwarder's is a string in the export directory, not code.) */
+        if (!f || (f >= dir->VirtualAddress && f < dir->VirtualAddress + dir->Size)) continue;
+        if (f <= rva && f >= best) {
+            best = f;
+            best_fn = (int)i;
+        }
+    }
+    if (best_fn < 0) return false;
+    /* Its name: Nt's rather than Zw's where ntdll exports both at one address; an export by ordinal alone is #n. */
+    for (k = 0; k < ex->NumberOfNames; k++) {
+        if (ords[k] != (WORD)best_fn) continue;
+        if (!name[0] || (name[0] == 'Z' && name[1] == 'w')) mg_strlcpy(name, (const char *)(b + names[k]), size);
+    }
+    if (!name[0]) snprintf(name, size, "#%u", (unsigned)(ex->Base + (DWORD)best_fn));
+    if (at) *at = (mg_addr)b + best;
     return true;
 }
 

@@ -321,6 +321,8 @@ struct mg_thread {
     bool listed;
     volatile i32 waits;
     void *volatile note;
+    /* The waits it came out of (mg_thread_wakes): written by the thread alone. */
+    volatile i32 wakes;
     /* What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say). */
     volatile i32 wait_kind;
     const char *volatile wait_what;
@@ -356,7 +358,7 @@ static MG_THREAD_LOCAL mg_thread *t_current;
         if (waiter_->waits++ == 0) waiter_->wait_from = mg_time_monotonic_ns(); \
     }
 #define WAIT_END()                     \
-    if (waiter_ && --waiter_->waits == 0) waiter_->waited_ns += mg_time_monotonic_ns() - waiter_->wait_from
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited_ns += mg_time_monotonic_ns() - waiter_->wait_from, waiter_->wakes++
 
 static void (*volatile g_end_hook)(void);
 void mg_thread_set_end_hook(void (*fn)(void)) { g_end_hook = fn; }
@@ -536,6 +538,7 @@ u64 mg_process_cpu_ns(void)
 }
 
 u64 mg_thread_cycles(mg_thread *t) { return mg_thread_cpu_ns(t); }
+u32 mg_thread_wakes(mg_thread *t) { return t ? (u32)t->wakes : 0; }
 
 /* (A thread's clock here is user and kernel time together.) */
 bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel)
@@ -2598,6 +2601,15 @@ bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
     file = strrchr(info.dli_fname, '/');
     snprintf(name, size, "%s", file ? file + 1 : info.dli_fname);
     if (base) *base = (mg_addr)info.dli_fbase;
+    return true;
+}
+
+bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
+{
+    Dl_info info;
+    if (!size || !dladdr((void *)address, &info) || !info.dli_sname || !info.dli_saddr) return false;
+    snprintf(name, size, "%s", info.dli_sname);
+    if (at) *at = (mg_addr)info.dli_saddr;
     return true;
 }
 

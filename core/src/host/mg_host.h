@@ -443,6 +443,12 @@ MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
  * which GetThreadTimes, a clock tick's grain, does not say of a short run.
  */
 MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
+/*
+ * How many times the thread has come out of the layer's waits (the outermost: a futex, a condition, a sleep, a lock another
+ * thread held, a join) since it began -- each a wake-up, which costs the processor a switch and the thread's work after it
+ * however little that is: what keeps an idle app's process busy. 0 for a thread the layer did not see start.
+ */
+MG_HOSTAPI u32 mg_thread_wakes(mg_thread *t);
 MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
 /*
  * A thread kept from ending until mg_thread_let_go -- its record, its handle and its stack stay; one that is ending waits
@@ -1088,6 +1094,12 @@ MG_HOSTAPI void mg_host_stderr_to_log_end(void);
 MG_HOSTAPI void mg_host_stderr_watch(void (*fn)(const char *line));
 /* Which of the host's own modules (the app, a DLL of the package or of the system) an address is in: its file name and where it is loaded. For a crash report. */
 MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base);
+/*
+ * The function of a host module an address is in, by the module's exports (Windows' DLLs: ntdll's system calls are each
+ * an export) or its dynamic symbols: the nearest exported at or before it, its name into `name` and its address into *at.
+ * False where none is known (a module without exports, an address past its code). For the processor's profile.
+ */
+MG_HOSTAPI bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at);
 /*
  * The flag kmt-trace (ndk/mg_egl.c): every call of the graphics kernel's functions (D3DKMT) the process makes from now on,
  * by any module -- Qualcomm's Direct3D driver, Mesa's core -- written with its private data and the command buffers it
