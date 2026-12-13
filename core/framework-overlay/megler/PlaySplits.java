@@ -657,7 +657,18 @@ public final class PlaySplits {
                 return;
             }
         }
-        f = new Follow(pkg, asked, new File(dir, m + ".events"), m, again && ended, requestedInBackground(new File(dir, m + ".request")));
+        // How the Play Store is started is this run's to choose, never the request's: one asked again before it ended was
+        // written by an earlier run (or an older Megler, with no word of it, Instagram Lite's at its start on 886), and its word
+        // is made this run's, so that its Play Store, started in the background, shows nothing either.
+        final boolean background = !Native.flag(FOREGROUND_FLAG);
+        if (again && !ended) {
+            File request = new File(dir, m + ".request");
+            try {
+                JSONObject r = new JSONObject(String.valueOf(read(request)));
+                if (r.optBoolean("background") != background) write(request, r.put("background", background).toString());
+            } catch (JSONException e) { }
+        }
+        f = new Follow(pkg, asked, new File(dir, m + ".events"), m, again && ended, background);
         f.callbacks.add(callback);
         if (again && ended) {
             Log.i(TAG, "request " + m + " (" + asked + ") asked again: answered from what the Play Store said of it");
