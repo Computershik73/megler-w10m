@@ -202,6 +202,9 @@ public final class AppRunner {
         try { Thread.class.getMethod("setUncaughtExceptionPreHandler", Thread.UncaughtExceptionHandler.class).invoke(null, uncaught.logging); }
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
+        // As RuntimeInit.commonInit: the system property http.agent, the user agent HttpURLConnection and apps' own clients send.
+        // It was not set, and TikTok 37's start read it and ended on its null (NetWorkInjectImpl.getUserAgentString).
+        if (System.getProperty("http.agent") == null) System.setProperty("http.agent", defaultUserAgent());
         Manifest.read();
         // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
         // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
@@ -731,6 +734,18 @@ public final class AppRunner {
        exports it (as requested below starts it); null otherwise. Read before the request's intent is. */
     /* Whether another app's request is no activity's name but the word that an app has requests for the Play Store -- its
        feature modules (megler.PlaySplits) or its licence checks (megler.PlayLicensing). */
+    /** RuntimeInit.getDefaultUserAgent: "Dalvik/2.1.0 (Linux; U; Android 14; Pixel Build/AP1A)", of the phone Build says. */
+    static String defaultUserAgent() {
+        StringBuilder b = new StringBuilder(64).append("Dalvik/").append(System.getProperty("java.vm.version", "2.1.0")).append(" (Linux; U; Android ");
+        String release = android.os.Build.VERSION.RELEASE;
+        b.append(release != null && !release.isEmpty() ? release : "1.0");
+        String model = android.os.Build.MODEL;
+        if ("REL".equals(android.os.Build.VERSION.CODENAME) && model != null && !model.isEmpty()) b.append("; ").append(model);
+        String id = android.os.Build.ID;
+        if (id != null && !id.isEmpty()) b.append(" Build/").append(id);
+        return b.append(')').toString();
+    }
+
     private static boolean relayed(String request) {
         return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
     }

@@ -14724,7 +14724,7 @@ public class Main extends Activity {
                     + liteClass.getField("installLocation").get(lite) + " " + liteClass.getField("codePath").get(lite) + " cluster="
                     + liteClass.getField("codePath").get(cluster) + " " + liteClass.getField("baseCodePath").get(cluster) + " notApk=" + notApk;
             return "megler.test.data".equals(liteClass.getField("packageName").get(lite)) && Integer.valueOf(1).equals(liteClass.getField("versionCode").get(lite))
-                    && Integer.valueOf(-1).equals(liteClass.getField("installLocation").get(lite))
+                    && Integer.valueOf(1).equals(liteClass.getField("installLocation").get(lite))   /* (the manifest's internalOnly) */
                     && apk.getAbsolutePath().equals(liteClass.getField("codePath").get(lite)) && apk.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(lite))
                     && liteClass.getField("splitNames").get(lite) == null && Long.valueOf(1).equals(liteClass.getMethod("getLongVersionCode").invoke(lite))
                     && "megler.test.data".equals(apkLite.getClass().getField("packageName").get(apkLite)) && apkLite.getClass().getField("splitName").get(apkLite) == null
@@ -15391,8 +15391,36 @@ public class Main extends Activity {
             int read = android.provider.Settings.System.getInt(getContentResolver(), "volume_alarm", -1);
             am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, max, 0);
             Object after = get.invoke(null, "volume_alarm");
-            detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed();
-            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed();
+            // Muted and unmuted, its volume kept under the mute, as Android's audio service has it: ADJUST_MUTE set every app's
+            // volume to 0, and ADJUST_UNMUTE gave nothing back.
+            int music = android.media.AudioManager.STREAM_MUSIC;
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_MUTE, 0);
+            boolean muted = am.isStreamMute(music);
+            int under = am.getStreamVolume(music);
+            Object keptUnder = get.invoke(null, "volume_music");
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_UNMUTE, 0);
+            boolean unmuted = !am.isStreamMute(music);
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
+            boolean toggled = am.isStreamMute(music);
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
+            toggled &= !am.isStreamMute(music);
+            // A 0 an older Megler kept (no mark beside it) is taken out as it is read: every app's music at its highest again.
+            // One the app sets now stays 0, read again and again, and goes with the next volume set.
+            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
+            set.invoke(null, "volume_music", "0");
+            int legacy = am.getStreamVolume(music);
+            Object legacyKept = get.invoke(null, "volume_music");
+            am.setStreamVolume(music, 0, 0);
+            int zero = am.getStreamVolume(music), zeroAgain = am.getStreamVolume(music);
+            Object zeroKept = get.invoke(null, "volume_music"), mark = get.invoke(null, "megler.zero.volume_music");
+            am.setStreamVolume(music, 15, 0);
+            Object markAfter = get.invoke(null, "megler.zero.volume_music"), musicAfter = get.invoke(null, "volume_music");
+            toggled &= legacy == 15 && legacyKept == null && zero == 0 && zeroAgain == 0 && "0".equals(zeroKept) && "1".equals(mark)
+                    && markAfter == null && musicAfter == null;
+            detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed()
+                    + ", muted " + muted + " volume " + under + " kept " + keptUnder + " unmuted " + unmuted + " toggled " + toggled + " legacy " + legacy + "/" + legacyKept + " zero " + zero + "/" + zeroAgain + "/" + zeroKept + "/" + mark + " after " + markAfter + "/" + musicAfter;
+            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed()
+                    && muted && under == 15 && keptUnder == null && unmuted && toggled;
         });
     }
 
@@ -16467,6 +16495,103 @@ public class Main extends Activity {
             android.media.audiofx.AudioEffect.Descriptor[] effects = android.media.audiofx.AudioEffect.queryEffects();
             detail = "equalizer " + android.media.audiofx.AudioEffect.EFFECT_TYPE_EQUALIZER + " effects " + (effects == null ? null : effects.length);
             return eq && all && effects != null;
+        });
+        /*
+         * The system property http.agent, as RuntimeInit sets it before an app's code (TikTok's start read it and ended on its null).
+         * The line "http-agent".
+         */
+        step("http-agent", () -> {
+            String agent = System.getProperty("http.agent");
+            detail = "http.agent " + agent;
+            return agent != null && agent.startsWith("Dalvik/") && agent.contains("(Linux; U; Android " + android.os.Build.VERSION.RELEASE)
+                    && agent.endsWith(" Build/" + android.os.Build.ID + ")");
+        });
+        /*
+         * The manifest's android:installLocation (internalOnly here) in the app's PackageInfo, as Android's package parser records it:
+         * Yandex's Passport refused to start with 0 there ("'android:installLocation' must be set to 'internalOnly'"). The line
+         * "install-location".
+         */
+        step("install-location", () -> {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            detail = "installLocation " + info.installLocation;
+            return info.installLocation == android.content.pm.PackageInfo.INSTALL_LOCATION_INTERNAL_ONLY;
+        });
+        /*
+         * A theme copied (setTo) on one thread while another applies its styles again (rebase): each copy whole, and no
+         * ConcurrentModificationException -- Instagram's main thread ended on one, a theme of another thread's copied. The line
+         * "theme-copy-race".
+         */
+        step("theme-copy-race", () -> {
+            final android.content.res.Resources.Theme shared = getResources().newTheme();
+            shared.applyStyle(android.R.style.Theme_Material_Light, true);
+            shared.applyStyle(android.R.style.Theme_Material_Light_Dialog, true);
+            final Throwable[] thrown = new Throwable[1];
+            final boolean[] stop = new boolean[1];
+            Thread changer = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 400 && !stop[0]; i++) shared.rebase();
+                } catch (Throwable t) {
+                    thrown[0] = t;
+                }
+            }, "theme-changer");
+            changer.start();
+            int copies = 0, whole = 0;
+            String failed = null;
+            try {
+                for (; copies < 400 && changer.isAlive(); copies++) {
+                    android.content.res.Resources.Theme copy = getResources().newTheme();
+                    copy.setTo(shared);
+                    android.util.TypedValue v = new android.util.TypedValue();
+                    if (copy.resolveAttribute(android.R.attr.colorBackground, v, true)) whole++;
+                }
+            } catch (Throwable t) {
+                failed = t.toString();
+            } finally {
+                stop[0] = true;
+            }
+            changer.join(30000);
+            detail = "copies " + copies + " with colorBackground " + whole + " thrown " + (failed != null ? failed : thrown[0]);
+            return failed == null && thrown[0] == null && !changer.isAlive() && copies > 0 && whole == copies;
+        });
+        /*
+         * ParcelFileDescriptor.fromSocket and fromDatagramSocket: a descriptor of the socket's own, duplicated; what is written
+         * through it reaches the peer (Facebook Lite's early socket was null and its first activity waited for good). The line
+         * "pfd-from-socket".
+         */
+        step("pfd-from-socket", () -> {
+            try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+                 java.net.Socket client = new java.net.Socket("127.0.0.1", server.getLocalPort());
+                 java.net.Socket accepted = server.accept();
+                 java.net.DatagramSocket udp = new java.net.DatagramSocket()) {
+                android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.fromSocket(client);
+                android.os.ParcelFileDescriptor upfd = android.os.ParcelFileDescriptor.fromDatagramSocket(udp);
+                boolean wrote = false;
+                int got = -1;
+                if (pfd != null) {
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(pfd.getFileDescriptor());
+                    out.write(42);
+                    wrote = true;
+                    accepted.setSoTimeout(10000);
+                    got = accepted.getInputStream().read();
+                    pfd.close();
+                }
+                boolean stillOpen = !client.isClosed() && client.isConnected();
+                detail = "pfd " + (pfd != null) + " udp " + (upfd != null) + " wrote " + wrote + " got " + got + " socket open " + stillOpen;
+                if (upfd != null) upfd.close();
+                return pfd != null && upfd != null && got == 42 && stillOpen;
+            }
+        });
+        /*
+         * AudioManager.getAudioDevicesForAttributes (Android 13's, by reflection): media's sound goes to the loudspeaker, as
+         * Android's routing says; it was an empty list (Spotify 9.2 asks as its player starts). The line "audio-route-devices".
+         */
+        step("audio-route-devices", () -> {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            android.media.AudioAttributes media = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
+            java.util.List<?> devices = (java.util.List<?>) android.media.AudioManager.class.getMethod("getAudioDevicesForAttributes", android.media.AudioAttributes.class).invoke(am, media);
+            int type = devices != null && devices.size() == 1 ? ((android.media.AudioDeviceInfo) devices.get(0)).getType() : -1;
+            detail = "devices " + devices + " type " + type;
+            return type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         });
     }
 
