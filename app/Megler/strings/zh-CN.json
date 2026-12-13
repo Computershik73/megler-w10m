@@ -690,6 +690,8 @@
   "ota.progress.installing.xbox": "{file} 已下载并校验，Windows 正在安装它。Windows 接手安装时会关闭 Megler，需要几分钟：之后请重新打开 Megler。",
   "ota.progress.coming": "正在从 GitHub 下载 {file}。之后 Megler 会校验并安装它，在 Windows 安装期间 Megler 会关闭：之后请重新打开 Megler。在此期间请让 Megler 保持在屏幕上：Windows 可能会暂停未显示的应用，连同其下载一起。",
   "ota.progress.coming.phone": "正在从 GitHub 下载 {file}。之后 Megler 会校验并安装它，在 Windows 安装期间 Megler 会关闭：之后请重新打开 Megler。在此期间请让 Megler 保持在屏幕上并保持手机开机：Windows 可能会暂停未显示的应用，连同其下载一起。",
+  "ota.delta.part": "只下载有变化的部分：{size}，整个包为 {full}；其余部分取自安装此 Megler 时所用的包。",
+  "ota.delta.assembling": "正在用已下载的部分和安装此 Megler 时所用的包组装新包并校验：{percent}%。",
   "ota.progress.browser": "如果下载太慢，「在浏览器中」会说明如何改用浏览器获取该文件。",
   "common.next": "下一步",
   "separate.keeping": "正在保存 {name} 的副本…",

@@ -502,6 +502,7 @@ public class Main extends Activity {
         viewGroupFlag();
         textDrawables();
         pfdDup();
+        pfdDetachStream();
         pfdParcel();
         themeSelfRef();
         queueNext();
@@ -3663,10 +3664,12 @@ public class Main extends Activity {
             long sold = stats.getTotalBytes(android.os.storage.StorageManager.UUID_DEFAULT), left = stats.getFreeBytes(android.os.storage.StorageManager.UUID_DEFAULT);
             detail = "total=" + total + " free=" + free + " blocks=" + fs.getBlockCountLong() + "x" + fs.getBlockSizeLong() + " int " + fs.getBlockCount() + "x" + fs.getBlockSize()
                     + " sold=" + sold + " left=" + left + " file " + root.getTotalSpace() + "/" + root.getUsableSpace();
-            /* Sane, and the same whichever way it is asked: the long calls, the old int ones multiplied as longs, java.io.File, the data partition. */
+            /* Sane, and the same whichever way it is asked: the long calls, the old int ones multiplied as longs, java.io.File, the data partition.
+               (java.io.File asks the disk again, and what is free moves while other processes write to it: near enough, not the same to the byte.) */
             return total >= (1L << 30) && free > 0 && free <= total && fs.getBlockSizeLong() > 0 && fs.getBlockCountLong() * fs.getBlockSizeLong() == total
                     && (long) fs.getBlockCount() * fs.getBlockSize() == total && fs.getAvailableBlocksLong() * fs.getBlockSizeLong() == free
-                    && (long) fs.getAvailableBlocks() * fs.getBlockSize() == free && fs.getFreeBytes() >= free && root.getTotalSpace() == total && root.getUsableSpace() == free
+                    && (long) fs.getAvailableBlocks() * fs.getBlockSize() == free && fs.getFreeBytes() >= free && root.getTotalSpace() == total
+                    && Math.abs(root.getUsableSpace() - free) < (256L << 20)
                     && data.getTotalBytes() >= (1L << 30)
                     /* What the phone is sold as: not less than what is there, less than twice it, and never nothing; and what is left of it. */
                     && sold >= data.getTotalBytes() && sold < 2 * data.getTotalBytes() + 1000 && left > 0 && left <= sold;
@@ -4907,6 +4910,51 @@ public class Main extends Activity {
         step("network-trust", () -> !conscrypt || offMain(this::networkTrustDefault));
         step("network-trust-domains", () -> !conscrypt || offMain(this::networkTrustDomains));
         step("network-trust-pins", () -> !conscrypt || offMain(this::networkTrustPins));
+        step("network-trust-user", () -> !conscrypt || offMain(this::networkTrustUser));
+    }
+
+    /**
+     * The user's authorities (megler.UserCerts, issue #103), as Android 9 has them: KeyChain.createInstallIntent is the
+     * certificate installer's intent; user.megler.test, whose configuration trusts the user's authorities alone, refuses the
+     * server until the test authority is installed among them, trusts it then -- the "AndroidCAStore" KeyStore listing it as
+     * "user:" and its file -- and refuses it again once it is removed (asked of the platform's trust manager itself: a new
+     * connection would resume the TLS session the trusted one made, as on Android); a host of the base configuration
+     * (Android's authorities) refuses it all along, as an app targeting API 24 or later trusts the user's only where it says so.
+     */
+    private boolean networkTrustUser() throws Exception {
+        android.content.Intent install = android.security.KeyChain.createInstallIntent();
+        String intent = install == null ? "null" : install.getAction() + " " + (install.getComponent() != null ? install.getComponent().getClassName() : "-");
+        Class<?> users = Class.forName("megler.UserCerts");
+        java.lang.reflect.Method add = users.getMethod("install", java.security.cert.X509Certificate.class), remove = users.getMethod("remove", String.class);
+        javax.net.ssl.SSLServerSocket server = trustServer();
+        try {
+            javax.net.ssl.SSLSocketFactory f = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+            String before = trustAs(server, f, "user.megler.test");
+            String name = (String) add.invoke(null, trustAuthority());
+            String after = trustAs(server, f, "user.megler.test"), base = trustAs(server, f, "plain.megler.test");
+            boolean listed = false;
+            java.security.KeyStore cas = java.security.KeyStore.getInstance("AndroidCAStore");
+            cas.load(null, null);
+            listed = name != null && cas.containsAlias("user:" + name);
+            boolean removed = name != null && (Boolean) remove.invoke(null, name);
+            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init((java.security.KeyStore) null);
+            android.net.http.X509TrustManagerExtensions extensions = new android.net.http.X509TrustManagerExtensions((javax.net.ssl.X509TrustManager) tmf.getTrustManagers()[0]);
+            String gone;
+            try {
+                extensions.checkServerTrusted(new java.security.cert.X509Certificate[] { trustCertificate() }, "ECDHE_ECDSA", "user.megler.test");
+                gone = "trusted";
+            } catch (java.security.cert.CertificateException e) {
+                gone = "refused: " + e.getMessage();
+            }
+            detail = "intent=" + intent + " before=" + before + " name=" + name + " after=" + after + " base=" + base + " listed=" + listed
+                    + " removed=" + removed + " gone=" + gone;
+            Log.i("DataTest", "network-trust-user-said " + detail);
+            return "android.credentials.INSTALL com.android.certinstaller.CertInstallerMain".equals(intent) && before.startsWith("refused")
+                    && name != null && "trusted".equals(after) && base.startsWith("refused") && listed && removed && gone.startsWith("refused");
+        } finally {
+            server.close();
+        }
     }
 
     /**
@@ -6367,6 +6415,38 @@ public class Main extends Activity {
             android.system.Os.close(b);
             return na >= 0 && n >= 0 && file.length() == 4 && open && !adopted.getFileDescriptor().valid() && file.delete();
         });
+    }
+
+    /**
+     * A ParcelFileDescriptor that open() made, its number given away with detachFd, as Chromium's ContentUriUtils hands a
+     * picked file to its native code: the stream open() opened it with, collected and finalized, leaves the number alone. Its
+     * finalizer closed it, by then the number of something else of the app's (Chromium's GPU thread's shared memory region,
+     * which it then failed to close: EBADF, Chromium's ScopedFD ended the app).
+     */
+    private void pfdDetachStream() {
+        step("pfd-detach-stream", () -> {
+            java.io.File file = new java.io.File(getCacheDir(), "pfd-detach.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write("given".getBytes("UTF-8")); }
+            int n = detachedNumber(file);
+            for (int i = 0; i < 3; i++) {
+                Runtime.getRuntime().gc();
+                System.runFinalization();
+            }
+            String text = null;
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(android.os.ParcelFileDescriptor.adoptFd(n))) {
+                byte[] b = new byte[16];
+                int k = in.read(b);
+                text = new String(b, 0, Math.max(k, 0), "UTF-8");
+            } catch (java.io.IOException e) {
+                text = e.toString();
+            }
+            detail = "number " + n + " read after the collector: " + text;
+            return n >= 0 && "given".equals(text) && file.delete();
+        });
+    }
+    /* (In a method of its own: nothing of the ParcelFileDescriptor or its stream stays on the step's frame for the collector.) */
+    private static int detachedNumber(java.io.File file) throws java.io.IOException {
+        return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).detachFd();
     }
 
     /**
@@ -10007,12 +10087,61 @@ public class Main extends Activity {
             table.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
             table.layout(0, 0, table.getMeasuredWidth(), table.getMeasuredHeight());
             android.view.View value = first.getChildAt(1), x = second.getChildAt(0);
-            boolean laid = first.getWidth() == 300 && second.getWidth() == 300 && second.getHeight() == 30 && value.getWidth() > 0 && value.getHeight() > 0
+            // a TableRow is as high as its cells whatever it says, as Android's TableLayout makes it (findLargestCells)
+            boolean laid = first.getWidth() == 300 && second.getWidth() == 300 && second.getHeight() == 12 && value.getWidth() > 0 && value.getHeight() > 0
                 && x.getWidth() > 0 && x.getHeight() == 12;
             detail = "rows " + r1.width + "x" + r1.height + " " + r2.width + "x" + r2.height + ", cells " + c1.width + "x" + c1.height + " " + c2.width + "x" + c2.height
                 + " " + c3.width + "x" + c3.height + ", laid out " + first.getWidth() + "x" + first.getHeight() + " " + second.getWidth() + "x" + second.getHeight()
                 + " value " + value.getWidth() + "x" + value.getHeight() + " x " + x.getWidth() + "x" + x.getHeight();
             return rows && cells && laid;
+        });
+        // A TableRow's cells are measured by LinearLayout's own pass, as Android's are: two 0dp cells with a weight are the two
+        // halves of the row (they were 0 pixels wide: EhViewer's coloured category table was blank, issues #95 and #100); a
+        // stretchable column takes what the others leave over, and a cell that spans both columns is placed by its gravity.
+        step("table-weights", () -> {
+            android.widget.TableLayout table = (android.widget.TableLayout) android.view.LayoutInflater.from(this).inflate(R.layout.table_weights, null);
+            table.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+            table.layout(0, 0, table.getMeasuredWidth(), table.getMeasuredHeight());
+            android.view.ViewGroup r1 = (android.view.ViewGroup) table.getChildAt(0), r2 = (android.view.ViewGroup) table.getChildAt(1), r3 = (android.view.ViewGroup) table.getChildAt(2);
+            android.view.View a = r1.getChildAt(0), b = r1.getChildAt(1), narrow = r2.getChildAt(0), wide = r2.getChildAt(1), x = r3.getChildAt(0);
+            boolean halves = a.getWidth() == 150 && b.getWidth() == 150 && b.getLeft() == 150 && a.getHeight() == 40 && r1.getHeight() == 40;
+            boolean stretched = narrow.getWidth() == 50 && wide.getLeft() == 50 && wide.getWidth() == 250;
+            boolean spanned = x.getRight() == 300 && x.getLeft() > 0 && x.getWidth() > 0;
+            detail = "weighted " + a.getLeft() + "+" + a.getWidth() + " " + b.getLeft() + "+" + b.getWidth() + " x" + a.getHeight() + ", row " + r1.getHeight()
+                + "; columns " + narrow.getLeft() + "+" + narrow.getWidth() + " " + wide.getLeft() + "+" + wide.getWidth() + "; spanning " + x.getLeft() + "-" + x.getRight();
+            return halves && stretched && spanned;
+        });
+        // A LayoutTransition keeps what it is given and has Android's default animators: Office's PanelImpl reads the change
+        // animator's values back (getAnimator(...).getValues()), which was null, and Word, Excel and PowerPoint ended (#96).
+        step("layout-transition", () -> {
+            android.animation.LayoutTransition t = new android.animation.LayoutTransition();
+            android.animation.Animator in = t.getAnimator(android.animation.LayoutTransition.CHANGE_APPEARING), fade = t.getAnimator(android.animation.LayoutTransition.APPEARING);
+            android.animation.PropertyValuesHolder[] values = in instanceof android.animation.ValueAnimator ? ((android.animation.ValueAnimator) in).getValues() : null;
+            StringBuilder names = new StringBuilder();
+            if (values != null) for (android.animation.PropertyValuesHolder h : values) names.append(h.getPropertyName()).append(' ');
+            boolean defaults = values != null && names.toString().equals("left top right bottom scrollX scrollY ") && fade instanceof android.animation.ObjectAnimator
+                && "alpha".equals(((android.animation.ObjectAnimator) fade).getPropertyName()) && t.getAnimator(android.animation.LayoutTransition.CHANGING) != null
+                && t.getAnimator(android.animation.LayoutTransition.DISAPPEARING) != null && t.getAnimator(android.animation.LayoutTransition.CHANGE_DISAPPEARING) != null
+                && t.getDuration(android.animation.LayoutTransition.APPEARING) == 300 && t.getStartDelay(android.animation.LayoutTransition.APPEARING) == 300
+                && t.getStartDelay(android.animation.LayoutTransition.CHANGE_DISAPPEARING) == 300 && t.getInterpolator(android.animation.LayoutTransition.CHANGING) != null
+                && t.isTransitionTypeEnabled(android.animation.LayoutTransition.APPEARING) && !t.isTransitionTypeEnabled(android.animation.LayoutTransition.CHANGING);
+            android.animation.ObjectAnimator mine = android.animation.ObjectAnimator.ofFloat(null, "translationY", 0f, 10f);
+            android.view.animation.LinearInterpolator linear = new android.view.animation.LinearInterpolator();
+            t.setAnimator(android.animation.LayoutTransition.APPEARING, mine);
+            t.setDuration(120);
+            t.setDuration(android.animation.LayoutTransition.CHANGING, 80);
+            t.setStartDelay(android.animation.LayoutTransition.DISAPPEARING, 15);
+            t.setStagger(android.animation.LayoutTransition.CHANGE_APPEARING, 7);
+            t.setInterpolator(android.animation.LayoutTransition.APPEARING, linear);
+            t.enableTransitionType(android.animation.LayoutTransition.CHANGING);
+            t.disableTransitionType(android.animation.LayoutTransition.DISAPPEARING);
+            boolean kept = t.getAnimator(android.animation.LayoutTransition.APPEARING) == mine && t.getDuration(android.animation.LayoutTransition.APPEARING) == 120
+                && t.getDuration(android.animation.LayoutTransition.CHANGING) == 80 && t.getStartDelay(android.animation.LayoutTransition.DISAPPEARING) == 15
+                && t.getStagger(android.animation.LayoutTransition.CHANGE_APPEARING) == 7 && t.getInterpolator(android.animation.LayoutTransition.APPEARING) == linear
+                && t.isTransitionTypeEnabled(android.animation.LayoutTransition.CHANGING) && !t.isTransitionTypeEnabled(android.animation.LayoutTransition.DISAPPEARING)
+                && new android.animation.LayoutTransition().getAnimator(android.animation.LayoutTransition.APPEARING) != mine;
+            detail = "change animator " + in + " values [" + names.toString().trim() + "], fade " + fade + "; defaults " + defaults + ", kept " + kept;
+            return defaults && kept;
         });
         // A grid whose cells leave layout_width or layout_height out inflates, and what is left out is WRAP_CONTENT
         // (GridLayout.LayoutParams, setBaseAttributes). It ended in "You must supply a layout_height attribute" (YouTube's
@@ -10851,6 +10980,70 @@ public class Main extends Activity {
             detail = String.format("wash %08x (long alpha %.4f), direct %08x %08x red %08x, listed %08x %08x %08x, shaders kept %b",
                     argb, android.graphics.Color.alpha(washLong), both, once, redOver, listedWash, listedWhite, listedCleared, flags);
             return longs && direct && recorded && flags;
+        });
+        /*
+         * A paint with a RuntimeShader that holds a colour uniform fills with that colour at the paint's alpha, set after the paint
+         * has the shader as apps set them each frame: Cobo's dialog scrims and cards were left out, the feed showing through them
+         * (issue #107). One with no colour but an input shader fills with the input; one with neither is still left out (#24),
+         * and so is one whose colour is a plain float4 of its arithmetic, as YouTube's light over its buttons: only a colour the
+         * program declares "layout(color) uniform" is a fill.
+         */
+        step("runtime-shader-fallback", () -> {
+            Class<?> rs = Class.forName("android.graphics.RuntimeShader");
+            java.lang.reflect.Constructor<?> make = rs.getConstructor(String.class);
+            android.graphics.Shader scrim = (android.graphics.Shader) make.newInstance("layout(color) uniform half4 c; half4 main(float2 p) { return c; }");
+            android.graphics.Shader glass = (android.graphics.Shader) make.newInstance("uniform shader content; half4 main(float2 p) { return content.eval(p); }");
+            android.graphics.Shader plain = (android.graphics.Shader) make.newInstance("half4 main(float2 p) { return half4(1.0, 0.0, 0.0, 1.0); }");
+            android.graphics.Paint scrimPaint = new android.graphics.Paint(), glassPaint = new android.graphics.Paint(), plainPaint = new android.graphics.Paint();
+            scrimPaint.setShader(scrim);
+            glassPaint.setShader(glass);
+            plainPaint.setShader(plain);
+            android.graphics.Bitmap blue = bitmap(4, 4);
+            blue.eraseColor(0xFF0000FF);
+            rs.getMethod("setColorUniform", String.class, int.class).invoke(scrim, "c", 0xFFFF0000);
+            rs.getMethod("setInputShader", String.class, android.graphics.Shader.class).invoke(glass, "content",
+                new android.graphics.BitmapShader(blue, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT));
+            android.graphics.Bitmap bm = bitmap(40, 10);
+            android.graphics.Canvas c = new android.graphics.Canvas(bm);
+            c.drawColor(0xFFFFFFFF);
+            c.drawRect(0, 0, 10, 10, scrimPaint);
+            scrimPaint.setAlpha(0x80);
+            c.drawRect(10, 0, 20, 10, scrimPaint);
+            c.drawRect(20, 0, 30, 10, glassPaint);
+            c.drawRect(30, 0, 40, 10, plainPaint);
+            // A light over a button as YouTube's (#24): its colours are plain float4 uniforms of its arithmetic, no fill -- left
+            // out; and a colour uniform declared only in a comment is none (Android's setColorUniform would throw for it).
+            android.graphics.Shader light = (android.graphics.Shader) make.newInstance("uniform float2 uSize;\nuniform float4 uLightColor;\n"
+                + "// layout(color) uniform half4 uLightColor;\nhalf4 main(float2 p) { return half4(uLightColor * (1.0 - p.y / uSize.y)); }");
+            rs.getMethod("setFloatUniform", String.class, float.class, float.class, float.class, float.class).invoke(light, "uLightColor", 1f, 0f, 0f, 1f);
+            rs.getMethod("setFloatUniform", String.class, float.class, float.class).invoke(light, "uSize", 10f, 10f);
+            rs.getMethod("setColorUniform", String.class, int.class).invoke(light, "uLightColor", 0xFFFF0000);
+            android.graphics.Paint lightPaint = new android.graphics.Paint();
+            lightPaint.setShader(light);
+            android.graphics.Bitmap lit = bitmap(10, 10);
+            android.graphics.Canvas lc = new android.graphics.Canvas(lit);
+            lc.drawColor(0xFFFFFFFF);
+            lc.drawPaint(lightPaint);
+            int unlit = lit.getPixel(5, 5);
+            // and through a RenderNode's list, the uniform changed after the paint was given the shader
+            rs.getMethod("setColorUniform", String.class, int.class).invoke(scrim, "c", 0xFF00FF00);
+            scrimPaint.setAlpha(0xFF);
+            android.graphics.RenderNode node = new android.graphics.RenderNode("scrim");
+            node.setPosition(0, 0, 20, 10);
+            android.graphics.RecordingCanvas rc = node.beginRecording(20, 10);
+            rc.drawColor(0xFFFFFFFF);
+            rc.drawRect(0, 0, 10, 10, scrimPaint);
+            rc.drawRect(10, 0, 20, 10, plainPaint);
+            node.endRecording();
+            android.graphics.Bitmap listed = drawn(node, 20, 10);
+            int solid = bm.getPixel(5, 5), half = bm.getPixel(15, 5), input = bm.getPixel(25, 5), none = bm.getPixel(35, 5);
+            int listedSolid = listed.getPixel(5, 5), listedNone = listed.getPixel(15, 5);
+            boolean direct = solid == 0xFFFF0000 && pixelNear(half, 0xFFFF7F7F, 2) && input == 0xFF0000FF && none == 0xFFFFFFFF;
+            boolean recorded = listedSolid == 0xFF00FF00 && listedNone == 0xFFFFFFFF;
+            boolean effect = unlit == 0xFFFFFFFF;
+            detail = String.format("colour uniform %08x, at half alpha %08x, input %08x, neither %08x; listed %08x %08x; a light's float4 colour %08x",
+                    solid, half, input, none, listedSolid, listedNone, unlit);
+            return direct && recorded && effect;
         });
         /* Canvas.drawColor(long, BlendMode) draws the colour, of any space, by the mode: into a bitmap and into a RenderNode's list.
            It was a signature that drew nothing in both. */

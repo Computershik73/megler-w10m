@@ -603,7 +603,7 @@ stack scan, thread and memory lines, the flags (`mg_flag`: a file's presence in
 at Direct3D feature level 9_3, a Lumia 650's, on any graphics processor),
 `no-panel`, `early-present`, `no-present`,
 `fail-present` (every Present taken as refused, uncalled: docs/XBOX.md),
-`normal-priority`, `trace-gl`), `trace-gl` (every GL call through a generated
+`app-threads-below-normal` (an app's nice-0 threads below normal, as before 0.1.0.891; `normal-priority`, which turned them normal, is the default now), `trace-gl`), `trace-gl` (every GL call through a generated
 thunk), `no-gl-turns` (the thunks that have two threads' calls of one ANGLE
 display take turns left out; `ndk/mg_egl.c`, "turns"; on Mesa there are no
 thunks and no turns, its contexts needing none, LV's way -- `gl-turns` has
@@ -634,6 +634,14 @@ buffers and its vertex shader's textures written into the data folder's `draws\p
 `vtf-fetch` (a vertex shader's `textureLod` given to ANGLE as a nearest texel fetch, the level and texel
 `GL_NEAREST_MIPMAP_NEAREST` and `GL_CLAMP_TO_EDGE` pick: the HP Elite x3's Adreno drew World of Tanks Blitz's landscape
 patches past LOD 0 as nothing, the probe's `gles-landscape-state` too; `ndk/mg_egl.c`); and
+`probe-cube` (Megler's checks draw the pieces of Subway Surfers' reflective shader that hung the HP Elite x3's Adreno under
+ANGLE, 0.1.0.888 -- a `samplerCube` read with a long reflection, the bent world, the cube as RGBA8, BC1, ETC2 given as ANGLE's
+lossy decode and as itself, one level or all, made whole or by `glTexStorage2D` -- one at a time, a `gles-cube-<name>:
+drawing` line written out before each draw, so that the probe's step file ends with the one that hung the device;
+`probe-cube-skip-<name>` leaves one out; `ndk/mg_egl.c`, `mg_egl_cube_checks`); and
+`angle-enable-<feature>` (one of ANGLE's FeaturesD3D turned on for the app's display -- `zeroMaxLodWorkaround`,
+`emulateIsnanFloat`... -- where ANGLE does not turn it on for the device: this ANGLE has no driver workaround for Qualcomm's
+Direct3D 11 at all; at most eight); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
@@ -1226,7 +1234,13 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   an `operator new` found no stretch with both reserves still kept. Now a block of malloc gets a reserve too, the first
   such blocks are said with who asked, the memory lines say who made the app's malloc's blocks and of what sizes, the
   census the heap's reserved part and the threads by name; the flag `malloc-map-from-<KB>` maps big blocks on their own
-  (docs/JAVA.md, "A block of the app's malloc gets one too"). Facebook (0.1.0.876, HP Elite x3) ended after two minutes
+  (docs/JAVA.md, "A block of the app's malloc gets one too"). South Park (888), Subway Surfers (887) and T-Bank (836) ended
+  in Chromium's own out-of-memory crash in the WebView of their ads (`libwebviewchromium.so+0x1f4c35a`). Since 2026-12-13 a
+  fatal fault or abort() on a thread of one of the app's other processes ends that process alone, as on Android (the
+  test app `isoproc`); the WebView's renderer in such a process of its own (Android 9's multiprocess WebView) is behind
+  the flag `webview-multiprocess`: under qemu the test app `webview` passes with its renderer apart, ended
+  (onRenderProcessGone) and started again (docs/JAVA.md, "The WebView", "What it took"); not seen on a phone yet. It does
+  not give the renderer addresses of its own on a phone: an app's processes are scopes of one Windows process. Facebook (0.1.0.876, HP Elite x3) ended after two minutes
   of its feed on a 12 MB picture (`OutOfMemoryError: Bitmap 1520x2048`) with 365 MB free in stretches of 11 MB at most:
   pictures' pixels had come and gone among the heap's 1 MB segments at the bottom, each reserve had gone whole to one
   picture, and its 20 MB font was held six times over. Since then (not yet seen on a phone): bitmaps' pixels and the Java

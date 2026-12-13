@@ -130,6 +130,16 @@ apps, and `natives` an NDK as well; where those are not there the script says
 so and leaves them out (`--no-java` does too, `--no-libcore` the libcore run
 as well).
 
+Each of these runs is a job of the script's (`--list` lists them): the two runs
+of the core, the bundles, the Unity game, and an app's runs -- those that must
+find what the one before left run in turn in one job, the data app's two, Play
+Feature Delivery's thirteen. The jobs run several at once (`-j`, MEGLER_JOBS),
+each with data folders of its own, and each one's lines are printed together
+when it ends, under `=== <job>: <seconds>s`. `--only data,play` runs some of
+them, `--quick` the core's first run alone, `--groups dvm,guest` only those
+groups of the core's tests (`MG_TESTS_ONLY`, mg_tests.c's `mg_tests_run`). A
+change is tested with the jobs it touches; the whole suite is run on merges.
+
 `bash tools/build-appx.sh arm` compiles all of it with the phone's compiler
 (MSVC for ARM, `/W3`) without a warning and packs `Megler_<version>_ARM.appx`
 (3078 KB); with `--libcore` the package also carries everything Java runs on
@@ -2593,8 +2603,23 @@ Android's package `android.security.net.config`
 provider `AndroidNSSP` first; its `TrustManagerFactory` gives a
 `RootTrustManager` that checks each server by the configuration of its host:
 conscrypt's `TrustManagerImpl` over that configuration's anchors (the root's
-cacerts, the app's certificates in `res/raw`; there are no user ones here),
-then its pins. Russian apps need it: Ozon and VTB's bank trust the Russian
+cacerts, the app's certificates in `res/raw`, and the authorities the user
+installed where it names `src="user"`, or by default for an app targeting API
+23 or lower), then its pins. The user's authorities (issue #103) are kept as Android keeps them, a
+DER file each named by the subject's `X509_NAME_hash_old` in the user's
+`cacerts-added` folder -- here `misc/user/0/cacerts-added` of the folder every
+app of Megler's shares (`megler.UserCerts`) -- and installed through Android's
+certificate installer, whose screen Megler shows (`KeyChain.createInstallIntent`,
+Android's Settings' Install from storage: `megler.SystemScreens.InstallCertificate`,
+certificate authorities' certificates only, after the user says so); conscrypt's
+`TrustedCertificateStore` is given that folder at the start, so the
+`AndroidCAStore` KeyStore lists them as `user:` aliases, and Settings' Trusted
+credentials lists and removes them through the KeyChain service
+(`megler.PlatformInterfaces.KeyChains`). One installed in an app is every app's
+from its next start (the installing process takes it at once). The data app's
+step "network-trust-user" installs its test authority there, is trusted by it
+for a host whose configuration names the user's, and refused once it is gone.
+Russian apps need it: Ozon and VTB's bank trust the Russian
 Trusted Root CA, which Android 9 does not have, from their own `res/raw`. The
 data app's steps "network-trust", "network-trust-domains" and
 "network-trust-pins" show it with a test authority of the app's own: trusted
@@ -3864,6 +3889,21 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   no text with it, directly or into a list; a bitmap drawn with it is drawn,
   as the shader does not come into that on Android either. The log says it
   once (`Paint: a android.graphics.RuntimeShader is not drawn here`).
+  Since issue #107 (Cobo's dialogs and cards, left out, showed the feed
+  through them) the `RuntimeShader` keeps its uniforms and inputs, and at
+  each draw `Paint.meglerShader` asks it for something it holds that can be
+  drawn (`Shader.meglerFallbackNative`), as an app sets uniforms after the
+  paint has the shader: its first colour uniform (`setColorUniform`), as a
+  solid shader at the paint's alpha -- only one the program declares
+  `layout(color) uniform`, the only kind Android's `setColorUniform` takes;
+  a colour passed as a plain `float4` is a parameter of the program's own
+  arithmetic -- else its first input shader if that can be drawn (a bitmap,
+  a gradient); else nothing, as before, for a program whose colours come
+  from its code alone. YouTube's light over its buttons (21.50.522: the
+  program with `uLightColor` and `uRimLightColor`, both plain `float4`, no
+  input) is such a program and stays left out. What the program does to them (a
+  blur, a falloff, a noise) is not drawn. Running AGSL would need an SkSL
+  compiler in front of Direct2D's effects, or of OpenGL ES: not done.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da
   (megler.h's MODULATE, 13); `BlendMode.MULTIPLY` (and Compose's
   `BlendMode.Multiply`) is S*(1-Da) + D*(1-Sa) + S*D, which keeps what is
@@ -6257,7 +6297,12 @@ display of its own). The app's display is made without that feature
 now (`mg_egl.c`, `k_app_features_off`), as Android's drivers have it: a
 `GL_OUT_OF_MEMORY` the app is told is said in the log, with the memory, the
 addresses and the context ("gl: the app is told GL_OUT_OF_MEMORY"), and a
-device removed or reset is still a reset to every context. A context that
+device removed or reset is still a reset to every context. And the app's swap
+of a window surface on a view -- the layer's, which hands the frame to the
+shell and never calls ANGLE's eglSwapBuffers -- says EGL_CONTEXT_LOST once
+the device is removed, as Android's EGL after a GPU reset (`mg_egl_angle_lost`,
+`test_angle_device_removed`): Subway Surfers' Unity, its device hung at its
+main menu (HP Elite x3, 0.1.0.888), was told every frame was shown. A context that
 says it was reset is named in the log (the app's how-manieth, how long ago it
 was made, how many were made after it), which tells one asked again from one
 made anew. The win suite's ANGLE test (`gl1_out_of_memory`) has a context
@@ -6270,6 +6315,20 @@ room Direct3D lacked is still lacking there: with the largest free stretch
 under the driver's 32 MB, Chrome's surface of 1440x2476 is refused again,
 and Chrome can only draw again once there is room.
 
+A fatal fault in its code on a thread of its own -- one its native code made,
+or a Java thread its classes started -- ends that process alone, as the
+kernel's signal ends it on Android (`mg_core.c`, `resume_at_call`;
+`mg_bionic_fault_process`, `mg_bionic_fault_exit`): after the fault's report
+the thread is sent on, out of the fault's handler, to the process's exit,
+which tells `megler.Processes.exited` that signal N ended it; its clients hear
+`onServiceDisconnected` and what it held goes back as for an exit. `abort()`
+from its code does the same with SIGABRT. Up to 0.1.0.888 any such fault ended
+the whole app. A fault in the layer's own code, or on a thread of the app's
+own process, ends the app as before. The test app `isoproc` has a process whose
+own thread runs an undefined instruction (as Chromium's `IMMEDIATE_CRASH`
+does) and one whose thread calls `abort()`: each ends alone, and the app goes
+on.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
@@ -6277,7 +6336,7 @@ phone; an ended process's descriptors closed, its class scope given back for
 another (each process has one for good: 31 in all, 15 before, where Chrome
 started ten in its first two and a half minutes on 0.1.0.769), and the memory
 its code took from the core's allocator (malloc) or that Java objects of its
-classes hold; a fault in its code ends the app, as before; its own copy's read-only pages are not shared with the browser's
+classes hold; a fault in its code on a thread of the app's own (one that called into it) ends the app, as before; its own copy's read-only pages are not shared with the browser's
 (Android shares them through the file and the RELRO: here it would save memory, not addresses, above); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not
@@ -6782,12 +6841,105 @@ code or the framework loaded it before (`dvm/mg_dvm_jvm.c`). Then
 given a `WebViewDelegate`, and every `WebView` is that provider's
 `WebViewProvider`, as on Android.
 
-**One process.** Windows 10 Mobile lets an app start no process.
-`WebViewDelegate.isMultiProcessEnabled()` answers false, so the glue adds no
-`--webview-sandboxed-renderer`, and Chromium's `AwMainDelegate` adds
-`--single-process`: the renderer is threads of the app's process, as
-WebView's was before Android 8. Its log says `multiprocess=false`. Its GPU
-work is in the process in any case.
+**One process, or the renderer apart.** Chromium's glue asks
+`WebViewDelegate.isMultiProcessEnabled()` whether to run its renderer in a
+process of its own. Android 9 says yes on every 64-bit phone and on a 32-bit
+one that is not "low RAM" (`SystemImpl.isMultiProcessDefaultEnabled`); the
+glue then adds `--webview-sandboxed-renderer` and binds the WebView package's
+`SandboxedProcessService0` (isolated and external: `android:isolatedProcess`,
+`android:externalService`) with `BIND_EXTERNAL_SERVICE`, which Android runs in
+an isolated process of the calling app, with the WebView's code. Here
+(`megler.WebViewFlags.multiProcess`) the answer is no unless the app's flag
+`webview-multiprocess` is set, on every processor, until it has been seen on
+a phone. Chromium's `AwMainDelegate`
+then adds `--single-process`: the renderer is threads of the app's process,
+as WebView's was before Android 8, and the log says `multiprocess=false`.
+
+Why the renderer apart is wanted: a crash or an out-of-memory end of the
+renderer -- Chromium's `IMMEDIATE_CRASH` after "Chromium ran out of memory",
+which ended South Park, Subway Surfers and T-Bank on 836-888 -- would end the
+renderer alone, give back what it held, and tell the app's WebViews
+`onRenderProcessGone`; an app whose client does not take that is ended by
+Chromium itself, as on Android. What it does not buy on a phone: Windows 10
+Mobile lets an app start no Windows process of its own, so an app's processes
+are scopes of one (below, "Isolated processes"); a renderer apart shares the
+app's 2 GB of addresses and brings its own copy of `libwebviewchromium.so` (72
+MB of them; its code's pages are shared with the browser's copy, its
+addresses are not).
+
+**What it took (2026-12-13/14, under qemu).** Three things stood between
+the glue's bind and a page drawn by the renderer apart:
+
+- `PackageManager.getServiceInfo` did not know the WebView package's
+  services, and Chromium's launcher asks for `SandboxedProcessService0`
+  before it binds (NameNotFoundException);
+- a binding counted only once made on the main thread: Chromium binds its
+  renderer anew at each change of its importance and lets the old binding go
+  at once, and the process ended under the new one (`megler.Services`: a
+  binding counts from bindService, as Android's activity manager records it);
+- the renderer's end of the Mojo channel was the browser's own descriptor.
+  A Bundle went through a Parcel as the same objects, so the
+  `FileDescriptorInfo` of `setupConnection` held the browser's
+  `ParcelFileDescriptor`; the renderer answers (`IParentProcess`) within that
+  call here, the browser closed its copy, its end of the channel heard the
+  other closed, and it stopped the renderer as crashed ("Renderer process
+  crash detected (code -1)") before its `ContentMain`. A Bundle written into a
+  Parcel now has its descriptors duplicated, the copy owning them, as the
+  binder delivers them (`android/os/Parcel.java`, `withOwnDescriptors`).
+
+And for its end: an ended process kept its descriptors, so the browser never
+heard the renderer gone and waited for good on its synchronous compositor's
+call. Each descriptor now knows the process whose code made it or detached it
+(`ParcelFileDescriptor.detachFd`, `megler.Processes.claimDescriptor`), and the
+end of a process shuts its own sockets that no live descriptor of another
+process shares, as the last close of them is on Linux (`mg_fd_close_process`):
+the app's WebViews are told `onRenderProcessGone`. The numbers stay taken:
+whose a descriptor is goes by the thread that made it, and the browser's code
+runs on the renderer's threads here (a binder's call back is made on the
+caller's thread), so one of the browser's may be counted the renderer's;
+closing them made the browser's own later close fail (EBADF), and Chromium's
+`ScopedFD` ends the app on that.
+Its renderer's process also sets the default uncaught-exception handler,
+which here is the whole app's (`Thread` is the platform's, one for every
+scope), and that handler kills its own pid: the app's own handler is kept
+now, and the isolated process's is said in the log and dropped
+(`megler.Processes.keepDefaultHandler`; a thread of the isolated process that
+throws to its end still ends that process). And its
+`onCreate` loads its library on the app's main thread (Android runs it on the
+renderer's own), which blocks the app's frames while it loads.
+
+On the combined tree of 2026-12-14 (codex 3925e270) the app then ended at
+Chromium's `ScopedFD` CHECK (close: EBADF) on its GPU thread after the
+renderer's end: the WebView's file input had handed a picked file's number to
+Chromium (`ContentUriUtils`, `ParcelFileDescriptor.detachFd`), and the stream
+`ParcelFileDescriptor.open` had opened it with was finalized later and closed
+the number, by then a shared memory region's the GPU thread held. `detachFd`
+now takes the number from that stream's `FileDescriptor` too (the data app's
+step `pfd-detach-stream`), and a close of a number that is not open says who
+made it and who closed it last (`mg_libc_io.c`), as it found this one.
+
+The test app `webview` runs a second time with the flag (the script's
+`multiprocess`, in `tools/build-tests.sh`): every step of the first run, its
+pages drawn by the renderer apart, then `WebViewRenderProcess.terminate`: the
+process ends (some 150 MB of its mappings and its 72 MB library given back,
+its sockets shut), the WebView is told `onRenderProcessGone` (not a
+crash), and a new WebView's page comes from a new renderer process (78
+checks). Not seen on a phone yet; the flag stays the only way in until it is
+(and on a 32-bit phone the renderer's library costs 72 MB more of the app's
+2 GB).
+
+The WebView's `PackageInfo` lists its services from its manifest
+(`WebViewFactory.readPackageInfo`), and `megler.Services` binds a renderer
+service of them (`WebViewFactory.meglerRendererService`), with an instance name
+(`bindIsolatedService`, Chromium's way on Android 10 and later) or without, in
+a process made over the WebView's APK (`megler.Processes.webView`): a class
+scope and a copy of the library of its own, its Application the WebView's
+`WebViewApkApplication`, named as Android names it
+(`com.android.webview:sandboxed_process1:org.chromium.content.app.SandboxedProcessService1:0`).
+Its last binding going (`WebViewRenderProcess.terminate`), its exit, or a fatal
+fault on one of its own threads ends it alone (below). The GPU work stays in
+the app's process in either case: WebView's GPU is in its browser, drawn
+through the draw functor.
 
 **One class path.** This runtime has one name space for classes, not one per
 class loader (`dvm/mg_dvm_art.c`, `DexFile`). The WebView's 3478 classes join
@@ -8022,6 +8174,27 @@ keeps a local reference in a local, which is what local references are for.
   `sigsuspend` for the resume signal. `mg_thread_resume` returns only once the
   handler has left its wait, so the next suspension cannot find it still
   there (the first version deadlocked on exactly that).
+- *A thread waiting in wait() is held, not stopped* (`mg_dvm_thread.parked`,
+  `park_wait` in mg_dvm_object.c), as ART leaves a suspended thread alone.
+  `Object.wait`, `LockSupport.park` and `Thread.sleep` all wait there; before
+  its wait the thread puts its callee-saved registers in its record (`setjmp`,
+  never jumped to) and where its stack is, and marks itself parked (1). A stop
+  takes a parked thread from 1 to 2 (`mg_dvm_park_hold`) and scans those
+  registers and its stack from there, with no `SuspendThread` and no wake-up;
+  the thread, leaving its wait, takes itself from 1 to 0, and while a stop holds
+  it waits at a gate with the monitor's lock let go, until every path that lets
+  stopped threads go lets it go too (`mg_dvm_park_release`). The collection's
+  line says how many of the threads stopped were held so. Before, Spotify's 215
+  threads, most of them idle pool threads, were each stopped by Windows at both
+  stops of every collection: 21 to 46 ms of each 26 to 51 ms pause (the HP Elite
+  x3, 0.1.0.886).
+- *A thread asked to stop is lifted until it has* (`stop_lift` in
+  mg_host_win32.c): `SuspendThread` is done by the thread itself when it next
+  gets a core, and an app's thread below normal on a busy phone waited for one
+  -- 80 ms to stop 12 of Spotify's threads, 456 ms to stop 79, 1.6 s once
+  (0.1.0.889). Between the ask and the stop it runs at
+  `THREAD_PRIORITY_HIGHEST` (nothing of its own: only the kernel's stop), and is
+  put back to its own level (`prio_apply`) while it is stopped.
 - *ARM state.* Real libraries have hundreds of ARM-mode functions (MX
   Player's `libmxvp.so`: 358). If a thread stopped in one came back in Thumb
   state, the collector would crash apps at random. The core's tests have a

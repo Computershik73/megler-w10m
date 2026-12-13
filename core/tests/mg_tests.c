@@ -13892,6 +13892,43 @@ static void test_arsc(const char *libdir)
     free(apk);
 }
 
+/*
+ * The groups of mg_tests_run, each named as its function is without test_ (or as its file's run is: storage, net, adbd,
+ * sensor, bluetooth, wifi, gfx):
+ *   MG_TESTS_ONLY=name,name...  only those groups (tools/build-tests.sh --groups): what a change touched, quickly. A group
+ *                               that sets up what a later one needs is not run for it: name both.
+ *   MG_TESTS_TIMES=1            each group's time said after it.
+ */
+static u64 g_group_start;
+
+static bool group_listed(const char *list, const char *name)
+{
+    size_t n = strlen(name);
+    const char *at = list;
+    while ((at = strstr(at, name)) != NULL) {
+        if ((at == list || at[-1] == ',') && (!at[n] || at[n] == ',')) return true;
+        at += n;
+    }
+    return false;
+}
+
+static bool group_begin(const char *name)
+{
+    const char *only = getenv("MG_TESTS_ONLY");
+    if (only && only[0] && !group_listed(only, name)) return false;
+    g_group_start = mg_time_monotonic_ns();
+    return true;
+}
+
+static void group_end(const char *name)
+{
+    const char *times = getenv("MG_TESTS_TIMES");
+    if (times && times[0] == '1')
+        say("(group %s: %u ms, %d checks so far)", name, (unsigned)((mg_time_monotonic_ns() - g_group_start) / 1000000u), g_checks);
+}
+
+#define GROUP(name, call)                do {                                     if (group_begin(name)) {                 call;                                group_end(name);                 }                                } while (0)
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
@@ -13900,130 +13937,132 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     g_sink_user = user;
     can_run = mg_core_init();
     mg_path_mkdirs(scratch);
-    test_host(scratch);
-    test_lock_holders();
-    test_thread_list();
-    test_wait_said();
-    test_getcpu_yield();
-    test_thread_held_up();
-    test_starved_watch();
-    test_lock_holder_lifted();
-    test_log_sink_past_lock();
-    test_unlink_open(scratch);
-    test_mesa_cache_bound(scratch);
-    test_gpu_names();
-    test_fd_links(scratch);
-    test_fs_ownership(scratch);
+    if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
+    GROUP("host", test_host(scratch));
+    GROUP("lock_holders", test_lock_holders());
+    GROUP("thread_list", test_thread_list());
+    GROUP("wait_said", test_wait_said());
+    GROUP("getcpu_yield", test_getcpu_yield());
+    GROUP("thread_held_up", test_thread_held_up());
+    GROUP("starved_watch", test_starved_watch());
+    GROUP("lock_holder_lifted", test_lock_holder_lifted());
+    GROUP("log_sink_past_lock", test_log_sink_past_lock());
+    GROUP("unlink_open", test_unlink_open(scratch));
+    GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
+    GROUP("gpu_names", test_gpu_names());
+    GROUP("fd_links", test_fd_links(scratch));
+    GROUP("fs_ownership", test_fs_ownership(scratch));
 #if defined(MG_DL_TESTS)
-    test_dl_open_why();
+    GROUP("dl_open_why", test_dl_open_why());
 #endif
-    test_tpm_probe(scratch);
-    g_failed += mg_storage_tests_run(scratch, g_sink, g_sink_user, &g_checks);
-    g_failed += mg_net_tests_run(g_sink, g_sink_user, &g_checks);
-    g_failed += mg_adbd_tests_run(scratch, g_sink, g_sink_user, &g_checks);
-    g_failed += mg_sensor_tests_run(g_sink, g_sink_user, &g_checks);
-    g_failed += mg_bluetooth_tests_run(g_sink, g_sink_user, &g_checks);
-    g_failed += mg_wifi_tests_run(g_sink, g_sink_user, &g_checks);
-    test_zip(scratch);
-    test_place_libs(scratch);
-    test_sqlite(scratch);
-    test_textures();
-    test_media(scratch);
-    test_codecs();
-    test_camera();
-    test_camera_ndk();
-    test_battery();
-    test_network();
-    test_libc_odds();
-    test_malloc_threads();
-    test_malloc_made();
-    test_malloc_map_from();
-    test_threads_by_name();
-    test_appx_manifest();
-    test_appx_pri();
-    test_arsc(libdir);
-    test_kuser();
-    test_palette();
-    test_syscall_fds(scratch);
-    test_mmap_commit();
-    test_mmap_pieces();
-    test_mmap_lasting();
-    test_mmap_two_ends();
-    test_mmap_hint_near();
-    test_trim_level();
-    test_stack_said();
-    test_mmap_file(scratch);
-    test_host_fonts(scratch);
-    test_host_font_names(scratch);
-    test_mmap_file_written(scratch);
-    test_mmap_write_back_unlocked(scratch);
-    test_mmap_lock_order(scratch);
-    test_libc_gaps(scratch);
-    test_libm_rounding();
-    test_inotify(scratch);
-    test_mmap_madvise(scratch);
+    GROUP("tpm_probe", test_tpm_probe(scratch));
+    GROUP("storage", g_failed += mg_storage_tests_run(scratch, g_sink, g_sink_user, &g_checks));
+    GROUP("net", g_failed += mg_net_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("adbd", g_failed += mg_adbd_tests_run(scratch, g_sink, g_sink_user, &g_checks));
+    GROUP("sensor", g_failed += mg_sensor_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("bluetooth", g_failed += mg_bluetooth_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("wifi", g_failed += mg_wifi_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("zip", test_zip(scratch));
+    GROUP("place_libs", test_place_libs(scratch));
+    GROUP("sqlite", test_sqlite(scratch));
+    GROUP("textures", test_textures());
+    GROUP("media", test_media(scratch));
+    GROUP("codecs", test_codecs());
+    GROUP("camera", test_camera());
+    GROUP("camera_ndk", test_camera_ndk());
+    GROUP("battery", test_battery());
+    GROUP("network", test_network());
+    GROUP("libc_odds", test_libc_odds());
+    GROUP("malloc_threads", test_malloc_threads());
+    GROUP("malloc_made", test_malloc_made());
+    GROUP("malloc_map_from", test_malloc_map_from());
+    GROUP("threads_by_name", test_threads_by_name());
+    GROUP("appx_manifest", test_appx_manifest());
+    GROUP("appx_pri", test_appx_pri());
+    GROUP("arsc", test_arsc(libdir));
+    GROUP("kuser", test_kuser());
+    GROUP("palette", test_palette());
+    GROUP("syscall_fds", test_syscall_fds(scratch));
+    GROUP("mmap_commit", test_mmap_commit());
+    GROUP("mmap_pieces", test_mmap_pieces());
+    GROUP("mmap_lasting", test_mmap_lasting());
+    GROUP("mmap_two_ends", test_mmap_two_ends());
+    GROUP("mmap_hint_near", test_mmap_hint_near());
+    GROUP("trim_level", test_trim_level());
+    GROUP("stack_said", test_stack_said());
+    GROUP("mmap_file", test_mmap_file(scratch));
+    GROUP("host_fonts", test_host_fonts(scratch));
+    GROUP("host_font_names", test_host_font_names(scratch));
+    GROUP("mmap_file_written", test_mmap_file_written(scratch));
+    GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
+    GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
+    GROUP("libc_gaps", test_libc_gaps(scratch));
+    GROUP("libm_rounding", test_libm_rounding());
+    GROUP("inotify", test_inotify(scratch));
+    GROUP("mmap_madvise", test_mmap_madvise(scratch));
 #if MG_HOST_WINDOWS
-    test_fault_races_apart();
+    GROUP("fault_races_apart", test_fault_races_apart());
 #endif
-    test_pread_threads(scratch);
-    test_rename_in_use(scratch);
-    test_rename_over_view(scratch);
-    test_rename_dir_in_use(scratch);
-    test_chromium_oom_report();
-    test_shm_views();
-    test_free_stretches();
-    test_address_reserve();
-    test_big_blocks();
-    test_alloc_fit();
-    test_input();
-    test_looper_wake();
-    test_choreographer();
-    test_thermal();
-    test_audio_callback_stack();
-    test_audio_queue_max();
-    test_audio_heard();
-    test_audio_continuity();
-    test_xaac_short_of_memory();
-    {
+    GROUP("pread_threads", test_pread_threads(scratch));
+    GROUP("rename_in_use", test_rename_in_use(scratch));
+    GROUP("rename_over_view", test_rename_over_view(scratch));
+    GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
+    GROUP("chromium_oom_report", test_chromium_oom_report());
+    GROUP("shm_views", test_shm_views());
+    GROUP("free_stretches", test_free_stretches());
+    GROUP("address_reserve", test_address_reserve());
+    GROUP("big_blocks", test_big_blocks());
+    GROUP("alloc_fit", test_alloc_fit());
+    GROUP("input", test_input());
+    GROUP("looper_wake", test_looper_wake());
+    GROUP("choreographer", test_choreographer());
+    GROUP("thermal", test_thermal());
+    GROUP("audio_callback_stack", test_audio_callback_stack());
+    GROUP("audio_queue_max", test_audio_queue_max());
+    GROUP("audio_heard", test_audio_heard());
+    GROUP("audio_continuity", test_audio_continuity());
+    GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
+    if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
         mg_gfx_tests_set_scratch(scratch);
         g_failed += mg_gfx_tests_run(g_sink, g_sink_user, &checks);
         g_checks += checks;
+        group_end("gfx");
     }
 #if MG_GUEST_CODE
-    test_proxies();
+    GROUP("proxies", test_proxies());
     if (can_run) {
 #if MG_ARCH_ARM32
 #if !MG_HOST_WINDOWS
         /* (First, while this process has few threads of its own: the test forks.) */
-        test_chromium_oom_end();
+        GROUP("chromium_oom_end", test_chromium_oom_end());
 #endif
-        test_mechanisms();
-        test_suspend_arm();
+        GROUP("mechanisms", test_mechanisms());
+        GROUP("suspend_arm", test_suspend_arm());
 #endif
         if (libdir) {
-            test_guest(libdir, scratch);
-            test_guest_sqlite(libdir, scratch);
-            test_app(libdir);
-            test_dvm(libdir, scratch, true);
+            GROUP("guest", test_guest(libdir, scratch));
+            GROUP("guest_sqlite", test_guest_sqlite(libdir, scratch));
+            GROUP("app", test_app(libdir));
+            GROUP("dvm", test_dvm(libdir, scratch, true));
 #if MG_ARCH_ARM32
-            test_guest_arm(scratch);
+            GROUP("guest_arm", test_guest_arm(scratch));
 #else
-            test_guest_packed(scratch);
+            GROUP("guest_packed", test_guest_packed(scratch));
 #endif
         } else {
-            test_dvm(NULL, scratch, false);
+            GROUP("dvm", test_dvm(NULL, scratch, false));
         }
     } else {
         g_failed++;
         say("FAIL: executable memory was refused; guest code cannot run");
-        test_dvm(libdir, scratch, false);
+        GROUP("dvm", test_dvm(libdir, scratch, false));
     }
 #else
     (void)can_run;
     say("(this build runs no guest code -- MSVC's x64 build, Windows' convention: the guest-code tests are skipped)");
-    test_dvm(libdir, scratch, false);
+    GROUP("dvm", test_dvm(libdir, scratch, false));
 #endif
     /* What the libraries still loaded (Android's libcore's among them, with --dvm-android) have filled of their code (ld/mg_ld_text.c). */
     {

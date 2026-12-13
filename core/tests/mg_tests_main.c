@@ -902,6 +902,7 @@ static int gfx_replay_mode(int argc, char **argv)
 /* mg_storage_windows.cpp: the shell's own megler_storage_host, with these folders as its links. */
 MG_HOSTAPI const megler_storage_host *mg_storage_windows_host(const char *const *names, const char *const *folders, int count);
 MG_HOSTAPI void mg_storage_windows_summary(char *out, size_t size);
+MG_HOSTAPI int mg_storage_windows_link_checks(int *checks);
 #endif
 
 static int storage_windows_mode(char **argv)
@@ -915,6 +916,7 @@ static int storage_windows_mode(char **argv)
     config.package_dir = argv[2];
     megler_init(&config);
     failed = mg_storage_tests_run_shell(argv[2], mg_storage_windows_host, NULL, NULL, &checks);
+    failed += mg_storage_windows_link_checks(&checks);
     mg_storage_windows_summary(summary, sizeof(summary));
     printf("  %s\n%d checks, %d failed\n", summary, checks, failed);
     return failed ? 1 : 0;

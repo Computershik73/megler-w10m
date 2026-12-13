@@ -448,3 +448,81 @@ lines. For each phone -- the Lumia 950 XL (ARM64, Windows 10 Mobile 15254) now, 
 
 On ARM32 Windows is not asked whether a stopped thread was in the kernel (mg_host_win32.c, ASK_WHERE_STOPPED): a thread
 stopped in a system call there counts as Windows' user time, and the kernel's own share is GetThreadTimes' kernel time.
+
+## The HP Elite x3: why Megler's apps load a Snapdragon 820 (2026-12-13/14)
+
+The owner: the HP Elite x3 (Snapdragon 820: two fast Kryo cores and two slower ones, Windows 10 Mobile 15254.603) lags
+and stalls in Megler's apps whatever the battery's charge. Its logs of 0.1.0.886 and 0.1.0.889 (`cpu:` lines, the
+screen saver's lines, the collector's) say where the processor goes; the Device Portal's per-process CPUUsage does not
+(it reads 0 or several hundred percent of the machine from one call to the next, and the portal's own WebManagement.exe
+takes 5 to 25% of the machine at each call), so only its CpuLoad and Megler's own lines are used here.
+
+**What the apps take, doing nothing.** Each app opened on the phone and left untouched, its own lines (processes of
+four cores):
+
+| app (package) | moment | the process | Windows' part (user, kernel) |
+|---|---|---|---|
+| Spotify 9.2.6 (886) | start, first 100 s | 2.1 to 2.6 cores | 45 to 62% (13 to 25, 27 to 38) |
+| Spotify (886) | Wrapped's popup on the screen, nothing touched | 1.5 cores | 37 to 42% (16 to 19, 21 to 23) |
+| Spotify (886) | hidden, In the Background: Keeps Running | 0.25 to 0.31 cores | 45 to 50% (6 to 7, 38 to 44) |
+| Spotify (889, with iam's cpu-profile and trace-waits) | under the screen saver, 1 to 2.5 min after its start | 1.0 to 1.2 cores | 34 to 54% (9 to 21, 17 to 35) |
+| Telegram (889) | under the screen saver for 8 minutes | 1.14 to 1.21 cores | 34 to 43% (20 to 29, 12 to 14) |
+| Telegram (889) | on the screen, untouched, 20 to 100 s after its start (8 to 16 frames a second, 35 to 115 ms of Java work each) | 0.75 to 1.19 cores | 35 to 51% (11 to 18, 21 to 36) |
+| WhatsApp (889) | on the screen, untouched, 20 to 100 s after its start | 1.07 to 1.57 cores | 46 to 62% (16 to 32, 30 to 38) |
+| Via 7 (889) | its start page, untouched, 1 to 3 min after its start | 0.66 to 1.38 cores | 34 to 62% (15 to 23, 19 to 39) |
+| Subway Surfers (886) | playing | 1.7 to 1.8 cores | 32 to 36% (13 to 16, 17 to 21) |
+
+And the screen saver's own lines: "Megler's process took ... 114 to 119% of one core" over Telegram for 8 minutes,
+108 to 139% over Spotify. The phone with only Megler's saver up and no app: CpuLoad 12 to 20% (the VPN client, dwm and
+the portal among it).
+
+**Where it went.**
+
+1. *Apps drew for nobody under the screen saver.* Telegram under it drew 37 frames a second (7 ms drawing the lists and
+   19 ms presenting each) for 8 minutes; on Android the screen would have gone off at its timeout, the app paused and
+   stopped. Fixed: the saver over an app's window is the screen off to the app (54c3aa21).
+2. *Windows' share: 35 to 60% of every Megler process's time*, the kernel 12 to 44 points of it, and the threads the
+   profile stops found in ntdll at 63 to 83% of the stops (ntdll's system-call stubs: 2663 of Spotify's 4633 ntdll samples
+   at one stub, ntdll+0x21276). The 0.1.0.889 lines could not say which threads nor which calls; since 0.1.0.890 the
+   profile names the busiest threads (their share of a core, the kernel's part, their wakes a second), the threads that
+   wake most and what they wait on, the places in Windows' code by the DLL's exports (`ntdll.dll!NtX`), and the exceptions
+   raised a second by kind (c6626a46, 1091008a, 50733e1b).
+3. *The collector's stops waited for threads to get a core.* "To stop" was 21 to 46 ms of Spotify's 26 to 51 ms pauses
+   with 215 threads (886), and 80 ms for 12 threads, 456 ms for 79 (889): each thread is stopped with SuspendThread, which
+   the thread does itself when it next runs, and an app's threads below normal wait for a core on a busy phone; the idle
+   ones in wait() were stopped (and woken by Windows to stop) at both stops of every collection. Fixed: a thread parked in
+   wait() is held there, not stopped, as ART leaves a suspended thread alone (3e6c8000); a thread asked to stop is lifted
+   to the highest level until it has (62bd7ed5).
+4. *The phone's timer at 1 ms for as long as any Megler app lived.* Windows 10 Mobile ticks the whole machine at the
+   finest resolution any process asks for, a suspended process's request included; each app asked for 1 ms at its first
+   sleep and held it in the background. Now held only while the app is seen or heard (a90bcec8).
+5. *An app's threads ran below normal.* Windows runs the ready threads of the highest priority and no other (Linux gives
+   a thread of a higher nice value a share and never nothing), and Megler ran an app's nice-0 threads below normal, to give
+   way to the shell's: Telegram's Java threads took 512 and 258 ms on average from `start()` to `run()` over two cold starts
+   (207 and 226 starts in their first 100 s), 63 ms with the flag normal-priority (227 starts), the same build and phone;
+   the slow starts' lines said "the cores 50% idle" meanwhile. Now nice 0 is normal, the shell's UI thread above normal
+   (input first, as Android's), the WebView's render thread at the display's level (88aca9a3). And the fast-cores observer
+   took the WebView's Chromium for a service's library (it is loaded in the WebView's own scope) and put its renderer --
+   Via's, at 23 to 38% of a core -- at the lowest priority (74f59a1c).
+6. *Google Play services' DroidGuard runs in every app's process* (Megler runs the services in the app's process):
+   `libd85F80CD267BE.so` took 64% of a core in WhatsApp's, 27 to 47% in Spotify's and Via's, at their starts. On Android
+   it runs once in the services' own process. Not changed here: it is let run at the lowest priority.
+7. *Megler's own watchers woke an idle process*: the main thread's sampler 200 times a second, the processor's profile and
+   the watch of starved threads 40 each, on screen or not. Now 50, 10 and 4 while there is nothing to see
+   (01b63028, 1b59e27b, 25b8fdd4).
+
+**The lines that say it from 0.1.0.891 on** (each window, beside the old ones; their form, the numbers made up):
+
+```
+cpu: the busiest threads of 212, by their time in 20.0 s: "Chrome_InProcRendererThread" 31.0% of a core (kernel 4.0), 120 wakes/s; platform's libraries 80% (libwebviewchromium.so) | ...
+cpu: wakes, 5200 a second on all threads; the threads that woke most: "Foo" 900/s (2.1% of a core), now in a futex (the app's pthread condition) from Megler.exe+0x... | ...
+cpu: the places in the host's code the stops found most, of 900 stops there (16 bytes each, by the module's exports): ntdll.dll!NtWaitForAlertByThreadId 40%, ...
+cpu: exceptions, 12.0 a second: access violations 3.0 (pages flipped between writable and executable 2.5), illegal instructions 0.0, breakpoints 9.0 (svc made traps 9.0, ...), ...
+cpu: the cores' clocks now (now/limit/highest): core 0 1036/1593/1593 MHz idle 1, ...
+gc: alongside the app: ... 215 threads stopped (180 of them held where they wait, not woken) ...
+```
+
+What to look at next, from them: which threads keep an idle app at one core (Via's renderer, WhatsApp's and Spotify's
+threads besides DroidGuard), which system calls the kernel's 20 to 40% are (the places' line), whether exceptions are
+many (W^X flips of a JIT's pages, svc traps), whether the cores are held back (the clocks' line), and how many threads
+a collection still has to stop.

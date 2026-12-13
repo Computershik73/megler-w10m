@@ -78,6 +78,30 @@ public final class WebViewFlags {
     }
 
     private static Map<String, String> sSwitches;
+
+    /**
+     * Whether the WebView runs its renderer in a process of its own (WebViewDelegate.isMultiProcessEnabled, which Chromium's
+     * glue asks as it starts): Android 9's answer (SystemImpl.isMultiProcessDefaultEnabled) is yes on every 64-bit phone and on
+     * a 32-bit one that is not "low RAM". The renderer is then the WebView package's SandboxedProcessService0, an isolated
+     * process of the app's (megler.Services, megler.Processes.webView): a crash or an out-of-memory end there ends it alone,
+     * what it held goes back, and the app's WebViews are told onRenderProcessGone, as on Android. Else the renderer is
+     * threads of the app's process (Chromium's --single-process), as WebView's was before Android 8.
+     *
+     * Only with the app's flag webview-multiprocess for now, on every processor: it passes the WebView test app under qemu
+     * and has not been seen on a phone (docs/JAVA.md, "The WebView"). And here an app's processes are scopes of one Windows
+     * process, with one 2 GB of addresses on a 32-bit Megler: the renderer brings a second copy of libwebviewchromium.so (72
+     * MB of them) where it had shared the app's.
+     */
+    public static synchronized boolean multiProcess() {
+        if (sMulti == 0) {
+            boolean on = Native.flag("webview-multiprocess");
+            sMulti = on ? 1 : -1;
+            if (on) android.util.Log.i("Megler", "the WebView runs its renderer in a process of its own (multiprocess), as Android 9 does: the flag webview-multiprocess");
+        }
+        return sMulti > 0;
+    }
+
+    private static int sMulti;
     private static volatile ClassLoader sLoader;
     private static boolean sSwitchesPut;
 

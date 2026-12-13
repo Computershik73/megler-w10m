@@ -294,9 +294,9 @@ void mg_gthreads_arm_breakpoints(void)
 
 /*
  * An Android nice value as the host's priority. Android's audio threads (THREAD_PRIORITY_AUDIO, -16 and below) are the
- * most urgent here too; the display's (-4 and below) above normal; other urgent ones normal; 0 an app's own, below normal
- * while app threads give way to the shell's (mg_app_threads_give_way); the background's (10 and up) lowest. Before this,
- * nothing an app asked was done: every thread of an app ran below the shell's, its audio ones too, and TikTok Lite's
+ * most urgent here too; the display's (-4 and below) above normal; other urgent ones normal; 0 an app's own, normal (below
+ * normal only with the flag app-threads-below-normal: mg_app_threads_give_way); the background's (10 and up) lowest. Before
+ * this, nothing an app asked was done: every thread of an app ran below the shell's, its audio ones too, and TikTok Lite's
  * player, short of time, left 15 % of the mixer's blocks silent.
  */
 static int priority_of_nice(int nice)
@@ -1199,6 +1199,19 @@ typedef struct place_look {
 } place_look;
 #define PLACE_LOOKS 64
 
+/*
+ * Whether a library is a service's (a scope of its own) and not the app's work: Google Play services' modules -- DroidGuard,
+ * a fifth of a core while Asphalt 9 loaded -- are. The WebView's Chromium is loaded in the WebView's own scope too, but it
+ * is the app's pages it draws: its renderer and GPU threads were put at the lowest priority as "a service's" (Via's renderer
+ * at 23 to 38% of a core, Spotify's Wrapped popup, 0.1.0.889, the HP Elite x3), and drew behind every other thread of the app.
+ */
+static bool service_code(const mg_lib *lib)
+{
+    const char *name = mg_ld_lib_name(lib);
+    if (mg_ld_lib_scope(lib) == 0) return false;
+    return !(strstr(name, "webviewchromium") || strstr(name, "monochrome") || strstr(name, "libchrome"));
+}
+
 static MG_HOSTCB void place_observer(void *unused)
 {
     static u64 used[MG_COUNT(g_tid_thread)];
@@ -1267,7 +1280,7 @@ static MG_HOSTCB void place_observer(void *unused)
                 mg_thread_resume(g_place[i].h);
                 if (mg_ld_is_guest_code(pc)) lib = mg_ld_lib_of((const void *)pc);
             }
-            if (lib && mg_ld_lib_scope(lib) != 0) {
+            if (lib && service_code(lib)) {
                 if (g_place[i].state != 2) {
                     mg_thread_prefer_fast_cores(g_place[i].h, false);
                     mg_thread_set_priority(g_place[i].h, -2);
@@ -1685,10 +1698,20 @@ void mg_bionic_cpu_trace_start(void)
     }
 }
 
+/*
+ * Whether an app's threads at nice 0 run below normal, giving way to the shell's (the flag app-threads-below-normal), or
+ * at normal, as Android's nice 0 is (the default since 0.1.0.891). Windows runs the ready threads of the highest priority
+ * and no other, where Linux gives a thread of a higher nice value a share of the processor and never nothing: below
+ * normal, an app's threads waited for a core behind every thread at normal and above for as long as those were busy --
+ * Telegram's Java threads from start() to run() 512 and 258 ms on average over two cold starts; with the flag
+ * normal-priority, the same build and phone, 63 ms (0.1.0.889, the HP Elite x3). The
+ * shell's UI thread runs above normal for it, so that input still goes first (App.cpp). The flag normal-priority, which
+ * turned this on before, is the default now.
+ */
 bool mg_app_threads_give_way(void)
 {
     static int give_way = -1;
-    if (give_way < 0) give_way = mg_flag("normal-priority") ? 0 : 1;
+    if (give_way < 0) give_way = mg_flag("app-threads-below-normal") ? 1 : 0;
     return give_way != 0;
 }
 

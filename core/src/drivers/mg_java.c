@@ -642,6 +642,8 @@ N(Native_setProcessName)
 N(Native_processScope) { mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i); }
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
+/* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */
+N(Native_fdProcess) { mg_fd_set_process(c->args[0].i, c->args[1].i > 0 ? mg_dvm_library_scope(c->args[1].i) : 0); }
 /*
  * The code of one of the app's other processes called exit or _exit (mg_bionic.h, mg_process_exit_hook), on the thread that
  * called it, which never returns: megler.Processes.exited(scope, status) reports the process's death to those who had bound
@@ -2103,6 +2105,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
     { "megler/Native", "processEnded", NULL, Native_processEnded },
+    { "megler/Native", "fdProcess", NULL, Native_fdProcess },
     { "megler/Native", "platformApp", NULL, Native_platformApp },
     { "megler/Native", "adbSettingsChanged", NULL, Native_adbSettingsChanged },
     { "megler/Native", "adbClearKeys", NULL, Native_adbClearKeys },

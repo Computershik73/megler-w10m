@@ -169,12 +169,10 @@ elif [ "$RES" = none ]; then
 fi
 put "$A9/system/usr/icu/icudt60l.dat" "$OUT/usr/icu"
 for f in "$A9/system/usr/share/zoneinfo/"*; do put "$f" "$OUT/usr/share/zoneinfo"; done
+# (Each kind of file copied by one cp: a process a file was most of this script's time on Windows.)
 LIBS=0
-for f in "$NATIVES/"*.so; do
-  [ -f "$f" ] || continue
-  cp -u "$f" "$OUT/lib/"
-  LIBS=$((LIBS + 1))
-done
+FILES=("$NATIVES/"*.so)
+if [ -f "${FILES[0]}" ]; then cp -u "${FILES[@]}" "$OUT/lib/"; LIBS=${#FILES[@]}; fi
 [ "$LIBS" -gt 0 ] || echo "  (no native libraries in ${NATIVES#$ROOT/}: libcore will be its bytecode alone)"
 # The certificate authorities: core/cacerts (Mozilla's root store as Android lays it out, tools/make-cacerts.py), the
 # folder emptied first, so that a root dropped since (Android 9's of 2018, a distrusted one) does not stay in a root made
@@ -183,19 +181,14 @@ done
 CERTS=0
 rm -rf "$OUT/etc/security/cacerts"
 mkdir -p "$OUT/etc/security/cacerts"
-for f in "$ROOT/core/cacerts/"*.[0-9]; do
-  [ -f "$f" ] || continue
-  cp "$f" "$OUT/etc/security/cacerts/"
-  CERTS=$((CERTS + 1))
-done
+# (Their times kept, so that a copy of the root made from this one -- tools/build-tests.sh's in WSL -- copies them again only
+# when they changed.)
+FILES=("$ROOT/core/cacerts/"*.[0-9])
+if [ -f "${FILES[0]}" ]; then cp -p "${FILES[@]}" "$OUT/etc/security/cacerts/"; CERTS=${#FILES[@]}; fi
 [ "$CERTS" -gt 0 ] || echo "  (no certificates in core/cacerts: tools/make-cacerts.py makes them)"
 FONTS=0
-for f in "$A9/system/fonts/"*.ttf; do
-  [ -f "$f" ] || continue
-  mkdir -p "$OUT/fonts"
-  cp -u "$f" "$OUT/fonts/"
-  FONTS=$((FONTS + 1))
-done
+FILES=("$A9/system/fonts/"*.ttf)
+if [ -f "${FILES[0]}" ]; then mkdir -p "$OUT/fonts"; cp -u "${FILES[@]}" "$OUT/fonts/"; FONTS=${#FILES[@]}; fi
 [ "$FONTS" -gt 0 ] || echo "  (no fonts in build/android9/system/fonts: tools/android9-unpack.sh fonts takes them out of the image)"
 # The list of the families and their files, which native code reads as Android's own is read: Chromium's Skia (the WebView)
 # has no fonts at all without it, and ends on its first text.

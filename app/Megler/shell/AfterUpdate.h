@@ -125,6 +125,15 @@ inline std::string write(const std::string& version, Record record) {
     return version + (record == Record::done ? " done" : " begun") + "\r\n";
 }
 
+/// Whether which apps are outdated is known: the list of the apps' packages has come (not merely its lister answered:
+/// separateApps::list() is ready from that answer on, and the packages are put in place a second or two later, after their
+/// volumes are looked at -- until then every app's state is unknown, and none is outdated), with no problem, and every APK of
+/// the library read. On the HP with 0.1.0.890 (2026-12-14) the decision came 156 ms after the answer, found no app outdated,
+/// and wrote the version done: none of the 77 apps was updated.
+inline bool known(bool listAnswered, bool listCame, bool listProblem, bool libraryRead) {
+    return listAnswered && listCame && !listProblem && libraryRead;
+}
+
 struct Facts {
     bool singleApp = false;      // an app's own package: it has no apps to update
     Record record = Record::none; // what is written down for this Megler's version

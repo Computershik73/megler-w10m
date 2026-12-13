@@ -14,7 +14,9 @@ what has been seen working and where; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.m
 **Download: [the latest release](https://github.com/Computershik73/megler-w10m/releases/latest).**
 Its `Megler_<version>_ARM.appx` has everything a phone needs, Google Play Store, Google
 Play services and microG included; install `Megler.cer` from the same page first. The
-release notes say how to install it.
+release notes say how to install it, and [docs/START.md](docs/START.md) says on one page what
+a phone, a PC or an Xbox needs before the first app runs, and what each code Windows shows
+then means.
 
 ## What it does today
 
@@ -186,6 +188,7 @@ or `MEGLER_ANGLE`).
 ```bash
 bash tools/build-guest.sh          # the Android test libraries and apps (clang, no NDK)
 bash tools/build-tests.sh arm      # the core's tests under qemu-arm: guest code really runs
+bash tools/build-tests.sh arm --quick         # the core's run alone; --only data,play some jobs, --list them all
 bash tools/build-framework.sh      # the Java framework
 bash tools/dvm-android-root.sh     # the Android root: libcore, the framework, fonts, the WebView
 bash tools/build-appx.sh arm --java # → app/Megler/AppPackages/Megler_<ver>_ARM.appx

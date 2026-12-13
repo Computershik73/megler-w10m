@@ -713,6 +713,8 @@
   "ota.progress.installing.xbox": "{file} ist heruntergeladen und geprüft, und Windows installiert es. Megler wird geschlossen, wenn Windows es übernimmt, in einigen Minuten: Öffnen Sie Megler danach erneut.",
   "ota.progress.coming": "{file} kommt von GitHub. Megler prüft und installiert es dann und wird geschlossen, während Windows es installiert: Öffnen Sie Megler danach erneut. Lassen Sie Megler unterdessen auf dem Bildschirm: Windows kann eine nicht angezeigte App anhalten und ihren Download mit ihr.",
   "ota.progress.coming.phone": "{file} kommt von GitHub. Megler prüft und installiert es dann und wird geschlossen, während Windows es installiert: Öffnen Sie Megler danach erneut. Lassen Sie Megler unterdessen auf dem Bildschirm und das Telefon eingeschaltet: Windows kann eine nicht angezeigte App anhalten und ihren Download mit ihr.",
+  "ota.delta.part": "Nur was sich geändert hat, wird heruntergeladen: {size} von {full} des Pakets; der Rest kommt aus dem Paket, aus dem dieser Megler installiert wurde.",
+  "ota.delta.assembling": "Das neue Paket wird aus dem Heruntergeladenen und dem Paket, aus dem dieser Megler installiert wurde, zusammengesetzt und geprüft: {percent} %.",
   "ota.progress.browser": "Kommt es zu langsam, erklärt „Im Browser“, wie Sie die Datei stattdessen mit dem Browser erhalten.",
   "common.next": "Weiter",
   "separate.keeping": "Kopie von {name} wird behalten…",

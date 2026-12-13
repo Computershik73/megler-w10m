@@ -11,6 +11,13 @@ public class FarService extends Service {
     @Override
     public IBinder onBind(Intent i) {
         Log.i("ProcsTest", "far-service " + App.report(this));
+        // Bound on the main thread, it has its process's loader as the context class loader, and so has a thread it starts,
+        // as on Android (Bilibili concept's ":ijkservice" loaded the app's own scope's class by it, issue #102).
+        final ClassLoader own = FarService.class.getClassLoader();
+        final String bound = Thread.currentThread().getContextClassLoader() == own ? "own" : "other";
+        Thread t = new Thread(() -> Log.i("ProcsTest", "far-service context loader: " + bound + ", its thread's "
+            + (Thread.currentThread().getContextClassLoader() == own ? "own" : "other")), "FarContext");
+        t.start();
         return new Binder();
     }
 

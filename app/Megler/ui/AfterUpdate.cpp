@@ -118,7 +118,9 @@ void tick(AppShell& shell) {
     Facts f;
     f.record = gRecord;
     f.scope = sc;
-    f.ready = separateApps::list() == separateApps::List::ready && separateApps::listProblem().empty() && libraryRead();
+    // (separateApps::checking(): the first list not in place yet, though its lister may have answered: shell/AfterUpdate.h, known.)
+    f.ready = megler::app::afterUpdate::known(separateApps::list() == separateApps::List::ready, !separateApps::checking(),
+                                              !separateApps::listProblem().empty(), libraryRead());
     std::vector<std::string> ids;
     unsigned outdatedAll = 0;
     if (f.ready) {

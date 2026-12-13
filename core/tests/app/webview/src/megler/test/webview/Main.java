@@ -46,6 +46,8 @@ import java.nio.charset.StandardCharsets;
  *    and the test finds whole in the picture; the test's key F12 lets the app go on.
  *  - file-input: a page's <input type=file> in a WebView the app gives no chrome client, which the test taps (file-at): the
  *    phone's picker -- the test's stand-in, which picks a picture of its own -- and the page reads the file it was handed.
+ *  - render-process: whether the renderer is in a process of its own; if so it is ended, the WebView is told so
+ *    (onRenderProcessGone) and the app goes on, and a new WebView's page is drawn by a new renderer (renderer-again).
  * The test (core/tests/mg_java_tests.c, run_webview) reads the lines, taps, types, and looks at the picture.
  */
 public class Main extends Activity {
@@ -182,6 +184,16 @@ public class Main extends Activity {
                 return true;
             }
             return false;
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+            Log.i(T, "render-process-gone " + (stage == 20 && !detail.didCrash() ? "ok" : "FAILED") + " stage=" + stage + " did-crash=" + detail.didCrash());
+            if (stage == 20) {
+                stage = 21;
+                main.post(Main.this::again);
+            }
+            return true;
         }
 
         @Override
@@ -515,6 +527,7 @@ public class Main extends Activity {
      * then a WebView whose page is taller than it (mouse-scroll-at): the wheel scrolls the page.
      */
     private android.widget.ScrollView mouseList;
+    private final java.util.ArrayList<android.view.View> mouseHidden = new java.util.ArrayList<>();
     private WebView mouseWeb;
     private final StringBuilder mouseEvents = new StringBuilder();
     private volatile boolean mouseClicked;
@@ -579,8 +592,11 @@ public class Main extends Activity {
 
     private void mouse() {
         final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
-        // (The steps' views before go: the mouse is the list's alone.)
-        root.removeAllViews();
+        // (The steps' views before are hidden while the mouse's steps run, and shown again for the renderer's step after them.)
+        for (int i = 0; i < root.getChildCount(); i++) {
+            android.view.View v = root.getChildAt(i);
+            if (v.getVisibility() == android.view.View.VISIBLE) { mouseHidden.add(v); v.setVisibility(android.view.View.GONE); }
+        }
         android.util.TypedValue tv = new android.util.TypedValue();
         boolean has = getTheme().resolveAttribute(android.R.attr.listPreferredItemHeight, tv, true);
         // Chromium's wheel moves a notch by the theme's listPreferredItemHeight (WindowAndroid's mouse wheel scroll factor).
@@ -656,7 +672,8 @@ public class Main extends Activity {
     /** Called by the test's key F10 (after the right-click): a WebView as tall as its page in a list, for the wheel. */
     private void mouseWheel() {
         final android.view.ViewGroup root = (android.view.ViewGroup) mouseWeb.getParent();
-        root.removeAllViews();
+        root.removeView(mouseWeb);
+        mouseWeb.destroy();
         int tall = 3 * root.getHeight();
         mouseList = new android.widget.ScrollView(this);
         mouseList.setBackgroundColor(0xFF202020);
@@ -693,7 +710,8 @@ public class Main extends Activity {
     private void mouseScroll() {
         Log.i(T, "mouse-wheel-list y=" + mouseList.getScrollY() + " web-y=" + mouseWeb.getScrollY());
         final android.view.ViewGroup root = (android.view.ViewGroup) mouseList.getParent();
-        root.removeAllViews();
+        root.removeView(mouseList);
+        mouseWeb.destroy();
         final WebView page = new WebView(this);
         page.setWebViewClient(new WebViewClient() {
             boolean once;
@@ -715,20 +733,22 @@ public class Main extends Activity {
     }
 
     private void watchScroll(final WebView page, final int tries) {
-        if (page.getScrollY() > 0) {
-            Log.i(T, "mouse-scroll ok y=" + page.getScrollY());
-            Log.i(T, "done");
-            return;
-        }
-        if (tries > 100) {
-            Log.i(T, "mouse-scroll FAILED y=" + page.getScrollY());
-            Log.i(T, "done");
+        if (page.getScrollY() > 0 || tries > 100) {
+            Log.i(T, "mouse-scroll " + (page.getScrollY() > 0 ? "ok" : "FAILED") + " y=" + page.getScrollY());
+            // (The mouse's views go, the steps' before come back, and the renderer's step follows.)
+            ((android.view.ViewGroup) page.getParent()).removeView(page);
+            page.destroy();
+            for (android.view.View v : mouseHidden) v.setVisibility(android.view.View.VISIBLE);
+            mouseHidden.clear();
+            mouseWeb = null;
+            main.post(Main.this::renderer);
             return;
         }
         main.postDelayed(() -> watchScroll(page, tries + 1), 300);
     }
 
     private WebView popupWeb;
+    private android.view.View popupFilter, popupUnder;
 
     /** Spotify's touch filter: a touch outside the page's rectangles (the WebView's pixels) is the filter's, never the WebView's. */
     final class PopupFilter extends android.widget.FrameLayout {
@@ -773,15 +793,72 @@ public class Main extends Activity {
         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT);
         lp.setMargins(inset, inset * 2, inset, inset * 2);
         root.addView(filter, lp);
+        popupFilter = filter;
         // The message's container raised over the window (its elevation, as a card's), and a sibling added after it that takes
         // any touch, flat: drawn under the raised one, and so, as on Android, never touched where the raised one is
         // (ViewGroup's buildTouchDispatchChildList orders the children by Z).
         filter.setElevation(8 * getResources().getDisplayMetrics().density);
         android.view.View under = new android.view.View(this);
         under.setOnClickListener(v -> Log.i(T, "popup-under FAILED: the flat view under the raised message took the tap"));
+        popupUnder = under;
         root.addView(under, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         String data = android.util.Base64.encodeToString(POPUP.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
         popupWeb.loadData(data, "text/html; charset=utf-8", "base64");
+    }
+
+    private WebView form;
+
+    /*
+     * Where the renderer runs (WebView.getWebViewRenderProcess: null in a single process). In a process of its own -- a 64-bit
+     * Megler, or the app's flag webview-multiprocess -- it is ended (WebViewRenderProcess.terminate), and the WebView the app
+     * watches is told onRenderProcessGone, not crashed; the app destroys it, as Android asks, and a new WebView's page is
+     * drawn by a new renderer. The form's WebView, whose client would not take the end, is let go first: an unhandled end
+     * ends the app, as on Android.
+     */
+    private void renderer() {
+        android.webkit.WebViewRenderProcess rp = web.getWebViewRenderProcess();
+        Log.i(T, "render-process " + (rp != null ? "apart" : "none"));
+        if (rp == null) {
+            Log.i(T, "done");
+            return;
+        }
+        if (form != null) {
+            ((android.view.ViewGroup) form.getParent()).removeView(form);
+            form.destroy();
+            form = null;
+        }
+        // (And the popup's WebView, likewise, with what it brought over the window.)
+        if (popupWeb != null) {
+            final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
+            root.removeView(popupFilter);
+            root.removeView(popupUnder);
+            popupWeb.destroy();
+            popupWeb = null;
+        }
+        stage = 20;
+        Log.i(T, "terminate " + rp.terminate());
+    }
+
+    /* After the renderer's end (onRenderProcessGone): a new WebView, whose page a new renderer draws. */
+    private void again() {
+        final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
+        root.removeView(web);
+        web.destroy();
+        web = new WebView(this);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                Log.i(T, "renderer-again " + (url.endsWith("/page") && view.getWebViewRenderProcess() != null ? "ok" : "FAILED") + " title=" + view.getTitle());
+                Log.i(T, "done");
+            }
+        });
+        root.addView(web, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        web.loadUrl(base + "/page");
     }
 
     /**
@@ -791,7 +868,7 @@ public class Main extends Activity {
      * handed -- its name, its type and its bytes, through the picked file's content: URI -- and tells the app (Upload).
      */
     private void fileInput() {
-        final WebView form = new WebView(this);
+        form = new WebView(this);
         final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
         form.getSettings().setJavaScriptEnabled(true);
         form.addJavascriptInterface(new Upload(), "upload");

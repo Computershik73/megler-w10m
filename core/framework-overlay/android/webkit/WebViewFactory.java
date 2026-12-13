@@ -42,6 +42,7 @@ import android.app.AppGlobals;
 import android.app.Application;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.res.AssetManager;
 import android.content.res.XmlBlock;
@@ -286,6 +287,26 @@ public final class WebViewFactory {
         }
     }
 
+    /**
+     * Megler: the WebView package's service that `cn` names, when it is one of those its renderer runs in -- isolated
+     * (android:isolatedProcess) and external (android:externalService), bound by the app with BIND_EXTERNAL_SERVICE as
+     * Chromium's child process launcher binds it in multiprocess mode -- and the WebView is loaded; else null. Android runs
+     * such a service in an isolated process of the calling app, with the WebView package's code (megler.Services).
+     */
+    public static ServiceInfo meglerRendererService(android.content.ComponentName cn) {
+        PackageInfo pi;
+        synchronized (sProviderLock) {
+            pi = sPackageInfo;
+        }
+        if (cn == null || pi == null || pi.services == null || !pi.packageName.equals(cn.getPackageName())) return null;
+        for (ServiceInfo si : pi.services) {
+            if (!cn.getClassName().equals(si.name)) continue;
+            final int both = ServiceInfo.FLAG_ISOLATED_PROCESS | ServiceInfo.FLAG_EXTERNAL_SERVICE;
+            return (si.flags & both) == both ? si : null;
+        }
+        return null;
+    }
+
     /** Megler: whether the WebView's provider is made in this process (its library loaded): megler.LazyWebView. */
     static boolean meglerLoaded() {
         synchronized (sProviderLock) {
@@ -429,6 +450,9 @@ public final class WebViewFactory {
         ApplicationInfo ai = new ApplicationInfo();
         ai.metaData = new Bundle();
         boolean inApplication = false;
+        // (Its services, as the package manager lists them: where its renderer runs when the WebView has one of its own,
+        // the isolated and external SandboxedProcessService0..39 -- megler.Services binds them in processes of the app's.)
+        java.util.ArrayList<ServiceInfo> services = new java.util.ArrayList<>();
         try (InputStream in = assets.openNonAsset(cookie, "AndroidManifest.xml")) {
             byte[] data = readAll(in);
             XmlBlock.Parser p = new XmlBlock(data, WEBVIEW_APK + "!/AndroidManifest.xml").newParser();
@@ -450,6 +474,17 @@ public final class WebViewFactory {
                     case "application":
                         inApplication = true;
                         ai.className = p.getAttributeValue(ns, "name");
+                        break;
+                    case "service":
+                        if (inApplication) {
+                            ServiceInfo si = new ServiceInfo();
+                            si.name = p.getAttributeValue(ns, "name");
+                            si.processName = p.getAttributeValue(ns, "process");
+                            si.exported = p.getAttributeBooleanValue(ns, "exported", false);
+                            if (p.getAttributeBooleanValue(ns, "isolatedProcess", false)) si.flags |= ServiceInfo.FLAG_ISOLATED_PROCESS;
+                            if (p.getAttributeBooleanValue(ns, "externalService", false)) si.flags |= ServiceInfo.FLAG_EXTERNAL_SERVICE;
+                            if (si.name != null) services.add(si);
+                        }
                         break;
                     case "meta-data":
                         // the application's own meta-data, not its components'
@@ -476,6 +511,13 @@ public final class WebViewFactory {
         ai.enabled = true;
         pi.applicationInfo = ai;
         pi.signatures = new Signature[0];
+        for (ServiceInfo si : services) {
+            si.packageName = pi.packageName;
+            si.applicationInfo = ai;
+            if (si.processName == null) si.processName = pi.packageName;
+            else if (si.processName.startsWith(":")) si.processName = pi.packageName + si.processName;
+        }
+        pi.services = services.toArray(new ServiceInfo[0]);
         return pi;
     }
 

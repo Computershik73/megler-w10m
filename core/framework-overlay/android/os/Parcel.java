@@ -23,6 +23,8 @@
 // And a parcel's bytes and its table can be taken apart and put together again (meglerBytes, meglerObjects, meglerRestore):
 // megler.Flat writes a Parcelable for another app's process so, its table's objects each written out in turn.
 // And a Serializable of the app's classes is read as the reader's class where another class scope reads it (adaptSerializable).
+// And a Bundle written into a parcel has its descriptors duplicated, the copy owning them, as a transaction delivers them
+// (withOwnDescriptors): the writer may close its own once the call is made.
 // Everything else is the original's, unchanged.
 package android.os;
 
@@ -242,7 +244,78 @@ public final class Parcel {
         if (a + 4 > mSize) return false;
         return ((mBuf[a] & 255) | (mBuf[a + 1] & 255) << 8 | (mBuf[a + 2] & 255) << 16 | (mBuf[a + 3] & 255) << 24) == OBJECT;
     }
-    public void writeBundle(Bundle b) { writeObj(b == null ? null : new Bundle(b)); }
+    public void writeBundle(Bundle b) { writeObj(b == null ? null : withOwnDescriptors(b)); }
+
+    /*
+     * The bundle as a transaction delivers it: its descriptors -- ParcelFileDescriptors in it, or in the Parcelables, arrays and
+     * lists it holds -- duplicates the copy owns, as the kernel's binder gives the receiver descriptors of its own. Here a
+     * transaction hands the bundle over in place, and its Parcelables were the sender's objects: Chromium's browser gives its
+     * renderer the Mojo channel's socket in a FileDescriptorInfo of the Bundle of setupConnection and closes its own copy once
+     * the renderer has answered (IParentProcess, called back within that same call here), and the renderer's descriptor was
+     * that one: the browser's end of the channel saw it closed, took the renderer for dead and stopped it ("crash detected",
+     * the WebView's renderer in a process of its own). A value with no descriptor in it stays itself.
+     */
+    private static Bundle withOwnDescriptors(Bundle b) {
+        Bundle copy = new Bundle(b);
+        for (String k : b.keySet()) {
+            Object v = b.get(k), d = ownDescriptors(v, 0);
+            if (d == v) continue;
+            if (d instanceof Bundle) copy.putBundle(k, (Bundle) d);
+            else if (d instanceof Parcelable) copy.putParcelable(k, (Parcelable) d);
+            else if (d instanceof Parcelable[]) copy.putParcelableArray(k, (Parcelable[]) d);
+            else if (d instanceof ArrayList) copy.putParcelableArrayList(k, (ArrayList<Parcelable>) d);
+        }
+        return copy;
+    }
+
+    /* `v` with duplicates of the descriptors in it, or `v` itself when it holds none (or cannot be made again). */
+    private static Object ownDescriptors(Object v, int depth) {
+        if (v == null || depth > 4) return v;
+        try {
+            if (v instanceof ParcelFileDescriptor) return ((ParcelFileDescriptor) v).dup();
+            if (v instanceof java.io.FileDescriptor) return ParcelFileDescriptor.dup((java.io.FileDescriptor) v);
+            if (v instanceof Bundle) {
+                Bundle b = (Bundle) v, c = withOwnDescriptors(b);
+                return c.keySet().stream().anyMatch(k -> c.get(k) != b.get(k)) ? c : v;
+            }
+            if (v instanceof Object[] && !(v instanceof String[])) {
+                Object[] a = (Object[]) v, c = null;
+                for (int i = 0; i < a.length; i++) {
+                    Object d = ownDescriptors(a[i], depth + 1);
+                    if (d != a[i]) { if (c == null) c = a.clone(); c[i] = d; }
+                }
+                return c != null ? c : v;
+            }
+            if (v instanceof ArrayList) {
+                ArrayList<?> a = (ArrayList<?>) v;
+                ArrayList<Object> c = null;
+                for (int i = 0; i < a.size(); i++) {
+                    Object d = ownDescriptors(a.get(i), depth + 1);
+                    if (d != a.get(i)) { if (c == null) c = new ArrayList<>(a); c.set(i, d); }
+                }
+                return c != null ? c : v;
+            }
+            if (v instanceof Parcelable) {
+                // Written out through its own writeToParcel; made again through its creator only when a descriptor was in it.
+                Parcel q = obtain();
+                ((Parcelable) v).writeToParcel(q, 0);
+                boolean any = false;
+                for (int i = 0; i < q.mObjects.size(); i++) {
+                    Object o = q.mObjects.get(i), d = ownDescriptors(o, depth + 1);
+                    if (d != o) { q.mObjects.set(i, d); any = true; }
+                }
+                if (!any) return v;
+                Parcelable.Creator<?> c = creator(v.getClass().getName(), v.getClass().getClassLoader());
+                if (c == null) return v;
+                q.setDataPosition(0);
+                Object made = c.createFromParcel(q);
+                return made != null ? made : v;
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "parcel: the descriptors of a " + v.getClass().getName() + " are handed over as they are (" + t + ")");
+        }
+        return v;
+    }
     public Bundle readBundle() { return (Bundle) readObj(); }
     public Bundle readBundle(ClassLoader l) { Bundle b = readBundle(); if (b != null && l != null) b.setClassLoader(l); return b; }
     public void writePersistableBundle(PersistableBundle b) { writeObj(b); }
