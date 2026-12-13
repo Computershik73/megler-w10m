@@ -7852,6 +7852,25 @@ static int run_webview(void)
     if (line >= 0) tap(x, y);
     CHECK(wait_line("I/WebViewTest: file-input ok photo.png image/png ", 0, 300) >= 0);
     CHECK(find_line("I/MeglerPickers: request 1 (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
+    /*
+     * An in-app message as Spotify's shows one (Main.popup): a page handed over with loadData in base64, an interface object
+     * with overloaded methods, the page's touchable rectangles in CSS pixels times the app's density, a filter that keeps the
+     * WebView every touch outside them. The page's scale is the app's density; the overloads reach the app off the main
+     * thread; a tap on the button's middle goes through the filter to the page, whose click calls callV2 with its boolean.
+     */
+    CHECK(wait_line("I/WebViewTest: popup document-ready without rectangles", 0, 300) >= 0);
+    line = wait_line("I/WebViewTest: popup-at ", 0, 300);
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "popup-at ") + 9, "%d,%d", &x, &y) == 2);
+    CHECK(find_line("I/WebViewTest: popup-scale ok", 0) >= 0);
+    CHECK(find_line("I/WebViewTest: popup document-ready [{", 0) >= 0 && strstr(line_at(find_line("I/WebViewTest: popup document-ready [{", 0)), "main=false"));
+    if (line >= 0) {
+        settle();
+        tap(x, y);
+    }
+    CHECK(wait_line("I/WebViewTest: popup-touch ", 0, 120) >= 0 && strstr(line_at(wait_line("I/WebViewTest: popup-touch ", 0, 1)), " inside "));
+    CHECK(wait_line("I/WebViewTest: popup ok id=open", 0, 120) >= 0);
+    line = find_line("I/WebViewTest: popup-scale ", 0);
+    if (line >= 0) say("  the in-app message: %s", strstr(line_at(line), "popup-scale "));
     expect_line("I/WebViewTest: done", &at, 120);
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/WebViewTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
