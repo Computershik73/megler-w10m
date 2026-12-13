@@ -34,6 +34,11 @@
 //   - its download going on from where it stopped (shell/HttpRange.cpp, issue #105): Content-Range read, the Range asked, and
 //     downloads from a server of the tests' own on 127.0.0.1 -- cut off and asked again from there, going on from an earlier
 //     start's .part, a server that ignores Range, a .part longer than the file, Stop, a missing file;
+//   - Megler's own update downloaded in part (shell/OwnDelta.h): a newer package put together byte for byte from an older
+//     one and ranges of the new one, on packages made here as makeappx makes them -- entries the same, moved, removed,
+//     added, renamed, a block changed in a deflated file and in a stored one --, its SHA-256 as it was written; local headers
+//     that are not as the central directory says, a base with a bit flipped, a connection that breaks off, files that are
+//     no ZIP archives, a download given up once planned;
 //   - the phone's picker and camera for an app (player/PickerHost.cpp): Windows' picker's filter, start and view for the
 //     MIME types an app asks for, the flags that answer a request in place of the user (pick-cancel, pick-file-<name>), and
 //     files handed over copied into the request's folder -- a name already there made unique, one missing a failure -- with
@@ -76,6 +81,7 @@
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/HttpRange.h"
+#include "shell/OwnDelta.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
 #include "shell/Placement.h"
@@ -94,6 +100,10 @@
 
 #include <winsock2.h>
 #pragma comment(lib, "ws2_32.lib")
+// (The core's zlib, which shell/OwnDelta.cpp inflates with: the packages the partial download is tried on are made with it.)
+#include "../third_party/zlib/zlib.h"
+
+#include <bcrypt.h>
 
 #include <atomic>
 #include <cstdio>
@@ -1489,6 +1499,436 @@ void testHttpRange(const std::wstring& root) {
     files::removeTree(dir);
 }
 
+/// SHA-256 of `n` bytes, as hex (BCrypt).
+struct Sha256 {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    Sha256() {
+        BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+        BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0);
+    }
+    ~Sha256() {
+        if (hash) BCryptDestroyHash(hash);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    void add(const void* p, size_t n) { BCryptHashData(hash, static_cast<PUCHAR>(const_cast<void*>(p)), ULONG(n), 0); }
+    std::string hex() {
+        unsigned char d[32];
+        BCryptFinishHash(hash, d, 32, 0);
+        std::string out;
+        for (unsigned char c : d) out += format("%02x", c);
+        return out;
+    }
+};
+std::string sha256(const std::string& data) {
+    Sha256 h;
+    h.add(data.data(), data.size());
+    return h.hex();
+}
+std::string base64(const unsigned char* p, size_t n) {
+    static const char* const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i = 0; i < n; i += 3) {
+        const uint32_t v = uint32_t(p[i]) << 16 | (i + 1 < n ? uint32_t(p[i + 1]) << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        out += abc[v >> 18 & 63];
+        out += abc[v >> 12 & 63];
+        out += i + 1 < n ? abc[v >> 6 & 63] : '=';
+        out += i + 2 < n ? abc[v & 63] : '=';
+    }
+    return out;
+}
+
+/// A package made as makeappx makes one, for the partial download's tests: each file deflated (or stored) in blocks of 64 KB,
+/// each block ended by a full flush; a local header with the CRC-32 and sizes left 0 and a ZIP64 data descriptor after the
+/// data; AppxBlockMap.xml with each block's SHA-256 and compressed size; [Content_Types].xml and AppxSignature.p7x with their
+/// CRC-32 and sizes in their local headers and no descriptor; a central directory, ZIP64's end record and locator, and the
+/// end record. `stamp` is the time its entries are given (makeappx's: when it packed them); `extra` puts an extra field
+/// of 4 bytes into each file's local header, which no central directory says.
+struct PackedFile {
+    std::string name, data;
+    bool deflate = true;
+};
+std::string packAppx(const std::vector<PackedFile>& files, uint16_t stamp, bool extra = false) {
+    std::string out, central, blockmap = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<BlockMap HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">";
+    unsigned count = 0;
+    const auto put = [](std::string& s, uint64_t v, int bytes) {
+        for (int i = 0; i < bytes; i++) s += char(v >> (8 * i));
+    };
+    const auto entry = [&](const std::string& name, const std::string& data, bool deflated, bool descriptor, bool blocks) {
+        std::string packed, xml;
+        if (deflated) {
+            z_stream z = {};
+            deflateInit2(&z, 6, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY);
+            std::vector<unsigned char> buffer(70000);
+            for (size_t at = 0; at < data.size() || at == 0; at += 65536) {
+                const size_t n = std::min<size_t>(65536, data.size() - std::min(at, data.size()));
+                const bool last = at + 65536 >= data.size();
+                z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.data() + at));
+                z.avail_in = uInt(n);
+                std::string block;
+                const auto run = [&](int mode, std::string& into) {
+                    do {
+                        z.next_out = buffer.data();
+                        z.avail_out = uInt(buffer.size());
+                        deflate(&z, mode);
+                        into.append(reinterpret_cast<char*>(buffer.data()), buffer.size() - z.avail_out);
+                    } while (z.avail_out == 0);
+                };
+                run(Z_FULL_FLUSH, block);
+                // The stream's end (an empty last block) after the last block, outside its size, as makeappx has it.
+                std::string end;
+                if (last) run(Z_FINISH, end);
+                if (n) {
+                    Sha256 h;
+                    h.add(data.data() + at, n);
+                    unsigned char d[32];
+                    BCryptFinishHash(h.hash, d, 32, 0);
+                    xml += "<Block Hash=\"" + base64(d, 32) + "\" Size=\"" + std::to_string(block.size()) + "\"/>";
+                }
+                packed += block + end;
+                if (last) break;
+            }
+            deflateEnd(&z);
+        } else {
+            packed = data;
+            for (size_t at = 0; at < data.size(); at += 65536) {
+                Sha256 h;
+                h.add(data.data() + at, std::min<size_t>(65536, data.size() - at));
+                unsigned char d[32];
+                BCryptFinishHash(h.hash, d, 32, 0);
+                xml += "<Block Hash=\"" + base64(d, 32) + "\"/>";
+            }
+        }
+        const uint32_t crc = uint32_t(crc32(0, reinterpret_cast<const Bytef*>(data.data()), uInt(data.size())));
+        const uint64_t offset = out.size();
+        const bool withExtra = extra && blocks;
+        std::string head;
+        put(head, 0x04034b50, 4);
+        put(head, descriptor ? 45 : 20, 2);
+        put(head, descriptor ? 8 : 0, 2);
+        put(head, deflated ? 8 : 0, 2);
+        put(head, stamp, 2);
+        put(head, 0x5d8a, 2);
+        put(head, descriptor ? 0 : crc, 4);
+        put(head, descriptor ? 0 : packed.size(), 4);
+        put(head, descriptor ? 0 : data.size(), 4);
+        put(head, name.size(), 2);
+        put(head, withExtra ? 4 : 0, 2);
+        head += name;
+        if (withExtra) put(head, 0xCAFE, 4);
+        out += head + packed;
+        if (descriptor) {
+            put(out, 0x08074b50, 4);
+            put(out, crc, 4);
+            put(out, packed.size(), 8);
+            put(out, data.size(), 8);
+        }
+        if (blocks) {
+            std::string xmlName = name;
+            std::replace(xmlName.begin(), xmlName.end(), '/', '\\');
+            blockmap += "<File Name=\"" + xmlName + "\" Size=\"" + std::to_string(data.size()) + "\" LfhSize=\"" + std::to_string(head.size()) + "\"" +
+                        (xml.empty() ? "/>" : ">" + xml + "</File>");
+        }
+        put(central, 0x02014b50, 4);
+        put(central, 45, 2);
+        put(central, descriptor ? 45 : 20, 2);
+        put(central, descriptor ? 8 : 0, 2);
+        put(central, deflated ? 8 : 0, 2);
+        put(central, stamp, 2);
+        put(central, 0x5d8a, 2);
+        put(central, crc, 4);
+        put(central, packed.size(), 4);
+        put(central, data.size(), 4);
+        put(central, name.size(), 2);
+        put(central, 0, 2);
+        put(central, 0, 2);
+        put(central, 0, 2);
+        put(central, 0, 2);
+        put(central, 0, 4);
+        put(central, offset, 4);
+        central += name;
+        count++;
+    };
+    for (const PackedFile& f : files) entry(f.name, f.data, f.deflate, true, true);
+    blockmap += "</BlockMap>";
+    entry("AppxBlockMap.xml", blockmap, true, true, false);
+    entry("[Content_Types].xml", "<?xml version=\"1.0\"?><Types/>", true, false, false);
+    entry("AppxSignature.p7x", "PKCX signature of " + std::to_string(stamp), true, false, false);
+    const uint64_t at = out.size();
+    out += central;
+    const uint64_t end64 = out.size();
+    put(out, 0x06064b50, 4);
+    put(out, 44, 8);
+    put(out, 45, 2);
+    put(out, 45, 2);
+    put(out, 0, 4);
+    put(out, 0, 4);
+    put(out, count, 8);
+    put(out, count, 8);
+    put(out, central.size(), 8);
+    put(out, at, 8);
+    put(out, 0x07064b50, 4);
+    put(out, 0, 4);
+    put(out, end64, 8);
+    put(out, 1, 4);
+    put(out, 0x06054b50, 4);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0xFFFF, 2);
+    put(out, 0xFFFF, 2);
+    put(out, 0xFFFFFFFF, 4);
+    put(out, 0xFFFFFFFF, 4);
+    put(out, 0, 2);
+    return out;
+}
+
+/// Text that deflates as code does: words of a seeded sequence.
+std::string words(size_t n, uint32_t seed) {
+    static const char* const list[] = {"megler ", "android ", "package ", "block ", "delta ", "range ", "update ", "phone ", "\n", "0x1f ", "{ ", "} "};
+    std::string out;
+    uint32_t x = seed * 2654435761u + 7;
+    while (out.size() < n) {
+        x = x * 1664525u + 1013904223u;
+        out += list[(x >> 20) % 12];
+        if (x & 1) out += format("%06x ", x >> 8);
+    }
+    out.resize(n);
+    return out;
+}
+
+/// The new package read as GitHub's asset is: one range a request, counted.
+struct FileRanges {
+    const std::string* file = nullptr;
+    unsigned requests = 0;
+    uint64_t sent = 0, failAfter = UINT64_MAX;
+    ownDelta::Fetch fetch() {
+        return [this](uint64_t from, uint64_t last, const ownDelta::Sink& sink, std::string& error) {
+            requests++;
+            if (last < from || last >= file->size()) {
+                error = "416";
+                return false;
+            }
+            for (uint64_t at = from; at <= last;) {
+                const uint32_t n = uint32_t(std::min<uint64_t>(4096, last + 1 - at));
+                if (sent + n > failAfter) {
+                    error = "the connection broke off";
+                    return false;
+                }
+                if (!sink(reinterpret_cast<const uint8_t*>(file->data() + at), n)) return false;
+                sent += n;
+                at += n;
+            }
+            return true;
+        };
+    }
+};
+
+/// Megler's own update downloaded in part (shell/OwnDelta.h): a newer package put together from the one Megler has and
+/// the ranges of the new one that differ, byte for byte.
+void testOwnDelta(const std::wstring& root) {
+    printf("Megler's own update downloaded in part (shell/OwnDelta.h)\n");
+    namespace od = ownDelta;
+    const std::string big = words(300000, 1), big2 = words(200000, 2), shortText = words(3000, 3), gone = words(90000, 4);
+    std::string stored = words(200000, 5), changedBig = big, grown = words(70000, 6);
+    // One block of the stored file changed, and one of the deflated one, in the middle.
+    stored.replace(100000, 5, "XXXXX");
+    changedBig.replace(140000, 8, "CHANGED!");
+    const std::vector<PackedFile> oldFiles = {{"Megler.exe", big},       {"Assets/Logo.png", words(200000, 5), false}, {"a/small.txt", shortText},
+                                              {"a/gone.dex", gone},      {"b/same.dex", big2},                        {"empty.txt", ""}};
+    // Moved (small.txt last), changed in a block (Megler.exe; the stored Logo.png), removed (gone.dex), added (new.so), the
+    // same content under another name (copy.dex), a file grown past a block.
+    const std::vector<PackedFile> newFiles = {{"Megler.exe", changedBig}, {"Assets/Logo.png", stored, false}, {"b/same.dex", big2}, {"new.so", grown},
+                                              {"c/copy.dex", gone},       {"empty.txt", ""},                {"a/small.txt", shortText}};
+    const std::string base = packAppx(oldFiles, 0x1111), next = packAppx(newFiles, 0x2222);
+    const std::wstring out = root + L"\\delta-out.appx";
+    const auto readOf = [](const std::string& file) {
+        return [&file](uint64_t offset, void* to, size_t n) {
+            if (offset > file.size() || n > file.size() - offset) return false;
+            memcpy(to, file.data() + offset, n);
+            return true;
+        };
+    };
+    const auto run = [&](const std::string& from, const std::string& to, FileRanges& server, od::Stats& stats, std::string& error,
+                         std::string& sum, const std::function<bool(const od::Stats&)>& planned = nullptr) {
+        server.file = &to;
+        Sha256 hash;
+        uint64_t lastCame = 0;
+        const bool ok = od::build(readOf(from), from.size(), server.fetch(), to.size(), out, planned,
+                                  [&](uint64_t n) { lastCame = n; }, [&](const uint8_t* p, size_t n) { hash.add(p, n); }, stats, error);
+        sum = hash.hex();
+        return ok && lastCame == stats.download;
+    };
+    {
+        FileRanges server;
+        od::Stats stats;
+        std::string error, sum, made;
+        const bool ok = run(base, next, server, stats, error, sum);
+        check(ok, "a newer package put together from the base: " + (ok ? stats.line() : error));
+        check(files::read(out, made) && made == next, "... byte for byte the new package (" + std::to_string(next.size()) + " bytes)");
+        check(sum == sha256(next), "... its SHA-256 the new package's, as it was written: " + sum.substr(0, 16));
+        check(stats.madeHeaders && stats.sameEntries == 5 && stats.blockEntries == 2 && stats.fetchedEntries == 3 && stats.entries == 10,
+              format("... local headers made; the same: 5 entries (b/same.dex, c/copy.dex as a/gone.dex, empty.txt, a/small.txt moved, "
+                     "[Content_Types].xml), in part: 2 (Megler.exe, the stored Logo.png), downloaded: 3 (new.so, the block map, the "
+                     "signature): %u, %u, %u of %u", stats.sameEntries, stats.blockEntries, stats.fetchedEntries, stats.entries));
+        check(server.requests == stats.requests && server.sent == stats.download && stats.download < next.size() / 2,
+              format("... %u requests, %llu bytes downloaded of %zu", server.requests, static_cast<unsigned long long>(server.sent), next.size()));
+        check(stats.reused + stats.made + stats.download >= next.size(), "... every byte copied, made or downloaded");
+    }
+    {
+        // The same package again: its end and block map are all that is downloaded.
+        FileRanges server;
+        od::Stats stats;
+        std::string error, sum, made;
+        const bool ok = run(next, next, server, stats, error, sum);
+        check(ok && files::read(out, made) && made == next && sum == sha256(next) && server.requests == 2,
+              format("the base the new package itself: %u requests (its end, its block map), %llu bytes", server.requests,
+                     static_cast<unsigned long long>(server.sent)));
+    }
+    {
+        // Local headers with an extra field the central directory does not have: not made, downloaded (their sizes from the
+        // block map); the data still copied, but of the entries the block map does not name, which are downloaded whole.
+        const std::string oddBase = packAppx(oldFiles, 0x1111, true), oddNext = packAppx(newFiles, 0x2222, true);
+        FileRanges server;
+        od::Stats stats;
+        std::string error, sum, made;
+        const bool ok = run(oddBase, oddNext, server, stats, error, sum);
+        check(ok && !stats.madeHeaders && files::read(out, made) && made == oddNext && sum == sha256(oddNext) && stats.sameEntries == 4,
+              "local headers that are not as the central directory says: downloaded, the package byte for byte the same: " +
+                  (ok ? stats.line() : error));
+    }
+    {
+        // A base with a byte gone wrong (a phone's memory, a disk): the package is put together, and its SHA-256 says so.
+        std::string bad = base;
+        const size_t at = bad.find("b/same.dex") + 10 + 40;
+        bad[at] = char(bad[at] ^ 8);
+        FileRanges server;
+        od::Stats stats;
+        std::string error, sum;
+        const bool ok = run(bad, next, server, stats, error, sum);
+        check(ok && sum != sha256(next), "a base with a bit flipped: the package's SHA-256 is not GitHub's, which the caller compares");
+    }
+    {
+        FileRanges server;
+        server.failAfter = 70000;
+        od::Stats stats;
+        std::string error, sum;
+        const bool ok = run(base, next, server, stats, error, sum);
+        check(!ok && error.find("broke off") != std::string::npos && !files::exists(out),
+              "a connection that breaks off: no package, the file removed (" + error + ")");
+    }
+    {
+        FileRanges server;
+        od::Stats stats;
+        std::string error, sum;
+        const std::string notZip(5000, 'x');
+        const bool ok = run(notZip, next, server, stats, error, sum);
+        check(!ok && error.find("the base") != std::string::npos, "a base that is no ZIP archive: refused (" + error + ")");
+        const bool ok2 = run(base, notZip, server, stats, error, sum);
+        check(!ok2 && error.find("the new package") != std::string::npos, "a new file that is no ZIP archive: refused (" + error + ")");
+    }
+    {
+        FileRanges server;
+        od::Stats stats;
+        std::string error, sum;
+        const bool ok = run(base, next, server, stats, error, sum, [](const od::Stats&) { return false; });
+        check(!ok && !files::exists(out) && server.requests == 2, "given up once planned (Stop, or not worth it): nothing more downloaded");
+    }
+    {
+        // The pieces of the format by themselves.
+        od::Entry e;
+        e.name = "a.txt";
+        e.version = 45;
+        e.flags = 8;
+        e.method = 8;
+        e.crc = 0x11223344;
+        e.compressed = 5;
+        e.size = 0x100000000ull;
+        check(od::localHeader(e).size() == 35 && od::dataDescriptor(e, 24).size() == 24 && od::dataDescriptor(e, 16).empty() &&
+                  od::dataDescriptor(e, 7).empty(),
+              "a local header of 35 bytes; ZIP64's data descriptor for a file of 4 GB, not ZIP's 16 bytes");
+        e.flags = 0;
+        check(od::localHeader(e).empty(), "... and no local header with the sizes in it for one");
+        const auto map = od::readBlockMap("<BlockMap><File Name=\"a\\b &amp; c.txt\" Size=\"70000\" LfhSize=\"41\"><Block Hash=\"x=\" Size=\"9\"/>"
+                                          "<Block Hash=\"y=\"/></File><File Name=\"e\" Size=\"0\" LfhSize=\"31\"/></BlockMap>");
+        const auto f = map.find("a/b & c.txt");
+        check(map.size() == 2 && f != map.end() && f->second.size == 70000 && f->second.headerSize == 41 && f->second.blocks.size() == 2 &&
+                  f->second.blocks[0].hash == "x=" && f->second.blocks[0].size == 9 && f->second.blocks[1].size == 0 && map.at("e").blocks.empty(),
+              "AppxBlockMap.xml read: names with '/', entities, blocks with and without their sizes, a file without blocks");
+    }
+    files::remove(out);
+}
+
+/// mg_shell_tests --delta <base.appx> <url> <size> <sha256> <out>: a real package put together from a real base and its URL
+/// (GitHub's asset, or a server on this PC), with the Windows Runtime's HttpClient and Range requests as ui/Ota.cpp makes
+/// them; says what it took and whether the SHA-256 is the one given. Exit 0 when it is.
+int deltaMain(int argc, wchar_t** argv) {
+    using namespace winrt;
+    using namespace winrt::Windows::Foundation;
+    using namespace winrt::Windows::Storage::Streams;
+    using namespace winrt::Windows::Web::Http;
+    if (argc < 7) {
+        printf("usage: mg_shell_tests --delta <base.appx> <url> <size> <sha256> <out>\n");
+        return 2;
+    }
+    winrt::init_apartment();
+    const std::wstring basePath = argv[2], out = argv[6];
+    const std::string url = narrow(argv[3]), want = narrow(argv[5]);
+    const uint64_t size = _wcstoui64(argv[4], nullptr, 10);
+    FILE* base = _wfopen(basePath.c_str(), L"rb");
+    if (!base) {
+        printf("%s could not be opened\n", narrow(basePath).c_str());
+        return 2;
+    }
+    _fseeki64(base, 0, SEEK_END);
+    const uint64_t baseSize = uint64_t(_ftelli64(base));
+    HttpClient client;
+    unsigned requests = 0;
+    const auto fetch = [&](uint64_t from, uint64_t last, const ownDelta::Sink& sink, std::string& error) {
+        try {
+            requests++;
+            HttpRequestMessage request(HttpMethod::Get(), Uri(widen(url)));
+            request.Headers().TryAppendWithoutValidation(L"Range", widen(format("bytes=%llu-%llu", static_cast<unsigned long long>(from),
+                                                                                 static_cast<unsigned long long>(last))));
+            HttpResponseMessage response = client.SendRequestAsync(request, HttpCompletionOption::ResponseHeadersRead).get();
+            if (int(response.StatusCode()) != 206) {
+                error = format("answered %d", int(response.StatusCode()));
+                return false;
+            }
+            IInputStream input = response.Content().ReadAsInputStreamAsync().get();
+            Buffer buffer(1u << 20);
+            for (;;) {
+                IBuffer chunk = input.ReadAsync(buffer, buffer.Capacity(), InputStreamOptions::Partial).get();
+                if (!chunk.Length()) break;
+                if (!sink(chunk.data(), chunk.Length())) return false;
+            }
+            return true;
+        } catch (hresult_error const& e) {
+            error = format("0x%08x %s", unsigned(e.code()), narrow(e.message()).c_str());
+            return false;
+        }
+    };
+    Sha256 hash;
+    ownDelta::Stats stats;
+    std::string error;
+    const uint64_t began = GetTickCount64();
+    const bool ok = ownDelta::build(
+        [&](uint64_t offset, void* to, size_t n) { return _fseeki64(base, int64_t(offset), SEEK_SET) == 0 && fread(to, 1, n, base) == n; }, baseSize,
+        fetch, size, out, [](const ownDelta::Stats& planned) {
+            printf("planned: %s\n", planned.line().c_str());
+            return true;
+        },
+        nullptr, [&](const uint8_t* p, size_t n) { hash.add(p, n); }, stats, error);
+    fclose(base);
+    if (!ok) {
+        printf("failed: %s\n", error.c_str());
+        return 1;
+    }
+    const std::string sum = hash.hex();
+    printf("made in %.1f s with %u requests: %s\nSHA-256 %s: %s\n", double(GetTickCount64() - began) / 1000.0, requests, stats.line().c_str(), sum.c_str(),
+           _stricmp(sum.c_str(), want.c_str()) == 0 ? "as given" : "NOT as given");
+    return _stricmp(sum.c_str(), want.c_str()) == 0 ? 0 : 1;
+}
+
 /// What a folder's files take, its folders' too (files::treeSize: an app's data and cache in its own package's Settings).
 void testTreeSize(const std::wstring& root) {
     printf("a folder's size with its folders' (files::treeSize)\n");
@@ -2221,6 +2661,7 @@ int wmain(int argc, wchar_t** argv) {
         printf("usage: mg_shell_tests <scratch folder>\n");
         return 2;
     }
+    if (std::wstring(argv[1]) == L"--delta") return deltaMain(argc, argv);
     const std::wstring root = argv[1];
     files::removeTree(root);
     gLocal = root + L"\\LocalState";
@@ -2245,6 +2686,7 @@ int wmain(int argc, wchar_t** argv) {
     testPackageVersions();
     testOwnUpdate();
     testHttpRange(root);
+    testOwnDelta(root);
     testTreeSize(root);
     testPermissions();
     testPicker(root);
