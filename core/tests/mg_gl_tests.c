@@ -842,6 +842,40 @@ static void test_device_lost(void)
 }
 
 /*
+ * ANGLE's Direct3D device removed (a GPU hang the driver gave up on): the app's Java swap of a surface is told
+ * EGL_CONTEXT_LOST, as Android's EGL after a GPU reset, where the layer's swap -- which hands frames to the shell and never
+ * calls ANGLE's eglSwapBuffers -- said they were shown (Subway Surfers' Unity on the HP Elite x3, 0.1.0.888, drew only what
+ * it had linked before the hang). With the device there again, the swap succeeds as before.
+ */
+static void test_angle_device_removed(void)
+{
+    i64 jctx, jsurf;
+    bool before, lost, again;
+    int e_lost, e_after;
+    say("OpenGL ES: ANGLE's device removed: the app's swap is told EGL_CONTEXT_LOST, as on Android after a GPU reset");
+    jctx = EGL("createContext", "(IJ)J", 2, I(2), J(0)).j;
+    jsurf = EGL("createSurface", "(II)J", 2, I(8), I(8)).j;
+    CHECK(jctx && jsurf);
+    if (!jctx || !jsurf) return;
+    CHECK(EGL("makeCurrent", "(JJ)Z", 2, J(jsurf), J(jctx)).z);
+    before = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
+    (void)EGL("error", "()I", 0);
+    mg_egl_set_device_removed(0x887A0006u);
+    lost = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
+    e_lost = EGL("error", "()I", 0).i;
+    mg_egl_set_device_removed(0);
+    again = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
+    e_after = EGL("error", "()I", 0).i;
+    EGL("makeCurrent", "(JJ)Z", 2, J(0), J(0));
+    EGL("destroySurface", "(J)V", 1, J(jsurf));
+    EGL("destroyContext", "(J)V", 1, J(jctx));
+    say("  swap %d before, %d (0x%x) with the device removed, %d (0x%x) after", (int)before, (int)lost, (unsigned)e_lost, (int)again, (unsigned)e_after);
+    CHECK(before && !lost && again);
+    CHECK_HEX((u32)e_lost, 0x300E);
+    CHECK_HEX((u32)e_after, 0);
+}
+
+/*
  * OpenGL ES 1 as ANGLE makes it: only for a context made with a configuration, where every other version is made without one
  * here (EGL_KHR_no_config_context). The stand-in makes version 1 so when asked to. A version-1 context -- asked for with no
  * version, as EGL has it, and with 1 -- is made, with the configuration of its window surface (mg_egl.c, context_config: the
@@ -3859,6 +3893,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_reset_said();
     test_out_of_memory_said();
     test_device_lost();
+    test_angle_device_removed();
     test_context_es1();
     test_complete_configs();
     test_hardware_buffers();

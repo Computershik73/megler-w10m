@@ -148,6 +148,10 @@ extern u64 mg_egl_lost_grace_ns;
 /* What ANGLE gives on this device -- display, Direct3D feature level, GL version and limits -- a line at a time. */
 /* Why ANGLE's Direct3D device is gone (an HRESULT), or 0 while it is there or there is none. */
 u32 mg_egl_device_removed(void);
+/* ANGLE's device removed, as an app's swap tells it: EGL_CONTEXT_LOST (said once); false on Mesa, which mg_egl_lost tells. */
+bool mg_egl_angle_lost(void);
+/* Tests: ANGLE's device taken as removed for `reason` (0: as the device says). */
+void mg_egl_set_device_removed(u32 reason);
 /* The graphics memory ANGLE's device (the app's display) has used, and its budget, in MB; false while there is no device. */
 bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb);
 /* What the app's OpenGL objects take, as ANGLE estimates it (EGL_ANGLE_memory_usage_report): its buffers, textures and
@@ -168,6 +172,13 @@ char *mg_egl_vtf_fetch(const char *src);
  * nothing could be drawn. The probe runs it (gles-sample-*, gles-shadow-array-*).
  */
 int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
+/*
+ * With an OpenGL ES 3 context current: the pieces of Subway Surfers' reflective shader that hung the HP Elite x3's Adreno under
+ * ANGLE (a samplerCube read with a long reflection, the bent world, the cube's formats as ANGLE is given them), drawn one at a
+ * time, a line before each and after it; the number drawn, -1 where the device was lost (the line before says which). The
+ * probe runs it under the flag probe-cube (gles-cube-*); probe-cube-skip-<name> leaves one out.
+ */
+int mg_egl_cube_checks(void (*say)(void *user, const char *line), void *user);
 
 /*
  * A picture for an "external" texture of the app's (a SurfaceTexture's): on
