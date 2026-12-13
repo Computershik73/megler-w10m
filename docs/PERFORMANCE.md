@@ -511,7 +511,7 @@ the portal among it).
    the watch of starved threads 40 each, on screen or not. Now 50, 10 and 4 while there is nothing to see
    (01b63028, 1b59e27b, 25b8fdd4).
 
-**The lines that say it from 0.1.0.891 on** (each window, beside the old ones):
+**The lines that say it from 0.1.0.891 on** (each window, beside the old ones; their form, the numbers made up):
 
 ```
 cpu: the busiest threads of 212, by their time in 20.0 s: "Chrome_InProcRendererThread" 31.0% of a core (kernel 4.0), 120 wakes/s; platform's libraries 80% (libwebviewchromium.so) | ...
