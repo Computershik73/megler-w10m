@@ -125,3 +125,50 @@ moment is cut there on Android too: its globe's precomposition (228 x 152 at
 Megler's `ImageView` clips to its padding only with `cropToPadding`, as
 Android's; the test app `scroll` checks that a picture drawing past its
 bounds is drawn into the padding without it and not with it.
+
+## Go's SIGURG on its own signal stack (2026-12-13)
+
+On the test build 0.1.0.886 WhatsApp ended on the HP Elite x3 some three
+seconds after its home screen came up, at every start. Its log said why, in
+lines of the app's own (`E/GoLog`), a second after `libgojni.so` (Psiphon's
+tunnel core, Go 1.26.5, in the feature split `proxyservice`) was loaded:
+
+    signal 23 received but handler not on signal stack
+    mp.gsignal stack [...], mp.g0 stack [...], sp=...
+    fatal error: non-Go code set up signal handler without SA_ONSTACK flag
+
+then fb-breakpad's SIGABRT and the core's "raise(6) with no handler". Signal
+23 is SIGURG, which Go's runtime sends a thread by `tgkill` to stop the
+goroutine it runs (async preemption). Go gives each of its threads a stack
+for signals of its own (`sigaltstack`, its gsignal stack, 32 KB) and sets
+every handler with `SA_ONSTACK`; its handler checks that it runs on that
+stack, and throws where it does not. The layer ran a guest's handler where
+the thread was: interrupted in the middle of guest code, on the goroutine's
+stack (two to eight kilobytes cut from Go's heap, below which the landing's
+frames, the handler's and the dispatch of the landing's exception were
+written too); in a wait inside a call made by number, on the thread's stack
+for system calls -- where a call of the handler's own by number wrote its
+words over the first call's, which then went back to the handler's place.
+
+Now a handler that asked for `SA_ONSTACK` runs on the thread's alternate
+signal stack, from its top, unless the thread is on it already, as Linux sets
+up a signal's frame: on Windows the interruption lands there
+(`mg_thread_interrupt_on`, where the stack has 16 KB), and on 32-bit ARM the
+core moves the handler there itself where it was not (`call_handler`, through
+the stub `on_stack`); a handler run inside a call led out is given words of
+its own in the block for its calls. `sigaltstack` says `SS_ONSTACK` while a
+handler runs there, refuses a change then (`EPERM`), takes `SS_DISABLE` (Go
+gives its gsignal stack back so as a thread ends) and refuses a stack under
+`MINSIGSTKSZ`. The collector scans a thread's own stack from where the
+interrupted code was (`was_sp`) or from where the handler was moved
+(`outer_lo`). Proven under qemu by `t_go_arm_altstack`
+(`core/tests/guest/t_go.c`): SIGURG by `tgkill` to a thread on a goroutine's
+stack, spinning and inside a `futex` wait led out, its handler on the
+alternate stack both times and its own `getpid` by number inside the wait's
+coming back right. Not proven on x86_64, x86 and ARM64 for a signal that
+arrives in a wait (no stub to change stacks there; an interruption lands on
+the stack on Windows all the same).
+
+What to look for in WhatsApp's next log: no `E/GoLog` lines "signal 23
+received but handler not on signal stack"; the app running on past its home
+screen, its Psiphon lines (`W/proxy_service`) going on.
