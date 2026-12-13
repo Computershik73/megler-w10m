@@ -936,7 +936,10 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
         if (n == 1 || n == 10 || n == 100 || n == 1000)
             mg_info("egl: ANGLE's program cache: %d programs found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
     } else if (!found) {
-        mg_atomic_add(&g_blob_misses, 1);
+        /* (And the misses at the same counts: a program asked for and not there is one d3dcompiler compiles now.) */
+        i32 n = mg_atomic_add(&g_blob_misses, 1);
+        if (n == 1 || n == 10 || n == 100 || n == 1000)
+            mg_info("egl: ANGLE's program cache: %d programs not there (compiled now), %d found, %d kept", (int)n, (int)g_blob_hits, (int)g_blob_stores);
     }
     return found;
 }
