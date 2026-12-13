@@ -220,6 +220,7 @@ typedef struct mg_dvm_gc_result {
     u64 freed_objects, freed_bytes;
     u32 cleared, enqueued, to_finalize;      /* references cleared, of them enqueued; objects found to finalize */
     u32 threads_stopped;
+    u32 threads_held;                  /* of them, held where they wait in wait(), not woken (mg_dvm_thread.parked) */
     u32 markers, sweepers;                   /* threads that marked at once, at the most; that swept */
     u64 stop_ns, mark_ns, sweep_ns;
     u64 locks_ns;                            /* before the stop, the wait for the runtime's locks (the app running) */
