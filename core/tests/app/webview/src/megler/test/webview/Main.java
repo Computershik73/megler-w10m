@@ -448,8 +448,110 @@ public class Main extends Activity {
             String[] f = what.split(" ");
             boolean ok = f.length == 4 && f[0].equals("photo.png") && f[1].equals("image/png") && f[2].equals(f[3]) && !f[2].equals("0");
             Log.i(T, "file-input " + (ok ? "ok" : "FAILED") + " " + what);
+            main.post(Main.this::popup);
+        }
+    }
+
+    /*
+     * An in-app message as Spotify's client messaging platform shows one (9.x, p.my3 and p.eyr): a WebView over the window,
+     * set in from its edges, its page handed over with loadData (base64, so a data: URL), and an object "Android" whose
+     * methods are overloaded (documentReady() and documentReady(String)) and take a boolean (callV2). The page says where its
+     * touchable parts are -- CSS pixels, which the app multiplies by its DisplayMetrics.density -- and a filter round the
+     * WebView keeps every touch outside them from it (Spotify's p.rxr, a swipe-to-dismiss filter: getX and getY against
+     * those rectangles). The page's button calls callV2 when it is clicked. The test taps the button's middle (popup-at). The
+     * message's container is raised by its elevation over a flat sibling added after it, which takes touches: the tap is the
+     * raised one's, as on Android, where a pointer finds the children by Z.
+     */
+    private volatile float[] mPopupRects = new float[0];
+
+    final class Messaging {
+        @JavascriptInterface
+        public void documentReady() {
+            Log.i(T, "popup document-ready without rectangles");
+        }
+
+        @JavascriptInterface
+        public void documentReady(String json) {
+            float density = getResources().getDisplayMetrics().density;
+            String[] f = json.replaceAll("[^0-9.,-]", " ").trim().split("[ ,]+");
+            float[] r = new float[f.length];
+            for (int i = 0; i < f.length; i++) r[i] = Float.parseFloat(f[i]) * density;
+            mPopupRects = r;
+            Log.i(T, "popup document-ready " + json + " density=" + density + " main=" + (Looper.myLooper() == Looper.getMainLooper()));
+            main.post(() -> {
+                if (r.length < 4) return;
+                int[] at = new int[2];
+                popupWeb.getLocationOnScreen(at);
+                // The page's CSS pixel is the app's density in the WebView's pixels, as on Android: Chromium's scale is the display's.
+                popupWeb.evaluateJavascript("window.devicePixelRatio", dpr -> {
+                    Log.i(T, "popup-scale " + (Math.abs(Float.parseFloat(dpr) - density) < 0.01f ? "ok" : "FAILED") + " dpr=" + dpr + " density=" + density);
+                    Log.i(T, "popup-at " + Math.round(at[0] + r[0] + r[3] / 2) + "," + Math.round(at[1] + r[1] + r[2] / 2));
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void callV2(String id, String metadata, boolean dismiss) {
+            Log.i(T, "popup " + ("open".equals(id) && metadata.contains("wrapped") && dismiss ? "ok" : "FAILED") + " id=" + id + " metadata=" + metadata
+                    + " dismiss=" + dismiss + " main=" + (Looper.myLooper() == Looper.getMainLooper()));
             Log.i(T, "done");
         }
+    }
+
+    private WebView popupWeb;
+
+    /** Spotify's touch filter: a touch outside the page's rectangles (the WebView's pixels) is the filter's, never the WebView's. */
+    final class PopupFilter extends android.widget.FrameLayout {
+        PopupFilter() { super(Main.this); }
+
+        @Override
+        public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+            float[] r = mPopupRects;
+            boolean inside = false;
+            for (int i = 0; i + 3 < r.length; i += 4)
+                if (e.getX() > r[i] && e.getY() > r[i + 1] && e.getX() < r[i] + r[i + 3] && e.getY() < r[i + 1] + r[i + 2]) inside = true;
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                Log.i(T, "popup-touch " + Math.round(e.getX()) + "," + Math.round(e.getY()) + (inside ? " inside" : " outside") + " the page's rectangles");
+            return inside ? super.dispatchTouchEvent(e) : true;
+        }
+    }
+
+    private static final String POPUP = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>popup</title>"
+            + "<style>body{margin:0;background:#121212;color:#fff;font:16px sans-serif}"
+            + "#cards{height:160px;margin:24px;background:linear-gradient(90deg,#1db954,#509bf5);animation:spin 2s linear infinite}"
+            + "@keyframes spin{from{transform:translateX(0)}to{transform:translateX(40px)}}"
+            + "#go{display:block;margin:40px auto;width:160px;height:48px;border:0;border-radius:24px;background:#fff;color:#000}</style></head>"
+            + "<body><p>Who is your top artist?</p><div id=\"cards\"></div><button id=\"go\">Show me</button><script>"
+            + "Android.documentReady();"
+            + "document.getElementById('go').addEventListener('click', function() {"
+            + " Android.callV2('open', JSON.stringify({uri: 'spotify:wrapped'}), true); });"
+            + "window.addEventListener('load', function() { var r = document.getElementById('go').getBoundingClientRect();"
+            + " Android.documentReady(JSON.stringify([{mXPos: r.left, mYPos: r.top, mHeight: r.height, mWidth: r.width}])); });"
+            + "</script></body></html>";
+
+    private void popup() {
+        final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
+        popupWeb = new WebView(this);
+        popupWeb.setBackgroundColor(0);
+        popupWeb.getSettings().setJavaScriptEnabled(true);
+        popupWeb.addJavascriptInterface(new Messaging(), "Android");
+        popupWeb.setWebViewClient(new WebViewClient());
+        PopupFilter filter = new PopupFilter();
+        filter.addView(popupWeb, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        int inset = Math.round(24 * getResources().getDisplayMetrics().density);
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.setMargins(inset, inset * 2, inset, inset * 2);
+        root.addView(filter, lp);
+        // The message's container raised over the window (its elevation, as a card's), and a sibling added after it that takes
+        // any touch, flat: drawn under the raised one, and so, as on Android, never touched where the raised one is
+        // (ViewGroup's buildTouchDispatchChildList orders the children by Z).
+        filter.setElevation(8 * getResources().getDisplayMetrics().density);
+        android.view.View under = new android.view.View(this);
+        under.setOnClickListener(v -> Log.i(T, "popup-under FAILED: the flat view under the raised message took the tap"));
+        root.addView(under, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        String data = android.util.Base64.encodeToString(POPUP.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+        popupWeb.loadData(data, "text/html; charset=utf-8", "base64");
     }
 
     /**

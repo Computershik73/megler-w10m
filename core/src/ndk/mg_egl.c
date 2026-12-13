@@ -451,6 +451,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_VERSION 0x3054
 #define EGL_EXTENSIONS 0x3055
 #define EGL_CONTEXT_CLIENT_VERSION 0x3098
+#define EGL_CONFIG_ID 0x3028
 #define EGL_CONTEXT_MINOR_VERSION 0x30FB
 #define EGL_CONTEXT_FLAGS_KHR 0x30FC
 #define EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT 0x30BF
@@ -1943,11 +1944,11 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
+static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
 static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
-static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLint *attribs)
+static void live_add(EGLDisplay d, EGLContext ctx, EGLConfig config, EGLContext share, const EGLint *attribs)
 {
     u32 group = 0, textures = 0;
     bool display_textures = false;
@@ -1969,6 +1970,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
         if (!g_live[i].ctx) {
             g_live[i].d = d;
             g_live[i].ctx = ctx;
+            g_live[i].config = config;
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
@@ -2014,6 +2016,30 @@ static u32 live_textures(EGLContext ctx)
         if (g_live[i].ctx == ctx) textures = g_live[i].textures;
     mg_lock_release(&g_live_lock);
     return textures;
+}
+
+/*
+ * eglQueryContext, as Android's EGL answers it: EGL_CONFIG_ID is the configuration the app made the context with. Where the
+ * display makes contexts without one (EGL_KHR_no_config_context, g_eglCreateContext), ANGLE says 0, and code that makes a
+ * surface of its own for the context by that number (eglChooseConfig with EGL_CONFIG_ID) finds none: Rive's renderer
+ * (Spotify's Wrapped cards) made its 1x1 pbuffer so, on a context of EGL14's. Everything else is ANGLE's answer.
+ */
+static EGLBoolean g_eglQueryContext(EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value)
+{
+    typedef EGLBoolean (*fn_query_context)(EGLDisplay, EGLContext, EGLint, EGLint *);
+    fn_query_context real = A(fn_query_context, "eglQueryContext");
+    fn_get_config_attrib get = A(fn_get_config_attrib, "eglGetConfigAttrib");
+    EGLConfig config = NULL;
+    size_t i;
+    if (!real) return 0;
+    if (attrib == EGL_CONFIG_ID && ctx && value) {
+        mg_lock_acquire(&g_live_lock);
+        for (i = 0; i < MG_COUNT(g_live); i++)
+            if (g_live[i].ctx == ctx && g_live[i].d == d) config = g_live[i].config;
+        mg_lock_release(&g_live_lock);
+        if (config && get && get(d, config, EGL_CONFIG_ID, value)) return 1;
+    }
+    return real(d, ctx, attrib, value);
 }
 
 static void live_remove(EGLContext ctx)
@@ -2160,7 +2186,7 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         mg_note_once("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface, as ANGLE makes version 1 only "
                      "with one (every other version without)");
     if (!made) context_refused(share, attribs, &said);
-    else live_add(d, made, share, attribs);
+    else live_add(d, made, config, share, attribs);
     mg_trace("eglCreateContext -> %p", made);
     return made;
 }
@@ -5412,6 +5438,7 @@ FRESH(EGLBoolean, eglMakeCurrent, (EGLDisplay d, EGLSurface draw, EGLSurface rea
 FRESH(EGLSurface, eglGetCurrentSurface, (EGLint which), (which))
 FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint value), (d, handle, attrib, value))
 FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
+FRESH(EGLBoolean, eglQueryContext, (EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value), (d, ctx, attrib, value))
 #undef FRESH
 
 static const mg_sym g_egl_overrides[] = {
@@ -5442,6 +5469,7 @@ static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetCurrentSurface", e_eglGetCurrentSurface),
     MG_WRAP("eglSurfaceAttrib", e_eglSurfaceAttrib),
     MG_WRAP("eglSwapInterval", e_eglSwapInterval),
+    MG_WRAP("eglQueryContext", e_eglQueryContext),
     MG_WRAP("eglGetProcAddress", g_eglGetProcAddress),
     MG_END
 };

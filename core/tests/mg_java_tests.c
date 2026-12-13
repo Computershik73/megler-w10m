@@ -3822,6 +3822,15 @@ static void natives_windows(const int tap_at[2])
     CHECK(line >= 0 && strstr(line_at(line), trace) && strstr(line_at(line), GL.refuse ? " s ago, composed here; " : " s ago, composed by the shell; ")
           && strstr(line_at(line), "; the views' alpha over it ") && strstr(line_at(line), " s ago: 00 00 00 00 / 00 00 00 00 / 00 00 00 00 / 00 00 00 00"));
     /*
+     * EGL14 and native code on one EGL, as on Android (WindowTest.egl14): EGL14's display and context used by native code by
+     * their handles -- a pbuffer of its own made by the context's EGL_CONFIG_ID and made current there, as Rive's renderer does
+     * (Spotify's Wrapped cards) --, each side seeing the context the other made current, and a window surface made through
+     * EGL14 on the TextureView's Surface, drawn and swapped by native code, its frame in the texture.
+     */
+    line = find_line("I/NativesWindow: egl14 ", 0);
+    CHECK(line >= 0 && strstr(line_at(line), "egl14 ok "));
+    if (line >= 0) say("  %s", strstr(line_at(line), "egl14 "));
+    /*
      * Its EGL surface destroyed by the main thread while a thread of the library's had it current (HERE WeGo's map): the destroy
      * taken, the surface still that thread's to query, draw on and swap, and ended only when it let it go.
      */
@@ -7941,6 +7950,27 @@ static int run_webview(void)
     if (line >= 0) tap(x, y);
     CHECK(wait_line("I/WebViewTest: file-input ok photo.png image/png ", 0, 300) >= 0);
     CHECK(find_line("I/MeglerPickers: request 1 (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
+    /*
+     * An in-app message as Spotify's shows one (Main.popup): a page handed over with loadData in base64, an interface object
+     * with overloaded methods, the page's touchable rectangles in CSS pixels times the app's density, a filter that keeps the
+     * WebView every touch outside them. The page's scale is the app's density; the overloads reach the app off the main
+     * thread; a tap on the button's middle goes through the filter to the page, whose click calls callV2 with its boolean.
+     */
+    CHECK(wait_line("I/WebViewTest: popup document-ready without rectangles", 0, 300) >= 0);
+    line = wait_line("I/WebViewTest: popup-at ", 0, 300);
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "popup-at ") + 9, "%d,%d", &x, &y) == 2);
+    CHECK(find_line("I/WebViewTest: popup-scale ok", 0) >= 0);
+    CHECK(find_line("I/WebViewTest: popup document-ready [{", 0) >= 0 && strstr(line_at(find_line("I/WebViewTest: popup document-ready [{", 0)), "main=false"));
+    if (line >= 0) {
+        settle();
+        tap(x, y);
+    }
+    CHECK(wait_line("I/WebViewTest: popup-touch ", 0, 120) >= 0 && strstr(line_at(wait_line("I/WebViewTest: popup-touch ", 0, 1)), " inside "));
+    CHECK(wait_line("I/WebViewTest: popup ok id=open", 0, 120) >= 0);
+    /* (The message's container is raised over a flat sibling added after it: the tap is the raised one's, by Z, as on Android.) */
+    CHECK(find_line("I/WebViewTest: popup-under ", 0) < 0);
+    line = find_line("I/WebViewTest: popup-scale ", 0);
+    if (line >= 0) say("  the in-app message: %s", strstr(line_at(line), "popup-scale "));
     expect_line("I/WebViewTest: done", &at, 120);
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/WebViewTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);

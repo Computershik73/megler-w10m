@@ -1527,8 +1527,24 @@ an offset into the bound buffer object (`glDrawElements(..., int offset)`). A
 buffer, takes a `String[]` or a callback, or otherwise differs from C (39 of the
 832) is written by hand in `core/src/drivers/mg_java_gl.c`.
 
-**EGL from Java** is the framework's own Java -- `javax.microedition.khronos.egl`
-(`MeglerEGL`, EGL10 and EGL11) and `android.opengl.EGL14` over it -- on the natives
+**EGL14 is the native EGL** (since 0.1.0.889, `mg_java_gl.c`, "EGL14"): each of
+`android.opengl.EGL14`'s calls is the very function native code is bound to
+(`ndk/mg_egl.c` through `mg_egl_host`), and its handles are that EGL's, as on Android:
+what `getNativeHandle()` hands native code is what native code would have made, and
+a handle native code made is one EGL14 takes. A window surface is native code's
+window surface on `ANativeWindow_fromSurface`'s window of the Surface (a SurfaceView's,
+a SurfaceTexture's; a SurfaceView or SurfaceHolder is its Surface, a SurfaceTexture a
+Surface made on it), so a swap of it presents whichever side asks. `EGLExt`'s
+presentation time is the native EGL's where it has one. And `eglQueryContext`'s
+`EGL_CONFIG_ID` is the configuration the context was made with, as Android's EGL
+says, though ANGLE makes it without one. Before, EGL14 was a layer over EGL10 below
+with handles of its own numbering, and Spotify's Rive renderer, which makes its
+context through EGL14 and draws with it in native code, had its `eglMakeCurrent`
+refused with `EGL_BAD_DISPLAY`: the Wrapped cards were never drawn.
+(`core/tests/app/natives`, WindowTest.egl14, holds both sides to it.)
+
+**EGL from Java** for EGL10 is the framework's own Java -- `javax.microedition.khronos.egl`
+(`MeglerEGL`, EGL10 and EGL11), which `GLSurfaceView` uses -- on the natives
 of `megler.EGLNative`: a context (an OpenGL ES version, a context to share with),
 a pbuffer surface, a window surface (a pbuffer the size of its view, bound to the
 view), make current, swap, destroy. Every context and every surface is one
