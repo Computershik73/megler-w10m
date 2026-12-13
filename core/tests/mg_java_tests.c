@@ -6124,6 +6124,10 @@ static int run_data(void)
     /* The sync the step "sync" asked for: on the adapter's own thread, with the provider's client, the account syncable. */
     CHECK(wait_line("I/DataTest: sync-performed ok thread=SyncAdapterThread-", 0, 30) >= 0);
     /* The sound the step "audio-track" and those after it started: each MediaPlayer played to its end, the SoundPool's sound played once loaded. */
+    /* The step "audio-track"'s track, closed: the loudest sample it wrote (a 440 Hz sine of 8000 at 22050 Hz: 7999) and its
+       stream (music) at its gain (the volume at its highest), as they came -- what tells an app's quiet sound from the mixer's
+       (issue #99). */
+    CHECK(wait_line("the loudest sample written 7999 of 32767; Android's stream 3, at a gain of 1.000", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-ogg-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: sound-pool-played ok", 0, 30) >= 0);
