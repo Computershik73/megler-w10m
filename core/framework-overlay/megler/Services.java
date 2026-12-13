@@ -200,13 +200,23 @@ public final class Services {
     }
     public static void unbind(ServiceConnection conn) {
         Isolated b;
-        synchronized (sIsolated) { b = sIsolated.remove(conn); }
+        boolean lastIsolated = true;
+        synchronized (sIsolated) {
+            // (A binding not made yet -- bindIsolated makes it on the main thread -- is dropped and keeps nothing alive.)
+            if (sPendingIsolated.remove(conn) != null) return;
+            b = sIsolated.remove(conn);
+            if (b != null) {
+                for (Isolated o : sIsolated.values()) if (o.process == b.process) lastIsolated = false;
+                // (Nor is it the last while another binding of that instance is asked for and not made yet, as Android's
+                // activity manager has a binding from the moment bindService returns: Chromium binds its renderer anew at
+                // each change of its importance and lets the old binding go at once, and the renderer ended under it.)
+                if (sPendingIsolated.containsValue(b.key)) lastIsolated = false;
+            }
+        }
         if (b != null) {
-            boolean last = true;
-            synchronized (sIsolated) { for (Isolated o : sIsolated.values()) if (o.process == b.process) last = false; }
             // (Android destroys the service, whose process then has none and is killed: Chrome's renderer service exits the
             // process itself in its onDestroy, and here that would be the app's. The process ends without it.)
-            if (last) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
+            if (lastIsolated) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
             return;
         }
         if (Speech.unbind(conn) || MicroG.unbind(conn) || PlayLicensing.unbind(conn) || CustomTabs.unbind(conn) || HostedApps.unbind(conn)) return;
@@ -235,13 +245,19 @@ public final class Services {
         final Processes.Scope process;
         final ComponentName cn;
         final java.util.concurrent.Executor executor;
-        Isolated(Processes.Scope process, ComponentName cn, java.util.concurrent.Executor executor) {
+        /* The service and instance it binds (pendingKey). */
+        final String key;
+        Isolated(Processes.Scope process, ComponentName cn, java.util.concurrent.Executor executor, String key) {
             this.process = process;
             this.cn = cn;
             this.executor = executor;
+            this.key = key;
         }
     }
     private static final HashMap<ServiceConnection, Isolated> sIsolated = new HashMap<>();
+    /* The bindings of isolated services asked for and not made yet (bindIsolated makes each on the main thread), by the service
+       and instance each binds; under sIsolated's lock. */
+    private static final HashMap<ServiceConnection, String> sPendingIsolated = new HashMap<>();
 
     /**
      * Context.bindIsolatedService: the service, isolated (android:isolatedProcess), made in the process of its own for `instance`
@@ -269,10 +285,13 @@ public final class Services {
         final java.util.concurrent.Executor run = executor != null ? executor : r -> new Handler(Looper.getMainLooper()).post(r);
         final String name = web != null ? web.name : c.name;
         final ComponentName cn = new ComponentName(Native.packageName(), name);
+        final String key = (web != null ? web.packageName + "/" : "") + name + ":" + instance;
+        synchronized (sIsolated) { sPendingIsolated.put(conn, key); }
         MicroG.onMain(() -> {
             try {
+                synchronized (sIsolated) { if (!sPendingIsolated.containsKey(conn)) return; }
                 Processes.Scope p = web != null ? Processes.webView(web, instance) : Processes.instance(c, instance);
-                if (p == null) return;
+                if (p == null) { synchronized (sIsolated) { sPendingIsolated.remove(conn); } return; }
                 IBinder b;
                 synchronized (p.services) {
                     android.app.Service s = p.services.get(name);
@@ -286,11 +305,21 @@ public final class Services {
                     if (!p.binders.containsKey(name)) p.binders.put(name, s.onBind(Processes.forLoader(i, p.classLoader())));
                     b = p.binders.get(name);
                 }
-                synchronized (sIsolated) { sIsolated.put(conn, new Isolated(p, cn, run)); }
+                synchronized (sIsolated) {
+                    // (let go of while it was made: nothing to tell)
+                    if (sPendingIsolated.remove(conn) == null) return;
+                    sIsolated.put(conn, new Isolated(p, cn, run, key));
+                }
                 run.execute(() -> { if (b != null) conn.onServiceConnected(cn, b); else conn.onNullBinding(cn); });
             }
-            catch (Processes.Ended e) { android.util.Log.w("Megler", "binding " + name + " (" + instance + ") failed: " + e.getMessage()); }
-            catch (Throwable t) { android.util.Log.e("Megler", "binding " + name + " (" + instance + ") failed", t); }
+            catch (Processes.Ended e) {
+                synchronized (sIsolated) { sPendingIsolated.remove(conn); }
+                android.util.Log.w("Megler", "binding " + name + " (" + instance + ") failed: " + e.getMessage());
+            }
+            catch (Throwable t) {
+                synchronized (sIsolated) { sPendingIsolated.remove(conn); }
+                android.util.Log.e("Megler", "binding " + name + " (" + instance + ") failed", t);
+            }
         });
         return true;
     }
