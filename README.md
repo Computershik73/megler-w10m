@@ -186,6 +186,7 @@ or `MEGLER_ANGLE`).
 ```bash
 bash tools/build-guest.sh          # the Android test libraries and apps (clang, no NDK)
 bash tools/build-tests.sh arm      # the core's tests under qemu-arm: guest code really runs
+bash tools/build-tests.sh arm --quick         # the core's run alone; --only data,play some jobs, --list them all
 bash tools/build-framework.sh      # the Java framework
 bash tools/dvm-android-root.sh     # the Android root: libcore, the framework, fonts, the WebView
 bash tools/build-appx.sh arm --java # → app/Megler/AppPackages/Megler_<ver>_ARM.appx

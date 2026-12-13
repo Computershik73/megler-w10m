@@ -130,6 +130,16 @@ apps, and `natives` an NDK as well; where those are not there the script says
 so and leaves them out (`--no-java` does too, `--no-libcore` the libcore run
 as well).
 
+Each of these runs is a job of the script's (`--list` lists them): the two runs
+of the core, the bundles, the Unity game, and an app's runs -- those that must
+find what the one before left run in turn in one job, the data app's two, Play
+Feature Delivery's thirteen. The jobs run several at once (`-j`, MEGLER_JOBS),
+each with data folders of its own, and each one's lines are printed together
+when it ends, under `=== <job>: <seconds>s`. `--only data,play` runs some of
+them, `--quick` the core's first run alone, `--groups dvm,guest` only those
+groups of the core's tests (`MG_TESTS_ONLY`, mg_tests.c's `mg_tests_run`). A
+change is tested with the jobs it touches; the whole suite is run on merges.
+
 `bash tools/build-appx.sh arm` compiles all of it with the phone's compiler
 (MSVC for ARM, `/W3`) without a warning and packs `Megler_<version>_ARM.appx`
 (3078 KB); with `--libcore` the package also carries everything Java runs on
