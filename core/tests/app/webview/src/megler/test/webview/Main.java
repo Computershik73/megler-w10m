@@ -458,7 +458,9 @@ public class Main extends Activity {
      * methods are overloaded (documentReady() and documentReady(String)) and take a boolean (callV2). The page says where its
      * touchable parts are -- CSS pixels, which the app multiplies by its DisplayMetrics.density -- and a filter round the
      * WebView keeps every touch outside them from it (Spotify's p.rxr, a swipe-to-dismiss filter: getX and getY against
-     * those rectangles). The page's button calls callV2 when it is clicked. The test taps the button's middle (popup-at).
+     * those rectangles). The page's button calls callV2 when it is clicked. The test taps the button's middle (popup-at). The
+     * message's container is raised by its elevation over a flat sibling added after it, which takes touches: the tap is the
+     * raised one's, as on Android, where a pointer finds the children by Z.
      */
     private volatile float[] mPopupRects = new float[0];
 
@@ -541,6 +543,13 @@ public class Main extends Activity {
         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT);
         lp.setMargins(inset, inset * 2, inset, inset * 2);
         root.addView(filter, lp);
+        // The message's container raised over the window (its elevation, as a card's), and a sibling added after it that takes
+        // any touch, flat: drawn under the raised one, and so, as on Android, never touched where the raised one is
+        // (ViewGroup's buildTouchDispatchChildList orders the children by Z).
+        filter.setElevation(8 * getResources().getDisplayMetrics().density);
+        android.view.View under = new android.view.View(this);
+        under.setOnClickListener(v -> Log.i(T, "popup-under FAILED: the flat view under the raised message took the tap"));
+        root.addView(under, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         String data = android.util.Base64.encodeToString(POPUP.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
         popupWeb.loadData(data, "text/html; charset=utf-8", "base64");
     }
