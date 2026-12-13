@@ -85,6 +85,9 @@ public final class Processes {
         /* The services made in an isolated process, by class (megler.Services.bindIsolated), and the binder each gave. */
         final HashMap<String, android.app.Service> services = new HashMap<>();
         final HashMap<String, android.os.IBinder> binders = new HashMap<>();
+        /* Another package's whose code runs here (webView): its ApplicationInfo, as Android gives an external service's process
+           -- that package's, under the app's name; null for the app's own processes. */
+        volatile android.content.pm.ApplicationInfo appInfo;
         Scope(String name, ClassLoader loader, int pid, boolean isolated) {
             this.name = name;
             this.loader = loader;
@@ -459,7 +462,15 @@ public final class Processes {
             s = sInstances.get(key);
             if (s == null || s.dead) {
                 String process = si.processName + (instance != null ? ":" + si.name + ":" + instance : "");
-                s = make(process, true, si.applicationInfo.sourceDir, null, si.applicationInfo.className);
+                // (Its context's ApplicationInfo is the WebView's under the app's name, as Android runs an external service:
+                // Chromium's browser compares the renderer's code path with the WebView's, and said "the child is likely to
+                // be broken" for the app's.)
+                android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo(si.applicationInfo);
+                ai.packageName = Native.packageName();
+                ai.uid = ContextImpl.app().getApplicationInfo().uid;
+                ai.processName = process;
+                ai.dataDir = ContextImpl.app().getApplicationInfo().dataDir;
+                s = make(process, true, si.applicationInfo.sourceDir, null, si.applicationInfo.className, ai);
                 if (s != null) sInstances.put(key, s);
             }
         }
@@ -511,16 +522,17 @@ public final class Processes {
 
     private static Scope make(String process, boolean isolated) {
         return make(process, isolated, ContextImpl.app().getPackageCodePath(), ContextImpl.app().getApplicationInfo().nativeLibraryDir,
-            Manifest.applicationClass);
+            Manifest.applicationClass, null);
     }
 
     /*
      * A process over `apk`: the app's own, whose native libraries are in the app's library folder (`libraries`), those of the
      * splits too (ServiceClassLoader's second argument); or another package's whose code Android runs in a process of the
      * app's (webView: the WebView's renderer), its libraries in its APK (`libraries` null), its Application `appClass`
-     * (null: android.app.Application).
+     * (null: android.app.Application) and its context's ApplicationInfo `appInfo` (null: the app's).
      */
-    private static Scope make(String process, boolean isolated, String apk, String libraries, String appClass) {
+    private static Scope make(String process, boolean isolated, String apk, String libraries, String appClass,
+                              android.content.pm.ApplicationInfo appInfo) {
         Scope s;
         try {
             ServiceClassLoader loader = libraries != null ? new ServiceClassLoader(apk, libraries) : new ServiceClassLoader(apk);
@@ -529,6 +541,7 @@ public final class Processes {
             // Fennec's parent took its own process for a child's (issue #93).
             int pid = PID_BASE + loader.scope();
             s = new Scope(process, loader, pid, isolated);
+            s.appInfo = appInfo;
             // (Before any of its code runs: its native code's getpid and exit are the process's from the first.)
             Native.processScope(loader.scope(), pid);
             sAnyOther = true;
@@ -680,6 +693,11 @@ public final class Processes {
         private ActivityManager activities;
         ProcessContext(Scope scope, Context base) { super(base); this.scope = scope; }
         @Override public ClassLoader getClassLoader() { return scope.loader; }
+        @Override public android.content.pm.ApplicationInfo getApplicationInfo() {
+            return scope.appInfo != null ? scope.appInfo : super.getApplicationInfo();
+        }
+        @Override public String getPackageCodePath() { return scope.appInfo != null ? scope.appInfo.sourceDir : super.getPackageCodePath(); }
+        @Override public String getPackageResourcePath() { return scope.appInfo != null ? scope.appInfo.sourceDir : super.getPackageResourcePath(); }
         @Override public Context getApplicationContext() { return scope.app != null ? scope.app : this; }
         @Override public Object getSystemService(String name) {
             if (!Context.ACTIVITY_SERVICE.equals(name)) return super.getSystemService(name);
