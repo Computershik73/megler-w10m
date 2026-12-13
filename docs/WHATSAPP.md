@@ -152,8 +152,21 @@ words over the first call's, which then went back to the handler's place.
 The next start (18:58:58) ended the second way: a write into `libgojni.so`'s
 code at `mg_signals_check`+0x106 (`sig_clear`'s compare-and-swap), called from
 `mg_gwait_as` in a futex wait of Go's, a second after the library was loaded
--- the core's own frames gone wrong after a handler's calls inside that wait.
+-- a register of the core's gone wrong across the handler (below).
 That is what Clash Meta's report #187 showed too (`libclash.so`).
+
+That second end was not the stack's (887, with the stack fixed, ended the
+same way after the fourth SIGURG): Go's `cgoSigtramp` on linux/arm is
+`MOVW $runtime·sigtramp(SB), R11; B (R11)` -- it writes r11 before
+`sigtramp` saves r4-r11, as a signal's handler may, the kernel's sigreturn
+putting every register back. The layer called a guest's handler as a
+function, which keeps r4-r11 and d8-d15; `mg_signals_check` kept the address
+of the process's waiting signals' word in r11, and wrote through
+`runtime.sigtramp`'s address instead. Now every guest handler is called
+through the stub `signal_call` (`arm/mg_stubs.S`), which keeps r4-r12, d8-d15
+and FPSCR around it whatever it does; `t_go_arm_altstack` installs its
+handler behind a trampoline that leaves r4-r11 and d8-d15 marked, as Go's
+leaves r11.
 
 Now a handler that asked for `SA_ONSTACK` runs on the thread's alternate
 signal stack, from its top, unless the thread is on it already, as Linux sets

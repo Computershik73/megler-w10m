@@ -1760,6 +1760,23 @@ static void handler_run(void *arg)
     /* (The thread's virtual x18, ld/mg_tls.c's MG_TCB_X18, kept across the handler, as the kernel keeps the register.) */
     void **tp = mg_tls_thread_pointer(), *x18 = tp[MG_TCB_X18];
 #endif
+#if MG_ARCH_ARM32
+    /*
+     * Through the stub that keeps r4-r11, d8-d15 and FPSCR whatever the handler does (mg_stubs.S, signal_call): Linux puts
+     * every register back after a handler, which need not keep them. Go's cgoSigtramp writes r11 first, and the core's
+     * mg_signals_check, which kept a pointer there, wrote into libgojni.so's code after the fourth SIGURG.
+     */
+    void *keep = mg_stub(MG_STUB_SIGNAL_CALL);
+    if (keep) {
+        u32 info[32], context[192];
+        typedef void (*signal_call_fn)(mg_addr handler, int sig, void *info, void *uc);
+        memset(info, 0, sizeof(info));
+        memset(context, 0, sizeof(context));
+        info[0] = (u32)sig;
+        MG_GFN(signal_call_fn, keep)((mg_addr)mg_code_entry((mg_addr)a->handler), sig, info, context);
+        return;
+    }
+#endif
     if (a->flags & G_SA_SIGINFO) {
         /* A siginfo that says which signal, and a context with nothing in it: no handler seen so far reads more. */
         u32 info[32], context[192];

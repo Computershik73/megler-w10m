@@ -116,6 +116,8 @@ void *mg_stub(int which)
     case MG_STUB_ON_STACK: return THUMB(MG_STUB_ON_STACK_OFFSET);
     /* (The way out of a library's ARM svc, where it could be made: arm/mg_patch.c.) */
     case MG_STUB_SVC_ENTRY: return g_svc_ready ? THUMB(MG_STUB_SVC_ENTRY_OFFSET) : NULL;
+    /* (signal_call(handler, sig, info, uc): a guest signal's handler, every register a function keeps kept around it: bionic/mg_libc_misc.c.) */
+    case MG_STUB_SIGNAL_CALL: return THUMB(MG_STUB_SIGNAL_CALL_OFFSET);
     default: return NULL;
     }
 }
