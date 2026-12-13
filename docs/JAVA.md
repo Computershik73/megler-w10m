@@ -2593,8 +2593,23 @@ Android's package `android.security.net.config`
 provider `AndroidNSSP` first; its `TrustManagerFactory` gives a
 `RootTrustManager` that checks each server by the configuration of its host:
 conscrypt's `TrustManagerImpl` over that configuration's anchors (the root's
-cacerts, the app's certificates in `res/raw`; there are no user ones here),
-then its pins. Russian apps need it: Ozon and VTB's bank trust the Russian
+cacerts, the app's certificates in `res/raw`, and the authorities the user
+installed where it names `src="user"`, or by default for an app targeting API
+23 or lower), then its pins. The user's authorities (issue #103) are kept as Android keeps them, a
+DER file each named by the subject's `X509_NAME_hash_old` in the user's
+`cacerts-added` folder -- here `misc/user/0/cacerts-added` of the folder every
+app of Megler's shares (`megler.UserCerts`) -- and installed through Android's
+certificate installer, whose screen Megler shows (`KeyChain.createInstallIntent`,
+Android's Settings' Install from storage: `megler.SystemScreens.InstallCertificate`,
+certificate authorities' certificates only, after the user says so); conscrypt's
+`TrustedCertificateStore` is given that folder at the start, so the
+`AndroidCAStore` KeyStore lists them as `user:` aliases, and Settings' Trusted
+credentials lists and removes them through the KeyChain service
+(`megler.PlatformInterfaces.KeyChains`). One installed in an app is every app's
+from its next start (the installing process takes it at once). The data app's
+step "network-trust-user" installs its test authority there, is trusted by it
+for a host whose configuration names the user's, and refused once it is gone.
+Russian apps need it: Ozon and VTB's bank trust the Russian
 Trusted Root CA, which Android 9 does not have, from their own `res/raw`. The
 data app's steps "network-trust", "network-trust-domains" and
 "network-trust-pins" show it with a test authority of the app's own: trusted

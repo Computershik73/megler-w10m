@@ -5,9 +5,10 @@
 // authorities the phone trusts (Security & location, Encryption & credentials, Trusted credentials) through the KeyChain
 // app's service: it binds to it, asks it for the aliases of the system's and the user's certificates and each one's bytes,
 // and makes each a certificate with toCertificate. On null it ended. Megler has no KeyChain app: the connection's service
-// is megler.PlatformInterfaces' (KeyChains: the Android root's etc/security/cacerts, which every app trusts, and no
-// certificate of the user's), and toCertificate and toCertificates read X.509 certificates as Android's do. Everything else
-// is the generated stub's.
+// is megler.PlatformInterfaces' (KeyChains: the Android root's etc/security/cacerts, which every app trusts, and the
+// authorities the user installed, megler.UserCerts), and toCertificate and toCertificates read X.509 certificates as
+// Android's do. createInstallIntent is Android's intent of the certificate installer, whose screen Megler shows
+// (megler.SystemScreens.InstallCertificate; it answered null, issue #103). Everything else is the generated stub's.
 package android.security;
 
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
@@ -55,7 +56,16 @@ public final class KeyChain {
     }
     public static void choosePrivateKeyAlias(android.app.Activity p0, android.security.KeyChainAliasCallback p1, java.lang.String[] p2, java.security.Principal[] p3, android.net.Uri p4, java.lang.String p5) {}
     public static void choosePrivateKeyAlias(android.app.Activity p0, android.security.KeyChainAliasCallback p1, java.lang.String[] p2, java.security.Principal[] p3, java.lang.String p4, int p5, java.lang.String p6) {}
-    public static android.content.Intent createInstallIntent() { return null; }
+    /* As Android's: the certificate installer's screen (com.android.certinstaller's), which Megler shows itself
+       (megler.SystemScreens.InstallCertificate): given EXTRA_CERTIFICATE, it installs that authority among the user's
+       (megler.UserCerts) once the user says so; given nothing, it lets the user pick a certificate's file. */
+    public static android.content.Intent createInstallIntent() {
+        android.content.Intent i = new android.content.Intent(ACTION_INSTALL);
+        i.setClassName("com.android.certinstaller", "com.android.certinstaller.CertInstallerMain");
+        return i;
+    }
+    /* (KeyChain's hidden ACTION_INSTALL, the installer's action) */
+    private static final String ACTION_INSTALL = "android.credentials.INSTALL";
     public static android.content.Intent createManageCredentialsIntent(android.security.AppUriAuthenticationPolicy p0) { return null; }
     public static java.security.cert.X509Certificate[] getCertificateChain(android.content.Context p0, java.lang.String p1) { return null; }
     public static android.security.AppUriAuthenticationPolicy getCredentialManagementAppPolicy(android.content.Context p0) { return null; }
