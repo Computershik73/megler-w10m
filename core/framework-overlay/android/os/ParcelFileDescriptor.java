@@ -110,7 +110,14 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     public int getFd() { try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); return d.getInt(mFd); } catch (Exception e) { return -1; } }
     /* Detached: the number is the caller's, and closing this no longer closes it. */
     private boolean mDetached;
-    public int detachFd() { mDetached = true; return getFd(); }
+    public int detachFd() {
+        mDetached = true;
+        int fd = getFd();
+        // (The number given away is the caller's process's own now, as the descriptor a process was handed is on Android:
+        // its end closes it -- the WebView's renderer's end of its Mojo channel, which the browser then hears closed.)
+        if (fd >= 0) megler.Processes.claimDescriptor(fd);
+        return fd;
+    }
     /** As Android's: the size fstat says, of a regular file (S_IFREG) or a link (S_IFLNK); -1 of anything else, and where fstat fails. */
     public long getStatSize() {
         try {

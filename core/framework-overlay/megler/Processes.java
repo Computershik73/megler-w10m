@@ -492,6 +492,17 @@ public final class Processes {
     }
 
     /**
+     * A descriptor detached by code of one of the app's isolated processes (ParcelFileDescriptor.detachFd) is that process's
+     * own from now on, as the one a process was handed is on Android: its end closes it (Native.fdProcess). Nothing for the
+     * app's own process's code.
+     */
+    public static void claimDescriptor(int fd) {
+        if (!sAnyOther) return;
+        Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
+        if (s != null && s.isolated && s.loader instanceof ServiceClassLoader) Native.fdProcess(fd, ((ServiceClassLoader) s.loader).scope());
+    }
+
+    /**
      * The core: code of the process of class scope `scope` called exit or _exit with `status`, or a fatal signal ended it -- a
      * fault in its code on a thread of its own, or its abort() -- whose number is -`status` (mg_bionic.h). Any thread.
      */
