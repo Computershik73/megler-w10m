@@ -1199,6 +1199,19 @@ typedef struct place_look {
 } place_look;
 #define PLACE_LOOKS 64
 
+/*
+ * Whether a library is a service's (a scope of its own) and not the app's work: Google Play services' modules -- DroidGuard,
+ * a fifth of a core while Asphalt 9 loaded -- are. The WebView's Chromium is loaded in the WebView's own scope too, but it
+ * is the app's pages it draws: its renderer and GPU threads were put at the lowest priority as "a service's" (Via's renderer
+ * at 23 to 38% of a core, Spotify's Wrapped popup, 0.1.0.889, the HP Elite x3), and drew behind every other thread of the app.
+ */
+static bool service_code(const mg_lib *lib)
+{
+    const char *name = mg_ld_lib_name(lib);
+    if (mg_ld_lib_scope(lib) == 0) return false;
+    return !(strstr(name, "webviewchromium") || strstr(name, "monochrome") || strstr(name, "libchrome"));
+}
+
 static MG_HOSTCB void place_observer(void *unused)
 {
     static u64 used[MG_COUNT(g_tid_thread)];
@@ -1267,7 +1280,7 @@ static MG_HOSTCB void place_observer(void *unused)
                 mg_thread_resume(g_place[i].h);
                 if (mg_ld_is_guest_code(pc)) lib = mg_ld_lib_of((const void *)pc);
             }
-            if (lib && mg_ld_lib_scope(lib) != 0) {
+            if (lib && service_code(lib)) {
                 if (g_place[i].state != 2) {
                     mg_thread_prefer_fast_cores(g_place[i].h, false);
                     mg_thread_set_priority(g_place[i].h, -2);
