@@ -1762,6 +1762,43 @@ void testAfterUpdate() {
     g.working = false;
     g.outdated = 3;
     check(decide(g).step == Step::done, "its installs ended, three refused: done all the same, not started again");
+
+    // Only the listed apps (2026-12-14): the switch, the testers' list, and which apps it comes to.
+    check(scopeOf("", false) == Scope::all, "not chosen and no list: all apps (a release's way)");
+    check(scopeOf("", true) == Scope::listed, "not chosen and the list on the phone: only the listed ones");
+    check(scopeOf("all", true) == Scope::all, "all chosen in Settings: all, the list there or not");
+    check(scopeOf("listed", false) == Scope::listed, "only the listed ones chosen: so, with no list too");
+    check(scopeOf("something", false) == Scope::all && scopeOf("something", true) == Scope::listed, "a value of no meaning: as not chosen");
+    const std::vector<std::string> list =
+        parseList("\xEF\xBB\xBF" "com.zhiliaoapp.musically.go\r\n  org.telegram.messenger  \r\n\r\n# a comment\r\n"
+                  "com.instagram.lite # the one we test\nnot a package\n1com.bad\ncom..bad\ncom.bad.\nsingle\n"
+                  "org.telegram.messenger\ncom.google.android.gms");
+    check(list == std::vector<std::string>({"com.google.android.gms", "com.instagram.lite", "com.zhiliaoapp.musically.go", "org.telegram.messenger"}),
+          "the list read: a package a line, BOM, CR LF, spaces, comments and lines that name no package passed over, each once, sorted");
+    check(parseList("").empty() && parseList("\r\n# nothing\r\n").empty(), "an empty list names nothing");
+    check(packageName("com.a_b.c2") && !packageName("com") && !packageName("com.2a") && !packageName("com.a-b"), "a package's name: dotted parts, each a letter first");
+    const std::vector<std::pair<std::string, std::string>> outdated = {
+        {"apk1", "com.instagram.lite"}, {"apk2", "com.spotify.music"}, {"apk3", "org.telegram.messenger"}, {"apk4", "com.whatsapp"}};
+    check(pick(outdated, Scope::all, list) == std::vector<std::string>({"apk1", "apk2", "apk3", "apk4"}), "all: every outdated app");
+    check(pick(outdated, Scope::listed, list) == std::vector<std::string>({"apk1", "apk3"}),
+          "listed: the outdated apps the list names (Instagram Lite, Telegram), not Spotify and WhatsApp; a listed app not outdated is not either");
+    check(pick(outdated, Scope::listed, {}).empty(), "listed with no list: none");
+    g = f;
+    g.scope = Scope::listed;
+    g.outdated = unsigned(pick(outdated, Scope::listed, list).size());
+    check(decide(g).step == Step::start, "listed, two of the outdated apps listed: they start now");
+    g.outdated = 0;
+    check(decide(g).step == Step::done, "listed, none of the outdated apps listed (or no list): done for this version, nothing updated by itself");
+    g.outdated = 2;
+    g.batteryPercent = 15;
+    d = decide(g);
+    check(d.step == Step::wait && d.why.find("2 of the listed apps") != std::string::npos && d.why.find("15%") != std::string::npos,
+          "listed, the battery at 15%: waits, saying the listed apps (" + d.why + ")");
+    g.batteryPercent = 80;
+    g.appRunning = true;
+    g.outdated = 1;
+    d = decide(g);
+    check(d.step == Step::wait && d.why.rfind("A listed app is", 0) == 0 && d.why.find("closed") != std::string::npos, "listed, an app running: one listed app waits for it");
 }
 
 /// The phone's network as the core is told of it (player/NetworkState.cpp), from Windows' profiles; then this PC's.

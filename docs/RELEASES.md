@@ -27,6 +27,12 @@ For a test, the flag `LocalState\flags\ota-again` has the newest release offered
 that asks, so that what follows an offer can be tried without a release made for it (all but the end of the browser's
 way: a file in `Pictures\Megler` that is not newer than the Megler that finds it is not installed).
 
+A test phone that should not have every app's package made again by each new Megler gets the testers' list first, over
+USB: `powershell -File tools/phone-update-list.ps1 <android package>...` writes `Pictures\Megler\diag\update-after.txt`,
+and the new Megler updates by itself only the outdated apps it names (docs/PER-APP-PACKAGES.md, "which apps it updates by
+itself"; `-Show` says what the phone's list names, `-Clear` takes it away). Write it before copying the appx: Megler reads
+it at its start and decides once for each version.
+
 Megler finds its package by name alone, so every release keeps to these rules.
 
 ## The packages' names

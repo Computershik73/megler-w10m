@@ -455,6 +455,18 @@
   "settings.updates.footer.none": "Les nouvelles versions de Megler viennent de ses releases sur GitHub (Computershik73/megler-w10m), chaque package pour un Windows et un processeur : aucun n'est pour celui-ci.",
   "settings.updates.footer.checked": "Ce qui est téléchargé est vérifié avec le SHA-256 fourni par GitHub, et installé comme l'est une mise à jour copiée dans Images\\Megler.",
   "settings.updates.footer.browser": "Si c'est trop lent, « Dans le navigateur » -- dans la proposition et dans la fenêtre du téléchargement -- donne le lien direct du package pour le navigateur et indique où mettre le fichier : Images\\Megler, où Megler le trouve et où Windows le vérifie en l'installant.",
+  "settings.afterUpdate": "Après une mise à jour de Megler",
+  "settings.afterUpdate.all": "Mettre à jour toutes les applications",
+  "settings.afterUpdate.all.detail": "Au premier démarrage d'un nouveau Megler, « Tout mettre à jour » démarre de lui-même pour chaque application faite par un autre Megler",
+  "settings.afterUpdate.listed": "Seulement les applications de la liste",
+  "settings.afterUpdate.listed.detail": "Seules les applications nommées dans {file} se mettent à jour d'elles-mêmes ; les autres attendent « Tout mettre à jour » ou leur propre « Mettre à jour »",
+  "settings.afterUpdate.footer": "Une application faite par un Megler plus ancien continue de fonctionner comme avant jusqu'à sa mise à jour. La liste est pour les testeurs : un package Android par ligne, déposée sur le téléphone par USB. Si rien n'est choisi ici, Megler met à jour toutes les applications, sauf si la liste est sur le téléphone.",
+  "settings.afterUpdate.noList": "Il n'y a pas de {file} sur ce téléphone : avec « Seulement les applications de la liste », aucune application ne se met à jour d'elle-même.",
+  "settings.afterUpdate.emptyList": "{file} ne nomme aucune application : avec « Seulement les applications de la liste », aucune application ne se met à jour d'elle-même.",
+  "settings.afterUpdate.list": {
+    "one": "{file} nomme {n} application : {apps}.",
+    "other": "{file} nomme {n} applications : {apps}."
+  },
   "settings.storage": "Stockage des applis",
   "settings.storage.way.phone": "Paramètres › Système › Stockage du téléphone",
   "settings.storage.way.pc": "Paramètres › Système › Stockage de Windows",
@@ -756,6 +768,14 @@
   "afterUpdate.waitsForApp": {
     "one": "{n} application du téléphone est à mettre à jour avec ce Megler. « Tout mettre à jour » démarre de lui-même dès que l'application en cours dans Megler est fermée.",
     "other": "{n} applications du téléphone sont à mettre à jour avec ce Megler. « Tout mettre à jour » démarre de lui-même dès que l'application en cours dans Megler est fermée."
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "one": "{n} application de la liste est à mettre à jour avec ce Megler. Elle se met à jour d'elle-même dès que le téléphone est en charge, ou chargé au-delà de {minimum} % (il est à {percent} %) : un téléphone qui s'éteint pendant que Windows remplace les packages des applications peut se retrouver avec des applications qui ne démarrent pas.",
+    "other": "{n} applications de la liste sont à mettre à jour avec ce Megler. Elles se mettent à jour d'elles-mêmes dès que le téléphone est en charge, ou chargé au-delà de {minimum} % (il est à {percent} %) : un téléphone qui s'éteint pendant que Windows remplace les packages des applications peut se retrouver avec des applications qui ne démarrent pas."
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "one": "{n} application de la liste est à mettre à jour avec ce Megler. Elle se met à jour d'elle-même dès que l'application en cours dans Megler est fermée.",
+    "other": "{n} applications de la liste sont à mettre à jour avec ce Megler. Elles se mettent à jour d'elles-mêmes dès que l'application en cours dans Megler est fermée."
   },
   "googlePlay.title": "Google Play ?",
   "googlePlay.message": "Megler fournit les services Google Play et le Google Play Store. Avec eux, les applications se connectent avec Google et s'installent depuis Google Play. Megler les installe tous les deux maintenant, et les applications fonctionnent avec microG jusqu'à ce que les services Google Play soient installés.\n\nSans eux, les applications fonctionnent avec microG, qui prend bien moins de mémoire. Les services Google Play pourront toujours être installés plus tard depuis la « Bibliothèque ».",

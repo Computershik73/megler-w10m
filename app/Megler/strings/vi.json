@@ -440,6 +440,17 @@
   "settings.updates.footer.none": "Các phiên bản mới của Megler lấy từ các bản phát hành trên GitHub (Computershik73/megler-w10m), mỗi gói dành cho một Windows và bộ xử lý: không có gói nào cho bản này.",
   "settings.updates.footer.checked": "Những gì tải về được đối chiếu với SHA-256 mà GitHub cung cấp, và được cài đặt như một bản cập nhật chép vào Ảnh\\Megler.",
   "settings.updates.footer.browser": "Khi việc đó quá chậm, “Trong trình duyệt” -- trong lời đề nghị và trong hộp thoại tải xuống -- cho liên kết trực tiếp của gói để mở bằng trình duyệt và cho biết đặt tệp vào đâu: Ảnh\\Megler, nơi Megler tìm thấy nó và Windows kiểm tra nó khi cài đặt.",
+  "settings.afterUpdate": "Sau khi cập nhật Megler",
+  "settings.afterUpdate.all": "Cập nhật mọi ứng dụng",
+  "settings.afterUpdate.all.detail": "Ở lần khởi động đầu tiên của Megler mới, “Cập nhật tất cả” tự bắt đầu cho mọi ứng dụng do Megler khác tạo",
+  "settings.afterUpdate.listed": "Chỉ các ứng dụng trong danh sách",
+  "settings.afterUpdate.listed.detail": "Chỉ các ứng dụng có tên trong {file} được tự cập nhật; các ứng dụng khác chờ “Cập nhật tất cả” hoặc nút “Cập nhật” của riêng chúng",
+  "settings.afterUpdate.footer": "Ứng dụng do Megler cũ hơn tạo vẫn chạy như trước cho đến khi được cập nhật. Danh sách dành cho người thử nghiệm: mỗi dòng một gói Android, chép vào điện thoại qua USB. Nếu ở đây chưa chọn gì, Megler cập nhật mọi ứng dụng, trừ khi danh sách có trên điện thoại.",
+  "settings.afterUpdate.noList": "Điện thoại này không có {file}: với “Chỉ các ứng dụng trong danh sách”, không ứng dụng nào được tự cập nhật.",
+  "settings.afterUpdate.emptyList": "{file} không có tên ứng dụng nào: với “Chỉ các ứng dụng trong danh sách”, không ứng dụng nào được tự cập nhật.",
+  "settings.afterUpdate.list": {
+    "other": "{file} có tên {n} ứng dụng: {apps}."
+  },
   "settings.storage": "Nơi lưu ứng dụng",
   "settings.storage.way.phone": "Cài đặt › Hệ thống › Bộ nhớ của điện thoại",
   "settings.storage.way.pc": "Cài đặt › Hệ thống › Bộ nhớ của Windows",
@@ -731,6 +742,12 @@
   },
   "afterUpdate.waitsForApp": {
     "other": "{n} ứng dụng trên điện thoại cần được cập nhật bằng Megler này. “Cập nhật tất cả” sẽ tự bắt đầu khi ứng dụng đang chạy trong Megler được đóng."
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "other": "{n} ứng dụng trong danh sách cần được cập nhật bằng Megler này. Chúng sẽ tự cập nhật khi điện thoại đang sạc, hoặc đã sạc trên {minimum}% (hiện là {percent}%): nếu điện thoại hết pin trong lúc Windows thay gói của các ứng dụng, có thể còn lại những ứng dụng không khởi động được."
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "other": "{n} ứng dụng trong danh sách cần được cập nhật bằng Megler này. Chúng sẽ tự cập nhật khi ứng dụng đang chạy trong Megler được đóng."
   },
   "googlePlay.title": "Google Play?",
   "googlePlay.message": "Megler có kèm Dịch vụ Google Play và Cửa hàng Google Play. Với chúng, các ứng dụng đăng nhập bằng Google và cài đặt từ Google Play. Megler sẽ cài cả hai ngay bây giờ, và các ứng dụng chạy với microG cho đến khi Dịch vụ Google Play được cài xong.\n\nNếu không có chúng, các ứng dụng chạy với microG, tốn ít bộ nhớ hơn nhiều. Bạn vẫn có thể cài Dịch vụ Google Play từ “Thư viện” sau này.",
