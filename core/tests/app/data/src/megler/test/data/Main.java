@@ -4914,8 +4914,9 @@ public class Main extends Activity {
      * The user's authorities (megler.UserCerts, issue #103), as Android 9 has them: KeyChain.createInstallIntent is the
      * certificate installer's intent; user.megler.test, whose configuration trusts the user's authorities alone, refuses the
      * server until the test authority is installed among them, trusts it then -- the "AndroidCAStore" KeyStore listing it as
-     * "user:" and its file -- and refuses it again once it is removed; a host of the base configuration (Android's
-     * authorities) refuses it all along, as an app targeting API 24 or later trusts the user's only where it says so.
+     * "user:" and its file -- and refuses it again once it is removed (asked of the platform's trust manager itself: a new
+     * connection would resume the TLS session the trusted one made, as on Android); a host of the base configuration
+     * (Android's authorities) refuses it all along, as an app targeting API 24 or later trusts the user's only where it says so.
      */
     private boolean networkTrustUser() throws Exception {
         android.content.Intent install = android.security.KeyChain.createInstallIntent();
@@ -4933,7 +4934,16 @@ public class Main extends Activity {
             cas.load(null, null);
             listed = name != null && cas.containsAlias("user:" + name);
             boolean removed = name != null && (Boolean) remove.invoke(null, name);
-            String gone = trustAs(server, f, "user.megler.test");
+            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init((java.security.KeyStore) null);
+            android.net.http.X509TrustManagerExtensions extensions = new android.net.http.X509TrustManagerExtensions((javax.net.ssl.X509TrustManager) tmf.getTrustManagers()[0]);
+            String gone;
+            try {
+                extensions.checkServerTrusted(new java.security.cert.X509Certificate[] { trustCertificate() }, "ECDHE_ECDSA", "user.megler.test");
+                gone = "trusted";
+            } catch (java.security.cert.CertificateException e) {
+                gone = "refused: " + e.getMessage();
+            }
             detail = "intent=" + intent + " before=" + before + " name=" + name + " after=" + after + " base=" + base + " listed=" + listed
                     + " removed=" + removed + " gone=" + gone;
             Log.i("DataTest", "network-trust-user-said " + detail);
