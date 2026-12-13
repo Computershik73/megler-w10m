@@ -3008,6 +3008,18 @@ static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
     return m && (m->flags & DVM_ACC_NATIVE) && !strcmp(m->name, "wait") && !strcmp(m->cls->name, "java/lang/Object");
 }
 
+/* Whether the main thread, in a wait(), waits from MessageQueue.next: its looper's, for the next message. The method found once is kept. */
+static bool main_idle(const mg_dvm_thread *t)
+{
+    static const mg_dvm_method *next_method;
+    const mg_dvm_method *caller = t->waiting_caller;
+    if (!caller) return false;
+    if (caller == next_method) return true;
+    if (next_method || strcmp(caller->name, "next") || strcmp(caller->cls->name, "android/os/MessageQueue")) return false;
+    next_method = caller;
+    return true;
+}
+
 /*
  * The main thread's native methods, told apart (hot_native, hot_native_say): of the samples that find it in a native method's
  * call -- Object.wait's left out, and a monitor's wait -- those in a JNI function, by kind (mg_dvm_thread.jni_kind: what the
@@ -3421,7 +3433,7 @@ static MG_HOSTCB void hot_main(void *arg)
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
-    bool wait_said = false;
+    bool wait_said = false, idle_before = false;
     int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
@@ -3435,13 +3447,21 @@ static MG_HOSTCB void hot_main(void *arg)
         const mg_dvm_thread *t;
         const mg_dvm_method *m, *from = NULL;
         u64 now;
-        mg_sleep_ns(5000000ull);
+        /*
+         * Every 5 ms; every 20 while the sample before found the main thread idle in its looper's wait for a message, each
+         * such sample then counting four (`weight`): 200 wakes a second of an app on the screen with nothing to do were 50
+         * of the process's -- each one a switch of a core, for nothing. A main thread that leaves its idle wait is sampled
+         * within 20 ms, every 5 from then on.
+         */
+        const u32 weight = idle_before ? 4 : 1;
+        mg_sleep_ns(idle_before ? 20000000ull : 5000000ull);
+        idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
         t = g_hot_main;
         m = t ? t->running : NULL;
         if (m && (m->flags & DVM_ACC_NATIVE)) from = t->running_from;
-        samples++;
+        samples += weight;
         /* (A collection stops the main thread whatever it does: its samples neither start nor end a wait.) */
         if (t && !mg_dvm_gc_busy()) {
             const u64 at = mg_time_monotonic_ns();
@@ -3458,11 +3478,13 @@ static MG_HOSTCB void hot_main(void *arg)
                 }
                 slot = -1;
             }
+            /* Idle: in wait() from MessageQueue.next, its looper's wait for the next message (main_idle). */
+            if (waits && now_on && !t->waiting_monitor && main_idle(t)) idle_before = true;
             if (waits && now_on) {
                 const bool enter = t->waiting_monitor != NULL;
                 const int i = wait_slot(t->waiting_cls, t->waiting_caller, enter);
                 if (i >= 0) {
-                    g_waits[i].n++;
+                    g_waits[i].n += weight;
                     if (enter) g_waits[i].by = t->waiting_holder;
                     else if (slot < 0) {
                         slot = i;
@@ -3495,9 +3517,9 @@ static MG_HOSTCB void hot_main(void *arg)
             }
         }
         if (mg_dvm_gc_busy()) {
-            collecting++;
+            collecting += weight;
         } else if (!m) {
-            outside++;
+            outside += weight;
         } else {
             u32 i = (u32)((((mg_addr)m >> 4) ^ ((mg_addr)from >> 2)) * 2654435761u) & (HOT_SLOTS - 1), tries;
             for (tries = 0; tries < 64 && g_hot[i].m && (g_hot[i].m != m || g_hot[i].from != from); tries++) i = (i + 1) & (HOT_SLOTS - 1);
@@ -3505,7 +3527,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 g_hot[i].m = m;
                 g_hot[i].from = from;
             }
-            if (g_hot[i].m == m && g_hot[i].from == from) g_hot[i].n++;
+            if (g_hot[i].m == m && g_hot[i].from == from) g_hot[i].n += weight;
             if ((m->flags & DVM_ACC_NATIVE) && !main_waits(t, m)) hot_native(t, m);
         }
         now = mg_time_monotonic_ns();
