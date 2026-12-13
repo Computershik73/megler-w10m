@@ -11,7 +11,9 @@
 // with an instance name (Context.bindIsolatedService: Chrome's renderers) is made in a process of its own for that name
 // (megler.Processes.instance), its connection told on the executor it was bound with; its last binding going ends that
 // process, as Android kills an isolated process with no service left, and a process that ends tells its connections
-// onServiceDisconnected (died). And the services of a process that called exit go with it, their clients told
+// onServiceDisconnected (died); the WebView package's renderer service (isolated and external: Chromium's renderer in
+// multiprocess mode) is bound so too, in a process of the app's over the WebView's APK (megler.Processes.webView), with or
+// without an instance name. And the services of a process that called exit go with it, their clients told
 // (ended). And Megler's text-to-speech engine, the service of a package of the system's that every app's TextToSpeech binds,
 // is bound first (megler.Speech). And the Play Store's licensing service, which an app binds for Google Play's licence
 // check, is the stand-in megler.PlayLicensing passes the app's checks through to the Play Store the phone has, its
@@ -160,6 +162,9 @@ public final class Services {
         });
     }
     public static boolean bind(Context from, Intent i, ServiceConnection conn) {
+        // (The WebView's renderer service, bound without an instance name: an isolated process of the app's, bindIsolated.)
+        android.content.pm.ServiceInfo web = android.webkit.WebViewFactory.meglerRendererService(i.getComponent());
+        if (web != null) return bindIsolated(i, web, null, null, null, conn);
         // (Megler's text-to-speech engine, a system package's service made in this process: megler.Speech)
         if (Speech.bind(from, i, conn)) return true;
         if (MicroG.bind(from, i, conn)) return true;
@@ -246,32 +251,46 @@ public final class Services {
      */
     public static boolean bindIsolated(Context from, Intent i, String instance, java.util.concurrent.Executor executor, ServiceConnection conn) {
         if (instance == null) throw new NullPointerException("instanceName must not be null");
+        android.content.pm.ServiceInfo web = android.webkit.WebViewFactory.meglerRendererService(i.getComponent());
+        if (web != null) return bindIsolated(i, web, null, instance, executor, conn);
         Manifest.Component c = find(i);
         if (c == null || !c.isolatedProcess) return bind(from, i, conn);
+        return bindIsolated(i, null, c, instance, executor, conn);
+    }
+
+    /*
+     * An isolated service bound as `instance` (null for none: the WebView's renderer through bindService): the app's own `c`, or
+     * the WebView package's renderer service `web` (android.webkit.WebViewFactory.meglerRendererService), which Android runs
+     * in an isolated process of the calling app with the WebView's code -- here a scope over the WebView's APK, whose
+     * libwebviewchromium.so is a copy of its own (megler.Processes.webView) -- and names as the app's component.
+     */
+    private static boolean bindIsolated(Intent i, android.content.pm.ServiceInfo web, Manifest.Component c, String instance,
+                                        java.util.concurrent.Executor executor, ServiceConnection conn) {
         final java.util.concurrent.Executor run = executor != null ? executor : r -> new Handler(Looper.getMainLooper()).post(r);
-        final ComponentName cn = new ComponentName(Native.packageName(), c.name);
+        final String name = web != null ? web.name : c.name;
+        final ComponentName cn = new ComponentName(Native.packageName(), name);
         MicroG.onMain(() -> {
             try {
-                Processes.Scope p = Processes.instance(c, instance);
+                Processes.Scope p = web != null ? Processes.webView(web, instance) : Processes.instance(c, instance);
                 if (p == null) return;
                 IBinder b;
                 synchronized (p.services) {
-                    android.app.Service s = p.services.get(c.name);
+                    android.app.Service s = p.services.get(name);
                     if (s == null) {
-                        s = (android.app.Service) p.classLoader().loadClass(c.name).getDeclaredConstructor().newInstance();
+                        s = (android.app.Service) p.classLoader().loadClass(name).getDeclaredConstructor().newInstance();
                         s.meglerAttach(p.application());
-                        p.services.put(c.name, s);
+                        p.services.put(name, s);
                         s.onCreate();
                     }
                     // (onBind once for a service, as Android asks it once and gives every binding that binder.)
-                    if (!p.binders.containsKey(c.name)) p.binders.put(c.name, s.onBind(Processes.forLoader(i, p.classLoader())));
-                    b = p.binders.get(c.name);
+                    if (!p.binders.containsKey(name)) p.binders.put(name, s.onBind(Processes.forLoader(i, p.classLoader())));
+                    b = p.binders.get(name);
                 }
                 synchronized (sIsolated) { sIsolated.put(conn, new Isolated(p, cn, run)); }
                 run.execute(() -> { if (b != null) conn.onServiceConnected(cn, b); else conn.onNullBinding(cn); });
             }
-            catch (Processes.Ended e) { android.util.Log.w("Megler", "binding " + c.name + " (" + instance + ") failed: " + e.getMessage()); }
-            catch (Throwable t) { android.util.Log.e("Megler", "binding " + c.name + " (" + instance + ") failed", t); }
+            catch (Processes.Ended e) { android.util.Log.w("Megler", "binding " + name + " (" + instance + ") failed: " + e.getMessage()); }
+            catch (Throwable t) { android.util.Log.e("Megler", "binding " + name + " (" + instance + ") failed", t); }
         });
         return true;
     }

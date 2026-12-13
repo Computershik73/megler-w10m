@@ -78,6 +78,33 @@ public final class WebViewFlags {
     }
 
     private static Map<String, String> sSwitches;
+
+    /**
+     * Whether the WebView runs its renderer in a process of its own (WebViewDelegate.isMultiProcessEnabled, which Chromium's
+     * glue asks as it starts): Android 9's answer (SystemImpl.isMultiProcessDefaultEnabled) is yes on every 64-bit phone and on
+     * a 32-bit one that is not "low RAM". The renderer is then the WebView package's SandboxedProcessService0, an isolated
+     * process of the app's (megler.Services, megler.Processes.webView): a crash or an out-of-memory end there ends it alone,
+     * what it held goes back, and the app's WebViews are told onRenderProcessGone, as on Android. Else the renderer is
+     * threads of the app's process (Chromium's --single-process), as WebView's was before Android 8.
+     *
+     * Here an app's processes are scopes of one Windows process, with one 2 GB of addresses on a 32-bit Megler: the renderer
+     * brings a second copy of libwebviewchromium.so (72 MB of them) where it had shared the app's. So a 32-bit Megler keeps
+     * the single process unless the app's flag webview-multiprocess is set; a 64-bit one, whose addresses are no limit, runs
+     * the renderer apart unless the flag webview-single-process is set.
+     */
+    public static synchronized boolean multiProcess() {
+        if (sMulti == 0) {
+            boolean on = Abis.IS_64 ? !Native.flag("webview-single-process") : Native.flag("webview-multiprocess");
+            sMulti = on ? 1 : -1;
+            android.util.Log.i("Megler", on ? "the WebView runs its renderer in a process of its own (multiprocess), as Android 9 does"
+                    + (Abis.IS_64 ? " on a 64-bit phone" : ": the flag webview-multiprocess")
+                : "the WebView runs its renderer in the app's process (single process)"
+                    + (Abis.IS_64 ? ": the flag webview-single-process" : ", as on a 32-bit Megler unless the flag webview-multiprocess is set"));
+        }
+        return sMulti > 0;
+    }
+
+    private static int sMulti;
     private static volatile ClassLoader sLoader;
     private static boolean sSwitchesPut;
 

@@ -454,6 +454,10 @@ EOF
       if [ -f "$ROOT/build/guest/java/webview.apk" ] && [ -f "$ROOT/build/android9/root/app/webview/webview.apk" ]; then
         echo "the Java test app webview (build/guest/java/webview.apk), through megler_run: Android's System WebView from the Android root"
         MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/webview.apk' $WB/webview.apk && rm -rf $WB/java-data-webview && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java webview $WB/webview.apk $WB/java-data-webview $WB/android-root '$WROOT/build/java-pictures' 0 480x800@160 2>&1" || STATUS=1
+        # And again with the flag webview-multiprocess: its renderer in an isolated process of the app's, as Android 9 runs it,
+        # ended and started again (run_webview).
+        echo "the Java test app webview (build/guest/java/webview.apk), through megler_run: its renderer in a process of its own (the flag webview-multiprocess)"
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "rm -rf $WB/java-data-webview && qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java webview $WB/webview.apk $WB/java-data-webview $WB/android-root - 0 480x800@160 multiprocess 2>&1; STATUS=\$?; rm -rf $WB/java-data-webview; exit \$STATUS" || STATUS=1
       else
         echo "(the Java test app webview is not run: no WebView in the Android root -- tools/webview-fetch.sh fetches it)"
       fi

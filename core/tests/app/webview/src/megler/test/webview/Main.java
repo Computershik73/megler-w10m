@@ -46,6 +46,8 @@ import java.nio.charset.StandardCharsets;
  *    and the test finds whole in the picture; the test's key F12 lets the app go on.
  *  - file-input: a page's <input type=file> in a WebView the app gives no chrome client, which the test taps (file-at): the
  *    phone's picker -- the test's stand-in, which picks a picture of its own -- and the page reads the file it was handed.
+ *  - render-process: whether the renderer is in a process of its own; if so it is ended, the WebView is told so
+ *    (onRenderProcessGone) and the app goes on, and a new WebView's page is drawn by a new renderer (renderer-again).
  * The test (core/tests/mg_java_tests.c, run_webview) reads the lines, taps, types, and looks at the picture.
  */
 public class Main extends Activity {
@@ -182,6 +184,16 @@ public class Main extends Activity {
                 return true;
             }
             return false;
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+            Log.i(T, "render-process-gone " + (stage == 20 && !detail.didCrash() ? "ok" : "FAILED") + " stage=" + stage + " did-crash=" + detail.didCrash());
+            if (stage == 20) {
+                stage = 21;
+                main.post(Main.this::again);
+            }
+            return true;
         }
 
         @Override
@@ -448,8 +460,55 @@ public class Main extends Activity {
             String[] f = what.split(" ");
             boolean ok = f.length == 4 && f[0].equals("photo.png") && f[1].equals("image/png") && f[2].equals(f[3]) && !f[2].equals("0");
             Log.i(T, "file-input " + (ok ? "ok" : "FAILED") + " " + what);
-            Log.i(T, "done");
+            main.post(Main.this::renderer);
         }
+    }
+
+    private WebView form;
+
+    /*
+     * Where the renderer runs (WebView.getWebViewRenderProcess: null in a single process). In a process of its own -- a 64-bit
+     * Megler, or the app's flag webview-multiprocess -- it is ended (WebViewRenderProcess.terminate), and the WebView the app
+     * watches is told onRenderProcessGone, not crashed; the app destroys it, as Android asks, and a new WebView's page is
+     * drawn by a new renderer. The form's WebView, whose client would not take the end, is let go first: an unhandled end
+     * ends the app, as on Android.
+     */
+    private void renderer() {
+        android.webkit.WebViewRenderProcess rp = web.getWebViewRenderProcess();
+        Log.i(T, "render-process " + (rp != null ? "apart" : "none"));
+        if (rp == null) {
+            Log.i(T, "done");
+            return;
+        }
+        if (form != null) {
+            ((android.view.ViewGroup) form.getParent()).removeView(form);
+            form.destroy();
+            form = null;
+        }
+        stage = 20;
+        Log.i(T, "terminate " + rp.terminate());
+    }
+
+    /* After the renderer's end (onRenderProcessGone): a new WebView, whose page a new renderer draws. */
+    private void again() {
+        final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
+        root.removeView(web);
+        web.destroy();
+        web = new WebView(this);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                Log.i(T, "renderer-again " + (url.endsWith("/page") && view.getWebViewRenderProcess() != null ? "ok" : "FAILED") + " title=" + view.getTitle());
+                Log.i(T, "done");
+            }
+        });
+        root.addView(web, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        web.loadUrl(base + "/page");
     }
 
     /**
@@ -459,7 +518,7 @@ public class Main extends Activity {
      * handed -- its name, its type and its bytes, through the picked file's content: URI -- and tells the app (Upload).
      */
     private void fileInput() {
-        final WebView form = new WebView(this);
+        form = new WebView(this);
         final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
         form.getSettings().setJavaScriptEnabled(true);
         form.addJavascriptInterface(new Upload(), "upload");

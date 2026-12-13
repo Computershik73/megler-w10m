@@ -443,6 +443,30 @@ public final class Processes {
         return s;
     }
 
+    /**
+     * The isolated process of the WebView package's renderer service `si` (android.webkit.WebViewFactory.meglerRendererService)
+     * bound as `instance` (null: bound without one), made the first time and again once that one has ended. Android runs
+     * such a service -- isolated and external, bound with BIND_EXTERNAL_SERVICE as Chromium binds its renderer in
+     * multiprocess mode -- in an isolated process of the calling app's, named by the WebView's process for it, with the
+     * WebView package's code and Application (WebViewApkApplication): here a scope over the WebView's APK, whose native
+     * library is a copy of its own, as Chrome's renderers have theirs. Null when no scope could be made; Ended, when its
+     * Application threw as it was made. On the main thread.
+     */
+    public static Scope webView(android.content.pm.ServiceInfo si, String instance) {
+        String key = si.packageName + "/" + si.name + ":" + instance;
+        Scope s;
+        synchronized (sScopes) {
+            s = sInstances.get(key);
+            if (s == null || s.dead) {
+                String process = si.processName + (instance != null ? ":" + si.name + ":" + instance : "");
+                s = make(process, true, si.applicationInfo.sourceDir, null, si.applicationInfo.className);
+                if (s != null) sInstances.put(key, s);
+            }
+        }
+        if (s != null && s.ended != null) throw new Ended(s, si.name);
+        return s;
+    }
+
     /** The pid of the code that asks (android.os.Process.myPid): its process's, the app's own scope's 4242. */
     public static int currentPid() {
         if (!sAnyOther) return 4242;
@@ -486,11 +510,20 @@ public final class Processes {
     private static Scope make(String process) { return make(process, false); }
 
     private static Scope make(String process, boolean isolated) {
-        String apk = ContextImpl.app().getPackageCodePath();
+        return make(process, isolated, ContextImpl.app().getPackageCodePath(), ContextImpl.app().getApplicationInfo().nativeLibraryDir,
+            Manifest.applicationClass);
+    }
+
+    /*
+     * A process over `apk`: the app's own, whose native libraries are in the app's library folder (`libraries`), those of the
+     * splits too (ServiceClassLoader's second argument); or another package's whose code Android runs in a process of the
+     * app's (webView: the WebView's renderer), its libraries in its APK (`libraries` null), its Application `appClass`
+     * (null: android.app.Application).
+     */
+    private static Scope make(String process, boolean isolated, String apk, String libraries, String appClass) {
         Scope s;
         try {
-            // Its native libraries are the app's, those of the splits too (ServiceClassLoader's second argument).
-            ServiceClassLoader loader = new ServiceClassLoader(apk, ContextImpl.app().getApplicationInfo().nativeLibraryDir);
+            ServiceClassLoader loader = libraries != null ? new ServiceClassLoader(apk, libraries) : new ServiceClassLoader(apk);
             // A pid of its own, isolated or not, as each process on Android has: Gecko keeps its child processes by pid
             // (GeckoProcessManager's content processes, its IPC's endpoints), and with the app's pid in every one of them
             // Fennec's parent took its own process for a child's (issue #93).
@@ -505,7 +538,7 @@ public final class Processes {
             android.util.Log.w("Megler", "process " + process + ": no class scope of its own (" + t + "); its components run in the app's");
             return null;
         }
-        String cls = Manifest.applicationClass != null ? Manifest.applicationClass : Application.class.getName();
+        String cls = appClass != null ? appClass : Application.class.getName();
         named(s, true);
         ownProviders(s);
         /*
