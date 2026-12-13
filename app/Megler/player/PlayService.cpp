@@ -10,6 +10,7 @@
 #include "shell/AppPackage.h"
 #include "shell/LogMirror.h"
 #include "shell/Platform.h"
+#include "shell/Relaunch.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
@@ -317,6 +318,12 @@ std::string startHeadless(const std::string& request) {
     megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
     gHeadlessAt = Clock::now();
     gHeadless = true;
+    // The file that says, to a package that starts this one in front, that this process still runs (waitForHeadlessEnd):
+    // held until it ends.
+    if (!relaunch::hold(appPackage::sharedFolder(), entry->report.package + ".background"))
+        shellLog::write(format("play service: the file that says this process runs could not be held (error %lu)", GetLastError()));
+    // (no sound output, no extended execution, none of the phone's devices: player/Session.h)
+    session::setHeadless(true);
     // (A surface nobody sees: the app starts no activity, and draws nothing; its size is a phone's.)
     if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0)) {
         gHeadless = false;
@@ -389,6 +396,17 @@ int backgroundApp(const std::string& package, const std::string& request, int wh
     if (what == MEGLER_BACKGROUND_STATE) return stateOut(package, request);
     endOut(package, request);
     return 0;
+}
+
+void waitForHeadlessEnd(const std::string& package) {
+    const std::wstring shared = appPackage::sharedFolder();
+    if (shared.empty() || relaunch::holdFile(shared, package + ".background").empty()) return;
+    const Clock::time_point t = Clock::now();
+    const bool ended = relaunch::waitForEnd(shared, package + ".background", HEADLESS_END_WAIT_MS);
+    const long long ms = msSince(t);
+    if (ms > 100 || !ended)
+        shellLog::write("play service: " + package + " runs with no window for a request; its start in front waited " + seconds(ms) +
+                        (ended ? " for that process to end" : ", and it still runs: started all the same"));
 }
 
 void setCoreStarter(std::function<void()> start) { gCoreStarter = std::move(start); }

@@ -1110,6 +1110,8 @@ struct mg_thread {
     bool listed;
     volatile LONG waits;
     void *volatile note;
+    /* The waits it came out of (mg_thread_wakes): written by the thread alone. */
+    volatile LONG wakes;
     /*
      * What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say);
      * written by the thread alone.
@@ -1181,7 +1183,7 @@ static LONGLONG qpc_now(void)
         if (waiter_->waits++ == 0) waiter_->wait_from = qpc_now();              \
     }
 #define WAIT_END()                     \
-    if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited += qpc_now() - waiter_->wait_from, waiter_->wakes++
 
 /* A handle of the calling thread's own: GetCurrentThread's means "the caller" to whoever uses it. */
 static HANDLE own_handle(void)
@@ -1357,6 +1359,7 @@ void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns
     *stopped_ns = t ? qpc_ns(t->stopped) : 0;
 }
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
+u32 mg_thread_wakes(mg_thread *t) { return t ? (u32)t->wakes : 0; }
 
 static DWORD WINAPI thread_main(LPVOID p)
 {
@@ -1934,6 +1937,9 @@ static void watch_one(mg_thread *t, HANDLE h, LONGLONG now)
         watch_lift(t, h, true);
 }
 
+/* (The core's word on the system timer, below: whether the app is seen or heard.) */
+static volatile LONG g_timer_want;
+
 static MG_HOSTCB void watch_main(void *unused)
 {
     static mg_thread **copy;
@@ -1947,7 +1953,12 @@ static MG_HOSTCB void watch_main(void *unused)
         size_t n = 0, i;
         mg_thread *t;
         LONGLONG now;
-        Sleep(25);
+        /*
+         * Every 25 ms while the app is seen or heard; every 250 while it is neither (g_timer_want, the core's word:
+         * mg_host_timer_fine), when nothing of it draws or plays and a starving thread costs the user nothing -- its rounds
+         * woke the process forty times a second in the background, each a look at all its threads (Spotify's 300).
+         */
+        Sleep(g_timer_want ? 25 : 250);
         /* The list copied under a shared hold, each thread kept from ending until it has been looked at (as mg_thread_each,
            whose copy the profile's round holds while it stops threads one after another: not waited for here). */
         AcquireSRWLockShared(&g_list_lock);
@@ -2686,11 +2697,27 @@ static int context_regs(const CONTEXT *c, mg_addr *r)
 #endif
 }
 
+/*
+ * A stop asked of a thread that is not on a core -- ready but behind busier threads, or in a wait -- is done by the thread
+ * itself when it next runs, and GetThreadContext waits for that: on a busy phone a thread of an app's below normal waited
+ * tens of milliseconds for a core (the HP Elite x3, 0.1.0.889: a collection took 80 ms to stop 12 threads, 456 ms to stop
+ * 79), and the collector's stop with it. So the thread is lifted to the highest level for as long as it takes to stop --
+ * it runs nothing of its own meanwhile, only the kernel's stop -- and put back to its own level (prio_apply) before it is
+ * let go.
+ */
+static bool stop_lift(mg_thread *t, HANDLE h)
+{
+    if (windows_priority(prio_effective(t)) >= THREAD_PRIORITY_HIGHEST) return false;
+    if (!SetThreadPriority(h, THREAD_PRIORITY_HIGHEST)) return false;
+    return true;
+}
+
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     CONTEXT ctx;
     HANDLE h;
     int tries = 0;
+    bool lifted = false;
     LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
@@ -2701,9 +2728,12 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     from = qpc_now();
     for (;;) {
         if (SuspendThread(h) == (DWORD)-1) {
+            if (lifted) prio_apply(t, h);
             self_give(t);
             return false;
         }
+        /* (Lifted for the stop: stop_lift.) */
+        if (!lifted) lifted = stop_lift(t, h);
         /* SuspendThread only asks; GetThreadContext returns once the thread has stopped, with its registers. */
 #if defined(_M_X64) || defined(_M_ARM64)
         if (!stopped_context(h, &ctx, CONTEXT_INTEGER | CONTEXT_CONTROL)) {
@@ -2712,6 +2742,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         ctx.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
         if (!GetThreadContext(h, &ctx)) {
 #endif
+            if (lifted) prio_apply(t, h);
             ResumeThread(h);
             self_give(t);
             return false;
@@ -2721,6 +2752,11 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         if (tries == STOP_TRIES) {
             InterlockedIncrement(&g_stop_gave_up);
             break;
+        }
+        /* (Let run again to get out of where it was: at its own level.) */
+        if (lifted) {
+            prio_apply(t, h);
+            lifted = false;
         }
         ResumeThread(h);
         if (++tries <= 6) {
@@ -2734,6 +2770,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         break;
 #endif
     }
+    /* Stopped: back to its own level before anyone lets it go. */
+    if (lifted) prio_apply(t, h);
     if (tries) {
         LONG most = g_stop_most;
         InterlockedIncrement(&g_stop_again);
@@ -2892,15 +2930,62 @@ void mg_thread_yield(void) { SwitchToThread(); }
  * an app; the call under it is in ntdll, which every process has. Asked for
  * once, at the first sleep, and said in the log either way.
  */
+typedef LONG (NTAPI *set_resolution_fn)(ULONG wanted, BOOLEAN set, PULONG now);
+static set_resolution_fn timer_resolution_fn(void)
+{
+    static set_resolution_fn set;
+    static volatile LONG looked;
+    if (!looked) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        set = ntdll ? (set_resolution_fn)GetProcAddress(ntdll, "NtSetTimerResolution") : NULL;
+        InterlockedExchange(&looked, 1);
+    }
+    return set;
+}
+
+/*
+ * The finer tick is the whole phone's, not the process's: Windows 10 Mobile's kernel ticks at the finest any process asks
+ * for, on every core, and keeps a process's request while the process is suspended in the background. So it is held only
+ * while the app is seen or heard (mg_host_timer_fine, from the core): g_timer_want what the core wants (1 at first), g_timer_held
+ * whether the request is made now, under g_timer_lock.
+ */
+static SRWLOCK g_timer_lock = SRWLOCK_INIT;
+static volatile LONG g_timer_want = 1, g_timer_held, g_timer_asked, g_timer_changes;
+
+static void timer_apply(void)
+{
+    set_resolution_fn set = timer_resolution_fn();
+    ULONG now = 0;
+    LONG status;
+    AcquireSRWLockExclusive(&g_timer_lock);
+    if (!g_timer_asked || g_timer_held == g_timer_want || !set) {
+        ReleaseSRWLockExclusive(&g_timer_lock);
+        return;
+    }
+    status = set(10000, g_timer_want ? TRUE : FALSE, &now);       /* in units of 100 ns */
+    if (status >= 0) InterlockedExchange(&g_timer_held, g_timer_want);
+    ReleaseSRWLockExclusive(&g_timer_lock);
+    if (InterlockedIncrement(&g_timer_changes) <= 40) {
+        if (status < 0) mg_warn("host: the system timer's resolution was refused (status 0x%lx)", (unsigned long)status);
+        else if (g_timer_want) mg_info("host: the system timer ticks every %.1f ms now (the app is seen or heard)", (double)now / 10000.0);
+        else mg_info("host: the system timer goes back to the phone's own tick (%.1f ms now): the app is neither seen nor heard", (double)now / 10000.0);
+    }
+}
+
 static void finer_timer(void)
 {
-    typedef LONG (NTAPI *set_resolution_fn)(ULONG wanted, BOOLEAN set, PULONG now);
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    set_resolution_fn set = ntdll ? (set_resolution_fn)GetProcAddress(ntdll, "NtSetTimerResolution") : NULL;
-    ULONG now = 0;
-    LONG status = set ? set(10000, TRUE, &now) : -1;       /* in units of 100 ns */
-    if (set && status >= 0) mg_info("host: the system timer ticks every %.1f ms now", (double)now / 10000.0);
-    else mg_warn("host: a finer system timer was refused (status 0x%lx): short sleeps take up to 16 ms", (unsigned long)status);
+    if (!timer_resolution_fn()) {
+        mg_warn("host: a finer system timer is not there to ask for: short sleeps take up to 16 ms");
+        return;
+    }
+    InterlockedExchange(&g_timer_asked, 1);
+    timer_apply();
+}
+
+void mg_host_timer_fine(bool want)
+{
+    if (InterlockedExchange(&g_timer_want, want ? 1 : 0) == (want ? 1 : 0)) return;
+    timer_apply();
 }
 
 void mg_sleep_ns(u64 ns)
@@ -3631,10 +3716,28 @@ static void on_pure_call(void)
     note_callers((mg_addr)(DWORD_PTR)&here, "the pure call");
 }
 
+/* Every exception the process's threads raised, by kind (mg_host_exception_counts): each a trip through the kernel and ntdll's dispatch. */
+static volatile LONG g_exceptions[MG_EXC_KINDS];
+
+void mg_host_exception_counts(u32 out[MG_EXC_KINDS])
+{
+    int i;
+    for (i = 0; i < MG_EXC_KINDS; i++) out[i] = (u32)g_exceptions[i];
+}
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    {
+        const DWORD c = er->ExceptionCode;
+        InterlockedIncrement(&g_exceptions[c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_IN_PAGE_ERROR ? MG_EXC_ACCESS
+                                           : c == EXCEPTION_ILLEGAL_INSTRUCTION ? MG_EXC_ILLEGAL
+                                           : c == EXCEPTION_BREAKPOINT ? MG_EXC_BREAKPOINT
+                                           : c == EXCEPTION_DATATYPE_MISALIGNMENT ? MG_EXC_ALIGN
+                                           : c == 0xE06D7363u ? MG_EXC_CPP
+                                           : c == EXCEPTION_MEGLER_RESUME ? MG_EXC_RESUME : exception_is_traffic(c) ? MG_EXC_TRAFFIC : MG_EXC_OTHER]);
+    }
 #if !defined(_M_ARM)
     if (er->ExceptionCode == EXCEPTION_MEGLER_RESUME && er->NumberParameters == 1) {
         /* A thread back from an interruption: every register as it was (the integer ones, the control ones, the vector ones). */
@@ -6970,6 +7073,56 @@ bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
     WideCharToMultiByte(CP_UTF8, 0, file, -1, name, (int)size, NULL, NULL);
     if (size) name[size - 1] = 0;
     if (base) *base = (mg_addr)module;
+    return true;
+}
+
+bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
+{
+    HMODULE module = NULL;
+    const u8 *b;
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS *nt;
+    const IMAGE_DATA_DIRECTORY *dir;
+    const IMAGE_EXPORT_DIRECTORY *ex;
+    const DWORD *funcs, *names;
+    const WORD *ords;
+    DWORD rva, best = 0, i, k;
+    int best_fn = -1;
+    if (!size) return false;
+    name[0] = 0;
+    /* FROM_ADDRESS | UNCHANGED_REFCOUNT */
+    if (!GetModuleHandleExW(0x4 | 0x2, (LPCWSTR)address, &module) || !module) return false;
+    b = (const u8 *)module;
+    dos = (const IMAGE_DOS_HEADER *)b;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    nt = (const IMAGE_NT_HEADERS *)(b + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) return false;
+    dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!dir->VirtualAddress || dir->Size < sizeof(IMAGE_EXPORT_DIRECTORY)) return false;
+    ex = (const IMAGE_EXPORT_DIRECTORY *)(b + dir->VirtualAddress);
+    funcs = (const DWORD *)(b + ex->AddressOfFunctions);
+    names = (const DWORD *)(b + ex->AddressOfNames);
+    ords = (const WORD *)(b + ex->AddressOfNameOrdinals);
+    /* (Thumb code's addresses have bit 0 set; so have the exports'.) */
+    rva = (DWORD)((address & ~(mg_addr)1) - (mg_addr)b);
+    for (i = 0; i < ex->NumberOfFunctions; i++) {
+        DWORD f = funcs[i] & ~1u;
+        /* (A forwarder's is a string in the export directory, not code.) */
+        if (!f || (f >= dir->VirtualAddress && f < dir->VirtualAddress + dir->Size)) continue;
+        if (f <= rva && f >= best) {
+            best = f;
+            best_fn = (int)i;
+        }
+    }
+    if (best_fn < 0) return false;
+    /* Its name: Nt's rather than Zw's where ntdll exports both at one address; an export by ordinal alone is #n. */
+    for (k = 0; k < ex->NumberOfNames; k++) {
+        /* (Every export at that address: Nt and Zw are two functions of one place.) */
+        if (ords[k] >= ex->NumberOfFunctions || (funcs[ords[k]] & ~1u) != best) continue;
+        if (!name[0] || (name[0] == 'Z' && name[1] == 'w')) mg_strlcpy(name, (const char *)(b + names[k]), size);
+    }
+    if (!name[0]) snprintf(name, size, "#%u", (unsigned)(ex->Base + (DWORD)best_fn));
+    if (at) *at = (mg_addr)b + best;
     return true;
 }
 

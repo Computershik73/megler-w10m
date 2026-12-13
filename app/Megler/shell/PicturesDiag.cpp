@@ -29,6 +29,8 @@ std::condition_variable gReady;
 bool gStarted = false, gFlagsDone = false;
 StorageFolder gFolder{nullptr}; // the diagnosis's folder, where one asked for this package
 std::mutex gCopyMutex;
+List gList = List::unread; // the testers' list (gMutex)
+std::string gListText;
 
 void apartment() {
     try {
@@ -244,7 +246,43 @@ StorageFolder lookAndPlace(const std::string& name) {
     return folder;
 }
 
+/// The testers' list, Pictures\Megler\diag\update-after.txt (shell/AfterUpdate.h), read into gList: none where it is not there
+/// or cannot be read (64 KB at most).
+void readUpdateList() {
+    List list = List::none;
+    std::string text;
+    try {
+        StorageFolder diag = child(child(KnownFolders::PicturesLibrary(), L"Megler"), L"diag");
+        auto item = diag ? diag.TryGetItemAsync(L"update-after.txt").get() : nullptr;
+        if (auto file = item ? item.try_as<StorageFile>() : nullptr) {
+            auto buffer = FileIO::ReadBufferAsync(file).get();
+            if (buffer.Length() <= 64 * 1024) {
+                text.resize(buffer.Length());
+                if (!text.empty())
+                    Streams::DataReader::FromBuffer(buffer).ReadBytes(
+                        winrt::array_view<uint8_t>(reinterpret_cast<uint8_t*>(&text[0]), reinterpret_cast<uint8_t*>(&text[0]) + text.size()));
+                list = List::read;
+            } else {
+                shellLog::write(format("update after: Pictures\\Megler\\diag\\update-after.txt is too big (%u bytes): passed over", unsigned(buffer.Length())));
+            }
+        }
+    } catch (hresult_error const& e) {
+        shellLog::write("update after: Pictures\\Megler\\diag\\update-after.txt could not be read: " + narrow(e.message()));
+    } catch (...) {
+        shellLog::write("update after: Pictures\\Megler\\diag\\update-after.txt could not be read");
+    }
+    std::lock_guard<std::mutex> lock(gMutex);
+    gList = list;
+    gListText = std::move(text);
+}
+
 } // namespace
+
+List updateList(std::string* text) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (text) *text = gListText;
+    return gList;
+}
 
 void start() {
     {
@@ -267,6 +305,8 @@ void start() {
             gFlagsDone = true;
         }
         gReady.notify_all();
+        // (After the flags: an app's run waits for those, nobody for the list but Megler's Update All by itself.)
+        if (name == "megler") readUpdateList();
         if (!folder) return;
         shellLog::write("diag: Pictures\\Megler\\diag\\" + name + " asks for this package's log: it is copied there every 10 s");
         shellLog::flush();
@@ -287,9 +327,10 @@ void start() {
     try {
         std::thread(work).detach();
     } catch (...) {
-        // (No thread for it: no diagnosis, and nobody waits for one.)
+        // (No thread for it: no diagnosis, and nobody waits for one; no list either.)
         std::lock_guard<std::mutex> lock(gMutex);
         gFlagsDone = true;
+        gList = List::none;
     }
 }
 

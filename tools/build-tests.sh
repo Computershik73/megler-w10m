@@ -186,7 +186,7 @@
 # (docs/PLAY-FEATURE-DELIVERY.md): an app that asks the Play Store for a
 # feature module as Play Core does, and a stand-in for the Play Store, run in
 # turn over one data folder as a phone's two processes have a folder in common
-# (ten runs; mg_java_tests.c, run_playclient). And `lvlclient` with
+# (ten runs, and three of the Play Store's confirmation of a session; mg_java_tests.c, run_playclient and run_playconfirm). And `lvlclient` with
 # `playstore`, Google Play licensing (docs/PLAY-LICENSING.md): an app that
 # checks its licence as the License Verification Library does, on a phone
 # without the Play Store and on one with it, whose side the test plays; and
@@ -413,7 +413,7 @@ EOF
       # added (`running`: not given the split) taking it as SplitCompat's files; the client with the module, asking for a second; the Play Store handing that one over as a file; the client taking it (run_playclient).
       if [ -f "$ROOT/build/guest/java/playclient.apk" ] && [ -f "$ROOT/build/guest/java/playstore.apk" ]; then
         MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/playclient.apk' $WB/playclient.apk && cp -u '$WROOT/build/guest/java/playstore.apk' $WB/playstore.apk && rm -rf $WB/java-data-play" || STATUS=1
-        for run in playclient:no-store playclient playclient:held playstore playclient:lost playstore playclient:running playclient playstore playclient; do
+        for run in playclient:no-store playclient playclient:held playstore playclient:lost playstore playclient:running playclient playstore playclient playstore:confirm playclient:confirm playstore:confirmed; do
           app=${run%%:*}
           script=; [ "$run" != "$app" ] && script=${run#*:}
           echo "the Java test app $app (build/guest/java/$app.apk), through megler_run: Play Feature Delivery, ${script:-on what the runs before it left}"

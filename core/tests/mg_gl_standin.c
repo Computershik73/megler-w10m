@@ -154,21 +154,23 @@ static MG_GLAPI void *e_GetPlatformDisplay(unsigned platform, void *native, cons
     return platform_display(native);
 }
 static MG_GLAPI void *e_GetDisplay(void *native) { (void)native; return (void *)(mg_addr)0xD15; }
-/* EGL 1.5's: as above, and the features asked to be turned off for the app's display (EGL_FEATURE_OVERRIDES_DISABLED_ANGLE) kept. */
-static char g_app_features_off[200];
+/* EGL 1.5's: as above, and the features asked to be turned off for the app's display (EGL_FEATURE_OVERRIDES_DISABLED_ANGLE)
+   kept, and those asked to be turned on (EGL_FEATURE_OVERRIDES_ENABLED_ANGLE). */
+static char g_app_features_off[200], g_app_features_on[200];
 static MG_GLAPI void *e_GetPlatformDisplayAttrib(unsigned platform, void *native, const intptr_t *attribs)
 {
     bool warp = false;
     size_t i;
     (void)platform;
     if (native != (void *)(mg_addr)-3) {
-        g_app_features_off[0] = 0;
+        g_app_features_off[0] = g_app_features_on[0] = 0;
         for (i = 0; attribs && attribs[i] != 0x3038; i += 2)
-            if (attribs[i] == 0x3467 && attribs[i + 1]) {
+            if ((attribs[i] == 0x3467 || attribs[i] == 0x3466) && attribs[i + 1]) {
                 const char *const *names = (const char *const *)attribs[i + 1];
+                char *list = attribs[i] == 0x3467 ? g_app_features_off : g_app_features_on;
                 for (; *names; names++) {
-                    size_t at = strlen(g_app_features_off);
-                    snprintf(g_app_features_off + at, sizeof(g_app_features_off) - at, "%s%s", at ? " " : "", *names);
+                    size_t at = strlen(list);
+                    snprintf(list + at, sizeof(g_app_features_off) - at, "%s%s", at ? " " : "", *names);
                 }
             }
     }
@@ -178,6 +180,7 @@ static MG_GLAPI void *e_GetPlatformDisplayAttrib(unsigned platform, void *native
     return platform_display(native);
 }
 const char *mg_gl_standin_app_features_off(void) { return g_app_features_off; }
+const char *mg_gl_standin_app_features_on(void) { return g_app_features_on; }
 static MG_GLAPI unsigned e_Initialize(void *d, int *major, int *minor)
 {
     (void)d;

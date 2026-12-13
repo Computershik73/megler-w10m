@@ -8292,8 +8292,14 @@ keeps a local reference in a local, which is what local references are for.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
-  192 MB, and with fewer than 128 MB free a collection due to allocation stops
-  the app while it marks, so that nothing made meanwhile is kept.
+  192 MB. With fewer than 128 MB free a collection due to allocation (or
+  System.gc) stopped the app while it marked, so that nothing made meanwhile
+  was kept; Subway Surfers' game threads, which allocated nothing, stood
+  still 170 to 280 ms every second with the rest (0.1.0.887). Now it marks
+  alongside as ever, and, as ART's allocating threads wait at the heap's
+  limit, every thread that makes anything after the budget it was asked at
+  waits for it (the main thread too), its markers not giving way to the app
+  (`test_gc_alongside_short_of_addresses`).
   `mg_dvm_gc_set_address_probe` stands in for them in the tests.
 - `test_gc_heap_near_live` (`core/tests/mg_dvm_tests_gc.c`, and
   `MG_DVM_TESTS_ONLY=gc` with `mg_tests --dvm-only` runs the collector's tests
@@ -11718,11 +11724,14 @@ in the overlay's list above).
   the slower of the two, as Android's camera hands both out at once. For the
   view the picture is drawn into a `Bitmap` of the turned size, mirrored
   first for a front camera, then turned by `setDisplayOrientation`, as
-  Android shows a preview (BT.601 video range, from tables; in squares of
-  32 x 32 of the result, so that a turned picture's columns are read from
-  rows still in the processor's cache, and in blocks of 2 x 2 that share
-  one V, U pair -- a pixel at a time, down the picture's columns, it took
-  most of a scanner's time on the HP Elite x3); the bitmap is
+  Android shows a preview (BT.601 video range, from tables; on the phone's
+  ARM with NEON, in blocks of 8 x 8, eight pixels converted at a time and a
+  block turned a quarter in registers, the tables' sums to the bit;
+  elsewhere in squares of 32 x 32 of the result, so that a turned picture's
+  columns are read from rows still in the processor's cache, and in blocks
+  of 2 x 2 that share one V, U pair -- a pixel at a time, down the
+  picture's columns, it took most of a scanner's time on the HP Elite x3,
+  and 31 to 35 ms a 1280 x 720 picture in squares); the bitmap is
   then posted whole as the surface's front buffer (`meglerPostBitmap`, on the
   `SurfaceView` given by `setPreviewDisplay` or the `SurfaceTexture` given by
   `setPreviewTexture`, which a `TextureView` shows), and the view scales it
@@ -11901,7 +11910,8 @@ image to Huawei's ScanKit), is over the same natives:
   480 x 640, turned upright (its quarters blue, red, white, green); closed.
   The core's checks add the drawing for a view against the plain way, a
   pixel at a time, byte for byte on pictures of noise in every turn,
-  mirrored and not, at sizes in and out of whole squares and at an odd one;
+  mirrored and not, at sizes in and out of whole squares and blocks of 8
+  (NEON's path in the ARM builds), 1280 x 720 among them, and at an odd one;
   and the picture held for a view drawn the same as the one held.
 
 Native code's camera2, `libcamera2ndk.so` (`drivers/mg_java_camera_ndk.c`),

@@ -105,6 +105,11 @@ constexpr const char* foldersNotNow = "megler.folders.notNow";
 /// anything else, at start, at most once in six hours.
 constexpr const char* otaAtStart = "megler.ota";
 
+/// Which apps Megler updates by itself at the first start of a new Megler (shell/AfterUpdate.h): "all", Update All; "listed",
+/// only those the testers' list Pictures\Megler\diag\update-after.txt names, the rest waiting for Update All. Empty: "listed"
+/// where the list is there, else "all".
+constexpr const char* afterUpdate = "megler.afterUpdate";
+
 /// What a Java app does while it is minimized, not closed, and unheard (player/AudioHost.h): "run", it keeps its sound
 /// output, which to Windows is an app playing, and so runs on there -- its messages arrive, its downloads go on, and the
 /// battery is used until the app is closed; "rest", the output is let go of once the app has been unheard for ten

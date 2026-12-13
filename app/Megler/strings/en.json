@@ -455,6 +455,18 @@
   "settings.updates.footer.none": "Megler's new versions come from its releases on GitHub (Computershik73/megler-w10m), each package for one Windows and processor: none is for this one.",
   "settings.updates.footer.checked": "What is downloaded is checked against the SHA-256 GitHub gives, and installed as an update copied to Pictures\\Megler is.",
   "settings.updates.footer.browser": "Where that is too slow, In Browser -- in the offer and in the download's dialog -- gives the package's direct link for the browser and says where to put the file: Pictures\\Megler, where Megler finds it and Windows checks it as it installs it.",
+  "settings.afterUpdate": "After a Megler Update",
+  "settings.afterUpdate.all": "Update All Apps",
+  "settings.afterUpdate.all.detail": "At the first start of a new Megler, Update All starts by itself for every app made by another Megler",
+  "settings.afterUpdate.listed": "Only the Listed Apps",
+  "settings.afterUpdate.listed.detail": "Only the apps named in {file} are updated by themselves; the others wait for Update All or their own Update",
+  "settings.afterUpdate.footer": "An app made by an older Megler runs on as it was until it is updated. The list is for testers: one Android package per line, put on the phone over USB. Not chosen here, Megler updates all apps unless the list is on the phone.",
+  "settings.afterUpdate.noList": "There is no {file} on this phone: with Only the Listed Apps, no app is updated by itself.",
+  "settings.afterUpdate.emptyList": "{file} names no app: with Only the Listed Apps, no app is updated by itself.",
+  "settings.afterUpdate.list": {
+    "one": "{file} names one app: {apps}.",
+    "other": "{file} names {n} apps: {apps}."
+  },
   "settings.storage": "Apps' Storage",
   "settings.storage.way.phone": "the phone's Settings › System › Storage",
   "settings.storage.way.pc": "Windows's Settings › System › Storage",
@@ -756,6 +768,14 @@
   "afterUpdate.waitsForApp": {
     "one": "An app on the phone is to be updated with this Megler. Update All starts by itself once the app running in Megler is closed.",
     "other": "{n} of the apps on the phone are to be updated with this Megler. Update All starts by itself once the app running in Megler is closed."
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "one": "A listed app is to be updated with this Megler. It is updated by itself once the phone is charging, or charged past {minimum}% (it is at {percent}%): a phone that runs flat while Windows replaces the apps' packages can be left with apps that do not start.",
+    "other": "{n} of the listed apps are to be updated with this Megler. They are updated by themselves once the phone is charging, or charged past {minimum}% (it is at {percent}%): a phone that runs flat while Windows replaces the apps' packages can be left with apps that do not start."
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "one": "A listed app is to be updated with this Megler. It is updated by itself once the app running in Megler is closed.",
+    "other": "{n} of the listed apps are to be updated with this Megler. They are updated by themselves once the app running in Megler is closed."
   },
   "googlePlay.title": "Google Play?",
   "googlePlay.message": "Megler brings Google Play services and Google Play Store. With them, apps sign in with Google and install from Google Play. Megler installs both now, and apps run with microG until Google Play services is installed.\n\nWithout them, apps run with microG, which takes far less memory. Google Play services can still be installed from the Library later.",

@@ -48,7 +48,7 @@ public class Splits extends Service {
     private static final String CALLBACK = "com.google.android.play.core.splitinstall.protocol.ISplitInstallServiceCallback";
     private static final String UPDATE = "com.google.android.play.core.splitinstall.receiver.SplitInstallUpdateIntentService";
     private static final String INSTALL_STATUS = "megler.test.playstore.INSTALL_STATUS";
-    private static final int PENDING = 1, DOWNLOADING = 2, DOWNLOADED = 3, INSTALLING = 4, INSTALLED = 5, FAILED = 6;
+    private static final int PENDING = 1, DOWNLOADING = 2, DOWNLOADED = 3, INSTALLING = 4, INSTALLED = 5, FAILED = 6, REQUIRES_USER_CONFIRMATION = 8;
     private static final int MODULE_UNAVAILABLE = -2, ACCESS_DENIED = -7, INTERNAL_ERROR = -100;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -194,6 +194,16 @@ public class Splits extends Service {
                 return;
             }
             String module = modules.size() == 1 ? modules.get(0) : "";
+            if (module.equals("confirm")) {
+                /* REQUIRES_USER_CONFIRMATION, as the Play Store asks it (a large download, or over a metered network): the
+                   session's resolution intent, an activity of the Play Store's own, which the app shows. */
+                Log.i(T, "Start install for package: " + pkg + " session 44");
+                call(callback, 2 /* onStartInstall */, 44, state(44, PENDING, 0, 0, 1000, modules));
+                Bundle s = state(44, REQUIRES_USER_CONFIRMATION, 0, 0, 1000, modules);
+                s.putParcelable("user_confirmation_intent", PendingIntent.getActivity(this, 44, new Intent(this, Main.class).putExtra("confirm_session", 44), 0));
+                say(pkg, s);
+                return;
+            }
             if (!module.equals("extra") && !module.equals("files")) {
                 error(callback, MODULE_UNAVAILABLE);
                 return;

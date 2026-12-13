@@ -451,6 +451,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_VERSION 0x3054
 #define EGL_EXTENSIONS 0x3055
 #define EGL_CONTEXT_CLIENT_VERSION 0x3098
+#define EGL_CONFIG_ID 0x3028
 #define EGL_CONTEXT_MINOR_VERSION 0x30FB
 #define EGL_CONTEXT_FLAGS_KHR 0x30FC
 #define EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT 0x30BF
@@ -472,6 +473,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE 0x320B
 #define EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE 0x320F
+#define EGL_FEATURE_OVERRIDES_ENABLED_ANGLE 0x3466
 #define EGL_FEATURE_OVERRIDES_DISABLED_ANGLE 0x3467
 #define EGL_DEVICE_EXT 0x322C
 #define EGL_D3D11_DEVICE_ANGLE 0x33A1
@@ -561,6 +563,17 @@ typedef struct made_display {
  * The WebView's display is made as ANGLE would make it: Chromium chooses for itself.
  */
 static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", "loseContextOnOutOfMemory", NULL };
+
+/*
+ * And the one it is made with: cacheCompiledShader -- each shader ANGLE translates (glCompileShader: the app's GLSL to HLSL,
+ * with what ANGLE learns of its variables) kept in the same cache as its linked programs (EGL_ANDROID_blob_cache, below:
+ * the app's angle-cache folder), by a hash of its source and the translator's options, and loaded from there the next
+ * time the same shader is compiled, in any context and at any later start. ANGLE has it off but on Vulkan; without it
+ * only the program's link was found again, and every context translated every shader again before it: Spotify's Rive
+ * renderer makes a context of its own, and compiles its shaders, for each animated card it shows (0.1.0.889), with the
+ * app's interface waiting. On Android the driver keeps compiled shaders so too. The flag no-shader-cache leaves it off.
+ */
+static const char *const k_app_features_on[] = { "cacheCompiledShader", NULL };
 
 /* Those features as words: "a, b and c". */
 static void features_off_text(char *out, size_t n)
@@ -681,8 +694,9 @@ static void make_display(made_display *m)
             }
         }
         /* Said before it is tried: this is the first thing ANGLE does on a device, and where a bad package would end the process. */
-        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
-                get_attrib ? ", without its " : "", get_attrib ? features : "");
+        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
+                get_attrib ? ", without its " : "", get_attrib ? features : "",
+                get_attrib && !mg_flag("no-shader-cache") && !mg_flag("no-angle-cache") ? ", with its cacheCompiledShader" : "");
         if (get_attrib) {
             intptr_t attribs[16];
             size_t k = 0, n;
@@ -692,6 +706,10 @@ static void make_display(made_display *m)
             }
             attribs[k++] = EGL_FEATURE_OVERRIDES_DISABLED_ANGLE;
             attribs[k++] = (intptr_t)k_app_features_off;
+            if (!mg_flag("no-shader-cache") && !mg_flag("no-angle-cache")) {
+                attribs[k++] = EGL_FEATURE_OVERRIDES_ENABLED_ANGLE;
+                attribs[k++] = (intptr_t)k_app_features_on;
+            }
             attribs[k] = EGL_NONE;
             d = get_attrib(EGL_PLATFORM_ANGLE_ANGLE, m->native, attribs);
         } else {
@@ -933,9 +951,12 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
     if (found && value) {
         i32 n = mg_atomic_add(&g_blob_hits, 1);
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
+            mg_info("egl: ANGLE's cache of programs and shaders: %d found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
     } else if (!found) {
-        mg_atomic_add(&g_blob_misses, 1);
+        /* (And the misses at the same counts: a program asked for and not there is one d3dcompiler compiles now.) */
+        i32 n = mg_atomic_add(&g_blob_misses, 1);
+        if (n == 1 || n == 10 || n == 100 || n == 1000)
+            mg_info("egl: ANGLE's cache of programs and shaders: %d not there (compiled now), %d found, %d kept", (int)n, (int)g_blob_hits, (int)g_blob_stores);
     }
     return found;
 }
@@ -972,7 +993,7 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
         i32 n = mg_atomic_add(&g_blob_stores, 1);
         g_blob_bytes += size;
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs kept, %u KB in all", (int)n, (unsigned)(g_blob_bytes >> 10));
+            mg_info("egl: ANGLE's cache of programs and shaders: %d kept, %u KB in all", (int)n, (unsigned)(g_blob_bytes >> 10));
     } else {
         mg_path_remove(next, NULL);
     }
@@ -1943,11 +1964,11 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
+static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
 static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
-static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLint *attribs)
+static void live_add(EGLDisplay d, EGLContext ctx, EGLConfig config, EGLContext share, const EGLint *attribs)
 {
     u32 group = 0, textures = 0;
     bool display_textures = false;
@@ -1969,6 +1990,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
         if (!g_live[i].ctx) {
             g_live[i].d = d;
             g_live[i].ctx = ctx;
+            g_live[i].config = config;
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
@@ -2014,6 +2036,42 @@ static u32 live_textures(EGLContext ctx)
         if (g_live[i].ctx == ctx) textures = g_live[i].textures;
     mg_lock_release(&g_live_lock);
     return textures;
+}
+
+/*
+ * eglQueryContext, as Android's EGL answers it: EGL_CONFIG_ID is the configuration the app made the context with. Where the
+ * display makes contexts without one (EGL_KHR_no_config_context, g_eglCreateContext), ANGLE says 0, and code that makes a
+ * surface of its own for the context by that number (eglChooseConfig with EGL_CONFIG_ID) finds none: Rive's renderer
+ * (Spotify's Wrapped cards) made its 1x1 pbuffer so, on a context of EGL14's. Everything else is ANGLE's answer.
+ */
+static EGLBoolean g_eglQueryContext(EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value)
+{
+    typedef EGLBoolean (*fn_query_context)(EGLDisplay, EGLContext, EGLint, EGLint *);
+    fn_query_context real = A(fn_query_context, "eglQueryContext");
+    fn_get_config_attrib get = A(fn_get_config_attrib, "eglGetConfigAttrib");
+    EGLConfig config = NULL;
+    size_t i;
+    if (!real) return 0;
+    if (attrib == EGL_CONFIG_ID && ctx && value) {
+        mg_lock_acquire(&g_live_lock);
+        for (i = 0; i < MG_COUNT(g_live); i++)
+            if (g_live[i].ctx == ctx && g_live[i].d == d) config = g_live[i].config;
+        mg_lock_release(&g_live_lock);
+        if (config && get && get(d, config, EGL_CONFIG_ID, value)) return 1;
+    }
+    return real(d, ctx, attrib, value);
+}
+
+/* Whether a live context of the app's is in share group of textures `textures`. */
+static bool live_group_has(u32 textures)
+{
+    bool has = false;
+    size_t i;
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx && g_live[i].textures == textures) has = true;
+    mg_lock_release(&g_live_lock);
+    return has;
 }
 
 static void live_remove(EGLContext ctx)
@@ -2160,7 +2218,7 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         mg_note_once("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface, as ANGLE makes version 1 only "
                      "with one (every other version without)");
     if (!made) context_refused(share, attribs, &said);
-    else live_add(d, made, share, attribs);
+    else live_add(d, made, config, share, attribs);
     mg_trace("eglCreateContext -> %p", made);
     return made;
 }
@@ -2508,6 +2566,8 @@ static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
     if (doom(d, ctx, true)) return 1;
     if (!real || !real(d, ctx)) return 0;
     turn_forget(d);
+    /* The last context of a share group gone: its textures' names are free (mg_gltex.c's spaces). */
+    if (textures && !live_group_has(textures)) mg_gltex_group_gone(textures);
     return 1;
 }
 
@@ -3472,6 +3532,8 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
         surface_let_go(was_draw);
         surface_let_go(was_read);
         turn_bound(d, real_draw, real_read, ctx);
+        /* (The texture policy's tables are the share group's of the context current: mg_gltex.c's spaces.) */
+        mg_gltex_made_current(ctx, live_textures(ctx));
         if (ctx && gl_errors_wanted()) gl_debug_context(ctx);
         /* (Textures whose EGL images are gone, of this context's textures, deleted now: below.) */
         if (ctx) kept_sweep();
@@ -5412,6 +5474,7 @@ FRESH(EGLBoolean, eglMakeCurrent, (EGLDisplay d, EGLSurface draw, EGLSurface rea
 FRESH(EGLSurface, eglGetCurrentSurface, (EGLint which), (which))
 FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint value), (d, handle, attrib, value))
 FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
+FRESH(EGLBoolean, eglQueryContext, (EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value), (d, ctx, attrib, value))
 #undef FRESH
 
 static const mg_sym g_egl_overrides[] = {
@@ -5442,6 +5505,7 @@ static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetCurrentSurface", e_eglGetCurrentSurface),
     MG_WRAP("eglSurfaceAttrib", e_eglSurfaceAttrib),
     MG_WRAP("eglSwapInterval", e_eglSwapInterval),
+    MG_WRAP("eglQueryContext", e_eglQueryContext),
     MG_WRAP("eglGetProcAddress", g_eglGetProcAddress),
     MG_END
 };

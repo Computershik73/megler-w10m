@@ -675,6 +675,8 @@ public final class PhoneApps {
             }
             file.delete();
         }
+        // (the app's confirmation of a session of the Play Store's: the Intent of the Play Store's own PendingIntent, megler.PlaySplits)
+        i = PlaySplits.confirmation(i, l);
         if (i == null) i = new Intent();
         // (An <activity-alias> of the activity's that the intent reached stays its component, as on Android: start writes it.)
         ComponentName reached = i.getComponent();
@@ -699,6 +701,8 @@ public final class PhoneApps {
         String[] t = reached(i);
         if (t == null) return false;
         android.util.Log.i("Megler", "phone apps: starting " + t[0] + (t[1] != null ? "/" + t[1] : ""));
+        // (the Play Store's confirmation of a feature module's session, which the app shows: its request followed again)
+        PlaySplits.confirming(i);
         // The request names the activity; the intent written for it names the component it reached, as Android's resolution
         // gives it the started activity -- an <activity-alias> of it, which that app's code may go by (asked keeps it).
         // Gemini's link to the Google app reaches its MainAssistantDeeplink, an alias of its GatewayActivity, which looks up

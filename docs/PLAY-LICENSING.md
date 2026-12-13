@@ -208,6 +208,7 @@ tuned from phone logs:
 | Each answer of its service (a server's round trip) | the same, from passing the check | 90 s (`SILENT_MS`) | `check <k> answered <code> by the licensing service, <ms> ms after it was passed` |
 | An answer, the app's side | the app | 2 min (`ANSWER_TICKS`), past LVL's own 10 s | `check <k>: ... given to the app's listener (<ms> ms after the check was written for the Play Store)` |
 | The process's end after its last connection | the Play Store's shell | 3 s (`LINGER_MS`) | `play service: this process was started for another app's requests and ends now (...)` |
+| A start of the Play Store in front (the user's confirmation of a feature module's session) while its process started with no window still runs | the starting app's shell | 15 s (`HEADLESS_END_WAIT_MS`) | `play service: com.android.vending runs with no window for a request; its start in front waited <s> ...` |
 
 In front (the flag): the Play Store to take the visit up 40 s, to bind 60 s
 (the app's side), its service to bind 30 s, an app not seen 3 s, one seen 20 s,
@@ -323,12 +324,19 @@ What the phone has not shown yet, in the order it would show:
 4. **Timing on a phone.** The first visit includes the Play Store's cold
    start in the background, which is not in LVL's ten seconds; the check
    itself is a server's round trip. The lines of "The waits" say each part.
-5. **The background start on Windows 10 Mobile.** Whether Windows starts the
-   Play Store's package for the app service with no window on 15254, the
-   memory it allows such a process (the line `play service: connection <k>
-   ... activated in the background ...; memory: <limit>`), and that the process
-   ends at the visit's end (no Play Store in the Device Portal's process list
-   some seconds later).
+5. **The background start on Windows 10 Mobile** -- seen on the HP Elite x3
+   (887, 2026-12-13, Instagram Lite's feature modules): Windows started the Play
+   Store's package with no window, the connection opened in 0.9-1.7 s, the
+   Play Store's relay took the first request 9.9 s after the start (its cold
+   start), a second was handed to the process that ran; after the last
+   connection closed Windows suspended the process at once and raised Exiting
+   2 s later, and the log stops 3.5 s after the request's end. Windows gave it
+   a background limit of **70 MB** while it used 190-270 MB, and did not end
+   it in 30 s; on a phone of 1 GB that is not known. Since the build after 887
+   such a run makes no sound output, asks for no extended execution and is
+   offered none of the phone's devices or the host's fonts. A process killed
+   for its memory is a connection lost: the visit ends as one whose Play Store
+   cannot be reached, and is held.
 
 ### Known gaps
 

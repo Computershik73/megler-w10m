@@ -570,7 +570,7 @@ static void test_wait_said(void)
 typedef struct hu_probe {
     volatile i32 go, spinning;
     volatile u64 waited, stopped, ran_at;
-    volatile u32 stops;
+    volatile u32 stops, wakes_before, wakes_after;
 } hu_probe;
 
 static MG_HOSTCB void hu_held(void *arg)
@@ -579,8 +579,11 @@ static MG_HOSTCB void hu_held(void *arg)
     volatile u32 n = 0;
     u64 waited, stopped;
     u32 stops;
-    /* 30 ms in a wait of the layer's, then running until told. */
+    /* 30 ms in a wait of the layer's, then running until told; the waits it came out of counted (mg_thread_wakes). */
+    p->wakes_before = mg_thread_wakes(mg_thread_current());
     mg_sleep_ns(30000000ull);
+    mg_sleep_ns(1000000ull);
+    p->wakes_after = mg_thread_wakes(mg_thread_current());
     mg_atomic_xchg(&p->spinning, 1);
     while (!mg_atomic_cas(&p->go, 1, 1)) n++;
     (void)n;
@@ -634,6 +637,22 @@ static void test_thread_held_up(void)
     CHECK(g_hu_joined);
     if (j) mg_thread_join(j);
     CHECK(p.waited >= 25000000ull && p.stops == (u32)stopped && stopped == 2 && p.stopped >= 35000000ull);
+    say("  its wakes: %u before its two sleeps, %u after", (unsigned)p.wakes_before, (unsigned)p.wakes_after);
+    CHECK(p.wakes_after == p.wakes_before + 2);
+#if MG_HOST_WINDOWS
+    {
+        /* A system call's stub named by ntdll's exports, as the processor's profile names the places its stops found. */
+        void *nt = mg_dl_sym(mg_dl_open("ntdll.dll"), "NtClose");
+        char fn[64];
+        mg_addr at = 0;
+        CHECK(nt != NULL);
+        if (nt) {
+            CHECK(mg_host_export_near((mg_addr)nt + 4, fn, sizeof(fn), &at));
+            say("  ntdll.dll's NtClose + 4 is named %s+0x%x", fn, (unsigned)((mg_addr)nt + 4 - at));
+            CHECK(!strcmp(fn, "NtClose"));
+        }
+    }
+#endif
     /* The bench: started 50 times, each from mg_thread_start to its first instruction. */
     for (i = 0; i < 50; i++) {
         u64 from, took;
@@ -2058,6 +2077,7 @@ static void test_etc(void)
     CHECK(!memcmp(packed + 16, again, 16));
 
     mg_gltex_reset();
+    mg_gltex_set_etc_native(0);
     g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_ANGLE_lossy_etc_decode";
     mg_gltex_set_host(f_tex_resolve);
     compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
@@ -2184,6 +2204,28 @@ static void test_etc(void)
     bind(0x0DE1, 10);
     compressed(0x0DE1, 0, 0x9278, 8, 8, 0, 64, block);
     CHECK(g_tex_got.internal == 0x83F3);
+
+    /* On Mesa's freedreno, which samples ETC itself: RGBA8 ETC2 EAC as the app gave it, not packed again as DXT5; a large one still halved. */
+    mg_gltex_reset();
+    mg_gltex_set_etc_native(1);
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_tex_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 14);
+    compressed(0x0DE1, 0, 0x9278, 8, 8, 0, 64, block);
+    CHECK(g_tex_got.internal == 0x9278 && g_tex_got.size == 64 && !memcmp(g_tex_got.first, block, 16));
+    {
+        u8 *level = (u8 *)malloc(1024 * 1024);
+        if (level) {
+            for (i = 0; i < 1024 * 1024; i++) level[i] = block[i & 63];
+            bind(0x0DE1, 15);
+            compressed(0x0DE1, 0, 0x9278, 1024, 1024, 0, 1024 * 1024, level);
+            CHECK(g_tex_got.internal == 0x83F3 && g_tex_got.w == 512 && g_tex_got.h == 512);
+            free(level);
+        }
+    }
+    mg_gltex_set_etc_native(0);
     mg_gltex_reset();
 }
 
@@ -2277,6 +2319,31 @@ static void test_textures_pressed(void)
     CHECK(g_plain_images == 2 && g_tex_got.internal == 0x1908);
     mg_gltex_report(report, sizeof(report));
     CHECK(strstr(report, "kept as DXT5 or BC1: 2, ") != NULL);
+
+    /*
+     * Two contexts that share nothing, each with a texture 40 (Spotify's Rive renderer beside the app's other contexts): the
+     * first's held back for packing; the second's, of another size, made and filled as that context's own, untouched by the
+     * first's -- its storage not asked again (which ANGLE refuses for an immutable texture: "Texture is immutable"), its level
+     * given as it is; and the first's then packed when its level comes. Each context's bindings its own again when it is
+     * current again.
+     */
+    mg_gltex_made_current((void *)1, 101);
+    bind(0x0DE1, 40);
+    g_tex_got.internal = 0;
+    storage(0x0DE1, 11, 0x8058, 1024, 1024);
+    CHECK(g_tex_got.internal == 0);
+    mg_gltex_made_current((void *)2, 102);
+    bind(0x0DE1, 40);
+    storage(0x0DE1, 1, 0x8058, 256, 256);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 256);
+    g_tex_got.internal = 0;
+    sub_image(0x0DE1, 0, 0, 0, 256, 256, 0x1908, 0x1401, px);
+    CHECK(g_plain_images == 3 && g_tex_got.internal == 0x1908 && g_tex_got.w == 256);
+    mg_gltex_made_current((void *)1, 101);
+    sub_image(0x0DE1, 0, 0, 0, 1024, 1024, 0x1908, 0x1401, px);
+    CHECK(g_plain_images == 3 && g_tex_got.internal == 0x83F3 && g_tex_got.level == 10);
+    mg_gltex_group_gone(102);
+    mg_gltex_made_current(NULL, 0);
     mg_gltex_reset();
     free(px);
 }
@@ -7989,7 +8056,7 @@ static u8 camera_clamp(int v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
  */
 static bool camera_render_exact(void)
 {
-    static const int sizes[][2] = { { 70, 46 }, { 64, 32 }, { 96, 130 }, { 7, 5 } };
+    static const int sizes[][2] = { { 70, 46 }, { 64, 32 }, { 96, 130 }, { 40, 24 }, { 1280, 720 }, { 7, 5 } };
     u32 seed = 12345;
     bool ok = true;
     size_t s;
@@ -9570,6 +9637,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
+    CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
     {
         /*
          * Mappings at addresses picked at random, as Chromium's: on a 32-bit host lined up where Windows has room, together,

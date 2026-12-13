@@ -413,6 +413,7 @@ public final class PlaySplits {
             case "string": b.putString(key, v.getString(1)); break;
             case "bundle": b.putBundle(key, bundle(v.getJSONObject(1))); break;
             case "intent": b.putParcelable(key, intent(v.getJSONObject(1))); break;
+            case "confirm": b.putParcelable(key, confirmIntent(v.getJSONObject(1))); break;
             case "longs": {
                 JSONArray items = v.getJSONArray(1);
                 long[] x = new long[items.length()];
@@ -945,7 +946,10 @@ public final class PlaySplits {
                 over = true;
             }
             if (over) {
-                synchronized (PlaySplits.class) { sFollowed.remove(id); }
+                synchronized (PlaySplits.class) {
+                    sFollowed.remove(id);
+                    if (confirmable(end) && confirmFile(end) != null) sConfirmable.put(confirmFile(end), this);
+                }
                 Log.i(TAG, "request " + id + " is over, " + (android.os.SystemClock.uptimeMillis() - started) + " ms after it was started");
                 if (background) letGo(pkg);
                 if (asked != null && !kept) {
@@ -1260,14 +1264,125 @@ public final class PlaySplits {
                     state.putParcelableArrayList("split_file_intents", copies);
                     Log.i(TAG, "request " + s.id + " of " + s.app + ": " + copies.size() + " split files copied for the app to take");
                 }
-                // (a PendingIntent of this process is nothing the app's can start)
+                // The confirmation the Play Store asks of the user (REQUIRES_USER_CONFIRMATION): its PendingIntent, an activity
+                // of the Play Store's, is nothing the app's process can hold; its Intent is written beside the request, and the
+                // app is given a PendingIntent of its own that starts that activity of the Play Store's with it (confirmation).
+                Object asked = state.get("user_confirmation_intent");
                 state.remove("user_confirmation_intent");
-                record(s, new JSONObject().put("state", json(state)));
+                JSONObject line = json(state);
+                JSONObject confirm = asked instanceof android.app.PendingIntent ? confirmation(s, state.getInt("session_id"), (android.app.PendingIntent) asked) : null;
+                if (confirm != null) line.put("user_confirmation_intent", new JSONArray().put("confirm").put(confirm));
+                record(s, new JSONObject().put("state", line));
             } catch (JSONException | RuntimeException x) {
                 lost(s, INTERNAL_ERROR, "a session state could not be kept: " + x);
             }
         });
         return true;
+    }
+
+    // ---- the user's confirmation (REQUIRES_USER_CONFIRMATION)
+
+    /** The extra of the app's Intent for the Play Store's confirmation: the file of the Intent the Play Store's PendingIntent has. */
+    static final String CONFIRM_EXTRA = "megler.playsplits.confirm";
+
+    /**
+     * The Play Store's confirmation of a session (its PendingIntent, an activity of its own), as the app is to start it: the
+     * Intent written into <request>.confirm-<session> beside the request, {"file": .., "component": ..}; null where it is no
+     * activity's or names none. On Android the app shows it (SplitInstallManager.startConfirmationDialogForResult, the
+     * session's resolution intent): the one time the Play Store comes in front for a request, as it does there.
+     */
+    private static JSONObject confirmation(Served s, int session, android.app.PendingIntent asked) {
+        try {
+            Intent i = new Intent(asked.meglerIntent());
+            if (!asked.isActivity() || i.getComponent() == null) {
+                Log.w(TAG, "request " + s.id + " of " + s.app + ": the confirmation the Play Store asks for is no activity of its own (" + i + "): left out");
+                return null;
+            }
+            if (!GooglePackages.VENDING.equals(i.getComponent().getPackageName()))
+                i.setComponent(new ComponentName(GooglePackages.VENDING, i.getComponent().getClassName()));
+            String name = s.id + ".confirm-" + session;
+            File file = new File(s.dir, name);
+            try (FileOutputStream out = new FileOutputStream(file)) { out.write(Flat.intent(i)); }
+            Log.i(TAG, "request " + s.id + " of " + s.app + ": the Play Store asks the user to confirm session " + session + " (" + i.getComponent().getClassName()
+                       + "): the app is given it to show");
+            return new JSONObject().put("file", name).put("component", i.getComponent().flattenToString());
+        } catch (java.io.IOException | JSONException | RuntimeException e) {
+            Log.w(TAG, "request " + s.id + " of " + s.app + ": the confirmation could not be written for the app: " + e);
+            return null;
+        }
+    }
+
+    /** The app's side: the PendingIntent of the app's own that starts the Play Store's confirmation (bundle). */
+    private static android.app.PendingIntent confirmIntent(JSONObject c) throws JSONException {
+        File dir = folder(Native.packageName());
+        Context context = AppRunner.application();
+        if (dir == null || context == null || !named(c.getString("file").replace("-", "_"))) return null;
+        Intent i = new Intent().setComponent(ComponentName.unflattenFromString(c.getString("component")))
+                               .putExtra(CONFIRM_EXTRA, new File(dir, c.getString("file")).getPath());
+        return android.app.PendingIntent.getActivity(context, c.getString("file").hashCode(), i, 0x04000000 /* FLAG_IMMUTABLE */);
+    }
+
+    /** The requests that ended asking for the user's confirmation, by the confirmation's file: followed again once the app
+     *  shows it (confirming). */
+    private static final HashMap<String, Follow> sConfirmable = new HashMap<>();
+
+    /** The file of the confirmation a request's line asks for, or null. */
+    private static String confirmFile(JSONObject e) {
+        JSONObject state = e != null ? e.optJSONObject("state") : null;
+        JSONArray c = state != null ? state.optJSONArray("user_confirmation_intent") : null;
+        JSONObject o = c != null ? c.optJSONObject(1) : null;
+        return o != null ? o.optString("file", null) : null;
+    }
+
+    /**
+     * PhoneApps.startWith: the app starts the Play Store's confirmation it was given -- the Play Store comes in front with it,
+     * as on Android -- and its request is followed again: the states the Play Store says once the user answered (the download,
+     * INSTALLED, or CANCELED) reach the app as they come. True when the Intent was that.
+     */
+    static boolean confirming(Intent i) {
+        String path = i != null ? i.getStringExtra(CONFIRM_EXTRA) : null;
+        if (path == null) return false;
+        String name = new File(path).getName();
+        synchronized (PlaySplits.class) {
+            Follow done = sConfirmable.remove(name);
+            int id = done != null ? done.id : -1;
+            if (done == null || sFollowed.containsKey(id)) {
+                Log.i(TAG, "the app shows the Play Store's confirmation " + name + (done == null ? "; its request is followed no longer in this run" : ""));
+                return true;
+            }
+            Follow f = new Follow(done.pkg, done.asked, done.events, id, false, false);
+            f.callbacks.addAll(done.callbacks);
+            f.at = events(done.events).size();
+            sFollowed.put(id, f);
+            Log.i(TAG, "the app shows the Play Store's confirmation " + name + ", the Play Store in front with it: request " + id + " is followed again");
+            main().post(f);
+        }
+        return true;
+    }
+
+    /** The Play Store's side: an Intent another app wrote for one of its activities that is the app's confirmation -- the
+     *  Intent of the Play Store's own PendingIntent, read from its file (made by `l`'s classes); any other, as it is. */
+    static Intent confirmation(Intent i, ClassLoader l) {
+        String path = i != null && GooglePackages.VENDING.equals(Native.packageName()) ? i.getStringExtra(CONFIRM_EXTRA) : null;
+        if (path == null || !path.startsWith(SHARED + "/") || path.contains("..")) return i;
+        try (FileInputStream in = new FileInputStream(path)) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] part = new byte[8192];
+            for (int n; (n = in.read(part)) > 0; ) bytes.write(part, 0, n);
+            Intent own = Flat.intent(bytes.toByteArray(), l);
+            if (own == null) return i;
+            Log.i(TAG, "an app shows the confirmation " + new File(path).getName() + ": its activity started with the Intent of the Play Store's own PendingIntent");
+            return own;
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "the confirmation " + path + " cannot be read: " + e);
+            return i;
+        }
+    }
+
+    /** Whether a request's line is a state that asks the user's confirmation with a way to give it (confirmation). */
+    private static boolean confirmable(JSONObject e) {
+        JSONObject state = e != null ? e.optJSONObject("state") : null;
+        return state != null && number(state, "status") == REQUIRES_USER_CONFIRMATION && state.has("user_confirmation_intent");
     }
 
     /**
@@ -1291,7 +1406,9 @@ public final class PlaySplits {
         }
         boolean taken = false;
         for (JSONObject e : events(new File(dir, n + ".events"))) {
-            if (ends(e)) return null;
+            // (a request that asked for the user's confirmation goes on once it is given: the Play Store started in front with
+            // its confirmation tells its states again, confirming)
+            if (ends(e) && !confirmable(e)) return null;
             taken |= e.has("taken");
         }
         if (!taken || request.optInt("code") != START_INSTALL) return null;

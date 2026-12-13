@@ -257,6 +257,24 @@ installed as an app of the phone's own, and Megler is where that is done
   was closed in the middle of it; it waits, the Library saying why, while the
   battery is under 20% and the phone not charging, and while an app runs in
   Megler itself;
+- **which apps it updates by itself** (since 2026-12-14, the owner: "not all the
+  dozens of packages, only the ones we test"): Megler's Settings, **After a
+  Megler Update**, say **Update All Apps** (the above) or **Only the Listed
+  Apps** (`megler.afterUpdate` = `all` / `listed`): only the outdated apps named
+  in the testers' list `Pictures\Megler\diag\update-after.txt` -- one Android
+  package per line, `#` comments, put there over USB by
+  `tools/phone-update-list.ps1` before the new Megler's appx is copied -- and no
+  other. Not chosen in Settings, Megler goes by Update All Apps, a release's
+  way, unless the list is on the phone: a phone a tester put the list on goes by
+  it. Only the Listed Apps with no list, or an empty one, updates nothing by
+  itself. The list is read once at Megler's start (`shell/PicturesDiag.cpp`,
+  `readUpdateList`; the log says `update after: the list ... names N apps`), and
+  Settings show what it names. Every other outdated app stays outdated in the
+  Library until **Update All** or its own **Update**, and runs meanwhile as it
+  was: its package carries the whole Megler that made it (the core, the
+  framework, the shell), no Megler checks another's version, and the APK folder
+  of the shared folder it reads stays while it is installed ("Which APK folders
+  stay" below);
 - an app's page has the section **On This Phone**: its state, **Install** (or
   **Update**, **Install Again**), which makes the package and installs it
   by Windows's deployment engine in one go, **App Settings** (below), and
