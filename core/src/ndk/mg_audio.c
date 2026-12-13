@@ -469,6 +469,9 @@ void mg_voice_set_gains(mg_voice *v, float left, float right)
 
 void mg_voice_set_stream(mg_voice *v, int stream) { v->stream = stream >= 0 && stream < 16 ? stream : 3; }
 
+int mg_voice_stream(const mg_voice *v) { return v ? v->stream : 3; }
+float mg_audio_stream_gain_of(int stream) { return stream >= 0 && stream < 16 ? g_stream_gain[stream] : 1.0f; }
+
 void mg_audio_stream_gain(int stream, float gain)
 {
     if (stream < 0 || stream >= 16) return;

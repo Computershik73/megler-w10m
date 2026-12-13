@@ -4907,6 +4907,51 @@ public class Main extends Activity {
         step("network-trust", () -> !conscrypt || offMain(this::networkTrustDefault));
         step("network-trust-domains", () -> !conscrypt || offMain(this::networkTrustDomains));
         step("network-trust-pins", () -> !conscrypt || offMain(this::networkTrustPins));
+        step("network-trust-user", () -> !conscrypt || offMain(this::networkTrustUser));
+    }
+
+    /**
+     * The user's authorities (megler.UserCerts, issue #103), as Android 9 has them: KeyChain.createInstallIntent is the
+     * certificate installer's intent; user.megler.test, whose configuration trusts the user's authorities alone, refuses the
+     * server until the test authority is installed among them, trusts it then -- the "AndroidCAStore" KeyStore listing it as
+     * "user:" and its file -- and refuses it again once it is removed (asked of the platform's trust manager itself: a new
+     * connection would resume the TLS session the trusted one made, as on Android); a host of the base configuration
+     * (Android's authorities) refuses it all along, as an app targeting API 24 or later trusts the user's only where it says so.
+     */
+    private boolean networkTrustUser() throws Exception {
+        android.content.Intent install = android.security.KeyChain.createInstallIntent();
+        String intent = install == null ? "null" : install.getAction() + " " + (install.getComponent() != null ? install.getComponent().getClassName() : "-");
+        Class<?> users = Class.forName("megler.UserCerts");
+        java.lang.reflect.Method add = users.getMethod("install", java.security.cert.X509Certificate.class), remove = users.getMethod("remove", String.class);
+        javax.net.ssl.SSLServerSocket server = trustServer();
+        try {
+            javax.net.ssl.SSLSocketFactory f = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+            String before = trustAs(server, f, "user.megler.test");
+            String name = (String) add.invoke(null, trustAuthority());
+            String after = trustAs(server, f, "user.megler.test"), base = trustAs(server, f, "plain.megler.test");
+            boolean listed = false;
+            java.security.KeyStore cas = java.security.KeyStore.getInstance("AndroidCAStore");
+            cas.load(null, null);
+            listed = name != null && cas.containsAlias("user:" + name);
+            boolean removed = name != null && (Boolean) remove.invoke(null, name);
+            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init((java.security.KeyStore) null);
+            android.net.http.X509TrustManagerExtensions extensions = new android.net.http.X509TrustManagerExtensions((javax.net.ssl.X509TrustManager) tmf.getTrustManagers()[0]);
+            String gone;
+            try {
+                extensions.checkServerTrusted(new java.security.cert.X509Certificate[] { trustCertificate() }, "ECDHE_ECDSA", "user.megler.test");
+                gone = "trusted";
+            } catch (java.security.cert.CertificateException e) {
+                gone = "refused: " + e.getMessage();
+            }
+            detail = "intent=" + intent + " before=" + before + " name=" + name + " after=" + after + " base=" + base + " listed=" + listed
+                    + " removed=" + removed + " gone=" + gone;
+            Log.i("DataTest", "network-trust-user-said " + detail);
+            return "android.credentials.INSTALL com.android.certinstaller.CertInstallerMain".equals(intent) && before.startsWith("refused")
+                    && name != null && "trusted".equals(after) && base.startsWith("refused") && listed && removed && gone.startsWith("refused");
+        } finally {
+            server.close();
+        }
     }
 
     /**

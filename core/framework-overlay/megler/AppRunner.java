@@ -238,7 +238,10 @@ public final class AppRunner {
         android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
         // (and the base context has that LoadedApk in mPackageInfo, as Android's ContextImpl of the package has: megler.ContextImpl)
         ContextImpl.packageBound(android.app.ActivityThread.meglerPackageInfo());
-        // As Android's handleBindApplication, before the app's code can make anything of TLS: its network security configuration.
+        // As Android's handleBindApplication, before the app's code can make anything of TLS: the user's folder of authorities
+        // for conscrypt's TrustedCertificateStore (AndroidCAStore's "user:" aliases, megler.UserCerts), and the app's network
+        // security configuration.
+        UserCerts.bind();
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its
         // own here, begin with them so (megler.Processes.providersReady).

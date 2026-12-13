@@ -14,7 +14,9 @@ what has been seen working and where; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.m
 **Download: [the latest release](https://github.com/Computershik73/megler-w10m/releases/latest).**
 Its `Megler_<version>_ARM.appx` has everything a phone needs, Google Play Store, Google
 Play services and microG included; install `Megler.cer` from the same page first. The
-release notes say how to install it.
+release notes say how to install it, and [docs/START.md](docs/START.md) says on one page what
+a phone, a PC or an Xbox needs before the first app runs, and what each code Windows shows
+then means.
 
 ## What it does today
 

@@ -300,8 +300,9 @@ public final class PlatformInterfaces {
     /**
      * IKeyChainService: the KeyChain app's service, which Megler has no app for (android.security.KeyChain.bind gives this): the
      * authorities every app trusts, the Android root's etc/security/cacerts (android.security.net.config's
-     * SystemCertificateSource), each named as Android's TrustedCertificateStore names it, "system:" and the file's name; none
-     * of the user's, none removed. Android's Settings lists them in Trusted credentials.
+     * SystemCertificateSource), each named as Android's TrustedCertificateStore names it, "system:" and the file's name; and
+     * the authorities the user installed (megler.UserCerts), "user:" and theirs, which may be removed (deleteCaCertificate) and
+     * installed (installCaCertificate); none of the system's removed. Android's Settings lists them in Trusted credentials.
      */
     public static final class KeyChains {
         private static java.io.File dir() {
@@ -309,6 +310,11 @@ public final class PlatformInterfaces {
             return new java.io.File((root != null ? root : "/system") + "/etc/security/cacerts");
         }
         private static java.io.File file(String alias) {
+            if (alias != null && alias.startsWith("user:")) {
+                String name = alias.substring(5);
+                java.io.File f = new java.io.File(UserCerts.addedDirectory(), name);
+                return UserCerts.valid(name) && f.isFile() ? f : null;
+            }
             if (alias == null || !alias.startsWith("system:")) return null;
             String name = alias.substring(7);
             if (name.isEmpty() || name.indexOf('/') >= 0) return null;
@@ -324,7 +330,18 @@ public final class PlatformInterfaces {
             }
             return out;
         }
-        public List<String> getUserCaAliases() { return new ArrayList<>(); }
+        /* The user's authorities (megler.UserCerts): Settings' Trusted credentials lists them on its User tab, and removes one. */
+        public List<String> getUserCaAliases() {
+            ArrayList<String> out = new ArrayList<>();
+            for (String n : UserCerts.names()) out.add("user:" + n);
+            return out;
+        }
+        public boolean deleteCaCertificate(String alias) { return alias != null && alias.startsWith("user:") && UserCerts.remove(alias); }
+        public String installCaCertificate(byte[] bytes) {
+            java.util.List<java.security.cert.X509Certificate> certs = UserCerts.parse(bytes);
+            String name = certs.isEmpty() ? null : UserCerts.install(certs.get(0));
+            return name != null ? "user:" + name : null;
+        }
         public boolean containsCaAlias(String alias) { return file(alias) != null; }
         public byte[] getEncodedCaCertificate(String alias, boolean includeDeletedSystem) {
             java.io.File f = file(alias);

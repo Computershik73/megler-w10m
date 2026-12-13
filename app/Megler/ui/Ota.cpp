@@ -4,6 +4,7 @@
 
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
+#include "shell/HttpRange.h"
 #include "shell/OwnUpdate.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
@@ -347,66 +348,59 @@ void came(uint64_t got) {
     gSpeed.add(GetTickCount64(), got);
 }
 
+/// One GET of `url`'s bytes `from` to `last` (inclusive; UINT64_MAX: to the end), one range a request (GitHub's CDN refuses
+/// several, and a suffix range), each piece to `sink` (false from it stops): true once the range came whole and was the one
+/// asked (shell/HttpRange.h, httpRange::get). False with no `error` where Stop was said or `sink` stopped it. No retries and no
+/// waits of its own: a caller that wants them makes them. `total` is the file's size where the answer says it, else 0.
+bool getRange(const std::string& url, uint64_t from, uint64_t last, const std::function<bool(const uint8_t*, uint32_t)>& sink,
+              uint64_t& total, std::string& error) {
+    httpRange::Client client{userAgent(), [] { return gStop.load(); }};
+    int status = 0;
+    return httpRange::get(client, url, from, last, sink, total, status, error) == httpRange::Got::ok;
+}
+
 /// A file downloaded into `path` (a worker thread), as it comes: its size and SHA-256 checked against GitHub's. `counted`:
 /// the package itself, whose bytes the screens count (not Megler.cer after it, which set the count back to its 800 bytes).
-/// False with no `error` where Stop was said. What had come of a download that failed or was stopped is not kept.
+/// False with no `error` where Stop was said. What had come is kept in `path`.part, and the download goes on from there with
+/// a Range (shell/HttpRange.h): after a connection that broke off (asked again five times in a row where nothing comes), and
+/// at a later start or check (tidy keeps the .part of a Megler newer than this one), instead of all of it again (issue #105).
+/// A file that is whole but not GitHub's SHA-256 after going on from a .part is fetched once more from its start.
 bool fetch(const std::string& url, const std::wstring& path, uint64_t size, const std::string& sha256, bool counted, std::string& error) {
     const std::wstring part = path + L".part";
-    struct Leftover {
-        std::wstring path;
-        bool keep = false;
-        ~Leftover() {
-            if (!keep) files::remove(path);
+    httpRange::Client client{userAgent(), [] { return gStop.load(); }};
+    auto progress = [counted](uint64_t got) {
+        if (!counted) return;
+        // (Started over: the speed is measured anew, not from what had been counted.)
+        if (got < gGot) {
+            std::lock_guard<std::mutex> lock(gSpeedMutex);
+            gSpeed.reset();
         }
-    } leftover{part};
-    try {
-        HttpClient client = uncachedClient();
-        client.DefaultRequestHeaders().UserAgent().TryParseAdd(widen(userAgent()));
-        auto asked = client.GetAsync(Uri(widen(url)), HttpCompletionOption::ResponseHeadersRead);
-        if (!waitFor(asked)) return false;
-        HttpResponseMessage response = asked.GetResults();
-        if (!response.IsSuccessStatusCode()) {
-            error = format("GitHub answered %d for the file", int(response.StatusCode()));
+        came(got);
+    };
+    for (int pass = 0;; pass++) {
+        const httpRange::Download d = httpRange::download(client, url, part, size, 5, progress);
+        if (d.outcome == httpRange::Got::stopped) {
+            shellLog::write(format("ota: %s stopped at %s, kept for later", narrow(part).c_str(), formattedByteCount(d.got).c_str()));
             return false;
         }
-        auto opening = response.Content().ReadAsInputStreamAsync();
-        if (!waitFor(opening)) return false;
-        IInputStream input = opening.GetResults();
-        auto hash = winrt::Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
-                        winrt::Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256())
-                        .CreateHash();
-        uint64_t got = 0;
-        if (counted) came(0);
-        {
-            file_handle out{CreateFile2(part.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr)};
-            if (!out) {
-                error = format("%s could not be made (error %lu)", narrow(part).c_str(), GetLastError());
-                return false;
-            }
-            Buffer buffer(1u << 20);
-            for (;;) {
-                auto reading = input.ReadAsync(buffer, buffer.Capacity(), InputStreamOptions::Partial);
-                if (!waitFor(reading)) return false;
-                IBuffer chunk = reading.GetResults();
-                const uint32_t n = chunk.Length();
-                if (!n) break;
-                DWORD written = 0;
-                if (!WriteFile(out.get(), chunk.data(), n, &written, nullptr) || written != n) {
-                    error = format("the file could not be written (error %lu: is the %s full?)", GetLastError(), device());
-                    return false;
-                }
-                hash.Append(chunk);
-                got += n;
-                if (counted) came(got);
-            }
-        }
-        if (size && got != size) {
-            error = format("the file came short: %s of %s", formattedByteCount(got).c_str(), formattedByteCount(size).c_str());
+        if (d.outcome != httpRange::Got::ok) {
+            error = d.error;
+            if (d.got) shellLog::write(format("ota: %s keeps %s for the next try", narrow(part).c_str(), formattedByteCount(d.got).c_str()));
             return false;
         }
-        const std::string sum = narrow(winrt::Windows::Security::Cryptography::CryptographicBuffer::EncodeToHexString(hash.GetValueAndReset()));
-        if (!sha256.empty() && _stricmp(sum.c_str(), sha256.c_str()) != 0) {
-            error = "the file's SHA-256 is " + sum + ", not GitHub's " + sha256;
+        if (size && d.got != size) {
+            error = format("the file came short: %s of %s", formattedByteCount(d.got).c_str(), formattedByteCount(size).c_str());
+            files::remove(part);
+            return false;
+        }
+        if (!sha256.empty() && _stricmp(d.sha256.c_str(), sha256.c_str()) != 0) {
+            files::remove(part);
+            if (d.resumedAt && pass == 0) {
+                shellLog::write(format("ota: %s went on from %s, and its SHA-256 is %s, not GitHub's: fetched again from its start",
+                                       narrow(part).c_str(), formattedByteCount(d.resumedAt).c_str(), d.sha256.c_str()));
+                continue;
+            }
+            error = "the file's SHA-256 is " + d.sha256 + ", not GitHub's " + sha256;
             return false;
         }
         files::remove(path);
@@ -414,13 +408,11 @@ bool fetch(const std::string& url, const std::wstring& path, uint64_t size, cons
             error = "the file could not be put in its place";
             return false;
         }
-        leftover.keep = true;
-        shellLog::write(format("ota: %s downloaded, %s, SHA-256 %s%s", narrow(path).c_str(), formattedByteCount(got).c_str(), sum.c_str(),
-                               sha256.empty() ? " (GitHub said none)" : ", as GitHub says"));
+        shellLog::write(format("ota: %s downloaded, %s, SHA-256 %s%s%s", narrow(path).c_str(), formattedByteCount(d.got).c_str(),
+                               d.sha256.c_str(), sha256.empty() ? " (GitHub said none)" : ", as GitHub says",
+                               d.resumedAt ? format(" (went on from %s; %d requests)", formattedByteCount(d.resumedAt).c_str(), d.requests).c_str()
+                                           : d.requests > 1 ? format(" (%d requests)", d.requests).c_str() : ""));
         return true;
-    } catch (hresult_error const& e) {
-        error = format("the download broke off (0x%08x %s)", unsigned(e.code()), said(e).c_str());
-        return false;
     }
 }
 
@@ -446,11 +438,13 @@ void downloadAndInstall(Found f) {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gStop) {
-            // Stop, or the browser asked for it instead: nothing of it is kept, and it is not offered again by itself this
-            // start (Check Now offers it).
+            // Stop, or the browser asked for it instead: it is not offered again by itself this start (Check Now offers it).
+            // What had come stays in its .part after a Stop, for Check Now or a later start to go on from (fetch); not where
+            // the browser fetches it instead.
             const bool awaited = gGaveWay;
             gGaveWay = false;
             files::remove(appx);
+            if (awaited) files::remove(appx + L".part");
             shellLog::write(format("ota: Megler %s: its download stopped %s, at %s of %s", f.version.c_str(),
                                    awaited ? "for the browser's" : "by the user", formattedByteCount(gGot).c_str(),
                                    formattedByteCount(f.size).c_str()));
@@ -521,7 +515,8 @@ void tidy() {
         const std::string n = narrow(name);
         const size_t under = n.find('_', 7);
         const std::string version = n.rfind("Megler_", 0) == 0 && under != std::string::npos ? n.substr(7, under - 7) : std::string();
-        if (n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0) {
+        // (A .part of a Megler newer than this one stays: its download goes on from it, fetch. Others go.)
+        if (n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0 && version.empty()) {
             files::remove(folder + L"\\" + name);
         } else if (!version.empty() && !appPackage::olderVersion(current, version)) {
             files::remove(folder + L"\\" + name);

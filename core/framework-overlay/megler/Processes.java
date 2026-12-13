@@ -226,6 +226,27 @@ public final class Processes {
         return s != null && s.pid != 0 && end(s, "its thread " + thread + " ended with an uncaught exception");
     }
 
+    /**
+     * While it is open, the thread's context class loader is that of the process whose code (of class loader `code`) runs on
+     * it, when that is another of the app's processes: on Android each process's main thread has its own loader there, and the
+     * threads its code starts take it from the thread that starts them. The main thread here is the app's own scope's, so a
+     * service of another process made, started or bound on it ran with the app's own loader there: java.util.ServiceLoader and
+     * code like it loaded that scope's class for a name, which is not the class the process's own code has -- Bilibili concept's
+     * ":ijkservice" ended on "BuvidHelperImpl cannot be cast to IBuvid" (issue #102), as CCTV News' ":channel" did in its
+     * Application before (make). Nothing changes where the code is the own scope's, or the loader is that process's already.
+     */
+    static final class InScope implements AutoCloseable {
+        private final Thread thread = Thread.currentThread();
+        private final ClassLoader before = thread.getContextClassLoader();
+        private final boolean set;
+        InScope(ClassLoader code) {
+            Scope s = scopeOf(code);
+            set = s != null && !isOf(before, s.loader);
+            if (set) thread.setContextClassLoader(s.loader);
+        }
+        @Override public void close() { if (set) thread.setContextClassLoader(before); }
+    }
+
     /* The scope of class loader `l` (or one under it); null for the app's own process. (As nameOf.) */
     private static Scope scopeOf(ClassLoader l) {
         Scope[] named = sNamed;

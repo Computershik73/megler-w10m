@@ -6,7 +6,11 @@ most once in six hours (Settings › Updates: at start, or only when asked; Chec
 package for it. Taken, the package is downloaded into `LocalState\update`, its size and its SHA-256 checked against what
 GitHub says of the asset, and installed as an update copied to `Pictures\Megler` is: Windows's deployment engine (on an
 Xbox, the console's Device Portal) closes Megler and installs the new one, and Megler is opened again. While it comes, a
-dialog (and, hidden, a card in the Library) says how far it is, how fast it comes and how long it has left.
+dialog (and, hidden, a card in the Library) says how far it is, how fast it comes and how long it has left. A download
+that breaks off or is stopped keeps what had come (`LocalState\update\<file>.part`) and goes on from there with an HTTP
+`Range`, which the assets answer after the redirect to GitHub's CDN (206 and a `Content-Range`; one range a request):
+asked again at once five times in a row where nothing comes, then on Try Again, Check Now or the next start
+(`shell/HttpRange.h`, issue #105).
 
 Where that download is too slow, the package can be fetched with the browser: **In Browser** (in the offer, in the
 download's dialog and in a failed download's; not on an Xbox) shows the asset's own direct link --
