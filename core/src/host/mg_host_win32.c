@@ -1631,6 +1631,34 @@ static void fast_cores_ask(void)
  */
 typedef DWORD_PTR(WINAPI *thread_affinity_fn)(HANDLE, DWORD_PTR);
 typedef LONG(NTAPI *power_information_fn)(int, void *, ULONG, void *, ULONG);
+
+bool mg_host_core_clocks(char *out, size_t size)
+{
+    struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state; } cores[32];
+    static power_information_fn power;
+    static volatile LONG looked;
+    SYSTEM_INFO si;
+    ULONG n, i;
+    size_t at = 0;
+    if (!size) return false;
+    out[0] = 0;
+    if (!looked) {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        power = nt ? (power_information_fn)(void *)GetProcAddress(nt, "NtPowerInformation") : NULL;
+        InterlockedExchange(&looked, 1);
+    }
+    if (!power) return false;
+    GetNativeSystemInfo(&si);
+    n = si.dwNumberOfProcessors < MG_COUNT(cores) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(cores);
+    memset(cores, 0, sizeof(cores));
+    /* POWER_INFORMATION_LEVEL ProcessorInformation (11): a PROCESSOR_POWER_INFORMATION for each processor. */
+    if (!n || power(11, NULL, 0, cores, (ULONG)(n * sizeof(cores[0]))) < 0) return false;
+    for (i = 0; i < n && at + 64 < size; i++)
+        at += (size_t)snprintf(out + at, size - at, "%score %lu %lu/%lu/%lu MHz idle %lu", i ? ", " : "", (unsigned long)cores[i].number,
+                               (unsigned long)cores[i].current_mhz, (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                               (unsigned long)cores[i].current_idle_state);
+    return true;
+}
 static thread_affinity_fn g_set_affinity;
 static DWORD_PTR g_fast_mask, g_any_mask;
 

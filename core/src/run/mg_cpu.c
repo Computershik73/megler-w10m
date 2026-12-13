@@ -1173,6 +1173,11 @@ static void close_window(void)
         say_places();
         say_threads(now - C.w_began);
         say_exceptions(now - C.w_began);
+        {
+            /* The cores' clocks as the window ends: a limit under the highest is the phone holding them back (heat, the battery). */
+            char clocks[400];
+            if (mg_host_core_clocks(clocks, sizeof(clocks))) mg_info("cpu: the cores' clocks now (now/limit/highest): %s", clocks);
+        }
         say_main();
     } else {
         memset(g_place, 0, sizeof(g_place));
