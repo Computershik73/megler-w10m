@@ -600,7 +600,7 @@ stack scan, thread and memory lines, the flags (`mg_flag`: a file's presence in
 at Direct3D feature level 9_3, a Lumia 650's, on any graphics processor),
 `no-panel`, `early-present`, `no-present`,
 `fail-present` (every Present taken as refused, uncalled: docs/XBOX.md),
-`normal-priority`, `trace-gl`), `trace-gl` (every GL call through a generated
+`app-threads-below-normal` (an app's nice-0 threads below normal, as before 0.1.0.891; `normal-priority`, which turned them normal, is the default now), `trace-gl`), `trace-gl` (every GL call through a generated
 thunk), `no-gl-turns` (the thunks that have two threads' calls of one ANGLE
 display take turns left out; `ndk/mg_egl.c`, "turns"; on Mesa there are no
 thunks and no turns, its contexts needing none, LV's way -- `gl-turns` has
