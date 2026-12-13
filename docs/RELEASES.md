@@ -12,6 +12,21 @@ that breaks off or is stopped keeps what had come (`LocalState\update\<file>.par
 asked again at once five times in a row where nothing comes, then on Try Again, Check Now or the next start
 (`shell/HttpRange.h`, issue #105).
 
+Since 0.1.0.886 the package is downloaded in part where Megler still has the package it was installed from (issue #105;
+`app/Megler/shell/OwnDelta.h`): `LocalState\update\base` keeps the one the OTA downloaded (moved there at the next start,
+once it is installed; not where less than 1 GB of the disk would be left), or the one fetched with the browser; a package
+copied to `Pictures\Megler` over USB serves where it is. Megler reads the new asset's central directory and its
+`AppxBlockMap.xml` with HTTP Range requests (GitHub's assets answer one range a request, 206, also after the redirect to
+its CDN; `bytes=-N` and several ranges at once are refused), copies every entry of the same CRC-32, sizes and compression
+from the base, and of a file that changed every 64 KB block the base has (same SHA-256, compressed size and place), makes
+the local headers and data descriptors from the central directory (where the base's are made so to the byte; else they
+are downloaded), downloads the rest in few requests (pieces less than 64 KB apart are one), and writes the new package in
+its own layout, byte for byte; its SHA-256 is computed as it is written and must be GitHub's. Anything else -- no base, no
+SHA-256 from GitHub, more than 70% of it to download, a request that fails, a SHA-256 that differs (a base with a byte
+gone wrong) -- and the whole package is downloaded as before. The dialog says what is downloaded of the whole ("10.4 MB
+of the package's 396 MB"), then that the package is put together; the log has a line with the numbers. Between 0.1.0.884
+and 885 (ARM) that is about 10.4 MB of 396 MB. Nothing changes in how releases are published.
+
 Where that download is too slow, the package can be fetched with the browser: **In Browser** (in the offer, in the
 download's dialog and in a failed download's; not on an Xbox) shows the asset's own direct link --
 `https://github.com/Computershik73/megler-w10m/releases/download/v<version>/Megler_<version>_<suffix>.appx`, which a

@@ -690,6 +690,8 @@
   "ota.progress.installing.xbox": "{file} đã được tải xuống và kiểm tra, và Windows đang cài đặt nó. Megler sẽ bị đóng khi Windows tiếp nhận bản cài, trong vài phút: hãy mở lại Megler sau đó.",
   "ota.progress.coming": "{file} đang được tải từ GitHub. Sau đó Megler sẽ kiểm tra và cài đặt nó, và bị đóng trong lúc Windows cài đặt: hãy mở lại Megler sau đó. Trong lúc chờ, hãy giữ Megler trên màn hình: Windows có thể tạm dừng ứng dụng không hiển thị, cùng với việc tải xuống của nó.",
   "ota.progress.coming.phone": "{file} đang được tải từ GitHub. Sau đó Megler sẽ kiểm tra và cài đặt nó, và bị đóng trong lúc Windows cài đặt: hãy mở lại Megler sau đó. Trong lúc chờ, hãy giữ Megler trên màn hình và để điện thoại bật: Windows có thể tạm dừng ứng dụng không hiển thị, cùng với việc tải xuống của nó.",
+  "ota.delta.part": "Chỉ tải phần đã thay đổi: {size} trên {full} của gói; phần còn lại lấy từ gói đã dùng để cài Megler này.",
+  "ota.delta.assembling": "Gói mới đang được ghép từ phần đã tải và gói đã dùng để cài Megler này, rồi kiểm tra: {percent}%.",
   "ota.progress.browser": "Nếu tải quá chậm, “Trong trình duyệt” sẽ hướng dẫn cách tải tệp bằng trình duyệt.",
   "common.next": "Tiếp",
   "separate.keeping": "Đang giữ một bản sao của {name}…",
