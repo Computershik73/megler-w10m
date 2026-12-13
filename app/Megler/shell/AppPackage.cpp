@@ -602,8 +602,22 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         files::removeTree(root);
         uint64_t copied = 0;
         files::makeDirectory(shared + L"\\android");
-        if (!copyTree(install + L"\\android", root, copied))
-            return fail(format("Android's files could not be copied to the shared folder (error %lu).", GetLastError()));
+        if (!copyTree(install + L"\\android", root, copied)) {
+            const DWORD why = GetLastError();
+            // A drive that is full (ERROR_DISK_FULL, 112; ERROR_HANDLE_DISK_FULL, 39) said as such, with what it has and what
+            // Android's files take, and what had been copied of them taken away again: an Xbox said only "error 112"
+            // (issue #101).
+            if (why == ERROR_DISK_FULL || why == ERROR_HANDLE_DISK_FULL) {
+                files::removeTree(root);
+                ULARGE_INTEGER free = {};
+                const uint64_t need = files::treeSize(install + L"\\android");
+                const bool known = GetDiskFreeSpaceExW(shared.c_str(), &free, nullptr, nullptr) != 0;
+                return fail(format("Android's files could not be copied to the shared folder: its drive is full (%s free, %s needed; error %lu). "
+                                   "Free some space on it and make the package again.",
+                                   known ? formattedByteCount(free.QuadPart).c_str() : "how much is not known", formattedByteCount(need).c_str(), why));
+            }
+            return fail(format("Android's files could not be copied to the shared folder (error %lu).", why));
+        }
         files::write(root + L"\\complete", version);
         shellLog::write("app package: Android's files copied to " + narrow(root) + ", " + formattedByteCount(copied));
     }
