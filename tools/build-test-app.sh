@@ -243,11 +243,39 @@ LOGS="$OUT/.build-logs"
 rm -rf "$LOGS"
 mkdir -p "$LOGS"
 NAMES=()
+RUNNING=0
+# (Which apps' APKs are newer than their sources -- most of them, most times -- found in one pass over the sources and one
+# over the APKs, and said so here, with no process of their own: this script and build-split-app.py are sources of each.)
+declare -A FRESH=()
+if [ "$FORCE" = 0 ]; then
+  while read -r name; do FRESH[$name]=1; done < <(
+    { find "$APPS" -type f -printf 'S %T@ %P\n'; find "$0" "$ROOT/tools/build-split-app.py" -printf 'T %T@ -\n'
+      find "$OUT" -maxdepth 1 -type f \( -name '*.apk' -o -name '*.xapk' \) -printf 'O %T@ %f\n'; } |
+    awk '$1 == "S" { split($3, p, "/"); if ($2 > src[p[1]]) src[p[1]] = $2 }
+         $1 == "T" { if ($2 > tool) tool = $2 }
+         $1 == "O" { out[$3] = $2 }
+         END { for (a in src) { o = out[a ".apk"]; if (a ".xapk" in out) o = out[a ".xapk"]
+                                if (o != "" && o > src[a] && o > tool) print a } }')
+fi
 for app in "$APPS"/*/; do
-  name="$(basename "$app")"
+  name="${app%/}"
+  name="${name##*/}"
   NAMES+=("$name")
+  if [ ! -f "$app/built-by" ] && [ -n "${FRESH[$name]:-}" ]; then
+    if [ -f "$app/splits" ]; then
+      echo "build/guest/java/$name.apks and .xapk are newer than their sources"
+    else
+      echo "build/guest/java/$name.apk is newer than its sources"
+    fi > "$LOGS/$name.log"
+    echo 0 > "$LOGS/$name.status"
+    continue
+  fi
+  if [ "$RUNNING" -ge "$JOBS" ]; then
+    wait -n 2> /dev/null || true
+    RUNNING=$((RUNNING - 1))
+  fi
   ( build_app "$app"; echo $? > "$LOGS/$name.status" ) > "$LOGS/$name.log" 2>&1 &
-  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2> /dev/null || true; done
+  RUNNING=$((RUNNING + 1))
 done
 wait
 FAILED=0
