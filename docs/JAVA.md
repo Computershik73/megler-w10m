@@ -8011,6 +8011,27 @@ keeps a local reference in a local, which is what local references are for.
   `sigsuspend` for the resume signal. `mg_thread_resume` returns only once the
   handler has left its wait, so the next suspension cannot find it still
   there (the first version deadlocked on exactly that).
+- *A thread waiting in wait() is held, not stopped* (`mg_dvm_thread.parked`,
+  `park_wait` in mg_dvm_object.c), as ART leaves a suspended thread alone.
+  `Object.wait`, `LockSupport.park` and `Thread.sleep` all wait there; before
+  its wait the thread puts its callee-saved registers in its record (`setjmp`,
+  never jumped to) and where its stack is, and marks itself parked (1). A stop
+  takes a parked thread from 1 to 2 (`mg_dvm_park_hold`) and scans those
+  registers and its stack from there, with no `SuspendThread` and no wake-up;
+  the thread, leaving its wait, takes itself from 1 to 0, and while a stop holds
+  it waits at a gate with the monitor's lock let go, until every path that lets
+  stopped threads go lets it go too (`mg_dvm_park_release`). The collection's
+  line says how many of the threads stopped were held so. Before, Spotify's 215
+  threads, most of them idle pool threads, were each stopped by Windows at both
+  stops of every collection: 21 to 46 ms of each 26 to 51 ms pause (the HP Elite
+  x3, 0.1.0.886).
+- *A thread asked to stop is lifted until it has* (`stop_lift` in
+  mg_host_win32.c): `SuspendThread` is done by the thread itself when it next
+  gets a core, and an app's thread below normal on a busy phone waited for one
+  -- 80 ms to stop 12 of Spotify's threads, 456 ms to stop 79, 1.6 s once
+  (0.1.0.889). Between the ask and the stop it runs at
+  `THREAD_PRIORITY_HIGHEST` (nothing of its own: only the kernel's stop), and is
+  put back to its own level (`prio_apply`) while it is stopped.
 - *ARM state.* Real libraries have hundreds of ARM-mode functions (MX
   Player's `libmxvp.so`: 358). If a thread stopped in one came back in Thumb
   state, the collector would crash apps at random. The core's tests have a

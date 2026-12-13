@@ -229,6 +229,11 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
     void OnLaunched(LaunchActivatedEventArgs const& args) {
         shellLog::write("app: launched (previous state " + std::to_string(int(args.PreviousExecutionState())) + ")");
+        // The UI thread above normal: an app's threads at nice 0 run at normal (bionic/mg_bionic.c, mg_app_threads_give_way),
+        // and the touches, keys and the window's events this thread takes go before them, as Android's input goes before an
+        // app's threads.
+        if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL))
+            shellLog::write("app: the UI thread could not be set above normal (error " + std::to_string(GetLastError()) + ")");
         if (busyInBackground()) return;
         appPackage::probeDeployment("launched");
         // A diagnosis asked for over USB: its flags in place before an app runs, the log copied out (shell/PicturesDiag.h).

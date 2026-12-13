@@ -1118,6 +1118,12 @@ MG_HOSTAPI bool mg_host_export_near(mg_addr address, char *name, size_t size, mg
 enum { MG_EXC_ACCESS, MG_EXC_ILLEGAL, MG_EXC_BREAKPOINT, MG_EXC_ALIGN, MG_EXC_CPP, MG_EXC_RESUME, MG_EXC_TRAFFIC, MG_EXC_OTHER, MG_EXC_KINDS };
 MG_HOSTAPI void mg_host_exception_counts(u32 out[MG_EXC_KINDS]);
 /*
+ * Each core's clock now, its limit and its highest, and its idle state, as Windows' power manager says them (Windows:
+ * NtPowerInformation's ProcessorInformation): "cores 0-3 at 1036/1593/1593 MHz (idle state 1), ..." into `out`. A limit
+ * under the highest is the phone holding a core back -- heat, or the battery. False where the host does not say.
+ */
+MG_HOSTAPI bool mg_host_core_clocks(char *out, size_t size);
+/*
  * The flag kmt-trace (ndk/mg_egl.c): every call of the graphics kernel's functions (D3DKMT) the process makes from now on,
  * by any module -- Qualcomm's Direct3D driver, Mesa's core -- written with its private data and the command buffers it
  * submits into the file `path` (host/mg_kmt_trace.c; tools/kmt-trace.py reads it). How many functions are traced, and in

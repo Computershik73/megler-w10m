@@ -812,7 +812,13 @@ static MG_HOSTCB void wv_main(void *arg)
     mg_gthread_self();
     mg_dvm_self();
     mg_dvm_thread_attach("WebView RenderThread", NULL, true);
-    mg_thread_runs_app_code();
+    /*
+     * At the display's level, as Android's RenderThread is (nice -10: above normal here), and an app's thread for the watch of
+     * starved threads: below normal, as it ran before, the page drawn into every frame of a WebView waited behind the app's
+     * other threads (Spotify's Wrapped popup, 20 ms a functor's draw, 0.1.0.889).
+     */
+    mg_thread_set_app(mg_thread_current());
+    mg_thread_set_priority(NULL, 1);
     mg_lock_acquire(&g_wv_lock);
     for (;;) {
         while (!W.asked && W.releases <= 0 && !W.behind) mg_cond_wait(&g_wv_wake, &g_wv_lock);
