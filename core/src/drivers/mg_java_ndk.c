@@ -835,6 +835,8 @@ static mg_nwindow *g_window_from_surface(void *env, mg_jobj *surface)
     return NULL;
 }
 
+struct mg_nwindow *mg_java_ndk_window_from_surface(mg_jobj *surface) { return g_window_from_surface(NULL, surface); }
+
 /* --------------------------------------------- the asset manager of an AssetManager
  *
  * AAssetManager_fromJava. The framework's AssetManager is one of three kinds (android/content/res/AssetManager.java): the

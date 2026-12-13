@@ -249,8 +249,9 @@ static void test_bound(void)
         else say("  not bound: %s.%s%s", d->cls, d->name, d->sig);
     }
     for (d = mg_java_gles_natives(); d->cls; d++) generated++;
+    /* (The GLES classes' alone: EGL14's natives are in that table too, mg_java_gl.c's "EGL14".) */
     for (d = mg_java_gl_natives(); d->cls; d++)
-        if (!strncmp(d->cls, "android/opengl/", 15)) by_hand++;
+        if (!strncmp(d->cls, "android/opengl/GLES", 19)) by_hand++;
     say("  %d declared by the framework's GLES10 to GLES32, %d bound: %d generated (tools/gles-natives.py), %d by hand", declared, bound, generated, by_hand);
     CHECK(declared == 832);
     CHECK(bound == declared);

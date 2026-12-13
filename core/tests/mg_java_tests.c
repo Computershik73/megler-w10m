@@ -3795,6 +3795,15 @@ static void natives_windows(const int tap_at[2])
     CHECK(line >= 0 && strstr(line_at(line), trace) && strstr(line_at(line), GL.refuse ? " s ago, composed here; " : " s ago, composed by the shell; ")
           && strstr(line_at(line), "; the views' alpha over it ") && strstr(line_at(line), " s ago: 00 00 00 00 / 00 00 00 00 / 00 00 00 00 / 00 00 00 00"));
     /*
+     * EGL14 and native code on one EGL, as on Android (WindowTest.egl14): EGL14's display and context used by native code by
+     * their handles -- a pbuffer of its own made by the context's EGL_CONFIG_ID and made current there, as Rive's renderer does
+     * (Spotify's Wrapped cards) --, each side seeing the context the other made current, and a window surface made through
+     * EGL14 on the TextureView's Surface, drawn and swapped by native code, its frame in the texture.
+     */
+    line = find_line("I/NativesWindow: egl14 ", 0);
+    CHECK(line >= 0 && strstr(line_at(line), "egl14 ok "));
+    if (line >= 0) say("  %s", strstr(line_at(line), "egl14 "));
+    /*
      * Its EGL surface destroyed by the main thread while a thread of the library's had it current (HERE WeGo's map): the destroy
      * taken, the surface still that thread's to query, draw on and swap, and ended only when it let it go.
      */

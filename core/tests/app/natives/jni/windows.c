@@ -593,3 +593,79 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_lockPaint(JNIEnv *env
     ANativeWindow_release(win);
     return (*env)->NewStringUTF(env, text);
 }
+
+/*
+ * EGL14's handles in native code, as Rive's renderer has them (Spotify's app.rive.core.RenderContextGL and its
+ * librive-android.so): the Java side makes the display and an OpenGL ES 2 context through android.opengl.EGL14 and hands
+ * their getNativeHandle() here. Native code finds the context's configuration (EGL_CONFIG_ID), makes a 1x1 pbuffer of its
+ * own with it and makes the context current on it; says whether its current context and display are the Java side's; and
+ * leaves the context current on no surface, for the Java side to see through EGL14.eglGetCurrentContext.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_egl14Native(JNIEnv *env, jclass cls, jlong display, jlong context)
+{
+    static const EGLint one[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    EGLDisplay d = (EGLDisplay)(intptr_t)display;
+    EGLContext ctx = (EGLContext)(intptr_t)context;
+    EGLint id = 0, n = 0, attribs[] = { EGL_CONFIG_ID, 0, EGL_NONE };
+    EGLConfig config = NULL;
+    EGLSurface pbuffer = EGL_NO_SURFACE;
+    int queried, made = 0, same = 0, released = 0;
+    char text[160];
+    (void)cls;
+    queried = eglQueryContext(d, ctx, EGL_CONFIG_ID, &id);
+    attribs[1] = id;
+    if (queried && eglChooseConfig(d, attribs, &config, 1, &n) && n == 1) pbuffer = eglCreatePbufferSurface(d, config, one);
+    if (pbuffer != EGL_NO_SURFACE) made = eglMakeCurrent(d, pbuffer, pbuffer, ctx);
+    if (made) {
+        same = eglGetCurrentContext() == ctx && eglGetCurrentDisplay() == d;
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        released = eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) && eglGetCurrentContext() == EGL_NO_CONTEXT;
+    }
+    if (pbuffer != EGL_NO_SURFACE) eglDestroySurface(d, pbuffer);
+    snprintf(text, sizeof(text), "queried=%d config=%d pbuffer=%d made=%d same=%d released=%d error=0x%x", queried, n, pbuffer != EGL_NO_SURFACE, made, same,
+             released, eglGetError());
+    return (*env)->NewStringUTF(env, text);
+}
+
+/* Native code's current context, as a handle EGL14 gives Java (EGLContext.getNativeHandle()): 0 for none. */
+JNIEXPORT jlong JNICALL Java_megler_test_natives_Windows_currentContext(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    return (jlong)(intptr_t)eglGetCurrentContext();
+}
+
+/* The Java side's context made current by native code on no surface (Java then asks EGL14 which context is current). */
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Windows_makeCurrent(JNIEnv *env, jclass cls, jlong display, jlong context)
+{
+    (void)env;
+    (void)cls;
+    return eglMakeCurrent((EGLDisplay)(intptr_t)display, EGL_NO_SURFACE, EGL_NO_SURFACE, (EGLContext)(intptr_t)context);
+}
+
+/*
+ * A window surface EGL14 made on the TextureView's Surface, drawn and swapped by native code (Rive draws its cards so): the
+ * Java side's context made current on it, the frame cleared to blue, one swap. What each step gave.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_egl14Swap(JNIEnv *env, jclass cls, jlong display, jlong surface, jlong context)
+{
+    EGLDisplay d = (EGLDisplay)(intptr_t)display;
+    EGLSurface s = (EGLSurface)(intptr_t)surface;
+    EGLint w = 0, h = 0;
+    int made, swapped = 0;
+    char text[120];
+    (void)cls;
+    made = eglMakeCurrent(d, s, s, (EGLContext)(intptr_t)context);
+    if (made) {
+        eglQuerySurface(d, s, EGL_WIDTH, &w);
+        eglQuerySurface(d, s, EGL_HEIGHT, &h);
+        glViewport(0, 0, w, h);
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        swapped = eglSwapBuffers(d, s);
+    }
+    snprintf(text, sizeof(text), "surface %dx%d made=%d swapped=%d error=0x%x", w, h, made, swapped, eglGetError());
+    eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    return (*env)->NewStringUTF(env, text);
+}
