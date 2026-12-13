@@ -373,6 +373,34 @@ static void test_gc_alongside(void)
 }
 
 /*
+ * Short of addresses (under 128 MB of the process's free), collections due to allocation still mark alongside the app, an
+ * allocating thread waiting for each as ART's waits at the heap's limit: they stopped every thread while they marked, and
+ * Subway Surfers' game threads, which allocated nothing, stood still 170 to 280 ms every second (0.1.0.887).
+ */
+static u64 g_short_addresses;
+static u64 short_addresses(void) { return g_short_addresses; }
+
+static void test_gc_alongside_short_of_addresses(void)
+{
+    u64 before, after, n0 = 0, n1 = 0, pause = 0;
+    u32 i;
+    say("the collector: short of addresses, marking alongside the app all the same");
+    g_short_addresses = 100ull << 20;
+    mg_dvm_gc_set_address_probe(short_addresses);
+    mg_dvm_gc_set_alongside(true);
+    before = mg_dvm_gc_alongside_count();
+    mg_dvm_gc_totals(&n0, &pause);
+    for (i = 0; i < 3000; i++) mg_dvm_new_array("[B", 2000);
+    mg_dvm_gc_alongside_wait();
+    after = mg_dvm_gc_alongside_count();
+    mg_dvm_gc_totals(&n1, &pause);
+    say("  %u collections, %u of them alongside, with 100 MB of addresses free", (unsigned)(n1 - n0), (unsigned)(after - before));
+    CHECK(after >= before + 2);
+    mg_dvm_gc_set_alongside(false);
+    mg_dvm_gc_set_address_probe(NULL);
+}
+
+/*
  * A stop and the locks its stopped threads hold (mg_dvm_gc.c, "marking in parallel" and "the stop's watch"). Messenger's
  * first collection never ended on a Lumia 950 (0.1.0.696): its threads were stopped, one of them inside Windows where a
  * lock of the process's is held, while the collector's helper threads, made an instant before, had yet to start running
@@ -1775,6 +1803,7 @@ void test_gc(void)
     test_gc_collect();
     test_gc_parallel();
     test_gc_alongside();
+    test_gc_alongside_short_of_addresses();
     test_gc_stops_and_locks();
     /* Where the objects so far were made (the samples of every 256 KB a thread makes), said and forgotten: and so said again with nothing new. */
     mg_dvm_made_say();

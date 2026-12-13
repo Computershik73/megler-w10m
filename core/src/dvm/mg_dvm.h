@@ -281,6 +281,8 @@ void mg_dvm_gc_app_frozen(bool frozen);
 void mg_dvm_gc_native(i64 bytes);
 /* Collections made so far and the time they took, for the frame meter. */
 void mg_dvm_gc_totals(u64 *collections, u64 *pause_ns);
+/* The collections that marked alongside the app so far (tests). */
+u64 mg_dvm_gc_alongside_count(void);
 /* Whether a collection is under way now (the world stopped, or the heap being swept): for the main thread's sampler. */
 bool mg_dvm_gc_busy(void);
 /*

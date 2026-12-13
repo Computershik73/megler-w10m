@@ -2121,6 +2121,65 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
     return next_to;
 }
 
+/*
+ * A caller looking for a place of its own (hint_followed's `searching`) about to be answered with a place it has just given
+ * back untouched: `p`, reserved again, `size` bytes, lined up on `align` (64 KB or less: not lined up). Where the caller gave
+ * it back because the place itself does not suit it, the same answer comes back to it every time, and it gives up:
+ * PartitionAlloc's pool for its pointers' reference counts bans every super page it has seen used otherwise, asks for
+ * another at every 2 MB of the 4 GB (ReserveMemoryFromPool's last resort), and ends in an out-of-memory crash when the one
+ * answer it gets is banned. Subway Surfers' ad WebView did so on the HP Elite x3 (0.1.0.887, 1364 MB of the 2048 in use, 92
+ * MB free in stretches of 16 MB at most): every one of some two thousand answers was 35A00000, while the 96 MB of addresses
+ * kept in reserve for an allocation that finds no room were never given, as there was an answer.
+ * So the places this thread's search was refused (t_refused, since its last answer it kept) are held while the mapping is
+ * looked for elsewhere -- another place that is free, else one of those reserves given back for it
+ * (mg_host_reserve_free_for) and looked for there -- and only where there is none at all is a refused place the answer
+ * again, as Linux would give it.
+ */
+#define REFUSED_KEPT 8
+static MG_THREAD_LOCAL u8 *t_refused[REFUSED_KEPT];   /* the places this thread's search was refused, the newest at t_refused_at - 1 */
+static MG_THREAD_LOCAL size_t t_refused_size;        /* of the size asked for in it (a caller asking for another size is not refused) */
+static MG_THREAD_LOCAL u32 t_refused_at;
+
+static bool was_refused(const u8 *p, size_t size)
+{
+    u32 i;
+    if (size != t_refused_size) return false;
+    for (i = 0; i < REFUSED_KEPT; i++)
+        if (t_refused[i] == p) return true;
+    return false;
+}
+
+static u8 *answer_elsewhere(size_t size, size_t align, bool app)
+{
+    return align > 65536 ? reserve_lined_up(size, align, false, app) : (u8 *)reserve_app(size, false, app);
+}
+
+static u8 *answer_again(u8 *p, size_t size, size_t align, bool app)
+{
+    u8 *held[REFUSED_KEPT];
+    int n = 0, i;
+    bool reserve_given = false;
+    while (p && was_refused(p, size) && n < REFUSED_KEPT) {
+        u8 *q;
+        held[n++] = p;
+        q = answer_elsewhere(size, align, app);
+        if (!q && !reserve_given && mg_host_reserve_held(NULL) &&
+            mg_host_reserve_free_for(size + (align > 65536 ? align : 0), "a mapping whose free places its caller refused")) {
+            reserve_given = true;
+            q = answer_elsewhere(size, align, app);
+        }
+        if (!q) break;
+        p = q;
+    }
+    /* (None but refused places: the newest of them, as before.) */
+    if (p == held[n - 1] || (n == REFUSED_KEPT && was_refused(p, size))) {
+        if (p != held[n - 1]) mg_mem_release(p, size);
+        p = held[--n];
+    }
+    for (i = 0; i < n; i++) mg_mem_release(held[i], size);
+    return p;
+}
+
 /* How an address not followed asks for its mapping to be lined up: on its lowest bit set, from 64 KB up to `reserve` and 2 MB. */
 static size_t hint_alignment(const u8 *addr, size_t reserve)
 {
@@ -2456,6 +2515,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         size_t align = 0;
         bool pieced = false;
         t_answer_refused = false;
+        /* (A search over: the last answer was kept. Its refused places are forgotten.) */
+        if (!searching) memset(t_refused, 0, sizeof(t_refused));
         p = NULL;
         if (addr && !((mg_addr)addr & 0xFFFF)) {
             if (hint_followed((const u8 *)addr, reserve, prot, flags, searching, caller)) {
@@ -2470,6 +2531,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
         /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
         if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
+        /* (The very place the caller has just given back untouched, again: somewhere else, see answer_again.) */
+        if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve.) */
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
@@ -2729,7 +2792,12 @@ static int g_munmap(void *addr, size_t len)
         region_mark(r, offset, n, false);
         if (!r->live_pages) {
             /* The last of it: the reservation goes back. (This thread's last answer, untouched: refused, see hint_followed.) */
-            if (r->base == t_last_answer && !r->opened && !r->view) t_answer_refused = true;
+            if (r->base == t_last_answer && !r->opened && !r->view) {
+                t_answer_refused = true;
+                if (r->size != t_refused_size) memset(t_refused, 0, sizeof(t_refused));
+                t_refused_size = r->size;
+                t_refused[t_refused_at++ % REFUSED_KEPT] = r->base;
+            }
             *link = r->next;
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             mg_lock_release(&g_region_lock);

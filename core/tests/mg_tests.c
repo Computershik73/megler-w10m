@@ -2077,6 +2077,7 @@ static void test_etc(void)
     CHECK(!memcmp(packed + 16, again, 16));
 
     mg_gltex_reset();
+    mg_gltex_set_etc_native(0);
     g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_ANGLE_lossy_etc_decode";
     mg_gltex_set_host(f_tex_resolve);
     compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
@@ -2203,6 +2204,28 @@ static void test_etc(void)
     bind(0x0DE1, 10);
     compressed(0x0DE1, 0, 0x9278, 8, 8, 0, 64, block);
     CHECK(g_tex_got.internal == 0x83F3);
+
+    /* On Mesa's freedreno, which samples ETC itself: RGBA8 ETC2 EAC as the app gave it, not packed again as DXT5; a large one still halved. */
+    mg_gltex_reset();
+    mg_gltex_set_etc_native(1);
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_tex_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 14);
+    compressed(0x0DE1, 0, 0x9278, 8, 8, 0, 64, block);
+    CHECK(g_tex_got.internal == 0x9278 && g_tex_got.size == 64 && !memcmp(g_tex_got.first, block, 16));
+    {
+        u8 *level = (u8 *)malloc(1024 * 1024);
+        if (level) {
+            for (i = 0; i < 1024 * 1024; i++) level[i] = block[i & 63];
+            bind(0x0DE1, 15);
+            compressed(0x0DE1, 0, 0x9278, 1024, 1024, 0, 1024 * 1024, level);
+            CHECK(g_tex_got.internal == 0x83F3 && g_tex_got.w == 512 && g_tex_got.h == 512);
+            free(level);
+        }
+    }
+    mg_gltex_set_etc_native(0);
     mg_gltex_reset();
 }
 
@@ -9614,6 +9637,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
+    CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
     {
         /*
          * Mappings at addresses picked at random, as Chromium's: on a 32-bit host lined up where Windows has room, together,

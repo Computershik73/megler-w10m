@@ -227,7 +227,10 @@ under "Films" below). What it took, beyond what qemu had shown:
     DXT5, each block decoded here and packed again (the decoder is checked
     against ANGLE's own over 65536 blocks). A texture whose base level is not
     whole blocks stays as the app gave it. Flag `etc-by-angle` gives every ETC
-    texture to ANGLE as the app gave it.
+    texture to ANGLE as the app gave it. On Mesa's freedreno, whose Adreno
+    samples ETC itself as a phone's driver does, ETC goes as the app gave it
+    (Subway Surfers' RGBA8 ETC2 EAC levels were packed again as DXT5 for
+    nothing, 0.1.0.887); only the halving below is done there too.
   - (Asphalt 9, package 281, with `trace-cpu`'s memory figures.) At the same
     size it still ran out in its first race: 1238 MB of 2048 in use, 254 MB of
     textures held, 507 MB of graphics memory, and 442 MB of addresses free in
