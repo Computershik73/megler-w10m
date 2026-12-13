@@ -2895,15 +2895,62 @@ void mg_thread_yield(void) { SwitchToThread(); }
  * an app; the call under it is in ntdll, which every process has. Asked for
  * once, at the first sleep, and said in the log either way.
  */
+typedef LONG (NTAPI *set_resolution_fn)(ULONG wanted, BOOLEAN set, PULONG now);
+static set_resolution_fn timer_resolution_fn(void)
+{
+    static set_resolution_fn set;
+    static volatile LONG looked;
+    if (!looked) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        set = ntdll ? (set_resolution_fn)GetProcAddress(ntdll, "NtSetTimerResolution") : NULL;
+        InterlockedExchange(&looked, 1);
+    }
+    return set;
+}
+
+/*
+ * The finer tick is the whole phone's, not the process's: Windows 10 Mobile's kernel ticks at the finest any process asks
+ * for, on every core, and keeps a process's request while the process is suspended in the background. So it is held only
+ * while the app is seen or heard (mg_host_timer_fine, from the core): g_timer_want what the core wants (1 at first), g_timer_held
+ * whether the request is made now, under g_timer_lock.
+ */
+static SRWLOCK g_timer_lock = SRWLOCK_INIT;
+static volatile LONG g_timer_want = 1, g_timer_held, g_timer_asked, g_timer_changes;
+
+static void timer_apply(void)
+{
+    set_resolution_fn set = timer_resolution_fn();
+    ULONG now = 0;
+    LONG status;
+    AcquireSRWLockExclusive(&g_timer_lock);
+    if (!g_timer_asked || g_timer_held == g_timer_want || !set) {
+        ReleaseSRWLockExclusive(&g_timer_lock);
+        return;
+    }
+    status = set(10000, g_timer_want ? TRUE : FALSE, &now);       /* in units of 100 ns */
+    if (status >= 0) InterlockedExchange(&g_timer_held, g_timer_want);
+    ReleaseSRWLockExclusive(&g_timer_lock);
+    if (InterlockedIncrement(&g_timer_changes) <= 40) {
+        if (status < 0) mg_warn("host: the system timer's resolution was refused (status 0x%lx)", (unsigned long)status);
+        else if (g_timer_want) mg_info("host: the system timer ticks every %.1f ms now (the app is seen or heard)", (double)now / 10000.0);
+        else mg_info("host: the system timer goes back to the phone's own tick (%.1f ms now): the app is neither seen nor heard", (double)now / 10000.0);
+    }
+}
+
 static void finer_timer(void)
 {
-    typedef LONG (NTAPI *set_resolution_fn)(ULONG wanted, BOOLEAN set, PULONG now);
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    set_resolution_fn set = ntdll ? (set_resolution_fn)GetProcAddress(ntdll, "NtSetTimerResolution") : NULL;
-    ULONG now = 0;
-    LONG status = set ? set(10000, TRUE, &now) : -1;       /* in units of 100 ns */
-    if (set && status >= 0) mg_info("host: the system timer ticks every %.1f ms now", (double)now / 10000.0);
-    else mg_warn("host: a finer system timer was refused (status 0x%lx): short sleeps take up to 16 ms", (unsigned long)status);
+    if (!timer_resolution_fn()) {
+        mg_warn("host: a finer system timer is not there to ask for: short sleeps take up to 16 ms");
+        return;
+    }
+    InterlockedExchange(&g_timer_asked, 1);
+    timer_apply();
+}
+
+void mg_host_timer_fine(bool want)
+{
+    if (InterlockedExchange(&g_timer_want, want ? 1 : 0) == (want ? 1 : 0)) return;
+    timer_apply();
 }
 
 void mg_sleep_ns(u64 ns)

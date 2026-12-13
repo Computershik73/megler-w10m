@@ -300,7 +300,11 @@ static MG_HOSTCB void mixer_thread(void *arg)
          * zero below), is silence.
          */
         for (i = 0; mixed && !heard && i < MG_AUDIO_CHUNK * 2; i++) heard = mix[i] * 32767.0f >= 1.0f || mix[i] * 32767.0f <= -1.0f;
-        if (heard) g_silent_chunks = 0;
+        if (heard) {
+            g_silent_chunks = 0;
+            /* (Heard in the background: the system timer's finer tick back, mg_run_timer_check.) */
+            if (mg_run_paused()) mg_run_timer_check();
+        }
         else if (g_silent_chunks < NEVER_HEARD - 1) g_silent_chunks++;
         /*
          * An app that has ended is heard no more, and the shell's output is given nothing of it: YouTube, ended, had the mixer

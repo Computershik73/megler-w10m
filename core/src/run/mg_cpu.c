@@ -1283,6 +1283,7 @@ static MG_HOSTCB void sampler(void *arg)
          * mg_java.c, hot_rests), and said once a minute.
          */
         const bool rests = mg_run_paused() && !mg_audio_heard_within(10000);
+        mg_run_timer_check();
         mg_sleep_ns(rests ? 1000000000ull : C.period_ns);
         mg_lock_acquire(&g_work);
         if (C.ended || mg_run_over()) {

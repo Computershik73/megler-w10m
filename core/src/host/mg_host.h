@@ -467,6 +467,12 @@ MG_HOSTAPI void mg_thread_let_go(mg_thread *t);
 MG_HOSTAPI void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns);
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
+/*
+ * Whether the system's finer timer tick (1 ms; mg_sleep_ns asks for it at the first sleep) is wanted now: Windows 10 Mobile
+ * ticks the whole phone at the finest any process asks for, a suspended one's request included. The core lets it go while
+ * the app is neither seen nor heard (mg_run_timer_check), as Android gives a background app's timers slack. Nothing elsewhere.
+ */
+MG_HOSTAPI void mg_host_timer_fine(bool want);
 MG_HOSTAPI int mg_cpu_count(void);
 /* The processor the calling thread runs on now, 0 to mg_cpu_count() - 1 (0 where the host cannot tell): sched_getcpu's. */
 MG_HOSTAPI int mg_cpu_current(void);

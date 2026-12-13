@@ -812,6 +812,8 @@ int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *words, int max_
 }
 void mg_thread_yield(void) { sched_yield(); }
 
+void mg_host_timer_fine(bool want) { (void)want; }
+
 void mg_sleep_ns(u64 ns)
 {
     struct timespec ts;

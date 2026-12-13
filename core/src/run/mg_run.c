@@ -18,6 +18,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
+#include "../ndk/mg_audio.h"
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
 #include "mg_bluetooth.h"
@@ -1155,11 +1156,25 @@ int mg_run_back(unsigned quiet_ms, unsigned max_ms)
     return MEGLER_BACK_TAKEN;
 }
 
+/*
+ * The system timer's finer tick wanted while the app is seen, or heard within the last 5 s (mg_host_timer_fine): a phone's
+ * tick is every process's, a suspended one's too, and Megler's apps in the background held it at 1 ms for as long as they
+ * were kept. Android gives a background app's timers 50 ms of slack. Asked at a pause or a resume, by the processor's
+ * profile once a second while the app rests, and by the mixer when the app is heard while paused.
+ */
+void mg_run_timer_check(void)
+{
+    static volatile i32 told = -1;
+    const i32 want = !g_paused || mg_audio_heard_within(5000);
+    if (mg_atomic_xchg(&told, want) != want) mg_host_timer_fine(want != 0);
+}
+
 void mg_run_set_paused(bool paused)
 {
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
+    mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }
 
