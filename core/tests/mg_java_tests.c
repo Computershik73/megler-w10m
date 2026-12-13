@@ -5405,6 +5405,9 @@ static int run_data(void)
                                          /* And a TableRow's 0dp cells with a weight share the row, a stretchable column takes the rest,
                                             a spanning cell is placed by its gravity (EhViewer's category table, issues #95, #100). */
                                          "table-weights",
+                                         /* And a LayoutTransition keeps its animators and has Android's defaults (Office's PanelImpl,
+                                            issue #96). */
+                                         "layout-transition",
                                          /* And a grid whose cells leave them out inflates: what is left out is wrap_content (YouTube's
                                             res/lzI.xml). */
                                          "grid-cells",

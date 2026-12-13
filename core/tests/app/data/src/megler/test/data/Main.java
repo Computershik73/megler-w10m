@@ -10031,6 +10031,38 @@ public class Main extends Activity {
                 + "; columns " + narrow.getLeft() + "+" + narrow.getWidth() + " " + wide.getLeft() + "+" + wide.getWidth() + "; spanning " + x.getLeft() + "-" + x.getRight();
             return halves && stretched && spanned;
         });
+        // A LayoutTransition keeps what it is given and has Android's default animators: Office's PanelImpl reads the change
+        // animator's values back (getAnimator(...).getValues()), which was null, and Word, Excel and PowerPoint ended (#96).
+        step("layout-transition", () -> {
+            android.animation.LayoutTransition t = new android.animation.LayoutTransition();
+            android.animation.Animator in = t.getAnimator(android.animation.LayoutTransition.CHANGE_APPEARING), fade = t.getAnimator(android.animation.LayoutTransition.APPEARING);
+            android.animation.PropertyValuesHolder[] values = in instanceof android.animation.ValueAnimator ? ((android.animation.ValueAnimator) in).getValues() : null;
+            StringBuilder names = new StringBuilder();
+            if (values != null) for (android.animation.PropertyValuesHolder h : values) names.append(h.getPropertyName()).append(' ');
+            boolean defaults = values != null && names.toString().equals("left top right bottom scrollX scrollY ") && fade instanceof android.animation.ObjectAnimator
+                && "alpha".equals(((android.animation.ObjectAnimator) fade).getPropertyName()) && t.getAnimator(android.animation.LayoutTransition.CHANGING) != null
+                && t.getAnimator(android.animation.LayoutTransition.DISAPPEARING) != null && t.getAnimator(android.animation.LayoutTransition.CHANGE_DISAPPEARING) != null
+                && t.getDuration(android.animation.LayoutTransition.APPEARING) == 300 && t.getStartDelay(android.animation.LayoutTransition.APPEARING) == 300
+                && t.getStartDelay(android.animation.LayoutTransition.CHANGE_DISAPPEARING) == 300 && t.getInterpolator(android.animation.LayoutTransition.CHANGING) != null
+                && t.isTransitionTypeEnabled(android.animation.LayoutTransition.APPEARING) && !t.isTransitionTypeEnabled(android.animation.LayoutTransition.CHANGING);
+            android.animation.ObjectAnimator mine = android.animation.ObjectAnimator.ofFloat(null, "translationY", 0f, 10f);
+            android.view.animation.LinearInterpolator linear = new android.view.animation.LinearInterpolator();
+            t.setAnimator(android.animation.LayoutTransition.APPEARING, mine);
+            t.setDuration(120);
+            t.setDuration(android.animation.LayoutTransition.CHANGING, 80);
+            t.setStartDelay(android.animation.LayoutTransition.DISAPPEARING, 15);
+            t.setStagger(android.animation.LayoutTransition.CHANGE_APPEARING, 7);
+            t.setInterpolator(android.animation.LayoutTransition.APPEARING, linear);
+            t.enableTransitionType(android.animation.LayoutTransition.CHANGING);
+            t.disableTransitionType(android.animation.LayoutTransition.DISAPPEARING);
+            boolean kept = t.getAnimator(android.animation.LayoutTransition.APPEARING) == mine && t.getDuration(android.animation.LayoutTransition.APPEARING) == 120
+                && t.getDuration(android.animation.LayoutTransition.CHANGING) == 80 && t.getStartDelay(android.animation.LayoutTransition.DISAPPEARING) == 15
+                && t.getStagger(android.animation.LayoutTransition.CHANGE_APPEARING) == 7 && t.getInterpolator(android.animation.LayoutTransition.APPEARING) == linear
+                && t.isTransitionTypeEnabled(android.animation.LayoutTransition.CHANGING) && !t.isTransitionTypeEnabled(android.animation.LayoutTransition.DISAPPEARING)
+                && new android.animation.LayoutTransition().getAnimator(android.animation.LayoutTransition.APPEARING) != mine;
+            detail = "change animator " + in + " values [" + names.toString().trim() + "], fade " + fade + "; defaults " + defaults + ", kept " + kept;
+            return defaults && kept;
+        });
         // A grid whose cells leave layout_width or layout_height out inflates, and what is left out is WRAP_CONTENT
         // (GridLayout.LayoutParams, setBaseAttributes). It ended in "You must supply a layout_height attribute" (YouTube's
         // res/lzI.xml, a ViewStub's layout). And it is measured and laid out: each cell has a width and a height.
