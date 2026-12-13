@@ -697,7 +697,10 @@ Windows' background, unheard for ten seconds and its media session not playing
 keeps its sound output, which is otherwise let go of until its first sound so
 that Windows can suspend the app -- to compare the two on a phone; an app that
 Keeps Running, which is what an app does unless Rests is chosen, keeps it anyway;
-`player/AudioHost.cpp`, docs/JAVA.md, "Sound in the background"); and `fast-cores` (LV's: every two seconds the
+`player/AudioHost.cpp`, docs/JAVA.md, "Sound in the background"); and
+`play-licensing-foreground` and `play-splits-foreground` (an app's licence checks, or its requests for feature modules,
+passed to the Play Store started in front, shown over the app, as before Megler started it in the background for them:
+for a diagnosis; `megler/PlayLicensing.java`, `megler/PlaySplits.java`, docs/PLAY-LICENSING.md); and `fast-cores` (LV's: every two seconds the
 app's two busiest threads, a fifth of a core at least, are asked to run on the fastest cores alone -- Windows' CPU sets
 of the highest efficiency class, or where there are none, as on Windows 10 Mobile, the cores of the highest clock
 (`NtPowerInformation`) by `SetThreadAffinityMask` from kernel32: a Snapdragon 820's two Kryo cores at 2.15 GHz -- at normal priority, where an app's

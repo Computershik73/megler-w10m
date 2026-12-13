@@ -1524,6 +1524,23 @@ N(Native_requestedActivity)
 /* restartAsked(activity): the app's own process ends with activities still to come (megler.Restarts): megler_restart_asked. */
 N(Native_restartAsked) { mg_run_restart_asked(c->args[0].l ? text_of(c->args[0].l) : NULL); }
 
+/*
+ * backgroundApp(package, request, what): another app the phone has, started out of sight for a request (MEGLER_BACKGROUND_START),
+ * how that stands (MEGLER_BACKGROUND_STATE) or its end (MEGLER_BACKGROUND_END), as megler_system_host.background_app answers;
+ * a shell without it starts nothing so (0). Starts and ends are said in the log; the state, asked every look, is not.
+ */
+N(Native_backgroundApp)
+{
+    const megler_system_host *s = &J.config->system;
+    const char *package = text_of(c->args[0].l);
+    const char *request = c->args[1].l ? text_of(c->args[1].l) : "";
+    const int what = c->args[2].i;
+    if (what != MEGLER_BACKGROUND_STATE)
+        mg_info("java: the app %s %s in the background for %s%s", what == MEGLER_BACKGROUND_START ? "starts" : "lets go of", package, request,
+                s->background_app ? "" : " (nothing here to start it so)");
+    c->ret.i = s->background_app ? s->background_app(s->user, package, request, what) : 0;
+}
+
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
 {
@@ -2114,6 +2131,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
+    { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },
     { "megler/Native", "pickAnswer", NULL, Native_pickAnswer },

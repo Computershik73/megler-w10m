@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "player/SystemHost.h"
+#include "player/PlayService.h"
 
 #include "library/PhoneAppsList.h"
 #include "player/PermissionHost.h"
@@ -201,6 +202,11 @@ int adbKeyThunk(void*, const char* fingerprint, const char* comment) {
     return button == 2 ? 2 : button == 1 ? 1 : 0;
 }
 
+// megler_system_host.background_app: another package of Megler's started out of sight for a request (player/PlayService.h).
+int backgroundAppThunk(void*, const char* package, const char* request, int what) {
+    return playService::backgroundApp(package ? package : "", request ? request : "", what);
+}
+
 bool launchAppThunk(void*, const char* package, const char* activity) {
     const std::string p = package ? package : "", a = activity ? activity : "";
     if (p.empty()) return false;
@@ -242,6 +248,7 @@ megler_system_host callbacks() {
     host.permission = &permissionHost::thunk;
     host.pick = &pickerHost::thunk;
     host.adb_key = &adbKeyThunk;
+    host.background_app = &backgroundAppThunk;
     return host;
 }
 

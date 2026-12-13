@@ -6316,6 +6316,7 @@ static void test_appx_manifest(void)
         "          <uap:FileTypeAssociation Name=\"apk\"><uap:SupportedFileTypes><uap:FileType>.apk</uap:FileType></uap:SupportedFileTypes>\r\n"
         "          </uap:FileTypeAssociation>\r\n        </uap:Extension>\r\n"
         "        <uap:Extension Category=\"windows.protocol\">\r\n          <uap:Protocol Name=\"megler\" />\r\n        </uap:Extension>\r\n"
+        "        <uap:Extension Category=\"windows.appService\">\r\n          <uap:AppService Name=\"megler.play\" />\r\n        </uap:Extension>\r\n"
         "      </Extensions>\r\n    </Application></Applications>\r\n"
         "  <Capabilities>\r\n    <!-- The network: <Capability Name=\"webcam\" /> in a comment is no capability. -->\r\n"
         "    <Capability Name=\"internetClient\" />\r\n    <Capability Name=\"internetClientServer\" />\r\n"
@@ -6404,6 +6405,8 @@ static void test_appx_manifest(void)
     CHECK(strstr(m, "windows.fileTypeAssociation") == NULL && strstr(m, "<uap:FileTypeAssociation") == NULL);
     CHECK(strstr(m, "<uap:Extension Category=\"windows.protocol\">\r\n          <uap:Protocol Name=\"megler\" />") != NULL);
     CHECK(strstr(m, "      </uap:VisualElements>\r\n      <Extensions>\r\n        <uap:Extension Category=\"windows.protocol\">") != NULL);
+    /* And the app service by which another package of Megler's starts it out of sight (the Play Store for an app's licence check). */
+    CHECK(strstr(m, "<uap:Extension Category=\"windows.appService\">\r\n          <uap:AppService Name=\"megler.play\" />") != NULL);
     /* Asked for none of its own (-1): every capability of Megler's, its comments too. */
     CHECK(strstr(m, "<!-- The devices. -->\r\n    <DeviceCapability Name=\"webcam\" />") != NULL && strstr(m, "Name=\"packageManagement\"") != NULL &&
           strstr(m, "Name=\"chat\"") != NULL && strstr(m, "Name=\"documentsLibrary\"") != NULL);

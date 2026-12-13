@@ -200,13 +200,29 @@ the app hears SERVICE_DIED after two minutes of its own running time, and a
 request asked again starts the Play Store in front again, which goes on where
 it stopped.
 
-No change of the shell is needed. `Native.launchApp(package, activity)` is
-what an app's `startActivity` for another app already uses; the shell starts
-the other app's package with `megler:run?package=..&activity=..`, and there
-`megler.AppRunner.startRequested(cls)` is called once the app's first activity
-is up -- its first line now gives `megler.PlaySplits.<package>` to
-`PlaySplits.requested`. Showing the app again is `Native.launchApp(app,
+That was the visit in front, which the flag `play-splits-foreground` (the
+app's own) still makes, for a diagnosis: `Native.launchApp(package, activity)`,
+what an app's `startActivity` for another app uses; the shell starts the other
+app's package with `megler:run?package=..&activity=..`, and there
+`megler.AppRunner.startRequested(cls)` gives `megler.PlaySplits.<package>` to
+`PlaySplits.requested`; showing the app again is `Native.launchApp(app,
 null)`.
+
+**After 0.1.0.886 the Play Store is started in the background** for a request,
+as megler.PlayLicensing starts it for a licence check
+([PLAY-LICENSING.md](PLAY-LICENSING.md), "Started in the background"): the
+request says `"background":true`, the app's process asks its shell to open an
+app service connection to the Play Store's package (`Native.backgroundApp`,
+`megler_system_host.background_app`), Windows runs the Play Store's process
+with no window while the app stays in front, and the Play Store's relay takes
+the request up with no activity. Nothing is shown again: the app never left
+the front, as on Android. The connection is held until the app's last such
+request ends (a request asked again on it is handed over again), and then let
+go of, whereupon a Play Store started for it alone ends. A start Windows
+refuses, or a connection lost, ends the request as one the Play Store did not
+take (or said nothing more of): SERVICE_DIED, held as below. The app waits 90 s
+of its running time for the Play Store to take a request started in the
+background (20 s in front).
 
 ### The folder and the files
 
@@ -443,14 +459,14 @@ follow one another over one data folder:
 | Run | What is checked |
 |---|---|
 | 1. client, no Play Store among the phone's apps | error -14 in under 10 s, no request written, nothing asked of the shell |
-| 2. client, a Play Store that is not run | request 1 written, the shell asked to start the Play Store with `megler.PlaySplits.megler.test.playclient`, error -9 after 20 s; asked again in that run, error -9 at once, no request written, the shell not asked again; `holds` written |
+| 2. client, a Play Store that is not run | request 1 written (`"background":true`), the shell asked to start the Play Store **in the background** for `megler.PlaySplits.megler.test.playclient` (`background_app`), never in front; the start lost 20 s later (the host's answer), error -9 then, and the start let go of; asked again in that run, error -9 at once, no request written, the shell not asked again; `holds` written |
 | 2a. client, started anew (`held`) | error -9 at once, saying for how long the Play Store is not started and why; nothing written or asked of the shell |
-| 3. the store, started with that | request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; the shell asked to show the app at the callback's first call, and not again at the end |
-| 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written (the holds let go by run 3), the Play Store asked for, error -9; asked again, -9 at once |
+| 3. the store, started with that in the background | no activity; request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; nothing asked of the shell (the app is in front all along); ended by the shell's stop |
+| 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written (the holds let go by run 3), the Play Store started in the background and lost, error -9; asked again, -9 at once |
 | 5. the store | request 2 taken, `extra` installed again as in run 3; the holds let go |
 | 5a. client, run without the split (`running`) | request 2 answered from its events, INSTALLED given as the split's file to take |
-| 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered INSTALLED of session 0 at once, with no request and no Play Store; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked |
-| 7. the store | the service sees the client's split `extra` (`splitNames`, its file readable); request 3 taken; states 1, 2, then 3 with the file; the provider opened in the store's process, the file copied to `files/42/files.apk`; the shell asked to show the app |
+| 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered INSTALLED of session 0 at once, with no request and no Play Store; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked to start the Play Store in the background |
+| 7. the store | the service sees the client's split `extra` (`splitNames`, its file readable); request 3 taken; states 1, 2, then 3 with the file; the provider opened in the store's process, the file copied to `files/42/files.apk`; nothing asked of the shell |
 | 8. client | `files` asked again is answered from the events with a `file:` URI; the app copies it through `openAssetFileDescriptor` as Play Core does and loads its class |
 
 A session kept across runs is the data app's step `install-kept` (its two
@@ -459,7 +475,7 @@ runs); an app run with more than ten splits the `splits` app's `many-splits`
 
 What the runs do not cover: two processes alive at once (the app reading
 events while the Play Store writes them; the files are written whole and the
-lines appended whole, by reading); the shell's `launchApp` and `megler:run`
+lines appended whole, by reading); the shell's app service and `launchApp`
 (the host records what was asked and starts nothing); Windows suspending and
 ending the app; and the real Play Store and Play Core.
 

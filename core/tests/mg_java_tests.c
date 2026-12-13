@@ -923,7 +923,7 @@ static int g_play_phase;
  * (MG_JAVA_OTHER_APKS), whose side of the files the test plays; and that Play Store's run on the checks the client left.
  */
 #define LVL_CLIENT "megler.test.lvlclient"
-static bool g_lvl_client, g_lvl_no_store, g_lvl_store;
+static bool g_lvl_client, g_lvl_no_store, g_lvl_store, g_lvl_refused, g_lvl_held;
 
 /* Whether the app is still there to wait for. */
 static bool running(void)
@@ -1645,6 +1645,30 @@ static MEGLER_CB bool system_launch(void *user, const char *package, const char 
     return true;
 }
 
+/*
+ * megler_system_host.background_app: the Play Store started out of sight for the licensing client (megler.PlayLicensing) or
+ * Play Feature Delivery's (megler.PlaySplits), heard as "background=<package>/<request>;" and its end as
+ * "background-end=<package>/<request>;"; the start open, but refused in the licensing client's run `refused` (Windows could
+ * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it.
+ */
+static u64 g_background_at;
+static MEGLER_CB int system_background(void *user, const char *package, const char *request, int what)
+{
+    char t[420];
+    (void)user;
+    if (what == MEGLER_BACKGROUND_STATE) {
+        /* (Play Feature Delivery's runs with no Play Store to take the request, 1 and 4: Windows could not start it, as an
+           OpenAsync says that waited for a process it could not start -- here 20 s after the start.) */
+        if (g_play_client && (g_play_phase == 1 || g_play_phase == 4))
+            return mg_time_monotonic_ns() - g_background_at < 20000000000ull ? MEGLER_BACKGROUND_OPENING : MEGLER_BACKGROUND_FAILED;
+        return MEGLER_BACKGROUND_OPEN;
+    }
+    if (what == MEGLER_BACKGROUND_START) g_background_at = mg_time_monotonic_ns();
+    snprintf(t, sizeof(t), "%s=%s/%s;", what == MEGLER_BACKGROUND_START ? "background" : "background-end", package, request);
+    system_heard(t);
+    return what == MEGLER_BACKGROUND_START && !g_lvl_refused ? 1 : 0;
+}
+
 /* The value of a string (or a number) of an APK's report (megler_apk_report) by its key, "" for none. */
 static void report_value(const char *report, const char *key, char *out, size_t size)
 {
@@ -1998,6 +2022,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.uninstall_app = system_uninstall;
     cfg.system.permission = system_permission;
     cfg.system.adb_key = system_adb_key;
+    cfg.system.background_app = system_background;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
@@ -2157,7 +2182,9 @@ static bool start(const char *apk, const char *android_root)
     }
     /* The stand-in Play Store is started as the shell starts the Play Store for an app's request for a feature module: with
        the word that the app has one, where an activity's name is (megler.PlaySplits.MARKER). */
-    if (g_play_store) megler_start_activity(g_lvl_store ? "megler.PlayLicensing." LVL_CLIENT : "megler.PlaySplits." PLAY_CLIENT);
+    /* (The client's checks or requests, as the shell of the Play Store's package started out of sight hands them over: with
+       MEGLER_BACKGROUND_PREFIX, no activity started for them.) */
+    if (g_play_store) megler_start_activity(g_lvl_store ? MEGLER_BACKGROUND_PREFIX "megler.PlayLicensing." LVL_CLIENT : MEGLER_BACKGROUND_PREFIX "megler.PlaySplits." PLAY_CLIENT);
     if (g_procs_alias) procs_request();
     if (megler_run(&cfg)) return true;
 #if !MG_HOST_ARM32
@@ -4256,8 +4283,9 @@ static int run_playclient(void)
     const int count = g_play_phase == 0 ? (int)MG_COUNT(steps0) : g_play_phase == 1 || g_play_phase == 4 ? (int)MG_COUNT(steps1)
                     : g_play_phase == 2 ? (int)MG_COUNT(steps2) : g_play_phase == 5 ? (int)MG_COUNT(steps5) : g_play_phase == 6 ? (int)MG_COUNT(steps6)
                     : (int)MG_COUNT(steps3);
-    static const char launch[] = "launch=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
-    char text[160];
+    static const char bg[] = "background=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
+    static const char bg_end[] = "background-end=com.android.vending/megler.PlaySplits." PLAY_CLIENT ";";
+    char text[200];
     int at = -1, i;
     expect_line("I/PlayClientTest: onCreate", &at, 120);
     expect_line(g_play_phase < 2 || g_play_phase >= 4 ? "I/PlayClientTest: splits null files-asked=false"
@@ -4295,7 +4323,11 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] in this run of the app: "
                         "it did not take request 1", 0) >= 0);
         CHECK(play_file(PLAY_FOLDER "/1.request") && !play_file(PLAY_FOLDER "/1.events") && !play_file(PLAY_FOLDER "/2.request") && play_file(PLAY_FOLDER "/holds"));
-        play_asked(launch);
+        /* Started in the background, the app staying in front; lost there, and let go of. */
+        CHECK(find_line("I/MeglerPlaySplits: request 1 ([module extra]): the Play Store is started for it, in the background", 0) >= 0);
+        CHECK(find_line("I/MeglerPlaySplits: request 1: the Play Store started in the background for it is not to be had", 0) >= 0);
+        snprintf(text, sizeof(text), "%s%s", bg, bg_end);
+        play_asked(text);
         break;
     case 6:
         /* Started anew within the quarter of an hour: request 1, not taken, is not passed to the Play Store again, and nothing
@@ -4318,7 +4350,8 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -9: the Play Store is not started again for [module extra] in this run of the app: "
                         "it did not take request 2", 0) >= 0);
         CHECK(play_file(PLAY_FOLDER "/2.request") && !play_file(PLAY_FOLDER "/2.events") && !play_file(PLAY_FOLDER "/3.request"));
-        play_asked(launch);
+        snprintf(text, sizeof(text), "%s%s", bg, bg_end);
+        play_asked(text);
         break;
     case 2:
         /* The module of the run before, which the Play Store has installed since and the app now runs with: answered as the
@@ -4332,7 +4365,8 @@ static int run_playclient(void)
         CHECK(find_line("I/MeglerPlaySplits: the app is told error -4: session 77 to cancel is none the Play Store is working on for this app", 0) >= 0);
         CHECK(wait_line("I/MeglerPlaySplits: request 3 ([module files]): the Play Store is started for it", 0, 30) >= 0);
         CHECK(play_file(PLAY_FOLDER "/3.request"));
-        play_asked(launch);
+        /* (the request open as the run ends: its start not let go of yet) */
+        play_asked(bg);
         break;
     case 5:
         /* The module the Play Store installed into the app's package after this run of it began (issue #76: TikTok Lite asked
@@ -4372,7 +4406,8 @@ static int run_playstore(void)
     const int session = files ? 42 : 41, last = files ? 3 : 5;
     char text[200];
     int at = -1, said = -1, i;
-    expect_line("I/PlayStoreTest: onCreate", &at, 120);
+    /* Started in the background for the client's request: no activity, as Android starts a process for a service. */
+    expect_line("I/Megler: started in the background for another app's request (megler.PlaySplits." PLAY_CLIENT "): no activity is started", &said, 120);
     /* Megler takes the request up in the Play Store's process, and binds the Play Store's own service for it. */
     snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " ([module %s]) is taken up: passed to the Play Store's split install service as the app's call",
              request, files ? "files" : "extra");
@@ -4387,20 +4422,18 @@ static int run_playstore(void)
                       : "I/PlayStoreTest: the app's splits as the Play Store sees them: none", &at, 60);
     snprintf(text, sizeof(text), "I/PlayStoreTest: Start install for package: " PLAY_CLIENT " session %d", session);
     expect_line(text, &at, 60);
-    /* What the service says, kept in its order for the client: the callback's call, then each state. Its first answer brings
-       the client back in front, the Play Store going on behind it (on Android the client never left the front). */
+    /* What the service says, kept in its order for the client: the callback's call, then each state. The client is in front
+       all along, as on Android: nothing brings it back. */
     snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store calls the callback (call 2)", request);
-    expect_line(text, &said, 60);
-    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is the Play Store's now (session %d): the app is shown again, the Play Store going on behind it",
-             request, session);
     expect_line(text, &said, 60);
     for (i = 1; i <= last; i++) {
         snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT ": the Play Store says session %d is in state %d", request, session, i);
         expect_line(text, &said, 120);
     }
-    /* ...and the end, which does not bring it again. */
-    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over; the app was shown again as the Play Store took it", request);
+    /* ...and the end. */
+    snprintf(text, sizeof(text), "I/MeglerPlaySplits: request %d of " PLAY_CLIENT " is over; the app, in front all along, reads it", request);
     expect_line(text, &said, 60);
+    CHECK(find_line("the app is shown again", 0) < 0);
     if (files) {
         /* The split read out of the Play Store's provider here, where it can be, into the folder the client reads. */
         CHECK(find_line("I/PlayStoreTest: the provider's file files.apk is opened", 0) >= 0);
@@ -4417,10 +4450,19 @@ static int run_playstore(void)
     CHECK(play_file(text));
     /* The request served: what held the client's requests back (the one before that this Play Store did not take) is let go. */
     CHECK(!play_file(PLAY_FOLDER "/holds"));
-    /* And the client is asked for again, as it was before the Play Store came in front of it. */
-    play_asked("launch=" PLAY_CLIENT "/-;");
+    /* And nothing asked of the shell: the client is in front all along, and the Play Store showed nothing. */
+    play_asked("");
+    CHECK(find_line("I/PlayStoreTest: onCreate", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0 && find_line("I/PlayStoreTest: refused", 0) < 0);
-    back_and_end("I/PlayStoreTest: onDestroy", &at);
+    /* The shell's stop ends it, with no activity to finish. */
+    {
+        int tries;
+        megler_stop();
+        for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(g_exited && g_status == 0);
+        if (g_exited) say("  the Play Store ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
+        else say("  the Play Store did not end after the stop");
+    }
     if (g_failed) {
         say_app_lines("/PlayStoreTest: ");
         say_app_lines("/MeglerPlaySplits: ");
@@ -4438,14 +4480,19 @@ static int run_playstore(void)
  *
  *   lvlclient no-store    a phone without the Play Store: the bind fails at once, nothing written, nothing started
  *   lvlclient             a phone with the stand-in Play Store (MG_JAVA_OTHER_APKS, described as the shell describes it):
- *                         the bind writes a visit and asks for the Play Store, and this test plays the Play Store's side
- *                         of the files -- the app is connected only once it says its service is bound; each answer it
- *                         writes (LICENSED with signed data, NOT_LICENSED with none, the second version's Bundle) reaches
- *                         the app's listener exactly; the visit let go, the next checks are a new visit, the Play Store
- *                         asked for again, and left unanswered
- *   playstore licensing   the stand-in Play Store, started as the shell starts it for the client: Megler takes that visit up,
- *                         binds the Play Store's own licensing service and passes it the client's two checks as the
- *                         client's calls, off the main thread; the answers are written for the client, and it is shown again
+ *                         the bind writes a visit and asks the shell to start the Play Store in the background
+ *                         (megler_system_host.background_app), and this test plays the Play Store's side of the files --
+ *                         the app is connected only once it says its service is bound; each answer it writes (LICENSED
+ *                         with signed data, NOT_LICENSED with none, the second version's Bundle) reaches the app's
+ *                         listener exactly; the visit let go, its start is let go of too, the next checks are a new visit,
+ *                         the Play Store started again, and left unanswered
+ *   playstore licensing   the stand-in Play Store, started as the shell starts it in the background for the client: no
+ *                         activity, Megler takes that visit up, binds the Play Store's own licensing service and passes it
+ *                         the client's two checks as the client's calls, off the main thread; the answers are written for
+ *                         the client, which is not asked to be shown (it is in front)
+ *   lvlclient refused     the Play Store's start in the background refused: the bind fails (LVL's RETRY), and the visit
+ *                         holds the next ones back -- not again in this run, nor for 15 minutes after (the file `holds`)
+ *   lvlclient held        the run after: the bind fails at once, nothing asked of the shell
  */
 #define LVL_FOLDER "services/play-splits/" LVL_CLIENT "/licensing"
 
@@ -4528,7 +4575,8 @@ static long long lvl_nonce(const char *line, int id)
 
 static int run_lvlclient(void)
 {
-    static const char launch[] = "launch=com.android.vending/megler.PlayLicensing." LVL_CLIENT ";";
+    static const char bg[] = "background=com.android.vending/megler.PlayLicensing." LVL_CLIENT ";";
+    static const char bg_end[] = "background-end=com.android.vending/megler.PlayLicensing." LVL_CLIENT ";";
     static const char *const steps[] = { "bind-waits", "connected", "licensed", "not-licensed", "v2", "new-visit" };
     char text[400], line[400];
     int at = -1, i;
@@ -4543,22 +4591,46 @@ static int run_lvlclient(void)
         CHECK(find_line("I/MeglerPlayLicensing: the app binds the Play Store's licensing service: the phone has no Play Store; the bind fails", 0) >= 0);
         CHECK(!lvl_has("1.request"));
         play_asked("");
+    } else if (g_lvl_refused || g_lvl_held) {
+        /* The Play Store's start in the background refused: the bind fails, as on a phone whose Play Store cannot be reached,
+           and the visit holds the next ones back, in this run and for 15 minutes after. The run after binds in those 15
+           minutes: the bind fails at once, nothing asked of the shell. */
+        char *holds;
+        expect_line("I/LvlClientTest: bound=false", &at, 30);
+        expect_line("I/LvlClientTest: no-store ok", &at, 30);
+        expect_line("I/LvlClientTest: done ok=2 failed=0", &at, 30);
+        if (g_lvl_refused) {
+            CHECK(find_line("(a bind): the Play Store is started in the background to bind its licensing service for the app", 0) >= 0);
+            CHECK(find_line("is lost: the Play Store could not be started in the background; the app's checks are not passed on", 0) >= 0);
+            CHECK(find_line("I/MeglerPlayLicensing: the Play Store is not started for the app's checks again in this run, nor for 15 min after (1 in a row)", 0) >= 0);
+            play_asked(bg);
+        } else {
+            CHECK(find_line("I/MeglerPlayLicensing: the app binds the Play Store's licensing service: the bind fails, the Play Store is not started for the app's checks for ", 0) >= 0);
+            CHECK(find_line("is started in the background", 0) < 0);
+            play_asked("");
+        }
+        holds = lvl_read("holds");
+        CHECK(holds && strstr(holds, "\"failures\":1") && strstr(holds, "\"version\":1") && strstr(holds, "could not be started in the background"));
+        if (holds) say("  the holds: %s", holds);
+        free(holds);
     } else {
         /* The bind: a visit written, the Play Store asked for with the word that this app binds its licensing service -- and
            the app not connected before the Play Store says its service is bound. */
         expect_line("I/LvlClientTest: bound=true", &at, 30);
-        CHECK(wait_line("I/MeglerPlayLicensing: visit 1 (a bind): the Play Store is started to bind its licensing service for the app", 0, 30) >= 0);
+        CHECK(wait_line("I/MeglerPlayLicensing: visit 1 (a bind): the Play Store is started in the background to bind its licensing service for the app", 0, 30) >= 0);
         expect_line("I/LvlClientTest: bind-waits ok", &at, 60);
         {
             char *request = lvl_read("1.request");
-            CHECK(request && strstr(request, "\"app\":\"" LVL_CLIENT "\"") && strstr(request, "\"version\":1"));
+            CHECK(request && strstr(request, "\"app\":\"" LVL_CLIENT "\"") && strstr(request, "\"version\":1") && strstr(request, "\"background\":true"));
             free(request);
         }
-        play_asked(launch);
+        play_asked(bg);
         /* The Play Store's side: the visit taken up, its service bound. */
         lvl_append("1.events", "{\"taken\":true}\n{\"bound\":true}\n");
         expect_line("I/LvlClientTest: connected ok", &at, 60);
-        CHECK(find_line("I/MeglerPlayLicensing: visit 1: the Play Store's licensing service is bound; 1 connections told", 0) >= 0);
+        /* (with how long after the Play Store's start, in the log for tuning the waits) */
+        CHECK(find_line("I/MeglerPlayLicensing: visit 1: the Play Store's licensing service is bound, ", 0) >= 0
+              && find_line(" ms after the Play Store was started; 1 connections told", 0) >= 0);
         /* Check 1, as LVL asks: its nonce and package as the app gave them; answered LICENSED with data the server signed. */
         CHECK(lvl_ask(1, 1, line, sizeof(line)));
         CHECK(strstr(line, "\"package\":\"" LVL_CLIENT "\"") != NULL && strstr(line, "\"v2\"") == NULL);
@@ -4588,13 +4660,16 @@ static int run_lvlclient(void)
            the ten seconds LVL waits. Visit 1's asks and events are gone with it (only its answers' readers had them). */
         expect_line("I/LvlClientTest: new-visit ok", &at, 60);
         CHECK(find_line("I/MeglerPlayLicensing: visit 1 is over: the Play Store let it go", 0) >= 0);
-        CHECK(find_line("I/MeglerPlayLicensing: visit 2 (check 4): the Play Store is started to bind its licensing service for the app", 0) >= 0);
+        CHECK(find_line("I/MeglerPlayLicensing: visit 2 (check 4): the Play Store is started in the background to bind its licensing service for the app", 0) >= 0);
+        /* A visit with answers holds nothing back. */
+        CHECK(!lvl_has("holds"));
         CHECK(lvl_has("2.request") && !lvl_has("1.request") && !lvl_has("1.asks") && !lvl_has("1.events") && !lvl_has("2.events"));
         CHECK(lvl_ask(2, 4, line, sizeof(line)));
         lvl_nonce(line, 4);
         CHECK(lvl_ask(2, 5, line, sizeof(line)));
         CHECK(strstr(line, "\"v2\":true") != NULL);
-        snprintf(text, sizeof(text), "%s%s", launch, launch);
+        /* The Play Store started for visit 1, let go of when it let the visit go, and started again for visit 2. */
+        snprintf(text, sizeof(text), "%s%s%s", bg, bg_end, bg);
         play_asked(text);
         for (i = 0; i < (int)MG_COUNT(steps); i++) {
             snprintf(text, sizeof(text), "I/LvlClientTest: %s ok", steps[i]);
@@ -4627,9 +4702,10 @@ static int run_lvlstore(void)
         const char *n = strstr(line, "\"nonce\":");
         if (n) nonce = strtoll(n + 8, NULL, 10);
     }
-    expect_line("I/PlayStoreTest: onCreate", &at, 120);
+    /* Started in the background for the client's checks: no activity, as Android starts a process for a service. */
+    expect_line("I/Megler: started in the background for another app's request (megler.PlayLicensing." LVL_CLIENT "): no activity is started", &said, 120);
     /* Megler takes the visit up in the Play Store's process, and binds the Play Store's own licensing service for it. */
-    expect_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT " is taken up: its checks go to the Play Store's licensing service as the app's calls", &said, 120);
+    expect_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT " is taken up in the background: its checks go to the Play Store's licensing service as the app's calls", &said, 120);
     expect_line("I/PlayStoreTest: licensing bound action=com.android.vending.licensing.ILicensingService", &at, 60);
     expect_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT ": the licensing service is bound; the app's checks are waited for", &said, 60);
     /* Each check as the client's call: the package one of the calling uid's, on a thread that is not the main one. */
@@ -4638,7 +4714,8 @@ static int run_lvlstore(void)
     expect_line("I/PlayStoreTest: checkLicenseV2 package=" LVL_CLIENT " extras=test caller-owns=true off-main=true", &at, 60);
     CHECK(wait_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT ": check 4 answered 0 by the licensing service", 0, 60) >= 0);
     CHECK(wait_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT ": check 5 answered 0 by the licensing service", 0, 60) >= 0);
-    expect_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT " is over (every check passed is answered): the app is shown again", &said, 60);
+    expect_line("I/MeglerPlayLicensing: visit 2 of " LVL_CLIENT " is over (every check passed is answered), ", &said, 60);
+    CHECK(find_line("2 of 2 checks answered: the app, in front, reads it; this process waits to be let go of", 0) >= 0);
     /* What the client will read: taken, bound, each check passed and its answer as the service gave it, and the visit's end. */
     events = lvl_read("2.events");
     CHECK(events && !strncmp(events, "{\"taken\":true}\n{\"bound\":true}\n", 30));
@@ -4648,10 +4725,19 @@ static int run_lvlstore(void)
     CHECK(events && strstr(events, "{\"passed\":4}\n") != NULL && strstr(events, "{\"passed\":5}\n") != NULL);
     CHECK(events && strlen(events) >= 18 && !strcmp(events + strlen(events) - 18, "{\"released\":true}\n"));
     free(events);
-    /* And the client is asked for again, as it was before the Play Store came in front of it. */
-    play_asked("launch=" LVL_CLIENT "/-;");
+    /* And nothing asked of the shell: the client is in front all along, and the Play Store showed nothing. */
+    play_asked("");
+    CHECK(find_line("I/PlayStoreTest: onCreate", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
-    back_and_end("I/PlayStoreTest: onDestroy", &at);
+    /* The shell's stop ends it, with no activity to finish. */
+    {
+        int tries;
+        megler_stop();
+        for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(g_exited && g_status == 0);
+        if (g_exited) say("  the Play Store ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
+        else say("  the Play Store did not end after the stop");
+    }
     if (g_failed) {
         say_app_lines("/PlayStoreTest: ");
         say_app_lines("/MeglerPlayLicensing: ");
@@ -7994,6 +8080,9 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_lvl_client = !strcmp(which, "lvlclient");
     g_lvl_no_store = g_lvl_client && g_script_count && !strcmp(g_script[0], "no-store");
     g_lvl_store = g_play_store && g_script_count && !strcmp(g_script[0], "licensing");
+    /* (`refused`: the Play Store's start in the background refused; `held`: the run after, whose checks that holds back.) */
+    g_lvl_refused = g_lvl_client && g_script_count && !strcmp(g_script[0], "refused");
+    g_lvl_held = g_lvl_client && g_script_count && !strcmp(g_script[0], "held");
     g_procs_alias = !strcmp(which, "procs") && g_script_count && !strcmp(g_script[0], "alias");
     /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */
     if (!strcmp(which, "phoenix")) {

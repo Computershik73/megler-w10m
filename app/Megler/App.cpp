@@ -19,6 +19,7 @@
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/NfcHost.h"
+#include "player/PlayService.h"
 #include "player/Session.h"
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
@@ -79,6 +80,9 @@ std::string describe(std::exception_ptr exception) {
 struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     std::shared_ptr<ui::AppShell> shell_;
     bool contentMade_ = false;
+    /// The core and the library, made once: by the window's content, or without a window for another app's request
+    /// (player/PlayService.h), whichever comes first.
+    std::once_flag coreMade_;
     std::string startFailure_;
     winrt::Windows::System::Display::DisplayRequest autoRunDisplayRequest_{nullptr};
     winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession extendedExecution_{nullptr};
@@ -105,6 +109,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         logMirror::start();
         // Compatibility reports that wait to go (shell/Report.h): tried a little after the start, and whenever due.
         report::startSender();
+        // A package started out of sight for another app's request makes the core without a window (player/PlayService.h).
+        playService::setCoreStarter([this] { ensureCore(); });
 
         UnhandledException([](auto&&, UnhandledExceptionEventArgs const& e) {
             /*
@@ -223,6 +229,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
     void OnLaunched(LaunchActivatedEventArgs const& args) {
         shellLog::write("app: launched (previous state " + std::to_string(int(args.PreviousExecutionState())) + ")");
+        if (busyInBackground()) return;
         appPackage::probeDeployment("launched");
         // A diagnosis asked for over USB: its flags in place before an app runs, the log copied out (shell/PicturesDiag.h).
         startStep("looking for a diagnosis asked for over USB", [] { picturesDiag::start(); });
@@ -245,6 +252,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     /// package hands over to install, an app a launcher starts.
     void OnActivated(IActivatedEventArgs const& args) {
         shellLog::write(format("app: activated (kind %d)", int(args.Kind())));
+        if (busyInBackground()) return;
         appPackage::probeDeployment("activated");
         ensureContent();
         activate();
@@ -253,8 +261,31 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
     /// A background task of the package's, run in this process (Windows 10 1607's single-process model): an Android app's
     /// card emulation, a reader's APDUs (player/NfcHost.h, docs/NFC.md). No window is made for it.
+    /// And another package of Megler's that starts this one out of sight for a request of its app's (player/PlayService.h): the
+    /// Play Store for an app's licence check.
     void OnBackgroundActivated(winrt::Windows::ApplicationModel::Activation::BackgroundActivatedEventArgs const& args) {
+        if (playService::backgroundActivated(args.TaskInstance())) return;
         if (!NfcHost::backgroundActivated(args.TaskInstance())) shellLog::write("app: a background task of no kind known here");
+    }
+
+    /// Opened by its user while its app runs here with no window for another app's request (player/PlayService.h): a line says
+    /// so, and the app is started again, shown, once that is over (its run here has no screen to give). True then.
+    bool busyInBackground() {
+        if (!playService::headless()) return false;
+        try {
+            using namespace winrt::Windows::UI::Xaml::Controls;
+            TextBlock text;
+            text.Text(hs(i18n::t("app.busyInBackground")));
+            text.TextWrapping(TextWrapping::Wrap);
+            text.Margin(ThicknessHelper::FromUniformLength(24));
+            text.VerticalAlignment(VerticalAlignment::Center);
+            Window::Current().Content(text);
+            Window::Current().Activate();
+        } catch (...) {
+            shellLog::writeNow("app: the window could not say the app is busy: " + describe(std::current_exception()));
+        }
+        playService::launchedWhileHeadless();
+        return true;
     }
 
     /// An APK (or a bundle) opened in Megler from the phone's file manager or another app (Package.appxmanifest, the
@@ -332,9 +363,13 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
-    void ensureContent() {
-        if (contentMade_) return;
-        contentMade_ = true;
+    /// The settings, Megler's language, the core and the library: what the screens and a run need, and a run without a window
+    /// too (player/PlayService.h). Once.
+    void ensureCore() {
+        std::call_once(coreMade_, [this] { makeCore(); });
+    }
+
+    void makeCore() {
         // The folder of the flag files (core: mg_flag; ui/UiShots.h): the Device Portal puts files into a folder, but makes none.
         files::makeDirectories(platform::localStateDirectory() + L"\\flags");
         startStep("reading the settings", [] { settings::load(platform::localStateDirectory(), appPackage::sharedFolder(), appPackage::single().package); });
@@ -352,6 +387,12 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // (Apps' names are read in the phone's language.)
         startStep("telling the core the phone's language", [] { phoneState::tellLocale(); });
         startStep("reading the library", [] { Library::instance().load(); });
+    }
+
+    void ensureContent() {
+        if (contentMade_) return;
+        contentMade_ = true;
+        ensureCore();
 
         startStep("setting the window's bounds", [] {
             using winrt::Windows::UI::ViewManagement::ApplicationView;
