@@ -1879,6 +1879,8 @@ static volatile bool g_cycle_asked, g_cycle_running;
 static bool g_cycle_thread;
 static u64 g_cycles;
 
+u64 mg_dvm_gc_alongside_count(void) { return g_cycles; }
+
 void mg_dvm_gc_set_alongside(bool on) { mg_atomic_xchg(&g_alongside_on, on ? 1 : 0); }
 
 static bool alongside_on(void)
@@ -3132,10 +3134,16 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out)
     mg_dvm_gc_result r;
     bool ok;
     /*
-     * One due to allocation marks alongside the app, unless the process is short of addresses (addresses_short): then it
-     * stops the app while it marks, and nothing made meanwhile is kept.
+     * One due to allocation marks alongside the app. Short of addresses (addresses_short) it stopped the app while it marked,
+     * so that nothing made meanwhile was kept: Subway Surfers on the HP Elite x3 (0.1.0.887, its ad WebView and Google Play
+     * services beside the game in 2 GB, 128 MB free and less) then stood still 170 to 280 ms every 0.6 to 1.2 s, the game's
+     * own threads with the rest though they allocated nothing, its frames 0.5 to 16 a second. ART stops no thread to mark: an
+     * allocating thread that finds the heap at its limit waits for the collection, and the others go on. So it is here: short
+     * of addresses the collection marks alongside, and every thread that makes anything after the budget it was asked at
+     * waits for it (one budget's worth, the main thread too), its markers not giving way to the app (hurry): what is made
+     * meanwhile is what the threads had made when they came to wait, as little as at a stop.
      */
-    if (!out && !strcmp(reason, "allocation") && alongside_on() && !addresses_short() && cycle_ask()) {
+    if (!out && !strcmp(reason, "allocation") && alongside_on() && cycle_ask()) {
         /*
          * Asked for, and the app goes on. One that has made two budgets' worth since the last collection -- one beyond what
          * this one was asked at -- waits for it to end, so that the heap does not grow without end while it marks: the heap
@@ -3151,9 +3159,10 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out)
          * all, the frames and the touches waiting meanwhile (package 664). It makes 1 to 2 MB in such a time; the other
          * threads, Google Play services' among them (a third of what was made), still wait.
          */
-        u64 times = memory_pressed() ? 1 : 2, made = (u64)(u32)g_since;
-        if (t_main) times++;
-        if (made > g_budget + g_budget / 2 || made > times * g_budget) hurry();
+        const bool short_of_addresses = addresses_short();
+        u64 times = short_of_addresses || memory_pressed() ? 1 : 2, made = (u64)(u32)g_since;
+        if (t_main && !short_of_addresses) times++;
+        if (short_of_addresses || made > g_budget + g_budget / 2 || made > times * g_budget) hurry();
         if (made > times * g_budget) mg_dvm_gc_alongside_wait();
         return true;
     }
@@ -3161,9 +3170,11 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out)
      * System.gc (Runtime.gc) likewise, where collections mark alongside the app, the caller waiting for it to end: one of its
      * own, begun after the call, as ART's explicit collection is concurrent. It stopped the app throughout before: Play
      * Store's on a Lumia 930 stood still 660 ms, 502 of them marking 48,704 classes and 52,388 strings and what they hold
-     * (0.1.0.758). Not for a thread that holds the runtime's lock (the collection's stops take it), nor short of addresses.
+     * (0.1.0.758). Not for a thread that holds the runtime's lock (the collection's stops take it). Short of addresses too,
+     * as one due to allocation (above): Megler's own Runtime.gc as the memory runs short (AppRunner.memoryShort) stopped
+     * Subway Surfers' game threads with the rest.
      */
-    if (!out && !strcmp(reason, "System.gc") && alongside_on() && !addresses_short() && !mg_dvm_lock_mine() && !t_collecting) {
+    if (!out && !strcmp(reason, "System.gc") && alongside_on() && !mg_dvm_lock_mine() && !t_collecting) {
         u64 seen;
         mg_lock_acquire(&g_cycle_lock);
         while (g_cycle_running || g_cycle_asked) {

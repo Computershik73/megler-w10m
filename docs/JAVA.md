@@ -8201,8 +8201,14 @@ keeps a local reference in a local, which is what local references are for.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
-  192 MB, and with fewer than 128 MB free a collection due to allocation stops
-  the app while it marks, so that nothing made meanwhile is kept.
+  192 MB. With fewer than 128 MB free a collection due to allocation (or
+  System.gc) stopped the app while it marked, so that nothing made meanwhile
+  was kept; Subway Surfers' game threads, which allocated nothing, stood
+  still 170 to 280 ms every second with the rest (0.1.0.887). Now it marks
+  alongside as ever, and, as ART's allocating threads wait at the heap's
+  limit, every thread that makes anything after the budget it was asked at
+  waits for it (the main thread too), its markers not giving way to the app
+  (`test_gc_alongside_short_of_addresses`).
   `mg_dvm_gc_set_address_probe` stands in for them in the tests.
 - `test_gc_heap_near_live` (`core/tests/mg_dvm_tests_gc.c`, and
   `MG_DVM_TESTS_ONLY=gc` with `mg_tests --dvm-only` runs the collector's tests
