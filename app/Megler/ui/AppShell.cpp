@@ -158,7 +158,10 @@ UIElement AppShell::root() {
     buildTabBar();
     showTop();
     // The screen saver, over all of it, and the input that keeps it away.
-    saver_ = std::make_unique<ScreenSaver>(root_, [this] { refreshChrome(); });
+    saver_ = std::make_unique<ScreenSaver>(root_, [this] {
+        refreshChrome();
+        updateCovered();
+    });
     watchInput();
 
     // Keep clear of the status bar and the navigation bar. On the phone
@@ -703,6 +706,16 @@ void AppShell::updateScreenSaver() {
     const bool eligible = windowVisible_ && (platform::isMobile() ? !appAwake : displayRequestActive_ && windowActive_ && !appWindow);
     // (The page's title for the log alone: in English.)
     saver_->poll(eligible, i18n::english([&] { return page->title(); }));
+    updateCovered();
+}
+
+void AppShell::updateCovered() {
+    // The saver up over the app's own window: the app is told the screen is off (session::setCovered); over one of Megler's
+    // pages, or gone, it is not. (A touch that takes the saver away tells it at once: the saver's word, in its constructor's callback.)
+    const bool covered = saver_ && saver_->shown() && !stacks_.empty() && currentStack().pages.back()->showsAppWindow();
+    if (covered == covered_) return;
+    covered_ = covered;
+    session::setCovered(covered);
 }
 
 void AppShell::showScreenSaver(const std::string& why) {
