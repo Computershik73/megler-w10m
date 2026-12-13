@@ -884,10 +884,9 @@ elif [ "$MODE" = win ]; then
     "$VC/bin/Hostx64/x64/link.exe" /nologo "$@" "/OUT:$(w "$exe")" || return 1
     printf '%s' "$key" > "$record"
   }
-  CORE_W=()
-  for s in "${SRCS[@]}"; do CORE_W+=("$(w "$ROOT/$s")"); done
-  ZALL=()
-  for s in "${ZSRCS[@]}"; do ZALL+=("$(w "$ROOT/$s")"); done
+  # (The sources' Windows paths from one cygpath: a cygpath a file was ten seconds of a build that had nothing to compile.)
+  mapfile -t CORE_W < <(cygpath -w "${SRCS[@]/#/$ROOT/}")
+  mapfile -t ZALL < <(cygpath -w "${ZSRCS[@]/#/$ROOT/}")
   # (MG_GFX_WINDOWS, MG_STORAGE_WINDOWS, MG_CODEC_WINDOWS, MG_CAMERA_WINDOWS, MG_SENSORS_WINDOWS, MG_BLUETOOTH_WINDOWS,
   # MG_WIFI_WINDOWS, MG_SPEECH_WINDOWS, MG_PORTAL_WINDOWS, MG_WINDOW_WINDOWS, MG_ANGLE_WINDOWS: this build has the shell's
   # drawing, its storage host, its decoders, its cameras, its sensors, its Bluetooth, its Wi-Fi, its speech synthesis, the
